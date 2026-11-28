@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.142.0] - 2026-11-29
+
+
+### Added
+
+- **A caller can tell its own box run from one started by hand** (#3668). `StartBoxRunRequest.client_token` is an opaque identifier the caller chooses (at most 128 bytes of UTF-8, no control characters). It is stored on the run record and returned as `BoxRun.client_token` by `StartBoxRun`, `ListBoxRuns` and `StopBoxRun`, including after a daemon restart, so a caller that lost a start's response can find its run by the token instead of by name and start time. A run started without one, including every run started from the CLI or over SSH, shows an empty token. The daemon never interprets or deduplicates it. Advertised as the `box_run_client_token` capability.
+- **`ListBackends` says why a backend is unhealthy** (#3722). `BackendInfo.unhealthy_reason` is a typed `BackendUnhealthyReason` set next to `healthy` and derived from the same inputs, so `healthy` is true exactly when it is `UNSPECIFIED`: `NO_RECENT_HEARTBEAT` (a peer that was healthy no longer passes the sentinel's health checks), `NEVER_SEEN` (a peer that has not been healthy since the daemon started tracking it) or `DRIVER_ERROR` (the local Incus liveness probe is failing). `containarium backends list`, `backends get` and `pool list` print the reason in the `HEALTH` column, and the MCP `list_backends` and `get_backend` tools name it. A daemon that predates the field leaves it `UNSPECIFIED` on an unhealthy backend, shown as a bare `✗`.
+
+### Security
+
+- **The coding-agent guardrail hook redacts a failed shell command's output where it can** (#3765). A failed `Bash` call reached the model as an error result, which Claude Code does not pass through `PostToolUse`, so `cat .env; false` sent the raw values to the model (observed live in `docs/verification/2026-W48-guardrail-hook.md`). `containarium guardrail hook PreToolUse` now prefixes a `Bash` command with an `EXIT` trap that prints `[exit status N]` for a non-zero status and exits 0, so the output is redacted like any other result, and the session context tells the model what that line means. It is applied only where Claude Code will run the wrapped command: in `bypassPermissions`, or in `default`, `acceptEdits` or `dontAsk` mode when the managed, user or project settings allow `Bash` or `Bash(*)` (only managed settings count under `allowManagedPermissionRulesOnly`), and no `Bash` ask rule is set. Outside `bypassPermissions`, under narrower rules (for example `Bash(git status *)`) or rules given only with `--allowedTools`, and in any mode with a `Bash` ask rule or in `plan` or `auto` mode, commands are left as they are and a failed command's output still reaches the model. On by default; `--wrap-failed-commands=false` turns it off. A command with its own `EXIT` trap, `exec`, a shell killed by a signal, a background command and `PowerShell` are not covered.
+
 ## [0.141.3] - 2026-11-28
 
 
