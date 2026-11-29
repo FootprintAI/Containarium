@@ -90,8 +90,10 @@ type hookCommand struct {
 // Render returns the drop-in's bytes. Deterministic, so the coverage check
 // can compare a box's file against it byte for byte. engineAddr is passed
 // to every hook as --engine; empty leaves it out, and the hook then scans
-// with its in-process reference rules.
-func Render(timeout time.Duration, engineAddr string) ([]byte, error) {
+// with its in-process reference rules. wrapFailedCommands adds
+// --wrap-failed-commands to the PreToolUse hook's args, and to no other
+// hook's: it is the hook that rewrites the Bash command (#3765, #3851).
+func Render(timeout time.Duration, engineAddr string, wrapFailedCommands bool) ([]byte, error) {
 	if timeout < time.Second {
 		return nil, fmt.Errorf("guardrail hook timeout %s is under one second", timeout)
 	}
@@ -106,6 +108,9 @@ func Render(timeout time.Duration, engineAddr string) ([]byte, error) {
 		args := []string{"guardrail", "hook", ev}
 		if engineAddr != "" {
 			args = append(args, "--engine", engineAddr)
+		}
+		if wrapFailedCommands && ev == "PreToolUse" {
+			args = append(args, "--wrap-failed-commands")
 		}
 		s.Hooks[ev] = []hookGroup{{Hooks: []hookCommand{{
 			Type:      "command",

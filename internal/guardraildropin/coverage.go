@@ -97,7 +97,7 @@ func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
 	case engineUnit == ReferenceEngineUnit:
 		return nil, fmt.Errorf("engine unit %q is the daemon's own; use %q to have the daemon install it", engineUnit, EngineBuiltin)
 	}
-	dropIn, err := Render(opts.HookTimeout, opts.EngineAddr)
+	dropIn, err := Render(opts.HookTimeout, opts.EngineAddr, opts.WrapFailedCommands)
 	if err != nil {
 		return nil, err
 	}
