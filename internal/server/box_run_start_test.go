@@ -54,11 +54,14 @@ func newFakeBoxUser(t *testing.T, exitCode int, sleep time.Duration) *fakeBoxUse
 // holdFakeRunUntilReleased rewrites u's fake claude so a run stays RUNNING
 // until the returned release func is called (or 30s pass, so a test that fails
 // before releasing never leaves a run behind). release is idempotent and also
-// runs at cleanup.
+// runs at cleanup. Call it after boxRunStartServer: cleanups run in reverse,
+// so this release then runs before that helper's wait for live runs.
 func holdFakeRunUntilReleased(t *testing.T, u *fakeBoxUser) (release func()) {
 	t.Helper()
 	gate := filepath.Join(u.home, "release-fake-run")
-	script := fmt.Sprintf("#!/bin/sh\ni=0\nwhile [ ! -e %q ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\necho fake claude output\nexit 0\n", gate)
+	// Single-quoted for sh, so no character of the temp path is expanded.
+	quoted := "'" + strings.ReplaceAll(gate, "'", `'\''`) + "'"
+	script := fmt.Sprintf("#!/bin/sh\ni=0\nwhile [ ! -e %s ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\necho fake claude output\nexit 0\n", quoted)
 	if err := os.WriteFile(filepath.Join(u.home, ".local", "bin", "claude"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -599,8 +602,8 @@ func TestStartBoxRun_PreconditionFailureDoesNotRotateAside(t *testing.T) {
 // let the last serialized calls through whenever CI was slower than it.
 func TestStartBoxRun_ConcurrentSameNameOneWinsCleanly(t *testing.T) {
 	u := newFakeBoxUser(t, 0, 0)
-	release := holdFakeRunUntilReleased(t, u)
 	s, dir, _ := boxRunStartServer(t, u)
+	release := holdFakeRunUntilReleased(t, u)
 
 	const n = 8
 	type result struct {
