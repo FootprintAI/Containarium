@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.142.1] - 2026-11-29
+
+
+### Fixed
+
+- **Agent runs can reach the built-in Guardrails engine** (#3847). The built-in reference engine's socket is open only to the `guardrail` group, and only the box's login user was added to it, so the hook run by an agent as the run user (`ctn-run`) got `permission denied`, failed closed, and blocked every prompt in enforce mode. The engine install now also adds the run user to the group when it exists, and a run user created after the engine joins the group when it is provisioned, so membership is granted whichever comes first. The socket's mode is unchanged. The install and the periodic coverage check test the socket as the run user too, so a box installed by an earlier daemon reports the engine as not reachable and is repaired. A box with no run user is unchanged. Turning Guardrails off still leaves the group and its members in place.
+
 ## [0.142.0] - 2026-11-29
 
 
