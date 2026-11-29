@@ -59,6 +59,11 @@ type PeerClient struct {
 	scheme       string // "http" pre-Phase-0.5; "https" once PeerPool.BootstrapPKI succeeds
 
 	// Cached system info from last discovery poll
+	// cachedMu guards the Cached* fields below. discover starts one
+	// refreshCachedInfo goroutine per healthy peer per tick and does not wait
+	// for it, so a slow peer can still be writing when the next tick's
+	// goroutine starts.
+	cachedMu             sync.Mutex
 	CachedHostname       string
 	CachedOS             string
 	CachedVersion        string
@@ -1225,10 +1230,12 @@ func (pc *PeerClient) ForwardInstallClamav(ctx context.Context, authToken, conta
 	if err != nil {
 		return nil, err
 	}
-	long := *pc
 	lc := *pc.client
 	lc.Timeout = 0
-	long.client = &lc
+	// Not a copy of *pc: the struct holds a mutex (cachedMu), and a copy
+	// would read the Cached* fields a refresh goroutine may be writing.
+	// ForwardRequestCtx needs only these three.
+	long := &PeerClient{ID: pc.ID, Addr: pc.Addr, scheme: pc.scheme, client: &lc}
 
 	body, status, err := long.ForwardRequestCtx(ctx, "POST", "/v1/security/clamav-install", authToken, payload)
 	if err != nil {
@@ -1326,9 +1333,11 @@ func (pc *PeerClient) refreshCachedInfo() {
 	if err := json.Unmarshal(body, &result); err != nil {
 		return
 	}
+	pc.cachedMu.Lock()
 	pc.CachedHostname = result.Info.Hostname
 	pc.CachedOS = result.Info.OS
 	pc.CachedContainerCount = result.Info.ContainersRunning
+	pc.cachedMu.Unlock()
 	// Version is not in system info — peers report it separately or we skip it
 }
 
