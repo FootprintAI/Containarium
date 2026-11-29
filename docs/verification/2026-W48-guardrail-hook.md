@@ -87,10 +87,15 @@ the session runs in `bypassPermissions`. **The wrapper is opt-in
 (`--wrap-failed-commands`, off by default since #3850).** Re-run with this
 harness, those settings and the flag, the same call came back
 `is_error: false` as markers plus `[exit status 1]`. The committed harness
-does not pass the flag, so at the current head it reproduces the leak above;
-add the flag to the hook command in its `settings.json` to see the redacted
-result. Under narrower rules the wrapper is not applied even with the flag and
-this step still fails; see "What the hooks do not cover" in
+does not pass the flag, so at the current head it reproduces the leak above.
+To see the redacted result, change three things: add `"--wrap-failed-commands"`
+as a new element of the `PreToolUse` hook's `args` array in `settings.json`
+(the hooks are in exec form, so it is not text appended to `command`); add
+`"permissions": {"allow": ["Bash"]}` to the same file, because the
+`--allowedTools` in `run.sh` is invisible to a hook and the wrapper is then not
+applied; and use a client from v0.142.0 or later, since the v0.141.3 asset that
+`run.sh` installs has no such flag. Under narrower rules the wrapper is not
+applied even with the flag and this step still fails; see "What the hooks do not cover" in
 `docs/architecture/guardrail.md`.
 
 ### 4. A number is left a number
