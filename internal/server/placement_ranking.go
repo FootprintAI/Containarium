@@ -59,7 +59,7 @@ func (p *PeerPool) PickLeastCommittedInPool(pool string) *PeerClient {
 	defer p.mu.RUnlock()
 	var candidates []*PeerClient
 	for _, pc := range p.peers {
-		if pc.Pool == pool && pc.Healthy {
+		if pc.Pool == pool && pc.Healthy && !pc.Cordoned { // #3508
 			candidates = append(candidates, pc)
 		}
 	}

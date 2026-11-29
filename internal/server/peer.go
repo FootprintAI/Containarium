@@ -34,12 +34,20 @@ import (
 
 // PeerClient represents a connection to a remote containarium daemon.
 type PeerClient struct {
-	ID         string
-	Addr       string // host:port of the remote daemon's REST API
-	Pool       string // pool tag from the peer's --pool registration (empty if untagged)
-	Healthy    bool
-	LastSeenAt time.Time // Timestamp of last successful health check
-	client     *http.Client
+	ID      string
+	Addr    string // host:port of the remote daemon's REST API
+	Pool    string // pool tag from the peer's --pool registration (empty if untagged)
+	Healthy bool
+	// Cordoned is the sentinel's "reachable and healthy, but do not schedule
+	// here" mark (#3508), carried on the discovery response. The pool pickers
+	// skip a cordoned peer, so an unpinned create never lands on it; a PINNED
+	// create (backend_id set) still may, because the wipe flow needs to land
+	// its own scrubber on the host. Healthy stays truthful. A static --peers
+	// entry is never rewritten by discovery, so it cannot be cordoned this way.
+	Cordoned     bool
+	CordonReason string
+	LastSeenAt   time.Time // Timestamp of last successful health check
+	client       *http.Client
 
 	// static marks a peer added from --peers rather than found through the
 	// sentinel. Discovery neither removes a static peer nor rewrites its
@@ -671,6 +679,9 @@ func (p *PeerPool) discover() {
 			ProxyPath string `json:"proxy_path"`
 			Pool      string `json:"pool,omitempty"`
 			Healthy   bool   `json:"healthy"`
+			// #3508: sent to signed daemons only.
+			Cordoned     bool   `json:"cordoned,omitempty"`
+			CordonReason string `json:"cordon_reason,omitempty"`
 		} `json:"peers"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
@@ -706,6 +717,7 @@ func (p *PeerPool) discover() {
 			existing.Addr = peerAddr
 			existing.Pool = peer.Pool
 			existing.Healthy = peer.Healthy
+			existing.Cordoned, existing.CordonReason = peer.Cordoned, peer.CordonReason
 			if peer.Healthy {
 				existing.LastSeenAt = time.Now()
 			}
@@ -716,6 +728,9 @@ func (p *PeerPool) discover() {
 				Pool:    peer.Pool,
 				Healthy: peer.Healthy,
 				client:  buildPeerHTTPClient(p.pki),
+
+				Cordoned:     peer.Cordoned,
+				CordonReason: peer.CordonReason,
 			}
 			if p.pki != nil {
 				pc.scheme = "https"
@@ -864,6 +879,9 @@ func (p *PeerPool) HealthyPeersInPool(pool string) []*PeerClient {
 			continue
 		}
 		if !peer.Healthy {
+			continue
+		}
+		if peer.Cordoned { // #3508: healthy but out of rotation
 			continue
 		}
 		result = append(result, peer)

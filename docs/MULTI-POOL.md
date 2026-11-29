@@ -256,6 +256,47 @@ On tunnel disconnect, the primary entry is removed automatically (`UnregisterByB
 
 No sentinel config edits, no Caddy admin API edits, no daemon restart on the existing pool.
 
+## Taking a backend out of rotation (cordon)
+
+A backend can be healthy and reachable yet must receive no new containers:
+for example a dedicated host that was handed back and is waiting to be wiped.
+A *cordon* is a flag on the sentinel's record of the backend that says exactly
+that. It is separate from `healthy`, so "down" and "deliberately out of
+rotation" stay distinguishable.
+
+```
+POST   /sentinel/backends/cordon   {"backend_id": "<id>", "reason": "<short text, optional>"}
+DELETE /sentinel/backends/cordon   {"backend_id": "<id>"}
+```
+
+Both are signed with the sentinel **admin** secret, the same one that gates
+`/sentinel/tunnel-tokens`, not the cluster-wide daemon secret: a compromised
+daemon must not be able to cordon its neighbours. `POST` on an id the sentinel
+does not know is `404` (a typo must not look like a success); the reason is at
+most 200 bytes. The response reports whether the cordon was persisted.
+
+What it does and does not do:
+
+- `/sentinel/peers` carries `cordoned` and `cordon_reason` to **signed** daemons
+  only. The discovery loop copies them onto the peer, and both pool pickers
+  (`HealthyPeersInPool`, `PickLeastCommittedInPool`) skip a cordoned peer, so an
+  unpinned create into a pool whose only healthy peer is cordoned fails with "no
+  healthy backend found in pool" instead of landing there.
+- A **pinned** create (`backend_id` set) is still accepted: the wipe flow may
+  need to place its own scrubber on the host. The cordon is about unpinned
+  placement.
+- Propagation takes up to one discovery tick (30 s) plus any create already past
+  placement. Set the cordon before telling the previous tenant the release is
+  complete, not after.
+- The cordon set is persisted next to the tunnel-token store
+  (`/etc/containarium/backend-cordons.json`, `0600`) and re-applied when a
+  sentinel restarts, so a restart does not reopen the window. It is applied to a
+  backend when its tunnel registers.
+- A static `--peers` entry on the primary is never rewritten by discovery, so it
+  cannot be cordoned this way; remove the entry instead.
+- Not included yet: `ListBackends` and `containarium backends` do not show the
+  flag.
+
 ## Trade-offs
 
 - **One sentinel = single point of failure for both pools.** A sentinel outage takes both pools' inbound traffic down. We accept this for simplicity; if SLA matters, run a regional GLB with multiple sentinels.
