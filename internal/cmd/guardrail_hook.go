@@ -35,7 +35,7 @@ timeout; it is not meant to be run by hand.
                       new content of Edit / Write / NotebookEdit; deny a
                       secret marker or an unknown one; where the settings
                       allow all of Bash, prefix a Bash command so a failed
-                      one is redacted too (--wrap-failed-commands)
+                      one is redacted too (--wrap-failed-commands, off by default)
   PostToolUse         replace the tool's result with a redacted copy
   PostToolBatch       rescan what is about to reach the model and record
                       anything still unredacted
@@ -111,7 +111,7 @@ func init() {
 		return nil
 	})
 	f.Int64Var(&guardrailHookSpoolMax, "spool-max-bytes", guardrailhook.DefaultSpoolMaxBytes, "Size bound of the findings spool. Rows that would not fit are dropped")
-	f.BoolVar(&guardrailHookWrapCommands, "wrap-failed-commands", true, "Prefix each Bash command with an EXIT trap that reports a non-zero exit status and exits 0, so a failed command's output is redacted like any other result (#3765). Applied only in bypassPermissions, or in default, acceptEdits or dontAsk mode when the Claude Code settings allow all of Bash (\"Bash\" or \"Bash(*)\"), and no Bash ask rule is set: under narrower rules, and in plan or auto mode, Claude Code does not run the wrapped command. The permission prompt shows the prefix. =false never wraps")
+	f.BoolVar(&guardrailHookWrapCommands, "wrap-failed-commands", false, "Off by default. =true prefixes each Bash command with an EXIT trap that reports a non-zero exit status and exits 0, so a failed command's output is redacted like any other result (#3765). Applied only in bypassPermissions, or in default, acceptEdits or dontAsk mode when the Claude Code settings allow all of Bash (\"Bash\" or \"Bash(*)\"), and no Bash ask rule is set: under narrower rules, and in plan or auto mode, Claude Code does not run the wrapped command. The permission prompt shows the prefix")
 	f.BoolVar(&guardrailHookBlockOnBatch, "block-on-batch-finding", false, "On a PostToolBatch finding, stop the turn and refuse later prompts in that session until /clear or a new session")
 }
 
@@ -142,7 +142,7 @@ func runGuardrailHook(cmd *cobra.Command, args []string) (code int) {
 		FullScanMaxBytes:    guardrailHookFullScanMax,
 		SpoolMaxBytes:       guardrailHookSpoolMax,
 		BlockOnBatchFinding: guardrailHookBlockOnBatch,
-		// The flag is on by default; the handler's zero value means on too.
+		// The flag is off by default (#3840); the handler's zero value means on, so the flag decides.
 		DisableCommandWrapper: !guardrailHookWrapCommands,
 		SettingsFiles:         guardrailHookSettingsFiles,
 	}
