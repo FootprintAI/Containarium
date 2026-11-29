@@ -374,7 +374,8 @@ a running box and again at every start while the switch is on:
      that row's gate: the wrapper applies only where Claude Code will run
      the wrapped command. **The drop-in grants no `Bash` allow**, so the
      option alone wraps nothing, outside `bypassPermissions`, in a session
-     whose rules are narrower than all of Bash. For a box to be covered, an operator must set one of:
+     whose rules are narrower than all of Bash. For a box to be covered,
+     an operator must set one of:
      `bypassPermissions` as the agent's permission mode; or, under
      `default`, `acceptEdits` or `dontAsk`, an allow of `Bash` or
      `Bash(*)` in the managed settings (another managed file), the box
