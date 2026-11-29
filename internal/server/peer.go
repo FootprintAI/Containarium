@@ -34,12 +34,20 @@ import (
 
 // PeerClient represents a connection to a remote containarium daemon.
 type PeerClient struct {
-	ID         string
-	Addr       string // host:port of the remote daemon's REST API
-	Pool       string // pool tag from the peer's --pool registration (empty if untagged)
-	Healthy    bool
-	LastSeenAt time.Time // Timestamp of last successful health check
-	client     *http.Client
+	ID      string
+	Addr    string // host:port of the remote daemon's REST API
+	Pool    string // pool tag from the peer's --pool registration (empty if untagged)
+	Healthy bool
+	// Cordoned is the sentinel's "reachable and healthy, but do not schedule
+	// here" mark (#3508), carried on the discovery response. The pool pickers
+	// skip a cordoned peer, so an unpinned create never lands on it; a PINNED
+	// create (backend_id set) still may, because the wipe flow needs to land
+	// its own scrubber on the host. Healthy stays truthful. A static --peers
+	// entry is never rewritten by discovery, so it cannot be cordoned this way.
+	Cordoned     bool
+	CordonReason string
+	LastSeenAt   time.Time // Timestamp of last successful health check
+	client       *http.Client
 
 	// static marks a peer added from --peers rather than found through the
 	// sentinel. Discovery neither removes a static peer nor rewrites its
@@ -51,6 +59,11 @@ type PeerClient struct {
 	scheme       string // "http" pre-Phase-0.5; "https" once PeerPool.BootstrapPKI succeeds
 
 	// Cached system info from last discovery poll
+	// cachedMu guards the Cached* fields below. discover starts one
+	// refreshCachedInfo goroutine per healthy peer per tick and does not wait
+	// for it, so a slow peer can still be writing when the next tick's
+	// goroutine starts.
+	cachedMu             sync.Mutex
 	CachedHostname       string
 	CachedOS             string
 	CachedVersion        string
@@ -666,11 +679,18 @@ func (p *PeerPool) discover() {
 	}
 
 	var result struct {
-		Peers []struct {
+		// CordonSupported is set by a sentinel that reports cordons (to signed
+		// callers). Without it a peer entry says nothing about cordons, so the
+		// daemon keeps what it last learned instead of failing open (#3508).
+		CordonSupported bool `json:"cordon_supported,omitempty"`
+		Peers           []struct {
 			ID        string `json:"id"`
 			ProxyPath string `json:"proxy_path"`
 			Pool      string `json:"pool,omitempty"`
 			Healthy   bool   `json:"healthy"`
+			// #3508: sent to signed daemons only.
+			Cordoned     bool   `json:"cordoned,omitempty"`
+			CordonReason string `json:"cordon_reason,omitempty"`
 		} `json:"peers"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
@@ -706,6 +726,12 @@ func (p *PeerPool) discover() {
 			existing.Addr = peerAddr
 			existing.Pool = peer.Pool
 			existing.Healthy = peer.Healthy
+			if result.CordonSupported {
+				if existing.Cordoned && !peer.Cordoned {
+					log.Printf("[peers] peer %s is no longer cordoned", peer.ID)
+				}
+				existing.Cordoned, existing.CordonReason = peer.Cordoned, peer.CordonReason
+			}
 			if peer.Healthy {
 				existing.LastSeenAt = time.Now()
 			}
@@ -716,6 +742,9 @@ func (p *PeerPool) discover() {
 				Pool:    peer.Pool,
 				Healthy: peer.Healthy,
 				client:  buildPeerHTTPClient(p.pki),
+
+				Cordoned:     peer.Cordoned,
+				CordonReason: peer.CordonReason,
 			}
 			if p.pki != nil {
 				pc.scheme = "https"
@@ -864,6 +893,9 @@ func (p *PeerPool) HealthyPeersInPool(pool string) []*PeerClient {
 			continue
 		}
 		if !peer.Healthy {
+			continue
+		}
+		if peer.Cordoned { // #3508: healthy but out of rotation
 			continue
 		}
 		result = append(result, peer)
@@ -1207,10 +1239,12 @@ func (pc *PeerClient) ForwardInstallClamav(ctx context.Context, authToken, conta
 	if err != nil {
 		return nil, err
 	}
-	long := *pc
 	lc := *pc.client
 	lc.Timeout = 0
-	long.client = &lc
+	// Not a copy of *pc: the struct holds a mutex (cachedMu), and a copy
+	// would read the Cached* fields a refresh goroutine may be writing.
+	// ForwardRequestCtx needs only these three.
+	long := &PeerClient{ID: pc.ID, Addr: pc.Addr, scheme: pc.scheme, client: &lc}
 
 	body, status, err := long.ForwardRequestCtx(ctx, "POST", "/v1/security/clamav-install", authToken, payload)
 	if err != nil {
@@ -1308,9 +1342,11 @@ func (pc *PeerClient) refreshCachedInfo() {
 	if err := json.Unmarshal(body, &result); err != nil {
 		return
 	}
+	pc.cachedMu.Lock()
 	pc.CachedHostname = result.Info.Hostname
 	pc.CachedOS = result.Info.OS
 	pc.CachedContainerCount = result.Info.ContainersRunning
+	pc.cachedMu.Unlock()
 	// Version is not in system info — peers report it separately or we skip it
 }
 

@@ -314,6 +314,11 @@ type Manager struct {
 	// vanish, purely from write-order luck.
 	tunnelTokenStoreMu sync.Mutex
 
+	// cordonStorePath is where the backend cordon set is persisted (#3508);
+	// empty means DefaultCordonStorePath. cordonStoreMu serializes the save.
+	cordonStorePath string
+	cordonStoreMu   sync.Mutex
+
 	// pki holds the operator-bootstrapped peer-CA and the sentinel's
 	// own server cert. Set when CONTAINARIUM_CA_KEY_FILE points at a
 	// valid RSA key — see NewManager and SetCertProvisioner.
@@ -532,6 +537,9 @@ func NewManager(config Config, provider CloudProvider) *Manager {
 	}
 
 	m.state.Store(StateMaintenance)
+	// Re-apply the persisted backend cordons (#3508) so a restart does not
+	// reopen the window a cordon closed; each applies when its tunnel registers.
+	m.LoadCordons()
 	return m
 }
 
@@ -702,6 +710,11 @@ func (m *Manager) PeersHandler() http.HandlerFunc {
 			ProxyPath string `json:"proxy_path"` // path prefix on binary server, e.g. "/peer/tunnel-node-a-gpu"
 			Healthy   bool   `json:"healthy"`
 			Pool      Pool   `json:"pool,omitempty"`
+			// Cordoned: healthy but out of unpinned placement (#3508). Kept
+			// apart from Healthy so "down" and "out of rotation" differ, and
+			// shown to signed daemons only, like Pool.
+			Cordoned     bool   `json:"cordoned,omitempty"`
+			CordonReason string `json:"cordon_reason,omitempty"`
 		}
 
 		// Signed daemon callers only; an unconfigured secret trusts nobody.
@@ -731,6 +744,7 @@ func (m *Manager) PeersHandler() http.HandlerFunc {
 			}
 			if signed {
 				pi.Pool = b.Pool
+				pi.Cordoned, pi.CordonReason = m.backends.CordonState(b.ID)
 			}
 			peers = append(peers, pi)
 		}
@@ -738,9 +752,15 @@ func (m *Manager) PeersHandler() http.HandlerFunc {
 		// Marshal first so we can sign the exact bytes the daemon will
 		// see. Using a streaming Encoder here would race the signing
 		// header against the body write.
-		body, err := json.Marshal(map[string]interface{}{
+		resp := map[string]interface{}{
 			"peers": peers,
-		})
+		}
+		if signed {
+			// Tells the daemon this sentinel reports cordons, so a peer entry
+			// without "cordoned" means "not cordoned" and not "I cannot say".
+			resp["cordon_supported"] = true
+		}
+		body, err := json.Marshal(resp)
 		if err != nil {
 			http.Error(w, `{"error":"marshal"}`, http.StatusInternalServerError)
 			return
