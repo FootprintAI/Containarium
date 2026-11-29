@@ -350,11 +350,33 @@ a running box and again at every start while the switch is on:
      warning at start, and `SetGuardrailHook` answers `FAILED_PRECONDITION`
      instead of an internal error. The copy costs the binary's size on each
      box's disk;
-   - after the push, the daemon **runs it once in the box**, as the box
-     user (`guardrail hook --help`), and writes the drop-in only if that
-     works. If it does not, the box reports `NOT_COVERED_NOT_INSTALLED`
-     with the reason and is left with no drop-in, including one from an
-     earlier install.
+   - after the push, the daemon **runs it in the box** twice, as the box
+     user with a clean environment, and writes the drop-in only if both
+     work (#3856). First `guardrail hook --help`, which proves the file
+     executes there and has the hook subcommand. Then **the drop-in's own
+     `PreToolUse` command line**, exactly the `args` the daemon is about to
+     render (so `--engine <address>`, and `--wrap-failed-commands` when that
+     option is on), with a synthetic event on stdin: a `Read` of
+     `/dev/null`. The hook passes it with exit 0; a binary that rejects an
+     argument exits 2 with the flag error. Exit 2 is refused, whatever the
+     reason. The smoke run needs no engine and leaves no state: it uses a
+     throw-away `HOME`, removed afterwards (the hook creates its state
+     directory under `HOME` on every run, and the `--help` check's
+     `HOME=/nonexistent` would make it fail), and it adds
+     `--engine-wait=100ms`, because the built-in engine is installed only
+     after this step and the rendered `--engine` address answers nothing
+     yet: the hook then denies the call, which is still exit 0, instead of
+     waiting its default 3 s. The binary's version is **not** compared;
+     what the drop-in asks for is what is checked, so it keeps working when
+     a flag is added. If either run fails, the box reports
+     `NOT_COVERED_NOT_INSTALLED` with the reason, which carries the
+     binary's own error text (for example `unknown flag:
+     --wrap-failed-commands`), and is left with no drop-in, including one
+     from an earlier install. **A pinned copy (`--guardrail-hook-binary`)
+     must be at least v0.142.0 when `--guardrail-hook-wrap-failed-commands`
+     is on**, the first release with `--wrap-failed-commands`; with the
+     option off an older copy still installs. The smoke run enforces this:
+     refresh the pinned copy after an upgrade that adds a flag.
 2. With the built-in engine (the default), the engine service: see
    "Built-in engine service" below. It is in place and answering before the
    next file is written.

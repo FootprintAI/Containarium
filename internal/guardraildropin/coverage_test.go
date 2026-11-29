@@ -240,7 +240,7 @@ func TestInstallAndRemoveOrder(t *testing.T) {
 			steps = append(steps, strings.Fields(l)[0]+" "+strings.Fields(l)[len(strings.Fields(l))-1])
 		}
 	}
-	want := []string{"write " + tmpBinaryPath, "exec --help", "mv " + HookBinaryPath, "write " + tmpDropInPath, "mv " + DropInPath}
+	want := []string{"write " + tmpBinaryPath, "exec --help", "exec " + SmokeEngineWait, "mv " + HookBinaryPath, "write " + tmpDropInPath, "mv " + DropInPath}
 	if strings.Join(steps, ", ") != strings.Join(want, ", ") {
 		t.Fatalf("install steps:\n got %v\nwant %v", steps, want)
 	}
@@ -256,7 +256,7 @@ func TestInstallAndRemoveOrder(t *testing.T) {
 	if w := box.logged("write "); len(w) != 1 || w[0] != "write "+tmpDropInPath {
 		t.Fatalf("re-install wrote %v, want only the drop-in", w)
 	}
-	if len(box.logged("exec runuser")) != 1 {
+	if len(box.logged("exec runuser")) != 2 {
 		t.Fatal("re-install did not smoke-test the binary")
 	}
 	// Break-glass: with the binary already gone, remove still clears the

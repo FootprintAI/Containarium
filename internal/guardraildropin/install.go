@@ -20,7 +20,41 @@ const (
 	// without the subcommand prints its parent's help instead, and exits 0
 	// all the same, so the exit status alone proves nothing.
 	SmokeMarker = "guardrail hook <event>"
+
+	// SmokeEvent is the PreToolUse event the smoke test feeds the hook: a
+	// Read of /dev/null, which no rule touches and which needs no engine.
+	// The hook answers it with exit 0 (an empty answer, or a denial when
+	// the engine is not up yet: both are normal answers); exit 2 is an
+	// internal error, which an unknown flag is.
+	SmokeEvent = `{"hook_event_name":"PreToolUse","session_id":"containarium-smoke","cwd":"/","permission_mode":"default",` +
+		`"tool_name":"Read","tool_input":{"file_path":"/dev/null"}}`
+
+	// SmokeEngineWait replaces the hook's 3 s wait for an engine. At smoke
+	// time the built-in engine is not installed yet, so the rendered
+	// --engine address answers nothing; without this every install would
+	// wait out the full 3 s. The flag has been on the hook since it was
+	// first shipped.
+	SmokeEngineWait = "--engine-wait=100ms"
 )
+
+// smokeRunScript runs one hook command as the box user with the clean
+// environment of the --help check, but with a throw-away HOME: the hook
+// creates its state directory (key, stamp) under HOME on every run, and the
+// --help check's HOME=/nonexistent makes that fail with exit 2. $1 is the
+// event, the rest is the command. stderr is folded into stdout, because the
+// runner returns stdout only and "unknown flag" is on stderr. The directory
+// is removed again, so a smoke run leaves nothing in the box.
+const smokeRunScript = `d=$(mktemp -d) || exit 97
+ev=$1; shift
+printf '%s' "$ev" | env -i HOME="$d" PATH=/usr/bin:/bin "$@" 2>&1
+rc=$?
+rm -rf -- "$d"
+exit $rc`
+
+// SmokeArgs is the rendered PreToolUse command line, plus SmokeEngineWait.
+func SmokeArgs(engineAddr string, wrapFailedCommands bool) []string {
+	return append(HookArgs("PreToolUse", engineAddr, wrapFailedCommands), SmokeEngineWait)
+}
 
 // errNotRunnable is a hook binary that did not pass the smoke test in the
 // box. No drop-in is left behind in that case.
@@ -78,10 +112,15 @@ func (c *checker) current() (installed, error) {
 	return cur, nil
 }
 
-// smoke runs the hook binary at path once, as the box user with a clean
-// environment, and reports whether it carries the hook subcommand. It
-// proves the file executes in this box (architecture, libc) for the user
-// who will run it.
+// smoke runs the hook binary at path as the box user with a clean
+// environment, twice. `guardrail hook --help` proves the file executes in
+// this box (architecture, libc) and carries the hook subcommand. Then the
+// drop-in's own PreToolUse command line runs with SmokeEvent on stdin, to
+// prove the binary accepts every argument the drop-in will pass it: a
+// pinned copy is not refreshed by a daemon upgrade, and one that rejects a
+// flag exits 2, which with onFailure "block" blocks every tool call
+// (#3856). The binary's version is not compared; what the drop-in asks for
+// is what is checked, so it keeps working when a flag is added.
 func (c *checker) smoke(container, user, path string) error {
 	out, code, err := c.run.run(container, "runuser", "-u", user, "--",
 		"env", "-i", "HOME=/nonexistent", "PATH=/usr/bin:/bin", path, "guardrail", "hook", "--help")
@@ -90,6 +129,21 @@ func (c *checker) smoke(container, user, path string) error {
 	}
 	if code != 0 || !strings.Contains(out, SmokeMarker) {
 		return fmt.Errorf("%w (exit %d running `guardrail hook --help` as the box user)", errNotRunnable, code)
+	}
+
+	args := SmokeArgs(c.opts.EngineAddr, c.opts.WrapFailedCommands)
+	argv := append([]string{"runuser", "-u", user, "--", "sh", "-c", smokeRunScript, "sh", SmokeEvent, path}, args...)
+	out, code, err = c.run.run(container, argv...)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		out = strings.TrimSpace(out)
+		if len(out) > 300 {
+			out = out[:300] + "..."
+		}
+		return fmt.Errorf("%w (exit %d running `%s` as the box user: %s); the pinned hook binary does not accept the arguments the drop-in passes it, so refresh the copy at --guardrail-hook-binary",
+			errNotRunnable, code, strings.Join(args, " "), strconv.Quote(out))
 	}
 	return nil
 }
