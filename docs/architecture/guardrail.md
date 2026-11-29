@@ -214,7 +214,9 @@ who owns the machine.
   (Claude Code 2.1.332: `updatedToolOutput` is ignored there, and a block
   adds its reason beside the result). The `Bash` wrapper above turns a
   failure into a normal result, so it is redacted, but only where it is
-  applied. Still uncovered:
+  applied, and it is **off unless `--wrap-failed-commands` is passed**: by
+  default a failed command's output reaches the model unredacted. Still
+  uncovered:
   - every session, outside `bypassPermissions`, whose rules are narrower
     than all of Bash or are given only with `--allowedTools`; every session
     with a `Bash` ask rule in a settings file; and every session in `plan`
