@@ -371,9 +371,9 @@ type denyRunUser struct{ *fakeBox }
 
 func (d denyRunUser) ExecWithExitCode(container string, c []string) (string, string, int, error) {
 	out, errOut, code, err := d.fakeBox.ExecWithExitCode(container, c)
-	d.fakeBox.mu.Lock()
-	d.fakeBox.runUserInGroup = false
-	d.fakeBox.mu.Unlock()
+	d.mu.Lock()
+	d.runUserInGroup = false
+	d.mu.Unlock()
 	return out, errOut, code, err
 }
 
