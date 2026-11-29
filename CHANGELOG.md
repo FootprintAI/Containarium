@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.142.2] - 2026-11-29
+
+
+### Added
+
+- **A backend can be cordoned: healthy and reachable, but out of unpinned placement rotation** (#3508). `POST` and `DELETE /sentinel/backends/cordon` (sentinel admin secret) set and clear a flag on the sentinel's backend record; `/sentinel/peers` carries it to signed daemons, and the pool pickers skip a cordoned peer, so an unpinned create can no longer land on a host that was handed back and is waiting for a wipe. `healthy` is unchanged by a cordon, a pinned create is still accepted, and the cordon survives a sentinel restart. Only tunnel backends can be cordoned. The cordon takes effect only when both the sentinel and the daemons run this release: an older daemon ignores the flag, and a daemon whose sentinel does not report cordons keeps the last cordon it learned instead of clearing it. `ListBackends` and the `backends` command do not show it yet.
+- **A daemon option turns the failed-command wrapper on in the managed guardrail drop-in** (#3851, follow-up to #3840). `--guardrail-hook-wrap-failed-commands` (off by default) adds `--wrap-failed-commands` to the `PreToolUse` hook's `args` in every box's drop-in. Switching it either way changes the drop-in, so coverage reads boxes installed under the other setting as "from an earlier daemon configuration" and repairs them. The wrapper still applies only where Claude Code will run the wrapped command, and the drop-in grants no `Bash` allow: the agents must run under `bypassPermissions`, or a settings file the hook reads (managed, the box user's or the project's; only managed when it sets `allowManagedPermissionRulesOnly`) must allow all of `Bash`, and a settings file with a `Bash` ask rule, or one the hook cannot parse, stops the wrapper in every mode, even a file ignored under `allowManagedPermissionRulesOnly` (see `docs/architecture/guardrail.md`, "Managed hook drop-in").
+
+### Changed
+
+- **The guardrail hook no longer wraps `Bash` commands unless asked** (#3765, #3840). v0.142.0 turned the `EXIT`-trap wrapper on by default; it is now opt-in, so `containarium guardrail hook PreToolUse` leaves every `Bash` command as it is unless it is run with `--wrap-failed-commands` (or `=true`). The wrapper is unchanged where it is enabled: it still applies only in `bypassPermissions`, or in `default`, `acceptEdits` or `dontAsk` mode when the settings allow all of `Bash`, and a failed command's output reaches the model unredacted wherever it is not applied. To keep the v0.142.0 behavior, add the flag to the hook command in the Claude Code settings. A box that gets its hooks from the managed drop-in opts in with the daemon option `--guardrail-hook-wrap-failed-commands` (#3851).
+
 ## [0.142.1] - 2026-11-29
 
 
