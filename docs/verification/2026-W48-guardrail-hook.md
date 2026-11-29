@@ -85,7 +85,7 @@ not inferred.
 one takes the redacted path, where Claude Code's settings allow all of Bash or
 the session runs in `bypassPermissions`. **The wrapper is opt-in
 (`--wrap-failed-commands`, off by default since #3850).** Re-run with this
-harness, those settings and the flag, the same call came back
+harness, those settings and the wrapper on, the same call came back
 `is_error: false` as markers plus `[exit status 1]`. The committed harness
 does not pass the flag, so at the current head it reproduces the leak above.
 To see the redacted result, change three things: add `"--wrap-failed-commands"`
