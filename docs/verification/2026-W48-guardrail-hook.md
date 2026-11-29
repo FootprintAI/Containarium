@@ -81,12 +81,21 @@ This is the first and only place either value appears in any request body
 outcome as the defect #3765 exists for; it is now observed on a live agent,
 not inferred.
 
-**Follow-up (#3840):** the hook now wraps a `Bash` command so a failed one
-takes the redacted path, where Claude Code's settings allow all of Bash or
-the session runs in `bypassPermissions`. Re-run with this harness and those
-settings, the same call came back `is_error: false` as markers plus
-`[exit status 1]`. Under narrower rules the wrapper is not applied and this
-step still fails; see "What the hooks do not cover" in
+**Follow-up (#3840, #3850):** the hook can wrap a `Bash` command so a failed
+one takes the redacted path, where Claude Code's settings allow all of Bash or
+the session runs in `bypassPermissions`. **The wrapper is opt-in
+(`--wrap-failed-commands`, off by default since #3850).** Re-run with this
+harness, those settings and the wrapper on, the same call came back
+`is_error: false` as markers plus `[exit status 1]`. The committed harness
+does not pass the flag, so at the current head it reproduces the leak above.
+To see the redacted result, change three things: add `"--wrap-failed-commands"`
+as a new element of the `PreToolUse` hook's `args` array in `settings.json`
+(the hooks are in exec form, so it is not text appended to `command`); add
+`"permissions": {"allow": ["Bash"]}` to the same file, because the
+`--allowedTools` in `run.sh` is invisible to a hook and the wrapper is then not
+applied; and use a client from v0.142.0 or later, since the v0.141.3 asset that
+`run.sh` installs has no such flag. Under narrower rules the wrapper is not
+applied even with the flag and this step still fails; see "What the hooks do not cover" in
 `docs/architecture/guardrail.md`.
 
 ### 4. A number is left a number

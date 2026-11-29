@@ -142,15 +142,18 @@ func TestGuardrailHook_PreToolUseDeniesWhenTheEngineIsStopped(t *testing.T) {
 	}
 }
 
-// #3765: --wrap-failed-commands is on by default and, where the settings allow
-// all of Bash, rewrites a Bash command with the EXIT-trap prefix; =false
-// leaves the call untouched.
+// #3765, #3840: --wrap-failed-commands is off by default, so the call passes
+// untouched; with =true and settings that allow all of Bash it rewrites a Bash
+// command with the EXIT-trap prefix.
 func TestGuardrailHook_WrapFailedCommandsFlag(t *testing.T) {
 	cfg := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(cfg, "settings.json"), []byte(`{"permissions":{"allow":["Bash"]}}`), 0o600))
 	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
 	in := `{"session_id":"s","hook_event_name":"PreToolUse","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"false"}}`
-	stdout, stderr, code := runHook(t, in, "PreToolUse")
+	if stdout, _, code := runHook(t, in, "PreToolUse"); code != 0 || stdout != "" {
+		t.Fatalf("by default the call passes untouched: exit %d stdout %q", code, stdout)
+	}
+	stdout, stderr, code := runHook(t, in, "PreToolUse", "--wrap-failed-commands=true")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
@@ -165,10 +168,10 @@ func TestGuardrailHook_WrapFailedCommandsFlag(t *testing.T) {
 		t.Fatalf("stdout is not one JSON object: %q: %v", stdout, err)
 	}
 	if cmd := out.HookSpecificOutput.UpdatedInput.Command; !strings.HasPrefix(cmd, "trap ") || !strings.HasSuffix(cmd, "\nfalse") {
-		t.Fatalf("by default the command must be wrapped, got %q", cmd)
+		t.Fatalf("with --wrap-failed-commands=true the command must be wrapped, got %q", cmd)
 	}
 	if stdout, _, code := runHook(t, in, "PreToolUse", "--wrap-failed-commands=false"); code != 0 || stdout != "" {
-		t.Errorf("with the wrapper off the call passes untouched: exit %d stdout %q", code, stdout)
+		t.Errorf("with the wrapper explicitly off the call passes untouched: exit %d stdout %q", code, stdout)
 	}
 }
 
