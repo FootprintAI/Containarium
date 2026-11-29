@@ -101,7 +101,7 @@ func TestBuiltinEngineInstallOrderAndRemoval(t *testing.T) {
 		}
 	}
 	want := []string{
-		"write " + tmpBinaryPath, "exec --help", "mv " + HookBinaryPath,
+		"write " + tmpBinaryPath, "exec --help", "exec " + SmokeEngineWait, "mv " + HookBinaryPath,
 		"accounts " + EngineGroup + " " + EngineUser + " " + testUser + " " + toolaccess.RunUser,
 		"write " + tmpUnitPath, "mv " + EngineUnitPath,
 		"systemctl daemon-reload", "systemctl enable", "systemctl restart",

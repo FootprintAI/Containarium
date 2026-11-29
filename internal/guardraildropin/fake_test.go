@@ -23,6 +23,12 @@ const operatorUnit = "containarium-engine.service"
 
 var operatorEngine = Options{EngineUnit: operatorUnit}
 
+// smokeRun is one run of the drop-in's PreToolUse command line.
+type smokeRun struct {
+	event, bin string
+	args       []string
+}
+
 // fakeBox is an in-memory box: a file map plus answers for the commands the
 // package runs as root. It models just enough of a filesystem (file type,
 // owner, mode, the three directories) to drive the checks. No real host.
@@ -37,6 +43,11 @@ type fakeBox struct {
 	engineActive bool
 	socketDenied bool // the box user cannot reach the engine socket
 	smokeBroken  bool // the hook binary does not run in this box
+	// hookRejects: flags the hook binary does not know (a pinned copy older
+	// than the daemon). hookExit is its exit status for an accepted run.
+	hookRejects []string
+	hookExit    int
+	smokeRuns   []smokeRun
 	// The built-in reference engine: whether its unit is running, whether
 	// the box user is in the socket's group, and whether a start fails.
 	refRunning       bool
@@ -210,6 +221,25 @@ func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 			return "", "", 1, nil
 		}
 		return "", "", 0, nil
+	}
+	// sh -c smokeRunScript sh <event> <binary> args...: the drop-in's own
+	// PreToolUse command line (#3856).
+	if c[0] == "sh" && len(c) > 6 && c[2] == smokeRunScript {
+		run := smokeRun{event: c[4], bin: c[5], args: append([]string(nil), c[6:]...)}
+		f.smokeRuns = append(f.smokeRuns, run)
+		if _, ok := f.files[run.bin]; !ok || f.smokeBroken {
+			return "", "", 126, nil
+		}
+		// A binary that predates a flag fails the way the real one does:
+		// exit 2 and the flag error, which the script folds into stdout.
+		for _, a := range run.args {
+			for _, bad := range f.hookRejects {
+				if strings.HasPrefix(a, bad) {
+					return "containarium guardrail hook: unknown flag: " + bad + "\n", "", 2, nil
+				}
+			}
+		}
+		return "", "", f.hookExit, nil
 	}
 	// env -i VAR=... <binary> args...
 	i := 2

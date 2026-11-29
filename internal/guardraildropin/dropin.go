@@ -87,6 +87,20 @@ type hookCommand struct {
 	OnFailure string `json:"onFailure"`
 }
 
+// HookArgs is the argument list of one hook entry: the single place that
+// decides what the drop-in asks the pinned binary to run, so the install's
+// smoke test (#3856) runs exactly what Render writes.
+func HookArgs(event, engineAddr string, wrapFailedCommands bool) []string {
+	args := []string{"guardrail", "hook", event}
+	if engineAddr != "" {
+		args = append(args, "--engine", engineAddr)
+	}
+	if wrapFailedCommands && event == "PreToolUse" {
+		args = append(args, "--wrap-failed-commands")
+	}
+	return args
+}
+
 // Render returns the drop-in's bytes. Deterministic, so the coverage check
 // can compare a box's file against it byte for byte. engineAddr is passed
 // to every hook as --engine; empty leaves it out, and the hook then scans
@@ -105,13 +119,7 @@ func Render(timeout time.Duration, engineAddr string, wrapFailedCommands bool) (
 		Hooks: map[string][]hookGroup{},
 	}
 	for _, ev := range HookEvents {
-		args := []string{"guardrail", "hook", ev}
-		if engineAddr != "" {
-			args = append(args, "--engine", engineAddr)
-		}
-		if wrapFailedCommands && ev == "PreToolUse" {
-			args = append(args, "--wrap-failed-commands")
-		}
+		args := HookArgs(ev, engineAddr, wrapFailedCommands)
 		s.Hooks[ev] = []hookGroup{{Hooks: []hookCommand{{
 			Type:      "command",
 			Command:   HookBinaryPath,
