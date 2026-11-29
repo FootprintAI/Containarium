@@ -373,14 +373,18 @@ a running box and again at every start while the switch is on:
      failed-command wrapper described in the `PreToolUse` row above, with
      that row's gate: the wrapper applies only where Claude Code will run
      the wrapped command. **The drop-in grants no `Bash` allow**, so the
-     option alone wraps nothing in a session whose rules are narrower than
-     all of Bash. For a box to be covered, an operator must set one of:
+     option alone wraps nothing, outside `bypassPermissions`, in a session
+     whose rules are narrower than all of Bash. For a box to be covered,
+     an operator must set one of:
      `bypassPermissions` as the agent's permission mode; or, under
      `default`, `acceptEdits` or `dontAsk`, an allow of `Bash` or
-     `Bash(*)` in managed settings (another managed file, or the
-     box user's own settings), with no `Bash` ask rule in any settings
-     file. Sessions in `plan` or `auto` mode, and sessions given rules only
-     through `--allowedTools` or `--settings`, are never wrapped. Changing
+     `Bash(*)` in the managed settings (another managed file), the box
+     user's settings or the project's settings (only the managed settings
+     count when they set `allowManagedPermissionRulesOnly`). In every case
+     no settings file may have a `Bash` ask rule or fail to parse: that
+     stops the wrapper in `bypassPermissions` too. Sessions in `plan` or
+     `auto` mode are never wrapped, and outside `bypassPermissions` neither
+     are sessions given rules only through `--allowedTools` or `--settings`. Changing
      the option changes the drop-in's bytes: the coverage check reads a box
      installed under the other setting as "from an earlier daemon
      configuration" and repairs it, in both directions;
