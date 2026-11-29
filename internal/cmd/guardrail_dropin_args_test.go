@@ -19,7 +19,7 @@ import (
 // The `guardrail hook` subcommand is #3761's. Until it is in the tree this
 // test skips, loudly; it must pass, not skip, before the drop-in ships.
 func TestGuardrailDropInHookArgsResolveInTheCommandTree(t *testing.T) {
-	raw, err := guardraildropin.Render(guardraildropin.DefaultHookTimeout, guardraildropin.DefaultEngineAddr)
+	raw, err := guardraildropin.Render(guardraildropin.DefaultHookTimeout, guardraildropin.DefaultEngineAddr, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,5 +63,44 @@ func TestGuardrailDropInHookArgsResolveInTheCommandTree(t *testing.T) {
 		if err := hook.ValidateArgs(hook.Flags().Args()); err != nil {
 			t.Fatalf("%s: %v", event, err)
 		}
+	}
+}
+
+// #3851: the PreToolUse args the drop-in renders with the wrap option on
+// must parse in the real command tree and turn the hook's wrapper flag on;
+// a flag the hook does not know would block every tool in the box.
+func TestGuardrailDropInWrapArgResolvesInTheCommandTree(t *testing.T) {
+	raw, err := guardraildropin.Render(guardraildropin.DefaultHookTimeout, guardraildropin.DefaultEngineAddr, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dropIn struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Args []string `json:"args"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(raw, &dropIn); err != nil {
+		t.Fatal(err)
+	}
+	args := dropIn.Hooks["PreToolUse"][0].Hooks[0].Args
+	hook, rest, err := rootCmd.Find(args)
+	if err != nil || !strings.HasSuffix(hook.CommandPath(), " guardrail hook") {
+		t.Fatalf("args %v do not resolve to `guardrail hook`: %v", args, err)
+	}
+	wrap := hook.Flags().Lookup("wrap-failed-commands")
+	if wrap == nil {
+		t.Fatal("`guardrail hook` has no --wrap-failed-commands flag")
+	}
+	t.Cleanup(func() { _ = wrap.Value.Set(wrap.DefValue) })
+	if err := hook.ParseFlags(rest); err != nil {
+		t.Fatalf("args %v do not parse: %v", args, err)
+	}
+	if wrap.Value.String() != "true" {
+		t.Fatalf("--wrap-failed-commands = %q after parsing %v, want true", wrap.Value.String(), args)
+	}
+	if got := hook.Flags().Args(); len(got) != 1 || got[0] != "PreToolUse" {
+		t.Fatalf("positional args = %v", got)
 	}
 }

@@ -74,3 +74,25 @@ func TestPoolHeadroomFloorFlag(t *testing.T) {
 		}
 	}
 }
+
+// #3851: --guardrail-hook-wrap-failed-commands is off by default and fills
+// the Options field that the drop-in renderer reads (the daemon hands
+// daemonGuardrailHook to the server whole, which hands it to the manager).
+func TestGuardrailHookWrapFailedCommandsFlag(t *testing.T) {
+	f := daemonCmd.Flags().Lookup("guardrail-hook-wrap-failed-commands")
+	if f == nil {
+		t.Fatal("flag --guardrail-hook-wrap-failed-commands is not registered")
+	}
+	if f.DefValue != "false" || daemonGuardrailHook.WrapFailedCommands {
+		t.Fatalf("default = %q, field = %v; the wrapper must be off by default", f.DefValue, daemonGuardrailHook.WrapFailedCommands)
+	}
+	t.Cleanup(func() { daemonGuardrailHook.WrapFailedCommands = false })
+	fs := pflag.NewFlagSet("t", pflag.ContinueOnError)
+	fs.AddFlag(f)
+	if err := fs.Parse([]string{"--guardrail-hook-wrap-failed-commands"}); err != nil {
+		t.Fatal(err)
+	}
+	if !daemonGuardrailHook.WrapFailedCommands {
+		t.Fatal("the flag did not reach daemonGuardrailHook.WrapFailedCommands")
+	}
+}

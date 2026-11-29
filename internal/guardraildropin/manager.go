@@ -58,6 +58,11 @@ type Options struct {
 	// the file must be a statically linked Linux binary: a box has its own
 	// libc, which need not be the host's.
 	HookBinary string
+	// WrapFailedCommands adds --wrap-failed-commands to the PreToolUse
+	// hook's args in the drop-in (#3851). Off by default, like the flag.
+	// Changing it changes the rendered drop-in, so boxes installed under
+	// the other setting read as stale and are repaired.
+	WrapFailedCommands bool
 }
 
 // EngineNone as Options.EngineUnit or Options.EngineAddr means "no engine

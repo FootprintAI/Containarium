@@ -338,3 +338,51 @@ func TestCheckDoesNotWaitForAHungExec(t *testing.T) {
 		t.Fatal("the check is still waiting on a hung exec")
 	}
 }
+
+// #3851: switching the wrap option, either way, makes a box that was
+// installed under the other setting read as stale (an earlier daemon
+// configuration, not tampering) and due for repair; repairing it brings it
+// back to covered.
+func TestCheckWrapOptionChangeIsStaleBothDirections(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after bool
+	}{
+		{"turned on", false, true},
+		{"turned off again", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			box := newFakeBox()
+			opts := func(wrap bool) Options {
+				o := operatorEngine
+				o.WrapFailedCommands = wrap
+				return o.withDefaults()
+			}
+			old, err := newChecker(box, opts(tc.before), bytesBinary(testBinary))
+			if err != nil {
+				t.Fatal(err)
+			}
+			old.clock = func() time.Time { return testNow }
+			if err := old.install(testBox, testUser); err != nil {
+				t.Fatal(err)
+			}
+			recorded := mustCurrent(t, old)
+
+			c, err := newChecker(box, opts(tc.after), bytesBinary(testBinary))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.clock = func() time.Time { return testNow }
+			got := c.check(testBox, testUser, recorded)
+			if !got.stale || !got.repair || !strings.Contains(got.Detail, "earlier daemon configuration") {
+				t.Fatalf("after the option changed: %+v", got)
+			}
+			if err := c.install(testBox, testUser); err != nil {
+				t.Fatal(err)
+			}
+			if got := c.check(testBox, testUser, mustCurrent(t, c)); got.stale || got.repair {
+				t.Fatalf("after repair: %+v", got)
+			}
+		})
+	}
+}
