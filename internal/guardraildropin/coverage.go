@@ -296,8 +296,9 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		return res
 	}
 
-	// 4. The engine service, then its socket as the box user: the hook
-	// runs as that user, so a running engine whose socket the user cannot
+	// 4. The engine service, then its socket as the box user and, when the
+	// box has one, the agent's run user (#3847): the hook runs as each of
+	// them, so a running engine whose socket one of them cannot
 	// open is the same outcome, no scan. A fresh process is tested; a
 	// session started before the user joined the socket's group keeps its
 	// old groups until it is restarted. The built-in engine is the
@@ -315,13 +316,13 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		}
 	}
 	if c.socket != "" {
-		_, code, err := c.run.run(container, c.socketTest(user)...)
+		denied, err := c.socketDenied(container, user)
 		if err != nil {
 			return unknown(err)
 		}
-		if code != 0 {
+		if denied != "" {
 			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING
-			res.Detail = "the engine socket " + c.socket + " is missing or the box user may not open it (is the user in the socket's group?)"
+			res.Detail = "the engine socket " + c.socket + " is missing or " + denied + " may not open it (is the user in the socket's group?)"
 			res.repair = c.builtin
 			return res
 		}

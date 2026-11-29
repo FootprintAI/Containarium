@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/testsupport/incusenv"
+	"github.com/footprintai/containarium/internal/toolaccess"
 	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
@@ -192,6 +193,9 @@ func TestIntegrationIncus_GuardrailBuiltinEngineService(t *testing.T) {
 		time.Sleep(2 * time.Second)
 	}
 	sh("useradd -m " + user)
+	// The agent's run user, made before the engine is installed (#3847):
+	// the install has to put it in the socket's group too.
+	sh("useradd -m " + toolaccess.RunUser)
 
 	m, err := newManager(client, client, Options{}, buildStaticClient(t))
 	if err != nil {
@@ -220,6 +224,12 @@ func TestIntegrationIncus_GuardrailBuiltinEngineService(t *testing.T) {
 	}
 	if out := sh("id -nG " + user); !strings.Contains(" "+out+" ", " "+EngineGroup+" ") {
 		t.Fatalf("the box user's groups: %s", out)
+	}
+	if out := sh("id -nG " + toolaccess.RunUser); !strings.Contains(" "+out+" ", " "+EngineGroup+" ") {
+		t.Fatalf("the run user's groups: %s", out)
+	}
+	if _, code := try("runuser -u " + toolaccess.RunUser + " -- test -r " + ReferenceEngineSocket + " -a -w " + ReferenceEngineSocket); code != 0 {
+		t.Fatal("the run user cannot open the socket")
 	}
 	if _, code := try("runuser -u nobody -- test -r " + ReferenceEngineSocket); code == 0 {
 		t.Fatal("a user outside the group can open the socket")

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/footprintai/containarium/internal/toolaccess"
 	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
@@ -41,13 +42,17 @@ type fakeBox struct {
 	refRunning       bool
 	inGroup          bool
 	engineStartFails bool
-	ps               string
-	stamps           map[string]string // pid -> stamp mtime (epoch seconds)
-	claudeStat       string            // "" = no client installed
-	version          string
-	versionCalls     int
-	execErr          error
-	exitCode         int // when non-zero, every command exits with it
+	// The agent's run user (toolaccess.RunUser): whether it exists in the
+	// box, and whether it is in the socket's group (#3847).
+	runUser        bool
+	runUserInGroup bool
+	ps             string
+	stamps         map[string]string // pid -> stamp mtime (epoch seconds)
+	claudeStat     string            // "" = no client installed
+	version        string
+	versionCalls   int
+	execErr        error
+	exitCode       int // when non-zero, every command exits with it
 	// hang blocks the managed-file listing for a container until closed;
 	// entered is closed when the first such call arrives.
 	hang    map[string]chan struct{}
@@ -151,7 +156,12 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 		}
 		return "", "", 0, nil
 	case "runuser":
-		return f.asUser(c[4:])
+		return f.asUser(c[2], c[4:])
+	case "getent":
+		if c[1] == "passwd" && c[2] == toolaccess.RunUser && f.runUser {
+			return toolaccess.RunUser + ":x:1002:1002::/home/" + toolaccess.RunUser + ":/bin/bash\n", "", 0, nil
+		}
+		return "", "", 2, nil
 	case "ps":
 		return f.ps, "", 0, nil
 	case "mv":
@@ -185,10 +195,15 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 	return "", "unexpected command " + c[0], 127, nil
 }
 
-// asUser answers a command run as the box user: c is what follows "--".
-func (f *fakeBox) asUser(c []string) (string, string, int, error) {
+// asUser answers a command run as user: c is what follows "--".
+func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 	if c[0] == "test" {
-		if c[2] == ReferenceEngineSocket && (!f.refRunning || !f.inGroup) {
+		f.log = append(f.log, "socket-test "+user)
+		inGroup := f.inGroup
+		if user == toolaccess.RunUser {
+			inGroup = f.runUser && f.runUserInGroup
+		}
+		if c[2] == ReferenceEngineSocket && (!f.refRunning || !inGroup) {
 			return "", "", 1, nil
 		}
 		if f.socketDenied {
@@ -243,6 +258,9 @@ func (f *fakeBox) script(script string, args []string) (string, string, int, err
 	case engineAccountsScript:
 		f.log = append(f.log, "accounts "+strings.Join(args, " "))
 		f.inGroup = true
+		if len(args) > 3 && args[3] == toolaccess.RunUser && f.runUser {
+			f.runUserInGroup = true
+		}
 		return "", "", 0, nil
 	case removeEngineScript:
 		f.log = append(f.log, "remove-engine")
