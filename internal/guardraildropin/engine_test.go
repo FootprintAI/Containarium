@@ -2,10 +2,13 @@ package guardraildropin
 
 import (
 	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/footprintai/containarium/internal/toolaccess"
 	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
@@ -99,7 +102,7 @@ func TestBuiltinEngineInstallOrderAndRemoval(t *testing.T) {
 	}
 	want := []string{
 		"write " + tmpBinaryPath, "exec --help", "mv " + HookBinaryPath,
-		"accounts " + EngineGroup + " " + EngineUser + " " + testUser,
+		"accounts " + EngineGroup + " " + EngineUser + " " + testUser + " " + toolaccess.RunUser,
 		"write " + tmpUnitPath, "mv " + EngineUnitPath,
 		"systemctl daemon-reload", "systemctl enable", "systemctl restart",
 		"exec " + ReferenceEngineSocket,
@@ -312,5 +315,118 @@ func TestEnableWithBuiltinEngine(t *testing.T) {
 	}
 	if box.fileCount() != 0 || box.refRunning {
 		t.Fatalf("after disable: files %v, engine running %v", box.files, box.refRunning)
+	}
+}
+
+// Agent runs execute as the run user, not the box user, so the run user has
+// to reach the socket too (#3847). With a run user in the box, the install
+// puts it in the group and tests the socket as it; the coverage check
+// tests it too, so a box installed before the fix is repaired.
+func TestBuiltinEngineGrantsTheRunUser(t *testing.T) {
+	c, box := newBuiltinChecker(t)
+	box.runUser = true
+	if err := c.install(testBox, testUser); err != nil {
+		t.Fatal(err)
+	}
+	if !box.runUserInGroup {
+		t.Fatalf("the run user %s is not in %s after install", toolaccess.RunUser, EngineGroup)
+	}
+	if got := strings.Join(box.logged("socket-test "), ", "); got != "socket-test "+testUser+", socket-test "+toolaccess.RunUser {
+		t.Fatalf("install tested the socket as %q, want the box user and the run user", got)
+	}
+	cur := mustCurrent(t, c)
+	if got := c.check(testBox, testUser, cur); got.Coverage != covered {
+		t.Fatalf("after install: %+v", got)
+	}
+
+	// A run user that lost (or never had) the group is not covered, and
+	// the daemon puts it back.
+	box.runUserInGroup = false
+	got := c.check(testBox, testUser, cur)
+	if got.Coverage != engineDown || !got.repair || !strings.Contains(got.Detail, toolaccess.RunUser) {
+		t.Fatalf("run user outside the group: %+v", got)
+	}
+}
+
+// The install fails, and leaves no drop-in, when the run user cannot open
+// the socket even though the box user can: the hook it runs would block
+// every prompt.
+func TestBuiltinEngineRunUserSocketDeniedLeavesNoDropIn(t *testing.T) {
+	c, box := newBuiltinChecker(t)
+	box.runUser = true
+	box.files[DropInPath] = []byte("an earlier drop-in")
+	// An accounts step that does not reach the run user.
+	c.run.box = denyRunUser{box}
+	err := c.install(testBox, testUser)
+	if !errors.Is(err, errEngineNotReady) || !strings.Contains(err.Error(), toolaccess.RunUser) {
+		t.Fatalf("err = %v, want errEngineNotReady naming %s", err, toolaccess.RunUser)
+	}
+	if box.has(DropInPath) || box.has(tmpDropInPath) {
+		t.Fatal("a drop-in is in place that the run user's hook cannot use")
+	}
+}
+
+// denyRunUser is a box whose accounts step never adds the run user.
+type denyRunUser struct{ *fakeBox }
+
+func (d denyRunUser) ExecWithExitCode(container string, c []string) (string, string, int, error) {
+	out, errOut, code, err := d.fakeBox.ExecWithExitCode(container, c)
+	d.mu.Lock()
+	d.runUserInGroup = false
+	d.mu.Unlock()
+	return out, errOut, code, err
+}
+
+// A box with no run user keeps today's path: only the box user is tested,
+// and the install is covered.
+func TestBuiltinEngineWithoutRunUser(t *testing.T) {
+	c, box := newBuiltinChecker(t)
+	if err := c.install(testBox, testUser); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(box.logged("socket-test "), ", "); got != "socket-test "+testUser {
+		t.Fatalf("socket tested as %q, want only the box user", got)
+	}
+	if got := c.check(testBox, testUser, mustCurrent(t, c)); got.Coverage != covered {
+		t.Fatalf("after install: %+v", got)
+	}
+}
+
+// The accounts script itself, run by a real shell with the account tools
+// stubbed: the run user ($4) joins the group when it exists, a missing run
+// user is skipped without failing, and a member is left alone.
+func TestEngineAccountsScriptRunUser(t *testing.T) {
+	stubs := `getent() { case "$1" in group) return 0;; passwd) case " $PASSWD " in *" $2 "*) return 0;; esac; return 2;; esac; }
+id() { [ "$2" = -- ] && u=$3 || u=$2; case " $MEMBERS " in *" $u "*) echo "$u ` + EngineGroup + `";; *) echo "$u";; esac; }
+usermod() { echo "usermod $*"; }
+groupadd() { echo "groupadd $*"; }
+useradd() { echo "useradd $*"; }
+`
+	for _, tc := range []struct {
+		name, passwd, members string
+		want                  []string
+	}{
+		{"run user outside the group", "alice " + EngineUser + " " + toolaccess.RunUser, "alice",
+			[]string{"usermod -aG " + EngineGroup + " -- " + toolaccess.RunUser}},
+		{"no run user", "alice " + EngineUser, "alice", nil},
+		{"both already members", "alice " + EngineUser + " " + toolaccess.RunUser, "alice " + toolaccess.RunUser, nil},
+		{"neither a member", "alice " + EngineUser + " " + toolaccess.RunUser, "",
+			[]string{"usermod -aG " + EngineGroup + " -- alice", "usermod -aG " + EngineGroup + " -- " + toolaccess.RunUser}},
+	} {
+		cmd := exec.Command("sh", "-c", stubs+engineAccountsScript, "sh", EngineGroup, EngineUser, "alice", toolaccess.RunUser)
+		cmd.Env = append(os.Environ(), "PASSWD="+tc.passwd, "MEMBERS="+tc.members)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", tc.name, err, out)
+		}
+		var got []string
+		for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			if l != "" {
+				got = append(got, l)
+			}
+		}
+		if strings.Join(got, "; ") != strings.Join(tc.want, "; ") {
+			t.Errorf("%s: ran %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
