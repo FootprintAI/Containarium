@@ -292,6 +292,12 @@ What it does and does not do:
   (`/etc/containarium/backend-cordons.json`, `0600`) and re-applied when a
   sentinel restarts, so a restart does not reopen the window. It is applied to a
   backend when its tunnel registers.
+- Only tunnel backends can be cordoned (`/sentinel/peers` lists those alone); a
+  cordon on another backend type is refused with `400`.
+- A signed `/sentinel/peers` response carries `cordon_supported`. A daemon that
+  receives a response without it (a sentinel that predates the cordon, a rolled
+  back one, or an unsigned reply) keeps the last cordon it learned rather than
+  treating every peer as uncordoned, and logs when a cordon is lifted.
 - A static `--peers` entry on the primary is never rewritten by discovery, so it
   cannot be cordoned this way; remove the entry instead.
 - Not included yet: `ListBackends` and `containarium backends` do not show the

@@ -80,6 +80,21 @@ func TestBackendCordon_RefusedWithoutAdminSecret(t *testing.T) {
 	}
 }
 
+// /sentinel/peers lists tunnel backends only, so a cordon on any other backend
+// type could never reach a daemon. It is refused instead of reported as done.
+func TestBackendCordon_RefusesANonTunnelBackend(t *testing.T) {
+	m := newCordonManager(t)
+	m.backends.Add(&Backend{ID: "gcp-primary", Type: BackendGCP, Healthy: true})
+
+	rec := cordonCall(t, m, http.MethodPost, map[string]string{"backend_id": "gcp-primary"}, cordonAdminSecret)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400 for a backend that is not a tunnel backend (body %s)", rec.Code, rec.Body.String())
+	}
+	if on, _ := m.backends.CordonState("gcp-primary"); on {
+		t.Fatal("a refused cordon must not be remembered")
+	}
+}
+
 func TestBackendCordon_ValidatesTheRequest(t *testing.T) {
 	m := newCordonManager(t)
 	cases := []struct {
@@ -129,6 +144,30 @@ func TestPeersHandler_CarriesTheCordonToSignedCallersOnly(t *testing.T) {
 	}
 	if u := find(unsigned, "tunnel-host-a"); u.Cordoned || u.CordonReason != "" {
 		t.Errorf("an unsigned caller must not learn the cordon: %+v", u)
+	}
+}
+
+// A signed peers response says it reports cordons, so a daemon can tell "no
+// cordon" from "this sentinel cannot tell me". An unsigned response never does.
+func TestPeersHandler_AdvertisesCordonSupportToSignedCallersOnly(t *testing.T) {
+	m := newCordonManager(t)
+	daemonSecret := "peers-daemon-secret-0123456789-0123456789-abcdef"
+	for name, secret := range map[string]string{"signed": daemonSecret, "unsigned": ""} {
+		req := httptest.NewRequest("GET", "/sentinel/peers", nil)
+		if secret != "" {
+			auth.SignSentinelRequest(req, []byte(secret))
+		}
+		rec := httptest.NewRecorder()
+		m.PeersHandler()(rec, req)
+		var body struct {
+			CordonSupported bool `json:"cordon_supported"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if want := secret != ""; body.CordonSupported != want {
+			t.Errorf("%s: cordon_supported = %v, want %v", name, body.CordonSupported, want)
+		}
 	}
 }
 

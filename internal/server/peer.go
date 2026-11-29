@@ -679,7 +679,11 @@ func (p *PeerPool) discover() {
 	}
 
 	var result struct {
-		Peers []struct {
+		// CordonSupported is set by a sentinel that reports cordons (to signed
+		// callers). Without it a peer entry says nothing about cordons, so the
+		// daemon keeps what it last learned instead of failing open (#3508).
+		CordonSupported bool `json:"cordon_supported,omitempty"`
+		Peers           []struct {
 			ID        string `json:"id"`
 			ProxyPath string `json:"proxy_path"`
 			Pool      string `json:"pool,omitempty"`
@@ -722,7 +726,12 @@ func (p *PeerPool) discover() {
 			existing.Addr = peerAddr
 			existing.Pool = peer.Pool
 			existing.Healthy = peer.Healthy
-			existing.Cordoned, existing.CordonReason = peer.Cordoned, peer.CordonReason
+			if result.CordonSupported {
+				if existing.Cordoned && !peer.Cordoned {
+					log.Printf("[peers] peer %s is no longer cordoned", peer.ID)
+				}
+				existing.Cordoned, existing.CordonReason = peer.Cordoned, peer.CordonReason
+			}
 			if peer.Healthy {
 				existing.LastSeenAt = time.Now()
 			}

@@ -82,6 +82,13 @@ func (m *Manager) BackendCordonHandler() http.HandlerFunc {
 
 		cordoned := r.Method == http.MethodPost
 		if cordoned {
+			// /sentinel/peers lists tunnel backends only, so a cordon on any
+			// other type could never reach a daemon: refuse it rather than
+			// report a cordon that changes nothing.
+			if b := m.backends.Get(req.BackendID); b != nil && b.Type != BackendTunnel {
+				http.Error(w, `{"error":"only tunnel backends can be cordoned"}`, http.StatusBadRequest)
+				return
+			}
 			if !m.backends.Cordon(req.BackendID, strings.TrimSpace(req.Reason)) {
 				http.Error(w, `{"error":"backend not found"}`, http.StatusNotFound)
 				return

@@ -64,7 +64,9 @@ func TestDiscover_CordonFlipsBetweenTicks(t *testing.T) {
 			peer["cordoned"] = true
 			peer["cordon_reason"] = "wipe pending"
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{peer}})
+		// A sentinel that reports cordons says so, so "cordoned omitted" means
+		// "not cordoned" rather than "this sentinel cannot tell me".
+		_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{peer}, "cordon_supported": true})
 	}))
 	defer srv.Close()
 
@@ -91,5 +93,59 @@ func TestDiscover_CordonFlipsBetweenTicks(t *testing.T) {
 	p.discover()
 	if got := p.HealthyPeersInPool("p"); len(got) != 1 {
 		t.Fatalf("tick 3 (cleared): candidates = %v, want the peer back", ids(got))
+	}
+}
+
+// A poll whose response carries no cordon information (a sentinel that predates
+// the cordon, one that was rolled back, or a response not seen as signed) must
+// not un-cordon anything: the daemon keeps the last cordon it learned, instead
+// of failing open and placing onto a host that is waiting to be wiped.
+func TestDiscover_ResponseWithoutCordonSupportKeepsTheLastKnownCordon(t *testing.T) {
+	var supported atomic.Bool
+	supported.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer := map[string]any{"id": "tunnel-host", "proxy_path": "/peer/tunnel-host", "healthy": true, "pool": "p"}
+		body := map[string]any{"peers": []any{peer}}
+		if supported.Load() {
+			peer["cordoned"] = true
+			peer["cordon_reason"] = "wipe pending"
+			body["cordon_supported"] = true
+		} // else: an older sentinel, which says nothing about cordons
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer srv.Close()
+
+	p := NewPeerPool("local", srv.URL, nil, "p")
+	p.discover()
+	if got := p.HealthyPeersInPool("p"); len(got) != 0 {
+		t.Fatalf("cordoned peer is still a candidate: %v", ids(got))
+	}
+
+	supported.Store(false)
+	p.discover()
+	if got := p.HealthyPeersInPool("p"); len(got) != 0 {
+		t.Fatalf("a response with no cordon information un-cordoned the peer (fail open): %v", ids(got))
+	}
+	p.mu.RLock()
+	reason := p.peers["tunnel-host"].CordonReason
+	p.mu.RUnlock()
+	if reason != "wipe pending" {
+		t.Fatalf("the last-known reason was lost: %q", reason)
+	}
+}
+
+// A brand-new peer from a response with no cordon information starts uncordoned
+// (there is nothing earlier to keep).
+func TestDiscover_NewPeerWithoutCordonSupportStartsUncordoned(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{
+			map[string]any{"id": "tunnel-host", "proxy_path": "/peer/tunnel-host", "healthy": true, "pool": "p"},
+		}})
+	}))
+	defer srv.Close()
+	p := NewPeerPool("local", srv.URL, nil, "p")
+	p.discover()
+	if got := p.HealthyPeersInPool("p"); len(got) != 1 {
+		t.Fatalf("a new peer should be a candidate: %v", ids(got))
 	}
 }

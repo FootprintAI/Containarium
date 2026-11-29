@@ -752,9 +752,15 @@ func (m *Manager) PeersHandler() http.HandlerFunc {
 		// Marshal first so we can sign the exact bytes the daemon will
 		// see. Using a streaming Encoder here would race the signing
 		// header against the body write.
-		body, err := json.Marshal(map[string]interface{}{
+		resp := map[string]interface{}{
 			"peers": peers,
-		})
+		}
+		if signed {
+			// Tells the daemon this sentinel reports cordons, so a peer entry
+			// without "cordoned" means "not cordoned" and not "I cannot say".
+			resp["cordon_supported"] = true
+		}
+		body, err := json.Marshal(resp)
 		if err != nil {
 			http.Error(w, `{"error":"marshal"}`, http.StatusInternalServerError)
 			return
