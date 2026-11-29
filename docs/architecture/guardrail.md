@@ -378,13 +378,17 @@ a running box and again at every start while the switch is on:
      an operator must set one of:
      `bypassPermissions` as the agent's permission mode; or, under
      `default`, `acceptEdits` or `dontAsk`, an allow of `Bash` or
-     `Bash(*)` in the managed settings (another managed file), the box
-     user's settings or the project's settings (only the managed settings
-     count when they set `allowManagedPermissionRulesOnly`). In every case
-     no settings file may have a `Bash` ask rule or fail to parse: that
-     stops the wrapper in `bypassPermissions` too. Sessions in `plan` or
-     `auto` mode are never wrapped, and outside `bypassPermissions` neither
-     are sessions given rules only through `--allowedTools` or `--settings`. Changing
+     `Bash(*)` in the managed settings, the box user's settings or the
+     project's settings (when the managed settings set
+     `allowManagedPermissionRulesOnly`, only the managed settings count for
+     this allow). In every mode the wrapper stops if any settings file has a
+     `Bash` ask rule or cannot be parsed. That veto is not narrowed by
+     `allowManagedPermissionRulesOnly`: an ask rule in a file the session
+     itself ignores still counts, because that errs toward not wrapping.
+     Under `bypassPermissions` the `--allowedTools` and `--settings` flags
+     make no difference. Sessions in `plan` or `auto` mode are never
+     wrapped, and under the other modes a session given rules only through
+     those two flags is not wrapped either. Changing
      the option changes the drop-in's bytes: the coverage check reads a box
      installed under the other setting as "from an earlier daemon
      configuration" and repairs it, in both directions;
