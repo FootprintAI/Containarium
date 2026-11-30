@@ -136,7 +136,7 @@ jobs:
 
       - name: Upload Trivy SARIF results
         if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
         with:
           sarif_file: trivy-otel-sidecar-results.sarif
 
@@ -273,7 +273,7 @@ jobs:
 
       - name: Upload Trivy SARIF results
         if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
         with:
           sarif_file: trivy-sshpiper-release-results.sarif
 
@@ -410,7 +410,7 @@ jobs:
 
       - name: Upload Trivy SARIF results
         if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
         with:
           sarif_file: trivy-agent-box-release-results.sarif
 
@@ -558,7 +558,7 @@ jobs:
 
       - name: Upload Trivy SARIF results
         if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
         with:
           sarif_file: trivy-slides-agent-release-results.sarif
 
