@@ -45,6 +45,12 @@ type Command struct {
 	// segment (not only the first). Hard denies scan them: an assignment can
 	// carry a command (GIT_SSH_COMMAND) that a later git runs.
 	AssignWords []string
+	// RedirectRefused names the first output redirection whose target a level
+	// rule must not let through ("" when there is none): any `>`-style
+	// operator whose target is not /dev/null or a file descriptor (`2>&1`).
+	// Targets are not segments, so without this a rule for `cat` would also
+	// allow `cat f > /any/path` (#3867).
+	RedirectRefused string
 	// Log is every word of the line in order with operators as their own
 	// elements and each segment's leading assignments dropped: what an audit
 	// event records (after redaction).
@@ -59,9 +65,15 @@ func ParseCommand(s string) (Command, error) {
 		seg      []string
 		word     strings.Builder
 		inWord   bool
-		redirect bool // the next word is a redirection target
-		wordGlob bool // the current word holds an unquoted glob character
+		redirect bool   // the next word is a redirection target
+		wordGlob bool   // the current word holds an unquoted glob character
+		redirOp  string // the operator whose target is next
 	)
+	refuse := func(op, target string) {
+		if c.RedirectRefused == "" && outputRedirectRefused(op, target) {
+			c.RedirectRefused = strings.TrimSpace(op + " " + target)
+		}
+	}
 	flag := func(why string) {
 		if c.Unresolvable == "" {
 			c.Unresolvable = why
@@ -78,6 +90,7 @@ func ParseCommand(s string) (Command, error) {
 		wordGlob = false
 		if redirect {
 			redirect = false
+			refuse(redirOp, w)
 			raw = append(raw, logTok{text: w, target: true})
 			// A target is not an executable, but one that holds a quoted
 			// expansion is read again for commands.
@@ -97,7 +110,11 @@ func ParseCommand(s string) (Command, error) {
 	endSeg := func(op string) {
 		endWord()
 		// A substitution or subshell after a redirection operator is a
-		// command of its own, not the redirection's target.
+		// command of its own, not the redirection's target; an output
+		// operator left without a word target is refused.
+		if redirect {
+			refuse(redirOp, "")
+		}
 		redirect = false
 		if len(seg) > 0 {
 			c.Segments = append(c.Segments, seg)
@@ -165,6 +182,7 @@ func ParseCommand(s string) (Command, error) {
 			}
 			raw = append(raw, logTok{text: op, op: true})
 			redirect = true
+			redirOp = op
 		case r == ';' || r == '&' || r == '|' || r == '\n' || r == '(' || r == ')' || r == '`':
 			op := string(r)
 			for i+1 < len(rs) && (rs[i+1] == r && r != '(' && r != ')' && r != '`') {
@@ -224,6 +242,26 @@ func ParseCommand(s string) (Command, error) {
 	}
 	c.Log = buildLog(raw)
 	return c, nil
+}
+
+// outputRedirectRefused reports whether a redirection operator with this
+// target writes somewhere a level rule must not allow: any operator holding
+// `>` unless it goes to /dev/null or duplicates a file descriptor (`>&1`,
+// `>&-`). Input redirection only reads and is not refused.
+func outputRedirectRefused(op, target string) bool {
+	if !strings.Contains(op, ">") {
+		return false
+	}
+	if target == "/dev/null" {
+		return false
+	}
+	if strings.HasSuffix(op, "&") && target != "" && strings.Trim(target, "0123456789") == "" {
+		return false
+	}
+	if strings.HasSuffix(op, "&") && target == "-" {
+		return false
+	}
+	return true
 }
 
 // buildLog drops, from the raw token stream (words, operators, redirection

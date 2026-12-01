@@ -172,7 +172,7 @@ func levelCovers(cfg Config, command string, c Command) bool {
 		}
 		return true
 	}
-	if len(c.Segments) == 0 {
+	if len(c.Segments) == 0 || c.RedirectRefused != "" {
 		return false
 	}
 	for i, s := range c.Segments {
