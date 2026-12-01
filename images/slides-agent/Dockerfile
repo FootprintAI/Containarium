@@ -99,6 +99,15 @@ RUN git init -q . \
     && git rev-parse HEAD > /opt/open-slide/COMMIT \
     && rm -rf .git
 
+# Pin two transitive dependencies past advisories the image's blocking Trivy
+# gate refuses (react-router < 7.18.5: CVE-2026-139995/139996; cross-spawn
+# < 7.1.0: CVE-2026-137199). pnpm 10 reads `overrides` from
+# pnpm-workspace.yaml; the lockfile is then re-resolved for just these, and
+# the install below stays --frozen-lockfile against that result. Drop this
+# once OPEN_SLIDE_COMMIT's own lockfile resolves past both.
+RUN printf '\noverrides:\n  react-router: ">=7.18.5 <8"\n  cross-spawn: ">=7.1.0 <8"\n' >> pnpm-workspace.yaml \
+    && pnpm install --lockfile-only --ignore-scripts
+
 # Two workspace packages from the monorepo's lockfile: the core package and
 # the `demo` app, whose only runtime dependencies are core (a workspace link)
 # and react/react-dom. The install carries the dev dependencies the core build
