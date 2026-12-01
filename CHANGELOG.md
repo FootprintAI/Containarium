@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.143.0] - 2026-12-01
+
+
+### Changed
+
+- Headless agent runs may use `grep`, `cat`, `head`, `tail` and `wc` at every tool-access level, and a level rule now refuses output redirection to anything but `/dev/null` or a file descriptor (`2>&1`), so an allowed command can no longer write to an arbitrary path (#3867).
+
 ## [0.142.2] - 2026-11-29
 
 
