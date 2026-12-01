@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.143.1] - 2026-12-02
+
+
+### Fixed
+
+- **The slides-agent image builds again** (#3870). The v0.143.0 image failed its pre-publish vulnerability scan on two transitive dependencies of the bundled open-slide app (react-router and cross-spawn); the build now pins both past the fixed versions, so no v0.143.0 slides-agent image was published and v0.143.1 is the first release carrying it.
+
 ## [0.143.0] - 2026-12-01
 
 
