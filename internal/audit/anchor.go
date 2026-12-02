@@ -302,6 +302,7 @@ func (m *AnchorManager) Stop() {
 
 func (m *AnchorManager) run(ctx context.Context) {
 	defer close(m.done)
+	m.checkAtStartup(ctx)
 	t := time.NewTicker(m.interval)
 	defer t.Stop()
 	for {
@@ -314,6 +315,25 @@ func (m *AnchorManager) run(ctx context.Context) {
 			m.tick(ctx)
 		}
 	}
+}
+
+// checkAtStartup looks, once, at whether the chain is already behind the
+// anchor when the daemon starts (#3772): the database was recreated empty or
+// restored from an older copy. Without it the first report waits a whole
+// interval for the first tick. It reports through the same state, readiness
+// callback and log line as a refused tick, and the ticks that follow do not
+// repeat the explanation. It is not a refused publish, so it is not counted as
+// one. A read failure here is left to the ticks, which log it.
+func (m *AnchorManager) checkAtStartup(ctx context.Context) {
+	last, _, ok, err := m.sink.LastPublished(ctx)
+	if err != nil || !ok {
+		return
+	}
+	id, err := m.store.MaxRowID(ctx)
+	if err != nil || id >= last {
+		return
+	}
+	m.markRefused(id, last, false, true)
 }
 
 // tick publishes a new anchor at the chain's current tail, if the tail has
@@ -362,23 +382,37 @@ func (m *AnchorManager) tick(ctx context.Context) {
 // The first refusal after a success also says, once, what the state means;
 // the per-tick ERROR line above repeats only the checkpoints.
 func (m *AnchorManager) recordRefusal(checkpoint, lastAnchored int64) {
+	m.markRefused(checkpoint, lastAnchored, true, false)
+}
+
+// markRefused is recordRefusal; counted says whether this is a refused publish
+// (it is not for the startup check) and atStartup that the daemon found it
+// before any tick.
+func (m *AnchorManager) markRefused(checkpoint, lastAnchored int64, counted, atStartup bool) {
 	m.stateMu.Lock()
 	was := m.state.Refused
 	m.state.Refused = true
 	m.state.Checkpoint = checkpoint
 	m.state.LastAnchored = lastAnchored
-	m.state.Refusals++
+	if counted {
+		m.state.Refusals++
+	}
 	st := m.state
 	m.stateMu.Unlock()
 	if was {
 		return
 	}
 	if lastAnchored > 0 {
-		log.Printf("[audit-anchor] DEGRADED: the audit chain is at checkpoint %d, behind the anchor's last checkpoint %d, so every tick refuses to anchor it. "+
+		found := ""
+		if atStartup {
+			found = " (found at startup)"
+		}
+		log.Printf("[audit-anchor] DEGRADED%s: the audit chain is at checkpoint %d, behind the anchor's last checkpoint %d, so every tick refuses to anchor it. "+
 			"Either the audit database was recreated or restored from an older copy, or its rows were rewritten; the daemon cannot tell which. "+
-			"Anchoring resumes on its own once the chain passes checkpoint %d. Keep the anchor file: it is the only record of the anchored history. "+
+			"If it was recreated or restored on purpose, record that with `sudo containarium audit anchor new-epoch --reason <why> --confirm-new-epoch`: it archives the anchor file, never deletes it. "+
+			"Otherwise anchoring resumes on its own once the chain passes checkpoint %d. Keep the anchor file: it is the only record of the anchored history. "+
 			"/health reports degraded and `containarium doctor` lists it; see \"The daemon refuses to anchor the audit chain\" in docs/security/OPERATOR-SECURITY-RUNBOOK.md",
-			checkpoint, lastAnchored, lastAnchored)
+			found, checkpoint, lastAnchored, lastAnchored)
 	} else {
 		log.Printf("[audit-anchor] DEGRADED: checkpoint %d is already anchored with a different root, so every tick refuses to anchor it: "+
 			"the audit chain no longer matches what was anchored, or an anchor was planted. Run `containarium audit verify-anchor`. "+
