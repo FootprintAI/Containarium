@@ -26,3 +26,379 @@ vulnerabilities:
       v0.131.0 shipped the same buf. Drop this entry when tools.lock.json moves
       to a buf release built with x/net >= v0.62.0.
     expired_at: 2026-12-09
+
+  # npm's bundled node-tar 7.5.22 (17 advisories, all published after the v0.143.1 scan).
+  - id: CVE-2026-140234
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140235
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140236
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140238
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140239
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140240
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140241
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140242
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140244
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140245
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140246
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140247
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140248
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140249
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140250
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140251
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
+  - id: CVE-2026-140252
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Accepted 2026-12-02 for v0.144.1. node-tar 7.5.22 is the copy bundled
+      inside the pinned npm 12.2.1 (tools.lock.json). The advisory is in the
+      class "parsing or extracting a hostile tar archive": symlink or path
+      containment escapes, PAX and header forgery, and crashes or memory
+      exhaustion on a crafted archive. 16 of the 17 are fixed only in tar 8.x
+      and one in 7.5.24; the latest npm (12.2.3) still depends on tar ^7.5.22,
+      so no npm release carries a fix and a compatible-major patch of the
+      bundled copy does not exist. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user. The toolchain mount is read-only, and
+      the daemon and the control plane never run npm's tar. What an escape can
+      reach: files the run user can already write in its own box. A BUILD_TOOLS
+      run can already execute repository code (npm run, dependency lifecycle
+      scripts), which grants at least the same, so this adds no new boundary
+      crossing. Not checked: whether runs below BUILD_TOOLS can reach npm, and
+      the Windows-only impact (not applicable: Linux only). Drop this entry
+      when tools.lock.json moves to an npm that bundles tar >= 8.0.2.
+    expired_at: 2027-01-01
