@@ -128,7 +128,7 @@ func (s *SecurityServer) fetchPeerReports(authToken string, req *pb.ListClamavRe
 	var all []*pb.ClamavReport
 
 	for _, peer := range peers {
-		if !peer.Healthy {
+		if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
 			continue
 		}
 		wg.Add(1)
@@ -248,7 +248,7 @@ func (s *SecurityServer) fetchPeerSummaries(authToken string) (summaries []*pb.C
 	var wg sync.WaitGroup
 
 	for _, peer := range peers {
-		if !peer.Healthy {
+		if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
 			continue
 		}
 		wg.Add(1)
@@ -471,7 +471,7 @@ func (s *SecurityServer) mergePeerScanStatus(authToken string, resp *pb.GetScanS
 	var wg sync.WaitGroup
 
 	for _, peer := range peers {
-		if !peer.Healthy {
+		if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
 			continue
 		}
 		wg.Add(1)

@@ -870,7 +870,22 @@ func (p *PeerPool) LocalPool() string {
 	return p.pool
 }
 
-// Peers returns all current peers.
+// HealthOf returns peer's health and last-seen time as one coherent pair,
+// read under the pool lock that discovery writes them under (#3837). Peers()
+// and Get() hand out the live *PeerClient, so reading peer.Healthy or
+// peer.LastSeenAt directly after they return races with discovery; callers
+// use this instead. A nil peer is unhealthy and never seen.
+func (p *PeerPool) HealthOf(peer *PeerClient) (healthy bool, lastSeen time.Time) {
+	if peer == nil {
+		return false, time.Time{}
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return peer.Healthy, peer.LastSeenAt
+}
+
+// Peers returns all current peers. The returned pointers are live: read their
+// Healthy and LastSeenAt through HealthOf, not directly.
 func (p *PeerPool) Peers() []*PeerClient {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -961,7 +976,7 @@ func (p *PeerPool) ListContainers(authToken string) ([]incus.ContainerInfo, []Un
 
 	var unreachable []UnreachablePeer
 	for _, peer := range peers {
-		if !peer.Healthy {
+		if healthy, _ := p.HealthOf(peer); !healthy {
 			unreachable = append(unreachable, UnreachablePeer{
 				BackendID: peer.ID,
 				Reason:    "peer marked unhealthy by sentinel",
@@ -1452,7 +1467,7 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 	containerName := username + "-container"
 	var unreachable []UnreachablePeer
 	for _, peer := range pp.Peers() {
-		if !peer.Healthy {
+		if healthy, _ := pp.HealthOf(peer); !healthy {
 			log.Printf("[FindContainerPeer] skipping unhealthy peer %s", peer.ID)
 			unreachable = append(unreachable, UnreachablePeer{
 				BackendID: peer.ID,
@@ -1605,7 +1620,7 @@ func (a *PeerMetricsFetcherAdapter) FetchPeerMetrics(authToken string) []peerMet
 		return results
 	}
 	for _, peer := range peers {
-		if !peer.Healthy {
+		if healthy, _ := a.Pool.HealthOf(peer); !healthy {
 			continue
 		}
 		body, err := peer.ForwardGetMetrics(token, "")
@@ -1662,7 +1677,7 @@ func (a *PeerMetricsFetcherAdapter) FetchPeerSystemMetrics(authToken string) []m
 		token = a.serviceToken()
 	}
 	for _, peer := range a.Pool.Peers() {
-		if !peer.Healthy {
+		if healthy, _ := a.Pool.HealthOf(peer); !healthy {
 			continue
 		}
 		body, err := peer.ForwardGetSystemInfo(token)
@@ -1701,10 +1716,11 @@ func (a *PeerMetricsFetcherAdapter) FetchPeerHealth() []metricsPackage.PeerBacke
 		return results
 	}
 	for _, peer := range a.Pool.Peers() {
+		healthy, lastSeen := a.Pool.HealthOf(peer)
 		results = append(results, metricsPackage.PeerBackendHealth{
 			BackendID: peer.ID,
-			Healthy:   peer.Healthy,
-			LastSeen:  peer.LastSeenAt,
+			Healthy:   healthy,
+			LastSeen:  lastSeen,
 		})
 	}
 	return results
