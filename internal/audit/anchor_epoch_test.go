@@ -220,7 +220,7 @@ func TestNewEpoch_AbortsWhenTheFileChangesMidway(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		defer fh.Close()
+		defer func() { _ = fh.Close() }()
 		_, _ = fh.WriteString(`{"checkpoint":5,"root":"r5","anchored_at":"x"}` + "\n")
 	}
 	t.Cleanup(func() { epochBeforeInstall = nil })
