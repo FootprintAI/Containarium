@@ -208,3 +208,27 @@ func reportAnchorBreaks(sink *audit.FileSink, out, errOut io.Writer) error {
 	}
 	return nil
 }
+
+// printSealedEpochReport prints the check of the epochs before the current one
+// against one external copy (kind is "bucket" or "timestamp token"). Failures
+// fail the run; warnings do not.
+func printSealedEpochReport(out, errOut io.Writer, kind string, r audit.SealedEpochReport) error {
+	if r.Epochs == 0 {
+		return nil
+	}
+	for _, w := range r.Warnings {
+		fmt.Fprintf(out, "  ⚠ %s copy, epoch %d: %s\n", kind, w.Epoch, w.Detail)
+	}
+	if r.OK() {
+		fmt.Fprintf(out, "  ✓ %d earlier epoch(s) match their archives in the %s copy (not compared with the database, which was reset)\n\n", r.Epochs, kind)
+		return nil
+	}
+	for _, f := range r.Failures {
+		if f.Checkpoint != 0 {
+			fmt.Fprintf(errOut, "  ✗ %s copy, epoch %d, checkpoint %d: %s\n", kind, f.Epoch, f.Checkpoint, f.Detail)
+		} else {
+			fmt.Fprintf(errOut, "  ✗ %s copy, epoch %d: %s\n", kind, f.Epoch, f.Detail)
+		}
+	}
+	return fmt.Errorf("%d earlier-epoch finding(s) in the %s copy", len(r.Failures), kind)
+}
