@@ -225,3 +225,82 @@ func (f *FileSink) Breaks() ([]EpochBreak, error) {
 	}
 	return out, nil
 }
+
+// BreakCheck is one epoch break and whether the archive it names still backs
+// it. An empty Problem means the archive is present, unchanged and ends at the
+// anchor the break records.
+type BreakCheck struct {
+	Break   EpochBreak
+	Problem string
+}
+
+// VerifyBreaks checks every break in the anchor file, and every break inside
+// the archives those name. A break is evidence only while its archive is still
+// there, byte for byte (sha256), and ends at the anchor the break records; a
+// missing or changed archive is reported, not skipped, so deleting the old
+// history after a break cannot pass as a clean one.
+func (f *FileSink) VerifyBreaks() ([]BreakCheck, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, err := os.ReadFile(f.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("audit: read anchor file: %w", err)
+	}
+	seen := map[string]bool{}
+	return checkBreaksIn(data, seen), nil
+}
+
+// checkBreaksIn checks the breaks in one anchor file's bytes, following each
+// into its archive. seen guards against an archive that names itself.
+func checkBreaksIn(data []byte, seen map[string]bool) []BreakCheck {
+	var out []BreakCheck
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		_, brk, ok := parseAnchorLine(line)
+		if !ok || brk == nil {
+			continue
+		}
+		c := BreakCheck{Break: *brk}
+		archive, err := os.ReadFile(brk.ArchivedTo)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			c.Problem = fmt.Sprintf("the archive %s is missing", brk.ArchivedTo)
+		case err != nil:
+			c.Problem = fmt.Sprintf("the archive %s cannot be read: %v", brk.ArchivedTo, err)
+		default:
+			sum := sha256.Sum256(archive)
+			if hex.EncodeToString(sum[:]) != brk.ArchivedSHA256 {
+				c.Problem = fmt.Sprintf("the archive %s no longer matches its recorded sha256", brk.ArchivedTo)
+			} else if cp, root, found := lastAnchorIn(archive); !found || cp != brk.LastCheckpoint || root != brk.LastRoot {
+				c.Problem = fmt.Sprintf("the archive %s does not end at the last anchor the break records (checkpoint %d)", brk.ArchivedTo, brk.LastCheckpoint)
+			}
+		}
+		out = append(out, c)
+		if err == nil && !seen[brk.ArchivedTo] {
+			seen[brk.ArchivedTo] = true
+			out = append(out, checkBreaksIn(archive, seen)...)
+		}
+	}
+	return out
+}
+
+// lastAnchorIn is lastPublishedLocked over bytes.
+func lastAnchorIn(data []byte) (int64, string, bool) {
+	lines := strings.Split(string(data), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		if rec, brk, ok := parseAnchorLine(line); ok && brk == nil {
+			return rec.Checkpoint, rec.Root, true
+		}
+	}
+	return 0, "", false
+}
