@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.144.0] - 2026-12-02
+
+
+### Added
+
+- A headless agent run is no longer ended by the first shell `grep`, `cat`, `head`, `tail` or `find` that its tool-access level does not allow: that one call is refused with a hint to use the `Grep`, `Read` or `Glob` tool and the run continues, up to five times per run. The audit trail records it as the new `REFUSED_CONTINUED` event kind, distinct from the run-ending `BLOCKED`. Hard denies, unresolvable commands and an unavailable audit still end the run (#3873).
+
+### Fixed
+
+- `/health` no longer stays "degraded: postgres unavailable" after a degraded start once every Postgres-backed store family has been installed in-process: the core Postgres readiness entry now follows the recovery, so no daemon restart is needed (#3822).
+- Fixed a data race where peer health and last-seen time were read without the peer pool lock while discovery updated them, which could show a stale health value or a torn last-seen timestamp on backend listings (#3837).
+
+### Security
+
+- Closed a bypass of the run command policy's redirect-target refusal: a redirect target immediately followed by a command substitution (for example `>&1$(...)`) is now refused instead of being read as a file descriptor or `/dev/null` (#3875).
+
 ## [0.143.1] - 2026-12-02
 
 
