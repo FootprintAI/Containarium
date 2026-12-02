@@ -107,6 +107,16 @@ func ParseCommand(s string) (Command, error) {
 		}
 		seg = append(seg, w)
 	}
+	// adjacentExpansion is called where a `$(` or backtick starts: when it runs
+	// straight on from a redirection target word (no whitespace), the shell
+	// target is that word joined with the substitution's output (`>&1$(cat s)`
+	// writes to the file `1out`), which cannot be judged as the literal
+	// /dev/null or fd number the parser would otherwise see (#3875).
+	adjacentExpansion := func() {
+		if redirect && inWord && c.RedirectRefused == "" {
+			c.RedirectRefused = strings.TrimSpace(redirOp + " " + word.String() + "<expansion>")
+		}
+	}
 	endSeg := func(op string) {
 		endWord()
 		// A substitution or subshell after a redirection operator is a
@@ -184,6 +194,9 @@ func ParseCommand(s string) (Command, error) {
 			redirect = true
 			redirOp = op
 		case r == ';' || r == '&' || r == '|' || r == '\n' || r == '(' || r == ')' || r == '`':
+			if r == '`' {
+				adjacentExpansion()
+			}
 			op := string(r)
 			for i+1 < len(rs) && (rs[i+1] == r && r != '(' && r != ')' && r != '`') {
 				i++
@@ -202,6 +215,7 @@ func ParseCommand(s string) (Command, error) {
 				}
 			}
 			if i+1 < len(rs) && rs[i+1] == '(' {
+				adjacentExpansion()
 				i++
 				endSeg("$(")
 				raw = append(raw, logTok{text: "$(", op: true})
