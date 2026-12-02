@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.144.2] - 2026-12-02
+
+
+### Added
+
+- **`containarium audit anchor new-epoch`** (#3772). Recovery for an audit anchor that refuses to publish after the audit database was recreated or restored. It archives the old anchor file with its sha256 (never deleting it), starts a new file whose first line is a break record naming who ran it and why, and records the same in the audit chain (`audit_anchor_new_epoch`). It must run as root and does nothing without `--reason` and `--confirm-new-epoch`. `audit verify-anchor` does not yet report the break as a break; that follows.
+
+### Changed
+
+- **The slides-agent image no longer resolves dependency version ranges from the registry at build time** (#3888). Its two security overrides (`react-router`, `cross-spawn`) are now a committed patch to the pinned upstream lockfile at exact versions, hash-checked before and after it is applied, and the image only ever installs with `--frozen-lockfile`.
+
 ## [0.144.1] - 2026-12-02
 
 
