@@ -57,7 +57,7 @@ func TestVerifyBreaks_FlagsAMissingOrChangedArchive(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			defer f.Close()
+			defer func() { _ = f.Close() }()
 			_, err = f.WriteString("{\"checkpoint\":5,\"root\":\"x\"}\n")
 			return err
 		}, "sha256"},
