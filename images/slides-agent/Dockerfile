@@ -102,11 +102,25 @@ RUN git init -q . \
 # Pin two transitive dependencies past advisories the image's blocking Trivy
 # gate refuses (react-router < 7.18.5: CVE-2026-139995/139996; cross-spawn
 # < 7.1.0: CVE-2026-137199). pnpm 10 reads `overrides` from
-# pnpm-workspace.yaml; the lockfile is then re-resolved for just these, and
-# the install below stays --frozen-lockfile against that result. Drop this
-# once OPEN_SLIDE_COMMIT's own lockfile resolves past both.
-RUN printf '\noverrides:\n  react-router: ">=7.18.5 <8"\n  cross-spawn: ">=7.1.0 <8"\n' >> pnpm-workspace.yaml \
-    && pnpm install --lockfile-only --ignore-scripts
+# pnpm-workspace.yaml and refuses a --frozen-lockfile install whose lockfile
+# does not carry them, so the lockfile needs the same two overrides. That
+# change is NOT resolved from the registry at build time: it is the committed
+# patch images/slides-agent/open-slide-overrides.patch (exact versions
+# react-router 7.18.7, cross-spawn 7.1.2). The lockfile is checked against its
+# sha256 before the patch applies and again after, so a changed upstream commit
+# or a hand edit fails the build instead of resolving something new.
+# To regenerate (new versions or a new OPEN_SLIDE_COMMIT): fetch that commit,
+# append the same `overrides:` block to pnpm-workspace.yaml, run
+# `npx pnpm@10.17.0 install --lockfile-only --ignore-scripts`, write
+# `diff -u --label a/pnpm-lock.yaml --label b/pnpm-lock.yaml old new` to the
+# patch file, and update both sha256 values and the versions below.
+# Drop all of this once OPEN_SLIDE_COMMIT's own lockfile resolves past both.
+COPY images/slides-agent/open-slide-overrides.patch /tmp/open-slide-overrides.patch
+RUN printf '\noverrides:\n  react-router: "7.18.7"\n  cross-spawn: "7.1.2"\n' >> pnpm-workspace.yaml \
+    && echo "773c32c4ac2c998243501c7a398b5fe4719966e2885eb82b58a2d9aeb1b58b08  pnpm-lock.yaml" | sha256sum -c - \
+    && git apply /tmp/open-slide-overrides.patch \
+    && echo "a9de433802c7e2db93cd19b283abb6d962d1a0eb87d090726dd081aeb2af0ea2  pnpm-lock.yaml" | sha256sum -c - \
+    && rm /tmp/open-slide-overrides.patch
 
 # Two workspace packages from the monorepo's lockfile: the core package and
 # the `demo` app, whose only runtime dependencies are core (a workspace link)
