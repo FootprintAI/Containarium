@@ -172,9 +172,9 @@ func (f *FileSink) lastPublishedLocked() (int64, string, bool, error) {
 		if line == "" {
 			continue
 		}
-		var rec anchorRecord
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			continue
+		rec, brk, ok := parseAnchorLine(line)
+		if !ok || brk != nil {
+			continue // damaged tail, or an epoch break (#3772): never an anchor
 		}
 		return rec.Checkpoint, rec.Root, true, nil
 	}
