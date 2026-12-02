@@ -110,6 +110,10 @@ func Serve(ctx context.Context, ln net.Listener, cfg Config, now func() time.Tim
 		return err
 	}
 
+	continued, err := countContinued(cfg.EventsPath, cfg.RunID)
+	if err != nil {
+		return err
+	}
 	var mu sync.Mutex
 	var open []openStart // in START order; guarded by mu
 	seq := last          // the last seq written; guarded by mu
@@ -125,6 +129,14 @@ func Serve(ctx context.Context, ln net.Listener, cfg Config, now func() time.Tim
 		e.Pattern = red.Text(e.GetPattern())
 		mu.Lock()
 		defer mu.Unlock()
+		// A refused-and-continued event past the run's limit is not stored:
+		// the hook then ends the run with a BLOCKED (#3873). The count is the
+		// sink's, so the run user cannot reset it.
+		if e.GetKind() == pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED {
+			if continued >= MaxContinuedRefusals {
+				return errCapReached
+			}
+		}
 		// The sequence is the sink's alone: a client value is overwritten, and
 		// a failed write does not consume a number.
 		e.Seq = seq + 1
@@ -141,6 +153,8 @@ func Serve(ctx context.Context, ln net.Listener, cfg Config, now func() time.Tim
 		// reuse this seq, and a START that was written still needs its END.
 		seq = e.Seq
 		switch e.GetKind() {
+		case pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED:
+			continued++
 		case pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_START:
 			open = append(open, openStart{toolUseID: e.GetToolUseId(), argv: e.GetArgv(), class: e.GetClass()})
 		case pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_END:
@@ -267,6 +281,32 @@ func lastSeq(path string) (uint64, error) {
 		return 0, fmt.Errorf("audit file %s: last event has seq %d on line %d", path, e.GetSeq(), len(lines))
 	}
 	return e.GetSeq(), nil
+}
+
+// countContinued counts the refused-and-continued events already stored for
+// runID, so a restarted sink keeps the run's limit. A missing file counts zero.
+func countContinued(path, runID string) (int, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if l == "" {
+			continue
+		}
+		var e pb.AgentCommandEvent
+		if err := protojson.Unmarshal([]byte(l), &e); err != nil {
+			return 0, fmt.Errorf("audit file %s: %w", path, err)
+		}
+		if e.GetRunId() == runID && e.GetKind() == pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // markDone creates the done marker, 0600, once the last event is written.

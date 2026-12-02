@@ -71,6 +71,15 @@ enum AgentCommandEventKind {
   AGENT_COMMAND_EVENT_KIND_END = 2;
   // The command was refused and the run was told to stop.
   AGENT_COMMAND_EVENT_KIND_BLOCKED = 3;
+  // The command was refused but the run was NOT stopped (#3873): it is not
+  // within the run's tool-access level and has a known allowed equivalent
+  // tool, so only this one call was denied, with a fixed hint naming the tool.
+  // Unlike BLOCKED, the run goes on and the agent's next call is decided
+  // normally. class is NOT_ALLOWED; close_reason is unset (nothing was closed).
+  // A run is limited in how many of these it may have; past the limit the next
+  // refusal is a BLOCKED that ends the run. Consumers that do not know this
+  // value must treat it as informational, never as a run-ending block.
+  AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED = 4;
 }
 
 // AgentCommandCloseReason says why a command was refused and its run ended
