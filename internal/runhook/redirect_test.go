@@ -38,6 +38,12 @@ func TestDecide_LevelRefusesRedirectTargets(t *testing.T) {
 		{"cat file <> out", false},
 		{"cat file > $T", false},
 		{"cat file >(tee x)", false},
+		{"cat file >&1$(cat s)", false}, // #3875: expands to >&1out, a file write
+		{"cat file >&1`cat s`", false},
+		{"cat file > /dev/null$(cat s)", false},
+		{"cat file 2>&1$(cat s)", false},
+		{"cat file > /dev/null $(ls)", true}, // separated: the substitution is its own segment
+		{"cat file >/dev/null 2>&1; ls", true},
 		{"ls > /tmp/x", false},
 		{"cat file | tee x", false}, // pipe into a program outside the level
 		{"cat $(rm x)", false},      // substitution judged per segment
