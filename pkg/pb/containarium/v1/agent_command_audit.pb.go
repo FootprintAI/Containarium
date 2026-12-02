@@ -98,6 +98,15 @@ const (
 	AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_END AgentCommandEventKind = 2
 	// The command was refused and the run was told to stop.
 	AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_BLOCKED AgentCommandEventKind = 3
+	// The command was refused but the run was NOT stopped (#3873): it is not
+	// within the run's tool-access level and has a known allowed equivalent
+	// tool, so only this one call was denied, with a fixed hint naming the tool.
+	// Unlike BLOCKED, the run goes on and the agent's next call is decided
+	// normally. class is NOT_ALLOWED; close_reason is unset (nothing was closed).
+	// A run is limited in how many of these it may have; past the limit the next
+	// refusal is a BLOCKED that ends the run. Consumers that do not know this
+	// value must treat it as informational, never as a run-ending block.
+	AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED AgentCommandEventKind = 4
 )
 
 // Enum value maps for AgentCommandEventKind.
@@ -107,12 +116,14 @@ var (
 		1: "AGENT_COMMAND_EVENT_KIND_START",
 		2: "AGENT_COMMAND_EVENT_KIND_END",
 		3: "AGENT_COMMAND_EVENT_KIND_BLOCKED",
+		4: "AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED",
 	}
 	AgentCommandEventKind_value = map[string]int32{
-		"AGENT_COMMAND_EVENT_KIND_UNSPECIFIED": 0,
-		"AGENT_COMMAND_EVENT_KIND_START":       1,
-		"AGENT_COMMAND_EVENT_KIND_END":         2,
-		"AGENT_COMMAND_EVENT_KIND_BLOCKED":     3,
+		"AGENT_COMMAND_EVENT_KIND_UNSPECIFIED":       0,
+		"AGENT_COMMAND_EVENT_KIND_START":             1,
+		"AGENT_COMMAND_EVENT_KIND_END":               2,
+		"AGENT_COMMAND_EVENT_KIND_BLOCKED":           3,
+		"AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED": 4,
 	}
 )
 
@@ -687,12 +698,13 @@ const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	"\x19AGENT_COMMAND_CLASS_LEVEL\x10\x01\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_ALLOWLISTED\x10\x02\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_HARD_DENIED\x10\x03\x12#\n" +
-	"\x1fAGENT_COMMAND_CLASS_NOT_ALLOWED\x10\x04*\xad\x01\n" +
+	"\x1fAGENT_COMMAND_CLASS_NOT_ALLOWED\x10\x04*\xdd\x01\n" +
 	"\x15AgentCommandEventKind\x12(\n" +
 	"$AGENT_COMMAND_EVENT_KIND_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eAGENT_COMMAND_EVENT_KIND_START\x10\x01\x12 \n" +
 	"\x1cAGENT_COMMAND_EVENT_KIND_END\x10\x02\x12$\n" +
-	" AGENT_COMMAND_EVENT_KIND_BLOCKED\x10\x03*\xd5\x02\n" +
+	" AGENT_COMMAND_EVENT_KIND_BLOCKED\x10\x03\x12.\n" +
+	"*AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED\x10\x04*\xd5\x02\n" +
 	"\x17AgentCommandCloseReason\x12*\n" +
 	"&AGENT_COMMAND_CLOSE_REASON_UNSPECIFIED\x10\x00\x12(\n" +
 	"$AGENT_COMMAND_CLOSE_REASON_HARD_DENY\x10\x01\x12*\n" +

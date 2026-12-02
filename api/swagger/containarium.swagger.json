@@ -11677,10 +11677,11 @@
         "AGENT_COMMAND_EVENT_KIND_UNSPECIFIED",
         "AGENT_COMMAND_EVENT_KIND_START",
         "AGENT_COMMAND_EVENT_KIND_END",
-        "AGENT_COMMAND_EVENT_KIND_BLOCKED"
+        "AGENT_COMMAND_EVENT_KIND_BLOCKED",
+        "AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED"
       ],
       "default": "AGENT_COMMAND_EVENT_KIND_UNSPECIFIED",
-      "description": "AgentCommandEventKind is the kind of one audit event.\n\n - AGENT_COMMAND_EVENT_KIND_START: Written before the command runs.\n - AGENT_COMMAND_EVENT_KIND_END: Written when the command has finished, with its exit code, by the post\nhook (engine run) or the command hook (command mode). Also written by the\nsink when the run ends with a START that has no END, so every START has\nexactly one END: then outcome is NOT_RUN or UNKNOWN, close_reason says\nwhy, and there is no exit code.\n - AGENT_COMMAND_EVENT_KIND_BLOCKED: The command was refused and the run was told to stop."
+      "description": "AgentCommandEventKind is the kind of one audit event.\n\n - AGENT_COMMAND_EVENT_KIND_START: Written before the command runs.\n - AGENT_COMMAND_EVENT_KIND_END: Written when the command has finished, with its exit code, by the post\nhook (engine run) or the command hook (command mode). Also written by the\nsink when the run ends with a START that has no END, so every START has\nexactly one END: then outcome is NOT_RUN or UNKNOWN, close_reason says\nwhy, and there is no exit code.\n - AGENT_COMMAND_EVENT_KIND_BLOCKED: The command was refused and the run was told to stop.\n - AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED: The command was refused but the run was NOT stopped (#3873): it is not\nwithin the run's tool-access level and has a known allowed equivalent\ntool, so only this one call was denied, with a fixed hint naming the tool.\nUnlike BLOCKED, the run goes on and the agent's next call is decided\nnormally. class is NOT_ALLOWED; close_reason is unset (nothing was closed).\nA run is limited in how many of these it may have; past the limit the next\nrefusal is a BLOCKED that ends the run. Consumers that do not know this\nvalue must treat it as informational, never as a run-ending block."
     },
     "AgentCommandOutcome": {
       "type": "string",

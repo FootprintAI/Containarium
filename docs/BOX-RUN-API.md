@@ -251,6 +251,18 @@ an `AgentCommandCloseReason` (`HARD_DENY`, `NOT_ALLOWED`, `UNRESOLVABLE`, or
 stopped by the hook (`continue: false`). A command run never starts the
 command: it prints the reason to its log and exits `120`.
 
+One refusal does not end the run: a command that is refused only because no
+level or allowlist entry covers it (`NOT_ALLOWED`), and that has an allowed
+equivalent tool (`grep` for `Grep`; `cat`, `head`, `tail` for `Read`; `find`
+for `Glob`, each only when that tool is allowed at the run's level), is denied
+for that one call with a fixed hint naming the tool, and the run continues. It
+records a `REFUSED_CONTINUED` event (class `NOT_ALLOWED`, no close reason), not
+a `BLOCKED` one; a client that does not know the value must treat it as
+informational. Only a single plain command qualifies. A run may have at most
+five such events; the sink counts them, and the next refusal is a `BLOCKED`
+that ends the run. Hard denies, unresolvable commands and an unavailable audit
+always end the run.
+
 Every command that runs gets a `START` event before it runs and an `END` event
 with its exit code. Every `START` gets exactly one `END`, and each `END` has an
 `outcome` (`AgentCommandOutcome`):
