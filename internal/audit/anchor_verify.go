@@ -2,7 +2,6 @@ package audit
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -50,9 +49,9 @@ func (f *FileSink) Checkpoints() ([]AnchorCheckpoint, error) {
 		if line == "" {
 			continue
 		}
-		var rec anchorRecord
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			continue
+		rec, brk, ok := parseAnchorLine(line)
+		if !ok || brk != nil {
+			continue // damaged tail, or an epoch break (#3772): never an anchor
 		}
 		out = append(out, AnchorCheckpoint{Checkpoint: rec.Checkpoint, Root: rec.Root})
 	}
