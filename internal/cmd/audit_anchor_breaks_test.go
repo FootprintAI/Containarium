@@ -67,3 +67,34 @@ func TestReportAnchorBreaks_MissingArchiveFails(t *testing.T) {
 		t.Fatalf("err = %v, stderr %q; want a failure naming the missing archive", err, errOut.String())
 	}
 }
+
+func TestPrintSealedEpochReport(t *testing.T) {
+	t.Run("nothing sealed prints nothing", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		if err := printSealedEpochReport(&out, &errOut, "bucket", audit.SealedEpochReport{}); err != nil || out.Len()+errOut.Len() != 0 {
+			t.Fatalf("err %v, out %q %q", err, out.String(), errOut.String())
+		}
+	})
+	t.Run("clean", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		err := printSealedEpochReport(&out, &errOut, "bucket", audit.SealedEpochReport{Epochs: 2})
+		if err != nil || !strings.Contains(out.String(), "2 earlier epoch") || errOut.Len() != 0 {
+			t.Fatalf("err %v, out %q, err out %q", err, out.String(), errOut.String())
+		}
+	})
+	t.Run("failure fails the run and names the epoch and checkpoint", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		r := audit.SealedEpochReport{Epochs: 1, Failures: []audit.SealedEpochFinding{{Epoch: 1, Checkpoint: 999, Detail: "planted"}}}
+		err := printSealedEpochReport(&out, &errOut, "bucket", r)
+		if err == nil || !strings.Contains(errOut.String(), "epoch 1") || !strings.Contains(errOut.String(), "999") || !strings.Contains(errOut.String(), "planted") {
+			t.Fatalf("err %v, stderr %q", err, errOut.String())
+		}
+	})
+	t.Run("a warning does not fail", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		r := audit.SealedEpochReport{Epochs: 1, Warnings: []audit.SealedEpochFinding{{Epoch: 1, Detail: "1 checkpoint(s) not in the bucket"}}}
+		if err := printSealedEpochReport(&out, &errOut, "bucket", r); err != nil || !strings.Contains(out.String(), "not in the bucket") {
+			t.Fatalf("err %v, out %q", err, out.String())
+		}
+	})
+}

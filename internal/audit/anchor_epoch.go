@@ -51,6 +51,12 @@ type EpochBreak struct {
 	// LastCheckpoint and LastRoot are the last anchor the archived file held.
 	LastCheckpoint int64  `json:"last_checkpoint"`
 	LastRoot       string `json:"last_root"`
+	// Epoch is the number of the epoch this break starts: 2 for the first
+	// break. A file with no break is epoch 1. A break written before epochs were
+	// numbered has none (0) and counts as 2. The bucket and the timestamp-token
+	// directory key their objects by checkpoint alone, so each epoch publishes
+	// under its own prefix (epoch 1 keeps the original names).
+	Epoch int `json:"epoch,omitempty"`
 }
 
 // EpochOptions says who is breaking the anchor and why. Both are required: a
@@ -122,9 +128,14 @@ func (f *FileSink) NewEpoch(opts EpochOptions) (EpochBreak, error) {
 		return EpochBreak{}, errors.New("audit: the anchor file holds no anchor: nothing to start a new epoch from")
 	}
 
+	epoch, err := f.currentEpochLocked()
+	if err != nil {
+		return EpochBreak{}, err
+	}
 	at := now().UTC()
 	sum := sha256.Sum256(old)
 	b := EpochBreak{
+		Epoch:          epoch + 1,
 		Kind:           anchorKindEpochBreak,
 		At:             at.Format(time.RFC3339Nano),
 		Actor:          actor,
@@ -232,6 +243,9 @@ func (f *FileSink) Breaks() ([]EpochBreak, error) {
 type BreakCheck struct {
 	Break   EpochBreak
 	Problem string
+	// Anchors are the anchors the archive holds, set only when Problem is
+	// empty: it is then the verified record of the epoch before the break.
+	Anchors []AnchorCheckpoint
 }
 
 // VerifyBreaks checks every break in the anchor file, and every break inside
@@ -281,6 +295,9 @@ func checkBreaksIn(data []byte, seen map[string]bool) []BreakCheck {
 				c.Problem = fmt.Sprintf("the archive %s does not end at the last anchor the break records (checkpoint %d)", brk.ArchivedTo, brk.LastCheckpoint)
 			}
 		}
+		if err == nil && c.Problem == "" {
+			c.Anchors = anchorsIn(archive)
+		}
 		out = append(out, c)
 		if err == nil && !seen[brk.ArchivedTo] {
 			seen[brk.ArchivedTo] = true
@@ -303,4 +320,55 @@ func lastAnchorIn(data []byte) (int64, string, bool) {
 		}
 	}
 	return 0, "", false
+}
+
+// CurrentEpoch is the epoch the anchor file is in: 1 for a file with no break,
+// else the number its last break records.
+func (f *FileSink) CurrentEpoch() (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.currentEpochLocked()
+}
+
+func (f *FileSink) currentEpochLocked() (int, error) {
+	data, err := os.ReadFile(f.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 1, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("audit: read anchor file: %w", err)
+	}
+	epoch := 1
+	for _, line := range strings.Split(string(data), "\n") {
+		if _, brk, ok := parseAnchorLine(strings.TrimSpace(line)); ok && brk != nil {
+			epoch = brk.epochNumber()
+		}
+	}
+	return epoch, nil
+}
+
+// epochNumber is Epoch, with an unnumbered (older) break counted as epoch 2.
+func (b EpochBreak) epochNumber() int {
+	if b.Epoch > 0 {
+		return b.Epoch
+	}
+	return 2
+}
+
+// epochDirName is the sub-path an epoch after the first publishes under.
+func epochDirName(epoch int) string { return fmt.Sprintf("epoch-%d", epoch) }
+
+// anchorsIn lists every anchor in an anchor file's bytes, in file order.
+func anchorsIn(data []byte) []AnchorCheckpoint {
+	var out []AnchorCheckpoint
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if rec, brk, ok := parseAnchorLine(line); ok && brk == nil {
+			out = append(out, AnchorCheckpoint{Checkpoint: rec.Checkpoint, Root: rec.Root})
+		}
+	}
+	return out
 }

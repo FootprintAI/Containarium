@@ -528,7 +528,15 @@ func runAuditVerifyAnchorBucket(ctx context.Context, chain anchorChain, local *a
 	if err != nil {
 		return fmt.Errorf("open anchor bucket %q: %w", uri, err)
 	}
-	return verifyAnchorBucket(ctx, chain, local, localPath, bucket, os.Stdout, os.Stderr)
+	// The live check reads the bucket prefix of the epoch the anchor file is
+	// in (#3772); the epochs before it are checked against their archives.
+	bucket.FollowEpochsOf(local)
+	live := verifyAnchorBucket(ctx, chain, local, localPath, bucket, os.Stdout, os.Stderr)
+	sealed, err := audit.VerifySealedEpochsAgainstBucket(ctx, local, func(e int) audit.AnchorBucket { return bucket.AtEpoch(e) })
+	if err != nil {
+		return errors.Join(live, fmt.Errorf("verify earlier epochs against the anchor bucket: %w", err))
+	}
+	return errors.Join(live, printSealedEpochReport(os.Stdout, os.Stderr, "bucket", sealed))
 }
 
 func verifyAnchorBucket(ctx context.Context, chain anchorChain, local *audit.FileSink, localPath string, bucket audit.AnchorBucket, out, errOut io.Writer) error {
@@ -559,11 +567,17 @@ func runAuditVerifyAnchorTSA(ctx context.Context, chain anchorChain, local *audi
 	if err != nil {
 		return err
 	}
-	return verifyAnchorTSA(ctx, chain, local, localPath, trust, os.Stdout, os.Stderr)
+	live := verifyAnchorTSA(ctx, chain, local, localPath, trust, os.Stdout, os.Stderr)
+	sealed, err := audit.VerifySealedEpochsAgainstTSA(ctx, local, trust)
+	if err != nil {
+		return errors.Join(live, fmt.Errorf("verify earlier epochs against timestamp tokens: %w", err))
+	}
+	return errors.Join(live, printSealedEpochReport(os.Stdout, os.Stderr, "timestamp token", sealed))
 }
 
 func verifyAnchorTSA(ctx context.Context, chain anchorChain, local *audit.FileSink, localPath string, trust *x509.CertPool, out, errOut io.Writer) error {
-	dir := audit.TSATokenDir(localPath)
+	epoch, _ := local.CurrentEpoch()
+	dir := audit.TSATokenDirForEpoch(localPath, epoch)
 	report, err := audit.VerifyAnchorsAgainstTSA(ctx, chain, local, trust)
 	if err != nil {
 		if errors.Is(err, audit.ErrNoAnchor) {
