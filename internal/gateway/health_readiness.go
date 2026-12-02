@@ -46,8 +46,9 @@ func healthHandlerWithReadiness(check policyreadiness.CheckFunc) http.HandlerFun
 // healthy. Postgres first: with no database the audit chain cannot be read.
 func readinessDegradedReason(r *http.Request, check policyreadiness.CheckFunc) string {
 	st, err := check(r.Context(), policyreadiness.CorePostgresService)
-	// No entry means Postgres is not configured. A failed startup entry
-	// stays NOT_SERVING until restart, even if policy stores recover.
+	// No entry means Postgres is not configured. A failed startup entry stays
+	// NOT_SERVING until the store-recovery helper has installed every
+	// registered family in-process (#3822), or the daemon restarts.
 	if err != nil || (st != healthpb.HealthCheckResponse_SERVING && st != healthpb.HealthCheckResponse_SERVICE_UNKNOWN) {
 		return healthReasonPostgresUnavailable
 	}
