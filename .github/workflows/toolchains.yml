@@ -63,6 +63,13 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: 'true'
           exit-code: '1'
+
+      - name: Show findings (scan)
+        if: failure()
+        run: |
+          # The scan writes its findings to toolchain-vulnerabilities.json; the job log shows none of them.
+          test -s toolchain-vulnerabilities.json && jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? | "\(.VulnerabilityID) \(.Severity) \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion) | \(.PkgPath // $t)"' toolchain-vulnerabilities.json | sort -u || echo 'no findings file at toolchain-vulnerabilities.json'
+
       - name: Require coverage of the actual managed executables
         run: python3 scripts/toolchains/validate_scan.py toolchain-vulnerabilities.json dist/toolchains-${{ matrix.arch }}/manifest.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
