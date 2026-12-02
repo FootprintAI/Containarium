@@ -178,3 +178,33 @@ func runAuditAnchorNewEpoch(cmd *cobra.Command, _ []string) error {
 	req.Logger = store
 	return runAnchorNewEpoch(ctx, req, cmd.OutOrStdout())
 }
+
+// reportAnchorBreaks prints every recorded epoch break in the anchor file, as a
+// break and not as tampering, and fails when a break's archive is missing,
+// changed, or does not end where the break says. A drop in the anchor with no
+// break record is not touched here: the chain check still fails it.
+func reportAnchorBreaks(sink *audit.FileSink, out, errOut io.Writer) error {
+	checks, err := sink.VerifyBreaks()
+	if err != nil {
+		return fmt.Errorf("check anchor epoch breaks: %w", err)
+	}
+	var bad int
+	for _, c := range checks {
+		b := c.Break
+		fmt.Fprintf(out, "\n  ⚠ Anchor epoch break recorded %s by %s: %q\n", b.At, b.Actor, b.Reason)
+		fmt.Fprintf(out, "    The earlier anchors (last: checkpoint %d) are archived at %s (sha256 %s).\n", b.LastCheckpoint, b.ArchivedTo, b.ArchivedSHA256)
+		if c.Problem != "" {
+			bad++
+			fmt.Fprintf(errOut, "  ✗ %s\n", c.Problem)
+		} else {
+			fmt.Fprintln(out, "    Archive present and unchanged. This is a recorded break, not tampering.")
+		}
+	}
+	if len(checks) > 0 {
+		fmt.Fprintln(out)
+	}
+	if bad > 0 {
+		return fmt.Errorf("%d anchor epoch break(s) are not backed by their archive", bad)
+	}
+	return nil
+}

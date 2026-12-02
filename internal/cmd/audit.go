@@ -397,13 +397,19 @@ func verifyStartID(from int64, base audit.ChainBase, purged bool) (int64, string
 }
 
 func runAuditVerifyAnchor(cmd *cobra.Command, args []string) error {
-	ctx := context.Background()
-	store, cleanup, err := openAuditStore(ctx)
+	// Epoch breaks (#3772) are read from the anchor file alone, so they are
+	// reported before, and regardless of, the database check below.
+	sink, err := audit.NewFileSink(resolveAnchorPath())
 	if err != nil {
-		return err
+		return fmt.Errorf("open anchor sink %q: %w", resolveAnchorPath(), err)
 	}
-	defer cleanup()
+	breakErr := reportAnchorBreaks(sink, os.Stdout, os.Stderr)
+	return errors.Join(breakErr, verifyAnchorAgainstChain(cmd, args))
+}
 
+// resolveAnchorPath is the anchor file this run checks: --anchor-path, else
+// $CONTAINARIUM_AUDIT_ANCHOR_PATH, else the daemon's default.
+func resolveAnchorPath() string {
 	path := auditAnchorPath
 	if path == "" {
 		path = os.Getenv("CONTAINARIUM_AUDIT_ANCHOR_PATH")
@@ -411,6 +417,18 @@ func runAuditVerifyAnchor(cmd *cobra.Command, args []string) error {
 	if path == "" {
 		path = defaultAuditAnchorPath
 	}
+	return path
+}
+
+func verifyAnchorAgainstChain(cmd *cobra.Command, args []string) error {
+	ctx := context.Background()
+	store, cleanup, err := openAuditStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	path := resolveAnchorPath()
 	sink, err := audit.NewFileSink(path)
 	if err != nil {
 		return fmt.Errorf("open anchor sink %q: %w", path, err)
