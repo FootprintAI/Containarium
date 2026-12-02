@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.144.1] - 2026-12-02
+
+
+### Changed
+
+- **The managed-toolchain vulnerability gate accepts npm's bundled `tar` advisories for a limited time** (#3882). v0.144.0 was tagged but its release did not publish: 17 `node-tar` advisories published after v0.143.1 failed the gate on the `tar` 7.5.22 that npm 12.2.1 bundles. Each is accepted per CVE, scoped to that one path, with the reasoning in the entry, until 2027-01-01. The release and toolchains workflows also print the scan's findings when the gate fails. v0.144.1 carries the v0.144.0 changes.
+
 ## [0.144.0] - 2026-12-02
 
 
