@@ -83,6 +83,9 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	client := &http.Client{Timeout: 3 * time.Second}
 	printDaemonReadiness(os.Stdout, policyreadiness.Run(ctx, policyreadiness.HTTPCheck(client, doctorDaemonURL)))
 
+	// Audit anchor off-host copy (#3772), advisory.
+	printDoctorAnchorAdvisory(os.Stdout)
+
 	if failed > 0 {
 		return fmt.Errorf("doctor: %d required check(s) failed — this host cannot run the daemon's user management until fixed (see prd daemon-deploy-contract)", failed)
 	}
