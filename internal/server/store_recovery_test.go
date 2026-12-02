@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc/health"
+
+	"github.com/footprintai/containarium/internal/policyreadiness"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
@@ -375,5 +377,47 @@ func TestNewStoreRecovery_Defaults(t *testing.T) {
 	}
 	if r.initial != policyStoreRetryInitial || r.max != policyStoreRetryMax {
 		t.Errorf("backoff = %s..%s, want the #2483 cadence %s..%s", r.initial, r.max, policyStoreRetryInitial, policyStoreRetryMax)
+	}
+}
+
+// #3822: after a degraded start the startup gate leaves the core Postgres
+// readiness entry NOT_SERVING, and /health reads it. Once the helper has
+// installed every registered family, that entry must follow it to SERVING
+// without a restart; while any family is pending it must stay NOT_SERVING.
+func TestStoreRecovery_CorePostgresReadinessFollowsRecovery(t *testing.T) {
+	f := newStoreRecoveryFixture(t, &fakePostgres{downFor: 1})
+	// What postgresStartupGate does after a failed startup check.
+	f.health.SetServingStatus(policyreadiness.CorePostgresService, healthpb.HealthCheckResponse_NOT_SERVING)
+	a := newFakeFamily(0)
+	b := newFakeFamily(1) // installs one attempt after a does
+	f.r.Register(a.family("containarium.fake_a"))
+	f.r.Register(b.family("containarium.fake_b"))
+
+	f.runToCompletion(t, nil)
+
+	if got := f.status(t, policyreadiness.CorePostgresService); got != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("core Postgres readiness after every family recovered = %v, want SERVING", got)
+	}
+}
+
+func TestStoreRecovery_CorePostgresStaysNotServingWhileAFamilyIsPending(t *testing.T) {
+	f := newStoreRecoveryFixture(t, &fakePostgres{})
+	f.health.SetServingStatus(policyreadiness.CorePostgresService, healthpb.HealthCheckResponse_NOT_SERVING)
+	a := newFakeFamily(0)
+	stuck := newFakeFamily(1000) // never installs within the test
+	f.r.Register(a.family("containarium.fake_a"))
+	f.r.Register(stuck.family("containarium.fake_stuck"))
+	f.clock.stopAfter = 5 // end the loop with the family still pending
+
+	f.r.Run(f.ctx, nil)
+
+	if !f.r.pending() {
+		t.Fatal("the stuck family installed; the test needs it pending")
+	}
+	if got := f.status(t, "containarium.fake_a"); got != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("installed family readiness = %v, want SERVING", got)
+	}
+	if got := f.status(t, policyreadiness.CorePostgresService); got != healthpb.HealthCheckResponse_NOT_SERVING {
+		t.Errorf("core Postgres readiness with a family pending = %v, want NOT_SERVING", got)
 	}
 }
