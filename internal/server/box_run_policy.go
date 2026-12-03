@@ -128,10 +128,25 @@ func boxRunGitTransportDenyRules() []string {
 // The base every level gets: the file tools, git (by subcommand), a few
 // read-only shell words, and the skills fetch tool. This is the same set the box
 // bootstrap writes for today's runs, plus the option-led git forms.
-var boxRunBaseAllowed = append(append(append([]string{"Read", "Edit", "Write", "Glob", "Grep"},
+var boxRunBaseAllowed = append(append(append(append([]string{"Read", "Edit", "Write", "Glob", "Grep"},
 	bashRules(gitRulePrefixes()...)...),
 	bashRules("ls", "pwd", "cd", "mkdir", "command -v", "grep", "cat", "head", "tail", "wc")...),
+	boxRunReadOnlyLookupRules...),
 	append(boxRunGitOptionRules(), boxRunSkillFetchTool)...)
+
+// boxRunReadOnlyLookupRules are the words an agent uses to find out what the box has (#3898): `which` and `type`
+// report where a program is, and `go version|help|env` report the toolchain. None of them builds, writes or runs
+// project code. The bare `go` rule is deliberately the EXACT rule `Bash(go)` and never `Bash(go *)`: the second
+// would allow every go subcommand (run, build, generate, install, test) at the lowest level. `go list` is not
+// here: with build flags it can invoke the build system, so it needs its own review. Bare `env` and `printenv`
+// are not here either: they print the run's whole environment into the model's context.
+var boxRunReadOnlyLookupRules = append(bashRules("which", "type", "go version", "go help", "go env"), "Bash(go)")
+
+// boxRunGoEnvDenied refuses the forms of `go env` that WRITE the go environment (`-w`, `-u`), as deny rules at
+// every level (deny wins over allow, and `*` also matches spaces, so the forms after other arguments are covered
+// too: `go env GOFLAGS -w X=1`). The hook also matches deny rules against the parsed words of a simple line
+// (runhook.levelCovers), which catches quoted, escaped and tab-separated spellings.
+var boxRunGoEnvDenied = bashRules("go env -w*", "go env -u*", "go env * -w*", "go env * -u*")
 
 func gitRulePrefixes() []string {
 	out := make([]string, 0, len(boxRunGitSubcommands))
@@ -192,7 +207,7 @@ func boxRunPolicyFor(level string) (boxRunPolicy, error) {
 	default:
 		return boxRunPolicy{}, fmt.Errorf("no policy for tool-access level %q", level)
 	}
-	return boxRunPolicy{Tools: append([]string(nil), boxRunTools...), Allowed: allowed, Denied: append(append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...), boxRunAgentPythonDenied...)}, nil
+	return boxRunPolicy{Tools: append([]string(nil), boxRunTools...), Allowed: allowed, Denied: append(append(append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...), boxRunAgentPythonDenied...), boxRunGoEnvDenied...)}, nil
 }
 
 // commandFlags renders the policy as flags to append to the run command. Every
