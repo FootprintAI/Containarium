@@ -1,19 +1,68 @@
 package runhook
 
-import "errors"
+import (
+	"errors"
+
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
 
 // Deny-and-continue (#3873). A command refused only because no level or
 // allowlist entry covers it normally ends the run. When it has an allowed
 // equivalent tool, the hook instead denies that one call with a fixed hint and
 // lets the run go on, so an agent that reaches for `grep` out of habit does not
-// lose the whole run. Hard denies, unresolvable commands and an unavailable
-// audit never take this path.
+// lose the whole run. Hard denies and an unavailable audit never take this
+// path. A caller that chose REFUSE_CONTINUE (#3897) extends it to every command
+// that is only "not allowed", and to one that cannot be parsed or resolved.
+
+// The fixed hints of a refused-and-continued call under REFUSE_CONTINUE. They name
+// the kind of refusal and never an argument of the command.
+const (
+	unlistedContinueHint     = "Not allowed here: this command is not permitted for this run. Only this call was refused; the run continues."
+	unresolvableContinueHint = "Not allowed here: this command could not be checked. Write it as plain commands. Only this call was refused; the run continues."
+)
+
+// refuseContinue reports whether the run chose REFUSE_CONTINUE. Any other value, one this build does not
+// know included, and a command-mode run, is END_RUN.
+func (c Config) refuseContinue() bool {
+	return c.Command == "" && c.UnlistedAction == pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE
+}
+
+// continueFor returns the hint when the refusal d of command may be continued, and false when it ends the run.
+// A hard deny never continues. A command with an allowed engine-tool equivalent continues under every action
+// (#3873). Under REFUSE_CONTINUE every other refusal that is only "not allowed" or "cannot be checked" continues:
+// nothing runs either way, and the sink's cap bounds probing.
+func continueFor(cfg Config, command string, d Decision) (string, bool) {
+	if d.Class != pb.AgentCommandClass_AGENT_COMMAND_CLASS_NOT_ALLOWED {
+		return "", false
+	}
+	switch d.CloseReason {
+	case pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED:
+		if hint, ok := continueHint(cfg, command); ok {
+			return hint, true
+		}
+		if cfg.refuseContinue() {
+			if _, err := ParseCommand(command); err != nil {
+				return unresolvableContinueHint, true
+			}
+			return unlistedContinueHint, true
+		}
+	case pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE:
+		if cfg.refuseContinue() {
+			return unresolvableContinueHint, true
+		}
+	}
+	return "", false
+}
 
 // MaxContinuedRefusals is how many calls of one run may be refused-and-continued.
 // The sink enforces it: the count has to live where the run user cannot reset
 // it, and without a limit the hint is an unbounded channel for probing which
 // commands the policy refuses. Past it the next refusal ends the run as before.
 const MaxContinuedRefusals = 5
+
+// MaxContinuedRefusalsLimit is the most a caller may ask for with
+// command_policy.max_continued_refusals.
+const MaxContinuedRefusalsLimit = 20
 
 // errCapReached is what the sink answers a continued refusal past the limit.
 var errCapReached = errors.New("continued refusals reached the per-run limit")

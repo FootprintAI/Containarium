@@ -56,6 +56,16 @@ func validateBoxRunCommandPolicy(req *pb.StartBoxRunRequest) error {
 	if _, err := runhook.NewRedactor(pol.GetRedactPatterns()); err != nil {
 		return status.Errorf(codes.InvalidArgument, "command_policy.redact_patterns: %v", err)
 	}
+	switch pol.GetUnlistedAction() {
+	case pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_UNSPECIFIED,
+		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN,
+		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE:
+	default:
+		return status.Errorf(codes.InvalidArgument, "command_policy.unlisted_action: unknown value %d", int32(pol.GetUnlistedAction()))
+	}
+	if n := pol.GetMaxContinuedRefusals(); n < 0 || n > runhook.MaxContinuedRefusalsLimit {
+		return status.Errorf(codes.InvalidArgument, "command_policy.max_continued_refusals must be 0 (the default) or 1 to %d, got %d", runhook.MaxContinuedRefusalsLimit, n)
+	}
 	return nil
 }
 
@@ -72,18 +82,24 @@ func newBoxRunAuditID() (string, error) {
 // boxRunAuditConfig is what the hooks and the sink of run name read.
 func boxRunAuditConfig(name, runID string, level boxRunPolicy, req *pb.StartBoxRunRequest) runhook.Config {
 	cfg := runhook.Config{
-		RunName:        name,
-		RunID:          runID,
-		Socket:         runhook.SocketPath(runID),
-		EventsPath:     runhook.EventsPath(name),
-		ExitPath:       runhook.ExitPath(name),
-		Allow:          append([]string(nil), req.GetCommandPolicy().GetAllow()...),
-		LevelAllowed:   append([]string(nil), level.Allowed...),
-		LevelDenied:    append([]string(nil), level.Denied...),
-		RedactPatterns: append([]string(nil), req.GetCommandPolicy().GetRedactPatterns()...),
+		RunName:              name,
+		RunID:                runID,
+		Socket:               runhook.SocketPath(runID),
+		EventsPath:           runhook.EventsPath(name),
+		ExitPath:             runhook.ExitPath(name),
+		Allow:                append([]string(nil), req.GetCommandPolicy().GetAllow()...),
+		LevelAllowed:         append([]string(nil), level.Allowed...),
+		LevelDenied:          append([]string(nil), level.Denied...),
+		RedactPatterns:       append([]string(nil), req.GetCommandPolicy().GetRedactPatterns()...),
+		UnlistedAction:       req.GetCommandPolicy().GetUnlistedAction(),
+		MaxContinuedRefusals: int(req.GetCommandPolicy().GetMaxContinuedRefusals()),
 	}
 	if req.GetCommand() != "" {
 		cfg.Command = req.GetCommand()
+		// A command-mode run has no next call to continue to: REFUSE_CONTINUE is END_RUN there.
+		if cfg.UnlistedAction == pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE {
+			cfg.UnlistedAction = pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN
+		}
 	}
 	if a := req.GetApproval(); a != nil {
 		cfg.Approval = &runhook.Approval{ID: a.GetApprovalId(), Approver: a.GetApproverId()}

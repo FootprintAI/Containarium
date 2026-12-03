@@ -1087,6 +1087,9 @@ const (
 	// structured_output run's stderr log, and TailBoxRunLogResponse.stream
 	// names the log a window was read from (#3757).
 	DaemonCapBoxRunStderr = "box_run_stderr"
+	// DaemonCapBoxRunRefuseContinue: StartBoxRunRequest.command_policy.unlisted_action
+	// (END_RUN, REFUSE_CONTINUE) and max_continued_refusals are honoured (#3897).
+	DaemonCapBoxRunRefuseContinue = "box_run_refuse_continue"
 	// DaemonCapBoxFiles (the WriteBoxFile RPC, #3548) is declared in box_file_write.go,
 	// DaemonCapBoxFilesStream (WriteBoxFileStream) in box_file_stream.go,
 	// DaemonCapBoxFilesRunUser (#3678) in box_file_write.go,
@@ -1095,7 +1098,7 @@ const (
 
 // daemonCapabilities is the list GetSystemInfo reports.
 func daemonCapabilities() []string {
-	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap}
+	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap, DaemonCapBoxRunRefuseContinue}
 }
 
 // boxRunNameCollidesWithDerivedFile reports whether name would alias a file or

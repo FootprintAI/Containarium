@@ -114,6 +114,10 @@ func Serve(ctx context.Context, ln net.Listener, cfg Config, now func() time.Tim
 	if err != nil {
 		return err
 	}
+	limit := cfg.MaxContinuedRefusals // the caller's cap; validated at run start
+	if limit <= 0 {
+		limit = MaxContinuedRefusals
+	}
 	var mu sync.Mutex
 	var open []openStart // in START order; guarded by mu
 	seq := last          // the last seq written; guarded by mu
@@ -133,9 +137,14 @@ func Serve(ctx context.Context, ln net.Listener, cfg Config, now func() time.Tim
 		// the hook then ends the run with a BLOCKED (#3873). The count is the
 		// sink's, so the run user cannot reset it.
 		if e.GetKind() == pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED {
-			if continued >= MaxContinuedRefusals {
+			if continued >= limit {
 				return errCapReached
 			}
+		}
+		// A BLOCKED tells its consumer how many refusals the run had spent, so
+		// a run that ended at the cap can be told from one a hard deny ended.
+		if e.GetKind() == pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_BLOCKED {
+			e.ContinuedRefusals = uint32(continued) //nolint:gosec // G115: a count bounded by the limit
 		}
 		// The sequence is the sink's alone: a client value is overwritten, and
 		// a failed write does not consume a number.

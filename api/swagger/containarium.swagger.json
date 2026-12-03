@@ -11667,6 +11667,11 @@
         "pattern": {
           "type": "string",
           "description": "GREP and GLOB events only: the pattern searched for. Redacted like argv."
+        },
+        "continuedRefusals": {
+          "type": "integer",
+          "format": "int64",
+          "description": "BLOCKED events only: how many refused-and-continued calls the run had when\nthis one ended it. Stamped by the sink, not by the hook. Zero when the run\nended for another reason or had none."
         }
       },
       "description": "AgentCommandEvent is one line of a run's audit file (protojson). Command\noutput and environment variables are never part of it."
@@ -11710,6 +11715,15 @@
             "type": "string"
           },
           "description": "Regular expressions (RE2) added to the default redaction list. Any part of\na logged argument that matches is replaced by \"[REDACTED]\". At most 64."
+        },
+        "unlistedAction": {
+          "$ref": "#/definitions/AgentUnlistedAction",
+          "description": "What happens to a shell command that no hard deny, allowlist entry or\ntool-access level rule decides. UNSPECIFIED and END_RUN keep today's\nbehaviour. Honoured by a daemon that advertises the capability\nbox_run_refuse_continue; an older daemon ignores it as an unknown field.\nCommand-mode runs treat REFUSE_CONTINUE as END_RUN: there is no next call."
+        },
+        "maxContinuedRefusals": {
+          "type": "integer",
+          "format": "int32",
+          "description": "How many refused-and-continued calls a run may have before the next\nrefusal ends it. 0 means the default (5); 1 to 20; above 20 is\nINVALID_ARGUMENT. Only meaningful with unlisted_action REFUSE_CONTINUE (the\nfive commands with an engine-tool equivalent are refused and continued\nunder END_RUN too, and count against it)."
         }
       },
       "description": "AgentCommandPolicy is the caller-supplied (org) policy for one run."
@@ -11882,6 +11896,16 @@
       ],
       "default": "AGENT_TOOL_KIND_UNSPECIFIED",
       "description": "AgentToolKind names the engine tool behind a command event. Read-only tools\nare observed, never refused: they are recorded so the audit covers what the\nagent read and searched for, not only what it executed."
+    },
+    "AgentUnlistedAction": {
+      "type": "string",
+      "enum": [
+        "AGENT_UNLISTED_ACTION_UNSPECIFIED",
+        "AGENT_UNLISTED_ACTION_END_RUN",
+        "AGENT_UNLISTED_ACTION_REFUSE_CONTINUE"
+      ],
+      "default": "AGENT_UNLISTED_ACTION_UNSPECIFIED",
+      "description": "AgentUnlistedAction is what a run does with a shell command nothing else\ndecides. Number 3 is reserved for a later action and is not implemented.\n\n - AGENT_UNLISTED_ACTION_UNSPECIFIED: Today's behaviour; what a caller that does not set the field gets.\n - AGENT_UNLISTED_ACTION_END_RUN: The first such command ends the run, as UNSPECIFIED does, written\nexplicitly. Exception, unchanged: a command with an allowed engine-tool\nequivalent (#3873) is refused for that one call and the run continues.\n - AGENT_UNLISTED_ACTION_REFUSE_CONTINUE: The command is refused for that one call with a fixed hint, a\nREFUSED_CONTINUED event is recorded, and the run continues. This covers a\ncommand that does not parse or cannot be resolved as well. Hard denies and\nan audit failure still end the run. Past max_continued_refusals the next\nrefusal ends the run with a BLOCKED event."
     },
     "AlertRule": {
       "type": "object",

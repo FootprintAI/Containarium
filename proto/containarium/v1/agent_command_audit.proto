@@ -32,6 +32,38 @@ message AgentCommandPolicy {
   // Regular expressions (RE2) added to the default redaction list. Any part of
   // a logged argument that matches is replaced by "[REDACTED]". At most 64.
   repeated string redact_patterns = 2;
+  // What happens to a shell command that no hard deny, allowlist entry or
+  // tool-access level rule decides. UNSPECIFIED and END_RUN keep today's
+  // behaviour. Honoured by a daemon that advertises the capability
+  // box_run_refuse_continue; an older daemon ignores it as an unknown field.
+  // Command-mode runs treat REFUSE_CONTINUE as END_RUN: there is no next call.
+  AgentUnlistedAction unlisted_action = 3;
+  // Field 4 is reserved for a later field.
+  reserved 4;
+  // How many refused-and-continued calls a run may have before the next
+  // refusal ends it. 0 means the default (5); 1 to 20; above 20 is
+  // INVALID_ARGUMENT. Only meaningful with unlisted_action REFUSE_CONTINUE (the
+  // five commands with an engine-tool equivalent are refused and continued
+  // under END_RUN too, and count against it).
+  int32 max_continued_refusals = 5;
+}
+
+// AgentUnlistedAction is what a run does with a shell command nothing else
+// decides. Number 3 is reserved for a later action and is not implemented.
+enum AgentUnlistedAction {
+  // Today's behaviour; what a caller that does not set the field gets.
+  AGENT_UNLISTED_ACTION_UNSPECIFIED = 0;
+  // The first such command ends the run, as UNSPECIFIED does, written
+  // explicitly. Exception, unchanged: a command with an allowed engine-tool
+  // equivalent (#3873) is refused for that one call and the run continues.
+  AGENT_UNLISTED_ACTION_END_RUN = 1;
+  // The command is refused for that one call with a fixed hint, a
+  // REFUSED_CONTINUED event is recorded, and the run continues. This covers a
+  // command that does not parse or cannot be resolved as well. Hard denies and
+  // an audit failure still end the run. Past max_continued_refusals the next
+  // refusal ends the run with a BLOCKED event.
+  AGENT_UNLISTED_ACTION_REFUSE_CONTINUE = 2;
+  reserved 3;
 }
 
 // AgentRunApproval names the human approval a re-run carries: a command that
@@ -176,6 +208,12 @@ message AgentCommandEvent {
   string target = 14;
   // GREP and GLOB events only: the pattern searched for. Redacted like argv.
   string pattern = 15;
+  // Field 16 is reserved for a later field.
+  reserved 16;
+  // BLOCKED events only: how many refused-and-continued calls the run had when
+  // this one ended it. Stamped by the sink, not by the hook. Zero when the run
+  // ended for another reason or had none.
+  uint32 continued_refusals = 17;
 }
 
 // AgentToolKind names the engine tool behind a command event. Read-only tools
