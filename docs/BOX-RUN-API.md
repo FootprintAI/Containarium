@@ -260,8 +260,30 @@ records a `REFUSED_CONTINUED` event (class `NOT_ALLOWED`, no close reason), not
 a `BLOCKED` one; a client that does not know the value must treat it as
 informational. Only a single plain command qualifies. A run may have at most
 five such events; the sink counts them, and the next refusal is a `BLOCKED`
-that ends the run. Hard denies, unresolvable commands and an unavailable audit
-always end the run.
+that ends the run. Hard denies and an unavailable audit always end the run, and
+so do unresolvable commands unless the caller chose `REFUSE_CONTINUE`.
+
+A caller can extend that to every command nothing else decides:
+`command_policy.unlisted_action` (capability `box_run_refuse_continue`).
+`END_RUN`, the default and what an unset field means, behaves as described
+above. `REFUSE_CONTINUE` refuses every command that is only `NOT_ALLOWED` or
+`UNRESOLVABLE`, one that does not parse included, for that one call only: the
+run continues, a `REFUSED_CONTINUED` event is recorded, and the hint is fixed
+text that names the kind of refusal and never an argument of the command (the
+five commands with an equivalent tool keep their own hint). Nothing runs either
+way; the limit below bounds how often an agent can probe. Hard denies, an
+unreadable hook input and an audit failure still end the run.
+
+`command_policy.max_continued_refusals` is the per-run limit: `0` means the
+default (5), `1` to `20` are accepted, anything above `20` or below `0` is
+`INVALID_ARGUMENT`. Once a run has that many `REFUSED_CONTINUED` events the next
+refusal is a `BLOCKED` that ends it; the sink stamps that `BLOCKED` with
+`continued_refusals`, the number the run had, so a run that ended at the limit
+can be told from one a hard deny ended. An `unlisted_action` this daemon does not
+know is `INVALID_ARGUMENT`. A command run treats `REFUSE_CONTINUE` as `END_RUN`
+(there is no next call). An older daemon ignores both fields as unknown fields
+and keeps ending the run, so a caller that relies on them checks
+`SystemInfo.capabilities` for `box_run_refuse_continue` first.
 
 Every command that runs gets a `START` event before it runs and an `END` event
 with its exit code. Every `START` gets exactly one `END`, and each `END` has an

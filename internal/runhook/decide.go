@@ -81,6 +81,15 @@ type Config struct {
 	// `agent-box permission-hook command` decides and runs exactly this text, so
 	// what is decided is what the daemon wrote as root. Empty for engine runs.
 	Command string `json:"command,omitempty"`
+	// UnlistedAction is StartBoxRunRequest.command_policy.unlisted_action: what
+	// happens to a command nothing else decides. A value this build does not
+	// know reads as END_RUN, and so does a command-mode run (there is no next
+	// call to continue to).
+	UnlistedAction pb.AgentUnlistedAction `json:"unlisted_action,omitempty"`
+	// MaxContinuedRefusals is how many refused-and-continued calls the run may
+	// have (command_policy.max_continued_refusals); 0 means
+	// MaxContinuedRefusals, the default.
+	MaxContinuedRefusals int `json:"max_continued_refusals,omitempty"`
 }
 
 // Verdict is what the pre hook tells the engine.

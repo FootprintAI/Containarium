@@ -95,19 +95,17 @@ func RunPre(cfg Config, in io.Reader, out io.Writer, send Sender) error {
 	d := Decide(cfg, hi.ToolInput.Command)
 	ev := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class}
 	if d.Verdict == VerdictDeny {
-		// #3873: a plain "not allowed" with an allowed equivalent tool refuses
-		// this one call and lets the run continue. The sink records it and
-		// refuses once the run's limit is spent; any failure to record it falls
-		// through to the run-ending block below, so a full audit is never
+		// #3873 and #3897: a refusal that is only "not allowed" (an allowed
+		// equivalent tool, or any unlisted command under REFUSE_CONTINUE)
+		// refuses this one call and lets the run continue. The sink records it
+		// and refuses once the run's limit is spent; any failure to record it
+		// falls through to the run-ending block below, so a full audit is never
 		// traded for a continued run.
-		if d.Class == pb.AgentCommandClass_AGENT_COMMAND_CLASS_NOT_ALLOWED &&
-			d.CloseReason == pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED {
-			if hint, ok := continueHint(cfg, hi.ToolInput.Command); ok {
-				cont := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class,
-					Kind: pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED}
-				if err := send(cont); err == nil {
-					return writeDenyContinue(out, hint)
-				}
+		if hint, ok := continueFor(cfg, hi.ToolInput.Command, d); ok {
+			cont := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class,
+				Kind: pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED}
+			if err := send(cont); err == nil {
+				return writeDenyContinue(out, hint)
 			}
 		}
 		ev.Kind = pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_BLOCKED
