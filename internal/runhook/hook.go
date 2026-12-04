@@ -128,9 +128,12 @@ func RunPre(cfg Config, in io.Reader, out io.Writer, send Sender) error {
 			"the start event could not be recorded: "+err.Error())
 	}
 	if d.Verdict == VerdictAllow {
+		why := "matched the org command allowlist"
+		if d.Class == pb.AgentCommandClass_AGENT_COMMAND_CLASS_UNLISTED_ALLOWED {
+			why = "allowed and recorded: no rule decides this command and the run allows unlisted commands"
+		}
 		return json.NewEncoder(out).Encode(preToolUseOutput{HookSpecificOutput: &hookSpecific{
-			HookEventName: "PreToolUse", PermissionDecision: "allow",
-			PermissionDecisionReason: "matched the org command allowlist",
+			HookEventName: "PreToolUse", PermissionDecision: "allow", PermissionDecisionReason: why,
 		}})
 	}
 	return nil // deferred to the level's own rules

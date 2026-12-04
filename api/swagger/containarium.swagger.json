@@ -11640,11 +11640,12 @@
         "AGENT_COMMAND_CLASS_ALLOWLISTED",
         "AGENT_COMMAND_CLASS_HARD_DENIED",
         "AGENT_COMMAND_CLASS_NOT_ALLOWED",
+        "AGENT_COMMAND_CLASS_UNLISTED_ALLOWED",
         "AGENT_COMMAND_CLASS_ORG_DENIED",
         "AGENT_COMMAND_CLASS_GUARDED"
       ],
       "default": "AGENT_COMMAND_CLASS_UNSPECIFIED",
-      "description": "AgentCommandClass is how the pre hook classified a command.\n\n - AGENT_COMMAND_CLASS_LEVEL: Within the run's tool-access level; the engine's own rules decide it.\n - AGENT_COMMAND_CLASS_ALLOWLISTED: Outside the level, but matched an allowlist entry, so it was allowed.\n - AGENT_COMMAND_CLASS_HARD_DENIED: A hard deny matched (network client, git push, git remote, a git\ntransport option); refused whatever the level or allowlist says.\n - AGENT_COMMAND_CLASS_NOT_ALLOWED: Neither the level nor the allowlist matched; refused.\n - AGENT_COMMAND_CLASS_ORG_DENIED: A caller deny entry (AgentCommandPolicy.deny) matched; refused.\n - AGENT_COMMAND_CLASS_GUARDED: An effect guard refused it (see AgentCommandGuard); the event's guard\nfield says which."
+      "description": "AgentCommandClass is how the pre hook classified a command.\n\n - AGENT_COMMAND_CLASS_LEVEL: Within the run's tool-access level; the engine's own rules decide it.\n - AGENT_COMMAND_CLASS_ALLOWLISTED: Outside the level, but matched an allowlist entry, so it was allowed.\n - AGENT_COMMAND_CLASS_HARD_DENIED: A hard deny matched (network client, git push, git remote, a git\ntransport option); refused whatever the level or allowlist says.\n - AGENT_COMMAND_CLASS_NOT_ALLOWED: Neither the level nor the allowlist matched; refused.\n - AGENT_COMMAND_CLASS_UNLISTED_ALLOWED: Allowed because the run's unlisted_action is ALLOW_RECORDED and nothing\nelse decided it. A consumer that does not know this class must record it\nas unknown, never read it as LEVEL.\n - AGENT_COMMAND_CLASS_ORG_DENIED: A caller deny entry (AgentCommandPolicy.deny) matched; refused.\n - AGENT_COMMAND_CLASS_GUARDED: An effect guard refused it (see AgentCommandGuard); the event's guard\nfield says which."
     },
     "AgentCommandCloseReason": {
       "type": "string",
@@ -11984,10 +11985,11 @@
       "enum": [
         "AGENT_UNLISTED_ACTION_UNSPECIFIED",
         "AGENT_UNLISTED_ACTION_END_RUN",
-        "AGENT_UNLISTED_ACTION_REFUSE_CONTINUE"
+        "AGENT_UNLISTED_ACTION_REFUSE_CONTINUE",
+        "AGENT_UNLISTED_ACTION_ALLOW_RECORDED"
       ],
       "default": "AGENT_UNLISTED_ACTION_UNSPECIFIED",
-      "description": "AgentUnlistedAction is what a run does with a shell command nothing else\ndecides. Number 3 is reserved for a later action and is not implemented.\n\n - AGENT_UNLISTED_ACTION_UNSPECIFIED: Today's behaviour; what a caller that does not set the field gets.\n - AGENT_UNLISTED_ACTION_END_RUN: The first such command ends the run, as UNSPECIFIED does, written\nexplicitly. Exception, unchanged: a command with an allowed engine-tool\nequivalent (#3873) is refused for that one call and the run continues.\n - AGENT_UNLISTED_ACTION_REFUSE_CONTINUE: The command is refused for that one call with a fixed hint, a\nREFUSED_CONTINUED event is recorded, and the run continues. This covers a\ncommand that does not parse or cannot be resolved as well. Hard denies and\nan audit failure still end the run. Past max_continued_refusals the next\nrefusal ends the run with a BLOCKED event."
+      "description": "AgentUnlistedAction is what a run does with a shell command nothing else\ndecides.\n\n - AGENT_UNLISTED_ACTION_UNSPECIFIED: Today's behaviour; what a caller that does not set the field gets.\n - AGENT_UNLISTED_ACTION_END_RUN: The first such command ends the run, as UNSPECIFIED does, written\nexplicitly. Exception, unchanged: a command with an allowed engine-tool\nequivalent (#3873) is refused for that one call and the run continues.\n - AGENT_UNLISTED_ACTION_REFUSE_CONTINUE: The command is refused for that one call with a fixed hint, a\nREFUSED_CONTINUED event is recorded, and the run continues. This covers a\ncommand that does not parse or cannot be resolved as well. Hard denies and\nan audit failure still end the run. Past max_continued_refusals the next\nrefusal ends the run with a BLOCKED event.\n - AGENT_UNLISTED_ACTION_ALLOW_RECORDED: The command is allowed, with its START recorded before it runs and class\nUNLISTED_ALLOWED. Hard denies, deny entries, the effect guards and the\nlevel's own deny rules still refuse it first (and end the run, as under\nEND_RUN); a line that does not parse or cannot be resolved is still\nrefused. A START that cannot be stored refuses the command and ends the\nrun: nothing runs unrecorded. Refused with INVALID_ARGUMENT at run start\nunless the box's tool-access level is build_tools or above (below that it\nwould widen what a run can execute). Honoured by a daemon that advertises\nthe capability box_run_unlisted_allow; an older daemon reads the value as\nunknown and refuses the request."
     },
     "AlertRule": {
       "type": "object",

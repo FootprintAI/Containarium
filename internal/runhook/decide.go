@@ -83,8 +83,8 @@ type Config struct {
 	Command string `json:"command,omitempty"`
 	// UnlistedAction is StartBoxRunRequest.command_policy.unlisted_action: what
 	// happens to a command nothing else decides. A value this build does not
-	// know reads as END_RUN, and so does a command-mode run (there is no next
-	// call to continue to).
+	// know reads as END_RUN, and so does REFUSE_CONTINUE in a command-mode run
+	// (there is no next call to continue to). ALLOW_RECORDED applies in both.
 	UnlistedAction pb.AgentUnlistedAction `json:"unlisted_action,omitempty"`
 	// MaxContinuedRefusals is how many refused-and-continued calls the run may
 	// have (command_policy.max_continued_refusals); 0 means
@@ -186,9 +186,46 @@ func Decide(cfg Config, command string) Decision {
 	if levelCovers(cfg, command, c) {
 		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_LEVEL, Verdict: VerdictDefer, Argv: argv}
 	}
+	// Nothing else decides it. Under ALLOW_RECORDED (#3903) it runs, with its
+	// START recorded first (RunPre writes it before it answers). The level's own
+	// deny rules still hold: the engine applies them to a line this lets
+	// through, and a command-mode run has no engine to.
+	if cfg.allowRecorded() && !levelDenies(cfg, command, c) {
+		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_UNLISTED_ALLOWED, Verdict: VerdictAllow, Argv: argv}
+	}
 	return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_NOT_ALLOWED, Verdict: VerdictDeny,
 		CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED,
 		Reason:      "not within the run's tool-access level and no allowlist entry matches", Argv: argv}
+}
+
+// allowRecorded reports whether the run chose ALLOW_RECORDED. Any other value,
+// one this build does not know included, is END_RUN.
+func (c Config) allowRecorded() bool {
+	return c.UnlistedAction == pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_ALLOW_RECORDED
+}
+
+// levelDenies reports whether one of the level's deny rules matches the line as
+// written, or any of its commands (segments, with their leading assignments) on
+// its own, or the parsed words of a simple line (so a deny written against
+// spaces holds for what the shell sees once quotes and escapes are resolved).
+func levelDenies(cfg Config, command string, c Command) bool {
+	if len(cfg.LevelDenied) == 0 {
+		return false
+	}
+	denied := func(line string) bool { return !levelAllows([]string{"Bash(*)"}, cfg.LevelDenied, line) }
+	if denied(command) {
+		return true
+	}
+	for i, s := range c.Segments {
+		words := s
+		if i < len(c.SegmentAssigns) {
+			words = append(append([]string(nil), c.SegmentAssigns[i]...), s...)
+		}
+		if denied(strings.Join(words, " ")) {
+			return true
+		}
+	}
+	return false
 }
 
 // levelCovers reports whether the level's rules allow the line. A simple

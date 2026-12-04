@@ -23,6 +23,7 @@ func TestValidateBoxRunCommandPolicy_UnlistedActionAndCap(t *testing.T) {
 		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_UNSPECIFIED},
 		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN},
 		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE},
+		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_ALLOW_RECORDED},
 		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE, MaxContinuedRefusals: 1},
 		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE, MaxContinuedRefusals: 20},
 		{MaxContinuedRefusals: 0},
@@ -34,7 +35,7 @@ func TestValidateBoxRunCommandPolicy_UnlistedActionAndCap(t *testing.T) {
 	}
 	bad := map[string]*pb.AgentCommandPolicy{
 		"an unknown action":                 {UnlistedAction: pb.AgentUnlistedAction(99)},
-		"the reserved action number 3":      {UnlistedAction: pb.AgentUnlistedAction(3)},
+		"the unused action number 4":        {UnlistedAction: pb.AgentUnlistedAction(4)},
 		"a negative action":                 {UnlistedAction: pb.AgentUnlistedAction(-1)},
 		"a cap above 20":                    {UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE, MaxContinuedRefusals: 21},
 		"a negative cap":                    {UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE, MaxContinuedRefusals: -1},
@@ -98,7 +99,7 @@ func TestDaemonCapabilities_AdvertisesRefuseContinue(t *testing.T) {
 		t.Errorf("daemonCapabilities() = %v lacks box_run_command_deny", daemonCapabilities())
 	}
 	// Only what this release implements: nothing of the later, unshipped capabilities.
-	for _, later := range []string{"box_run_unlisted_allow"} {
+	for _, later := range []string{"box_run_not_yet_implemented"} {
 		if slices.Contains(daemonCapabilities(), later) {
 			t.Errorf("daemonCapabilities() advertises %q, which this release does not implement", later)
 		}
