@@ -79,16 +79,16 @@
     },
     {
       "name": "buf",
-      "version": "1.75.0",
+      "version": "1.76.0",
       "artifacts": {
         "amd64": {
-          "url": "https://github.com/bufbuild/buf/releases/download/v1.75.0/buf-Linux-x86_64",
-          "sha256": "fad1e38d6909bbb583a4da81d8c02a01046e2cd663bde7e337dd24277393764b",
+          "url": "https://github.com/bufbuild/buf/releases/download/v1.76.0/buf-Linux-x86_64",
+          "sha256": "a5207dc47826c273d84ce310b803e802c44d5de7d00e999ab3f240905696a0b8",
           "format": "binary"
         },
         "arm64": {
-          "url": "https://github.com/bufbuild/buf/releases/download/v1.75.0/buf-Linux-aarch64",
-          "sha256": "00eb190aa82df17f393e05b04889cc60a0b13b3259d336e21a87d5f23ab4fd26",
+          "url": "https://github.com/bufbuild/buf/releases/download/v1.76.0/buf-Linux-aarch64",
+          "sha256": "fdb1d5ab6aedbc5b87974e6266ac45c34335fc68675682809871185d0df8ed49",
           "format": "binary"
         }
       }
