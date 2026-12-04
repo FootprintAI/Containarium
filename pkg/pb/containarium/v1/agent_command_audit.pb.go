@@ -23,7 +23,8 @@ const (
 )
 
 // AgentUnlistedAction is what a run does with a shell command nothing else
-// decides.
+// decides. Number 3 stays reserved (#3900) and is not used: buf breaking
+// rejects removing a reserved range, so ALLOW_RECORDED takes the next number.
 type AgentUnlistedAction int32
 
 const (
@@ -49,7 +50,7 @@ const (
 	// would widen what a run can execute). Honoured by a daemon that advertises
 	// the capability box_run_unlisted_allow; an older daemon reads the value as
 	// unknown and refuses the request.
-	AgentUnlistedAction_AGENT_UNLISTED_ACTION_ALLOW_RECORDED AgentUnlistedAction = 3
+	AgentUnlistedAction_AGENT_UNLISTED_ACTION_ALLOW_RECORDED AgentUnlistedAction = 4
 )
 
 // Enum value maps for AgentUnlistedAction.
@@ -58,13 +59,13 @@ var (
 		0: "AGENT_UNLISTED_ACTION_UNSPECIFIED",
 		1: "AGENT_UNLISTED_ACTION_END_RUN",
 		2: "AGENT_UNLISTED_ACTION_REFUSE_CONTINUE",
-		3: "AGENT_UNLISTED_ACTION_ALLOW_RECORDED",
+		4: "AGENT_UNLISTED_ACTION_ALLOW_RECORDED",
 	}
 	AgentUnlistedAction_value = map[string]int32{
 		"AGENT_UNLISTED_ACTION_UNSPECIFIED":     0,
 		"AGENT_UNLISTED_ACTION_END_RUN":         1,
 		"AGENT_UNLISTED_ACTION_REFUSE_CONTINUE": 2,
-		"AGENT_UNLISTED_ACTION_ALLOW_RECORDED":  3,
+		"AGENT_UNLISTED_ACTION_ALLOW_RECORDED":  4,
 	}
 )
 
@@ -112,7 +113,7 @@ const (
 	// Allowed because the run's unlisted_action is ALLOW_RECORDED and nothing
 	// else decided it. A consumer that does not know this class must record it
 	// as unknown, never read it as LEVEL.
-	AgentCommandClass_AGENT_COMMAND_CLASS_UNLISTED_ALLOWED AgentCommandClass = 5
+	AgentCommandClass_AGENT_COMMAND_CLASS_UNLISTED_ALLOWED AgentCommandClass = 8
 	// A caller deny entry (AgentCommandPolicy.deny) matched; refused.
 	AgentCommandClass_AGENT_COMMAND_CLASS_ORG_DENIED AgentCommandClass = 6
 	// An effect guard refused it (see AgentCommandGuard); the event's guard
@@ -128,7 +129,7 @@ var (
 		2: "AGENT_COMMAND_CLASS_ALLOWLISTED",
 		3: "AGENT_COMMAND_CLASS_HARD_DENIED",
 		4: "AGENT_COMMAND_CLASS_NOT_ALLOWED",
-		5: "AGENT_COMMAND_CLASS_UNLISTED_ALLOWED",
+		8: "AGENT_COMMAND_CLASS_UNLISTED_ALLOWED",
 		6: "AGENT_COMMAND_CLASS_ORG_DENIED",
 		7: "AGENT_COMMAND_CLASS_GUARDED",
 	}
@@ -138,7 +139,7 @@ var (
 		"AGENT_COMMAND_CLASS_ALLOWLISTED":      2,
 		"AGENT_COMMAND_CLASS_HARD_DENIED":      3,
 		"AGENT_COMMAND_CLASS_NOT_ALLOWED":      4,
-		"AGENT_COMMAND_CLASS_UNLISTED_ALLOWED": 5,
+		"AGENT_COMMAND_CLASS_UNLISTED_ALLOWED": 8,
 		"AGENT_COMMAND_CLASS_ORG_DENIED":       6,
 		"AGENT_COMMAND_CLASS_GUARDED":          7,
 	}
@@ -924,21 +925,21 @@ const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	"\x12continued_refusals\x18\x11 \x01(\rR\x11continuedRefusals\x128\n" +
 	"\x05guard\x18\x12 \x01(\x0e2\".containarium.v1.AgentCommandGuardR\x05guardB\f\n" +
 	"\n" +
-	"_exit_codeJ\x04\b\x10\x10\x11*\xb4\x01\n" +
+	"_exit_codeJ\x04\b\x10\x10\x11*\xba\x01\n" +
 	"\x13AgentUnlistedAction\x12%\n" +
 	"!AGENT_UNLISTED_ACTION_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dAGENT_UNLISTED_ACTION_END_RUN\x10\x01\x12)\n" +
 	"%AGENT_UNLISTED_ACTION_REFUSE_CONTINUE\x10\x02\x12(\n" +
-	"$AGENT_UNLISTED_ACTION_ALLOW_RECORDED\x10\x03*\xb5\x02\n" +
+	"$AGENT_UNLISTED_ACTION_ALLOW_RECORDED\x10\x04\"\x04\b\x03\x10\x03*\xbb\x02\n" +
 	"\x11AgentCommandClass\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19AGENT_COMMAND_CLASS_LEVEL\x10\x01\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_ALLOWLISTED\x10\x02\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_HARD_DENIED\x10\x03\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_NOT_ALLOWED\x10\x04\x12(\n" +
-	"$AGENT_COMMAND_CLASS_UNLISTED_ALLOWED\x10\x05\x12\"\n" +
+	"$AGENT_COMMAND_CLASS_UNLISTED_ALLOWED\x10\b\x12\"\n" +
 	"\x1eAGENT_COMMAND_CLASS_ORG_DENIED\x10\x06\x12\x1f\n" +
-	"\x1bAGENT_COMMAND_CLASS_GUARDED\x10\a*\xbd\x01\n" +
+	"\x1bAGENT_COMMAND_CLASS_GUARDED\x10\a\"\x04\b\x05\x10\x05*\xbd\x01\n" +
 	"\x11AgentCommandGuard\x12#\n" +
 	"\x1fAGENT_COMMAND_GUARD_UNSPECIFIED\x10\x00\x120\n" +
 	",AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR\x10\x01\x12(\n" +

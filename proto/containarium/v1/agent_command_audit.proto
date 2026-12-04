@@ -61,7 +61,8 @@ message AgentCommandPolicy {
 }
 
 // AgentUnlistedAction is what a run does with a shell command nothing else
-// decides.
+// decides. Number 3 stays reserved (#3900) and is not used: buf breaking
+// rejects removing a reserved range, so ALLOW_RECORDED takes the next number.
 enum AgentUnlistedAction {
   // Today's behaviour; what a caller that does not set the field gets.
   AGENT_UNLISTED_ACTION_UNSPECIFIED = 0;
@@ -85,7 +86,8 @@ enum AgentUnlistedAction {
   // would widen what a run can execute). Honoured by a daemon that advertises
   // the capability box_run_unlisted_allow; an older daemon reads the value as
   // unknown and refuses the request.
-  AGENT_UNLISTED_ACTION_ALLOW_RECORDED = 3;
+  AGENT_UNLISTED_ACTION_ALLOW_RECORDED = 4;
+  reserved 3;
 }
 
 // AgentRunApproval names the human approval a re-run carries: a command that
@@ -110,10 +112,12 @@ enum AgentCommandClass {
   AGENT_COMMAND_CLASS_HARD_DENIED = 3;
   // Neither the level nor the allowlist matched; refused.
   AGENT_COMMAND_CLASS_NOT_ALLOWED = 4;
+  // Number 5 stays reserved (#3900), for the same reason as action number 3.
+  reserved 5;
   // Allowed because the run's unlisted_action is ALLOW_RECORDED and nothing
   // else decided it. A consumer that does not know this class must record it
   // as unknown, never read it as LEVEL.
-  AGENT_COMMAND_CLASS_UNLISTED_ALLOWED = 5;
+  AGENT_COMMAND_CLASS_UNLISTED_ALLOWED = 8;
   // A caller deny entry (AgentCommandPolicy.deny) matched; refused.
   AGENT_COMMAND_CLASS_ORG_DENIED = 6;
   // An effect guard refused it (see AgentCommandGuard); the event's guard
