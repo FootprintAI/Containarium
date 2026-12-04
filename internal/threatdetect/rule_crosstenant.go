@@ -15,7 +15,8 @@ import (
 type CrossTenantFlowRule struct{}
 
 // NewCrossTenantFlowRule builds the rule. Stateless — every flow is judged
-// independently, so there is nothing to construct.
+// by itself plus, for the initiator/target split, its mirror record in the same
+// batch, so there is no state to construct.
 func NewCrossTenantFlowRule() *CrossTenantFlowRule { return &CrossTenantFlowRule{} }
 
 func (r *CrossTenantFlowRule) ID() pb.ThreatRuleId {
@@ -23,17 +24,29 @@ func (r *CrossTenantFlowRule) ID() pb.ThreatRuleId {
 }
 
 // Who gets a finding for one connection (#3909). A connection from tenant A to
-// tenant B that gets through leaves two flow records, one per veth: the sender's
-// request record (src=A dst=B) and, from the receive-side hook on B's veth, a
-// record rebuilt with B as the source (src=B dst=A, Packets 0 unless B answers;
-// see account_reply in netpolicy.bpf.c). The rule has no notion of direction,
-// so both fire: A gets a finding with Subject B and B gets one with Subject A,
-// each CRITICAL, with evidence oriented as the record is. B's finding therefore
-// reads as if B had initiated the flow; only its zero packet count and the
-// existence of A's finding say otherwise. When B's veth does no accounting,
-// only A has a finding. TestCrossTenantFlow_* pin this; whether B's side should
-// instead be a distinct, lower-severity "received a connection" finding is an
-// open decision, not made here.
+// tenant B that gets through leaves two flow records, one per veth: the
+// sender's (src=A dst=B) and, from the receive-side hook on B's veth, one
+// rebuilt with B as the source (src=B dst=A; see account_reply in
+// netpolicy.bpf.c). Neither record says who started the connection, and when B
+// answers (any TCP connection) the two are near mirror images, so the rule
+// pairs each record with its mirror in the same poll batch (same 5-tuple with
+// source and destination swapped, on another veth) and takes the one whose
+// veth saw its first packet earlier as the initiator. A tie falls back to "the
+// side with the ephemeral port initiated"; equal ports leave both as
+// initiators rather than hide one side.
+//
+//   - The INITIATOR keeps the CRITICAL THREAT_RULE_ID_CROSS_TENANT_FLOW finding
+//     (TenantID = its tenant, Subject = the peer tenant).
+//   - The TARGET gets a MEDIUM, record-only THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND
+//     finding (TenantID = the targeted tenant, Subject = the initiating tenant),
+//     with the evidence flow oriented as the connection ran and the volume the
+//     initiator sent. It says "reached by", not "reached out to".
+//   - A record with no mirror in the batch (the other veth does no accounting,
+//     or its record was reaped in a different poll) counts as an initiator: that
+//     is the old behaviour, so nothing that used to be reported is dropped. A
+//     lone receive-side record therefore still reads as an initiation.
+//   - Two tenants each opening their own connection towards the other are two
+//     initiations, one per direction, as before: pairing needs the same 5-tuple.
 //
 // OnFlows flags a flow only when BOTH endpoints resolve to a known tenant
 // and those tenants differ. An unresolved endpoint (traffic to/from
@@ -41,6 +54,11 @@ func (r *CrossTenantFlowRule) ID() pb.ThreatRuleId {
 // internet, the host itself) never raises a finding: guessing at an unknown
 // IP's tenant would turn ordinary egress into false positives.
 func (r *CrossTenantFlowRule) OnFlows(ctx RuleContext, flows []netbpf.FlowRecord) []RawFinding {
+	byKey := make(map[flowTuple][]netbpf.FlowRecord, len(flows))
+	for _, f := range flows {
+		k := tupleOf(f)
+		byKey[k] = append(byKey[k], f)
+	}
 	var out []RawFinding
 	for _, f := range flows {
 		srcTenant, srcOK := ctx.TenantForIP(f.Src())
@@ -49,6 +67,10 @@ func (r *CrossTenantFlowRule) OnFlows(ctx RuleContext, flows []netbpf.FlowRecord
 		}
 		dstTenant, dstOK := ctx.TenantForIP(f.Dst())
 		if !dstOK || dstTenant == srcTenant {
+			continue
+		}
+		if mirror, ok := mirrorOf(byKey, f); ok && !initiatedFirst(f, mirror) {
+			out = append(out, inboundFinding(f, srcTenant, dstTenant))
 			continue
 		}
 		out = append(out, RawFinding{
@@ -73,6 +95,61 @@ func (r *CrossTenantFlowRule) OnFlows(ctx RuleContext, flows []netbpf.FlowRecord
 		})
 	}
 	return out
+}
+
+// inboundFinding is the targeted tenant's finding for a record read as the
+// receive side of someone else's connection: oriented as the connection ran
+// (the peer's address and port first) with the volume the peer sent, which this
+// veth tallied as received.
+func inboundFinding(f netbpf.FlowRecord, targetTenant, initiatorTenant string) RawFinding {
+	return RawFinding{
+		Rule:     pb.ThreatRuleId_THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND,
+		Severity: pb.ThreatSeverity_THREAT_SEVERITY_MEDIUM,
+		TenantID: targetTenant,
+		Subject:  initiatorTenant,
+		Evidence: Evidence{Flows: []FlowEvidence{{
+			SrcIP:    f.Dst().String(),
+			DstIP:    f.Src().String(),
+			SrcPort:  uint32(f.Dport),
+			DstPort:  uint32(f.Sport),
+			Protocol: protoName(f.Proto),
+			Bytes:    safeInt64(f.RxBytes),
+			Packets:  safeInt64(f.RxPackets),
+		}}},
+	}
+}
+
+// flowTuple is a record's 5-tuple, without the veth: the pairing key.
+type flowTuple struct {
+	src, dst     uint32
+	sport, dport uint16
+	proto        uint8
+}
+
+func tupleOf(f netbpf.FlowRecord) flowTuple {
+	return flowTuple{f.Saddr, f.Daddr, f.Sport, f.Dport, f.Proto}
+}
+
+// mirrorOf finds the record of the same connection seen from the other end: the
+// swapped 5-tuple on a different veth.
+func mirrorOf(byKey map[flowTuple][]netbpf.FlowRecord, f netbpf.FlowRecord) (netbpf.FlowRecord, bool) {
+	for _, m := range byKey[flowTuple{f.Daddr, f.Saddr, f.Dport, f.Sport, f.Proto}] {
+		if m.Ifindex != f.Ifindex {
+			return m, true
+		}
+	}
+	return netbpf.FlowRecord{}, false
+}
+
+// initiatedFirst reports whether f, whose mirror is m, is the initiating side:
+// its veth saw the first packet earlier. When the timestamps cannot decide (a
+// tie, or an object that records none) the side with the higher source port
+// (the ephemeral one) is the initiator; equal ports make both initiators.
+func initiatedFirst(f, m netbpf.FlowRecord) bool {
+	if f.FirstNs != 0 && m.FirstNs != 0 && f.FirstNs != m.FirstNs {
+		return f.FirstNs < m.FirstNs
+	}
+	return f.Sport >= f.Dport
 }
 
 // OnDeny: cross-tenant-flow is a flow-shaped rule; a policy deny means the
