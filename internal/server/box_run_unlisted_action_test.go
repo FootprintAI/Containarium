@@ -23,6 +23,7 @@ func TestValidateBoxRunCommandPolicy_UnlistedActionAndCap(t *testing.T) {
 		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_UNSPECIFIED},
 		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN},
 		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE},
+		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_ALLOW_RECORDED},
 		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE, MaxContinuedRefusals: 1},
 		{UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE, MaxContinuedRefusals: 20},
 		{MaxContinuedRefusals: 0},
@@ -98,7 +99,7 @@ func TestDaemonCapabilities_AdvertisesRefuseContinue(t *testing.T) {
 		t.Errorf("daemonCapabilities() = %v lacks box_run_command_deny", daemonCapabilities())
 	}
 	// Only what this release implements: nothing of the later, unshipped capabilities.
-	for _, later := range []string{"box_run_unlisted_allow"} {
+	for _, later := range []string{"box_run_not_yet_implemented"} {
 		if slices.Contains(daemonCapabilities(), later) {
 			t.Errorf("daemonCapabilities() advertises %q, which this release does not implement", later)
 		}

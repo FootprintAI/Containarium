@@ -767,6 +767,9 @@ func (s *ContainerServer) StartBoxRun(ctx context.Context, req *pb.StartBoxRunRe
 		return nil, status.Errorf(codes.FailedPrecondition,
 			"%q has no tool-access level recorded; command_policy needs one", req.GetUsername())
 	}
+	if err := requireUnlistedAllowLevel(req, policy); err != nil {
+		return nil, err
+	}
 	if err := requireRunTokenForRunUser(req, level); err != nil {
 		return nil, err
 	}
@@ -963,6 +966,9 @@ func (s *ContainerServer) startBoxRunCommand(ctx context.Context, req *pb.StartB
 		return nil, status.Errorf(codes.FailedPrecondition,
 			"%q has no tool-access level recorded; command_policy needs one", req.GetUsername())
 	}
+	if err := requireUnlistedAllowLevel(req, policy); err != nil {
+		return nil, err
+	}
 	if err := requireRunTokenForRunUser(req, level); err != nil {
 		return nil, err
 	}
@@ -1096,6 +1102,9 @@ const (
 	// honoured, and the effect guards (redirect outside the working directory,
 	// privilege change, credential paths) apply to every policed run (#3902).
 	DaemonCapBoxRunCommandDeny = "box_run_command_deny"
+	// DaemonCapBoxRunUnlistedAllow: command_policy.unlisted_action ALLOW_RECORDED
+	// is honoured (#3903), and audit class UNLISTED_ALLOWED is written.
+	DaemonCapBoxRunUnlistedAllow = "box_run_unlisted_allow"
 	// DaemonCapBoxFiles (the WriteBoxFile RPC, #3548) is declared in box_file_write.go,
 	// DaemonCapBoxFilesStream (WriteBoxFileStream) in box_file_stream.go,
 	// DaemonCapBoxFilesRunUser (#3678) in box_file_write.go,
@@ -1104,7 +1113,7 @@ const (
 
 // daemonCapabilities is the list GetSystemInfo reports.
 func daemonCapabilities() []string {
-	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap, DaemonCapBoxRunRefuseContinue, DaemonCapBoxRunCommandDeny}
+	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap, DaemonCapBoxRunRefuseContinue, DaemonCapBoxRunCommandDeny, DaemonCapBoxRunUnlistedAllow}
 }
 
 // boxRunNameCollidesWithDerivedFile reports whether name would alias a file or

@@ -62,7 +62,8 @@ func validateBoxRunCommandPolicy(req *pb.StartBoxRunRequest) error {
 	switch pol.GetUnlistedAction() {
 	case pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_UNSPECIFIED,
 		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN,
-		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE:
+		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE,
+		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_ALLOW_RECORDED:
 	default:
 		return status.Errorf(codes.InvalidArgument, "command_policy.unlisted_action: unknown value %d", int32(pol.GetUnlistedAction()))
 	}
@@ -70,6 +71,22 @@ func validateBoxRunCommandPolicy(req *pb.StartBoxRunRequest) error {
 		return status.Errorf(codes.InvalidArgument, "command_policy.max_continued_refusals must be 0 (the default) or 1 to %d, got %d", runhook.MaxContinuedRefusalsLimit, n)
 	}
 	return nil
+}
+
+// requireUnlistedAllowLevel refuses ALLOW_RECORDED (#3903) unless the box's
+// tool-access level, which is only known once the box is read, is build_tools or
+// above: below that the action would widen what a run can execute, so it is not
+// offered there. INVALID_ARGUMENT, before anything is mutated.
+func requireUnlistedAllowLevel(req *pb.StartBoxRunRequest, level boxRunPolicy) error {
+	if req.GetCommandPolicy().GetUnlistedAction() != pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_ALLOW_RECORDED {
+		return nil
+	}
+	switch level.Access {
+	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS, pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
+		return nil
+	}
+	return status.Error(codes.InvalidArgument,
+		"command_policy.unlisted_action ALLOW_RECORDED needs a box with tool access build_tools or above; this box's level does not allow it")
 }
 
 // newBoxRunAuditID is the id of one start of a run: it names the sink's socket

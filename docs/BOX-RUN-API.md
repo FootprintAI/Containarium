@@ -285,6 +285,23 @@ know is `INVALID_ARGUMENT`. A command run treats `REFUSE_CONTINUE` as `END_RUN`
 and keeps ending the run, so a caller that relies on them checks
 `SystemInfo.capabilities` for `box_run_refuse_continue` first.
 
+`ALLOW_RECORDED` (capability `box_run_unlisted_allow`) goes the other way for a
+caller who trusts the box more than its allowlist: a command that no allowlist
+entry, tool-access level or rule decides is allowed, with its `START` event
+(class `UNLISTED_ALLOWED`) stored before it runs, so a Python task or a database
+check does not need its program listed. A `START` that cannot be stored refuses
+the command and ends the run: nothing runs unrecorded. What refuses a command
+before this point still refuses it, and ends the run as under `END_RUN`: hard
+denies, `deny` entries, the effect guards and the level's own deny rules (for
+example `git push`). A line that does not parse or cannot be resolved to the
+program it runs is still refused. The action is `INVALID_ARGUMENT` at run start
+on a box whose tool access is below `build_tools`, where it would widen what a
+run can execute. There is no per-run cap on such commands: each is recorded. A
+command run applies it to its one command. A client that sees an audit class it
+does not know must record it as unknown, not read it as `LEVEL`. An older daemon
+rejects the value as unknown, so a caller checks `SystemInfo.capabilities` for
+`box_run_unlisted_allow` first.
+
 A caller can also name what must never run: `command_policy.deny` (capability
 `box_run_command_deny`). Each entry is written like an allow entry (a command
 prefix, so `curl` or `git push *`), is matched against every command of a line
