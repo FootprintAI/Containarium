@@ -97,8 +97,12 @@ flowchart LR
      LPM trie. HIGH severity; subject = destination.
    - **cross-tenant flow** (`rule_crosstenant.go`, #1642): both src and
      dst IP resolve to containers with *different* tenant ids on this
-     backend ⇒ CRITICAL. This is the continuous form of the one-shot
-     `cmd/isolation-sentry` check.
+     backend ⇒ CRITICAL for the *initiating* tenant. This is the
+     continuous form of the one-shot `cmd/isolation-sentry` check. The
+     targeted tenant gets a separate MEDIUM `CROSS_TENANT_FLOW_INBOUND`
+     finding (#3909): a connection leaves a record on each box's veth with
+     no initiator field, so the rule pairs the two mirror records in a poll
+     and takes the earlier first packet as the initiator.
    - **deny-burst** (`rule_denyburst.go`, #1642): per-tenant sliding
      window over deny events; ≥ N (default 20) within M minutes
      (default 5) ⇒ MEDIUM "fence probing". Window swept via `Sweep()`

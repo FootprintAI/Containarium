@@ -90,6 +90,16 @@ enum ThreatRuleId {
   // the same open by the same program within a few minutes is not reported
   // again. Evidence is the FileOpenEvidence of the open.
   THREAT_RULE_ID_SENSITIVE_FILE_OPEN = 12;
+  // The TARGETED side of a cross-tenant connection that got through (#3909):
+  // tenant A reached tenant B, so B gets this MEDIUM, record-only finding while
+  // A, the initiator, keeps the CRITICAL THREAT_RULE_ID_CROSS_TENANT_FLOW one.
+  // TenantId is the targeted tenant and Subject is the initiating (peer) tenant,
+  // like the initiator's finding; the evidence flow is oriented as the
+  // connection ran (source = the initiator's address and port) with the volume
+  // the initiator sent. Who initiated is read from which veth saw the first
+  // packet earlier; when the other side's record is not in the same poll the
+  // record counts as an initiator.
+  THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND = 13;
 }
 
 // FindingState is the lifecycle state of a security finding.

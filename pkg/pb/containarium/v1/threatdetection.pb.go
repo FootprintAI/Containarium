@@ -155,6 +155,16 @@ const (
 	// the same open by the same program within a few minutes is not reported
 	// again. Evidence is the FileOpenEvidence of the open.
 	ThreatRuleId_THREAT_RULE_ID_SENSITIVE_FILE_OPEN ThreatRuleId = 12
+	// The TARGETED side of a cross-tenant connection that got through (#3909):
+	// tenant A reached tenant B, so B gets this MEDIUM, record-only finding while
+	// A, the initiator, keeps the CRITICAL THREAT_RULE_ID_CROSS_TENANT_FLOW one.
+	// TenantId is the targeted tenant and Subject is the initiating (peer) tenant,
+	// like the initiator's finding; the evidence flow is oriented as the
+	// connection ran (source = the initiator's address and port) with the volume
+	// the initiator sent. Who initiated is read from which veth saw the first
+	// packet earlier; when the other side's record is not in the same poll the
+	// record counts as an initiator.
+	ThreatRuleId_THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND ThreatRuleId = 13
 )
 
 // Enum value maps for ThreatRuleId.
@@ -173,21 +183,23 @@ var (
 		10: "THREAT_RULE_ID_OUTBOUND_FANOUT",
 		11: "THREAT_RULE_ID_ABUSE_TOOL",
 		12: "THREAT_RULE_ID_SENSITIVE_FILE_OPEN",
+		13: "THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND",
 	}
 	ThreatRuleId_value = map[string]int32{
-		"THREAT_RULE_ID_UNSPECIFIED":            0,
-		"THREAT_RULE_ID_BAD_DESTINATION":        1,
-		"THREAT_RULE_ID_CROSS_TENANT_FLOW":      2,
-		"THREAT_RULE_ID_DENY_BURST":             3,
-		"THREAT_RULE_ID_BOX_SSHD_PASSWORD_AUTH": 4,
-		"THREAT_RULE_ID_BOX_ROGUE_SSH_LISTENER": 5,
-		"THREAT_RULE_ID_SENTRY_UNAVAILABLE":     8,
-		"THREAT_RULE_ID_MINING_BEHAVIOR":        6,
-		"THREAT_RULE_ID_MINER_SIGNATURE":        7,
-		"THREAT_RULE_ID_PROCESS_ACTION_EXPIRED": 9,
-		"THREAT_RULE_ID_OUTBOUND_FANOUT":        10,
-		"THREAT_RULE_ID_ABUSE_TOOL":             11,
-		"THREAT_RULE_ID_SENSITIVE_FILE_OPEN":    12,
+		"THREAT_RULE_ID_UNSPECIFIED":               0,
+		"THREAT_RULE_ID_BAD_DESTINATION":           1,
+		"THREAT_RULE_ID_CROSS_TENANT_FLOW":         2,
+		"THREAT_RULE_ID_DENY_BURST":                3,
+		"THREAT_RULE_ID_BOX_SSHD_PASSWORD_AUTH":    4,
+		"THREAT_RULE_ID_BOX_ROGUE_SSH_LISTENER":    5,
+		"THREAT_RULE_ID_SENTRY_UNAVAILABLE":        8,
+		"THREAT_RULE_ID_MINING_BEHAVIOR":           6,
+		"THREAT_RULE_ID_MINER_SIGNATURE":           7,
+		"THREAT_RULE_ID_PROCESS_ACTION_EXPIRED":    9,
+		"THREAT_RULE_ID_OUTBOUND_FANOUT":           10,
+		"THREAT_RULE_ID_ABUSE_TOOL":                11,
+		"THREAT_RULE_ID_SENSITIVE_FILE_OPEN":       12,
+		"THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND": 13,
 	}
 )
 
@@ -4333,7 +4345,7 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\x13THREAT_SEVERITY_LOW\x10\x01\x12\x1a\n" +
 	"\x16THREAT_SEVERITY_MEDIUM\x10\x02\x12\x18\n" +
 	"\x14THREAT_SEVERITY_HIGH\x10\x03\x12\x1c\n" +
-	"\x18THREAT_SEVERITY_CRITICAL\x10\x04*\xf2\x03\n" +
+	"\x18THREAT_SEVERITY_CRITICAL\x10\x04*\xa0\x04\n" +
 	"\fThreatRuleId\x12\x1e\n" +
 	"\x1aTHREAT_RULE_ID_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eTHREAT_RULE_ID_BAD_DESTINATION\x10\x01\x12$\n" +
@@ -4348,7 +4360,8 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\x1eTHREAT_RULE_ID_OUTBOUND_FANOUT\x10\n" +
 	"\x12\x1d\n" +
 	"\x19THREAT_RULE_ID_ABUSE_TOOL\x10\v\x12&\n" +
-	"\"THREAT_RULE_ID_SENSITIVE_FILE_OPEN\x10\f*a\n" +
+	"\"THREAT_RULE_ID_SENSITIVE_FILE_OPEN\x10\f\x12,\n" +
+	"(THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND\x10\r*a\n" +
 	"\fFindingState\x12\x1d\n" +
 	"\x19FINDING_STATE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12FINDING_STATE_OPEN\x10\x01\x12\x1a\n" +
