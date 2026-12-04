@@ -994,6 +994,12 @@ func (l *lane) dumpVMBootDiagnostics() {
 		}
 	}
 	for _, c := range [][]string{
+		// Is the bridge's DHCP server alive? Its journal had nothing newer than
+		// a fortnight-old entry in #3811, though every run adds a VM to it.
+		{"pgrep", "-a", "dnsmasq"},
+		{"ss", "-ulnp", "sport", "=", ":67"},
+		{"systemctl", "is-active", "incus"},
+		{"uptime"},
 		{"sudo", "-n", "nft", "list", "ruleset"},
 		{"sudo", "-n", "journalctl", "--no-pager", "-n", "60", "-t", "dnsmasq", "-t", "dnsmasq-dhcp"},
 		{"ls", "-l", "/dev/kvm"},
