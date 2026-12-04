@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.145.1] - 2026-12-04
+
+
+### Changed
+
+- A cross-tenant connection that gets through now raises a CRITICAL `CROSS_TENANT_FLOW` finding for the **initiating** tenant only; the **targeted** tenant gets a separate MEDIUM, record-only `CROSS_TENANT_FLOW_INBOUND` finding (subject = the initiating tenant, evidence oriented as the connection ran). Before, both tenants got a CRITICAL finding and the targeted one read as if it had initiated. The initiator is the side whose veth saw the first packet earlier, paired within one poll; a record with no mirror still counts as an initiator. CRITICAL findings already open for targeted tenants stay open until resolved (#3909).
+
+### Fixed
+
+- **A policed run refuses an `agent-box` that would not record Read, Grep or Glob** (#3860). The staging check only confirmed that the box's `agent-box` answered `permission-hook` and `run-supervise`, so a build from before v0.141.0 passed it and then silently left every Read, Grep and Glob call out of the audit. The daemon now also requires either the `observes:` line that `permission-hook` prints, or an `agent-box` version of 0.141.0 or later (those builds observe the tools without printing the line); otherwise the run is refused with "agent-box on this box predates read-tool observation: update it".
+
+### Security
+
+- The `containarium-otel-sidecar` image now builds its collector with `config/configgrpc` and `config/confighttp` v1.71.0, fixing GHSA-vf52-ppm4-c35w (a pre-authentication memory exhaustion in the zstd decoder). The v0.145.0 sidecar image failed its Trivy gate on this and was not published.
+
 ## [0.145.0] - 2026-12-04
 
 
