@@ -553,6 +553,7 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 	s.mu.Lock()
 	cpuSampler := s.cpuSamplerStatus
 	execSrc := s.execTelemetry
+	fileOpenSrc := s.fileOpenTelemetry
 	hashSrc := s.execHash
 	responderReason := s.responderDegradedReason
 	s.mu.Unlock()
@@ -566,6 +567,10 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 	execStatus, execLost := execTelemetryNotStartedStatus, int64(0)
 	if execSrc != nil {
 		execStatus, execLost = execSrc.Status(), execSrc.Lost()
+	}
+	fileOpenStatus, fileOpenLost := fileOpenTelemetryNotStartedStatus, int64(0)
+	if fileOpenSrc != nil {
+		fileOpenStatus, fileOpenLost = fileOpenSrc.Status(), fileOpenSrc.Lost()
 	}
 
 	degraded, ruleStatus := s.engine.Status()
@@ -603,13 +608,15 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 		}
 	}
 	return &pb.GetSentryStatusResponse{
-		State:             state,
-		Reason:            strings.Join(reasons, "; "),
-		Rules:             rules,
-		CpuSampler:        cpuSampler,
-		ExecTelemetry:     execStatus,
-		ExecEventsLost:    execLost,
-		ExecHashesDropped: hashesDropped,
+		State:              state,
+		Reason:             strings.Join(reasons, "; "),
+		Rules:              rules,
+		CpuSampler:         cpuSampler,
+		ExecTelemetry:      execStatus,
+		ExecEventsLost:     execLost,
+		ExecHashesDropped:  hashesDropped,
+		FileOpenTelemetry:  fileOpenStatus,
+		FileOpenEventsLost: fileOpenLost,
 	}
 }
 

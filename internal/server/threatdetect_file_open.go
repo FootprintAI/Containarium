@@ -17,11 +17,12 @@ import (
 // interface so the handler is testable with a fake.
 type fileOpenTelemetrySource interface {
 	Status() string
+	Lost() int64
 	Subscribe(container string, since time.Duration, buffer int) (replay []FileOpenRecord, ch <-chan FileOpenRecord, cancel func())
 }
 
-// SetFileOpenTelemetry wires the file-open watcher: StreamFileOpenEvents
-// subscribes to it. nil (never constructed) reads as "unavailable (not
+// SetFileOpenTelemetry wires the file-open watcher: GetSentryStatus reports
+// its Status and Lost, and StreamFileOpenEvents subscribes to it. nil (never constructed) reads as "unavailable (not
 // started)".
 func (s *ThreatDetectionServer) SetFileOpenTelemetry(src fileOpenTelemetrySource) {
 	s.mu.Lock()

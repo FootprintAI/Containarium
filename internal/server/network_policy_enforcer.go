@@ -137,6 +137,11 @@ type NetworkPolicyEnforcer struct {
 	// pids is already gathered here) but loads its own BPF object, so its
 	// failure never touches flow enforcement. nil = sentry off.
 	execWatcher *ExecWatcher
+	// fileOpenWatcher is the file-open-telemetry userspace half (#3906,
+	// #3916): same lifecycle and reconcile as the exec watcher, its own BPF
+	// object, so its failure never touches flow rules or exec telemetry.
+	// nil = sentry off.
+	fileOpenWatcher *FileOpenWatcher
 	// lastContainers is the raw ListContainers result of the latest gather,
 	// handed to the exec watcher's reconcile. Only touched from reconcile.
 	lastContainers []incus.ContainerInfo
@@ -331,6 +336,11 @@ func (e *NetworkPolicyEnforcer) SetFlowHook(fn func(flows []netbpf.FlowRecord)) 
 // object after this enforcer's, every reconcile hands it the container list,
 // Stop stops it. Must be called before Start.
 func (e *NetworkPolicyEnforcer) SetExecWatcher(w *ExecWatcher) { e.execWatcher = w }
+
+// SetFileOpenWatcher wires the file-open-telemetry watcher (#3916): Start
+// loads its object after this enforcer's, every reconcile hands it the
+// container list, Stop stops it. Must be called before Start.
+func (e *NetworkPolicyEnforcer) SetFileOpenWatcher(w *FileOpenWatcher) { e.fileOpenWatcher = w }
 
 // SetDenyHook wires the threat-detection engine's deny-event consumer
 // (#1640). Called synchronously from OnDenyEvent, alongside the existing
@@ -561,6 +571,16 @@ func (e *NetworkPolicyEnforcer) Start(ctx context.Context) error {
 			log.Printf("[netpolicy] exec telemetry started (tracepoint sched/sched_process_exec)")
 		}
 	}
+	// File-open telemetry (#3916): the third object, same operator value. A
+	// failure (no BTF, no fentry, object not built) is the watcher's own
+	// `unavailable (<reason>)` status and nothing else.
+	if e.fileOpenWatcher != nil {
+		if err := e.fileOpenWatcher.Start(e.ctx, e.objPath); err != nil {
+			log.Printf("[netpolicy] file-open telemetry unavailable: %v (flow rules and exec telemetry unaffected; see `containarium security sentry status`)", err)
+		} else {
+			log.Printf("[netpolicy] file-open telemetry started (fentry/security_file_open)")
+		}
+	}
 
 	// Tier 2 (#661): load the built-in exploit signatures + arm the scan gate once
 	// (the set is static; no per-reconcile churn). No-op unless opted in.
@@ -656,6 +676,9 @@ func (e *NetworkPolicyEnforcer) Stop() {
 	e.wg.Wait()
 	if e.execWatcher != nil {
 		e.execWatcher.Stop()
+	}
+	if e.fileOpenWatcher != nil {
+		e.fileOpenWatcher.Stop()
 	}
 	if e.loader != nil {
 		if err := e.loader.Close(); err != nil {
@@ -1138,6 +1161,9 @@ func boolStr(b bool) string {
 func (e *NetworkPolicyEnforcer) reconcileExec() {
 	if e.execWatcher != nil {
 		e.execWatcher.Reconcile(e.lastContainers)
+	}
+	if e.fileOpenWatcher != nil {
+		e.fileOpenWatcher.Reconcile(e.lastContainers)
 	}
 }
 

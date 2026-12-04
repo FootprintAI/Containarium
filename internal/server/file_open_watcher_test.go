@@ -181,3 +181,25 @@ func TestFileOpenWatcher_Status(t *testing.T) {
 		t.Error("Stop did not end the open subscription")
 	}
 }
+
+// The file-open watcher needs only the container list, so a policy-store
+// (Postgres) outage must not stop a newly started box from being added to its
+// watched_cgroups (same guarantee the exec watcher has).
+func TestReconcile_FileOpenWatcherRunsDuringPolicyStoreOutage(t *testing.T) {
+	procRoot, cgroupRoot, ino := fakeTree(t, map[int64]string{100: "lxc.payload.box-a"})
+	m := newFakeCgroupMap()
+	w := newTestFileOpenWatcher(t, procRoot, cgroupRoot, m)
+	insp := &fakeInspector{containers: []incus.ContainerInfo{running("box-a", 100)}, rawCalls: map[string]int{}}
+	store := &listFailingStore{NetworkPolicyStore: NewMemNetworkPolicyStore(), fail: true}
+	e := NewNetworkPolicyEnforcer("", store, NewMemTenantRegistry(), insp, nil, nil, false)
+	e.ctx = context.Background()
+	e.SetFileOpenWatcher(w)
+	e.loader = &netbpf.Loader{}
+
+	if err := e.reconcile(context.Background()); err == nil {
+		t.Fatal("reconcile succeeded with the policy store down, want its error")
+	}
+	if ids := m.ids(); len(ids) != 1 || ids[0] != ino["lxc.payload.box-a"] {
+		t.Fatalf("watched_cgroups = %v during a policy-store outage, want box-a's id %d", ids, ino["lxc.payload.box-a"])
+	}
+}

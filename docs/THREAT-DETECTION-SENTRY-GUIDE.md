@@ -281,6 +281,42 @@ on Linux and the eBPF lane logs it. On a 4-vCPU runner, the stamp costs
 ~0.4 µs per exec. The stat read it replaced cost ~14 µs, which at 20,000
 execs/s is ~28 % of one core on the consumer alone.
 
+## File-open telemetry (sensitive-file opens)
+
+A third host-side eBPF object, `openwatch` (#3906), reports successful opens
+of a **named set of sensitive files** — credential and key locations such as
+`~/.ssh/id_rsa`, `~/.aws/credentials`, `~/.kube/config` and `/etc/shadow` —
+from inside tenant containers, attributed to the container:
+
+```bash
+containarium security file-events                       # last 5 minutes, all boxes
+containarium security file-events --container box-a --follow
+containarium security file-events --since 1h --json
+```
+
+Each event carries the host pid, uid, opening command, access mode (read /
+write / read-write) and the file's **basename and parent directory name only**
+— never a full path and never contents. Events are not written to the audit
+log; the daemon keeps a bounded in-memory buffer for `--since`. Admin only
+(`security:read`).
+
+What it is and is not: **detection of successful opens by name**, not
+enforcement and not an audit log. A hardlink, a rename, or a descriptor opened
+before the watch started is not seen, and opens that fail before the kernel's
+file-open hook (a missing file, a permission denial) are not reported. There is
+no detection rule on these events yet; it is a stream for an operator.
+
+Requirements and failure mode: kernel ≥ 5.11 (fentry), kernel BTF, and the
+sibling `openwatch.bpf.o` of the network-policy object path (a file path
+only: it is not embedded in the binary yet). When it cannot be loaded or
+attached, `sentry status` reports `file-open-telemetry: unavailable (<reason>)`
+and `file-events` fails with the same reason; **flow rules and exec telemetry
+keep running** — the objects are independent. `file-open-events-lost: N`
+appears when the kernel had to drop events because the ring was full. The
+object runs on every open on the host and exits at the first cgroup check for
+host processes; the eBPF loading lane measures it (`TestOpenWatch_OverheadMeasurement`,
+about 100 ns per open on a CI runner).
+
 ## Miner signatures and kill-process
 
 The miner-signature rule (#2638) matches every exec the exec telemetry
