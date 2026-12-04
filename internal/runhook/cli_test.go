@@ -3,6 +3,7 @@
 package runhook
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -75,5 +76,21 @@ func TestRunHookCLI_ReadsConfigAndAnswers(t *testing.T) {
 	}
 	if code := RunHookCLI([]string{"bogus"}, strings.NewReader(""), &out, &errb); code == 0 {
 		t.Error("an unknown hook must fail")
+	}
+}
+
+// The usage output names the tools the hook observes, derived from observedTools,
+// so the daemon can tell a hook that records Read/Grep/Glob from one that does not (#3860).
+func TestRunHookCLI_UsagePrintsWhatTheHookObserves(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := RunHookCLI(nil, strings.NewReader(""), &out, &errb); code != 2 {
+		t.Fatalf("exit %d, want 2", code)
+	}
+	lines := strings.Split(strings.TrimSpace(errb.String()), "\n")
+	if len(lines) != 2 || lines[0] != HookUsage || lines[1] != ObservesLine() {
+		t.Fatalf("usage output %q", errb.String())
+	}
+	if lines[1] != "observes: Glob,Grep,Read" {
+		t.Errorf("observes line %q, want the three observed tools sorted", lines[1])
 	}
 }

@@ -768,3 +768,51 @@ func TestBoxRunUnrotateScript_PlantedDirectoryIsReportedNotDeleted(t *testing.T)
 		t.Errorf("the original file was lost: %v %q", err, b)
 	}
 }
+
+// A staged agent-box is accepted only if its hook records Read/Grep/Glob
+// (#3860). The probe runs against real executables standing in for the box's
+// agent-box, as the daemon runs it against the staged copy.
+func TestBoxRunAgentBoxProbe_RefusesAnAgentBoxWithoutReadToolObservation(t *testing.T) {
+	cases := []struct {
+		name    string
+		hook    string // what `permission-hook` prints (stderr)
+		wantErr string // "" = accepted
+	}{
+		{"current build", runhook.HookUsage + "\n" + runhook.ObservesLine(), ""},
+		{"before v0.141.0: right usage, no observes line", runhook.HookUsage, "predates read-tool observation"},
+		{"observes fewer tools", runhook.HookUsage + "\nobserves: Read", "predates read-tool observation"},
+		{"observes line of another tool set", runhook.HookUsage + "\nobserves: Glob,Grep,Read,Write", "predates read-tool observation"},
+		{"no permission hook at all", "unknown command", "predates the permission hook"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "agent-box")
+			script := "#!/bin/sh\ncase \"$1\" in\n permission-hook) printf '%s\\n' " + shellSingleQuote(c.hook) + " >&2; exit 2;;\n run-supervise) printf '%s\\n' " + shellSingleQuote(runhook.SuperviseUsage) + " >&2; exit 2;;\nesac\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command("sh", "-c", "set -e\n"+boxRunAgentBoxProbeScript(bin)).CombinedOutput()
+			if c.wantErr == "" {
+				if err != nil {
+					t.Fatalf("a current agent-box was refused: %v\n%s", err, out)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(string(out), c.wantErr) {
+				t.Fatalf("want a refusal containing %q, got err=%v\n%s", c.wantErr, err, out)
+			}
+		})
+	}
+}
+
+// The staging script runs that probe, so a box's stale agent-box cannot slip in.
+func TestBoxRunAuditSetup_RunsTheAgentBoxProbe(t *testing.T) {
+	setup, err := boxRunAuditSetupScript(runhook.Config{RunName: "r-1", ExitPath: runhook.ExitPath("r-1")}, "/tmp/run", "/home/u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(setup, boxRunAgentBoxProbeScript(runhook.AgentBoxPath)) {
+		t.Fatalf("audit setup does not run the agent-box probe:\n%s", setup)
+	}
+}

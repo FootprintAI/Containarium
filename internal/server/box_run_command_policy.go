@@ -144,8 +144,7 @@ cp -L "$src" "$a/bin/agent-box.new"
 chown root:root "$a/bin/agent-box.new"
 chmod 0755 "$a/bin/agent-box.new"
 mv -f "$a/bin/agent-box.new" ` + q(runhook.AgentBoxPath) + `
-` + q(runhook.AgentBoxPath) + ` permission-hook </dev/null 2>&1 | grep -qF ` + q(runhook.HookUsage) + ` || { echo "agent-box on this box predates the permission hook: update it" >&2; exit 1; }
-` + q(runhook.AgentBoxPath) + ` run-supervise </dev/null 2>&1 | grep -qF ` + q(runhook.SuperviseUsage) + ` || { echo "agent-box on this box predates the run supervisor: update it" >&2; exit 1; }
+` + boxRunAgentBoxProbeScript(runhook.AgentBoxPath) + `
 rm -f ` + q(cfg.ExitPath) + ` ` + q(cfg.ExitPath+".tmp") + ` ` + q(runhook.LaunchPath(cfg.RunName)) + `
 printf '%s' ` + q(string(cfgJSON)) + ` > ` + q(conf+".new") + `
 chown root:root ` + q(conf+".new") + `
@@ -169,6 +168,18 @@ done
 // with a note on stderr; with none left the script exits 1. On success it sets
 // $src and $srcstat (the file's owner, mode, inode, mtime and size, which the
 // caller compares again after copying to catch a swap).
+// boxRunAgentBoxProbeScript refuses a staged agent-box that lacks what a policed
+// run relies on: the permission hook, its observation of Read/Grep/Glob
+// (#3860: a build from before v0.141.0 answers `permission-hook` but returns
+// early for every non-shell tool, so those calls would go unrecorded), and the
+// run supervisor. Each probe runs the staged binary and greps its usage output.
+func boxRunAgentBoxProbeScript(bin string) string {
+	q := shellSingleQuote
+	return q(bin) + ` permission-hook </dev/null 2>&1 | grep -qF ` + q(runhook.HookUsage) + ` || { echo "agent-box on this box predates the permission hook: update it" >&2; exit 1; }
+` + q(bin) + ` permission-hook </dev/null 2>&1 | grep -qxF ` + q(runhook.ObservesLine()) + ` || { echo "agent-box on this box predates read-tool observation (Read, Grep, Glob would go unrecorded): update it" >&2; exit 1; }
+` + q(bin) + ` run-supervise </dev/null 2>&1 | grep -qF ` + q(runhook.SuperviseUsage) + ` || { echo "agent-box on this box predates the run supervisor: update it" >&2; exit 1; }`
+}
+
 func boxRunAgentBoxSourceScript(candidates []string, uid string) string {
 	return boxRunTrustedSourceScript(candidates, shellSingleQuote(uid+" "), "agent-box",
 		"not owned by uid "+uid+" or is group/world-writable",
