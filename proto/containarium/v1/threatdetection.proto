@@ -79,6 +79,17 @@ enum ThreatRuleId {
   // has legitimate uses. Subject is "container:<box>:<kind>:<pattern>" of the
   // entry that hit; evidence is the ExecEvidence of the exec, with `matched` set.
   THREAT_RULE_ID_ABUSE_TOOL = 11;
+  // A process in a box opened a well-known credential or key file (an SSH
+  // private key or authorized_keys, cloud or registry or cluster credentials,
+  // a GPG secret keyring, /etc/shadow) and its name is not on the built-in
+  // allowlist of tools that normally do (#3914, from the file-open telemetry
+  // of #3906). MEDIUM and record-only: matched by the opener's task name, which
+  // a process can set for itself, and by file NAME, so a hardlink, a rename or
+  // an already-open descriptor evades it. It is a prompt to look, not a
+  // verdict. Subject is "container:<box>:<parent>/<name>:<comm>"; a repeat of
+  // the same open by the same program within a few minutes is not reported
+  // again. Evidence is the FileOpenEvidence of the open.
+  THREAT_RULE_ID_SENSITIVE_FILE_OPEN = 12;
 }
 
 // FindingState is the lifecycle state of a security finding.
@@ -206,6 +217,9 @@ message Evidence {
   repeated ListenerEvidence listeners = 4;
   repeated CPUEvidence cpu = 5;
   repeated ExecEvidence execs = 6;
+  // Sensitive-file opens that triggered the finding (#3914); same message the
+  // live StreamFileOpenEvents stream carries.
+  repeated FileOpenEvidence file_opens = 7;
 }
 
 // MiningBehaviorThresholds tunes the mining-behavior rule (#2635). Persisted

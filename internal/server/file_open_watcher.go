@@ -13,6 +13,7 @@ import (
 	"github.com/cilium/ebpf/ringbuf"
 
 	"github.com/footprintai/containarium/internal/netbpf"
+	"github.com/footprintai/containarium/internal/threatdetect"
 	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
@@ -50,9 +51,10 @@ type fileOpenSubscriber struct {
 // tenant containers (same rules and helpers as ExecWatcher: running, non-core
 // boxes with an init pid, resolved to the Incus payload cgroup), attributes
 // each ring event to its container and fans it out to a bounded replay ring
-// and StreamFileOpenEvents subscribers. It owns its own kernel object, so a
-// failure here never touches flow rules or exec telemetry. Detection only:
-// no engine consumer and no enforcement in this slice.
+// and StreamFileOpenEvents subscribers, and (when SetEngineHook wired one)
+// hands it to the threat-detection engine (#3914). It owns its own kernel
+// object, so a failure here never touches flow rules or exec telemetry.
+// Detection only: no enforcement.
 type FileOpenWatcher struct {
 	procRoot   string
 	cgroupRoot string
@@ -73,6 +75,9 @@ type FileOpenWatcher struct {
 	unattributed uint64
 	subsDropped  uint64
 
+	// engine is the threat-detection engine's file-open hook; nil = none.
+	engine func(threatdetect.FileOpenEvent)
+
 	watch  *netbpf.OpenWatch
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -90,6 +95,15 @@ func NewFileOpenWatcher() *FileOpenWatcher {
 		resolveFail: make(map[string]string),
 		subs:        make(map[int]*fileOpenSubscriber),
 	}
+}
+
+// SetEngineHook wires the threat-detection engine's file-open consumer
+// (Engine.OnFileOpen, #3914). Call it before Start; nil leaves the telemetry
+// stream-only.
+func (w *FileOpenWatcher) SetEngineHook(fn func(threatdetect.FileOpenEvent)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.engine = fn
 }
 
 // Start loads the openwatch object from the same operator value the enforcer
@@ -366,10 +380,10 @@ func (w *FileOpenWatcher) Reconcile(containers []incus.ContainerInfo) {
 // consumer goroutine.
 func (w *FileOpenWatcher) OnOpenEvent(_ context.Context, ev netbpf.OpenEvent) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	target, ok := w.byCgroup[ev.CgroupID]
 	if !ok {
 		w.unattributed++
+		w.mu.Unlock()
 		return
 	}
 	rec := FileOpenRecord{Container: target.Container, TenantID: target.TenantID, At: w.now(), Event: ev}
@@ -390,6 +404,19 @@ func (w *FileOpenWatcher) OnOpenEvent(_ context.Context, ev netbpf.OpenEvent) {
 			delete(w.subs, id)
 			w.subsDropped++
 		}
+	}
+	engine := w.engine
+	w.mu.Unlock()
+
+	// The engine can write a finding to a database, so it runs off the lock
+	// (like the exec watcher): a slow store must not stall Reconcile or the
+	// stream's subscribers.
+	if engine != nil {
+		engine(threatdetect.FileOpenEvent{
+			Container: rec.Container, TenantID: rec.TenantID, At: rec.At,
+			PID: ev.HostPID, UID: ev.UID, Comm: ev.Comm, Name: ev.Name, Parent: ev.Parent,
+			Access: ev.Access().String(),
+		})
 	}
 }
 
