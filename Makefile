@@ -77,8 +77,8 @@ BPF_VMLINUX_H := internal/netbpf/vmlinux.h
 BPFTOOL ?= bpftool
 BTF_VMLINUX ?= /sys/kernel/btf/vmlinux
 GO_TAGS :=
-# embed_bpf.go embeds BOTH objects, so the tag is only usable when both exist.
-ifneq ($(and $(wildcard $(BPF_OBJ)),$(wildcard $(EXEC_BPF_OBJ))),)
+# embed_bpf.go embeds ALL THREE objects, so the tag is only usable when all exist.
+ifneq ($(and $(wildcard $(BPF_OBJ)),$(wildcard $(EXEC_BPF_OBJ)),$(wildcard $(OPEN_BPF_OBJ))),)
 	GO_TAGS := -tags embed_bpf
 endif
 

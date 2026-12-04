@@ -92,19 +92,14 @@ func NewFileOpenWatcher() *FileOpenWatcher {
 	}
 }
 
-// Start loads the openwatch object that sits next to the operator's netpolicy
-// object (netbpf.OpenObjectPathFor), seeds the default sensitive set,
+// Start loads the openwatch object from the same operator value the enforcer
+// resolves (netbpf.ResolveOpenWatch: embedded, or the sibling of the netpolicy
+// object path), seeds the default sensitive set,
 // attaches fentry and starts the ring consumer. On any failure the status
 // becomes `unavailable (<reason>)` and the error is returned; the caller logs
 // it and keeps everything else running.
 func (w *FileOpenWatcher) Start(ctx context.Context, objValue string) error {
-	path := netbpf.OpenObjectPathFor(objValue)
-	if path == "" {
-		err := errors.New("no openwatch object path configured")
-		w.setStatus(fileOpenTelemetryUnavailable(err))
-		return err
-	}
-	watch, err := netbpf.LoadOpenWatch(path)
+	watch, err := netbpf.ResolveOpenWatch(objValue)
 	if err != nil {
 		w.setStatus(fileOpenTelemetryUnavailable(err))
 		return err
