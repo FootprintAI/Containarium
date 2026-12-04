@@ -136,7 +136,7 @@ func boxRunGitTransportDenyRules() []string {
 // bootstrap writes for today's runs, plus the option-led git forms.
 var boxRunBaseAllowed = append(append(append(append([]string{"Read", "Edit", "Write", "Glob", "Grep"},
 	bashRules(gitRulePrefixes()...)...),
-	bashRules("ls", "pwd", "cd", "mkdir", "command -v", "grep", "cat", "head", "tail", "wc")...),
+	bashRules("ls", "pwd", "cd", "mkdir", "command -v", "grep", "cat", "head", "tail", "wc", "echo")...),
 	boxRunReadOnlyLookupRules...),
 	append(boxRunGitOptionRules(), boxRunSkillFetchTool)...)
 
