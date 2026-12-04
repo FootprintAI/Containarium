@@ -2319,6 +2319,8 @@ skipAppHosting:
 	}
 	if fileOpenWatcher != nil {
 		threatDetectServer.SetFileOpenTelemetry(fileOpenWatcher)
+		// Like the exec object: attested while loaded, read live (#3923).
+		wireFileOpenWatcherIntegrity(containerServer, fileOpenWatcher)
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
 	threatDetectServer.SetProcessResponder(processResponder)
