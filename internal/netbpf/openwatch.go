@@ -1,12 +1,14 @@
 package netbpf
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -147,9 +149,37 @@ type OpenWatch struct {
 	link link.Link
 }
 
+// OpenObjectSource says where ResolveOpenWatch reads the openwatch object from
+// for an operator value: the object compiled into the binary (embedded true),
+// or the file at path (the netpolicy path's sibling, OpenObjectPathFor). An
+// empty value selects the embedded object, like ExecObjectSource.
+func OpenObjectSource(value string) (embedded bool, path string) {
+	if strings.TrimSpace(value) == "" || IsEmbeddedValue(value) {
+		return true, ""
+	}
+	return false, OpenObjectPathFor(strings.TrimSpace(value))
+}
+
+// ResolveOpenWatch loads the openwatch object from the same operator value
+// Resolve takes: the embedded keyword (or an empty value) selects the object
+// compiled into this binary; any other value is a netpolicy object path whose
+// sibling openwatch.bpf.o is loaded. Never a file relative to the daemon's
+// working directory.
+func ResolveOpenWatch(value string) (*OpenWatch, error) {
+	embedded, path := OpenObjectSource(value)
+	if !embedded {
+		return LoadOpenWatch(path)
+	}
+	obj := EmbeddedOpenObject()
+	if len(obj) == 0 {
+		return nil, fmt.Errorf("netbpf: no embedded openwatch BPF object in this build " +
+			"(release binaries bundle it; for a custom build run `make build-bpf` then build with -tags embed_bpf)")
+	}
+	return LoadOpenWatchFromBytes(obj)
+}
+
 // LoadOpenWatch reads the compiled openwatch object at objPath and loads the
-// collection (the verifier runs here; nothing is attached yet). There is no
-// embedded variant yet: embedding the third object is a follow-up.
+// collection (the verifier runs here; nothing is attached yet).
 func LoadOpenWatch(objPath string) (*OpenWatch, error) {
 	if _, err := os.Stat(objPath); err != nil {
 		return nil, fmt.Errorf("netbpf: openwatch BPF object %q: %w", objPath, err)
@@ -158,6 +188,20 @@ func LoadOpenWatch(objPath string) (*OpenWatch, error) {
 	if err != nil {
 		return nil, fmt.Errorf("netbpf: openwatch: load spec: %w", err)
 	}
+	return newOpenWatchFromSpec(spec)
+}
+
+// LoadOpenWatchFromBytes loads the collection from an in-memory object (the
+// embedded one).
+func LoadOpenWatchFromBytes(obj []byte) (*OpenWatch, error) {
+	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(obj))
+	if err != nil {
+		return nil, fmt.Errorf("netbpf: openwatch: load spec from embedded object: %w", err)
+	}
+	return newOpenWatchFromSpec(spec)
+}
+
+func newOpenWatchFromSpec(spec *ebpf.CollectionSpec) (*OpenWatch, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("netbpf: openwatch: RemoveMemlock: %w", err)
 	}

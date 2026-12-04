@@ -209,3 +209,21 @@ func TestOpenWatch_OverheadMeasurement(t *testing.T) {
 		t.Errorf("lost = %d, want 0", lost)
 	}
 }
+
+// The embedded path loads from bytes: prove the same object, read into memory,
+// passes the verifier and attaches (what a release binary does with its baked
+// object), not only the file-path loader the other tests use.
+func TestOpenWatch_LoadFromBytesAttaches(t *testing.T) {
+	obj, err := os.ReadFile(ebpfLoadOpenObjPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", ebpfLoadOpenObjPath, err)
+	}
+	w, err := LoadOpenWatchFromBytes(obj)
+	if err != nil {
+		t.Fatalf("LoadOpenWatchFromBytes: %v", err)
+	}
+	defer w.Close()
+	if err := w.Attach(); err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+}

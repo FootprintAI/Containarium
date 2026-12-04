@@ -199,3 +199,57 @@ func TestOpenObjectPathFor(t *testing.T) {
 		}
 	}
 }
+
+// ResolveOpenWatch fails clearly (no panic, no CWD-relative load) when the
+// binary has no embedded openwatch object. An embed_bpf build takes the load
+// path instead, which the eBPF lane covers.
+func TestResolveOpenWatch_EmbeddedAbsentErrors(t *testing.T) {
+	if EmbeddedOpenObject() != nil {
+		t.Log("build embeds openwatch.bpf.o; the absent-object branch is not reachable here")
+		return
+	}
+	// The empty value means embedded too (never a CWD-relative file).
+	for _, mode := range []string{"", "  ", "embedded", "1", "TRUE", " on "} {
+		_, err := ResolveOpenWatch(mode)
+		if err == nil {
+			t.Fatalf("ResolveOpenWatch(%q) = nil error, want a no-embedded-object error", mode)
+		}
+		if !strings.Contains(err.Error(), "no embedded openwatch BPF object") {
+			t.Errorf("ResolveOpenWatch(%q) error = %q", mode, err)
+		}
+	}
+}
+
+func TestResolveOpenWatch_PathValueIsLoadedAsFile(t *testing.T) {
+	_, err := ResolveOpenWatch("/no/such/dir/netpolicy.bpf.o")
+	if err == nil {
+		t.Fatal("ResolveOpenWatch(path) = nil error, want a stat error for a missing file")
+	}
+	if !strings.Contains(err.Error(), "/no/such/dir/openwatch.bpf.o") {
+		t.Errorf("error should name the sibling openwatch object path: %v", err)
+	}
+	if strings.Contains(err.Error(), "no embedded") {
+		t.Errorf("a path value took the embedded branch: %v", err)
+	}
+}
+
+func TestOpenObjectSource(t *testing.T) {
+	for _, v := range []string{"", "  ", "embedded", "1", "TRUE", " on ", "yes"} {
+		if emb, p := OpenObjectSource(v); !emb || p != "" {
+			t.Errorf("OpenObjectSource(%q) = %v, %q; want embedded", v, emb, p)
+		}
+	}
+	emb, p := OpenObjectSource(" /opt/c/netpolicy.bpf.o ")
+	if emb || p != "/opt/c/openwatch.bpf.o" {
+		t.Errorf("path value = %v, %q", emb, p)
+	}
+}
+
+// A garbage object must fail at spec load with an error naming openwatch, not
+// panic — the embedded-bytes path shares this.
+func TestLoadOpenWatchFromBytes_RejectsGarbage(t *testing.T) {
+	_, err := LoadOpenWatchFromBytes([]byte("not an elf"))
+	if err == nil || !strings.Contains(err.Error(), "openwatch") {
+		t.Fatalf("err = %v, want an openwatch spec-load error", err)
+	}
+}

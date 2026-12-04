@@ -11,3 +11,7 @@ func EmbeddedObject() []byte { return nil }
 // EmbeddedExecObject returns nil in builds that did not embed the execwatch
 // object (#2637); same stub rule as EmbeddedObject.
 func EmbeddedExecObject() []byte { return nil }
+
+// EmbeddedOpenObject returns nil in builds that did not embed the openwatch
+// object (#3914); same stub rule as EmbeddedObject.
+func EmbeddedOpenObject() []byte { return nil }
