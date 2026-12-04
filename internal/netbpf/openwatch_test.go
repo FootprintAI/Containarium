@@ -1,10 +1,14 @@
 package netbpf
 
 import (
+	"context"
 	"encoding/binary"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
+
+	"github.com/cilium/ebpf/ringbuf"
 )
 
 // openEventWire mirrors `struct open_event` in openwatch.bpf.c, so the layout
@@ -121,5 +125,77 @@ func TestMakeSensitiveKey(t *testing.T) {
 	// The longest name that fits (buffer minus the NUL) is accepted.
 	if _, err := makeSensitiveKey(strings.Repeat("p", openParentLen-1), strings.Repeat("a", openNameLen-1)); err != nil {
 		t.Errorf("max-length key rejected: %v", err)
+	}
+}
+
+type captureOpenSink struct{ events []OpenEvent }
+
+func (c *captureOpenSink) OnOpenEvent(_ context.Context, ev OpenEvent) {
+	c.events = append(c.events, ev)
+}
+
+func TestConsumeOpenEvents(t *testing.T) {
+	rd := &fakeRingReader{rounds: [][]ringbuf.Record{{
+		{RawSample: rawOpenEvent(1, 0, 5, 0, "cat", "id_rsa", ".ssh")},
+		{RawSample: []byte{0xff, 0xfe}}, // malformed: reported, not delivered
+		{RawSample: rawOpenEvent(2, 0, 5, 2, "vi", "credentials", ".aws")},
+	}}}
+	sink := &captureOpenSink{}
+	var errs []error
+	ConsumeOpenEventsEvery(context.Background(), rd, 5*time.Millisecond, sink, func(err error) { errs = append(errs, err) })
+	if len(sink.events) != 2 || sink.events[0].HostPID != 1 || sink.events[1].Name != "credentials" {
+		t.Fatalf("delivered %+v, want pids 1 and 2 in order", sink.events)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("errors = %v, want exactly the malformed-sample report", errs)
+	}
+	if rd.remaining() != 0 {
+		t.Errorf("%d records left in the ring", rd.remaining())
+	}
+}
+
+func TestConsumeOpenEvents_CtxCancelStopsPromptly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		ConsumeOpenEventsEvery(ctx, &fakeRingReader{rounds: [][]ringbuf.Record{{}}}, time.Hour, &captureOpenSink{}, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("consumer did not return after ctx cancel")
+	}
+}
+
+func TestDefaultSensitiveNamesFitKernelKeys(t *testing.T) {
+	if len(DefaultSensitiveNames) == 0 {
+		t.Fatal("no default sensitive names")
+	}
+	seen := map[SensitiveName]bool{}
+	for _, s := range DefaultSensitiveNames {
+		if _, err := makeSensitiveKey(s.Parent, s.Name); err != nil {
+			t.Errorf("default %+v does not fit the kernel key: %v", s, err)
+		}
+		if seen[s] {
+			t.Errorf("duplicate default %+v", s)
+		}
+		seen[s] = true
+	}
+}
+
+func TestOpenObjectPathFor(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                       "",
+		"  ":                     "",
+		"/opt/x/netpolicy.bpf.o": "/opt/x/openwatch.bpf.o",
+		"/opt/x/execwatch.bpf.o": "/opt/x/openwatch.bpf.o",
+		"/opt/x/":                "/opt/x/openwatch.bpf.o",
+		"/opt/x/openwatch.bpf.o": "/opt/x/openwatch.bpf.o",
+	} {
+		if got := OpenObjectPathFor(in); got != want {
+			t.Errorf("OpenObjectPathFor(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

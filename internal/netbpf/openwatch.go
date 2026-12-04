@@ -1,10 +1,13 @@
 package netbpf
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -249,4 +252,136 @@ func (w *OpenWatch) Close() error {
 	}
 	w.coll.Close()
 	return first
+}
+
+// SensitiveName is one (parent directory name, basename) pair in the
+// sensitive set the kernel program matches.
+type SensitiveName struct {
+	Parent string
+	Name   string
+}
+
+// DefaultSensitiveNames is the built-in sensitive set: well-known credential
+// and key locations, matched by name (so a hardlink, a rename or an
+// already-open descriptor evades it — detection, not enforcement). Each entry
+// must fit the kernel key (parent <= 15 bytes, name <= 31 bytes);
+// TestDefaultSensitiveNamesFitKernelKeys pins that.
+var DefaultSensitiveNames = []SensitiveName{
+	{".ssh", "id_rsa"},
+	{".ssh", "id_ed25519"},
+	{".ssh", "id_ecdsa"},
+	{".ssh", "authorized_keys"},
+	{".aws", "credentials"},
+	{".docker", "config.json"},
+	{".kube", "config"},
+	{".gnupg", "secring.gpg"},
+	{"etc", "shadow"},
+}
+
+// OpenEventSink consumes decoded open events. The daemon's FileOpenWatcher
+// implements it (attributes the cgroup id to a container, then fans out).
+type OpenEventSink interface {
+	OnOpenEvent(ctx context.Context, ev OpenEvent)
+}
+
+// OpenDrainInterval is how often the open ring is drained. The kernel side
+// submits with BPF_RB_NO_WAKEUP (see openwatch.bpf.c), so nothing wakes the
+// consumer per event; it wakes on a Go timer and drains the batch, for the
+// same reasons ExecDrainInterval documents (#2774).
+const OpenDrainInterval = 50 * time.Millisecond
+
+// openBurstRecords: a drain that delivered at least this many records is
+// followed at once by another, until the backlog is small again.
+const openBurstRecords = 256
+
+// ConsumeOpenEvents drains the open ring in timed batches until ctx ends or
+// the reader is closed — the twin of ConsumeExecEvents. See
+// ConsumeOpenEventsEvery for the semantics; Close the reader only AFTER this
+// returns.
+func ConsumeOpenEvents(ctx context.Context, rd ringRecordReader, sink OpenEventSink, onError func(error)) {
+	ConsumeOpenEventsEvery(ctx, rd, OpenDrainInterval, sink, onError)
+}
+
+// ConsumeOpenEventsEvery is ConsumeOpenEvents with an explicit drain interval
+// (<= 0 means OpenDrainInterval). A malformed sample is reported via onError
+// and skipped; a reader error other than ErrClosed is reported and ends the
+// loop. ctx is checked before each read, never after: a record ReadInto has
+// returned is already consumed from the kernel ring.
+func ConsumeOpenEventsEvery(ctx context.Context, rd ringRecordReader, interval time.Duration, sink OpenEventSink, onError func(error)) {
+	if interval <= 0 {
+		interval = OpenDrainInterval
+	}
+	report := func(err error) {
+		if onError != nil {
+			onError(err)
+		}
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	var rec ringbuf.Record
+	burst := false
+	for {
+		if burst {
+			if ctx.Err() != nil {
+				return
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+		n := 0
+		if rd.AvailableBytes() > 0 {
+			rd.SetDeadline(time.Now())
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				err := rd.ReadInto(&rec)
+				if err == nil {
+					ev, perr := ParseOpenEvent(rec.RawSample)
+					if perr != nil {
+						report(perr)
+						continue
+					}
+					n++
+					sink.OnOpenEvent(ctx, ev)
+					continue
+				}
+				if errors.Is(err, os.ErrDeadlineExceeded) {
+					break // ring drained
+				}
+				if !errors.Is(err, ringbuf.ErrClosed) {
+					report(fmt.Errorf("netbpf: openwatch: ring read: %w", err))
+				}
+				return
+			}
+		}
+		burst = n >= openBurstRecords
+	}
+}
+
+// Lost returns the kernel's count of sensitive opens dropped because the ring
+// was full; 0 when it cannot be read.
+func (w *OpenWatch) Lost() uint64 {
+	_, lost, err := w.Stats()
+	if err != nil {
+		return 0
+	}
+	return lost
+}
+
+// OpenObjectPathFor maps the operator's netpolicy object path to the
+// openwatch object's: the sibling openwatch.bpf.o in the same directory, so
+// the one CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT value drives every object.
+// An empty path returns "" — it must never resolve to a file relative to the
+// daemon's working directory.
+func OpenObjectPathFor(objPath string) string {
+	execPath := ExecObjectPathFor(objPath)
+	if execPath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(execPath), OpenObjectName)
 }

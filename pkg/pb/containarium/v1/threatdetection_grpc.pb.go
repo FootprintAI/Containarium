@@ -33,6 +33,7 @@ const (
 	ThreatDetectionService_AddMinerSignature_FullMethodName    = "/containarium.v1.ThreatDetectionService/AddMinerSignature"
 	ThreatDetectionService_RemoveMinerSignature_FullMethodName = "/containarium.v1.ThreatDetectionService/RemoveMinerSignature"
 	ThreatDetectionService_StreamExecEvents_FullMethodName     = "/containarium.v1.ThreatDetectionService/StreamExecEvents"
+	ThreatDetectionService_StreamFileOpenEvents_FullMethodName = "/containarium.v1.ThreatDetectionService/StreamFileOpenEvents"
 )
 
 // ThreatDetectionServiceClient is the client API for ThreatDetectionService service.
@@ -99,6 +100,12 @@ type ThreatDetectionServiceClient interface {
 	// exec-events`. UNAVAILABLE when exec telemetry is not running on this
 	// backend (see GetSentryStatus.exec_telemetry).
 	StreamExecEvents(ctx context.Context, in *StreamExecEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StreamExecEventsResponse], error)
+	// StreamFileOpenEvents streams successful opens of sensitive file names
+	// (credential and key locations) in tenant containers, observed by the
+	// host-side openwatch eBPF telemetry (#3906), optionally replaying the
+	// daemon's short in-memory buffer first. Admin + security:read.
+	// UNAVAILABLE when file-open telemetry is not running on this backend.
+	StreamFileOpenEvents(ctx context.Context, in *StreamFileOpenEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StreamFileOpenEventsResponse], error)
 }
 
 type threatDetectionServiceClient struct {
@@ -258,6 +265,25 @@ func (c *threatDetectionServiceClient) StreamExecEvents(ctx context.Context, in 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ThreatDetectionService_StreamExecEventsClient = grpc.ServerStreamingClient[StreamExecEventsResponse]
 
+func (c *threatDetectionServiceClient) StreamFileOpenEvents(ctx context.Context, in *StreamFileOpenEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StreamFileOpenEventsResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &ThreatDetectionService_ServiceDesc.Streams[1], ThreatDetectionService_StreamFileOpenEvents_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[StreamFileOpenEventsRequest, StreamFileOpenEventsResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ThreatDetectionService_StreamFileOpenEventsClient = grpc.ServerStreamingClient[StreamFileOpenEventsResponse]
+
 // ThreatDetectionServiceServer is the server API for ThreatDetectionService service.
 // All implementations must embed UnimplementedThreatDetectionServiceServer
 // for forward compatibility.
@@ -322,6 +348,12 @@ type ThreatDetectionServiceServer interface {
 	// exec-events`. UNAVAILABLE when exec telemetry is not running on this
 	// backend (see GetSentryStatus.exec_telemetry).
 	StreamExecEvents(*StreamExecEventsRequest, grpc.ServerStreamingServer[StreamExecEventsResponse]) error
+	// StreamFileOpenEvents streams successful opens of sensitive file names
+	// (credential and key locations) in tenant containers, observed by the
+	// host-side openwatch eBPF telemetry (#3906), optionally replaying the
+	// daemon's short in-memory buffer first. Admin + security:read.
+	// UNAVAILABLE when file-open telemetry is not running on this backend.
+	StreamFileOpenEvents(*StreamFileOpenEventsRequest, grpc.ServerStreamingServer[StreamFileOpenEventsResponse]) error
 	mustEmbedUnimplementedThreatDetectionServiceServer()
 }
 
@@ -373,6 +405,9 @@ func (UnimplementedThreatDetectionServiceServer) RemoveMinerSignature(context.Co
 }
 func (UnimplementedThreatDetectionServiceServer) StreamExecEvents(*StreamExecEventsRequest, grpc.ServerStreamingServer[StreamExecEventsResponse]) error {
 	return status.Error(codes.Unimplemented, "method StreamExecEvents not implemented")
+}
+func (UnimplementedThreatDetectionServiceServer) StreamFileOpenEvents(*StreamFileOpenEventsRequest, grpc.ServerStreamingServer[StreamFileOpenEventsResponse]) error {
+	return status.Error(codes.Unimplemented, "method StreamFileOpenEvents not implemented")
 }
 func (UnimplementedThreatDetectionServiceServer) mustEmbedUnimplementedThreatDetectionServiceServer() {
 }
@@ -641,6 +676,17 @@ func _ThreatDetectionService_StreamExecEvents_Handler(srv interface{}, stream gr
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ThreatDetectionService_StreamExecEventsServer = grpc.ServerStreamingServer[StreamExecEventsResponse]
 
+func _ThreatDetectionService_StreamFileOpenEvents_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(StreamFileOpenEventsRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(ThreatDetectionServiceServer).StreamFileOpenEvents(m, &grpc.GenericServerStream[StreamFileOpenEventsRequest, StreamFileOpenEventsResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ThreatDetectionService_StreamFileOpenEventsServer = grpc.ServerStreamingServer[StreamFileOpenEventsResponse]
+
 // ThreatDetectionService_ServiceDesc is the grpc.ServiceDesc for ThreatDetectionService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -705,6 +751,11 @@ var ThreatDetectionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "StreamExecEvents",
 			Handler:       _ThreatDetectionService_StreamExecEvents_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "StreamFileOpenEvents",
+			Handler:       _ThreatDetectionService_StreamFileOpenEvents_Handler,
 			ServerStreams: true,
 		},
 	},

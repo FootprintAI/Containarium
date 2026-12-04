@@ -525,6 +525,58 @@ message StreamExecEventsRequest {
   bool follow = 3;
 }
 
+// FileOpenAccess is the access mode of a sensitive file open, decoded from
+// the open flags' O_ACCMODE bits.
+enum FileOpenAccess {
+  FILE_OPEN_ACCESS_UNSPECIFIED = 0;
+  FILE_OPEN_ACCESS_READ = 1;
+  FILE_OPEN_ACCESS_WRITE = 2;
+  FILE_OPEN_ACCESS_READ_WRITE = 3;
+}
+
+// FileOpenEvidence is one successful open of a sensitive file name observed
+// by the host-side openwatch telemetry (#3906): a basename and its parent
+// directory NAME, never a full path or any contents.
+message FileOpenEvidence {
+  // Process id in the HOST pid namespace.
+  uint32 pid = 1;
+  // Real uid of the opener.
+  uint32 uid = 2;
+  // Task comm of the opener (16 bytes max).
+  string comm = 3;
+  // Basename of the opened file (31 bytes max).
+  string name = 4;
+  // Name of the file's parent directory (15 bytes max).
+  string parent = 5;
+  FileOpenAccess access = 6;
+}
+
+// FileOpenEvent is one live sensitive-file open in a tenant container, as
+// streamed by StreamFileOpenEvents (#3913). Not persisted: the stream is a
+// window onto the kernel's ring plus a short in-memory replay.
+message FileOpenEvent {
+  string container = 1;
+  string tenant_id = 2;
+  // When the daemon decoded the event (host wall clock).
+  google.protobuf.Timestamp at = 3;
+  FileOpenEvidence open = 4;
+}
+
+// StreamFileOpenEventsResponse wraps one FileOpenEvent per stream message.
+message StreamFileOpenEventsResponse {
+  FileOpenEvent event = 1;
+}
+
+message StreamFileOpenEventsRequest {
+  // Only this container's opens; empty streams every watched container.
+  string container = 1;
+  // Replay buffered events from this far back before (or instead of) going
+  // live. Bounded in-memory ring; no audit-log writes. Unset means no replay.
+  google.protobuf.Duration since = 2;
+  // Keep the stream open for new events after the replay.
+  bool follow = 3;
+}
+
 // BadDestinationEntry is one entry in the known-bad-destination list (#1641)
 // matched against flow destination IPs — a mining pool or other known-bad
 // endpoint.
@@ -905,6 +957,22 @@ service ThreatDetectionService {
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Stream container exec events";
       description: "Streams process execs observed in tenant containers by the host-side eBPF exec telemetry, attributed to the container, as newline-delimited JSON (each chunk wraps one event under `result.event`). `since` replays the daemon's bounded in-memory buffer; `follow` keeps the stream open for new events. Events are not written to the audit log.";
+      tags: "Security";
+    };
+  }
+
+  // StreamFileOpenEvents streams successful opens of sensitive file names
+  // (credential and key locations) in tenant containers, observed by the
+  // host-side openwatch eBPF telemetry (#3906), optionally replaying the
+  // daemon's short in-memory buffer first. Admin + security:read.
+  // UNAVAILABLE when file-open telemetry is not running on this backend.
+  rpc StreamFileOpenEvents(StreamFileOpenEventsRequest) returns (stream StreamFileOpenEventsResponse) {
+    option (google.api.http) = {
+      get: "/v1/security/file-events"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Stream sensitive file-open events";
+      description: "Streams successful opens of sensitive file names in tenant containers (basename and parent directory name only, never contents), attributed to the container, as newline-delimited JSON (each chunk wraps one event under `result.event`). `since` replays the daemon's bounded in-memory buffer; `follow` keeps the stream open. Detection only, not enforcement; events are not written to the audit log.";
       tags: "Security";
     };
   }
