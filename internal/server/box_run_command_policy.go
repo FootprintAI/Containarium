@@ -168,15 +168,32 @@ done
 // with a note on stderr; with none left the script exits 1. On success it sets
 // $src and $srcstat (the file's owner, mode, inode, mtime and size, which the
 // caller compares again after copying to catch a swap).
+// readToolObservationSince is the first agent-box release whose hook records
+// Read, Grep and Glob. Builds from it up to the one that added the `observes:`
+// usage line (#3860) observe the tools without announcing it, so a version at or
+// above this is accepted too.
+var readToolObservationSince = [3]int{0, 141, 0}
+
 // boxRunAgentBoxProbeScript refuses a staged agent-box that lacks what a policed
 // run relies on: the permission hook, its observation of Read/Grep/Glob
-// (#3860: a build from before v0.141.0 answers `permission-hook` but returns
-// early for every non-shell tool, so those calls would go unrecorded), and the
-// run supervisor. Each probe runs the staged binary and greps its usage output.
+// (#3860: an older build answers `permission-hook` but returns early for every
+// non-shell tool, so those calls would go unrecorded), and the run supervisor.
+// Each probe runs the staged binary. Observation is accepted when the hook
+// prints the `observes:` line, or else when the binary's version (the stderr
+// line `agent-box version` logs before it exits on EOF) is >= 0.141.0 compared
+// numerically; a missing or unparseable version is refused. A prerelease suffix
+// is ignored, so 0.141.0-rc1 counts as 0.141.0.
 func boxRunAgentBoxProbeScript(bin string) string {
 	q := shellSingleQuote
+	m := readToolObservationSince
+	atLeast := fmt.Sprintf(`[ "$ab_a" -gt %[1]d ] || { [ "$ab_a" -eq %[1]d ] && { [ "$ab_b" -gt %[2]d ] || { [ "$ab_b" -eq %[2]d ] && [ "$ab_c" -ge %[3]d ]; }; }; }`, m[0], m[1], m[2])
 	return q(bin) + ` permission-hook </dev/null 2>&1 | grep -qF ` + q(runhook.HookUsage) + ` || { echo "agent-box on this box predates the permission hook: update it" >&2; exit 1; }
-` + q(bin) + ` permission-hook </dev/null 2>&1 | grep -qxF ` + q(runhook.ObservesLine()) + ` || { echo "agent-box on this box predates read-tool observation (Read, Grep, Glob would go unrecorded): update it" >&2; exit 1; }
+if ! ` + q(bin) + ` permission-hook </dev/null 2>&1 | grep -qxF ` + q(runhook.ObservesLine()) + `; then
+ab_v=$(` + q(bin) + ` version </dev/null 2>&1 | sed -n 's/.*(version v\{0,1\}\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\)[^)]*).*/\1 \2 \3/p' | head -n 1)
+set -- $ab_v
+ab_a=$1; ab_b=$2; ab_c=$3
+{ [ $# -eq 3 ] && { ` + atLeast + `; }; } || { echo "agent-box on this box predates read-tool observation (Read, Grep, Glob would go unrecorded): update it" >&2; exit 1; }
+fi
 ` + q(bin) + ` run-supervise </dev/null 2>&1 | grep -qF ` + q(runhook.SuperviseUsage) + ` || { echo "agent-box on this box predates the run supervisor: update it" >&2; exit 1; }`
 }
 

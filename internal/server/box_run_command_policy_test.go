@@ -769,33 +769,55 @@ func TestBoxRunUnrotateScript_PlantedDirectoryIsReportedNotDeleted(t *testing.T)
 	}
 }
 
-// A staged agent-box is accepted only if its hook records Read/Grep/Glob
-// (#3860). The probe runs against real executables standing in for the box's
-// agent-box, as the daemon runs it against the staged copy.
+// A staged agent-box is accepted only if it records Read/Grep/Glob (#3860):
+// either its hook says so (the observes line), or its version is >= 0.141.0.
+// The probe runs against real executables standing in for the box's agent-box,
+// as the daemon runs it against the staged copy.
 func TestBoxRunAgentBoxProbe_RefusesAnAgentBoxWithoutReadToolObservation(t *testing.T) {
+	const noLine = "usage: agent-box permission-hook pre|post|command --config <path>"
+	startLog := func(v string) string {
+		return "2026/12/04 10:00:00.000000 [agent-box] starting MCP server on stdio (version " + v + ")"
+	}
+	const stale = "predates read-tool observation"
 	cases := []struct {
 		name    string
 		hook    string // what `permission-hook` prints (stderr)
+		version string // what `version` prints (stderr); "-" = the command prints nothing
 		wantErr string // "" = accepted
 	}{
-		{"current build", runhook.HookUsage + "\n" + runhook.ObservesLine(), ""},
-		{"before v0.141.0: right usage, no observes line", runhook.HookUsage, "predates read-tool observation"},
-		{"observes fewer tools", runhook.HookUsage + "\nobserves: Read", "predates read-tool observation"},
-		{"observes line of another tool set", runhook.HookUsage + "\nobserves: Glob,Grep,Read,Write", "predates read-tool observation"},
-		{"no permission hook at all", "unknown command", "predates the permission hook"},
+		{"current build, observes line", runhook.HookUsage + "\n" + runhook.ObservesLine(), "-", ""},
+		{"observes line wins over an old version", runhook.HookUsage + "\n" + runhook.ObservesLine(), startLog("0.139.0"), ""},
+		{"0.141.0 without the line", noLine, startLog("0.141.0"), ""},
+		{"0.145.0 without the line", noLine, startLog("0.145.0"), ""},
+		{"v-prefixed version", noLine, startLog("v0.142.1"), ""},
+		{"a later major", noLine, startLog("1.0.0"), ""},
+		{"0.1000.0 (numeric, not string, compare)", noLine, startLog("0.1000.0"), ""},
+		{"0.141.0 prerelease counts as 0.141.0", noLine, startLog("0.141.0-rc1"), ""},
+		{"0.140.9 is too old", noLine, startLog("0.140.9"), stale},
+		{"0.139.0 is too old", noLine, startLog("0.139.0"), stale},
+		{"0.9.0 is not newer than 0.141.0 (string compare would say so)", noLine, startLog("0.9.0"), stale},
+		{"garbled version", noLine, startLog("banana"), stale},
+		{"two-part version", noLine, startLog("0.141"), stale},
+		{"no version output", noLine, "-", stale},
+		{"observes fewer tools, old version", runhook.HookUsage + "\nobserves: Read", startLog("0.139.0"), stale},
+		{"no permission hook at all", "unknown command", startLog("0.145.0"), "predates the permission hook"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			bin := filepath.Join(dir, "agent-box")
-			script := "#!/bin/sh\ncase \"$1\" in\n permission-hook) printf '%s\\n' " + shellSingleQuote(c.hook) + " >&2; exit 2;;\n run-supervise) printf '%s\\n' " + shellSingleQuote(runhook.SuperviseUsage) + " >&2; exit 2;;\nesac\n"
+			ver := ""
+			if c.version != "-" {
+				ver = " version) printf '%s\\n' " + shellSingleQuote(c.version) + " >&2; exit 0;;\n"
+			}
+			script := "#!/bin/sh\ncase \"$1\" in\n permission-hook) printf '%s\\n' " + shellSingleQuote(c.hook) + " >&2; exit 2;;\n run-supervise) printf '%s\\n' " + shellSingleQuote(runhook.SuperviseUsage) + " >&2; exit 2;;\n" + ver + "esac\n"
 			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			out, err := exec.Command("sh", "-c", "set -e\n"+boxRunAgentBoxProbeScript(bin)).CombinedOutput()
 			if c.wantErr == "" {
 				if err != nil {
-					t.Fatalf("a current agent-box was refused: %v\n%s", err, out)
+					t.Fatalf("an agent-box that records the tools was refused: %v\n%s", err, out)
 				}
 				return
 			}
