@@ -307,8 +307,10 @@ file-open hook (a missing file, a permission denial) are not reported. There is
 no detection rule on these events yet; it is a stream for an operator.
 
 Requirements and failure mode: kernel ≥ 5.11 (fentry), kernel BTF, and the
-sibling `openwatch.bpf.o` of the network-policy object path (a file path
-only: it is not embedded in the binary yet). When it cannot be loaded or
+the `openwatch.bpf.o` object, resolved from the same
+`CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT` value as the other two (`embedded`,
+which release binaries bundle, or the sibling `openwatch.bpf.o` of a netpolicy
+object path). When it cannot be loaded or
 attached, `sentry status` reports `file-open-telemetry: unavailable (<reason>)`
 and `file-events` fails with the same reason; **flow rules and exec telemetry
 keep running** — the objects are independent. `file-open-events-lost: N`
