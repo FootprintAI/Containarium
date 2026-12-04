@@ -17281,6 +17281,15 @@
           "type": "string",
           "format": "int64",
           "description": "Exec hash requests the miner-signature hasher dropped because its queue\nwas full, cumulative since the daemon started (#2768). Requests are made\nonly while sha256 entries exist; a dropped exec is never hashed, so a\nsha256 entry can miss it (name and argv entries still matched it).\nAn executable already hashed is served from a cache by (device, inode,\nsize, mtime, ctime) without being read again, so the queue drains fast\nand a non-zero count means a burst of execs the worker could not keep\nup with."
+        },
+        "fileOpenTelemetry": {
+          "type": "string",
+          "description": "Host-side file-open telemetry (#3906, #3916): \"ok\" while the openwatch\neBPF object is attached and watching, or \"unavailable (\u003creason\u003e)\" when it\ncould not be loaded or attached (no BTF, no fentry, object not built). The\nflow rules and exec telemetry keep running either way."
+        },
+        "fileOpenEventsLost": {
+          "type": "string",
+          "format": "int64",
+          "description": "Sensitive-open events the kernel could not hand over because the ring\nbuffer was full, cumulative since the object loaded."
         }
       }
     },

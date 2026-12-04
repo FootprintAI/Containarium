@@ -2119,7 +2119,8 @@ skipAppHosting:
 	// so no audit store means no sentry, not a degraded one.
 	threatCfg := appconfig.LoadThreatDetect()
 	var threatDetectEngine *threatdetect.Engine
-	var execWatcher *ExecWatcher // exec telemetry (#2637); nil unless the engine is constructed
+	var execWatcher *ExecWatcher         // exec telemetry (#2637); nil unless the engine is constructed
+	var fileOpenWatcher *FileOpenWatcher // file-open telemetry (#3916); same gate as execWatcher
 	var threatDetectStore threatdetect.FindingReader
 	// Process policy (#2636) is settable before the sentry is armed, like
 	// the bad-destination list; the responder that acts on it exists only
@@ -2275,6 +2276,11 @@ skipAppHosting:
 			// ExecConsumers and to StreamExecEvents.
 			execWatcher = NewExecWatcher(threatDetectEngine.OnExec)
 			networkPolicyEnforcer.SetExecWatcher(execWatcher)
+			// File-open telemetry (#3916): the third object, loaded and
+			// reconciled by the same enforcer lifecycle; detection only (no
+			// engine consumer yet), reached through StreamFileOpenEvents.
+			fileOpenWatcher = NewFileOpenWatcher()
+			networkPolicyEnforcer.SetFileOpenWatcher(fileOpenWatcher)
 			if degraded {
 				log.Printf("Threat-detection sentry enabled (CONTAINARIUM_THREAT_SENTRY=1) — DEGRADED (no Postgres persistence for findings)")
 			} else {
@@ -2310,6 +2316,9 @@ skipAppHosting:
 		// setting, so the self-measurement attests it too while it is loaded
 		// (#3120); Running is read live, so a failed load attests nothing.
 		wireExecWatcherIntegrity(containerServer, execWatcher)
+	}
+	if fileOpenWatcher != nil {
+		threatDetectServer.SetFileOpenTelemetry(fileOpenWatcher)
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
 	threatDetectServer.SetProcessResponder(processResponder)

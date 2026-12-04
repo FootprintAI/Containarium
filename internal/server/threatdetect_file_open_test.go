@@ -20,6 +20,7 @@ import (
 
 type fakeFileOpenSource struct {
 	status    string
+	lost      int64
 	replay    []FileOpenRecord
 	live      chan FileOpenRecord
 	subs      []string // container filter of each Subscribe
@@ -28,6 +29,7 @@ type fakeFileOpenSource struct {
 }
 
 func (f *fakeFileOpenSource) Status() string { return f.status }
+func (f *fakeFileOpenSource) Lost() int64    { return f.lost }
 func (f *fakeFileOpenSource) Subscribe(container string, since time.Duration, _ int) ([]FileOpenRecord, <-chan FileOpenRecord, func()) {
 	f.subs = append(f.subs, container)
 	f.since = append(f.since, since)
@@ -199,4 +201,38 @@ func (f *statusFlipSource) Status() string {
 func (f *statusFlipSource) Subscribe(c string, d time.Duration, b int) ([]FileOpenRecord, <-chan FileOpenRecord, func()) {
 	f.subd = true
 	return f.fakeFileOpenSource.Subscribe(c, d, b)
+}
+
+// file-open telemetry rides GetSentryStatus (#3916): the status line and the
+// kernel's lost count, "unavailable (not started)" while no watcher is wired,
+// and the flow side's state is unaffected either way.
+func TestGetSentryStatus_FileOpenTelemetry(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		src        *fakeFileOpenSource
+		wantStatus string
+		wantLost   int64
+	}{
+		{name: "no watcher wired", wantStatus: "unavailable (not started)"},
+		{name: "running", src: &fakeFileOpenSource{status: "ok"}, wantStatus: "ok"},
+		{name: "running with losses", src: &fakeFileOpenSource{status: "ok", lost: 41}, wantStatus: "ok", wantLost: 41},
+		{name: "object failed to load", src: &fakeFileOpenSource{status: "unavailable (netbpf: openwatch: attach fentry/security_file_open: not supported)"}, wantStatus: "unavailable (netbpf: openwatch: attach fentry/security_file_open: not supported)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newFileOpenServer()
+			if tc.src != nil {
+				s.SetFileOpenTelemetry(tc.src)
+			}
+			resp, err := s.GetSentryStatus(secReadCtx(), &pb.GetSentryStatusRequest{})
+			if err != nil {
+				t.Fatalf("GetSentryStatus: %v", err)
+			}
+			if resp.FileOpenTelemetry != tc.wantStatus || resp.FileOpenEventsLost != tc.wantLost {
+				t.Fatalf("file_open_telemetry/lost = %q/%d, want %q/%d", resp.FileOpenTelemetry, resp.FileOpenEventsLost, tc.wantStatus, tc.wantLost)
+			}
+			if resp.State != pb.SentryState_SENTRY_STATE_OK {
+				t.Fatalf("state = %v, want OK regardless of file-open telemetry", resp.State)
+			}
+		})
+	}
 }

@@ -2319,8 +2319,16 @@ type GetSentryStatusResponse struct {
 	// and a non-zero count means a burst of execs the worker could not keep
 	// up with.
 	ExecHashesDropped int64 `protobuf:"varint,7,opt,name=exec_hashes_dropped,json=execHashesDropped,proto3" json:"exec_hashes_dropped,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Host-side file-open telemetry (#3906, #3916): "ok" while the openwatch
+	// eBPF object is attached and watching, or "unavailable (<reason>)" when it
+	// could not be loaded or attached (no BTF, no fentry, object not built). The
+	// flow rules and exec telemetry keep running either way.
+	FileOpenTelemetry string `protobuf:"bytes,8,opt,name=file_open_telemetry,json=fileOpenTelemetry,proto3" json:"file_open_telemetry,omitempty"`
+	// Sensitive-open events the kernel could not hand over because the ring
+	// buffer was full, cumulative since the object loaded.
+	FileOpenEventsLost int64 `protobuf:"varint,9,opt,name=file_open_events_lost,json=fileOpenEventsLost,proto3" json:"file_open_events_lost,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *GetSentryStatusResponse) Reset() {
@@ -2398,6 +2406,20 @@ func (x *GetSentryStatusResponse) GetExecEventsLost() int64 {
 func (x *GetSentryStatusResponse) GetExecHashesDropped() int64 {
 	if x != nil {
 		return x.ExecHashesDropped
+	}
+	return 0
+}
+
+func (x *GetSentryStatusResponse) GetFileOpenTelemetry() string {
+	if x != nil {
+		return x.FileOpenTelemetry
+	}
+	return ""
+}
+
+func (x *GetSentryStatusResponse) GetFileOpenEventsLost() int64 {
+	if x != nil {
+		return x.FileOpenEventsLost
 	}
 	return 0
 }
@@ -4169,7 +4191,7 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\n" +
 	"last_error\x18\x03 \x01(\tR\tlastError\x12>\n" +
 	"\rlast_error_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\vlastErrorAt\"\x18\n" +
-	"\x16GetSentryStatusRequest\"\xba\x02\n" +
+	"\x16GetSentryStatusRequest\"\x9d\x03\n" +
 	"\x17GetSentryStatusResponse\x122\n" +
 	"\x05state\x18\x01 \x01(\x0e2\x1c.containarium.v1.SentryStateR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x121\n" +
@@ -4178,7 +4200,9 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"cpuSampler\x12%\n" +
 	"\x0eexec_telemetry\x18\x05 \x01(\tR\rexecTelemetry\x12(\n" +
 	"\x10exec_events_lost\x18\x06 \x01(\x03R\x0eexecEventsLost\x12.\n" +
-	"\x13exec_hashes_dropped\x18\a \x01(\x03R\x11execHashesDropped\"\xa5\x01\n" +
+	"\x13exec_hashes_dropped\x18\a \x01(\x03R\x11execHashesDropped\x12.\n" +
+	"\x13file_open_telemetry\x18\b \x01(\tR\x11fileOpenTelemetry\x121\n" +
+	"\x15file_open_events_lost\x18\t \x01(\x03R\x12fileOpenEventsLost\"\xa5\x01\n" +
 	"\tExecEvent\x12\x1c\n" +
 	"\tcontainer\x18\x01 \x01(\tR\tcontainer\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12*\n" +

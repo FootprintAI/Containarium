@@ -47,8 +47,11 @@ type sentryStatusEnvelope struct {
 	// JSON string; json.Number accepts either spelling.
 	ExecEventsLost json.Number `json:"execEventsLost"`
 	// ExecHashesDropped (#2768) is an int64 too.
-	ExecHashesDropped json.Number        `json:"execHashesDropped"`
-	Rules             []sentryRuleStatus `json:"rules"`
+	ExecHashesDropped json.Number `json:"execHashesDropped"`
+	// FileOpenTelemetry / FileOpenEventsLost (#3916), like the exec pair.
+	FileOpenTelemetry  string             `json:"fileOpenTelemetry"`
+	FileOpenEventsLost json.Number        `json:"fileOpenEventsLost"`
+	Rules              []sentryRuleStatus `json:"rules"`
 }
 
 type sentryRuleStatus struct {
@@ -90,6 +93,12 @@ func printSentryStatus(w interface{ Write([]byte) (int, error) }, out sentryStat
 		fmt.Fprintf(w, "exec-telemetry: %s\n", out.ExecTelemetry)
 		if lost := out.ExecEventsLost.String(); lost != "" && lost != "0" {
 			fmt.Fprintf(w, "exec-events-lost: %s\n", lost)
+		}
+	}
+	if out.FileOpenTelemetry != "" {
+		fmt.Fprintf(w, "file-open-telemetry: %s\n", out.FileOpenTelemetry)
+		if lost := out.FileOpenEventsLost.String(); lost != "" && lost != "0" {
+			fmt.Fprintf(w, "file-open-events-lost: %s\n", lost)
 		}
 	}
 	if dropped := out.ExecHashesDropped.String(); dropped != "" && dropped != "0" {

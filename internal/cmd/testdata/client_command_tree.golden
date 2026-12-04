@@ -221,6 +221,7 @@ security bad-destinations list
 security bad-destinations remove
 security clamav install
 security exec-events
+security file-events
 security findings
 security findings list
 security findings resolve
