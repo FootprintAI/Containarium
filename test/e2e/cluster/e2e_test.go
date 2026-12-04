@@ -978,7 +978,24 @@ func (l *lane) dumpVMBootDiagnostics() {
 			l.t.Logf("%s (err=%v):\n%s", strings.Join(c, " "), err, TailLines(string(out), 80))
 		}
 	}
+	// Ask the guest too: the VM's agent answers even when its network does
+	// not, and the guest's own view of its link and DHCP client says whether an
+	// offer arrived (#3811).
+	for _, name := range l.clusterInstances() {
+		for _, c := range [][]string{
+			{"ip", "-br", "addr"},
+			{"networkctl", "status", "--no-pager"},
+			{"journalctl", "--no-pager", "-n", "80", "-u", "systemd-networkd"},
+			{"cat", "/etc/netplan/50-cloud-init.yaml"},
+			{"cloud-init", "status", "--long"},
+		} {
+			out, errOut, err := l.incus.ExecWithOutput(name, c)
+			l.t.Logf("in %s: %s (err=%v):\n%s%s", name, strings.Join(c, " "), err, TailLines(out, 80), TailLines(errOut, 10))
+		}
+	}
 	for _, c := range [][]string{
+		{"sudo", "-n", "nft", "list", "ruleset"},
+		{"sudo", "-n", "journalctl", "--no-pager", "-n", "60", "-t", "dnsmasq", "-t", "dnsmasq-dhcp"},
 		{"ls", "-l", "/dev/kvm"},
 		{"incus", "network", "show", "incusbr0"},
 		{"incus", "network", "list-leases", "incusbr0"},
@@ -986,6 +1003,6 @@ func (l *lane) dumpVMBootDiagnostics() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		out, err := exec.CommandContext(ctx, c[0], c[1:]...).CombinedOutput() // #nosec G204 -- fixed argv
 		cancel()
-		l.t.Logf("%s (err=%v):\n%s", strings.Join(c, " "), err, TailLines(string(out), 40))
+		l.t.Logf("%s (err=%v):\n%s", strings.Join(c, " "), err, TailLines(string(out), 120))
 	}
 }
