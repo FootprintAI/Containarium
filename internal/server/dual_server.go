@@ -2280,6 +2280,8 @@ skipAppHosting:
 			// reconciled by the same enforcer lifecycle; detection only (no
 			// engine consumer yet), reached through StreamFileOpenEvents.
 			fileOpenWatcher = NewFileOpenWatcher()
+			// The engine's file-open rule (#3914) judges each attributed open.
+			fileOpenWatcher.SetEngineHook(threatDetectEngine.OnFileOpen)
 			networkPolicyEnforcer.SetFileOpenWatcher(fileOpenWatcher)
 			if degraded {
 				log.Printf("Threat-detection sentry enabled (CONTAINARIUM_THREAT_SENTRY=1) — DEGRADED (no Postgres persistence for findings)")
@@ -2389,6 +2391,11 @@ skipAppHosting:
 		} else {
 			threatDetectEngine.Register(toolRule)
 		}
+		// Sensitive-file-open rule (#3914): a credential or key file opened by a
+		// program that is not on its built-in allowlist. MEDIUM and record-only;
+		// it needs the file-open telemetry (the third eBPF object) and stays idle
+		// when that is unavailable.
+		threatDetectEngine.Register(threatdetect.NewSensitiveFileOpenRule())
 		// Outbound fan-out rule: many distinct external addresses in a short
 		// window, on open-proxy ports (a DDoS or scraping tool rotating a public
 		// proxy list) or spread across non-web ports (a scanner). MEDIUM and

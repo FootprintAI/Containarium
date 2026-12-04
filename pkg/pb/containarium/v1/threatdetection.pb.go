@@ -144,6 +144,17 @@ const (
 	// has legitimate uses. Subject is "container:<box>:<kind>:<pattern>" of the
 	// entry that hit; evidence is the ExecEvidence of the exec, with `matched` set.
 	ThreatRuleId_THREAT_RULE_ID_ABUSE_TOOL ThreatRuleId = 11
+	// A process in a box opened a well-known credential or key file (an SSH
+	// private key or authorized_keys, cloud or registry or cluster credentials,
+	// a GPG secret keyring, /etc/shadow) and its name is not on the built-in
+	// allowlist of tools that normally do (#3914, from the file-open telemetry
+	// of #3906). MEDIUM and record-only: matched by the opener's task name, which
+	// a process can set for itself, and by file NAME, so a hardlink, a rename or
+	// an already-open descriptor evades it. It is a prompt to look, not a
+	// verdict. Subject is "container:<box>:<parent>/<name>:<comm>"; a repeat of
+	// the same open by the same program within a few minutes is not reported
+	// again. Evidence is the FileOpenEvidence of the open.
+	ThreatRuleId_THREAT_RULE_ID_SENSITIVE_FILE_OPEN ThreatRuleId = 12
 )
 
 // Enum value maps for ThreatRuleId.
@@ -161,6 +172,7 @@ var (
 		9:  "THREAT_RULE_ID_PROCESS_ACTION_EXPIRED",
 		10: "THREAT_RULE_ID_OUTBOUND_FANOUT",
 		11: "THREAT_RULE_ID_ABUSE_TOOL",
+		12: "THREAT_RULE_ID_SENSITIVE_FILE_OPEN",
 	}
 	ThreatRuleId_value = map[string]int32{
 		"THREAT_RULE_ID_UNSPECIFIED":            0,
@@ -175,6 +187,7 @@ var (
 		"THREAT_RULE_ID_PROCESS_ACTION_EXPIRED": 9,
 		"THREAT_RULE_ID_OUTBOUND_FANOUT":        10,
 		"THREAT_RULE_ID_ABUSE_TOOL":             11,
+		"THREAT_RULE_ID_SENSITIVE_FILE_OPEN":    12,
 	}
 )
 
@@ -1272,13 +1285,16 @@ func (x *ExecEvidence) GetMatched() string {
 // records that triggered a finding. Capped by the store to the most recent
 // entries — see FindingStore.
 type Evidence struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Flows         []*FlowEvidence        `protobuf:"bytes,1,rep,name=flows,proto3" json:"flows,omitempty"`
-	Denies        []*DenyEvidence        `protobuf:"bytes,2,rep,name=denies,proto3" json:"denies,omitempty"`
-	Configs       []*ConfigEvidence      `protobuf:"bytes,3,rep,name=configs,proto3" json:"configs,omitempty"`
-	Listeners     []*ListenerEvidence    `protobuf:"bytes,4,rep,name=listeners,proto3" json:"listeners,omitempty"`
-	Cpu           []*CPUEvidence         `protobuf:"bytes,5,rep,name=cpu,proto3" json:"cpu,omitempty"`
-	Execs         []*ExecEvidence        `protobuf:"bytes,6,rep,name=execs,proto3" json:"execs,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Flows     []*FlowEvidence        `protobuf:"bytes,1,rep,name=flows,proto3" json:"flows,omitempty"`
+	Denies    []*DenyEvidence        `protobuf:"bytes,2,rep,name=denies,proto3" json:"denies,omitempty"`
+	Configs   []*ConfigEvidence      `protobuf:"bytes,3,rep,name=configs,proto3" json:"configs,omitempty"`
+	Listeners []*ListenerEvidence    `protobuf:"bytes,4,rep,name=listeners,proto3" json:"listeners,omitempty"`
+	Cpu       []*CPUEvidence         `protobuf:"bytes,5,rep,name=cpu,proto3" json:"cpu,omitempty"`
+	Execs     []*ExecEvidence        `protobuf:"bytes,6,rep,name=execs,proto3" json:"execs,omitempty"`
+	// Sensitive-file opens that triggered the finding (#3914); same message the
+	// live StreamFileOpenEvents stream carries.
+	FileOpens     []*FileOpenEvidence `protobuf:"bytes,7,rep,name=file_opens,json=fileOpens,proto3" json:"file_opens,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1351,6 +1367,13 @@ func (x *Evidence) GetCpu() []*CPUEvidence {
 func (x *Evidence) GetExecs() []*ExecEvidence {
 	if x != nil {
 		return x.Execs
+	}
+	return nil
+}
+
+func (x *Evidence) GetFileOpens() []*FileOpenEvidence {
+	if x != nil {
+		return x.FileOpens
 	}
 	return nil
 }
@@ -4107,14 +4130,16 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\x04argv\x18\x06 \x01(\tR\x04argv\x12%\n" +
 	"\x0eargv_truncated\x18\a \x01(\bR\rargvTruncated\x12\x16\n" +
 	"\x06sha256\x18\b \x01(\tR\x06sha256\x12\x18\n" +
-	"\amatched\x18\t \x01(\tR\amatched\"\xd7\x02\n" +
+	"\amatched\x18\t \x01(\tR\amatched\"\x99\x03\n" +
 	"\bEvidence\x123\n" +
 	"\x05flows\x18\x01 \x03(\v2\x1d.containarium.v1.FlowEvidenceR\x05flows\x125\n" +
 	"\x06denies\x18\x02 \x03(\v2\x1d.containarium.v1.DenyEvidenceR\x06denies\x129\n" +
 	"\aconfigs\x18\x03 \x03(\v2\x1f.containarium.v1.ConfigEvidenceR\aconfigs\x12?\n" +
 	"\tlisteners\x18\x04 \x03(\v2!.containarium.v1.ListenerEvidenceR\tlisteners\x12.\n" +
 	"\x03cpu\x18\x05 \x03(\v2\x1c.containarium.v1.CPUEvidenceR\x03cpu\x123\n" +
-	"\x05execs\x18\x06 \x03(\v2\x1d.containarium.v1.ExecEvidenceR\x05execs\"\xff\x01\n" +
+	"\x05execs\x18\x06 \x03(\v2\x1d.containarium.v1.ExecEvidenceR\x05execs\x12@\n" +
+	"\n" +
+	"file_opens\x18\a \x03(\v2!.containarium.v1.FileOpenEvidenceR\tfileOpens\"\xff\x01\n" +
 	"\x18MiningBehaviorThresholds\x12\x1b\n" +
 	"\tmin_cores\x18\x01 \x01(\x01R\bminCores\x121\n" +
 	"\x06window\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x06window\x12;\n" +
@@ -4308,7 +4333,7 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\x13THREAT_SEVERITY_LOW\x10\x01\x12\x1a\n" +
 	"\x16THREAT_SEVERITY_MEDIUM\x10\x02\x12\x18\n" +
 	"\x14THREAT_SEVERITY_HIGH\x10\x03\x12\x1c\n" +
-	"\x18THREAT_SEVERITY_CRITICAL\x10\x04*\xca\x03\n" +
+	"\x18THREAT_SEVERITY_CRITICAL\x10\x04*\xf2\x03\n" +
 	"\fThreatRuleId\x12\x1e\n" +
 	"\x1aTHREAT_RULE_ID_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eTHREAT_RULE_ID_BAD_DESTINATION\x10\x01\x12$\n" +
@@ -4322,7 +4347,8 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"%THREAT_RULE_ID_PROCESS_ACTION_EXPIRED\x10\t\x12\"\n" +
 	"\x1eTHREAT_RULE_ID_OUTBOUND_FANOUT\x10\n" +
 	"\x12\x1d\n" +
-	"\x19THREAT_RULE_ID_ABUSE_TOOL\x10\v*a\n" +
+	"\x19THREAT_RULE_ID_ABUSE_TOOL\x10\v\x12&\n" +
+	"\"THREAT_RULE_ID_SENSITIVE_FILE_OPEN\x10\f*a\n" +
 	"\fFindingState\x12\x1d\n" +
 	"\x19FINDING_STATE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12FINDING_STATE_OPEN\x10\x01\x12\x1a\n" +
@@ -4486,97 +4512,98 @@ var file_containarium_v1_threatdetection_proto_depIdxs = []int32{
 	13, // 5: containarium.v1.Evidence.listeners:type_name -> containarium.v1.ListenerEvidence
 	14, // 6: containarium.v1.Evidence.cpu:type_name -> containarium.v1.CPUEvidence
 	15, // 7: containarium.v1.Evidence.execs:type_name -> containarium.v1.ExecEvidence
-	59, // 8: containarium.v1.MiningBehaviorThresholds.window:type_name -> google.protobuf.Duration
-	59, // 9: containarium.v1.MiningBehaviorThresholds.flow_min_age:type_name -> google.protobuf.Duration
-	1,  // 10: containarium.v1.Finding.rule:type_name -> containarium.v1.ThreatRuleId
-	0,  // 11: containarium.v1.Finding.severity:type_name -> containarium.v1.ThreatSeverity
-	2,  // 12: containarium.v1.Finding.state:type_name -> containarium.v1.FindingState
-	16, // 13: containarium.v1.Finding.evidence:type_name -> containarium.v1.Evidence
-	58, // 14: containarium.v1.Finding.first_seen:type_name -> google.protobuf.Timestamp
-	58, // 15: containarium.v1.Finding.last_seen:type_name -> google.protobuf.Timestamp
-	19, // 16: containarium.v1.Finding.response:type_name -> containarium.v1.FindingResponse
-	3,  // 17: containarium.v1.FindingResponse.action:type_name -> containarium.v1.ProcessAction
-	4,  // 18: containarium.v1.FindingResponse.state:type_name -> containarium.v1.ResponseState
-	58, // 19: containarium.v1.FindingResponse.applied_at:type_name -> google.protobuf.Timestamp
-	58, // 20: containarium.v1.FindingResponse.expires_at:type_name -> google.protobuf.Timestamp
-	58, // 21: containarium.v1.FindingResponse.released_at:type_name -> google.protobuf.Timestamp
-	5,  // 22: containarium.v1.FindingResponse.kill_skip_reason:type_name -> containarium.v1.KillSkipReason
-	3,  // 23: containarium.v1.ProcessPolicy.action:type_name -> containarium.v1.ProcessAction
-	59, // 24: containarium.v1.ProcessPolicy.ttl:type_name -> google.protobuf.Duration
-	17, // 25: containarium.v1.ProcessPolicy.mining_behavior:type_name -> containarium.v1.MiningBehaviorThresholds
-	20, // 26: containarium.v1.GetProcessPolicyResponse.policy:type_name -> containarium.v1.ProcessPolicy
-	20, // 27: containarium.v1.GetProcessPolicyResponse.effective:type_name -> containarium.v1.ProcessPolicy
-	20, // 28: containarium.v1.SetProcessPolicyRequest.policy:type_name -> containarium.v1.ProcessPolicy
-	20, // 29: containarium.v1.SetProcessPolicyResponse.effective:type_name -> containarium.v1.ProcessPolicy
-	18, // 30: containarium.v1.ReleaseProcessActionResponse.finding:type_name -> containarium.v1.Finding
-	19, // 31: containarium.v1.ReleaseProcessActionResponse.released:type_name -> containarium.v1.FindingResponse
-	1,  // 32: containarium.v1.RuleStatus.rule:type_name -> containarium.v1.ThreatRuleId
-	58, // 33: containarium.v1.RuleStatus.last_error_at:type_name -> google.protobuf.Timestamp
-	6,  // 34: containarium.v1.GetSentryStatusResponse.state:type_name -> containarium.v1.SentryState
-	27, // 35: containarium.v1.GetSentryStatusResponse.rules:type_name -> containarium.v1.RuleStatus
-	58, // 36: containarium.v1.ExecEvent.at:type_name -> google.protobuf.Timestamp
-	15, // 37: containarium.v1.ExecEvent.exec:type_name -> containarium.v1.ExecEvidence
-	30, // 38: containarium.v1.StreamExecEventsResponse.event:type_name -> containarium.v1.ExecEvent
-	59, // 39: containarium.v1.StreamExecEventsRequest.since:type_name -> google.protobuf.Duration
-	7,  // 40: containarium.v1.FileOpenEvidence.access:type_name -> containarium.v1.FileOpenAccess
-	58, // 41: containarium.v1.FileOpenEvent.at:type_name -> google.protobuf.Timestamp
-	33, // 42: containarium.v1.FileOpenEvent.open:type_name -> containarium.v1.FileOpenEvidence
-	34, // 43: containarium.v1.StreamFileOpenEventsResponse.event:type_name -> containarium.v1.FileOpenEvent
-	59, // 44: containarium.v1.StreamFileOpenEventsRequest.since:type_name -> google.protobuf.Duration
-	37, // 45: containarium.v1.ListBadDestinationsResponse.entries:type_name -> containarium.v1.BadDestinationEntry
-	37, // 46: containarium.v1.AddBadDestinationResponse.entry:type_name -> containarium.v1.BadDestinationEntry
-	8,  // 47: containarium.v1.MinerSignature.kind:type_name -> containarium.v1.MinerSignatureKind
-	44, // 48: containarium.v1.ListMinerSignaturesResponse.signatures:type_name -> containarium.v1.MinerSignature
-	44, // 49: containarium.v1.AddMinerSignatureRequest.signature:type_name -> containarium.v1.MinerSignature
-	44, // 50: containarium.v1.AddMinerSignatureResponse.signature:type_name -> containarium.v1.MinerSignature
-	8,  // 51: containarium.v1.RemoveMinerSignatureRequest.kind:type_name -> containarium.v1.MinerSignatureKind
-	0,  // 52: containarium.v1.ListFindingsRequest.severity:type_name -> containarium.v1.ThreatSeverity
-	58, // 53: containarium.v1.ListFindingsRequest.since:type_name -> google.protobuf.Timestamp
-	2,  // 54: containarium.v1.ListFindingsRequest.state:type_name -> containarium.v1.FindingState
-	18, // 55: containarium.v1.ListFindingsResponse.findings:type_name -> containarium.v1.Finding
-	58, // 56: containarium.v1.QueryFlowHistoryRequest.since:type_name -> google.protobuf.Timestamp
-	58, // 57: containarium.v1.QueryFlowHistoryRequest.until:type_name -> google.protobuf.Timestamp
-	9,  // 58: containarium.v1.FlowHistoryEntry.protocol:type_name -> containarium.v1.FlowProtocol
-	58, // 59: containarium.v1.FlowHistoryEntry.first_seen:type_name -> google.protobuf.Timestamp
-	58, // 60: containarium.v1.FlowHistoryEntry.last_seen:type_name -> google.protobuf.Timestamp
-	54, // 61: containarium.v1.QueryFlowHistoryResponse.entries:type_name -> containarium.v1.FlowHistoryEntry
-	58, // 62: containarium.v1.QueryFlowHistoryResponse.covered_since:type_name -> google.protobuf.Timestamp
-	18, // 63: containarium.v1.ResolveFindingResponse.finding:type_name -> containarium.v1.Finding
-	28, // 64: containarium.v1.ThreatDetectionService.GetSentryStatus:input_type -> containarium.v1.GetSentryStatusRequest
-	38, // 65: containarium.v1.ThreatDetectionService.ListBadDestinations:input_type -> containarium.v1.ListBadDestinationsRequest
-	40, // 66: containarium.v1.ThreatDetectionService.AddBadDestination:input_type -> containarium.v1.AddBadDestinationRequest
-	42, // 67: containarium.v1.ThreatDetectionService.RemoveBadDestination:input_type -> containarium.v1.RemoveBadDestinationRequest
-	51, // 68: containarium.v1.ThreatDetectionService.ListFindings:input_type -> containarium.v1.ListFindingsRequest
-	53, // 69: containarium.v1.ThreatDetectionService.QueryFlowHistory:input_type -> containarium.v1.QueryFlowHistoryRequest
-	56, // 70: containarium.v1.ThreatDetectionService.ResolveFinding:input_type -> containarium.v1.ResolveFindingRequest
-	21, // 71: containarium.v1.ThreatDetectionService.GetProcessPolicy:input_type -> containarium.v1.GetProcessPolicyRequest
-	23, // 72: containarium.v1.ThreatDetectionService.SetProcessPolicy:input_type -> containarium.v1.SetProcessPolicyRequest
-	25, // 73: containarium.v1.ThreatDetectionService.ReleaseProcessAction:input_type -> containarium.v1.ReleaseProcessActionRequest
-	45, // 74: containarium.v1.ThreatDetectionService.ListMinerSignatures:input_type -> containarium.v1.ListMinerSignaturesRequest
-	47, // 75: containarium.v1.ThreatDetectionService.AddMinerSignature:input_type -> containarium.v1.AddMinerSignatureRequest
-	49, // 76: containarium.v1.ThreatDetectionService.RemoveMinerSignature:input_type -> containarium.v1.RemoveMinerSignatureRequest
-	32, // 77: containarium.v1.ThreatDetectionService.StreamExecEvents:input_type -> containarium.v1.StreamExecEventsRequest
-	36, // 78: containarium.v1.ThreatDetectionService.StreamFileOpenEvents:input_type -> containarium.v1.StreamFileOpenEventsRequest
-	29, // 79: containarium.v1.ThreatDetectionService.GetSentryStatus:output_type -> containarium.v1.GetSentryStatusResponse
-	39, // 80: containarium.v1.ThreatDetectionService.ListBadDestinations:output_type -> containarium.v1.ListBadDestinationsResponse
-	41, // 81: containarium.v1.ThreatDetectionService.AddBadDestination:output_type -> containarium.v1.AddBadDestinationResponse
-	43, // 82: containarium.v1.ThreatDetectionService.RemoveBadDestination:output_type -> containarium.v1.RemoveBadDestinationResponse
-	52, // 83: containarium.v1.ThreatDetectionService.ListFindings:output_type -> containarium.v1.ListFindingsResponse
-	55, // 84: containarium.v1.ThreatDetectionService.QueryFlowHistory:output_type -> containarium.v1.QueryFlowHistoryResponse
-	57, // 85: containarium.v1.ThreatDetectionService.ResolveFinding:output_type -> containarium.v1.ResolveFindingResponse
-	22, // 86: containarium.v1.ThreatDetectionService.GetProcessPolicy:output_type -> containarium.v1.GetProcessPolicyResponse
-	24, // 87: containarium.v1.ThreatDetectionService.SetProcessPolicy:output_type -> containarium.v1.SetProcessPolicyResponse
-	26, // 88: containarium.v1.ThreatDetectionService.ReleaseProcessAction:output_type -> containarium.v1.ReleaseProcessActionResponse
-	46, // 89: containarium.v1.ThreatDetectionService.ListMinerSignatures:output_type -> containarium.v1.ListMinerSignaturesResponse
-	48, // 90: containarium.v1.ThreatDetectionService.AddMinerSignature:output_type -> containarium.v1.AddMinerSignatureResponse
-	50, // 91: containarium.v1.ThreatDetectionService.RemoveMinerSignature:output_type -> containarium.v1.RemoveMinerSignatureResponse
-	31, // 92: containarium.v1.ThreatDetectionService.StreamExecEvents:output_type -> containarium.v1.StreamExecEventsResponse
-	35, // 93: containarium.v1.ThreatDetectionService.StreamFileOpenEvents:output_type -> containarium.v1.StreamFileOpenEventsResponse
-	79, // [79:94] is the sub-list for method output_type
-	64, // [64:79] is the sub-list for method input_type
-	64, // [64:64] is the sub-list for extension type_name
-	64, // [64:64] is the sub-list for extension extendee
-	0,  // [0:64] is the sub-list for field type_name
+	33, // 8: containarium.v1.Evidence.file_opens:type_name -> containarium.v1.FileOpenEvidence
+	59, // 9: containarium.v1.MiningBehaviorThresholds.window:type_name -> google.protobuf.Duration
+	59, // 10: containarium.v1.MiningBehaviorThresholds.flow_min_age:type_name -> google.protobuf.Duration
+	1,  // 11: containarium.v1.Finding.rule:type_name -> containarium.v1.ThreatRuleId
+	0,  // 12: containarium.v1.Finding.severity:type_name -> containarium.v1.ThreatSeverity
+	2,  // 13: containarium.v1.Finding.state:type_name -> containarium.v1.FindingState
+	16, // 14: containarium.v1.Finding.evidence:type_name -> containarium.v1.Evidence
+	58, // 15: containarium.v1.Finding.first_seen:type_name -> google.protobuf.Timestamp
+	58, // 16: containarium.v1.Finding.last_seen:type_name -> google.protobuf.Timestamp
+	19, // 17: containarium.v1.Finding.response:type_name -> containarium.v1.FindingResponse
+	3,  // 18: containarium.v1.FindingResponse.action:type_name -> containarium.v1.ProcessAction
+	4,  // 19: containarium.v1.FindingResponse.state:type_name -> containarium.v1.ResponseState
+	58, // 20: containarium.v1.FindingResponse.applied_at:type_name -> google.protobuf.Timestamp
+	58, // 21: containarium.v1.FindingResponse.expires_at:type_name -> google.protobuf.Timestamp
+	58, // 22: containarium.v1.FindingResponse.released_at:type_name -> google.protobuf.Timestamp
+	5,  // 23: containarium.v1.FindingResponse.kill_skip_reason:type_name -> containarium.v1.KillSkipReason
+	3,  // 24: containarium.v1.ProcessPolicy.action:type_name -> containarium.v1.ProcessAction
+	59, // 25: containarium.v1.ProcessPolicy.ttl:type_name -> google.protobuf.Duration
+	17, // 26: containarium.v1.ProcessPolicy.mining_behavior:type_name -> containarium.v1.MiningBehaviorThresholds
+	20, // 27: containarium.v1.GetProcessPolicyResponse.policy:type_name -> containarium.v1.ProcessPolicy
+	20, // 28: containarium.v1.GetProcessPolicyResponse.effective:type_name -> containarium.v1.ProcessPolicy
+	20, // 29: containarium.v1.SetProcessPolicyRequest.policy:type_name -> containarium.v1.ProcessPolicy
+	20, // 30: containarium.v1.SetProcessPolicyResponse.effective:type_name -> containarium.v1.ProcessPolicy
+	18, // 31: containarium.v1.ReleaseProcessActionResponse.finding:type_name -> containarium.v1.Finding
+	19, // 32: containarium.v1.ReleaseProcessActionResponse.released:type_name -> containarium.v1.FindingResponse
+	1,  // 33: containarium.v1.RuleStatus.rule:type_name -> containarium.v1.ThreatRuleId
+	58, // 34: containarium.v1.RuleStatus.last_error_at:type_name -> google.protobuf.Timestamp
+	6,  // 35: containarium.v1.GetSentryStatusResponse.state:type_name -> containarium.v1.SentryState
+	27, // 36: containarium.v1.GetSentryStatusResponse.rules:type_name -> containarium.v1.RuleStatus
+	58, // 37: containarium.v1.ExecEvent.at:type_name -> google.protobuf.Timestamp
+	15, // 38: containarium.v1.ExecEvent.exec:type_name -> containarium.v1.ExecEvidence
+	30, // 39: containarium.v1.StreamExecEventsResponse.event:type_name -> containarium.v1.ExecEvent
+	59, // 40: containarium.v1.StreamExecEventsRequest.since:type_name -> google.protobuf.Duration
+	7,  // 41: containarium.v1.FileOpenEvidence.access:type_name -> containarium.v1.FileOpenAccess
+	58, // 42: containarium.v1.FileOpenEvent.at:type_name -> google.protobuf.Timestamp
+	33, // 43: containarium.v1.FileOpenEvent.open:type_name -> containarium.v1.FileOpenEvidence
+	34, // 44: containarium.v1.StreamFileOpenEventsResponse.event:type_name -> containarium.v1.FileOpenEvent
+	59, // 45: containarium.v1.StreamFileOpenEventsRequest.since:type_name -> google.protobuf.Duration
+	37, // 46: containarium.v1.ListBadDestinationsResponse.entries:type_name -> containarium.v1.BadDestinationEntry
+	37, // 47: containarium.v1.AddBadDestinationResponse.entry:type_name -> containarium.v1.BadDestinationEntry
+	8,  // 48: containarium.v1.MinerSignature.kind:type_name -> containarium.v1.MinerSignatureKind
+	44, // 49: containarium.v1.ListMinerSignaturesResponse.signatures:type_name -> containarium.v1.MinerSignature
+	44, // 50: containarium.v1.AddMinerSignatureRequest.signature:type_name -> containarium.v1.MinerSignature
+	44, // 51: containarium.v1.AddMinerSignatureResponse.signature:type_name -> containarium.v1.MinerSignature
+	8,  // 52: containarium.v1.RemoveMinerSignatureRequest.kind:type_name -> containarium.v1.MinerSignatureKind
+	0,  // 53: containarium.v1.ListFindingsRequest.severity:type_name -> containarium.v1.ThreatSeverity
+	58, // 54: containarium.v1.ListFindingsRequest.since:type_name -> google.protobuf.Timestamp
+	2,  // 55: containarium.v1.ListFindingsRequest.state:type_name -> containarium.v1.FindingState
+	18, // 56: containarium.v1.ListFindingsResponse.findings:type_name -> containarium.v1.Finding
+	58, // 57: containarium.v1.QueryFlowHistoryRequest.since:type_name -> google.protobuf.Timestamp
+	58, // 58: containarium.v1.QueryFlowHistoryRequest.until:type_name -> google.protobuf.Timestamp
+	9,  // 59: containarium.v1.FlowHistoryEntry.protocol:type_name -> containarium.v1.FlowProtocol
+	58, // 60: containarium.v1.FlowHistoryEntry.first_seen:type_name -> google.protobuf.Timestamp
+	58, // 61: containarium.v1.FlowHistoryEntry.last_seen:type_name -> google.protobuf.Timestamp
+	54, // 62: containarium.v1.QueryFlowHistoryResponse.entries:type_name -> containarium.v1.FlowHistoryEntry
+	58, // 63: containarium.v1.QueryFlowHistoryResponse.covered_since:type_name -> google.protobuf.Timestamp
+	18, // 64: containarium.v1.ResolveFindingResponse.finding:type_name -> containarium.v1.Finding
+	28, // 65: containarium.v1.ThreatDetectionService.GetSentryStatus:input_type -> containarium.v1.GetSentryStatusRequest
+	38, // 66: containarium.v1.ThreatDetectionService.ListBadDestinations:input_type -> containarium.v1.ListBadDestinationsRequest
+	40, // 67: containarium.v1.ThreatDetectionService.AddBadDestination:input_type -> containarium.v1.AddBadDestinationRequest
+	42, // 68: containarium.v1.ThreatDetectionService.RemoveBadDestination:input_type -> containarium.v1.RemoveBadDestinationRequest
+	51, // 69: containarium.v1.ThreatDetectionService.ListFindings:input_type -> containarium.v1.ListFindingsRequest
+	53, // 70: containarium.v1.ThreatDetectionService.QueryFlowHistory:input_type -> containarium.v1.QueryFlowHistoryRequest
+	56, // 71: containarium.v1.ThreatDetectionService.ResolveFinding:input_type -> containarium.v1.ResolveFindingRequest
+	21, // 72: containarium.v1.ThreatDetectionService.GetProcessPolicy:input_type -> containarium.v1.GetProcessPolicyRequest
+	23, // 73: containarium.v1.ThreatDetectionService.SetProcessPolicy:input_type -> containarium.v1.SetProcessPolicyRequest
+	25, // 74: containarium.v1.ThreatDetectionService.ReleaseProcessAction:input_type -> containarium.v1.ReleaseProcessActionRequest
+	45, // 75: containarium.v1.ThreatDetectionService.ListMinerSignatures:input_type -> containarium.v1.ListMinerSignaturesRequest
+	47, // 76: containarium.v1.ThreatDetectionService.AddMinerSignature:input_type -> containarium.v1.AddMinerSignatureRequest
+	49, // 77: containarium.v1.ThreatDetectionService.RemoveMinerSignature:input_type -> containarium.v1.RemoveMinerSignatureRequest
+	32, // 78: containarium.v1.ThreatDetectionService.StreamExecEvents:input_type -> containarium.v1.StreamExecEventsRequest
+	36, // 79: containarium.v1.ThreatDetectionService.StreamFileOpenEvents:input_type -> containarium.v1.StreamFileOpenEventsRequest
+	29, // 80: containarium.v1.ThreatDetectionService.GetSentryStatus:output_type -> containarium.v1.GetSentryStatusResponse
+	39, // 81: containarium.v1.ThreatDetectionService.ListBadDestinations:output_type -> containarium.v1.ListBadDestinationsResponse
+	41, // 82: containarium.v1.ThreatDetectionService.AddBadDestination:output_type -> containarium.v1.AddBadDestinationResponse
+	43, // 83: containarium.v1.ThreatDetectionService.RemoveBadDestination:output_type -> containarium.v1.RemoveBadDestinationResponse
+	52, // 84: containarium.v1.ThreatDetectionService.ListFindings:output_type -> containarium.v1.ListFindingsResponse
+	55, // 85: containarium.v1.ThreatDetectionService.QueryFlowHistory:output_type -> containarium.v1.QueryFlowHistoryResponse
+	57, // 86: containarium.v1.ThreatDetectionService.ResolveFinding:output_type -> containarium.v1.ResolveFindingResponse
+	22, // 87: containarium.v1.ThreatDetectionService.GetProcessPolicy:output_type -> containarium.v1.GetProcessPolicyResponse
+	24, // 88: containarium.v1.ThreatDetectionService.SetProcessPolicy:output_type -> containarium.v1.SetProcessPolicyResponse
+	26, // 89: containarium.v1.ThreatDetectionService.ReleaseProcessAction:output_type -> containarium.v1.ReleaseProcessActionResponse
+	46, // 90: containarium.v1.ThreatDetectionService.ListMinerSignatures:output_type -> containarium.v1.ListMinerSignaturesResponse
+	48, // 91: containarium.v1.ThreatDetectionService.AddMinerSignature:output_type -> containarium.v1.AddMinerSignatureResponse
+	50, // 92: containarium.v1.ThreatDetectionService.RemoveMinerSignature:output_type -> containarium.v1.RemoveMinerSignatureResponse
+	31, // 93: containarium.v1.ThreatDetectionService.StreamExecEvents:output_type -> containarium.v1.StreamExecEventsResponse
+	35, // 94: containarium.v1.ThreatDetectionService.StreamFileOpenEvents:output_type -> containarium.v1.StreamFileOpenEventsResponse
+	80, // [80:95] is the sub-list for method output_type
+	65, // [65:80] is the sub-list for method input_type
+	65, // [65:65] is the sub-list for extension type_name
+	65, // [65:65] is the sub-list for extension extendee
+	0,  // [0:65] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_threatdetection_proto_init() }
