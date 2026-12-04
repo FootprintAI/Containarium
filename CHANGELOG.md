@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.145.0] - 2026-12-04
+
+
+### Added
+
+- `containarium doctor` now warns, in an advisory section that does not change the exit code, when the audit anchor exists only as a local file with no bucket or timestamp authority configured, so losing the host's disk loses the proof the audit chain was not rewritten.
+- **A caller can choose that a command nothing else decides costs one call, not the whole run** (#3897). `StartBoxRunRequest.command_policy.unlisted_action` takes `END_RUN` (today's behaviour, the default) or `REFUSE_CONTINUE`: every command that is only not allowed or cannot be checked is refused for that one call with a fixed hint that names no argument, a `REFUSED_CONTINUED` event is recorded, and the run goes on. `command_policy.max_continued_refusals` (1 to 20, default 5) bounds how often; the next refusal is a `BLOCKED` carrying the new `continued_refusals` count. Hard denies and an audit failure still end the run. A daemon advertises `box_run_refuse_continue` when it honours both fields; an older one ignores them.
+- Agent runs with a command policy can now carry `command_policy.deny` entries that win over the allowlist, and every policed run has effect guards that refuse a redirect outside the working directory, a privilege change and a credential path (new audit class `ORG_DENIED`/`GUARDED`, close reasons `ORG_DENY`/`GUARD`, capability `box_run_command_deny`). Commands that did these things under an allowing level are now refused.
+- Sensitive-file-open telemetry (#3906, umbrella #3904): a third eBPF object, `openwatch`, hooks `security_file_open` and reports successful opens of a configured set of sensitive names from inside tenant containers. Loader and CI load test only; the CLI, proto and detection rule follow. Not embedded in the binary yet.
+- New `StreamFileOpenEvents` API (`GET /v1/security/file-events`, admin + `security:read`): streams successful opens of sensitive file names (credential and key locations) in tenant containers, attributed to the container, with a bounded in-memory replay (#3913). Server side only; the `containarium security file-events` command and daemon wiring follow.
+- Release binaries now bundle the file-open telemetry object (`openwatch.bpf.o`) alongside the network-policy and exec objects, so `CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT=embedded` covers `security file-events` too; a custom build still loads it from the sibling of the netpolicy object path (#3914).
+- A new MEDIUM, record-only detection rule, `sensitive-file-open`, raises a finding when a process in a box opens a well-known credential or key file (SSH keys, `authorized_keys`, `~/.aws/credentials`, `~/.docker/config.json`, `~/.kube/config`, a GPG secret keyring, `/etc/shadow`) and its task name is not on a built-in per-file allowlist. It needs the file-open telemetry, reports a repeat of the same open once per 5 minutes, and is matched by program name and file name, so it is detection of casual access, not a control. Findings carry the open as evidence (#3914).
+- `containarium security file-events [--container] [--since] [--follow] [--json]` shows successful opens of sensitive file names (credential and key locations) in tenant containers, attributed to the container, and `sentry status` reports `file-open-telemetry`. The daemon starts the file-open watcher with the other telemetry; it needs the sibling `openwatch.bpf.o` object and kernel 5.11 or newer, and reports `unavailable (<reason>)` otherwise without affecting flow rules or exec telemetry (#3916).
+
+### Changed
+
+- **`audit verify-anchor` reports a recorded anchor epoch break** (#3772). A break made by `audit anchor new-epoch` is printed as a break (when, who, why, the archive and its sha256) instead of being invisible, and the run fails if the archive is missing, has changed, or does not end at the anchor the break records. A drop in the anchor with no break record still fails as before. The bucket and timestamp-token copies are not yet checked across a break.
+- **A reset audit chain is reported at daemon startup** (#3772). When the audit database was recreated or restored and its chain is behind the anchor file's last checkpoint, the daemon now says so once, when it starts, instead of after the first anchoring interval. The message and `containarium doctor` point at `containarium audit anchor new-epoch` for a deliberate reset. Readiness and `/health` report the state from startup; the refused-publish counter is unchanged.
+- **Anchor epochs are numbered, and the bucket and timestamp-token copies follow them** (#3772). After `audit anchor new-epoch`, an external copy used to refuse or collide because objects are keyed by checkpoint alone. Epoch 2 and later now publish under `<prefix>epoch-<n>/` in the bucket and `<anchor-path>.tsa/epoch-<n>/` for tokens (epoch 1 keeps its names, so nothing existing moves), and `audit verify-anchor` checks each earlier epoch against its verified archive: a bucket object or token the archive does not hold fails.
+- **A headless run can ask which tools the box has without losing the run** (#3898). The base tool-access level now allows `which`, `type`, `go version`, `go help`, `go env` and a bare `go` (usage text only); `go env -w` and `-u` stay refused at every level, and no other `go` subcommand opens at the lowest level. Runs used to end on `which` and on a bare `go`.
+- Documented, and pinned with tests, who gets a cross-tenant-flow finding: one connection that gets through can raise a CRITICAL finding for the initiating tenant and a second for the targeted tenant (its record reads as if it were the source, with 0 packets unless it answered); the sentry guide now says so (#3909).
+
+### Security
+
+- The managed-toolchain `buf` is now 1.76.0 (built with `golang.org/x/net` v0.63.0), so the reviewed exception for CVE-2026-78661 in `bin/buf` is removed and the toolchain scan no longer needs it (#3580).
+- The managed-toolchain scan now carries reviewed, expiring exceptions for two more node-tar advisories in the pinned npm (CVE-2026-140230, CVE-2026-140231; memory exhaustion on a crafted archive, fixed only in tar 8.0.0), the same class as the existing entries and expiring 2027-01-01 (#3887).
+- The daemon's signed self-measurement now includes the file-open (openwatch) eBPF object while its watcher has it loaded, the same as the exec object, so a swapped or modified `openwatch.bpf.o` changes the measurement (#3923).
+
+### Documentation
+
+- **Runbook: "The audit database was recreated or restored"** (#3772). Step by step recovery with `containarium audit anchor new-epoch`, what it writes, what `audit verify-anchor` shows afterwards, and what the recovery does not protect against. The "daemon refuses to anchor" section now describes startup detection.
+
 ## [0.144.2] - 2026-12-02
 
 
