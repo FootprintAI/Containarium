@@ -8357,6 +8357,62 @@
         ]
       }
     },
+    "/v1/security/file-events": {
+      "get": {
+        "summary": "Stream sensitive file-open events",
+        "description": "Streams successful opens of sensitive file names in tenant containers (basename and parent directory name only, never contents), attributed to the container, as newline-delimited JSON (each chunk wraps one event under `result.event`). `since` replays the daemon's bounded in-memory buffer; `follow` keeps the stream open. Detection only, not enforcement; events are not written to the audit log.",
+        "operationId": "ThreatDetectionService_StreamFileOpenEvents",
+        "responses": {
+          "200": {
+            "description": "A successful response.(streaming responses)",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "result": {
+                  "$ref": "#/definitions/StreamFileOpenEventsResponse"
+                },
+                "error": {
+                  "$ref": "#/definitions/rpc.Status"
+                }
+              },
+              "title": "Stream result of StreamFileOpenEventsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "container",
+            "description": "Only this container's opens; empty streams every watched container.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "since",
+            "description": "Replay buffered events from this far back before (or instead of) going\nlive. Bounded in-memory ring; no audit-log writes. Unset means no replay.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "follow",
+            "description": "Keep the stream open for new events after the replay.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      }
+    },
     "/v1/security/findings": {
       "get": {
         "summary": "List security findings",
@@ -15931,6 +15987,68 @@
           "format": "int32"
         }
       }
+    },
+    "FileOpenAccess": {
+      "type": "string",
+      "enum": [
+        "FILE_OPEN_ACCESS_UNSPECIFIED",
+        "FILE_OPEN_ACCESS_READ",
+        "FILE_OPEN_ACCESS_WRITE",
+        "FILE_OPEN_ACCESS_READ_WRITE"
+      ],
+      "default": "FILE_OPEN_ACCESS_UNSPECIFIED",
+      "description": "FileOpenAccess is the access mode of a sensitive file open, decoded from\nthe open flags' O_ACCMODE bits."
+    },
+    "FileOpenEvent": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "type": "string"
+        },
+        "tenantId": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the daemon decoded the event (host wall clock)."
+        },
+        "open": {
+          "$ref": "#/definitions/FileOpenEvidence"
+        }
+      },
+      "description": "FileOpenEvent is one live sensitive-file open in a tenant container, as\nstreamed by StreamFileOpenEvents (#3913). Not persisted: the stream is a\nwindow onto the kernel's ring plus a short in-memory replay."
+    },
+    "FileOpenEvidence": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Process id in the HOST pid namespace."
+        },
+        "uid": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Real uid of the opener."
+        },
+        "comm": {
+          "type": "string",
+          "description": "Task comm of the opener (16 bytes max)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Basename of the opened file (31 bytes max)."
+        },
+        "parent": {
+          "type": "string",
+          "description": "Name of the file's parent directory (15 bytes max)."
+        },
+        "access": {
+          "$ref": "#/definitions/FileOpenAccess"
+        }
+      },
+      "description": "FileOpenEvidence is one successful open of a sensitive file name observed\nby the host-side openwatch telemetry (#3906): a basename and its parent\ndirectory NAME, never a full path or any contents."
     },
     "Finding": {
       "type": "object",
@@ -23674,6 +23792,15 @@
         }
       },
       "description": "StreamExecEventsResponse wraps one ExecEvent per stream message."
+    },
+    "StreamFileOpenEventsResponse": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "$ref": "#/definitions/FileOpenEvent"
+        }
+      },
+      "description": "StreamFileOpenEventsResponse wraps one FileOpenEvent per stream message."
     },
     "SubmitTrackerChangeBody": {
       "type": "object",

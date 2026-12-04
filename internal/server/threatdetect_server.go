@@ -65,9 +65,10 @@ type ThreatDetectionServer struct {
 	mu                sync.Mutex // guards the fields below — SetUnavailable / SetCPUSamplerStatus run after Start()
 	ebpfAvailable     bool       // eBPF object loaded (networkPolicyEnforcer != nil) AND still running
 	unavailableReason string
-	cpuSamplerStatus  string              // GetSentryStatus.cpu_sampler (#2645); "" until wired
-	execTelemetry     execTelemetrySource // exec telemetry (#2637); nil until wired
-	execHash          execHashSource      // miner-signature exec hasher (#2768); nil until wired
+	cpuSamplerStatus  string                  // GetSentryStatus.cpu_sampler (#2645); "" until wired
+	execTelemetry     execTelemetrySource     // exec telemetry (#2637); nil until wired
+	fileOpenTelemetry fileOpenTelemetrySource // file-open telemetry (#3913); nil until wired
+	execHash          execHashSource          // miner-signature exec hasher (#2768); nil until wired
 
 	// responderDegradedReason is why the process responder is ALERT-only
 	// ("" when it can apply THROTTLE/FREEZE). Reported as DEGRADED even when
