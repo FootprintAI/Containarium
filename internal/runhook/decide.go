@@ -90,6 +90,17 @@ type Config struct {
 	// have (command_policy.max_continued_refusals); 0 means
 	// MaxContinuedRefusals, the default.
 	MaxContinuedRefusals int `json:"max_continued_refusals,omitempty"`
+	// Deny is the caller's deny list (AgentCommandPolicy.deny): a command whose
+	// leading elements match an entry is refused, whatever the allowlist says.
+	Deny []string `json:"deny,omitempty"`
+	// Home is the run user's home and Workdir the directory the run starts in:
+	// what the effect guards resolve `~`, `$HOME` and relative paths against. An
+	// empty Home reads as the platform run user's home, an empty Workdir as Home.
+	Home    string `json:"home,omitempty"`
+	Workdir string `json:"workdir,omitempty"`
+	// ToolAccess is the run's tool-access level. At full sudo the privilege
+	// guard is not applied: the platform granted sudo on purpose.
+	ToolAccess pb.BoxToolAccess `json:"tool_access,omitempty"`
 }
 
 // Verdict is what the pre hook tells the engine.
@@ -109,6 +120,8 @@ type Decision struct {
 	Class       pb.AgentCommandClass
 	Verdict     Verdict
 	CloseReason pb.AgentCommandCloseReason
+	// Guard names the effect guard that refused the command; set only for class GUARDED.
+	Guard pb.AgentCommandGuard
 	// Reason is a short human-readable reason for a deny.
 	Reason string
 	// Argv is what the audit event records: redacted, assignments dropped.
@@ -135,6 +148,25 @@ func Decide(cfg Config, command string) Decision {
 		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_HARD_DENIED, Verdict: VerdictDeny,
 			CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_HARD_DENY,
 			Reason:      "hard deny: " + r, Argv: argv}
+	}
+	// Effect guards, then the caller's deny entries (#3902): what a command would
+	// DO, and what the owner said never to run, both ahead of the allowlist and
+	// the level. A hard deny still comes first.
+	if h, ok := scanGuards(cfg, c); ok {
+		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_GUARDED, Verdict: VerdictDeny,
+			CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_GUARD, Guard: h.Guard,
+			Reason: h.Reason, Argv: argv}
+	}
+	if len(cfg.Deny) > 0 {
+		dl, derr := ParseDenylist(cfg.Deny)
+		if derr != nil || dl.Match(c) {
+			why := "a caller deny entry matched"
+			if derr != nil {
+				why = "the caller's deny list could not be read" // refused, not ignored: an unreadable list denies nothing otherwise
+			}
+			return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_ORG_DENIED, Verdict: VerdictDeny,
+				CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_ORG_DENY, Reason: why, Argv: argv}
+		}
 	}
 	// What the parser cannot resolve to the program it runs cannot be checked
 	// against the hard denies, so it is refused here by name: brace expansion,

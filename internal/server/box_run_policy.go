@@ -36,6 +36,12 @@ type boxRunPolicy struct {
 	// Settings is an inline --settings JSON (the command policy's hooks,
 	// #3582); empty adds no flag.
 	Settings string
+	// Access is the level the policy was built for; Home and Workdir are the
+	// run's home and starting directory. The command hooks' effect guards read
+	// all three (#3902); they add no flag.
+	Access  pb.BoxToolAccess
+	Home    string
+	Workdir string
 }
 
 // bashRules spells each command prefix both bare and with arguments, because
@@ -198,7 +204,8 @@ var boxRunTools = []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}
 // a policy nobody chose.
 func boxRunPolicyFor(level string) (boxRunPolicy, error) {
 	allowed := append([]string(nil), boxRunBaseAllowed...)
-	switch toolaccess.FromConfig(level) {
+	access := toolaccess.FromConfig(level)
+	switch access {
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_NONE:
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS:
 		allowed = append(append(allowed, boxRunBuildToolRules...), boxRunAgentPythonRules...)
@@ -207,7 +214,7 @@ func boxRunPolicyFor(level string) (boxRunPolicy, error) {
 	default:
 		return boxRunPolicy{}, fmt.Errorf("no policy for tool-access level %q", level)
 	}
-	return boxRunPolicy{Tools: append([]string(nil), boxRunTools...), Allowed: allowed, Denied: append(append(append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...), boxRunAgentPythonDenied...), boxRunGoEnvDenied...)}, nil
+	return boxRunPolicy{Access: access, Tools: append([]string(nil), boxRunTools...), Allowed: allowed, Denied: append(append(append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...), boxRunAgentPythonDenied...), boxRunGoEnvDenied...)}, nil
 }
 
 // commandFlags renders the policy as flags to append to the run command. Every

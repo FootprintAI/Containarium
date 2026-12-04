@@ -96,6 +96,11 @@ const (
 	AgentCommandClass_AGENT_COMMAND_CLASS_HARD_DENIED AgentCommandClass = 3
 	// Neither the level nor the allowlist matched; refused.
 	AgentCommandClass_AGENT_COMMAND_CLASS_NOT_ALLOWED AgentCommandClass = 4
+	// A caller deny entry (AgentCommandPolicy.deny) matched; refused.
+	AgentCommandClass_AGENT_COMMAND_CLASS_ORG_DENIED AgentCommandClass = 6
+	// An effect guard refused it (see AgentCommandGuard); the event's guard
+	// field says which.
+	AgentCommandClass_AGENT_COMMAND_CLASS_GUARDED AgentCommandClass = 7
 )
 
 // Enum value maps for AgentCommandClass.
@@ -106,6 +111,8 @@ var (
 		2: "AGENT_COMMAND_CLASS_ALLOWLISTED",
 		3: "AGENT_COMMAND_CLASS_HARD_DENIED",
 		4: "AGENT_COMMAND_CLASS_NOT_ALLOWED",
+		6: "AGENT_COMMAND_CLASS_ORG_DENIED",
+		7: "AGENT_COMMAND_CLASS_GUARDED",
 	}
 	AgentCommandClass_value = map[string]int32{
 		"AGENT_COMMAND_CLASS_UNSPECIFIED": 0,
@@ -113,6 +120,8 @@ var (
 		"AGENT_COMMAND_CLASS_ALLOWLISTED": 2,
 		"AGENT_COMMAND_CLASS_HARD_DENIED": 3,
 		"AGENT_COMMAND_CLASS_NOT_ALLOWED": 4,
+		"AGENT_COMMAND_CLASS_ORG_DENIED":  6,
+		"AGENT_COMMAND_CLASS_GUARDED":     7,
 	}
 )
 
@@ -141,6 +150,72 @@ func (x AgentCommandClass) Number() protoreflect.EnumNumber {
 // Deprecated: Use AgentCommandClass.Descriptor instead.
 func (AgentCommandClass) EnumDescriptor() ([]byte, []int) {
 	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{1}
+}
+
+// AgentCommandGuard names the effect guard that refused a command. A guard
+// refuses by what a command would do, whatever its name: it holds for every
+// run the hook decides, with no caller option. Guards are argv-level and
+// best effort, not containment: a command that hides its target from the
+// parser (a path built by expansion) is outside what they can see.
+type AgentCommandGuard int32
+
+const (
+	AgentCommandGuard_AGENT_COMMAND_GUARD_UNSPECIFIED AgentCommandGuard = 0
+	// An output redirection (`>`, `>>`, `&>`) or a `tee` target that is not under
+	// the run's work directory or /tmp, and is not /dev/null or a file
+	// descriptor. A refusal that, under REFUSE_CONTINUE, continues the run.
+	AgentCommandGuard_AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR AgentCommandGuard = 1
+	// A program that changes privilege (sudo su doas pkexec setpriv runuser
+	// chroot nsenter unshare capsh) or a chmod that sets a setuid or setgid bit.
+	// Not applied at the full-sudo tool-access level. Ends the run.
+	AgentCommandGuard_AGENT_COMMAND_GUARD_PRIVILEGE_CHANGE AgentCommandGuard = 2
+	// An argument, redirection target, Read target or Grep/Glob search path that
+	// names a credential location of the run user or of the daemon's audit
+	// directory. Ends the run.
+	AgentCommandGuard_AGENT_COMMAND_GUARD_CREDENTIAL_PATH AgentCommandGuard = 3
+)
+
+// Enum value maps for AgentCommandGuard.
+var (
+	AgentCommandGuard_name = map[int32]string{
+		0: "AGENT_COMMAND_GUARD_UNSPECIFIED",
+		1: "AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR",
+		2: "AGENT_COMMAND_GUARD_PRIVILEGE_CHANGE",
+		3: "AGENT_COMMAND_GUARD_CREDENTIAL_PATH",
+	}
+	AgentCommandGuard_value = map[string]int32{
+		"AGENT_COMMAND_GUARD_UNSPECIFIED":              0,
+		"AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR": 1,
+		"AGENT_COMMAND_GUARD_PRIVILEGE_CHANGE":         2,
+		"AGENT_COMMAND_GUARD_CREDENTIAL_PATH":          3,
+	}
+)
+
+func (x AgentCommandGuard) Enum() *AgentCommandGuard {
+	p := new(AgentCommandGuard)
+	*p = x
+	return p
+}
+
+func (x AgentCommandGuard) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AgentCommandGuard) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_agent_command_audit_proto_enumTypes[2].Descriptor()
+}
+
+func (AgentCommandGuard) Type() protoreflect.EnumType {
+	return &file_containarium_v1_agent_command_audit_proto_enumTypes[2]
+}
+
+func (x AgentCommandGuard) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AgentCommandGuard.Descriptor instead.
+func (AgentCommandGuard) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{2}
 }
 
 // AgentCommandEventKind is the kind of one audit event.
@@ -198,11 +273,11 @@ func (x AgentCommandEventKind) String() string {
 }
 
 func (AgentCommandEventKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_agent_command_audit_proto_enumTypes[2].Descriptor()
+	return file_containarium_v1_agent_command_audit_proto_enumTypes[3].Descriptor()
 }
 
 func (AgentCommandEventKind) Type() protoreflect.EnumType {
-	return &file_containarium_v1_agent_command_audit_proto_enumTypes[2]
+	return &file_containarium_v1_agent_command_audit_proto_enumTypes[3]
 }
 
 func (x AgentCommandEventKind) Number() protoreflect.EnumNumber {
@@ -211,7 +286,7 @@ func (x AgentCommandEventKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AgentCommandEventKind.Descriptor instead.
 func (AgentCommandEventKind) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{2}
+	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{3}
 }
 
 // AgentCommandCloseReason says why a command was refused and its run ended
@@ -251,6 +326,10 @@ const (
 	// quoted shell command deeper than the supported depth. Refused as the
 	// hard denies cannot be proven to hold for it; no hard deny matched.
 	AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE AgentCommandCloseReason = 6
+	// A caller deny entry matched.
+	AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_ORG_DENY AgentCommandCloseReason = 7
+	// An effect guard refused the command; AgentCommandEvent.guard says which.
+	AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_GUARD AgentCommandCloseReason = 8
 )
 
 // Enum value maps for AgentCommandCloseReason.
@@ -263,6 +342,8 @@ var (
 		4: "AGENT_COMMAND_CLOSE_REASON_ENGINE_REFUSED",
 		5: "AGENT_COMMAND_CLOSE_REASON_INTERRUPTED",
 		6: "AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE",
+		7: "AGENT_COMMAND_CLOSE_REASON_ORG_DENY",
+		8: "AGENT_COMMAND_CLOSE_REASON_GUARD",
 	}
 	AgentCommandCloseReason_value = map[string]int32{
 		"AGENT_COMMAND_CLOSE_REASON_UNSPECIFIED":       0,
@@ -272,6 +353,8 @@ var (
 		"AGENT_COMMAND_CLOSE_REASON_ENGINE_REFUSED":    4,
 		"AGENT_COMMAND_CLOSE_REASON_INTERRUPTED":       5,
 		"AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE":      6,
+		"AGENT_COMMAND_CLOSE_REASON_ORG_DENY":          7,
+		"AGENT_COMMAND_CLOSE_REASON_GUARD":             8,
 	}
 )
 
@@ -286,11 +369,11 @@ func (x AgentCommandCloseReason) String() string {
 }
 
 func (AgentCommandCloseReason) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_agent_command_audit_proto_enumTypes[3].Descriptor()
+	return file_containarium_v1_agent_command_audit_proto_enumTypes[4].Descriptor()
 }
 
 func (AgentCommandCloseReason) Type() protoreflect.EnumType {
-	return &file_containarium_v1_agent_command_audit_proto_enumTypes[3]
+	return &file_containarium_v1_agent_command_audit_proto_enumTypes[4]
 }
 
 func (x AgentCommandCloseReason) Number() protoreflect.EnumNumber {
@@ -299,7 +382,7 @@ func (x AgentCommandCloseReason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AgentCommandCloseReason.Descriptor instead.
 func (AgentCommandCloseReason) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{3}
+	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{4}
 }
 
 // AgentCommandOutcome says whether the command of an END ran.
@@ -342,11 +425,11 @@ func (x AgentCommandOutcome) String() string {
 }
 
 func (AgentCommandOutcome) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_agent_command_audit_proto_enumTypes[4].Descriptor()
+	return file_containarium_v1_agent_command_audit_proto_enumTypes[5].Descriptor()
 }
 
 func (AgentCommandOutcome) Type() protoreflect.EnumType {
-	return &file_containarium_v1_agent_command_audit_proto_enumTypes[4]
+	return &file_containarium_v1_agent_command_audit_proto_enumTypes[5]
 }
 
 func (x AgentCommandOutcome) Number() protoreflect.EnumNumber {
@@ -355,7 +438,7 @@ func (x AgentCommandOutcome) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AgentCommandOutcome.Descriptor instead.
 func (AgentCommandOutcome) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{4}
+	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{5}
 }
 
 // AgentToolKind names the engine tool behind a command event. Read-only tools
@@ -400,11 +483,11 @@ func (x AgentToolKind) String() string {
 }
 
 func (AgentToolKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_agent_command_audit_proto_enumTypes[5].Descriptor()
+	return file_containarium_v1_agent_command_audit_proto_enumTypes[6].Descriptor()
 }
 
 func (AgentToolKind) Type() protoreflect.EnumType {
-	return &file_containarium_v1_agent_command_audit_proto_enumTypes[5]
+	return &file_containarium_v1_agent_command_audit_proto_enumTypes[6]
 }
 
 func (x AgentToolKind) Number() protoreflect.EnumNumber {
@@ -413,7 +496,7 @@ func (x AgentToolKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AgentToolKind.Descriptor instead.
 func (AgentToolKind) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{5}
+	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{6}
 }
 
 // AgentCommandPolicy is the caller-supplied (org) policy for one run.
@@ -442,8 +525,20 @@ type AgentCommandPolicy struct {
 	// five commands with an engine-tool equivalent are refused and continued
 	// under END_RUN too, and count against it).
 	MaxContinuedRefusals int32 `protobuf:"varint,5,opt,name=max_continued_refusals,json=maxContinuedRefusals,proto3" json:"max_continued_refusals,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Deny entries: same element grammar as allow (whitespace-separated elements;
+	// the first is the executable name, matched exactly; every other is a pattern
+	// where `*` matches any run of characters inside ONE element), but matching
+	// by PREFIX: a command is refused when its leading elements match an entry,
+	// whatever follows. Checked in every segment of a compound line and in
+	// quoted shell commands nested as deep as the hard-deny scan reads. Deny
+	// beats allow; hard denies and the effect guards come first. Wrappers such
+	// as env, nice, timeout or xargs are not recognised, as for allow. At most
+	// 256 entries of at most 512 bytes each. Honoured by a daemon that
+	// advertises the capability box_run_command_deny; a caller must not send
+	// deny entries to a daemon that does not (it would ignore them).
+	Deny          []string `protobuf:"bytes,6,rep,name=deny,proto3" json:"deny,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AgentCommandPolicy) Reset() {
@@ -502,6 +597,13 @@ func (x *AgentCommandPolicy) GetMaxContinuedRefusals() int32 {
 		return x.MaxContinuedRefusals
 	}
 	return 0
+}
+
+func (x *AgentCommandPolicy) GetDeny() []string {
+	if x != nil {
+		return x.Deny
+	}
+	return nil
 }
 
 // AgentRunApproval names the human approval a re-run carries: a command that
@@ -612,8 +714,10 @@ type AgentCommandEvent struct {
 	// this one ended it. Stamped by the sink, not by the hook. Zero when the run
 	// ended for another reason or had none.
 	ContinuedRefusals uint32 `protobuf:"varint,17,opt,name=continued_refusals,json=continuedRefusals,proto3" json:"continued_refusals,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// The effect guard that refused the command. Set only when class is GUARDED.
+	Guard         AgentCommandGuard `protobuf:"varint,18,opt,name=guard,proto3,enum=containarium.v1.AgentCommandGuard" json:"guard,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AgentCommandEvent) Reset() {
@@ -758,21 +862,29 @@ func (x *AgentCommandEvent) GetContinuedRefusals() uint32 {
 	return 0
 }
 
+func (x *AgentCommandEvent) GetGuard() AgentCommandGuard {
+	if x != nil {
+		return x.Guard
+	}
+	return AgentCommandGuard_AGENT_COMMAND_GUARD_UNSPECIFIED
+}
+
 var File_containarium_v1_agent_command_audit_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	"\n" +
-	")containarium/v1/agent_command_audit.proto\x12\x0fcontainarium.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xde\x01\n" +
+	")containarium/v1/agent_command_audit.proto\x12\x0fcontainarium.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf2\x01\n" +
 	"\x12AgentCommandPolicy\x12\x14\n" +
 	"\x05allow\x18\x01 \x03(\tR\x05allow\x12'\n" +
 	"\x0fredact_patterns\x18\x02 \x03(\tR\x0eredactPatterns\x12M\n" +
 	"\x0funlisted_action\x18\x03 \x01(\x0e2$.containarium.v1.AgentUnlistedActionR\x0eunlistedAction\x124\n" +
-	"\x16max_continued_refusals\x18\x05 \x01(\x05R\x14maxContinuedRefusalsJ\x04\b\x04\x10\x05\"T\n" +
+	"\x16max_continued_refusals\x18\x05 \x01(\x05R\x14maxContinuedRefusals\x12\x12\n" +
+	"\x04deny\x18\x06 \x03(\tR\x04denyJ\x04\b\x04\x10\x05\"T\n" +
 	"\x10AgentRunApproval\x12\x1f\n" +
 	"\vapproval_id\x18\x01 \x01(\tR\n" +
 	"approvalId\x12\x1f\n" +
 	"\vapprover_id\x18\x02 \x01(\tR\n" +
-	"approverId\"\xc8\x05\n" +
+	"approverId\"\x82\x06\n" +
 	"\x11AgentCommandEvent\x12:\n" +
 	"\x04kind\x18\x01 \x01(\x0e2&.containarium.v1.AgentCommandEventKindR\x04kind\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x19\n" +
@@ -790,25 +902,33 @@ const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	"\x04tool\x18\r \x01(\x0e2\x1e.containarium.v1.AgentToolKindR\x04tool\x12\x16\n" +
 	"\x06target\x18\x0e \x01(\tR\x06target\x12\x18\n" +
 	"\apattern\x18\x0f \x01(\tR\apattern\x12-\n" +
-	"\x12continued_refusals\x18\x11 \x01(\rR\x11continuedRefusalsB\f\n" +
+	"\x12continued_refusals\x18\x11 \x01(\rR\x11continuedRefusals\x128\n" +
+	"\x05guard\x18\x12 \x01(\x0e2\".containarium.v1.AgentCommandGuardR\x05guardB\f\n" +
 	"\n" +
 	"_exit_codeJ\x04\b\x10\x10\x11*\x90\x01\n" +
 	"\x13AgentUnlistedAction\x12%\n" +
 	"!AGENT_UNLISTED_ACTION_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dAGENT_UNLISTED_ACTION_END_RUN\x10\x01\x12)\n" +
-	"%AGENT_UNLISTED_ACTION_REFUSE_CONTINUE\x10\x02\"\x04\b\x03\x10\x03*\xc6\x01\n" +
+	"%AGENT_UNLISTED_ACTION_REFUSE_CONTINUE\x10\x02\"\x04\b\x03\x10\x03*\x91\x02\n" +
 	"\x11AgentCommandClass\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19AGENT_COMMAND_CLASS_LEVEL\x10\x01\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_ALLOWLISTED\x10\x02\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_HARD_DENIED\x10\x03\x12#\n" +
-	"\x1fAGENT_COMMAND_CLASS_NOT_ALLOWED\x10\x04*\xdd\x01\n" +
+	"\x1fAGENT_COMMAND_CLASS_NOT_ALLOWED\x10\x04\x12\"\n" +
+	"\x1eAGENT_COMMAND_CLASS_ORG_DENIED\x10\x06\x12\x1f\n" +
+	"\x1bAGENT_COMMAND_CLASS_GUARDED\x10\a\"\x04\b\x05\x10\x05*\xbd\x01\n" +
+	"\x11AgentCommandGuard\x12#\n" +
+	"\x1fAGENT_COMMAND_GUARD_UNSPECIFIED\x10\x00\x120\n" +
+	",AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR\x10\x01\x12(\n" +
+	"$AGENT_COMMAND_GUARD_PRIVILEGE_CHANGE\x10\x02\x12'\n" +
+	"#AGENT_COMMAND_GUARD_CREDENTIAL_PATH\x10\x03*\xdd\x01\n" +
 	"\x15AgentCommandEventKind\x12(\n" +
 	"$AGENT_COMMAND_EVENT_KIND_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eAGENT_COMMAND_EVENT_KIND_START\x10\x01\x12 \n" +
 	"\x1cAGENT_COMMAND_EVENT_KIND_END\x10\x02\x12$\n" +
 	" AGENT_COMMAND_EVENT_KIND_BLOCKED\x10\x03\x12.\n" +
-	"*AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED\x10\x04*\xd5\x02\n" +
+	"*AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED\x10\x04*\xa4\x03\n" +
 	"\x17AgentCommandCloseReason\x12*\n" +
 	"&AGENT_COMMAND_CLOSE_REASON_UNSPECIFIED\x10\x00\x12(\n" +
 	"$AGENT_COMMAND_CLOSE_REASON_HARD_DENY\x10\x01\x12*\n" +
@@ -816,7 +936,9 @@ const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	",AGENT_COMMAND_CLOSE_REASON_AUDIT_UNAVAILABLE\x10\x03\x12-\n" +
 	")AGENT_COMMAND_CLOSE_REASON_ENGINE_REFUSED\x10\x04\x12*\n" +
 	"&AGENT_COMMAND_CLOSE_REASON_INTERRUPTED\x10\x05\x12+\n" +
-	"'AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE\x10\x06*\xa1\x01\n" +
+	"'AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE\x10\x06\x12'\n" +
+	"#AGENT_COMMAND_CLOSE_REASON_ORG_DENY\x10\a\x12$\n" +
+	" AGENT_COMMAND_CLOSE_REASON_GUARD\x10\b*\xa1\x01\n" +
 	"\x13AgentCommandOutcome\x12%\n" +
 	"!AGENT_COMMAND_OUTCOME_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19AGENT_COMMAND_OUTCOME_RAN\x10\x01\x12!\n" +
@@ -841,34 +963,36 @@ func file_containarium_v1_agent_command_audit_proto_rawDescGZIP() []byte {
 	return file_containarium_v1_agent_command_audit_proto_rawDescData
 }
 
-var file_containarium_v1_agent_command_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_containarium_v1_agent_command_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
 var file_containarium_v1_agent_command_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_containarium_v1_agent_command_audit_proto_goTypes = []any{
 	(AgentUnlistedAction)(0),      // 0: containarium.v1.AgentUnlistedAction
 	(AgentCommandClass)(0),        // 1: containarium.v1.AgentCommandClass
-	(AgentCommandEventKind)(0),    // 2: containarium.v1.AgentCommandEventKind
-	(AgentCommandCloseReason)(0),  // 3: containarium.v1.AgentCommandCloseReason
-	(AgentCommandOutcome)(0),      // 4: containarium.v1.AgentCommandOutcome
-	(AgentToolKind)(0),            // 5: containarium.v1.AgentToolKind
-	(*AgentCommandPolicy)(nil),    // 6: containarium.v1.AgentCommandPolicy
-	(*AgentRunApproval)(nil),      // 7: containarium.v1.AgentRunApproval
-	(*AgentCommandEvent)(nil),     // 8: containarium.v1.AgentCommandEvent
-	(*timestamppb.Timestamp)(nil), // 9: google.protobuf.Timestamp
+	(AgentCommandGuard)(0),        // 2: containarium.v1.AgentCommandGuard
+	(AgentCommandEventKind)(0),    // 3: containarium.v1.AgentCommandEventKind
+	(AgentCommandCloseReason)(0),  // 4: containarium.v1.AgentCommandCloseReason
+	(AgentCommandOutcome)(0),      // 5: containarium.v1.AgentCommandOutcome
+	(AgentToolKind)(0),            // 6: containarium.v1.AgentToolKind
+	(*AgentCommandPolicy)(nil),    // 7: containarium.v1.AgentCommandPolicy
+	(*AgentRunApproval)(nil),      // 8: containarium.v1.AgentRunApproval
+	(*AgentCommandEvent)(nil),     // 9: containarium.v1.AgentCommandEvent
+	(*timestamppb.Timestamp)(nil), // 10: google.protobuf.Timestamp
 }
 var file_containarium_v1_agent_command_audit_proto_depIdxs = []int32{
-	0, // 0: containarium.v1.AgentCommandPolicy.unlisted_action:type_name -> containarium.v1.AgentUnlistedAction
-	2, // 1: containarium.v1.AgentCommandEvent.kind:type_name -> containarium.v1.AgentCommandEventKind
-	9, // 2: containarium.v1.AgentCommandEvent.time:type_name -> google.protobuf.Timestamp
-	1, // 3: containarium.v1.AgentCommandEvent.class:type_name -> containarium.v1.AgentCommandClass
-	3, // 4: containarium.v1.AgentCommandEvent.close_reason:type_name -> containarium.v1.AgentCommandCloseReason
-	7, // 5: containarium.v1.AgentCommandEvent.approval:type_name -> containarium.v1.AgentRunApproval
-	4, // 6: containarium.v1.AgentCommandEvent.outcome:type_name -> containarium.v1.AgentCommandOutcome
-	5, // 7: containarium.v1.AgentCommandEvent.tool:type_name -> containarium.v1.AgentToolKind
-	8, // [8:8] is the sub-list for method output_type
-	8, // [8:8] is the sub-list for method input_type
-	8, // [8:8] is the sub-list for extension type_name
-	8, // [8:8] is the sub-list for extension extendee
-	0, // [0:8] is the sub-list for field type_name
+	0,  // 0: containarium.v1.AgentCommandPolicy.unlisted_action:type_name -> containarium.v1.AgentUnlistedAction
+	3,  // 1: containarium.v1.AgentCommandEvent.kind:type_name -> containarium.v1.AgentCommandEventKind
+	10, // 2: containarium.v1.AgentCommandEvent.time:type_name -> google.protobuf.Timestamp
+	1,  // 3: containarium.v1.AgentCommandEvent.class:type_name -> containarium.v1.AgentCommandClass
+	4,  // 4: containarium.v1.AgentCommandEvent.close_reason:type_name -> containarium.v1.AgentCommandCloseReason
+	8,  // 5: containarium.v1.AgentCommandEvent.approval:type_name -> containarium.v1.AgentRunApproval
+	5,  // 6: containarium.v1.AgentCommandEvent.outcome:type_name -> containarium.v1.AgentCommandOutcome
+	6,  // 7: containarium.v1.AgentCommandEvent.tool:type_name -> containarium.v1.AgentToolKind
+	2,  // 8: containarium.v1.AgentCommandEvent.guard:type_name -> containarium.v1.AgentCommandGuard
+	9,  // [9:9] is the sub-list for method output_type
+	9,  // [9:9] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_agent_command_audit_proto_init() }
@@ -882,7 +1006,7 @@ func file_containarium_v1_agent_command_audit_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_agent_command_audit_proto_rawDesc), len(file_containarium_v1_agent_command_audit_proto_rawDesc)),
-			NumEnums:      6,
+			NumEnums:      7,
 			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,

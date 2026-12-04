@@ -53,6 +53,9 @@ func validateBoxRunCommandPolicy(req *pb.StartBoxRunRequest) error {
 	if _, err := runhook.ParseAllowlist(pol.GetAllow()); err != nil {
 		return status.Errorf(codes.InvalidArgument, "command_policy.allow: %v", err)
 	}
+	if _, err := runhook.ParseDenylist(pol.GetDeny()); err != nil {
+		return status.Errorf(codes.InvalidArgument, "command_policy.deny: %v", err)
+	}
 	if _, err := runhook.NewRedactor(pol.GetRedactPatterns()); err != nil {
 		return status.Errorf(codes.InvalidArgument, "command_policy.redact_patterns: %v", err)
 	}
@@ -88,6 +91,10 @@ func boxRunAuditConfig(name, runID string, level boxRunPolicy, req *pb.StartBoxR
 		EventsPath:           runhook.EventsPath(name),
 		ExitPath:             runhook.ExitPath(name),
 		Allow:                append([]string(nil), req.GetCommandPolicy().GetAllow()...),
+		Deny:                 append([]string(nil), req.GetCommandPolicy().GetDeny()...),
+		Home:                 level.Home,
+		Workdir:              level.Workdir,
+		ToolAccess:           level.Access,
 		LevelAllowed:         append([]string(nil), level.Allowed...),
 		LevelDenied:          append([]string(nil), level.Denied...),
 		RedactPatterns:       append([]string(nil), req.GetCommandPolicy().GetRedactPatterns()...),
