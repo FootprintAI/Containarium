@@ -45,6 +45,10 @@ func (r *CrossTenantFlowRule) ID() pb.ThreatRuleId {
 //     or its record was reaped in a different poll) counts as an initiator: that
 //     is the old behaviour, so nothing that used to be reported is dropped. A
 //     lone receive-side record therefore still reads as an initiation.
+//   - An ICMP record that is the REPLY to another flow in the batch (a closed
+//     port answers each datagram with an ICMP port unreachable, which the
+//     accounting records as a flow target -> prober) is neither tenant's
+//     connection and raises nothing; see answersAnotherFlow.
 //   - Two tenants each opening their own connection towards the other are two
 //     initiations, one per direction, as before: pairing needs the same 5-tuple.
 //
@@ -55,9 +59,14 @@ func (r *CrossTenantFlowRule) ID() pb.ThreatRuleId {
 // IP's tenant would turn ordinary egress into false positives.
 func (r *CrossTenantFlowRule) OnFlows(ctx RuleContext, flows []netbpf.FlowRecord) []RawFinding {
 	byKey := make(map[flowTuple][]netbpf.FlowRecord, len(flows))
+	byHosts := make(map[[2]uint32][]netbpf.FlowRecord, len(flows))
 	for _, f := range flows {
 		k := tupleOf(f)
 		byKey[k] = append(byKey[k], f)
+		if f.Proto != protoICMP {
+			h := [2]uint32{f.Saddr, f.Daddr}
+			byHosts[h] = append(byHosts[h], f)
+		}
 	}
 	var out []RawFinding
 	for _, f := range flows {
@@ -67,6 +76,9 @@ func (r *CrossTenantFlowRule) OnFlows(ctx RuleContext, flows []netbpf.FlowRecord
 		}
 		dstTenant, dstOK := ctx.TenantForIP(f.Dst())
 		if !dstOK || dstTenant == srcTenant {
+			continue
+		}
+		if answersAnotherFlow(byKey, byHosts, f) {
 			continue
 		}
 		if mirror, ok := mirrorOf(byKey, f); ok && !initiatedFirst(f, mirror) {
@@ -117,6 +129,55 @@ func inboundFinding(f netbpf.FlowRecord, targetTenant, initiatorTenant string) R
 			Packets:  safeInt64(f.RxPackets),
 		}}},
 	}
+}
+
+const protoICMP = 1
+
+// icmpAnswerWindowNs is how soon after the flow it answers an ICMP reply's
+// first packet may come and still be read as that answer (a closed port is
+// refused within microseconds; a second leaves room for a loaded host).
+const icmpAnswerWindowNs = 1_000_000_000
+
+// answersAnotherFlow reports whether f is an ICMP record that is the reply to
+// another flow in the batch rather than a connection of its own (#3929): the
+// target of a probe of a closed UDP port answers every datagram with an ICMP
+// port unreachable, and the flow accounting records that as a flow running
+// target -> prober. The flow record carries no ICMP type, so the answer is
+// recognised by its context: a non-ICMP record running the OTHER way between
+// the same two hosts that initiated its connection and whose first packet came first, by less
+// than the window.
+// Without timestamps nothing is ruled an answer, which keeps the old behaviour.
+//
+// An ICMP flow that answers nothing in the batch (an echo, or an error whose
+// cause was reaped in an earlier poll) is still judged like any other flow.
+func answersAnotherFlow(byKey map[flowTuple][]netbpf.FlowRecord, byHosts map[[2]uint32][]netbpf.FlowRecord, f netbpf.FlowRecord) bool {
+	if f.Proto != protoICMP {
+		return false
+	}
+	// The reply is recorded on both veths; either copy is the answer, and so is
+	// the other.
+	if m, ok := mirrorOf(byKey, f); ok && isAnswer(byKey, byHosts, m) {
+		return true
+	}
+	return isAnswer(byKey, byHosts, f)
+}
+
+func isAnswer(byKey map[flowTuple][]netbpf.FlowRecord, byHosts map[[2]uint32][]netbpf.FlowRecord, f netbpf.FlowRecord) bool {
+	if f.FirstNs == 0 {
+		return false
+	}
+	for _, c := range byHosts[[2]uint32{f.Daddr, f.Saddr}] {
+		if c.FirstNs == 0 || c.FirstNs > f.FirstNs || f.FirstNs-c.FirstNs >= icmpAnswerWindowNs {
+			continue
+		}
+		// The receive-side mirror of someone's connection runs the same way as
+		// the reply would, but it is not what the reply answers.
+		if m, ok := mirrorOf(byKey, c); ok && !initiatedFirst(c, m) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // flowTuple is a record's 5-tuple, without the veth: the pairing key.
