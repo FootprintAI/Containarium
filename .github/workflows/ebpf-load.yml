@@ -120,6 +120,10 @@ jobs:
             echo "::error::make build-bpf reported success but execwatch.bpf.o is missing or empty"
             exit 1
           }
+          test -s internal/netbpf/openwatch.bpf.o || {
+            echo "::error::make build-bpf reported success but openwatch.bpf.o is missing or empty"
+            exit 1
+          }
           test -s internal/netbpf/vmlinux.h || {
             echo "::error::make build-bpf did not generate vmlinux.h"
             exit 1
