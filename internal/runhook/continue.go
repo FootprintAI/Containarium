@@ -18,6 +18,8 @@ import (
 // the kind of refusal and never an argument of the command.
 const (
 	unlistedContinueHint     = "Not allowed here: this command is not permitted for this run. Only this call was refused; the run continues."
+	orgDeniedContinueHint    = "Not allowed here: this command is denied for this run. Only this call was refused; the run continues."
+	redirectContinueHint     = "Not allowed here: this command writes outside the run's working directory. Only this call was refused; the run continues."
 	unresolvableContinueHint = "Not allowed here: this command could not be checked. Write it as plain commands. Only this call was refused; the run continues."
 )
 
@@ -32,7 +34,21 @@ func (c Config) refuseContinue() bool {
 // (#3873). Under REFUSE_CONTINUE every other refusal that is only "not allowed" or "cannot be checked" continues:
 // nothing runs either way, and the sink's cap bounds probing.
 func continueFor(cfg Config, command string, d Decision) (string, bool) {
-	if d.Class != pb.AgentCommandClass_AGENT_COMMAND_CLASS_NOT_ALLOWED {
+	switch d.Class {
+	case pb.AgentCommandClass_AGENT_COMMAND_CLASS_ORG_DENIED:
+		// A caller deny entry refuses the call; only REFUSE_CONTINUE lets the run go on (#3902).
+		if cfg.refuseContinue() {
+			return orgDeniedContinueHint, true
+		}
+		return "", false
+	case pb.AgentCommandClass_AGENT_COMMAND_CLASS_GUARDED:
+		// Of the three guards only the redirect one continues: a privilege change and a credential path end the run.
+		if cfg.refuseContinue() && d.Guard == pb.AgentCommandGuard_AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR {
+			return redirectContinueHint, true
+		}
+		return "", false
+	case pb.AgentCommandClass_AGENT_COMMAND_CLASS_NOT_ALLOWED:
+	default:
 		return "", false
 	}
 	switch d.CloseReason {

@@ -46,6 +46,18 @@ message AgentCommandPolicy {
   // five commands with an engine-tool equivalent are refused and continued
   // under END_RUN too, and count against it).
   int32 max_continued_refusals = 5;
+  // Deny entries: same element grammar as allow (whitespace-separated elements;
+  // the first is the executable name, matched exactly; every other is a pattern
+  // where `*` matches any run of characters inside ONE element), but matching
+  // by PREFIX: a command is refused when its leading elements match an entry,
+  // whatever follows. Checked in every segment of a compound line and in
+  // quoted shell commands nested as deep as the hard-deny scan reads. Deny
+  // beats allow; hard denies and the effect guards come first. Wrappers such
+  // as env, nice, timeout or xargs are not recognised, as for allow. At most
+  // 256 entries of at most 512 bytes each. Honoured by a daemon that
+  // advertises the capability box_run_command_deny; a caller must not send
+  // deny entries to a daemon that does not (it would ignore them).
+  repeated string deny = 6;
 }
 
 // AgentUnlistedAction is what a run does with a shell command nothing else
@@ -88,6 +100,34 @@ enum AgentCommandClass {
   AGENT_COMMAND_CLASS_HARD_DENIED = 3;
   // Neither the level nor the allowlist matched; refused.
   AGENT_COMMAND_CLASS_NOT_ALLOWED = 4;
+  // Number 5 is reserved for a later class.
+  reserved 5;
+  // A caller deny entry (AgentCommandPolicy.deny) matched; refused.
+  AGENT_COMMAND_CLASS_ORG_DENIED = 6;
+  // An effect guard refused it (see AgentCommandGuard); the event's guard
+  // field says which.
+  AGENT_COMMAND_CLASS_GUARDED = 7;
+}
+
+// AgentCommandGuard names the effect guard that refused a command. A guard
+// refuses by what a command would do, whatever its name: it holds for every
+// run the hook decides, with no caller option. Guards are argv-level and
+// best effort, not containment: a command that hides its target from the
+// parser (a path built by expansion) is outside what they can see.
+enum AgentCommandGuard {
+  AGENT_COMMAND_GUARD_UNSPECIFIED = 0;
+  // An output redirection (`>`, `>>`, `&>`) or a `tee` target that is not under
+  // the run's work directory or /tmp, and is not /dev/null or a file
+  // descriptor. A refusal that, under REFUSE_CONTINUE, continues the run.
+  AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR = 1;
+  // A program that changes privilege (sudo su doas pkexec setpriv runuser
+  // chroot nsenter unshare capsh) or a chmod that sets a setuid or setgid bit.
+  // Not applied at the full-sudo tool-access level. Ends the run.
+  AGENT_COMMAND_GUARD_PRIVILEGE_CHANGE = 2;
+  // An argument, redirection target, Read target or Grep/Glob search path that
+  // names a credential location of the run user or of the daemon's audit
+  // directory. Ends the run.
+  AGENT_COMMAND_GUARD_CREDENTIAL_PATH = 3;
 }
 
 // AgentCommandEventKind is the kind of one audit event.
@@ -149,6 +189,10 @@ enum AgentCommandCloseReason {
   // quoted shell command deeper than the supported depth. Refused as the
   // hard denies cannot be proven to hold for it; no hard deny matched.
   AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE = 6;
+  // A caller deny entry matched.
+  AGENT_COMMAND_CLOSE_REASON_ORG_DENY = 7;
+  // An effect guard refused the command; AgentCommandEvent.guard says which.
+  AGENT_COMMAND_CLOSE_REASON_GUARD = 8;
 }
 
 // AgentCommandOutcome says whether the command of an END ran.
@@ -214,6 +258,8 @@ message AgentCommandEvent {
   // this one ended it. Stamped by the sink, not by the hook. Zero when the run
   // ended for another reason or had none.
   uint32 continued_refusals = 17;
+  // The effect guard that refused the command. Set only when class is GUARDED.
+  AgentCommandGuard guard = 18;
 }
 
 // AgentToolKind names the engine tool behind a command event. Read-only tools

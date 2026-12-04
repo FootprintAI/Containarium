@@ -285,6 +285,31 @@ know is `INVALID_ARGUMENT`. A command run treats `REFUSE_CONTINUE` as `END_RUN`
 and keeps ending the run, so a caller that relies on them checks
 `SystemInfo.capabilities` for `box_run_refuse_continue` first.
 
+A caller can also name what must never run: `command_policy.deny` (capability
+`box_run_command_deny`). Each entry is written like an allow entry (a command
+prefix, so `curl` or `git push *`), is matched against every command of a line
+and of a nested shell, and wins over the allowlist and the tool-access level.
+A hard deny still comes first. A command a deny entry matches is
+`ORG_DENIED` and ends the run with close reason `ORG_DENY`, or, under
+`REFUSE_CONTINUE`, is refused for that one call. Unlike allow entries, an entry
+for an interpreter (`python3`, `bash -c *`) is accepted, since denying one is
+safe. An entry that does not parse is `INVALID_ARGUMENT`; a list the run's hook
+cannot read refuses every command rather than none.
+
+Every policed run also has three effect guards that no entry turns off, because
+they judge what a command would do and not which program it names. A command is
+`GUARDED` (event field `guard`, close reason `GUARD`) when it redirects output
+outside the working directory and `/tmp` (`REDIRECT_OUTSIDE_WORKDIR`, which
+continues under `REFUSE_CONTINUE`), changes privilege (`PRIVILEGE_CHANGE`:
+`sudo`, `su`, setuid or setgid `chmod`), or names a credential location such as
+an SSH key directory or a cloud credentials file (`CREDENTIAL_PATH`); the Read,
+Grep and Glob tools are held to the same credential rule. At full sudo the
+guards still decide but are advisory, like the rest of the policy. This is a
+behaviour change for existing policed runs: a command that did one of these
+things and was allowed by the level before is now refused. An older daemon
+ignores `deny` as an unknown field and has no guards, so a caller that relies on
+either checks `SystemInfo.capabilities` for `box_run_command_deny` first.
+
 Every command that runs gets a `START` event before it runs and an `END` event
 with its exit code. Every `START` gets exactly one `END`, and each `END` has an
 `outcome` (`AgentCommandOutcome`):

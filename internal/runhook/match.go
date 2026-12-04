@@ -45,6 +45,11 @@ type Command struct {
 	// segment (not only the first). Hard denies scan them: an assignment can
 	// carry a command (GIT_SSH_COMMAND) that a later git runs.
 	AssignWords []string
+	// Redirects is every redirection on the line with its target word, in order
+	// ("" when an operator had none). A target built by an expansion adjacent to
+	// it is recorded with an "<expansion>" suffix. The effect guards read it;
+	// RedirectRefused below stays what the level rules read.
+	Redirects []Redirect
 	// RedirectRefused names the first output redirection whose target a level
 	// rule must not let through ("" when there is none): any `>`-style
 	// operator whose target is not /dev/null or a file descriptor (`2>&1`).
@@ -56,6 +61,10 @@ type Command struct {
 	// event records (after redaction).
 	Log []string
 }
+
+// Redirect is one redirection of a command line: the operator as written
+// (`>`, `>>`, `>&`, `<`, `&>` and the like) and its target word.
+type Redirect struct{ Op, Target string }
 
 // ParseCommand splits s into words. An unterminated quote is an error.
 func ParseCommand(s string) (Command, error) {
@@ -90,6 +99,7 @@ func ParseCommand(s string) (Command, error) {
 		wordGlob = false
 		if redirect {
 			redirect = false
+			c.Redirects = append(c.Redirects, Redirect{Op: redirOp, Target: w})
 			refuse(redirOp, w)
 			raw = append(raw, logTok{text: w, target: true})
 			// A target is not an executable, but one that holds a quoted
@@ -113,6 +123,9 @@ func ParseCommand(s string) (Command, error) {
 	// writes to the file `1out`), which cannot be judged as the literal
 	// /dev/null or fd number the parser would otherwise see (#3875).
 	adjacentExpansion := func() {
+		if redirect && inWord {
+			c.Redirects = append(c.Redirects, Redirect{Op: redirOp, Target: word.String() + "<expansion>"})
+		}
 		if redirect && inWord && c.RedirectRefused == "" {
 			c.RedirectRefused = strings.TrimSpace(redirOp + " " + word.String() + "<expansion>")
 		}
@@ -123,6 +136,7 @@ func ParseCommand(s string) (Command, error) {
 		// command of its own, not the redirection's target; an output
 		// operator left without a word target is refused.
 		if redirect {
+			c.Redirects = append(c.Redirects, Redirect{Op: redirOp})
 			refuse(redirOp, "")
 		}
 		redirect = false

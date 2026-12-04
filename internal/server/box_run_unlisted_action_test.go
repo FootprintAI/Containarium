@@ -94,8 +94,11 @@ func TestDaemonCapabilities_AdvertisesRefuseContinue(t *testing.T) {
 	if !slices.Contains(daemonCapabilities(), DaemonCapBoxRunRefuseContinue) {
 		t.Errorf("daemonCapabilities() = %v lacks %q", daemonCapabilities(), DaemonCapBoxRunRefuseContinue)
 	}
+	if !slices.Contains(daemonCapabilities(), DaemonCapBoxRunCommandDeny) || DaemonCapBoxRunCommandDeny != "box_run_command_deny" {
+		t.Errorf("daemonCapabilities() = %v lacks box_run_command_deny", daemonCapabilities())
+	}
 	// Only what this release implements: nothing of the later, unshipped capabilities.
-	for _, later := range []string{"box_run_command_deny", "box_run_unlisted_allow"} {
+	for _, later := range []string{"box_run_unlisted_allow"} {
 		if slices.Contains(daemonCapabilities(), later) {
 			t.Errorf("daemonCapabilities() advertises %q, which this release does not implement", later)
 		}

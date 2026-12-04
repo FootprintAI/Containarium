@@ -85,7 +85,16 @@ func RunPre(cfg Config, in io.Reader, out io.Writer, send Sender) error {
 		return writeDeny(out, pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED, "unreadable hook input")
 	}
 	if kind, ok := observedTools[hi.ToolName]; ok {
-		// Observation only: a failed record does not refuse a read.
+		// The credential guard (#3902) is the one thing that refuses a read-only tool: a Read of, or a search in,
+		// a credential location ends the run, as the shell's guard does. Refused whether or not the refusal could be
+		// recorded. Anything else is observation only: a failed record does not refuse a read.
+		if g, hit := guardObservedTool(cfg, kind, hi.ToolInput.FilePath+hi.ToolInput.Path, hi.ToolInput.Pattern); hit {
+			ev := observedEvent(hi, kind, pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_BLOCKED)
+			ev.Class, ev.Guard = pb.AgentCommandClass_AGENT_COMMAND_CLASS_GUARDED, g
+			ev.CloseReason = pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_GUARD
+			_ = send(ev)
+			return writeDeny(out, ev.CloseReason, reasonGuardCredential)
+		}
 		_ = send(observedEvent(hi, kind, pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_START))
 		return nil
 	}
@@ -93,7 +102,7 @@ func RunPre(cfg Config, in io.Reader, out io.Writer, send Sender) error {
 		return nil
 	}
 	d := Decide(cfg, hi.ToolInput.Command)
-	ev := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class}
+	ev := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class, Guard: d.Guard}
 	if d.Verdict == VerdictDeny {
 		// #3873 and #3897: a refusal that is only "not allowed" (an allowed
 		// equivalent tool, or any unlisted command under REFUSE_CONTINUE)
@@ -102,7 +111,7 @@ func RunPre(cfg Config, in io.Reader, out io.Writer, send Sender) error {
 		// falls through to the run-ending block below, so a full audit is never
 		// traded for a continued run.
 		if hint, ok := continueFor(cfg, hi.ToolInput.Command, d); ok {
-			cont := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class,
+			cont := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class, Guard: d.Guard,
 				Kind: pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED}
 			if err := send(cont); err == nil {
 				return writeDenyContinue(out, hint)
