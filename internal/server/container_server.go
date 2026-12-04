@@ -379,6 +379,9 @@ type ContainerServer struct {
 	// integrityExecWatch reports, per measurement, whether the exec watcher
 	// actually loaded and attached its object (#3120). Nil means no watcher.
 	integrityExecWatch func() bool
+	// integrityOpenWatch is the same probe for the file-open (openwatch)
+	// object (#3923). Nil means no watcher.
+	integrityOpenWatch func() bool
 	// reportedClass is the self-reported hardware class the operator assigned
 	// this backend (defaults to the pool name). Reconciled against the measured
 	// class in the capability profile. Empty when unset.
@@ -4566,6 +4569,17 @@ func (s *ContainerServer) computeSelfMeasurement() (integrity.Measurement, error
 		in.Programs = append(in.Programs, execProgs...)
 	}
 
+	// The file-open (openwatch) object (#3906) follows the exec object's rule
+	// (#3923): attested only while its watcher has it loaded, by the bytes
+	// the loader reads.
+	if s.integrityOpenWatch != nil && s.integrityOpenWatch() {
+		openProgs, err := integrityOpenWatchObjects(setting, netbpf.EmbeddedOpenObject())
+		if err != nil {
+			return integrity.Measurement{}, err
+		}
+		in.Programs = append(in.Programs, openProgs...)
+	}
+
 	// Node identity signer: the sentinel-issued peer leaf key.
 	if s.peerPool != nil {
 		signer, certPEM := s.peerPool.IdentitySigner()
@@ -4629,6 +4643,51 @@ func integrityExecWatchObjects(setting string, embedded []byte) ([]integrity.Pro
 		return nil, nil
 	}
 	return []integrity.ProgramObject{{Name: path, Path: path}}, nil
+}
+
+// openWatchEmbeddedName is the stable programDigests name of the embedded
+// openwatch object, whichever alias selected it (#3923).
+const openWatchEmbeddedName = "openwatch-embedded"
+
+// integrityOpenWatchObjects maps the network-policy object setting to the
+// openwatch object the file-open watcher loads from it (netbpf.OpenObjectSource,
+// the same selection netbpf.ResolveOpenWatch uses), so the bytes digested are
+// the bytes handed to the loader. Same rules as integrityExecWatchObjects: an
+// empty setting means no program; an object the watcher cannot load (none
+// bundled, or the sibling file missing) is skipped, because the watcher reports
+// that itself as `unavailable (...)` and nothing is loaded to attest.
+func integrityOpenWatchObjects(setting string, embedded []byte) ([]integrity.ProgramObject, error) {
+	setting = strings.TrimSpace(setting)
+	if setting == "" {
+		return nil, nil
+	}
+	isEmbedded, path := netbpf.OpenObjectSource(setting)
+	if isEmbedded {
+		if len(embedded) == 0 {
+			return nil, nil
+		}
+		return []integrity.ProgramObject{{Name: openWatchEmbeddedName, Data: embedded}}, nil
+	}
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return []integrity.ProgramObject{{Name: path, Path: path}}, nil
+}
+
+// wireFileOpenWatcherIntegrity connects a constructed file-open watcher to the
+// self-measurement; a nil watcher (sentry off) leaves it unwired.
+func wireFileOpenWatcherIntegrity(cs *ContainerServer, w *FileOpenWatcher) {
+	if w == nil {
+		return
+	}
+	cs.SetIntegrityOpenWatch(w.Running)
+}
+
+// SetIntegrityOpenWatch wires a live probe of whether the file-open watcher
+// loaded and attached its object, so the self-measurement attests the
+// openwatch object only while it is loaded. Pass FileOpenWatcher.Running.
+func (s *ContainerServer) SetIntegrityOpenWatch(loaded func() bool) {
+	s.integrityOpenWatch = loaded
 }
 
 // wireExecWatcherIntegrity connects a constructed exec watcher to the
