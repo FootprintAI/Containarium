@@ -164,7 +164,12 @@ jobs:
         working-directory: internal/netbpf
         run: |
           set -euo pipefail
-          sudo -E env "PATH=$PATH" go test -tags=ebpf_load -v -count=1 -timeout 12m . | tee ebpf-load-test.log
+          # NETBPF_PRE_EGRESS_MODE_OBJECT is passed to `env` explicitly: on the
+          # ubuntu-26.04 runner image `sudo -E` no longer carried it through, so
+          # TestLoad_DetectsEgressModeSupport skipped and the skip guard below
+          # (correctly) failed the lane. An explicit assignment works under any
+          # sudo implementation.
+          sudo -E env "PATH=$PATH" "NETBPF_PRE_EGRESS_MODE_OBJECT=$NETBPF_PRE_EGRESS_MODE_OBJECT" go test -tags=ebpf_load -v -count=1 -timeout 12m . | tee ebpf-load-test.log
 
       # A skip here means the build tag or the environment silently didn't
       # engage — a lane whose entire purpose is proving real-kernel behavior
