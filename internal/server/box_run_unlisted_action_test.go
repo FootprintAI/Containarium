@@ -35,7 +35,7 @@ func TestValidateBoxRunCommandPolicy_UnlistedActionAndCap(t *testing.T) {
 	}
 	bad := map[string]*pb.AgentCommandPolicy{
 		"an unknown action":                 {UnlistedAction: pb.AgentUnlistedAction(99)},
-		"the unused action number 4":        {UnlistedAction: pb.AgentUnlistedAction(4)},
+		"the reserved action number 3":      {UnlistedAction: pb.AgentUnlistedAction(3)},
 		"a negative action":                 {UnlistedAction: pb.AgentUnlistedAction(-1)},
 		"a cap above 20":                    {UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE, MaxContinuedRefusals: 21},
 		"a negative cap":                    {UnlistedAction: pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE, MaxContinuedRefusals: -1},
