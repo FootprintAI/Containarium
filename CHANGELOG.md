@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.145.1] - 2026-12-04
+## [0.146.0] - 2026-12-04
 
+### Added
+
+- **A run can allow every command nothing else decides, with each one recorded** (#3903). `command_policy.unlisted_action` takes a third value, `ALLOW_RECORDED`: a command that no allowlist entry, tool-access level or rule decides runs, and its `START` event (new audit class `UNLISTED_ALLOWED`) is stored before it runs. A command that cannot be recorded is refused and ends the run. Hard denies, deny entries, the effect guards and the level's own deny rules still refuse first, and a line that does not parse or cannot be resolved is still refused. It is refused with `INVALID_ARGUMENT` at run start on a box below tool access `build_tools`. A daemon advertises `box_run_unlisted_allow`; an older daemon rejects the unknown value, so check `SystemInfo.capabilities` first.
 
 ### Changed
 
@@ -16,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A probe of a closed UDP port no longer gives the targeted tenant a CRITICAL cross-tenant-flow finding for its own ICMP port-unreachable replies: an ICMP record that answers another flow in the same poll is recognised from context and raises nothing of its own (#3929).
 - **A policed run refuses an `agent-box` that would not record Read, Grep or Glob** (#3860). The staging check only confirmed that the box's `agent-box` answered `permission-hook` and `run-supervise`, so a build from before v0.141.0 passed it and then silently left every Read, Grep and Glob call out of the audit. The daemon now also requires either the `observes:` line that `permission-hook` prints, or an `agent-box` version of 0.141.0 or later (those builds observe the tools without printing the line); otherwise the run is refused with "agent-box on this box predates read-tool observation: update it".
 
 ### Security
