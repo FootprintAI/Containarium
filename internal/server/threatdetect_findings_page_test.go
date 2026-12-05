@@ -33,12 +33,18 @@ func (p *pagingFindingReader) List(_ context.Context, filter threatdetect.ListFi
 		if filter.TenantID != "" && f.TenantID != filter.TenantID {
 			continue
 		}
-		if a := filter.After; a != nil && !(f.LastSeen.Before(a.LastSeen) || (f.LastSeen.Equal(a.LastSeen) && f.ID < a.ID)) {
+		if filter.After != nil && !listedAfter(f, filter.After) {
 			continue
 		}
 		out = append(out, f)
 	}
 	return out, nil
+}
+
+// listedAfter reports whether f comes after position c in List's order: seen
+// earlier, or seen at the same time with a lower id.
+func listedAfter(f *threatdetect.Finding, c *threatdetect.ListCursor) bool {
+	return f.LastSeen.Before(c.LastSeen) || (f.LastSeen.Equal(c.LastSeen) && f.ID < c.ID)
 }
 
 // pagingStore holds, newest first, findings 6..1 alternating between tenants
