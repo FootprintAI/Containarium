@@ -137,7 +137,7 @@ type API interface {
 	RemoveBadDestination(cidr string) error
 
 	// Findings delivery + triage (#1643).
-	ListSecuritySentryFindings(severity, tenant, since, state string, limit int) (*ListSentryFindingsResponse, error)
+	ListSecuritySentryFindings(severity, tenant, since, state string, limit int, pageToken string) (*ListSentryFindingsResponse, error)
 	ResolveSecuritySentryFinding(id int64) (*ResolveSentryFindingResponse, error)
 
 	// Flow history (#3709): which box contacted a destination. The response is

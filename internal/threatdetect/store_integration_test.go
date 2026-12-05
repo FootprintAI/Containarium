@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -496,6 +497,66 @@ func TestFindingStores_ListFiltersByRuleAndBackend(t *testing.T) {
 			}
 			if len(got) != 1 || got[0].ID != want.ID {
 				t.Fatalf("List(rule, backend) = %+v, want only finding %d", got, want.ID)
+			}
+		})
+	}
+}
+
+// #3937: both stores page through a tenant's findings the same way, each
+// finding once, last_seen DESC then id DESC, even when many findings share one
+// last_seen. This is what proves the keyset row comparison in the Postgres
+// query; list_page_test.go covers the paging rules on the in-memory store.
+func TestFindingStores_ListPagesEveryFindingOnce(t *testing.T) {
+	pool := threatdetectPool(t)
+	fs, auditStore, bus := newStores(t, pool)
+	mem, err := NewMemFindingStore(events.NewEmitter(bus), auditStore)
+	if err != nil {
+		t.Fatalf("NewMemFindingStore: %v", err)
+	}
+	ctx := context.Background()
+	// seenAt pins a finding's last_seen to one of 45 instants, so most page
+	// boundaries cut through a group of findings seen at the same time.
+	seenAt := func(id int64) time.Time { return pageT0.Add(time.Duration(id%45) * time.Second) }
+	for name, st := range map[string]interface {
+		FindingSink
+		FindingReader
+	}{"postgres": fs, "mem": mem} {
+		t.Run(name, func(t *testing.T) {
+			tenant := "page-" + name
+			var mine []*Finding
+			for i := 0; i < 450; i++ {
+				f, err := st.Upsert(ctx, &Finding{Rule: pb.ThreatRuleId_THREAT_RULE_ID_DENY_BURST, Severity: pb.ThreatSeverity_THREAT_SEVERITY_MEDIUM, TenantID: tenant, Subject: fmt.Sprintf("subject-%d", i)})
+				if err != nil {
+					t.Fatalf("Upsert %d: %v", i, err)
+				}
+				mine = append(mine, f)
+			}
+			for i := 0; i < 20; i++ {
+				if _, err := st.Upsert(ctx, &Finding{Rule: pb.ThreatRuleId_THREAT_RULE_ID_DENY_BURST, Severity: pb.ThreatSeverity_THREAT_SEVERITY_MEDIUM, TenantID: tenant + "-other", Subject: fmt.Sprintf("subject-%d", i)}); err != nil {
+					t.Fatalf("Upsert other tenant %d: %v", i, err)
+				}
+			}
+			if name == "postgres" {
+				if _, err := pool.Exec(ctx, `UPDATE security_findings SET last_seen = $1::timestamptz + make_interval(secs => id % 45)`, pageT0); err != nil {
+					t.Fatalf("pin last_seen: %v", err)
+				}
+			} else {
+				mem.mu.Lock()
+				for _, f := range mem.ring {
+					f.LastSeen = seenAt(f.ID)
+				}
+				mem.mu.Unlock()
+			}
+			for _, f := range mine {
+				f.LastSeen = seenAt(f.ID)
+			}
+
+			ids, sizes := readAllPages(t, st, ListFilter{TenantID: tenant, Limit: MaxListLimit})
+			if !slices.Equal(sizes, []int{200, 200, 50}) {
+				t.Errorf("page sizes = %v, want [200 200 50]", sizes)
+			}
+			if want := wantListOrder(mine); !slices.Equal(ids, want) {
+				t.Errorf("ids read = %v\nwant (last_seen DESC, id DESC) = %v", ids, want)
 			}
 		})
 	}

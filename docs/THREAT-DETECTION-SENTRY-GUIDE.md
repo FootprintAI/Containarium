@@ -613,7 +613,7 @@ Limits to read the output against:
 ## Triaging findings
 
 ```bash
-containarium security findings [--severity --tenant --since --state --limit]
+containarium security findings [--severity --tenant --since --state --limit --page-token]
 ```
 
 `findings` with no subcommand lists (an explicit `findings list` alias
@@ -625,7 +625,30 @@ runs the identical thing). Filters, all optional:
 | `--tenant` | Tenant id — admin-only; a non-admin caller always sees their own tenant regardless of this flag. |
 | `--since` | RFC3339 timestamp; only findings last seen at or after this time. |
 | `--state` | `open`, `resolved` |
-| `--limit` | Max rows (server default 50, cap 200). |
+| `--limit` | Max rows per page (server default 50, cap 200). |
+| `--page-token` | Read the next page: the token the previous page printed. Use the same filters. |
+
+Findings are listed by when they were last seen, newest first, and by id
+(highest first) among findings seen at the same instant. One call returns
+one page. When more findings match, the output ends with the token for the
+next page:
+
+```text
+More findings follow. Next page: the same command with --page-token <token>
+```
+
+Run the command again with `--page-token <token>` until no token is
+printed; only then have you read every matching finding. With `--json`
+the token is the response's `nextPageToken`, absent on the last page. Over
+the API it is `ListFindingsResponse.next_page_token`, passed back as
+`page_token` (`GET /v1/security/findings?page_token=<token>`).
+
+- The token holds only a position in that order, never a tenant or a
+  filter, so the tenant rule above applies on every page. A malformed
+  token is refused with `INVALID_ARGUMENT`.
+- A finding that is seen again while you page moves to the front of the
+  list. A read that is already past its old position does not return it;
+  start again without a token to see it.
 
 Resolve a finding once handled:
 
@@ -633,8 +656,9 @@ Resolve a finding once handled:
 containarium security findings resolve <id>
 ```
 
-MCP equivalents: `list_security_sentry_findings` (same filter arguments)
-and `resolve_security_sentry_finding` (`id`).
+MCP equivalents: `list_security_sentry_findings` (same filter arguments,
+plus `page_token`; the result carries `nextPageToken` while more findings
+follow) and `resolve_security_sentry_finding` (`id`).
 
 > **Naming note:** this is distinct from the pre-existing
 > `containarium security-findings <username>` (hyphenated) command, which

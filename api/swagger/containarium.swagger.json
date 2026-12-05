@@ -8416,7 +8416,7 @@
     "/v1/security/findings": {
       "get": {
         "summary": "List security findings",
-        "description": "Lists security findings with optional severity/tenant/since/state filters, most recently seen first. Non-admin callers only see their own tenant.",
+        "description": "Lists security findings with optional severity/tenant/since/state filters, most recently seen first, one page of at most 200 at a time. Pass next_page_token back as page_token to read the next page; an empty next_page_token means the read is complete. Non-admin callers only see their own tenant.",
         "operationId": "ThreatDetectionService_ListFindings",
         "responses": {
           "200": {
@@ -8477,11 +8477,18 @@
           },
           {
             "name": "limit",
-            "description": "\u003c= 0 or \u003e 200 is treated as the server default (50).",
+            "description": "Page size. \u003c= 0 or \u003e 200 is treated as the server default (50).",
             "in": "query",
             "required": false,
             "type": "integer",
             "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "Resume a read: the next_page_token of the previous response, sent with\nthe same filters. Empty (default) reads the first page. The token holds\nonly a position in the list order (last_seen, then id, both newest\nfirst), so it never widens what the caller may read: tenant_id is\nenforced on every page. A malformed token is INVALID_ARGUMENT.",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -18602,7 +18609,12 @@
           "items": {
             "type": "object",
             "$ref": "#/definitions/Finding"
-          }
+          },
+          "description": "Most recently seen first; findings seen at the same time, highest id\nfirst."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "Pass back as ListFindingsRequest.page_token to read the next page. Empty\nwhen no finding matching the filters follows this page. A finding seen\nagain while a caller pages moves to the front of the list, so a read\nthat is already past it does not return it; start again without a token\nto see it."
         }
       }
     },

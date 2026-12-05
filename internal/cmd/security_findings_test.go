@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -261,6 +262,55 @@ func TestRunSecurityFindingsList_EncodesFilters(t *testing.T) {
 		if !strings.Contains(gotQuery, want) {
 			t.Errorf("query = %q, want it to contain %q", gotQuery, want)
 		}
+	}
+}
+
+// #3937: --page-token is sent as page_token. A page with more findings after
+// it ends with the token that reads the next one, in the table and in
+// --json; the last page prints none.
+func TestRunSecurityFindingsList_PageToken(t *testing.T) {
+	const next = "eyJ2IjoxLCJ0IjoxLCJpIjo3fQ"
+	var gotToken []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := r.URL.Query().Get("page_token")
+		gotToken = append(gotToken, token)
+		body := `{"findings": [{"id": "7", "rule": "THREAT_RULE_ID_BAD_DESTINATION", "state": "FINDING_STATE_OPEN"}]`
+		if token == "" {
+			body += `, "nextPageToken": "` + next + `"`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(body + "}"))
+	}))
+	defer srv.Close()
+
+	oldServer, oldToken := serverAddr, findingsPageToken
+	serverAddr, findingsPageToken = srv.URL, ""
+	defer func() { serverAddr, findingsPageToken = oldServer, oldToken }()
+
+	cmd := testCmd()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	if err := runSecurityFindingsList(cmd, nil); err != nil {
+		t.Fatalf("runSecurityFindingsList: %v", err)
+	}
+	if !strings.Contains(buf.String(), "--page-token "+next+"\n") {
+		t.Errorf("first page should end with the next page's token:\n%s", buf.String())
+	}
+	if resp, raw := findingsListJSON(t, cmd); resp.GetNextPageToken() != next {
+		t.Errorf("--json lost nextPageToken: %s", raw)
+	}
+
+	findingsPageToken = next
+	buf.Reset()
+	cmd.SetOut(&buf)
+	if err := runSecurityFindingsList(cmd, nil); err != nil {
+		t.Fatalf("runSecurityFindingsList --page-token: %v", err)
+	}
+	if !slices.Equal(gotToken, []string{"", "", next}) {
+		t.Errorf("page_token sent = %q, want none, none, then %q", gotToken, next)
+	}
+	if strings.Contains(buf.String(), "--page-token") {
+		t.Errorf("the last page should print no next token:\n%s", buf.String())
 	}
 }
 

@@ -189,8 +189,10 @@ type SentryFinding struct {
 }
 
 // ListSentryFindingsResponse mirrors the daemon's ListFindingsResponse.
+// NextPageToken is empty when no finding follows this page (#3937).
 type ListSentryFindingsResponse struct {
-	Findings []SentryFinding `json:"findings"`
+	Findings      []SentryFinding `json:"findings"`
+	NextPageToken string          `json:"nextPageToken,omitempty"`
 }
 
 // ResolveSentryFindingResponse mirrors the daemon's ResolveFindingResponse.
@@ -334,8 +336,9 @@ func handleListSecuritySentryFindings(client API, args map[string]interface{}) (
 	if v, ok := getInt64Arg(args, "limit"); ok {
 		limit = int(v)
 	}
+	pageToken := getStringArg(args, "page_token", "")
 
-	resp, err := client.ListSecuritySentryFindings(severity, tenant, since, state, limit)
+	resp, err := client.ListSecuritySentryFindings(severity, tenant, since, state, limit, pageToken)
 	if err != nil {
 		return "", fmt.Errorf("list sentry findings: %w", err)
 	}

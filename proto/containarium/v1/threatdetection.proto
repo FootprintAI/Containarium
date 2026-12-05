@@ -709,12 +709,26 @@ message ListFindingsRequest {
   google.protobuf.Timestamp since = 3;
   // Exact match. FINDING_STATE_UNSPECIFIED (default) matches any state.
   FindingState state = 4;
-  // <= 0 or > 200 is treated as the server default (50).
+  // Page size. <= 0 or > 200 is treated as the server default (50).
   int32 limit = 5;
+  // Resume a read: the next_page_token of the previous response, sent with
+  // the same filters. Empty (default) reads the first page. The token holds
+  // only a position in the list order (last_seen, then id, both newest
+  // first), so it never widens what the caller may read: tenant_id is
+  // enforced on every page. A malformed token is INVALID_ARGUMENT.
+  string page_token = 6;
 }
 
 message ListFindingsResponse {
+  // Most recently seen first; findings seen at the same time, highest id
+  // first.
   repeated Finding findings = 1;
+  // Pass back as ListFindingsRequest.page_token to read the next page. Empty
+  // when no finding matching the filters follows this page. A finding seen
+  // again while a caller pages moves to the front of the list, so a read
+  // that is already past it does not return it; start again without a token
+  // to see it.
+  string next_page_token = 2;
 }
 
 // QueryFlowHistoryRequest asks which boxes contacted a destination. The log is
@@ -851,7 +865,8 @@ service ThreatDetectionService {
     };
   }
 
-  // ListFindings lists security findings, most recently seen first.
+  // ListFindings lists security findings, most recently seen first, one page
+  // at a time (next_page_token / page_token).
   // Tenant-scoped: a non-admin caller only ever sees their own tenant_id.
   rpc ListFindings(ListFindingsRequest) returns (ListFindingsResponse) {
     option (google.api.http) = {
@@ -859,7 +874,7 @@ service ThreatDetectionService {
     };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "List security findings";
-      description: "Lists security findings with optional severity/tenant/since/state filters, most recently seen first. Non-admin callers only see their own tenant.";
+      description: "Lists security findings with optional severity/tenant/since/state filters, most recently seen first, one page of at most 200 at a time. Pass next_page_token back as page_token to read the next page; an empty next_page_token means the read is complete. Non-admin callers only see their own tenant.";
       tags: "Security";
     };
   }

@@ -448,7 +448,8 @@ const (
 	FindingStateResolved FindingState = "resolved"
 )
 
-// ListFilter narrows FindingStore.List / MemFindingStore.List (#1643). Zero
+// ListFilter narrows FindingStore.List / MemFindingStore.List (#1643). Both
+// order findings by last_seen, then id, both newest first. Zero
 // values mean "no filter on this field" — Severity's zero value is
 // THREAT_SEVERITY_UNSPECIFIED, which no real finding has, so an unset
 // filter matches every severity rather than none. TenantID empty means
@@ -464,7 +465,15 @@ type ListFilter struct {
 	Rule pb.ThreatRuleId
 	// BackendID narrows to findings written by one backend; "" = any backend.
 	BackendID string
-	Limit     int // <= 0 or > 200 => default/cap 50/200
+	// Limit is the page size: <= 0 or > MaxListLimit reads DefaultListLimit.
+	Limit int
+	// After resumes a read: only findings that come after this position in
+	// List's order (#3937). nil starts at the most recently seen.
+	After *ListCursor
+
+	// probe makes List read one finding past the page, so ListPage can tell
+	// whether another page follows. Set only by ListPage.
+	probe bool
 }
 
 // Finding is a single security finding: an open or resolved instance of a

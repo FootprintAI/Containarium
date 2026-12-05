@@ -332,13 +332,9 @@ func (s *FindingStore) Get(ctx context.Context, id int64) (*Finding, error) {
 }
 
 // List returns findings matching filter, ordered by most recently seen
-// first. See ListFilter for the zero-value ("no filter") semantics of each
-// field.
+// first and, among findings seen at the same time, highest id first. See
+// ListFilter for the zero-value ("no filter") semantics of each field.
 func (s *FindingStore) List(ctx context.Context, filter ListFilter) ([]*Finding, error) {
-	limit := filter.Limit
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
 	query := `
 		SELECT id, rule, severity, tenant_id, container, backend_id, subject,
 		       state, count, evidence, first_seen, last_seen, response
@@ -370,8 +366,14 @@ func (s *FindingStore) List(ctx context.Context, filter ListFilter) ([]*Finding,
 		args = append(args, filter.BackendID)
 		query += fmt.Sprintf(" AND backend_id = $%d", len(args))
 	}
-	args = append(args, limit)
-	query += fmt.Sprintf(" ORDER BY last_seen DESC LIMIT $%d", len(args))
+	if filter.After != nil {
+		// A row comparison, the keyset form of "after this position" in the
+		// ORDER BY below.
+		args = append(args, filter.After.LastSeen, filter.After.ID)
+		query += fmt.Sprintf(" AND (last_seen, id) < ($%d, $%d)", len(args)-1, len(args))
+	}
+	args = append(args, filter.rows())
+	query += fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d", len(args))
 
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {

@@ -61,7 +61,8 @@ type ThreatDetectionServiceClient interface {
 	// (embedded) entries cannot be removed this way — a bare "not found" error
 	// covers the case since only additions are ever tracked as removable.
 	RemoveBadDestination(ctx context.Context, in *RemoveBadDestinationRequest, opts ...grpc.CallOption) (*RemoveBadDestinationResponse, error)
-	// ListFindings lists security findings, most recently seen first.
+	// ListFindings lists security findings, most recently seen first, one page
+	// at a time (next_page_token / page_token).
 	// Tenant-scoped: a non-admin caller only ever sees their own tenant_id.
 	ListFindings(ctx context.Context, in *ListFindingsRequest, opts ...grpc.CallOption) (*ListFindingsResponse, error)
 	// QueryFlowHistory answers "which box contacted this destination, and when",
@@ -309,7 +310,8 @@ type ThreatDetectionServiceServer interface {
 	// (embedded) entries cannot be removed this way — a bare "not found" error
 	// covers the case since only additions are ever tracked as removable.
 	RemoveBadDestination(context.Context, *RemoveBadDestinationRequest) (*RemoveBadDestinationResponse, error)
-	// ListFindings lists security findings, most recently seen first.
+	// ListFindings lists security findings, most recently seen first, one page
+	// at a time (next_page_token / page_token).
 	// Tenant-scoped: a non-admin caller only ever sees their own tenant_id.
 	ListFindings(context.Context, *ListFindingsRequest) (*ListFindingsResponse, error)
 	// QueryFlowHistory answers "which box contacted this destination, and when",
