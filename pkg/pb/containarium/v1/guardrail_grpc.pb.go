@@ -146,10 +146,12 @@ const (
 // GuardrailRedactService is implemented by Containarium, not by an engine:
 // `containarium guardrail engine serve` serves it beside
 // GuardrailEngineService on the same unix socket, and `containarium
-// guardrail redact` runs the same code in-process. It fails closed: an
-// engine error, a coverage gap, or a finding left after redaction is an
-// error with no text, never the input returned unchanged. No REST mapping:
-// raw text does not go to the daemon.
+// guardrail redact` runs the same code in-process against the engine named
+// by --engine; there is no default engine. It fails closed: no engine, an
+// engine error (reported by its code only), an answer that does not name its
+// engine, a coverage gap, a malformed finding, or a finding left after
+// redaction is an error with no text, never the input returned unchanged. No
+// REST mapping: raw text does not go to the daemon.
 type GuardrailRedactServiceClient interface {
 	Redact(ctx context.Context, in *GuardrailRedactRequest, opts ...grpc.CallOption) (*GuardrailRedactResponse, error)
 }
@@ -179,10 +181,12 @@ func (c *guardrailRedactServiceClient) Redact(ctx context.Context, in *Guardrail
 // GuardrailRedactService is implemented by Containarium, not by an engine:
 // `containarium guardrail engine serve` serves it beside
 // GuardrailEngineService on the same unix socket, and `containarium
-// guardrail redact` runs the same code in-process. It fails closed: an
-// engine error, a coverage gap, or a finding left after redaction is an
-// error with no text, never the input returned unchanged. No REST mapping:
-// raw text does not go to the daemon.
+// guardrail redact` runs the same code in-process against the engine named
+// by --engine; there is no default engine. It fails closed: no engine, an
+// engine error (reported by its code only), an answer that does not name its
+// engine, a coverage gap, a malformed finding, or a finding left after
+// redaction is an error with no text, never the input returned unchanged. No
+// REST mapping: raw text does not go to the daemon.
 type GuardrailRedactServiceServer interface {
 	Redact(context.Context, *GuardrailRedactRequest) (*GuardrailRedactResponse, error)
 	mustEmbedUnimplementedGuardrailRedactServiceServer()

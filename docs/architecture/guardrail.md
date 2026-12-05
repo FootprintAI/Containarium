@@ -98,7 +98,7 @@ containarium guardrail scan   ./export --engine host:port [--kind pii,secret] [-
 containarium guardrail apply  ./export --out ./export-clean --engine host:port --sign-key ./tenant.key [--policy policy.json]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --public-key ./tenant.pub [--require-kind pii,secret]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --trust-bundle ./bundle.json [--require-kind pii,secret]
-containarium guardrail redact [file] [--engine <local>] [--kind pii,secret] [--block secret] [--json]
+containarium guardrail redact [file] --engine <local socket or loopback> [--kind pii,secret] [--block secret] [--json]
 ```
 
 `apply` writes the vault, the redaction key and the attestation **beside**
@@ -179,36 +179,46 @@ prompt. `redact` returns the text with every finding replaced, so a caller
 can strip the text and continue.
 
 - **One redactor.** `guardrail.RedactText` is the only implementation. The
-  CLI runs it in-process, against `--engine` (a unix socket or loopback
-  address, the same rule as the hook). `guardrail
-  engine serve` serves it as `GuardrailRedactService.Redact` on the
-  engine's socket. An engine implements only `Scan`, so a second engine
+  CLI runs it in-process, against the engine named by `--engine` (a unix
+  socket or loopback address, the same rule as the hook). `--engine` is
+  required: there is no default engine. `guardrail engine serve` serves it
+  as `GuardrailRedactService.Redact` on the engine's socket, over the same
+  engine as `Scan`. An engine implements only `Scan`, so a second engine
   never brings its own redaction rules. The same engine also gives the same
   detector and rules version as the hook. A test redacts through an engine
   socket and runs the hook on the output against the same socket: the hook
-  finds nothing to block or rewrite.
+  finds nothing to block or rewrite, including in input that wraps a value
+  in placeholder-shaped brackets.
 - **Placeholders are one-way.** This is a third marker form, used only
   here: `[PHONE_US#1]`, the engine's type name (folded to `[A-Z0-9_]`) and a
-  number. A number is per type within one call, one per distinct value, and
-  counts on from the highest `[TYPE#n]` of that type already in the text.
+  number. A number is per type within one call, one per distinct value: the
+  smallest numbers no `[TYPE#n]` of that type in the text already uses, so
+  a number never repeats one and stays small whatever the input holds.
   Nothing maps a number back to its value: there is no key and no vault,
-  unlike the `[[TYPE:hmac]]` markers of `apply` and the hook. A finding
-  that lies wholly inside an existing placeholder of either form is ignored,
-  so redacting redacted text changes nothing. Text with no findings comes
-  back byte for byte.
+  unlike the `[[TYPE:hmac]]` markers of `apply` and the hook.
+- **No text is trusted for its shape.** The input is third-party text, and
+  anything can be written between brackets. Every finding is acted on
+  wherever it lies, inside placeholder-shaped text included. Redacting
+  redacted text changes nothing because a placeholder holds nothing an
+  engine flags; if an engine does flag one, the span is replaced again or
+  the call fails. Text with no findings comes back byte for byte.
 - **Kind policy is the caller's.** `redact_kinds` (`--kind`, default PII
   and SECRET) are replaced. `block_kinds` (`--block`) refuse the whole text.
   The RPC answers `PERMISSION_DENIED` with a `GuardrailRedactBlocked` detail
   holding the counts. The CLI exits 3 and writes nothing to stdout. Counts
   are typed `{GuardrailKind kind, string type, int64 count}`. The kind is
   the enum a caller decides by, and the type is the engine's own name,
-  reported and never branched on.
+  reported and never branched on. A finding of a kind the caller did not
+  ask for is ignored, in the scan and in the re-scan alike.
 - **Fails closed.** No text is returned, and the CLI exits 1, when any of
-  these happens: there is no engine, the engine returns an error, the
-  engine reports a coverage gap, a finding is outside the text, or the
-  engine still finds something when the redacted text is scanned again.
-  The input is never passed through unchanged. No result, error or log
-  line holds a flagged value. Errors name kinds, types and counts only.
+  these happens: there is no engine; the engine returns an error; its
+  answer is empty or does not name the engine and its version; it reports a
+  coverage gap; a finding is outside the text or has no kind; the engine
+  answers the re-scan as a different engine or version; or it still finds
+  something when the redacted text is scanned again. The input is never
+  passed through unchanged. No result, error or log line holds a flagged
+  value. Errors name kinds, types and counts only, and an engine's error is
+  reported by its code alone, since its message can quote the text.
 
 The redacted text goes to whoever called. `redact` writes no state, and
 because there is no restore map it cannot restore anything.

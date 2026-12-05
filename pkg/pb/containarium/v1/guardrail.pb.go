@@ -947,18 +947,19 @@ type GuardrailRedactResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The input with every finding of a redact kind replaced by a one-way
 	// placeholder [TYPE#n]: n is numbered per type within the call, one number
-	// per distinct value, starting after the highest [TYPE#n] already in the
-	// input. Identical to the input, byte for byte, when nothing was found.
+	// per distinct value, the smallest numbers no [TYPE#n] of that type in the
+	// input already uses. Text shaped like a placeholder is not exempt: every
+	// finding is acted on wherever it lies. Identical to the input, byte for
+	// byte, when nothing was found.
 	Text string `protobuf:"bytes,1,opt,name=text,proto3" json:"text,omitempty"`
-	// Findings replaced in this call, sorted by kind then type. A finding that
-	// lies inside an existing placeholder is neither replaced nor counted.
+	// Findings replaced in this call, sorted by kind then type.
 	Redacted []*GuardrailRedactCount `protobuf:"bytes,2,rep,name=redacted,proto3" json:"redacted,omitempty"`
-	// The engine and its exact configuration (for the reference engine, a
-	// digest of its rule table), as GuardrailScanResponse reports them.
+	// The engine and its exact configuration, as GuardrailScanResponse reports
+	// them. Never empty: an engine answer without both is an error.
 	EngineId      string `protobuf:"bytes,3,opt,name=engine_id,json=engineId,proto3" json:"engine_id,omitempty"`
 	EngineVersion string `protobuf:"bytes,4,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
 	// The kinds the engine was asked for: redact plus block kinds, sorted
-	// ascending.
+	// ascending. A finding the engine reports of any other kind is ignored.
 	KindsScanned  []GuardrailKind `protobuf:"varint,5,rep,packed,name=kinds_scanned,json=kindsScanned,proto3,enum=containarium.v1.GuardrailKind" json:"kinds_scanned,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

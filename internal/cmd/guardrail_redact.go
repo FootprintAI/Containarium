@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,15 +20,16 @@ import (
 // `containarium guardrail redact` (#3948): text in, redacted text out, for a
 // caller that assembles text itself. The same code serves
 // GuardrailRedactService in `guardrail engine serve`; this command runs it
-// in-process, against the engine named by --engine or the reference rules
+// in-process, against the engine named by --engine. There is no default
 // engine (docs/architecture/guardrail.md, "Text redaction").
 var guardrailRedactCmd = &cobra.Command{
 	Use:   "redact [file]",
 	Short: "Write text with every finding replaced by a one-way placeholder",
 	Long: `Read text from [file] or stdin and write it to stdout with every finding
 replaced by a placeholder such as [PHONE_US#1]: the engine's type name and a
-number, one per distinct value of that type in this call, counted on from
-the highest such placeholder already in the text. Placeholders are one-way:
+number, one per distinct value of that type in this call: the smallest
+numbers no placeholder of that type in the text already uses. Placeholders
+are one-way:
 nothing is kept that maps them back. Text with no findings is written back
 byte for byte, and redacting redacted text changes nothing.
 
@@ -43,15 +45,14 @@ the exit status is 1. The input is never passed through unchanged.
 --json writes a GuardrailRedactResponse instead: the text, per-kind and
 type counts, the engine id and version, and the kinds scanned.
 
-Detection is done by a GuardrailEngineService on this machine (--engine: a
-unix socket or a loopback address, as for 'guardrail hook'), or by the
-in-tree reference rules engine when --engine is empty: a handful of regular
-expressions for proving the flow, not a detector to rely on.
+Detection is done by the GuardrailEngineService named by --engine, which
+must be on this machine: a unix socket or a loopback address, as for
+'guardrail hook'. --engine is required; there is no default engine.
 
 Examples:
-  containarium guardrail redact < prompt.txt
-  containarium guardrail redact notes.txt --engine /run/containarium-guardrail-reference/engine.sock
-  containarium guardrail redact --block secret --json < prompt.txt`,
+  containarium guardrail redact --engine /run/guardrail/engine.sock < prompt.txt
+  containarium guardrail redact notes.txt --engine /run/guardrail/engine.sock
+  containarium guardrail redact --engine 127.0.0.1:9090 --block secret --json < prompt.txt`,
 	Args: cobra.MaximumNArgs(1),
 	// Replaces the root command's hook, which resolves a server address and
 	// reads the platform credentials file. This command talks to no server.
@@ -77,7 +78,7 @@ var guardrailRedactExit = os.Exit
 func init() {
 	guardrailCmd.AddCommand(guardrailRedactCmd)
 	f := guardrailRedactCmd.Flags()
-	f.StringVar(&guardrailRedactEngine, "engine", "", "GuardrailEngineService on this machine: a unix socket path, unix://<path>, or a loopback host:port. Empty = the in-tree reference rules engine, in-process")
+	f.StringVar(&guardrailRedactEngine, "engine", "", "GuardrailEngineService on this machine (required): a unix socket path, unix://<path>, or a loopback host:port")
 	f.StringSliceVar(&guardrailRedactKinds, "kind", nil, "Kinds to strip: pii, secret. Empty = pii,secret minus any --block kind")
 	f.StringSliceVar(&guardrailRedactBlock, "block", nil, "Kinds that refuse the whole text (exit 3, nothing on stdout): pii, secret")
 	f.BoolVar(&guardrailRedactJSON, "json", false, "Write a GuardrailRedactResponse as JSON instead of the bare text")
@@ -94,15 +95,15 @@ func runGuardrailRedact(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	text, err := readRedactInput(cmd, args)
-	if err != nil {
-		return err
-	}
-	engine, closeEngine, err := guardrailRedactEngineFor(cmd)
+	engine, closeEngine, err := guardrailRedactEngineFor()
 	if err != nil {
 		return err
 	}
 	defer closeEngine()
+	text, err := readRedactInput(cmd, args)
+	if err != nil {
+		return err
+	}
 
 	ctx, cancel := context.WithTimeout(cmd.Context(), guardrailRedactTimeout)
 	defer cancel()
@@ -147,12 +148,12 @@ func readRedactInput(cmd *cobra.Command, args []string) (string, error) {
 	return string(b), nil
 }
 
-// guardrailRedactEngineFor picks the engine the way the hook does: a local
-// engine only, or the reference rules engine in-process.
-func guardrailRedactEngineFor(cmd *cobra.Command) (guardrail.Engine, func(), error) {
+// guardrailRedactEngineFor connects to the engine named by --engine, which
+// must be on this machine, as for the hook. There is no default engine: with
+// none named the command fails before reading its input.
+func guardrailRedactEngineFor() (guardrail.Engine, func(), error) {
 	if guardrailRedactEngine == "" {
-		fmt.Fprintln(cmd.ErrOrStderr(), "guardrail: using the reference rules engine (regular expressions only — for proving the flow, not for production data)")
-		return guardrail.RulesEngine{}, func() {}, nil
+		return nil, nil, errors.New("guardrail redact: no engine: pass --engine with a unix socket or a loopback address (there is no default engine)")
 	}
 	target, err := localEngineTarget(guardrailRedactEngine)
 	if err != nil {

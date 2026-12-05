@@ -114,7 +114,8 @@ func serveGuardrailEngine(ctx context.Context, listen string, engine guardrail.E
 	}
 	srv := grpc.NewServer()
 	pb.RegisterGuardrailEngineServiceServer(srv, guardrailEngineServer{engine: engine})
-	// Text redaction (#3948) on the same socket, over the same engine.
+	// Text redaction (#3948) on the same socket, over the same engine this
+	// socket serves: Redact follows Scan if the engine is replaced.
 	pb.RegisterGuardrailRedactServiceServer(srv, guardrail.NewRedactServer(engine))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
