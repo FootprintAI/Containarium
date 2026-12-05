@@ -136,6 +136,125 @@ var GuardrailEngineService_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
+	GuardrailRedactService_Redact_FullMethodName = "/containarium.v1.GuardrailRedactService/Redact"
+)
+
+// GuardrailRedactServiceClient is the client API for GuardrailRedactService service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// GuardrailRedactService is implemented by Containarium, not by an engine:
+// `containarium guardrail engine serve` serves it beside
+// GuardrailEngineService on the same unix socket, and `containarium
+// guardrail redact` runs the same code in-process. It fails closed: an
+// engine error, a coverage gap, or a finding left after redaction is an
+// error with no text, never the input returned unchanged. No REST mapping:
+// raw text does not go to the daemon.
+type GuardrailRedactServiceClient interface {
+	Redact(ctx context.Context, in *GuardrailRedactRequest, opts ...grpc.CallOption) (*GuardrailRedactResponse, error)
+}
+
+type guardrailRedactServiceClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewGuardrailRedactServiceClient(cc grpc.ClientConnInterface) GuardrailRedactServiceClient {
+	return &guardrailRedactServiceClient{cc}
+}
+
+func (c *guardrailRedactServiceClient) Redact(ctx context.Context, in *GuardrailRedactRequest, opts ...grpc.CallOption) (*GuardrailRedactResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GuardrailRedactResponse)
+	err := c.cc.Invoke(ctx, GuardrailRedactService_Redact_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GuardrailRedactServiceServer is the server API for GuardrailRedactService service.
+// All implementations must embed UnimplementedGuardrailRedactServiceServer
+// for forward compatibility.
+//
+// GuardrailRedactService is implemented by Containarium, not by an engine:
+// `containarium guardrail engine serve` serves it beside
+// GuardrailEngineService on the same unix socket, and `containarium
+// guardrail redact` runs the same code in-process. It fails closed: an
+// engine error, a coverage gap, or a finding left after redaction is an
+// error with no text, never the input returned unchanged. No REST mapping:
+// raw text does not go to the daemon.
+type GuardrailRedactServiceServer interface {
+	Redact(context.Context, *GuardrailRedactRequest) (*GuardrailRedactResponse, error)
+	mustEmbedUnimplementedGuardrailRedactServiceServer()
+}
+
+// UnimplementedGuardrailRedactServiceServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedGuardrailRedactServiceServer struct{}
+
+func (UnimplementedGuardrailRedactServiceServer) Redact(context.Context, *GuardrailRedactRequest) (*GuardrailRedactResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Redact not implemented")
+}
+func (UnimplementedGuardrailRedactServiceServer) mustEmbedUnimplementedGuardrailRedactServiceServer() {
+}
+func (UnimplementedGuardrailRedactServiceServer) testEmbeddedByValue() {}
+
+// UnsafeGuardrailRedactServiceServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to GuardrailRedactServiceServer will
+// result in compilation errors.
+type UnsafeGuardrailRedactServiceServer interface {
+	mustEmbedUnimplementedGuardrailRedactServiceServer()
+}
+
+func RegisterGuardrailRedactServiceServer(s grpc.ServiceRegistrar, srv GuardrailRedactServiceServer) {
+	// If the following call panics, it indicates UnimplementedGuardrailRedactServiceServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&GuardrailRedactService_ServiceDesc, srv)
+}
+
+func _GuardrailRedactService_Redact_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GuardrailRedactRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GuardrailRedactServiceServer).Redact(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GuardrailRedactService_Redact_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GuardrailRedactServiceServer).Redact(ctx, req.(*GuardrailRedactRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// GuardrailRedactService_ServiceDesc is the grpc.ServiceDesc for GuardrailRedactService service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var GuardrailRedactService_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "containarium.v1.GuardrailRedactService",
+	HandlerType: (*GuardrailRedactServiceServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Redact",
+			Handler:    _GuardrailRedactService_Redact_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "containarium/v1/guardrail.proto",
+}
+
+const (
 	GuardrailPolicyService_GetGuardrailStatus_FullMethodName       = "/containarium.v1.GuardrailPolicyService/GetGuardrailStatus"
 	GuardrailPolicyService_GetGuardrailPolicy_FullMethodName       = "/containarium.v1.GuardrailPolicyService/GetGuardrailPolicy"
 	GuardrailPolicyService_SetGuardrailPolicy_FullMethodName       = "/containarium.v1.GuardrailPolicyService/SetGuardrailPolicy"
