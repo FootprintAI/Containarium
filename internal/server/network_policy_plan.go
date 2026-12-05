@@ -135,18 +135,29 @@ func planReconcile(views []containerView, policies map[string]netpolicy.Compiled
 	// Core services (#2082) are tagged with the reserved platform id, host-known
 	// address first. Only these host-provisioned roles may fall back to the
 	// guest-reported address (#2618, #3774): a tenant can't claim a role, and
-	// the fallback never overrides a row already planned. They are not named in
-	// ipBox: userspace attribution of flows is unchanged by the tag.
+	// the fallback never takes an address the host knows to be another
+	// instance's, tagged or not (the control plane has no ip_tenant row). They
+	// are not named in ipBox: userspace attribution of flows is unchanged.
+	hostOwned := make(map[[4]byte]bool)
+	for _, v := range views {
+		if v.HasHostIP {
+			hostOwned[v.HostIP] = true
+		}
+	}
+	// platformOwner is the core service each tagged address went to; only that
+	// one may validate frames with it.
+	platformOwner := make(map[[4]byte]string)
 	for _, hostKnown := range []bool{true, false} {
 		for _, v := range views {
 			ip, ok := platformAddr(v)
-			if !ok || v.HasHostIP != hostKnown {
+			if !ok || v.HasHostIP != hostKnown || (!hostKnown && hostOwned[ip]) {
 				continue
 			}
 			if _, taken := plan.ipTenant[ip]; taken {
 				continue
 			}
 			plan.ipTenant[ip] = netbpf.PlatformTenantID
+			platformOwner[ip] = v.Name
 			for _, port := range v.CorePorts {
 				plan.corePorts = append(plan.corePorts, netbpf.CorePortEntry{Addr: ip, Port: port, Proto: ipProtoTCP})
 			}
@@ -162,7 +173,7 @@ func planReconcile(views []containerView, policies map[string]netpolicy.Compiled
 				var ip [4]byte
 				if v.HasHostIP {
 					ip = v.HostIP
-				} else if core, ok := platformAddr(v); ok {
+				} else if core, ok := platformAddr(v); ok && platformOwner[core] == v.Name {
 					// Without it a core service's connections to a box are never
 					// validated, and under enforce the box could not answer them
 					// now that the core address is tagged.
@@ -244,6 +255,16 @@ func platformAddr(v containerView) ([4]byte, bool) {
 	return [4]byte{}, false
 }
 
+// hasPlatformTags reports whether the plan tags any core address.
+func hasPlatformTags(plan reconcilePlan) bool {
+	for _, id := range plan.ipTenant {
+		if id == netbpf.PlatformTenantID {
+			return true
+		}
+	}
+	return false
+}
+
 // dropPlatformTagging removes the platform rows from the plan, for a loaded
 // object that has no core_ports map: tagging core there would cut boxes off
 // from the ports they are meant to reach (#2082).
@@ -280,8 +301,10 @@ func addCorePorts(plan *reconcilePlan, installed map[netbpf.CorePortEntry]bool, 
 }
 
 // removeStaleCorePorts deletes exceptions no longer planned. It runs AFTER
-// ip_tenant is converged.
-func removeStaleCorePorts(plan reconcilePlan, installed map[netbpf.CorePortEntry]bool, a corePortApplier) {
+// ip_tenant is converged, and reads what that converge actually left in the
+// kernel: an address whose platform tag should be gone but could not be removed
+// keeps its exceptions until it is.
+func removeStaleCorePorts(plan reconcilePlan, installed map[netbpf.CorePortEntry]bool, taggedInstalled map[[4]byte]uint32, a corePortApplier) {
 	want := make(map[netbpf.CorePortEntry]bool, len(plan.corePorts))
 	for _, e := range plan.corePorts {
 		want[e] = true
@@ -289,6 +312,9 @@ func removeStaleCorePorts(plan reconcilePlan, installed map[netbpf.CorePortEntry
 	for e := range installed {
 		if want[e] {
 			continue
+		}
+		if taggedInstalled[e.Addr] == netbpf.PlatformTenantID && plan.ipTenant[e.Addr] != netbpf.PlatformTenantID {
+			continue // retried once the tag is gone
 		}
 		if err := a.DeleteCorePort(e); err != nil {
 			log.Printf("[netpolicy] delete core port %d: %v", e.Port, err)

@@ -1037,7 +1037,7 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 	// Core services' port exceptions go in before their addresses are tagged and
 	// come out after (#2082). An object without the map gets neither.
 	if !e.loader.SupportsCorePorts() {
-		if len(plan.corePorts) > 0 && !e.corePortsWarned {
+		if hasPlatformTags(plan) && !e.corePortsWarned {
 			e.corePortsWarned = true
 			log.Printf("[netpolicy] the loaded BPF object lacks the 'core_ports' map; core services are not tagged, so boxes are not isolated from them at this layer (rebuild netpolicy.bpf.o)")
 		}
@@ -1045,7 +1045,7 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 	}
 	addCorePorts(&plan, e.corePortsInstalled, e.loader)
 	applyIPTenant(e.ipTenantInstalled, plan.ipTenant, e.loader)
-	removeStaleCorePorts(plan, e.corePortsInstalled, e.loader)
+	removeStaleCorePorts(plan, e.corePortsInstalled, e.ipTenantInstalled, e.loader)
 	// egress allow-list: converge the map (add new, delete stale). Deleting
 	// removed CIDRs is what makes a tightened policy actually take effect in
 	// enforce mode.

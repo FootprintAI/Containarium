@@ -116,10 +116,75 @@ func TestRemoveStaleCorePorts(t *testing.T) {
 	old := netbpf.CorePortEntry{Addr: [4]byte{10, 0, 0, 9}, Port: 443, Proto: 6}
 	f := &fakeCorePorts{installed: map[netbpf.CorePortEntry]bool{old: true}}
 	installed := map[netbpf.CorePortEntry]bool{old: true}
-	removeStaleCorePorts(reconcilePlan{}, installed, f)
+	removeStaleCorePorts(reconcilePlan{}, installed, nil, f)
 	if len(installed) != 0 || len(f.installed) != 0 {
 		t.Errorf("stale core port survived: %v %v", installed, f.installed)
 	}
 }
 
 var errTestCorePort = errors.New("map full")
+
+// A guest-reported core address is accepted only if no instance is known by the
+// host to own it: not a box, not the control plane, not an untenanted instance.
+// Rejected, it neither tags the address nor validates the core veth's frames.
+func TestPlanPlatformCore_GuestFallbackNeverTakesAHostKnownAddress(t *testing.T) {
+	ip := [4]byte{10, 0, 0, 200}
+	core := containerView{Name: "core", ValidateOnly: true, CoreRole: true, Platform: true, CorePorts: []uint16{80}, IP: ip, HasIP: true, Ifindex: 12, HasVeth: true, Running: true}
+	owners := map[string]containerView{
+		"box":           {Name: "box", Tenant: "org", TenantID: 1, HostIP: ip, HasHostIP: true},
+		"control plane": {Name: "cp", ValidateOnly: true, CoreRole: true, HostIP: ip, HasHostIP: true},
+		"untenanted":    {Name: "misc", ValidateOnly: true, HostIP: ip, HasHostIP: true},
+	}
+	for name, owner := range owners {
+		t.Run(name, func(t *testing.T) {
+			plan := planReconcile([]containerView{core, owner}, nil, true)
+			if plan.ipTenant[ip] == netbpf.PlatformTenantID || len(plan.corePorts) != 0 {
+				t.Errorf("address of the %s was tagged platform: %v %v", name, plan.ipTenant, plan.corePorts)
+			}
+			if got := plan.vethPolicy[12]; got != netbpf.ValidateOnlyConfig([4]byte{}) {
+				t.Errorf("core veth = %+v, want no validated address", got)
+			}
+		})
+	}
+}
+
+// Two core services reporting one address: only the one the tag went to may
+// validate frames with it.
+func TestPlanPlatformCore_OnlyTheTagOwnerValidatesAGuestAddress(t *testing.T) {
+	ip := [4]byte{10, 0, 0, 3}
+	view := func(name string, ifindex int) containerView {
+		return containerView{Name: name, ValidateOnly: true, CoreRole: true, Platform: true, IP: ip, HasIP: true, Ifindex: ifindex, HasVeth: true, Running: true}
+	}
+	plan := planReconcile([]containerView{view("a", 12), view("b", 13)}, nil, true)
+	if plan.vethPolicy[12] != netbpf.ValidateOnlyConfig(ip) || plan.vethPolicy[13] != netbpf.ValidateOnlyConfig([4]byte{}) {
+		t.Errorf("veths = %+v / %+v", plan.vethPolicy[12], plan.vethPolicy[13])
+	}
+}
+
+// If removing a tag failed, its exceptions must stay, or the still-tagged
+// address would be closed altogether.
+func TestRemoveStaleCorePorts_KeepsPortsWhileAnUnwantedTagRemains(t *testing.T) {
+	ip := [4]byte{10, 0, 0, 2}
+	old := netbpf.CorePortEntry{Addr: ip, Port: 443, Proto: 6}
+	f := &fakeCorePorts{installed: map[netbpf.CorePortEntry]bool{old: true}}
+	installed := map[netbpf.CorePortEntry]bool{old: true}
+	removeStaleCorePorts(reconcilePlan{}, installed, map[[4]byte]uint32{ip: netbpf.PlatformTenantID}, f)
+	if !installed[old] || !f.installed[old] {
+		t.Fatal("exception removed while the tag is still installed")
+	}
+	// Still platform by plan: an obsolete port goes.
+	removeStaleCorePorts(reconcilePlan{ipTenant: map[[4]byte]uint32{ip: netbpf.PlatformTenantID}}, installed, map[[4]byte]uint32{ip: netbpf.PlatformTenantID}, f)
+	if len(installed) != 0 {
+		t.Fatal("obsolete port of a platform address survived")
+	}
+}
+
+func TestHasPlatformTags(t *testing.T) {
+	plan := planReconcile([]containerView{{Name: "pg", ValidateOnly: true, CoreRole: true, Platform: true, HostIP: [4]byte{10, 0, 0, 3}, HasHostIP: true}}, nil, true)
+	if !hasPlatformTags(plan) {
+		t.Error("a core service without ports is still tagged")
+	}
+	if hasPlatformTags(reconcilePlan{}) {
+		t.Error("empty plan has no tags")
+	}
+}

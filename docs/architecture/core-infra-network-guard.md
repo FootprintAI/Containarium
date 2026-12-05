@@ -312,8 +312,12 @@ None. Go only, no new deployable, no Docker change, config via env.
 1. **eBPF enforcer, layer two.** Implemented (#2082): core services other than
    the control plane are tagged in `ip_tenant` with a reserved platform tenant
    id, and a box reaches them only on the ports in the `core_ports` map, which
-   is filled from the same table (`coreguard.TenantPorts`). This holds on hosts
-   where the enforcer is armed and in front of the box's own egress allow-list:
+   is filled from the same table (`coreguard.TenantPorts`). Other ports are
+   dropped only where the daemon is armed and the box's effective mode is
+   `enforce`; under `log_only` they are logged and pass. If writing a port
+   entry fails, the address is left untagged until a later pass, and for that
+   time this layer judges it by the box's egress allow-list (the NIC ACL guard
+   is unaffected). The map sits in front of the box's own egress allow-list:
    a listed port is reachable even under a policy whose allow-list omits the
    core address. Core services' own veths are not policed. An older BPF object
    without the map leaves them untagged.
