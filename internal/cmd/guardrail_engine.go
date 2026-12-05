@@ -99,7 +99,11 @@ func serveGuardrailEngine(ctx context.Context, listen string) error {
 		return fmt.Errorf("--listen %s: %w", listen, err)
 	}
 	srv := grpc.NewServer()
-	pb.RegisterGuardrailEngineServiceServer(srv, guardrailReferenceEngineServer{})
+	engine := guardrailReferenceEngineServer{}
+	pb.RegisterGuardrailEngineServiceServer(srv, engine)
+	// Text redaction (#3948) on the same socket, over whatever engine this
+	// socket serves: Redact follows Scan if the engine is replaced.
+	pb.RegisterGuardrailRedactServiceServer(srv, guardrail.NewRedactServer(engine))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	if err := notifySystemdReady(); err != nil {

@@ -34,6 +34,10 @@
       "description": "GuardrailEngineService is implemented by an ENGINE, not by the\nContainarium daemon: the CLI (and later the daemon) is its client.\nStateless by contract — nothing is persisted on the engine side and\nrepeating a request repeats the scan. No REST mapping: this is an\ninternal plug point between two processes on the same side of a trust\nboundary, not a product endpoint."
     },
     {
+      "name": "GuardrailRedactService",
+      "description": "GuardrailRedactService is implemented by Containarium, not by an engine:\n`containarium guardrail engine serve` serves it beside\nGuardrailEngineService on the same unix socket, and `containarium\nguardrail redact` runs the same code in-process against the engine named\nby --engine; there is no default engine. It fails closed: no engine, an\nengine error (reported by its code only), an answer that does not name its\nengine, a coverage gap, a malformed finding, or a finding left after\nredaction is an error with no text, never the input returned unchanged. No\nREST mapping: raw text does not go to the daemon."
+    },
+    {
       "name": "GuardrailPolicyService",
       "description": "GuardrailPolicyService is the daemon's store for the server-side policy.\nGet and GetStatus: any authenticated caller (a data owner needs the policy\nto run `guardrail apply` against it). Set: admin role only, audited."
     },
