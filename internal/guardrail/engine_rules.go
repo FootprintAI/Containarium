@@ -37,8 +37,11 @@ var referenceRules = []rule{
 		regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`), nil},
 	{pb.GuardrailKind_GUARDRAIL_KIND_PII, "SSN",
 		regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`), nil},
+	// Digit boundaries: \b before a bare area code and after the line number,
+	// so the last ten digits of a longer id never match (#3947). RE2 has no
+	// lookbehind, so the +1 and "(" forms (already non-digit-led) stay unanchored.
 	{pb.GuardrailKind_GUARDRAIL_KIND_PII, "PHONE_US",
-		regexp.MustCompile(`(?:\+1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}\b`), nil},
+		regexp.MustCompile(`(?:\+1[ .-]?(?:\(\d{3}\)|\d{3})|\(\d{3}\)|\b\d{3})[ .-]?\d{3}[ .-]?\d{4}\b`), nil},
 	{pb.GuardrailKind_GUARDRAIL_KIND_PII, "IPV4",
 		regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`), nil},
 	{pb.GuardrailKind_GUARDRAIL_KIND_PII, "CREDIT_CARD",
