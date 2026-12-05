@@ -17,6 +17,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/audit"
 	appconfig "github.com/footprintai/containarium/internal/config"
+	"github.com/footprintai/containarium/internal/coreguard"
 	"github.com/footprintai/containarium/internal/events"
 	"github.com/footprintai/containarium/internal/netbpf"
 	"github.com/footprintai/containarium/internal/netpolicy"
@@ -196,18 +197,21 @@ type NetworkPolicyEnforcer struct {
 	sigGoodFP   string
 	sigDegraded bool
 
-	mu                sync.Mutex
-	attached          map[int]string                      // ifindex -> container name currently attached
-	idName            map[uint32]string                   // tenant id -> name (for audit/log)
-	ipBox             map[[4]byte]string                  // container IP -> container name, from the last reconcile plan (read by ContainerForIP)
-	vethBoxIP         map[int][4]byte                     // veth ifindex -> the box's host-known address, from the last plan (read by pollFlows to drop forged sources)
-	enforced          map[uint32]bool                     // tenant ids whose effective mode is ENFORCE (deny == dropped)
-	egressInstalled   map[netbpf.EgressEntry]bool         // egress LPM entries currently in the map
-	denyInstalled     map[netbpf.DenyKey]netbpf.DenyEntry // virtual-patch deny entries currently in the map (#660)
-	ipTenantInstalled map[[4]byte]uint32                  // ip_tenant entries currently in the map (#923: converge deletes)
-	running           bool                                // the BPF program is loaded (Start succeeded, Stop not yet called)
-	applied           map[string]tenantApplied            // per-tenant state the last reconcile pass loaded; nil until a pass completes
-	appliedAt         time.Time                           // when the pass that produced applied ended
+	mu                 sync.Mutex
+	attached           map[int]string                      // ifindex -> container name currently attached
+	idName             map[uint32]string                   // tenant id -> name (for audit/log)
+	ipBox              map[[4]byte]string                  // container IP -> container name, from the last reconcile plan (read by ContainerForIP)
+	vethBoxIP          map[int][4]byte                     // veth ifindex -> the box's host-known address, from the last plan (read by pollFlows to drop forged sources)
+	enforced           map[uint32]bool                     // tenant ids whose effective mode is ENFORCE (deny == dropped)
+	egressInstalled    map[netbpf.EgressEntry]bool         // egress LPM entries currently in the map
+	denyInstalled      map[netbpf.DenyKey]netbpf.DenyEntry // virtual-patch deny entries currently in the map (#660)
+	ipTenantInstalled  map[[4]byte]uint32                  // ip_tenant entries currently in the map (#923: converge deletes)
+	corePortsInstalled map[netbpf.CorePortEntry]bool       // core_ports entries currently in the map (#2082)
+	corePortsWarned    bool                                // the old-object warning was logged
+	validatedInstalled map[int][4]byte                     // not-policed veth -> address it validates in the kernel (#2082)
+	running            bool                                // the BPF program is loaded (Start succeeded, Stop not yet called)
+	applied            map[string]tenantApplied            // per-tenant state the last reconcile pass loaded; nil until a pass completes
+	appliedAt          time.Time                           // when the pass that produced applied ended
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -216,32 +220,34 @@ type NetworkPolicyEnforcer struct {
 
 func NewNetworkPolicyEnforcer(objPath string, store NetworkPolicyStore, registry TenantRegistry, insp containerInspector, auditStore *audit.Store, bus *events.Bus, enforceEnabled bool) *NetworkPolicyEnforcer {
 	return &NetworkPolicyEnforcer{
-		objPath:           objPath,
-		store:             store,
-		registry:          registry,
-		insp:              insp,
-		audit:             auditStore,
-		bus:               bus,
-		interval:          defaultNetPolicyReconcileInterval,
-		eventDebounce:     defaultContainerEventDebounce,
-		meter:             globalReconcileMeter(),
-		enforceEnabled:    enforceEnabled,
-		resolver:          NewDomainResolver(nil),
-		flowPoll:          defaultFlowPollInterval,
-		flowIdleTimeout:   defaultFlowIdleTimeout,
-		vethCache:         make(map[string]vethInfo),
-		leaseDir:          defaultIncusLeaseDir,
-		addrWarned:        make(map[string]bool),
-		extraUplinks:      splitCSV(os.Getenv("CONTAINARIUM_NETWORK_POLICY_UPLINKS")),
-		trustedInstalled:  make(map[int]bool),
-		egressNames:       make(map[uint32]string),
-		compileFailLogged: make(map[uint32]compileFailure),
-		attached:          make(map[int]string),
-		idName:            make(map[uint32]string),
-		enforced:          make(map[uint32]bool),
-		egressInstalled:   make(map[netbpf.EgressEntry]bool),
-		denyInstalled:     make(map[netbpf.DenyKey]netbpf.DenyEntry),
-		ipTenantInstalled: make(map[[4]byte]uint32),
+		objPath:            objPath,
+		store:              store,
+		registry:           registry,
+		insp:               insp,
+		audit:              auditStore,
+		bus:                bus,
+		interval:           defaultNetPolicyReconcileInterval,
+		eventDebounce:      defaultContainerEventDebounce,
+		meter:              globalReconcileMeter(),
+		enforceEnabled:     enforceEnabled,
+		resolver:           NewDomainResolver(nil),
+		flowPoll:           defaultFlowPollInterval,
+		flowIdleTimeout:    defaultFlowIdleTimeout,
+		vethCache:          make(map[string]vethInfo),
+		leaseDir:           defaultIncusLeaseDir,
+		addrWarned:         make(map[string]bool),
+		extraUplinks:       splitCSV(os.Getenv("CONTAINARIUM_NETWORK_POLICY_UPLINKS")),
+		trustedInstalled:   make(map[int]bool),
+		egressNames:        make(map[uint32]string),
+		compileFailLogged:  make(map[uint32]compileFailure),
+		attached:           make(map[int]string),
+		idName:             make(map[uint32]string),
+		enforced:           make(map[uint32]bool),
+		egressInstalled:    make(map[netbpf.EgressEntry]bool),
+		denyInstalled:      make(map[netbpf.DenyKey]netbpf.DenyEntry),
+		ipTenantInstalled:  make(map[[4]byte]uint32),
+		corePortsInstalled: make(map[netbpf.CorePortEntry]bool),
+		validatedInstalled: make(map[int][4]byte),
 	}
 }
 
@@ -1030,7 +1036,21 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 	// tagging (e.g. the control plane), letting the program keep treating a
 	// since-freed or re-purposed IP as a same-tenant peer until a daemon restart
 	// rebuilt the maps (#923).
+	// Core services' port exceptions go in before their addresses are tagged and
+	// come out after (#2082). An object without the map gets neither.
+	if !e.loader.SupportsCorePorts() {
+		if hasPlatformTags(plan) && !e.corePortsWarned {
+			e.corePortsWarned = true
+			log.Printf("[netpolicy] the loaded BPF object lacks the 'core_ports' map; core services are not tagged, so boxes are not isolated from them at this layer (rebuild netpolicy.bpf.o)")
+		}
+		dropPlatformTagging(&plan)
+	}
+	addCorePorts(&plan, e.corePortsInstalled, e.loader)
+	// Before any address changes hands in ip_tenant, a not-policed veth stops
+	// validating one it no longer has.
+	revokeStaleValidation(&plan, e.validatedInstalled, e.loader)
 	applyIPTenant(e.ipTenantInstalled, plan.ipTenant, e.loader)
+	removeStaleCorePorts(plan, e.corePortsInstalled, e.ipTenantInstalled, e.loader)
 	// egress allow-list: converge the map (add new, delete stale). Deleting
 	// removed CIDRs is what makes a tightened policy actually take effect in
 	// enforce mode.
@@ -1061,6 +1081,7 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 			log.Printf("[netpolicy] set veth_policy ifindex %d: %v", ifindex, err)
 			continue
 		}
+		noteValidation(e.validatedInstalled, ifindex, cfg)
 		if err := e.loader.AttachVeth(ifindex); err != nil {
 			log.Printf("[netpolicy] attach ifindex %d: %v", ifindex, err)
 			continue
@@ -1183,16 +1204,17 @@ func (e *NetworkPolicyEnforcer) gather(_ context.Context) ([]containerView, map[
 	for _, c := range containers {
 		v := containerView{Name: c.Name, CoreRole: c.Role.IsCoreRole()}
 		// The control plane is platform infrastructure, not a tenant (#780).
-		// Keeping it out of tenant tagging means (1) its IP never enters
-		// ip_tenant, so a tenant reaching its auth-gated API hits the
-		// external/egress branch instead of the cross-tenant drop (reachable
-		// under the default egress); and (2) its own veth is never policed, so
-		// it can actuate every box. Other core services (postgres, caddy, …) are
-		// deliberately NOT excluded here — they stay tenant-tagged and thus
-		// isolated from tenants. Since #2618 it (and any instance with no
-		// tenant) still gets a VALIDATE-ONLY veth entry: its frames are stamped
-		// with the source-validation mark and nothing else, so that a frame
-		// without the mark can only be the host's own or routed in from outside.
+		// Keeping it out of tagging means (1) its IP never enters ip_tenant, so
+		// a tenant reaching its auth-gated API hits the external/egress branch
+		// instead of the cross-tenant drop (reachable under the default egress);
+		// and (2) its own veth is never policed, so it can actuate every box.
+		// The other core services (postgres, caddy, …) are tagged with the
+		// reserved platform tenant id (#2082): a box reaches only the ports the
+		// core guard table opens to boxes, and their own veths are not policed.
+		// Since #2618 every instance that is not policed still gets a
+		// VALIDATE-ONLY veth entry: its frames are stamped with the
+		// source-validation mark and nothing else, so that a frame without the
+		// mark can only be the host's own or routed in from outside.
 		tenant := resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name)
 		// The guest-reported address: the cross-check a DHCP lease must agree
 		// with before it is trusted (S4), and the ip_tenant fallback for core
@@ -1201,7 +1223,10 @@ func (e *NetworkPolicyEnforcer) gather(_ context.Context) ([]containerView, map[
 			v.IP = ip.As4()
 			v.HasIP = true
 		}
-		if c.Role == incus.RoleControlPlane || tenant == "" {
+		if c.Role.IsCoreRole() && c.Role != incus.RoleControlPlane {
+			v.ValidateOnly, v.Platform = true, true
+			v.CorePorts = coreguard.TenantPorts(c.Role)
+		} else if c.Role == incus.RoleControlPlane || tenant == "" {
 			v.ValidateOnly = true
 		} else {
 			tid, err := e.registry.ID(e.ctx, tenant)

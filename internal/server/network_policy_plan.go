@@ -42,6 +42,11 @@ type containerView struct {
 	// its frames with the source-validation mark (#2618), no policy, no
 	// ip_tenant row, no per-tenant status.
 	ValidateOnly bool
+	// Platform marks a core service (#2082). It is ValidateOnly (its own traffic
+	// is not policed) and its address is tagged with the reserved platform
+	// tenant id, so boxes reach only CorePorts on it.
+	Platform  bool
+	CorePorts []uint16 // tcp ports the core guard table opens to boxes
 }
 
 // applyConnCap stamps the outbound connection-rate cap (#3709) onto every
@@ -79,6 +84,7 @@ type reconcilePlan struct {
 	ifName     map[int]string              // ifindex -> container name (for bookkeeping)
 	egress     []netbpf.EgressEntry        // per-tenant egress allow-list entries
 	deny       []netbpf.DenyEntry          // per-tenant virtual-patch deny entries (#660)
+	corePorts  []netbpf.CorePortEntry      // ports of platform-tagged core addresses boxes may reach (#2082)
 	// compileFailed holds the tenants whose egress or deny rules failed to
 	// compile this pass (#3518). Neither set is planned for them; holdLastGood
 	// fills in what is installed so nothing of theirs is removed or replaced.
@@ -126,17 +132,35 @@ func planReconcile(views []containerView, policies map[string]netpolicy.Compiled
 			plan.ipBox[v.HostIP] = v.Name
 		}
 	}
-	// Core services keep their isolation tag when the host has no address for
-	// them (#2618: a core service is tagged, so tenants stay isolated from it).
-	// Only host-provisioned core roles get this fallback; a tenant can't claim
-	// one, and it never overrides a host-known row.
+	// Core services (#2082) are tagged with the reserved platform id, host-known
+	// address first. Only these host-provisioned roles may fall back to the
+	// guest-reported address (#2618, #3774): a tenant can't claim a role, and
+	// the fallback never takes an address the host knows to be another
+	// instance's, tagged or not (the control plane has no ip_tenant row). They
+	// are not named in ipBox: userspace attribution of flows is unchanged.
+	hostOwned := make(map[[4]byte]bool)
 	for _, v := range views {
-		if v.ValidateOnly || v.HasHostIP || !v.HasIP || !v.CoreRole {
-			continue
+		if v.HasHostIP {
+			hostOwned[v.HostIP] = true
 		}
-		if _, taken := plan.ipTenant[v.IP]; !taken {
-			plan.ipTenant[v.IP] = v.TenantID
-			plan.ipBox[v.IP] = v.Name
+	}
+	// platformOwner is the core service each tagged address went to; only that
+	// one may validate frames with it.
+	platformOwner := make(map[[4]byte]string)
+	for _, hostKnown := range []bool{true, false} {
+		for _, v := range views {
+			ip, ok := platformAddr(v)
+			if !ok || v.HasHostIP != hostKnown || (!hostKnown && hostOwned[ip]) {
+				continue
+			}
+			if _, taken := plan.ipTenant[ip]; taken {
+				continue
+			}
+			plan.ipTenant[ip] = netbpf.PlatformTenantID
+			platformOwner[ip] = v.Name
+			for _, port := range v.CorePorts {
+				plan.corePorts = append(plan.corePorts, netbpf.CorePortEntry{Addr: ip, Port: port, Proto: ipProtoTCP})
+			}
 		}
 	}
 
@@ -149,6 +173,11 @@ func planReconcile(views []containerView, policies map[string]netpolicy.Compiled
 				var ip [4]byte
 				if v.HasHostIP {
 					ip = v.HostIP
+				} else if core, ok := platformAddr(v); ok && platformOwner[core] == v.Name {
+					// Without it a core service's connections to a box are never
+					// validated, and under enforce the box could not answer them
+					// now that the core address is tagged.
+					ip = core
 				}
 				plan.vethPolicy[v.Ifindex] = netbpf.ValidateOnlyConfig(ip)
 				plan.ifName[v.Ifindex] = v.Name
@@ -207,6 +236,138 @@ func planReconcile(views []containerView, policies map[string]netpolicy.Compiled
 		}
 	}
 	return plan
+}
+
+// ipProtoTCP is the IP protocol number of the core guard table's ports.
+const ipProtoTCP = 6
+
+// platformAddr is the address a core service is tagged under: the host-known
+// one, else the one its instance state reports (host-provisioned roles only).
+func platformAddr(v containerView) ([4]byte, bool) {
+	switch {
+	case !v.Platform:
+		return [4]byte{}, false
+	case v.HasHostIP:
+		return v.HostIP, true
+	case v.HasIP && v.CoreRole:
+		return v.IP, true
+	}
+	return [4]byte{}, false
+}
+
+// hasPlatformTags reports whether the plan tags any core address.
+func hasPlatformTags(plan reconcilePlan) bool {
+	for _, id := range plan.ipTenant {
+		if id == netbpf.PlatformTenantID {
+			return true
+		}
+	}
+	return false
+}
+
+// dropPlatformTagging removes the platform rows from the plan, for a loaded
+// object that has no core_ports map: tagging core there would cut boxes off
+// from the ports they are meant to reach (#2082).
+func dropPlatformTagging(plan *reconcilePlan) {
+	for ip, id := range plan.ipTenant {
+		if id == netbpf.PlatformTenantID {
+			delete(plan.ipTenant, ip)
+		}
+	}
+	plan.corePorts = nil
+}
+
+// corePortApplier is the slice of the loader the core_ports converge needs.
+type corePortApplier interface {
+	AddCorePort(netbpf.CorePortEntry) error
+	DeleteCorePort(netbpf.CorePortEntry) error
+}
+
+// addCorePorts writes the planned exceptions. It runs BEFORE ip_tenant is
+// converged, so an address is never tagged ahead of its ports; if a write
+// fails, the address is left out of this pass's ip_tenant plan altogether.
+func addCorePorts(plan *reconcilePlan, installed map[netbpf.CorePortEntry]bool, a corePortApplier) {
+	for _, e := range plan.corePorts {
+		if installed[e] {
+			continue
+		}
+		if err := a.AddCorePort(e); err != nil {
+			log.Printf("[netpolicy] add core port %d: %v (core address left untagged this pass)", e.Port, err)
+			delete(plan.ipTenant, e.Addr)
+			continue
+		}
+		installed[e] = true
+	}
+}
+
+// removeStaleCorePorts deletes exceptions no longer planned. It runs AFTER
+// ip_tenant is converged, and reads what that converge actually left in the
+// kernel: an address whose platform tag should be gone but could not be removed
+// keeps its exceptions until it is.
+func removeStaleCorePorts(plan reconcilePlan, installed map[netbpf.CorePortEntry]bool, taggedInstalled map[[4]byte]uint32, a corePortApplier) {
+	want := make(map[netbpf.CorePortEntry]bool, len(plan.corePorts))
+	for _, e := range plan.corePorts {
+		want[e] = true
+	}
+	for e := range installed {
+		if want[e] {
+			continue
+		}
+		if taggedInstalled[e.Addr] == netbpf.PlatformTenantID && plan.ipTenant[e.Addr] != netbpf.PlatformTenantID {
+			continue // retried once the tag is gone
+		}
+		if err := a.DeleteCorePort(e); err != nil {
+			log.Printf("[netpolicy] delete core port %d: %v", e.Port, err)
+			continue
+		}
+		delete(installed, e)
+	}
+}
+
+// vethRevoker is the slice of the loader revokeStaleValidation needs.
+type vethRevoker interface {
+	SetVethPolicy(ifindex int, cfg netbpf.PolicyConfig) error
+	DetachVeth(ifindex int) error
+}
+
+// revokeStaleValidation runs BEFORE ip_tenant is converged. validated holds the
+// address each not-policed veth currently validates in the kernel; any the plan
+// no longer gives that veth is withdrawn first, so an address is never tagged
+// for a box while a core veth can still send validated frames from it (#2082).
+// If the write fails the veth is detached, which for a not-policed veth only
+// stops the marking; if that fails too, the address is left out of this pass's
+// ip_tenant plan and the withdrawal is retried on the next.
+func revokeStaleValidation(plan *reconcilePlan, validated map[int][4]byte, a vethRevoker) {
+	for ifindex, old := range validated {
+		next, planned := plan.vethPolicy[ifindex]
+		if planned && next.BoxIP == old {
+			continue
+		}
+		if !planned {
+			next = netbpf.ValidateOnlyConfig([4]byte{})
+		}
+		err := a.SetVethPolicy(ifindex, next)
+		if err == nil {
+			noteValidation(validated, ifindex, next)
+			continue
+		}
+		log.Printf("[netpolicy] withdraw validated address of ifindex %d: %v; detaching it", ifindex, err)
+		if derr := a.DetachVeth(ifindex); derr != nil {
+			log.Printf("[netpolicy] detach ifindex %d: %v (address left untagged this pass)", ifindex, derr)
+			delete(plan.ipTenant, old)
+			continue
+		}
+		delete(validated, ifindex)
+	}
+}
+
+// noteValidation records what a veth validates after cfg was written to it.
+func noteValidation(validated map[int][4]byte, ifindex int, cfg netbpf.PolicyConfig) {
+	if cfg.Flags&netbpf.PolicyFlagValidateOnly == 0 || cfg.BoxIP == ([4]byte{}) {
+		delete(validated, ifindex)
+		return
+	}
+	validated[ifindex] = cfg.BoxIP
 }
 
 // withDefaultPolicies returns policies plus, for every tenant seen in views

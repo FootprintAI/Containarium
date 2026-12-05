@@ -529,8 +529,9 @@ const (
 	// tenant: tenants legitimately call its auth-gated API, and it must reach
 	// every box to actuate them. The network-policy enforcer excludes it from
 	// tenant tagging so it's reachable as an external destination and its own
-	// egress is unenforced (#780). Distinct from the co-tenant core services
-	// above, which stay tenant-isolated.
+	// egress is unenforced (#780). Distinct from the core services above, which
+	// the enforcer tags with a reserved platform tenant id (#2082) so that boxes
+	// reach only the ports the core guard table opens to them.
 	RoleControlPlane Role = "core-controlplane"
 )
 
