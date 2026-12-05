@@ -48,7 +48,10 @@ Prerequisites:
   (`CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT` set) — the sentry runs in
   **observation mode**, so `CONTAINARIUM_NETWORK_POLICY_ENFORCE` does
   **not** need to be set. Detection works on a fleet that hasn't turned on
-  enforcement yet.
+  enforcement yet. Release binaries bundle the object, but it is only used
+  when that variable says so: `CONTAINARIUM_THREAT_SENTRY=1` on its own loads
+  nothing. The daemon logs a `WARNING:` naming the variable at startup, and
+  `containarium doctor` (run with the daemon's environment) reports the same.
 - A working audit store (Postgres) — every finding rides the tamper-evident
   audit hash chain unconditionally, so no audit store means no sentry, not
   a degraded one.
@@ -204,6 +207,21 @@ events because the ring buffer was full (a counter, not a fault).
 
 Add `--json` for the raw response. MCP equivalent: `security_sentry_status`
 (no arguments).
+
+### Metrics
+
+A daemon with a metrics pipeline exports the same facts, so an alert does not
+need an admin token or a log search (names as VictoriaMetrics stores them;
+every series carries `backend_id`):
+
+| Series | Meaning |
+|--------|---------|
+| `threat_sentry_state{state}` | `1` for the current state (`ok`, `degraded`, `unavailable`, `disabled`), `0` for the others. |
+| `threat_sentry_watcher_available{watcher}` | `1` while `network_policy`, `exec` or `file_open` is loaded, else `0`. Not emitted while the sentry is `disabled`. |
+| `threat_sentry_watcher_events_lost_total{watcher}` | Events `exec` or `file_open` lost since the daemon started. |
+
+A starting point for an alert:
+`threat_sentry_state{state="unavailable"} == 1 or threat_sentry_watcher_available == 0`.
 
 ## Exec telemetry (process guardrail)
 
