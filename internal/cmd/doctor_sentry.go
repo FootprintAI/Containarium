@@ -7,6 +7,7 @@ import (
 	"io"
 
 	appconfig "github.com/footprintai/containarium/internal/config"
+	"github.com/footprintai/containarium/internal/server"
 )
 
 // printSentryObjectAdvisory warns when the threat sentry is armed with no eBPF
@@ -23,7 +24,10 @@ func printSentryObjectAdvisory(w io.Writer, sentryArmed bool, bpfObject string) 
 	_, _ = fmt.Fprintln(w, "    (Read from this shell's environment; run doctor under the daemon's unit to see its settings.)")
 }
 
-// printDoctorSentryAdvisory reads the settings the way the daemon does.
+// printDoctorSentryAdvisory reads the settings the way the daemon does,
+// including the implied default: an armed sentry with the object unset uses the
+// bundled objects when this binary has them, so that is not a gap.
 func printDoctorSentryAdvisory(w io.Writer) {
-	printSentryObjectAdvisory(w, appconfig.LoadThreatDetect().SentryEnabled, appconfig.LoadNetwork().PolicyBPFObject)
+	armed := appconfig.LoadThreatDetect().SentryEnabled
+	printSentryObjectAdvisory(w, armed, server.EffectiveNetworkPolicyBPFObject(appconfig.LoadNetwork().PolicyBPFObject, armed))
 }
