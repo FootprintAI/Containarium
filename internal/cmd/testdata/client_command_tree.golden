@@ -105,6 +105,7 @@ guardrail engine serve
 guardrail keygen
 guardrail policy get
 guardrail policy set
+guardrail redact
 guardrail scan
 guardrail signer bundle
 guardrail signer revoke

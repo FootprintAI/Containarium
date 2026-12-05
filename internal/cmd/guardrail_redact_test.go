@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,13 +24,98 @@ import (
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
+// These tests run against a scripted engine, never the reference rules:
+// what is under test is the command and the RPC around an engine.
+
 // A planted synthetic sample: example-domain email, a reserved-range phone
 // number, and the provider's documented example key.
 const (
 	redactSampleEmail = "ann@example.com"
 	redactSamplePhone = "555-010-7788"
 	redactSample      = "Contact " + redactSampleEmail + " or " + redactSamplePhone + ".\nkey " + hookSynthKey + "\n"
+	redactSampleWant  = "Contact [EMAIL#1] or [PHONE_US#1].\nkey [AWS_ACCESS_KEY_ID#1]\n"
+	// A value written to look like a placeholder.
+	redactWrappedSecret = "key [" + hookSynthKey + "#1] end"
+
+	scriptedEngineID      = "test-scripted-engine"
+	scriptedEngineVersion = "v1"
 )
+
+// scriptedEngine reports every occurrence of its literals, for the kinds
+// asked for, or fails with errMsg when that is set.
+type scriptedEngine struct {
+	pb.UnimplementedGuardrailEngineServiceServer
+	errMsg string
+}
+
+var scriptedLiterals = []struct {
+	value string
+	kind  pb.GuardrailKind
+	typ   string
+}{
+	{redactSampleEmail, pb.GuardrailKind_GUARDRAIL_KIND_PII, "EMAIL"},
+	{redactSamplePhone, pb.GuardrailKind_GUARDRAIL_KIND_PII, "PHONE_US"},
+	{hookSynthKey, pb.GuardrailKind_GUARDRAIL_KIND_SECRET, "AWS_ACCESS_KEY_ID"},
+}
+
+func codePoints(s string) int32 {
+	n := len([]rune(s))
+	if n > math.MaxInt32 {
+		panic("text too long for a test")
+	}
+	return int32(n)
+}
+
+func (e scriptedEngine) Scan(_ context.Context, req *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
+	if e.errMsg != "" {
+		return nil, status.Error(codes.InvalidArgument, e.errMsg)
+	}
+	asked := map[pb.GuardrailKind]bool{}
+	for _, k := range req.GetKinds() {
+		asked[k] = true
+	}
+	resp := &pb.GuardrailScanResponse{EngineId: scriptedEngineID, EngineVersion: scriptedEngineVersion}
+	for _, u := range req.GetUnits() {
+		text := u.GetText()
+		for _, l := range scriptedLiterals {
+			if len(asked) > 0 && !asked[l.kind] {
+				continue
+			}
+			for from := 0; ; {
+				i := strings.Index(text[from:], l.value)
+				if i < 0 {
+					break
+				}
+				start := codePoints(text[:from+i])
+				resp.Findings = append(resp.Findings, &pb.GuardrailFinding{
+					UnitId: u.GetUnitId(), Start: start, End: start + codePoints(l.value),
+					Kind: l.kind, Type: l.typ, Confidence: 1,
+				})
+				from += i + len(l.value)
+			}
+		}
+	}
+	return resp, nil
+}
+
+// serveOnSocket serves register's services on a fresh unix socket and
+// returns its path. The directory is short: a socket path has a small
+// length limit.
+func serveOnSocket(t *testing.T, register func(*grpc.Server)) string {
+	t.Helper()
+	sock := filepath.Join(shortSocketDir(t), "e.sock")
+	lis, err := net.Listen("unix", sock)
+	must(t, err)
+	srv := grpc.NewServer()
+	register(srv)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	return sock
+}
+
+func serveScriptedEngine(t *testing.T, e scriptedEngine) string {
+	return serveOnSocket(t, func(s *grpc.Server) { pb.RegisterGuardrailEngineServiceServer(s, e) })
+}
 
 // runRedact runs `containarium guardrail redact <args>` with stdin and
 // returns stdout, stderr, and the exit status the command asked for (0 when
@@ -68,21 +155,21 @@ func assertNoSampleValue(t *testing.T, where, s string) {
 // Criterion: planted sample -> no sample value in the output, correct
 // counts. From stdin, from a file, and as --json.
 func TestGuardrailRedact_StripsAPlantedSample(t *testing.T) {
-	want := "Contact [EMAIL#1] or [PHONE_US#1].\nkey [AWS_ACCESS_KEY_ID#1]\n"
+	sock := serveScriptedEngine(t, scriptedEngine{})
 
-	stdout, stderr, code := runRedact(t, redactSample)
-	if code != 0 || stdout != want {
+	stdout, stderr, code := runRedact(t, redactSample, "--engine", sock)
+	if code != 0 || stdout != redactSampleWant {
 		t.Fatalf("stdin: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	assertNoSampleValue(t, "stderr", stderr)
 
 	file := filepath.Join(t.TempDir(), "in.txt")
 	must(t, os.WriteFile(file, []byte(redactSample), 0o600))
-	if stdout, stderr, code := runRedact(t, "", file); code != 0 || stdout != want {
+	if stdout, stderr, code := runRedact(t, "", file, "--engine", sock); code != 0 || stdout != redactSampleWant {
 		t.Fatalf("file: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
-	stdout, _, code = runRedact(t, redactSample, "--json")
+	stdout, _, code = runRedact(t, redactSample, "--engine", sock, "--json")
 	if code != 0 {
 		t.Fatalf("--json: exit %d", code)
 	}
@@ -91,7 +178,7 @@ func TestGuardrailRedact_StripsAPlantedSample(t *testing.T) {
 	if err := protojson.Unmarshal([]byte(stdout), &resp); err != nil {
 		t.Fatalf("--json is not a GuardrailRedactResponse: %v: %q", err, stdout)
 	}
-	if resp.GetText() != want || resp.GetEngineId() != guardrail.RulesEngineID || resp.GetEngineVersion() != (guardrail.RulesEngine{}).Version() {
+	if resp.GetText() != redactSampleWant || resp.GetEngineId() != scriptedEngineID || resp.GetEngineVersion() != scriptedEngineVersion {
 		t.Errorf("--json: %v", &resp)
 	}
 	counts := map[string]int64{}
@@ -106,19 +193,21 @@ func TestGuardrailRedact_StripsAPlantedSample(t *testing.T) {
 // Criterion: text with no findings is written back byte for byte, with no
 // newline added.
 func TestGuardrailRedact_NoFindingsIsByteForByte(t *testing.T) {
+	sock := serveScriptedEngine(t, scriptedEngine{})
 	in := "release notes 4.12.1\r\n\tnothing personal, 中文 é  "
-	if stdout, stderr, code := runRedact(t, in); code != 0 || stdout != in {
+	if stdout, stderr, code := runRedact(t, in, "--engine", sock); code != 0 || stdout != in {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
 
 // Criterion: idempotent.
 func TestGuardrailRedact_Idempotent(t *testing.T) {
-	once, _, code := runRedact(t, redactSample)
+	sock := serveScriptedEngine(t, scriptedEngine{})
+	once, _, code := runRedact(t, redactSample, "--engine", sock)
 	if code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	if twice, _, code := runRedact(t, once); code != 0 || twice != once {
+	if twice, _, code := runRedact(t, once, "--engine", sock); code != 0 || twice != once {
 		t.Fatalf("second pass: exit %d, %q -> %q", code, once, twice)
 	}
 }
@@ -126,36 +215,49 @@ func TestGuardrailRedact_Idempotent(t *testing.T) {
 // Criterion: a must-block kind (a secret) -> a distinct exit status and no
 // text on stdout. stderr names the type and count, never the value.
 func TestGuardrailRedact_BlockKindRefuses(t *testing.T) {
-	stdout, stderr, code := runRedact(t, redactSample, "--block", "secret")
-	if code != guardrailRedactBlockedExit || stdout != "" {
-		t.Fatalf("exit %d (want %d), stdout %q", code, guardrailRedactBlockedExit, stdout)
+	sock := serveScriptedEngine(t, scriptedEngine{})
+	for _, in := range []string{redactSample, redactWrappedSecret} {
+		stdout, stderr, code := runRedact(t, in, "--engine", sock, "--block", "secret")
+		if code != guardrailRedactBlockedExit || stdout != "" {
+			t.Fatalf("%q: exit %d (want %d), stdout %q", in, code, guardrailRedactBlockedExit, stdout)
+		}
+		if !strings.Contains(stderr, "AWS_ACCESS_KEY_ID") {
+			t.Errorf("stderr does not name the blocked type: %q", stderr)
+		}
+		assertNoSampleValue(t, "stderr", stderr)
 	}
-	if !strings.Contains(stderr, "AWS_ACCESS_KEY_ID") {
-		t.Errorf("stderr does not name the blocked type: %q", stderr)
-	}
-	assertNoSampleValue(t, "stderr", stderr)
 
 	// --json changes nothing about a refusal.
-	if stdout, _, code := runRedact(t, redactSample, "--block", "secret", "--json"); code != guardrailRedactBlockedExit || stdout != "" {
+	if stdout, _, code := runRedact(t, redactSample, "--engine", sock, "--block", "secret", "--json"); code != guardrailRedactBlockedExit || stdout != "" {
 		t.Fatalf("--json: exit %d, stdout %q", code, stdout)
 	}
 	// A kind both stripped and blocked is a usage error, not a refusal.
-	if _, _, code := runRedact(t, redactSample, "--kind", "secret", "--block", "secret"); code != 1 {
+	if _, _, code := runRedact(t, redactSample, "--engine", sock, "--kind", "secret", "--block", "secret"); code != 1 {
 		t.Errorf("--kind secret --block secret: exit %d", code)
 	}
 }
 
-// Criterion: detector down -> non-zero exit, no output.
-func TestGuardrailRedact_EngineDownFailsClosed(t *testing.T) {
-	dead := filepath.Join(t.TempDir(), "none.sock")
-	stdout, stderr, code := runRedact(t, redactSample, "--engine", dead, "--timeout", "500ms")
-	if code == 0 || stdout != "" {
+// There is no default engine: with none named, the command fails before it
+// reads its input, and writes nothing to stdout.
+func TestGuardrailRedact_NoEngineIsAnError(t *testing.T) {
+	stdout, stderr, code := runRedact(t, redactSample)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "--engine") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	if code == guardrailRedactBlockedExit {
-		t.Errorf("an engine failure must not look like a refusal (exit %d)", code)
+}
+
+// Criterion: detector down -> non-zero exit, no output. An engine's error
+// message, which can quote its input, does not reach stderr.
+func TestGuardrailRedact_EngineFailureFailsClosed(t *testing.T) {
+	dead := filepath.Join(t.TempDir(), "none.sock")
+	failing := serveScriptedEngine(t, scriptedEngine{errMsg: `cannot parse "` + redactSampleEmail + `"`})
+	for name, engine := range map[string]string{"engine down": dead, "engine error": failing} {
+		stdout, stderr, code := runRedact(t, redactSample, "--engine", engine, "--timeout", "500ms")
+		if code != 1 || stdout != "" {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", name, code, stdout, stderr)
+		}
+		assertNoSampleValue(t, name+": stderr", stderr)
 	}
-	assertNoSampleValue(t, "stderr", stderr)
 
 	// Text must not leave the machine: a remote engine is refused.
 	if stdout, _, code := runRedact(t, redactSample, "--engine", "192.0.2.10:9090"); code == 0 || stdout != "" {
@@ -166,13 +268,19 @@ func TestGuardrailRedact_EngineDownFailsClosed(t *testing.T) {
 // Criterion: the same engine and rules version as the hook. Redact through
 // an engine on a socket, then run the hook against the same socket on the
 // redacted output: the prompt is not blocked and a tool result holding it is
-// not rewritten. The raw sample is caught by both, so the check can fail.
+// not rewritten. The raw input is caught by the hook, so the check can fail.
+// Inputs include a value written to look like a placeholder.
 func TestGuardrailRedact_HookFindsNothingInTheOutput(t *testing.T) {
-	sock := serveEngineOnSocket(t)
-	redacted, stderr, code := runRedact(t, redactSample, "--engine", sock)
-	if code != 0 {
-		t.Fatalf("redact: exit %d: %s", code, stderr)
-	}
+	sock := serveScriptedEngine(t, scriptedEngine{})
+
+	// The engine the hook will call is the one that judged the redaction.
+	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(grpcinsecure.NewCredentials()))
+	must(t, err)
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	direct, err := guardrail.NewGRPCEngine(conn).Scan(ctx, &pb.GuardrailScanRequest{Units: []*pb.GuardrailTextUnit{{UnitId: "u", Text: "x"}}})
+	must(t, err)
 
 	prompt := func(text string) string {
 		b, err := json.Marshal(map[string]string{"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": text})
@@ -209,22 +317,38 @@ func TestGuardrailRedact_HookFindsNothingInTheOutput(t *testing.T) {
 		return a
 	}
 
-	if a := answer("UserPromptSubmit", prompt(redactSample)); a.Decision != "block" {
-		t.Fatalf("the hook did not catch the raw sample, so this test proves nothing: %+v", a)
-	}
-	if a := answer("PostToolUse", result(redactSample)); len(a.HookSpecificOutput.UpdatedToolOutput) == 0 {
-		t.Fatalf("the hook did not rewrite the raw sample, so this test proves nothing: %+v", a)
-	}
-	if a := answer("UserPromptSubmit", prompt(redacted)); a.Decision != "" {
-		t.Errorf("the hook blocks the redacted text %q: %+v", redacted, a)
-	}
-	if a := answer("PostToolUse", result(redacted)); len(a.HookSpecificOutput.UpdatedToolOutput) != 0 {
-		t.Errorf("the hook rewrites the redacted text %q: %s", redacted, a.HookSpecificOutput.UpdatedToolOutput)
+	for _, in := range []string{redactSample, redactWrappedSecret} {
+		out, stderr, code := runRedact(t, in, "--engine", sock, "--json")
+		if code != 0 {
+			t.Fatalf("redact %q: exit %d: %s", in, code, stderr)
+		}
+		var resp pb.GuardrailRedactResponse
+		must(t, protojson.Unmarshal([]byte(out), &resp))
+		if resp.GetEngineId() != direct.GetEngineId() || resp.GetEngineVersion() != direct.GetEngineVersion() {
+			t.Errorf("redact was judged by %s %s, the hook's engine is %s %s",
+				resp.GetEngineId(), resp.GetEngineVersion(), direct.GetEngineId(), direct.GetEngineVersion())
+		}
+		redacted := resp.GetText()
+		assertNoSampleValue(t, "redacted text", redacted)
+
+		if a := answer("UserPromptSubmit", prompt(in)); a.Decision != "block" {
+			t.Fatalf("the hook did not catch the raw input %q, so this test proves nothing: %+v", in, a)
+		}
+		if a := answer("PostToolUse", result(in)); len(a.HookSpecificOutput.UpdatedToolOutput) == 0 {
+			t.Fatalf("the hook did not rewrite the raw input %q, so this test proves nothing: %+v", in, a)
+		}
+		if a := answer("UserPromptSubmit", prompt(redacted)); a.Decision != "" {
+			t.Errorf("the hook blocks the redacted text %q: %+v", redacted, a)
+		}
+		if a := answer("PostToolUse", result(redacted)); len(a.HookSpecificOutput.UpdatedToolOutput) != 0 {
+			t.Errorf("the hook rewrites the redacted text %q: %s", redacted, a.HookSpecificOutput.UpdatedToolOutput)
+		}
 	}
 }
 
 // `guardrail engine serve` serves GuardrailRedactService beside the engine,
-// on the same socket, and a refusal crosses the wire with its typed detail.
+// on the same socket and over the same engine as Scan. Clean text only: what
+// is checked is the wiring, not what the served engine detects.
 func TestGuardrailEngineServeServesRedact(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix sockets")
@@ -238,17 +362,32 @@ func TestGuardrailEngineServeServesRedact(t *testing.T) {
 	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(grpcinsecure.NewCredentials()))
 	must(t, err)
 	defer func() { _ = conn.Close() }()
-	client := pb.NewGuardrailRedactServiceClient(conn)
 	callCtx, callCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer callCancel()
 
-	resp, err := client.Redact(callCtx, &pb.GuardrailRedactRequest{Text: redactSample}, grpc.WaitForReady(true))
+	const clean = "nothing to find here\n"
+	scan, err := pb.NewGuardrailEngineServiceClient(conn).Scan(callCtx, &pb.GuardrailScanRequest{Units: []*pb.GuardrailTextUnit{{UnitId: "u", Text: clean}}}, grpc.WaitForReady(true))
 	must(t, err)
-	if want := "Contact [EMAIL#1] or [PHONE_US#1].\nkey [AWS_ACCESS_KEY_ID#1]\n"; resp.GetText() != want {
-		t.Errorf("text = %q", resp.GetText())
+	resp, err := pb.NewGuardrailRedactServiceClient(conn).Redact(callCtx, &pb.GuardrailRedactRequest{Text: clean})
+	must(t, err)
+	if resp.GetText() != clean || resp.GetEngineId() != scan.GetEngineId() || resp.GetEngineVersion() != scan.GetEngineVersion() {
+		t.Errorf("redact %v, scan engine %s %s", resp, scan.GetEngineId(), scan.GetEngineVersion())
 	}
+}
 
-	_, err = client.Redact(callCtx, &pb.GuardrailRedactRequest{Text: redactSample, BlockKinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_SECRET}})
+// A refusal crosses the wire with its typed detail, and no value.
+func TestGuardrailRedactService_BlockedDetailOverGRPC(t *testing.T) {
+	sock := serveOnSocket(t, func(s *grpc.Server) {
+		pb.RegisterGuardrailRedactServiceServer(s, guardrail.NewRedactServer(scriptedEngine{}))
+	})
+	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(grpcinsecure.NewCredentials()))
+	must(t, err)
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = pb.NewGuardrailRedactServiceClient(conn).Redact(ctx, &pb.GuardrailRedactRequest{
+		Text: redactSample, BlockKinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_SECRET},
+	}, grpc.WaitForReady(true))
 	if status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("err = %v", err)
 	}

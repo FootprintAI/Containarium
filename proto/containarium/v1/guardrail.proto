@@ -187,18 +187,19 @@ message GuardrailRedactCount {
 message GuardrailRedactResponse {
   // The input with every finding of a redact kind replaced by a one-way
   // placeholder [TYPE#n]: n is numbered per type within the call, one number
-  // per distinct value, starting after the highest [TYPE#n] already in the
-  // input. Identical to the input, byte for byte, when nothing was found.
+  // per distinct value, the smallest numbers no [TYPE#n] of that type in the
+  // input already uses. Text shaped like a placeholder is not exempt: every
+  // finding is acted on wherever it lies. Identical to the input, byte for
+  // byte, when nothing was found.
   string text = 1;
-  // Findings replaced in this call, sorted by kind then type. A finding that
-  // lies inside an existing placeholder is neither replaced nor counted.
+  // Findings replaced in this call, sorted by kind then type.
   repeated GuardrailRedactCount redacted = 2;
-  // The engine and its exact configuration (for the reference engine, a
-  // digest of its rule table), as GuardrailScanResponse reports them.
+  // The engine and its exact configuration, as GuardrailScanResponse reports
+  // them. Never empty: an engine answer without both is an error.
   string engine_id = 3;
   string engine_version = 4;
   // The kinds the engine was asked for: redact plus block kinds, sorted
-  // ascending.
+  // ascending. A finding the engine reports of any other kind is ignored.
   repeated GuardrailKind kinds_scanned = 5;
 }
 
@@ -211,10 +212,12 @@ message GuardrailRedactBlocked {
 // GuardrailRedactService is implemented by Containarium, not by an engine:
 // `containarium guardrail engine serve` serves it beside
 // GuardrailEngineService on the same unix socket, and `containarium
-// guardrail redact` runs the same code in-process. It fails closed: an
-// engine error, a coverage gap, or a finding left after redaction is an
-// error with no text, never the input returned unchanged. No REST mapping:
-// raw text does not go to the daemon.
+// guardrail redact` runs the same code in-process against the engine named
+// by --engine; there is no default engine. It fails closed: no engine, an
+// engine error (reported by its code only), an answer that does not name its
+// engine, a coverage gap, a malformed finding, or a finding left after
+// redaction is an error with no text, never the input returned unchanged. No
+// REST mapping: raw text does not go to the daemon.
 service GuardrailRedactService {
   rpc Redact(GuardrailRedactRequest) returns (GuardrailRedactResponse);
 }
