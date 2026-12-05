@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -116,6 +117,29 @@ var table = map[incus.Role][]listener{
 	incus.RoleGuacamole: {
 		{ports: "8080", from: []source{{kind: fromHost}, {kind: fromCore, role: incus.RoleCaddy}}},
 	},
+}
+
+// TenantPorts is the tcp ports of a core role that the table opens to the
+// whole tenant bridge. The eBPF network-policy enforcer admits exactly these on
+// a platform-tagged core address (#2082), so the two layers cannot disagree.
+// Nil for a role that opens nothing, including one the table does not know.
+func TenantPorts(role incus.Role) []uint16 {
+	var out []uint16
+	for _, l := range table[role] {
+		for _, src := range l.from {
+			if src.kind != fromBridge {
+				continue
+			}
+			for _, p := range strings.Split(l.ports, ",") {
+				n, err := strconv.ParseUint(p, 10, 16)
+				if err != nil {
+					continue // the table is static; TestTenantPorts pins the result
+				}
+				out = append(out, uint16(n))
+			}
+		}
+	}
+	return out
 }
 
 // Compute renders the table for one host. It validates every address

@@ -173,6 +173,28 @@ struct {
     __uint(max_entries, 4096);
 } ip_tenant SEC(".maps");
 
+// Core services (postgres, caddy, ...) are tagged in ip_tenant with this
+// reserved id (#2082), which no tenant is ever given, so a box reaching one is
+// a cross-tenant deny unless the destination port is listed in core_ports.
+// Mirrored by netbpf.PlatformTenantID.
+#define PLATFORM_TENANT_ID 0xFFFFFFFFu
+
+struct core_port_key {
+    __u32 addr;          // core service IPv4 (network byte order)
+    __u16 port;          // destination port, host byte order
+    __u8  proto;         // IP protocol number
+    __u8  pad;           // 0
+};
+
+// The ports of platform-tagged addresses that every box may reach. The loader
+// fills it from the core guard table before it tags the address.
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __type(key, struct core_port_key);
+    __type(value, __u8);
+    __uint(max_entries, 256);
+} core_ports SEC(".maps");
+
 // Stats counters the validator reads (like Phase 0). 0=seen, 1=would_deny,
 // 2=inbound_reseed (#2618: a TCP inbound-flow entry re-created from a validated
 // MID-STREAM segment, i.e. after an LRU eviction or an idle expiry healed itself;
@@ -942,7 +964,17 @@ int netpolicy_ingress(struct __sk_buff *skb) {
         allowed = 1;
     } else {
         __u32 *dst_tenant = bpf_map_lookup_elem(&ip_tenant, &daddr);
-        if (dst_tenant) {
+        if (dst_tenant && *dst_tenant == PLATFORM_TENANT_ID) {
+            // A core service (#2082): only its listed ports, whatever the box's
+            // egress allow-list says. A packet whose port cannot be read
+            // (options, a fragment) is not listed, so it fails closed.
+            struct core_port_key ck = {};
+            ck.addr = daddr;
+            ck.port = dport;
+            ck.proto = ip->protocol;
+            if (l4.ok && bpf_map_lookup_elem(&core_ports, &ck))
+                allowed = 1;
+        } else if (dst_tenant) {
             // Intra-backend: destination is another managed container. Allowed
             // only if it's the same tenant and intra-tenant traffic is permitted.
             if (*dst_tenant == cfg->tenant_id && cfg->allow_intra)

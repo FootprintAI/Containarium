@@ -309,14 +309,14 @@ None. Go only, no new deployable, no Docker change, config via env.
 
 ## Follow-ups (separate issues, not in this design's critical path)
 
-1. **eBPF enforcer, layer two.** Give core-role containers a reserved
-   platform tenant id in `gather()` so tenant → core is a cross-tenant drop
-   on armed hosts too — *after* adding a per-port allow map, because today
-   an `ip_tenant` hit never consults any allow-list and this would sever
-   tenant → caddy:443 and tenant → otel. Also replace
-   `TestGather_ExcludesControlPlaneFromTenantTagging`'s fake
-   `core-postgres-container` name with the real one so the test stops
-   asserting something the code doesn't do.
+1. **eBPF enforcer, layer two.** Implemented (#2082): core services other than
+   the control plane are tagged in `ip_tenant` with a reserved platform tenant
+   id, and a box reaches them only on the ports in the `core_ports` map, which
+   is filled from the same table (`coreguard.TenantPorts`). This holds on hosts
+   where the enforcer is armed and in front of the box's own egress allow-list:
+   a listed port is reachable even under a policy whose allow-list omits the
+   core address. Core services' own veths are not policed. An older BPF object
+   without the map leaves them untagged.
 2. **Application-layer companion, immediately:** Grafana
    `auth.anonymous.enabled=false`. Cheap, independent, and worth doing
    before the guard lands. (Caddy's admin API on `:2019` can *not* simply be
