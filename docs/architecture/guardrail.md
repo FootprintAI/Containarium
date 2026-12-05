@@ -81,6 +81,10 @@ raw ─► scan ─► redact ─► re-scan (gate) ─► attest ──► ship
   measured against.
 - `GuardrailAttestation` — the signed record. The signature covers the
   message's deterministic proto encoding with the signature field cleared.
+- `GuardrailRedactService.Redact(text, redact_kinds, block_kinds) → text,
+  counts, engine_id, engine_version, kinds_scanned` — implemented by
+  **Containarium**, once, on top of whichever engine's `Scan` is configured
+  (see *Text redaction*). An engine implements only `Scan`. No REST mapping.
 
 Offsets are code points by contract so an engine written on a runtime with
 a different string model (UTF-16 units, bytes) converts at its adapter and
@@ -94,6 +98,7 @@ containarium guardrail scan   ./export --engine host:port [--kind pii,secret] [-
 containarium guardrail apply  ./export --out ./export-clean --engine host:port --sign-key ./tenant.key [--policy policy.json]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --public-key ./tenant.pub [--require-kind pii,secret]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --trust-bundle ./bundle.json [--require-kind pii,secret]
+containarium guardrail redact [file] [--engine <local>] [--kind pii,secret] [--block secret] [--json]
 ```
 
 `apply` writes the vault, the redaction key and the attestation **beside**
@@ -160,6 +165,53 @@ gaps, errors and version a test sets. A test in `internal/guardrail` fails
 if a detector comes back: a `GuardrailFinding` built outside those two, an
 engine `Scan` method elsewhere, or a regular expression in a guardrail
 package that is not on its short list of structural ones.
+
+The same socket also serves `GuardrailRedactService` over the engine it serves
+for Scan (*Text redaction*).
+
+## Text redaction
+
+`containarium guardrail redact` (#3948) is the text-in, text-out primitive
+for a caller that assembles text itself, for example an orchestrator
+building a prompt from third-party text. `apply` takes a directory and the
+hook takes agent events. The `UserPromptSubmit` hook can only block a
+prompt. `redact` returns the text with every finding replaced, so a caller
+can strip the text and continue.
+
+- **One redactor.** `guardrail.RedactText` is the only implementation. The
+  CLI runs it in-process, against `--engine` (a unix socket or loopback
+  address, the same rule as the hook). `guardrail
+  engine serve` serves it as `GuardrailRedactService.Redact` on the
+  engine's socket. An engine implements only `Scan`, so a second engine
+  never brings its own redaction rules. The same engine also gives the same
+  detector and rules version as the hook. A test redacts through an engine
+  socket and runs the hook on the output against the same socket: the hook
+  finds nothing to block or rewrite.
+- **Placeholders are one-way.** This is a third marker form, used only
+  here: `[PHONE_US#1]`, the engine's type name (folded to `[A-Z0-9_]`) and a
+  number. A number is per type within one call, one per distinct value, and
+  counts on from the highest `[TYPE#n]` of that type already in the text.
+  Nothing maps a number back to its value: there is no key and no vault,
+  unlike the `[[TYPE:hmac]]` markers of `apply` and the hook. A finding
+  that lies wholly inside an existing placeholder of either form is ignored,
+  so redacting redacted text changes nothing. Text with no findings comes
+  back byte for byte.
+- **Kind policy is the caller's.** `redact_kinds` (`--kind`, default PII
+  and SECRET) are replaced. `block_kinds` (`--block`) refuse the whole text.
+  The RPC answers `PERMISSION_DENIED` with a `GuardrailRedactBlocked` detail
+  holding the counts. The CLI exits 3 and writes nothing to stdout. Counts
+  are typed `{GuardrailKind kind, string type, int64 count}`. The kind is
+  the enum a caller decides by, and the type is the engine's own name,
+  reported and never branched on.
+- **Fails closed.** No text is returned, and the CLI exits 1, when any of
+  these happens: there is no engine, the engine returns an error, the
+  engine reports a coverage gap, a finding is outside the text, or the
+  engine still finds something when the redacted text is scanned again.
+  The input is never passed through unchanged. No result, error or log
+  line holds a flagged value. Errors name kinds, types and counts only.
+
+The redacted text goes to whoever called. `redact` writes no state, and
+because there is no restore map it cannot restore anything.
 
 ## Coding-agent hooks
 
@@ -339,7 +391,7 @@ who owns the machine.
 | In this repository | Behind the contract (separate deliverable) |
 | --- | --- |
 | the proto contract | a real detection engine: rules packs, NER models, checksum-verified identifiers, per-language recognizers |
-| the CLI: scan / apply / verify / keygen / hook | the engine's own vault semantics if it keeps one (this flow's vault is a local JSON file) |
+| the CLI: scan / apply / verify / keygen / hook / redact | the engine's own vault semantics if it keeps one (this flow's vault is a local JSON file) |
 | redaction, token-aware gate, attestation, verification | distribution and licensing of the engine |
 | a mock engine for contract checks, and a scripted one for tests | curated recipes/skills that run the flow unattended |
 

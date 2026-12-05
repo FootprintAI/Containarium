@@ -811,6 +811,270 @@ func (x *GuardrailScanResponse) GetEngineVersion() string {
 	return ""
 }
 
+// GuardrailRedactRequest is one piece of text and the caller's kind policy.
+type GuardrailRedactRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// UTF-8. Invalid UTF-8 is INVALID_ARGUMENT.
+	Text string `protobuf:"bytes,1,opt,name=text,proto3" json:"text,omitempty"`
+	// Kinds whose findings are replaced by a placeholder. Empty means PII and
+	// SECRET, minus any kind listed in block_kinds.
+	RedactKinds []GuardrailKind `protobuf:"varint,2,rep,packed,name=redact_kinds,json=redactKinds,proto3,enum=containarium.v1.GuardrailKind" json:"redact_kinds,omitempty"`
+	// Kinds whose findings refuse the whole text: the call fails with
+	// PERMISSION_DENIED, a GuardrailRedactBlocked detail, and no text. A kind
+	// may not be in both lists.
+	BlockKinds    []GuardrailKind `protobuf:"varint,3,rep,packed,name=block_kinds,json=blockKinds,proto3,enum=containarium.v1.GuardrailKind" json:"block_kinds,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GuardrailRedactRequest) Reset() {
+	*x = GuardrailRedactRequest{}
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GuardrailRedactRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GuardrailRedactRequest) ProtoMessage() {}
+
+func (x *GuardrailRedactRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GuardrailRedactRequest.ProtoReflect.Descriptor instead.
+func (*GuardrailRedactRequest) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *GuardrailRedactRequest) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *GuardrailRedactRequest) GetRedactKinds() []GuardrailKind {
+	if x != nil {
+		return x.RedactKinds
+	}
+	return nil
+}
+
+func (x *GuardrailRedactRequest) GetBlockKinds() []GuardrailKind {
+	if x != nil {
+		return x.BlockKinds
+	}
+	return nil
+}
+
+// GuardrailRedactCount is findings per (kind, type). The kind is the enum a
+// caller decides by; the type is the engine's own free-text name within it
+// (e.g. "PHONE_US"), reported and never branched on.
+type GuardrailRedactCount struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kind          GuardrailKind          `protobuf:"varint,1,opt,name=kind,proto3,enum=containarium.v1.GuardrailKind" json:"kind,omitempty"`
+	Type          string                 `protobuf:"bytes,2,opt,name=type,proto3" json:"type,omitempty"`
+	Count         int64                  `protobuf:"varint,3,opt,name=count,proto3" json:"count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GuardrailRedactCount) Reset() {
+	*x = GuardrailRedactCount{}
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GuardrailRedactCount) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GuardrailRedactCount) ProtoMessage() {}
+
+func (x *GuardrailRedactCount) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GuardrailRedactCount.ProtoReflect.Descriptor instead.
+func (*GuardrailRedactCount) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *GuardrailRedactCount) GetKind() GuardrailKind {
+	if x != nil {
+		return x.Kind
+	}
+	return GuardrailKind_GUARDRAIL_KIND_UNSPECIFIED
+}
+
+func (x *GuardrailRedactCount) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *GuardrailRedactCount) GetCount() int64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+// GuardrailRedactResponse never carries an original value: only the
+// redacted text, counts, and what judged it.
+type GuardrailRedactResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The input with every finding of a redact kind replaced by a one-way
+	// placeholder [TYPE#n]: n is numbered per type within the call, one number
+	// per distinct value, starting after the highest [TYPE#n] already in the
+	// input. Identical to the input, byte for byte, when nothing was found.
+	Text string `protobuf:"bytes,1,opt,name=text,proto3" json:"text,omitempty"`
+	// Findings replaced in this call, sorted by kind then type. A finding that
+	// lies inside an existing placeholder is neither replaced nor counted.
+	Redacted []*GuardrailRedactCount `protobuf:"bytes,2,rep,name=redacted,proto3" json:"redacted,omitempty"`
+	// The engine and its exact configuration (for the reference engine, a
+	// digest of its rule table), as GuardrailScanResponse reports them.
+	EngineId      string `protobuf:"bytes,3,opt,name=engine_id,json=engineId,proto3" json:"engine_id,omitempty"`
+	EngineVersion string `protobuf:"bytes,4,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
+	// The kinds the engine was asked for: redact plus block kinds, sorted
+	// ascending.
+	KindsScanned  []GuardrailKind `protobuf:"varint,5,rep,packed,name=kinds_scanned,json=kindsScanned,proto3,enum=containarium.v1.GuardrailKind" json:"kinds_scanned,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GuardrailRedactResponse) Reset() {
+	*x = GuardrailRedactResponse{}
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GuardrailRedactResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GuardrailRedactResponse) ProtoMessage() {}
+
+func (x *GuardrailRedactResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GuardrailRedactResponse.ProtoReflect.Descriptor instead.
+func (*GuardrailRedactResponse) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *GuardrailRedactResponse) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *GuardrailRedactResponse) GetRedacted() []*GuardrailRedactCount {
+	if x != nil {
+		return x.Redacted
+	}
+	return nil
+}
+
+func (x *GuardrailRedactResponse) GetEngineId() string {
+	if x != nil {
+		return x.EngineId
+	}
+	return ""
+}
+
+func (x *GuardrailRedactResponse) GetEngineVersion() string {
+	if x != nil {
+		return x.EngineVersion
+	}
+	return ""
+}
+
+func (x *GuardrailRedactResponse) GetKindsScanned() []GuardrailKind {
+	if x != nil {
+		return x.KindsScanned
+	}
+	return nil
+}
+
+// GuardrailRedactBlocked is the status detail of a refused Redact: the
+// counts of block-kind findings. Never the values, never the text.
+type GuardrailRedactBlocked struct {
+	state         protoimpl.MessageState  `protogen:"open.v1"`
+	Blocked       []*GuardrailRedactCount `protobuf:"bytes,1,rep,name=blocked,proto3" json:"blocked,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GuardrailRedactBlocked) Reset() {
+	*x = GuardrailRedactBlocked{}
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GuardrailRedactBlocked) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GuardrailRedactBlocked) ProtoMessage() {}
+
+func (x *GuardrailRedactBlocked) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GuardrailRedactBlocked.ProtoReflect.Descriptor instead.
+func (*GuardrailRedactBlocked) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *GuardrailRedactBlocked) GetBlocked() []*GuardrailRedactCount {
+	if x != nil {
+		return x.Blocked
+	}
+	return nil
+}
+
 // GuardrailRule is one line of policy: what to do with findings of a kind,
 // and how many may remain after redaction before the gate fails.
 type GuardrailRule struct {
@@ -827,7 +1091,7 @@ type GuardrailRule struct {
 
 func (x *GuardrailRule) Reset() {
 	*x = GuardrailRule{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[5]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -839,7 +1103,7 @@ func (x *GuardrailRule) String() string {
 func (*GuardrailRule) ProtoMessage() {}
 
 func (x *GuardrailRule) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[5]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -852,7 +1116,7 @@ func (x *GuardrailRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardrailRule.ProtoReflect.Descriptor instead.
 func (*GuardrailRule) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{5}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *GuardrailRule) GetKind() GuardrailKind {
@@ -888,7 +1152,7 @@ type GuardrailPolicy struct {
 
 func (x *GuardrailPolicy) Reset() {
 	*x = GuardrailPolicy{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[6]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -900,7 +1164,7 @@ func (x *GuardrailPolicy) String() string {
 func (*GuardrailPolicy) ProtoMessage() {}
 
 func (x *GuardrailPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[6]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -913,7 +1177,7 @@ func (x *GuardrailPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardrailPolicy.ProtoReflect.Descriptor instead.
 func (*GuardrailPolicy) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{6}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GuardrailPolicy) GetRules() []*GuardrailRule {
@@ -935,7 +1199,7 @@ type GuardrailKindCount struct {
 
 func (x *GuardrailKindCount) Reset() {
 	*x = GuardrailKindCount{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[7]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -947,7 +1211,7 @@ func (x *GuardrailKindCount) String() string {
 func (*GuardrailKindCount) ProtoMessage() {}
 
 func (x *GuardrailKindCount) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[7]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -960,7 +1224,7 @@ func (x *GuardrailKindCount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardrailKindCount.ProtoReflect.Descriptor instead.
 func (*GuardrailKindCount) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{7}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *GuardrailKindCount) GetKind() GuardrailKind {
@@ -1021,7 +1285,7 @@ type GuardrailAttestation struct {
 
 func (x *GuardrailAttestation) Reset() {
 	*x = GuardrailAttestation{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[8]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1033,7 +1297,7 @@ func (x *GuardrailAttestation) String() string {
 func (*GuardrailAttestation) ProtoMessage() {}
 
 func (x *GuardrailAttestation) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[8]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1046,7 +1310,7 @@ func (x *GuardrailAttestation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardrailAttestation.ProtoReflect.Descriptor instead.
 func (*GuardrailAttestation) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{8}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *GuardrailAttestation) GetSubjectSha256() string {
@@ -1150,7 +1414,7 @@ type GuardrailTrustedSigner struct {
 
 func (x *GuardrailTrustedSigner) Reset() {
 	*x = GuardrailTrustedSigner{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[9]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1162,7 +1426,7 @@ func (x *GuardrailTrustedSigner) String() string {
 func (*GuardrailTrustedSigner) ProtoMessage() {}
 
 func (x *GuardrailTrustedSigner) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[9]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1175,7 +1439,7 @@ func (x *GuardrailTrustedSigner) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardrailTrustedSigner.ProtoReflect.Descriptor instead.
 func (*GuardrailTrustedSigner) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{9}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *GuardrailTrustedSigner) GetKeyId() string {
@@ -1220,7 +1484,7 @@ type GuardrailRevokedKey struct {
 
 func (x *GuardrailRevokedKey) Reset() {
 	*x = GuardrailRevokedKey{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[10]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1232,7 +1496,7 @@ func (x *GuardrailRevokedKey) String() string {
 func (*GuardrailRevokedKey) ProtoMessage() {}
 
 func (x *GuardrailRevokedKey) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[10]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1245,7 +1509,7 @@ func (x *GuardrailRevokedKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardrailRevokedKey.ProtoReflect.Descriptor instead.
 func (*GuardrailRevokedKey) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{10}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *GuardrailRevokedKey) GetKeyId() string {
@@ -1283,7 +1547,7 @@ type GuardrailTrustBundle struct {
 
 func (x *GuardrailTrustBundle) Reset() {
 	*x = GuardrailTrustBundle{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[11]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1295,7 +1559,7 @@ func (x *GuardrailTrustBundle) String() string {
 func (*GuardrailTrustBundle) ProtoMessage() {}
 
 func (x *GuardrailTrustBundle) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[11]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1308,7 +1572,7 @@ func (x *GuardrailTrustBundle) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardrailTrustBundle.ProtoReflect.Descriptor instead.
 func (*GuardrailTrustBundle) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{11}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GuardrailTrustBundle) GetSigners() []*GuardrailTrustedSigner {
@@ -1346,7 +1610,7 @@ type ServerGuardrailPolicy struct {
 
 func (x *ServerGuardrailPolicy) Reset() {
 	*x = ServerGuardrailPolicy{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[12]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1358,7 +1622,7 @@ func (x *ServerGuardrailPolicy) String() string {
 func (*ServerGuardrailPolicy) ProtoMessage() {}
 
 func (x *ServerGuardrailPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[12]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1371,7 +1635,7 @@ func (x *ServerGuardrailPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerGuardrailPolicy.ProtoReflect.Descriptor instead.
 func (*ServerGuardrailPolicy) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{12}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ServerGuardrailPolicy) GetPolicy() *GuardrailPolicy {
@@ -1424,7 +1688,7 @@ type GetGuardrailPolicyRequest struct {
 
 func (x *GetGuardrailPolicyRequest) Reset() {
 	*x = GetGuardrailPolicyRequest{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[13]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1436,7 +1700,7 @@ func (x *GetGuardrailPolicyRequest) String() string {
 func (*GetGuardrailPolicyRequest) ProtoMessage() {}
 
 func (x *GetGuardrailPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[13]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1449,7 +1713,7 @@ func (x *GetGuardrailPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGuardrailPolicyRequest.ProtoReflect.Descriptor instead.
 func (*GetGuardrailPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{13}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{17}
 }
 
 type GetGuardrailPolicyResponse struct {
@@ -1468,7 +1732,7 @@ type GetGuardrailPolicyResponse struct {
 
 func (x *GetGuardrailPolicyResponse) Reset() {
 	*x = GetGuardrailPolicyResponse{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[14]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1480,7 +1744,7 @@ func (x *GetGuardrailPolicyResponse) String() string {
 func (*GetGuardrailPolicyResponse) ProtoMessage() {}
 
 func (x *GetGuardrailPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[14]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1493,7 +1757,7 @@ func (x *GetGuardrailPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGuardrailPolicyResponse.ProtoReflect.Descriptor instead.
 func (*GetGuardrailPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{14}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GetGuardrailPolicyResponse) GetConfigured() bool {
@@ -1535,7 +1799,7 @@ type SetGuardrailPolicyRequest struct {
 
 func (x *SetGuardrailPolicyRequest) Reset() {
 	*x = SetGuardrailPolicyRequest{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[15]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1547,7 +1811,7 @@ func (x *SetGuardrailPolicyRequest) String() string {
 func (*SetGuardrailPolicyRequest) ProtoMessage() {}
 
 func (x *SetGuardrailPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[15]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1560,7 +1824,7 @@ func (x *SetGuardrailPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGuardrailPolicyRequest.ProtoReflect.Descriptor instead.
 func (*SetGuardrailPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{15}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *SetGuardrailPolicyRequest) GetPolicy() *GuardrailPolicy {
@@ -1602,7 +1866,7 @@ type SetGuardrailPolicyResponse struct {
 
 func (x *SetGuardrailPolicyResponse) Reset() {
 	*x = SetGuardrailPolicyResponse{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[16]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1614,7 +1878,7 @@ func (x *SetGuardrailPolicyResponse) String() string {
 func (*SetGuardrailPolicyResponse) ProtoMessage() {}
 
 func (x *SetGuardrailPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[16]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1627,7 +1891,7 @@ func (x *SetGuardrailPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGuardrailPolicyResponse.ProtoReflect.Descriptor instead.
 func (*SetGuardrailPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{16}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *SetGuardrailPolicyResponse) GetPolicy() *ServerGuardrailPolicy {
@@ -1652,7 +1916,7 @@ type GetGuardrailStatusRequest struct {
 
 func (x *GetGuardrailStatusRequest) Reset() {
 	*x = GetGuardrailStatusRequest{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[17]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1664,7 +1928,7 @@ func (x *GetGuardrailStatusRequest) String() string {
 func (*GetGuardrailStatusRequest) ProtoMessage() {}
 
 func (x *GetGuardrailStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[17]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1677,7 +1941,7 @@ func (x *GetGuardrailStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGuardrailStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetGuardrailStatusRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{17}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{21}
 }
 
 type GetGuardrailStatusResponse struct {
@@ -1708,7 +1972,7 @@ type GetGuardrailStatusResponse struct {
 
 func (x *GetGuardrailStatusResponse) Reset() {
 	*x = GetGuardrailStatusResponse{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[18]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1720,7 +1984,7 @@ func (x *GetGuardrailStatusResponse) String() string {
 func (*GetGuardrailStatusResponse) ProtoMessage() {}
 
 func (x *GetGuardrailStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[18]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1733,7 +1997,7 @@ func (x *GetGuardrailStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGuardrailStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetGuardrailStatusResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{18}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GetGuardrailStatusResponse) GetResponsePolicy() GuardrailEffectivePolicy {
@@ -1808,7 +2072,7 @@ type GuardrailBaselineSetting struct {
 
 func (x *GuardrailBaselineSetting) Reset() {
 	*x = GuardrailBaselineSetting{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[19]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1820,7 +2084,7 @@ func (x *GuardrailBaselineSetting) String() string {
 func (*GuardrailBaselineSetting) ProtoMessage() {}
 
 func (x *GuardrailBaselineSetting) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[19]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1833,7 +2097,7 @@ func (x *GuardrailBaselineSetting) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardrailBaselineSetting.ProtoReflect.Descriptor instead.
 func (*GuardrailBaselineSetting) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{19}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GuardrailBaselineSetting) GetMode() GuardrailBaselineMode {
@@ -1874,7 +2138,7 @@ type SetGuardrailBaselineModeRequest struct {
 
 func (x *SetGuardrailBaselineModeRequest) Reset() {
 	*x = SetGuardrailBaselineModeRequest{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[20]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1886,7 +2150,7 @@ func (x *SetGuardrailBaselineModeRequest) String() string {
 func (*SetGuardrailBaselineModeRequest) ProtoMessage() {}
 
 func (x *SetGuardrailBaselineModeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[20]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1899,7 +2163,7 @@ func (x *SetGuardrailBaselineModeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGuardrailBaselineModeRequest.ProtoReflect.Descriptor instead.
 func (*SetGuardrailBaselineModeRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{20}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *SetGuardrailBaselineModeRequest) GetMode() GuardrailBaselineMode {
@@ -1919,7 +2183,7 @@ type SetGuardrailBaselineModeResponse struct {
 
 func (x *SetGuardrailBaselineModeResponse) Reset() {
 	*x = SetGuardrailBaselineModeResponse{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[21]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1931,7 +2195,7 @@ func (x *SetGuardrailBaselineModeResponse) String() string {
 func (*SetGuardrailBaselineModeResponse) ProtoMessage() {}
 
 func (x *SetGuardrailBaselineModeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[21]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1944,7 +2208,7 @@ func (x *SetGuardrailBaselineModeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGuardrailBaselineModeResponse.ProtoReflect.Descriptor instead.
 func (*SetGuardrailBaselineModeResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{21}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *SetGuardrailBaselineModeResponse) GetBaseline() *GuardrailBaselineSetting {
@@ -1983,7 +2247,7 @@ type GuardrailHookBoxCoverage struct {
 
 func (x *GuardrailHookBoxCoverage) Reset() {
 	*x = GuardrailHookBoxCoverage{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[22]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1995,7 +2259,7 @@ func (x *GuardrailHookBoxCoverage) String() string {
 func (*GuardrailHookBoxCoverage) ProtoMessage() {}
 
 func (x *GuardrailHookBoxCoverage) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[22]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2008,7 +2272,7 @@ func (x *GuardrailHookBoxCoverage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardrailHookBoxCoverage.ProtoReflect.Descriptor instead.
 func (*GuardrailHookBoxCoverage) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{22}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *GuardrailHookBoxCoverage) GetUsername() string {
@@ -2077,7 +2341,7 @@ type SetGuardrailHookRequest struct {
 
 func (x *SetGuardrailHookRequest) Reset() {
 	*x = SetGuardrailHookRequest{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[23]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2089,7 +2353,7 @@ func (x *SetGuardrailHookRequest) String() string {
 func (*SetGuardrailHookRequest) ProtoMessage() {}
 
 func (x *SetGuardrailHookRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[23]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2102,7 +2366,7 @@ func (x *SetGuardrailHookRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGuardrailHookRequest.ProtoReflect.Descriptor instead.
 func (*SetGuardrailHookRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{23}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *SetGuardrailHookRequest) GetUsername() string {
@@ -2128,7 +2392,7 @@ type SetGuardrailHookResponse struct {
 
 func (x *SetGuardrailHookResponse) Reset() {
 	*x = SetGuardrailHookResponse{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[24]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2140,7 +2404,7 @@ func (x *SetGuardrailHookResponse) String() string {
 func (*SetGuardrailHookResponse) ProtoMessage() {}
 
 func (x *SetGuardrailHookResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[24]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2153,7 +2417,7 @@ func (x *SetGuardrailHookResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGuardrailHookResponse.ProtoReflect.Descriptor instead.
 func (*SetGuardrailHookResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{24}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *SetGuardrailHookResponse) GetBox() *GuardrailHookBoxCoverage {
@@ -2172,7 +2436,7 @@ type GetGuardrailHookCoverageRequest struct {
 
 func (x *GetGuardrailHookCoverageRequest) Reset() {
 	*x = GetGuardrailHookCoverageRequest{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[25]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2184,7 +2448,7 @@ func (x *GetGuardrailHookCoverageRequest) String() string {
 func (*GetGuardrailHookCoverageRequest) ProtoMessage() {}
 
 func (x *GetGuardrailHookCoverageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[25]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2197,7 +2461,7 @@ func (x *GetGuardrailHookCoverageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGuardrailHookCoverageRequest.ProtoReflect.Descriptor instead.
 func (*GetGuardrailHookCoverageRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{25}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *GetGuardrailHookCoverageRequest) GetUsername() string {
@@ -2216,7 +2480,7 @@ type GetGuardrailHookCoverageResponse struct {
 
 func (x *GetGuardrailHookCoverageResponse) Reset() {
 	*x = GetGuardrailHookCoverageResponse{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[26]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2228,7 +2492,7 @@ func (x *GetGuardrailHookCoverageResponse) String() string {
 func (*GetGuardrailHookCoverageResponse) ProtoMessage() {}
 
 func (x *GetGuardrailHookCoverageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[26]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2241,7 +2505,7 @@ func (x *GetGuardrailHookCoverageResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGuardrailHookCoverageResponse.ProtoReflect.Descriptor instead.
 func (*GetGuardrailHookCoverageResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{26}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetGuardrailHookCoverageResponse) GetBox() *GuardrailHookBoxCoverage {
@@ -2259,7 +2523,7 @@ type ListGuardrailHookCoverageRequest struct {
 
 func (x *ListGuardrailHookCoverageRequest) Reset() {
 	*x = ListGuardrailHookCoverageRequest{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[27]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2271,7 +2535,7 @@ func (x *ListGuardrailHookCoverageRequest) String() string {
 func (*ListGuardrailHookCoverageRequest) ProtoMessage() {}
 
 func (x *ListGuardrailHookCoverageRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[27]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2284,7 +2548,7 @@ func (x *ListGuardrailHookCoverageRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGuardrailHookCoverageRequest.ProtoReflect.Descriptor instead.
 func (*ListGuardrailHookCoverageRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{27}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{31}
 }
 
 type ListGuardrailHookCoverageResponse struct {
@@ -2297,7 +2561,7 @@ type ListGuardrailHookCoverageResponse struct {
 
 func (x *ListGuardrailHookCoverageResponse) Reset() {
 	*x = ListGuardrailHookCoverageResponse{}
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[28]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2309,7 +2573,7 @@ func (x *ListGuardrailHookCoverageResponse) String() string {
 func (*ListGuardrailHookCoverageResponse) ProtoMessage() {}
 
 func (x *ListGuardrailHookCoverageResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_guardrail_proto_msgTypes[28]
+	mi := &file_containarium_v1_guardrail_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2322,7 +2586,7 @@ func (x *ListGuardrailHookCoverageResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use ListGuardrailHookCoverageResponse.ProtoReflect.Descriptor instead.
 func (*ListGuardrailHookCoverageResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{28}
+	return file_containarium_v1_guardrail_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ListGuardrailHookCoverageResponse) GetBoxes() []*GuardrailHookBoxCoverage {
@@ -2359,7 +2623,24 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\bfindings\x18\x01 \x03(\v2!.containarium.v1.GuardrailFindingR\bfindings\x125\n" +
 	"\x04gaps\x18\x02 \x03(\v2!.containarium.v1.GuardrailScanGapR\x04gaps\x12\x1b\n" +
 	"\tengine_id\x18\x03 \x01(\tR\bengineId\x12%\n" +
-	"\x0eengine_version\x18\x04 \x01(\tR\rengineVersion\"\xa0\x01\n" +
+	"\x0eengine_version\x18\x04 \x01(\tR\rengineVersion\"\xb0\x01\n" +
+	"\x16GuardrailRedactRequest\x12\x12\n" +
+	"\x04text\x18\x01 \x01(\tR\x04text\x12A\n" +
+	"\fredact_kinds\x18\x02 \x03(\x0e2\x1e.containarium.v1.GuardrailKindR\vredactKinds\x12?\n" +
+	"\vblock_kinds\x18\x03 \x03(\x0e2\x1e.containarium.v1.GuardrailKindR\n" +
+	"blockKinds\"t\n" +
+	"\x14GuardrailRedactCount\x122\n" +
+	"\x04kind\x18\x01 \x01(\x0e2\x1e.containarium.v1.GuardrailKindR\x04kind\x12\x12\n" +
+	"\x04type\x18\x02 \x01(\tR\x04type\x12\x14\n" +
+	"\x05count\x18\x03 \x01(\x03R\x05count\"\xf9\x01\n" +
+	"\x17GuardrailRedactResponse\x12\x12\n" +
+	"\x04text\x18\x01 \x01(\tR\x04text\x12A\n" +
+	"\bredacted\x18\x02 \x03(\v2%.containarium.v1.GuardrailRedactCountR\bredacted\x12\x1b\n" +
+	"\tengine_id\x18\x03 \x01(\tR\bengineId\x12%\n" +
+	"\x0eengine_version\x18\x04 \x01(\tR\rengineVersion\x12C\n" +
+	"\rkinds_scanned\x18\x05 \x03(\x0e2\x1e.containarium.v1.GuardrailKindR\fkindsScanned\"Y\n" +
+	"\x16GuardrailRedactBlocked\x12?\n" +
+	"\ablocked\x18\x01 \x03(\v2%.containarium.v1.GuardrailRedactCountR\ablocked\"\xa0\x01\n" +
 	"\rGuardrailRule\x122\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1e.containarium.v1.GuardrailKindR\x04kind\x128\n" +
 	"\x06action\x18\x02 \x01(\x0e2 .containarium.v1.GuardrailActionR\x06action\x12!\n" +
@@ -2510,7 +2791,9 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x1fGUARDRAIL_HOOK_COVERAGE_UNKNOWN\x10\b\x12=\n" +
 	"9GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED\x10\t2o\n" +
 	"\x16GuardrailEngineService\x12U\n" +
-	"\x04Scan\x12%.containarium.v1.GuardrailScanRequest\x1a&.containarium.v1.GuardrailScanResponse2\xbc\x13\n" +
+	"\x04Scan\x12%.containarium.v1.GuardrailScanRequest\x1a&.containarium.v1.GuardrailScanResponse2u\n" +
+	"\x16GuardrailRedactService\x12[\n" +
+	"\x06Redact\x12'.containarium.v1.GuardrailRedactRequest\x1a(.containarium.v1.GuardrailRedactResponse2\xbc\x13\n" +
 	"\x16GuardrailPolicyService\x12\xe6\x03\n" +
 	"\x12GetGuardrailStatus\x12*.containarium.v1.GetGuardrailStatusRequest\x1a+.containarium.v1.GetGuardrailStatusResponse\"\xf6\x02\x92A\xd6\x02\n" +
 	"\tGuardrail\x12+Get the effective response guardrail policy\x1a\x9b\x02Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; built-in rules, log-only) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.\x82\xd3\xe4\x93\x02\x16\x12\x14/v1/guardrail/status\x12\xdf\x02\n" +
@@ -2542,7 +2825,7 @@ func file_containarium_v1_guardrail_proto_rawDescGZIP() []byte {
 }
 
 var file_containarium_v1_guardrail_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_containarium_v1_guardrail_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_containarium_v1_guardrail_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
 var file_containarium_v1_guardrail_proto_goTypes = []any{
 	(GuardrailKind)(0),                        // 0: containarium.v1.GuardrailKind
 	(CodeModelTrafficScanning)(0),             // 1: containarium.v1.CodeModelTrafficScanning
@@ -2556,31 +2839,35 @@ var file_containarium_v1_guardrail_proto_goTypes = []any{
 	(*GuardrailScanGap)(nil),                  // 9: containarium.v1.GuardrailScanGap
 	(*GuardrailScanRequest)(nil),              // 10: containarium.v1.GuardrailScanRequest
 	(*GuardrailScanResponse)(nil),             // 11: containarium.v1.GuardrailScanResponse
-	(*GuardrailRule)(nil),                     // 12: containarium.v1.GuardrailRule
-	(*GuardrailPolicy)(nil),                   // 13: containarium.v1.GuardrailPolicy
-	(*GuardrailKindCount)(nil),                // 14: containarium.v1.GuardrailKindCount
-	(*GuardrailAttestation)(nil),              // 15: containarium.v1.GuardrailAttestation
-	(*GuardrailTrustedSigner)(nil),            // 16: containarium.v1.GuardrailTrustedSigner
-	(*GuardrailRevokedKey)(nil),               // 17: containarium.v1.GuardrailRevokedKey
-	(*GuardrailTrustBundle)(nil),              // 18: containarium.v1.GuardrailTrustBundle
-	(*ServerGuardrailPolicy)(nil),             // 19: containarium.v1.ServerGuardrailPolicy
-	(*GetGuardrailPolicyRequest)(nil),         // 20: containarium.v1.GetGuardrailPolicyRequest
-	(*GetGuardrailPolicyResponse)(nil),        // 21: containarium.v1.GetGuardrailPolicyResponse
-	(*SetGuardrailPolicyRequest)(nil),         // 22: containarium.v1.SetGuardrailPolicyRequest
-	(*SetGuardrailPolicyResponse)(nil),        // 23: containarium.v1.SetGuardrailPolicyResponse
-	(*GetGuardrailStatusRequest)(nil),         // 24: containarium.v1.GetGuardrailStatusRequest
-	(*GetGuardrailStatusResponse)(nil),        // 25: containarium.v1.GetGuardrailStatusResponse
-	(*GuardrailBaselineSetting)(nil),          // 26: containarium.v1.GuardrailBaselineSetting
-	(*SetGuardrailBaselineModeRequest)(nil),   // 27: containarium.v1.SetGuardrailBaselineModeRequest
-	(*SetGuardrailBaselineModeResponse)(nil),  // 28: containarium.v1.SetGuardrailBaselineModeResponse
-	(*GuardrailHookBoxCoverage)(nil),          // 29: containarium.v1.GuardrailHookBoxCoverage
-	(*SetGuardrailHookRequest)(nil),           // 30: containarium.v1.SetGuardrailHookRequest
-	(*SetGuardrailHookResponse)(nil),          // 31: containarium.v1.SetGuardrailHookResponse
-	(*GetGuardrailHookCoverageRequest)(nil),   // 32: containarium.v1.GetGuardrailHookCoverageRequest
-	(*GetGuardrailHookCoverageResponse)(nil),  // 33: containarium.v1.GetGuardrailHookCoverageResponse
-	(*ListGuardrailHookCoverageRequest)(nil),  // 34: containarium.v1.ListGuardrailHookCoverageRequest
-	(*ListGuardrailHookCoverageResponse)(nil), // 35: containarium.v1.ListGuardrailHookCoverageResponse
-	(*timestamppb.Timestamp)(nil),             // 36: google.protobuf.Timestamp
+	(*GuardrailRedactRequest)(nil),            // 12: containarium.v1.GuardrailRedactRequest
+	(*GuardrailRedactCount)(nil),              // 13: containarium.v1.GuardrailRedactCount
+	(*GuardrailRedactResponse)(nil),           // 14: containarium.v1.GuardrailRedactResponse
+	(*GuardrailRedactBlocked)(nil),            // 15: containarium.v1.GuardrailRedactBlocked
+	(*GuardrailRule)(nil),                     // 16: containarium.v1.GuardrailRule
+	(*GuardrailPolicy)(nil),                   // 17: containarium.v1.GuardrailPolicy
+	(*GuardrailKindCount)(nil),                // 18: containarium.v1.GuardrailKindCount
+	(*GuardrailAttestation)(nil),              // 19: containarium.v1.GuardrailAttestation
+	(*GuardrailTrustedSigner)(nil),            // 20: containarium.v1.GuardrailTrustedSigner
+	(*GuardrailRevokedKey)(nil),               // 21: containarium.v1.GuardrailRevokedKey
+	(*GuardrailTrustBundle)(nil),              // 22: containarium.v1.GuardrailTrustBundle
+	(*ServerGuardrailPolicy)(nil),             // 23: containarium.v1.ServerGuardrailPolicy
+	(*GetGuardrailPolicyRequest)(nil),         // 24: containarium.v1.GetGuardrailPolicyRequest
+	(*GetGuardrailPolicyResponse)(nil),        // 25: containarium.v1.GetGuardrailPolicyResponse
+	(*SetGuardrailPolicyRequest)(nil),         // 26: containarium.v1.SetGuardrailPolicyRequest
+	(*SetGuardrailPolicyResponse)(nil),        // 27: containarium.v1.SetGuardrailPolicyResponse
+	(*GetGuardrailStatusRequest)(nil),         // 28: containarium.v1.GetGuardrailStatusRequest
+	(*GetGuardrailStatusResponse)(nil),        // 29: containarium.v1.GetGuardrailStatusResponse
+	(*GuardrailBaselineSetting)(nil),          // 30: containarium.v1.GuardrailBaselineSetting
+	(*SetGuardrailBaselineModeRequest)(nil),   // 31: containarium.v1.SetGuardrailBaselineModeRequest
+	(*SetGuardrailBaselineModeResponse)(nil),  // 32: containarium.v1.SetGuardrailBaselineModeResponse
+	(*GuardrailHookBoxCoverage)(nil),          // 33: containarium.v1.GuardrailHookBoxCoverage
+	(*SetGuardrailHookRequest)(nil),           // 34: containarium.v1.SetGuardrailHookRequest
+	(*SetGuardrailHookResponse)(nil),          // 35: containarium.v1.SetGuardrailHookResponse
+	(*GetGuardrailHookCoverageRequest)(nil),   // 36: containarium.v1.GetGuardrailHookCoverageRequest
+	(*GetGuardrailHookCoverageResponse)(nil),  // 37: containarium.v1.GetGuardrailHookCoverageResponse
+	(*ListGuardrailHookCoverageRequest)(nil),  // 38: containarium.v1.ListGuardrailHookCoverageRequest
+	(*ListGuardrailHookCoverageResponse)(nil), // 39: containarium.v1.ListGuardrailHookCoverageResponse
+	(*timestamppb.Timestamp)(nil),             // 40: google.protobuf.Timestamp
 }
 var file_containarium_v1_guardrail_proto_depIdxs = []int32{
 	0,  // 0: containarium.v1.GuardrailFinding.kind:type_name -> containarium.v1.GuardrailKind
@@ -2588,61 +2875,69 @@ var file_containarium_v1_guardrail_proto_depIdxs = []int32{
 	0,  // 2: containarium.v1.GuardrailScanRequest.kinds:type_name -> containarium.v1.GuardrailKind
 	8,  // 3: containarium.v1.GuardrailScanResponse.findings:type_name -> containarium.v1.GuardrailFinding
 	9,  // 4: containarium.v1.GuardrailScanResponse.gaps:type_name -> containarium.v1.GuardrailScanGap
-	0,  // 5: containarium.v1.GuardrailRule.kind:type_name -> containarium.v1.GuardrailKind
-	2,  // 6: containarium.v1.GuardrailRule.action:type_name -> containarium.v1.GuardrailAction
-	12, // 7: containarium.v1.GuardrailPolicy.rules:type_name -> containarium.v1.GuardrailRule
-	0,  // 8: containarium.v1.GuardrailKindCount.kind:type_name -> containarium.v1.GuardrailKind
-	14, // 9: containarium.v1.GuardrailAttestation.found:type_name -> containarium.v1.GuardrailKindCount
-	14, // 10: containarium.v1.GuardrailAttestation.residual:type_name -> containarium.v1.GuardrailKindCount
-	3,  // 11: containarium.v1.GuardrailAttestation.verdict:type_name -> containarium.v1.GuardrailVerdict
-	36, // 12: containarium.v1.GuardrailAttestation.attested_at:type_name -> google.protobuf.Timestamp
-	0,  // 13: containarium.v1.GuardrailAttestation.kinds_scanned:type_name -> containarium.v1.GuardrailKind
-	36, // 14: containarium.v1.GuardrailRevokedKey.revoked_at:type_name -> google.protobuf.Timestamp
-	16, // 15: containarium.v1.GuardrailTrustBundle.signers:type_name -> containarium.v1.GuardrailTrustedSigner
-	17, // 16: containarium.v1.GuardrailTrustBundle.revoked:type_name -> containarium.v1.GuardrailRevokedKey
-	13, // 17: containarium.v1.ServerGuardrailPolicy.policy:type_name -> containarium.v1.GuardrailPolicy
-	16, // 18: containarium.v1.ServerGuardrailPolicy.trusted_signers:type_name -> containarium.v1.GuardrailTrustedSigner
-	36, // 19: containarium.v1.ServerGuardrailPolicy.updated_at:type_name -> google.protobuf.Timestamp
-	17, // 20: containarium.v1.ServerGuardrailPolicy.revoked_signers:type_name -> containarium.v1.GuardrailRevokedKey
-	19, // 21: containarium.v1.GetGuardrailPolicyResponse.policy:type_name -> containarium.v1.ServerGuardrailPolicy
-	13, // 22: containarium.v1.SetGuardrailPolicyRequest.policy:type_name -> containarium.v1.GuardrailPolicy
-	16, // 23: containarium.v1.SetGuardrailPolicyRequest.trusted_signers:type_name -> containarium.v1.GuardrailTrustedSigner
-	17, // 24: containarium.v1.SetGuardrailPolicyRequest.revoked_signers:type_name -> containarium.v1.GuardrailRevokedKey
-	19, // 25: containarium.v1.SetGuardrailPolicyResponse.policy:type_name -> containarium.v1.ServerGuardrailPolicy
-	4,  // 26: containarium.v1.GetGuardrailStatusResponse.response_policy:type_name -> containarium.v1.GuardrailEffectivePolicy
-	0,  // 27: containarium.v1.GetGuardrailStatusResponse.inbound_block_kinds:type_name -> containarium.v1.GuardrailKind
-	26, // 28: containarium.v1.GetGuardrailStatusResponse.baseline:type_name -> containarium.v1.GuardrailBaselineSetting
-	36, // 29: containarium.v1.GetGuardrailStatusResponse.engine_seen_at:type_name -> google.protobuf.Timestamp
-	5,  // 30: containarium.v1.GuardrailBaselineSetting.mode:type_name -> containarium.v1.GuardrailBaselineMode
-	36, // 31: containarium.v1.GuardrailBaselineSetting.updated_at:type_name -> google.protobuf.Timestamp
-	5,  // 32: containarium.v1.SetGuardrailBaselineModeRequest.mode:type_name -> containarium.v1.GuardrailBaselineMode
-	26, // 33: containarium.v1.SetGuardrailBaselineModeResponse.baseline:type_name -> containarium.v1.GuardrailBaselineSetting
-	6,  // 34: containarium.v1.GuardrailHookBoxCoverage.coverage:type_name -> containarium.v1.GuardrailHookCoverage
-	36, // 35: containarium.v1.GuardrailHookBoxCoverage.checked_at:type_name -> google.protobuf.Timestamp
-	29, // 36: containarium.v1.SetGuardrailHookResponse.box:type_name -> containarium.v1.GuardrailHookBoxCoverage
-	29, // 37: containarium.v1.GetGuardrailHookCoverageResponse.box:type_name -> containarium.v1.GuardrailHookBoxCoverage
-	29, // 38: containarium.v1.ListGuardrailHookCoverageResponse.boxes:type_name -> containarium.v1.GuardrailHookBoxCoverage
-	10, // 39: containarium.v1.GuardrailEngineService.Scan:input_type -> containarium.v1.GuardrailScanRequest
-	24, // 40: containarium.v1.GuardrailPolicyService.GetGuardrailStatus:input_type -> containarium.v1.GetGuardrailStatusRequest
-	20, // 41: containarium.v1.GuardrailPolicyService.GetGuardrailPolicy:input_type -> containarium.v1.GetGuardrailPolicyRequest
-	22, // 42: containarium.v1.GuardrailPolicyService.SetGuardrailPolicy:input_type -> containarium.v1.SetGuardrailPolicyRequest
-	27, // 43: containarium.v1.GuardrailPolicyService.SetGuardrailBaselineMode:input_type -> containarium.v1.SetGuardrailBaselineModeRequest
-	30, // 44: containarium.v1.GuardrailHookService.SetGuardrailHook:input_type -> containarium.v1.SetGuardrailHookRequest
-	32, // 45: containarium.v1.GuardrailHookService.GetGuardrailHookCoverage:input_type -> containarium.v1.GetGuardrailHookCoverageRequest
-	34, // 46: containarium.v1.GuardrailHookService.ListGuardrailHookCoverage:input_type -> containarium.v1.ListGuardrailHookCoverageRequest
-	11, // 47: containarium.v1.GuardrailEngineService.Scan:output_type -> containarium.v1.GuardrailScanResponse
-	25, // 48: containarium.v1.GuardrailPolicyService.GetGuardrailStatus:output_type -> containarium.v1.GetGuardrailStatusResponse
-	21, // 49: containarium.v1.GuardrailPolicyService.GetGuardrailPolicy:output_type -> containarium.v1.GetGuardrailPolicyResponse
-	23, // 50: containarium.v1.GuardrailPolicyService.SetGuardrailPolicy:output_type -> containarium.v1.SetGuardrailPolicyResponse
-	28, // 51: containarium.v1.GuardrailPolicyService.SetGuardrailBaselineMode:output_type -> containarium.v1.SetGuardrailBaselineModeResponse
-	31, // 52: containarium.v1.GuardrailHookService.SetGuardrailHook:output_type -> containarium.v1.SetGuardrailHookResponse
-	33, // 53: containarium.v1.GuardrailHookService.GetGuardrailHookCoverage:output_type -> containarium.v1.GetGuardrailHookCoverageResponse
-	35, // 54: containarium.v1.GuardrailHookService.ListGuardrailHookCoverage:output_type -> containarium.v1.ListGuardrailHookCoverageResponse
-	47, // [47:55] is the sub-list for method output_type
-	39, // [39:47] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	0,  // 5: containarium.v1.GuardrailRedactRequest.redact_kinds:type_name -> containarium.v1.GuardrailKind
+	0,  // 6: containarium.v1.GuardrailRedactRequest.block_kinds:type_name -> containarium.v1.GuardrailKind
+	0,  // 7: containarium.v1.GuardrailRedactCount.kind:type_name -> containarium.v1.GuardrailKind
+	13, // 8: containarium.v1.GuardrailRedactResponse.redacted:type_name -> containarium.v1.GuardrailRedactCount
+	0,  // 9: containarium.v1.GuardrailRedactResponse.kinds_scanned:type_name -> containarium.v1.GuardrailKind
+	13, // 10: containarium.v1.GuardrailRedactBlocked.blocked:type_name -> containarium.v1.GuardrailRedactCount
+	0,  // 11: containarium.v1.GuardrailRule.kind:type_name -> containarium.v1.GuardrailKind
+	2,  // 12: containarium.v1.GuardrailRule.action:type_name -> containarium.v1.GuardrailAction
+	16, // 13: containarium.v1.GuardrailPolicy.rules:type_name -> containarium.v1.GuardrailRule
+	0,  // 14: containarium.v1.GuardrailKindCount.kind:type_name -> containarium.v1.GuardrailKind
+	18, // 15: containarium.v1.GuardrailAttestation.found:type_name -> containarium.v1.GuardrailKindCount
+	18, // 16: containarium.v1.GuardrailAttestation.residual:type_name -> containarium.v1.GuardrailKindCount
+	3,  // 17: containarium.v1.GuardrailAttestation.verdict:type_name -> containarium.v1.GuardrailVerdict
+	40, // 18: containarium.v1.GuardrailAttestation.attested_at:type_name -> google.protobuf.Timestamp
+	0,  // 19: containarium.v1.GuardrailAttestation.kinds_scanned:type_name -> containarium.v1.GuardrailKind
+	40, // 20: containarium.v1.GuardrailRevokedKey.revoked_at:type_name -> google.protobuf.Timestamp
+	20, // 21: containarium.v1.GuardrailTrustBundle.signers:type_name -> containarium.v1.GuardrailTrustedSigner
+	21, // 22: containarium.v1.GuardrailTrustBundle.revoked:type_name -> containarium.v1.GuardrailRevokedKey
+	17, // 23: containarium.v1.ServerGuardrailPolicy.policy:type_name -> containarium.v1.GuardrailPolicy
+	20, // 24: containarium.v1.ServerGuardrailPolicy.trusted_signers:type_name -> containarium.v1.GuardrailTrustedSigner
+	40, // 25: containarium.v1.ServerGuardrailPolicy.updated_at:type_name -> google.protobuf.Timestamp
+	21, // 26: containarium.v1.ServerGuardrailPolicy.revoked_signers:type_name -> containarium.v1.GuardrailRevokedKey
+	23, // 27: containarium.v1.GetGuardrailPolicyResponse.policy:type_name -> containarium.v1.ServerGuardrailPolicy
+	17, // 28: containarium.v1.SetGuardrailPolicyRequest.policy:type_name -> containarium.v1.GuardrailPolicy
+	20, // 29: containarium.v1.SetGuardrailPolicyRequest.trusted_signers:type_name -> containarium.v1.GuardrailTrustedSigner
+	21, // 30: containarium.v1.SetGuardrailPolicyRequest.revoked_signers:type_name -> containarium.v1.GuardrailRevokedKey
+	23, // 31: containarium.v1.SetGuardrailPolicyResponse.policy:type_name -> containarium.v1.ServerGuardrailPolicy
+	4,  // 32: containarium.v1.GetGuardrailStatusResponse.response_policy:type_name -> containarium.v1.GuardrailEffectivePolicy
+	0,  // 33: containarium.v1.GetGuardrailStatusResponse.inbound_block_kinds:type_name -> containarium.v1.GuardrailKind
+	30, // 34: containarium.v1.GetGuardrailStatusResponse.baseline:type_name -> containarium.v1.GuardrailBaselineSetting
+	40, // 35: containarium.v1.GetGuardrailStatusResponse.engine_seen_at:type_name -> google.protobuf.Timestamp
+	5,  // 36: containarium.v1.GuardrailBaselineSetting.mode:type_name -> containarium.v1.GuardrailBaselineMode
+	40, // 37: containarium.v1.GuardrailBaselineSetting.updated_at:type_name -> google.protobuf.Timestamp
+	5,  // 38: containarium.v1.SetGuardrailBaselineModeRequest.mode:type_name -> containarium.v1.GuardrailBaselineMode
+	30, // 39: containarium.v1.SetGuardrailBaselineModeResponse.baseline:type_name -> containarium.v1.GuardrailBaselineSetting
+	6,  // 40: containarium.v1.GuardrailHookBoxCoverage.coverage:type_name -> containarium.v1.GuardrailHookCoverage
+	40, // 41: containarium.v1.GuardrailHookBoxCoverage.checked_at:type_name -> google.protobuf.Timestamp
+	33, // 42: containarium.v1.SetGuardrailHookResponse.box:type_name -> containarium.v1.GuardrailHookBoxCoverage
+	33, // 43: containarium.v1.GetGuardrailHookCoverageResponse.box:type_name -> containarium.v1.GuardrailHookBoxCoverage
+	33, // 44: containarium.v1.ListGuardrailHookCoverageResponse.boxes:type_name -> containarium.v1.GuardrailHookBoxCoverage
+	10, // 45: containarium.v1.GuardrailEngineService.Scan:input_type -> containarium.v1.GuardrailScanRequest
+	12, // 46: containarium.v1.GuardrailRedactService.Redact:input_type -> containarium.v1.GuardrailRedactRequest
+	28, // 47: containarium.v1.GuardrailPolicyService.GetGuardrailStatus:input_type -> containarium.v1.GetGuardrailStatusRequest
+	24, // 48: containarium.v1.GuardrailPolicyService.GetGuardrailPolicy:input_type -> containarium.v1.GetGuardrailPolicyRequest
+	26, // 49: containarium.v1.GuardrailPolicyService.SetGuardrailPolicy:input_type -> containarium.v1.SetGuardrailPolicyRequest
+	31, // 50: containarium.v1.GuardrailPolicyService.SetGuardrailBaselineMode:input_type -> containarium.v1.SetGuardrailBaselineModeRequest
+	34, // 51: containarium.v1.GuardrailHookService.SetGuardrailHook:input_type -> containarium.v1.SetGuardrailHookRequest
+	36, // 52: containarium.v1.GuardrailHookService.GetGuardrailHookCoverage:input_type -> containarium.v1.GetGuardrailHookCoverageRequest
+	38, // 53: containarium.v1.GuardrailHookService.ListGuardrailHookCoverage:input_type -> containarium.v1.ListGuardrailHookCoverageRequest
+	11, // 54: containarium.v1.GuardrailEngineService.Scan:output_type -> containarium.v1.GuardrailScanResponse
+	14, // 55: containarium.v1.GuardrailRedactService.Redact:output_type -> containarium.v1.GuardrailRedactResponse
+	29, // 56: containarium.v1.GuardrailPolicyService.GetGuardrailStatus:output_type -> containarium.v1.GetGuardrailStatusResponse
+	25, // 57: containarium.v1.GuardrailPolicyService.GetGuardrailPolicy:output_type -> containarium.v1.GetGuardrailPolicyResponse
+	27, // 58: containarium.v1.GuardrailPolicyService.SetGuardrailPolicy:output_type -> containarium.v1.SetGuardrailPolicyResponse
+	32, // 59: containarium.v1.GuardrailPolicyService.SetGuardrailBaselineMode:output_type -> containarium.v1.SetGuardrailBaselineModeResponse
+	35, // 60: containarium.v1.GuardrailHookService.SetGuardrailHook:output_type -> containarium.v1.SetGuardrailHookResponse
+	37, // 61: containarium.v1.GuardrailHookService.GetGuardrailHookCoverage:output_type -> containarium.v1.GetGuardrailHookCoverageResponse
+	39, // 62: containarium.v1.GuardrailHookService.ListGuardrailHookCoverage:output_type -> containarium.v1.ListGuardrailHookCoverageResponse
+	54, // [54:63] is the sub-list for method output_type
+	45, // [45:54] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_guardrail_proto_init() }
@@ -2650,16 +2945,16 @@ func file_containarium_v1_guardrail_proto_init() {
 	if File_containarium_v1_guardrail_proto != nil {
 		return
 	}
-	file_containarium_v1_guardrail_proto_msgTypes[15].OneofWrappers = []any{}
+	file_containarium_v1_guardrail_proto_msgTypes[19].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_guardrail_proto_rawDesc), len(file_containarium_v1_guardrail_proto_rawDesc)),
 			NumEnums:      7,
-			NumMessages:   29,
+			NumMessages:   33,
 			NumExtensions: 0,
-			NumServices:   3,
+			NumServices:   4,
 		},
 		GoTypes:           file_containarium_v1_guardrail_proto_goTypes,
 		DependencyIndexes: file_containarium_v1_guardrail_proto_depIdxs,
