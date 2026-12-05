@@ -12,13 +12,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/footprintai/containarium/internal/guardrail"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 // piiOnlyEngine is a GuardrailEngineService that, like a real detector
 // without a secrets layer, refuses a request naming SECRET with
-// FAILED_PRECONDITION and otherwise defers to the reference rules engine.
+// FAILED_PRECONDITION and otherwise defers to the scripted cmdTestEngine.
 // Served over real gRPC on loopback so the CLI's --engine path is the one
 // under test.
 type piiOnlyEngine struct {
@@ -33,7 +32,7 @@ func (e *piiOnlyEngine) Scan(ctx context.Context, req *pb.GuardrailScanRequest) 
 			return nil, status.Error(codes.FailedPrecondition, "category SECRET is not enabled on this server; enabled: [PII]")
 		}
 	}
-	return guardrail.RulesEngine{}.Scan(ctx, req)
+	return cmdTestEngine().Scan(ctx, req)
 }
 
 func servePIIOnlyEngine(t *testing.T) (addr string, eng *piiOnlyEngine) {

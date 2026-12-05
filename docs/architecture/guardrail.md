@@ -1,8 +1,10 @@
 # Guardrails: scan, redact, gate and attest a dataset before it leaves your side
 
-**Status:** skeleton shipped — contract, CLI, reference engine, attestation.
-A production detection engine is a separate deliverable that plugs in
-behind the contract (see *What is in-tree and what is not*).
+**Status:** shipped — contract, CLI, attestation, hooks. Detection is not in
+this repository: a detection engine is a separate deliverable that plugs in
+behind the contract (see *What is in-tree and what is not*). The built-in
+reference rules engine was removed in #3952 (a breaking change; see *No
+engine configured*).
 
 ## Problem
 
@@ -88,8 +90,8 @@ Containarium slices one way.
 
 ```
 containarium guardrail keygen --out ./tenant
-containarium guardrail scan   ./export [--engine host:port] [--kind pii,secret] [--json]
-containarium guardrail apply  ./export --out ./export-clean --sign-key ./tenant.key [--policy policy.json]
+containarium guardrail scan   ./export --engine host:port [--kind pii,secret] [--json]
+containarium guardrail apply  ./export --out ./export-clean --engine host:port --sign-key ./tenant.key [--policy policy.json]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --public-key ./tenant.pub [--require-kind pii,secret]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --trust-bundle ./bundle.json [--require-kind pii,secret]
 ```
@@ -104,18 +106,41 @@ bundle` in place of a single `--public-key`, so a rotated key still
 verifies and a revoked one fails naming the revocation; see "Signer
 rotation and revocation" in `guardrail-inbound-and-server-policy.md`.
 
-With no `--engine`, the in-tree **reference rules engine** runs: a handful
-of regular expressions (email, US phone, SSN, IPv4, Luhn-checked card
-numbers, PEM private-key blocks, one cloud access-key shape). It exists so
-the flow is runnable and testable on a fresh checkout. It is not a detector
-anyone should ship data on, and the CLI says so on stderr every time it is
-used.
+`--engine` is required for `scan` and `apply`. There is no built-in engine:
+without one they stop with "guardrails not configured" before reading the
+directory, reading a server policy or writing anything. `verify` and
+`keygen` need no engine.
 
-`containarium guardrail engine serve --listen unix://<absolute path>` runs
-that same reference engine as a process behind `GuardrailEngineService`, on
-a unix socket of mode 0660 and nothing else. It is what the daemon's
-built-in engine service runs inside a box ("Built-in engine service"
-below); it contacts no server and reads no credential.
+### No engine configured
+
+Containarium carries no detection rules (#3952). Up to that change an
+in-tree reference rules engine (a handful of regular expressions) ran
+whenever no engine was named; it was removed, and nothing replaces it. This
+is a **breaking change** for anyone who relied on it: name an engine that
+implements `GuardrailEngineService`. With none configured, each path says so
+or fails closed, and none falls back to a weaker scan:
+
+| Path | No engine configured |
+| --- | --- |
+| `guardrail scan`, `guardrail apply` | exit non-zero with `guardrails not configured`; nothing is read or written, no attestation |
+| `guardrail verify` | unaffected: it checks a signature and a digest and scans nothing |
+| `guardrail hook` | `PreToolUse` denies every call ("guardrails are not configured"); `UserPromptSubmit` exits 2, which blocks the prompt; `PostToolUse` withholds the result (each replaceable string becomes a notice) and records `NOT_SCANNED`; `PostToolBatch` and `InstructionsLoaded` record `NOT_SCANNED` |
+| gateway inbound | the daemon wires no inbound engine, so an inbound BLOCK rule blocks every response with `engine_error`, and the gateway logs "guardrails not configured" at start; with no inbound BLOCK rule nothing is scanned, as before |
+| `guardrail engine serve` | refuses to start unless `--mock` is passed |
+
+`containarium guardrail engine serve --mock --listen unix://<absolute path>`
+serves the **mock engine** behind `GuardrailEngineService`, on a unix socket
+of mode 0660 and nothing else, for checking the contract end to end against
+a running process. The mock detects nothing: it reports one finding of type
+`MOCK_MARKER` for each occurrence of `CONTAINARIUM-GUARDRAIL-MOCK-<KIND>`
+(for example `CONTAINARIUM-GUARDRAIL-MOCK-SECRET`) of a requested kind, and
+its engine id is `containarium-mock`. Without `--mock` the command refuses
+to start. Tests use a scripted engine instead
+(`internal/guardrail/guardrailtest`), which reports exactly the findings,
+gaps, errors and version a test sets. A test in `internal/guardrail` fails
+if a detector comes back: a `GuardrailFinding` built outside those two, an
+engine `Scan` method elsewhere, or a regular expression in a guardrail
+package that is not on its short list of structural ones.
 
 ## Coding-agent hooks
 
@@ -163,23 +188,27 @@ fixed, because the key and the map would be readable by others.
 
 **Engine and size limit.** `--engine` names a `GuardrailEngineService` on a
 unix socket or a loopback address; anything else is refused. With no
-`--engine` the reference rules engine runs in-process. A result or a prompt up to
-`--full-scan-max-bytes` (16 KiB) gets the engine's scan. A larger one gets
-the in-process pattern pass only and is recorded as `PARTIALLY_SCANNED`, so
-one large file cannot hold every tool call for seconds. The same fallback
-applies when the engine fails in `PostToolUse`: by then the tool has run, and
-a degraded scan beats none.
+`--engine` guardrails are not configured (see *No engine configured*). There
+is no in-process fallback (#3952): text is scanned by the engine or it is not
+scanned, and that is said. A tool result (`PostToolUse`) and a prompt go to
+the engine whatever their size. When the engine cannot scan a tool result
+(down, timed out, a coverage gap), the result is **withheld**: each string
+the handler can replace becomes `[guardrail: this text was not scanned, so
+it was withheld]`, keeping the result's shape, and a `NOT_SCANNED` row is
+recorded. A prompt the engine cannot scan is refused (exit 2). The
+record-only events (`PostToolBatch`, `InstructionsLoaded`) send text up to
+`--full-scan-max-bytes` (16 KiB); a larger one is recorded as `NOT_SCANNED`.
 
 **Time limits.** Three limits nest inside the hook's own `timeout`:
 
 | Limit | Default | Applies to | When it runs out |
 | --- | --- | --- | --- |
 | `--engine-wait` | 3 s | `PreToolUse`, once, waiting for an engine that is still starting | the call is denied |
-| `--scan-timeout` | 2 s | each engine scan: one per `PostToolUse`, `UserPromptSubmit` and `InstructionsLoaded` | pattern pass and a `PARTIALLY_SCANNED` record; for a prompt, exit 2, which blocks it |
-| `--batch-budget` | 10 s | all the engine scans of one `PostToolBatch`, which makes one per tool call | the remaining calls get the pattern pass and a `PARTIALLY_SCANNED` record; none is skipped |
+| `--scan-timeout` | 2 s | each engine scan: one per `PostToolUse`, `UserPromptSubmit` and `InstructionsLoaded` | a tool result is withheld and recorded `NOT_SCANNED`; a prompt exits 2, which blocks it; an instruction file is recorded `NOT_SCANNED` |
+| `--batch-budget` | 10 s | all the engine scans of one `PostToolBatch`, which makes one per tool call | the remaining calls are not scanned and each gets a `NOT_SCANNED` record; none is skipped silently |
 
-The pattern pass is in-process and has no deadline. Keep the hook `timeout`
-above the largest of these with room to spare: 15 s with the defaults.
+Keep the hook `timeout` above the largest of these with room to spare: 15 s
+with the defaults.
 
 **Failure.** A denial or a block is an answer and exits 0. Every internal
 error exits **2** with nothing on stdout, never 0: `onFailure: "block"` does
@@ -248,8 +277,11 @@ who owns the machine.
 - **A file that documents markers** cannot be written with file tools: an
   example marker is one this machine did not issue, so the write is denied.
 - **Binary and base64 content** is not scanned.
-- **Detection is only as good as the engine.** With the reference engine it
-  is a handful of regular expressions.
+- **Detection is only as good as the engine.** This repository ships none;
+  the mock engine detects nothing.
+- **A tool result the engine cannot scan is withheld whole**, including when
+  it is only large and the engine is slow: there is no weaker pass to give
+  it instead (#3952).
 
 ## What is in-tree and what is not
 
@@ -258,11 +290,12 @@ who owns the machine.
 | the proto contract | a real detection engine: rules packs, NER models, checksum-verified identifiers, per-language recognizers |
 | the CLI: scan / apply / verify / keygen / hook | the engine's own vault semantics if it keeps one (this flow's vault is a local JSON file) |
 | redaction, token-aware gate, attestation, verification | distribution and licensing of the engine |
-| the reference rules engine | curated recipes/skills that run the flow unattended |
+| a mock engine for contract checks, and a scripted one for tests | curated recipes/skills that run the flow unattended |
 
 This mirrors how the rest of the platform is built: the OSS repository
-carries the mechanism and a neutral reference implementation; opinionated
-or licensed components plug in at runtime.
+carries the mechanism and the contract; detection, and other opinionated or
+licensed components, plug in at runtime. Since #3952 the repository carries
+no detection rules at all.
 
 ## Enforcement on the consumer side
 
@@ -387,8 +420,8 @@ a running box and again at every start while the switch is on:
    - `--engine <address>` in each hook's `args`: the built-in engine's
      socket, or with an operator's engine `--guardrail-hook-engine`
      (default `unix:///run/containarium-engine/engine.sock`). Without it
-     the hook scans with its in-process reference rules, and nothing
-     outside the box could tell; `none` asks for exactly that;
+     the hook has no engine, so guardrails are not configured and it
+     denies every tool call; `none` asks for exactly that;
    - with `--guardrail-hook-wrap-failed-commands` (**off by default**,
      #3851), `--wrap-failed-commands` as its own element in the
      `PreToolUse` hook's `args`, and in no other hook's. It turns on the
@@ -438,8 +471,8 @@ restarted.
 
 **Timeouts.** The deadline that applies to a scan is the hook's own: it
 waits up to 3 s for the engine and gives one scan 2 s by default, sending
-at most 16 KiB at a time (anything larger gets a fast in-process pattern
-pass). A separately packaged engine service's own per-scan deadline, 10 s,
+a tool result or a prompt of any size (a record-only event sends at most
+16 KiB). A separately packaged engine service's own per-scan deadline, 10 s,
 is longer and is never reached from a hook; the built-in engine sets none
 of its own. The hook timeout in the drop-in,
 15 s by default, is the outer limit: in the common case the hook answers
@@ -466,11 +499,12 @@ or a socket in that directory, so the two can be installed side by side and
 the flag picks which one the hooks call. The daemon's own unit name is
 refused as an operator's unit.
 
-The reference engine is a handful of regular expressions for proving the
-flow, not a detector to rely on ("What is in-tree and what is not"). The
-built-in service makes a box work end to end with no other install; it does
-not make the detection better than the hook's in-process rules. Name your
-own unit for a real engine.
+**Since #3952 the built-in engine no longer starts.** It ran the reference
+rules engine, which was removed; `guardrail engine serve` now refuses to
+start without `--mock`, so with `builtin` the install fails and the box is
+reported `NOT_COVERED_NOT_INSTALLED` with no drop-in. Name your own unit for
+a real engine. Retiring the `builtin` value itself is a follow-up of #3952;
+the rest of this section describes what the daemon still does for it.
 
 What the daemon does for `builtin`, in this order, under the box's lock,
 each command under the exec deadline:

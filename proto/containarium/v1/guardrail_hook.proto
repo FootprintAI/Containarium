@@ -58,11 +58,17 @@ enum GuardrailHookOutcome {
   // hook's input rewrite replaced this handler's, so the marker may have
   // been written literally.
   GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT = 6;
-  // The text was larger than the full-scan limit, or the engine failed after
-  // the tool ran: it got the in-process pattern pass only.
+  // A PostToolBatch carried no tool calls, so nothing was rescanned. Until
+  // #3952 it also meant "got the in-process pattern pass only"; there is no
+  // such pass any more, and text that was not scanned is NOT_SCANNED.
   GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED = 7;
   // Binary or base64 content was not scanned. `count` says how many leaves.
   GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY = 8;
+  // The text reached the model, or was recorded, without any scan: it was
+  // larger than the full-scan limit, the engine failed or was not
+  // configured after the tool ran, or the batch's time budget was spent.
+  // Nothing in it was redacted. `detail` says which.
+  GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED = 9;
 }
 
 // GuardrailHookRecord is one line of the local findings spool.
@@ -78,7 +84,7 @@ message GuardrailHookRecord {
   GuardrailHookSource source = 6;
   GuardrailHookOutcome outcome = 7;
   // Set for a finding; UNSPECIFIED for a coverage record (PARTIALLY_SCANNED,
-  // SKIPPED_BINARY).
+  // SKIPPED_BINARY, NOT_SCANNED).
   GuardrailKind kind = 8;
   // The engine's type name for a finding (GuardrailFinding.type).
   string type = 9;

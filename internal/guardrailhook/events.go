@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/footprintai/containarium/internal/guardrail"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -124,7 +125,9 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 	}
 	tool := c.in.ToolName
 	// The gate: a tool whose output could not be scanned does not run.
-	if err := c.h.ready(ctx); err != nil {
+	if err := c.h.ready(ctx); errors.Is(err, guardrail.ErrNotConfigured) {
+		return c.deny("guardrails are not configured (no detection engine), so this call was not run.", "guardrails not configured")
+	} else if err != nil {
 		return c.deny("the local detection engine is not ready, so this call was not run.", "engine not ready")
 	}
 	if tool == webFetchTool {
@@ -333,8 +336,9 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 		return nil, nil
 	}
 	// The tool has already run and its result goes to the model unless it
-	// is replaced here, so an engine failure degrades to the pattern pass
-	// instead of failing the hook.
+	// is replaced here. When the engine cannot scan it (not configured,
+	// failed, timed out) the result is withheld and recorded as NOT_SCANNED:
+	// failing the hook would not stop it, and there is no weaker pass.
 	redacted, res, err := c.scanValue(ctx, c.in.ToolName, c.in.ToolResponse, scanMode{rewrite: true})
 	if err != nil {
 		return nil, err
@@ -395,8 +399,8 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		return nil, nil
 	}
 	// One budget for the engine across the whole batch (see the defaults in
-	// handler.go). A call reached after it is spent gets the pattern pass
-	// and a PARTIALLY_SCANNED record; none is skipped.
+	// handler.go). A call reached after it is spent is not scanned and gets
+	// a NOT_SCANNED record; none is skipped silently.
 	ctx, cancel := context.WithTimeout(ctx, c.h.cfg.BatchBudget)
 	defer cancel()
 	var found []hit
@@ -440,10 +444,9 @@ func (c *call) userPromptSubmit(ctx context.Context) (*hookOutput, error) {
 		// A background event cannot be rewritten, only dropped whole.
 		source, what = pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TASK_NOTIFICATION, "a background event contained %s and was dropped."
 	}
-	// The prompt can still be stopped, so a scan that fails is an error (the
-	// command exits 2, which blocks the prompt), never a pass.
-	// A prompt over the full-scan limit gets the pattern pass, like a tool
-	// result, and still blocks on what that finds.
+	// The prompt can still be stopped, so a scan that fails, or no engine at
+	// all, is an error (the command exits 2, which blocks the prompt), never
+	// a pass. A prompt goes to the engine whatever its size.
 	res, err := c.scanUnits(ctx, []*unit{{lines: []string{c.in.Prompt}}}, scanMode{strict: true})
 	if err != nil {
 		return nil, err

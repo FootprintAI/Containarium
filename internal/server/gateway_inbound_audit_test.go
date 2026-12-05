@@ -24,7 +24,7 @@ func TestGatewayInboundAudit_WritesTypedDetailWithoutContent(t *testing.T) {
 	err := gatewayInboundAudit{log: log}.RecordInboundBlock(context.Background(), modelgateway.InboundBlock{
 		Tenant: "tenant-a", SkillID: "s1", Provider: "openai", Model: "m",
 		Reason: guardrail.InboundReasonFinding, Kinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PROMPT_INJECTION},
-		Findings: 2, EngineID: guardrail.RulesEngineID, PolicyRevision: 7,
+		Findings: 2, EngineID: "test-engine", PolicyRevision: 7,
 	})
 	if err != nil || len(log.entries) != 1 {
 		t.Fatalf("err=%v entries=%d", err, len(log.entries))
