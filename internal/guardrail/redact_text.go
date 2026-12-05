@@ -22,16 +22,24 @@ import (
 // the engine's type name and a number, [PHONE_US#1], numbered per type
 // within one call. Nothing maps a number back to a value.
 //
-// Fails closed throughout: no engine, an engine error, a coverage gap, an
-// offset outside the text, or a finding still present when the redacted text
-// is scanned again is an error, and no text is returned.
+// Text that looks like a placeholder is not trusted for its shape: the input
+// is third-party text, and anything can be written between brackets. Every
+// finding the engine reports is acted on wherever it lies. Redacting redacted
+// text changes nothing because a placeholder holds nothing an engine flags;
+// if an engine does flag one, the span is replaced again or the call fails,
+// and a value is never passed through.
+//
+// Fails closed throughout: no engine, an engine error, a response that does
+// not name its engine, a coverage gap, a malformed finding, or a finding
+// still present when the redacted text is scanned again is an error, and no
+// text is returned.
 
 // redactUnitID is the unit id of the one text unit a call sends the engine.
 const redactUnitID = "text"
 
-// numberedRE is this flow's placeholder. The number is capped at nine
-// digits so it always parses.
-var numberedRE = regexp.MustCompile(`\[([A-Z0-9_]+)#([0-9]{1,9})\]`)
+// numberedRE finds this flow's placeholders already in the text, only so a
+// new number never repeats one of them.
+var numberedRE = regexp.MustCompile(`\[([A-Z0-9_]+)#([0-9]+)\]`)
 
 // defaultRedactKinds is what a request with no redact kinds strips: the
 // kinds the hook scans for.
@@ -41,22 +49,23 @@ var defaultRedactKinds = []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PII,
 // errors: INVALID_ARGUMENT for a bad request, PERMISSION_DENIED with a
 // GuardrailRedactBlocked detail for a block-kind finding, the engine's own
 // code when its scan fails, UNAVAILABLE with no engine, FAILED_PRECONDITION
-// for a coverage gap, INTERNAL for a malformed finding or a residual. No
-// error and no response field ever holds a flagged value.
+// for a coverage gap, INTERNAL for a malformed engine answer or a residual.
+// No error and no response field ever holds text from the input or from the
+// engine's error.
 func RedactText(ctx context.Context, engine Engine, req *pb.GuardrailRedactRequest) (*pb.GuardrailRedactResponse, error) {
 	text := req.GetText()
 	if !utf8.ValidString(text) {
 		return nil, status.Error(codes.InvalidArgument, "guardrail: text is not valid UTF-8")
 	}
-	redactKinds, blockKinds, scanKinds, err := redactKindSets(req)
+	blockKinds, scanKinds, err := redactKindSets(req)
 	if err != nil {
 		return nil, err
 	}
 	if engine == nil {
-		return nil, status.Error(codes.Unavailable, "guardrail: no detection engine")
+		return nil, status.Error(codes.Unavailable, "guardrail: no detection engine is configured")
 	}
 
-	first, err := scanText(ctx, engine, text, scanKinds)
+	first, findings, err := scanText(ctx, engine, text, scanKinds)
 	if err != nil {
 		return nil, err
 	}
@@ -65,23 +74,19 @@ func RedactText(ctx context.Context, engine Engine, req *pb.GuardrailRedactReque
 		EngineVersion: first.GetEngineVersion(),
 		KindsScanned:  scanKinds,
 	}
-	findings, err := outsidePlaceholders(text, first.GetFindings())
-	if err != nil {
-		return nil, err
-	}
 
 	blocked := map[countKey]int64{}
 	redacted := map[countKey]int64{}
 	var spans []span
 	for _, f := range findings {
 		k := countKey{f.GetKind(), f.GetType()}
-		switch {
-		case blockKinds[f.GetKind()]:
+		if blockKinds[f.GetKind()] {
 			blocked[k]++
-		case redactKinds[f.GetKind()]:
-			redacted[k]++
-			spans = append(spans, span{int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence()})
+			continue
 		}
+		// scanText keeps only the kinds asked for, so this is a redact kind.
+		redacted[k]++
+		spans = append(spans, span{int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence()})
 	}
 	if len(blocked) > 0 {
 		return nil, blockedError(blocked)
@@ -95,14 +100,14 @@ func RedactText(ctx context.Context, engine Engine, req *pb.GuardrailRedactReque
 	resp.Text = replaceSpans(text, mergeSpans(spans))
 	resp.Redacted = sortedCounts(redacted)
 
-	// The gate: the engine must find nothing in what is returned.
-	second, err := scanText(ctx, engine, resp.GetText(), scanKinds)
+	// The gate: the same engine, in the same configuration, must find
+	// nothing in what is returned.
+	second, residual, err := scanText(ctx, engine, resp.GetText(), scanKinds)
 	if err != nil {
 		return nil, err
 	}
-	residual, err := outsidePlaceholders(resp.GetText(), second.GetFindings())
-	if err != nil {
-		return nil, err
+	if second.GetEngineId() != first.GetEngineId() || second.GetEngineVersion() != first.GetEngineVersion() {
+		return nil, status.Error(codes.Internal, "guardrail: the engine changed between the scan and the re-scan; no text returned")
 	}
 	if len(residual) > 0 {
 		left := map[countKey]int64{}
@@ -150,26 +155,28 @@ type countKey struct {
 	typ  string
 }
 
-// redactKindSets validates the request's kinds and returns the redact set,
-// the block set, and the sorted kinds to scan for (never empty).
-func redactKindSets(req *pb.GuardrailRedactRequest) (redact, block map[pb.GuardrailKind]bool, scan []pb.GuardrailKind, err error) {
-	redact, block = map[pb.GuardrailKind]bool{}, map[pb.GuardrailKind]bool{}
-	valid := func(k pb.GuardrailKind) bool {
-		_, known := pb.GuardrailKind_name[int32(k)]
-		return known && k != pb.GuardrailKind_GUARDRAIL_KIND_UNSPECIFIED
-	}
+func validKind(k pb.GuardrailKind) bool {
+	_, known := pb.GuardrailKind_name[int32(k)]
+	return known && k != pb.GuardrailKind_GUARDRAIL_KIND_UNSPECIFIED
+}
+
+// redactKindSets validates the request's kinds and returns the block set and
+// the sorted kinds to scan for (never empty): the redact kinds plus the block
+// kinds.
+func redactKindSets(req *pb.GuardrailRedactRequest) (block map[pb.GuardrailKind]bool, scan []pb.GuardrailKind, err error) {
+	redact, block := map[pb.GuardrailKind]bool{}, map[pb.GuardrailKind]bool{}
 	for _, k := range req.GetBlockKinds() {
-		if !valid(k) {
-			return nil, nil, nil, status.Errorf(codes.InvalidArgument, "guardrail: block kind %v is not a kind", k)
+		if !validKind(k) {
+			return nil, nil, status.Errorf(codes.InvalidArgument, "guardrail: block kind %v is not a kind", k)
 		}
 		block[k] = true
 	}
 	for _, k := range req.GetRedactKinds() {
-		if !valid(k) {
-			return nil, nil, nil, status.Errorf(codes.InvalidArgument, "guardrail: redact kind %v is not a kind", k)
+		if !validKind(k) {
+			return nil, nil, status.Errorf(codes.InvalidArgument, "guardrail: redact kind %v is not a kind", k)
 		}
 		if block[k] {
-			return nil, nil, nil, status.Errorf(codes.InvalidArgument, "guardrail: kind %v is both redacted and blocked", k)
+			return nil, nil, status.Errorf(codes.InvalidArgument, "guardrail: kind %v is both redacted and blocked", k)
 		}
 		redact[k] = true
 	}
@@ -187,71 +194,76 @@ func redactKindSets(req *pb.GuardrailRedactRequest) (redact, block map[pb.Guardr
 		scan = append(scan, k)
 	}
 	sort.Slice(scan, func(i, j int) bool { return scan[i] < scan[j] })
-	return redact, block, scan, nil
+	return block, scan, nil
 }
 
-// scanText scans one unit and turns every way the engine can fail to look
-// into an error.
-func scanText(ctx context.Context, engine Engine, text string, kinds []pb.GuardrailKind) (*pb.GuardrailScanResponse, error) {
+// scanText scans one unit, turns every way the engine can fail to look into
+// an error, and returns the findings of the kinds asked for. One rule for
+// both scans: a finding of a valid kind that was not asked for is ignored
+// (the caller chose to leave it); a finding with no valid kind, a unit that
+// was not sent, or offsets outside the text is a malformed answer.
+func scanText(ctx context.Context, engine Engine, text string, kinds []pb.GuardrailKind) (*pb.GuardrailScanResponse, []*pb.GuardrailFinding, error) {
 	resp, err := engine.Scan(ctx, &pb.GuardrailScanRequest{
 		Units: []*pb.GuardrailTextUnit{{UnitId: redactUnitID, Text: text}},
 		Kinds: kinds,
 	})
 	if err != nil {
+		// Only the code: an engine's message can quote the text it was given.
 		code := status.Code(err)
 		if code == codes.OK || code == codes.Unknown {
 			code = codes.Unavailable
 		}
-		return nil, status.Errorf(code, "guardrail: engine scan failed: %s; no text returned", status.Convert(err).Message())
+		return nil, nil, status.Errorf(code, "guardrail: engine scan failed (%s); no text returned", code)
+	}
+	if resp == nil {
+		return nil, nil, status.Error(codes.Internal, "guardrail: the engine returned no answer; no text returned")
+	}
+	if resp.GetEngineId() == "" || resp.GetEngineVersion() == "" {
+		return nil, nil, status.Error(codes.Internal, "guardrail: the engine's answer does not name the engine and its version; no text returned")
 	}
 	if n := len(resp.GetGaps()); n > 0 {
-		return nil, status.Errorf(codes.FailedPrecondition, "guardrail: the engine could not fully scan the text (%d gap(s)); no text returned", n)
+		return nil, nil, status.Errorf(codes.FailedPrecondition, "guardrail: the engine could not fully scan the text (%d gap(s)); no text returned", n)
 	}
-	return resp, nil
-}
-
-// outsidePlaceholders checks every finding's unit and offsets, and drops
-// the ones that lie wholly inside a placeholder already in text, of either
-// form: a placeholder is never redacted again.
-func outsidePlaceholders(text string, findings []*pb.GuardrailFinding) ([]*pb.GuardrailFinding, error) {
+	asked := map[pb.GuardrailKind]bool{}
+	for _, k := range kinds {
+		asked[k] = true
+	}
 	n := utf8.RuneCountInString(text)
-	var marks [][2]int
-	for _, re := range []*regexp.Regexp{numberedRE, placeholderRE} {
-		for _, m := range re.FindAllStringIndex(text, -1) {
-			marks = append(marks, [2]int{utf8.RuneCountInString(text[:m[0]]), utf8.RuneCountInString(text[:m[1]])})
-		}
-	}
 	var out []*pb.GuardrailFinding
-	for _, f := range findings {
+	for _, f := range resp.GetFindings() {
 		s, e := int(f.GetStart()), int(f.GetEnd())
 		if f.GetUnitId() != redactUnitID || s < 0 || e > n || s >= e {
-			return nil, status.Errorf(codes.Internal, "guardrail: the engine reported a finding outside the text ([%d,%d) of %d code points); no text returned", s, e, n)
+			return nil, nil, status.Errorf(codes.Internal, "guardrail: the engine reported a finding outside the text ([%d,%d) of %d code points); no text returned", s, e, n)
 		}
-		inside := false
-		for _, m := range marks {
-			if s >= m[0] && e <= m[1] {
-				inside = true
-				break
-			}
+		if !validKind(f.GetKind()) {
+			return nil, nil, status.Errorf(codes.Internal, "guardrail: the engine reported a finding with no valid kind (%v); no text returned", f.GetKind())
 		}
-		if !inside {
+		if asked[f.GetKind()] {
 			out = append(out, f)
 		}
 	}
-	return out, nil
+	return resp, out, nil
 }
 
 // replaceSpans replaces merged, sorted spans with numbered placeholders.
-// Numbers are per placeholder type, one per distinct value, in text order,
-// starting after the highest number of that type already in the text.
+// Numbers are per placeholder type, one per distinct value, in text order:
+// the smallest numbers not already used by a placeholder of that type in the
+// text, so a number never repeats one and stays small whatever the input
+// holds.
 func replaceSpans(text string, spans []span) string {
-	next := map[string]int{}
+	used := map[string]map[int64]bool{}
 	for _, m := range numberedRE.FindAllStringSubmatch(text, -1) {
-		if v, err := strconv.Atoi(m[2]); err == nil && v > next[m[1]] {
-			next[m[1]] = v
+		v, err := strconv.ParseInt(m[2], 10, 64)
+		if err != nil {
+			continue // too large to ever be allocated
 		}
+		if used[m[1]] == nil {
+			used[m[1]] = map[int64]bool{}
+		}
+		used[m[1]][v] = true
 	}
-	numbers := map[string]int{}
+	last := map[string]int64{}
+	numbers := map[string]int64{}
 	runes := []rune(text)
 	var b strings.Builder
 	at := 0
@@ -260,8 +272,11 @@ func replaceSpans(text string, spans []span) string {
 		key := typ + "\x1f" + string(runes[s.start:s.end])
 		num, ok := numbers[key]
 		if !ok {
-			next[typ]++
-			num = next[typ]
+			num = last[typ] + 1
+			for used[typ][num] {
+				num++
+			}
+			last[typ] = num
 			numbers[key] = num
 		}
 		b.WriteString(string(runes[at:s.start]))
@@ -273,8 +288,8 @@ func replaceSpans(text string, spans []span) string {
 }
 
 // placeholderType folds an engine's free-text type name into [A-Z0-9_], so
-// the placeholder is recognised as one on the next pass. An empty name
-// falls back to the kind's.
+// the placeholder's number is found on the next pass. An empty name falls
+// back to the kind's.
 func placeholderType(kind pb.GuardrailKind, typ string) string {
 	out := strings.Map(func(r rune) rune {
 		switch {
