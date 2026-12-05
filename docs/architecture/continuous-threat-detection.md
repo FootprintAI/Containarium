@@ -222,7 +222,10 @@ service ThreatDetectionService {
 
 `Finding` message mirrors the table; filters on `ListFindingsRequest`:
 severity (enum, not string), tenant, since, state. `ListFindings` is
-tenant-scoped by the existing RBAC interceptor; admin sees all.
+tenant-scoped by the existing RBAC interceptor; admin sees all. It returns
+one page of at most 200 findings ordered `last_seen DESC, id DESC`;
+`next_page_token` / `page_token` is a keyset position in that order (#3937),
+so a client reads every finding page by page.
 
 **`events.proto`** — new enum value `EVENT_TYPE_SECURITY_FINDING = 50`
 (next free range, 50-59 reserved for security) + `SecurityFindingEvent`

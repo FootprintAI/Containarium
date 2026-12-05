@@ -3590,8 +3590,14 @@ type ListFindingsRequest struct {
 	Since *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=since,proto3" json:"since,omitempty"`
 	// Exact match. FINDING_STATE_UNSPECIFIED (default) matches any state.
 	State FindingState `protobuf:"varint,4,opt,name=state,proto3,enum=containarium.v1.FindingState" json:"state,omitempty"`
-	// <= 0 or > 200 is treated as the server default (50).
-	Limit         int32 `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
+	// Page size. <= 0 or > 200 is treated as the server default (50).
+	Limit int32 `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
+	// Resume a read: the next_page_token of the previous response, sent with
+	// the same filters. Empty (default) reads the first page. The token holds
+	// only a position in the list order (last_seen, then id, both newest
+	// first), so it never widens what the caller may read: tenant_id is
+	// enforced on every page. A malformed token is INVALID_ARGUMENT.
+	PageToken     string `protobuf:"bytes,6,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3661,9 +3667,24 @@ func (x *ListFindingsRequest) GetLimit() int32 {
 	return 0
 }
 
+func (x *ListFindingsRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
 type ListFindingsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Findings      []*Finding             `protobuf:"bytes,1,rep,name=findings,proto3" json:"findings,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Most recently seen first; findings seen at the same time, highest id
+	// first.
+	Findings []*Finding `protobuf:"bytes,1,rep,name=findings,proto3" json:"findings,omitempty"`
+	// Pass back as ListFindingsRequest.page_token to read the next page. Empty
+	// when no finding matching the filters follows this page. A finding seen
+	// again while a caller pages moves to the front of the list, so a read
+	// that is already past it does not return it; start again without a token
+	// to see it.
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3703,6 +3724,13 @@ func (x *ListFindingsResponse) GetFindings() []*Finding {
 		return x.Findings
 	}
 	return nil
+}
+
+func (x *ListFindingsResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
 }
 
 // QueryFlowHistoryRequest asks which boxes contacted a destination. The log is
@@ -4302,15 +4330,18 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\x1bRemoveMinerSignatureRequest\x127\n" +
 	"\x04kind\x18\x01 \x01(\x0e2#.containarium.v1.MinerSignatureKindR\x04kind\x12\x18\n" +
 	"\apattern\x18\x02 \x01(\tR\apattern\"\x1e\n" +
-	"\x1cRemoveMinerSignatureResponse\"\xec\x01\n" +
+	"\x1cRemoveMinerSignatureResponse\"\x8b\x02\n" +
 	"\x13ListFindingsRequest\x12;\n" +
 	"\bseverity\x18\x01 \x01(\x0e2\x1f.containarium.v1.ThreatSeverityR\bseverity\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x120\n" +
 	"\x05since\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x123\n" +
 	"\x05state\x18\x04 \x01(\x0e2\x1d.containarium.v1.FindingStateR\x05state\x12\x14\n" +
-	"\x05limit\x18\x05 \x01(\x05R\x05limit\"L\n" +
+	"\x05limit\x18\x05 \x01(\x05R\x05limit\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x06 \x01(\tR\tpageToken\"t\n" +
 	"\x14ListFindingsResponse\x124\n" +
-	"\bfindings\x18\x01 \x03(\v2\x18.containarium.v1.FindingR\bfindings\"\xe2\x01\n" +
+	"\bfindings\x18\x01 \x03(\v2\x18.containarium.v1.FindingR\bfindings\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xe2\x01\n" +
 	"\x17QueryFlowHistoryRequest\x12\x15\n" +
 	"\x06dst_ip\x18\x01 \x01(\tR\x05dstIp\x12\x19\n" +
 	"\bdst_port\x18\x02 \x01(\rR\adstPort\x120\n" +
@@ -4407,7 +4438,7 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\x19FLOW_PROTOCOL_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11FLOW_PROTOCOL_TCP\x10\x01\x12\x15\n" +
 	"\x11FLOW_PROTOCOL_UDP\x10\x02\x12\x16\n" +
-	"\x12FLOW_PROTOCOL_ICMP\x10\x032\x8f-\n" +
+	"\x12FLOW_PROTOCOL_ICMP\x10\x032\xa6.\n" +
 	"\x16ThreatDetectionService\x12\xae\x02\n" +
 	"\x0fGetSentryStatus\x12'.containarium.v1.GetSentryStatusRequest\x1a(.containarium.v1.GetSentryStatusResponse\"\xc7\x01\x92A\xa1\x01\n" +
 	"\bSecurity\x12\"Get threat-detection sentry status\x1aqReturns the background detection engine's on/off state (disabled, unavailable, degraded, ok) and per-rule health.\x82\xd3\xe4\x93\x02\x1c\x12\x1a/v1/security/sentry/status\x12\xa5\x02\n" +
@@ -4416,9 +4447,9 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\x11AddBadDestination\x12).containarium.v1.AddBadDestinationRequest\x1a*.containarium.v1.AddBadDestinationResponse\"\xa1\x01\x92Av\n" +
 	"\bSecurity\x12\x1bAdd a known-bad destination\x1aMAdds an operator-supplied CIDR or exact IP to the known-bad-destination list.\x82\xd3\xe4\x93\x02\":\x01*\"\x1d/v1/security/bad-destinations\x12\xd1\x02\n" +
 	"\x14RemoveBadDestination\x12,.containarium.v1.RemoveBadDestinationRequest\x1a-.containarium.v1.RemoveBadDestinationResponse\"\xdb\x01\x92A\xa8\x01\n" +
-	"\bSecurity\x12(Remove an operator-added bad destination\x1arRemoves a previously operator-added entry from the known-bad-destination list. Baseline entries cannot be removed.\x82\xd3\xe4\x93\x02)*'/v1/security/bad-destinations/{cidr=**}\x12\xb5\x02\n" +
-	"\fListFindings\x12$.containarium.v1.ListFindingsRequest\x1a%.containarium.v1.ListFindingsResponse\"\xd7\x01\x92A\xb6\x01\n" +
-	"\bSecurity\x12\x16List security findings\x1a\x91\x01Lists security findings with optional severity/tenant/since/state filters, most recently seen first. Non-admin callers only see their own tenant.\x82\xd3\xe4\x93\x02\x17\x12\x15/v1/security/findings\x12\x94\x04\n" +
+	"\bSecurity\x12(Remove an operator-added bad destination\x1arRemoves a previously operator-added entry from the known-bad-destination list. Baseline entries cannot be removed.\x82\xd3\xe4\x93\x02)*'/v1/security/bad-destinations/{cidr=**}\x12\xcc\x03\n" +
+	"\fListFindings\x12$.containarium.v1.ListFindingsRequest\x1a%.containarium.v1.ListFindingsResponse\"\xee\x02\x92A\xcd\x02\n" +
+	"\bSecurity\x12\x16List security findings\x1a\xa8\x02Lists security findings with optional severity/tenant/since/state filters, most recently seen first, one page of at most 200 at a time. Pass next_page_token back as page_token to read the next page; an empty next_page_token means the read is complete. Non-admin callers only see their own tenant.\x82\xd3\xe4\x93\x02\x17\x12\x15/v1/security/findings\x12\x94\x04\n" +
 	"\x10QueryFlowHistory\x12(.containarium.v1.QueryFlowHistoryRequest\x1a).containarium.v1.QueryFlowHistoryResponse\"\xaa\x03\x92A\x85\x03\n" +
 	"\bSecurity\x12%Query recorded flows to a destination\x1a\xd1\x02Returns the boxes that contacted a destination address (and optional port) within the flow log's retention, most recently seen first, so an egress alert from the provider can be attributed to a box after the fact. The log is opt-in (CONTAINARIUM_THREAT_FLOWLOG_HOURS) and held in memory only. Non-admin callers only see their own tenant.\x82\xd3\xe4\x93\x02\x1b\x12\x19/v1/security/flow-history\x12\xb4\x02\n" +
 	"\x0eResolveFinding\x12&.containarium.v1.ResolveFindingRequest\x1a'.containarium.v1.ResolveFindingResponse\"\xd0\x01\x92A\xa2\x01\n" +

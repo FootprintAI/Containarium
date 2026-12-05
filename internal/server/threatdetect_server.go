@@ -320,11 +320,13 @@ func (s *ThreatDetectionServer) RemoveBadDestination(ctx context.Context, req *p
 	return &pb.RemoveBadDestinationResponse{}, nil
 }
 
-// ListFindings lists security findings, most recently seen first.
-// Tenant-scoped the same way ContainerServer.ListContainers scopes by
-// username: a non-admin caller's tenant_id filter is forced to their own
+// ListFindings lists security findings, most recently seen first, one page
+// at a time: a full read follows next_page_token until it comes back empty
+// (#3937). Tenant-scoped the same way ContainerServer.ListContainers scopes
+// by username: a non-admin caller's tenant_id filter is forced to their own
 // subject, and an explicit different tenant_id is denied — findings are the
-// same "who can see whose stuff" boundary as containers.
+// same "who can see whose stuff" boundary as containers. The page token is
+// only a position, so every page is scoped again.
 func (s *ThreatDetectionServer) ListFindings(ctx context.Context, req *pb.ListFindingsRequest) (*pb.ListFindingsResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeSecurityRead); err != nil {
 		return nil, err
@@ -355,8 +357,15 @@ func (s *ThreatDetectionServer) ListFindings(ctx context.Context, req *pb.ListFi
 	if req.GetSince() != nil {
 		filter.Since = req.GetSince().AsTime()
 	}
+	if token := req.GetPageToken(); token != "" {
+		after, err := threatdetect.DecodePageToken(token)
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "page_token: %v", err)
+		}
+		filter.After = &after
+	}
 
-	findings, err := s.store.List(ctx, filter)
+	findings, next, err := threatdetect.ListPage(ctx, s.store, filter)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "list findings: %v", err)
 	}
@@ -364,7 +373,11 @@ func (s *ThreatDetectionServer) ListFindings(ctx context.Context, req *pb.ListFi
 	for _, f := range findings {
 		out = append(out, f.ToProto())
 	}
-	return &pb.ListFindingsResponse{Findings: out}, nil
+	resp := &pb.ListFindingsResponse{Findings: out}
+	if next != nil {
+		resp.NextPageToken = threatdetect.EncodePageToken(*next)
+	}
+	return resp, nil
 }
 
 // maxFlowHistoryLimit and defaultFlowHistoryLimit bound QueryFlowHistory.

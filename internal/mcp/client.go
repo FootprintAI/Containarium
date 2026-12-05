@@ -904,11 +904,12 @@ func (c *Client) RemoveBadDestination(cidr string) error {
 }
 
 // ListSecuritySentryFindings lists findings raised by the background
-// threat-detection sentry (#1643), most recently seen first. Every filter
-// is optional; pass "" / 0 to skip it. severity/state are the lowercase
-// CLI-style names ("high", "open") — this converts them to the wire enum
-// names, same normalization the CLI applies.
-func (c *Client) ListSecuritySentryFindings(severity, tenant, since, state string, limit int) (*ListSentryFindingsResponse, error) {
+// threat-detection sentry (#1643), most recently seen first, one page at a
+// time. Every filter is optional; pass "" / 0 to skip it. severity/state are
+// the lowercase CLI-style names ("high", "open") — this converts them to the
+// wire enum names, same normalization the CLI applies. pageToken is a
+// previous response's NextPageToken (#3937), "" for the first page.
+func (c *Client) ListSecuritySentryFindings(severity, tenant, since, state string, limit int, pageToken string) (*ListSentryFindingsResponse, error) {
 	q := url.Values{}
 	if severity != "" {
 		q.Set("severity", "THREAT_SEVERITY_"+strings.ToUpper(severity))
@@ -924,6 +925,9 @@ func (c *Client) ListSecuritySentryFindings(severity, tenant, since, state strin
 	}
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
+	}
+	if pageToken != "" {
+		q.Set("page_token", pageToken)
 	}
 	path := "/v1/security/findings"
 	if enc := q.Encode(); enc != "" {

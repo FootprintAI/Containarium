@@ -1012,7 +1012,9 @@ func (s *Server) registerTools() {
 				"with evidence (triggering flow 5-tuples / deny counts). Distinct from " +
 				"`security_findings`, which is the unrelated ClamAV/pentest/ZAP scanner surface.\n\n" +
 				"Every filter is optional. Non-admin callers only ever see their own tenant, " +
-				"regardless of what (if anything) `tenant` is set to.",
+				"regardless of what (if anything) `tenant` is set to.\n\n" +
+				"One page is returned at a time. When `nextPageToken` is present, more findings follow: " +
+				"call again with the same filters and `page_token` set to it. No `nextPageToken` means the list is complete.",
 			InputSchema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -1035,6 +1037,10 @@ func (s *Server) registerTools() {
 					"limit": map[string]interface{}{
 						"type":        "integer",
 						"description": "Max findings to return. 0 (default) means the server default (50, capped at 200).",
+					},
+					"page_token": map[string]interface{}{
+						"type":        "string",
+						"description": "The nextPageToken of the previous call, to read the next page. Omit for the first page.",
 					},
 				},
 			},
