@@ -324,6 +324,49 @@ func removeStaleCorePorts(plan reconcilePlan, installed map[netbpf.CorePortEntry
 	}
 }
 
+// vethRevoker is the slice of the loader revokeStaleValidation needs.
+type vethRevoker interface {
+	SetVethPolicy(ifindex int, cfg netbpf.PolicyConfig) error
+	DetachVeth(ifindex int) error
+}
+
+// revokeStaleValidation runs BEFORE ip_tenant is converged. validated holds the
+// address each not-policed veth currently validates in the kernel; any the plan
+// no longer gives that veth is withdrawn first, so an address is never tagged
+// for a box while a core veth can still send validated frames from it (#2082).
+// If the write fails the veth is detached, which for a not-policed veth only
+// stops the marking; if that fails too, the address is left out of this pass's
+// ip_tenant plan and the withdrawal is retried on the next.
+func revokeStaleValidation(plan *reconcilePlan, validated map[int][4]byte, a vethRevoker) {
+	for ifindex, old := range validated {
+		next, planned := plan.vethPolicy[ifindex]
+		if planned && next.BoxIP == old {
+			continue
+		}
+		if !planned {
+			next = netbpf.ValidateOnlyConfig([4]byte{})
+		}
+		if err := a.SetVethPolicy(ifindex, next); err != nil {
+			log.Printf("[netpolicy] withdraw validated address of ifindex %d: %v; detaching it", ifindex, err)
+			if derr := a.DetachVeth(ifindex); derr != nil {
+				log.Printf("[netpolicy] detach ifindex %d: %v (address left untagged this pass)", ifindex, derr)
+				delete(plan.ipTenant, old)
+				continue
+			}
+		}
+		delete(validated, ifindex)
+	}
+}
+
+// noteValidation records what a veth validates after cfg was written to it.
+func noteValidation(validated map[int][4]byte, ifindex int, cfg netbpf.PolicyConfig) {
+	if cfg.Flags&netbpf.PolicyFlagValidateOnly == 0 || cfg.BoxIP == ([4]byte{}) {
+		delete(validated, ifindex)
+		return
+	}
+	validated[ifindex] = cfg.BoxIP
+}
+
 // withDefaultPolicies returns policies plus, for every tenant seen in views
 // that has no stored policy, the default posture from build (#2577 stage 1). A
 // stored policy always wins; a nil build (default posture off) or a tenant the

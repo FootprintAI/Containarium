@@ -208,6 +208,7 @@ type NetworkPolicyEnforcer struct {
 	ipTenantInstalled  map[[4]byte]uint32                  // ip_tenant entries currently in the map (#923: converge deletes)
 	corePortsInstalled map[netbpf.CorePortEntry]bool       // core_ports entries currently in the map (#2082)
 	corePortsWarned    bool                                // the old-object warning was logged
+	validatedInstalled map[int][4]byte                     // not-policed veth -> address it validates in the kernel (#2082)
 	running            bool                                // the BPF program is loaded (Start succeeded, Stop not yet called)
 	applied            map[string]tenantApplied            // per-tenant state the last reconcile pass loaded; nil until a pass completes
 	appliedAt          time.Time                           // when the pass that produced applied ended
@@ -246,6 +247,7 @@ func NewNetworkPolicyEnforcer(objPath string, store NetworkPolicyStore, registry
 		denyInstalled:      make(map[netbpf.DenyKey]netbpf.DenyEntry),
 		ipTenantInstalled:  make(map[[4]byte]uint32),
 		corePortsInstalled: make(map[netbpf.CorePortEntry]bool),
+		validatedInstalled: make(map[int][4]byte),
 	}
 }
 
@@ -1044,6 +1046,9 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 		dropPlatformTagging(&plan)
 	}
 	addCorePorts(&plan, e.corePortsInstalled, e.loader)
+	// Before any address changes hands in ip_tenant, a not-policed veth stops
+	// validating one it no longer has.
+	revokeStaleValidation(&plan, e.validatedInstalled, e.loader)
 	applyIPTenant(e.ipTenantInstalled, plan.ipTenant, e.loader)
 	removeStaleCorePorts(plan, e.corePortsInstalled, e.ipTenantInstalled, e.loader)
 	// egress allow-list: converge the map (add new, delete stale). Deleting
@@ -1076,6 +1081,7 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 			log.Printf("[netpolicy] set veth_policy ifindex %d: %v", ifindex, err)
 			continue
 		}
+		noteValidation(e.validatedInstalled, ifindex, cfg)
 		if err := e.loader.AttachVeth(ifindex); err != nil {
 			log.Printf("[netpolicy] attach ifindex %d: %v", ifindex, err)
 			continue

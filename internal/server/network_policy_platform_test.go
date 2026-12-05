@@ -188,3 +188,88 @@ func TestHasPlatformTags(t *testing.T) {
 		t.Error("empty plan has no tags")
 	}
 }
+
+type fakeVeths struct {
+	cfg                  map[int]netbpf.PolicyConfig
+	detached             map[int]bool
+	failWrite, failClose bool
+}
+
+func (f *fakeVeths) SetVethPolicy(ifindex int, cfg netbpf.PolicyConfig) error {
+	if f.failWrite {
+		return errTestCorePort
+	}
+	f.cfg[ifindex] = cfg
+	return nil
+}
+func (f *fakeVeths) DetachVeth(ifindex int) error {
+	if f.failClose {
+		return errTestCorePort
+	}
+	f.detached[ifindex] = true
+	return nil
+}
+
+// A not-policed veth's old validated address is withdrawn before ip_tenant can
+// give that address to a box, whatever the write does.
+func TestRevokeStaleValidation(t *testing.T) {
+	ip := [4]byte{10, 0, 0, 200}
+	// The box now owns the address the core veth (12) used to validate.
+	newPlan := func() reconcilePlan {
+		return planReconcile([]containerView{
+			{Name: "core", ValidateOnly: true, CoreRole: true, Platform: true, IP: ip, HasIP: true, Ifindex: 12, HasVeth: true, Running: true},
+			{Name: "box", Tenant: "org", TenantID: 1, HostIP: ip, HasHostIP: true},
+		}, nil, true)
+	}
+	run := func(f *fakeVeths) (reconcilePlan, map[int][4]byte) {
+		f.cfg, f.detached = map[int]netbpf.PolicyConfig{}, map[int]bool{}
+		plan, validated := newPlan(), map[int][4]byte{12: ip}
+		revokeStaleValidation(&plan, validated, f)
+		return plan, validated
+	}
+
+	f := &fakeVeths{}
+	plan, validated := run(f)
+	if f.cfg[12] != netbpf.ValidateOnlyConfig([4]byte{}) || len(validated) != 0 || plan.ipTenant[ip] != 1 {
+		t.Errorf("write ok: cfg=%+v validated=%v tags=%v", f.cfg[12], validated, plan.ipTenant)
+	}
+
+	f = &fakeVeths{failWrite: true}
+	plan, validated = run(f)
+	if !f.detached[12] || len(validated) != 0 || plan.ipTenant[ip] != 1 {
+		t.Errorf("write failed: detached=%v validated=%v tags=%v", f.detached, validated, plan.ipTenant)
+	}
+
+	f = &fakeVeths{failWrite: true, failClose: true}
+	plan, validated = run(f)
+	if _, tagged := plan.ipTenant[ip]; tagged || validated[12] != ip {
+		t.Errorf("revoke impossible: address must stay untagged and be retried: tags=%v validated=%v", plan.ipTenant, validated)
+	}
+}
+
+func TestRevokeStaleValidation_LeavesAnUnchangedAddressAndCoversAGoneVeth(t *testing.T) {
+	ip := [4]byte{10, 0, 0, 2}
+	plan := reconcilePlan{vethPolicy: map[int]netbpf.PolicyConfig{11: netbpf.ValidateOnlyConfig(ip)}}
+	f := &fakeVeths{cfg: map[int]netbpf.PolicyConfig{}, detached: map[int]bool{}}
+	validated := map[int][4]byte{11: ip, 12: {10, 0, 0, 3}}
+	revokeStaleValidation(&plan, validated, f)
+	if _, wrote := f.cfg[11]; wrote || validated[11] != ip {
+		t.Error("unchanged validation must be left alone")
+	}
+	if f.cfg[12] != netbpf.ValidateOnlyConfig([4]byte{}) || len(validated) != 1 {
+		t.Errorf("gone veth not revoked: %+v %v", f.cfg[12], validated)
+	}
+}
+
+func TestNoteValidation(t *testing.T) {
+	ip := [4]byte{10, 0, 0, 2}
+	validated := map[int][4]byte{}
+	noteValidation(validated, 11, netbpf.ValidateOnlyConfig(ip))
+	if validated[11] != ip {
+		t.Fatal("validate-only address not recorded")
+	}
+	noteValidation(validated, 11, netbpf.PolicyConfig{TenantID: 1, BoxIP: ip}) // ifindex reused by a box
+	if len(validated) != 0 {
+		t.Fatal("a policed veth is not tracked here")
+	}
+}
