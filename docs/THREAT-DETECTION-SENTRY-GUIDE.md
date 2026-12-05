@@ -45,7 +45,11 @@ same opt-in convention as the platform's other security features.
 Prerequisites:
 
 - The eBPF network-policy object must be loaded
-  (`CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT` set) — the sentry runs in
+  (`CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT` set; `=embedded` selects the
+  objects bundled in the release binary). On a binary that bundles the objects,
+  `CONTAINARIUM_THREAT_SENTRY=1` with the setting unset implies `embedded`; on a
+  build that bundles none it loads nothing, and the daemon says so at startup.
+  An explicit setting always wins. The sentry runs in
   **observation mode**, so `CONTAINARIUM_NETWORK_POLICY_ENFORCE` does
   **not** need to be set. Detection works on a fleet that hasn't turned on
   enforcement yet.
@@ -56,6 +60,59 @@ Prerequisites:
   it the sentry runs **DEGRADED**, backed by a bounded in-memory ring
   instead of persisted rows — findings still flow to the event bus, the
   audit chain, and the webhook, but they do not survive a daemon restart.
+
+### New host checklist: confirm the sentry is really running
+
+On a new or bring-your-own-capacity host, set both variables on the daemon
+unit, restart, then verify all three (the object line is implied on a release
+binary, but setting it explicitly keeps the unit self-describing):
+
+```bash
+# in the daemon's environment
+CONTAINARIUM_THREAT_SENTRY=1
+CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT=embedded
+
+journalctl -u containarium | grep -i 'threat-detection sentry'   # no "WARN ... NOT running"
+containarium security sentry status                              # Sentry: OK, exec/file-open telemetry: ok
+sudo bpftool prog show | grep -E 'openwatch|execwatch|netpolicy'  # the programs are loaded
+```
+
+With the sentry enabled and no loadable object the daemon logs one `WARN`
+at startup naming the object it looked for and the fix, reports `UNAVAILABLE`,
+and `containarium doctor` prints a `Threat-detection sentry` advisory naming
+`CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT=embedded`.
+
+### Metrics and alerting
+
+The daemon serves Prometheus text at `GET /metrics` on its REST port. It is
+admin-authenticated (send the admin token as `Authorization: Bearer ...`),
+because the series show which watchers are blind on a host.
+
+| Series | Type | Meaning |
+|--------|------|---------|
+| `containarium_sentry_enabled` | gauge | 1 when `CONTAINARIUM_THREAT_SENTRY` is set |
+| `containarium_sentry_state{state}` | gauge | one series per `disabled`/`ok`/`degraded`/`unavailable`; the current state is 1 |
+| `containarium_sentry_watcher_up{watcher}` | gauge | 1 when the `exec`, `file_open` or `cpu_sampler` source is running, else 0 |
+| `containarium_sentry_file_open_events_lost_total` | counter | sensitive opens the kernel dropped (ring full) |
+| `containarium_sentry_exec_events_lost_total` | counter | exec events the kernel dropped (ring full) |
+
+Alert on `containarium_sentry_enabled == 1 and containarium_sentry_watcher_up == 0`
+(a watcher is down on a host that asked for the sentry), and on
+`containarium_sentry_state{state="unavailable"} == 1`. `watcher_up` is 0 on a
+host with the sentry off, so never alert on it alone.
+
+### Per-host state without a token
+
+`GET /health` (unauthenticated, like the rest of that endpoint) carries a
+`sentry` object with state only — no reason text, no findings:
+
+```json
+{"status":"healthy","version":"...","sentry":{"state":"unavailable","exec_up":false,"file_open_up":false,"cpu_sampler_up":false}}
+```
+
+`state` is `disabled`, `ok`, `degraded` or `unavailable`. A fleet tool can poll
+each host's `/health` and flag `state != ok` on a host that asked for the
+sentry, without holding an admin token for every daemon.
 
 ## The detection rules
 

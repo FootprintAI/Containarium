@@ -23,22 +23,38 @@ const (
 )
 
 func healthHandlerWithReadiness(check policyreadiness.CheckFunc) http.HandlerFunc {
+	return healthHandlerWithSentry(check, nil)
+}
+
+// HealthSentry is the sentry's state as /health reports it (#3940): enough for
+// a fleet tool to see that a host's watchers are blind without an admin token,
+// and nothing else. No reason text (it can name paths) and no findings.
+type HealthSentry struct {
+	State        string `json:"state"` // disabled | ok | degraded | unavailable
+	ExecUp       bool   `json:"exec_up"`
+	FileOpenUp   bool   `json:"file_open_up"`
+	CPUSamplerUp bool   `json:"cpu_sampler_up"`
+}
+
+// SetSentryHealth supplies the in-process sentry state for /health (#3940).
+func (gs *GatewayServer) SetSentryHealth(f func() *HealthSentry) {
+	gs.sentryHealth = f
+}
+
+func healthHandlerWithSentry(check policyreadiness.CheckFunc, sentry func() *HealthSentry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if check == nil {
-			healthHandler(w, r)
-			return
+		resp := healthResponse{Status: healthStatusHealthy, Version: version.GetVersion()}
+		if check != nil {
+			if reason := readinessDegradedReason(r, check); reason != "" {
+				resp.Status, resp.Reason = healthStatusDegraded, reason
+			}
 		}
-		if reason := readinessDegradedReason(r, check); reason != "" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(healthResponse{
-				Status:  healthStatusDegraded,
-				Reason:  reason,
-				Version: version.GetVersion(),
-			})
-			return
+		if sentry != nil {
+			resp.Sentry = sentry()
 		}
-		healthHandler(w, r)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(resp)
 	}
 }
 
@@ -59,4 +75,21 @@ func readinessDegradedReason(r *http.Request, check policyreadiness.CheckFunc) s
 		return healthReasonAuditAnchorRefused
 	}
 	return ""
+}
+
+// SetSentryMetrics wires the Prometheus text source for GET /metrics (#3940).
+func (gs *GatewayServer) SetSentryMetrics(render func() string) {
+	gs.sentryMetrics = render
+}
+
+// metricsHandler serves render() in the Prometheus text exposition format.
+func metricsHandler(render func() string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_, _ = w.Write([]byte(render()))
+	})
 }

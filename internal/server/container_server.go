@@ -4549,7 +4549,7 @@ func (s *ContainerServer) computeSelfMeasurement() (integrity.Measurement, error
 	// per-veth enforcer only when CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT points
 	// at an object (a path on disk, or the one embedded in the binary); those
 	// loaded bytes are exactly what we attest for this object.
-	setting := os.Getenv(appconfig.EnvNetworkPolicyBPFObject)
+	setting := EffectiveNetworkPolicyBPFObject(os.Getenv(appconfig.EnvNetworkPolicyBPFObject), appconfig.LoadThreatDetect().SentryEnabled)
 	progs, err := integrityProgramObjects(setting, netbpf.EmbeddedObject())
 	if err != nil {
 		return integrity.Measurement{}, err

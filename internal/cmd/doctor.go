@@ -86,6 +86,9 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	// Audit anchor off-host copy (#3772), advisory.
 	printDoctorAnchorAdvisory(os.Stdout)
 
+	// Threat-detection sentry configured but not running (#3940), advisory.
+	printDoctorSentryAdvisory(os.Stdout, doctorDaemonURL)
+
 	if failed > 0 {
 		return fmt.Errorf("doctor: %d required check(s) failed — this host cannot run the daemon's user management until fixed (see prd daemon-deploy-contract)", failed)
 	}

@@ -1897,6 +1897,8 @@ skipAppHosting:
 	// available (IDs must be stable across restarts) and in-memory otherwise.
 	var networkPolicyEnforcer *NetworkPolicyEnforcer
 	netCfg := appconfig.LoadNetwork()
+	// THREAT_SENTRY=1 on a binary that bundles the eBPF objects implies them (#3940).
+	netCfg.PolicyBPFObject = EffectiveNetworkPolicyBPFObject(netCfg.PolicyBPFObject, appconfig.LoadThreatDetect().SentryEnabled)
 	// GetNetworkPolicyStatus reports this host's guard whether or not an
 	// enforcer is configured.
 	npServer.SetEnforcementArmed(netCfg.PolicyEnforce)
@@ -2132,13 +2134,8 @@ skipAppHosting:
 	}
 	var threatDetectNotifier *threatdetect.WebhookNotifier
 	sentryAvailable := networkPolicyEnforcer != nil && auditStore != nil
-	sentryUnavailableReason := ""
-	switch {
-	case networkPolicyEnforcer == nil:
-		sentryUnavailableReason = "eBPF object not loaded (set CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT)"
-	case auditStore == nil:
-		sentryUnavailableReason = "audit store unavailable (every finding must ride the audit hash chain; requires Postgres)"
-	}
+	sentryUnavailableReason := sentryUnavailableReasonFor(networkPolicyEnforcer != nil, netCfg.PolicyBPFObject, networkIncusClient != nil, auditStore != nil)
+	warnSentryUnavailableAtStartup(threatCfg.SentryEnabled, sentryUnavailableReason)
 	// findingSink is also what the box sshd posture reconciler (#2424)
 	// records into; it stays nil when the sentry is off or unavailable and
 	// the reconciler then logs instead.
@@ -2506,6 +2503,8 @@ skipAppHosting:
 		// server over the in-process listener, the only trusted transport.
 		gatewayServer.SetInternalDialer(internalLis.DialContext)
 		gatewayServer.SetReadinessCheck(policyreadiness.ServerCheck(policyStoreHealth))
+		gatewayServer.SetSentryMetrics(threatDetectServer.SentryMetrics)
+		gatewayServer.SetSentryHealth(threatDetectServer.SentryHealth)
 		if config.StartupListener != nil {
 			gatewayServer.SetStartupListener(config.StartupListener)
 		}
@@ -3393,7 +3392,7 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		case "1", "true", "yes", "on":
 			netPolicyEnforce = "1"
 		}
-		netPolicyObj := strings.TrimSpace(os.Getenv(appconfig.EnvNetworkPolicyBPFObject))
+		netPolicyObj := strings.TrimSpace(EffectiveNetworkPolicyBPFObject(os.Getenv(appconfig.EnvNetworkPolicyBPFObject), appconfig.LoadThreatDetect().SentryEnabled))
 		ds.containerServer.SetIntegrityConfig(map[string]string{
 			"base_domain":            ds.config.BaseDomain,
 			"pool":                   ds.config.Pool,
