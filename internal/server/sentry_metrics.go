@@ -8,6 +8,7 @@ import (
 	otelmetric "go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
+	"github.com/footprintai/containarium/internal/gateway"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -106,4 +107,24 @@ func (e *NetworkPolicyEnforcer) Running() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.running
+}
+
+// SentryHealth is the state-only view the unauthenticated /health serves
+// (#3940), so a fleet tool sees per-host watcher state without an admin token.
+func (s *ThreatDetectionServer) SentryHealth() *gateway.HealthSentry {
+	return sentryHealthFrom(s.sentryStatus())
+}
+
+func sentryHealthFrom(resp *pb.GetSentryStatusResponse) *gateway.HealthSentry {
+	state := "unavailable"
+	for _, l := range sentryStateLabels {
+		if l.state == resp.GetState() {
+			state = l.label
+		}
+	}
+	return &gateway.HealthSentry{
+		State:      state,
+		ExecUp:     resp.GetExecTelemetry() == execTelemetryOK,
+		FileOpenUp: resp.GetFileOpenTelemetry() == fileOpenTelemetryOK,
+	}
 }
