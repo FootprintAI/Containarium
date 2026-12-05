@@ -140,6 +140,72 @@ service GuardrailEngineService {
   rpc Scan(GuardrailScanRequest) returns (GuardrailScanResponse);
 }
 
+// --- Text redaction (#3948) -----------------------------------------------
+// docs/architecture/guardrail.md, "Text redaction". A text-in, text-out
+// primitive for a caller that assembles text itself (an orchestrator building
+// a prompt from third-party text). Containarium implements it once, on top of
+// whichever engine's Scan is configured, so it applies the same detector and
+// the same rules version as the hook.
+
+// GuardrailRedactRequest is one piece of text and the caller's kind policy.
+message GuardrailRedactRequest {
+  // UTF-8. Invalid UTF-8 is INVALID_ARGUMENT.
+  string text = 1;
+  // Kinds whose findings are replaced by a placeholder. Empty means PII and
+  // SECRET, minus any kind listed in block_kinds.
+  repeated GuardrailKind redact_kinds = 2;
+  // Kinds whose findings refuse the whole text: the call fails with
+  // PERMISSION_DENIED, a GuardrailRedactBlocked detail, and no text. A kind
+  // may not be in both lists.
+  repeated GuardrailKind block_kinds = 3;
+}
+
+// GuardrailRedactCount is findings per (kind, type). The kind is the enum a
+// caller decides by; the type is the engine's own free-text name within it
+// (e.g. "PHONE_US"), reported and never branched on.
+message GuardrailRedactCount {
+  GuardrailKind kind = 1;
+  string type = 2;
+  int64 count = 3;
+}
+
+// GuardrailRedactResponse never carries an original value: only the
+// redacted text, counts, and what judged it.
+message GuardrailRedactResponse {
+  // The input with every finding of a redact kind replaced by a one-way
+  // placeholder [TYPE#n]: n is numbered per type within the call, one number
+  // per distinct value, starting after the highest [TYPE#n] already in the
+  // input. Identical to the input, byte for byte, when nothing was found.
+  string text = 1;
+  // Findings replaced in this call, sorted by kind then type. A finding that
+  // lies inside an existing placeholder is neither replaced nor counted.
+  repeated GuardrailRedactCount redacted = 2;
+  // The engine and its exact configuration (for the reference engine, a
+  // digest of its rule table), as GuardrailScanResponse reports them.
+  string engine_id = 3;
+  string engine_version = 4;
+  // The kinds the engine was asked for: redact plus block kinds, sorted
+  // ascending.
+  repeated GuardrailKind kinds_scanned = 5;
+}
+
+// GuardrailRedactBlocked is the status detail of a refused Redact: the
+// counts of block-kind findings. Never the values, never the text.
+message GuardrailRedactBlocked {
+  repeated GuardrailRedactCount blocked = 1;
+}
+
+// GuardrailRedactService is implemented by Containarium, not by an engine:
+// `containarium guardrail engine serve` serves it beside
+// GuardrailEngineService on the same unix socket, and `containarium
+// guardrail redact` runs the same code in-process. It fails closed: an
+// engine error, a coverage gap, or a finding left after redaction is an
+// error with no text, never the input returned unchanged. No REST mapping:
+// raw text does not go to the daemon.
+service GuardrailRedactService {
+  rpc Redact(GuardrailRedactRequest) returns (GuardrailRedactResponse);
+}
+
 // GuardrailRule is one line of policy: what to do with findings of a kind,
 // and how many may remain after redaction before the gate fails.
 message GuardrailRule {

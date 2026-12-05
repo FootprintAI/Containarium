@@ -100,6 +100,8 @@ func serveGuardrailEngine(ctx context.Context, listen string) error {
 	}
 	srv := grpc.NewServer()
 	pb.RegisterGuardrailEngineServiceServer(srv, guardrailReferenceEngineServer{})
+	// Text redaction (#3948) on the same socket, over the same engine.
+	pb.RegisterGuardrailRedactServiceServer(srv, guardrail.NewRedactServer(guardrail.RulesEngine{}))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	if err := notifySystemdReady(); err != nil {
