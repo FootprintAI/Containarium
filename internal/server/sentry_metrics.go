@@ -12,9 +12,9 @@ import (
 )
 
 // eBPF watcher observability (#3940). The OTel names use dots and
-// VictoriaMetrics stores them with underscores
-// (threat_sentry_state, threat_sentry_watcher_available,
-// threat_sentry_watcher_events_lost).
+// VictoriaMetrics, run with Prometheus naming, stores them with underscores and
+// suffixes the counter (threat_sentry_state, threat_sentry_watcher_available,
+// threat_sentry_watcher_events_lost_total; the label is backend_id).
 const (
 	sentryStateName      = "threat_sentry.state"
 	sentryWatcherName    = "threat_sentry.watcher_available"

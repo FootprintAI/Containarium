@@ -137,12 +137,15 @@ sudo incus exec <core-caddy> -- journalctl -u caddy --since -10min --no-pager -o
 sudo incus exec <box> -- getent ahostsv4 <cp-hostname>
 
 # 6. If CONTAINARIUM_THREAT_SENTRY=1 is set, is anything actually loaded?
-#    CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT=embedded must be set too, or the
-#    flag loads nothing. Expect state OK, the openwatch, execwatch and
-#    netpolicy_* programs, and no "WARNING: CONTAINARIUM_THREAT_SENTRY" line.
-sudo journalctl -u containarium -b --no-pager -o cat -g 'WARNING: CONTAINARIUM_THREAT_SENTRY'
+#    CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT must be set too ("embedded" for the
+#    bundled object, or a path to a netpolicy.bpf.o), or the flag loads nothing.
+#    Expect state OK, the openwatch, execwatch and netpolicy_* programs, and no
+#    warning since the daemon last started. The status call needs an admin token,
+#    passed via CONTAINARIUM_TOKEN.
+sudo journalctl -u containarium --no-pager -o cat -g 'WARNING: CONTAINARIUM_THREAT_SENTRY' \
+  --since "$(systemctl show containarium -p ActiveEnterTimestamp --value)"
 sudo bpftool prog show | grep -E 'openwatch|execwatch|netpolicy'
-containarium security sentry status
+containarium security sentry status --http --server http://localhost:8080
 ```
 
 ## Symptoms

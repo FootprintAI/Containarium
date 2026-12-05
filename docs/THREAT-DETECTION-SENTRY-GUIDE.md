@@ -212,13 +212,13 @@ Add `--json` for the raw response. MCP equivalent: `security_sentry_status`
 
 A daemon with a metrics pipeline exports the same facts, so an alert does not
 need an admin token or a log search (names as VictoriaMetrics stores them;
-every series carries `backend.id`):
+every series carries `backend_id`):
 
 | Series | Meaning |
 |--------|---------|
 | `threat_sentry_state{state}` | `1` for the current state (`ok`, `degraded`, `unavailable`, `disabled`), `0` for the others. |
 | `threat_sentry_watcher_available{watcher}` | `1` while `network_policy`, `exec` or `file_open` is loaded, else `0`. Not emitted while the sentry is `disabled`. |
-| `threat_sentry_watcher_events_lost{watcher}` | Events `exec` or `file_open` lost since the daemon started. |
+| `threat_sentry_watcher_events_lost_total{watcher}` | Events `exec` or `file_open` lost since the daemon started. |
 
 A starting point for an alert:
 `threat_sentry_state{state="unavailable"} == 1 or threat_sentry_watcher_available == 0`.
