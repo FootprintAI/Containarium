@@ -135,6 +135,14 @@ sudo incus exec <core-caddy> -- journalctl -u caddy --since -10min --no-pager -o
 # 5. What does a box see for the CP's names? It should be the real public
 #    address, not the local Caddy's private address.
 sudo incus exec <box> -- getent ahostsv4 <cp-hostname>
+
+# 6. If CONTAINARIUM_THREAT_SENTRY=1 is set, is anything actually loaded?
+#    CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT=embedded must be set too, or the
+#    flag loads nothing. Expect state OK, the openwatch, execwatch and
+#    netpolicy_* programs, and no "WARNING: CONTAINARIUM_THREAT_SENTRY" line.
+sudo journalctl -u containarium -b --no-pager -o cat -g 'WARNING: CONTAINARIUM_THREAT_SENTRY'
+sudo bpftool prog show | grep -E 'openwatch|execwatch|netpolicy'
+containarium security sentry status
 ```
 
 ## Symptoms

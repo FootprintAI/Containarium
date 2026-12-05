@@ -2290,6 +2290,9 @@ skipAppHosting:
 			}
 		}
 	}
+	// An armed sentry with no eBPF object named runs nothing and, until #3940,
+	// said nothing: say it once, loudly, with the fix.
+	logSentryObjectGap(log.Printf, threatCfg.SentryEnabled, netCfg.PolicyBPFObject)
 	threatDetectServer := NewThreatDetectionServer(threatDetectEngine, threatCfg.SentryEnabled, sentryAvailable, sentryUnavailableReason)
 	threatDetectServer.SetFindingStore(threatDetectStore)
 	// Flow log (#3709): opt-in, in memory. It rides the enforcer's flow poll, so
@@ -2323,6 +2326,13 @@ skipAppHosting:
 		threatDetectServer.SetFileOpenTelemetry(fileOpenWatcher)
 		// Like the exec object: attested while loaded, read live (#3923).
 		wireFileOpenWatcherIntegrity(containerServer, fileOpenWatcher)
+	}
+	if metricsCollector != nil {
+		// Running, not "constructed": a named object that fails to load only
+		// shows at Start, which runs later.
+		if err := registerSentryMetrics(metricsCollector.MeterProvider(), config.LocalBackendID, threatDetectServer.sentryStatus, networkPolicyEnforcer.Running); err != nil {
+			log.Printf("Warning: threat sentry metrics disabled: %v", err)
+		}
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
 	threatDetectServer.SetProcessResponder(processResponder)
