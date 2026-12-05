@@ -37,12 +37,13 @@ import (
 //     InstructionsLoaded make exactly one.
 //   - BatchBudget (10 s) bounds all the engine scans of one PostToolBatch,
 //     which makes one per tool call. Each is still cut at ScanTimeout; once
-//     the budget is spent the remaining calls get the in-process pattern
-//     pass and are recorded as partially scanned.
+//     the budget is spent the remaining calls are not scanned and are
+//     recorded as NOT_SCANNED.
 //
 // So the longest a hook waits on the engine is 3 s (PreToolUse), 2 s (the
-// single-scan events) or 10 s (PostToolBatch). The pattern pass that
-// follows a failed or skipped scan is in-process and has no deadline.
+// single-scan events) or 10 s (PostToolBatch). There is no in-process
+// fallback: Containarium carries no detector (#3952), so text the engine
+// did not scan is recorded as not scanned, or refused where it still can be.
 const (
 	DefaultEngineWait       = 3 * time.Second
 	DefaultScanTimeout      = 2 * time.Second
@@ -62,8 +63,9 @@ type Config struct {
 	// StateDir holds the marker key, the marker map, the stamps and the
 	// findings spool. Created 0700 on first use.
 	StateDir string
-	// Engine does the full scan. nil means the in-tree reference rules
-	// engine, in-process.
+	// Engine does every scan. nil means guardrails are not configured:
+	// PreToolUse denies every call, a prompt is refused, and text after a
+	// tool ran is recorded as NOT_SCANNED. There is no built-in engine.
 	Engine guardrail.Engine
 	// EngineWait is how long PreToolUse waits for the engine before it
 	// denies the call.
@@ -73,9 +75,11 @@ type Config struct {
 	// BatchBudget bounds the engine scans of one PostToolBatch, all tool
 	// calls together.
 	BatchBudget time.Duration
-	// FullScanMaxBytes is the largest text the engine is asked to scan. A
-	// larger one, a prompt included, gets the in-process pattern pass and
-	// is recorded as partially scanned.
+	// FullScanMaxBytes is the largest text a record-only scan
+	// (PostToolBatch, InstructionsLoaded) sends to the engine. A larger one
+	// is not scanned and is recorded as NOT_SCANNED. A tool result
+	// (PostToolUse) and a prompt go to the engine whatever their size,
+	// because they can still be withheld or refused.
 	FullScanMaxBytes int
 	// SpoolMaxBytes bounds the findings spool. A row that would not fit is
 	// dropped.
@@ -108,15 +112,12 @@ type Config struct {
 
 // Handler handles hook events under one Config.
 type Handler struct {
-	cfg  Config
-	fast guardrail.Engine
+	cfg Config
 }
 
-// New fills in the defaults.
+// New fills in the defaults. A nil Config.Engine stays nil: no engine is
+// "guardrails not configured", never a built-in one.
 func New(cfg Config) *Handler {
-	if cfg.Engine == nil {
-		cfg.Engine = guardrail.RulesEngine{}
-	}
 	if cfg.EngineWait <= 0 {
 		cfg.EngineWait = DefaultEngineWait
 	}
@@ -147,7 +148,7 @@ func New(cfg Config) *Handler {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Handler{cfg: cfg, fast: guardrail.RulesEngine{}}
+	return &Handler{cfg: cfg}
 }
 
 // hookInput is the hook event as the agent sends it. Only the fields the

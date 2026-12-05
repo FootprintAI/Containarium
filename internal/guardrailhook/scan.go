@@ -48,28 +48,35 @@ type hit struct {
 // scanned is the outcome of scanning one value.
 type scanned struct {
 	hits []hit
-	// partial says why the text got the pattern pass only; "" for a full
+	// notScanned says why the text was not scanned at all; "" for a full
 	// scan.
-	partial       string
+	notScanned    string
 	skippedBinary int64
 }
 
-// scanMode says what a scan may do.
+// scanMode says what a scan may do. There is no weaker fallback pass in any
+// mode (#3952): text is scanned by the engine, or it is not scanned and
+// that is said, and refused or withheld wherever the handler still can.
 type scanMode struct {
-	// strict fails when the engine does. Without it the scan falls back to
-	// the in-process pattern pass and says so: right when the text reaches
-	// the model whatever the handler does, wrong when the handler can still
-	// stop it. Text over the full-scan limit gets the pattern pass in both
-	// modes: an engine that cannot finish in time would only turn every
-	// large prompt into an error.
+	// strict fails when the engine does: right when the handler can still
+	// stop the text (a prompt).
 	strict bool
-	// rewrite writes markers into the units and remembers them.
+	// rewrite writes markers into the units and remembers them. When the
+	// engine cannot scan, the units are withheld instead: replaced by a
+	// notice, so unscanned text does not reach the model.
 	rewrite bool
 }
 
+// withheldNotice replaces text that could not be scanned in a result the
+// handler can still rewrite.
+const withheldNotice = "[guardrail: this text was not scanned, so it was withheld]"
+
 // ready reports whether the engine answers and covers the kinds, waiting up
-// to EngineWait for it.
+// to EngineWait for it. guardrail.ErrNotConfigured when there is no engine.
 func (h *Handler) ready(ctx context.Context) error {
+	if h.cfg.Engine == nil {
+		return guardrail.ErrNotConfigured
+	}
 	ctx, cancel := context.WithTimeout(ctx, h.cfg.EngineWait)
 	defer cancel()
 	_, err := h.cfg.Engine.Scan(ctx, &pb.GuardrailScanRequest{
@@ -96,12 +103,19 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 	var byUnit map[int][]span
 	var err error
 	switch {
-	case total > c.h.cfg.FullScanMaxBytes:
-		res.partial = fmt.Sprintf("%d bytes is over the %d byte full-scan limit", total, c.h.cfg.FullScanMaxBytes)
+	case c.h.cfg.Engine == nil:
+		if mode.strict {
+			return nil, guardrail.ErrNotConfigured
+		}
+		res.notScanned = guardrail.ErrNotConfigured.Error()
+	case total > c.h.cfg.FullScanMaxBytes && !mode.strict && !mode.rewrite:
+		// Only a scan that can change nothing is skipped for its size: one
+		// that can still refuse or withhold the text asks the engine.
+		res.notScanned = fmt.Sprintf("%d bytes is over the %d byte full-scan limit", total, c.h.cfg.FullScanMaxBytes)
 	case ctx.Err() != nil && !mode.strict:
 		// The caller's budget (PostToolBatch) is spent: do not start a scan
 		// that can only fail.
-		res.partial = "the hook's time budget ran out before this text reached the engine"
+		res.notScanned = "the hook's time budget ran out before this text reached the engine"
 	default:
 		sctx, cancel := context.WithTimeout(ctx, c.h.cfg.ScanTimeout)
 		byUnit, err = findSpans(sctx, c.h.cfg.Engine, req)
@@ -110,19 +124,44 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 			if mode.strict {
 				return nil, fmt.Errorf("guardrail engine: %w", err)
 			}
-			res.partial = "the engine did not return a usable scan"
+			res.notScanned = "the engine did not return a usable scan"
 		}
 	}
-	if res.partial != "" {
-		// In-process and not bound by the engine's deadlines.
-		if byUnit, err = findSpans(context.WithoutCancel(ctx), c.h.fast, req); err != nil {
-			return nil, fmt.Errorf("guardrail pattern pass: %w", err)
+	if res.notScanned != "" {
+		// Nothing was found because nothing looked: no marks, one record.
+		if mode.rewrite {
+			withhold(units)
+			res.notScanned += "; withheld from the model"
 		}
+		return res, nil
 	}
 	for i, u := range units {
 		res.hits = append(res.hits, c.mark(u, byUnit[i], mode.rewrite)...)
 	}
 	return res, nil
+}
+
+// withhold replaces each unit that can be replaced with withheldNotice,
+// keeping its line count so an array of lines keeps its length. A unit that
+// cannot be replaced (a number or a key in a structured result) is left.
+func withhold(units []*unit) {
+	for _, u := range units {
+		if u.fixed != "" {
+			continue
+		}
+		for li, line := range u.lines {
+			repl := ""
+			if li == 0 {
+				repl = withheldNotice
+			}
+			if line != repl {
+				u.set(li, repl)
+				for _, d := range u.dirty {
+					*d = true
+				}
+			}
+		}
+	}
 }
 
 // findSpans runs one scan and returns merged, validated spans per unit
@@ -347,9 +386,9 @@ func (c *call) recordScan(tool string, source pb.GuardrailHookSource, outcome pb
 		}
 		c.record(r)
 	}
-	if res.partial != "" {
+	if res.notScanned != "" {
 		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source,
-			Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED, Detail: res.partial})
+			Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED, Detail: res.notScanned})
 	}
 	if res.skippedBinary > 0 {
 		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source,

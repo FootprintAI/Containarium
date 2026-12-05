@@ -258,7 +258,7 @@ func newInbound(cfg Config) *inbound {
 	case in.provider == nil:
 		in.logger.Printf("model-gateway: inbound guardrail scan unavailable: no policy provider wired; model traffic through this gateway is unscanned (UNSCANNED_NO_POLICY)")
 	case in.engine == nil:
-		in.logger.Printf("model-gateway: inbound guardrail scan: policy provider wired but no engine; an inbound BLOCK rule will block every response (engine_error)")
+		in.logger.Printf("model-gateway: inbound guardrail scan: guardrails not configured (no inbound engine); an inbound BLOCK rule will block every response (engine_error)")
 	default:
 		in.logger.Printf("model-gateway: inbound guardrail scan: enforced once the server policy carries an inbound BLOCK rule; hold limit %d bytes", in.limit)
 	}

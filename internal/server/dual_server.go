@@ -37,7 +37,6 @@ import (
 	"github.com/footprintai/containarium/internal/events"
 	"github.com/footprintai/containarium/internal/gateway"
 	"github.com/footprintai/containarium/internal/guacamole"
-	"github.com/footprintai/containarium/internal/guardrail"
 	"github.com/footprintai/containarium/internal/guardraildropin"
 	"github.com/footprintai/containarium/internal/guardrailpolicy"
 	guardrailpolicypg "github.com/footprintai/containarium/internal/guardrailpolicy/pgstore"
@@ -2643,13 +2642,13 @@ skipAppHosting:
 				// Inbound scan of model responses (#2367). The server policy
 				// decides whether it is enforced: with no inbound BLOCK rule
 				// traffic is unchanged. Blocks are audited when the daemon
-				// has an audit store. The reference rules engine runs
-				// in-process.
+				// has an audit store. No inbound engine is configured: there
+				// is no built-in one (#3952), so an inbound BLOCK rule blocks
+				// every response with engine_error, never a weaker scan.
 				InboundPolicy: guardrailPolicyServer.Provider(),
 				// The baseline's LOG/BLOCK switch (#2738), stored next to
 				// the policy; a switch invalidates the cached read below.
 				InboundBaselineMode: guardrailPolicyServer.BaselineModeProvider(),
-				InboundEngine:       guardrail.RulesEngine{},
 				InboundAudit:        newGatewayInboundAudit(auditStore),
 			})
 			modelGW = gw
