@@ -16,9 +16,10 @@ option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;
 // process that implements GuardrailEngineService — over a set of text units,
 // rewrites what the engine flagged, re-scans the result as the gate, and
 // signs a GuardrailAttestation that a consumer (a training sandbox, a CI
-// job) verifies before it touches the data. The in-tree reference engine is
-// a handful of regular expressions that exist so the flow is runnable and
-// testable end to end; a production engine plugs in behind the same RPC.
+// job) verifies before it touches the data. The repository carries no
+// detection rules (#3952): the engine is always a separate process behind
+// this RPC, and with none configured every caller reports "guardrails not
+// configured" or fails closed.
 
 // GuardrailKind is the family a finding belongs to. Enum, not a string: a
 // policy is keyed by it and a consumer decides by it.

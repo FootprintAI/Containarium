@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -28,8 +29,8 @@ func shortSocketDir(t *testing.T) string {
 	return dir
 }
 
-// `guardrail engine serve` answers GuardrailEngineService.Scan with the
-// reference engine on a unix socket of mode 0660, tells systemd it is ready
+// `guardrail engine serve --mock` answers GuardrailEngineService.Scan with
+// the mock engine on a unix socket of mode 0660, tells systemd it is ready
 // only once it listens, and stops cleanly.
 func TestGuardrailEngineServe(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -51,7 +52,7 @@ func TestGuardrailEngineServe(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serveGuardrailEngine(ctx, "unix://"+sock) }()
+	go func() { done <- serveGuardrailEngine(ctx, "unix://"+sock, guardrail.MockEngine{}) }()
 
 	buf := make([]byte, 64)
 	_ = notify.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -72,11 +73,11 @@ func TestGuardrailEngineServe(t *testing.T) {
 	scanCtx, scanCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer scanCancel()
 	resp, err := guardrail.NewGRPCEngine(conn).Scan(scanCtx, &pb.GuardrailScanRequest{
-		Units: []*pb.GuardrailTextUnit{{UnitId: "u", Text: "write to someone@example.com"}},
+		Units: []*pb.GuardrailTextUnit{{UnitId: "u", Text: "write to " + guardrail.MockMarker(pb.GuardrailKind_GUARDRAIL_KIND_PII)}},
 		Kinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PII},
 	})
 	must(t, err)
-	if resp.GetEngineId() != guardrail.RulesEngineID || len(resp.GetFindings()) != 1 || resp.GetFindings()[0].GetType() != "EMAIL" {
+	if resp.GetEngineId() != guardrail.MockEngineID || len(resp.GetFindings()) != 1 || resp.GetFindings()[0].GetType() != guardrail.MockFindingType {
 		t.Fatalf("scan through the socket: %v", resp)
 	}
 
@@ -93,9 +94,26 @@ func TestGuardrailEngineServe(t *testing.T) {
 
 func TestGuardrailEngineServeRefusesAnythingButAUnixSocket(t *testing.T) {
 	for _, listen := range []string{"", "127.0.0.1:9091", "unix://relative.sock", "relative.sock", "tcp://0.0.0.0:9091"} {
-		if err := serveGuardrailEngine(context.Background(), listen); err == nil || !strings.Contains(err.Error(), "--listen") {
+		if err := serveGuardrailEngine(context.Background(), listen, guardrail.MockEngine{}); err == nil || !strings.Contains(err.Error(), "--listen") {
 			t.Errorf("--listen %q: err = %v", listen, err)
 		}
+	}
+}
+
+// Containarium carries no detection engine (#3952): serve without --mock
+// refuses to start, says guardrails are not configured, and opens no socket.
+func TestGuardrailEngineServeRefusesWithoutMock(t *testing.T) {
+	sock := filepath.Join(shortSocketDir(t), "e.sock")
+	guardrailEngineListen, guardrailEngineMock = "", false
+	t.Cleanup(func() { guardrailEngineListen, guardrailEngineMock = "", false })
+	rootCmd.SetArgs([]string{"guardrail", "engine", "serve", "--listen", "unix://" + sock})
+	defer rootCmd.SetArgs(nil)
+	err := rootCmd.Execute()
+	if !errors.Is(err, guardrail.ErrNotConfigured) || !strings.Contains(err.Error(), "--mock") {
+		t.Fatalf("err = %v, want ErrNotConfigured naming --mock", err)
+	}
+	if _, err := os.Stat(sock); err == nil {
+		t.Error("a socket was opened without --mock")
 	}
 }
 
