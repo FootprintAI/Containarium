@@ -273,3 +273,16 @@ func TestNoteValidation(t *testing.T) {
 		t.Fatal("a policed veth is not tracked here")
 	}
 }
+
+// When the withdrawal write gives the veth a different address, that address is
+// what it validates from then on, even if the pass's later write fails.
+func TestRevokeStaleValidation_TracksTheAddressItWrote(t *testing.T) {
+	next := [4]byte{10, 0, 0, 8}
+	plan := reconcilePlan{vethPolicy: map[int]netbpf.PolicyConfig{12: netbpf.ValidateOnlyConfig(next)}}
+	f := &fakeVeths{cfg: map[int]netbpf.PolicyConfig{}, detached: map[int]bool{}}
+	validated := map[int][4]byte{12: {10, 0, 0, 3}}
+	revokeStaleValidation(&plan, validated, f)
+	if validated[12] != next {
+		t.Fatalf("validated = %v, want the newly written %v", validated, next)
+	}
+}

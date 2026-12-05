@@ -346,13 +346,16 @@ func revokeStaleValidation(plan *reconcilePlan, validated map[int][4]byte, a vet
 		if !planned {
 			next = netbpf.ValidateOnlyConfig([4]byte{})
 		}
-		if err := a.SetVethPolicy(ifindex, next); err != nil {
-			log.Printf("[netpolicy] withdraw validated address of ifindex %d: %v; detaching it", ifindex, err)
-			if derr := a.DetachVeth(ifindex); derr != nil {
-				log.Printf("[netpolicy] detach ifindex %d: %v (address left untagged this pass)", ifindex, derr)
-				delete(plan.ipTenant, old)
-				continue
-			}
+		err := a.SetVethPolicy(ifindex, next)
+		if err == nil {
+			noteValidation(validated, ifindex, next)
+			continue
+		}
+		log.Printf("[netpolicy] withdraw validated address of ifindex %d: %v; detaching it", ifindex, err)
+		if derr := a.DetachVeth(ifindex); derr != nil {
+			log.Printf("[netpolicy] detach ifindex %d: %v (address left untagged this pass)", ifindex, derr)
+			delete(plan.ipTenant, old)
+			continue
 		}
 		delete(validated, ifindex)
 	}
