@@ -326,9 +326,10 @@ build-release: build-all build-mcp-all build-agent-box-all ## Build all 13 relea
 	@ls -1 $(BUILD_DIR)/
 
 # ---- macOS 11 client (best effort) -----------------------------------------
-# Stock Go >= 1.25 only targets macOS 12+. scripts/build-macos11.sh builds the
-# CLIENT with a privately patched toolchain (Go 1.24's certificate verification
-# + linker minos 11.0) so Big Sur machines get a working binary. Published as a
+# Stock Go >= 1.25 only targets macOS 12+ (13+ from Go 1.27).
+# scripts/build-macos11.sh builds the CLIENT with a privately patched toolchain
+# (Go 1.24's way of reading the verified certificate chain + minimum macOS 11.0
+# in the binary) so Big Sur machines get a working binary. Published as a
 # separate containarium-darwin-<arch>-macos11 asset, never in place of the
 # normal one. Checksums are appended (>>) to the SHA256SUMS.txt build-release
 # wrote, same as build-caddy.
