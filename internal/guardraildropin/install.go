@@ -10,6 +10,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -197,23 +198,95 @@ func (c *checker) smoke(container, user, path string) error {
 // holds a binary that does not deny is found even when its files match
 // (installed before this check existed). An install that passes the smoke
 // test marks the box verified.
+//
+// A run that cannot complete (anything but a completed run or errNoDeny) is
+// retried with backoff, as the retired unit's removal is: the next check
+// after one check interval, then twice as long each time, up to
+// maxRetireBackoff (or the interval, if longer). Inside the wait no command
+// runs and the last failure is returned again as a recheckError. A
+// completed run, either way, clears the wait.
 func (c *checker) verifyDenies(container, user string) error {
+	now := c.clock()
 	c.mu.Lock()
 	done := c.denyVerified[container]
+	st := c.rechecks[container]
 	c.mu.Unlock()
 	if done {
 		return nil
 	}
-	if err := c.smoke(container, user, HookBinaryPath); err != nil {
+	if st != nil && now.Before(st.next) {
+		return &recheckError{err: st.err, attempts: st.attempts}
+	}
+	err := c.smoke(container, user, HookBinaryPath)
+	if err == nil || errors.Is(err, errNoDeny) {
+		c.mu.Lock()
+		delete(c.rechecks, container)
+		c.mu.Unlock()
+		if err == nil {
+			c.markDenyVerified(container)
+		}
 		return err
 	}
-	c.markDenyVerified(container)
-	return nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if st = c.rechecks[container]; st == nil {
+		st = &recheckState{delay: c.opts.CheckInterval}
+		c.rechecks[container] = st
+	} else {
+		st.delay = min(2*st.delay, max(maxRetireBackoff, c.opts.CheckInterval))
+	}
+	st.next = now.Add(st.delay)
+	st.attempts++
+	if msg := err.Error(); st.err == nil || msg != st.err.Error() {
+		log.Printf("[guardrail-hook] %q: cannot verify that the installed hook binary denies with no engine (the drop-in stays; trying again with backoff): %v", container, err)
+	}
+	st.err = err
+	return &recheckError{err: err, attempts: st.attempts}
+}
+
+// recheckState is the backoff of a re-check that could not complete.
+type recheckState struct {
+	next     time.Time
+	delay    time.Duration
+	attempts int // consecutive attempts that could not complete
+	err      error
+}
+
+// recheckEscalation is how many consecutive re-checks that cannot complete
+// make the detail say so plainly.
+const recheckEscalation = 3
+
+// recheckError is a re-check that could not complete, now or at its last
+// attempt (inside the backoff no command runs).
+type recheckError struct {
+	err      error
+	attempts int
+}
+
+func (e *recheckError) Error() string { return e.err.Error() }
+func (e *recheckError) Unwrap() error { return e.err }
+
+// detail is the coverage detail for the box.
+func (e *recheckError) detail() string {
+	d := "could not verify that the installed hook binary denies with no engine configured (" + e.err.Error() + "); the existing drop-in was left in place, and a later check tries again"
+	if e.attempts >= recheckEscalation {
+		d = fmt.Sprintf("could not verify for %d checks: %s; ", e.attempts, e.err.Error()) + d
+	}
+	return d
+}
+
+// forgetRecheck drops a box's re-check state (the box was deleted).
+func (c *checker) forgetRecheck(container string) {
+	c.mu.Lock()
+	delete(c.rechecks, container)
+	delete(c.denyVerified, container)
+	c.mu.Unlock()
 }
 
 func (c *checker) markDenyVerified(container string) {
 	c.mu.Lock()
 	c.denyVerified[container] = true
+	delete(c.rechecks, container)
 	c.mu.Unlock()
 }
 

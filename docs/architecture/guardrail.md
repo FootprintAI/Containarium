@@ -474,7 +474,12 @@ a running box and again at every start while the switch is on:
      If the run could not complete (non-zero exit, cannot run, timeout),
      the drop-in is left in place, the box reports `UNKNOWN` ("could not
      verify ... the existing drop-in was left in place"), and the next
-     check tries again; nothing is remembered until a run completes. The
+     check tries again with backoff (after one check interval, then twice
+     as long each time, up to an hour or the interval if longer; inside the
+     wait no command runs). The failure is logged once per change, and
+     after 3 consecutive attempts the detail starts "could not verify for N
+     checks". Nothing is remembered until a run completes, which clears the
+     wait. The retired unit's removal does not wait for the re-check. The
      re-check comes after the client check, so a box whose client is below
      the minimum reports `NOT_COVERED_CLIENT_TOO_OLD` first and, if its
      files already match, keeps its drop-in naming whatever binary is
@@ -580,8 +585,9 @@ periodic check sees the drop-in from the earlier configuration and updates
 it) the daemon
 
 1. writes the drop-in again, now naming no engine (unless you named one),
-   so the box keeps its hooks and, once they run, they deny every tool call
-   (a pinned hook binary that does not deny is refused, see above);
+   so the box keeps its hooks. With no engine named, once they run they
+   deny every tool call (a pinned hook binary that does not deny is
+   refused, see above); with an engine named, they scan through it;
 2. after the check that follows, stops, disables and deletes the retired
    unit. Only that removal runs, never a reinstall. A failure is logged
    once per box (again only if the error changes); the unit cannot start,
@@ -638,7 +644,7 @@ on, as root from outside the box user's control. It reports one
 | `NOT_COVERED_ENGINE_NOT_RUNNING` | The unit `--guardrail-hook-engine-unit` names is not active, or the engine's socket is missing or cannot be opened by the box user or the agent's run user (for example, the user is not in the socket's group). The detail says which. The engine is the operator's; the daemon does not touch it. |
 | `NOT_COVERED_ENGINE_NOT_CONFIGURED` | The daemon names no engine address (#3952): guardrails are not configured. For a checked box: the drop-in and binary are in place, nothing has been changed, the client meets the minimum version (a client below it reports `NOT_COVERED_CLIENT_TOO_OLD` instead), and no long-running client process is without a hook stamp (that reports `NOT_COVERED_HOOKS_NOT_FIRING`, as with an engine; the hooks write stamps with no engine too). The firing check runs even when the client lookup finds no client, since it can miss one the process list still shows. The client fields are filled. The detail says only what is known, in this order: hooks seen firing (each one that runs denies the tool call or refuses the prompt); else no client found and none running long enough to tell; else no client session long enough yet to show they fire. For a box that is stopped or not checked yet, the daemon reports this value without looking into the box: no check time, client not known (the coverage table's CLIENT column says `not checked`). The default, and the state of a box upgraded from the built-in engine. Not repaired: configure an engine. Separately from this value, every box the daemon reports carries `engine_not_configured` while no engine is configured, whatever its coverage; `guardrail dropin enable` warns from it. |
 | `NOT_COVERED_HOOKS_NOT_FIRING` | A `claude` process has run for more than a few minutes with no hook stamp since it started. Every hook invocation touches a stamp for its client process under the box user's `$XDG_STATE_HOME/containarium-guardrail/stamps/`; the daemon compares them with process start times from `ps`. This catches what the file checks cannot, such as a higher-ranked managed settings source that makes the client skip the drop-in. |
-| `UNKNOWN` | With an engine configured: not checked yet, or the box is stopped. Either way: the check could not run. A failure after the client step keeps the client fields it found. |
+| `UNKNOWN` | With an engine configured: not checked yet, or the box is stopped. Either way: the check could not run. A failure after the client step keeps the client fields it found. With no engine configured, also the once-per-run re-check of the hook binary when its run could not complete: the drop-in stays in place, the retired unit is still removed, and the re-check is retried with backoff (one interval, then doubling up to an hour or the interval if longer); after 3 such checks the detail starts "could not verify for N checks". |
 
 The `dropin coverage` table's CLIENT column shows the client version found
 (`-` when a client was found but its version not read). It shows `unlocated`

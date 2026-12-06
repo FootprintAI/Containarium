@@ -53,7 +53,9 @@ type fakeBox struct {
 	// built-in rules were removed does. Otherwise, run with no --engine,
 	// it denies, as the current build does.
 	hookAllows bool
-	smokeRuns  []smokeRun
+	// smokeErr: the exec of the drop-in's PreToolUse smoke run fails.
+	smokeErr  error
+	smokeRuns []smokeRun
 	// legacyRunning: the retired built-in engine's unit is running (a box
 	// installed before #3952). removeLegacyFails makes its removal fail.
 	legacyRunning     bool
@@ -234,6 +236,9 @@ func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 	if c[0] == "sh" && len(c) > 6 && c[2] == smokeRunScript {
 		run := smokeRun{event: c[4], bin: c[5], args: append([]string(nil), c[6:]...)}
 		f.smokeRuns = append(f.smokeRuns, run)
+		if f.smokeErr != nil {
+			return "", "", 0, f.smokeErr
+		}
 		if _, ok := f.files[run.bin]; !ok || f.smokeBroken {
 			return "", "", 126, nil
 		}

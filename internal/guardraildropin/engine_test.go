@@ -738,7 +738,8 @@ func TestRecheckThatCannotRunLeavesTheDropIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.checker.clock = func() time.Time { return testNow }
+	now := testNow
+	m.checker.clock = func() time.Time { return now }
 	m.tick()
 	got, _ := m.Coverage(testUser)
 	if got.Coverage != unknownC || !strings.Contains(got.Detail, "left in place") || !got.ClientInstalled {
@@ -753,6 +754,7 @@ func TestRecheckThatCannotRunLeavesTheDropIn(t *testing.T) {
 	}
 
 	box.hookExit = 0
+	now = now.Add(m.interval) // the next attempt is one interval later
 	m.tick()
 	if got, _ := m.Coverage(testUser); got.Coverage != notConfigured {
 		t.Fatalf("after a run that completes: %+v", got)
@@ -792,5 +794,141 @@ func TestSmokeRunsOncePerBoxPerDaemonRun(t *testing.T) {
 	m.tick()
 	if n := len(box.smokeRuns); n != 2 {
 		t.Fatalf("a new daemon run: %d smoke runs in total, want 2", n)
+	}
+}
+
+// installedNoEngineBox is a box with this daemon's files installed and
+// checked, with no engine, and a new daemon run (so the re-check runs).
+func installedNoEngineBox(t *testing.T) (*fakeBox, *fakeInstances, *Manager, *time.Time) {
+	t.Helper()
+	box := newFakeBox()
+	inst := &fakeInstances{boxes: map[string]*incus.ContainerInfo{testBox: {Name: testBox, State: "Running", GuardrailHook: incus.GuardrailHookOn}}}
+	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	m.tick()
+	m.tick()
+	m, err = newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := testNow
+	m.checker.clock = func() time.Time { return now }
+	box.smokeRuns = nil
+	return box, inst, m, &now
+}
+
+// A re-check that cannot complete for any reason (a non-zero exit, an
+// in-box timeout, an exec error) leaves the drop-in and reports UNKNOWN.
+func TestRecheckFailuresLeaveTheDropIn(t *testing.T) {
+	for name, fail := range map[string]func(*fakeBox){
+		"non-zero exit": func(b *fakeBox) { b.hookExit = 2 },
+		"timeout":       func(b *fakeBox) { b.hookExit = 124 },
+		"exec error":    func(b *fakeBox) { b.smokeErr = errors.New("exec failed") },
+	} {
+		box, _, m, _ := installedNoEngineBox(t)
+		fail(box)
+		m.tick()
+		got, _ := m.Coverage(testUser)
+		if got.Coverage != unknownC || !strings.Contains(got.Detail, "left in place") || !box.has(DropInPath) {
+			t.Errorf("%s: got %+v, drop-in present %v", name, got, box.has(DropInPath))
+		}
+	}
+}
+
+// A re-check that fails every time costs one attempt per backoff window:
+// the next check after one interval, then twice as long each time. The
+// failure is logged once, and after recheckEscalation attempts the detail
+// says how many checks could not verify. A run that completes clears it.
+func TestRecheckBacksOff(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	box, _, m, now := installedNoEngineBox(t)
+	box.hookExit = 2
+	runs := func() int { return len(box.smokeRuns) }
+	iv := m.interval
+	m.tick() // attempt 1; next after iv
+	m.tick()
+	if runs() != 1 {
+		t.Fatalf("inside the wait: %d runs, want 1", runs())
+	}
+	*now = now.Add(iv)
+	m.tick() // attempt 2; next after 2iv
+	*now = now.Add(iv)
+	m.tick()
+	if runs() != 2 {
+		t.Fatalf("the wait did not double: %d runs, want 2", runs())
+	}
+	*now = now.Add(iv)
+	m.tick() // attempt 3
+	if runs() != 3 {
+		t.Fatalf("after twice the interval: %d runs, want 3", runs())
+	}
+	got, _ := m.Coverage(testUser)
+	if got.Coverage != unknownC || !strings.Contains(got.Detail, "could not verify for 3 checks") || !box.has(DropInPath) {
+		t.Fatalf("got %+v", got)
+	}
+	if n := strings.Count(logs.String(), "cannot verify that the installed hook binary denies"); n != 1 {
+		t.Fatalf("logged %d times, want once:\n%s", n, logs.String())
+	}
+
+	box.hookExit = 0
+	*now = now.Add(4 * iv)
+	m.tick()
+	if got, _ := m.Coverage(testUser); got.Coverage != notConfigured {
+		t.Fatalf("after a run that completes: %+v", got)
+	}
+	m.checker.mu.Lock()
+	st := m.checker.rechecks[testBox]
+	m.checker.mu.Unlock()
+	if st != nil {
+		t.Fatalf("the wait was not cleared: %+v", st)
+	}
+}
+
+// The retired unit is removed while the re-check cannot complete: its
+// removal does not wait for the re-check.
+func TestRetiredUnitIsRemovedWhileTheRecheckIsUnknown(t *testing.T) {
+	box, _, m, _ := installedNoEngineBox(t)
+	box.files[legacyEngineUnitPath] = []byte("[Service]\n")
+	box.hookExit = 2
+	m.tick()
+	if box.has(legacyEngineUnitPath) {
+		t.Fatal("the retired unit was not removed")
+	}
+	got, _ := m.Coverage(testUser)
+	if got.Coverage != unknownC || strings.Contains(got.Detail, "retired") || !box.has(DropInPath) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// With an engine configured there is no re-check: checks after the
+// install run no smoke test, whatever the hook would answer.
+func TestNoRecheckWithAnEngine(t *testing.T) {
+	box := newFakeBox()
+	inst := &fakeInstances{boxes: map[string]*incus.ContainerInfo{testBox: {Name: testBox, State: "Running", GuardrailHook: incus.GuardrailHookOn}}}
+	m, err := newManager(inst, box, operatorEngine, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	m.tick()
+	m, err = newManager(inst, box, operatorEngine, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	box.smokeRuns, box.hookExit = nil, 2
+	m.tick()
+	m.tick()
+	if len(box.smokeRuns) != 0 {
+		t.Fatalf("%d smoke runs with an engine configured", len(box.smokeRuns))
+	}
+	if got, _ := m.Coverage(testUser); got.Coverage != covered {
+		t.Fatalf("got %+v", got)
 	}
 }

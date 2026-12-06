@@ -66,6 +66,9 @@ type Result struct {
 	// none. Unset when it did not look (a failed or stale check), so one
 	// failed check does not reset the removal backoff.
 	retiredUnitGone bool
+	// recheckUnknown: UNKNOWN because the no-engine re-check of the hook
+	// binary could not complete (the box itself answered).
+	recheckUnknown bool
 }
 
 // The details of a box with no engine configured, in the order they are
@@ -107,6 +110,9 @@ type checker struct {
 	// smoke event with a deny decision, with no engine configured, in this
 	// daemon run (verifyDenies).
 	denyVerified map[string]bool
+	// rechecks: the backoff of a re-check that could not complete
+	// (verifyDenies), per container.
+	rechecks map[string]*recheckState
 }
 
 func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
@@ -129,7 +135,7 @@ func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
 		return nil, fmt.Errorf("guardrail hook exec timeout %s is under one second", opts.ExecTimeout)
 	}
 	return &checker{box: box, run: runner{box: box, timeout: opts.ExecTimeout, grace: execGrace}, opts: opts,
-		dropIn: dropIn, socket: socket, engineUnit: engineUnit, open: open, clock: time.Now, versions: map[string]clientVersion{}, denyVerified: map[string]bool{}}, nil
+		dropIn: dropIn, socket: socket, engineUnit: engineUnit, open: open, clock: time.Now, versions: map[string]clientVersion{}, denyVerified: map[string]bool{}, rechecks: map[string]*recheckState{}}, nil
 }
 
 // engineSocket validates an engine address the way the hook does and
@@ -203,7 +209,9 @@ func (c *checker) stat(container string, paths ...string) ([]node, error) {
 // reads; it never writes into the box.
 func (c *checker) check(container, user string, prev installed) Result {
 	r := c.evaluate(container, user, prev)
-	if !r.stale && r.Coverage != pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN {
+	// An UNKNOWN from the re-check is a box that answered: the retired
+	// unit's removal does not wait for the re-check to complete.
+	if !r.stale && (r.Coverage != pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN || r.recheckUnknown) {
 		c.markRetiredUnit(container, &r)
 	}
 	r.CheckedAt = c.clock()
@@ -360,7 +368,12 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 				return keepClient(notInstalled("the installed hook binary failed its check: "+err.Error()), res)
 			}
 			r := unknown(err)
-			r.Detail = "could not verify that the installed hook binary denies with no engine configured (" + err.Error() + "); the existing drop-in was left in place, and the next check tries again"
+			var re *recheckError
+			if errors.As(err, &re) {
+				r.Detail = re.detail()
+			}
+			// The box answered; the retired unit is still looked for.
+			r.recheckUnknown = true
 			return keepClient(r, res)
 		}
 		judged, stop := c.hooksFiring(container, &res)

@@ -282,6 +282,17 @@ func (m *Manager) tick() {
 		}
 	}
 	m.mu.Unlock()
+	m.checker.mu.Lock()
+	var gone []string
+	for name := range m.checker.rechecks {
+		if !present[name] {
+			gone = append(gone, name)
+		}
+	}
+	m.checker.mu.Unlock()
+	for _, name := range gone {
+		m.checker.forgetRecheck(name)
+	}
 }
 
 // BoxStarted applies the switch to a box that has just started: install

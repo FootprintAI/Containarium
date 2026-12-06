@@ -135,9 +135,10 @@ b.json" && mkfifo ` + DropInDir + `/pipe.json`)
 }
 
 // buildStaticClient builds the real client binary, statically linked, the
-// way the released one is: the unit the daemon installs runs
-// `guardrail engine serve` from it, and the install's smoke test runs
-// `guardrail hook --help`.
+// way the released one is. The daemon installs it as the hook binary (it
+// installs no engine unit, #3952); the install's smoke test runs
+// `guardrail hook --help` and, with no engine, needs its PreToolUse run to
+// answer with a deny decision.
 func buildStaticClient(t *testing.T) openBinary {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "containarium")
