@@ -45,23 +45,31 @@ jobs:
 
   # The required check "Unit + default e2e" used to be one job that ran the
   # Windows guard, the Web UI guard and the whole module's unit tests one
-  # after another, ~7.5 minutes. The same commands now run on two runners
+  # after another, ~7.5 minutes. The same commands now run on three runners
   # side by side:
   #
-  #   unit-rest              every package except internal/server
+  #   unit-rest (pkg, rest)  ./pkg/..., and everything that is neither pkg
+  #                          nor internal/server
   #   unit-and-default-e2e   internal/server and the two build guards; this
   #                          is the required job, and its last step requires
-  #                          unit-rest to have succeeded
+  #                          the other shards to have succeeded
   #
-  # Two runners, not more, and no separate job that only reads results. The
-  # hosted-runner pool this repo shares is at its concurrency ceiling during
-  # push bursts (2026-12-04..06: jobs created while 20+ were running waited a
-  # median of 55s, up to 8.5 min). Every extra job is one more wait for a
-  # runner, and a results-only job waited 3 minutes for one in a measured
-  # burst, after the tests had already finished.
+  # Three jobs in all for the gate: no separate detector job in front and no
+  # separate job that only reads results. The hosted-runner pool this repo
+  # shares is at its concurrency ceiling during push bursts (2026-12-04..06:
+  # jobs created while 20+ were running waited a median of 55s, up to 8.5
+  # min). Every extra job is one more wait for a runner, and a results-only
+  # job waited 3 minutes for one in a measured burst, after the tests had
+  # already finished.
   unit-rest:
-    name: Unit tests (rest)
+    name: Unit tests (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every shard but `server`, which is the required job below. The
+        # list is checked against scripts/ci/unit-shard.sh by that job.
+        shard: [pkg, rest]
     permissions:
       contents: read
       actions: read   # the release-only detector lists this workflow's runs
@@ -84,7 +92,7 @@ jobs:
         uses: ./.github/actions/setup-go-cached
         with:
           go-version: '1.27.4'
-          # One name for both shards, on purpose. Only one job can save a
+          # One name for every shard, on purpose. Only one job can save a
           # key, so on main the first shard to finish saves and the other
           # shard's own test objects are not in the entry; it recompiles
           # those (tens of seconds) while the shared dependency closure, the
@@ -97,7 +105,7 @@ jobs:
         if: steps.ro.outputs.release-only != 'true'
         run: scripts/ci/unit-shard.sh --self-test
 
-      - name: Run unit tests (every package but internal/server, minus infra integration)
+      - name: Run unit tests (this shard's packages, minus infra integration)
         if: steps.ro.outputs.release-only != 'true'
         # Runs the WHOLE module's unit tests, not just sentinel+app, so a
         # regression anywhere — e.g. internal/server's TestDiagnose (#1024),
@@ -115,11 +123,13 @@ jobs:
         # Removing the list is the point of those changes. While it was here,
         # the three tunnel tests never ran in CI at all — and running them
         # under -race is what surfaced a genuine data race in the seam itself.
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           # Resolved first, so a failing shard script stops the step instead
           # of handing `go test` an empty package list.
-          packages="$(scripts/ci/unit-shard.sh rest)"
+          packages="$(scripts/ci/unit-shard.sh "$SHARD")"
           # One import path per line, split on purpose.
           # shellcheck disable=SC2086
           go test -race -timeout 8m $packages
@@ -128,8 +138,8 @@ jobs:
     # The required status check. Its name must not change: branch protection
     # and the merge-queue ruleset both list "Unit + default e2e".
     name: Unit + default e2e
-    # NOT `needs: unit-rest`: the two run side by side, and the last step
-    # here reads unit-rest's result from the API instead.
+    # NOT `needs: unit-rest`: they run side by side, and the last step
+    # here reads the other shards' results from the API instead.
     # No release-only condition on the job: it runs on every run that is not
     # cancelled, so "a skipped required check passes" cannot apply to it.
     # On a release-only diff its work steps skip and the job says why.
@@ -255,35 +265,47 @@ jobs:
           fi
           echo "Web UI build guard passed."
 
-      - name: Require the other unit shard (Unit tests (rest))
-        # The gate is both shards. This job is the required one, so it does
-        # not finish green until unit-rest has. Fails closed: a job that is
-        # missing, failed, cancelled, skipped, or still not finished at the
-        # deadline fails this step.
+      - name: Require the other unit shards
+        # The gate is every shard. This job is the required one, so it does
+        # not finish green until the others have. The names come from
+        # scripts/ci/unit-shard.sh, so a shard added there and not to the
+        # matrix above is "not listed" here and fails. Fails closed: a job
+        # that is missing, failed, cancelled, skipped, or still not finished
+        # at the deadline fails this step.
         if: steps.ro.outputs.release-only != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          WANT: Unit tests (rest)
         run: |
           set -uo pipefail
           url="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100"
-          state=""
-          # 15 minutes: unit-rest takes about 4, and may first wait for a runner.
+          others="$(scripts/ci/unit-shard.sh --shards | grep -vx server)" || others=""
+          if [ -z "$others" ]; then
+            echo "::error::could not list the unit shards"
+            exit 1
+          fi
+          # 15 minutes: a shard takes about 4, and may first wait for a runner.
           for _ in $(seq 1 90); do
-            state="$(gh api --paginate "$url" --jq ".jobs[] | select(.name == \"${WANT}\") | \"\(.status) \(.conclusion)\"" 2>/dev/null)" || state=""
-            case "$state" in
-              "completed success")
-                echo "${WANT}: success. Both unit shards and both build guards passed."
-                exit 0
-                ;;
-              "completed "*)
-                echo "::error::${WANT} finished as: ${state#completed }. The gate needs it to succeed."
-                exit 1
-                ;;
-            esac
+            jobs="$(gh api --paginate "$url" --jq '.jobs[] | "\(.name)\t\(.status) \(.conclusion)"' 2>/dev/null)" || jobs=""
+            pending=""
+            for shard in $others; do
+              want="Unit tests (${shard})"
+              state="$(printf '%s\n' "$jobs" | awk -F'\t' -v n="$want" '$1 == n { print $2 }')"
+              case "$state" in
+                "completed success") ;;
+                "completed "*)
+                  echo "::error::${want} finished as: ${state#completed }. The gate needs it to succeed."
+                  exit 1
+                  ;;
+                *) pending="${pending} [${want}: ${state:-not listed}]" ;;
+              esac
+            done
+            if [ -z "$pending" ]; then
+              echo "Every unit shard and both build guards passed."
+              exit 0
+            fi
             sleep 10
           done
-          echo "::error::${WANT} had not finished after 15 minutes (last seen: '${state:-not listed}')."
+          echo "::error::not finished after 15 minutes:${pending}"
           exit 1
 
   real-caddy-e2e:

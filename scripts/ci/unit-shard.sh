@@ -20,13 +20,14 @@
 # infrastructure the runner does not have, and fails closed without it.
 set -euo pipefail
 
-SHARDS=(server rest)
+SHARDS=(server pkg rest)
 
 module="$(go list -m)"
 
 shard_of() {
   case "$1" in
     "$module/internal/server") echo server ;;
+    "$module/pkg"|"$module/pkg/"*) echo pkg ;;
     *) echo rest ;;
   esac
 }
