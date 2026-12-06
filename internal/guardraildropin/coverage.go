@@ -71,8 +71,6 @@ type checker struct {
 	// socket is the engine's unix socket path in the box; "" when the
 	// engine address is not a unix socket.
 	socket string
-	// builtin: the daemon installs and runs the reference engine itself.
-	builtin bool
 	// engineUnit is the unit the check requires to be active; "" for none.
 	engineUnit string
 	open       openBinary
@@ -88,14 +86,10 @@ func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
 	if err != nil {
 		return nil, err
 	}
-	builtin, engineUnit := opts.EngineUnit == EngineBuiltin, opts.EngineUnit
+	engineUnit := opts.EngineUnit
 	switch {
-	case builtin && opts.EngineAddr != ReferenceEngineAddr:
-		return nil, fmt.Errorf("engine address %q: the built-in engine listens on %s only; leave the address unset, or name your own engine's unit", opts.EngineAddr, ReferenceEngineAddr)
-	case builtin:
-		engineUnit = ReferenceEngineUnit
-	case engineUnit == ReferenceEngineUnit:
-		return nil, fmt.Errorf("engine unit %q is the daemon's own; use %q to have the daemon install it", engineUnit, EngineBuiltin)
+	case engineUnit == legacyEngineUnit:
+		return nil, fmt.Errorf("engine unit %q is the retired built-in engine, which the daemon removes from boxes; name your own engine's unit", engineUnit)
 	}
 	dropIn, err := Render(opts.HookTimeout, opts.EngineAddr, opts.WrapFailedCommands)
 	if err != nil {
@@ -108,7 +102,7 @@ func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
 		return nil, fmt.Errorf("guardrail hook exec timeout %s is under one second", opts.ExecTimeout)
 	}
 	return &checker{box: box, run: runner{box: box, timeout: opts.ExecTimeout, grace: execGrace}, opts: opts,
-		dropIn: dropIn, socket: socket, builtin: builtin, engineUnit: engineUnit, open: open, clock: time.Now, versions: map[string]clientVersion{}}, nil
+		dropIn: dropIn, socket: socket, engineUnit: engineUnit, open: open, clock: time.Now, versions: map[string]clientVersion{}}, nil
 }
 
 // engineSocket validates an engine address the way the hook does and
@@ -252,13 +246,6 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		}
 		return tampered("the hook binary differs from the pinned one", true)
 	}
-	if c.builtin {
-		if r, err := c.checkUnitFile(container, prev); err != nil {
-			return unknown(err)
-		} else if r.repair {
-			return r
-		}
-	}
 
 	// 2. Any other managed file that turns hooks off. A second managed file
 	// with disableAllHooks does disable ours, whichever sorts first. Names
@@ -296,13 +283,21 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		return res
 	}
 
-	// 4. The engine service, then its socket as the box user and, when the
-	// box has one, the agent's run user (#3847): the hook runs as each of
-	// them, so a running engine whose socket one of them cannot
+	// 4. The engine. With no address configured the hook has nothing to
+	// ask, so it denies every tool call (#3952): never COVERED, and nothing
+	// for the daemon to repair, so the periodic check does not reinstall.
+	// Otherwise the engine service, then its socket as the box user and,
+	// when the box has one, the agent's run user (#3847): the hook runs as
+	// each of them, so a running engine whose socket one of them cannot
 	// open is the same outcome, no scan. A fresh process is tested; a
 	// session started before the user joined the socket's group keeps its
-	// old groups until it is restarted. The built-in engine is the
-	// daemon's to put back, so its failures are repaired after reporting.
+	// old groups until it is restarted. The engine is the operator's, so
+	// the daemon reports its failures and does not repair them.
+	if c.opts.EngineAddr == "" {
+		res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED
+		res.Detail = "guardrails not configured: the daemon names no detection engine, so the hook denies every tool call"
+		return res
+	}
 	if c.engineUnit != "" {
 		_, code, err := c.run.run(container, "systemctl", "is-active", "--quiet", c.engineUnit)
 		if err != nil {
@@ -311,7 +306,6 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		if code != 0 {
 			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING
 			res.Detail = "the engine service " + c.engineUnit + " is not active"
-			res.repair = c.builtin
 			return res
 		}
 	}
@@ -323,7 +317,6 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		if denied != "" {
 			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING
 			res.Detail = "the engine socket " + c.socket + " is missing or " + denied + " may not open it (is the user in the socket's group?)"
-			res.repair = c.builtin
 			return res
 		}
 	}

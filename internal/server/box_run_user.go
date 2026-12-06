@@ -87,10 +87,9 @@ h=$(getent passwd "$u" | cut -d: -f6)
 [ -n "$h" ] && [ -d "$h" ] || { echo "run user has no home" >&2; exit 1; }
 chmod 0700 "$h"
 for g in sudo wheel admin docker podman lxd adm; do gpasswd -d "$u" "$g" >/dev/null 2>&1 || true; done
-# The built-in guardrail engine's socket is open to its group only. A run
-# user made after the engine was installed joins that group here; one made
-# before is added by the engine install (#3847). Not fatal: the guardrail
-# coverage check catches a run user outside the group and repairs it.
+# A guardrail engine's socket is open to the guardrail group only. A run
+# user made after the group exists joins it here (#3847). Not fatal: the
+# guardrail coverage check reports a run user that cannot open the socket.
 g=` + guardraildropin.EngineGroup + `
 if getent group "$g" >/dev/null 2>&1; then
   id -nG "$u" | tr ' ' '\n' | grep -qx -- "$g" || usermod -aG "$g" -- "$u" || echo "cannot add $u to group $g" >&2

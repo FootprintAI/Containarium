@@ -3,11 +3,12 @@
 // attestation a consumer can verify before it touches the data
 // (docs/architecture/guardrail.md).
 //
-// The package detects nothing itself, and the repository carries no
-// detection rules (#3952). Every finding comes from an Engine: in
-// production, an external process implementing GuardrailEngineService.
-// MockEngine exists only for contract checks (`guardrail engine serve
-// --mock`), and guardrailtest.Engine only for tests.
+// The package detects nothing itself (#3952). Every finding comes from an
+// Engine: in production, an external process implementing
+// GuardrailEngineService. MockEngine exists only for contract checks
+// (`guardrail engine serve --mock`), and guardrailtest.Engine only for
+// tests. The one rule list left in the tree is the gateway's no-policy
+// baseline (baseline.go), whose removal is tracked in #3955.
 package guardrail
 
 import (

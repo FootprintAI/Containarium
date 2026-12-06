@@ -409,6 +409,10 @@ const (
 	GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED GuardrailHookCoverage = 7
 	// The check has not run yet, the box is not running, or the check failed.
 	GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN GuardrailHookCoverage = 8
+	// The drop-in and hook binary are in place, but the daemon names no
+	// detection engine for the hook (guardrails not configured): the hook
+	// denies every tool call and refuses every prompt until one is configured.
+	GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED GuardrailHookCoverage = 9
 )
 
 // Enum value maps for GuardrailHookCoverage.
@@ -423,17 +427,19 @@ var (
 		6: "GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING",
 		7: "GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED",
 		8: "GUARDRAIL_HOOK_COVERAGE_UNKNOWN",
+		9: "GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED",
 	}
 	GuardrailHookCoverage_value = map[string]int32{
-		"GUARDRAIL_HOOK_COVERAGE_UNSPECIFIED":                    0,
-		"GUARDRAIL_HOOK_COVERAGE_COVERED":                        1,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_FEATURE_OFF":        2,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_NOT_INSTALLED":      3,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_CLIENT_TOO_OLD":     4,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING": 5,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING":   6,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED":           7,
-		"GUARDRAIL_HOOK_COVERAGE_UNKNOWN":                        8,
+		"GUARDRAIL_HOOK_COVERAGE_UNSPECIFIED":                       0,
+		"GUARDRAIL_HOOK_COVERAGE_COVERED":                           1,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_FEATURE_OFF":           2,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_NOT_INSTALLED":         3,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_CLIENT_TOO_OLD":        4,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING":    5,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING":      6,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED":              7,
+		"GUARDRAIL_HOOK_COVERAGE_UNKNOWN":                           8,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED": 9,
 	}
 )
 
@@ -2435,7 +2441,7 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x15GuardrailBaselineMode\x12'\n" +
 	"#GUARDRAIL_BASELINE_MODE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bGUARDRAIL_BASELINE_MODE_LOG\x10\x01\x12!\n" +
-	"\x1dGUARDRAIL_BASELINE_MODE_BLOCK\x10\x02*\xd6\x03\n" +
+	"\x1dGUARDRAIL_BASELINE_MODE_BLOCK\x10\x02*\x95\x04\n" +
 	"\x15GuardrailHookCoverage\x12'\n" +
 	"#GUARDRAIL_HOOK_COVERAGE_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fGUARDRAIL_HOOK_COVERAGE_COVERED\x10\x01\x123\n" +
@@ -2445,7 +2451,8 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"6GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING\x10\x05\x128\n" +
 	"4GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING\x10\x06\x120\n" +
 	",GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED\x10\a\x12#\n" +
-	"\x1fGUARDRAIL_HOOK_COVERAGE_UNKNOWN\x10\b2o\n" +
+	"\x1fGUARDRAIL_HOOK_COVERAGE_UNKNOWN\x10\b\x12=\n" +
+	"9GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED\x10\t2o\n" +
 	"\x16GuardrailEngineService\x12U\n" +
 	"\x04Scan\x12%.containarium.v1.GuardrailScanRequest\x1a&.containarium.v1.GuardrailScanResponse2\xbc\x13\n" +
 	"\x16GuardrailPolicyService\x12\xe6\x03\n" +

@@ -23,6 +23,15 @@ const (
 	MockFindingType = "MOCK_MARKER"
 )
 
+// ErrMockEngine is an answer from the mock engine where a real scan is
+// required. The hook, `guardrail apply` and `guardrail verify` refuse such
+// an answer, so mock output never stands in for a scan or produces a PASS
+// attestation.
+var ErrMockEngine = fmt.Errorf("the engine is the test mock (%s): it detects only its own markers, so its answer is not a scan", MockEngineID)
+
+// IsMockEngine reports whether engineID is the mock's.
+func IsMockEngine(engineID string) bool { return engineID == MockEngineID }
+
 // MockMarker is the literal the mock engine flags as a finding of kind k:
 // CONTAINARIUM-GUARDRAIL-MOCK-<KIND>, for example
 // CONTAINARIUM-GUARDRAIL-MOCK-SECRET.

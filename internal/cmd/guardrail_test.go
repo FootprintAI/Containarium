@@ -111,6 +111,33 @@ func runGuardrailNoEngine(t *testing.T, args ...string) (string, error) {
 // No --engine is "guardrails not configured" (#3952): scan and apply fail
 // before reading or writing anything, and never fall back to a built-in
 // detector. verify needs no engine and is unaffected (tested below).
+// The mock engine's answer is not a scan (#3952): apply writes nothing and
+// no attestation, and an attestation that names the mock does not verify,
+// so mock output can never stand behind a PASS.
+func TestGuardrail_MockEngineIsRefused(t *testing.T) {
+	work := t.TempDir()
+	in := filepath.Join(work, "raw")
+	must(t, os.MkdirAll(in, 0o755))
+	must(t, os.WriteFile(filepath.Join(in, "a.txt"), []byte("note "+guardrail.MockMarker(pb.GuardrailKind_GUARDRAIL_KIND_PII)+"\n"), 0o644))
+	out := filepath.Join(work, "clean")
+	o, err := runGuardrail(t, "apply", in, "--out", out, "--engine", serveEngine(t, guardrail.MockEngine{}))
+	if !errors.Is(err, guardrail.ErrMockEngine) {
+		t.Fatalf("apply with the mock engine: want ErrMockEngine, got %v\n%s", err, o)
+	}
+	if _, err := os.Stat(out + ".attestation.json"); err == nil {
+		t.Fatal("an attestation was written from the mock engine's answer")
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Fatal("output was written from the mock engine's answer")
+	}
+
+	att := filepath.Join(work, "mock.attestation.json")
+	must(t, os.WriteFile(att, []byte(`{"engineId":"`+guardrail.MockEngineID+`","verdict":"GUARDRAIL_VERDICT_PASS"}`), 0o644))
+	if _, err := runGuardrailNoEngine(t, "verify", out, "--attestation", att); !errors.Is(err, guardrail.ErrMockEngine) {
+		t.Fatalf("verify of a mock attestation: want ErrMockEngine, got %v", err)
+	}
+}
+
 func TestGuardrail_NoEngineIsNotConfigured(t *testing.T) {
 	work := t.TempDir()
 	in := filepath.Join(work, "raw")

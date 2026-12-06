@@ -2,6 +2,7 @@ package guardrailhook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -9,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/footprintai/containarium/internal/guardrail"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -50,7 +54,11 @@ type scanned struct {
 	hits []hit
 	// notScanned says why the text was not scanned at all; "" for a full
 	// scan.
-	notScanned    string
+	notScanned string
+	// withheld is set when unscanned text was replaced by withheldNotice
+	// before the model saw it. With notScanned set and withheld not, the
+	// text went to the model as it was.
+	withheld      bool
 	skippedBinary int64
 }
 
@@ -62,8 +70,8 @@ type scanMode struct {
 	// stop the text (a prompt).
 	strict bool
 	// rewrite writes markers into the units and remembers them. When the
-	// engine cannot scan, the units are withheld instead: replaced by a
-	// notice, so unscanned text does not reach the model.
+	// engine cannot scan, the value is withheld instead (withholdValue), so
+	// unscanned text does not reach the model.
 	rewrite bool
 }
 
@@ -79,10 +87,13 @@ func (h *Handler) ready(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, h.cfg.EngineWait)
 	defer cancel()
-	_, err := h.cfg.Engine.Scan(ctx, &pb.GuardrailScanRequest{
+	resp, err := h.cfg.Engine.Scan(ctx, &pb.GuardrailScanRequest{
 		Units: []*pb.GuardrailTextUnit{{UnitId: "ready"}},
 		Kinds: scanKinds,
 	})
+	if err == nil && guardrail.IsMockEngine(resp.GetEngineId()) {
+		return guardrail.ErrMockEngine
+	}
 	return err
 }
 
@@ -124,15 +135,12 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 			if mode.strict {
 				return nil, fmt.Errorf("guardrail engine: %w", err)
 			}
-			res.notScanned = "the engine did not return a usable scan"
+			res.notScanned = engineFailureCause(err)
 		}
 	}
 	if res.notScanned != "" {
 		// Nothing was found because nothing looked: no marks, one record.
-		if mode.rewrite {
-			withhold(units)
-			res.notScanned += "; withheld from the model"
-		}
+		// A caller that can rewrite withholds the whole value (scanValue).
 		return res, nil
 	}
 	for i, u := range units {
@@ -141,27 +149,96 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 	return res, nil
 }
 
-// withhold replaces each unit that can be replaced with withheldNotice,
-// keeping its line count so an array of lines keeps its length. A unit that
-// cannot be replaced (a number or a key in a structured result) is left.
-func withhold(units []*unit) {
-	for _, u := range units {
-		if u.fixed != "" {
-			continue
+// errGap and errBadFindings are engine answers the hook cannot use.
+var (
+	errGap         = errors.New("the engine reported a coverage gap")
+	errBadFindings = errors.New("the engine returned findings that do not fit the request")
+)
+
+// engineFailureCause names why a scan failed, for the NOT_SCANNED record.
+// It names a class and a gRPC status code only: an error's message may
+// echo text from the request, and the record never carries that.
+func engineFailureCause(err error) string {
+	const prefix = "the engine did not return a usable scan: "
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return prefix + "no answer within the scan timeout"
+	case errors.Is(err, context.Canceled):
+		return prefix + "the hook was cancelled"
+	case errors.Is(err, guardrail.ErrMockEngine):
+		return prefix + "the engine is the test mock (" + guardrail.MockEngineID + ")"
+	case errors.Is(err, errGap):
+		return prefix + errGap.Error()
+	case errors.Is(err, errBadFindings):
+		return prefix + errBadFindings.Error()
+	}
+	if st, ok := status.FromError(err); ok && st.Code() != codes.Unknown {
+		switch st.Code() {
+		case codes.ResourceExhausted:
+			return prefix + "the request is over the engine's size limit (ResourceExhausted)"
+		case codes.Unavailable:
+			return prefix + "the engine is not reachable (Unavailable)"
+		case codes.DeadlineExceeded:
+			return prefix + "no answer within the scan timeout (DeadlineExceeded)"
 		}
-		for li, line := range u.lines {
-			repl := ""
-			if li == 0 {
-				repl = withheldNotice
-			}
-			if line != repl {
-				u.set(li, repl)
-				for _, d := range u.dirty {
-					*d = true
-				}
-			}
+		return prefix + "engine error " + st.Code().String()
+	}
+	return prefix + "engine error"
+}
+
+// withholdValue is what a rewritable tool result becomes when it could not
+// be scanned. Every string the model would read is replaced by
+// withheldNotice, keeping the result's JSON shape: object keys, numbers,
+// booleans and nulls stay, and so do the values of discriminatorFields,
+// which say what kind of block an object is (an MCP content block's
+// "type"). A string that holds an embedded JSON document is replaced
+// whole, as one string. When that would replace nothing while the result
+// still carries a number, the whole result becomes withheldNotice as one
+// JSON string instead. It reports whether anything was
+// replaced; a result with nothing in it to replace is returned as it was.
+func withholdValue(raw []byte) ([]byte, bool, error) {
+	tree, err := decodeTree(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	var replaced, numbers bool
+	tree = withholdTree(tree, "", &replaced, &numbers)
+	switch {
+	case replaced:
+	case numbers:
+		tree = withheldNotice
+	default:
+		return nil, false, nil
+	}
+	out, err := marshalJSON(tree)
+	return out, true, err
+}
+
+// discriminatorFields are object fields whose string value names the kind
+// of the object around it rather than carrying content. Withholding keeps
+// them, so a client that dispatches on them still recognises the result.
+var discriminatorFields = map[string]bool{"type": true, "mimeType": true}
+
+func withholdTree(v any, key string, replaced, numbers *bool) any {
+	switch t := v.(type) {
+	case string:
+		if t == "" || t == withheldNotice || discriminatorFields[key] {
+			return t
+		}
+		*replaced = true
+		return withheldNotice
+	case json.Number:
+		*numbers = true
+	case map[string]any:
+		for k, e := range t {
+			t[k] = withholdTree(e, k, replaced, numbers)
+		}
+	case []any:
+		for i, e := range t {
+			t[i] = withholdTree(e, "", replaced, numbers)
 		}
 	}
+	return v
 }
 
 // findSpans runs one scan and returns merged, validated spans per unit
@@ -172,18 +249,21 @@ func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailSc
 	if err != nil {
 		return nil, err
 	}
+	if guardrail.IsMockEngine(resp.GetEngineId()) {
+		return nil, guardrail.ErrMockEngine
+	}
 	if n := len(resp.GetGaps()); n > 0 {
-		return nil, fmt.Errorf("%d unit(s) could not be scanned", n)
+		return nil, fmt.Errorf("%w: %d unit(s)", errGap, n)
 	}
 	out := map[int][]span{}
 	for _, f := range resp.GetFindings() {
 		i, err := strconv.Atoi(f.GetUnitId())
 		if err != nil || i < 0 || i >= len(req.GetUnits()) {
-			return nil, fmt.Errorf("finding names unknown unit %q", f.GetUnitId())
+			return nil, fmt.Errorf("%w: unknown unit %q", errBadFindings, f.GetUnitId())
 		}
 		s := span{int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence()}
 		if s.start < 0 || s.start >= s.end || s.end > utf8.RuneCountInString(req.GetUnits()[i].GetText()) {
-			return nil, errors.New("finding is out of range for its unit")
+			return nil, fmt.Errorf("%w: a finding is out of range for its unit", errBadFindings)
 		}
 		out[i] = append(out[i], s)
 	}
@@ -365,6 +445,17 @@ func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scan
 		return nil, nil, err
 	}
 	res.skippedBinary = w.skippedBinary
+	if res.notScanned != "" {
+		if !mode.rewrite {
+			return nil, res, nil
+		}
+		out, withheld, err := withholdValue(raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		res.withheld = withheld
+		return out, res, nil
+	}
 	if !*rootChanged {
 		return nil, res, nil
 	}
@@ -387,8 +478,11 @@ func (c *call) recordScan(tool string, source pb.GuardrailHookSource, outcome pb
 		c.record(r)
 	}
 	if res.notScanned != "" {
-		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source,
-			Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED, Detail: res.notScanned})
+		o := pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED
+		if res.withheld {
+			o = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD
+		}
+		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: o, Detail: res.notScanned})
 	}
 	if res.skippedBinary > 0 {
 		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source,

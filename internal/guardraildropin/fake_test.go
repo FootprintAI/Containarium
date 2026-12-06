@@ -48,22 +48,21 @@ type fakeBox struct {
 	hookRejects []string
 	hookExit    int
 	smokeRuns   []smokeRun
-	// The built-in reference engine: whether its unit is running, whether
-	// the box user is in the socket's group, and whether a start fails.
-	refRunning       bool
-	inGroup          bool
-	engineStartFails bool
-	// The agent's run user (toolaccess.RunUser): whether it exists in the
-	// box, and whether it is in the socket's group (#3847).
-	runUser        bool
-	runUserInGroup bool
-	ps             string
-	stamps         map[string]string // pid -> stamp mtime (epoch seconds)
-	claudeStat     string            // "" = no client installed
-	version        string
-	versionCalls   int
-	execErr        error
-	exitCode       int // when non-zero, every command exits with it
+	// legacyRunning: the retired built-in engine's unit is running (a box
+	// installed before #3952). removeLegacyFails makes its removal fail.
+	legacyRunning     bool
+	removeLegacyFails bool
+	// runUser: the agent's run user (toolaccess.RunUser) exists in the box,
+	// and runUserDenied: it cannot open the engine socket (#3847).
+	runUser       bool
+	runUserDenied bool
+	ps            string
+	stamps        map[string]string // pid -> stamp mtime (epoch seconds)
+	claudeStat    string            // "" = no client installed
+	version       string
+	versionCalls  int
+	execErr       error
+	exitCode      int // when non-zero, every command exits with it
 	// hang blocks the managed-file listing for a container until closed;
 	// entered is closed when the first such call arrives.
 	hang    map[string]chan struct{}
@@ -150,20 +149,13 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 		switch c[1] {
 		case "is-active":
 			active := f.engineActive
-			if last == ReferenceEngineUnit {
-				active = f.refRunning
+			if last == legacyEngineUnit {
+				active = f.legacyRunning
 			}
 			if active {
 				return "", "", 0, nil
 			}
 			return "", "", 3, nil
-		case "start", "restart":
-			_, unit := f.files[EngineUnitPath]
-			_, bin := f.files[HookBinaryPath]
-			if !unit || !bin || f.engineStartFails {
-				return "", "", 1, nil
-			}
-			f.refRunning = true
 		}
 		return "", "", 0, nil
 	case "runuser":
@@ -210,11 +202,7 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 	if c[0] == "test" {
 		f.log = append(f.log, "socket-test "+user)
-		inGroup := f.inGroup
-		if user == toolaccess.RunUser {
-			inGroup = f.runUser && f.runUserInGroup
-		}
-		if c[2] == ReferenceEngineSocket && (!f.refRunning || !inGroup) {
+		if user == toolaccess.RunUser && f.runUserDenied {
 			return "", "", 1, nil
 		}
 		if f.socketDenied {
@@ -285,18 +273,14 @@ func (f *fakeBox) script(script string, args []string) (string, string, int, err
 			f.dirs[d] = true
 		}
 		return "", "", 0, nil
-	case engineAccountsScript:
-		f.log = append(f.log, "accounts "+strings.Join(args, " "))
-		f.inGroup = true
-		if len(args) > 3 && args[3] == toolaccess.RunUser && f.runUser {
-			f.runUserInGroup = true
-		}
-		return "", "", 0, nil
 	case removeEngineScript:
-		f.log = append(f.log, "remove-engine")
-		delete(f.files, EngineUnitPath)
-		delete(f.files, tmpUnitPath)
-		f.refRunning = false
+		f.log = append(f.log, "remove-engine "+args[0])
+		if f.removeLegacyFails {
+			return "cannot remove\n", "", 3, nil
+		}
+		delete(f.files, legacyEngineUnitPath)
+		delete(f.files, legacyTmpUnitPath)
+		f.legacyRunning = false
 		return "", "", 0, nil
 	case findClientScript:
 		if f.claudeStat == "" {

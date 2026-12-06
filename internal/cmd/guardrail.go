@@ -331,6 +331,9 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("scan for %s: %w — nothing written; the engine must cover every kind the policy names", kindNames(kinds), err)
 	}
+	if guardrail.IsMockEngine(first.GetEngineId()) {
+		return fmt.Errorf("%w — nothing written, no attestation", guardrail.ErrMockEngine)
+	}
 	red, err := guardrail.Redact(units, first.GetFindings(), policy, key)
 	if err != nil {
 		return err
@@ -415,6 +418,9 @@ func runGuardrailVerify(cmd *cobra.Command, args []string) error {
 	att := &pb.GuardrailAttestation{}
 	if err := protojson.Unmarshal(b, att); err != nil {
 		return fmt.Errorf("attestation %s: %w", guardrailAttestFile, err)
+	}
+	if guardrail.IsMockEngine(att.GetEngineId()) {
+		return fmt.Errorf("attestation %s: %w; it does not verify", guardrailAttestFile, guardrail.ErrMockEngine)
 	}
 	required, err := parseGuardrailKinds("require-kind", guardrailRequireKinds)
 	if err != nil {

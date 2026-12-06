@@ -60,15 +60,20 @@ enum GuardrailHookOutcome {
   GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT = 6;
   // A PostToolBatch carried no tool calls, so nothing was rescanned. Until
   // #3952 it also meant "got the in-process pattern pass only"; there is no
-  // such pass any more, and text that was not scanned is NOT_SCANNED.
+  // such pass any more, and text that was not scanned is NOT_SCANNED_*.
   GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED = 7;
   // Binary or base64 content was not scanned. `count` says how many leaves.
   GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY = 8;
-  // The text reached the model, or was recorded, without any scan: it was
-  // larger than the full-scan limit, the engine failed or was not
-  // configured after the tool ran, or the batch's time budget was spent.
-  // Nothing in it was redacted. `detail` says which.
-  GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED = 9;
+  // A tool result could not be scanned (no engine configured, or the engine
+  // failed, timed out or reported a gap), and its text was replaced by a
+  // notice before the model saw it. `detail` says why it was not scanned.
+  GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD = 9;
+  // Text could not be scanned and was not changed: it reaches, or already
+  // reached, the model as it was. Recorded by the events that cannot change
+  // what the model sees (PostToolBatch, InstructionsLoaded), and by
+  // PostToolUse when the result held no text to replace. `detail` says why
+  // it was not scanned.
+  GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED = 10;
 }
 
 // GuardrailHookRecord is one line of the local findings spool.
@@ -84,7 +89,7 @@ message GuardrailHookRecord {
   GuardrailHookSource source = 6;
   GuardrailHookOutcome outcome = 7;
   // Set for a finding; UNSPECIFIED for a coverage record (PARTIALLY_SCANNED,
-  // SKIPPED_BINARY, NOT_SCANNED).
+  // SKIPPED_BINARY, NOT_SCANNED_WITHHELD, NOT_SCANNED_DELIVERED).
   GuardrailKind kind = 8;
   // The engine's type name for a finding (GuardrailFinding.type).
   string type = 9;

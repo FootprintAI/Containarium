@@ -38,7 +38,7 @@ import (
 //   - BatchBudget (10 s) bounds all the engine scans of one PostToolBatch,
 //     which makes one per tool call. Each is still cut at ScanTimeout; once
 //     the budget is spent the remaining calls are not scanned and are
-//     recorded as NOT_SCANNED.
+//     recorded as NOT_SCANNED_DELIVERED.
 //
 // So the longest a hook waits on the engine is 3 s (PreToolUse), 2 s (the
 // single-scan events) or 10 s (PostToolBatch). There is no in-process
@@ -64,8 +64,11 @@ type Config struct {
 	// findings spool. Created 0700 on first use.
 	StateDir string
 	// Engine does every scan. nil means guardrails are not configured:
-	// PreToolUse denies every call, a prompt is refused, and text after a
-	// tool ran is recorded as NOT_SCANNED. There is no built-in engine.
+	// PreToolUse denies every call, a prompt is refused, a tool result is
+	// withheld (NOT_SCANNED_WITHHELD), and text the hook cannot change is
+	// recorded as NOT_SCANNED_DELIVERED. There is no built-in engine. An
+	// answer from the mock engine (guardrail.MockEngineID) is refused like
+	// a failed scan.
 	Engine guardrail.Engine
 	// EngineWait is how long PreToolUse waits for the engine before it
 	// denies the call.

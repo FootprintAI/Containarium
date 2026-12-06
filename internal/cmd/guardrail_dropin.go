@@ -81,6 +81,9 @@ switched on (admin).
   NOT_COVERED_CLIENT_TOO_OLD       Claude Code is older than the daemon's minimum
   NOT_COVERED_ENGINE_NOT_RUNNING   the engine service is not active, or the
                                    box user cannot open its socket
+  NOT_COVERED_ENGINE_NOT_CONFIGURED  the daemon names no detection engine
+                                   (guardrails not configured): the hook
+                                   denies every tool call
   NOT_COVERED_HOOKS_NOT_FIRING     a long-running client has no hook stamp
   NOT_COVERED_TAMPERED             a file was changed, or another managed
                                    settings file sets disableAllHooks

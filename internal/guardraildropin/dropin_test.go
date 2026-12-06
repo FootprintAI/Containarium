@@ -36,7 +36,7 @@ func TestRenderDropIn(t *testing.T) {
 			t.Errorf("%s: command = %q (%s), want %q", ev, h.Command, h.Type, HookBinaryPath)
 		}
 		// The engine address is passed explicitly: without --engine the hook
-		// falls back to its in-process reference rules.
+		// has no engine and denies every call (#3952).
 		if strings.Join(h.Args, " ") != "guardrail hook "+ev+" --engine unix:///run/containarium-engine/engine.sock" {
 			t.Errorf("%s: args = %v", ev, h.Args)
 		}
@@ -58,8 +58,8 @@ func TestRenderRejectsSubSecondTimeout(t *testing.T) {
 	}
 }
 
-// With no engine address the hook runs its in-process reference rules, and
-// the drop-in passes no --engine.
+// With no engine address the drop-in passes no --engine; the hook then has
+// no engine and fails closed (#3952).
 func TestRenderWithoutEngineAddress(t *testing.T) {
 	raw, err := Render(10*time.Second, "", false)
 	if err != nil {
@@ -71,10 +71,10 @@ func TestRenderWithoutEngineAddress(t *testing.T) {
 }
 
 func TestOptionsDefaults(t *testing.T) {
-	// The default is the built-in reference engine on its own socket
-	// (#3767); naming a unit means the operator's engine on the packaged one.
+	// The default is no engine (#3952); naming a unit means the operator's
+	// engine on the packaged socket.
 	o := Options{}.withDefaults()
-	if o.EngineUnit != EngineBuiltin || o.EngineAddr != "unix:///run/containarium-guardrail-reference/engine.sock" {
+	if o.EngineUnit != "" || o.EngineAddr != "" {
 		t.Errorf("engine defaults = %q, %q", o.EngineUnit, o.EngineAddr)
 	}
 	o = operatorEngine.withDefaults()
@@ -112,7 +112,7 @@ func TestRenderWrapOffIsByteIdenticalToBeforeTheOption(t *testing.T) {
 	}{
 		{DefaultEngineAddr, "d31a107faf34fcc6f8295492f85334552ae71cb9f31cf3bfa049259db9977f69"},
 		{"", "e24fb1460c66b92f70527f0961013fc0424b1fba460436e0e5876d4c02f8f01a"},
-		{ReferenceEngineAddr, "76082cc6d305b47393552c4272c52e7b11d8ce785d047a93804709fab492e26b"},
+		{legacyEngineAddr, "76082cc6d305b47393552c4272c52e7b11d8ce785d047a93804709fab492e26b"},
 	} {
 		raw, err := Render(DefaultHookTimeout, tc.engine, false)
 		if err != nil {

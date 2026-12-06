@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/testsupport/incusenv"
-	"github.com/footprintai/containarium/internal/toolaccess"
 	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
@@ -142,14 +141,15 @@ func buildStaticClient(t *testing.T) openBinary {
 	return func() (io.ReadSeekCloser, error) { return openHookBinary(out) }
 }
 
-// Acceptance for #3767 on a real box with real systemd: with the daemon's
-// default flags, enable on a box with no engine ends COVERED with the
-// reference engine running as its own non-root service; the box user can
-// open the socket through the group, mode 0660; a hook run as the box user
-// gets an answer from that engine; disable removes the unit. This is also
-// where the unit's hardening directives are proven to start inside an
-// Incus system container.
-func TestIntegrationIncus_GuardrailBuiltinEngineService(t *testing.T) {
+// Acceptance for #3952 on a real box with real systemd. A box that a
+// daemon from #3767 up to #3952 left with the built-in engine unit (planted
+// here: a unit under that name, running, enabled, and the old install
+// record) is brought to the fail-closed default: the drop-in stays, names
+// no engine, and a hook run as the box user denies; the retired unit is
+// stopped, disabled and removed; coverage is NOT_CONFIGURED, never
+// COVERED, and the periodic check does not reinstall. Disable still
+// removes everything.
+func TestIntegrationIncus_GuardrailNoEngineFailsClosed(t *testing.T) {
 	client := incusenv.Require(t)
 	if err := client.InitializeInfrastructure(incus.DefaultNetworkConfig()); err != nil {
 		t.Fatalf("the daemon's own infrastructure init failed: %v", err)
@@ -193,84 +193,65 @@ func TestIntegrationIncus_GuardrailBuiltinEngineService(t *testing.T) {
 		time.Sleep(2 * time.Second)
 	}
 	sh("useradd -m " + user)
-	// The agent's run user, made before the engine is installed (#3847):
-	// the install has to put it in the socket's group too.
-	sh("useradd -m " + toolaccess.RunUser)
 
-	m, err := newManager(client, client, Options{}, buildStaticClient(t))
+	// The state an earlier daemon left: the retired unit, running and
+	// enabled, and an install record that carries a unit hash.
+	sh("printf '[Unit]\\nDescription=retired engine stand-in\\n[Service]\\nExecStart=/bin/sleep infinity\\n[Install]\\nWantedBy=multi-user.target\\n' > " + legacyEngineUnitPath +
+		" && systemctl daemon-reload && systemctl enable --now " + legacyEngineUnit)
+	if out := sh("systemctl is-active " + legacyEngineUnit); out != "active" {
+		t.Fatalf("the planted unit did not start: %s", out)
+	}
+	if err := client.SetConfig(name, incus.GuardrailHookInstalledKey, "oldbinary:olddropin:oldunit"); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := newManager(client, client, Options{EngineUnit: legacyEngineBuiltin}, buildStaticClient(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	diagnose := func() string {
-		out, _ := try("systemctl status " + ReferenceEngineUnit + " --no-pager; journalctl -u " + ReferenceEngineUnit + " --no-pager -n 40")
-		return out
-	}
-
 	got, err := m.SetEnabled(user, true)
 	if err != nil {
 		t.Fatalf("enable: %v", err)
 	}
-	if got.Coverage != covered {
-		t.Fatalf("after enable: %+v\n%s", got, diagnose())
+	if got.Coverage != notConfigured {
+		t.Fatalf("after enable with no engine: %+v", got)
 	}
-	if out := sh("systemctl is-active " + ReferenceEngineUnit + "; systemctl is-enabled " + ReferenceEngineUnit); out != "active\nenabled" {
-		t.Fatalf("unit state:\n%s", out)
+	if out, _ := try("systemctl is-active " + legacyEngineUnit); out == "active" {
+		t.Fatal("the retired unit is still running")
 	}
-	if out := sh("stat -c '%U:%G:%a' " + ReferenceEngineSocket + " /run/" + referenceRuntimeDir); out != EngineUser+":"+EngineGroup+":660\n"+EngineUser+":"+EngineGroup+":750" {
-		t.Fatalf("socket and runtime directory:\n%s", out)
+	if out, _ := try("systemctl is-enabled " + legacyEngineUnit); out == "enabled" {
+		t.Fatal("the retired unit is still enabled")
 	}
-	if out := sh("ps -o user:32= -p \"$(systemctl show -p MainPID --value " + ReferenceEngineUnit + ")\""); strings.TrimSpace(out) != EngineUser {
-		t.Fatalf("the engine runs as %q, want %s", out, EngineUser)
+	if _, code := try("test -e " + legacyEngineUnitPath); code == 0 {
+		t.Fatal("the retired unit file is still there")
 	}
-	if out := sh("id -nG " + user); !strings.Contains(" "+out+" ", " "+EngineGroup+" ") {
-		t.Fatalf("the box user's groups: %s", out)
-	}
-	if out := sh("id -nG " + toolaccess.RunUser); !strings.Contains(" "+out+" ", " "+EngineGroup+" ") {
-		t.Fatalf("the run user's groups: %s", out)
-	}
-	if _, code := try("runuser -u " + toolaccess.RunUser + " -- test -r " + ReferenceEngineSocket + " -a -w " + ReferenceEngineSocket); code != 0 {
-		t.Fatal("the run user cannot open the socket")
-	}
-	if _, code := try("runuser -u nobody -- test -r " + ReferenceEngineSocket); code == 0 {
-		t.Fatal("a user outside the group can open the socket")
-	}
-	// The daemon never touched the name of a separately packaged engine.
-	if _, code := try("test -e /etc/systemd/system/containarium-engine.service -o -e /run/containarium-engine"); code == 0 {
-		t.Fatal("the daemon wrote under the packaged engine's unit name or socket directory")
+	if out := sh("cat " + DropInPath); strings.Contains(out, "--engine") {
+		t.Fatalf("the drop-in names an engine:\n%s", out)
 	}
 
-	// A hook run as the box user, the way the drop-in runs it: with the
-	// engine up the call passes untouched; with it stopped the call is
-	// denied. So the answer came from the service, not from in-process rules.
+	// A hook run as the box user, the way the drop-in runs it: with no
+	// engine the call is denied, and says why.
 	hook := `printf '%s' '{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}' | ` +
-		"runuser -u " + user + " -- env -i HOME=/home/" + user + " PATH=/usr/bin:/bin " + HookBinaryPath +
-		" guardrail hook PreToolUse --engine-wait 1s --engine " + ReferenceEngineAddr
-	if out := sh(hook); out != "" {
-		t.Fatalf("with the engine up the hook should pass the call: %s", out)
+		"runuser -u " + user + " -- env -i HOME=/home/" + user + " PATH=/usr/bin:/bin " + HookBinaryPath + " guardrail hook PreToolUse"
+	if out := sh(hook); !strings.Contains(out, `"deny"`) || !strings.Contains(out, "not configured") {
+		t.Fatalf("with no engine the hook should deny as not configured: %s", out)
 	}
-	sh("systemctl stop " + ReferenceEngineUnit)
-	if out := sh(hook); !strings.Contains(out, `"deny"`) {
-		t.Fatalf("with the engine stopped the hook should deny: %s", out)
-	}
-	// The periodic check reports the stopped engine, then starts it again.
+
+	// The periodic check reports the same, and reinstalls nothing.
+	before := sh("stat -c %Y.%i " + DropInPath + " " + HookBinaryPath)
 	m.tick()
-	if got, _ := m.Coverage(user); got.Coverage != engineDown {
-		t.Fatalf("with the engine stopped: %+v", got)
-	}
 	m.tick()
-	if got, _ := m.Coverage(user); got.Coverage != covered {
-		t.Fatalf("the daemon did not start its engine again: %+v\n%s", got, diagnose())
+	if got, _ := m.Coverage(user); got.Coverage != notConfigured {
+		t.Fatalf("after the periodic check: %+v", got)
+	}
+	if after := sh("stat -c %Y.%i " + DropInPath + " " + HookBinaryPath); after != before {
+		t.Fatalf("the periodic check rewrote the install: %s -> %s", before, after)
 	}
 
 	if got, err = m.SetEnabled(user, false); err != nil || got.Coverage != featureOff {
 		t.Fatalf("disable: %+v, %v", got, err)
 	}
-	if out := sh("ls " + EngineUnitPath + " " + DropInPath + " " + HookBinaryDir + " " + ReferenceEngineSocket + " 2>/dev/null | wc -l"); out != "0" {
+	if out := sh("ls " + DropInPath + " " + HookBinaryDir + " " + legacyEngineUnitPath + " 2>/dev/null | wc -l"); out != "0" {
 		t.Fatal("something of the install survived disable")
 	}
-	if out, _ := try("systemctl is-active " + ReferenceEngineUnit); out == "active" {
-		t.Fatal("the engine is still running after disable")
-	}
-	// Documented: the group stays.
-	sh("getent group " + EngineGroup)
 }

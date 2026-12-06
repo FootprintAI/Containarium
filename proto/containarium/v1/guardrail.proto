@@ -16,10 +16,11 @@ option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;
 // process that implements GuardrailEngineService — over a set of text units,
 // rewrites what the engine flagged, re-scans the result as the gate, and
 // signs a GuardrailAttestation that a consumer (a training sandbox, a CI
-// job) verifies before it touches the data. The repository carries no
-// detection rules (#3952): the engine is always a separate process behind
-// this RPC, and with none configured every caller reports "guardrails not
-// configured" or fails closed.
+// job) verifies before it touches the data. The engine is always a separate
+// process behind this RPC (#3952): with none configured every caller reports
+// "guardrails not configured" or fails closed. The one in-tree rule list
+// left is the gateway's no-policy baseline (internal/guardrail/baseline.go),
+// whose removal is tracked in #3955.
 
 // GuardrailKind is the family a finding belongs to. Enum, not a string: a
 // policy is keyed by it and a consumer decides by it.
@@ -439,6 +440,10 @@ enum GuardrailHookCoverage {
   GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED = 7;
   // The check has not run yet, the box is not running, or the check failed.
   GUARDRAIL_HOOK_COVERAGE_UNKNOWN = 8;
+  // The drop-in and hook binary are in place, but the daemon names no
+  // detection engine for the hook (guardrails not configured): the hook
+  // denies every tool call and refuses every prompt until one is configured.
+  GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED = 9;
 }
 
 // GuardrailHookBoxCoverage is one box's switch and last coverage result.

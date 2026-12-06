@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strconv"
 	"strings"
 )
@@ -77,8 +78,9 @@ done`
 // the host, where the box user cannot edit it; the check uses it to tell
 // "an earlier version of ours" from a change someone else made.
 //
-// unit is the hash of the built-in engine's unit file; "" when the daemon
-// installed none (an operator's engine, or a daemon from before #3767).
+// unit is the hash of the retired built-in engine's unit file, set by
+// daemons from #3767 up to #3952. This daemon never sets it, so a record
+// that carries one differs from current() and the box is updated.
 type installed struct{ binary, dropIn, unit string }
 
 func (i installed) String() string {
@@ -105,11 +107,7 @@ func (c *checker) current() (installed, error) {
 	if err != nil {
 		return installed{}, err
 	}
-	cur := installed{binary: bin, dropIn: sha256Hex(c.dropIn)}
-	if c.builtin {
-		cur.unit = sha256Hex(RenderEngineUnit())
-	}
-	return cur, nil
+	return installed{binary: bin, dropIn: sha256Hex(c.dropIn)}, nil
 }
 
 // smoke runs the hook binary at path as the box user with a clean
@@ -209,29 +207,39 @@ func (c *checker) install(container, user string) error {
 		}
 	}
 
-	if err := c.installEngine(container, user, candidate != HookBinaryPath); err != nil {
-		// As for a binary that does not run: no drop-in without it.
-		_ = c.run.mustRun(container, "rm", "-f", "--", DropInPath)
-		return err
-	}
-
 	if err := c.run.mustRun(container, "rm", "-f", "--", tmpDropInPath); err != nil {
 		return err
 	}
 	if err := c.run.push(container, func() error { return c.box.WriteFile(container, tmpDropInPath, c.dropIn, "0644") }); err != nil {
 		return fmt.Errorf("install drop-in in %q: %w", container, err)
 	}
-	return c.run.mustRun(container, "mv", "-T", "--", tmpDropInPath, DropInPath)
+	if err := c.run.mustRun(container, "mv", "-T", "--", tmpDropInPath, DropInPath); err != nil {
+		return err
+	}
+	// A box installed by a daemon from #3767 up to #3952 has the retired
+	// built-in engine's unit, whose command no longer starts. Take it out
+	// after the drop-in is written, and never fail the install over it: the
+	// drop-in stays and its hooks deny every call until an engine is
+	// configured (#3952). A unit left behind cannot start, and the next
+	// install tries again.
+	legacy, err := c.stat(container, legacyEngineUnitPath, legacyTmpUnitPath)
+	if err == nil && (!legacy[0].missing || !legacy[1].missing) {
+		err = c.removeLegacyEngine(container)
+	}
+	if err != nil {
+		log.Printf("[guardrail-hook] %q: the retired built-in engine unit: %v (it cannot start; the next install tries again)", container, err)
+	}
+	return nil
 }
 
-// remove takes the drop-in out first, then the daemon's engine unit, then
+// remove takes the drop-in out first, then any retired engine unit, then
 // the binary. It is the break-glass, so it must work whatever state the
 // binary and the engine are in.
 func (c *checker) remove(container string) error {
 	if err := c.run.mustRun(container, "rm", "-f", "--", DropInPath, tmpDropInPath); err != nil {
 		return err
 	}
-	if err := c.removeEngine(container); err != nil {
+	if err := c.removeLegacyEngine(container); err != nil {
 		return err
 	}
 	if err := c.run.mustRun(container, "rm", "-rf", "--", HookBinaryDir); err != nil {
