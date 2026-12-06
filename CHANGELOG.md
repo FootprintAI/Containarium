@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **The daemon's peer-PKI bootstrap now authenticates the sentinel** (#3963). The bootstrap used to call the sentinel with certificate verification off, so on the wire the response (the daemon's leaf private key and the CA it trusts from then on) was protected by nothing but who answered. Over `https://` it now verifies the sentinel against its CA certificate, delivered out of band in `CONTAINARIUM_SENTINEL_CA_FILE`, accepts only the sentinel's server-only certificate, and refuses a response CA that is not that CA. **Upgrade step:** a daemon using an `https://` sentinel URL must be given the CA file first (`containarium pki ca-cert --key <ca.key>` prints it); without it the bootstrap is refused and the peer pool stays on plain HTTP, as with any bootstrap error. A plain `http://` sentinel URL is unchanged. See `docs/security/PEER-BOOTSTRAP-THREAT-MODEL.md`.
+
 ## [0.146.0] - 2026-12-04
 
 ### Added

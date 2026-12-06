@@ -314,7 +314,11 @@ func (p *PeerPool) BootstrapPKI(ctx context.Context) error {
 		return fmt.Errorf("local backend ID is empty; cannot request peer cert")
 	}
 
-	pki, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret)
+	caPEM, err := loadSentinelCAPEM()
+	if err != nil {
+		return fmt.Errorf("fetch peer PKI from sentinel: %w", err)
+	}
+	pki, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret, caPEM)
 	if err != nil {
 		return fmt.Errorf("fetch peer PKI from sentinel: %w", err)
 	}
@@ -531,7 +535,11 @@ func (p *PeerPool) maybeRenewCert(ctx context.Context) error {
 	if len(secret) < auth.SentinelMinSecretLen {
 		return fmt.Errorf("HMAC secret unavailable")
 	}
-	fresh, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret)
+	caPEM, err := loadSentinelCAPEM()
+	if err != nil {
+		return err
+	}
+	fresh, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret, caPEM)
 	if err != nil {
 		return err
 	}

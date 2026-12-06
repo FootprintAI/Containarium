@@ -90,8 +90,11 @@ What happens on the first boot:
    - Restarts `containarium`.
 
 3. **Daemon's `BootstrapPKI`** runs at startup:
-   - HMAC-signed POST to `https://<sentinel>:8889/sentinel/peer-cert`
-     (InsecureSkipVerify bootstrap, no CA yet).
+   - HMAC-signed POST to `https://<sentinel>:8889/sentinel/peer-cert`,
+     with the sentinel verified against the CA certificate in
+     `CONTAINARIUM_SENTINEL_CA_FILE` (delivered out of band, see
+     [PEER-BOOTSTRAP-THREAT-MODEL.md](PEER-BOOTSTRAP-THREAT-MODEL.md)).
+     Without that file the bootstrap over `https://` is refused.
    - Receives leaf cert + key + CA bundle; pins CA for future
      calls.
    - Logs `[peer-pki] bootstrap complete; <N> peer client(s) upgraded to HTTPS`.
@@ -426,6 +429,7 @@ If you suspect `ca.key` has leaked:
 | `CONTAINARIUM_SENTINEL_AUTH_SECRET` | sentinel + daemon | HMAC secret (Phase 0.4/0.6) | unset → audit-vulnerable |
 | `CONTAINARIUM_CA_KEY_FILE` | sentinel | Path to peer-CA private key | unset → HTTPS off |
 | `CONTAINARIUM_SENTINEL_URL` | daemon | Where the daemon reaches the sentinel | `http://<sentinel>:8888` |
+| `CONTAINARIUM_SENTINEL_CA_FILE` | daemon | The sentinel's CA certificate (PEM), delivered out of band (`containarium pki ca-cert --key <ca.key>`); required to bootstrap over `https://` | unset → bootstrap refused |
 | `CONTAINARIUM_SENTINEL_HTTPS_PORT` | sentinel | Override HTTPS listener port | port+1 (=8889) |
 | `CONTAINARIUM_SENTINEL_CERT_SANS` | sentinel | Extra DNS SANs on sentinel server cert | localhost, containarium-sentinel |
 | `CONTAINARIUM_JWT_TOKEN` / `CONTAINARIUM_JWT_TOKEN_FILE` | MCP client | JWT for REST calls | required for MCP |
