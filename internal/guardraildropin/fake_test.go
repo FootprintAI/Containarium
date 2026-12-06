@@ -57,6 +57,7 @@ type fakeBox struct {
 	runUser       bool
 	runUserDenied bool
 	ps            string
+	psErr         error             // when set, the process listing fails
 	stamps        map[string]string // pid -> stamp mtime (epoch seconds)
 	claudeStat    string            // "" = no client installed
 	version       string
@@ -166,6 +167,9 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 		}
 		return "", "", 2, nil
 	case "ps":
+		if f.psErr != nil {
+			return "", "", 0, f.psErr
+		}
 		return f.ps, "", 0, nil
 	case "mv":
 		src, dst := c[len(c)-2], last

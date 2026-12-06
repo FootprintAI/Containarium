@@ -216,7 +216,7 @@ func newManager(inst Instances, box Box, opts Options, open openBinary) (*Manage
 	}
 	opts = opts.withDefaults()
 	if opts.EngineAddr == "" {
-		log.Printf("[guardrail-hook] guardrails not configured: no engine address, so the hook denies every tool call in boxes that have it switched on")
+		log.Printf("[guardrail-hook] guardrails not configured: no engine address, so in boxes that have the hook switched on it denies every tool call once it runs; a box whose client is too old or whose hooks are not firing may be unguarded instead (see coverage)")
 	}
 	c, err := newChecker(box, opts, open)
 	if err != nil {
@@ -353,7 +353,7 @@ func (m *Manager) reconcile(container string, installFirst bool) {
 		}
 		if r.retiredUnit {
 			m.retireUnit(container)
-		} else {
+		} else if r.retiredUnitGone {
 			m.forgetRetire(container)
 		}
 	case incus.GuardrailHookRemoving:
@@ -417,8 +417,9 @@ func (m *Manager) retireUnit(container string) {
 	}
 }
 
-// forgetRetire drops a box's retry state, once its check no longer finds
-// the retired unit (removed by someone else, say).
+// forgetRetire drops a box's retry state, once its check looked for the
+// retired unit and found none (removed by someone else, say). A check that
+// did not look (failed, stale) keeps the state and its backoff.
 func (m *Manager) forgetRetire(container string) {
 	m.mu.Lock()
 	delete(m.retiring, container)

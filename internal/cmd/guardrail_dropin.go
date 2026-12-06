@@ -56,9 +56,12 @@ in the box stop working until it is fixed or switched off with
 'guardrail dropin disable'.
 
 With no detection engine configured on the daemon (the default since
-#3952), enable still installs the hooks, and they deny every tool call and
-refuse every prompt in the box: guardrails fail closed. The box reports
-NOT_COVERED_ENGINE_NOT_CONFIGURED and enable prints a warning. Configure an
+#3952), enable still installs the hooks, and once they run they deny every
+tool call and refuse every prompt in the box: guardrails fail closed. A box
+whose client is too old or whose hooks are not firing may be running
+unguarded instead; 'guardrail dropin coverage' tells which
+(NOT_COVERED_CLIENT_TOO_OLD, NOT_COVERED_HOOKS_NOT_FIRING, otherwise
+NOT_COVERED_ENGINE_NOT_CONFIGURED). Enable prints a warning. Configure an
 engine on the daemon (--guardrail-hook-engine-unit, --guardrail-hook-engine),
 or switch the hook off again with 'guardrail dropin disable <box>'.`,
 	Args: cobra.ExactArgs(1),
@@ -89,12 +92,23 @@ switched on (admin).
   NOT_COVERED_ENGINE_NOT_RUNNING   the engine service is not active, or the
                                    box user cannot open its socket
   NOT_COVERED_ENGINE_NOT_CONFIGURED  the daemon names no detection engine
-                                   (guardrails not configured): the hook
-                                   denies every tool call
+                                   (guardrails not configured); hooks that
+                                   run deny every tool call. Once the client
+                                   is checked, TAMPERED, CLIENT_TOO_OLD and
+                                   HOOKS_NOT_FIRING are reported first. Also
+                                   shown, without a look inside, for a box
+                                   that is stopped or not checked yet
   NOT_COVERED_HOOKS_NOT_FIRING     a long-running client has no hook stamp
   NOT_COVERED_TAMPERED             a file was changed, or another managed
                                    settings file sets disableAllHooks
-  UNKNOWN                          not checked yet, box stopped, or check failed
+  UNKNOWN                          the check failed; or, with an engine
+                                   configured, not checked yet or box stopped
+
+The CLIENT column shows the client version found ("-" when a client was
+found but its version not read); "none" when the check
+reached the client step and found no client for the box user; "not
+checked" when the client was not looked at (never checked, box stopped,
+or the check stopped before the client step).
 
 Examples:
   containarium guardrail dropin coverage --server <host>:50051
@@ -120,7 +134,11 @@ func runGuardrailDropInSet(cmd *cobra.Command, username string, enabled bool) er
 		return err
 	}
 	if enabled && box.GetEngineNotConfigured() {
-		fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: guardrails are not configured on the daemon (no detection engine). Once the hooks are installed in %s (now if it is running, otherwise when it next starts) they deny every tool call and refuse every prompt there, until an engine is configured. To undo: containarium guardrail dropin disable %s\n", username, username)
+		effect := "Once the hooks are installed in %s (now if it is running, otherwise when it next starts), each hook that runs denies the tool call or refuses the prompt there, until an engine is configured."
+		if box.GetCoverage() == pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_CLIENT_TOO_OLD {
+			effect = "The client in %s is older than the minimum, so its hooks may not run at all; once it is upgraded, each hook that runs denies the tool call or refuses the prompt there, until an engine is configured."
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: guardrails are not configured on the daemon (no detection engine). "+effect+" To undo: containarium guardrail dropin disable %s\n", username, username)
 	}
 	return printGuardrailHookBoxes(cmd.OutOrStdout(), []*pb.GuardrailHookBoxCoverage{box})
 }
@@ -148,6 +166,19 @@ func runGuardrailDropInCoverage(cmd *cobra.Command, args []string) error {
 	return printGuardrailHookBoxes(cmd.OutOrStdout(), boxes)
 }
 
+// clientStepRan: a checked result with this coverage got past the
+// daemon's client step, so client_installed false means no client.
+func clientStepRan(c pb.GuardrailHookCoverage) bool {
+	switch c {
+	case pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED,
+		pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING,
+		pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED,
+		pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING:
+		return true
+	}
+	return false
+}
+
 func printGuardrailHookBoxes(w io.Writer, boxes []*pb.GuardrailHookBoxCoverage) error {
 	if guardrailDropInJSON {
 		b, err := protojson.MarshalOptions{Multiline: true}.Marshal(&pb.ListGuardrailHookCoverageResponse{Boxes: boxes})
@@ -169,12 +200,12 @@ func printGuardrailHookBoxes(w io.Writer, boxes []*pb.GuardrailHookBoxCoverage) 
 		}
 		switch {
 		case version != "":
-		case b.GetCheckedAt() == nil:
-			version = "not checked"
-		case !b.GetClientInstalled():
+		case b.GetClientInstalled():
+			version = "-" // found, version not read
+		case b.GetCheckedAt() != nil && clientStepRan(b.GetCoverage()):
 			version = "none"
 		default:
-			version = "-"
+			version = "not checked"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", escapeControl(b.GetUsername()), sw,
 			strings.TrimPrefix(b.GetCoverage().String(), "GUARDRAIL_HOOK_COVERAGE_"), escapeControl(version), checked, escapeControl(b.GetDetail()))
