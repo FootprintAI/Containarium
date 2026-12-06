@@ -121,6 +121,16 @@ message GuardrailScanRequest {
   // partial scan, so a caller's policy can never assume a kind was covered
   // when it was not.
   repeated GuardrailKind kinds = 2;
+  // The tenant this scan is for (#3764). Opaque to Containarium, which never
+  // parses it. Empty means single-tenant: an engine serving one box or one
+  // data owner (the in-box hook, `guardrail apply`). The model gateway sets
+  // the tenant its token was minted for. It is a claim, not a credential:
+  // an engine shared by several tenants identifies the caller by a mutual
+  // TLS client certificate, refuses a connection without one, refuses a
+  // tenant_id the authenticated caller may not use, and keys any
+  // per-request state (a cache included) by tenant_id
+  // (docs/architecture/guardrail.md, "Shared engines").
+  string tenant_id = 3;
 }
 
 message GuardrailScanResponse {

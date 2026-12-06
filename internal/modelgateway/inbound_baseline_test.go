@@ -145,6 +145,10 @@ func TestBaseline_NoPolicy_SeededKeyIsFlaggedAndAudited(t *testing.T) {
 			if req := h.engine.lastReq; req == nil || len(req.GetKinds()) != 1 || req.GetKinds()[0] != pb.GuardrailKind_GUARDRAIL_KIND_SECRET {
 				t.Errorf("baseline scan request kinds = %v, want [SECRET]", req.GetKinds())
 			}
+			// And names the token's tenant, as the held scan does (#3764).
+			if got := h.engine.lastReq.GetTenantId(); got != "tenant-a" {
+				t.Errorf("baseline scan tenant_id = %q, want tenant-a", got)
+			}
 			if st := h.gw.InboundStatus(); st.BaselineDetections["SECRET"] != 1 {
 				t.Errorf("status baseline detections = %v", st.BaselineDetections)
 			}

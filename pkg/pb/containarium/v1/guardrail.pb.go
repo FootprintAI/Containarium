@@ -696,7 +696,17 @@ type GuardrailScanRequest struct {
 	// A kind named here that the engine does not support is an error, not a
 	// partial scan, so a caller's policy can never assume a kind was covered
 	// when it was not.
-	Kinds         []GuardrailKind `protobuf:"varint,2,rep,packed,name=kinds,proto3,enum=containarium.v1.GuardrailKind" json:"kinds,omitempty"`
+	Kinds []GuardrailKind `protobuf:"varint,2,rep,packed,name=kinds,proto3,enum=containarium.v1.GuardrailKind" json:"kinds,omitempty"`
+	// The tenant this scan is for (#3764). Opaque to Containarium, which never
+	// parses it. Empty means single-tenant: an engine serving one box or one
+	// data owner (the in-box hook, `guardrail apply`). The model gateway sets
+	// the tenant its token was minted for. It is a claim, not a credential:
+	// an engine shared by several tenants identifies the caller by a mutual
+	// TLS client certificate, refuses a connection without one, refuses a
+	// tenant_id the authenticated caller may not use, and keys any
+	// per-request state (a cache included) by tenant_id
+	// (docs/architecture/guardrail.md, "Shared engines").
+	TenantId      string `protobuf:"bytes,3,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -743,6 +753,13 @@ func (x *GuardrailScanRequest) GetKinds() []GuardrailKind {
 		return x.Kinds
 	}
 	return nil
+}
+
+func (x *GuardrailScanRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
 }
 
 type GuardrailScanResponse struct {
@@ -2371,10 +2388,11 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"confidence\"C\n" +
 	"\x10GuardrailScanGap\x12\x17\n" +
 	"\aunit_id\x18\x01 \x01(\tR\x06unitId\x12\x16\n" +
-	"\x06detail\x18\x02 \x01(\tR\x06detail\"\x86\x01\n" +
+	"\x06detail\x18\x02 \x01(\tR\x06detail\"\xa3\x01\n" +
 	"\x14GuardrailScanRequest\x128\n" +
 	"\x05units\x18\x01 \x03(\v2\".containarium.v1.GuardrailTextUnitR\x05units\x124\n" +
-	"\x05kinds\x18\x02 \x03(\x0e2\x1e.containarium.v1.GuardrailKindR\x05kinds\"\xd1\x01\n" +
+	"\x05kinds\x18\x02 \x03(\x0e2\x1e.containarium.v1.GuardrailKindR\x05kinds\x12\x1b\n" +
+	"\ttenant_id\x18\x03 \x01(\tR\btenantId\"\xd1\x01\n" +
 	"\x15GuardrailScanResponse\x12=\n" +
 	"\bfindings\x18\x01 \x03(\v2!.containarium.v1.GuardrailFindingR\bfindings\x125\n" +
 	"\x04gaps\x18\x02 \x03(\v2!.containarium.v1.GuardrailScanGapR\x04gaps\x12\x1b\n" +
