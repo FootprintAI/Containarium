@@ -119,6 +119,10 @@ const (
 	// An effect guard refused it (see AgentCommandGuard); the event's guard
 	// field says which.
 	AgentCommandClass_AGENT_COMMAND_CLASS_GUARDED AgentCommandClass = 7
+	// Allowed because its argv equals an exact allowance entry
+	// (AgentCommandPolicy.exact_allow, #3708). A consumer that does not know this
+	// class must record it as unknown, never read it as ALLOWLISTED.
+	AgentCommandClass_AGENT_COMMAND_CLASS_EXACT_ALLOWED AgentCommandClass = 9
 )
 
 // Enum value maps for AgentCommandClass.
@@ -132,6 +136,7 @@ var (
 		8: "AGENT_COMMAND_CLASS_UNLISTED_ALLOWED",
 		6: "AGENT_COMMAND_CLASS_ORG_DENIED",
 		7: "AGENT_COMMAND_CLASS_GUARDED",
+		9: "AGENT_COMMAND_CLASS_EXACT_ALLOWED",
 	}
 	AgentCommandClass_value = map[string]int32{
 		"AGENT_COMMAND_CLASS_UNSPECIFIED":      0,
@@ -142,6 +147,7 @@ var (
 		"AGENT_COMMAND_CLASS_UNLISTED_ALLOWED": 8,
 		"AGENT_COMMAND_CLASS_ORG_DENIED":       6,
 		"AGENT_COMMAND_CLASS_GUARDED":          7,
+		"AGENT_COMMAND_CLASS_EXACT_ALLOWED":    9,
 	}
 )
 
@@ -556,7 +562,24 @@ type AgentCommandPolicy struct {
 	// 256 entries of at most 512 bytes each. Honoured by a daemon that
 	// advertises the capability box_run_command_deny; a caller must not send
 	// deny entries to a daemon that does not (it would ignore them).
-	Deny          []string `protobuf:"bytes,6,rep,name=deny,proto3" json:"deny,omitempty"`
+	Deny []string `protobuf:"bytes,6,rep,name=deny,proto3" json:"deny,omitempty"`
+	// Exact-argv allowances for a one-off approved command (#3708). Each entry is
+	// an argv array whose elements are LITERAL strings: no glob, no whitespace
+	// splitting, so an element may hold spaces, `*` or be any text the approved
+	// command carried (`python -c "print(1)"`, `git commit -m "fix bug"`). A
+	// command is allowed when the shell would run exactly that argv: one plain
+	// command, no operator, redirection, expansion or leading assignment, with the
+	// same number of elements and every element equal. Single-use: it is only
+	// honoured in a command-mode run (StartBoxRunRequest.command), which has one
+	// command, so an entry cannot be spent twice; with an engine run it is
+	// INVALID_ARGUMENT. Checked AFTER the hard denies, the effect guards and the
+	// deny entries: any of those still refuses a command an entry matches. The
+	// allowed command's events carry class EXACT_ALLOWED. At most 64 entries, each
+	// of 1 to 256 elements (the first, the executable, not empty), at most 4096
+	// bytes per element and 65536 bytes in all, no NUL byte. Honoured by a daemon
+	// that advertises the capability box_run_exact_allow; a caller must not send
+	// exact_allow to a daemon that does not (it would ignore it).
+	ExactAllow    []*AgentExactArgv `protobuf:"bytes,7,rep,name=exact_allow,json=exactAllow,proto3" json:"exact_allow,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -626,6 +649,58 @@ func (x *AgentCommandPolicy) GetDeny() []string {
 	return nil
 }
 
+func (x *AgentCommandPolicy) GetExactAllow() []*AgentExactArgv {
+	if x != nil {
+		return x.ExactAllow
+	}
+	return nil
+}
+
+// AgentExactArgv is one exact command: its argv, element for element.
+type AgentExactArgv struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Argv          []string               `protobuf:"bytes,1,rep,name=argv,proto3" json:"argv,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentExactArgv) Reset() {
+	*x = AgentExactArgv{}
+	mi := &file_containarium_v1_agent_command_audit_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentExactArgv) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentExactArgv) ProtoMessage() {}
+
+func (x *AgentExactArgv) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_agent_command_audit_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentExactArgv.ProtoReflect.Descriptor instead.
+func (*AgentExactArgv) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *AgentExactArgv) GetArgv() []string {
+	if x != nil {
+		return x.Argv
+	}
+	return nil
+}
+
 // AgentRunApproval names the human approval a re-run carries: a command that
 // was refused ends its run, and an approval starts a NEW run with this set; it
 // never resumes the refused one.
@@ -641,7 +716,7 @@ type AgentRunApproval struct {
 
 func (x *AgentRunApproval) Reset() {
 	*x = AgentRunApproval{}
-	mi := &file_containarium_v1_agent_command_audit_proto_msgTypes[1]
+	mi := &file_containarium_v1_agent_command_audit_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -653,7 +728,7 @@ func (x *AgentRunApproval) String() string {
 func (*AgentRunApproval) ProtoMessage() {}
 
 func (x *AgentRunApproval) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_agent_command_audit_proto_msgTypes[1]
+	mi := &file_containarium_v1_agent_command_audit_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -666,7 +741,7 @@ func (x *AgentRunApproval) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentRunApproval.ProtoReflect.Descriptor instead.
 func (*AgentRunApproval) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{1}
+	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *AgentRunApproval) GetApprovalId() string {
@@ -742,7 +817,7 @@ type AgentCommandEvent struct {
 
 func (x *AgentCommandEvent) Reset() {
 	*x = AgentCommandEvent{}
-	mi := &file_containarium_v1_agent_command_audit_proto_msgTypes[2]
+	mi := &file_containarium_v1_agent_command_audit_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -754,7 +829,7 @@ func (x *AgentCommandEvent) String() string {
 func (*AgentCommandEvent) ProtoMessage() {}
 
 func (x *AgentCommandEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_agent_command_audit_proto_msgTypes[2]
+	mi := &file_containarium_v1_agent_command_audit_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -767,7 +842,7 @@ func (x *AgentCommandEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentCommandEvent.ProtoReflect.Descriptor instead.
 func (*AgentCommandEvent) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{2}
+	return file_containarium_v1_agent_command_audit_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *AgentCommandEvent) GetKind() AgentCommandEventKind {
@@ -893,13 +968,17 @@ var File_containarium_v1_agent_command_audit_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	"\n" +
-	")containarium/v1/agent_command_audit.proto\x12\x0fcontainarium.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf2\x01\n" +
+	")containarium/v1/agent_command_audit.proto\x12\x0fcontainarium.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb4\x02\n" +
 	"\x12AgentCommandPolicy\x12\x14\n" +
 	"\x05allow\x18\x01 \x03(\tR\x05allow\x12'\n" +
 	"\x0fredact_patterns\x18\x02 \x03(\tR\x0eredactPatterns\x12M\n" +
 	"\x0funlisted_action\x18\x03 \x01(\x0e2$.containarium.v1.AgentUnlistedActionR\x0eunlistedAction\x124\n" +
 	"\x16max_continued_refusals\x18\x05 \x01(\x05R\x14maxContinuedRefusals\x12\x12\n" +
-	"\x04deny\x18\x06 \x03(\tR\x04denyJ\x04\b\x04\x10\x05\"T\n" +
+	"\x04deny\x18\x06 \x03(\tR\x04deny\x12@\n" +
+	"\vexact_allow\x18\a \x03(\v2\x1f.containarium.v1.AgentExactArgvR\n" +
+	"exactAllowJ\x04\b\x04\x10\x05\"$\n" +
+	"\x0eAgentExactArgv\x12\x12\n" +
+	"\x04argv\x18\x01 \x03(\tR\x04argv\"T\n" +
 	"\x10AgentRunApproval\x12\x1f\n" +
 	"\vapproval_id\x18\x01 \x01(\tR\n" +
 	"approvalId\x12\x1f\n" +
@@ -930,7 +1009,7 @@ const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	"!AGENT_UNLISTED_ACTION_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dAGENT_UNLISTED_ACTION_END_RUN\x10\x01\x12)\n" +
 	"%AGENT_UNLISTED_ACTION_REFUSE_CONTINUE\x10\x02\x12(\n" +
-	"$AGENT_UNLISTED_ACTION_ALLOW_RECORDED\x10\x04\"\x04\b\x03\x10\x03*\xbb\x02\n" +
+	"$AGENT_UNLISTED_ACTION_ALLOW_RECORDED\x10\x04\"\x04\b\x03\x10\x03*\xe2\x02\n" +
 	"\x11AgentCommandClass\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19AGENT_COMMAND_CLASS_LEVEL\x10\x01\x12#\n" +
@@ -939,7 +1018,8 @@ const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	"\x1fAGENT_COMMAND_CLASS_NOT_ALLOWED\x10\x04\x12(\n" +
 	"$AGENT_COMMAND_CLASS_UNLISTED_ALLOWED\x10\b\x12\"\n" +
 	"\x1eAGENT_COMMAND_CLASS_ORG_DENIED\x10\x06\x12\x1f\n" +
-	"\x1bAGENT_COMMAND_CLASS_GUARDED\x10\a\"\x04\b\x05\x10\x05*\xbd\x01\n" +
+	"\x1bAGENT_COMMAND_CLASS_GUARDED\x10\a\x12%\n" +
+	"!AGENT_COMMAND_CLASS_EXACT_ALLOWED\x10\t\"\x04\b\x05\x10\x05*\xbd\x01\n" +
 	"\x11AgentCommandGuard\x12#\n" +
 	"\x1fAGENT_COMMAND_GUARD_UNSPECIFIED\x10\x00\x120\n" +
 	",AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR\x10\x01\x12(\n" +
@@ -986,7 +1066,7 @@ func file_containarium_v1_agent_command_audit_proto_rawDescGZIP() []byte {
 }
 
 var file_containarium_v1_agent_command_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_containarium_v1_agent_command_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_containarium_v1_agent_command_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_containarium_v1_agent_command_audit_proto_goTypes = []any{
 	(AgentUnlistedAction)(0),      // 0: containarium.v1.AgentUnlistedAction
 	(AgentCommandClass)(0),        // 1: containarium.v1.AgentCommandClass
@@ -996,25 +1076,27 @@ var file_containarium_v1_agent_command_audit_proto_goTypes = []any{
 	(AgentCommandOutcome)(0),      // 5: containarium.v1.AgentCommandOutcome
 	(AgentToolKind)(0),            // 6: containarium.v1.AgentToolKind
 	(*AgentCommandPolicy)(nil),    // 7: containarium.v1.AgentCommandPolicy
-	(*AgentRunApproval)(nil),      // 8: containarium.v1.AgentRunApproval
-	(*AgentCommandEvent)(nil),     // 9: containarium.v1.AgentCommandEvent
-	(*timestamppb.Timestamp)(nil), // 10: google.protobuf.Timestamp
+	(*AgentExactArgv)(nil),        // 8: containarium.v1.AgentExactArgv
+	(*AgentRunApproval)(nil),      // 9: containarium.v1.AgentRunApproval
+	(*AgentCommandEvent)(nil),     // 10: containarium.v1.AgentCommandEvent
+	(*timestamppb.Timestamp)(nil), // 11: google.protobuf.Timestamp
 }
 var file_containarium_v1_agent_command_audit_proto_depIdxs = []int32{
 	0,  // 0: containarium.v1.AgentCommandPolicy.unlisted_action:type_name -> containarium.v1.AgentUnlistedAction
-	3,  // 1: containarium.v1.AgentCommandEvent.kind:type_name -> containarium.v1.AgentCommandEventKind
-	10, // 2: containarium.v1.AgentCommandEvent.time:type_name -> google.protobuf.Timestamp
-	1,  // 3: containarium.v1.AgentCommandEvent.class:type_name -> containarium.v1.AgentCommandClass
-	4,  // 4: containarium.v1.AgentCommandEvent.close_reason:type_name -> containarium.v1.AgentCommandCloseReason
-	8,  // 5: containarium.v1.AgentCommandEvent.approval:type_name -> containarium.v1.AgentRunApproval
-	5,  // 6: containarium.v1.AgentCommandEvent.outcome:type_name -> containarium.v1.AgentCommandOutcome
-	6,  // 7: containarium.v1.AgentCommandEvent.tool:type_name -> containarium.v1.AgentToolKind
-	2,  // 8: containarium.v1.AgentCommandEvent.guard:type_name -> containarium.v1.AgentCommandGuard
-	9,  // [9:9] is the sub-list for method output_type
-	9,  // [9:9] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	8,  // 1: containarium.v1.AgentCommandPolicy.exact_allow:type_name -> containarium.v1.AgentExactArgv
+	3,  // 2: containarium.v1.AgentCommandEvent.kind:type_name -> containarium.v1.AgentCommandEventKind
+	11, // 3: containarium.v1.AgentCommandEvent.time:type_name -> google.protobuf.Timestamp
+	1,  // 4: containarium.v1.AgentCommandEvent.class:type_name -> containarium.v1.AgentCommandClass
+	4,  // 5: containarium.v1.AgentCommandEvent.close_reason:type_name -> containarium.v1.AgentCommandCloseReason
+	9,  // 6: containarium.v1.AgentCommandEvent.approval:type_name -> containarium.v1.AgentRunApproval
+	5,  // 7: containarium.v1.AgentCommandEvent.outcome:type_name -> containarium.v1.AgentCommandOutcome
+	6,  // 8: containarium.v1.AgentCommandEvent.tool:type_name -> containarium.v1.AgentToolKind
+	2,  // 9: containarium.v1.AgentCommandEvent.guard:type_name -> containarium.v1.AgentCommandGuard
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_agent_command_audit_proto_init() }
@@ -1022,14 +1104,14 @@ func file_containarium_v1_agent_command_audit_proto_init() {
 	if File_containarium_v1_agent_command_audit_proto != nil {
 		return
 	}
-	file_containarium_v1_agent_command_audit_proto_msgTypes[2].OneofWrappers = []any{}
+	file_containarium_v1_agent_command_audit_proto_msgTypes[3].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_agent_command_audit_proto_rawDesc), len(file_containarium_v1_agent_command_audit_proto_rawDesc)),
 			NumEnums:      7,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

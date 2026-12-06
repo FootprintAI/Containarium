@@ -59,6 +59,9 @@ func validateBoxRunCommandPolicy(req *pb.StartBoxRunRequest) error {
 	if _, err := runhook.NewRedactor(pol.GetRedactPatterns()); err != nil {
 		return status.Errorf(codes.InvalidArgument, "command_policy.redact_patterns: %v", err)
 	}
+	if err := validateExactAllow(pol.GetExactAllow(), req.GetCommand() != ""); err != nil {
+		return err
+	}
 	switch pol.GetUnlistedAction() {
 	case pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_UNSPECIFIED,
 		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN,
@@ -69,6 +72,52 @@ func validateBoxRunCommandPolicy(req *pb.StartBoxRunRequest) error {
 	}
 	if n := pol.GetMaxContinuedRefusals(); n < 0 || n > runhook.MaxContinuedRefusalsLimit {
 		return status.Errorf(codes.InvalidArgument, "command_policy.max_continued_refusals must be 0 (the default) or 1 to %d, got %d", runhook.MaxContinuedRefusalsLimit, n)
+	}
+	return nil
+}
+
+// Bounds of command_policy.exact_allow (#3708).
+const (
+	maxExactAllowEntries      = 64
+	maxExactAllowElements     = 256
+	maxExactAllowElementBytes = 4096
+	maxExactAllowTotalBytes   = 65536
+)
+
+// validateExactAllow checks command_policy.exact_allow. An entry is single-use,
+// which only a command-mode run (one command) can guarantee, so an engine run
+// that sends one is refused rather than given an allowance it could spend twice.
+func validateExactAllow(entries []*pb.AgentExactArgv, commandMode bool) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	if !commandMode {
+		return status.Error(codes.InvalidArgument, "command_policy.exact_allow is single-use and needs a command-mode run (command)")
+	}
+	if len(entries) > maxExactAllowEntries {
+		return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow has %d entries, at most %d are allowed", len(entries), maxExactAllowEntries)
+	}
+	total := 0
+	for i, e := range entries {
+		argv := e.GetArgv()
+		if len(argv) == 0 || len(argv) > maxExactAllowElements {
+			return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow[%d] must have 1 to %d elements", i, maxExactAllowElements)
+		}
+		if argv[0] == "" {
+			return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow[%d]: the executable (first element) is empty", i)
+		}
+		for j, el := range argv {
+			if len(el) > maxExactAllowElementBytes {
+				return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow[%d][%d] is over %d bytes", i, j, maxExactAllowElementBytes)
+			}
+			if strings.ContainsRune(el, 0) {
+				return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow[%d][%d] holds a NUL byte", i, j)
+			}
+			total += len(el)
+		}
+	}
+	if total > maxExactAllowTotalBytes {
+		return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow is over %d bytes in all", maxExactAllowTotalBytes)
 	}
 	return nil
 }
@@ -117,6 +166,9 @@ func boxRunAuditConfig(name, runID string, level boxRunPolicy, req *pb.StartBoxR
 		RedactPatterns:       append([]string(nil), req.GetCommandPolicy().GetRedactPatterns()...),
 		UnlistedAction:       req.GetCommandPolicy().GetUnlistedAction(),
 		MaxContinuedRefusals: int(req.GetCommandPolicy().GetMaxContinuedRefusals()),
+	}
+	for _, e := range req.GetCommandPolicy().GetExactAllow() {
+		cfg.ExactAllow = append(cfg.ExactAllow, append([]string(nil), e.GetArgv()...))
 	}
 	if req.GetCommand() != "" {
 		cfg.Command = req.GetCommand()
