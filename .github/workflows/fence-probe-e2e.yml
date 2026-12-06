@@ -377,9 +377,19 @@ jobs:
       - name: Generate a real deny-burst for bob
         run: |
           set -euo pipefail
+          # Six connects at once, each bounded twice. The address never
+          # answers, and the inner `timeout 2` alone did not end the connect:
+          # each one sat out the kernel's full SYN retry budget (~135s), so
+          # this step took 13.5 minutes to send six SYNs one after another.
+          # SIGKILL inside the box cannot be ignored, and the outer timeout
+          # ends the incus client if the inner one is still not honoured. The
+          # first SYN of each connect is what the enforcer records, so the
+          # burst is the same six denies, inside the rule's window.
           for port in 1 2 3 4 5 6; do
-            sudo incus exec bob-container -- timeout 2 bash -c "echo > /dev/tcp/93.184.216.34/${port}" || true
+            sudo timeout -k 2 8 incus exec bob-container -- \
+              timeout -s KILL 3 bash -c "echo > /dev/tcp/93.184.216.34/${port}" &
           done
+          wait || true
 
       - name: Wait for a MEDIUM deny-burst finding
         run: |
