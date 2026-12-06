@@ -1,6 +1,6 @@
 # fmodret — prototype: deny file open and exec in the kernel, no BPF-LSM
 
-Status: **prototype, not wired into the daemon, never run on a kernel yet.**
+Status: **prototype, not wired into the daemon.** Verified by CI on two real kernels (see below); not run on a real box, other kernels, or under the daemon.
 
 `openwatch` and `execwatch` observe. This prototype attaches `fmod_ret` programs
 to the same functions (`security_file_open`, `security_bprm_check`). A non-zero
@@ -23,12 +23,23 @@ CI runs it on every PR touching this directory (`.github/workflows/fmodret-load.
 log mode, deny mode, hardlink, rename, exec, an unlisted binary, a process
 outside the cgroup, the decision stream, and detach on loader exit.
 
-## Open questions this must answer on a real kernel
+## What CI has answered (PR #3998)
 
-- Does `fmod_ret` attach to both functions on the target kernels, and does the
-  verifier accept the program?
-- Does the test pass, including the hardlink and rename cases?
-- io_uring opens (not covered by `test.sh`): are they denied?
-- Overhead per open with and without a watched cgroup (compare `ebpf-load.yml`).
+On Ubuntu 22.04 (6.8) and 24.04 (7.0) runners:
+
+- Both hooks attach and the verifier accepts the program.
+- `test.sh` passes 16/16: hardlink, rename, exec, an inline and an async
+  (io-wq) io_uring open are all refused; unlisted targets and processes outside
+  the cgroup are untouched; the hook detaches on loader exit.
+- Overhead per open+close (shared VMs, `bench.sh`): unwatched caller roughly
+  +50 to +150 ns, in-cgroup unlisted +220 to +280 ns, listed target +285 to
+  +352 ns with the per-key event rate limit and no-wakeup submits.
+
+## Still open
+
+- Other kernels (older LTS, non-Azure, other distros) and lockdown modes.
+- A real Incus box end to end, with the cgroup registered by the daemon.
+- Per-hook exec cost (needs `bpf_stats`; a wall-clock loop cannot see it).
+- Many distinct listed inodes (the rate limiter is an LRU of 4096 keys).
 - Policy shape for production: an (exe, path) allow map so legitimate readers
   are not denied, exempting the box's init, and a typed per-box mode in proto.
