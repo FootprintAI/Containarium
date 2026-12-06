@@ -58,6 +58,25 @@ message AgentCommandPolicy {
   // advertises the capability box_run_command_deny; a caller must not send
   // deny entries to a daemon that does not (it would ignore them).
   repeated string deny = 6;
+  // Pins the run's command (#3707). Lowercase hex SHA-256 of the exact bytes of
+  // StartBoxRunRequest.command, for a caller-authored fixed script that Decide
+  // would refuse as a whole (a shell function or parameter expansion is
+  // "unresolvable", `git -c` is a hard deny). When the hash of the command the
+  // run is about to execute equals this value, the run's top-level command text
+  // is not decided: no hard deny, guard, deny entry, allowlist or level check
+  // applies to it, and the run goes straight to its START event (class
+  // PINNED_SCRIPT, carrying the hash). Only that outer text is exempt: what the
+  // script starts that goes through the hook (agent tool calls, nested runs)
+  // is decided as before. A hash that does not match is not an error: the
+  // command is decided as without the field, and refused if it would be.
+  // Command-mode runs only (INVALID_ARGUMENT with an engine run, or when not 64
+  // lowercase hex characters). The caller supplies the hash, so it vouches for
+  // integrity of the text it sent, not for who sent it: whoever may start a
+  // command-mode run under a policy may pin its command. Honoured by a daemon
+  // that advertises the capability box_run_pinned_script; a caller must not
+  // send it to a daemon that does not (it would ignore it, and decide the
+  // command as usual).
+  string pinned_command_sha256 = 8;
   // Exact-argv allowances for a one-off approved command (#3708). Each entry is
   // an argv array whose elements are LITERAL strings: no glob, no whitespace
   // splitting, so an element may hold spaces, `*` or be any text the approved
@@ -145,6 +164,11 @@ enum AgentCommandClass {
   // An effect guard refused it (see AgentCommandGuard); the event's guard
   // field says which.
   AGENT_COMMAND_CLASS_GUARDED = 7;
+  // The run's command matched AgentCommandPolicy.pinned_command_sha256 and was
+  // not decided (#3707); the event's pinned_script_sha256 holds the hash. A
+  // consumer that does not know this class must record it as unknown, never
+  // read it as LEVEL or ALLOWLISTED.
+  AGENT_COMMAND_CLASS_PINNED_SCRIPT = 10;
   // Allowed because its argv equals an exact allowance entry
   // (AgentCommandPolicy.exact_allow, #3708). A consumer that does not know this
   // class must record it as unknown, never read it as ALLOWLISTED.
@@ -302,6 +326,9 @@ message AgentCommandEvent {
   uint32 continued_refusals = 17;
   // The effect guard that refused the command. Set only when class is GUARDED.
   AgentCommandGuard guard = 18;
+  // Set only when class is PINNED_SCRIPT: the SHA-256 (lowercase hex) of the
+  // command text that ran undecided.
+  string pinned_script_sha256 = 19;
 }
 
 // AgentToolKind names the engine tool behind a command event. Read-only tools
