@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/footprintai/containarium/internal/guardrail"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -75,7 +76,9 @@ func DescribeStatus(resp *pb.GetGuardrailStatusResponse) string {
 		describeBaselineMode(&b, resp.GetBaseline(), false)
 	default:
 		b.WriteString("Response policy: unknown (the daemon did not report one)\n")
+		return b.String()
 	}
+	describeEngine(&b, resp)
 	return b.String()
 }
 
@@ -93,6 +96,29 @@ func describeBaselineMode(b *strings.Builder, bs *pb.GuardrailBaselineSetting, i
 	}
 	if !inEffect {
 		b.WriteString("; not in effect while an admin policy is configured")
+	}
+	b.WriteString("\n")
+}
+
+// describeEngine names the engine that last answered a response scan (#3951).
+// An admin policy is the one an engine scans for, so it always says; under the
+// baseline or none it speaks only if an engine was seen, and is silent about
+// one it does not use.
+func describeEngine(b *strings.Builder, resp *pb.GetGuardrailStatusResponse) {
+	if resp.GetEngineId() == "" {
+		if resp.GetResponsePolicy() == pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_ADMIN {
+			b.WriteString("Engine: none has answered a scan since the gateway started\n")
+		}
+		return
+	}
+	fmt.Fprintf(b, "Engine: %s", resp.GetEngineId())
+	if v := resp.GetEngineVersion(); v != "" {
+		fmt.Fprintf(b, " %s", v)
+	} else {
+		b.WriteString(" (no version reported)")
+	}
+	if at := resp.GetEngineSeenAt(); at != nil {
+		fmt.Fprintf(b, ", last answered %s", at.AsTime().UTC().Format(time.RFC3339))
 	}
 	b.WriteString("\n")
 }

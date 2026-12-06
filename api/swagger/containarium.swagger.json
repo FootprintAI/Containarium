@@ -16844,6 +16844,17 @@
         "baseline": {
           "$ref": "#/definitions/GuardrailBaselineSetting",
           "description": "The stored baseline mode (#2738), always reported. It applies only while\nresponse_policy is BASELINE; under NONE or ADMIN it is kept but unused."
+        },
+        "engineId": {
+          "type": "string",
+          "description": "The engine that last answered a model-response scan on this daemon, as it\nnamed itself (#3951). Empty, with no engine_seen_at, until an engine has\nanswered since the gateway started: a missing label is never filled in.\nThe gateway's own baseline scan is not an engine and is never reported\nhere. The value can be stale; engine_seen_at says how stale."
+        },
+        "engineVersion": {
+          "type": "string"
+        },
+        "engineSeenAt": {
+          "type": "string",
+          "format": "date-time"
         }
       }
     },

@@ -211,6 +211,8 @@ type inbound struct {
 	policyReads atomic.Uint64
 
 	mu sync.Mutex
+	// engineSeen is the engine that last answered a scan (#3951).
+	engineSeen EngineSeen
 	// gen counts invalidations. A read that started before one may still
 	// update the last known state, but it does not mark the cache fresh,
 	// so a switch committed during that read applies on the next call.
@@ -378,6 +380,32 @@ func (in *inbound) markFresh(gen uint64) {
 	if in.gen == gen {
 		in.fetchedAt = time.Now()
 	}
+}
+
+// EngineSeen is the engine that last answered an inbound scan, as it named
+// itself, and when (#3951). The zero value means none has answered since the
+// gateway started. The gateway's own baseline scan is not an engine and is
+// never recorded here.
+type EngineSeen struct {
+	ID, Version string
+	At          time.Time
+}
+
+// noteEngine records an engine's answer. An answer that names no engine is
+// not recorded: a missing label is never filled in.
+func (in *inbound) noteEngine(id, version string) {
+	if id == "" {
+		return
+	}
+	in.mu.Lock()
+	in.engineSeen = EngineSeen{ID: id, Version: version, At: time.Now()}
+	in.mu.Unlock()
+}
+
+func (in *inbound) lastEngine() EngineSeen {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.engineSeen
 }
 
 func (in *inbound) status() InboundStatus {
@@ -641,5 +669,8 @@ func (ir *inboundRequest) scan(ctx context.Context, units []*pb.GuardrailTextUni
 	ctx, cancel := context.WithTimeout(ctx, ir.in.timeout)
 	defer cancel()
 	resp, err := ir.in.engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: ir.mode.kinds})
+	if err == nil {
+		ir.in.noteEngine(resp.GetEngineId(), resp.GetEngineVersion())
+	}
 	return guardrail.DecideInbound(resp, err, ir.mode.policy)
 }
