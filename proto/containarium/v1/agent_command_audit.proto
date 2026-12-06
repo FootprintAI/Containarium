@@ -58,6 +58,28 @@ message AgentCommandPolicy {
   // advertises the capability box_run_command_deny; a caller must not send
   // deny entries to a daemon that does not (it would ignore them).
   repeated string deny = 6;
+  // Exact-argv allowances for a one-off approved command (#3708). Each entry is
+  // an argv array whose elements are LITERAL strings: no glob, no whitespace
+  // splitting, so an element may hold spaces, `*` or be any text the approved
+  // command carried (`python -c "print(1)"`, `git commit -m "fix bug"`). A
+  // command is allowed when the shell would run exactly that argv: one plain
+  // command, no operator, redirection, expansion or leading assignment, with the
+  // same number of elements and every element equal. Single-use: it is only
+  // honoured in a command-mode run (StartBoxRunRequest.command), which has one
+  // command, so an entry cannot be spent twice; with an engine run it is
+  // INVALID_ARGUMENT. Checked AFTER the hard denies, the effect guards and the
+  // deny entries: any of those still refuses a command an entry matches. The
+  // allowed command's events carry class EXACT_ALLOWED. At most 64 entries, each
+  // of 1 to 256 elements (the first, the executable, not empty), at most 4096
+  // bytes per element and 65536 bytes in all, no NUL byte. Honoured by a daemon
+  // that advertises the capability box_run_exact_allow; a caller must not send
+  // exact_allow to a daemon that does not (it would ignore it).
+  repeated AgentExactArgv exact_allow = 7;
+}
+
+// AgentExactArgv is one exact command: its argv, element for element.
+message AgentExactArgv {
+  repeated string argv = 1;
 }
 
 // AgentUnlistedAction is what a run does with a shell command nothing else
@@ -123,6 +145,10 @@ enum AgentCommandClass {
   // An effect guard refused it (see AgentCommandGuard); the event's guard
   // field says which.
   AGENT_COMMAND_CLASS_GUARDED = 7;
+  // Allowed because its argv equals an exact allowance entry
+  // (AgentCommandPolicy.exact_allow, #3708). A consumer that does not know this
+  // class must record it as unknown, never read it as ALLOWLISTED.
+  AGENT_COMMAND_CLASS_EXACT_ALLOWED = 9;
 }
 
 // AgentCommandGuard names the effect guard that refused a command. A guard
