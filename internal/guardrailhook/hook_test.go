@@ -13,7 +13,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -504,8 +506,10 @@ func TestPostToolUse_EngineFailureAfterTheToolRanWithholdsAndRecords(t *testing.
 				t.Errorf("withholding changed the result's shape: %+v", r)
 			}
 			rows := spoolRows(t, dir)
-			if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD {
-				t.Fatalf("want one NOT_SCANNED_WITHHELD row, got %v", rows)
+			// The read result's line counts are numbers, kept for its
+			// shape, so the record says the result was partly withheld.
+			if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD {
+				t.Fatalf("want one NOT_SCANNED_PARTLY_WITHHELD row, got %v", rows)
 			}
 			// The cause is kept, and only as a class: an engine error's
 			// message may echo the text, and the record never carries it.
@@ -516,23 +520,31 @@ func TestPostToolUse_EngineFailureAfterTheToolRanWithholdsAndRecords(t *testing.
 	}
 }
 
-// Withholding keeps a result's shape where the client reads it: the kind of
-// each MCP content block, the keys and counts of a structured result. What
-// it cannot replace shape for shape (a result of numbers only) it replaces
-// whole, and a result with nothing in it to replace is delivered as it was
-// and recorded as such (#3952).
+// Withholding keeps a result's shape: object keys, numbers, booleans, and a
+// type token (a short lowercase word or MIME type) in a "type", "mimeType"
+// or "mode" field. Every other string is replaced, those fields included
+// when they hold anything else. What is kept is counted, and a result with
+// anything kept is recorded as partly withheld. A result with nothing to
+// replace but something to keep is replaced whole; one with nothing to
+// replace or keep is delivered as it was (#3952).
 func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 	const secret = "k=" + synthKey
+	const (
+		withheld  = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD
+		partly    = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD
+		delivered = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED
+	)
 	for _, tc := range []struct {
 		name, tool, resp string
+		want             pb.GuardrailHookOutcome
+		kept             string
 		check            func(t *testing.T, out []byte)
-		delivered        bool
 	}{
-		{name: "MCP content blocks", tool: "mcp__srv__get",
-			resp: `{"content":[{"type":"text","text":` + q(secret) + `},{"type":"resource","mimeType":"text/plain","text":` + q(secret) + `}],"isError":false}`,
+		{name: "MCP content blocks", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 8 object key(s), 3 type token(s)",
+			resp: `{"content":[{"type":"text","text":` + q(secret) + `},{"type":"resource","mimeType":"text/plain","uri":"file:///w/.env","text":` + q(secret) + `}],"isError":false}`,
 			check: func(t *testing.T, out []byte) {
 				var v struct {
-					Content []struct{ Type, MimeType, Text string }
+					Content []struct{ Type, MimeType, URI, Text string }
 					IsError *bool
 				}
 				mustUnmarshal(t, out, &v)
@@ -544,8 +556,38 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 						t.Errorf("block text = %q, want the notice", b.Text)
 					}
 				}
+				if v.Content[1].URI != withheldNotice {
+					t.Errorf("a resource uri is content and is replaced, got %q", v.Content[1].URI)
+				}
 			}},
-		{name: "MCP result as one JSON string", tool: "mcp__srv__get", resp: q(`[{"type":"text","text":"` + secret + `"}]`),
+		{name: "type fields holding more than a type token", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 4 object key(s), 0 type token(s)",
+			resp: `{"type":` + q(synthKey) + `,"mimeType":"tok_8f3a91c2e7","mode":"a sentence, not a token","text":"x"}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct{ Type, MimeType, Mode string }
+				mustUnmarshal(t, out, &v)
+				if v.Type != withheldNotice || v.MimeType != withheldNotice || v.Mode != withheldNotice {
+					t.Errorf("a key-like, an id-like and a sentence value are replaced, got %s", out)
+				}
+			}},
+		{name: "a lowercase word in a type field is kept and counted", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 2 object key(s), 1 type token(s)",
+			resp: `{"type":"plaintextword","text":"x"}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct{ Type, Text string }
+				mustUnmarshal(t, out, &v)
+				if v.Type != "plaintextword" || v.Text != withheldNotice {
+					t.Errorf("got %s", out)
+				}
+			}},
+		{name: "a value over the token length cap", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 1 object key(s), 0 type token(s)",
+			resp: `{"mimeType":"application/vnd.example-long"}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct{ MimeType string }
+				mustUnmarshal(t, out, &v)
+				if v.MimeType != withheldNotice {
+					t.Errorf("got %s", out)
+				}
+			}},
+		{name: "MCP result as one JSON string", tool: "mcp__srv__get", want: withheld, resp: q(`[{"type":"text","text":"` + secret + `"}]`),
 			check: func(t *testing.T, out []byte) {
 				var s string
 				mustUnmarshal(t, out, &s)
@@ -553,7 +595,7 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 					t.Errorf("an embedded JSON document is withheld as one string, got %q", s)
 				}
 			}},
-		{name: "Grep", tool: "Grep",
+		{name: "Grep", tool: "Grep", want: partly, kept: "2 number(s), 5 object key(s), 1 type token(s)",
 			resp: `{"mode":"content","numFiles":1,"filenames":["/w/.env"],"content":` + q("/w/.env:1:"+secret) + `,"numLines":1}`,
 			check: func(t *testing.T, out []byte) {
 				var v struct {
@@ -564,14 +606,25 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 					NumLines  json.Number
 				}
 				mustUnmarshal(t, out, &v)
+				if v.Mode != "content" {
+					t.Errorf("mode is a structural token and is kept, got %q", v.Mode)
+				}
 				if v.NumFiles != "1" || v.NumLines != "1" || len(v.Filenames) != 1 {
 					t.Errorf("counts or list length changed: %s", out)
 				}
 				if v.Content != withheldNotice || v.Filenames[0] != withheldNotice {
-					t.Errorf("text left in a Grep result: %s", out)
+					t.Errorf("file names and matched lines are content and are replaced: %s", out)
 				}
 			}},
-		{name: "embedded JSON in a field", tool: "Bash",
+		{name: "Read", tool: "Read", want: partly, kept: "3 number(s), 7 object key(s), 1 type token(s)",
+			resp: `{"type":"text","file":{"filePath":"/w/.env","content":` + q(secret) + `,"numLines":1,"startLine":1,"totalLines":1}}`,
+			check: func(t *testing.T, out []byte) {
+				r := decodeRead(t, hookOutput{HookSpecificOutput: &hookSpecific{UpdatedToolOutput: out}})
+				if r.Type != "text" || r.File.FilePath != withheldNotice || r.File.Content != withheldNotice || r.File.NumLines != "1" {
+					t.Errorf("got %s", out)
+				}
+			}},
+		{name: "embedded JSON in a field", tool: "Bash", want: partly, kept: "0 number(s), 3 object key(s), 0 type token(s)",
 			resp: `{"stdout":` + q(`{"type":"cfg","token":"`+secret+`"}`) + `,"stderr":"","interrupted":false}`,
 			check: func(t *testing.T, out []byte) {
 				var v struct {
@@ -583,7 +636,7 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 					t.Errorf("got %s", out)
 				}
 			}},
-		{name: "numbers only", tool: "mcp__srv__count", resp: `{"count":4111111111111111,"items":[1,2]}`,
+		{name: "numbers only", tool: "mcp__srv__count", want: withheld, resp: `{"count":4111111111111111,"items":[1,2]}`,
 			check: func(t *testing.T, out []byte) {
 				var s string
 				mustUnmarshal(t, out, &s)
@@ -591,7 +644,7 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 					t.Errorf("a result of numbers only is withheld whole, got %s", out)
 				}
 			}},
-		{name: "a bare number", tool: "mcp__srv__count", resp: `4111111111111111`,
+		{name: "a bare number", tool: "mcp__srv__count", want: withheld, resp: `4111111111111111`,
 			check: func(t *testing.T, out []byte) {
 				var s string
 				mustUnmarshal(t, out, &s)
@@ -599,15 +652,22 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 					t.Errorf("got %s", out)
 				}
 			}},
-		{name: "nothing to replace", tool: "mcp__srv__ok", resp: `{"ok":true,"note":""}`, delivered: true},
+		{name: "only keys to keep, so replaced whole", tool: "mcp__srv__ok", want: withheld, resp: `{"ok":true,"note":""}`,
+			check: func(t *testing.T, out []byte) {
+				var s string
+				mustUnmarshal(t, out, &s)
+				if s != withheldNotice {
+					t.Errorf("got %s", out)
+				}
+			}},
+		// No text at all: nothing to scan, so nothing is replaced or recorded.
+		{name: "no text", tool: "mcp__srv__ok", resp: `[true,null,""]`, want: delivered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, dir := newHandler(t, func(c *Config) { c.Engine = downEngine{} })
 			out := fire(t, h, evPost, postInput(tc.tool, `{}`, tc.resp))
 			rows := spoolRows(t, dir)
-			want := pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD
-			if tc.delivered {
-				want = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED
+			if tc.want == delivered {
 				if out.HookSpecificOutput != nil {
 					t.Errorf("nothing to replace, yet a replacement was returned: %+v", out.HookSpecificOutput)
 				}
@@ -621,30 +681,36 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 				}
 				tc.check(t, got)
 			}
-			if len(rows) != 1 || rows[0].GetOutcome() != want {
-				t.Errorf("want one %v row, got %v", want, rows)
+			if tc.want == delivered {
+				if len(rows) != 0 {
+					t.Fatalf("no text, yet rows: %v", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].GetOutcome() != tc.want {
+				t.Fatalf("want one %v row, got %v", tc.want, rows)
+			}
+			if tc.want == partly && !strings.Contains(rows[0].GetDetail(), "delivered unscanned: "+tc.kept) {
+				t.Errorf("a partly withheld record counts what was kept: want %q in %q", tc.kept, rows[0].GetDetail())
 			}
 		})
 	}
 }
 
-// The mock engine detects only its own markers. Its answer is refused like
-// a failed scan, so the hook never treats it as a real one (#3952).
-func TestMockEngineIsRefused(t *testing.T) {
-	h, dir := newHandler(t, func(c *Config) { c.Engine = guardrail.MockEngine{} })
-	out := fire(t, h, evPre, preInput("Bash", `{"command":"ls"}`))
-	if hs := out.HookSpecificOutput; hs == nil || hs.PermissionDecision != "deny" || !strings.Contains(hs.PermissionDecisionReason, "mock") {
-		t.Fatalf("PreToolUse with the mock engine: %+v", out)
+// An engine socket that does not exist fails the call at the scan
+// deadline; the record names the cause, not the deadline.
+func TestEngineFailureCause_UnreachableSocket(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "none.sock")
+	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.WaitForReady(true)))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := h.Handle(context.Background(), evPrompt, []byte(`{"session_id":"s1","prompt":"hello"}`)); !errors.Is(err, guardrail.ErrMockEngine) {
-		t.Errorf("a prompt with the mock engine: want ErrMockEngine, got %v", err)
-	}
-	r := decodeRead(t, fire(t, h, evPost, readResult("/w/a.txt", "k="+synthKey)))
-	if r.File.Content != withheldNotice {
-		t.Errorf("a result scanned only by the mock went out: %q", r.File.Content)
-	}
-	if !hasRow(spoolRows(t, dir), pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD, "") {
-		t.Error("not recorded as withheld")
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err = guardrail.NewGRPCEngine(conn).Scan(ctx, &pb.GuardrailScanRequest{})
+	if got := engineFailureCause(err); !strings.Contains(got, "not reachable") {
+		t.Fatalf("cause = %q for %v", got, err)
 	}
 }
 
@@ -1232,7 +1298,7 @@ func (e *slowEngine) Scan(ctx context.Context, _ *pb.GuardrailScanRequest) (*pb.
 // One budget covers the engine scans of a whole batch. Without it a batch
 // costs one scan deadline per call and outlives the hook's own timeout.
 // Calls reached after the budget is spent are not scanned, and each one is
-// recorded as NOT_SCANNED: none is skipped silently.
+// recorded as NOT_SCANNED_DELIVERED: none is skipped silently.
 func TestPostToolBatch_OneBudgetForTheWholeBatch(t *testing.T) {
 	eng := &slowEngine{}
 	h, dir := newHandler(t, func(c *Config) {

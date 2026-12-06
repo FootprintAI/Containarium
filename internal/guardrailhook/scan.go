@@ -55,10 +55,10 @@ type scanned struct {
 	// notScanned says why the text was not scanned at all; "" for a full
 	// scan.
 	notScanned string
-	// withheld is set when unscanned text was replaced by withheldNotice
-	// before the model saw it. With notScanned set and withheld not, the
-	// text went to the model as it was.
-	withheld      bool
+	// withheld says what withholding did with unscanned text. With
+	// notScanned set and withheld withheldNone, the text went to the model
+	// as it was.
+	withheld      withheldOutcome
 	skippedBinary int64
 	// engine is what the engine that answered this scan named itself, zero
 	// when none did: the scan was skipped, or failed before an answer (#3951).
@@ -162,11 +162,18 @@ var (
 	errBadFindings = errors.New("the engine returned findings that do not fit the request")
 )
 
-// engineFailureCause names why a scan failed, for the NOT_SCANNED record.
+// engineFailureCause names why a scan failed, for the NOT_SCANNED_* record.
 // It names a class and a gRPC status code only: an error's message may
 // echo text from the request, and the record never carries that.
 func engineFailureCause(err error) string {
 	const prefix = "the engine did not return a usable scan: "
+	// A call that waited for a connection that never came fails with the
+	// scan deadline, but the cause is the connection: the client's own
+	// transport text says so. Only the class is recorded.
+	if st, ok := status.FromError(err); ok && (st.Code() == codes.DeadlineExceeded || st.Code() == codes.Unavailable) &&
+		(strings.Contains(st.Message(), "connection error") || strings.Contains(st.Message(), "while dialing")) {
+		return prefix + "the engine is not reachable (no connection)"
+	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return prefix + "no answer within the scan timeout"
@@ -193,56 +200,142 @@ func engineFailureCause(err error) string {
 	return prefix + "engine error"
 }
 
-// withholdValue is what a rewritable tool result becomes when it could not
-// be scanned. Every string the model would read is replaced by
-// withheldNotice, keeping the result's JSON shape: object keys, numbers,
-// booleans and nulls stay, and so do the values of discriminatorFields,
-// which say what kind of block an object is (an MCP content block's
-// "type"). A string that holds an embedded JSON document is replaced
-// whole, as one string. When that would replace nothing while the result
-// still carries a number, the whole result becomes withheldNotice as one
-// JSON string instead. It reports whether anything was
-// replaced; a result with nothing in it to replace is returned as it was.
-func withholdValue(raw []byte) ([]byte, bool, error) {
-	tree, err := decodeTree(raw)
-	if err != nil {
-		return nil, false, err
-	}
-	var replaced, numbers bool
-	tree = withholdTree(tree, "", &replaced, &numbers)
-	switch {
-	case replaced:
-	case numbers:
-		tree = withheldNotice
-	default:
-		return nil, false, nil
-	}
-	out, err := marshalJSON(tree)
-	return out, true, err
+// withheldOutcome says what withholding did to a result.
+type withheldOutcome int
+
+const (
+	// withheldNone: nothing in the result could be replaced; it is
+	// delivered as it was.
+	withheldNone withheldOutcome = iota
+	// withheldAll: the whole result is the notice, or every value in it
+	// was replaced and nothing was kept.
+	withheldAll
+	// withheldPartly: every string was replaced except the kept ones, and
+	// something was kept to preserve the result's shape (numbers, object
+	// keys, type tokens); what was kept was delivered unscanned.
+	withheldPartly
+)
+
+// kept counts what withholding left in a result to preserve its shape.
+type kept struct {
+	numbers, keys, tokens int
 }
 
-// discriminatorFields are object fields whose string value names the kind
-// of the object around it rather than carrying content. Withholding keeps
-// them, so a client that dispatches on them still recognises the result.
-var discriminatorFields = map[string]bool{"type": true, "mimeType": true}
+func (k kept) any() bool { return k.numbers+k.keys+k.tokens > 0 }
 
-func withholdTree(v any, key string, replaced, numbers *bool) any {
+func (k kept) String() string {
+	return fmt.Sprintf("kept to preserve the result's shape and delivered unscanned: %d number(s), %d object key(s), %d type token(s)", k.numbers, k.keys, k.tokens)
+}
+
+// withholdValue is what a rewritable tool result becomes when it could not
+// be scanned. Every string becomes withheldNotice, keeping the result's JSON
+// shape: object keys, booleans and nulls stay, numbers stay, and so does a
+// type token (structuralToken). Numbers, non-empty object keys and type
+// tokens are counted, because they are delivered unscanned. A string that
+// holds an embedded JSON document is replaced as one string. When nothing
+// would be replaced but something would be kept, the whole result becomes
+// withheldNotice as one JSON string. A result with nothing in it to replace
+// or keep is returned as it was (withheldNone).
+func withholdValue(raw []byte) ([]byte, withheldOutcome, kept, error) {
+	tree, err := decodeTree(raw)
+	if err != nil {
+		return nil, withheldNone, kept{}, err
+	}
+	var w withholding
+	tree = w.walk(tree, "")
+	switch {
+	case w.replaced && w.kept.any():
+		out, err := marshalJSON(tree)
+		return out, withheldPartly, w.kept, err
+	case w.replaced:
+		out, err := marshalJSON(tree)
+		return out, withheldAll, kept{}, err
+	case w.kept.any():
+		out, err := marshalJSON(withheldNotice)
+		return out, withheldAll, kept{}, err
+	}
+	return nil, withheldNone, kept{}, nil
+}
+
+// structuralFieldNames are the object fields whose value may be kept as a
+// type token: an MCP content block's "type" and "mimeType", a search
+// result's "mode".
+var structuralFieldNames = map[string]bool{"type": true, "mimeType": true, "mode": true}
+
+// maxTokenLen is the longest value kept as a type token.
+const maxTokenLen = 20
+
+// structuralToken reports whether v, found in field key, is kept when a
+// result is withheld. key must be in structuralFieldNames, and v at most
+// maxTokenLen bytes of one of two shapes: a lowercase word ("text",
+// "tool_use", "files-with-matches"; letters, "_" and "-", no digits), or a
+// lowercase MIME type ("text/plain", "image/png": a word, "/", then
+// letters, digits and ".+-"). Anything else in those fields is replaced.
+func structuralToken(key, v string) bool {
+	if !structuralFieldNames[key] || v == "" || len(v) > maxTokenLen {
+		return false
+	}
+	typ, sub, mime := strings.Cut(v, "/")
+	if !lowerWord(typ) {
+		return false
+	}
+	if !mime {
+		return true
+	}
+	if sub == "" || sub[0] < 'a' || sub[0] > 'z' {
+		return false
+	}
+	for i := 0; i < len(sub); i++ {
+		c := sub[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && strings.IndexByte(".+-", c) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// lowerWord: a lowercase letter, then lowercase letters, "_" and "-".
+func lowerWord(s string) bool {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if c := s[i]; (c < 'a' || c > 'z') && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+type withholding struct {
+	replaced bool
+	kept     kept
+}
+
+func (w *withholding) walk(v any, key string) any {
 	switch t := v.(type) {
 	case string:
-		if t == "" || t == withheldNotice || discriminatorFields[key] {
+		switch {
+		case t == "" || t == withheldNotice:
+			return t
+		case structuralToken(key, t):
+			w.kept.tokens++
 			return t
 		}
-		*replaced = true
+		w.replaced = true
 		return withheldNotice
 	case json.Number:
-		*numbers = true
+		w.kept.numbers++
 	case map[string]any:
 		for k, e := range t {
-			t[k] = withholdTree(e, k, replaced, numbers)
+			if k != "" {
+				w.kept.keys++
+			}
+			t[k] = w.walk(e, k)
 		}
 	case []any:
 		for i, e := range t {
-			t[i] = withholdTree(e, "", replaced, numbers)
+			t[i] = w.walk(e, "")
 		}
 	}
 	return v
@@ -463,11 +556,14 @@ func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scan
 		if !mode.rewrite {
 			return nil, res, nil
 		}
-		out, withheld, err := withholdValue(raw)
+		out, outcome, k, err := withholdValue(raw)
 		if err != nil {
 			return nil, nil, err
 		}
-		res.withheld = withheld
+		res.withheld = outcome
+		if outcome == withheldPartly {
+			res.notScanned += "; " + k.String()
+		}
 		return out, res, nil
 	}
 	if !*rootChanged {
@@ -494,8 +590,11 @@ func (c *call) recordScan(tool string, source pb.GuardrailHookSource, outcome pb
 	}
 	if res.notScanned != "" {
 		o := pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED
-		if res.withheld {
+		switch res.withheld {
+		case withheldAll:
 			o = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD
+		case withheldPartly:
+			o = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD
 		}
 		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: o, Detail: res.notScanned,
 			EngineId: res.engine.id, EngineVersion: res.engine.version})

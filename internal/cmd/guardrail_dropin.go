@@ -53,7 +53,14 @@ their next tool call.
 
 Every hook blocks on failure. If the hook or its engine is broken, tools
 in the box stop working until it is fixed or switched off with
-'guardrail dropin disable'.`,
+'guardrail dropin disable'.
+
+With no detection engine configured on the daemon (the default since
+#3952), enable still installs the hooks, and they deny every tool call and
+refuse every prompt in the box: guardrails fail closed. The box reports
+NOT_COVERED_ENGINE_NOT_CONFIGURED and enable prints a warning. Configure an
+engine on the daemon (--guardrail-hook-engine-unit, --guardrail-hook-engine),
+or switch the hook off again with 'guardrail dropin disable <box>'.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error { return runGuardrailDropInSet(cmd, args[0], true) },
 }
@@ -111,6 +118,9 @@ func runGuardrailDropInSet(cmd *cobra.Command, username string, enabled bool) er
 	box, err := api.SetGuardrailHook(username, enabled)
 	if err != nil {
 		return err
+	}
+	if enabled && box.GetCoverage() == pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED {
+		fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: guardrails are not configured on the daemon (no detection engine). The hook is installed in %s and denies every tool call and refuses every prompt there until an engine is configured. To undo: containarium guardrail dropin disable %s\n", username, username)
 	}
 	return printGuardrailHookBoxes(cmd.OutOrStdout(), []*pb.GuardrailHookBoxCoverage{box})
 }

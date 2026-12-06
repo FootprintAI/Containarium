@@ -1,6 +1,9 @@
 package guardraildropin
 
 import (
+	"bytes"
+	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -144,9 +147,112 @@ func TestUpgradeFromTheBuiltinEngineFailsClosed(t *testing.T) {
 	}
 }
 
-// A retired unit that cannot be removed does not cost the box its drop-in:
-// the install still succeeds and the hooks deny (#3952).
-func TestRetiredUnitRemovalFailureKeepsTheDropIn(t *testing.T) {
+// A retired unit that cannot be removed does not cost the box its drop-in,
+// and the retry is bounded: only the removal is tried again (no reinstall,
+// no drop-in write), after one check interval, then twice as long each
+// time; the failure is logged once while the error stays the same. Once
+// the removal works the note is cleared and a check writes nothing.
+func TestRetiredUnitRemovalIsBoundedAndBacksOff(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	box, inst := legacyBox(t)
+	box.removeLegacyFails = true
+	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := testNow
+	m.checker.clock = func() time.Time { return now }
+	m.tick()
+	if string(box.files[DropInPath]) != string(m.checker.dropIn) {
+		t.Fatal("the drop-in was not kept")
+	}
+	if got, _ := m.Coverage(testUser); got.Coverage != notConfigured || !strings.Contains(got.Detail, "retired") {
+		t.Fatalf("got %+v", got)
+	}
+	attempts := func() int { return len(box.logged("remove-engine")) }
+	quiet := func(when string) {
+		t.Helper()
+		if len(box.logged("write ")) != 0 || len(box.logged("mv ")) != 0 || len(inst.writes) != 0 {
+			t.Fatalf("%s: a reinstall ran: %v %v", when, box.log, inst.writes)
+		}
+	}
+
+	box.log, inst.writes = nil, nil
+	m.tick()
+	if attempts() != 0 {
+		t.Fatal("tried again before the backoff ran out")
+	}
+	quiet("inside the backoff")
+
+	now = now.Add(m.interval)
+	m.tick()
+	if attempts() != 1 {
+		t.Fatalf("after one interval: %d attempts, want 1", attempts())
+	}
+	quiet("a retry")
+
+	box.log = nil
+	now = now.Add(m.interval)
+	m.tick()
+	if attempts() != 0 {
+		t.Fatal("the wait did not double after a second failure")
+	}
+	now = now.Add(m.interval)
+	m.tick()
+	if attempts() != 1 {
+		t.Fatalf("after twice the interval: %d attempts, want 1", attempts())
+	}
+	if n := strings.Count(logs.String(), "cannot remove the retired built-in engine unit"); n != 1 {
+		t.Fatalf("the same failure was logged %d times, want once:\n%s", n, logs.String())
+	}
+
+	box.removeLegacyFails = false
+	now = now.Add(maxRetireBackoff)
+	m.tick()
+	if box.has(legacyEngineUnitPath) {
+		t.Fatal("the retired unit is still there once removal works")
+	}
+	if got, _ := m.Coverage(testUser); got.Coverage != notConfigured || strings.Contains(got.Detail, "retired") {
+		t.Fatalf("after removal: %+v", got)
+	}
+	box.log, inst.writes = nil, nil
+	now = now.Add(maxRetireBackoff)
+	m.tick()
+	if attempts() != 0 {
+		t.Fatal("removal ran with nothing left to remove")
+	}
+	quiet("a settled box")
+}
+
+// A result the daemon deliberately does not repair stays as it is with the
+// retired unit present: nothing is written into that box.
+func TestTamperedStaysTamperedWithARetiredUnit(t *testing.T) {
+	box, inst := legacyBox(t)
+	m, err := newManager(inst, box, Options{EngineAddr: legacyEngineAddr}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	box.files[DropInDir+"/zz-other.json"] = []byte(`{"disableAllHooks": true}`)
+	m.tick()
+	m.tick()
+	if got, _ := m.Coverage(testUser); got.Coverage != tamperedC {
+		t.Fatalf("got %+v", got)
+	}
+	if len(box.logged("remove-engine")) != 0 || len(box.logged("write ")) != 0 {
+		t.Fatalf("wrote into a box reported tampered: %v", box.log)
+	}
+	if !box.has(legacyEngineUnitPath) {
+		t.Fatal("the retired unit was touched")
+	}
+}
+
+// Switching off is the break-glass: a retired unit that cannot be removed
+// does not fail it. The drop-in and the binary go, and the switch clears.
+func TestDisableWithARetiredUnitThatCannotBeRemoved(t *testing.T) {
 	box, inst := legacyBox(t)
 	box.removeLegacyFails = true
 	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
@@ -154,12 +260,34 @@ func TestRetiredUnitRemovalFailureKeepsTheDropIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.checker.clock = func() time.Time { return testNow }
-	m.tick()
-	if string(box.files[DropInPath]) != string(m.checker.dropIn) {
-		t.Fatal("the drop-in was not kept")
+	got, err := m.SetEnabled(testUser, false)
+	if err != nil {
+		t.Fatalf("disable failed over the retired unit: %v", err)
 	}
-	if got, _ := m.Coverage(testUser); got.Coverage != notConfigured {
-		t.Fatalf("got %+v", got)
+	if got.Coverage != featureOff || inst.sw(testBox) != incus.GuardrailHookOff {
+		t.Fatalf("got %+v, switch %q", got, inst.sw(testBox))
+	}
+	if box.has(DropInPath) || box.has(HookBinaryPath) {
+		t.Fatal("the drop-in or the binary is still there")
+	}
+}
+
+// A box whose drop-in and binary already match this daemon's (the old
+// engine address named explicitly, the binary pinned) still loses the
+// retired unit: the check asks for an install while the unit is there.
+func TestRetiredUnitIsRemovedWhenNothingElseChanged(t *testing.T) {
+	box, inst := legacyBox(t)
+	m, err := newManager(inst, box, Options{EngineAddr: legacyEngineAddr}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	if string(box.files[DropInPath]) != string(m.checker.dropIn) {
+		t.Fatal("setup: the drop-in should already match")
+	}
+	m.tick()
+	if box.has(legacyEngineUnitPath) || box.legacyRunning {
+		t.Fatal("the retired unit was left in place")
 	}
 }
 

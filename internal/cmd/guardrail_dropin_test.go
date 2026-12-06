@@ -11,12 +11,18 @@ import (
 type fakeGuardrailDropInAPI struct {
 	sets  []string
 	boxes []*pb.GuardrailHookBoxCoverage
+	// enabled is what enable reports; COVERED when unset.
+	enabled pb.GuardrailHookCoverage
 }
 
 func (f *fakeGuardrailDropInAPI) SetGuardrailHook(username string, enabled bool) (*pb.GuardrailHookBoxCoverage, error) {
 	if enabled {
 		f.sets = append(f.sets, "on "+username)
-		return &pb.GuardrailHookBoxCoverage{Username: username, Enabled: true, Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED, Detail: "ok"}, nil
+		cov := f.enabled
+		if cov == pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNSPECIFIED {
+			cov = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED
+		}
+		return &pb.GuardrailHookBoxCoverage{Username: username, Enabled: true, Coverage: cov, Detail: "ok"}, nil
 	}
 	f.sets = append(f.sets, "off "+username)
 	return &pb.GuardrailHookBoxCoverage{Username: username, Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_FEATURE_OFF, Detail: "off"}, nil
@@ -77,6 +83,21 @@ func TestGuardrailDropInCoverageEmpty(t *testing.T) {
 	out := runGuardrailDropIn(t, &fakeGuardrailDropInAPI{}, "coverage")
 	if !strings.Contains(out, "No box has the guardrail hook switched on") {
 		t.Errorf("empty list output:\n%s", out)
+	}
+}
+
+// Enabling with no engine on the daemon installs hooks that deny
+// everything (fail closed, #3952); the CLI says so and how to undo it.
+func TestGuardrailDropInEnableWithNoEngineWarns(t *testing.T) {
+	f := &fakeGuardrailDropInAPI{enabled: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED}
+	out := runGuardrailDropIn(t, f, "enable", "alice")
+	for _, want := range []string{"WARNING: guardrails are not configured", "denies every tool call", "containarium guardrail dropin disable alice", "NOT_COVERED_ENGINE_NOT_CONFIGURED"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("enable output lacks %q:\n%s", want, out)
+		}
+	}
+	if out := runGuardrailDropIn(t, &fakeGuardrailDropInAPI{}, "enable", "alice"); strings.Contains(out, "WARNING") {
+		t.Errorf("a warning with an engine configured:\n%s", out)
 	}
 }
 

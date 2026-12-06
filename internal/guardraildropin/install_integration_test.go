@@ -68,14 +68,16 @@ func TestIntegrationIncus_GuardrailDropInInstallDoesNotFollowLinks(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// A clean install: both files root-owned, and the check passes.
+	// A clean install: both files root-owned, and every file check passes.
+	// No engine is configured here, so the check ends at the engine step
+	// (#3952): NOT_CONFIGURED is what a box with intact files reports.
 	if err := c.install(name, user); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	if got := sh("stat -c '%U:%a' " + DropInPath + " " + HookBinaryPath); got != "root:644\nroot:755" {
 		t.Fatalf("owner and mode of the installed files:\n%s", got)
 	}
-	if got := c.check(name, user, cur); got.Coverage != covered || got.ClientInstalled {
+	if got := c.check(name, user, cur); got.Coverage != notConfigured || got.ClientInstalled {
 		t.Fatalf("after a clean install: %+v", got)
 	}
 

@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/footprintai/containarium/internal/guardrail"
 	"github.com/footprintai/containarium/internal/guardrail/guardrailtest"
@@ -130,6 +132,9 @@ func TestGuardrail_MockEngineIsRefused(t *testing.T) {
 	if _, err := os.Stat(out); err == nil {
 		t.Fatal("output was written from the mock engine's answer")
 	}
+	if _, err := os.Stat(out + ".redaction.key"); err == nil {
+		t.Fatal("a redaction key minted by the refused run was left behind")
+	}
 
 	att := filepath.Join(work, "mock.attestation.json")
 	must(t, os.WriteFile(att, []byte(`{"engineId":"`+guardrail.MockEngineID+`","verdict":"GUARDRAIL_VERDICT_PASS"}`), 0o644))
@@ -138,18 +143,37 @@ func TestGuardrail_MockEngineIsRefused(t *testing.T) {
 	}
 }
 
+// A run whose engine fails writes nothing, the redaction key it would have
+// minted included.
+func TestGuardrail_ApplyEngineFailureLeavesNoKey(t *testing.T) {
+	work := t.TempDir()
+	in := filepath.Join(work, "raw")
+	must(t, os.MkdirAll(in, 0o755))
+	must(t, os.WriteFile(filepath.Join(in, "a.txt"), []byte("key AKIAIOSFODNN7EXAMPLE\n"), 0o644))
+	out := filepath.Join(work, "clean")
+	eng := &guardrailtest.Engine{Err: status.Error(codes.Unavailable, "engine down")}
+	if _, err := runGuardrail(t, "apply", in, "--out", out, "--engine", serveEngine(t, eng)); err == nil {
+		t.Fatal("apply with a failing engine succeeded")
+	}
+	for _, p := range []string{out, out + ".attestation.json", out + ".vault.json", out + ".redaction.key"} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s was written by a run whose engine failed", p)
+		}
+	}
+}
+
 func TestGuardrail_NoEngineIsNotConfigured(t *testing.T) {
 	work := t.TempDir()
 	in := filepath.Join(work, "raw")
 	must(t, os.MkdirAll(in, 0o755))
-	must(t, os.WriteFile(filepath.Join(in, "a.txt"), []byte("mail ann@example.com\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(in, "a.txt"), []byte("key AKIAIOSFODNN7EXAMPLE\n"), 0o644))
 	out := filepath.Join(work, "clean")
 	for _, args := range [][]string{{"scan", in}, {"apply", in, "--out", out}} {
 		o, err := runGuardrailNoEngine(t, args...)
 		if !errors.Is(err, guardrail.ErrNotConfigured) {
 			t.Errorf("%s: want ErrNotConfigured, got %v\n%s", args[0], err, o)
 		}
-		if strings.Contains(o, "EMAIL") {
+		if strings.Contains(o, "AWS_ACCESS_KEY_ID") || strings.Contains(o, "SECRET") {
 			t.Errorf("%s: something detected with no engine configured:\n%s", args[0], o)
 		}
 	}

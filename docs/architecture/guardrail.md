@@ -115,8 +115,13 @@ directory, reading a server policy or writing anything. `verify` and
 
 **Operator impact first:** with no external engine configured, agent work
 in a box with the guardrail hook switched on is **blocked** (every tool call
-is denied, every prompt refused) until an engine is named. A box upgraded
-from the built-in engine is in that state.
+is denied, every prompt refused) until an engine is named, and the box
+reports `NOT_COVERED_ENGINE_NOT_CONFIGURED`. A box upgraded from the
+built-in engine is in that state, and so is a box switched on with
+`guardrail dropin enable` while no engine is configured (enable warns).
+Recovery: configure an engine on the daemon (`--guardrail-hook-engine-unit`,
+`--guardrail-hook-engine`), or, as the break-glass, switch the hook off for
+the box with `containarium guardrail dropin disable <box>`.
 
 The CLI and the hook carry no detection rules (#3952). Up to that change an
 in-tree reference rules engine (a handful of regular expressions) ran
@@ -132,7 +137,7 @@ weaker scan:
 | --- | --- |
 | `guardrail scan`, `guardrail apply` | exit non-zero with `guardrails not configured`; nothing is read or written, no attestation |
 | `guardrail verify` | unaffected: it checks a signature and a digest and scans nothing |
-| `guardrail hook` | `PreToolUse` denies every call ("guardrails are not configured"); `UserPromptSubmit` exits 2, which blocks the prompt; `PostToolUse` withholds the result and records `NOT_SCANNED_WITHHELD`; `PostToolBatch` and `InstructionsLoaded` cannot change what the model sees, and record `NOT_SCANNED_DELIVERED` |
+| `guardrail hook` | `PreToolUse` denies every call ("guardrails are not configured"); `UserPromptSubmit` exits 2, which blocks the prompt; `PostToolUse` withholds the result and records `NOT_SCANNED_WITHHELD` (or `NOT_SCANNED_PARTLY_WITHHELD` when numbers, object keys or type tokens were kept); `PostToolBatch` and `InstructionsLoaded` cannot change what the model sees, and record `NOT_SCANNED_DELIVERED` |
 | daemon-managed drop-in | installed as before, naming no engine, so the hook in the box fails closed as above; coverage is `NOT_COVERED_ENGINE_NOT_CONFIGURED`, never `COVERED`, and the periodic check does not reinstall |
 | gateway inbound | the daemon wires no inbound engine, so an inbound BLOCK rule blocks every response with `engine_error`, and the gateway logs "guardrails not configured" at start; with no inbound BLOCK rule nothing is scanned, as before |
 | `guardrail engine serve` | refuses to start unless `--mock` is passed |
@@ -210,12 +215,22 @@ result is **withheld**: every string in it becomes `[guardrail: this text
 was not scanned, so it was withheld]`, and a `NOT_SCANNED_WITHHELD` row is
 recorded with the cause (a class such as "not reachable", "size limit" or
 "scan timeout", never the engine's message, which may echo the text).
-Withholding keeps the result's JSON shape: object keys, numbers, booleans,
-and the `type` and `mimeType` fields that say what kind of block an object
-is stay as they were; a string holding an embedded JSON document is
-replaced as one string. A result that would keep only numbers is replaced
-whole by the notice as one JSON string. A result with no text at all to
-replace goes out as it was and is recorded `NOT_SCANNED_DELIVERED`. A prompt
+Withholding keeps the result's JSON shape: object keys, numbers, booleans
+and nulls stay, and so does the value of a `type`, `mimeType` or `mode`
+field when it is a type token of at most 20 bytes: a lowercase word
+(letters, `_` and `-`, no digits, such as `text` or `files_with_matches`)
+or a lowercase MIME type (such as `text/plain`). Every other string is
+replaced, those fields included when they hold anything else. A value in
+one of those fields that has the token shape is kept whatever it names, a
+short relative path such as `docs/readme` included; it is counted. A string
+holding an embedded JSON document is replaced as one string. Numbers,
+non-empty object keys and type tokens kept beside replaced strings reached
+the model unscanned: the record is then `NOT_SCANNED_PARTLY_WITHHELD`, with
+a count of each. `NOT_SCANNED_WITHHELD` means nothing was kept: the result
+held only strings, or nothing would have been replaced while something
+would have been kept, and the whole result became the notice as one JSON
+string. A result with no text in it is not scanned and records nothing.
+A prompt
 the engine cannot scan is refused (exit 2). The record-only events
 (`PostToolBatch`, `InstructionsLoaded`) send text up to
 `--full-scan-max-bytes` (16 KiB); a larger one, and any they cannot scan,
@@ -228,7 +243,7 @@ decision of #3952).
 | Limit | Default | Applies to | When it runs out |
 | --- | --- | --- | --- |
 | `--engine-wait` | 3 s | `PreToolUse`, once, waiting for an engine that is still starting | the call is denied |
-| `--scan-timeout` | 2 s | each engine scan: one per `PostToolUse`, `UserPromptSubmit` and `InstructionsLoaded` | a tool result is withheld and recorded `NOT_SCANNED_WITHHELD`; a prompt exits 2, which blocks it; an instruction file is recorded `NOT_SCANNED_DELIVERED` |
+| `--scan-timeout` | 2 s | each engine scan: one per `PostToolUse`, `UserPromptSubmit` and `InstructionsLoaded` | a tool result is withheld and recorded `NOT_SCANNED_WITHHELD` or `NOT_SCANNED_PARTLY_WITHHELD`; a prompt exits 2, which blocks it; an instruction file is recorded `NOT_SCANNED_DELIVERED` |
 | `--batch-budget` | 10 s | all the engine scans of one `PostToolBatch`, which makes one per tool call | the remaining calls are not scanned and each gets a `NOT_SCANNED_DELIVERED` record; none is skipped silently |
 
 Keep the hook `timeout` above the largest of these with room to spare: 15 s
@@ -525,21 +540,30 @@ unit:
 **Upgrading from the built-in engine** (#3767 up to #3952). Those daemons
 installed `containarium-guardrail-reference-engine.service`, running the
 in-tree reference rules engine, which was removed. Its command (`guardrail
-engine serve` without `--mock`) now refuses to start. Owner-decided default,
-per #3951, **fail closed**: at a box's next install (the periodic check sees
-the drop-in from the earlier configuration and updates it) the daemon
+engine serve` without `--mock`) now refuses to start. Default, per #3951
+and pending owner confirmation, **fail closed**: at a box's next check (the
+periodic check sees the drop-in from the earlier configuration and updates
+it) the daemon
 
 1. writes the drop-in again, now naming no engine (unless you named one),
    so the box keeps its hooks and they deny every tool call;
-2. only then stops, disables and deletes the retired unit. A failure here
-   is logged and does not fail the install: the unit cannot start, and the
-   next install tries again;
+2. after the check that follows, stops, disables and deletes the retired
+   unit. Only that removal runs, never a reinstall. A failure is logged
+   once per box (again only if the error changes); the unit cannot start,
+   and the removal is tried again after one check interval, then after
+   twice as long each time, up to an hour. Success clears the wait. A box
+   whose check reports a change the daemon did not make (`TAMPERED` with
+   no repair) is left alone, retired unit included;
 3. records the install without a unit hash, and reports the box
    `NOT_COVERED_ENGINE_NOT_CONFIGURED`, never `COVERED`. Nothing in that
    state is the daemon's to repair, so the periodic check does not
    reinstall on every tick.
 
-Agent work in those boxes is blocked until an engine is configured. The
+Agent work in those boxes is blocked until an engine is configured, or
+until the hook is switched off for the box with `containarium guardrail
+dropin disable <box>`. `guardrail dropin enable` with no engine configured
+does the same on purpose (an owner decision of #3952, rather than refusing
+to enable): it installs the hooks, which deny, and prints a warning. The
 `guardrail` group, the `containarium-guardrail` user and the box and run
 users' membership are left: the group may be shared with your engine, and
 membership grants nothing but an engine's socket. The retired unit's name
@@ -554,7 +578,9 @@ the unit's state.
 the hook binary or the engine is broken, every tool call in the box is
 blocked, switch or no switch. Removing the drop-in is what ends that, so the
 file exists only while the switch is on, and `disable` removes it whatever
-state the binary is in. On a stopped box the removal is recorded and done
+state the binary is in. A retired built-in engine unit that cannot be
+removed does not fail `disable`: it is logged, the binary directory is
+removed and the switch is cleared. On a stopped box the removal is recorded and done
 when the box next runs.
 
 **The coverage check** runs every 5 minutes
