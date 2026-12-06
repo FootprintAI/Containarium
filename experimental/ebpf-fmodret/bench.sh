@@ -16,9 +16,9 @@
 #
 # Env: ROUNDS (5)  N_OPEN (1000000)  N_EXEC (1500)
 #      FMODRET_OBJ FMODRET_LOADER FMODRET_BENCH  prebuilt artifacts (else built here)
-set -u
 # SC2015: deliberate. SC2317: inside/outside are called through "$where".
 # shellcheck disable=SC2015,SC2317
+set -u
 cd "$(dirname "$0")" || exit 2
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
 if systemd-detect-virt --container -q 2>/dev/null; then
