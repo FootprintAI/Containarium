@@ -121,3 +121,30 @@ func TestEnforcerNotRunningAfterFailedStart(t *testing.T) {
 		t.Fatal("no enforcer must not read as running")
 	}
 }
+
+// The file policy joins the watcher gauge, the lost counter and carries its own
+// kernel counters (#4014).
+func TestSentryMetricsFilePolicy(t *testing.T) {
+	got := collectSentry(t, &pb.GetSentryStatusResponse{
+		State:      pb.SentryState_SENTRY_STATE_OK,
+		FilePolicy: "ok",
+		FilePolicyCounters: &pb.FilePolicyCounters{
+			Decisions: 9, Emitted: 8, Suppressed: 1, RingFull: 3, Allowed: 4,
+		},
+	}, true)
+	assertSentry(t, got, map[string]int64{
+		"threat_sentry.watcher_available{watcher=file_policy}":   1,
+		"threat_sentry.watcher_events_lost{watcher=file_policy}": 3,
+		"threat_sentry.file_policy_events{kind=decisions}":       9,
+		"threat_sentry.file_policy_events{kind=emitted}":         8,
+		"threat_sentry.file_policy_events{kind=suppressed}":      1,
+		"threat_sentry.file_policy_events{kind=allowed}":         4,
+	})
+	down := collectSentry(t, &pb.GetSentryStatusResponse{State: pb.SentryState_SENTRY_STATE_OK, FilePolicy: "unavailable (no BTF)"}, true)
+	assertSentry(t, down, map[string]int64{"threat_sentry.watcher_available{watcher=file_policy}": 0})
+	for k := range down {
+		if strings.Contains(k, "file_policy_events") {
+			t.Errorf("counters reported while unavailable: %s", k)
+		}
+	}
+}

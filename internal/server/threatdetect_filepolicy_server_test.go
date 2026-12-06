@@ -2,13 +2,18 @@ package server
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/netbpf"
 	"github.com/footprintai/containarium/internal/threatdetect"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -159,4 +164,129 @@ func TestFilePolicy_TooLargeCarriesTypedKeyMapFullDetail(t *testing.T) {
 	if !found {
 		t.Fatalf("no FilePolicyErrorDetail(KEY_MAP_FULL) in %v", err)
 	}
+}
+
+// recordingStream collects what a handler sends.
+type recordingStream struct {
+	grpc.ServerStream
+	ctx  context.Context
+	mu   sync.Mutex
+	sent []*pb.FilePolicyEvent
+}
+
+func (s *recordingStream) Context() context.Context { return s.ctx }
+func (s *recordingStream) Send(r *pb.StreamFilePolicyEventsResponse) error {
+	s.mu.Lock()
+	s.sent = append(s.sent, r.GetEvent())
+	s.mu.Unlock()
+	return nil
+}
+func (s *recordingStream) count() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.sent) }
+
+func newStreamServer(t *testing.T) (*ThreatDetectionServer, *FilePolicyEvents) {
+	t.Helper()
+	hub, _, _ := newTestHub(t)
+	hub.SetStatus("ok")
+	s := NewThreatDetectionServer(nil, false, false, "")
+	s.SetFilePolicyEvents(hub)
+	return s, hub
+}
+
+func TestStreamFilePolicyEventsReplaysAndEnds(t *testing.T) {
+	s, hub := newStreamServer(t)
+	hub.OnDecision(dec(100, true, netbpf.FileHookOpen))
+	hub.OnDecision(dec(200, false, netbpf.FileHookExec))
+	st := &recordingStream{ctx: adminReadCtx()}
+	req := &pb.StreamFilePolicyEventsRequest{Since: timestamppb.New(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))}
+	if err := s.StreamFilePolicyEvents(req, st); err != nil {
+		t.Fatal(err)
+	}
+	if st.count() != 2 {
+		t.Fatalf("sent %d, want 2", st.count())
+	}
+	e := st.sent[0]
+	if e.GetContainer() != "alice-container" || e.GetDecision() != pb.FilePolicyDecision_FILE_POLICY_DECISION_DENIED ||
+		e.GetOp() != pb.FilePolicyOp_FILE_POLICY_OP_OPEN || e.GetPolicyPath() != "/home/u/.ssh/id_ed25519" || e.GetPid() != 4242 || e.GetComm() != "cat" {
+		t.Errorf("event = %v", e)
+	}
+	// One container only.
+	st2 := &recordingStream{ctx: adminReadCtx()}
+	req.Container = "bob-container"
+	if err := s.StreamFilePolicyEvents(req, st2); err != nil || st2.count() != 1 || st2.sent[0].GetContainer() != "bob-container" {
+		t.Fatalf("filtered: %v %d", err, st2.count())
+	}
+}
+
+func TestStreamFilePolicyEventsFollowDeliversLiveUntilCancelled(t *testing.T) {
+	s, hub := newStreamServer(t)
+	ctx, cancel := context.WithCancel(adminReadCtx())
+	st := &recordingStream{ctx: ctx}
+	done := make(chan error, 1)
+	go func() { done <- s.StreamFilePolicyEvents(&pb.StreamFilePolicyEventsRequest{Follow: true}, st) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for st.count() < 1 && time.Now().Before(deadline) {
+		hub.OnDecision(dec(100, true, netbpf.FileHookOpen)) // the stream subscribes asynchronously
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st.count() < 1 {
+		t.Fatal("no live event delivered")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("cancel ended with %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stream did not end on cancel")
+	}
+}
+
+func TestStreamFilePolicyEventsUnavailableWhenTheSourceIsNotOK(t *testing.T) {
+	s, hub := newStreamServer(t)
+	hub.SetStatus("unavailable (decision consumer exited)")
+	err := s.StreamFilePolicyEvents(&pb.StreamFilePolicyEventsRequest{}, &recordingStream{ctx: adminReadCtx()})
+	if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "decision consumer exited") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A stream that falls behind is ended with RESOURCE_EXHAUSTED, like file-events.
+func TestStreamFilePolicyEventsSlowConsumerGetsResourceExhausted(t *testing.T) {
+	s, hub := newStreamServer(t)
+	block := make(chan struct{})
+	st := &blockingStream{ctx: adminReadCtx(), block: block}
+	done := make(chan error, 1)
+	go func() { done <- s.StreamFilePolicyEvents(&pb.StreamFilePolicyEventsRequest{Follow: true}, st) }()
+	// The handler is stuck inside Send, so its channel fills and the hub drops it.
+	deadline := time.Now().Add(3 * time.Second)
+	for hub.SubscribersDropped() == 0 && time.Now().Before(deadline) {
+		hub.OnDecision(dec(100, true, netbpf.FileHookOpen))
+		time.Sleep(time.Millisecond)
+	}
+	if hub.SubscribersDropped() == 0 {
+		close(block)
+		t.Fatal("a stalled stream was never dropped")
+	}
+	close(block)
+	select {
+	case err := <-done:
+		if status.Code(err) != codes.ResourceExhausted {
+			t.Fatalf("err = %v, want ResourceExhausted", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the handler did not return after being dropped")
+	}
+}
+
+type blockingStream struct {
+	grpc.ServerStream
+	ctx   context.Context
+	block chan struct{}
+}
+
+func (s *blockingStream) Context() context.Context { return s.ctx }
+func (s *blockingStream) Send(*pb.StreamFilePolicyEventsResponse) error {
+	<-s.block
+	return nil
 }

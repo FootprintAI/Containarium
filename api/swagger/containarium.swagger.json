@@ -11816,10 +11816,11 @@
         "AGENT_COMMAND_CLASS_NOT_ALLOWED",
         "AGENT_COMMAND_CLASS_UNLISTED_ALLOWED",
         "AGENT_COMMAND_CLASS_ORG_DENIED",
-        "AGENT_COMMAND_CLASS_GUARDED"
+        "AGENT_COMMAND_CLASS_GUARDED",
+        "AGENT_COMMAND_CLASS_EXACT_ALLOWED"
       ],
       "default": "AGENT_COMMAND_CLASS_UNSPECIFIED",
-      "description": "AgentCommandClass is how the pre hook classified a command.\n\n - AGENT_COMMAND_CLASS_LEVEL: Within the run's tool-access level; the engine's own rules decide it.\n - AGENT_COMMAND_CLASS_ALLOWLISTED: Outside the level, but matched an allowlist entry, so it was allowed.\n - AGENT_COMMAND_CLASS_HARD_DENIED: A hard deny matched (network client, git push, git remote, a git\ntransport option); refused whatever the level or allowlist says.\n - AGENT_COMMAND_CLASS_NOT_ALLOWED: Neither the level nor the allowlist matched; refused.\n - AGENT_COMMAND_CLASS_UNLISTED_ALLOWED: Allowed because the run's unlisted_action is ALLOW_RECORDED and nothing\nelse decided it. A consumer that does not know this class must record it\nas unknown, never read it as LEVEL.\n - AGENT_COMMAND_CLASS_ORG_DENIED: A caller deny entry (AgentCommandPolicy.deny) matched; refused.\n - AGENT_COMMAND_CLASS_GUARDED: An effect guard refused it (see AgentCommandGuard); the event's guard\nfield says which."
+      "description": "AgentCommandClass is how the pre hook classified a command.\n\n - AGENT_COMMAND_CLASS_LEVEL: Within the run's tool-access level; the engine's own rules decide it.\n - AGENT_COMMAND_CLASS_ALLOWLISTED: Outside the level, but matched an allowlist entry, so it was allowed.\n - AGENT_COMMAND_CLASS_HARD_DENIED: A hard deny matched (network client, git push, git remote, a git\ntransport option); refused whatever the level or allowlist says.\n - AGENT_COMMAND_CLASS_NOT_ALLOWED: Neither the level nor the allowlist matched; refused.\n - AGENT_COMMAND_CLASS_UNLISTED_ALLOWED: Allowed because the run's unlisted_action is ALLOW_RECORDED and nothing\nelse decided it. A consumer that does not know this class must record it\nas unknown, never read it as LEVEL.\n - AGENT_COMMAND_CLASS_ORG_DENIED: A caller deny entry (AgentCommandPolicy.deny) matched; refused.\n - AGENT_COMMAND_CLASS_GUARDED: An effect guard refused it (see AgentCommandGuard); the event's guard\nfield says which.\n - AGENT_COMMAND_CLASS_EXACT_ALLOWED: Allowed because its argv equals an exact allowance entry\n(AgentCommandPolicy.exact_allow, #3708). A consumer that does not know this\nclass must record it as unknown, never read it as ALLOWLISTED."
     },
     "AgentCommandCloseReason": {
       "type": "string",
@@ -11981,6 +11982,14 @@
             "type": "string"
           },
           "description": "Deny entries: same element grammar as allow (whitespace-separated elements;\nthe first is the executable name, matched exactly; every other is a pattern\nwhere `*` matches any run of characters inside ONE element), but matching\nby PREFIX: a command is refused when its leading elements match an entry,\nwhatever follows. Checked in every segment of a compound line and in\nquoted shell commands nested as deep as the hard-deny scan reads. Deny\nbeats allow; hard denies and the effect guards come first. Wrappers such\nas env, nice, timeout or xargs are not recognised, as for allow. At most\n256 entries of at most 512 bytes each. Honoured by a daemon that\nadvertises the capability box_run_command_deny; a caller must not send\ndeny entries to a daemon that does not (it would ignore them)."
+        },
+        "exactAllow": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/AgentExactArgv"
+          },
+          "description": "Exact-argv allowances for a one-off approved command (#3708). Each entry is\nan argv array whose elements are LITERAL strings: no glob, no whitespace\nsplitting, so an element may hold spaces, `*` or be any text the approved\ncommand carried (`python -c \"print(1)\"`, `git commit -m \"fix bug\"`). A\ncommand is allowed when the shell would run exactly that argv: one plain\ncommand, no operator, redirection, expansion or leading assignment, with the\nsame number of elements and every element equal. Single-use: it is only\nhonoured in a command-mode run (StartBoxRunRequest.command), which has one\ncommand, so an entry cannot be spent twice; with an engine run it is\nINVALID_ARGUMENT. Checked AFTER the hard denies, the effect guards and the\ndeny entries: any of those still refuses a command an entry matches. The\nallowed command's events carry class EXACT_ALLOWED. At most 64 entries, each\nof 1 to 256 elements (the first, the executable, not empty), at most 4096\nbytes per element and 65536 bytes in all, no NUL byte. Honoured by a daemon\nthat advertises the capability box_run_exact_allow; a caller must not send\nexact_allow to a daemon that does not (it would ignore it)."
         }
       },
       "description": "AgentCommandPolicy is the caller-supplied (org) policy for one run."
@@ -12051,6 +12060,18 @@
         }
       },
       "description": "AgentEngineStatus is one engine's readiness row, as ListAgentEngines\nreports it. One row per AgentEngine value (#2223)."
+    },
+    "AgentExactArgv": {
+      "type": "object",
+      "properties": {
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "AgentExactArgv is one exact command: its argv, element for element."
     },
     "AgentRunApproval": {
       "type": "object",
@@ -13265,7 +13286,7 @@
         "BOX_TOOL_ACCESS_SHELL"
       ],
       "default": "BOX_TOOL_ACCESS_UNSPECIFIED",
-      "description": "BoxToolAccess is what a platform-started (unattended, headless) agent run on\na box may do without a person present (#2944). It governs only those runs;\nthe owner's own login and `containarium code run` over SSH are unaffected.\nBacked by the user.containarium.tool_access Incus config key\n(ToolAccessKey in pkg/core/incus). Only a recorded level changes behaviour:\nUNSPECIFIED (key absent) keeps today's run path.\n\n - BOX_TOOL_ACCESS_UNSPECIFIED: No level recorded (the key is absent). Platform-started runs behave exactly\nas before this setting existed. Setting it clears a recorded level.\n - BOX_TOOL_ACCESS_NONE: Nothing that needs approval.\n - BOX_TOOL_ACCESS_BUILD_TOOLS: The platform-managed build and test toolchains.\n - BOX_TOOL_ACCESS_FULL_SUDO: Passwordless sudo for the unprivileged run user. An explicit, per-box\nchoice; software installed this way is the owner's to maintain.\n - BOX_TOOL_ACCESS_SHELL: General shell commands (#3801): everything BUILD_TOOLS allows, plus any\nother shell command, with no sudo. In what it permits it sits between\nBUILD_TOOLS and FULL_SUDO. The hard denies (network clients, git push and\nremote, git transport options), the effect guards (privilege change,\ncredential paths, writes outside the work directory) and the audit are\nunchanged. An explicit, per-box opt-in; BUILD_TOOLS stays the default."
+      "description": "BoxToolAccess is what a platform-started (unattended, headless) agent run on\na box may do without a person present (#2944). It governs only those runs;\nthe owner's own login and `containarium code run` over SSH are unaffected.\nBacked by the user.containarium.tool_access Incus config key\n(ToolAccessKey in pkg/core/incus). Only a recorded level changes behaviour:\nUNSPECIFIED (key absent) keeps today's run path.\n\n - BOX_TOOL_ACCESS_UNSPECIFIED: No level recorded (the key is absent). Platform-started runs behave exactly\nas before this setting existed. Setting it clears a recorded level.\n - BOX_TOOL_ACCESS_NONE: Nothing that needs approval.\n - BOX_TOOL_ACCESS_BUILD_TOOLS: The platform-managed build and test toolchains, and the Python test runner\n(`pytest` or `python3 -m pytest`; python3 itself is not opened up).\n - BOX_TOOL_ACCESS_FULL_SUDO: Passwordless sudo for the unprivileged run user. An explicit, per-box\nchoice; software installed this way is the owner's to maintain.\n - BOX_TOOL_ACCESS_SHELL: General shell commands (#3801): everything BUILD_TOOLS allows, plus any\nother shell command, with no sudo. In what it permits it sits between\nBUILD_TOOLS and FULL_SUDO. The hard denies (network clients, git push and\nremote, git transport options), the effect guards (privilege change,\ncredential paths, writes outside the work directory) and the audit are\nunchanged. An explicit, per-box opt-in; BUILD_TOOLS stays the default."
     },
     "BuildpackOptions": {
       "type": "object",
@@ -16025,6 +16046,14 @@
             "$ref": "#/definitions/FileOpenEvidence"
           },
           "description": "Sensitive-file opens that triggered the finding (#3914); same message the\nlive StreamFileOpenEvents stream carries."
+        },
+        "filePolicyMatches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/FilePolicyMatchEvidence"
+          },
+          "description": "File-policy matches that triggered the finding (#4014)."
         }
       },
       "description": "Evidence bundles the flow, deny, configuration, listener, CPU and exec\nrecords that triggered a finding. Capped by the store to the most recent\nentries — see FindingStore."
@@ -16260,6 +16289,37 @@
       },
       "description": "FilePolicy is a box's file policy (#4002). Stored per backend (the\ndefault) and optionally per container (an override written by\nSetFilePolicy with `container` set), like ProcessPolicy: effective policy\nis override -\u003e backend default -\u003e built-in {LOG_ONLY, no entries}."
     },
+    "FilePolicyCounters": {
+      "type": "object",
+      "properties": {
+        "decisions": {
+          "type": "string",
+          "format": "int64",
+          "description": "Verdicts reached (an operation matched a listed file and was not excepted)."
+        },
+        "emitted": {
+          "type": "string",
+          "format": "int64",
+          "description": "Decision records written to the ring."
+        },
+        "suppressed": {
+          "type": "string",
+          "format": "int64",
+          "description": "Decision records skipped by the per-file 100 ms rate limit. The verdict\nitself is never rate limited."
+        },
+        "ringFull": {
+          "type": "string",
+          "format": "int64",
+          "description": "Decision records dropped because the ring was full."
+        },
+        "allowed": {
+          "type": "string",
+          "format": "int64",
+          "description": "Matches excepted by an allowed executable."
+        }
+      },
+      "description": "FilePolicyCounters are the fmod_ret object's counters, summed over CPUs."
+    },
     "FilePolicyDecision": {
       "type": "string",
       "enum": [
@@ -16325,6 +16385,30 @@
         }
       },
       "description": "FilePolicyEvent is one matched operation. The kernel emits at most one\nper (cgroup, inode, hook) per 100 ms; the verdict itself is never rate\nlimited."
+    },
+    "FilePolicyMatchEvidence": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/definitions/FilePolicyOp"
+        },
+        "decision": {
+          "$ref": "#/definitions/FilePolicyDecision"
+        },
+        "policyPath": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Process id in the HOST pid namespace."
+        },
+        "comm": {
+          "type": "string",
+          "description": "Task comm of the caller (16 bytes max). Informational only."
+        }
+      },
+      "description": "FilePolicyMatchEvidence is one operation that matched a box's file policy\n(#4014): the entry's own path (what the operator listed, never a path the\ntenant supplied), what was done, and whether it was refused or only recorded."
     },
     "FilePolicyMode": {
       "type": "string",
@@ -17618,6 +17702,14 @@
           "type": "string",
           "format": "int64",
           "description": "Sensitive-open events the kernel could not hand over because the ring\nbuffer was full, cumulative since the object loaded."
+        },
+        "filePolicy": {
+          "type": "string",
+          "description": "Host-side file policy (#4014, design #4002): \"ok\" while the fmod_ret\nprograms are attached and their decisions are flowing, or \"unavailable\n(\u003creason\u003e)\" when they could not be loaded or attached, or the decision\nconsumer died. Nothing is refused while unavailable; the flow rules and\nthe exec and file-open telemetry keep running either way."
+        },
+        "filePolicyCounters": {
+          "$ref": "#/definitions/FilePolicyCounters",
+          "description": "The kernel's cumulative counters for the file policy since the object\nloaded; unset while it is unavailable."
         }
       }
     },
@@ -24980,10 +25072,11 @@
         "THREAT_RULE_ID_OUTBOUND_FANOUT",
         "THREAT_RULE_ID_ABUSE_TOOL",
         "THREAT_RULE_ID_SENSITIVE_FILE_OPEN",
-        "THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND"
+        "THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND",
+        "THREAT_RULE_ID_FILE_POLICY_MATCH"
       ],
       "default": "THREAT_RULE_ID_UNSPECIFIED",
-      "description": "ThreatRuleId identifies which detection rule raised a finding.\n\n - THREAT_RULE_ID_BAD_DESTINATION: Flow to a known-bad destination (e.g. a mining pool).\n - THREAT_RULE_ID_CROSS_TENANT_FLOW: Flow whose source and destination belong to different tenants.\n - THREAT_RULE_ID_DENY_BURST: Burst of policy denies for one tenant within a time window.\n - THREAT_RULE_ID_BOX_SSHD_PASSWORD_AUTH: A box's effective sshd configuration permitted password login, or the\nplatform-managed key-only drop-in had been removed or altered (#2424).\nRaised by the box sshd posture reconciler after it re-asserts the\ndrop-in; the evidence names the offending directive and file.\n - THREAT_RULE_ID_BOX_ROGUE_SSH_LISTENER: A box is listening with an SSH server that is not the distro sshd\nservice on a port its sshd_config declares (#2439): a second sshd, a\ndropbear, or the stock sshd started with its own config. Raised by the\nsame posture pass as rule 4; record-only, the platform never kills a\ntenant's process. The evidence names the port, pid and binary.\n - THREAT_RULE_ID_SENTRY_UNAVAILABLE: An armed backend (CONTAINARIUM_THREAT_SENTRY set) whose sentry is not\nrunning cleanly: UNAVAILABLE, DEGRADED, or any rule unhealthy (#2634).\nRaised by the daemon's sentry-health loop, not by a rule — a rule cannot\nrun when the engine cannot. Subject is the GetSentryStatus reason string;\nresolved automatically once the sentry reports OK. Tenant and container\nare empty: this is a backend-level finding.\n - THREAT_RULE_ID_MINING_BEHAVIOR: A box held sustained CPU while keeping a long-lived flow to a stratum\nport or a listed bad destination (#2635): the shape of a cryptominer.\nSubject is the destination ip:port; evidence is one CPUEvidence plus\nthe qualifying flow. Thresholds: MiningBehaviorThresholds.\n - THREAT_RULE_ID_MINER_SIGNATURE: A process exec in a box matched a known-miner signature (#2638): the\nbinary name, a command-line marker, or the executable's SHA-256 (see\nMinerSignature). HIGH. Subject is \"\u003ckind\u003e:\u003cpattern\u003e\" of the entry that\nhit; evidence is the ExecEvidence of the exec, with `matched` set. With\nProcessPolicy.kill_process the responder also SIGKILLs the process.\n - THREAT_RULE_ID_PROCESS_ACTION_EXPIRED: A process action (throttle or freeze, #2636) reached its TTL with no\noperator decision and was released automatically. MEDIUM, so an\nunattended containment never silently becomes permanent. Subject is the\ncontainer name; the response on the original HIGH finding is EXPIRED.\n - THREAT_RULE_ID_OUTBOUND_FANOUT: A box opened connections to many distinct external addresses inside a\nshort window: either on open-proxy ports (3128, 1080, 8118, 8888, ...),\nthe shape of a DDoS / scraping tool rotating through a public proxy\nlist, or to a very wide spread of addresses on any non-web port, the\nshape of a scanner. MEDIUM and record-only by default; HIGH, and so\neligible for the process responder, only when the operator opts in\n(CONTAINARIUM_THREAT_FANOUT_RESPOND) and the finding names its box. Subject\nis \"proxy-fanout\" or \"wide-fanout\", suffixed \":\u003cbox\u003e\" when the box is known;\nevidence is a capped sample of the qualifying flows.\nThresholds: OutboundFanoutThresholds in internal/threatdetect.\n - THREAT_RULE_ID_ABUSE_TOOL: A process exec in a box matched the abuse-tool baseline (#3709): a\nreverse-tunnel client (a persistent way in for someone outside the box) or\na known DDoS / stress tool. MEDIUM and record-only: unlike the miner\nsignature rule it is never acted on, because a tunnel client in particular\nhas legitimate uses. Subject is \"container:\u003cbox\u003e:\u003ckind\u003e:\u003cpattern\u003e\" of the\nentry that hit; evidence is the ExecEvidence of the exec, with `matched` set.\n - THREAT_RULE_ID_SENSITIVE_FILE_OPEN: A process in a box opened a well-known credential or key file (an SSH\nprivate key or authorized_keys, cloud or registry or cluster credentials,\na GPG secret keyring, /etc/shadow) and its name is not on the built-in\nallowlist of tools that normally do (#3914, from the file-open telemetry\nof #3906). MEDIUM and record-only: matched by the opener's task name, which\na process can set for itself, and by file NAME, so a hardlink, a rename or\nan already-open descriptor evades it. It is a prompt to look, not a\nverdict. Subject is \"container:\u003cbox\u003e:\u003cparent\u003e/\u003cname\u003e:\u003ccomm\u003e\"; a repeat of\nthe same open by the same program within a few minutes is not reported\nagain. Evidence is the FileOpenEvidence of the open.\n - THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND: The TARGETED side of a cross-tenant connection that got through (#3909):\ntenant A reached tenant B, so B gets this MEDIUM, record-only finding while\nA, the initiator, keeps the CRITICAL THREAT_RULE_ID_CROSS_TENANT_FLOW one.\nTenantId is the targeted tenant and Subject is the initiating (peer) tenant,\nlike the initiator's finding; the evidence flow is oriented as the\nconnection ran (source = the initiator's address and port) with the volume\nthe initiator sent. Who initiated is read from which veth saw the first\npacket earlier; when the other side's record is not in the same poll the\nrecord counts as an initiator."
+      "description": "ThreatRuleId identifies which detection rule raised a finding.\n\n - THREAT_RULE_ID_BAD_DESTINATION: Flow to a known-bad destination (e.g. a mining pool).\n - THREAT_RULE_ID_CROSS_TENANT_FLOW: Flow whose source and destination belong to different tenants.\n - THREAT_RULE_ID_DENY_BURST: Burst of policy denies for one tenant within a time window.\n - THREAT_RULE_ID_BOX_SSHD_PASSWORD_AUTH: A box's effective sshd configuration permitted password login, or the\nplatform-managed key-only drop-in had been removed or altered (#2424).\nRaised by the box sshd posture reconciler after it re-asserts the\ndrop-in; the evidence names the offending directive and file.\n - THREAT_RULE_ID_BOX_ROGUE_SSH_LISTENER: A box is listening with an SSH server that is not the distro sshd\nservice on a port its sshd_config declares (#2439): a second sshd, a\ndropbear, or the stock sshd started with its own config. Raised by the\nsame posture pass as rule 4; record-only, the platform never kills a\ntenant's process. The evidence names the port, pid and binary.\n - THREAT_RULE_ID_SENTRY_UNAVAILABLE: An armed backend (CONTAINARIUM_THREAT_SENTRY set) whose sentry is not\nrunning cleanly: UNAVAILABLE, DEGRADED, or any rule unhealthy (#2634).\nRaised by the daemon's sentry-health loop, not by a rule — a rule cannot\nrun when the engine cannot. Subject is the GetSentryStatus reason string;\nresolved automatically once the sentry reports OK. Tenant and container\nare empty: this is a backend-level finding.\n - THREAT_RULE_ID_MINING_BEHAVIOR: A box held sustained CPU while keeping a long-lived flow to a stratum\nport or a listed bad destination (#2635): the shape of a cryptominer.\nSubject is the destination ip:port; evidence is one CPUEvidence plus\nthe qualifying flow. Thresholds: MiningBehaviorThresholds.\n - THREAT_RULE_ID_MINER_SIGNATURE: A process exec in a box matched a known-miner signature (#2638): the\nbinary name, a command-line marker, or the executable's SHA-256 (see\nMinerSignature). HIGH. Subject is \"\u003ckind\u003e:\u003cpattern\u003e\" of the entry that\nhit; evidence is the ExecEvidence of the exec, with `matched` set. With\nProcessPolicy.kill_process the responder also SIGKILLs the process.\n - THREAT_RULE_ID_PROCESS_ACTION_EXPIRED: A process action (throttle or freeze, #2636) reached its TTL with no\noperator decision and was released automatically. MEDIUM, so an\nunattended containment never silently becomes permanent. Subject is the\ncontainer name; the response on the original HIGH finding is EXPIRED.\n - THREAT_RULE_ID_OUTBOUND_FANOUT: A box opened connections to many distinct external addresses inside a\nshort window: either on open-proxy ports (3128, 1080, 8118, 8888, ...),\nthe shape of a DDoS / scraping tool rotating through a public proxy\nlist, or to a very wide spread of addresses on any non-web port, the\nshape of a scanner. MEDIUM and record-only by default; HIGH, and so\neligible for the process responder, only when the operator opts in\n(CONTAINARIUM_THREAT_FANOUT_RESPOND) and the finding names its box. Subject\nis \"proxy-fanout\" or \"wide-fanout\", suffixed \":\u003cbox\u003e\" when the box is known;\nevidence is a capped sample of the qualifying flows.\nThresholds: OutboundFanoutThresholds in internal/threatdetect.\n - THREAT_RULE_ID_ABUSE_TOOL: A process exec in a box matched the abuse-tool baseline (#3709): a\nreverse-tunnel client (a persistent way in for someone outside the box) or\na known DDoS / stress tool. MEDIUM and record-only: unlike the miner\nsignature rule it is never acted on, because a tunnel client in particular\nhas legitimate uses. Subject is \"container:\u003cbox\u003e:\u003ckind\u003e:\u003cpattern\u003e\" of the\nentry that hit; evidence is the ExecEvidence of the exec, with `matched` set.\n - THREAT_RULE_ID_SENSITIVE_FILE_OPEN: A process in a box opened a well-known credential or key file (an SSH\nprivate key or authorized_keys, cloud or registry or cluster credentials,\na GPG secret keyring, /etc/shadow) and its name is not on the built-in\nallowlist of tools that normally do (#3914, from the file-open telemetry\nof #3906). MEDIUM and record-only: matched by the opener's task name, which\na process can set for itself, and by file NAME, so a hardlink, a rename or\nan already-open descriptor evades it. It is a prompt to look, not a\nverdict. Subject is \"container:\u003cbox\u003e:\u003cparent\u003e/\u003cname\u003e:\u003ccomm\u003e\"; a repeat of\nthe same open by the same program within a few minutes is not reported\nagain. Evidence is the FileOpenEvidence of the open.\n - THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND: The TARGETED side of a cross-tenant connection that got through (#3909):\ntenant A reached tenant B, so B gets this MEDIUM, record-only finding while\nA, the initiator, keeps the CRITICAL THREAT_RULE_ID_CROSS_TENANT_FLOW one.\nTenantId is the targeted tenant and Subject is the initiating (peer) tenant,\nlike the initiator's finding; the evidence flow is oriented as the\nconnection ran (source = the initiator's address and port) with the volume\nthe initiator sent. Who initiated is read from which veth saw the first\npacket earlier; when the other side's record is not in the same poll the\nrecord counts as an initiator.\n - THREAT_RULE_ID_FILE_POLICY_MATCH: A process in a box touched a path the box's file policy lists (#4014,\ndesign #4002): an open or an exec the operator named. MEDIUM and\nrecord-only: in LOG_ONLY it is the dry run that shows what ENFORCE would\nrefuse, and a refused match is the policy working, so neither is a verdict.\nSubject is \"container:\u003cbox\u003e:\u003cpolicy path\u003e:\u003cop\u003e:\u003cdecision\u003e\"; a repeat of the\nsame match inside a few minutes is not reported again. Evidence is the\nFilePolicyMatchEvidence of the match."
     },
     "ThreatSeverity": {
       "type": "string",

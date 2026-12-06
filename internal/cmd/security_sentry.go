@@ -49,9 +49,22 @@ type sentryStatusEnvelope struct {
 	// ExecHashesDropped (#2768) is an int64 too.
 	ExecHashesDropped json.Number `json:"execHashesDropped"`
 	// FileOpenTelemetry / FileOpenEventsLost (#3916), like the exec pair.
-	FileOpenTelemetry  string             `json:"fileOpenTelemetry"`
-	FileOpenEventsLost json.Number        `json:"fileOpenEventsLost"`
-	Rules              []sentryRuleStatus `json:"rules"`
+	FileOpenTelemetry  string      `json:"fileOpenTelemetry"`
+	FileOpenEventsLost json.Number `json:"fileOpenEventsLost"`
+	// FilePolicy (#4014): "ok" or "unavailable (<reason>)".
+	FilePolicy         string                    `json:"filePolicy"`
+	FilePolicyCounters *sentryFilePolicyCounters `json:"filePolicyCounters"`
+	Rules              []sentryRuleStatus        `json:"rules"`
+}
+
+// sentryFilePolicyCounters are int64 on the wire, which protojson renders as
+// strings.
+type sentryFilePolicyCounters struct {
+	Decisions  json.Number `json:"decisions"`
+	Emitted    json.Number `json:"emitted"`
+	Suppressed json.Number `json:"suppressed"`
+	RingFull   json.Number `json:"ringFull"`
+	Allowed    json.Number `json:"allowed"`
 }
 
 type sentryRuleStatus struct {
@@ -99,6 +112,14 @@ func printSentryStatus(w interface{ Write([]byte) (int, error) }, out sentryStat
 		fmt.Fprintf(w, "file-open-telemetry: %s\n", out.FileOpenTelemetry)
 		if lost := out.FileOpenEventsLost.String(); lost != "" && lost != "0" {
 			fmt.Fprintf(w, "file-open-events-lost: %s\n", lost)
+		}
+	}
+	if out.FilePolicy != "" {
+		fmt.Fprintf(w, "file-policy: %s\n", out.FilePolicy)
+		if c := out.FilePolicyCounters; c != nil {
+			if full := c.RingFull.String(); full != "" && full != "0" {
+				fmt.Fprintf(w, "file-policy-ring-full: %s\n", full)
+			}
 		}
 	}
 	if dropped := out.ExecHashesDropped.String(); dropped != "" && dropped != "0" {

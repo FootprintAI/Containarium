@@ -93,6 +93,11 @@ type Config struct {
 	// Deny is the caller's deny list (AgentCommandPolicy.deny): a command whose
 	// leading elements match an entry is refused, whatever the allowlist says.
 	Deny []string `json:"deny,omitempty"`
+	// ExactAllow is the run's exact-argv allowances (AgentCommandPolicy.exact_allow,
+	// #3708): each is one argv, every element a literal string. Honoured only
+	// when Command is set (a command-mode run has one command, so an entry is
+	// single-use), and only for exactly that text.
+	ExactAllow [][]string `json:"exact_allow,omitempty"`
 	// Home is the run user's home and Workdir the directory the run starts in:
 	// what the effect guards resolve `~`, `$HOME` and relative paths against. An
 	// empty Home reads as the platform run user's home, an empty Workdir as Home.
@@ -180,6 +185,11 @@ func Decide(cfg Config, command string) Decision {
 			CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE,
 			Reason:      "unresolvable command: " + why, Argv: argv}
 	}
+	// An exact-argv allowance (#3708), after every refusal above: the hard denies,
+	// guards and deny entries still win over an entry that matches.
+	if cfg.exactAllows(command, c) {
+		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_EXACT_ALLOWED, Verdict: VerdictAllow, Argv: argv}
+	}
 	if allow, err := ParseAllowlist(cfg.Allow); err == nil && allow.Match(c) {
 		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_ALLOWLISTED, Verdict: VerdictAllow, Argv: argv}
 	}
@@ -196,6 +206,38 @@ func Decide(cfg Config, command string) Decision {
 	return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_NOT_ALLOWED, Verdict: VerdictDeny,
 		CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED,
 		Reason:      "not within the run's tool-access level and no allowlist entry matches", Argv: argv}
+}
+
+// exactAllows reports whether command is the run's one command and its argv
+// equals an ExactAllow entry element for element. Elements are compared as
+// literal strings: no glob and no splitting. Fail closed: a run with no
+// Command (an engine run, where an entry could be spent more than once), a text
+// other than Command, a line that is not one plain command (operator,
+// redirection, expansion, leading assignment), and an entry with no element or
+// an empty executable never match.
+func (c Config) exactAllows(command string, parsed Command) bool {
+	if len(c.ExactAllow) == 0 || c.Command == "" || command != c.Command {
+		return false
+	}
+	if !parsed.Simple || parsed.Assignments > 0 || len(parsed.Segments) != 1 || len(parsed.Argv) == 0 {
+		return false
+	}
+	for _, entry := range c.ExactAllow {
+		if len(entry) == 0 || entry[0] == "" || len(entry) != len(parsed.Argv) {
+			continue
+		}
+		match := true
+		for i := range entry {
+			if entry[i] != parsed.Argv[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // allowRecorded reports whether the run chose ALLOW_RECORDED. Any other value,

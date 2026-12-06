@@ -334,3 +334,52 @@ func TestFilePolicy_HolderChild(t *testing.T) {
 	fmt.Println("HOLDER_READY")
 	time.Sleep(10 * time.Minute)
 }
+
+// A refused open produces one decision record with the caller, the file and the
+// box, and moves the kernel counters (#4014).
+func TestFilePolicy_DeniedOpenEmitsADecisionAndMovesTheCounters(t *testing.T) {
+	fp := loadFilePolicy(t)
+	cg := newTestCgroup(t, "fpdecision")
+	secret := secretFile(t)
+	dev, ino := fpFileKey(t, secret)
+	rd, err := fp.NewDecisionReader()
+	if err != nil {
+		t.Fatalf("NewDecisionReader: %v", err)
+	}
+	t.Cleanup(func() { _ = rd.Close() })
+	if err := fp.Apply(cg.id, fpTestLevel, FilePolicyState{Mode: fpModeDeny, Deny: []FileDenyEntry{{Dev: dev, Ino: ino, Ops: fpOpOpen}}}); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, cg, "cat", secret)
+
+	// The program submits without waking the reader: poll with a deadline.
+	var got *FileDecision
+	deadline := time.Now().Add(5 * time.Second)
+	for got == nil && time.Now().Before(deadline) {
+		rd.SetDeadline(time.Now().Add(100 * time.Millisecond))
+		rec, err := rd.Read()
+		if err != nil {
+			continue
+		}
+		d, perr := ParseFileDecision(rec.RawSample)
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		if d.CgroupID == cg.id {
+			got = &d
+		}
+	}
+	if got == nil {
+		t.Fatal("no decision record for the refused open")
+	}
+	if !got.Denied || got.Hook != FileHookOpen || got.Ino != ino || got.Dev != dev || got.Comm != "cat" || got.PID == 0 {
+		t.Fatalf("decision = %+v, want a denied open of ino %d by cat", *got, ino)
+	}
+	st, err := fp.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Decisions < 1 || st.Emitted < 1 {
+		t.Fatalf("counters did not move: %+v", st)
+	}
+}

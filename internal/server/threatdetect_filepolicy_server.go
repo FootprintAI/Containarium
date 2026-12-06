@@ -3,11 +3,14 @@ package server
 import (
 	"context"
 	"errors"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/netbpf"
 	"github.com/footprintai/containarium/internal/threatdetect"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -116,9 +119,29 @@ func keyMapFullStatus(err error) error {
 	return st.Err()
 }
 
-// StreamFilePolicyEvents streams matched operations. Same gate as
-// StreamFileOpenEvents.
-func (s *ThreatDetectionServer) StreamFilePolicyEvents(_ *pb.StreamFilePolicyEventsRequest, stream pb.ThreatDetectionService_StreamFilePolicyEventsServer) error {
+// filePolicyEventSource is what the stream needs from FilePolicyEvents (#4014);
+// an interface so the handler is testable with a fake.
+type filePolicyEventSource interface {
+	Status() string
+	Counters() (netbpf.FileStats, bool)
+	Subscribe(container string, since time.Time, buffer int) (replay []FilePolicyRecord, ch <-chan FilePolicyRecord, cancel func())
+}
+
+// SetFilePolicyEvents wires the decision stream. nil (never wired) reads as
+// "not started".
+func (s *ThreatDetectionServer) SetFilePolicyEvents(src filePolicyEventSource) {
+	s.mu.Lock()
+	s.filePolicyEvents = src
+	s.mu.Unlock()
+}
+
+// StreamFilePolicyEvents streams matched operations: a replay of the daemon's
+// in-memory ring from `since`, then, with `follow`, live events until the client
+// goes away. Same gate as StreamFileOpenEvents (security:read + admin: a stream
+// shows every tenant's matched files). UNAVAILABLE when the kernel side is not
+// running; a subscriber that falls behind is ended with RESOURCE_EXHAUSTED
+// rather than ever stalling the ring consumer.
+func (s *ThreatDetectionServer) StreamFilePolicyEvents(req *pb.StreamFilePolicyEventsRequest, stream pb.ThreatDetectionService_StreamFilePolicyEventsServer) error {
 	ctx := stream.Context()
 	if err := auth.RequireScope(ctx, auth.ScopeSecurityRead); err != nil {
 		return err
@@ -126,5 +149,50 @@ func (s *ThreatDetectionServer) StreamFilePolicyEvents(_ *pb.StreamFilePolicyEve
 	if err := auth.RequireRole(ctx, auth.RoleAdmin); err != nil {
 		return err
 	}
-	return status.Errorf(codes.Unavailable, "file policy event source not available (#4005)")
+	s.mu.Lock()
+	src := s.filePolicyEvents
+	s.mu.Unlock()
+	if src == nil {
+		return status.Error(codes.Unavailable, "file policy events unavailable (not started)")
+	}
+	if st := src.Status(); st != "ok" {
+		return status.Errorf(codes.Unavailable, "file policy events %s", st)
+	}
+	var since time.Time
+	if req.GetSince() != nil {
+		since = req.GetSince().AsTime()
+	}
+	replay, ch, cancel := src.Subscribe(req.GetContainer(), since, filePolicySubscriberBuffer)
+	defer cancel()
+	for _, rec := range replay {
+		if err := stream.Send(&pb.StreamFilePolicyEventsResponse{Event: filePolicyEventProto(rec)}); err != nil {
+			return err
+		}
+	}
+	if !req.GetFollow() {
+		return nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case rec, ok := <-ch:
+			if !ok {
+				if st := src.Status(); st != "ok" {
+					return status.Errorf(codes.Unavailable, "file policy events %s", st)
+				}
+				return status.Error(codes.ResourceExhausted, "file-policy subscriber fell behind and was dropped (the ring consumer never waits); reconnect")
+			}
+			if err := stream.Send(&pb.StreamFilePolicyEventsResponse{Event: filePolicyEventProto(rec)}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func filePolicyEventProto(r FilePolicyRecord) *pb.FilePolicyEvent {
+	return &pb.FilePolicyEvent{
+		Container: r.Container, TenantId: r.TenantID, At: timestamppb.New(r.At), Op: r.Op,
+		Decision: r.Decision, PolicyPath: r.PolicyPath, Pid: r.PID, Comm: r.Comm,
+	}
 }

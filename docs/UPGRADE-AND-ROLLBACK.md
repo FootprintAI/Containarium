@@ -189,7 +189,19 @@ ps -eo args | grep '[s]shpiperd'
 The line must contain `--login-grace-time 90s`. When `--ssh-authz-enforce` is
 on, the plugin also logs a `WARN ssh-authz: parent sshpiperd ...` line at
 startup if the flag is missing or shorter than 70 s (the 60 s cap plus a 10 s
-margin). Re-rendering the unit on self-update is not done (#3125).
+margin).
+
+To fix a stale unit in place, without re-rendering it (other flags are kept):
+
+```bash
+sudo containarium sentinel sshpiper-unit-repair --restart
+```
+
+It adds `--login-grace-time 90s` (or raises a value below 70 s) and runs
+`systemctl daemon-reload`. It is idempotent. `--restart` restarts sshpiper so
+the flag takes effect, which drops open SSH sessions; omit it and restart in a
+quiet window. Re-check with the `ps` line above. The repair is a command the
+operator runs; the self-update path does not run it (#3125).
 
 ## Rollback
 

@@ -407,6 +407,10 @@ func (p *PeerPool) LogPlainHTTPOnce(reason error) {
 		return
 	}
 	p.plainHTTPLogOnce.Do(func() {
+		if errors.Is(reason, ErrSentinelNoPeerCA) {
+			log.Printf("[peer-pki] peer HTTPS PKI not enabled: sentinel has no peer CA; peer-to-peer calls use plain HTTP. Visible as peer_transport in system info and containarium.peer.mtls.enabled")
+			return
+		}
 		if reason != nil {
 			log.Printf("[peer-pki] peer mTLS not enabled: peer-to-peer calls use plain HTTP (%v). Visible as peer_transport in system info and containarium.peer.mtls.enabled", reason)
 			return
