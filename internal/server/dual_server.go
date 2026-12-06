@@ -2653,6 +2653,7 @@ skipAppHosting:
 			})
 			modelGW = gw
 			guardrailPolicyServer.SetOnChange(gw.InvalidateInboundPolicy)
+			guardrailPolicyServer.SetEngineSeen(gw.InboundEngineSeen)
 			gatewayServer.SetModelGatewayHandler(gw.Handler())
 			// ModelGatewayService's token verbs only work once the service knows
 			// which gateway to mint against and which host a box reaches it on

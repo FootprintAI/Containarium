@@ -327,6 +327,14 @@ message GetGuardrailStatusResponse {
   // The stored baseline mode (#2738), always reported. It applies only while
   // response_policy is BASELINE; under NONE or ADMIN it is kept but unused.
   GuardrailBaselineSetting baseline = 5;
+  // The engine that last answered a model-response scan on this daemon, as it
+  // named itself (#3951). Empty, with no engine_seen_at, until an engine has
+  // answered since the gateway started: a missing label is never filled in.
+  // The gateway's own baseline scan is not an engine and is never reported
+  // here. The value can be stale; engine_seen_at says how stale.
+  string engine_id = 6;
+  string engine_version = 7;
+  google.protobuf.Timestamp engine_seen_at = 8;
 }
 
 // GuardrailBaselineMode is what the baseline does with a detection (#2738,

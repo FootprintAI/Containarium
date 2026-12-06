@@ -453,6 +453,16 @@ same policy store the model gateway reads:
 | `admin` | `ADMIN` | a policy with at least one inbound BLOCK rule | scanned for, and blocked on, the kinds in `inbound_block_kinds` |
 | `none` | `NONE` | a policy with no inbound BLOCK rule | not scanned |
 
+The response also names the engine that last answered a model-response scan
+(#3951): `engine_id`, `engine_version` and `engine_seen_at`, printed as an
+`Engine:` line. The model gateway keeps the last answer in memory, so the
+fields are empty until an engine has answered since the daemon started, and
+the value can be stale; the time says how stale. An answer that names no
+engine is not recorded, a failed scan is not an answer, and the gateway's own
+baseline scan is not an engine and is never reported. Under `admin` the line
+always appears (`none has answered a scan since the gateway started` when
+empty); under `baseline` and `none` it appears only if an engine was seen.
+
 The response also carries `baseline` (#2738): the stored mode, its revision
 and who set it, printed as a `Baseline mode:` line (`log (default, never
 set)` until an admin sets it). It is reported under every value, and under

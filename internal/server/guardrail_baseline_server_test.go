@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/footprintai/containarium/internal/guardrailpolicy"
+	"github.com/footprintai/containarium/internal/modelgateway"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -188,5 +190,29 @@ func TestGetGuardrailStatus_BaselineModeReadErrorIsAnError(t *testing.T) {
 	resp, err := s.GetGuardrailStatus(gpUserCtx(), &pb.GetGuardrailStatusRequest{})
 	if status.Code(err) != codes.Internal || resp != nil {
 		t.Fatalf("status with an unreadable mode = (%v, %v), want Internal and no status", resp, err)
+	}
+}
+
+// #3951 slice 2: the status names the engine that last answered a response scan, and says nothing when none has,
+// or when no gateway is wired to ask.
+func TestGetGuardrailStatus_NamesTheEngineThatLastAnswered(t *testing.T) {
+	s, _ := newGPServer()
+	st, err := s.GetGuardrailStatus(gpUserCtx(), &pb.GetGuardrailStatusRequest{})
+	if err != nil || st.GetEngineId() != "" || st.GetEngineVersion() != "" || st.GetEngineSeenAt() != nil {
+		t.Fatalf("no gateway wired: (%v, %v), want no engine", st, err)
+	}
+
+	var seen modelgateway.EngineSeen
+	s.SetEngineSeen(func() modelgateway.EngineSeen { return seen })
+	if st, err = s.GetGuardrailStatus(gpUserCtx(), &pb.GetGuardrailStatusRequest{}); err != nil ||
+		st.GetEngineId() != "" || st.GetEngineSeenAt() != nil {
+		t.Fatalf("no engine answered yet: (%v, %v), want no engine and no time", st, err)
+	}
+
+	at := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
+	seen = modelgateway.EngineSeen{ID: "ext", Version: "v2", At: at}
+	st, err = s.GetGuardrailStatus(gpUserCtx(), &pb.GetGuardrailStatusRequest{})
+	if err != nil || st.GetEngineId() != "ext" || st.GetEngineVersion() != "v2" || !st.GetEngineSeenAt().AsTime().Equal(at) {
+		t.Fatalf("after an answer: (%v, %v), want ext v2 at %v", st, err, at)
 	}
 }
