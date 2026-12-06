@@ -126,6 +126,10 @@ type API interface {
 	SetProcessPolicy(req *pb.SetProcessPolicyRequest) (*pb.SetProcessPolicyResponse, error)
 	ReleaseProcessAction(container string) (*pb.ReleaseProcessActionResponse, error)
 
+	// File policy (#4006, design #4002): which paths a box may not open or run.
+	GetFilePolicy(container string) (*pb.GetFilePolicyResponse, error)
+	SetFilePolicy(req *pb.SetFilePolicyRequest) (*pb.SetFilePolicyResponse, error)
+
 	// Miner-signature list (#2638, #2763).
 	ListMinerSignatures() (*pb.ListMinerSignaturesResponse, error)
 	AddMinerSignature(req *pb.AddMinerSignatureRequest) (*pb.AddMinerSignatureResponse, error)
