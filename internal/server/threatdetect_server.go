@@ -53,9 +53,11 @@ type ThreatDetectionServer struct {
 
 	// policies and responder back the process-policy RPCs (#2636); see
 	// threatdetect_policy_server.go. Either may be nil.
-	policies  *threatdetect.ProcessPolicyStore
-	miningCfg *threatdetect.MiningThresholdsConfig
-	responder *ProcessResponder
+	policies *threatdetect.ProcessPolicyStore
+	// filePolicies backs the file-policy RPCs (#4005, design #4002).
+	filePolicies *threatdetect.FilePolicyStore
+	miningCfg    *threatdetect.MiningThresholdsConfig
+	responder    *ProcessResponder
 
 	// minerSigRule backs the miner-signature RPCs (#2638); like badDestRule
 	// it exists whether or not the sentry is armed. See

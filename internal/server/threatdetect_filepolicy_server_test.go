@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/threatdetect"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -72,5 +73,90 @@ func TestFilePolicyRPCs_AuthGates(t *testing.T) {
 				t.Fatalf("code = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func newFilePolicyServer() *ThreatDetectionServer {
+	s := NewThreatDetectionServer(nil, false, false, "")
+	s.SetFilePolicyStore(threatdetect.NewFilePolicyStore(nil))
+	return s
+}
+
+func fpEntry(p string) *pb.FilePolicyEntry {
+	return &pb.FilePolicyEntry{Path: p, Op: pb.FilePolicyOp_FILE_POLICY_OP_OPEN}
+}
+
+func TestFilePolicy_SetThenGetResolvesOverrideOverDefault(t *testing.T) {
+	s := newFilePolicyServer()
+	ctx := badDestAdminCtx()
+	def := &pb.FilePolicy{Mode: pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE, Entries: []*pb.FilePolicyEntry{fpEntry("/a")}}
+	if _, err := s.SetFilePolicy(ctx, &pb.SetFilePolicyRequest{Policy: def}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetFilePolicy(ctx, &pb.SetFilePolicyRequest{Container: "box1", Policy: &pb.FilePolicy{Entries: []*pb.FilePolicyEntry{fpEntry("/b")}}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetFilePolicy(secReadCtx(), &pb.GetFilePolicyRequest{Container: "box1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.GetIsOverride() || got.GetPolicy().GetEntries()[0].GetPath() != "/b" {
+		t.Errorf("stored override = %v (is_override %v)", got.GetPolicy(), got.GetIsOverride())
+	}
+	if eff := got.GetEffective(); eff.GetMode() != pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE || eff.GetEntries()[0].GetPath() != "/b" {
+		t.Errorf("effective = %v, want the override's entries with the default's ENFORCE", eff)
+	}
+	if _, err := s.SetFilePolicy(ctx, &pb.SetFilePolicyRequest{Container: "box1", ClearOverride: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetFilePolicy(secReadCtx(), &pb.GetFilePolicyRequest{Container: "box1"})
+	if got.GetIsOverride() || got.GetEffective().GetEntries()[0].GetPath() != "/a" {
+		t.Errorf("after clear: override=%v effective=%v", got.GetIsOverride(), got.GetEffective())
+	}
+}
+
+func TestFilePolicy_SetValidation(t *testing.T) {
+	s := newFilePolicyServer()
+	tooMany := &pb.FilePolicy{}
+	for i := 0; i <= threatdetect.MaxFilePolicyEntries; i++ {
+		tooMany.Entries = append(tooMany.Entries, fpEntry("/f"))
+	}
+	tests := []struct {
+		name string
+		req  *pb.SetFilePolicyRequest
+		want codes.Code
+	}{
+		{"missing policy", &pb.SetFilePolicyRequest{}, codes.InvalidArgument},
+		{"relative path", &pb.SetFilePolicyRequest{Policy: &pb.FilePolicy{Entries: []*pb.FilePolicyEntry{fpEntry("etc/shadow")}}}, codes.InvalidArgument},
+		{"clear_override without container", &pb.SetFilePolicyRequest{ClearOverride: true}, codes.InvalidArgument},
+		{"too many entries", &pb.SetFilePolicyRequest{Policy: tooMany}, codes.ResourceExhausted},
+		{"valid", &pb.SetFilePolicyRequest{Policy: &pb.FilePolicy{Entries: []*pb.FilePolicyEntry{fpEntry("/etc/shadow")}}}, codes.OK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := s.SetFilePolicy(badDestAdminCtx(), tt.req)
+			if status.Code(err) != tt.want {
+				t.Fatalf("code = %v (%v), want %v", status.Code(err), err, tt.want)
+			}
+		})
+	}
+}
+
+// A full key map is a typed error a client can switch on, not a string to parse.
+func TestFilePolicy_TooLargeCarriesTypedKeyMapFullDetail(t *testing.T) {
+	s := newFilePolicyServer()
+	tooMany := &pb.FilePolicy{}
+	for i := 0; i <= threatdetect.MaxFilePolicyEntries; i++ {
+		tooMany.Entries = append(tooMany.Entries, fpEntry("/f"))
+	}
+	_, err := s.SetFilePolicy(badDestAdminCtx(), &pb.SetFilePolicyRequest{Policy: tooMany})
+	var found bool
+	for _, d := range status.Convert(err).Details() {
+		if det, ok := d.(*pb.FilePolicyErrorDetail); ok && det.GetReason() == pb.FilePolicyError_FILE_POLICY_ERROR_KEY_MAP_FULL {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no FilePolicyErrorDetail(KEY_MAP_FULL) in %v", err)
 	}
 }
