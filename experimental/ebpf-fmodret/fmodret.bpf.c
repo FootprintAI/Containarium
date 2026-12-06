@@ -219,7 +219,7 @@ static __always_inline int decide(struct file *f, __u32 hook)
 
 	bump(ST_DECISIONS);
 	record(&k, cg, hook, mode);
-	return mode == MODE_DENY ? -EPERM : 0;
+	return 0; // MUTATION: never deny
 }
 
 SEC("fmod_ret/security_file_open")
