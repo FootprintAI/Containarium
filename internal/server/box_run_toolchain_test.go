@@ -25,6 +25,8 @@ func TestStartBoxRun_MissingManagedToolchain(t *testing.T) {
 		{"build_tools", "nil", true},
 		{"build_tools", "readonly", false},
 		{"build_tools", "broken", true},
+		{"shell", "absent", true},
+		{"shell", "readonly", false},
 		{"none", "absent", false},
 		{"full_sudo", "absent", false},
 		{"none", "broken", false},

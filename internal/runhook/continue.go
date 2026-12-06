@@ -23,6 +23,13 @@ const (
 	unresolvableContinueHint = "Not allowed here: this command could not be checked. Write it as plain commands. Only this call was refused; the run continues."
 )
 
+// firstRetry reports whether the run gets the one retry after a refused command (#3801): an engine run whose
+// action is END_RUN, unset, or one this build does not know (all read as END_RUN). REFUSE_CONTINUE has its own,
+// larger cap; a command-mode run has no next call; ALLOW_RECORDED keeps ending the run when a rule refuses a command.
+func (c Config) firstRetry() bool {
+	return c.Command == "" && !c.refuseContinue() && !c.allowRecorded()
+}
+
 // refuseContinue reports whether the run chose REFUSE_CONTINUE. Any other value, one this build does not
 // know included, and a command-mode run, is END_RUN.
 func (c Config) refuseContinue() bool {
@@ -32,42 +39,52 @@ func (c Config) refuseContinue() bool {
 // continueFor returns the hint when the refusal d of command may be continued, and false when it ends the run.
 // A hard deny never continues. A command with an allowed engine-tool equivalent continues under every action
 // (#3873). Under REFUSE_CONTINUE every other refusal that is only "not allowed" or "cannot be checked" continues:
-// nothing runs either way, and the sink's cap bounds probing.
-func continueFor(cfg Config, command string, d Decision) (string, bool) {
+// nothing runs either way, and the sink's cap bounds probing. Under END_RUN or an unset action the first such
+// refusal of a run continues once (#3801): retry is then true, and the hook marks the event so the sink can hold
+// the run to that one.
+func continueFor(cfg Config, command string, d Decision) (hint string, retry, ok bool) {
 	switch d.Class {
 	case pb.AgentCommandClass_AGENT_COMMAND_CLASS_ORG_DENIED:
 		// A caller deny entry refuses the call; only REFUSE_CONTINUE lets the run go on (#3902).
 		if cfg.refuseContinue() {
-			return orgDeniedContinueHint, true
+			return orgDeniedContinueHint, false, true
 		}
-		return "", false
+		return "", false, false
 	case pb.AgentCommandClass_AGENT_COMMAND_CLASS_GUARDED:
 		// Of the three guards only the redirect one continues: a privilege change and a credential path end the run.
 		if cfg.refuseContinue() && d.Guard == pb.AgentCommandGuard_AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR {
-			return redirectContinueHint, true
+			return redirectContinueHint, false, true
 		}
-		return "", false
+		return "", false, false
 	case pb.AgentCommandClass_AGENT_COMMAND_CLASS_NOT_ALLOWED:
 	default:
-		return "", false
+		return "", false, false
 	}
 	switch d.CloseReason {
 	case pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED:
 		if hint, ok := continueHint(cfg, command); ok {
-			return hint, true
+			return hint, false, true
 		}
-		if cfg.refuseContinue() {
+		if cfg.refuseContinue() || cfg.firstRetry() {
+			retry = !cfg.refuseContinue()
 			if _, err := ParseCommand(command); err != nil {
-				return unresolvableContinueHint, true
+				return unresolvableContinueHint, retry, true
 			}
-			return unlistedContinueHint, true
+			return unlistedContinueHint, retry, true
 		}
 	case pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE:
-		if cfg.refuseContinue() {
-			return unresolvableContinueHint, true
+		if cfg.refuseContinue() || cfg.firstRetry() {
+			return unresolvableContinueHint, !cfg.refuseContinue(), true
 		}
 	}
-	return "", false
+	return "", false, false
+}
+
+// isFirstRetry reports whether a stored event is a first-retry refusal (#3801): a refused-and-continued call
+// that carries the close reason of the refusal. The equivalent-tool and REFUSE_CONTINUE events carry none.
+func isFirstRetry(e *pb.AgentCommandEvent) bool {
+	return e.GetKind() == pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED &&
+		e.GetCloseReason() != pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_UNSPECIFIED
 }
 
 // MaxContinuedRefusals is how many calls of one run may be refused-and-continued.

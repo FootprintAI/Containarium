@@ -116,6 +116,14 @@ enum BoxToolAccess {
   // Passwordless sudo for the unprivileged run user. An explicit, per-box
   // choice; software installed this way is the owner's to maintain.
   BOX_TOOL_ACCESS_FULL_SUDO = 3;
+
+  // General shell commands (#3801): everything BUILD_TOOLS allows, plus any
+  // other shell command, with no sudo. In what it permits it sits between
+  // BUILD_TOOLS and FULL_SUDO. The hard denies (network clients, git push and
+  // remote, git transport options), the effect guards (privilege change,
+  // credential paths, writes outside the work directory) and the audit are
+  // unchanged. An explicit, per-box opt-in; BUILD_TOOLS stays the default.
+  BOX_TOOL_ACCESS_SHELL = 4;
 }
 
 // ResourceLimits defines resource constraints for a container

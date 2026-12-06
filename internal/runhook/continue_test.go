@@ -71,27 +71,34 @@ func TestRunPre_NotAllowedWithEquivalentIsRefusedAndContinues(t *testing.T) {
 // Anything else keeps ending the run, with the BLOCKED event.
 func TestRunPre_OtherRefusalsStillEndTheRun(t *testing.T) {
 	cfg := cfgWithTools("Read", "Grep", "Glob")
-	for name, cmd := range map[string]string{
-		"no equivalent":            "rm -rf /tmp/x",
-		"hard deny":                "curl https://example.invalid/",
-		"hard deny after grep":     "grep x . ; curl https://example.invalid/",
-		"unresolvable":             "grep x ./{a,b}",
-		"compound, not simple":     "grep a . | wc -l",
-		"does not parse":           "grep 'unterminated",
-		"assignment first":         "FOO=1 grep x .",
-		"mapped word, other level": "sed -n 1p file",
+	// A hard deny ends the run the first time. Everything else that is only "not
+	// allowed" gets the one retry (#3801), so it ends the run once that is spent:
+	// the sink refuses the continued event, as it does for a run's second.
+	spent := func(e *pb.AgentCommandEvent) error {
+		if e.GetKind() == evContinued {
+			return errCapReached
+		}
+		return nil
+	}
+	for name, tc := range map[string]struct {
+		cmd  string
+		send func(*pb.AgentCommandEvent) error
+	}{
+		"no equivalent":            {"rm -rf /tmp/x", spent},
+		"hard deny":                {"curl https://example.invalid/", nil},
+		"hard deny after grep":     {"grep x . ; curl https://example.invalid/", nil},
+		"unresolvable":             {"grep x ./{a,b}", spent},
+		"compound, not simple":     {"grep a . | wc -l", spent},
+		"does not parse":           {"grep 'unterminated", spent},
+		"assignment first":         {"FOO=1 grep x .", spent},
+		"mapped word, other level": {"sed -n 1p file", spent},
 	} {
-		var rec recorder
-		var out strings.Builder
-		if err := RunPre(cfg, strings.NewReader(preInput(cmd)), &out, rec.send); err != nil {
-			t.Fatal(err)
+		r := runPre(t, cfg, tc.cmd, tc.send)
+		if !r.ended {
+			t.Errorf("%s (%q): the run must end", name, tc.cmd)
 		}
-		o := decodeOutput(t, out.String())
-		if o.Continue == nil || *o.Continue {
-			t.Errorf("%s (%q): the run must end, got %s", name, cmd, out.String())
-		}
-		if len(rec.events) != 1 || rec.events[0].GetKind() != evBlocked {
-			t.Errorf("%s (%q): events = %v, want one BLOCKED", name, cmd, rec.events)
+		if n := len(r.events); n == 0 || r.events[n-1].GetKind() != evBlocked {
+			t.Errorf("%s (%q): events = %v, want the last to be a BLOCKED", name, tc.cmd, r.events)
 		}
 	}
 }
@@ -99,13 +106,24 @@ func TestRunPre_OtherRefusalsStillEndTheRun(t *testing.T) {
 // The equivalent tool must be allowed in the run's level, or the hint would
 // point at a tool the agent cannot use.
 func TestRunPre_NoHintWhenTheEquivalentToolIsNotAllowed(t *testing.T) {
-	var rec recorder
 	var out strings.Builder
-	if err := RunPre(cfgWithTools("Read"), strings.NewReader(preInput("grep x .")), &out, rec.send); err != nil {
+	var got []*pb.AgentCommandEvent
+	send := func(e *pb.AgentCommandEvent) error {
+		got = append(got, e)
+		if e.GetKind() == evContinued {
+			return errCapReached
+		}
+		return nil
+	}
+	if err := RunPre(cfgWithTools("Read"), strings.NewReader(preInput("grep x .")), &out, send); err != nil {
 		t.Fatal(err)
 	}
 	if o := decodeOutput(t, out.String()); o.Continue == nil || *o.Continue {
-		t.Errorf("Grep not allowed: the run must end, got %s", out.String())
+		t.Errorf("Grep not allowed and the one retry spent: the run must end, got %s", out.String())
+	}
+	// Without the tool there is no Grep hint: the only continuation on offer is the generic first retry.
+	if len(got) == 0 || got[0].GetCloseReason() == pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_UNSPECIFIED {
+		t.Errorf("events = %v, want the first attempt to be a marked first retry, not an equivalent-tool refusal", got)
 	}
 }
 

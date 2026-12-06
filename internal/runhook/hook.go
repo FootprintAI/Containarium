@@ -110,9 +110,13 @@ func RunPre(cfg Config, in io.Reader, out io.Writer, send Sender) error {
 		// and refuses once the run's limit is spent; any failure to record it
 		// falls through to the run-ending block below, so a full audit is never
 		// traded for a continued run.
-		if hint, ok := continueFor(cfg, hi.ToolInput.Command, d); ok {
+		if hint, retry, ok := continueFor(cfg, hi.ToolInput.Command, d); ok {
 			cont := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class, Guard: d.Guard,
 				Kind: pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED}
+			if retry {
+				// #3801: the one retry of an END_RUN run. The close reason marks it; the sink stores one per run.
+				cont.CloseReason = d.CloseReason
+			}
 			if err := send(cont); err == nil {
 				return writeDenyContinue(out, hint)
 			}

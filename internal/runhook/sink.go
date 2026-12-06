@@ -110,7 +110,7 @@ func Serve(ctx context.Context, ln net.Listener, cfg Config, now func() time.Tim
 		return err
 	}
 
-	continued, err := countContinued(cfg.EventsPath, cfg.RunID)
+	continued, retried, err := countContinued(cfg.EventsPath, cfg.RunID)
 	if err != nil {
 		return err
 	}
@@ -140,6 +140,10 @@ func Serve(ctx context.Context, ln net.Listener, cfg Config, now func() time.Tim
 			if continued >= limit {
 				return errCapReached
 			}
+			// #3801: a run that did not choose REFUSE_CONTINUE gets one first retry; a second ends it.
+			if !cfg.refuseContinue() && isFirstRetry(e) && retried {
+				return errCapReached
+			}
 		}
 		// A BLOCKED tells its consumer how many refusals the run had spent, so
 		// a run that ended at the cap can be told from one a hard deny ended.
@@ -164,6 +168,7 @@ func Serve(ctx context.Context, ln net.Listener, cfg Config, now func() time.Tim
 		switch e.GetKind() {
 		case pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED:
 			continued++
+			retried = retried || isFirstRetry(e)
 		case pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_START:
 			open = append(open, openStart{toolUseID: e.GetToolUseId(), argv: e.GetArgv(), class: e.GetClass()})
 		case pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_END:
@@ -294,28 +299,29 @@ func lastSeq(path string) (uint64, error) {
 
 // countContinued counts the refused-and-continued events already stored for
 // runID, so a restarted sink keeps the run's limit. A missing file counts zero.
-func countContinued(path, runID string) (int, error) {
+// retried is true when one of them is the run's first retry (#3801).
+func countContinued(path, runID string) (n int, retried bool, err error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	n := 0
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		if l == "" {
 			continue
 		}
 		var e pb.AgentCommandEvent
 		if err := protojson.Unmarshal([]byte(l), &e); err != nil {
-			return 0, fmt.Errorf("audit file %s: %w", path, err)
+			return 0, false, fmt.Errorf("audit file %s: %w", path, err)
 		}
 		if e.GetRunId() == runID && e.GetKind() == pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED {
 			n++
+			retried = retried || isFirstRetry(&e)
 		}
 	}
-	return n, nil
+	return n, retried, nil
 }
 
 // markDone creates the done marker, 0600, once the last event is written.

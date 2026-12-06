@@ -123,7 +123,7 @@ func init() {
 	recipeDeployCmd.Flags().StringArrayVar(&recipeDeploySSHKeys, "ssh-key", nil,
 		"Path to an SSH public key file to authorize on the new box at create time (repeatable; optional)")
 	recipeDeployCmd.Flags().StringVar(&recipeDeployToolAccess, "tool-access", "",
-		"Tool-access level to record before post_start (none, build-tools or full-sudo); configures the box's run user, which then owns the recipe's workspace")
+		"Tool-access level to record before post_start (none, build-tools, shell or full-sudo); configures the box's run user, which then owns the recipe's workspace")
 }
 
 func runRecipeDeploy(cmd *cobra.Command, args []string) error {

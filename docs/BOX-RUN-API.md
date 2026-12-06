@@ -244,7 +244,18 @@ run is refused with `FAILED_PRECONDITION` and the violation type
 root-owned copy cannot update itself: a new engine version reaches a run when
 the owner's copy is updated (the next run re-stages it).
 
-A refused command ends the run. Nothing waits for an answer: an approved re-run
+A refused command ends the run, with one exception: the first command of an
+engine run that is only `NOT_ALLOWED` (or `UNRESOLVABLE`) is refused for that one
+call and the run continues, so an agent that reaches for a harmless filter gets
+the refusal text back and can try a plainer command (#3801). The hint is fixed
+text naming the kind of refusal and never an argument. The refusal is recorded
+as a `REFUSED_CONTINUED` event that carries the refusal's close reason, which is
+what marks it as the run's one retry; the sink stores one per run, and the next
+such refusal is a `BLOCKED` that ends the run. This holds for `END_RUN` and an
+unset `unlisted_action`, at every tool-access level; it does not apply to a
+command run (no next call), to `ALLOW_RECORDED`, to hard denies, effect guards or
+`deny` entries, which still end the run at once, or to `REFUSE_CONTINUE`, which
+has its own cap. Nothing waits for an answer: an approved re-run
 is a new run that carries `approval`. A refusal records a `BLOCKED` event with
 an `AgentCommandCloseReason` (`HARD_DENY`, `NOT_ALLOWED`, `UNRESOLVABLE`, or
 `AUDIT_UNAVAILABLE` when the start event cannot be recorded). An engine run is
@@ -266,7 +277,7 @@ so do unresolvable commands unless the caller chose `REFUSE_CONTINUE`.
 A caller can extend that to every command nothing else decides:
 `command_policy.unlisted_action` (capability `box_run_refuse_continue`).
 `END_RUN`, the default and what an unset field means, behaves as described
-above. `REFUSE_CONTINUE` refuses every command that is only `NOT_ALLOWED` or
+above (the first such command is the run's one retry, the next ends it). `REFUSE_CONTINUE` refuses every command that is only `NOT_ALLOWED` or
 `UNRESOLVABLE`, one that does not parse included, for that one call only: the
 run continues, a `REFUSED_CONTINUED` event is recorded, and the hint is fixed
 text that names the kind of refusal and never an argument of the command (the
@@ -295,7 +306,7 @@ before this point still refuses it, and ends the run as under `END_RUN`: hard
 denies, `deny` entries, the effect guards and the level's own deny rules (for
 example `git push`). A line that does not parse or cannot be resolved to the
 program it runs is still refused. The action is `INVALID_ARGUMENT` at run start
-on a box whose tool access is below `build_tools`, where it would widen what a
+on a box whose tool access is below `build_tools` (`shell` and `full_sudo` count as above it), where it would widen what a
 run can execute. There is no per-run cap on such commands: each is recorded. A
 command run applies it to its one command. A client that sees an audit class it
 does not know must record it as unknown, not read it as `LEVEL`. An older daemon
@@ -798,3 +809,19 @@ containarium code sweep-checkouts <box> --dry-run --all --server <daemon>  # als
 The API is `SweepBoxRunCheckouts` (`POST /v1/containers/{username}/code-run-checkouts:sweep`,
 body `{"dry_run": true}`), with the same access as `StopBoxRun` (`ssh:write`, box
 owner or collaborator).
+
+## Tool-access level SHELL (#3801)
+
+`BOX_TOOL_ACCESS_SHELL` (`containarium tool-access set <box> shell`) sits between
+`build_tools` and `full_sudo`. A policed run on such a box may run any shell
+command, so harmless filters (`sed -n`, `find`, `awk`, a pipe into `head`) no
+longer refuse a line. It is an owner opt-in; `build_tools` stays the default and
+nothing changes for a box that is not set to it. It adds no sudo grant.
+
+What does not change: the hard denies (network clients, `git push`, `git remote`,
+git transport options), the effect guards (privilege change, credential paths,
+writes outside the work directory), the `deny` entries and the audit. They are
+decided by the hook before the level, so a shell command is recorded as before.
+The guards read argv and are best effort, as at every level; the level does not
+contain a command that hides its target from the parser. Like `build_tools` it
+needs the managed toolchain mount, and it accepts `ALLOW_RECORDED`.

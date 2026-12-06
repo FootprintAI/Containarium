@@ -82,7 +82,7 @@ func requireUnlistedAllowLevel(req *pb.StartBoxRunRequest, level boxRunPolicy) e
 		return nil
 	}
 	switch level.Access {
-	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS, pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
+	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS, pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL, pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
 		return nil
 	}
 	return status.Error(codes.InvalidArgument,

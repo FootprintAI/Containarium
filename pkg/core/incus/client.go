@@ -817,6 +817,7 @@ func postStartPendingFromConfig(cfg map[string]string) bool {
 const (
 	ToolAccessNone       = "none"
 	ToolAccessBuildTools = "build_tools"
+	ToolAccessShell      = "shell"
 	ToolAccessFullSudo   = "full_sudo"
 )
 
