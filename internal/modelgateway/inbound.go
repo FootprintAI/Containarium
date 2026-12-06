@@ -690,7 +690,7 @@ func (ir *inboundRequest) scan(ctx context.Context, units []*pb.GuardrailTextUni
 	}
 	ctx, cancel := context.WithTimeout(ctx, ir.in.timeout)
 	defer cancel()
-	resp, err := ir.in.engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: ir.mode.kinds})
+	resp, err := ir.in.engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: ir.mode.kinds, TenantId: ir.sub.tenant})
 	if err == nil {
 		ir.in.noteEngine(resp.GetEngineId(), resp.GetEngineVersion())
 	}

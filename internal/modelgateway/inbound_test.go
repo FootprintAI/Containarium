@@ -401,6 +401,20 @@ func TestInbound_NonStreaming_CleanPassesUnchanged(t *testing.T) {
 	}
 }
 
+// The gateway scans for many tenants through one engine, so each scan names
+// the tenant the gateway token was minted for (#3764).
+func TestInbound_ScanCarriesTheTokenTenant(t *testing.T) {
+	h := newInboundHarness(t, "anthropic", jsonUpstream(anthropicText("nothing to flag")), nil)
+	if resp, got := h.call(`{"model":"m"}`); resp.StatusCode != 200 {
+		t.Fatalf("status = %d: %s", resp.StatusCode, got)
+	}
+	h.engine.mu.Lock()
+	defer h.engine.mu.Unlock()
+	if got := h.engine.lastReq.GetTenantId(); got != "tenant-a" {
+		t.Fatalf("engine saw tenant_id %q, want the token's tenant-a", got)
+	}
+}
+
 // Scanned mode is opt-in: with a policy but no inbound BLOCK rule the gateway
 // behaves exactly as today and never calls the engine. (With no policy at all
 // the baseline scans through the engine after delivery, #3955; see
