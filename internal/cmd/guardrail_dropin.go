@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/footprintai/containarium/internal/guardrail"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -24,6 +26,7 @@ type guardrailDropInAPI interface {
 	SetGuardrailHook(username string, enabled bool) (*pb.GuardrailHookBoxCoverage, error)
 	GetGuardrailHookCoverage(username string) (*pb.GuardrailHookBoxCoverage, error)
 	ListGuardrailHookCoverage() ([]*pb.GuardrailHookBoxCoverage, error)
+	RedactBoxText(req *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error)
 }
 
 // newGuardrailDropInAPI builds the client from the global flags. A variable
@@ -119,10 +122,96 @@ Examples:
 	RunE: runGuardrailDropInCoverage,
 }
 
+// `guardrail dropin redact` (#3969): `guardrail redact` for a caller that is
+// not in the box. The daemon runs the redaction in the box, with the engine
+// the box's hooks use (docs/architecture/guardrail.md, "Redaction through
+// the daemon").
+var guardrailDropInRedactCmd = &cobra.Command{
+	Use:   "redact <box> [file]",
+	Short: "Redact text with a box's guardrail engine, through the daemon",
+	Long: `Read text from [file] or stdin, send it to the daemon, and write it to
+stdout with every finding replaced by a placeholder such as [PHONE_US#1].
+The daemon runs the redaction inside the box, with the engine and rules
+version the box's guardrail hook uses, so the hook finds nothing left in the
+result. The box's guardrail hook must be switched on ('guardrail dropin
+enable'). The box's own tenant or an admin.
+
+--kind chooses the kinds to strip (default pii,secret). --block names kinds
+that refuse the whole text instead: on such a finding nothing is written to
+stdout and the exit status is 3. stderr names kinds, types and counts,
+never a value; with --json it is a GuardrailRedactBlocked.
+
+Fails closed: if the box is stopped, has no engine, or its engine cannot be
+reached or fails, nothing is written to stdout and the exit status is 1.
+The input is never passed through unchanged. The daemon does not log or
+store the text.
+
+--json writes the RedactBoxTextResponse: the text, per-kind and type
+counts, and the engine id and version.
+
+Examples:
+  containarium guardrail dropin redact alice < prompt.txt
+  containarium guardrail dropin redact alice notes.txt --block secret --json`,
+	Args: cobra.RangeArgs(1, 2),
+	RunE: runGuardrailDropInRedact,
+}
+
+var (
+	guardrailDropInRedactKinds []string
+	guardrailDropInRedactBlock []string
+)
+
 func init() {
 	guardrailCmd.AddCommand(guardrailDropInCmd)
-	guardrailDropInCmd.AddCommand(guardrailDropInEnableCmd, guardrailDropInDisableCmd, guardrailDropInCoverageCmd)
+	guardrailDropInCmd.AddCommand(guardrailDropInEnableCmd, guardrailDropInDisableCmd, guardrailDropInCoverageCmd, guardrailDropInRedactCmd)
 	guardrailDropInCmd.PersistentFlags().BoolVar(&guardrailDropInJSON, "json", false, "Print the response as JSON")
+	f := guardrailDropInRedactCmd.Flags()
+	f.StringSliceVar(&guardrailDropInRedactKinds, "kind", nil, "Kinds to strip: pii, secret. Empty = pii,secret minus any --block kind")
+	f.StringSliceVar(&guardrailDropInRedactBlock, "block", nil, "Kinds that refuse the whole text (exit 3, nothing on stdout): pii, secret")
+}
+
+func runGuardrailDropInRedact(cmd *cobra.Command, args []string) error {
+	cmd.SilenceUsage = true
+	redactKinds, err := parseGuardrailKinds("kind", guardrailDropInRedactKinds)
+	if err != nil {
+		return err
+	}
+	blockKinds, err := parseGuardrailKinds("block", guardrailDropInRedactBlock)
+	if err != nil {
+		return err
+	}
+	api, done, err := newGuardrailDropInAPI()
+	if err != nil {
+		return err
+	}
+	defer done()
+	text, err := readRedactInput(cmd, args[1:])
+	if err != nil {
+		return err
+	}
+	resp, err := api.RedactBoxText(&pb.RedactBoxTextRequest{Username: args[0], Text: text, RedactKinds: redactKinds, BlockKinds: blockKinds})
+	if err != nil {
+		return err
+	}
+	switch r := resp.GetResult().(type) {
+	case *pb.RedactBoxTextResponse_Refused:
+		sentence := "guardrail dropin redact: refused, the text has a finding of a blocked kind (" + guardrail.DescribeRedactCounts(r.Refused.GetBlocked()) + "); no text returned"
+		writeRedactRefusal(cmd.ErrOrStderr(), escapeControl(sentence), r.Refused, guardrailDropInJSON)
+		guardrailRedactExit(guardrailRedactBlockedExit)
+		return nil
+	case *pb.RedactBoxTextResponse_Redacted:
+		out := []byte(r.Redacted.GetText())
+		if guardrailDropInJSON {
+			b, err := protojson.MarshalOptions{Multiline: true}.Marshal(resp)
+			if err != nil {
+				return err
+			}
+			out = append(b, '\n')
+		}
+		_, err = cmd.OutOrStdout().Write(out)
+		return err
+	}
+	return errors.New("guardrail dropin redact: the daemon's answer holds neither redacted text nor a refusal; no text written")
 }
 
 func runGuardrailDropInSet(cmd *cobra.Command, username string, enabled bool) error {

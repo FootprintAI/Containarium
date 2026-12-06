@@ -34,6 +34,12 @@ import (
 // still present when the redacted text is scanned again is an error, and no
 // text is returned.
 
+// RedactBlockedExit is the exit status of `containarium guardrail redact`
+// when a block-kind finding refuses the text: distinct from 1, which is
+// every failure to redact. The daemon reads it when it runs the command in a
+// box (#3969).
+const RedactBlockedExit = 3
+
 // redactUnitID is the unit id of the one text unit a call sends the engine.
 const redactUnitID = "text"
 
@@ -118,6 +124,22 @@ func RedactText(ctx context.Context, engine Engine, req *pb.GuardrailRedactReque
 	}
 	return resp, nil
 }
+
+// ValidateRedactRequest reports what RedactText would refuse about a request
+// before it reaches an engine: text that is not UTF-8, a kind that is not a
+// kind, a kind both redacted and blocked. INVALID_ARGUMENT, never quoting
+// the text.
+func ValidateRedactRequest(req *pb.GuardrailRedactRequest) error {
+	if !utf8.ValidString(req.GetText()) {
+		return status.Error(codes.InvalidArgument, "guardrail: text is not valid UTF-8")
+	}
+	_, _, err := redactKindSets(req)
+	return err
+}
+
+// DescribeRedactCounts names kinds, types and counts for a person; never a
+// value.
+func DescribeRedactCounts(cs []*pb.GuardrailRedactCount) string { return describeCounts(cs) }
 
 // BlockedDetail returns the GuardrailRedactBlocked detail of a refused
 // RedactText or Redact call, local or over gRPC.

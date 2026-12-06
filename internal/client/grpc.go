@@ -1546,6 +1546,18 @@ func (c *GRPCClient) ListGuardrailHookCoverage() ([]*pb.GuardrailHookBoxCoverage
 	return resp.GetBoxes(), nil
 }
 
+// RedactBoxText redacts text with one box's guardrail engine via gRPC
+// (#3969). A refusal is a response, not an error; an error means no text.
+func (c *GRPCClient) RedactBoxText(req *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	resp, err := c.guardrailHookClient.RedactBoxText(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("redact text: %w", err)
+	}
+	return resp, nil
+}
+
 // SetGuardrailPolicy replaces the server-side guardrail policy via gRPC
 // (admin only).
 func (c *GRPCClient) SetGuardrailPolicy(req *pb.SetGuardrailPolicyRequest) (*pb.SetGuardrailPolicyResponse, error) {

@@ -3183,6 +3183,67 @@ func (c *Client) ExecWithExitCode(containerName string, command []string) (stdou
 	return stdoutBuf.String(), stderrBuf.String(), exitCode, err
 }
 
+// execDataWait bounds the wait for an exec's streams to drain after the
+// command has exited.
+const execDataWait = 10 * time.Second
+
+// ExecWithStdin is ExecWithExitCode for a command that reads stdin: the
+// bytes are sent to the command's standard input, which is then closed. Use
+// it for data that must not appear in a process listing (#3969). Nothing
+// here logs stdin. A retried attempt is sent all of stdin again.
+//
+// It returns only after stdout and stderr are fully received; if they are
+// not within execDataWait of the command's exit, that is an error, so a
+// caller never acts on part of an answer.
+func (c *Client) ExecWithStdin(containerName string, command []string, stdin []byte) (stdout, stderr string, exitCode int, err error) {
+	stdoutBuf := limitio.NewBuffer(limitio.MaxExecOutputBytes)
+	stderrBuf := limitio.NewBuffer(limitio.MaxExecOutputBytes)
+
+	req := api.InstanceExecPost{
+		Command:     command,
+		WaitForWS:   true,
+		Interactive: false,
+	}
+
+	err = execWithRetry("exec "+containerName, func() error {
+		stdoutBuf.Reset()
+		stderrBuf.Reset()
+		exitCode = 0
+		dataDone := make(chan bool)
+		args := &incus.InstanceExecArgs{Stdin: io.NopCloser(bytes.NewReader(stdin)), Stdout: stdoutBuf, Stderr: stderrBuf, DataDone: dataDone}
+
+		op, opErr := c.server.ExecInstance(containerName, req, args)
+		if opErr != nil {
+			return fmt.Errorf("failed to execute command: %w", opErr)
+		}
+		if opErr := waitOp(context.Background(), "exec "+containerName, op, execOpTimeout); opErr != nil {
+			return fmt.Errorf("command execution failed: %w", opErr)
+		}
+		select {
+		case <-dataDone:
+		case <-time.After(execDataWait):
+			return errors.New("command output was not fully received")
+		}
+		if args.DataErr != nil {
+			return fmt.Errorf("command output was not fully received: %w", args.DataErr)
+		}
+		if opMeta := op.Get(); opMeta.Metadata != nil {
+			if returnVal, ok := opMeta.Metadata["return"].(float64); ok {
+				exitCode = int(returnVal)
+			}
+		}
+		return nil
+	})
+	if capErr := execOutputErr(stdoutBuf, stderrBuf); capErr != nil {
+		err = errors.Join(err, capErr)
+	}
+	if err != nil {
+		// No partial answer: a caller must not act on it.
+		return "", "", exitCode, err
+	}
+	return stdoutBuf.String(), stderrBuf.String(), exitCode, nil
+}
+
 // CleanupDisk frees disk space inside a container by removing temp files,
 // package manager caches, and trimming journal logs.
 // Returns a human-readable summary and the number of bytes freed.

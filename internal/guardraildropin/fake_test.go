@@ -217,6 +217,12 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 }
 
 // asUser answers a command run as user: c is what follows "--".
+// ExecWithStdin: nothing in the install and coverage tests reads stdin;
+// redactBox scripts it (redact_test.go).
+func (f *fakeBox) ExecWithStdin(string, []string, []byte) (string, string, int, error) {
+	return "", "", 127, errors.New("fakeBox: no command reads stdin")
+}
+
 func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 	if c[0] == "test" {
 		f.log = append(f.log, "socket-test "+user)

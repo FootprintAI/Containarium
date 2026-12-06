@@ -227,10 +227,21 @@ func TestGuardrailRedact_BlockKindRefuses(t *testing.T) {
 		assertNoSampleValue(t, "stderr", stderr)
 	}
 
-	// --json changes nothing about a refusal.
-	if stdout, _, code := runRedact(t, redactSample, "--engine", sock, "--block", "secret", "--json"); code != guardrailRedactBlockedExit || stdout != "" {
+	// --json changes neither the exit status nor stdout of a refusal. stderr
+	// is then the typed counts and nothing else: one line of JSON a program
+	// can decode (#3969).
+	stdout, stderr, code := runRedact(t, redactSample, "--engine", sock, "--block", "secret", "--json")
+	if code != guardrailRedactBlockedExit || stdout != "" {
 		t.Fatalf("--json: exit %d, stdout %q", code, stdout)
 	}
+	blocked := &pb.GuardrailRedactBlocked{}
+	if err := protojson.Unmarshal([]byte(stderr), blocked); err != nil {
+		t.Fatalf("--json: stderr is not a GuardrailRedactBlocked: %v: %q", err, stderr)
+	}
+	if c := blocked.GetBlocked(); len(c) != 1 || c[0].GetKind() != pb.GuardrailKind_GUARDRAIL_KIND_SECRET || c[0].GetType() != "AWS_ACCESS_KEY_ID" || c[0].GetCount() != 1 {
+		t.Errorf("--json: blocked counts = %v", c)
+	}
+	assertNoSampleValue(t, "--json stderr", stderr)
 	// A kind both stripped and blocked is a usage error, not a refusal.
 	if _, _, code := runRedact(t, redactSample, "--engine", sock, "--kind", "secret", "--block", "secret"); code != 1 {
 		t.Errorf("--kind secret --block secret: exit %d", code)

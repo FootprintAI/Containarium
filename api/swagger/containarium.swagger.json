@@ -35,7 +35,7 @@
     },
     {
       "name": "GuardrailRedactService",
-      "description": "GuardrailRedactService is implemented by Containarium, not by an engine:\n`containarium guardrail engine serve` serves it beside\nGuardrailEngineService on the same unix socket, and `containarium\nguardrail redact` runs the same code in-process against the engine named\nby --engine; there is no default engine. It fails closed: no engine, an\nengine error (reported by its code only), an answer that does not name its\nengine, a coverage gap, a malformed finding, or a finding left after\nredaction is an error with no text, never the input returned unchanged. No\nREST mapping: raw text does not go to the daemon."
+      "description": "GuardrailRedactService is implemented by Containarium, not by an engine:\n`containarium guardrail engine serve` serves it beside\nGuardrailEngineService on the same unix socket, and `containarium\nguardrail redact` runs the same code in-process against the engine named\nby --engine; there is no default engine. It fails closed: no engine, an\nengine error (reported by its code only), an answer that does not name its\nengine, a coverage gap, a malformed finding, or a finding left after\nredaction is an error with no text, never the input returned unchanged.\nThis service has no REST mapping and is not served by the daemon. A caller\noutside the box uses GuardrailHookService.RedactBoxText, which runs the\nsame code inside the box."
     },
     {
       "name": "GuardrailPolicyService",
@@ -43,7 +43,7 @@
     },
     {
       "name": "GuardrailHookService",
-      "description": "GuardrailHookService switches the managed guardrail hook drop-in per box\nand reports coverage (#3762). Set and List: admin role only. Get: the\nbox's own tenant or an admin. A scoped token also needs security:write\n(Set) or security:read (Get, List)."
+      "description": "GuardrailHookService switches the managed guardrail hook drop-in per box\nand reports coverage (#3762), and redacts text with a box's engine\n(#3969). Set and List: admin role only. Get and RedactBoxText: the box's\nown tenant or an admin. A scoped token also needs security:write (Set) or\nsecurity:read (Get, List, RedactBoxText)."
     },
     {
       "name": "RecipeService",
@@ -4274,6 +4274,47 @@
             "required": true,
             "schema": {
               "$ref": "#/definitions/SetGuardrailHookBody"
+            }
+          }
+        ],
+        "tags": [
+          "Guardrail"
+        ]
+      }
+    },
+    "/v1/containers/{username}/guardrail-redact": {
+      "post": {
+        "summary": "Redact text with a box's guardrail engine",
+        "description": "Send text through the detection engine the guardrail hook of this box uses and return it with every finding replaced by a one-way placeholder such as [PHONE_US#1], with counts per kind and type and the engine id and version. A finding of a kind listed in block_kinds refuses the text: the response holds `refused` with the counts and no text. Fails closed, with an error status and no text: FAILED_PRECONDITION when the box is not running, its guardrail hook is switched off, the daemon passes no engine to hooks, or the hook binary is not in the box; UNAVAILABLE when the engine cannot be reached or fails; DEADLINE_EXCEEDED when it does not answer in time; INTERNAL when its answer cannot be used. The input is never returned unchanged because of a failure. The daemon does not log or store the text. The box's tenant or an admin.",
+        "operationId": "GuardrailHookService_RedactBoxText",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/RedactBoxTextResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "username",
+            "description": "The box whose engine redacts the text.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/RedactBoxTextBody"
             }
           }
         ],
@@ -17905,6 +17946,67 @@
       },
       "description": "GuardrailPolicy is the whole policy for one run. Its canonical encoding\nis hashed into the attestation so a verifier knows which policy a PASS\nwas measured against."
     },
+    "GuardrailRedactBlocked": {
+      "type": "object",
+      "properties": {
+        "blocked": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/GuardrailRedactCount"
+          }
+        }
+      },
+      "description": "GuardrailRedactBlocked is the status detail of a refused Redact: the\ncounts of block-kind findings. Never the values, never the text."
+    },
+    "GuardrailRedactCount": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/GuardrailKind"
+        },
+        "type": {
+          "type": "string"
+        },
+        "count": {
+          "type": "string",
+          "format": "int64"
+        }
+      },
+      "description": "GuardrailRedactCount is findings per (kind, type). The kind is the enum a\ncaller decides by; the type is the engine's own free-text name within it\n(e.g. \"PHONE_US\"), reported and never branched on."
+    },
+    "GuardrailRedactResponse": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The input with every finding of a redact kind replaced by a one-way\nplaceholder [TYPE#n]: n is numbered per type within the call, one number\nper distinct value, the smallest numbers no [TYPE#n] of that type in the\ninput already uses. Text shaped like a placeholder is not exempt: every\nfinding is acted on wherever it lies. Identical to the input, byte for\nbyte, when nothing was found."
+        },
+        "redacted": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/GuardrailRedactCount"
+          },
+          "description": "Findings replaced in this call, sorted by kind then type."
+        },
+        "engineId": {
+          "type": "string",
+          "description": "The engine and its exact configuration, as GuardrailScanResponse reports\nthem. Never empty: an engine answer without both is an error."
+        },
+        "engineVersion": {
+          "type": "string"
+        },
+        "kindsScanned": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GuardrailKind"
+          },
+          "description": "The kinds the engine was asked for: redact plus block kinds, sorted\nascending. A finding the engine reports of any other kind is ignored."
+        }
+      },
+      "description": "GuardrailRedactResponse never carries an original value: only the\nredacted text, counts, and what judged it."
+    },
     "GuardrailRevokedKey": {
       "type": "object",
       "properties": {
@@ -21005,6 +21107,44 @@
         }
       },
       "description": "RecipeVolume is a named persistent volume mounted into the app container."
+    },
+    "RedactBoxTextBody": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "UTF-8. Invalid UTF-8 is INVALID_ARGUMENT."
+        },
+        "redactKinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GuardrailKind"
+          },
+          "description": "As GuardrailRedactRequest.redact_kinds. PII and SECRET only."
+        },
+        "blockKinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GuardrailKind"
+          },
+          "description": "As GuardrailRedactRequest.block_kinds. PII and SECRET only."
+        }
+      },
+      "description": "RedactBoxTextRequest is GuardrailRedactRequest for one box (#3969)."
+    },
+    "RedactBoxTextResponse": {
+      "type": "object",
+      "properties": {
+        "redacted": {
+          "$ref": "#/definitions/GuardrailRedactResponse",
+          "description": "The text with every finding of a redact kind replaced, the typed\ncounts, and the engine id and version that judged it."
+        },
+        "refused": {
+          "$ref": "#/definitions/GuardrailRedactBlocked",
+          "description": "The text has a finding of a block kind. The counts say of what; there\nis no text, stripped or not."
+        }
+      },
+      "description": "RedactBoxTextResponse is one of two answers, and neither holds an original\nvalue. A failure to redact is neither: it is an error status."
     },
     "RefreshSecretsBody": {
       "type": "object",
