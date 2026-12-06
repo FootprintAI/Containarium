@@ -1168,7 +1168,7 @@ func (pc *PeerClient) ForwardCreateContainer(authToken string, pbReq *pb.CreateC
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("peer returned status %d: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("peer returned status %d: %q", resp.StatusCode, string(respBody))
 	}
 
 	// Decode the RESPONSE into its proto type for the same reason (#1001).

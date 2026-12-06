@@ -331,7 +331,7 @@ func (s *SecurityServer) TriggerClamavScan(ctx context.Context, req *pb.TriggerC
 			// enqueue a scan against a container that isn't on this
 			// host, silently producing a no-op or a confusing local
 			// "not found" instead of surfacing the real cause.
-			return nil, fmt.Errorf("cannot trigger scan for %s: %d backend(s) unreachable (%s)",
+			return nil, fmt.Errorf("cannot trigger scan for %q: %d backend(s) unreachable (%q)",
 				req.ContainerName, len(unreachablePeers), unreachablePeers[0].Reason)
 		}
 	}
@@ -345,7 +345,7 @@ func (s *SecurityServer) TriggerClamavScan(ctx context.Context, req *pb.TriggerC
 		if errors.Is(err, security.ErrScanActive) {
 			return nil, status.Errorf(codes.AlreadyExists, "a scan for %s is already pending or running", req.ContainerName)
 		}
-		return nil, fmt.Errorf("failed to enqueue scan for %s: %w", req.ContainerName, err)
+		return nil, fmt.Errorf("failed to enqueue scan for %q: %w", req.ContainerName, err)
 	}
 	return &pb.TriggerClamavScanResponse{
 		Message:      fmt.Sprintf("Scan queued for container %s", req.ContainerName),
