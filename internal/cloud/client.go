@@ -678,7 +678,7 @@ func (c *Client) watchLoop() {
 		if attempt < len(watchBackoff)-1 {
 			attempt++
 		}
-		if err != nil {
+		if err != nil { //nolint:staticcheck // SA4023: watchOnce only returns on a stream error today; keep the check if that changes
 			log.Printf("[cloud] watch stream ended (%v); reconnecting in %s", err, d)
 		}
 		select {

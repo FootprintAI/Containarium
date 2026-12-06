@@ -488,7 +488,7 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 	proxy := &httputil.ReverseProxy{
 		// Flush streamed (SSE) responses promptly so chat tokens aren't buffered.
 		FlushInterval: -1,
-		Director: func(req *http.Request) {
+		Director: func(req *http.Request) { //nolint:staticcheck // SA1019: Director to Rewrite changes header handling; separate change
 			req.URL.Scheme = upstream.Scheme
 			req.URL.Host = upstream.Host
 			req.Host = upstream.Host

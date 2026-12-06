@@ -621,7 +621,7 @@ func startSSHSessionShipper(ctx context.Context, m *sentinel.Manager) func() {
 		defer close(done)
 		log.Printf("[sentinel] ssh-session-shipper started (records=%s checkpoint=%s interval=%s)",
 			opts.RecordsFile, opts.CheckpointFile, sentinelSSHSessionsInterval)
-		if err := sshsession.Ship(ctx, cfg, sentinelSSHSessionsInterval); err != nil && !errors.Is(err, context.Canceled) {
+		if err := sshsession.Ship(ctx, cfg, sentinelSSHSessionsInterval); err != nil && !errors.Is(err, context.Canceled) { //nolint:staticcheck // SA4023: Ship returns only on error or cancel today; keep the check if that changes
 			log.Printf("[sentinel] ssh-session-shipper stopped: %v", err)
 		}
 	}()

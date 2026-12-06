@@ -1745,7 +1745,7 @@ func (m *Manager) serveBYOCIngress(conn net.Conn, route BYOCRoute) {
 	// the tunnel key (mirror the primary path's "tunnel-" prefix stripping).
 	spotID := strings.TrimPrefix(route.BackendID, "tunnel-")
 	proxy := &httputil.ReverseProxy{
-		Director: func(r *http.Request) {
+		Director: func(r *http.Request) { //nolint:staticcheck // SA1019: Director to Rewrite changes header handling; separate change
 			// Preserve the client's Host (r.Host) — the box's Caddy routes by
 			// it. The scheme is plaintext over the tunnel; the URL host is a
 			// placeholder (the dial ignores it and routes by spotID).
