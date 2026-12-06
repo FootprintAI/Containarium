@@ -457,6 +457,33 @@ func incusPayloadRoot(rel string) (root string, ok bool) {
 	return "", false
 }
 
+// cgroupLevelForPID is the depth of a container's root cgroup in the cgroup v2
+// tree (the tree root is 0): the number of path components of
+// containerCgroupRoot of the path in /proc/<pid>/cgroup. The file-policy kernel
+// program only examines the depths in its watch mask (#4013).
+func cgroupLevelForPID(procRoot string, pid int64) (uint32, error) {
+	if pid <= 0 {
+		return 0, errors.New("container not running (no init pid)")
+	}
+	// #nosec G304 -- procRoot is a constant (or a test fixture) and pid an
+	// int64 Incus reported.
+	raw, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatInt(pid, 10), "cgroup"))
+	if err != nil {
+		return 0, err
+	}
+	rel := incus.CgroupV2PathFromProc(string(raw))
+	if rel == "" {
+		return 0, fmt.Errorf("pid %d: no cgroup v2 path in /proc/%d/cgroup", pid, pid)
+	}
+	var n uint32
+	for _, part := range strings.Split(containerCgroupRoot(rel), "/") {
+		if part != "" {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // cgroupIDForPID resolves a container's init pid to the cgroup v2 id the
 // kernel program must match: the inode of <cgroupRoot>/<container root
 // cgroup> (containerCgroupRoot of the path in /proc/<pid>/cgroup), which is

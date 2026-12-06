@@ -73,12 +73,19 @@ EXEC_BPF_OBJ := internal/netbpf/execwatch.bpf.o
 # Built by build-bpf, loaded from a path for now (not embedded yet).
 OPEN_BPF_SRC := experimental/ebpf-phaseA/openwatch.bpf.c
 OPEN_BPF_OBJ := internal/netbpf/openwatch.bpf.o
+# Fourth object (#4013): the fmod_ret file policy (security_file_open and
+# security_bprm_check). No vmlinux.h: it CO-RE-relocates its few kernel structs
+# by name, so it builds from libbpf's headers alone.
+FILEPOLICY_BPF_SRC := experimental/ebpf-fmodret/fmodret.bpf.c
+FILEPOLICY_BPF_OBJ := internal/netbpf/fmodret.bpf.o
 BPF_VMLINUX_H := internal/netbpf/vmlinux.h
 BPFTOOL ?= bpftool
+# libbpf's bpf_tracing.h picks its pt_regs accessors by this macro.
+BPF_ARCH ?= $(if $(filter aarch64 arm64,$(shell uname -m)),arm64,x86)
 BTF_VMLINUX ?= /sys/kernel/btf/vmlinux
 GO_TAGS :=
-# embed_bpf.go embeds ALL THREE objects, so the tag is only usable when all exist.
-ifneq ($(and $(wildcard $(BPF_OBJ)),$(wildcard $(EXEC_BPF_OBJ)),$(wildcard $(OPEN_BPF_OBJ))),)
+# embed_bpf.go embeds ALL FOUR objects, so the tag is only usable when all exist.
+ifneq ($(and $(wildcard $(BPF_OBJ)),$(wildcard $(EXEC_BPF_OBJ)),$(wildcard $(OPEN_BPF_OBJ)),$(wildcard $(FILEPOLICY_BPF_OBJ))),)
 	GO_TAGS := -tags embed_bpf
 endif
 
@@ -147,6 +154,11 @@ build-bpf: ## Compile both eBPF objects for embedding (Linux; needs clang, kerne
 		-I$(dir $(BPF_VMLINUX_H)) \
 		-c $(OPEN_BPF_SRC) -o $(OPEN_BPF_OBJ)
 	@echo "==> eBPF object built: $(OPEN_BPF_OBJ) ($$(wc -c < $(OPEN_BPF_OBJ)) bytes)."
+	@echo "==> Compiling eBPF object $(FILEPOLICY_BPF_OBJ)..."
+	@clang -O2 -g -target bpf -D__TARGET_ARCH_$(BPF_ARCH) \
+		-I/usr/include/$(shell uname -m)-linux-gnu \
+		-c $(FILEPOLICY_BPF_SRC) -o $(FILEPOLICY_BPF_OBJ)
+	@echo "==> eBPF object built: $(FILEPOLICY_BPF_OBJ) ($$(wc -c < $(FILEPOLICY_BPF_OBJ)) bytes)."
 
 build: proto web-ui swagger-ui ## Build both containariumd (server, today's binary) and containarium (client) (includes Swagger UI)
 	@echo "==> Building containariumd..."

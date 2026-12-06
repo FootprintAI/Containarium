@@ -2294,10 +2294,11 @@ skipAppHosting:
 			fileOpenWatcher.SetEngineHook(threatDetectEngine.OnFileOpen)
 			networkPolicyEnforcer.SetFileOpenWatcher(fileOpenWatcher)
 			// File policy (#4005): reconciled on the same pass. The kernel side
-			// is not bound to the embedded object yet, so it reports
-			// unavailable and nothing is refused (fail open).
+			// is the embedded fmod_ret object (#4013); a build without it, or a
+			// kernel that refuses it, reports unavailable and nothing is
+			// refused (fail open).
 			networkPolicyEnforcer.SetFilePolicyWatcher(NewFilePolicyWatcher(
-				filePolicyStore, NewUnboundFilePolicyKernel(fileKernelUnboundReason), FilePolicyEnforceFromEnv()))
+				filePolicyStore, LoadFilePolicyKernel(netbpf.EmbeddedFilePolicyObject()), FilePolicyEnforceFromEnv()))
 			if degraded {
 				log.Printf("Threat-detection sentry enabled (CONTAINARIUM_THREAT_SENTRY=1) — DEGRADED (no Postgres persistence for findings)")
 			} else {
