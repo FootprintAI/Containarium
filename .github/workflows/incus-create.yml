@@ -84,7 +84,41 @@ concurrency:
 
 jobs:
   incus-create:
-    name: Daemon Create() against real Incus on ZFS
+    name: Daemon Create() against real Incus on ZFS (${{ matrix.shard }})
+    # One runner per group of work, each with its own Incus and ZFS pool.
+    # The Go packages cannot run in parallel against ONE Incus (#3738), so in
+    # a single job they ran one after another and the daemon-binary steps ran
+    # after all of them: 20-25 minutes, of which about a minute is setup.
+    # Separate runners keep "one package at a time per Incus" and run the
+    # groups side by side. Every group still fails on a skipped test.
+    #
+    # Three groups, sized so the total runner time stays about what the one
+    # job used: the hosted-runner pool is at its concurrency ceiling during
+    # push bursts, so this lane may not add to its load.
+    #
+    # Within a group the packages keep the order the single job ran them in
+    # (box/lxc, incus, server, network, guardraildropin): guardraildropin
+    # still follows server, and the daemon-binary steps (#1368) still come
+    # after the Go tests of their runner.
+    #
+    # Adding an incus-tagged test to a NEW package: add the package to one of
+    # the `packages` lists below, or it never runs (#1338).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: box-lxc
+            packages: ./pkg/core/box/lxc/
+            daemon-binary: false
+            go-cache: shared
+          - shard: incus-network-daemon
+            packages: ./pkg/core/incus/ ./pkg/core/network/
+            daemon-binary: true
+            go-cache: cli-binaries
+          - shard: server-guardrail
+            packages: ./internal/server/ ./internal/guardraildropin/
+            daemon-binary: false
+            go-cache: cli-binaries
     # Pinned, not ubuntu-latest: this lane installs ZFS and Incus on the runner
     # and runs a real Incus daemon with systemd containers, so it is sensitive
     # to the host's kernel, apparmor and systemd. ubuntu-latest moved to 26.04
@@ -119,14 +153,22 @@ jobs:
         run: |
           set -euo pipefail
           echo "--- before ---"; df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
-          echo "--- after ---"; df -h /
+          # Detached: the delete takes ~100-130s, so it runs alongside the
+          # setup steps instead of in front of them. "Wait for the disk
+          # cleanup" below holds the first step that drives Incus until it is
+          # done, so the lane's own work never shares the disk with it.
+          sudo nohup sh -c 'rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost; touch /run/disk-cleanup.done' >/dev/null 2>&1 &
 
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
           go-version-file: go.mod
-          cache-name: shared
+          # `cli-binaries` is the cache of cli-split-gates.yml's binaries
+          # job: a plain build of the daemon. The two groups that compile the
+          # daemon or the internal/server test binary restore it (measured:
+          # that compile was ~225s cold). It is a ~2 GB download, so the
+          # box-lxc group, which compiles little, keeps the small `shared` one.
+          cache-name: ${{ matrix.go-cache }}
 
       - name: Install ZFS
         run: |
@@ -247,6 +289,20 @@ jobs:
           }
           echo "Incus and ZFS are usable; the lane will not skip."
 
+      - name: Wait for the disk cleanup
+        run: |
+          set -euo pipefail
+          # Bounded: the cleanup is hygiene (the runner starts with ~85G
+          # free), so a slow or failed delete must not fail the lane.
+          for _ in $(seq 1 150); do
+            if [ -e /run/disk-cleanup.done ]; then break; fi
+            sleep 2
+          done
+          if [ ! -e /run/disk-cleanup.done ]; then
+            echo "::warning::the disk cleanup had not finished after 5 minutes; continuing"
+          fi
+          df -h /
+
       # NOT `incus launch`. The test drives box.BoxBackend.Create →
       # container.Manager.Create → the daemon's Incus client, because the
       # claim being made is that OUR create path runs here — that is the API
@@ -263,13 +319,17 @@ jobs:
       # it grows an incus-tagged test, or the test silently never runs and the
       # lane goes green without it (#1338 shipped that way for one commit).
       - name: Create a container through the daemon's own Create()
+        env:
+          PACKAGES: ${{ matrix.packages }}
         run: |
           set -euo pipefail
           # -p 1: run the packages one at a time. They share one Incus, and a
           # parallel package's create collides with another's teardown (#3738).
+          # $PACKAGES is a space-separated list from the matrix above and is
+          # split on purpose.
+          # shellcheck disable=SC2086
           sudo -E env "PATH=$PATH" go test -p 1 -tags=incus -v -count=1 -timeout 40m \
-            ./pkg/core/box/lxc/ ./pkg/core/incus/ ./internal/server/ ./pkg/core/network/ \
-            ./internal/guardraildropin/ \
+            $PACKAGES \
             -run 'TestIntegrationIncus|TestIntegrationHairpin' | tee incus-test.log
 
       # #1368 — the daemon BINARY, with its flags.
@@ -287,6 +347,7 @@ jobs:
       # Asserted against the HOST's ZFS state, never the daemon's report of
       # itself — a daemon claiming success is the thing under test.
       - name: Create an encrypted container through the daemon and its flags
+        if: matrix.daemon-binary
         env:
           JWT_SECRET: lane-only-secret-not-a-credential
         run: |
@@ -436,6 +497,7 @@ jobs:
       # gets an assertion rather than trust: without the flag, the same create
       # must be refused, and refused for the documented reason.
       - name: Without --zfs-keys-dir the same create is refused
+        if: matrix.daemon-binary
         env:
           JWT_SECRET: lane-only-secret-not-a-credential
         run: |
@@ -477,6 +539,7 @@ jobs:
           sudo pkill -f "containarium daemon" || true
 
       - name: Backup verifier scope allows verify and refuses legacy write against the real daemon
+        if: matrix.daemon-binary
         env:
           JWT_SECRET: backup-verifier-lane-only-secret-not-a-credential
         run: |
