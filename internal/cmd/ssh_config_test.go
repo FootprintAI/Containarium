@@ -93,6 +93,10 @@ func TestSSHConfigSync_RemoteSingleVM(t *testing.T) {
 		_, _ = w.Write([]byte(`{"containers":[{"name":"alice-container","username":"alice","state":"CONTAINER_STATE_RUNNING","sshHost":"","network":{"ipAddress":"10.0.3.100"}}]}`))
 	}))
 	defer srv.Close()
+	// This test runs the installed `ssh -G` on the generated file, so the
+	// KEX line must come from that same binary. The pinned stub from
+	// resetSSHConfigGlobals would name an algorithm an older OpenSSH rejects.
+	sshConfigLocalKex = sshconfig.LocalOpenSSHKex
 	serverAddr, httpMode = srv.URL, true
 	sshConfigJumpHost = "vm.example.com:2222"
 	sshConfigOutPath = filepath.Join(t.TempDir(), "ssh_config")
