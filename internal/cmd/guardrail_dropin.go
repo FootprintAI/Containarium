@@ -105,10 +105,12 @@ switched on (admin).
                                    configured, not checked yet or box stopped
 
 The CLIENT column shows the client version found ("-" when a client was
-found but its version not read); "none" when the check
-reached the client step and found no client for the box user; "not
-checked" when the client was not looked at (never checked, box stopped,
-or the check stopped before the client step).
+found but its version not read); "unlocated" for NOT_COVERED_HOOKS_NOT_FIRING
+when the client lookup found no client but a client process is running;
+"none" when the check reached the client step and found no client for the
+box user; "not checked" when the client was not looked at (never checked,
+box stopped, or the check stopped before the client step, as far as the
+reported coverage shows).
 
 Examples:
   containarium guardrail dropin coverage --server <host>:50051
@@ -202,6 +204,10 @@ func printGuardrailHookBoxes(w io.Writer, boxes []*pb.GuardrailHookBoxCoverage) 
 		case version != "":
 		case b.GetClientInstalled():
 			version = "-" // found, version not read
+		case b.GetCheckedAt() != nil && b.GetCoverage() == pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING:
+			// The lookup found no client, but the detail names a running
+			// client process: a client the lookup does not locate.
+			version = "unlocated"
 		case b.GetCheckedAt() != nil && clientStepRan(b.GetCoverage()):
 			version = "none"
 		default:

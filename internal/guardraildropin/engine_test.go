@@ -562,12 +562,30 @@ func TestRetireBackoffNeverDropsBelowTheInterval(t *testing.T) {
 	}
 }
 
-// A check that fails after the client step (the process listing here)
-// keeps what that step found, with or without an engine.
+// A check that fails after the client step keeps what that step found,
+// with or without an engine: the process listing, a stamp read, and on
+// the engine path the unit check and the socket test.
 func TestFailureAfterTheClientStepKeepsTheClient(t *testing.T) {
+	type tc struct {
+		name string
+		opts Options
+		fail func(*fakeBox)
+	}
+	cases := []tc{
+		{"systemctl, engine", operatorEngine, func(b *fakeBox) { b.systemctlErr = errors.New("systemctl failed") }},
+		{"socket test, engine", operatorEngine, func(b *fakeBox) { b.socketErr = errors.New("socket test failed") }},
+	}
 	for name, opts := range map[string]Options{"no engine": {}, "engine": operatorEngine} {
+		cases = append(cases,
+			tc{"ps, " + name, opts, func(b *fakeBox) { b.psErr = errors.New("ps failed") }},
+			tc{"stamp read, " + name, opts, func(b *fakeBox) {
+				b.ps = "41 900 claude\n"
+				b.stampErr = errors.New("stamp read failed")
+			}})
+	}
+	for _, k := range cases {
 		box := newFakeBox()
-		c, err := newChecker(box, opts.withDefaults(), bytesBinary(testBinary))
+		c, err := newChecker(box, k.opts.withDefaults(), bytesBinary(testBinary))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -575,10 +593,10 @@ func TestFailureAfterTheClientStepKeepsTheClient(t *testing.T) {
 		if err := c.install(testBox, testUser); err != nil {
 			t.Fatal(err)
 		}
-		box.psErr = errors.New("ps failed")
+		k.fail(box)
 		r := c.check(testBox, testUser, mustCurrent(t, c))
 		if r.Coverage != unknownC || !r.ClientInstalled || r.ClientVersion != "2.1.326" {
-			t.Fatalf("%s: got %+v", name, r)
+			t.Errorf("%s: got %+v", k.name, r)
 		}
 	}
 }

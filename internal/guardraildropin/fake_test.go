@@ -58,6 +58,9 @@ type fakeBox struct {
 	runUserDenied bool
 	ps            string
 	psErr         error             // when set, the process listing fails
+	stampErr      error             // when set, reading a hook stamp fails
+	systemctlErr  error             // when set, the engine is-active check fails
+	socketErr     error             // when set, the engine socket test fails
 	stamps        map[string]string // pid -> stamp mtime (epoch seconds)
 	claudeStat    string            // "" = no client installed
 	version       string
@@ -149,6 +152,9 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 		f.log = append(f.log, "systemctl "+c[1])
 		switch c[1] {
 		case "is-active":
+			if f.systemctlErr != nil && last != legacyEngineUnit {
+				return "", "", 0, f.systemctlErr
+			}
 			active := f.engineActive
 			if last == legacyEngineUnit {
 				active = f.legacyRunning
@@ -206,6 +212,9 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 	if c[0] == "test" {
 		f.log = append(f.log, "socket-test "+user)
+		if f.socketErr != nil {
+			return "", "", 0, f.socketErr
+		}
 		if user == toolaccess.RunUser && f.runUserDenied {
 			return "", "", 1, nil
 		}
@@ -292,6 +301,9 @@ func (f *fakeBox) script(script string, args []string) (string, string, int, err
 		}
 		return f.claudeStat + "\n" + fakeClientPath + "\n/home/alice\n", "", 0, nil
 	case stampMTimeScript:
+		if f.stampErr != nil {
+			return "", "", 0, f.stampErr
+		}
 		if m, ok := f.stamps[args[0]]; ok {
 			return m + "\n", "", 0, nil
 		}

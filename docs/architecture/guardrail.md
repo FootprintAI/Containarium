@@ -555,17 +555,22 @@ it) the daemon
    unit. Only that removal runs, never a reinstall. A failure is logged
    once per box (again only if the error changes); the unit cannot start,
    and the removal is tried again after one check interval, then after
-   twice as long each time, up to an hour. Success clears the wait. A box
+   twice as long each time, up to an hour, or the check interval if longer.
+   Success clears the wait. A box
    whose check reports a change the daemon did not make (`TAMPERED` with
    no repair) is left alone, retired unit included;
 3. records the install without a unit hash, and reports the box
-   `NOT_COVERED_ENGINE_NOT_CONFIGURED`, never `COVERED`. Nothing in that
+   `NOT_COVERED_ENGINE_NOT_CONFIGURED` (or `NOT_COVERED_CLIENT_TOO_OLD` /
+   `NOT_COVERED_HOOKS_NOT_FIRING`, which are checked first), never `COVERED`. Nothing in that
    state is the daemon's to repair, so the periodic check does not
    reinstall on every tick.
 
-Agent work in those boxes is blocked until an engine is configured, or
-until the hook is switched off for the box with `containarium guardrail
-dropin disable <box>`. `guardrail dropin enable` with no engine configured
+Once their hooks run, those boxes deny every tool call, so agent work there
+is blocked until an engine is configured, or until the hook is switched off
+for the box with `containarium guardrail dropin disable <box>`. A box whose
+client is too old or whose hooks are not firing may be running unguarded
+rather than blocked; coverage tells which (`NOT_COVERED_CLIENT_TOO_OLD`,
+`NOT_COVERED_HOOKS_NOT_FIRING`). `guardrail dropin enable` with no engine configured
 does the same on purpose (an owner decision of #3952, rather than refusing
 to enable): it installs the hooks, which deny, and prints a warning. The
 `guardrail` group, the `containarium-guardrail` user and the box and run
@@ -602,7 +607,17 @@ on, as root from outside the box user's control. It reports one
 | `NOT_COVERED_ENGINE_NOT_RUNNING` | The unit `--guardrail-hook-engine-unit` names is not active, or the engine's socket is missing or cannot be opened by the box user or the agent's run user (for example, the user is not in the socket's group). The detail says which. The engine is the operator's; the daemon does not touch it. |
 | `NOT_COVERED_ENGINE_NOT_CONFIGURED` | The daemon names no engine address (#3952): guardrails are not configured. For a checked box: the drop-in and binary are in place, nothing has been changed, the client meets the minimum version (a client below it reports `NOT_COVERED_CLIENT_TOO_OLD` instead), and no long-running client process is without a hook stamp (that reports `NOT_COVERED_HOOKS_NOT_FIRING`, as with an engine; the hooks write stamps with no engine too). The firing check runs even when the client lookup finds no client, since it can miss one the process list still shows. The client fields are filled. The detail says only what is known, in this order: hooks seen firing (each one that runs denies the tool call or refuses the prompt); else no client found and none running long enough to tell; else no client session long enough yet to show they fire. For a box that is stopped or not checked yet, the daemon reports this value without looking into the box: no check time, client not known (the coverage table's CLIENT column says `not checked`). The default, and the state of a box upgraded from the built-in engine. Not repaired: configure an engine. Separately from this value, every box the daemon reports carries `engine_not_configured` while no engine is configured, whatever its coverage; `guardrail dropin enable` warns from it. |
 | `NOT_COVERED_HOOKS_NOT_FIRING` | A `claude` process has run for more than a few minutes with no hook stamp since it started. Every hook invocation touches a stamp for its client process under the box user's `$XDG_STATE_HOME/containarium-guardrail/stamps/`; the daemon compares them with process start times from `ps`. This catches what the file checks cannot, such as a higher-ranked managed settings source that makes the client skip the drop-in. |
-| `UNKNOWN` | With an engine configured: not checked yet, or the box is stopped. Either way: the check could not run. |
+| `UNKNOWN` | With an engine configured: not checked yet, or the box is stopped. Either way: the check could not run. A failure after the client step keeps the client fields it found. |
+
+The `dropin coverage` table's CLIENT column shows the client version found
+(`-` when a client was found but its version not read). It shows `unlocated`
+for `NOT_COVERED_HOOKS_NOT_FIRING` when the client lookup found no client but
+a client process is running, and `none` when the check reached the client
+step and found no client. It shows `not checked` when the client was not
+looked at (never checked, box stopped, or a coverage that stops before the
+client step). Two cases the response cannot tell apart yet are shown as
+`none` or `not checked`: a "seen firing" box with no client found, and an
+`UNKNOWN` from a failure after the client step with no client found.
 
 A missing or changed daemon file is reported at the check that sees it and
 then installed again. Another managed file is reported and never deleted:

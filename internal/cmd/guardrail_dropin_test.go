@@ -132,6 +132,8 @@ func TestGuardrailDropInClientColumn(t *testing.T) {
 		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED}, "not checked"},
 		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED, CheckedAt: now}, "none"},
 		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED, CheckedAt: now}, "none"},
+		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING, CheckedAt: now}, "unlocated"},
+		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING, CheckedAt: now, ClientInstalled: true, ClientVersion: "2.1.326"}, "2.1.326"},
 		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED, CheckedAt: now}, "not checked"},
 		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_NOT_INSTALLED, CheckedAt: now}, "not checked"},
 		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN, CheckedAt: now}, "not checked"},
@@ -162,7 +164,8 @@ func TestGuardrailDropInCoverageHelp(t *testing.T) {
 		"stopped or not checked yet",
 		"UNKNOWN                          the check failed",
 		`"none" when the check`,
-		"\"not\nchecked\" when the client was not looked at",
+		`"unlocated" for NOT_COVERED_HOOKS_NOT_FIRING`,
+		"\"not checked\" when the client was not looked at",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("coverage help lacks %q", want)

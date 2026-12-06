@@ -68,9 +68,11 @@ type Result struct {
 	retiredUnitGone bool
 }
 
-// The details of a box with no engine configured: with a current client
-// whose hooks are seen firing, or not judged yet; without a client; and
-// when the box was not looked at (stopped, or not checked yet).
+// The details of a box with no engine configured, in the order they are
+// chosen: hooks seen firing (a long-running client process has a stamp,
+// whether or not the client lookup found the client); no client found
+// and none running long enough to tell; a client found but not judged yet;
+// and, without a look inside, a box that is stopped or not checked yet.
 const (
 	notConfiguredFiringDetail    = "guardrails not configured: the daemon names no detection engine; the hooks are seen firing in this box, and with no engine each of them denies the tool call or refuses the prompt"
 	notConfiguredNotJudgedDetail = "guardrails not configured: the daemon names no detection engine; with no engine the hooks deny every tool call when they run, and no client session has run long enough yet to show that they fire"
@@ -366,7 +368,7 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 	if c.engineUnit != "" {
 		_, code, err := c.run.run(container, "systemctl", "is-active", "--quiet", c.engineUnit)
 		if err != nil {
-			return unknown(err)
+			return keepClient(unknown(err), res)
 		}
 		if code != 0 {
 			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING
@@ -377,7 +379,7 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 	if c.socket != "" {
 		denied, err := c.socketDenied(container, user)
 		if err != nil {
-			return unknown(err)
+			return keepClient(unknown(err), res)
 		}
 		if denied != "" {
 			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING
