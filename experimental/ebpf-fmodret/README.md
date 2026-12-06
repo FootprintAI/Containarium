@@ -17,6 +17,8 @@ matches until a cgroup and an inode are both registered.
 
     sudo ./test.sh
 
+CI runs it on every PR touching this directory (`.github/workflows/fmodret-load.yml`, Ubuntu 22.04 and 24.04 runners, each result stamped with the kernel it applies to).
+
 `test.sh` refuses inside a container: the attach point is kernel-wide. It checks
 log mode, deny mode, hardlink, rename, exec, an unlisted binary, a process
 outside the cgroup, the decision stream, and detach on loader exit.
