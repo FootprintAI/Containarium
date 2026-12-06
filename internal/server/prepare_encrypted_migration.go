@@ -116,14 +116,14 @@ func (h *encryptionHooks) migrationRef(containerName string) (ref zfskey.KeyRef,
 	}
 	ref, present, err := h.refs.GetKeyRef(containerName)
 	if err != nil {
-		return zfskey.KeyRef{}, "", false, fmt.Errorf("read the encryption key ref of %s: %w", containerName, err)
+		return zfskey.KeyRef{}, "", false, fmt.Errorf("read the encryption key ref of %q: %w", containerName, err)
 	}
 	if !present {
 		return zfskey.KeyRef{}, "", false, nil
 	}
 	pool, err = h.refs.GetPool(containerName)
 	if err != nil {
-		return zfskey.KeyRef{}, "", false, fmt.Errorf("read the storage pool of %s: %w", containerName, err)
+		return zfskey.KeyRef{}, "", false, fmt.Errorf("read the storage pool of %q: %w", containerName, err)
 	}
 	return ref, pool, true, nil
 }
@@ -168,7 +168,7 @@ func (s *ContainerServer) recordAdoptedPlacement(req *pb.AdoptMigratedContainerR
 
 	containerName := fmt.Sprintf("%s-container", req.GetUsername())
 	if err := s.encryption.RecordPlacement(containerName, ref, pool); err != nil {
-		return fmt.Errorf("record the encryption placement of adopted container %s: %w", containerName, err)
+		return fmt.Errorf("record the encryption placement of adopted container %q: %w", containerName, err)
 	}
 	log.Printf("[move] adopted %q under storage pool %q; its encryptionroot is that pool's source",
 		containerName, pool)
