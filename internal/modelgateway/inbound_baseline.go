@@ -129,7 +129,7 @@ func (in *inbound) scanBaselineLog(sub inboundSubject, units []*pb.GuardrailText
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), in.timeout)
 	defer cancel()
-	resp, err := in.engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: guardrail.BaselineKinds})
+	resp, err := in.engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: guardrail.BaselineKinds, TenantId: sub.tenant})
 	if err != nil || resp == nil || len(resp.GetGaps()) > 0 {
 		in.baselineUnscanned.Add(1)
 		if err != nil {

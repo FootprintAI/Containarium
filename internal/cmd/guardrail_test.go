@@ -244,6 +244,25 @@ func TestGuardrail_ApplyThenVerify(t *testing.T) {
 	}
 }
 
+// `guardrail apply` is the single-box case: the data owner runs it against
+// their own engine, so it names no tenant (#3764).
+func TestGuardrail_ApplyNamesNoTenant(t *testing.T) {
+	work := t.TempDir()
+	in := filepath.Join(work, "raw")
+	must(t, os.MkdirAll(in, 0o755))
+	must(t, os.WriteFile(filepath.Join(in, "a.txt"), []byte("Contact ann@example.com\n"), 0o644))
+	eng := cmdTestEngine()
+	if o, err := runGuardrail(t, "apply", in, "--out", filepath.Join(work, "clean"), "--engine", serveEngine(t, eng)); err != nil {
+		t.Fatalf("apply: %v\n%s", err, o)
+	}
+	if eng.Calls() != 2 {
+		t.Fatalf("engine calls = %d, want the scan and the re-scan", eng.Calls())
+	}
+	if got := eng.LastRequest().GetTenantId(); got != "" {
+		t.Fatalf("apply scan tenant_id = %q, want empty", got)
+	}
+}
+
 // A file the loader cannot decode is a gap, and a gap fails the gate —
 // the attestation is still written, saying FAIL.
 func TestGuardrail_ApplyFailsOnGap(t *testing.T) {

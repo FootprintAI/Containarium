@@ -86,6 +86,37 @@ Offsets are code points by contract so an engine written on a runtime with
 a different string model (UTF-16 units, bytes) converts at its adapter and
 Containarium slices one way.
 
+### Shared engines
+
+`GuardrailScanRequest.tenant_id` (#3764) names the tenant a scan is for.
+Containarium treats it as opaque and never parses it. Who sets it:
+
+| Caller | `tenant_id` |
+| --- | --- |
+| the in-box hook (`guardrail hook`) | empty: the engine serves one box |
+| `guardrail scan`, `guardrail apply` | empty: the data owner runs their own engine |
+| the model gateway (scanned mode and the baseline) | the tenant the gateway token was minted for |
+
+Empty means single-tenant. An engine on a local socket inside one box needs
+no credentials and may ignore the field; the mock engine accepts it and
+ignores it.
+
+`tenant_id` is a claim, not a credential, and the contract carries no
+credential field. An engine shared by several tenants must therefore get the
+caller's identity from the transport:
+
+- identify the caller by a **mutual TLS client certificate**, and refuse a
+  connection that presents none;
+- refuse a scan whose `tenant_id` the authenticated caller may not use;
+- key any state it keeps while serving (a cache, a rate limit, a model
+  session) by `tenant_id`, so one tenant's request never uses another's.
+
+Nothing in the tree serves a shared engine yet: `guardrail engine serve`
+listens on a unix socket only, and no engine caches. The test that an
+unauthenticated caller on a shared listener is refused lands with the first
+shared listener, and the cross-tenant cache test with the first engine that
+caches.
+
 ## CLI
 
 ```

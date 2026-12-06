@@ -854,6 +854,20 @@ func TestUserPromptSubmit_EngineFailureIsAnError(t *testing.T) {
 	}
 }
 
+// The in-box hook is the single-box case: its engine serves one box, so it
+// names no tenant (#3764).
+func TestHookScanNamesNoTenant(t *testing.T) {
+	eng := testEngine()
+	h, _ := newHandler(t, func(c *Config) { c.Engine = eng })
+	fire(t, h, evPrompt, `{"session_id":"s1","prompt":"what does main.go do?"}`)
+	if eng.Calls() == 0 {
+		t.Fatal("the prompt was not scanned")
+	}
+	if got := eng.LastRequest().GetTenantId(); got != "" {
+		t.Fatalf("hook scan tenant_id = %q, want empty", got)
+	}
+}
+
 func batchInput(response string) string {
 	return `{"session_id":"s1","hook_event_name":"PostToolBatch","tool_calls":[{"tool_name":"Read","tool_input":{"file_path":"/w/.env"},"tool_use_id":"t1","tool_response":` + response + `}]}`
 }

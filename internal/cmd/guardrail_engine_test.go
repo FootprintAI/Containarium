@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -154,5 +156,73 @@ func TestRetiredEngineUnitCommandIsRefused(t *testing.T) {
 	err := executeRoot(t, "guardrail", "engine", "serve", "--listen", "unix:///run/containarium-guardrail-reference/engine.sock")
 	if !errors.Is(err, guardrail.ErrNotConfigured) {
 		t.Fatalf("the retired unit's command: err = %v, want ErrNotConfigured", err)
+	}
+}
+
+// tenantRecorder is the mock engine plus a record of the tenant_id each Scan
+// arrived with on the server side of the socket.
+type tenantRecorder struct {
+	mu      sync.Mutex
+	tenants []string
+}
+
+func (r *tenantRecorder) Scan(ctx context.Context, req *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
+	r.mu.Lock()
+	r.tenants = append(r.tenants, req.GetTenantId())
+	r.mu.Unlock()
+	return guardrail.MockEngine{}.Scan(ctx, req)
+}
+
+// tenant_id (#3764) crosses the mock engine's unix socket unchanged, and an
+// empty one (the single-box case: the in-box hook and `guardrail apply`)
+// still scans, with no credentials. The ids are synthetic.
+func TestGuardrailEngineServeCarriesTenantID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix sockets")
+	}
+	sock := filepath.Join(shortSocketDir(t), "e.sock")
+	t.Setenv("NOTIFY_SOCKET", "")
+	rec := &tenantRecorder{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serveGuardrailEngine(ctx, "unix://"+sock, rec) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	// Listening once the socket carries its final mode.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if st, err := os.Stat(sock); err == nil && st.Mode().Perm() == guardrailEngineSocketMode {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the engine socket never appeared")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(grpcinsecure.NewCredentials()))
+	must(t, err)
+	defer func() { _ = conn.Close() }()
+	eng := guardrail.NewGRPCEngine(conn)
+	pii := pb.GuardrailKind_GUARDRAIL_KIND_PII
+	for _, tenant := range []string{"tenant-a", ""} {
+		scanCtx, scanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		resp, err := eng.Scan(scanCtx, &pb.GuardrailScanRequest{
+			TenantId: tenant,
+			Units:    []*pb.GuardrailTextUnit{{UnitId: "u", Text: "write to " + guardrail.MockMarker(pii)}},
+			Kinds:    []pb.GuardrailKind{pii},
+		})
+		scanCancel()
+		must(t, err)
+		if resp.GetEngineId() != guardrail.MockEngineID || len(resp.GetFindings()) != 1 {
+			t.Fatalf("tenant_id %q: scan through the socket: %v", tenant, resp)
+		}
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if !slices.Equal(rec.tenants, []string{"tenant-a", ""}) {
+		t.Fatalf("tenant_id seen by the engine = %q, want [tenant-a \"\"]", rec.tenants)
 	}
 }

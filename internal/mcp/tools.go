@@ -1120,6 +1120,20 @@ func (s *Server) registerTools() {
 			Handler: handleInstallZap,
 		},
 		{
+			Name: "zap_status",
+			Description: "Report whether OWASP ZAP is installed in this host's security container, " +
+				"and which version (#3978). `zapAvailable=false` means ZAP scans on this host are " +
+				"rejected until `install_zap` has been run; `enabled=false` means this daemon does " +
+				"not run the ZAP scanner at all. The version is read from the install, so it is " +
+				"known while ZAP is not running. Same answer as `containarium security zap " +
+				"status`. Takes no arguments.",
+			InputSchema: map[string]interface{}{
+				"type":       "object",
+				"properties": map[string]interface{}{},
+			},
+			Handler: handleZapStatus,
+		},
+		{
 			Name: "install_clamav",
 			Description: "Install ClamAV and its signatures inside ONE box so the tenant-run malware scan " +
 				"(`security_scan` with kind=clamav) can run. Started by the box owner; the platform " +
@@ -2190,6 +2204,8 @@ func toolScopeAssignments() map[string]string {
 		// RoleAdmin server-side); scope-gated the same as the other
 		// security-write tools at the MCP layer.
 		"install_zap": auth.ScopeSecurityWrite,
+		// zap_status (#3978) reads the install state only.
+		"zap_status": auth.ScopeSecurityRead,
 		// install_clamav runs a package install inside one box; the daemon
 		// authorizes the box owner.
 		"install_clamav": auth.ScopeSecurityWrite,
