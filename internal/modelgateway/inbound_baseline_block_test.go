@@ -102,7 +102,7 @@ func TestBaselineBlock_SeededKeyIsBlockedAndAudited(t *testing.T) {
 				t.Fatalf("detections = %+v, want one %s detection, action block, attributed", dets, tc.rule)
 			}
 			blocks := h.auditAll()
-			if len(blocks) != 1 || blocks[0].Reason != guardrail.InboundReasonFinding || blocks[0].EngineID != BaselineEngineID ||
+			if len(blocks) != 1 || blocks[0].Reason != guardrail.InboundReasonFinding || blocks[0].EngineID != BaselineEngineID || blocks[0].EngineVersion != "" ||
 				len(blocks[0].Kinds) != 1 || blocks[0].Kinds[0] != pb.GuardrailKind_GUARDRAIL_KIND_SECRET {
 				t.Fatalf("block entries = %+v, want one baseline finding on SECRET", blocks)
 			}

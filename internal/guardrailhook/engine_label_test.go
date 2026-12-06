@@ -273,3 +273,20 @@ func TestRecords_APreToolUseMockRefusalNamesTheMock(t *testing.T) {
 		t.Fatalf("want one DENIED row naming the mock engine, got %v", rows)
 	}
 }
+
+// respAndErr is an engine that returns a response and an error together, which a client library may do.
+type respAndErr struct{}
+
+func (respAndErr) Scan(context.Context, *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
+	return &pb.GuardrailScanResponse{EngineId: "ext", EngineVersion: "v2"}, status.Error(codes.Unavailable, "down")
+}
+
+// #3951: a scan that failed names no engine, even when the engine handed back a response next to its error.
+func TestRecords_ADenialFromAFailedReadyScanNamesNoEngine(t *testing.T) {
+	h, dir := newHandler(t, func(c *Config) { c.Engine = respAndErr{} })
+	fire(t, h, evPre, `{"session_id":"s","tool_name":"Read","tool_input":{"file_path":"/w/a"}}`)
+	rows := spoolRows(t, dir)
+	if len(rows) != 1 || rows[0].GetEngineId() != "" || rows[0].GetEngineVersion() != "" {
+		t.Fatalf("want one row with no engine, got %v", rows)
+	}
+}

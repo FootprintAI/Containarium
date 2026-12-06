@@ -62,7 +62,8 @@ func (r InboundReason) String() string {
 // It carries counts and kinds only. No field can hold the flagged span or
 // any response text (TestInboundDecision_NoTextBearingField enforces this
 // by reflection); EngineID and EngineVersion are the engine's own words for
-// itself, empty when no engine answered (#3951).
+// itself, empty when no engine answered or the source has no version, as with the
+// gateway's own baseline scan (#3951).
 type InboundDecision struct {
 	Blocked  bool
 	Kinds    []pb.GuardrailKind // kinds with at least one finding, sorted

@@ -126,7 +126,7 @@ type InboundDecision struct {
     Findings      int
     Gaps          int
     EngineID      string // the engine's own id and version (#3951);
-    EngineVersion string // empty when no engine answered
+    EngineVersion string // empty when no engine answered, or the source (the baseline scan) has none
     Reason        InboundReason // typed enum below
 }
 
