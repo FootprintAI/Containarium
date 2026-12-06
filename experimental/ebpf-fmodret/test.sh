@@ -25,6 +25,11 @@ else
   clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -I/usr/include/"$(uname -m)"-linux-gnu -c fmodret.bpf.c -o "$W/fmodret.bpf.o" || exit 2
   go build -o "$W/loader" ./loader || exit 2
 fi
+if [ -n "${FMODRET_URING:-}" ]; then
+  cp "$FMODRET_URING" "$W/uringopen"
+else
+  cc -O2 -Wall -o "$W/uringopen" uringopen.c || exit 2
+fi
 echo "kernel: $(uname -r)  lsm: $(cat /sys/kernel/security/lsm 2>/dev/null)  btf: $(test -e /sys/kernel/btf/vmlinux && echo yes || echo NO)"
 mkdir -p $CG
 echo secret > "$W/cred"; echo harmless > "$W/other"; cp /bin/true "$W/denied-bin"; cp /bin/true "$W/allowed-bin"
@@ -50,6 +55,22 @@ inbox "$W/denied-bin" >/dev/null 2>&1 && bad "deny: exec NOT blocked" || ok "den
 inbox "$W/allowed-bin" >/dev/null 2>&1 && ok "deny: unlisted binary runs" || bad "deny: unlisted binary blocked"
 cat "$W/renamed" >/dev/null 2>&1 && ok "outside the cgroup: open allowed" || bad "outside the cgroup was blocked"
 "$W/denied-bin" >/dev/null 2>&1 && ok "outside the cgroup: exec allowed" || bad "outside the cgroup exec blocked"
+# io_uring reaches security_file_open without an open(2) syscall, and the async
+# variant runs it in an io-wq worker. $W/renamed is the denied inode.
+for v in inline async; do
+  out=$(inbox "$W/uringopen" "$W/renamed" "$v" 2>&1); rc=$?
+  if [ $rc -eq 3 ]; then
+    bad "deny: io_uring $v: io_uring unavailable, so this proves nothing ($out)"
+  elif [ $rc -eq 1 ] && printf '%s' "$out" | grep -q "Operation not permitted"; then
+    ok "deny: io_uring $v open blocked (EPERM)"
+  else
+    bad "deny: io_uring $v open NOT blocked (rc=$rc: $out)"
+  fi
+done
+out=$(inbox "$W/uringopen" "$W/other" async 2>&1); rc=$?
+[ $rc -eq 0 ] && ok "deny: io_uring open of an unlisted file works" || bad "deny: io_uring blocked an unlisted file (rc=$rc: $out)"
+out=$("$W/uringopen" "$W/renamed" async 2>&1); rc=$?
+[ $rc -eq 0 ] && ok "outside the cgroup: io_uring open allowed" || bad "outside the cgroup: io_uring open blocked (rc=$rc: $out)"
 sleep 0.3; grep -q "denied=true" "$W/log2" && ok "deny: decision recorded" || bad "deny: no decision recorded"
 kill $LP; wait $LP 2>/dev/null
 # Phase 3: detach on exit.
