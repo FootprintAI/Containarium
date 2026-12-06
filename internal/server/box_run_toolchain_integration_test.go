@@ -17,6 +17,12 @@ import (
 
 func TestIntegrationIncus_ManagedToolchainVolume(t *testing.T) {
 	client := incusenv.Require(t)
+	// The pool this test creates into must exist before it runs. It used to
+	// exist only because another package's test had run first on the same
+	// Incus; run on its own, the create failed with "Storage pool not found".
+	if err := client.InitializeInfrastructure(incus.DefaultNetworkConfig()); err != nil {
+		t.Fatalf("the daemon's own infrastructure init failed: %v", err)
+	}
 	// A direct child of /tmp is traversable by an unprivileged container's
 	// mapped root; testing.T.TempDir's private parent is deliberately not.
 	root, err := os.MkdirTemp("", "ctn-toolchains-")
