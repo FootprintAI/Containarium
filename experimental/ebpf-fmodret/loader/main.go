@@ -1,0 +1,143 @@
+// Command loader is the userspace half of the fmod_ret prototype: it loads
+// fmodret.bpf.o, attaches both fmod_ret programs, registers one cgroup and the
+// inodes to deny, and prints each decision. Detach is automatic on exit (the
+// links are not pinned), so a crash or Ctrl-C leaves no hook behind.
+//
+// DANGER: the attach point is kernel-wide. Run it only on a machine with its
+// own kernel that you are willing to reboot, never inside a container that
+// shares a host kernel with other tenants.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"unsafe"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
+	"github.com/cilium/ebpf/ringbuf"
+	"github.com/cilium/ebpf/rlimit"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	modeLog  = 1
+	modeDeny = 2
+)
+
+type inodeKey struct {
+	Dev uint32
+	Pad uint32
+	Ino uint64
+}
+
+type decision struct {
+	Pid      uint32
+	Hook     uint32
+	Denied   uint32
+	Dev      uint32
+	Ino      uint64
+	CgroupID uint64
+	Comm     [16]byte
+}
+
+// kernelDev converts a stat(2) st_dev to the kernel's s_dev encoding.
+func kernelDev(st uint64) uint32 { return unix.Major(st)<<20 | unix.Minor(st) }
+
+func main() {
+	obj := flag.String("obj", "fmodret.bpf.o", "compiled BPF object")
+	cg := flag.String("cgroup", "", "cgroup v2 directory of the box to police (required)")
+	mode := flag.String("mode", "log", "log (record, allow) or deny (-EPERM)")
+	var deny multi
+	flag.Var(&deny, "deny", "path to deny (repeatable; keyed by device+inode)")
+	flag.Parse()
+	if *cg == "" || len(deny) == 0 {
+		log.Fatal("need --cgroup and at least one --deny")
+	}
+	m := uint32(modeLog)
+	switch *mode {
+	case "log":
+	case "deny":
+		m = modeDeny
+	default:
+		log.Fatalf("--mode must be log or deny, got %q", *mode)
+	}
+
+	if err := rlimit.RemoveMemlock(); err != nil {
+		log.Fatal(err)
+	}
+	spec, err := ebpf.LoadCollectionSpec(*obj)
+	if err != nil {
+		log.Fatalf("load spec: %v", err)
+	}
+	coll, err := ebpf.NewCollection(spec)
+	if err != nil {
+		var ve *ebpf.VerifierError
+		if errors.As(err, &ve) {
+			log.Fatalf("verifier: %+v", ve)
+		}
+		log.Fatalf("load: %v", err)
+	}
+	defer coll.Close()
+
+	// Register policy BEFORE attaching, so the hooks never run on an empty map
+	// they could mis-handle, and nothing is denied until both maps are filled.
+	var st unix.Stat_t
+	if err := unix.Stat(*cg, &st); err != nil {
+		log.Fatalf("stat cgroup: %v", err)
+	}
+	if err := coll.Maps["watched_cgroups"].Put(st.Ino, m); err != nil {
+		log.Fatal(err)
+	}
+	for _, p := range deny {
+		var fs unix.Stat_t
+		if err := unix.Stat(p, &fs); err != nil {
+			log.Fatalf("stat %s: %v", p, err)
+		}
+		k := inodeKey{Dev: kernelDev(uint64(fs.Dev)), Ino: fs.Ino}
+		if err := coll.Maps["deny_inodes"].Put(k, uint32(1)); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("deny %s => dev=%#x ino=%d", p, k.Dev, k.Ino)
+	}
+
+	for _, name := range []string{"deny_open", "deny_exec"} {
+		l, err := link.AttachTracing(link.TracingOptions{Program: coll.Programs[name]})
+		if err != nil {
+			log.Fatalf("attach %s: %v", name, err)
+		}
+		defer l.Close()
+	}
+	log.Printf("attached; cgroup=%s mode=%s (ready)", *cg, *mode)
+
+	rd, err := ringbuf.NewReader(coll.Maps["decisions"])
+	if err != nil {
+		log.Fatal(err)
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() { <-sig; rd.Close() }()
+	for {
+		rec, err := rd.Read()
+		if err != nil {
+			return // closed
+		}
+		if len(rec.RawSample) < int(unsafe.Sizeof(decision{})) {
+			continue
+		}
+		d := *(*decision)(unsafe.Pointer(&rec.RawSample[0]))
+		hook := map[uint32]string{1: "open", 2: "exec"}[d.Hook]
+		fmt.Printf("DECISION hook=%s denied=%t pid=%d comm=%s ino=%d\n", hook, d.Denied == 1, d.Pid, strings.TrimRight(string(d.Comm[:]), "\x00"), d.Ino)
+	}
+}
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
