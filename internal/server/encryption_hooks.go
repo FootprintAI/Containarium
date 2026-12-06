@@ -108,29 +108,29 @@ func (h *encryptionHooks) encryptionRootFor(containerName string) (root string, 
 
 	pool, err := h.refs.GetPool(containerName)
 	if err != nil {
-		return "", zfskey.KeyRef{}, false, fmt.Errorf("read the storage pool of %s: %w", containerName, err)
+		return "", zfskey.KeyRef{}, false, fmt.Errorf("read the storage pool of %q: %w", containerName, err)
 	}
 	// A ref with no pool is a half-written record. Refuse rather than treat
 	// the container as unencrypted: it IS encrypted, and starting it as
 	// though it were not would run it on storage nothing can account for.
 	if pool == "" {
 		return "", zfskey.KeyRef{}, false, fmt.Errorf(
-			"container %s records an encryption key ref but no storage pool, so its encryptionroot "+
+			"container %q records an encryption key ref but no storage pool, so its encryptionroot "+
 				"cannot be resolved; it was created by a daemon that did not record placement, or the "+
 				"record was written partially", containerName)
 	}
 
 	source, exists, err := h.pools.StoragePoolSource(pool)
 	if err != nil {
-		return "", zfskey.KeyRef{}, false, fmt.Errorf("read storage pool %s for %s: %w", pool, containerName, err)
+		return "", zfskey.KeyRef{}, false, fmt.Errorf("read storage pool %q for %q: %w", pool, containerName, err)
 	}
 	if !exists {
 		return "", zfskey.KeyRef{}, false, fmt.Errorf(
-			"container %s is recorded on storage pool %s, which does not exist", containerName, pool)
+			"container %q is recorded on storage pool %q, which does not exist", containerName, pool)
 	}
 	if source == "" {
 		return "", zfskey.KeyRef{}, false, fmt.Errorf(
-			"storage pool %s (for %s) has no source dataset, so there is no encryptionroot to unlock",
+			"storage pool %q (for %q) has no source dataset, so there is no encryptionroot to unlock",
 			pool, containerName)
 	}
 	return source, ref, true, nil
@@ -214,7 +214,7 @@ func (h *encryptionHooks) EnsureTenantStorage(ctx context.Context, tenant string
 		// Nothing has been created, so there is nothing to undo. The create
 		// fails as Unavailable and the operator retries when key custody is
 		// back.
-		return "", zfskey.KeyRef{}, fmt.Errorf("cannot obtain an encryption key for tenant %s: %w", tenant, err)
+		return "", zfskey.KeyRef{}, fmt.Errorf("cannot obtain an encryption key for tenant %q: %w", tenant, err)
 	}
 	h.cachePut(tenant, key)
 
@@ -240,7 +240,7 @@ func (h *encryptionHooks) EnsureTenantStorage(ctx context.Context, tenant string
 func (h *encryptionHooks) ensureTenantDataset(ctx context.Context, dataset string, key zfskey.Key) (created bool, err error) {
 	exists, err := h.zfs.Exists(ctx, dataset)
 	if err != nil {
-		return false, fmt.Errorf("check the tenant encryptionroot %s: %w", dataset, err)
+		return false, fmt.Errorf("check the tenant encryptionroot %q: %w", dataset, err)
 	}
 	if !exists {
 		// The root the tenant datasets sit under is derived from the storage
@@ -248,10 +248,10 @@ func (h *encryptionHooks) ensureTenantDataset(ctx context.Context, dataset strin
 		// make intermediates, so without this every encrypted create on a
 		// fresh host fails with "parent does not exist" (#1341).
 		if err := h.zfs.EnsureParent(ctx, dataset); err != nil {
-			return false, fmt.Errorf("cannot prepare the tenant dataset root for %s: %w", dataset, err)
+			return false, fmt.Errorf("cannot prepare the tenant dataset root for %q: %w", dataset, err)
 		}
 		if err := h.zfs.CreateEncrypted(ctx, dataset, key); err != nil {
-			return false, fmt.Errorf("cannot create the tenant encryptionroot %s: %w", dataset, err)
+			return false, fmt.Errorf("cannot create the tenant encryptionroot %q: %w", dataset, err)
 		}
 		return true, nil
 	}
@@ -259,12 +259,12 @@ func (h *encryptionHooks) ensureTenantDataset(ctx context.Context, dataset strin
 	root, err := h.zfs.EncryptionRoot(ctx, dataset)
 	if err != nil {
 		return false, fmt.Errorf(
-			"dataset %s already exists but its encryption state could not be read (%w) — refusing "+
+			"dataset %q already exists but its encryption state could not be read (%w) — refusing "+
 				"to place a tenant pool on a dataset that may not be encrypted", dataset, err)
 	}
 	if root != dataset {
 		return false, fmt.Errorf(
-			"dataset %s already exists and its encryptionroot is %q, not itself — a tenant pool "+
+			"dataset %q already exists and its encryptionroot is %q, not itself — a tenant pool "+
 				"placed here would not give its containers that tenant's own key", dataset, root)
 	}
 	return false, nil
@@ -285,7 +285,7 @@ func (h *encryptionHooks) ensureTenantPool(ctx context.Context, pool, dataset st
 		}
 		if derr := h.zfs.Destroy(ctx, dataset); derr != nil {
 			return fmt.Errorf(
-				"%w, and rolling back the tenant encryptionroot %s also failed (%v) — that dataset "+
+				"%w, and rolling back the tenant encryptionroot %q also failed (%v) — that dataset "+
 					"is unreferenced and must be destroyed manually before the tenant can be "+
 					"provisioned again", cause, dataset, derr)
 		}
@@ -294,20 +294,20 @@ func (h *encryptionHooks) ensureTenantPool(ctx context.Context, pool, dataset st
 
 	source, exists, err := h.pools.StoragePoolSource(pool)
 	if err != nil {
-		return rollback(fmt.Errorf("cannot read storage pool %s: %w", pool, err))
+		return rollback(fmt.Errorf("cannot read storage pool %q: %w", pool, err))
 	}
 	if exists {
 		if source != dataset {
 			return rollback(fmt.Errorf(
-				"storage pool %s already exists and is sourced at %q, not the tenant encryptionroot "+
-					"%s; refusing to reuse or repoint it, because its existing containers would be "+
+				"storage pool %q already exists and is sourced at %q, not the tenant encryptionroot "+
+					"%q; refusing to reuse or repoint it, because its existing containers would be "+
 					"moved onto a different encryptionroot underneath them", pool, source, dataset))
 		}
 		return nil
 	}
 
 	if err := h.pools.CreateZFSPool(pool, dataset); err != nil {
-		return rollback(fmt.Errorf("cannot create storage pool %s on %s: %w", pool, dataset, err))
+		return rollback(fmt.Errorf("cannot create storage pool %q on %q: %w", pool, dataset, err))
 	}
 	return nil
 }
@@ -323,7 +323,7 @@ func (h *encryptionHooks) ensureTenantPool(ctx context.Context, pool, dataset st
 func (h *encryptionHooks) PreStart(ctx context.Context, containerName string) error {
 	dataset, ref, ok, err := h.encryptionRootFor(containerName)
 	if err != nil {
-		return fmt.Errorf("resolve encryption state for %s: %w", containerName, err)
+		return fmt.Errorf("resolve encryption state for %q: %w", containerName, err)
 	}
 	if !ok {
 		return nil // not an encrypted container
@@ -336,13 +336,13 @@ func (h *encryptionHooks) PreStart(ctx context.Context, containerName string) er
 		if err != nil {
 			// The container stays stopped, by design: it is
 			// unreadable until key custody recovers.
-			return fmt.Errorf("cannot load the encryption key for %s: %w", containerName, err)
+			return fmt.Errorf("cannot load the encryption key for %q: %w", containerName, err)
 		}
 		h.cachePut(tenant, key)
 	}
 
 	if err := h.zfs.LoadKey(ctx, dataset, key); err != nil {
-		return fmt.Errorf("cannot unlock the dataset for %s: %w", containerName, err)
+		return fmt.Errorf("cannot unlock the dataset for %q: %w", containerName, err)
 	}
 	return nil
 }
@@ -398,14 +398,14 @@ func (h *encryptionHooks) RecordPlacement(containerName string, ref zfskey.KeyRe
 		return fmt.Errorf("encryption is not configured on this daemon")
 	}
 	if pool == "" {
-		return fmt.Errorf("refusing to record %s with no storage pool: its encryptionroot could not be resolved afterwards", containerName)
+		return fmt.Errorf("refusing to record %q with no storage pool: its encryptionroot could not be resolved afterwards", containerName)
 	}
 	if err := h.refs.SetKeyRef(containerName, ref); err != nil {
-		return fmt.Errorf("record the encryption key ref for %s: %w", containerName, err)
+		return fmt.Errorf("record the encryption key ref for %q: %w", containerName, err)
 	}
 	if err := h.refs.SetPool(containerName, pool); err != nil {
 		return fmt.Errorf(
-			"recorded the encryption key ref for %s but not its storage pool %s (%w) — the "+
+			"recorded the encryption key ref for %q but not its storage pool %q (%w) — the "+
 				"container will refuse to start until the pool is recorded, which is deliberate: "+
 				"it is encrypted and nothing can currently name its encryptionroot", containerName, pool, err)
 	}
@@ -466,7 +466,7 @@ func (s incusEncryptionState) GetKeyRef(containerName string) (zfskey.KeyRef, bo
 	}
 	var ref zfskey.KeyRef
 	if err := json.Unmarshal([]byte(raw), &ref); err != nil {
-		return zfskey.KeyRef{}, false, fmt.Errorf("corrupt key ref on %s: %w", containerName, err)
+		return zfskey.KeyRef{}, false, fmt.Errorf("corrupt key ref on %q: %w", containerName, err)
 	}
 	return ref, true, nil
 }

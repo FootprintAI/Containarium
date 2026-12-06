@@ -129,7 +129,7 @@ func (h *encryptionHooks) recordRotation(root string, newRef zfskey.KeyRef) ([]s
 	}
 	for _, name := range sharing {
 		if err := h.refs.SetKeyRef(name, newRef); err != nil {
-			return nil, fmt.Errorf("record the new key ref for %s: %w", name, err)
+			return nil, fmt.Errorf("record the new key ref for %q: %w", name, err)
 		}
 	}
 	return sharing, nil
