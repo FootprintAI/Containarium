@@ -47,7 +47,8 @@ stay refused; a wrapper downloads and runs a build tool the repository chose
 (#4037). As with the Python rules this keeps the audit trail readable and is
 not a new security boundary: a build file can run any code during the test
 phase. Dependencies are downloaded from the repository's registries into the
-run user's `~/.m2` and `~/.gradle`.
+run user's `~/.m2` and `~/.gradle`. Run `mvn` from a directory the user can
+enter: its upstream launcher script otherwise loops without exiting.
 
 The `mvn` and `gradle` launchers use the managed JDK (Temurin 21) unless
 `JAVA_HOME` is already set. The Java commands are linked into
