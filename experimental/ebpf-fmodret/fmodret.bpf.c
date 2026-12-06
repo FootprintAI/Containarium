@@ -5,6 +5,16 @@
 // functions openwatch already traces. A non-zero return skips the function and
 // is returned to the caller, so -EPERM denies the open/exec BEFORE it happens.
 //
+// Cost model (this runs on EVERY open and exec on the host, #3998 overhead data):
+//  - Gate: userspace publishes the cgroup depths in use as a bitmask
+//    (watch_levels). A task that is not in a watched cgroup pays one array read,
+//    plus one ancestor lookup and one hash lookup per published depth (normally
+//    one), instead of a walk over every ancestor.
+//  - Events: a decision is always enforced, but its ring-buffer record is rate
+//    limited per (cgroup, inode, hook) and submitted without waking the reader,
+//    so a process hammering a listed file cannot flood the ring or the consumer.
+//    stats counts decisions, events emitted, events suppressed and ring-full drops.
+//
 // Safe by construction: nothing matches unless userspace registers BOTH a
 // cgroup in watched_cgroups AND an inode in deny_inodes. Matching is by
 // (device, inode), not by name, so a hardlink or a rename of a denied file is
@@ -25,6 +35,8 @@
 #define HOOK_OPEN    1
 #define HOOK_EXEC    2
 #define CGROUP_LEVELS 12
+#define EVENT_WINDOW_NS 100000000ULL /* one event per (cgroup, inode, hook) per 100 ms */
+#define RING_BYTES      (1 << 18)
 
 struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
 struct inode { struct super_block *i_sb; unsigned long i_ino; } __attribute__((preserve_access_index));
@@ -49,23 +61,91 @@ struct decision {
 
 struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 1024); __type(key, __u64); __type(value, __u32); } watched_cgroups SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 4096); __type(key, struct inode_key); __type(value, __u32); } deny_inodes SEC(".maps");
-struct { __uint(type, BPF_MAP_TYPE_RINGBUF); __uint(max_entries, 1 << 18); } decisions SEC(".maps");
+struct { __uint(type, BPF_MAP_TYPE_RINGBUF); __uint(max_entries, RING_BYTES); } decisions SEC(".maps");
 
-// Mode of the first watched cgroup among the caller's ancestors, or 0.
+// Bit L is set when some watched cgroup sits at depth L (root = 0). Written by
+// userspace before the programs attach.
+struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key, __u32); __type(value, __u64); } watch_levels SEC(".maps");
+
+struct event_key {
+	__u64 cgroup_id;
+	__u64 ino;
+	__u32 dev;
+	__u32 hook;
+};
+struct { __uint(type, BPF_MAP_TYPE_LRU_HASH); __uint(max_entries, 4096); __type(key, struct event_key); __type(value, __u64); } last_event SEC(".maps");
+
+enum { ST_DECISIONS, ST_EMITTED, ST_SUPPRESSED, ST_RING_FULL, ST_MAX };
+struct { __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY); __uint(max_entries, ST_MAX); __type(key, __u32); __type(value, __u64); } stats SEC(".maps");
+
+static __always_inline void bump(__u32 idx)
+{
+	__u64 *v = bpf_map_lookup_elem(&stats, &idx);
+	if (v)
+		(*v)++;
+}
+
+// Mode of the watched cgroup the caller is in, or 0. Only the depths in
+// watch_levels are examined.
 static __always_inline __u32 cgroup_mode(__u64 *matched)
 {
+	__u32 zero = 0;
+	__u64 *mask = bpf_map_lookup_elem(&watch_levels, &zero);
+	if (!mask || !*mask)
+		return 0; // nothing watched anywhere
+	__u64 m = *mask;
+
 #pragma unroll
 	for (int lvl = 0; lvl < CGROUP_LEVELS; lvl++) {
+		if (!(m & (1ULL << lvl)))
+			continue;
 		__u64 id = bpf_get_current_ancestor_cgroup_id(lvl);
 		if (!id)
-			break;
-		__u32 *m = bpf_map_lookup_elem(&watched_cgroups, &id);
-		if (m) {
+			return 0; // shallower than every deeper published depth too
+		__u32 *mode = bpf_map_lookup_elem(&watched_cgroups, &id);
+		if (mode) {
 			*matched = id;
-			return *m;
+			return *mode;
 		}
 	}
 	return 0;
+}
+
+static __always_inline void record(struct inode_key *k, __u64 cg, __u32 hook, __u32 mode)
+{
+	struct event_key ek = {};
+	ek.cgroup_id = cg;
+	ek.ino = k->ino;
+	ek.dev = k->dev;
+	ek.hook = hook;
+
+	__u64 now = bpf_ktime_get_ns();
+	__u64 *last = bpf_map_lookup_elem(&last_event, &ek);
+	if (last && now - *last < EVENT_WINDOW_NS) {
+		bump(ST_SUPPRESSED);
+		return;
+	}
+	bpf_map_update_elem(&last_event, &ek, &now, BPF_ANY);
+
+	struct decision *d = bpf_ringbuf_reserve(&decisions, sizeof(*d), 0);
+	if (!d) {
+		bump(ST_RING_FULL);
+		return;
+	}
+	d->pid = bpf_get_current_pid_tgid() >> 32;
+	d->hook = hook;
+	d->denied = mode == MODE_DENY;
+	d->dev = k->dev;
+	d->ino = k->ino;
+	d->cgroup_id = cg;
+	bpf_get_current_comm(&d->comm, sizeof(d->comm));
+	// Do not wake the reader per event: it drains on a timer. Force a wakeup
+	// only when the ring is more than half full.
+	__u64 flags = BPF_RB_NO_WAKEUP;
+	if (bpf_ringbuf_query(&decisions, BPF_RB_AVAIL_DATA) > RING_BYTES / 2)
+		flags = BPF_RB_FORCE_WAKEUP;
+	bpf_ringbuf_submit(d, flags);
+	bump(ST_EMITTED);
 }
 
 static __always_inline int decide(struct file *f, __u32 hook)
@@ -81,17 +161,8 @@ static __always_inline int decide(struct file *f, __u32 hook)
 	if (!bpf_map_lookup_elem(&deny_inodes, &k))
 		return 0;
 
-	struct decision *d = bpf_ringbuf_reserve(&decisions, sizeof(*d), 0);
-	if (d) {
-		d->pid = bpf_get_current_pid_tgid() >> 32;
-		d->hook = hook;
-		d->denied = mode == MODE_DENY;
-		d->dev = k.dev;
-		d->ino = k.ino;
-		d->cgroup_id = cg;
-		bpf_get_current_comm(&d->comm, sizeof(d->comm));
-		bpf_ringbuf_submit(d, 0);
-	}
+	bump(ST_DECISIONS);
+	record(&k, cg, hook, mode);
 	return mode == MODE_DENY ? -EPERM : 0;
 }
 

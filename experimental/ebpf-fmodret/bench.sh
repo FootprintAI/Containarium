@@ -48,6 +48,18 @@ start_loader() { # mode
   echo "loader did not become ready:"; cat "$W/loader.log"; exit 2
 }
 stop_loader() { kill $LP; wait $LP 2>/dev/null; LP=""; }
+# grab_stats SESSION: keep the loader's final counters, and assert the event rate
+# limit engaged (some events emitted, some suppressed), so a broken limiter cannot
+# hide behind good-looking numbers.
+grab_stats() {
+  local line em su
+  line=$(grep '^stats ' "$W/loader.log" | tail -1)
+  echo "$1 $line" >> "$W/stats.txt"
+  em=$(sed -n 's/.*emitted=\([0-9]*\).*/\1/p' <<<"$line"); su=$(sed -n 's/.*suppressed=\([0-9]*\).*/\1/p' <<<"$line")
+  if [ -z "$em" ] || [ "$em" -lt 1 ] || [ "$su" -lt 1 ]; then
+    echo "SANITY-FAIL $1: rate limit did not engage ('$line')"; fail=1
+  fi
+}
 inside()  { sh -c "echo \$\$ > $CG/cgroup.procs; exec taskset -c $BENCH_CPU \"\$@\"" _ "$@"; }
 outside() { taskset -c "$BENCH_CPU" "$@"; }
 
@@ -75,11 +87,11 @@ for r in $(seq 1 "$ROUNDS"); do
   measure exec C inside  "$W/other-bin" "$N_EXEC" allow
   measure open D inside  "$W/cred"   "$N_OPEN" allow
   measure exec D inside  "$W/listed-bin" "$N_EXEC" allow
-  stop_loader
+  stop_loader; grab_stats log
   start_loader deny
   measure open E inside  "$W/cred"   "$N_OPEN" refuse
   measure exec E inside  "$W/listed-bin" "$N_EXEC" refuse
-  stop_loader
+  stop_loader; grab_stats deny
 done
 
 median() { sort -n "$1" | awk '{a[NR]=$1} END{print (NR%2)?a[(NR+1)/2]:(a[NR/2]+a[NR/2+1])/2}'; }
@@ -101,6 +113,8 @@ report() {
   done
 }
 report | tee "$W/report.md"
+{ echo; echo "Event counters from the loader, last round of each session:"; echo '```'
+  grep '^log ' "$W/stats.txt" | tail -1; grep '^deny ' "$W/stats.txt" | tail -1; echo '```'; } | tee -a "$W/report.md"
 [ -n "${GITHUB_STEP_SUMMARY:-}" ] && cat "$W/report.md" >> "$GITHUB_STEP_SUMMARY"
 [ "$fail" = 0 ] && echo "BENCH-OK" || echo "BENCH-SANITY-FAILED"
 exit $fail

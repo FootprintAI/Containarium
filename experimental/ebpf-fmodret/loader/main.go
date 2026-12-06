@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
@@ -46,6 +47,32 @@ type decision struct {
 	CgroupID uint64
 	Comm     [16]byte
 }
+
+// cgroupRoot is where the cgroup v2 hierarchy is mounted.
+const cgroupRoot = "/sys/fs/cgroup"
+
+// cgroupLevel is the depth of dir in the cgroup v2 tree (root = 0), the number
+// the kernel's ancestor-level helpers use.
+func cgroupLevel(dir string) (uint, error) {
+	rel, ok := strings.CutPrefix(strings.TrimRight(dir, "/"), cgroupRoot)
+	if !ok {
+		return 0, fmt.Errorf("%s is not under %s", dir, cgroupRoot)
+	}
+	var n uint
+	for _, part := range strings.Split(rel, "/") {
+		if part != "" {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// maxLevels must match CGROUP_LEVELS in fmodret.bpf.c.
+const maxLevels = 12
+
+// ringDrain is how often the reader drains the ring. The programs submit
+// without waking the reader, so this bounds how late an event is seen.
+const ringDrain = 50 * time.Millisecond
 
 // kernelDev converts a stat(2) st_dev to the kernel's s_dev encoding.
 func kernelDev(st uint64) uint32 { return unix.Major(st)<<20 | unix.Minor(st) }
@@ -96,6 +123,13 @@ func main() {
 	if err := coll.Maps["watched_cgroups"].Put(st.Ino, m); err != nil {
 		log.Fatal(err)
 	}
+	lvl, err := cgroupLevel(*cg)
+	if err != nil || lvl >= maxLevels {
+		log.Fatalf("cgroup %s: level %d, err %v (need 0 <= level < %d)", *cg, lvl, err, maxLevels)
+	}
+	if err := coll.Maps["watch_levels"].Put(uint32(0), uint64(1)<<lvl); err != nil {
+		log.Fatal(err)
+	}
 	for _, p := range deny {
 		var fs unix.Stat_t
 		if err := unix.Stat(p, &fs); err != nil {
@@ -126,7 +160,12 @@ func main() {
 	go func() { <-sig; rd.Close() }()
 	var decisions int
 	for {
+		// The programs submit with BPF_RB_NO_WAKEUP, so drain on a timer.
+		rd.SetDeadline(time.Now().Add(ringDrain))
 		rec, err := rd.Read()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			continue
+		}
 		if err != nil {
 			break // closed
 		}
@@ -141,7 +180,19 @@ func main() {
 		hook := map[uint32]string{1: "open", 2: "exec"}[d.Hook]
 		fmt.Printf("DECISION hook=%s denied=%t pid=%d comm=%s ino=%d\n", hook, d.Denied == 1, d.Pid, strings.TrimRight(string(d.Comm[:]), "\x00"), d.Ino)
 	}
-	fmt.Printf("decisions=%d\n", decisions)
+	fmt.Printf("events_read=%d\n", decisions)
+	var tot [4]uint64
+	for i := range tot {
+		var per []uint64
+		if err := coll.Maps["stats"].Lookup(uint32(i), &per); err != nil {
+			log.Printf("stats[%d]: %v", i, err)
+			continue
+		}
+		for _, v := range per {
+			tot[i] += v
+		}
+	}
+	fmt.Printf("stats decisions=%d emitted=%d suppressed=%d ring_full=%d\n", tot[0], tot[1], tot[2], tot[3])
 }
 
 type multi []string
