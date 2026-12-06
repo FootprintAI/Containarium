@@ -33,8 +33,9 @@ jobs:
   #
   #   preflight          holds, version, "the release is described"
   #   build-core         eBPF object, `make build-release`, tunnel gates,
-  #                      macOS 11 client, SBOMs of the Linux binaries
-  #   build-extras       Caddy and its scan, agent-runtime and skills bundles
+  #                      SBOMs of the Linux binaries
+  #   build-extras       macOS 11 client, Caddy and its scan, agent-runtime
+  #                      and skills bundles
   #   build-toolchains   managed toolchains (both architectures), their scans
   #   build-and-release  checksum file, notes, the GitHub Release
   #
@@ -143,9 +144,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # A full clone, as the single job had: the macOS 11 build stamps
-          # `git rev-parse --short HEAD`, and the length git abbreviates to
-          # depends on how many objects the clone holds.
+          # A full clone, as the single job had.
           fetch-depth: 0
 
       - name: Set up Go
@@ -267,15 +266,6 @@ jobs:
           echo "tunnel client under test: ${prev}"
           scripts/ci/tunnel-smoke.sh bin/containariumd-linux-amd64 prev-release/containariumd-linux-amd64
 
-      - name: Build macOS 11 client (best effort)
-        # Stock Go >= 1.25 targets macOS 12+; this builds the CLIENT with a
-        # privately patched toolchain so macOS 11 machines get a working
-        # binary, published as containarium-darwin-<arch>-macos11 beside the
-        # normal assets. See scripts/build-macos11.sh for what is patched and
-        # why. It cannot be run-tested here (no macOS 11 runner): the script
-        # only gates that the macOS-12-only symbol is gone from the binary.
-        run: make build-macos11 VERSION="${GITHUB_REF_NAME#v}"
-
       - name: Install syft (SBOM generator)
         id: syft
         # Pinned to an exact tool version: the SPDX output differs between
@@ -310,8 +300,6 @@ jobs:
             bin/containarium-linux-amd64
             bin/containarium-darwin-amd64
             bin/containarium-darwin-arm64
-            bin/containarium-darwin-amd64-macos11
-            bin/containarium-darwin-arm64-macos11
             bin/containarium-windows-amd64.exe
             bin/containariumd-linux-amd64
             bin/containariumd-darwin-amd64
@@ -337,6 +325,11 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # A full clone, as the single job had: the macOS 11 build stamps
+          # `git rev-parse --short HEAD`, and the length git abbreviates to
+          # depends on how many objects the clone holds.
+          fetch-depth: 0
 
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
@@ -344,11 +337,24 @@ jobs:
           go-version: '1.27.4'
           cache-name: build-all
 
+      - name: Build macOS 11 client (best effort)
+        # Stock Go >= 1.25 targets macOS 12+; this builds the CLIENT with a
+        # privately patched toolchain so macOS 11 machines get a working
+        # binary, published as containarium-darwin-<arch>-macos11 beside the
+        # normal assets. See scripts/build-macos11.sh for what is patched and
+        # why. It cannot be run-tested here (no macOS 11 runner): the script
+        # only gates that the macOS-12-only symbol is gone from the binary.
+        #
+        # First in this job on purpose: its two lines follow the release
+        # binaries in SHA256SUMS.txt, ahead of Caddy's.
+        run: make build-macos11 VERSION="${GITHUB_REF_NAME#v}"
+
       - name: Build pre-built Caddy binary (#1617)
         # One Caddy binary with caddy-l4 + every DNS-01 provider baked in, so
         # setupCaddy (internal/server/core_services.go) can download+verify
         # it instead of running xcaddy on every host at provisioning time.
-        # Its line is the first in this job's SHA256SUMS.txt part.
+        # Its line follows the macOS 11 clients' in this job's part of
+        # SHA256SUMS.txt.
         run: |
           set -euo pipefail
           mkdir -p bin
@@ -412,6 +418,8 @@ jobs:
         with:
           name: release-files-extras
           path: |
+            bin/containarium-darwin-amd64-macos11
+            bin/containarium-darwin-arm64-macos11
             bin/caddy-linux-amd64
             bin/agent-runtime-bundle.tar.gz
             bin/sdlc-skills.tar.gz
