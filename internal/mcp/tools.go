@@ -12,6 +12,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/agentengine"
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/boxlogs"
 	"github.com/footprintai/containarium/internal/releasecheck"
 	"github.com/footprintai/containarium/internal/runlog"
@@ -2375,6 +2376,10 @@ func handleCreateContainer(client API, args map[string]interface{}) (string, err
 		result += fmt.Sprintf("Memory: %s\n", resp.Container.Resources.Memory)
 		result += fmt.Sprintf("Disk: %s\n", resp.Container.Resources.Disk)
 	}
+	// TTL and auto-sleep, stated even when none/off (#3977).
+	lc := resp.Container.Lifecycle(time.Now())
+	result += fmt.Sprintf("TTL: %s\n", lc.TTL)
+	result += fmt.Sprintf("Auto-sleep: %s\n", lc.AutoSleep)
 	result += fmt.Sprintf("\n%s", resp.Message)
 
 	// Always tell the caller how to reach the box and which tool to use —
@@ -2521,8 +2526,13 @@ func handleGetContainer(client API, args map[string]interface{}) (string, error)
 		return "", fmt.Errorf("failed to get container: %w", err)
 	}
 
-	// Pretty print as JSON
-	jsonData, err := json.MarshalIndent(resp, "", "  ")
+	// Pretty print as JSON, with the lifecycle lines `containarium get`
+	// prints (#3977) next to the typed fields.
+	out := struct {
+		*GetContainerResponse
+		Lifecycle boxlifecycle.Summary `json:"lifecycle"`
+	}{resp, resp.Container.Lifecycle(time.Now())}
+	jsonData, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal response: %w", err)
 	}

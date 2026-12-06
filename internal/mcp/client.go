@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/boxlogs"
 	"github.com/footprintai/containarium/internal/client"
 	"github.com/footprintai/containarium/internal/limitio"
@@ -2507,6 +2508,27 @@ type Container struct {
 	// sentinel a container belongs to. Empty in direct / no-sentinel
 	// deployments, where clients fall back to the container IP.
 	SSHHost string `json:"sshHost,omitempty"`
+	// Lifecycle state (#3977), never omitted: auto-sleep off reads false,
+	// no TTL reads ttlExpiresAt null and ttlRemainingSeconds 0, and a box
+	// that is not stopped reads STOP_REASON_UNSPECIFIED with stoppedAt null.
+	AutoSleepEnabled     bool                        `json:"autoSleepEnabled"`
+	IdleThresholdMinutes int32                       `json:"idleThresholdMinutes"`
+	TTLExpiresAt         *time.Time                  `json:"ttlExpiresAt"`
+	TTLRemainingSeconds  int64                       `json:"ttlRemainingSeconds,string"`
+	StoppedAt            *time.Time                  `json:"stoppedAt"`
+	LastStopReason       boxlifecycle.JSONStopReason `json:"lastStopReason"`
+}
+
+// Lifecycle is the same summary `containarium get` prints (#3977).
+func (c Container) Lifecycle(now time.Time) boxlifecycle.Summary {
+	var ttl, stopped time.Time
+	if c.TTLExpiresAt != nil {
+		ttl = *c.TTLExpiresAt
+	}
+	if c.StoppedAt != nil {
+		stopped = *c.StoppedAt
+	}
+	return boxlifecycle.Summarize(ttl, c.AutoSleepEnabled, c.IdleThresholdMinutes, pb.StopReason(c.LastStopReason), stopped, now)
 }
 
 type NetworkInfo struct {

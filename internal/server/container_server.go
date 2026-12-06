@@ -19,6 +19,7 @@ import (
 	"github.com/footprintai/containarium/internal/app"
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/capabilities"
 	"github.com/footprintai/containarium/internal/capacity"
 	appconfig "github.com/footprintai/containarium/internal/config"
@@ -2070,6 +2071,11 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 		if err := s.manager.UnsetConfig(req.Username+"-container", incus.StoppedAtKey); err != nil {
 			log.Printf("[ttl] failed to clear %s on %q: %v (continuing)", incus.StoppedAtKey, req.Username, err)
 		}
+		// The stop reason goes with stopped_at (#3977): a running box has no
+		// stop to explain.
+		if err := s.manager.UnsetConfig(req.Username+"-container", incus.StopReasonKey); err != nil {
+			log.Printf("[stop] failed to clear %s on %q: %v (continuing)", incus.StopReasonKey, req.Username, err)
+		}
 
 		// Guardrail hook drop-in (#3762): a box started while its switch is
 		// on gets the drop-in now, not at the next periodic check. Off the
@@ -2186,6 +2192,18 @@ func (s *ContainerServer) waitForContainerReady(ctx context.Context, username, c
 
 // StopContainer stops a running container
 func (s *ContainerServer) StopContainer(ctx context.Context, req *pb.StopContainerRequest) (*pb.StopContainerResponse, error) {
+	// #3977: the call does not say who sent it, so a user's stop and a
+	// control plane's policy stop are both API_REQUEST.
+	reason := pb.StopReason_STOP_REASON_API_REQUEST
+	if req.Hold {
+		reason = pb.StopReason_STOP_REASON_HOLD
+	}
+	return s.stopContainer(ctx, req, reason)
+}
+
+// stopContainer is StopContainer with the reason it records next to
+// stopped_at (#3977). StopForAutoSleep passes AUTO_SLEEP.
+func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContainerRequest, reason pb.StopReason) (*pb.StopContainerResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeContainersWrite); err != nil {
 		return nil, err
 	}
@@ -2294,6 +2312,13 @@ func (s *ContainerServer) StopContainer(ctx context.Context, req *pb.StopContain
 		if serr := s.manager.SetConfig(info.Ref.Name, incus.StoppedAtKey, time.Now().UTC().Format(time.RFC3339)); serr != nil {
 			log.Printf("[ttl] failed to stamp %s on %q: %v (stopped→delete timer not started)", incus.StoppedAtKey, info.Ref.Name, serr)
 		}
+		// Why it stopped (#3977), next to when. Best-effort like stopped_at: a
+		// failed write leaves the box reporting UNKNOWN, never a wrong reason.
+		if v, ok := boxlifecycle.ConfigValue(reason); ok {
+			if serr := s.manager.SetConfig(info.Ref.Name, incus.StopReasonKey, v); serr != nil {
+				log.Printf("[stop] failed to stamp %s on %q: %v (reports UNKNOWN)", incus.StopReasonKey, info.Ref.Name, serr)
+			}
+		}
 	}
 
 	s.emitter.EmitContainerStopped(toProtoContainer(info))
@@ -2340,7 +2365,7 @@ func (s *ContainerServer) StopForAutoSleep(ctx context.Context, username, reason
 		}
 	}
 
-	if _, err := s.StopContainer(ctx, &pb.StopContainerRequest{Username: username, Force: false}); err != nil {
+	if _, err := s.stopContainer(ctx, &pb.StopContainerRequest{Username: username, Force: false}, pb.StopReason_STOP_REASON_AUTO_SLEEP); err != nil {
 		return err
 	}
 	return nil
@@ -4964,6 +4989,7 @@ func toProtoContainer(st *box.BoxStatus) *pb.Container {
 	// key shouldn't 5xx the list endpoint).
 	if !st.TTLExpiresAt.IsZero() {
 		pc.TtlExpiresAt = timestamppb.New(st.TTLExpiresAt)
+		pc.TtlRemainingSeconds = int64(boxlifecycle.TTLRemaining(st.TTLExpiresAt, time.Now()) / time.Second)
 	}
 	// Two-phase reaping status (#525): stopped_at (cleared on start, so unset
 	// while running) + the stopped→delete window, so a reader sees the full
@@ -4971,6 +4997,9 @@ func toProtoContainer(st *box.BoxStatus) *pb.Container {
 	if !st.StoppedAt.IsZero() {
 		pc.StoppedAt = timestamppb.New(st.StoppedAt)
 	}
+	// Why it last stopped (#3977): UNSPECIFIED unless stopped, UNKNOWN for a
+	// stopped box the daemon did not stamp.
+	pc.LastStopReason = boxlifecycle.Reported(st.State == pb.ContainerState_CONTAINER_STATE_STOPPED, st.StopReason)
 	pc.DeleteAfterStoppedSeconds = st.DeleteAfterStoppedSeconds
 	// Delete policy (#284): protected boxes are skipped by the ttlsweeper
 	// auto-reap and `containarium prune`. Absent / any non-"protected" value

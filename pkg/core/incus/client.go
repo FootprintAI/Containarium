@@ -629,6 +629,11 @@ type ContainerInfo struct {
 	// here (#525).
 	StoppedAt time.Time
 
+	// StopReason mirrors user.containarium.stop_reason (#3977): the stored
+	// StopReason enum name, empty when none is stored. internal/boxlifecycle
+	// maps it to the typed enum.
+	StopReason string
+
 	// DeleteAfterStoppedSeconds mirrors
 	// user.containarium.delete_after_stopped_seconds — the per-box
 	// stopped→delete window (#525). 0 = never delete on stop. Independent of
@@ -727,6 +732,13 @@ const TTLExpiresAtKey = "user.containarium.ttl_expires_at"
 // stopped→delete timer runs against (#525). Waking the box (start) clears
 // it, which resets that timer.
 const StoppedAtKey = "user.containarium.stopped_at"
+
+// StopReasonKey is the Incus config key storing why the box last stopped
+// (#3977): the StopReason enum name, written by StopContainer next to
+// StoppedAtKey and cleared by StartContainer with it. Absent on a stopped box
+// means the daemon did not see the stop (a guest shutdown, `incus stop`, a host
+// restart, or a box stopped before the key existed), reported as UNKNOWN.
+const StopReasonKey = "user.containarium.stop_reason"
 
 // DeleteAfterStoppedSecondsKey is the Incus config key storing the
 // per-container stopped→delete window in seconds (#525). When set (> 0) and
@@ -1406,6 +1418,7 @@ func containerInfoFromInstance(inst *api.Instance) ContainerInfo {
 			LastStartedAt:             parseLastStartedAt(inst.Config),
 			TTLExpiresAt:              parseTTLExpiresAt(inst.Config),
 			StoppedAt:                 parseStoppedAt(inst.Config),
+			StopReason:                inst.Config[StopReasonKey],
 			DeleteAfterStoppedSeconds: parseDeleteAfterStoppedSeconds(inst.Config),
 			DeletePolicy:              inst.Config[DeletePolicyKey],
 			ToolAccess:                inst.Config[ToolAccessKey],
@@ -1487,6 +1500,8 @@ func (c *Client) GetContainer(name string) (*ContainerInfo, error) {
 		IdleThresholdMinutes: parseIdleThresholdMinutes(inst.Config),
 		LastStartedAt:        parseLastStartedAt(inst.Config),
 		TTLExpiresAt:         parseTTLExpiresAt(inst.Config),
+		StoppedAt:            parseStoppedAt(inst.Config),
+		StopReason:           inst.Config[StopReasonKey],
 		DeletePolicy:         inst.Config[DeletePolicyKey],
 		ToolAccess:           inst.Config[ToolAccessKey],
 		PostStartPending:     postStartPendingFromConfig(inst.Config),

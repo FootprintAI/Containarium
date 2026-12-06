@@ -193,6 +193,7 @@ type BoxStatus struct {
 	IdleThresholdMinutes      int32
 	TTLExpiresAt              time.Time
 	StoppedAt                 time.Time
+	StopReason                string // stored StopReason enum name (#3977), "" when none; LXC only
 	DeleteAfterStoppedSeconds int64
 	DeletePolicy              string // "protected" or "" (unprotected)
 	ToolAccess                string // "none", "build_tools", "full_sudo", or "" (none recorded)
