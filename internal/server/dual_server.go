@@ -3179,12 +3179,14 @@ func (ds *DualServer) startIntegrityHeartbeat(ctx context.Context) {
 	}
 	log.Printf("[integrity] self-measurement heartbeat interval=%s", decision.interval)
 
+	var failures integrityFailureLogger
 	emit := func() {
 		m, err := ds.containerServer.computeSelfMeasurement()
 		if err != nil {
-			log.Printf("[integrity] self-measurement failed: %v", err)
+			failures.failed(err)
 			return
 		}
+		failures.succeeded()
 		signed := "UNSIGNED (no peer identity key)"
 		if m.Signed {
 			signed = fmt.Sprintf("signed %s tpm=%v", m.SignatureAlgorithm, m.TPMBacked)
