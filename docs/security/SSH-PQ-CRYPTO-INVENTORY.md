@@ -105,7 +105,7 @@ the backend host sshd).
 | Sentinel management sshd (`Port 2222`) | same OS image | same | Accessed via IAP / operator path |
 | Box sshd, `OS_TYPE_UBUNTU_2404` | OpenSSH 9.6p1 (Ubuntu 24.04 package series; matches the version on the host this was checked on) | sntrup761 by default | Managed drop-in `pkg/core/sshdpolicy` sets password policy only, see §6 |
 | Box sshd, `OS_TYPE_ROCKY_9` / `OS_TYPE_RHEL_9` | expected OpenSSH 8.7p1 plus system-wide crypto-policies (not checked here) | **Unverified.** Needs checking on a real image | Do not write a static KEX list into these. The RHEL family controls KEX through crypto-policies |
-| Agent-box image (`images/agent-box`, reached through sshpiper on the Kubernetes backend) | dropbear from Debian bookworm (`dropbear-bin`, 2022.83 upstream; checked against the same upstream version on Ubuntu, not the image itself) | **No.** Offers curve25519 and also `diffie-hellman-group14-sha1` | Treat as a legacy endpoint: segment it, or move to a dropbear with ML-KEM or to OpenSSH |
+| Agent-box image (`images/agent-box`, reached through sshpiper on the Kubernetes backend) | dropbear from Debian bookworm (`dropbear-bin`, 2022.83 upstream; checked against the same upstream version on Ubuntu, not the image itself) | **No.** Offers curve25519 and also `diffie-hellman-group14-sha1` | **Accepted legacy exception** (see §6.1). Keep it reachable only through the sentinel / private network |
 | MCP ssh exec, runner installer | Go x/crypto v0.59.0 | Yes: ML-KEM when the server supports it | `pkg/core/sshcrypto` |
 | `containarium connect` / `code attach` | shells out to the local `ssh` | client default | Uses `-o IdentitiesOnly=yes` and no KEX override. It reads `~/.containarium/ssh_config` only through the user's Include |
 
@@ -172,6 +172,34 @@ hybrid TLS off without any error.
 - **MACs.** OpenSSH 9.6's server default still includes `hmac-sha1` and
   `umac-64` variants. That isn't a quantum issue. Tighten it in the same
   per-OS rendering as the KEX list.
+
+### 6.1 Accepted legacy exception: agent-box dropbear (#3961)
+
+Decision (sprint decision, 2026-12-06): the agent-box image is **not**
+changed this sprint. Its SSH server is recorded here as an accepted
+legacy endpoint.
+
+| Property | State |
+| --- | --- |
+| Server | dropbear 2022.83 (Debian bookworm `dropbear-bin`) |
+| Negotiated KEX in a loopback test | `curve25519-sha256` (classical) |
+| Hybrid post-quantum KEX | Not available in this release |
+| SHA-1 KEX | `diffie-hellman-group14-sha1` still offered |
+
+Why it is acceptable for now: the endpoint is reached only through the
+sentinel / private network (sshpiper on the Kubernetes backend), not
+directly from the internet, so the harvest-now-decrypt-later exposure is
+the private hop only. The session's public hop is covered by migration
+step 1.
+
+Compensating controls until the image changes: keep the port off public
+ingress, and treat any direct exposure of it as a defect.
+
+Exit criteria (either closes the exception): `ssh -vv` against the image
+shows a hybrid `kex: algorithm:` line, **and** no SHA-1 exchange is
+offered. Options are a dropbear release with ML-KEM support, or an
+OpenSSH 9.9+ (preferably 10.x) based image. Re-check the dropbear
+version on each Debian base bump.
 
 ## 7. Migration plan
 
