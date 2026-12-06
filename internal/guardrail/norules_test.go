@@ -65,6 +65,7 @@ var scanImplementers = map[string]bool{
 // content.
 var structuralRegexps = map[string]bool{
 	"internal/guardrail/redact.go placeholderRE":        true, // a placeholder this flow wrote
+	"internal/guardrail/redact_text.go numberedRE":      true, // a numbered placeholder this flow wrote, to pick the next number
 	"internal/guardrailhook/scan.go markerRE":           true, // the same placeholder, in the hook
 	"internal/guardraildropin/coverage.go versionRE":    true, // a client version string
 	"internal/guardrailpolicy/validate.go keyIDPattern": true, // a signer key id

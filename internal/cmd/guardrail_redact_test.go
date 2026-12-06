@@ -356,7 +356,7 @@ func TestGuardrailEngineServeServesRedact(t *testing.T) {
 	sock := filepath.Join(shortSocketDir(t), "e.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serveGuardrailEngine(ctx, "unix://"+sock) }()
+	go func() { done <- serveGuardrailEngine(ctx, "unix://"+sock, guardrail.MockEngine{}) }()
 	defer func() { cancel(); <-done }()
 
 	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(grpcinsecure.NewCredentials()))
