@@ -148,9 +148,9 @@ func (c *checker) smoke(container, user, path string) error {
 	return nil
 }
 
-// install puts the pinned binary, then the drop-in into a running box, and
-// then takes out the retired built-in engine unit if the box still has
-// one. The drop-in is written only after the binary it names has run
+// install puts the pinned binary, then the drop-in into a running box. (A
+// retired built-in engine unit is taken out by the manager after the
+// check, Manager.retireUnit.) The drop-in is written only after the binary it names has run
 // there: with onFailure "block", a drop-in naming a command that does not
 // run blocks every tool call. Both files are written under a temporary name and
 // renamed, which replaces a symlink at the final path instead of following
@@ -214,23 +214,7 @@ func (c *checker) install(container, user string) error {
 	if err := c.run.push(container, func() error { return c.box.WriteFile(container, tmpDropInPath, c.dropIn, "0644") }); err != nil {
 		return fmt.Errorf("install drop-in in %q: %w", container, err)
 	}
-	if err := c.run.mustRun(container, "mv", "-T", "--", tmpDropInPath, DropInPath); err != nil {
-		return err
-	}
-	// A box installed by a daemon from #3767 up to #3952 has the retired
-	// built-in engine's unit, whose command no longer starts. Take it out
-	// after the drop-in is written, and never fail the install over it: the
-	// drop-in stays and its hooks deny every call until an engine is
-	// configured (#3952). A unit left behind cannot start; the periodic
-	// check sees it and installs again (checker.markRetiredUnit).
-	legacy, err := c.stat(container, legacyEngineUnitPath, legacyTmpUnitPath)
-	if err == nil && (!legacy[0].missing || !legacy[1].missing) {
-		err = c.removeLegacyEngine(container)
-	}
-	if err != nil {
-		log.Printf("[guardrail-hook] %q: the retired built-in engine unit: %v (it cannot start; the next check tries again)", container, err)
-	}
-	return nil
+	return c.run.mustRun(container, "mv", "-T", "--", tmpDropInPath, DropInPath)
 }
 
 // remove takes the drop-in out first, then any retired engine unit, then
@@ -240,8 +224,11 @@ func (c *checker) remove(container string) error {
 	if err := c.run.mustRun(container, "rm", "-f", "--", DropInPath, tmpDropInPath); err != nil {
 		return err
 	}
+	// The drop-in is out, so the box is unblocked. A retired engine unit
+	// that cannot be removed does not fail the break-glass: it cannot
+	// start, and it is logged.
 	if err := c.removeLegacyEngine(container); err != nil {
-		return err
+		log.Printf("[guardrail-hook] WARNING %q: switching off left the retired built-in engine unit in place: %v", container, err)
 	}
 	if err := c.run.mustRun(container, "rm", "-rf", "--", HookBinaryDir); err != nil {
 		return err

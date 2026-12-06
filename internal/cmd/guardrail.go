@@ -332,10 +332,14 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	}
 	first, err := engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: kinds})
 	if err != nil {
+		// Take back the key this run minted, so "nothing written" holds.
+		if keyIsNew {
+			_ = os.Remove(guardrailRedactKey)
+		}
 		return fmt.Errorf("scan for %s: %w — nothing written; the engine must cover every kind the policy names", kindNames(kinds), err)
 	}
 	if guardrail.IsMockEngine(first.GetEngineId()) {
-		// Take back the key this run minted, so nothing of it is left.
+		// Take back the key this run minted, so "nothing written" holds.
 		if keyIsNew {
 			_ = os.Remove(guardrailRedactKey)
 		}

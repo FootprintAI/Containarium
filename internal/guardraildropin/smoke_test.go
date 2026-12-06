@@ -136,8 +136,8 @@ func TestInstallWithTheOptionOnRunsTheDropInsOwnArgs(t *testing.T) {
 		opts Options
 	}{
 		{"operator engine, wrapper on", Options{EngineUnit: operatorUnit, WrapFailedCommands: true}},
-		{"built-in engine, wrapper on", Options{WrapFailedCommands: true}},
-		{"built-in engine, wrapper off", Options{}},
+		{"default flags (no engine), wrapper on", Options{WrapFailedCommands: true}},
+		{"default flags (no engine), wrapper off", Options{}},
 		{"no engine, wrapper on", Options{EngineUnit: EngineNone, EngineAddr: EngineNone, WrapFailedCommands: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

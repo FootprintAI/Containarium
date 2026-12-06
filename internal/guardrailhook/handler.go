@@ -65,7 +65,9 @@ type Config struct {
 	StateDir string
 	// Engine does every scan. nil means guardrails are not configured:
 	// PreToolUse denies every call, a prompt is refused, a tool result is
-	// withheld (NOT_SCANNED_WITHHELD), and text the hook cannot change is
+	// withheld (NOT_SCANNED_WITHHELD, or NOT_SCANNED_PARTLY_WITHHELD when
+	// numbers, object keys or type tokens were kept), and text the hook
+	// cannot change is
 	// recorded as NOT_SCANNED_DELIVERED. There is no built-in engine. An
 	// answer from the mock engine (guardrail.MockEngineID) is refused like
 	// a failed scan.

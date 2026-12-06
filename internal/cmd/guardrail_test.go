@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/footprintai/containarium/internal/guardrail"
 	"github.com/footprintai/containarium/internal/guardrail/guardrailtest"
@@ -138,6 +140,25 @@ func TestGuardrail_MockEngineIsRefused(t *testing.T) {
 	must(t, os.WriteFile(att, []byte(`{"engineId":"`+guardrail.MockEngineID+`","verdict":"GUARDRAIL_VERDICT_PASS"}`), 0o644))
 	if _, err := runGuardrailNoEngine(t, "verify", out, "--attestation", att); !errors.Is(err, guardrail.ErrMockEngine) {
 		t.Fatalf("verify of a mock attestation: want ErrMockEngine, got %v", err)
+	}
+}
+
+// A run whose engine fails writes nothing, the redaction key it would have
+// minted included.
+func TestGuardrail_ApplyEngineFailureLeavesNoKey(t *testing.T) {
+	work := t.TempDir()
+	in := filepath.Join(work, "raw")
+	must(t, os.MkdirAll(in, 0o755))
+	must(t, os.WriteFile(filepath.Join(in, "a.txt"), []byte("key AKIAIOSFODNN7EXAMPLE\n"), 0o644))
+	out := filepath.Join(work, "clean")
+	eng := &guardrailtest.Engine{Err: status.Error(codes.Unavailable, "engine down")}
+	if _, err := runGuardrail(t, "apply", in, "--out", out, "--engine", serveEngine(t, eng)); err == nil {
+		t.Fatal("apply with a failing engine succeeded")
+	}
+	for _, p := range []string{out, out + ".attestation.json", out + ".vault.json", out + ".redaction.key"} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s was written by a run whose engine failed", p)
+		}
 	}
 }
 

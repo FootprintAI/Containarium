@@ -176,19 +176,19 @@ const (
 	// Binary or base64 content was not scanned. `count` says how many leaves.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY GuardrailHookOutcome = 8
 	// A tool result could not be scanned (no engine configured, or the engine
-	// failed, timed out or reported a gap), and its text was replaced by a
-	// notice before the model saw it. `detail` says why it was not scanned.
+	// failed, timed out or reported a gap), and it was replaced by a notice
+	// before the model saw it, with nothing of it kept. `detail` says why it
+	// was not scanned.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD GuardrailHookOutcome = 9
 	// Text could not be scanned and was not changed: it reaches, or already
 	// reached, the model as it was. Recorded by the events that cannot change
-	// what the model sees (PostToolBatch, InstructionsLoaded), and by
-	// PostToolUse when the result held no text to replace. `detail` says why
-	// it was not scanned.
+	// what the model sees (PostToolBatch, InstructionsLoaded). `detail` says
+	// why it was not scanned.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED GuardrailHookOutcome = 10
 	// A tool result could not be scanned and its strings were replaced by a
-	// notice, but numbers in it were kept to preserve its shape, so they
-	// reached the model unscanned. `detail` says why it was not scanned and
-	// how many numbers were delivered.
+	// notice, but numbers, object keys or type tokens were kept to preserve
+	// its shape, so they reached the model unscanned. `detail` says why it
+	// was not scanned and counts what was kept.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD GuardrailHookOutcome = 11
 )
 

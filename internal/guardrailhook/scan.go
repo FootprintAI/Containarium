@@ -200,65 +200,100 @@ const (
 	// withheldNone: nothing in the result could be replaced; it is
 	// delivered as it was.
 	withheldNone withheldOutcome = iota
-	// withheldAll: every string was replaced, and nothing that could carry
-	// content was kept.
+	// withheldAll: the whole result is the notice, or every value in it
+	// was replaced and nothing was kept.
 	withheldAll
-	// withheldPartly: every string was replaced, but numbers were kept to
-	// preserve the result's shape and so were delivered unscanned.
+	// withheldPartly: every string was replaced except the kept ones, and
+	// something was kept to preserve the result's shape (numbers, object
+	// keys, type tokens); what was kept was delivered unscanned.
 	withheldPartly
 )
 
+// kept counts what withholding left in a result to preserve its shape.
+type kept struct {
+	numbers, keys, tokens int
+}
+
+func (k kept) any() bool { return k.numbers+k.keys+k.tokens > 0 }
+
+func (k kept) String() string {
+	return fmt.Sprintf("kept to preserve the result's shape and delivered unscanned: %d number(s), %d object key(s), %d type token(s)", k.numbers, k.keys, k.tokens)
+}
+
 // withholdValue is what a rewritable tool result becomes when it could not
 // be scanned. Every string becomes withheldNotice, keeping the result's JSON
-// shape: object keys, booleans and nulls stay, numbers stay (and are
-// counted, because they are delivered unscanned), and so does a short
-// identifier-like token in one of structuralFieldNames (see
-// structuralToken). A string that holds an embedded JSON document is
-// replaced as one string. When that would replace nothing while the
-// result still carries a number, the whole result becomes withheldNotice
-// as one JSON string. A result with nothing in it to replace is returned
-// as it was (withheldNone).
-func withholdValue(raw []byte) ([]byte, withheldOutcome, int, error) {
+// shape: object keys, booleans and nulls stay, numbers stay, and so does a
+// type token (structuralToken). Numbers, non-empty object keys and type
+// tokens are counted, because they are delivered unscanned. A string that
+// holds an embedded JSON document is replaced as one string. When nothing
+// would be replaced but something would be kept, the whole result becomes
+// withheldNotice as one JSON string. A result with nothing in it to replace
+// or keep is returned as it was (withheldNone).
+func withholdValue(raw []byte) ([]byte, withheldOutcome, kept, error) {
 	tree, err := decodeTree(raw)
 	if err != nil {
-		return nil, withheldNone, 0, err
+		return nil, withheldNone, kept{}, err
 	}
 	var w withholding
 	tree = w.walk(tree, "")
 	switch {
-	case w.replaced && w.numbers > 0:
+	case w.replaced && w.kept.any():
 		out, err := marshalJSON(tree)
-		return out, withheldPartly, w.numbers, err
+		return out, withheldPartly, w.kept, err
 	case w.replaced:
 		out, err := marshalJSON(tree)
-		return out, withheldAll, 0, err
-	case w.numbers > 0:
+		return out, withheldAll, kept{}, err
+	case w.kept.any():
 		out, err := marshalJSON(withheldNotice)
-		return out, withheldAll, 0, err
+		return out, withheldAll, kept{}, err
 	}
-	return nil, withheldNone, 0, nil
+	return nil, withheldNone, kept{}, nil
 }
 
-// structuralFieldNames are the object fields whose value, when it is a
-// short identifier-like token, names the kind of the object around it or
-// the form of the result rather than carrying content: an MCP content
-// block's "type" and "mimeType", a search result's "mode".
+// structuralFieldNames are the object fields whose value may be kept as a
+// type token: an MCP content block's "type" and "mimeType", a search
+// result's "mode".
 var structuralFieldNames = map[string]bool{"type": true, "mimeType": true, "mode": true}
 
+// maxTokenLen is the longest value kept as a type token.
+const maxTokenLen = 20
+
 // structuralToken reports whether v, found in field key, is kept when a
-// result is withheld: key is in structuralFieldNames and v is at most 40
-// bytes of ASCII letters, digits and "_.-+/", starting with a letter.
-// Anything else in those fields is replaced like any other string.
+// result is withheld. key must be in structuralFieldNames, and v at most
+// maxTokenLen bytes of one of two shapes: a lowercase word ("text",
+// "tool_use", "files-with-matches"; letters, "_" and "-", no digits), or a
+// lowercase MIME type ("text/plain", "image/png": a word, "/", then
+// letters, digits and ".+-"). Anything else in those fields is replaced.
 func structuralToken(key, v string) bool {
-	if !structuralFieldNames[key] || v == "" || len(v) > 40 {
+	if !structuralFieldNames[key] || v == "" || len(v) > maxTokenLen {
 		return false
 	}
-	for i := 0; i < len(v); i++ {
-		c := v[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
-		case i > 0 && (c >= '0' && c <= '9' || strings.IndexByte("_.-+/", c) >= 0):
-		default:
+	typ, sub, mime := strings.Cut(v, "/")
+	if !lowerWord(typ) {
+		return false
+	}
+	if !mime {
+		return true
+	}
+	if sub == "" || sub[0] < 'a' || sub[0] > 'z' {
+		return false
+	}
+	for i := 0; i < len(sub); i++ {
+		c := sub[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && strings.IndexByte(".+-", c) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// lowerWord: a lowercase letter, then lowercase letters, "_" and "-".
+func lowerWord(s string) bool {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if c := s[i]; (c < 'a' || c > 'z') && c != '_' && c != '-' {
 			return false
 		}
 	}
@@ -267,21 +302,28 @@ func structuralToken(key, v string) bool {
 
 type withholding struct {
 	replaced bool
-	numbers  int
+	kept     kept
 }
 
 func (w *withholding) walk(v any, key string) any {
 	switch t := v.(type) {
 	case string:
-		if t == "" || t == withheldNotice || structuralToken(key, t) {
+		switch {
+		case t == "" || t == withheldNotice:
+			return t
+		case structuralToken(key, t):
+			w.kept.tokens++
 			return t
 		}
 		w.replaced = true
 		return withheldNotice
 	case json.Number:
-		w.numbers++
+		w.kept.numbers++
 	case map[string]any:
 		for k, e := range t {
+			if k != "" {
+				w.kept.keys++
+			}
 			t[k] = w.walk(e, k)
 		}
 	case []any:
@@ -500,13 +542,13 @@ func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scan
 		if !mode.rewrite {
 			return nil, res, nil
 		}
-		out, outcome, numbers, err := withholdValue(raw)
+		out, outcome, k, err := withholdValue(raw)
 		if err != nil {
 			return nil, nil, err
 		}
 		res.withheld = outcome
 		if outcome == withheldPartly {
-			res.notScanned += fmt.Sprintf("; %d number(s) kept to preserve the result's shape were delivered unscanned", numbers)
+			res.notScanned += "; " + k.String()
 		}
 		return out, res, nil
 	}

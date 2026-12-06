@@ -58,7 +58,18 @@ type Result struct {
 	// stale: the files are the ones an earlier daemon version or earlier
 	// flags installed. Not tampering; repaired without being reported.
 	stale bool
+	// retiredUnit: the retired built-in engine's unit is still in the box.
+	// The manager removes it on its own (Manager.retireUnit), without a
+	// reinstall.
+	retiredUnit bool
 }
+
+// notConfiguredDetail is the detail of a box with no engine configured.
+const notConfiguredDetail = "guardrails not configured: the daemon names no detection engine, so the hook denies every tool call"
+
+// retiredUnitNote is appended to a result's detail while the retired
+// built-in engine's unit is still in the box.
+const retiredUnitNote = "; the retired built-in engine unit is still installed and is being removed"
 
 type clientVersion struct{ fingerprint, version string }
 
@@ -182,18 +193,21 @@ func (c *checker) check(container, user string, prev installed) Result {
 	return r
 }
 
-// markRetiredUnit asks for an install while the retired built-in engine's
-// unit is still in the box (#3952): the install removes it. The coverage
-// found stands; only the repair flag and the detail change. A box with
-// nothing left of that unit is not touched, so a settled box is not
-// reinstalled on every check.
+// markRetiredUnit flags a result while the retired built-in engine's unit
+// is still in the box (#3952), so the manager removes it. The coverage
+// found stands; only the flag and the detail change. A result the daemon
+// deliberately does not repair (a change it did not make, such as a
+// replaced directory) is left as it is: nothing is written into that box.
 func (c *checker) markRetiredUnit(container string, r *Result) {
+	if r.Coverage == pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED && !r.repair {
+		return
+	}
 	nodes, err := c.stat(container, legacyEngineUnitPath, legacyTmpUnitPath)
 	if err != nil || (nodes[0].missing && nodes[1].missing) {
 		return
 	}
-	r.repair = true
-	r.Detail += "; the retired built-in engine unit is still installed and is removed by the next install"
+	r.retiredUnit = true
+	r.Detail += retiredUnitNote
 }
 
 func unknown(err error) Result {
@@ -293,27 +307,27 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		}
 	}
 
+	// 2b. No engine configured. Checked before the client, so that it is
+	// what the box reports whatever the client is: the hook denies every
+	// tool call (#3952). Never COVERED, and nothing for the daemon to
+	// repair, so the periodic check does not reinstall.
+	if c.opts.EngineAddr == "" {
+		return Result{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED, Detail: notConfiguredDetail}
+	}
+
 	// 3. The client and its version.
 	res := Result{}
 	if stop := c.client(container, user, &res); stop {
 		return res
 	}
 
-	// 4. The engine. With no address configured the hook has nothing to
-	// ask, so it denies every tool call (#3952): never COVERED, and nothing
-	// for the daemon to repair, so the periodic check does not reinstall.
-	// Otherwise the engine service, then its socket as the box user and,
+	// 4. The engine service, then its socket as the box user and,
 	// when the box has one, the agent's run user (#3847): the hook runs as
 	// each of them, so a running engine whose socket one of them cannot
 	// open is the same outcome, no scan. A fresh process is tested; a
 	// session started before the user joined the socket's group keeps its
 	// old groups until it is restarted. The engine is the operator's, so
 	// the daemon reports its failures and does not repair them.
-	if c.opts.EngineAddr == "" {
-		res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED
-		res.Detail = "guardrails not configured: the daemon names no detection engine, so the hook denies every tool call"
-		return res
-	}
 	if c.engineUnit != "" {
 		_, code, err := c.run.run(container, "systemctl", "is-active", "--quiet", c.engineUnit)
 		if err != nil {

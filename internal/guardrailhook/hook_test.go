@@ -520,12 +520,13 @@ func TestPostToolUse_EngineFailureAfterTheToolRanWithholdsAndRecords(t *testing.
 	}
 }
 
-// Withholding keeps a result's shape where the client reads it: object
-// keys, numbers, booleans, and a short identifier-like token in a "type",
-// "mimeType" or "mode" field. Every other string is replaced, those fields
-// included when they hold anything else. A result of numbers only is
-// replaced whole; one with nothing to replace is delivered as it was. The
-// record says which, and counts numbers that were kept (#3952).
+// Withholding keeps a result's shape: object keys, numbers, booleans, and a
+// type token (a short lowercase word or MIME type) in a "type", "mimeType"
+// or "mode" field. Every other string is replaced, those fields included
+// when they hold anything else. What is kept is counted, and a result with
+// anything kept is recorded as partly withheld. A result with nothing to
+// replace but something to keep is replaced whole; one with nothing to
+// replace or keep is delivered as it was (#3952).
 func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 	const secret = "k=" + synthKey
 	const (
@@ -536,9 +537,10 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool, resp string
 		want             pb.GuardrailHookOutcome
+		kept             string
 		check            func(t *testing.T, out []byte)
 	}{
-		{name: "MCP content blocks", tool: "mcp__srv__get", want: withheld,
+		{name: "MCP content blocks", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 8 object key(s), 3 type token(s)",
 			resp: `{"content":[{"type":"text","text":` + q(secret) + `},{"type":"resource","mimeType":"text/plain","uri":"file:///w/.env","text":` + q(secret) + `}],"isError":false}`,
 			check: func(t *testing.T, out []byte) {
 				var v struct {
@@ -558,12 +560,30 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 					t.Errorf("a resource uri is content and is replaced, got %q", v.Content[1].URI)
 				}
 			}},
-		{name: "a structural field holding more than a token", tool: "mcp__srv__get", want: withheld,
-			resp: `{"type":` + q(secret) + `,"mode":"a sentence, not a token"}`,
+		{name: "type fields holding more than a type token", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 4 object key(s), 0 type token(s)",
+			resp: `{"type":` + q(synthKey) + `,"mimeType":"tok_8f3a91c2e7","mode":"a sentence, not a token","text":"x"}`,
 			check: func(t *testing.T, out []byte) {
-				var v struct{ Type, Mode string }
+				var v struct{ Type, MimeType, Mode string }
 				mustUnmarshal(t, out, &v)
-				if v.Type != withheldNotice || v.Mode != withheldNotice {
+				if v.Type != withheldNotice || v.MimeType != withheldNotice || v.Mode != withheldNotice {
+					t.Errorf("a key-like, an id-like and a sentence value are replaced, got %s", out)
+				}
+			}},
+		{name: "a lowercase word in a type field is kept and counted", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 2 object key(s), 1 type token(s)",
+			resp: `{"type":"plaintextword","text":"x"}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct{ Type, Text string }
+				mustUnmarshal(t, out, &v)
+				if v.Type != "plaintextword" || v.Text != withheldNotice {
+					t.Errorf("got %s", out)
+				}
+			}},
+		{name: "a value over the token length cap", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 1 object key(s), 0 type token(s)",
+			resp: `{"mimeType":"application/vnd.example-long"}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct{ MimeType string }
+				mustUnmarshal(t, out, &v)
+				if v.MimeType != withheldNotice {
 					t.Errorf("got %s", out)
 				}
 			}},
@@ -575,7 +595,7 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 					t.Errorf("an embedded JSON document is withheld as one string, got %q", s)
 				}
 			}},
-		{name: "Grep", tool: "Grep", want: partly,
+		{name: "Grep", tool: "Grep", want: partly, kept: "2 number(s), 5 object key(s), 1 type token(s)",
 			resp: `{"mode":"content","numFiles":1,"filenames":["/w/.env"],"content":` + q("/w/.env:1:"+secret) + `,"numLines":1}`,
 			check: func(t *testing.T, out []byte) {
 				var v struct {
@@ -596,7 +616,7 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 					t.Errorf("file names and matched lines are content and are replaced: %s", out)
 				}
 			}},
-		{name: "Read", tool: "Read", want: partly,
+		{name: "Read", tool: "Read", want: partly, kept: "3 number(s), 7 object key(s), 1 type token(s)",
 			resp: `{"type":"text","file":{"filePath":"/w/.env","content":` + q(secret) + `,"numLines":1,"startLine":1,"totalLines":1}}`,
 			check: func(t *testing.T, out []byte) {
 				r := decodeRead(t, hookOutput{HookSpecificOutput: &hookSpecific{UpdatedToolOutput: out}})
@@ -604,7 +624,7 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 					t.Errorf("got %s", out)
 				}
 			}},
-		{name: "embedded JSON in a field", tool: "Bash", want: withheld,
+		{name: "embedded JSON in a field", tool: "Bash", want: partly, kept: "0 number(s), 3 object key(s), 0 type token(s)",
 			resp: `{"stdout":` + q(`{"type":"cfg","token":"`+secret+`"}`) + `,"stderr":"","interrupted":false}`,
 			check: func(t *testing.T, out []byte) {
 				var v struct {
@@ -632,7 +652,16 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 					t.Errorf("got %s", out)
 				}
 			}},
-		{name: "nothing to replace", tool: "mcp__srv__ok", resp: `{"ok":true,"note":""}`, want: delivered},
+		{name: "only keys to keep, so replaced whole", tool: "mcp__srv__ok", want: withheld, resp: `{"ok":true,"note":""}`,
+			check: func(t *testing.T, out []byte) {
+				var s string
+				mustUnmarshal(t, out, &s)
+				if s != withheldNotice {
+					t.Errorf("got %s", out)
+				}
+			}},
+		// No text at all: nothing to scan, so nothing is replaced or recorded.
+		{name: "no text", tool: "mcp__srv__ok", resp: `[true,null,""]`, want: delivered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, dir := newHandler(t, func(c *Config) { c.Engine = downEngine{} })
@@ -652,11 +681,17 @@ func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
 				}
 				tc.check(t, got)
 			}
+			if tc.want == delivered {
+				if len(rows) != 0 {
+					t.Fatalf("no text, yet rows: %v", rows)
+				}
+				return
+			}
 			if len(rows) != 1 || rows[0].GetOutcome() != tc.want {
 				t.Fatalf("want one %v row, got %v", tc.want, rows)
 			}
-			if tc.want == partly && !strings.Contains(rows[0].GetDetail(), "number(s) kept") {
-				t.Errorf("a partly withheld record says what was delivered, got %q", rows[0].GetDetail())
+			if tc.want == partly && !strings.Contains(rows[0].GetDetail(), "delivered unscanned: "+tc.kept) {
+				t.Errorf("a partly withheld record counts what was kept: want %q in %q", tc.kept, rows[0].GetDetail())
 			}
 		})
 	}
