@@ -865,7 +865,7 @@ func (r *ProcessResponder) release(ctx context.Context, container string) (f *th
 	gone, err := r.undoUnlessGone(row)
 	switch {
 	case err != nil:
-		return nil, false, box, fmt.Errorf("release %s on %s: %w", row.Action, container, err)
+		return nil, false, box, fmt.Errorf("release %s on %q: %w", row.Action, container, err)
 	case gone:
 		// The open action belonged to a box that no longer exists (deleted,
 		// or re-created under the same name): close it without touching the
@@ -873,7 +873,7 @@ func (r *ProcessResponder) release(ctx context.Context, container string) (f *th
 		if cerr := r.closeGone(ctx, row, r.now(), "operator release"); cerr != nil {
 			return nil, false, box, cerr
 		}
-		return nil, false, box, fmt.Errorf("release on %s: the open action belonged to an earlier box with this name, now closed: %w", container, threatdetect.ErrNoOpenAction)
+		return nil, false, box, fmt.Errorf("release on %q: the open action belonged to an earlier box with this name, now closed: %w", container, threatdetect.ErrNoOpenAction)
 	}
 	now := r.now()
 	if err := r.actions.Release(ctx, row.ID, threatdetect.ReleasedByOperator, now); err != nil {
@@ -1243,7 +1243,7 @@ func (r *ProcessResponder) boxGone(row *threatdetect.SecurityAction) (bool, erro
 	case incus.IsNotFound(err):
 		return true, nil
 	case err != nil:
-		return false, fmt.Errorf("read instance %s: %w", row.Container, err)
+		return false, fmt.Errorf("read instance %q: %w", row.Container, err)
 	}
 	// An empty live id is unknown, not another instance: the undo runs.
 	return row.InstanceID != "" && id != "" && id != row.InstanceID, nil

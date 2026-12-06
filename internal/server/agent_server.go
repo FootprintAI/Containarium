@@ -1761,7 +1761,7 @@ func (s *AgentSkillServer) runInBoxAgentRun(containerName, seedDir, runID, skill
 	if exitCode != 0 {
 		log.Printf("[agent-skill] in-box agent on %q exited %d; stderr=%q", containerName, exitCode, scrubInBoxText(stderr))
 		if reason := s.inBoxArtifactError(box, containerName, seedDir); reason != "" {
-			return inBoxArtifact{}, fmt.Errorf("in-box agent on %q exited %d: %s", containerName, exitCode, reason)
+			return inBoxArtifact{}, fmt.Errorf("in-box agent on %q exited %d: %q", containerName, exitCode, reason)
 		}
 		return inBoxArtifact{}, fmt.Errorf("in-box agent on %q exited %d (no error recorded in artifact.json)", containerName, exitCode)
 	}
@@ -1772,7 +1772,7 @@ func (s *AgentSkillServer) runInBoxAgentRun(containerName, seedDir, runID, skill
 	}
 	a, err := parseArtifact(raw)
 	if err != nil {
-		return inBoxArtifact{}, fmt.Errorf("in-box agent on %q reported an error: %s", containerName, scrubInBoxText(err.Error()))
+		return inBoxArtifact{}, fmt.Errorf("in-box agent on %q reported an error: %v", containerName, err)
 	}
 	return a, nil
 }

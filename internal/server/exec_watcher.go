@@ -517,7 +517,7 @@ func cgroupIDForPID(procRoot, cgroupRoot string, pid int64) (uint64, error) {
 	}
 	sys, ok := st.Sys().(*syscall.Stat_t)
 	if !ok {
-		return 0, fmt.Errorf("stat %s: no inode available", rel)
+		return 0, fmt.Errorf("stat %q: no inode available", rel)
 	}
 	return sys.Ino, nil
 }

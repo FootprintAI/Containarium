@@ -98,10 +98,10 @@ func sendA2ATask(ctx context.Context, baseURL string, task *pb.AgentTask, bearer
 		return nil, fmt.Errorf("a2a peer response (status %d): %w", resp.StatusCode, readErr)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w (%d): %s", errA2AUnauthorized, resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("%w (%d): %q", errA2AUnauthorized, resp.StatusCode, string(respBody))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("a2a peer returned %d: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("a2a peer returned %d: %q", resp.StatusCode, string(respBody))
 	}
 	art := &pb.AgentArtifact{}
 	if err := protojson.Unmarshal(respBody, art); err != nil {

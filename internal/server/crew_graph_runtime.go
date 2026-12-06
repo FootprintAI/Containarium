@@ -192,7 +192,7 @@ func (s *CrewServer) executeGraphNode(ctx context.Context, node *pb.TaskNode, ru
 		return "", err
 	}
 	if resp.Run.State != pb.CrewRunState_CREW_RUN_STATE_COMPLETED {
-		return "", fmt.Errorf("crew node failed: %s", resp.Run.Error)
+		return "", fmt.Errorf("crew node failed: %q", resp.Run.Error)
 	}
 	return resp.Run.ArtifactJson, nil
 }

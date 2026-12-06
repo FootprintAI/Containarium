@@ -234,7 +234,7 @@ func (s *ZapServer) GetZapReport(ctx context.Context, req *pb.GetZapReportReques
 		contentType = "application/json"
 		filename = fmt.Sprintf("zap-report-%s.json", req.ScanRunId)
 	default:
-		return nil, fmt.Errorf("unsupported report format: %s (supported: html, json)", format)
+		return nil, fmt.Errorf("unsupported report format: %q (supported: html, json)", format)
 	}
 
 	if content == "" {
