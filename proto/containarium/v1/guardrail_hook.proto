@@ -108,4 +108,11 @@ message GuardrailHookRecord {
   string detail = 11;
   // How many items a coverage record stands for. 0 means one.
   int64 count = 12;
+  // The engine that answered the scan this record comes from, as it named
+  // itself (GuardrailScanResponse.engine_id and engine_version), so a report
+  // can be read against that engine's release (#3951). Both are empty when no
+  // engine answered: none configured, unreachable, or timed out. A record is
+  // never given a stand-in label.
+  string engine_id = 13;
+  string engine_version = 14;
 }

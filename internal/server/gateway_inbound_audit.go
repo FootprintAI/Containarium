@@ -24,6 +24,7 @@ type inboundBlockAuditDetail struct {
 	Kinds          []string `json:"kinds,omitempty"`
 	Findings       int      `json:"findings"`
 	EngineID       string   `json:"engine_id,omitempty"`
+	EngineVersion  string   `json:"engine_version,omitempty"`
 	PolicyRevision int64    `json:"policy_revision"`
 }
 
@@ -39,7 +40,7 @@ var _ modelgateway.InboundAuditSink = gatewayInboundAudit{}
 func (a gatewayInboundAudit) RecordInboundBlock(ctx context.Context, b modelgateway.InboundBlock) error {
 	d := inboundBlockAuditDetail{
 		Skill: b.SkillID, Provider: b.Provider, Model: b.Model, Reason: b.Reason.String(),
-		Findings: b.Findings, EngineID: b.EngineID, PolicyRevision: b.PolicyRevision,
+		Findings: b.Findings, EngineID: b.EngineID, EngineVersion: b.EngineVersion, PolicyRevision: b.PolicyRevision,
 	}
 	for _, k := range b.Kinds {
 		d.Kinds = append(d.Kinds, k.String())

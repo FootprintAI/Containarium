@@ -88,6 +88,7 @@ type InboundBlock struct {
 	Kinds                            []pb.GuardrailKind
 	Findings                         int
 	EngineID                         string
+	EngineVersion                    string
 	PolicyRevision                   int64
 }
 
@@ -417,8 +418,8 @@ type inboundSubject struct {
 // happens off the request path and failing is logged and counted, never a
 // reason to let the response through or to delay it.
 func (in *inbound) block(sub inboundSubject, dec guardrail.InboundDecision, revision int64) *inboundBlockError {
-	in.logger.Printf("model-gateway: INBOUND-BLOCK tenant=%q skill=%q provider=%s model=%q reason=%s kinds=%v findings=%d gaps=%d engine=%q revision=%d",
-		sub.tenant, sub.skill, sub.provider, sub.model, dec.Reason, kindNames(dec.Kinds), dec.Findings, dec.Gaps, dec.EngineID, revision)
+	in.logger.Printf("model-gateway: INBOUND-BLOCK tenant=%q skill=%q provider=%s model=%q reason=%s kinds=%v findings=%d gaps=%d engine=%q engine_version=%q revision=%d",
+		sub.tenant, sub.skill, sub.provider, sub.model, dec.Reason, kindNames(dec.Kinds), dec.Findings, dec.Gaps, dec.EngineID, dec.EngineVersion, revision)
 	in.mu.Lock()
 	in.blocked[dec.Reason]++
 	for _, k := range dec.Kinds {
@@ -427,7 +428,7 @@ func (in *inbound) block(sub inboundSubject, dec guardrail.InboundDecision, revi
 	in.mu.Unlock()
 	in.enqueueAudit(auditJob{b: &InboundBlock{
 		Tenant: sub.tenant, SkillID: sub.skill, Provider: sub.provider, Model: sub.model,
-		Reason: dec.Reason, Kinds: dec.Kinds, Findings: dec.Findings, EngineID: dec.EngineID, PolicyRevision: revision,
+		Reason: dec.Reason, Kinds: dec.Kinds, Findings: dec.Findings, EngineID: dec.EngineID, EngineVersion: dec.EngineVersion, PolicyRevision: revision,
 	}})
 	return &inboundBlockError{dec: dec}
 }

@@ -60,6 +60,10 @@ type scanned struct {
 	// as it was.
 	withheld      withheldOutcome
 	skippedBinary int64
+	// engine is what the engine that answered this scan named itself, zero
+	// when none did: the scan was skipped, or failed before an answer (#3951).
+	// Every row recorded for this scan carries it, and no other scan's.
+	engine engineLabel
 }
 
 // scanMode says what a scan may do. There is no weaker fallback pass in any
@@ -81,9 +85,9 @@ const withheldNotice = "[guardrail: this text was not scanned, so it was withhel
 
 // ready reports whether the engine answers and covers the kinds, waiting up
 // to EngineWait for it. guardrail.ErrNotConfigured when there is no engine.
-func (h *Handler) ready(ctx context.Context) error {
+func (h *Handler) ready(ctx context.Context) (engineLabel, error) {
 	if h.cfg.Engine == nil {
-		return guardrail.ErrNotConfigured
+		return engineLabel{}, guardrail.ErrNotConfigured
 	}
 	ctx, cancel := context.WithTimeout(ctx, h.cfg.EngineWait)
 	defer cancel()
@@ -91,10 +95,13 @@ func (h *Handler) ready(ctx context.Context) error {
 		Units: []*pb.GuardrailTextUnit{{UnitId: "ready"}},
 		Kinds: scanKinds,
 	})
-	if err == nil && guardrail.IsMockEngine(resp.GetEngineId()) {
-		return guardrail.ErrMockEngine
+	if err != nil {
+		return engineLabel{}, err
 	}
-	return err
+	if guardrail.IsMockEngine(resp.GetEngineId()) {
+		return labelOf(resp), guardrail.ErrMockEngine
+	}
+	return labelOf(resp), nil
 }
 
 // scanUnits finds and marks what is sensitive in units.
@@ -129,7 +136,7 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		res.notScanned = "the hook's time budget ran out before this text reached the engine"
 	default:
 		sctx, cancel := context.WithTimeout(ctx, c.h.cfg.ScanTimeout)
-		byUnit, err = findSpans(sctx, c.h.cfg.Engine, req)
+		byUnit, res.engine, err = findSpans(sctx, c.h.cfg.Engine, req)
 		cancel()
 		if err != nil {
 			if mode.strict {
@@ -337,33 +344,40 @@ func (w *withholding) walk(v any, key string) any {
 // findSpans runs one scan and returns merged, validated spans per unit
 // index. A gap is an error: "no findings" from an engine that did not look
 // is not "clean".
-func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailScanRequest) (map[int][]span, error) {
+//
+// The label is what the engine named itself in its answer, and is returned
+// with an error too whenever it did answer (a gap, findings that do not fit):
+// a record of that failure says which engine it was (#3951). That includes the
+// mock engine, which is refused but did answer: its row names the mock. The
+// label is zero when the scan itself failed.
+func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailScanRequest) (map[int][]span, engineLabel, error) {
 	resp, err := engine.Scan(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, engineLabel{}, err
 	}
+	label := labelOf(resp)
 	if guardrail.IsMockEngine(resp.GetEngineId()) {
-		return nil, guardrail.ErrMockEngine
+		return nil, label, guardrail.ErrMockEngine
 	}
 	if n := len(resp.GetGaps()); n > 0 {
-		return nil, fmt.Errorf("%w: %d unit(s)", errGap, n)
+		return nil, label, fmt.Errorf("%w: %d unit(s)", errGap, n)
 	}
 	out := map[int][]span{}
 	for _, f := range resp.GetFindings() {
 		i, err := strconv.Atoi(f.GetUnitId())
 		if err != nil || i < 0 || i >= len(req.GetUnits()) {
-			return nil, fmt.Errorf("%w: unknown unit %q", errBadFindings, f.GetUnitId())
+			return nil, label, fmt.Errorf("%w: unknown unit %q", errBadFindings, f.GetUnitId())
 		}
 		s := span{int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence()}
 		if s.start < 0 || s.start >= s.end || s.end > utf8.RuneCountInString(req.GetUnits()[i].GetText()) {
-			return nil, fmt.Errorf("%w: a finding is out of range for its unit", errBadFindings)
+			return nil, label, fmt.Errorf("%w: a finding is out of range for its unit", errBadFindings)
 		}
 		out[i] = append(out[i], s)
 	}
 	for i, spans := range out {
 		out[i] = mergeSpans(dropInsideMarkers(req.GetUnits()[i].GetText(), spans))
 	}
-	return out, nil
+	return out, label, nil
 }
 
 // dropInsideMarkers removes findings that lie inside a marker: a detector
@@ -567,7 +581,8 @@ func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scan
 // recordScan writes one row per hit, plus the coverage rows.
 func (c *call) recordScan(tool string, source pb.GuardrailHookSource, outcome pb.GuardrailHookOutcome, res *scanned) {
 	for _, h := range res.hits {
-		r := &pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: outcome, Kind: h.kind, Type: h.typ, Excerpt: h.excerpt}
+		r := &pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: outcome, Kind: h.kind, Type: h.typ, Excerpt: h.excerpt,
+			EngineId: res.engine.id, EngineVersion: res.engine.version}
 		if h.left != "" {
 			r.Outcome, r.Detail = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED, h.left
 		}
@@ -581,11 +596,13 @@ func (c *call) recordScan(tool string, source pb.GuardrailHookSource, outcome pb
 		case withheldPartly:
 			o = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD
 		}
-		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: o, Detail: res.notScanned})
+		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: o, Detail: res.notScanned,
+			EngineId: res.engine.id, EngineVersion: res.engine.version})
 	}
 	if res.skippedBinary > 0 {
 		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source,
-			Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY, Count: res.skippedBinary})
+			Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY, Count: res.skippedBinary,
+			EngineId: res.engine.id, EngineVersion: res.engine.version})
 	}
 }
 

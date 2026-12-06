@@ -121,12 +121,13 @@ A typed block decision in `internal/guardrail`:
 
 ```go
 type InboundDecision struct {
-    Blocked  bool
-    Kinds    []pb.GuardrailKind // kinds with at least one finding, sorted
-    Findings int
-    Gaps     int
-    EngineID string
-    Reason   InboundReason // typed enum below
+    Blocked       bool
+    Kinds         []pb.GuardrailKind // kinds with at least one finding, sorted
+    Findings      int
+    Gaps          int
+    EngineID      string // the engine's own id and version (#3951);
+    EngineVersion string // empty when no engine answered, or the source (the baseline scan) has none
+    Reason        InboundReason // typed enum below
 }
 
 type InboundReason int
@@ -273,7 +274,7 @@ there is no built-in one), so an inbound BLOCK rule blocks every response
 with `engine_error` and the gateway logs "guardrails not configured" at
 start. It writes each block to the audit log as a
 `model_gateway.inbound_block` entry (tenant, provider, model, reason, kinds,
-counts, engine id, policy revision; no text). `SetGuardrailPolicy` invalidates
+counts, engine id and version, policy revision; no text). `SetGuardrailPolicy` invalidates
 the gateway's cached policy read, so a new rule applies on the next call.
 Queued audit entries are flushed on shutdown, before the audit store closes.
 Because a wired gateway refuses model calls until its first policy read

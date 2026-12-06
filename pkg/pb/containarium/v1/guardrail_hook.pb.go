@@ -278,7 +278,14 @@ type GuardrailHookRecord struct {
 	// Reviewer-readable note. Never contains scanned text.
 	Detail string `protobuf:"bytes,11,opt,name=detail,proto3" json:"detail,omitempty"`
 	// How many items a coverage record stands for. 0 means one.
-	Count         int64 `protobuf:"varint,12,opt,name=count,proto3" json:"count,omitempty"`
+	Count int64 `protobuf:"varint,12,opt,name=count,proto3" json:"count,omitempty"`
+	// The engine that answered the scan this record comes from, as it named
+	// itself (GuardrailScanResponse.engine_id and engine_version), so a report
+	// can be read against that engine's release (#3951). Both are empty when no
+	// engine answered: none configured, unreachable, or timed out. A record is
+	// never given a stand-in label.
+	EngineId      string `protobuf:"bytes,13,opt,name=engine_id,json=engineId,proto3" json:"engine_id,omitempty"`
+	EngineVersion string `protobuf:"bytes,14,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -397,11 +404,25 @@ func (x *GuardrailHookRecord) GetCount() int64 {
 	return 0
 }
 
+func (x *GuardrailHookRecord) GetEngineId() string {
+	if x != nil {
+		return x.EngineId
+	}
+	return ""
+}
+
+func (x *GuardrailHookRecord) GetEngineVersion() string {
+	if x != nil {
+		return x.EngineVersion
+	}
+	return ""
+}
+
 var File_containarium_v1_guardrail_hook_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"\n" +
-	"$containarium/v1/guardrail_hook.proto\x12\x0fcontainarium.v1\x1a\x1fcontainarium/v1/guardrail.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf3\x03\n" +
+	"$containarium/v1/guardrail_hook.proto\x12\x0fcontainarium.v1\x1a\x1fcontainarium/v1/guardrail.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb7\x04\n" +
 	"\x13GuardrailHookRecord\x12;\n" +
 	"\vobserved_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"observedAt\x12\x1d\n" +
@@ -417,7 +438,9 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"\aexcerpt\x18\n" +
 	" \x01(\tR\aexcerpt\x12\x16\n" +
 	"\x06detail\x18\v \x01(\tR\x06detail\x12\x14\n" +
-	"\x05count\x18\f \x01(\x03R\x05count*\xb6\x02\n" +
+	"\x05count\x18\f \x01(\x03R\x05count\x12\x1b\n" +
+	"\tengine_id\x18\r \x01(\tR\bengineId\x12%\n" +
+	"\x0eengine_version\x18\x0e \x01(\tR\rengineVersion*\xb6\x02\n" +
 	"\x12GuardrailHookEvent\x12$\n" +
 	" GUARDRAIL_HOOK_EVENT_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"GUARDRAIL_HOOK_EVENT_SESSION_START\x10\x01\x12%\n" +

@@ -91,6 +91,8 @@ func (c *call) deny(reason, detail string) (*hookOutput, error) {
 		Source:  pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_INPUT,
 		Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_DENIED,
 		Detail:  detail,
+		// The engine PreToolUse found ready; zero on every other path to a denial.
+		EngineId: c.readyEngine.id, EngineVersion: c.readyEngine.version,
 	})
 	return &hookOutput{HookSpecificOutput: &hookSpecific{
 		HookEventName: c.eventName(), PermissionDecision: permissionDeny, PermissionDecisionReason: "Guardrail: " + reason,
@@ -125,7 +127,9 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 	}
 	tool := c.in.ToolName
 	// The gate: a tool whose output could not be scanned does not run.
-	if err := c.h.ready(ctx); errors.Is(err, guardrail.ErrNotConfigured) {
+	label, err := c.h.ready(ctx)
+	c.readyEngine = label
+	if errors.Is(err, guardrail.ErrNotConfigured) {
 		return c.deny("guardrails are not configured (no detection engine), so this call was not run.", "guardrails not configured")
 	} else if errors.Is(err, guardrail.ErrMockEngine) {
 		return c.deny("the detection engine is the test mock, which detects nothing real, so this call was not run.", "mock engine refused")

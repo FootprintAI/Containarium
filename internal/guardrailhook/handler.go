@@ -238,6 +238,19 @@ type call struct {
 	ev    pb.GuardrailHookEvent
 	in    hookInput
 	state *state
+	// readyEngine is what the engine named itself when PreToolUse asked it
+	// whether it was ready; zero for any other event, or when none answered
+	// (#3951). It labels that event's denial row and nothing else: a scan's
+	// rows carry the label of their own scan (scanned.engine).
+	readyEngine engineLabel
+}
+
+// engineLabel is an engine's id and version as it reported them. Never a
+// stand-in: a call no engine answered has the zero label.
+type engineLabel struct{ id, version string }
+
+func labelOf(resp *pb.GuardrailScanResponse) engineLabel {
+	return engineLabel{resp.GetEngineId(), resp.GetEngineVersion()}
 }
 
 // Handle runs one event and returns what to print on stdout: a JSON object,

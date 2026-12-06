@@ -363,7 +363,7 @@ func TestInbound_NonStreaming_HitIsBlocked(t *testing.T) {
 			if e.Reason != guardrail.InboundReasonFinding || e.Findings < 1 || len(e.Kinds) != 1 || e.Kinds[0] != tc.kind {
 				t.Errorf("audit decision wrong: %+v", e)
 			}
-			if e.PolicyRevision != 7 || e.EngineID != guardrailtest.DefaultID {
+			if e.PolicyRevision != 7 || e.EngineID != guardrailtest.DefaultID || e.EngineVersion != guardrailtest.DefaultVersion {
 				t.Errorf("audit provenance wrong: %+v", e)
 			}
 			if h.engine.Calls() != 1 {
