@@ -131,10 +131,6 @@ func reachableFromLoopbackV4(a netip.Addr) bool {
 	return a.IsUnspecified() || a == netip.AddrFrom4([4]byte{127, 0, 0, 1})
 }
 
-func unmapAddrPort(ap netip.AddrPort) netip.AddrPort {
-	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
-}
-
 func (o LoopbackOwner) rows() ([]socketRow, error) {
 	root := o.ProcRoot
 	if root == "" {
