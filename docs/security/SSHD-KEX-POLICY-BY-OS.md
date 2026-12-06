@@ -57,13 +57,14 @@ hybrid. It does **not** list `mlkem768x25519-sha256`.
 Conclusion: the OS default is already post-quantum-first with no SHA-1
 KEX; a KEX line would add risk and no gain.
 
-### Rocky Linux 9 (OpenSSH 9.9p1) - measured
+### Rocky Linux 9 and RHEL 9 (OpenSSH 9.9p1) - measured
 
 Captured on 2026-12-07 in the `rockylinux:9` container image with
 `openssh-server` 9.9p1-17.el9_9 and `update-crypto-policies --show` =
-`DEFAULT`, using the procedure above. RHEL 9 proper was not captured; it
-shares the package and policy mechanism, but re-capture it before relying
-on the row.
+`DEFAULT`, using the procedure above. RHEL 9.9 was captured the same day from
+the `ubi9/ubi` image (`openssh-server` 9.9p1-17.el9_9, `DEFAULT` policy) and
+gives identical `kexalgorithms`, `macs` and `allowagentforwarding` values, so
+one row covers both.
 
 The client binary supports `sntrup761x25519-sha512` and
 `mlkem768x25519-sha256` (`ssh -Q kex`), and also the SHA-1 names
