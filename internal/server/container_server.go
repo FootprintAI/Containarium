@@ -1047,7 +1047,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	// platformStats once the operator exposes it.
 	if s.boxWriter != nil {
 		if err := s.boxWriter.Upsert(ctx, spec); err != nil {
-			return nil, fmt.Errorf("create Box CR for %s: %w", req.Username, err)
+			return nil, fmt.Errorf("create Box CR for %q: %w", req.Username, err)
 		}
 		return &pb.CreateContainerResponse{
 			Container: &pb.Container{
@@ -1073,7 +1073,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		s.pendingMu.Lock()
 		if pending, exists := s.pendingCreations[req.Username]; exists && !pending.Done {
 			s.pendingMu.Unlock()
-			return nil, fmt.Errorf("container creation already in progress for user %s", req.Username)
+			return nil, fmt.Errorf("container creation already in progress for user %q", req.Username)
 		}
 
 		// Track pending creation
@@ -1796,7 +1796,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 			// on a real container.
 			if len(unreachablePeers) > 0 {
 				s.uncancelPendingCreation(req.Username, cancelledCreate)
-				return nil, fmt.Errorf("cannot confirm delete for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 		}
@@ -2459,7 +2459,7 @@ func (s *ContainerServer) ResizeContainer(ctx context.Context, req *pb.ResizeCon
 				// #1905: don't report "failed to resize" as if the
 				// container didn't exist when its backend was merely
 				// unreachable.
-				return nil, fmt.Errorf("cannot resize %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot resize %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -2476,7 +2476,7 @@ func (s *ContainerServer) ResizeContainer(ctx context.Context, req *pb.ResizeCon
 					return nil, fmt.Errorf("failed to resize container on peer %s: %w", peer.ID, fwdErr)
 				}
 				if statusCode >= 400 {
-					return nil, fmt.Errorf("peer %s returned status %d for resize: %s", peer.ID, statusCode, string(respBody))
+					return nil, fmt.Errorf("peer %s returned status %d for resize: %q", peer.ID, statusCode, string(respBody))
 				}
 				return &pb.ResizeContainerResponse{
 					Message: fmt.Sprintf("Container %s resized on backend %s", containerName, peer.ID),
@@ -2526,7 +2526,7 @@ func (s *ContainerServer) CleanupDisk(ctx context.Context, req *pb.CleanupDiskRe
 				// #1905: don't report "failed to cleanup" as if the
 				// container didn't exist when its backend was merely
 				// unreachable.
-				return nil, fmt.Errorf("cannot cleanup disk for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot cleanup disk for %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -2535,7 +2535,7 @@ func (s *ContainerServer) CleanupDisk(ctx context.Context, req *pb.CleanupDiskRe
 					return nil, fmt.Errorf("failed to cleanup disk on peer %s: %w", peer.ID, fwdErr)
 				}
 				if statusCode >= 400 {
-					return nil, fmt.Errorf("peer %s returned status %d for cleanup: %s", peer.ID, statusCode, string(respBody))
+					return nil, fmt.Errorf("peer %s returned status %d for cleanup: %q", peer.ID, statusCode, string(respBody))
 				}
 				// Parse peer response
 				var peerResp struct {
@@ -5466,7 +5466,7 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 			if peer == nil && len(unreachablePeers) > 0 {
 				// #1905: "collaborator management not enabled" would be a
 				// false diagnosis when the real cause is an unreachable backend.
-				return nil, fmt.Errorf("cannot add collaborator for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot add collaborator for %q: %d backend(s) unreachable (%q)",
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -5484,7 +5484,7 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 					return nil, fmt.Errorf("failed to add collaborator on peer %s: %w", peer.ID, fwdErr)
 				}
 				if statusCode >= 400 {
-					return nil, fmt.Errorf("peer %s returned status %d: %s", peer.ID, statusCode, string(respBody))
+					return nil, fmt.Errorf("peer %s returned status %d: %q", peer.ID, statusCode, string(respBody))
 				}
 				var peerResp struct {
 					Collaborator *pb.Collaborator `json:"collaborator"`
@@ -5543,7 +5543,7 @@ func (s *ContainerServer) RemoveCollaborator(ctx context.Context, req *pb.Remove
 			if peer == nil && len(unreachablePeers) > 0 {
 				// #1905: "collaborator management not enabled" would be a
 				// false diagnosis when the real cause is an unreachable backend.
-				return nil, fmt.Errorf("cannot remove collaborator for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot remove collaborator for %q: %d backend(s) unreachable (%q)",
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -5592,7 +5592,7 @@ func (s *ContainerServer) ListCollaborators(ctx context.Context, req *pb.ListCol
 			if peer == nil && len(unreachablePeers) > 0 {
 				// #1905: "collaborator management not enabled" would be a
 				// false diagnosis when the real cause is an unreachable backend.
-				return nil, fmt.Errorf("cannot list collaborators for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot list collaborators for %q: %d backend(s) unreachable (%q)",
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
