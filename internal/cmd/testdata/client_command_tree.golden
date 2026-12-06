@@ -173,6 +173,7 @@ org set-default-region
 passthrough-route add
 passthrough-route list
 passthrough-route remove
+pki ca-cert
 pki generate-ca
 pool list
 protect
