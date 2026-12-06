@@ -1,0 +1,176 @@
+name: fmod_ret load path (prototype)
+
+# Proves the fmod_ret prototype (experimental/ebpf-fmodret) on a REAL kernel:
+# the verifier accepts it, both fmod_ret programs attach, and a hook on
+# security_file_open / security_bprm_check actually denies (or, in log mode,
+# only records) for a watched cgroup, matching by inode so a hardlink or a
+# rename is still caught. See experimental/ebpf-fmodret/README.md.
+#
+# Its own workflow, not a step of ebpf-load.yml: this object is a separate
+# failure domain, and an experiment must not be able to turn the load lane for
+# the shipping objects red.
+#
+# The hook is kernel-wide, so this only ever runs on an ephemeral, secret-less
+# runner VM with its own kernel (a `pull_request` trigger, never
+# `pull_request_target`). test.sh refuses to run inside a container.
+
+on:
+  pull_request:
+    paths:
+      - 'experimental/ebpf-fmodret/**'
+      - '.github/workflows/fmodret-load.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fmodret-load:
+    name: fmod_ret deny on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      # Which kernels accept fmod_ret on both hooks is the open question, so one
+      # image failing must not hide the other's result.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    env:
+      # Assertions in experimental/ebpf-fmodret/test.sh. A script that exits 0
+      # after running fewer checks (a skipped phase) must not pass.
+      EXPECTED_PASS: "16"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version-file: go.mod
+          cache-name: shared
+
+      - name: Install eBPF toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev
+
+      # Built as the unprivileged user: a root `go build` would leave root-owned
+      # entries in the build cache (the #1614 failure ebpf-load.yml documents).
+      - name: Build the BPF object, the loader and the io_uring helper
+        run: |
+          set -euo pipefail
+          clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -I/usr/include/"$(uname -m)"-linux-gnu \
+            -c experimental/ebpf-fmodret/fmodret.bpf.c -o "$RUNNER_TEMP/fmodret.bpf.o"
+          test -s "$RUNNER_TEMP/fmodret.bpf.o"
+          go build -o "$RUNNER_TEMP/fmodret-loader" ./experimental/ebpf-fmodret/loader
+          test -s "$RUNNER_TEMP/fmodret-loader"
+          cc -O2 -Wall -Wextra -o "$RUNNER_TEMP/uringopen" experimental/ebpf-fmodret/uringopen.c
+          test -s "$RUNNER_TEMP/uringopen"
+          echo "FMODRET_URING=$RUNNER_TEMP/uringopen" >> "$GITHUB_ENV"
+          echo "FMODRET_OBJ=$RUNNER_TEMP/fmodret.bpf.o" >> "$GITHUB_ENV"
+          echo "FMODRET_LOADER=$RUNNER_TEMP/fmodret-loader" >> "$GITHUB_ENV"
+
+      - name: Record the kernel facts this result applies to
+        run: |
+          {
+            echo "### ${{ matrix.os }}"
+            echo '```'
+            echo "kernel: $(uname -r)"
+            echo "active LSMs: $(cat /sys/kernel/security/lsm 2>&1)"
+            echo "io_uring_disabled: $(cat /proc/sys/kernel/io_uring_disabled 2>&1)"
+            echo "BTF: $(test -e /sys/kernel/btf/vmlinux && echo present || echo MISSING)"
+            echo "virt: $(systemd-detect-virt 2>&1 || true)"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # tee keeps the log for the assertions below; PIPESTATUS keeps test.sh's
+      # own exit code, which a bare `| tee` would swallow.
+      - name: Load, attach, and exercise the hooks
+        run: |
+          set -uo pipefail
+          sudo -E env "PATH=$PATH" "FMODRET_OBJ=$FMODRET_OBJ" "FMODRET_LOADER=$FMODRET_LOADER" "FMODRET_URING=$FMODRET_URING" \
+            ./experimental/ebpf-fmodret/test.sh 2>&1 | tee "$RUNNER_TEMP/fmodret-test.log"
+          exit "${PIPESTATUS[0]}"
+
+      # A green exit alone proves little: this lane must show the checks ran.
+      - name: Assert every check ran and passed
+        if: always()
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/fmodret-test.log"
+          test -f "$log" || { echo "::error::no test log, the test step never produced output"; exit 1; }
+          sed -n '/^SUMMARY/p' "$log" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -q "^SUMMARY pass=${EXPECTED_PASS} fail=0$" "$log" || {
+            echo "::error::expected 'SUMMARY pass=${EXPECTED_PASS} fail=0'; the script did not run every check, or one failed"
+            grep -E "^(PASS|FAIL|REFUSING|SUMMARY)" "$log" || true
+            exit 1
+          }
+          echo "All ${EXPECTED_PASS} checks ran and passed on a real kernel."
+
+  # Overhead of the hooks, per kernel. A smoke, not a gate: it fails only if the
+  # benchmark cannot run or a configuration measured a different path than it
+  # claims (bench.sh asserts that E refuses every operation and the rest allow
+  # every one). The numbers land in the job summary. Runners are shared VMs, so
+  # rounds are interleaved and the report is a median with its min-max spread.
+  fmodret-overhead:
+    name: fmod_ret overhead on ${{ matrix.os }}
+    needs: fmodret-load
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version-file: go.mod
+          cache-name: shared
+
+      - name: Install eBPF toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev
+
+      - name: Build the BPF object, the loader and the benchmark helper
+        run: |
+          set -euo pipefail
+          clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -I/usr/include/"$(uname -m)"-linux-gnu \
+            -c experimental/ebpf-fmodret/fmodret.bpf.c -o "$RUNNER_TEMP/fmodret.bpf.o"
+          go build -o "$RUNNER_TEMP/fmodret-loader" ./experimental/ebpf-fmodret/loader
+          cc -O2 -Wall -Wextra -o "$RUNNER_TEMP/openbench" experimental/ebpf-fmodret/openbench.c
+          for f in fmodret.bpf.o fmodret-loader openbench; do test -s "$RUNNER_TEMP/$f"; done
+          {
+            echo "FMODRET_OBJ=$RUNNER_TEMP/fmodret.bpf.o"
+            echo "FMODRET_LOADER=$RUNNER_TEMP/fmodret-loader"
+            echo "FMODRET_BENCH=$RUNNER_TEMP/openbench"
+          } >> "$GITHUB_ENV"
+
+      - name: Measure open and exec overhead
+        run: |
+          set -uo pipefail
+          sudo -E env "PATH=$PATH" "FMODRET_OBJ=$FMODRET_OBJ" "FMODRET_LOADER=$FMODRET_LOADER" "FMODRET_BENCH=$FMODRET_BENCH" \
+            ./experimental/ebpf-fmodret/bench.sh 2>&1 | tee "$RUNNER_TEMP/fmodret-bench.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Assert the benchmark measured what it claims
+        if: always()
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/fmodret-bench.log"
+          test -f "$log" || { echo "::error::no benchmark log"; exit 1; }
+          grep -q "^BENCH-OK$" "$log" || {
+            echo "::error::benchmark did not finish cleanly or a configuration measured the wrong path"
+            grep -E "SANITY-FAIL|REFUSING|BENCH-" "$log" || true
+            exit 1
+          }
