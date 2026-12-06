@@ -274,7 +274,7 @@ func TestDisableWithARetiredUnitThatCannotBeRemoved(t *testing.T) {
 
 // A box whose drop-in and binary already match this daemon's (the old
 // engine address named explicitly, the binary pinned) still loses the
-// retired unit: the check asks for an install while the unit is there.
+// retired unit: the check flags it and the manager removes it.
 func TestRetiredUnitIsRemovedWhenNothingElseChanged(t *testing.T) {
 	box, inst := legacyBox(t)
 	m, err := newManager(inst, box, Options{EngineAddr: legacyEngineAddr}, bytesBinary(testBinary))
@@ -322,5 +322,122 @@ func TestOperatorEngineSocketAsEveryHookUser(t *testing.T) {
 	box.runUserDenied = false
 	if r := c.check(testBox, testUser, mustCurrent(t, c)); r.Coverage != covered {
 		t.Fatalf("got %+v", r)
+	}
+}
+
+// newNoEngineChecker is a checker with the default flags (no engine), its
+// files installed.
+func newNoEngineChecker(t *testing.T) (*checker, *fakeBox) {
+	t.Helper()
+	box := newFakeBox()
+	c, err := newChecker(box, Options{}.withDefaults(), bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.clock = func() time.Time { return testNow }
+	if err := c.install(testBox, testUser); err != nil {
+		t.Fatal(err)
+	}
+	return c, box
+}
+
+// With no engine the client is still checked first: its fields are filled
+// in every case, a client below the minimum is reported as such, and
+// tampering still wins. Only then is the box reported not configured, with
+// a detail that says what is known about the client.
+func TestNoEngineCoverageKeepsTheClientState(t *testing.T) {
+	t.Run("old client", func(t *testing.T) {
+		c, box := newNoEngineChecker(t)
+		box.version = "2.0.0 (Claude Code)"
+		r := c.check(testBox, testUser, mustCurrent(t, c))
+		if r.Coverage != tooOld || r.ClientVersion != "2.0.0" || !r.ClientInstalled {
+			t.Fatalf("got %+v", r)
+		}
+		if strings.Contains(r.Detail, "deny every tool call") {
+			t.Errorf("a client below the minimum is not known to run the hooks: %q", r.Detail)
+		}
+	})
+	t.Run("no client", func(t *testing.T) {
+		c, box := newNoEngineChecker(t)
+		box.claudeStat = ""
+		r := c.check(testBox, testUser, mustCurrent(t, c))
+		if r.Coverage != notConfigured || r.ClientInstalled || !strings.Contains(r.Detail, "no client is installed") {
+			t.Fatalf("got %+v", r)
+		}
+	})
+	t.Run("current client", func(t *testing.T) {
+		c, _ := newNoEngineChecker(t)
+		r := c.check(testBox, testUser, mustCurrent(t, c))
+		if r.Coverage != notConfigured || !r.ClientInstalled || r.ClientVersion != "2.1.326" || !strings.Contains(r.Detail, "deny every tool call") {
+			t.Fatalf("got %+v", r)
+		}
+	})
+	t.Run("tampered", func(t *testing.T) {
+		c, box := newNoEngineChecker(t)
+		box.files[DropInPath] = []byte(`{"hooks":{}}`)
+		if r := c.check(testBox, testUser, mustCurrent(t, c)); r.Coverage != tamperedC {
+			t.Fatalf("got %+v", r)
+		}
+	})
+}
+
+// A stopped box with no engine is reported not configured without a look
+// inside: no check time, and the client is reported as not known rather
+// than as missing.
+func TestNoEngineStoppedBoxDoesNotClaimTheClientState(t *testing.T) {
+	box := newFakeBox()
+	inst := &fakeInstances{boxes: map[string]*incus.ContainerInfo{testBox: {Name: testBox, State: "Stopped", GuardrailHook: incus.GuardrailHookOn}}}
+	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Coverage(testUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Coverage != notConfigured || !got.EngineNotConfigured || !got.CheckedAt.IsZero() || !strings.Contains(got.Detail, "client is not known") {
+		t.Fatalf("got %+v", got)
+	}
+	m2, err := newManager(inst, box, operatorEngine, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := m2.Coverage(testUser); got.EngineNotConfigured || got.Coverage != unknownC {
+		t.Fatalf("with an engine configured: %+v", got)
+	}
+}
+
+// The retry state is dropped when the retired unit goes away by other
+// means, and when the box is deleted.
+func TestRetireStateIsForgotten(t *testing.T) {
+	box, inst := legacyBox(t)
+	box.removeLegacyFails = true
+	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	m.tick()
+	retrying := func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.retiring[testBox] != nil }
+	if !retrying() {
+		t.Fatal("no retry state after a failed removal")
+	}
+	delete(box.files, legacyEngineUnitPath)
+	m.tick()
+	if retrying() {
+		t.Fatal("retry state kept after the unit went away")
+	}
+
+	box.files[legacyEngineUnitPath] = []byte("again")
+	m.tick()
+	if !retrying() {
+		t.Fatal("setup: no retry state")
+	}
+	inst.mu.Lock()
+	delete(inst.boxes, testBox)
+	inst.mu.Unlock()
+	m.tick()
+	if retrying() {
+		t.Fatal("retry state kept for a deleted box")
 	}
 }

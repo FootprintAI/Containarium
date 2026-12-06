@@ -407,11 +407,16 @@ const (
 	// The drop-in or hook binary differs from what the daemon installed, or
 	// another managed settings file sets disableAllHooks.
 	GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED GuardrailHookCoverage = 7
-	// The check has not run yet, the box is not running, or the check failed.
+	// The check has not run yet or the box is not running (with an engine
+	// configured; without one such a box reports ENGINE_NOT_CONFIGURED), or
+	// the check failed.
 	GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN GuardrailHookCoverage = 8
-	// The drop-in and hook binary are in place, but the daemon names no
-	// detection engine for the hook (guardrails not configured): the hook
-	// denies every tool call and refuses every prompt until one is configured.
+	// The daemon names no detection engine for the hook (guardrails not
+	// configured). For a checked box: the drop-in and hook binary are in
+	// place and the client meets the minimum version, so the hooks deny every
+	// tool call and refuse every prompt until an engine is configured. Also
+	// reported, without looking into the box, for a box that is stopped or
+	// not checked yet; its client fields are then unknown (checked_at unset).
 	GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED GuardrailHookCoverage = 9
 )
 
@@ -1932,8 +1937,14 @@ type GuardrailHookBoxCoverage struct {
 	// that is COVERED with this false has the drop-in in place and nothing
 	// that would run without it; it has not shown hooks firing.
 	ClientInstalled bool `protobuf:"varint,7,opt,name=client_installed,json=clientInstalled,proto3" json:"client_installed,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// The daemon names no detection engine for the hook (#3952), known
+	// without checking the box: once the hooks run in this box they deny
+	// every tool call and refuse every prompt. Set whatever `coverage` says,
+	// so a box that is stopped, not checked yet, or reported for another
+	// reason first (for example CLIENT_TOO_OLD) still shows it.
+	EngineNotConfigured bool `protobuf:"varint,8,opt,name=engine_not_configured,json=engineNotConfigured,proto3" json:"engine_not_configured,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *GuardrailHookBoxCoverage) Reset() {
@@ -2011,6 +2022,13 @@ func (x *GuardrailHookBoxCoverage) GetClientVersion() string {
 func (x *GuardrailHookBoxCoverage) GetClientInstalled() bool {
 	if x != nil {
 		return x.ClientInstalled
+	}
+	return false
+}
+
+func (x *GuardrailHookBoxCoverage) GetEngineNotConfigured() bool {
+	if x != nil {
+		return x.EngineNotConfigured
 	}
 	return false
 }
@@ -2390,7 +2408,7 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x1fSetGuardrailBaselineModeRequest\x12:\n" +
 	"\x04mode\x18\x01 \x01(\x0e2&.containarium.v1.GuardrailBaselineModeR\x04mode\"i\n" +
 	" SetGuardrailBaselineModeResponse\x12E\n" +
-	"\bbaseline\x18\x01 \x01(\v2).containarium.v1.GuardrailBaselineSettingR\bbaseline\"\xb9\x02\n" +
+	"\bbaseline\x18\x01 \x01(\v2).containarium.v1.GuardrailBaselineSettingR\bbaseline\"\xed\x02\n" +
 	"\x18GuardrailHookBoxCoverage\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\x12B\n" +
@@ -2399,7 +2417,8 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\n" +
 	"checked_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tcheckedAt\x12%\n" +
 	"\x0eclient_version\x18\x06 \x01(\tR\rclientVersion\x12)\n" +
-	"\x10client_installed\x18\a \x01(\bR\x0fclientInstalled\"O\n" +
+	"\x10client_installed\x18\a \x01(\bR\x0fclientInstalled\x122\n" +
+	"\x15engine_not_configured\x18\b \x01(\bR\x13engineNotConfigured\"O\n" +
 	"\x17SetGuardrailHookRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\"W\n" +

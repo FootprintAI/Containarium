@@ -438,11 +438,16 @@ enum GuardrailHookCoverage {
   // The drop-in or hook binary differs from what the daemon installed, or
   // another managed settings file sets disableAllHooks.
   GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED = 7;
-  // The check has not run yet, the box is not running, or the check failed.
+  // The check has not run yet or the box is not running (with an engine
+  // configured; without one such a box reports ENGINE_NOT_CONFIGURED), or
+  // the check failed.
   GUARDRAIL_HOOK_COVERAGE_UNKNOWN = 8;
-  // The drop-in and hook binary are in place, but the daemon names no
-  // detection engine for the hook (guardrails not configured): the hook
-  // denies every tool call and refuses every prompt until one is configured.
+  // The daemon names no detection engine for the hook (guardrails not
+  // configured). For a checked box: the drop-in and hook binary are in
+  // place and the client meets the minimum version, so the hooks deny every
+  // tool call and refuse every prompt until an engine is configured. Also
+  // reported, without looking into the box, for a box that is stopped or
+  // not checked yet; its client fields are then unknown (checked_at unset).
   GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED = 9;
 }
 
@@ -462,6 +467,12 @@ message GuardrailHookBoxCoverage {
   // that is COVERED with this false has the drop-in in place and nothing
   // that would run without it; it has not shown hooks firing.
   bool client_installed = 7;
+  // The daemon names no detection engine for the hook (#3952), known
+  // without checking the box: once the hooks run in this box they deny
+  // every tool call and refuse every prompt. Set whatever `coverage` says,
+  // so a box that is stopped, not checked yet, or reported for another
+  // reason first (for example CLIENT_TOO_OLD) still shows it.
+  bool engine_not_configured = 8;
 }
 
 message SetGuardrailHookRequest {

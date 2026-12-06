@@ -65,14 +65,16 @@ enum GuardrailHookOutcome {
   // Binary or base64 content was not scanned. `count` says how many leaves.
   GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY = 8;
   // A tool result could not be scanned (no engine configured, or the engine
-  // failed, timed out or reported a gap), and it was replaced by a notice
-  // before the model saw it, with nothing of it kept. `detail` says why it
-  // was not scanned.
+  // failed, timed out or reported a gap), and it was replaced before the
+  // model saw it: no string text was kept, only its shape (booleans, nulls,
+  // empty strings, array structure), or the whole result became the notice.
+  // `detail` says why it was not scanned.
   GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD = 9;
   // Text could not be scanned and was not changed: it reaches, or already
   // reached, the model as it was. Recorded by the events that cannot change
-  // what the model sees (PostToolBatch, InstructionsLoaded). `detail` says
-  // why it was not scanned.
+  // what the model sees (PostToolBatch, InstructionsLoaded), and by
+  // PostToolUse for a result that held nothing to replace (for example only
+  // the notice text itself). `detail` says why it was not scanned.
   GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED = 10;
   // A tool result could not be scanned and its strings were replaced by a
   // notice, but numbers, object keys or type tokens were kept to preserve

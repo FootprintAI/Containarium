@@ -344,9 +344,11 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	// The tool has already run and its result goes to the model unless it
 	// is replaced here. When the engine cannot scan it (not configured,
 	// failed, timed out, or the mock) the result is withheld and recorded
-	// as NOT_SCANNED_WITHHELD; one with nothing in it to replace goes out
-	// as it was and is recorded NOT_SCANNED_DELIVERED. Failing the hook
-	// would not stop it, and there is no weaker pass.
+	// as NOT_SCANNED_WITHHELD, or NOT_SCANNED_PARTLY_WITHHELD when parts of
+	// its shape (numbers, object keys, type tokens) were kept; one with
+	// nothing in it to replace goes out as it was and is recorded
+	// NOT_SCANNED_DELIVERED. Failing the hook would not stop it, and there
+	// is no weaker pass.
 	redacted, res, err := c.scanValue(ctx, c.in.ToolName, c.in.ToolResponse, scanMode{rewrite: true})
 	if err != nil {
 		return nil, err
