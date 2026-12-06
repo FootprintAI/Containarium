@@ -357,15 +357,13 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	}
 	// The tool has already run and its result goes to the model unless
 	// something stops it. Failing the hook would not, and neither does a
-	// PostToolUse block. PostToolUse requests a replacement; PostToolBatch
-	// confirms what is about to be sent and is the guarantee.
+	// PostToolUse block. PostToolUse asks for a replacement; PostToolBatch
+	// confirms what is sent and is the guarantee.
 	//
 	// When the engine cannot scan the result (not configured, failed, timed
-	// out, or the mock) there is no weaker pass. A replacement that
-	// withholds it is requested where the result's shape is known
-	// (withholdValue), and the row says NOT_SCANNED_PENDING: what was asked
-	// for, not what happened. PostToolUse is not told what the model
-	// receives, so it cannot know the outcome.
+	// out, or the mock) there is no weaker pass. A replacement is requested
+	// for the tools in the allowlist (withholdValue), and the row says
+	// NOT_SCANNED_PENDING: what was asked for, not the outcome.
 	// PostToolBatch sees what is about to be sent and decides: withheld, or
 	// the turn is stopped.
 	redacted, res, err := c.scanValue(ctx, c.in.ToolName, c.in.ToolResponse,
@@ -424,8 +422,8 @@ func (c *call) recordMarkersLeftInInput() {
 // a subagent, wherever the hook is configured.
 //
 // Every call's content is scanned, whatever PostToolUse did or did not do:
-// PostToolUse requests a replacement and is not told the outcome, and it
-// does not run for every result. The turn is stopped for:
+// PostToolUse asks for a replacement; PostToolBatch confirms what is sent.
+// PostToolUse does not run for every result. The turn is stopped for:
 //
 //   - content the engine cannot scan, with one exception: content that is
 //     this call's notice (withheldNotice), alone or with other text the
@@ -479,7 +477,18 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		}
 		_, res, err := c.scanValue(ctx, tc.ToolName, tc.ToolResponse, scanMode{anySize: true})
 		if err != nil {
-			// What earlier calls of the batch found is still recorded.
+			// An earlier call of the batch already stops the turn: the
+			// error stops it too (exit 2), and the result is still in the
+			// agent's memory, so the session is held first. What earlier
+			// calls of the batch found is still recorded.
+			if stop {
+				if herr := c.state.blockSession(c.in.SessionID); herr != nil {
+					c.recordFindings(findings, batchNotHeld)
+					return nil, errors.Join(err, fmt.Errorf("guardrail: could not hold the session: %w", herr))
+				}
+				c.recordFindings(findings, batchUnfinishedHeld)
+				return nil, err
+			}
 			c.recordFindings(findings, batchUnfinished)
 			return nil, err
 		}
@@ -621,6 +630,9 @@ const (
 	batchNotHeld
 	// batchUnfinished: the hook failed before the batch was decided.
 	batchUnfinished
+	// batchUnfinishedHeld: the hook failed after a result of the batch had
+	// already stopped the turn, and the session is held.
+	batchUnfinishedHeld
 )
 
 // recordFindings writes the UNREDACTED_AT_BATCH rows of a batch. Only a row
@@ -634,6 +646,8 @@ func (c *call) recordFindings(findings []batchFinding, end batchEnd) {
 			f.res.hitDetail = f.why + "; the session could not be held"
 		case f.why != "" && end == batchUnfinished:
 			f.res.hitDetail = f.why + "; the hook failed before the batch was decided"
+		case f.why != "" && end == batchUnfinishedHeld:
+			f.res.hitDetail = f.why + "; the hook failed later in the batch and the session is held"
 		case end == batchHeldByFlag:
 			f.res.hitDetail = "the turn was stopped by --block-on-batch-finding"
 		}

@@ -675,7 +675,7 @@ func TestPostToolUse_TheReplacementKeepsTheResultsShape(t *testing.T) {
 				if r.GetOutcome() == pending {
 					row = r
 				} else if r.GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY {
-					t.Errorf("PostToolUse cannot know the outcome, yet it wrote %v", r.GetOutcome())
+					t.Errorf("PostToolUse must not write an outcome row, yet it wrote %v", r.GetOutcome())
 				}
 			}
 			if row == nil {

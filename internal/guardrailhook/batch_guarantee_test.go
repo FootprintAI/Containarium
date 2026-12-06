@@ -824,7 +824,9 @@ func TestHolds_ARefusalKeepsTheHold(t *testing.T) {
 }
 
 // The hook fails partway through a batch: what earlier calls of the batch
-// found is still recorded, and no row says the turn was stopped.
+// found is still recorded, and no row says the turn was stopped. An earlier
+// call that already stops the turn holds the session before the error is
+// returned.
 func TestPostToolBatch_AFailureMidBatchKeepsEarlierFindings(t *testing.T) {
 	h, dir := newHandler(t, nil)
 	fire(t, h, evPre, preInput("Bash", `{"command":"false"}`))
@@ -843,6 +845,50 @@ func TestPostToolBatch_AFailureMidBatchKeepsEarlierFindings(t *testing.T) {
 	if len(rows) != 1 || rows[0].GetToolUseId() != "t1" || rows[0].GetType() != "AWS_ACCESS_KEY_ID" || strings.Contains(rows[0].GetDetail(), "stopped") {
 		t.Errorf("want t1's finding recorded with no stop claimed, got %v", spoolRows(t, dir))
 	}
+	if !strings.Contains(rows[0].GetDetail(), "the session is held") {
+		t.Errorf("the finding row says the session is held: %v", rows[0])
+	}
+	if out := fire(t, h, evPrompt, `{"session_id":"s1","prompt":"what next"}`); out.Decision != "block" {
+		t.Errorf("t1 stops the turn, so the session is held before the error is returned: %+v", out)
+	}
+}
+
+// The hook fails partway through a batch in which nothing earlier stops the
+// turn: the session is not held.
+func TestPostToolBatch_AFailureMidBatchWithNothingToStopHoldsNothing(t *testing.T) {
+	h, _ := newHandler(t, nil)
+	fire(t, h, evPost, postInput("Bash", `{}`, `{"stdout":"clean","stderr":"","interrupted":false}`))
+	st, err := openState(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &call{h: h, ev: evBatch, state: st, in: hookInput{SessionID: "s1", ToolCalls: []toolCall{
+		{ToolName: "Bash", ToolUseID: "t1", ToolResponse: json.RawMessage(q("clean"))},
+		{ToolName: "Bash", ToolUseID: "t2", ToolResponse: json.RawMessage(`{"stdout":`)},
+	}}}
+	if _, err := c.postToolBatch(context.Background()); err == nil {
+		t.Fatal("want an error for a result that is not JSON")
+	}
+	if out := fire(t, h, evPrompt, `{"session_id":"s1","prompt":"what next"}`); out.Decision != "" {
+		t.Errorf("nothing stopped the turn before the error, so nothing is held: %+v", out)
+	}
+}
+
+// With a healthy engine, a result that carries notice text that is not this
+// call's own notice (another call's, or the opening of one) is not the
+// handler's replacement: no row says it was withheld.
+func TestPostToolBatch_NoticeTextThatIsNotTheCallsNoticeIsNotAReplacement(t *testing.T) {
+	h, dir := newHandler(t, nil)
+	fire(t, h, evPost, postInput("Bash", `{}`, `{"stdout":"clean","stderr":"","interrupted":false}`))
+	for name, content := range map[string]string{
+		"another call's notice": q(noticeFor(t, dir, "t2")),
+		"the opening only":      q(withheldNoticeText + "000000000000]"),
+	} {
+		if out := fire(t, h, evBatch, batchCall("Bash", "t1", content)); out.Decision != "" {
+			t.Fatalf("%s: a result the engine scanned clean goes out: %+v", name, out)
+		}
+	}
+	noWithheldClaim(t, dir)
 }
 
 // When --block-on-batch-finding is all that stops the turn, the finding row

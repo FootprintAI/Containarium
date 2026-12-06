@@ -95,9 +95,9 @@ enum GuardrailHookOutcome {
   // (and what it kept), or why none was. A replacement is a
   // request, so the PostToolBatch record for the same `tool_use_id`
   // (NOT_SCANNED_WITHHELD, NOT_SCANNED_PARTLY_WITHHELD or
-  // NOT_SCANNED_TURN_STOPPED) is the outcome. A record with no later record
-  // for the call is ambiguous: the batch hook may not have run, or found
-  // nothing to scan.
+  // NOT_SCANNED_TURN_STOPPED) is the outcome. A NOT_SCANNED_PENDING record
+  // with no later record for the call means the batch hook did not run, or
+  // scanned the result and found nothing to record.
   GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING = 12;
   // PostToolBatch found a tool result about to reach the model that the
   // engine could not scan and that was not the handler's replacement (none

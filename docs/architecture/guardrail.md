@@ -210,10 +210,8 @@ created on first use. The state directory
   scanned its result and, if not, why. Never text of the call. Written whole
   or not at all; removed after a day, at the next session start;
 - `blocked-sessions/<hash>`, an empty file per held session (see *When the
-  engine cannot scan a tool result*), removed by `/clear` or, after 30 days
-  like a marker, at the next session start. Hook input with no session id
-  is held under one fixed name, `blocked-sessions/no-session`, shared by
-  every event that carries none.
+  engine cannot scan a tool result*). The hold is per session id and is
+  removed after 30 days unused; `/clear` starts a new one.
 
 An existing state directory must belong to the user and have mode 0700, and
 must not be a symbolic link. Otherwise every event fails (exit 2) until it is
@@ -234,12 +232,11 @@ recorded as `NOT_SCANNED_DELIVERED`.
 
 The tool has already run. `PostToolUse` requests a replacement;
 `PostToolBatch` confirms what is about to be sent and is the guarantee. If
-confirmation is not possible, the turn is stopped.
+confirmation is not possible, the turn is stopped; content the scanner does not scan (see *What the hooks do not cover*) is outside this guarantee.
 
-**Why `PostToolUse` cannot be the guarantee.** A replacement
-(`updatedToolOutput`) is a request to the agent, and the hook is not told
-what the model then receives. `PostToolUse` has no way to stop a result
-either. So a row written at `PostToolUse` cannot say a result was withheld.
+**Why `PostToolUse` cannot be the guarantee.** `PostToolUse` asks for a
+replacement (`updatedToolOutput`); `PostToolBatch` confirms what is sent.
+`PostToolUse` has no way to stop a result either. So a row written at `PostToolUse` cannot say a result was withheld.
 
 **What `PostToolUse` does** when the engine cannot scan (not configured,
 down, timed out, a coverage gap, the request over its size limit, or the
@@ -260,25 +257,18 @@ requested, not what the model received.
   short relative path such as `docs/readme` included. A string holding an
   embedded JSON document is replaced as one string. The row counts the
   numbers, keys and type tokens kept.
-- A replacement is requested only for tools in an allowlist of tools whose
-  result shape the handler has been tested with: `Read` (text and
-  notebooks), `Grep`, `Glob`, `Bash`, `Edit`, `Write`, `WebSearch`,
-  `ListAgents`, `Skill`, and MCP tools (`mcp__*`). For tools for which no
-  replacement is requested, `PostToolBatch` decides as for any other result
-  that is not the handler's replacement (below).
-- None is requested for a result that holds an image, a document or other
-  media, for one with no string to replace (a command with no output, a
-  search with no matches), or when the hook input has no `tool_use_id`. A
-  result is never replaced by a bare notice: the replacement always has the
-  JSON type of the result.
-- The notice carries a reference the hook can verify.
+- A replacement is requested for the tools in the allowlist. For any other
+  result, `PostToolBatch` decides as for any result that is not the
+  handler's replacement (below). A result is never replaced by a bare
+  notice: the replacement always has the JSON type of the result.
+- The notice carries a verifiable reference.
 
 **What `PostToolBatch` does.** It is given, for every call of the batch, the
 content about to be sent to the model. It scans each one with the engine, whatever its size, and:
 
 | What is about to be sent for the call | Result | Row |
 | --- | --- | --- |
-| the engine scans it, nothing found | sent | none |
+| the engine scans it, nothing found; content the scanner does not scan (see *What the hooks do not cover*) is outside this guarantee | sent | none |
 | it carries this call's notice, and the engine scans it and finds nothing | sent | `NOT_SCANNED_WITHHELD` |
 | it carries this call's notice, the engine cannot scan it, and it is only the notice | sent | `NOT_SCANNED_WITHHELD` |
 | it carries this call's notice, the engine cannot scan it as a whole, and there is more (numbers and type tokens the replacement kept, the agent's own framing such as a line number or "has been updated") that the engine then scans on its own and finds nothing in | sent | `NOT_SCANNED_PARTLY_WITHHELD` |
@@ -302,8 +292,9 @@ carries the agent's wording of the denial for it, which is skipped.
 
 The `PostToolUse` and `PostToolBatch` rows of one call share its
 `tool_use_id`. A `NOT_SCANNED_PENDING` row is never the outcome: the batch
-row for the same call is. A pending row with no batch row after it is
-ambiguous: the batch hook may not have run, or found nothing to scan.
+row for the same call is. A `NOT_SCANNED_PENDING` row with no later row
+means the batch hook did not run, or scanned the result and found nothing
+to record.
 
 **A stopped turn.** The block ends the turn before the request is made, in
 the main thread and in a subagent, with the hook in managed or in user
@@ -370,16 +361,14 @@ who owns the machine.
 - **After the tool has run**, a handler that crashes or times out in
   `PostToolUse` cannot stop the original result. `PostToolBatch` scans it
   again and stops the turn if the engine cannot scan it or finds a value in
-  it. A handler that crashes or is killed at `PostToolBatch` leaves it to
-  `onFailure: "block"`.
+  it.
 - **A `PostToolBatch` block stops the turn but does not remove the result**
   from the agent's memory. The session is held instead: later prompts and
   tool calls in it are refused until `/clear` or a new session. The hold is
-  per session id. It is removed at the first session start more than 30
-  days after it was set or last refused a prompt or a call.
+  per session id and is removed after 30 days unused; `/clear` starts a new one.
 - **A value the engine finds at `PostToolBatch`** in a result `PostToolUse`
-  scanned is recorded and sent. `--block-on-batch-finding` (off by default)
-  stops the turn for those too. One in a result `PostToolUse` did not scan,
+  scanned is recorded; `--block-on-batch-finding` (off by default) stops the
+  turn. One in a result `PostToolUse` did not scan,
   or never saw, stops the turn without the flag.
 - **What a withholding replacement keeps** (numbers, object keys, type
   tokens) and what the agent writes around it reach the model. They are
@@ -438,7 +427,8 @@ who owns the machine.
   the mock engine detects nothing.
 - **A tool result the engine cannot scan is withheld or stops the turn**,
   including when it is only large and the engine is slow: there is no
-  weaker pass to give it instead (#3952).
+  weaker pass to give it instead (#3952). Content the scanner does not scan
+  (above) is outside this guarantee.
 - **The mock engine's answer is refused** everywhere a real scan is needed:
   the hook treats it as a failed scan, `guardrail apply` writes nothing,
   and `guardrail verify` rejects an attestation that names

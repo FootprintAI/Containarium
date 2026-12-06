@@ -58,7 +58,7 @@ type scanned struct {
 	// notScanned says why the text was not scanned at all; "" for a full
 	// scan.
 	notScanned string
-	// asked says what PostToolUse asked the agent to do about a result it
+	// asked says what PostToolUse asked for about a result it
 	// could not scan: the replacement it requested and what that kept, or
 	// why it requested none. Empty on every other path.
 	asked string
@@ -99,9 +99,9 @@ type scanMode struct {
 const withheldNoticeText = "[guardrail: this text was not scanned, so it was withheld; ref "
 
 // withheldNotice is the notice for one tool call: the fixed text and a
-// reference derived from the state key, the session and the call's id.
+// verifiable reference.
 //
-// The notice carries a reference the hook can verify. A result that
+// A result that
 // reaches PostToolBatch carrying this call's notice is taken as the
 // replacement; one that does not is not. "" when the call has no id.
 func (c *call) withheldNotice(toolUseID string) string {
@@ -241,10 +241,8 @@ func (k kept) String() string {
 	return fmt.Sprintf("it keeps, to preserve the result's shape, %d number(s), %d object key(s) and %d type token(s), which are not scanned", k.numbers, k.keys, k.tokens)
 }
 
-// withholdAllowlist lists the built-in tools whose result shape the handler
-// has been tested with, with every string replaced (type tokens kept). A
-// tool that is not listed gets no replacement: PostToolBatch stops its
-// result instead.
+// withholdAllowlist lists the built-in tools a replacement is requested
+// for. PostToolBatch decides what happens to any other result.
 var withholdAllowlist = map[string]bool{
 	"Read": true, "Grep": true, "Glob": true, "Bash": true, "Edit": true, "Write": true,
 	"WebSearch": true, "ListAgents": true, "Skill": true,
@@ -255,7 +253,7 @@ var withholdAllowlist = map[string]bool{
 const mcpToolPrefix = "mcp__"
 
 // mediaBlockTypes are the "type" values of a content block or a file
-// result that is not replaced: an image, a document, audio.
+// result that is not replaced.
 var mediaBlockTypes = map[string]bool{"image": true, "document": true, "audio": true, "pdf": true}
 
 // mediaFieldNames are object fields whose value is not replaced.
@@ -265,7 +263,7 @@ var mediaFieldNames = map[string]bool{"base64": true, "blob": true}
 const (
 	noReplaceNoID    = "the hook input carried no tool_use_id, so a replacement could not be told apart from the result"
 	noReplaceTool    = "this tool is not in the allowlist of tools a replacement is requested for"
-	noReplaceMedia   = "the result holds an image, a document or other media, which is not replaced"
+	noReplaceMedia   = "the result holds a value that is not replaced"
 	noReplaceNothing = "the result holds no text to replace"
 )
 
@@ -276,11 +274,10 @@ const (
 // scanned. A string that holds an embedded JSON document is replaced as one
 // string.
 //
-// It returns no replacement, and says why, when the result is not one it
-// replaces: the call has no id (no notice), the tool is not in
-// withholdAllowlist, the result holds media, or there is no string in it
-// to replace. A result is never turned into a
-// value of another JSON type: an object stays an object.
+// A replacement is requested for the tools in the allowlist
+// (withholdAllowlist); otherwise it returns none and says why. A result is
+// never turned into a value of another JSON type: an object stays an
+// object.
 func withholdValue(tool string, raw []byte, notice string) (out []byte, k kept, why string, err error) {
 	if notice == "" {
 		return nil, kept{}, noReplaceNoID, nil
@@ -357,7 +354,7 @@ func lowerWord(s string) bool {
 type withholding struct {
 	notice   string
 	replaced bool
-	// media is set when the result holds a value that is not replaced.
+	// media is set when no replacement is requested for the result.
 	media bool
 	kept  kept
 }
