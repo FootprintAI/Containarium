@@ -38,14 +38,14 @@ inbox(){ sh -c "echo \$\$ > $CG/cgroup.procs; exec \"\$@\"" _ "$@"; }
 inbox_in(){ c=$1; shift; sh -c "echo \$\$ > $c/cgroup.procs; exec \"\$@\"" _ "$@"; }
 
 # Phase 1: LOG mode records but allows.
-"$W/loader" -obj "$W/fmodret.bpf.o" -cgroup $CG -mode log -deny "$W/cred" -deny "$W/denied-bin" >"$W/log1" 2>&1 & LP=$!
+"$W/loader" -hooks "${FMODRET_HOOKS:-fmod_ret}" -obj "$W/fmodret.bpf.o" -cgroup $CG -mode log -deny "$W/cred" -deny "$W/denied-bin" >"$W/log1" 2>&1 & LP=$!
 sleep 1
 inbox cat "$W/cred" >/dev/null 2>&1 && ok "log mode: open allowed" || bad "log mode blocked an open"
 sleep 0.3; grep -q "denied=false" "$W/log1" && ok "log mode: decision recorded" || bad "log mode: no decision recorded"
 kill $LP; wait $LP 2>/dev/null
 
 # Phase 2: DENY mode.
-"$W/loader" -obj "$W/fmodret.bpf.o" -cgroup $CG -mode deny -deny "$W/cred" -deny "$W/denied-bin" >"$W/log2" 2>&1 & LP=$!
+"$W/loader" -hooks "${FMODRET_HOOKS:-fmod_ret}" -obj "$W/fmodret.bpf.o" -cgroup $CG -mode deny -deny "$W/cred" -deny "$W/denied-bin" >"$W/log2" 2>&1 & LP=$!
 sleep 1
 inbox cat "$W/cred" >/dev/null 2>&1 && bad "deny: open NOT blocked" || ok "deny: open blocked (EPERM)"
 # Negative control: inside the watched cgroup, a file nobody listed still opens.
@@ -80,7 +80,7 @@ kill $LP; wait $LP 2>/dev/null
 # nothing; CG3 lists the same file with no exception. The same inode must be
 # refused only where it is listed, and an allowed executable only where allowed.
 echo shared-secret > "$W/shared"; cp /bin/cat "$W/allowed-reader"
-"$W/loader" -obj "$W/fmodret.bpf.o" \
+"$W/loader" -hooks "${FMODRET_HOOKS:-fmod_ret}" -obj "$W/fmodret.bpf.o" \
   -box "cgroup=$CG;mode=deny;deny=$W/shared;allow=$W/shared:$W/allowed-reader" \
   -box "cgroup=$CG2;mode=deny" \
   -box "cgroup=$CG3;mode=deny;deny=$W/shared" >"$W/log3" 2>&1 & LP=$!
@@ -94,7 +94,7 @@ kill $LP; wait $LP 2>/dev/null
 # Phase 3b: a listing names the operations it governs (#4004). A binary listed
 # for EXEC only must stay readable, and must be refused for exec.
 cp /bin/true "$W/exec-only-bin"
-"$W/loader" -obj "$W/fmodret.bpf.o" -box "cgroup=$CG;mode=deny;deny=$W/exec-only-bin@exec" >"$W/log3b" 2>&1 & LP=$!
+"$W/loader" -hooks "${FMODRET_HOOKS:-fmod_ret}" -obj "$W/fmodret.bpf.o" -box "cgroup=$CG;mode=deny;deny=$W/exec-only-bin@exec" >"$W/log3b" 2>&1 & LP=$!
 sleep 1
 inbox cat "$W/exec-only-bin" >/dev/null 2>&1 && ok "ops: a file listed for exec only is still readable" || bad "ops: a file listed for exec only was refused for open"
 inbox "$W/exec-only-bin" >/dev/null 2>&1 && bad "ops: a file listed for exec was executed" || ok "ops: a file listed for exec is refused for exec"

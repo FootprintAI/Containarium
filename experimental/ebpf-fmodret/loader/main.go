@@ -17,6 +17,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -173,6 +174,7 @@ func main() {
 	flag.Var(&deny, "deny", "shorthand box: path to deny (repeatable; keyed by cgroup+device+inode)")
 	flag.Var(&allow, "allow", "shorthand box: FILE:EXE, an executable allowed to touch a listed file (repeatable)")
 	flag.Var(&boxSpecs, "box", "cgroup=DIR;mode=log|deny;deny=A,B;allow=FILE:EXE (repeatable: several boxes, each with its own list)")
+	hooks := flag.String("hooks", "fmod_ret", "entry point: fmod_ret, or bpf-lsm (needs \"bpf\" in /sys/kernel/security/lsm)")
 	quiet := flag.Bool("quiet", false, "count decisions instead of printing each (for benchmarking)")
 	flag.Parse()
 
@@ -209,6 +211,21 @@ func main() {
 	spec, err := ebpf.LoadCollectionSpec(*obj)
 	if err != nil {
 		log.Fatalf("load spec: %v", err)
+	}
+	var names []string
+	switch *hooks {
+	case "fmod_ret":
+		names = []string{"deny_open", "deny_exec"}
+	case "bpf-lsm":
+		names = []string{"lsm_deny_open", "lsm_deny_exec"}
+	default:
+		log.Fatalf("-hooks %q: want fmod_ret or bpf-lsm", *hooks)
+	}
+	// Load only the chosen path's programs.
+	for name := range spec.Programs {
+		if !slices.Contains(names, name) {
+			delete(spec.Programs, name)
+		}
 	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
@@ -258,8 +275,13 @@ func main() {
 		log.Fatal(err)
 	}
 
-	for _, name := range []string{"deny_open", "deny_exec"} {
-		l, err := link.AttachTracing(link.TracingOptions{Program: coll.Programs[name]})
+	for _, name := range names {
+		var l link.Link
+		if *hooks == "bpf-lsm" {
+			l, err = link.AttachLSM(link.LSMOptions{Program: coll.Programs[name]})
+		} else {
+			l, err = link.AttachTracing(link.TracingOptions{Program: coll.Programs[name]})
+		}
 		if err != nil {
 			log.Fatalf("attach %s: %v", name, err)
 		}

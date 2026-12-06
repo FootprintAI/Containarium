@@ -688,6 +688,18 @@ message GetSentryStatusResponse {
   // The kernel's cumulative counters for the file policy since the object
   // loaded; unset while it is unavailable.
   FilePolicyCounters file_policy_counters = 11;
+  // Which entry point is attached; UNSPECIFIED unless file_policy is "ok".
+  FilePolicyHookPath file_policy_hook_path = 12;
+}
+
+// FilePolicyHookPath is which kernel entry point enforces the file policy
+// (#4008). Both call the same decision function.
+enum FilePolicyHookPath {
+  FILE_POLICY_HOOK_PATH_UNSPECIFIED = 0;
+  // fmod_ret on security_file_open and security_bprm_check.
+  FILE_POLICY_HOOK_PATH_FMOD_RET = 1;
+  // BPF-LSM, used when "bpf" is in the kernel's active LSM list.
+  FILE_POLICY_HOOK_PATH_BPF_LSM = 2;
 }
 
 // FilePolicyCounters are the fmod_ret object's counters, summed over CPUs.

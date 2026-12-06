@@ -209,7 +209,7 @@ jobs:
             echo "::error::$got file-policy e2e checks passed, expected $FILE_POLICY_E2E_CHECKS"
             exit 1
           fi
-          grep -E '^(kernel|bpf_stats|burst)' /tmp/file-policy-e2e.log | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -E '^(kernel|file-policy hook|bpf_stats|burst)' /tmp/file-policy-e2e.log | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Collect diagnostics on failure
         if: failure()
