@@ -16834,6 +16834,13 @@
           },
           "description": "The inbound kinds the admin policy blocks, in rule order. Set only\nwhen response_policy is ADMIN."
         },
+        "baselineRuleIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Deprecated (#3955): the baseline carries no rules of its own, so this is\nalways empty. Kept, not removed, so existing clients keep decoding the\nresponse; use baseline_engine_configured instead."
+        },
         "baseline": {
           "$ref": "#/definitions/GuardrailBaselineSetting",
           "description": "The stored baseline mode (#2738), always reported. It applies only while\nresponse_policy is BASELINE; under NONE or ADMIN it is kept but unused."

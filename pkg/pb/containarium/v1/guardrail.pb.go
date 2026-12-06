@@ -1693,6 +1693,12 @@ type GetGuardrailStatusResponse struct {
 	// The inbound kinds the admin policy blocks, in rule order. Set only
 	// when response_policy is ADMIN.
 	InboundBlockKinds []GuardrailKind `protobuf:"varint,3,rep,packed,name=inbound_block_kinds,json=inboundBlockKinds,proto3,enum=containarium.v1.GuardrailKind" json:"inbound_block_kinds,omitempty"`
+	// Deprecated (#3955): the baseline carries no rules of its own, so this is
+	// always empty. Kept, not removed, so existing clients keep decoding the
+	// response; use baseline_engine_configured instead.
+	//
+	// Deprecated: Marked as deprecated in containarium/v1/guardrail.proto.
+	BaselineRuleIds []string `protobuf:"bytes,4,rep,name=baseline_rule_ids,json=baselineRuleIds,proto3" json:"baseline_rule_ids,omitempty"`
 	// The stored baseline mode (#2738), always reported. It applies only while
 	// response_policy is BASELINE; under NONE or ADMIN it is kept but unused.
 	Baseline *GuardrailBaselineSetting `protobuf:"bytes,5,opt,name=baseline,proto3" json:"baseline,omitempty"`
@@ -1759,6 +1765,14 @@ func (x *GetGuardrailStatusResponse) GetPolicyRevision() int64 {
 func (x *GetGuardrailStatusResponse) GetInboundBlockKinds() []GuardrailKind {
 	if x != nil {
 		return x.InboundBlockKinds
+	}
+	return nil
+}
+
+// Deprecated: Marked as deprecated in containarium/v1/guardrail.proto.
+func (x *GetGuardrailStatusResponse) GetBaselineRuleIds() []string {
+	if x != nil {
+		return x.BaselineRuleIds
 	}
 	return nil
 }
@@ -2431,16 +2445,17 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x06policy\x18\x01 \x01(\v2&.containarium.v1.ServerGuardrailPolicyR\x06policy\x12\x1f\n" +
 	"\vpolicy_hash\x18\x02 \x01(\tR\n" +
 	"policyHash\"\x1b\n" +
-	"\x19GetGuardrailStatusRequest\"\x8d\x04\n" +
+	"\x19GetGuardrailStatusRequest\"\xa4\x04\n" +
 	"\x1aGetGuardrailStatusResponse\x12R\n" +
 	"\x0fresponse_policy\x18\x01 \x01(\x0e2).containarium.v1.GuardrailEffectivePolicyR\x0eresponsePolicy\x12'\n" +
 	"\x0fpolicy_revision\x18\x02 \x01(\x03R\x0epolicyRevision\x12N\n" +
-	"\x13inbound_block_kinds\x18\x03 \x03(\x0e2\x1e.containarium.v1.GuardrailKindR\x11inboundBlockKinds\x12E\n" +
+	"\x13inbound_block_kinds\x18\x03 \x03(\x0e2\x1e.containarium.v1.GuardrailKindR\x11inboundBlockKinds\x12.\n" +
+	"\x11baseline_rule_ids\x18\x04 \x03(\tB\x02\x18\x01R\x0fbaselineRuleIds\x12E\n" +
 	"\bbaseline\x18\x05 \x01(\v2).containarium.v1.GuardrailBaselineSettingR\bbaseline\x12\x1b\n" +
 	"\tengine_id\x18\x06 \x01(\tR\bengineId\x12%\n" +
 	"\x0eengine_version\x18\a \x01(\tR\rengineVersion\x12@\n" +
 	"\x0eengine_seen_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\fengineSeenAt\x12<\n" +
-	"\x1abaseline_engine_configured\x18\t \x01(\bR\x18baselineEngineConfiguredJ\x04\b\x04\x10\x05R\x11baseline_rule_ids\"\xcc\x01\n" +
+	"\x1abaseline_engine_configured\x18\t \x01(\bR\x18baselineEngineConfigured\"\xcc\x01\n" +
 	"\x18GuardrailBaselineSetting\x12:\n" +
 	"\x04mode\x18\x01 \x01(\x0e2&.containarium.v1.GuardrailBaselineModeR\x04mode\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x129\n" +
