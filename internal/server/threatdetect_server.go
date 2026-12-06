@@ -594,8 +594,12 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 
 	filePolicyStatus := "unavailable (not started)"
 	var filePolicyCounters *pb.FilePolicyCounters
+	var filePolicyHook pb.FilePolicyHookPath
 	if filePolicySrc != nil {
 		filePolicyStatus = filePolicySrc.Status()
+		if filePolicyStatus == "ok" {
+			filePolicyHook = filePolicySrc.HookPath()
+		}
 		if c, ok := filePolicySrc.Counters(); ok && filePolicyStatus == "ok" {
 			filePolicyCounters = &pb.FilePolicyCounters{
 				Decisions: int64(c.Decisions), Emitted: int64(c.Emitted), Suppressed: int64(c.Suppressed), // #nosec G115 -- counters stay far below 2^63
@@ -650,6 +654,7 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 		FileOpenEventsLost: fileOpenLost,
 		FilePolicy:         filePolicyStatus,
 		FilePolicyCounters: filePolicyCounters,
+		FilePolicyHookPath: filePolicyHook,
 	}
 }
 

@@ -238,4 +238,22 @@ int BPF_PROG(deny_exec, struct linux_binprm *bprm, int ret)
 	return decide(BPF_CORE_READ(bprm, file), HOOK_EXEC);
 }
 
+// The BPF-LSM entry points (#4008): the same decision function, attached where
+// "bpf" is in the active LSM list. ret is an earlier BPF program's answer.
+SEC("lsm/file_open")
+int BPF_PROG(lsm_deny_open, struct file *file, int ret)
+{
+	if (ret)
+		return ret;
+	return decide(file, HOOK_OPEN);
+}
+
+SEC("lsm/bprm_check_security")
+int BPF_PROG(lsm_deny_exec, struct linux_binprm *bprm, int ret)
+{
+	if (ret)
+		return ret;
+	return decide(BPF_CORE_READ(bprm, file), HOOK_EXEC);
+}
+
 char LICENSE[] SEC("license") = "Dual MIT/GPL";

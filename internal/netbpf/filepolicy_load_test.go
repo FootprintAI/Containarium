@@ -42,9 +42,21 @@ func loadFilePolicy(t *testing.T) *FilePolicy {
 	if err != nil {
 		t.Fatalf("read %s: %v (built by `make build-bpf`)", ebpfLoadFilePolicyObjPath, err)
 	}
-	fp, err := LoadFilePolicyFromBytes(obj)
+	var fp *FilePolicy
+	// The whole suite runs once per hook path on a kernel where both attach
+	// (#4008): CONTAINARIUM_TEST_FILE_HOOK forces one; unset uses the default.
+	switch forced := os.Getenv("CONTAINARIUM_TEST_FILE_HOOK"); forced {
+	case "":
+		fp, err = LoadFilePolicyFromBytes(obj)
+	case FileHookPathFmodRet.String():
+		fp, err = LoadFilePolicyVia(obj, FileHookPathFmodRet)
+	case FileHookPathBPFLSM.String():
+		fp, err = LoadFilePolicyVia(obj, FileHookPathBPFLSM)
+	default:
+		t.Fatalf("CONTAINARIUM_TEST_FILE_HOOK=%q: want fmod_ret or bpf-lsm", forced)
+	}
 	if err != nil {
-		t.Fatalf("LoadFilePolicyFromBytes: %v", err)
+		t.Fatalf("load the file policy: %v", err)
 	}
 	t.Cleanup(func() { _ = fp.Close() })
 	return fp
@@ -99,6 +111,23 @@ func TestFilePolicy_LoadsAndAttachesBothHooks(t *testing.T) {
 	fp := loadFilePolicy(t)
 	if len(fp.links) != 2 {
 		t.Fatalf("attached %d hooks, want 2 (security_file_open, security_bprm_check)", len(fp.links))
+	}
+}
+
+func TestFilePolicy_DefaultsToThePathTheLSMListSelects(t *testing.T) {
+	obj, err := os.ReadFile(ebpfLoadFilePolicyObjPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", ebpfLoadFilePolicyObjPath, err)
+	}
+	fp, err := LoadFilePolicyFromBytes(obj)
+	if err != nil {
+		t.Fatalf("LoadFilePolicyFromBytes: %v", err)
+	}
+	defer func() { _ = fp.Close() }()
+	lsms, _ := os.ReadFile(activeLSMPath)
+	t.Logf("active LSMs: %s; attached through %s", strings.TrimSpace(string(lsms)), fp.HookPath())
+	if want := ActiveFileHookPath(); fp.HookPath() != want {
+		t.Fatalf("attached through %s, the LSM list selects %s", fp.HookPath(), want)
 	}
 }
 

@@ -211,6 +211,10 @@ func TestPrintSentryStatus_FilePolicy(t *testing.T) {
 			want: []string{"file-policy: unavailable (this build does not embed the file-policy object)"}},
 		{name: "ring full is called out", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK", FilePolicy: "ok", FilePolicyCounters: &sentryFilePolicyCounters{RingFull: "4"}},
 			want: []string{"file-policy: ok", "file-policy-ring-full: 4"}},
+		{name: "names the hook path", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK", FilePolicy: "ok", FilePolicyHookPath: "FILE_POLICY_HOOK_PATH_BPF_LSM"},
+			want: []string{"file-policy: ok", "file-policy-hook: bpf-lsm"}},
+		{name: "fmod_ret hook path", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK", FilePolicy: "ok", FilePolicyHookPath: "FILE_POLICY_HOOK_PATH_FMOD_RET"},
+			want: []string{"file-policy-hook: fmod_ret"}},
 		{name: "older daemon", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK"}, notWant: []string{"file-policy"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

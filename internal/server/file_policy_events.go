@@ -91,6 +91,7 @@ type FilePolicyEvents struct {
 
 	engine func(threatdetect.FilePolicyEvent) // nil = findings off
 	stats  func() (netbpf.FileStats, error)   // nil = no kernel counters
+	hook   netbpf.FileHookPath                // 0 = not attached
 }
 
 // NewFilePolicyEvents builds the hub. audit may be nil (no audit rows).
@@ -119,6 +120,26 @@ func (h *FilePolicyEvents) SetStatsSource(fn func() (netbpf.FileStats, error)) {
 	h.mu.Lock()
 	h.stats = fn
 	h.mu.Unlock()
+}
+
+// SetHookPath records which kernel entry point is attached (#4008).
+func (h *FilePolicyEvents) SetHookPath(p netbpf.FileHookPath) {
+	h.mu.Lock()
+	h.hook = p
+	h.mu.Unlock()
+}
+
+// HookPath is the attached entry point, in the API's enum.
+func (h *FilePolicyEvents) HookPath() pb.FilePolicyHookPath {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch h.hook {
+	case netbpf.FileHookPathFmodRet:
+		return pb.FilePolicyHookPath_FILE_POLICY_HOOK_PATH_FMOD_RET
+	case netbpf.FileHookPathBPFLSM:
+		return pb.FilePolicyHookPath_FILE_POLICY_HOOK_PATH_BPF_LSM
+	}
+	return pb.FilePolicyHookPath_FILE_POLICY_HOOK_PATH_UNSPECIFIED
 }
 
 // Counters reads the kernel counters; ok is false when no source is wired or

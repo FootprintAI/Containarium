@@ -2314,6 +2314,8 @@ skipAppHosting:
 			filePolicyEvents.SetEngineHook(threatDetectEngine.OnFilePolicy)
 			if src, ok := filePolicyKernel.(filePolicyDecisionSource); ok {
 				filePolicyEvents.SetStatsSource(src.Stats)
+				filePolicyEvents.SetHookPath(src.HookPath())
+				log.Printf("[file-policy] attached through %s", src.HookPath())
 				if err := src.StartDecisions(context.Background(), filePolicyEvents.OnDecision, func(err error) {
 					filePolicyEvents.SetStatus("unavailable (" + err.Error() + ")")
 				}); err != nil {
