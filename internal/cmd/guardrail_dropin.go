@@ -119,8 +119,8 @@ func runGuardrailDropInSet(cmd *cobra.Command, username string, enabled bool) er
 	if err != nil {
 		return err
 	}
-	if enabled && box.GetCoverage() == pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED {
-		fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: guardrails are not configured on the daemon (no detection engine). The hook is installed in %s and denies every tool call and refuses every prompt there until an engine is configured. To undo: containarium guardrail dropin disable %s\n", username, username)
+	if enabled && box.GetEngineNotConfigured() {
+		fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: guardrails are not configured on the daemon (no detection engine). Once the hooks are installed in %s (now if it is running, otherwise when it next starts) they deny every tool call and refuse every prompt there, until an engine is configured. To undo: containarium guardrail dropin disable %s\n", username, username)
 	}
 	return printGuardrailHookBoxes(cmd.OutOrStdout(), []*pb.GuardrailHookBoxCoverage{box})
 }
@@ -169,7 +169,9 @@ func printGuardrailHookBoxes(w io.Writer, boxes []*pb.GuardrailHookBoxCoverage) 
 		}
 		switch {
 		case version != "":
-		case b.GetCheckedAt() != nil && !b.GetClientInstalled():
+		case b.GetCheckedAt() == nil:
+			version = "not checked"
+		case !b.GetClientInstalled():
 			version = "none"
 		default:
 			version = "-"

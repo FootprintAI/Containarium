@@ -89,7 +89,7 @@ func guardrailHookError(err error) error {
 func toProtoGuardrailHookBox(b guardraildropin.BoxCoverage) *pb.GuardrailHookBoxCoverage {
 	out := &pb.GuardrailHookBoxCoverage{
 		Username: b.Username, Enabled: b.Enabled, Coverage: b.Coverage, Detail: b.Detail, ClientVersion: b.ClientVersion,
-		ClientInstalled: b.ClientInstalled,
+		ClientInstalled: b.ClientInstalled, EngineNotConfigured: b.EngineNotConfigured,
 	}
 	if !b.CheckedAt.IsZero() {
 		out.CheckedAt = timestamppb.New(b.CheckedAt)

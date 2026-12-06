@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -13,6 +15,8 @@ type fakeGuardrailDropInAPI struct {
 	boxes []*pb.GuardrailHookBoxCoverage
 	// enabled is what enable reports; COVERED when unset.
 	enabled pb.GuardrailHookCoverage
+	// noEngine: the daemon reports it names no engine.
+	noEngine bool
 }
 
 func (f *fakeGuardrailDropInAPI) SetGuardrailHook(username string, enabled bool) (*pb.GuardrailHookBoxCoverage, error) {
@@ -22,7 +26,7 @@ func (f *fakeGuardrailDropInAPI) SetGuardrailHook(username string, enabled bool)
 		if cov == pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNSPECIFIED {
 			cov = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED
 		}
-		return &pb.GuardrailHookBoxCoverage{Username: username, Enabled: true, Coverage: cov, Detail: "ok"}, nil
+		return &pb.GuardrailHookBoxCoverage{Username: username, Enabled: true, Coverage: cov, Detail: "ok", EngineNotConfigured: f.noEngine}, nil
 	}
 	f.sets = append(f.sets, "off "+username)
 	return &pb.GuardrailHookBoxCoverage{Username: username, Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_FEATURE_OFF, Detail: "off"}, nil
@@ -87,17 +91,42 @@ func TestGuardrailDropInCoverageEmpty(t *testing.T) {
 }
 
 // Enabling with no engine on the daemon installs hooks that deny
-// everything (fail closed, #3952); the CLI says so and how to undo it.
+// everything (fail closed, #3952). The warning follows the daemon's own
+// "no engine" flag, not the coverage value, so it also prints for a box
+// reported for another reason first (here CLIENT_TOO_OLD) and for a box
+// that is stopped (UNKNOWN until it runs).
 func TestGuardrailDropInEnableWithNoEngineWarns(t *testing.T) {
-	f := &fakeGuardrailDropInAPI{enabled: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED}
-	out := runGuardrailDropIn(t, f, "enable", "alice")
-	for _, want := range []string{"WARNING: guardrails are not configured", "denies every tool call", "containarium guardrail dropin disable alice", "NOT_COVERED_ENGINE_NOT_CONFIGURED"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("enable output lacks %q:\n%s", want, out)
+	for _, cov := range []pb.GuardrailHookCoverage{
+		pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED,
+		pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_CLIENT_TOO_OLD,
+		pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN,
+	} {
+		out := runGuardrailDropIn(t, &fakeGuardrailDropInAPI{enabled: cov, noEngine: true}, "enable", "alice")
+		for _, want := range []string{"WARNING: guardrails are not configured", "Once the hooks are installed in alice", "deny every tool call", "containarium guardrail dropin disable alice"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%v: enable output lacks %q:\n%s", cov, want, out)
+			}
 		}
 	}
-	if out := runGuardrailDropIn(t, &fakeGuardrailDropInAPI{}, "enable", "alice"); strings.Contains(out, "WARNING") {
-		t.Errorf("a warning with an engine configured:\n%s", out)
+	if out := runGuardrailDropIn(t, &fakeGuardrailDropInAPI{enabled: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED}, "enable", "alice"); strings.Contains(out, "WARNING") {
+		t.Errorf("a warning without the daemon's no-engine flag:\n%s", out)
+	}
+}
+
+// The CLIENT column tells a box that was not checked from one checked
+// with no client.
+func TestGuardrailDropInClientColumn(t *testing.T) {
+	var out bytes.Buffer
+	now := timestamppb.Now()
+	if err := printGuardrailHookBoxes(&out, []*pb.GuardrailHookBoxCoverage{
+		{Username: "stopped", Enabled: true, Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED},
+		{Username: "noclient", Enabled: true, Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED, CheckedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(out.String(), "\n")
+	if len(lines) < 3 || !strings.Contains(lines[1], "not checked") || !strings.Contains(lines[2], "none") {
+		t.Fatalf("got:\n%s", out.String())
 	}
 }
 

@@ -64,8 +64,14 @@ type Result struct {
 	retiredUnit bool
 }
 
-// notConfiguredDetail is the detail of a box with no engine configured.
-const notConfiguredDetail = "guardrails not configured: the daemon names no detection engine, so the hook denies every tool call"
+// The details of a box with no engine configured: with a client found and
+// at the minimum version, without a client, and when the box was not
+// looked at (stopped, or not checked yet).
+const (
+	notConfiguredDetail          = "guardrails not configured: the daemon names no detection engine, so the hooks in this box deny every tool call"
+	notConfiguredNoClientDetail  = "guardrails not configured: the daemon names no detection engine; no client is installed for the box user, and the hooks will deny every tool call once one runs"
+	notConfiguredUncheckedDetail = "guardrails not configured: the daemon names no detection engine; the box is not checked yet (stopped, or no check has run), so its client is not known"
+)
 
 // retiredUnitNote is appended to a result's detail while the retired
 // built-in engine's unit is still in the box.
@@ -307,17 +313,23 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		}
 	}
 
-	// 2b. No engine configured. Checked before the client, so that it is
-	// what the box reports whatever the client is: the hook denies every
-	// tool call (#3952). Never COVERED, and nothing for the daemon to
-	// repair, so the periodic check does not reinstall.
-	if c.opts.EngineAddr == "" {
-		return Result{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED, Detail: notConfiguredDetail}
-	}
-
-	// 3. The client and its version.
+	// 3. The client and its version. A client below the minimum is
+	// reported as such whether or not an engine is configured: its hooks
+	// may not run at all.
 	res := Result{}
 	if stop := c.client(container, user, &res); stop {
+		return res
+	}
+
+	// 3b. No engine configured (#3952). Never COVERED, and nothing for the
+	// daemon to repair, so the periodic check does not reinstall. The
+	// client fields found above stay in the result.
+	if c.opts.EngineAddr == "" {
+		res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED
+		res.Detail = notConfiguredDetail
+		if !res.ClientInstalled {
+			res.Detail = notConfiguredNoClientDetail
+		}
 		return res
 	}
 

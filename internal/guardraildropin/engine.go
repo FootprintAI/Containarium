@@ -15,9 +15,10 @@ import (
 // NOT_COVERED_ENGINE_NOT_CONFIGURED.
 //
 // Daemons from #3767 up to #3952 installed a "built-in" engine unit of
-// their own. Its command no longer starts, so an install takes the unit
-// out of a box that still has it (removeLegacyEngine), and the box's
-// drop-in stays in place, failing closed.
+// their own. Its command no longer starts. The check flags a box that still
+// has the unit and the manager removes it on its own (Manager.retireUnit,
+// removeLegacyEngine), with no reinstall; the box's drop-in stays in place,
+// failing closed.
 const (
 	// EngineGroup may open an engine's socket (mode 0660 is what an engine
 	// should use). The box user, and the agent's run user
