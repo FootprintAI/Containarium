@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Real-box end-to-end for the file policy (#4007, design #4002). Runs in
+# .github/workflows/file-policy-e2e.yml against a real Incus/ZFS backend, the
+# real embedded fmod_ret object and the real daemon, never on a developer
+# machine: the hooks it attaches are kernel-wide.
+#
+# Needs: /tmp/containarium (daemon+CLI built with -tags embed_bpf), Incus, and in
+# the environment POSTGRES_DSN, JWT_SECRET, NETPOLICY_OBJ and SERVER.
+set -euo pipefail
+
+CLI=(/tmp/containarium --server "$SERVER")
+RESULTS=0
+pass() { echo "PASS  $*"; RESULTS=$((RESULTS + 1)); }
+fail() { echo "FAIL  $*"; exit 1; }
+
+# in_box <box> <command...>: run a command in a box, merging stderr.
+in_box() { local b=$1; shift; sudo incus exec "$b" -- "$@" 2>&1; }
+
+# eventually <seconds> <description> <command...>: poll until the command
+# succeeds. The daemon reconciles every 10 s, so a policy change takes up to a
+# pass to reach the kernel.
+eventually() {
+  local secs=$1 what=$2; shift 2
+  local i
+  for ((i = 0; i < secs; i += 3)); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 3
+  done
+  fail "timed out after ${secs}s waiting for: $what"
+}
+
+daemon_start() {
+  local switch=$1
+  local -a env=("PATH=$PATH"
+    "CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT=$NETPOLICY_OBJ"
+    "CONTAINARIUM_THREAT_SENTRY=1")
+  if [ "$switch" = on ]; then env+=("CONTAINARIUM_FILE_POLICY_ENFORCE=1"); fi
+  # shellcheck disable=SC2024 # the log is written by the runner user on purpose
+  sudo -E env "${env[@]}" /tmp/containarium daemon --standalone --rest \
+    --jwt-secret "$JWT_SECRET" --postgres "$POSTGRES_DSN" >>/tmp/daemon.log 2>&1 &
+  local i
+  for ((i = 0; i < 60; i++)); do
+    if "${CLI[@]}" list >/dev/null 2>&1; then return 0; fi
+    sleep 3
+  done
+  fail "the daemon never answered the CLI"
+}
+
+daemon_kill() {
+  sudo pkill -KILL -f '/tmp/containarium daemon' || true
+  sleep 2
+}
+
+set_policy() { # <mode> <entry>...
+  local mode=$1; shift
+  local -a args=(security file-policy set --mode "$mode" --container alice-container)
+  local e
+  for e in "$@"; do args+=(--entry "$e"); done
+  "${CLI[@]}" "${args[@]}"
+}
+
+# ---- boxes --------------------------------------------------------------
+for t in alice bob; do
+  "${CLI[@]}" create "$t" --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE"
+done
+for b in alice-container bob-container; do
+  in_box "$b" sh -c 'echo hunter2 > /root/secret'
+done
+
+# ---- daemon with the enforce switch ---------------------------------------
+daemon_start on
+"${CLI[@]}" security sentry status | tee /tmp/sentry-status.txt
+grep -q '^file-policy: ok' /tmp/sentry-status.txt \
+  || fail "the file policy is not running on this kernel: $(grep '^file-policy' /tmp/sentry-status.txt || echo 'no file-policy line')"
+pass "sentry status reports file-policy: ok"
+
+# Negative control: with no policy at all, the open works. If this ever fails the
+# refusals below prove nothing about the policy.
+out=$(in_box alice-container cat /root/secret) || fail "control: an unlisted open failed: $out"
+pass "control: no policy, the open works"
+
+# ---- LOG_ONLY: records, refuses nothing -----------------------------------
+set_policy log-only open:/root/secret exec:/usr/bin/tac
+logged_open() {
+  in_box alice-container cat /root/secret >/dev/null
+  "${CLI[@]}" security file-policy events --since 10m --container alice-container --json | grep -q 'FILE_POLICY_DECISION_LOGGED'
+}
+eventually 120 "a LOGGED decision for a listed open" logged_open
+pass "LOG_ONLY: the open succeeds and is recorded"
+finding_exists() { "${CLI[@]}" security findings --json | grep -q 'FILE_POLICY_MATCH'; }
+eventually 60 "a FILE_POLICY_MATCH finding" finding_exists
+pass "LOG_ONLY: one finding raised"
+
+# ---- ENFORCE + switch: refuses ---------------------------------------------
+set_policy enforce open:/root/secret=/usr/bin/head exec:/usr/bin/tac
+refused_open() {
+  out=$(in_box alice-container cat /root/secret) && return 1
+  echo "$out" | grep -qi 'operation not permitted'
+}
+eventually 120 "the listed open to be refused with EPERM" refused_open
+pass "ENFORCE: a listed open is refused with EPERM"
+
+out=$(in_box alice-container head -c 7 /root/secret) || fail "the allowed program was refused: $out"
+pass "ENFORCE: the allowed executable still reads the file"
+
+in_box alice-container ln /root/secret /root/secret.hl >/dev/null
+out=$(in_box alice-container cat /root/secret.hl) && fail "a hardlink to the listed file was readable"
+echo "$out" | grep -qi 'operation not permitted' || fail "hardlink: refused for another reason: $out"
+pass "ENFORCE: a hardlink to the listed file is refused"
+
+in_box alice-container mv /root/secret.hl /root/renamed >/dev/null
+out=$(in_box alice-container cat /root/renamed) && fail "a renamed link to the listed file was readable"
+echo "$out" | grep -qi 'operation not permitted' || fail "rename: refused for another reason: $out"
+pass "ENFORCE: a renamed link is refused"
+
+out=$(in_box alice-container /usr/bin/tac /dev/null) && fail "the listed executable ran"
+echo "$out" | grep -qi 'operation not permitted' || fail "exec: refused for another reason: $out"
+pass "ENFORCE: a listed executable is refused"
+
+in_box alice-container true >/dev/null || fail "the box's own exec path broke"
+pass "ENFORCE: the box itself still works"
+
+out=$(in_box bob-container cat /root/secret) || fail "a second box was affected: $out"
+pass "ENFORCE: a second box is unaffected"
+
+denied_event() { "${CLI[@]}" security file-policy events --since 10m --container alice-container --json | grep -q 'FILE_POLICY_DECISION_DENIED'; }
+eventually 60 "a DENIED decision on the stream" denied_event
+pass "ENFORCE: refusals appear on the event stream"
+
+# ---- cost: bpf_stats per hook, stamped with the kernel (#4007) --------------
+# Recorded, not thresholded: shared CI VMs are too noisy to gate on. The check
+# is that the hooks actually ran, so a vanished hook cannot leave an empty table.
+echo "kernel: $(uname -r)"
+sudo sysctl -w kernel.bpf_stats_enabled=1 >/dev/null
+before=$(sudo bpftool prog show --json)
+# shellcheck disable=SC2016 # the loop must expand inside the box, not here
+in_box alice-container sh -c 'for i in $(seq 1 2000); do head -c 1 /root/secret >/dev/null; done'
+after=$(sudo bpftool prog show --json)
+sudo sysctl -w kernel.bpf_stats_enabled=0 >/dev/null
+cost() { # <json> <prog> <field>
+  jq -r --arg n "$2" --arg f "$3" '[.[] | select(.name == $n) | .[$f] // 0] | add // 0' <<<"$1"
+}
+for prog in deny_open deny_exec; do
+  runs=$(( $(cost "$after" "$prog" run_cnt) - $(cost "$before" "$prog" run_cnt) ))
+  ns=$(( $(cost "$after" "$prog" run_time_ns) - $(cost "$before" "$prog" run_time_ns) ))
+  per=0; [ "$runs" -gt 0 ] && per=$((ns / runs))
+  echo "bpf_stats $prog: runs=$runs avg=${per}ns (kernel $(uname -r))"
+  if [ "$prog" = deny_open ] && [ "$runs" -lt 2000 ]; then
+    fail "deny_open ran $runs times for 2000 opens: the hook is not on the open path"
+  fi
+done
+pass "bpf_stats: deny_open ran for every open of the listed file"
+
+# ---- the kernel decides, not the daemon: kill it and the hooks go ----------
+daemon_kill
+out=$(in_box alice-container cat /root/secret) || fail "still refused after the daemon was killed: $out"
+pass "daemon killed: nothing is refused afterwards"
+
+# ---- ENFORCE without the switch only records ------------------------------
+daemon_start off
+set_policy enforce open:/root/secret
+logged_only() {
+  in_box alice-container cat /root/secret >/dev/null || return 1
+  "${CLI[@]}" security file-policy events --since 10m --container alice-container --json | grep -q 'FILE_POLICY_DECISION_LOGGED'
+}
+eventually 120 "ENFORCE without the switch to record, not refuse" logged_only
+pass "ENFORCE without the daemon switch: recorded, not refused"
+
+echo "file-policy e2e: $RESULTS checks passed"
+echo "$RESULTS" >/tmp/file-policy-e2e.count
