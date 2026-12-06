@@ -142,16 +142,24 @@ sudo sysctl -w kernel.bpf_stats_enabled=0 >/dev/null
 cost() { # <json> <prog> <field>
   jq -r --arg n "$2" --arg f "$3" '[.[] | select(.name == $n) | .[$f] // 0] | add // 0' <<<"$1"
 }
-for prog in deny_open deny_exec; do
+# The program names depend on the entry point the daemon chose (#4008).
+hook=$(sed -n 's/^file-policy-hook: //p' /tmp/sentry-status.txt)
+case "$hook" in
+  bpf-lsm) open_prog=lsm_deny_open exec_prog=lsm_deny_exec ;;
+  fmod_ret) open_prog=deny_open exec_prog=deny_exec ;;
+  *) fail "sentry status names no file-policy hook path: '$hook'" ;;
+esac
+echo "file-policy hook: $hook"
+for prog in "$open_prog" "$exec_prog"; do
   runs=$(( $(cost "$after" "$prog" run_cnt) - $(cost "$before" "$prog" run_cnt) ))
   ns=$(( $(cost "$after" "$prog" run_time_ns) - $(cost "$before" "$prog" run_time_ns) ))
   per=0; [ "$runs" -gt 0 ] && per=$((ns / runs))
   echo "bpf_stats $prog: runs=$runs avg=${per}ns (kernel $(uname -r))"
-  if [ "$prog" = deny_open ] && [ "$runs" -lt 2000 ]; then
-    fail "deny_open ran $runs times for 2000 opens: the hook is not on the open path"
+  if [ "$prog" = "$open_prog" ] && [ "$runs" -lt 2000 ]; then
+    fail "$prog ran $runs times for 2000 opens: the hook is not on the open path"
   fi
 done
-pass "bpf_stats: deny_open ran for every open of the listed file"
+pass "bpf_stats: the $hook open program ran for every open of the listed file"
 
 # ---- the kernel decides, not the daemon: kill it and the hooks go ----------
 daemon_kill

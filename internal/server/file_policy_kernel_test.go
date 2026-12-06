@@ -74,6 +74,8 @@ func (f *fakeFileBackend) NewDecisionReader() (decisionRing, error) {
 	}
 	return f.ring, nil
 }
+func (f *fakeFileBackend) HookPath() netbpf.FileHookPath { return netbpf.FileHookPathFmodRet }
+
 func (f *fakeFileBackend) Stats() (netbpf.FileStats, error) {
 	return netbpf.FileStats{Decisions: 7}, nil
 }

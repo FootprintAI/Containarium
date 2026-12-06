@@ -124,6 +124,7 @@ func keyMapFullStatus(err error) error {
 type filePolicyEventSource interface {
 	Status() string
 	Counters() (netbpf.FileStats, bool)
+	HookPath() pb.FilePolicyHookPath
 	Subscribe(container string, since time.Time, buffer int) (replay []FilePolicyRecord, ch <-chan FilePolicyRecord, cancel func())
 }
 

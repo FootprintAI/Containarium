@@ -1,0 +1,18 @@
+[Unit]
+Description=Containarium periodic daemon restart (guarded by a pre-flight)
+Documentation=https://github.com/footprintai/Containarium/issues/3045
+After=incus.service
+
+[Service]
+Type=oneshot
+# Optional overrides, e.g. MIN_FREE_PCT=15, INCUS_TIMEOUT=30.
+EnvironmentFile=-/etc/containarium/restart.env
+# Skips the restart (exit 0, loud log line, metric) when `incus info` does not
+# answer or a storage pool is below the free-space floor.
+ExecStart=/usr/local/bin/containarium-restart-preflight.sh
+User=root
+Group=root
+TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=containarium-restart

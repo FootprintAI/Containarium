@@ -251,6 +251,7 @@ func TestGetSentryStatus_FilePolicy(t *testing.T) {
 
 	hub, _, _ := newTestHub(t)
 	hub.SetStatus("ok")
+	hub.SetHookPath(netbpf.FileHookPathBPFLSM)
 	hub.SetStatsSource(func() (netbpf.FileStats, error) {
 		return netbpf.FileStats{Decisions: 9, Emitted: 8, Suppressed: 1, RingFull: 3, Allowed: 4}, nil
 	})
@@ -263,10 +264,16 @@ func TestGetSentryStatus_FilePolicy(t *testing.T) {
 	if resp.GetFilePolicy() != "ok" || c.GetDecisions() != 9 || c.GetEmitted() != 8 || c.GetSuppressed() != 1 || c.GetRingFull() != 3 || c.GetAllowed() != 4 {
 		t.Fatalf("wired: %q %v", resp.GetFilePolicy(), c)
 	}
+	if got := resp.GetFilePolicyHookPath(); got != pb.FilePolicyHookPath_FILE_POLICY_HOOK_PATH_BPF_LSM {
+		t.Fatalf("hook path = %v", got)
+	}
 
 	hub.SetStatus("unavailable (kernel does not support fmod_ret)")
 	resp, _ = s.GetSentryStatus(secReadCtx(), &pb.GetSentryStatusRequest{})
 	if resp.GetFilePolicy() != "unavailable (kernel does not support fmod_ret)" {
 		t.Fatalf("status = %q", resp.GetFilePolicy())
+	}
+	if got := resp.GetFilePolicyHookPath(); got != pb.FilePolicyHookPath_FILE_POLICY_HOOK_PATH_UNSPECIFIED {
+		t.Fatalf("an unavailable file policy reports hook path %v", got)
 	}
 }

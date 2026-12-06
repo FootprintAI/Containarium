@@ -26,6 +26,7 @@ type fileBackend interface {
 	Apply(cgroup uint64, level uint32, st netbpf.FilePolicyState) error
 	Remove(cgroup uint64) error
 	Close() error
+	HookPath() netbpf.FileHookPath
 	NewDecisionReader() (decisionRing, error)
 	Stats() (netbpf.FileStats, error)
 }
@@ -42,6 +43,7 @@ func (b filePolicyBackend) NewDecisionReader() (decisionRing, error) {
 type filePolicyDecisionSource interface {
 	StartDecisions(ctx context.Context, sink func(netbpf.FileDecision), onStop func(error)) error
 	Stats() (netbpf.FileStats, error)
+	HookPath() netbpf.FileHookPath
 }
 
 // boundFileKernel is the FilePolicyKernel over the real object (#4013).
@@ -82,6 +84,9 @@ func (k *boundFileKernel) StartDecisions(ctx context.Context, sink func(netbpf.F
 
 // WaitDecisions blocks until the consumer has returned.
 func (k *boundFileKernel) WaitDecisions() { k.wg.Wait() }
+
+// HookPath is the kernel entry point in use (#4008).
+func (k *boundFileKernel) HookPath() netbpf.FileHookPath { return k.be.HookPath() }
 
 // Stats reads the kernel counters.
 func (k *boundFileKernel) Stats() (netbpf.FileStats, error) { return k.be.Stats() }

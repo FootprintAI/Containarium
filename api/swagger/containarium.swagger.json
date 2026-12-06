@@ -16395,6 +16395,16 @@
       },
       "description": "FilePolicyEvent is one matched operation. The kernel emits at most one\nper (cgroup, inode, hook) per 100 ms; the verdict itself is never rate\nlimited."
     },
+    "FilePolicyHookPath": {
+      "type": "string",
+      "enum": [
+        "FILE_POLICY_HOOK_PATH_UNSPECIFIED",
+        "FILE_POLICY_HOOK_PATH_FMOD_RET",
+        "FILE_POLICY_HOOK_PATH_BPF_LSM"
+      ],
+      "default": "FILE_POLICY_HOOK_PATH_UNSPECIFIED",
+      "description": "FilePolicyHookPath is which kernel entry point enforces the file policy\n(#4008). Both call the same decision function.\n\n - FILE_POLICY_HOOK_PATH_FMOD_RET: fmod_ret on security_file_open and security_bprm_check.\n - FILE_POLICY_HOOK_PATH_BPF_LSM: BPF-LSM, used when \"bpf\" is in the kernel's active LSM list."
+    },
     "FilePolicyMatchEvidence": {
       "type": "object",
       "properties": {
@@ -17719,6 +17729,10 @@
         "filePolicyCounters": {
           "$ref": "#/definitions/FilePolicyCounters",
           "description": "The kernel's cumulative counters for the file policy since the object\nloaded; unset while it is unavailable."
+        },
+        "filePolicyHookPath": {
+          "$ref": "#/definitions/FilePolicyHookPath",
+          "description": "Which entry point is attached; UNSPECIFIED unless file_policy is \"ok\"."
         }
       }
     },

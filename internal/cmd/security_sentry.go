@@ -54,7 +54,9 @@ type sentryStatusEnvelope struct {
 	// FilePolicy (#4014): "ok" or "unavailable (<reason>)".
 	FilePolicy         string                    `json:"filePolicy"`
 	FilePolicyCounters *sentryFilePolicyCounters `json:"filePolicyCounters"`
-	Rules              []sentryRuleStatus        `json:"rules"`
+	// FilePolicyHookPath (#4008) is the proto enum name.
+	FilePolicyHookPath string             `json:"filePolicyHookPath"`
+	Rules              []sentryRuleStatus `json:"rules"`
 }
 
 // sentryFilePolicyCounters are int64 on the wire, which protojson renders as
@@ -116,6 +118,12 @@ func printSentryStatus(w interface{ Write([]byte) (int, error) }, out sentryStat
 	}
 	if out.FilePolicy != "" {
 		fmt.Fprintf(w, "file-policy: %s\n", out.FilePolicy)
+		switch out.FilePolicyHookPath {
+		case "FILE_POLICY_HOOK_PATH_FMOD_RET":
+			fmt.Fprintln(w, "file-policy-hook: fmod_ret")
+		case "FILE_POLICY_HOOK_PATH_BPF_LSM":
+			fmt.Fprintln(w, "file-policy-hook: bpf-lsm")
+		}
 		if c := out.FilePolicyCounters; c != nil {
 			if full := c.RingFull.String(); full != "" && full != "0" {
 				fmt.Fprintf(w, "file-policy-ring-full: %s\n", full)

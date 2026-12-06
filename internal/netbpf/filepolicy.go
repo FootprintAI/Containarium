@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
+	"os"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/cilium/ebpf"
@@ -21,6 +25,9 @@ const (
 
 	progFileOpen = "deny_open"
 	progFileExec = "deny_exec"
+
+	progLSMFileOpen = "lsm_deny_open"
+	progLSMFileExec = "lsm_deny_exec"
 
 	mapFileWatched = "watched_cgroups"
 	mapFileDeny    = "deny_inodes"
@@ -256,14 +263,78 @@ func ignoreMissing(err error) error {
 type FilePolicy struct {
 	coll  *ebpf.Collection
 	links []link.Link
+	path  FileHookPath
 	bind  *fileBinding
 }
 
-// LoadFilePolicyFromBytes loads the object and attaches both hooks. Anything
+// FileHookPath is which kernel entry point the file-policy programs use. Both
+// call the same decision function (#4008).
+type FileHookPath uint8
+
+const (
+	// FileHookPathFmodRet attaches fmod_ret to the two security_* functions.
+	FileHookPathFmodRet FileHookPath = iota + 1
+	// FileHookPathBPFLSM attaches BPF-LSM programs. Only used when "bpf" is in
+	// the active LSM list: without it they attach and are never called.
+	FileHookPathBPFLSM
+)
+
+func (p FileHookPath) String() string {
+	switch p {
+	case FileHookPathFmodRet:
+		return "fmod_ret"
+	case FileHookPathBPFLSM:
+		return "bpf-lsm"
+	}
+	return "none"
+}
+
+const activeLSMPath = "/sys/kernel/security/lsm"
+
+// chooseFileHookPath reads the comma-separated active LSM list.
+func chooseFileHookPath(lsms string) FileHookPath {
+	if slices.Contains(strings.Split(strings.TrimSpace(lsms), ","), "bpf") {
+		return FileHookPathBPFLSM
+	}
+	return FileHookPathFmodRet
+}
+
+// ActiveFileHookPath is the path this kernel's LSM list selects.
+func ActiveFileHookPath() FileHookPath {
+	b, err := os.ReadFile(activeLSMPath)
+	if err != nil {
+		return FileHookPathFmodRet
+	}
+	return chooseFileHookPath(string(b))
+}
+
+func fileHookPrograms(p FileHookPath) []string {
+	if p == FileHookPathBPFLSM {
+		return []string{progLSMFileOpen, progLSMFileExec}
+	}
+	return []string{progFileOpen, progFileExec}
+}
+
+// LoadFilePolicyFromBytes loads the object and attaches both hooks through the
+// path this kernel's LSM list selects, falling back to fmod_ret if BPF-LSM is
+// selected but cannot be loaded or attached. Anything
 // that fails (no BTF, no fmod_ret support, verifier rejection) returns an error
 // carrying the kernel's reason and leaves nothing attached; the caller reports
 // the file policy unavailable and the other watchers keep running.
 func LoadFilePolicyFromBytes(obj []byte) (*FilePolicy, error) {
+	path := ActiveFileHookPath()
+	fp, err := LoadFilePolicyVia(obj, path)
+	if err == nil || path == FileHookPathFmodRet {
+		return fp, err
+	}
+	log.Printf("[file-policy] bpf-lsm is active but unusable, falling back to fmod_ret: %v", err)
+	return LoadFilePolicyVia(obj, FileHookPathFmodRet)
+}
+
+// LoadFilePolicyVia loads the object and attaches through the given path. Only
+// that path's programs are loaded, so a kernel that rejects one kind cannot
+// take the other down with it.
+func LoadFilePolicyVia(obj []byte, path FileHookPath) (*FilePolicy, error) {
 	if len(obj) == 0 {
 		return nil, errors.New("this build does not embed the file-policy object")
 	}
@@ -274,13 +345,29 @@ func LoadFilePolicyFromBytes(obj []byte) (*FilePolicy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse file-policy object: %w", err)
 	}
+	names := fileHookPrograms(path)
+	for name := range spec.Programs {
+		if !slices.Contains(names, name) {
+			delete(spec.Programs, name)
+		}
+	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
-		return nil, fmt.Errorf("load file-policy object: %w", err)
+		return nil, fmt.Errorf("load file-policy object (%s): %w", path, err)
 	}
-	fp := &FilePolicy{coll: coll, bind: newFileBinding(bpfFileMaps{coll})}
-	for _, name := range []string{progFileOpen, progFileExec} {
-		l, err := link.AttachTracing(link.TracingOptions{Program: coll.Programs[name]})
+	fp := &FilePolicy{coll: coll, path: path, bind: newFileBinding(bpfFileMaps{coll})}
+	for _, name := range names {
+		prog := coll.Programs[name]
+		if prog == nil {
+			_ = fp.Close()
+			return nil, fmt.Errorf("file-policy object has no %s program", name)
+		}
+		var l link.Link
+		if path == FileHookPathBPFLSM {
+			l, err = link.AttachLSM(link.LSMOptions{Program: prog})
+		} else {
+			l, err = link.AttachTracing(link.TracingOptions{Program: prog})
+		}
 		if err != nil {
 			_ = fp.Close()
 			return nil, fmt.Errorf("attach %s: %w", name, err)
@@ -289,6 +376,9 @@ func LoadFilePolicyFromBytes(obj []byte) (*FilePolicy, error) {
 	}
 	return fp, nil
 }
+
+// HookPath is the entry point the hooks are attached through.
+func (f *FilePolicy) HookPath() FileHookPath { return f.path }
 
 // Apply makes the kernel hold exactly st for the cgroup at the given depth.
 func (f *FilePolicy) Apply(cgroup uint64, level uint32, st FilePolicyState) error {

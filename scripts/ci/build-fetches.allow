@@ -11,6 +11,7 @@
 .github/workflows/distros-py-release.yml	pip install	e0778e5f27e6	pip install --upgrade pip
 .github/workflows/distros-py-release.yml	pip install	c2b68e43260f	pip install build
 .github/workflows/ebpf-load.yml	curl	bcba666dbe30	curl -sSfL -o /tmp/bpftool.tar.gz "https://github.com/libbpf/bpftool/r
+.github/workflows/ebpf-load.yml	curl	bcba666dbe30	curl -sSfL -o /tmp/bpftool.tar.gz "https://github.com/libbpf/bpftool/r
 .github/workflows/fence-probe-e2e.yml	curl	bcba666dbe30	curl -sSfL -o /tmp/bpftool.tar.gz "https://github.com/libbpf/bpftool/r
 .github/workflows/fence-probe-e2e.yml	curl	bcba666dbe30	curl -sSfL -o /tmp/bpftool.tar.gz "https://github.com/libbpf/bpftool/r
 .github/workflows/gitlab-e2e.yml	curl	ecedff73abce	curl -s -o /dev/null -w '%{http_code}' -H "PRIVATE-TOKEN: ${GITLAB_E2E

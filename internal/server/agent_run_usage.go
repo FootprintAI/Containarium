@@ -51,7 +51,7 @@ func parseArtifact(raw []byte) (inBoxArtifact, error) {
 		return inBoxArtifact{}, fmt.Errorf("decode artifact.json: %w", err)
 	}
 	if a.Error != "" {
-		return inBoxArtifact{}, fmt.Errorf("%s", a.Error)
+		return inBoxArtifact{}, fmt.Errorf("%q", scrubInBoxText(a.Error))
 	}
 	return inBoxArtifact{output: a.OutputJSON, usage: artifactRunUsage(a)}, nil
 }
