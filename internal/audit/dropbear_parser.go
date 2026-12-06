@@ -16,7 +16,7 @@ import (
 // logged into.
 //
 // The formats below are taken from the dropbear binary's own format strings
-// (2022.83), not from documentation or memory:
+// (2022.83, unchanged in 2025.89), not from documentation or memory:
 //
 //	Password auth succeeded for '%s' from %s
 //	Pubkey auth succeeded for '%s' with %s key %s from %s

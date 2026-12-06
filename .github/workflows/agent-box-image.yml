@@ -12,6 +12,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/agent-box-image.yml'
+      - 'scripts/ci/agent-box-kex-check.sh'
   push:
     branches: [main]
     paths:
@@ -20,6 +21,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/agent-box-image.yml'
+      - 'scripts/ci/agent-box-kex-check.sh'
   schedule:
     # Path filters above mean the Trivy scan only reruns when this image's own
     # source changes — a CVE disclosed later against an unchanged base image or
@@ -56,6 +58,12 @@ jobs:
             test -x /usr/local/bin/agent-box-entrypoint.sh
             id -u | grep -qx 1000
           '
+
+      # What the server offers on the wire, not what its version number
+      # implies (#3961): fails without a hybrid post-quantum KEX, or with any
+      # SHA-1 exchange.
+      - name: Check offered SSH key exchanges
+        run: scripts/ci/agent-box-kex-check.sh containarium-agent-box:ci
 
       # This is the image dev boxes actually run — security.yml's Trivy job only
       # scans source dependencies (scan-type: fs), it never looks at the built
