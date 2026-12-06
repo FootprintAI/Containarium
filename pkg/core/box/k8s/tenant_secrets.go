@@ -129,19 +129,19 @@ func (b *Backend) ApplyTenantSecrets(ctx context.Context, tenant string, data ma
 func tenantSecretsVolumeFor(tenant string) (corev1.Volume, corev1.VolumeMount) {
 	optional := true
 	return corev1.Volume{
-			Name: tenantSecretsVolume,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: tenantSecretsName(tenant),
-					Optional:   &optional,
-					// 0400: readable by the box's user, by nobody else, and
-					// never executable.
-					DefaultMode: int32p(0o400),
-				},
+		Name: tenantSecretsVolume,
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: tenantSecretsName(tenant),
+				Optional:   &optional,
+				// 0400: readable by the box's user, by nobody else, and
+				// never executable.
+				DefaultMode: int32p(0o400),
 			},
-		}, corev1.VolumeMount{
-			Name:      tenantSecretsVolume,
-			MountPath: TenantSecretsMount,
-			ReadOnly:  true,
-		}
+		},
+	}, corev1.VolumeMount{
+		Name:      tenantSecretsVolume,
+		MountPath: TenantSecretsMount,
+		ReadOnly:  true,
+	}
 }

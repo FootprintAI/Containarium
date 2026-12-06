@@ -667,7 +667,7 @@ func (c *Client) watchLoop() {
 		if c.ctx.Err() != nil {
 			return
 		}
-		err := c.watchOnce()
+		err := c.watchOnce() //nolint:staticcheck // SA4023 (related information): see the check in watchLoop
 		if c.ctx.Err() != nil {
 			return
 		}
@@ -678,7 +678,7 @@ func (c *Client) watchLoop() {
 		if attempt < len(watchBackoff)-1 {
 			attempt++
 		}
-		if err != nil {
+		if err != nil { //nolint:staticcheck // SA4023: watchOnce only returns on a stream error today; keep the check if that changes
 			log.Printf("[cloud] watch stream ended (%v); reconnecting in %s", err, d)
 		}
 		select {
@@ -693,7 +693,7 @@ func (c *Client) watchLoop() {
 // first successful batch it resets nothing — the caller's backoff index resets
 // only via a successful reconnect cycle (kept simple: any return re-enters the
 // loop). Returns the stream error (nil on a clean server close).
-func (c *Client) watchOnce() error {
+func (c *Client) watchOnce() error { //nolint:staticcheck // SA4023 (related information): see the check in watchLoop
 	stream, err := c.watchAC.WatchAssignments(c.authContext(c.ctx), &cloudv1.WatchAssignmentsRequest{})
 	if err != nil {
 		return err

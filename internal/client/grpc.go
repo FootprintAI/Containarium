@@ -535,7 +535,7 @@ func (c *GRPCClient) SetSecret(username, name, value, delivery string) (*pb.Secr
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	resp, err := c.client.SetSecret(ctx, &pb.SetSecretRequest{
-		Username: username, Name: name, Value: value, Delivery: delivery,
+		Username: username, Name: name, Value: value, Delivery: delivery, //nolint:staticcheck // SA1019: the deprecated field is still sent for older daemons; see delivery_mode
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("set secret: %w", err)
