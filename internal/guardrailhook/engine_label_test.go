@@ -113,9 +113,9 @@ func TestRecords_AMockEngineRefusalNamesTheMock(t *testing.T) {
 	h, dir := newHandler(t, func(c *Config) { c.Engine = guardrail.MockEngine{} })
 	fire(t, h, evPost, readResult("/w/a.txt", "k="+synthKey))
 	rows := spoolRows(t, dir)
-	if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD ||
+	if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD ||
 		rows[0].GetEngineId() != guardrail.MockEngineID || rows[0].GetEngineVersion() != guardrail.MockEngineVersion {
-		t.Fatalf("want one withheld row naming the mock engine, got %v", rows)
+		t.Fatalf("want one partly-withheld row naming the mock engine, got %v", rows)
 	}
 }
 
@@ -255,10 +255,10 @@ func TestRecords_AnAnswerTheHookCannotUseStillNamesItsEngine(t *testing.T) {
 			h, dir := newHandler(t, func(c *Config) { c.Engine = eng })
 			fire(t, h, evPost, readResult("/w/.env", "k="+synthKey))
 			rows := spoolRows(t, dir)
-			if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD ||
+			if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD ||
 				!strings.Contains(rows[0].GetDetail(), "do not fit") ||
 				rows[0].GetEngineId() != "ext" || rows[0].GetEngineVersion() != "v2" {
-				t.Fatalf("want one withheld row for unusable findings, naming ext v2, got %v", rows)
+				t.Fatalf("want one partly-withheld row for unusable findings, naming ext v2, got %v", rows)
 			}
 		})
 	}
