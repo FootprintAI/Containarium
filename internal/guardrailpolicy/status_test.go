@@ -178,3 +178,12 @@ func TestDescribeStatus_NoEngineLineWhereNoEngineScans(t *testing.T) {
 		}
 	}
 }
+
+// #3951: a status whose policy the daemon did not report says only that, even when an engine was seen; it does
+// not guess what the engine was scanning for.
+func TestDescribeStatus_UnknownPolicyNamesNoEngine(t *testing.T) {
+	out := DescribeStatus(&pb.GetGuardrailStatusResponse{EngineId: "ext", EngineVersion: "v2"})
+	if !strings.Contains(out, "Response policy: unknown") || strings.Contains(out, "Engine:") {
+		t.Errorf("unknown policy printed an engine line:\n%s", out)
+	}
+}
