@@ -420,3 +420,23 @@ vulnerabilities:
       reach is involved. Drop this entry when tools.lock.json moves to an npm
       that bundles tar >= 8.0.0.
     expired_at: 2027-01-01
+  - id: CVE-2026-140229
+    paths:
+      - "npm/node_modules/tar/package.json"
+    statement: >-
+      Proposed 2026-12-07 (#4040), accepted by merging the change that adds it;
+      the same class and bundled copy as the CVE-2026-140230/140231 entries (tar
+      7.5.22 inside the pinned npm 12.2.1, tools.lock.json).
+      GHSA-9239-v992-p74f: the maxDecompressionRatio guard runs after zlib has
+      already inflated the output, so a small crafted archive (zstd is
+      auto-detected) exhausts memory. Availability only, no file or code effect.
+      Fixed only in tar 8.0.0; the latest npm (12.2.3) still bundles 7.5.22, so
+      no npm release carries a fix. Where it runs: only when a box run executes
+      npm install, ci, pack or npx and unpacks a registry tarball, inside that
+      box as the unprivileged run user; the toolchain mount is read-only and the
+      daemon and the control plane never run npm's tar. Impact: memory pressure
+      in that box and the npm process killed. Not checked: whether a box's
+      memory limit always contains the spike without affecting other processes
+      in the same box. Drop this entry when tools.lock.json moves to an npm that
+      bundles tar >= 8.0.0.
+    expired_at: 2027-01-01
