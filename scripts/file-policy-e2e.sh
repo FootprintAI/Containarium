@@ -168,5 +168,23 @@ logged_only() {
 eventually 120 "ENFORCE without the switch to record, not refuse" logged_only
 pass "ENFORCE without the daemon switch: recorded, not refused"
 
+# ---- burst: the entry cap under load (#4007) ---------------------------
+# 1000 distinct listed files (the API caps a policy at 1024 entries), each opened once, with the switch off (so every
+# match is recorded, none refused). Counters are read from the daemon the way an
+# operator would, and ring-full / suppressed are reported, not thresholded.
+N=1000
+in_box alice-container sh -c "mkdir -p /root/burst && i=1 && while [ \$i -le $N ]; do echo x > /root/burst/f\$i; i=\$((i+1)); done"
+args=()
+for ((i = 1; i <= N; i++)); do args+=(--entry "open:/root/burst/f$i"); done
+"${CLI[@]}" security file-policy set --mode enforce --container alice-container "${args[@]}" >/dev/null
+sleep 25 # one reconcile pass or two, so every inode is keyed
+in_box alice-container sh -c "i=1; while [ \$i -le $N ]; do cat /root/burst/f\$i >/dev/null; i=\$((i+1)); done"
+sleep 5
+status=$("${CLI[@]}" security sentry status --json)
+decisions=$(jq -r '.filePolicyCounters.decisions // "0"' <<<"$status")
+echo "burst: files=$N decisions=$decisions emitted=$(jq -r '.filePolicyCounters.emitted // "0"' <<<"$status") suppressed=$(jq -r '.filePolicyCounters.suppressed // "0"' <<<"$status") ring_full=$(jq -r '.filePolicyCounters.ringFull // "0"' <<<"$status") (kernel $(uname -r))"
+[ "$decisions" -ge "$N" ] || fail "the burst of $N listed opens produced only $decisions decisions"
+pass "burst: $N listed opens each reached the hook"
+
 echo "file-policy e2e: $RESULTS checks passed"
 echo "$RESULTS" >/tmp/file-policy-e2e.count
