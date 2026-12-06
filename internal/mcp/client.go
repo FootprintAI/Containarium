@@ -2113,6 +2113,22 @@ func (c *Client) InstallZap() (*InstallZapResponse, error) {
 	return &resp, nil
 }
 
+// GetZapConfig calls the daemon's GetZapConfig (GET /v1/zap/config): the ZAP
+// scanner's state on this host, including whether ZAP is installed and its
+// version (#3978). The one Go call behind both `containarium security zap
+// status` and the zap_status MCP tool.
+func (c *Client) GetZapConfig() (*ZapConfig, error) {
+	body, err := c.doRequest("GET", "/v1/zap/config", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp getZapConfigResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("parse zap config response: %w", err)
+	}
+	return &resp.Config, nil
+}
+
 // InstallClamav asks the daemon to install ClamAV and its signatures inside
 // one box (#2659). It is the single Go call behind both the
 // `containarium security clamav install` CLI command and the

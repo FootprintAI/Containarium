@@ -186,6 +186,9 @@ type API interface {
 	// security container. Host-level — a daemon manages exactly one
 	// security container, so there's no per-tenant scoping.
 	InstallZap() (*InstallZapResponse, error)
+	// GetZapConfig reports whether ZAP is installed on this host, and its
+	// version (#3978). Host-level, like InstallZap.
+	GetZapConfig() (*ZapConfig, error)
 	// InstallClamav installs ClamAV and its signatures inside one box so the
 	// tenant-run malware scan can run (#2659).
 	InstallClamav(containerName string) (*InstallClamavResponse, error)
@@ -247,6 +250,10 @@ func (cloudClient) GetUpgradeStatus(string) (*UpgradeStatusResponse, error) {
 
 func (cloudClient) InstallZap() (*InstallZapResponse, error) {
 	return nil, errUnsupportedOnCloud("install_zap", "the platform provisions ZAP on managed hosts")
+}
+
+func (cloudClient) GetZapConfig() (*ZapConfig, error) {
+	return nil, errUnsupportedOnCloud("zap_status", "the platform provisions ZAP on managed hosts")
 }
 
 func (cloudClient) InstallClamav(string) (*InstallClamavResponse, error) {

@@ -64,6 +64,7 @@ import (
 	"github.com/footprintai/containarium/internal/ttlsweeper"
 	"github.com/footprintai/containarium/internal/waf"
 	"github.com/footprintai/containarium/internal/wake"
+	zapscanner "github.com/footprintai/containarium/internal/zap"
 	"github.com/footprintai/containarium/pkg/core/box"
 	"github.com/footprintai/containarium/pkg/core/catalogsig"
 	clustercore "github.com/footprintai/containarium/pkg/core/cluster"
@@ -2333,6 +2334,14 @@ skipAppHosting:
 		// shows at Start, which runs later.
 		if err := registerSentryMetrics(metricsCollector.MeterProvider(), config.LocalBackendID, threatDetectServer.sentryStatus, networkPolicyEnforcer.Running); err != nil {
 			log.Printf("Warning: threat sentry metrics disabled: %v", err)
+		}
+		// ZAP install state (#3978), cached so a scrape does not run
+		// `incus exec` each time. Not exported where the ZAP scanner is off.
+		if !config.DisableZapScanner {
+			installed := newCachedBoolProbe(zapscanner.NewInstaller().IsInstalled, zapInstalledTTL, time.Now)
+			if err := registerZapMetrics(metricsCollector.MeterProvider(), config.LocalBackendID, installed); err != nil {
+				log.Printf("Warning: ZAP install metric disabled: %v", err)
+			}
 		}
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)

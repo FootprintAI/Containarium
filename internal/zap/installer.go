@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os/exec"
+	"path"
 	"strings"
 	"sync"
 )
@@ -33,6 +34,29 @@ func (i *Installer) IsInstalled() bool {
 	cmd := exec.Command("incus", "exec", SecurityContainerName, "--",
 		"test", "-x", zapInstallDir+"/ZAP/zap.sh")
 	return cmd.Run() == nil
+}
+
+// InstalledVersion reads the installed ZAP version from the
+// /opt/zap/ZAP -> /opt/zap/ZAP_<version> link InstallZap creates (#3978).
+// Unlike Scanner.Version it answers while the ZAP daemon is stopped. Empty
+// when ZAP is not installed or the link cannot be read.
+func (i *Installer) InstalledVersion() string {
+	out, err := exec.Command("incus", "exec", SecurityContainerName, "--",
+		"readlink", zapInstallDir+"/ZAP").Output()
+	if err != nil {
+		return ""
+	}
+	return versionFromInstallLink(string(out))
+}
+
+// versionFromInstallLink extracts <version> from a ZAP_<version> link target.
+func versionFromInstallLink(target string) string {
+	base := path.Base(strings.TrimSpace(target))
+	version, ok := strings.CutPrefix(base, "ZAP_")
+	if !ok {
+		return ""
+	}
+	return version
 }
 
 // InstallZap downloads and installs the latest OWASP ZAP inside the security container.

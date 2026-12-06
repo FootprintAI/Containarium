@@ -15,6 +15,16 @@ const maxConcurrentWorkers = 2 // ZAP scans are heavy, limit concurrency
 // ManagerConfig holds configuration for the ZAP manager
 type ManagerConfig struct {
 	Interval time.Duration // scan interval (default 30 days)
+	// InstallProbe reads the host's ZAP install state; nil uses the
+	// security container's install check (an Installer).
+	InstallProbe InstallProbe
+}
+
+// InstallProbe reports whether ZAP is installed and which version, without
+// needing the ZAP daemon to run (#3978). *Installer implements it.
+type InstallProbe interface {
+	IsInstalled() bool
+	InstalledVersion() string
 }
 
 // ErrZapNotInstalled is returned when a scan is requested on a host where ZAP
@@ -32,6 +42,8 @@ type Manager struct {
 
 	// zapInstalled reports whether ZAP is installed; overridable in tests.
 	zapInstalled func() bool
+	// installedVersion reads the version from the install link.
+	installedVersion func() string
 }
 
 // NewManager creates a new ZAP manager
@@ -50,7 +62,12 @@ func NewManager(
 		scanner:    NewScanner(),
 		config:     config,
 	}
-	m.zapInstalled = m.scanner.Available
+	probe := config.InstallProbe
+	if probe == nil {
+		probe = NewInstaller()
+	}
+	m.zapInstalled = probe.IsInstalled
+	m.installedVersion = probe.InstalledVersion
 	return m
 }
 
@@ -77,11 +94,16 @@ func (m *Manager) Stop() {
 
 // ZapAvailable returns whether ZAP is installed
 func (m *Manager) ZapAvailable() bool {
-	return m.scanner.Available()
+	return m.zapInstalled()
 }
 
-// ZapVersion returns the ZAP version string
+// ZapVersion returns the installed ZAP version. It reads the install link
+// first, so it answers while the ZAP daemon is stopped (#3978), and falls
+// back to asking the running daemon.
 func (m *Manager) ZapVersion() string {
+	if v := m.installedVersion(); v != "" {
+		return v
+	}
 	return m.scanner.Version()
 }
 
