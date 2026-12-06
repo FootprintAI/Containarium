@@ -97,6 +97,11 @@ sweep_leftover_instances() {
 case "$ISOLATION" in
   vm)
     [ -e /dev/kvm ] || fail "no /dev/kvm — VM-mode nodes need a KVM-capable host (nested virt on a VM runner)"
+    # #3811: a dead dnsmasq on the bridge makes every VM boot and never get an
+    # address; say so now instead of after a 5-minute network timeout.
+    # shellcheck source=scripts/incus-dhcp-preflight.sh
+    . "$REPO_ROOT/scripts/incus-dhcp-preflight.sh"
+    incus_dhcp_preflight || exit 1
     ;;
   container)
     # No KVM check: container-mode nodes are system containers. The

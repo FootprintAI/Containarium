@@ -126,6 +126,8 @@ on:
     paths:
       - 'test/e2e/cluster/**'
       - 'scripts/cluster-e2e.sh'
+      - 'scripts/incus-dhcp-preflight.sh'
+      - 'scripts/test-incus-dhcp-preflight.sh'
       - 'scripts/agent-skill-lease-e2e.sh'
       - 'scripts/engineer-crew-e2e.sh'
       - 'scripts/two-engine-crew-e2e.sh'
@@ -186,9 +188,13 @@ jobs:
         # 2:30am red run.
         run: |
           bash -n scripts/cluster-e2e.sh
+          bash -n scripts/incus-dhcp-preflight.sh
           bash -n scripts/agent-skill-lease-e2e.sh
           bash -n scripts/engineer-crew-e2e.sh
           bash -n scripts/two-engine-crew-e2e.sh
+
+      - name: DHCP preflight unit test (#3811)
+        run: bash scripts/test-incus-dhcp-preflight.sh
 
       - name: Lane script lint
         # shellcheck is preinstalled on ubuntu-latest — no apt-get, which
@@ -199,6 +205,7 @@ jobs:
         # disables inline, among others). Cleaning those is a separate change;
         # gating the NEW scripts is what stops new ones.
         run: |
+          shellcheck -x scripts/incus-dhcp-preflight.sh scripts/test-incus-dhcp-preflight.sh
           shellcheck scripts/agent-skill-lease-e2e.sh
           shellcheck scripts/engineer-crew-e2e.sh
           shellcheck scripts/two-engine-crew-e2e.sh
