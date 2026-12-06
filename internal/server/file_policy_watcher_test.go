@@ -84,6 +84,7 @@ func newFPFixture(t *testing.T, enforceSwitch bool) *fpFixture {
 	f.w.resolveCgroup = func(pid int64) (uint64, error) {
 		return uint64(pid) * 10, nil // #nosec G115 -- test pids are small positive numbers
 	}
+	f.w.resolveLevel = func(int64) (uint32, error) { return 1, nil }
 	f.w.statInBox = f.fs.stat
 	return f
 }
@@ -294,5 +295,30 @@ func TestFilePolicyWatcher_UnboundKernelReportsAndRefusesNothing(t *testing.T) {
 	f.pass()
 	if got := f.w.Status(); !strings.HasPrefix(got, "unavailable (") {
 		t.Fatalf("Status() = %q", got)
+	}
+}
+
+// The kernel only examines the cgroup depths in its watch mask, so the box's
+// depth must reach Apply.
+func TestReconcilePassesCgroupDepthToTheKernel(t *testing.T) {
+	f := newFPFixture(t, true)
+	f.w.resolveLevel = func(int64) (uint32, error) { return 3, nil }
+	f.setPolicy(t, pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE, sshKeyEntry())
+	f.pass()
+	st, ok := f.kernel.boxes[4242*10]
+	if !ok || st.Level != 3 {
+		t.Fatalf("kernel state = %+v (present=%v), want Level 3", st, ok)
+	}
+}
+
+// A box whose depth cannot be read is not policed (fail open, with a note),
+// never applied at a guessed depth where it would silently watch nothing.
+func TestReconcileSkipsABoxWhoseDepthIsUnknown(t *testing.T) {
+	f := newFPFixture(t, true)
+	f.w.resolveLevel = func(int64) (uint32, error) { return 0, errors.New("no cgroup line") }
+	f.setPolicy(t, pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE, sshKeyEntry())
+	f.pass()
+	if len(f.kernel.boxes) != 0 || f.kernel.applies != 0 {
+		t.Fatalf("applied despite an unknown depth: %+v", f.kernel.boxes)
 	}
 }

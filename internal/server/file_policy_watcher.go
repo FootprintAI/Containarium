@@ -72,6 +72,9 @@ type FileAllow struct {
 
 // FileBoxState is everything the kernel holds for one box's cgroup.
 type FileBoxState struct {
+	// Level is the box's cgroup depth: the kernel only examines the depths in
+	// its watch mask (#4013).
+	Level uint32
 	Mode  uint32
 	Deny  []FileDeny
 	Allow []FileAllow
@@ -104,6 +107,7 @@ type FilePolicyWatcher struct {
 
 	// Seams for tests; the defaults read /proc and the cgroup tree.
 	resolveCgroup func(pid int64) (uint64, error)
+	resolveLevel  func(pid int64) (uint32, error)
 	statInBox     func(pid int64, path string) (FileKey, error)
 
 	mu      sync.Mutex
@@ -120,6 +124,7 @@ func NewFilePolicyWatcher(store *threatdetect.FilePolicyStore, kernel FilePolicy
 		kernel:        kernel,
 		enforceSwitch: enforceSwitch,
 		resolveCgroup: func(pid int64) (uint64, error) { return cgroupIDForPID(execProcRoot, execCgroupRoot, pid) },
+		resolveLevel:  func(pid int64) (uint32, error) { return cgroupLevelForPID(execProcRoot, pid) },
 		statInBox:     func(pid int64, path string) (FileKey, error) { return statInBox(execProcRoot, pid, path) },
 		applied:       map[string]appliedBox{},
 		noted:         map[string]string{},
@@ -237,7 +242,13 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 		return
 	}
 
-	desired := FileBoxState{Mode: FileModeLog}
+	level, err := w.resolveLevel(c.Pid)
+	if err != nil {
+		w.note(c.Name, fmt.Sprintf("cannot resolve cgroup depth: %v (box not policed until it resolves)", err))
+		return
+	}
+
+	desired := FileBoxState{Level: level, Mode: FileModeLog}
 	if eff.GetMode() == pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE && w.enforceSwitch {
 		desired.Mode = FileModeDeny
 	}
@@ -352,9 +363,9 @@ func statInBox(procRoot string, pid int64, path string) (FileKey, error) {
 	return FileKey{Dev: unix.Major(uint64(sys.Dev))<<20 | unix.Minor(uint64(sys.Dev)), Ino: sys.Ino}, nil
 }
 
-// fileKernelUnboundReason is why the kernel side is unavailable until the
-// watcher is bound to the embedded fmod_ret object.
-const fileKernelUnboundReason = "kernel binding to the fmod_ret object is not built yet"
+// fileKernelUnboundReason is the reason used by tests that need an unavailable
+// kernel; the daemon's real reason comes from LoadFilePolicyKernel (#4013).
+const fileKernelUnboundReason = "file policy kernel object not loaded"
 
 type unboundFileKernel struct{ reason string }
 

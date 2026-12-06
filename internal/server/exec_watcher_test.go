@@ -1072,3 +1072,25 @@ func TestWatchedCgroupsReconcile_RemovalBeforeAddOnReusedID(t *testing.T) {
 		t.Fatalf("id %d → %+v (%v), want box-new", id, tgt, ok)
 	}
 }
+
+// The kernel matches a box by its depth in the cgroup tree (root = 0), counted
+// to the same container root cgroupIDForPID registers.
+func TestCgroupLevelForPID(t *testing.T) {
+	procRoot, _, _ := fakeTree(t, map[int64]string{
+		4242: "lxc.payload.box-a/init.scope",
+		4300: "lxc.payload.box-b",
+		4500: "user.slice/user-1000.slice/foo.service",
+	})
+	for pid, want := range map[int64]uint32{4242: 1, 4300: 1, 4500: 3} {
+		got, err := cgroupLevelForPID(procRoot, pid)
+		if err != nil || got != want {
+			t.Errorf("pid %d: level %d, %v; want %d", pid, got, err, want)
+		}
+	}
+	if _, err := cgroupLevelForPID(procRoot, 0); err == nil {
+		t.Error("pid 0 accepted")
+	}
+	if _, err := cgroupLevelForPID(procRoot, 99999); err == nil {
+		t.Error("a pid with no /proc entry accepted")
+	}
+}

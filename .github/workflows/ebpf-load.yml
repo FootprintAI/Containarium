@@ -41,6 +41,7 @@ on:
     paths:
       - 'internal/netbpf/**'
       - 'experimental/ebpf-phaseA/**'
+      - 'experimental/ebpf-fmodret/fmodret.bpf.c'
       - 'internal/server/exec_watcher.go'
       - 'internal/server/exec_stamp*.go'
       - 'internal/server/process_kill*.go'
@@ -52,6 +53,7 @@ on:
     paths:
       - 'internal/netbpf/**'
       - 'experimental/ebpf-phaseA/**'
+      - 'experimental/ebpf-fmodret/fmodret.bpf.c'
       - 'internal/server/exec_watcher.go'
       - 'internal/server/exec_stamp*.go'
       - 'internal/server/process_kill*.go'
@@ -124,6 +126,10 @@ jobs:
             echo "::error::make build-bpf reported success but openwatch.bpf.o is missing or empty"
             exit 1
           }
+          test -s internal/netbpf/fmodret.bpf.o || {
+            echo "::error::make build-bpf reported success but fmodret.bpf.o is missing or empty"
+            exit 1
+          }
           test -s internal/netbpf/vmlinux.h || {
             echo "::error::make build-bpf did not generate vmlinux.h"
             exit 1
@@ -189,6 +195,32 @@ jobs:
             exit 1
           fi
           echo "No skips — the load/attach/evaluate path actually ran."
+
+      # The file-policy binding (#4013) proves itself by refusals, so a test that
+      # silently stopped running would leave the lane green while proving less.
+      # Count the TOP-LEVEL passes by name and require the exact number: adding
+      # or removing a TestFilePolicy_* test changes FILEPOLICY_LOAD_TESTS here.
+      - name: Assert every file-policy load test passed (exact count)
+        if: always()
+        env:
+          FILEPOLICY_LOAD_TESTS: "10"
+        run: |
+          set -euo pipefail
+          test -f internal/netbpf/ebpf-load-test.log || {
+            echo "::error::no test log"
+            exit 1
+          }
+          got=$(grep -c '^--- PASS: TestFilePolicy_' internal/netbpf/ebpf-load-test.log || true)
+          if grep -q '^--- FAIL: TestFilePolicy_' internal/netbpf/ebpf-load-test.log; then
+            echo "::error::a file-policy load test failed"
+            grep '^--- FAIL: TestFilePolicy_' internal/netbpf/ebpf-load-test.log
+            exit 1
+          fi
+          if [ "$got" != "$FILEPOLICY_LOAD_TESTS" ]; then
+            echo "::error::$got file-policy load tests passed, expected $FILEPOLICY_LOAD_TESTS"
+            exit 1
+          fi
+          echo "All $got file-policy load tests passed."
 
       # Per-exec capture cost on the exec ring consumer (#2765 follow-up):
       # the boot-clock stamp the watcher takes on every exec against the
