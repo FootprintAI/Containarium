@@ -86,7 +86,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.4'
           cache-name: shared
 
       - name: Run test-cli-split-deps.sh
@@ -147,7 +147,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.4'
           cache-name: build-all
 
       - name: Build release binaries (make build-all)
@@ -174,7 +174,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.4'
           cache-name: cli-binaries
 
       - name: Build containarium (client)
@@ -244,7 +244,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.4'
           cache-name: cli-tests
 
       # Client tag set only. The default-tag run of these packages (including

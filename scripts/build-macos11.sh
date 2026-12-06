@@ -33,7 +33,7 @@ OUT="$(cd "$OUT" && pwd)"
 
 # The toolchain to patch is the one the repo itself builds with (go.mod may
 # switch to a newer one than the system go). $OLD_GO is resolved from a
-# scratch dir instead: inside the repo, go.mod's `go 1.26.x` would force a
+# scratch dir instead: inside the repo, go.mod's `go 1.27.x` would force a
 # toolchain switch away from it.
 new_root="$(cd "$repo" && go env GOROOT)"
 old_root="$(cd "$work" && GOTOOLCHAIN="$OLD_GO" go env GOROOT)"
