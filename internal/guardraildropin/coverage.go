@@ -336,8 +336,9 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		return res
 	}
 
-	// 3b. No engine configured (#3952). Never COVERED, and nothing for the
-	// daemon to repair, so the periodic check does not reinstall. The
+	// 3b. No engine configured (#3952). Never COVERED. Nothing for the
+	// daemon to repair (so the periodic check does not reinstall), unless
+	// the installed hook binary answers without a deny (below). The
 	// client fields found above stay in the result. The hooks write their
 	// stamps with no engine too, so the firing check (step 5) runs first,
 	// whether or not the client lookup found a client (it may miss one the
@@ -347,14 +348,20 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 	// else not judged yet.
 	if c.opts.EngineAddr == "" {
 		// The installed binary must fail closed: one that predates the
-		// removal of the built-in rules allows instead. Such a box is not
-		// reported as denying; it is repaired, and the reinstall's smoke
-		// test fails and removes the drop-in (NOT_INSTALLED).
+		// removal of the built-in rules allows instead. Only a definite
+		// answer that is not a deny (the hook ran, exited 0, and did not
+		// deny) is acted on: the box is repaired, and the reinstall's smoke
+		// test fails and removes the drop-in (NOT_INSTALLED). A run that
+		// could not complete (non-zero exit, cannot run, timeout) proves
+		// nothing about the binary: the drop-in is left in place, the box
+		// reports UNKNOWN, and the next check tries again.
 		if err := c.verifyDenies(container, user); err != nil {
-			if errors.Is(err, errNoDeny) || errors.Is(err, errNotRunnable) {
+			if errors.Is(err, errNoDeny) {
 				return keepClient(notInstalled("the installed hook binary failed its check: "+err.Error()), res)
 			}
-			return keepClient(unknown(err), res)
+			r := unknown(err)
+			r.Detail = "could not verify that the installed hook binary denies with no engine configured (" + err.Error() + "); the existing drop-in was left in place, and the next check tries again"
+			return keepClient(r, res)
 		}
 		judged, stop := c.hooksFiring(container, &res)
 		if stop {

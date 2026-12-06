@@ -716,3 +716,81 @@ func TestDeniesPreToolUse(t *testing.T) {
 		}
 	}
 }
+
+// The re-check acts only on a definite answer. A smoke run that cannot
+// complete (here a non-zero exit, as when the box cannot make its
+// throw-away HOME) leaves the drop-in in place, reports UNKNOWN and is not
+// remembered as verified; a later check with a run that completes and
+// denies reports ENGINE_NOT_CONFIGURED and remembers it.
+func TestRecheckThatCannotRunLeavesTheDropIn(t *testing.T) {
+	box := newFakeBox()
+	inst := &fakeInstances{boxes: map[string]*incus.ContainerInfo{testBox: {Name: testBox, State: "Running", GuardrailHook: incus.GuardrailHookOn}}}
+	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	m.tick()
+	m.tick()
+
+	box.hookExit = 97 // a new daemon run, and the smoke run fails
+	m, err = newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	m.tick()
+	got, _ := m.Coverage(testUser)
+	if got.Coverage != unknownC || !strings.Contains(got.Detail, "left in place") || !got.ClientInstalled {
+		t.Fatalf("got %+v", got)
+	}
+	if !box.has(DropInPath) {
+		t.Fatal("the drop-in was removed on a smoke run that could not complete")
+	}
+	verified := func() bool { m.checker.mu.Lock(); defer m.checker.mu.Unlock(); return m.checker.denyVerified[testBox] }
+	if verified() {
+		t.Fatal("a run that could not complete was remembered as verified")
+	}
+
+	box.hookExit = 0
+	m.tick()
+	if got, _ := m.Coverage(testUser); got.Coverage != notConfigured {
+		t.Fatalf("after a run that completes: %+v", got)
+	}
+	if !verified() {
+		t.Fatal("a denying run was not remembered")
+	}
+}
+
+// The smoke run happens once per box per daemon run: the install marks the
+// box verified, and a new daemon run checks once, then not again.
+func TestSmokeRunsOncePerBoxPerDaemonRun(t *testing.T) {
+	box := newFakeBox()
+	inst := &fakeInstances{boxes: map[string]*incus.ContainerInfo{testBox: {Name: testBox, State: "Running", GuardrailHook: incus.GuardrailHookOn}}}
+	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	m.tick() // installs: one smoke run
+	if n := len(box.smokeRuns); n != 1 {
+		t.Fatalf("install: %d smoke runs, want 1", n)
+	}
+	m.tick()
+	m.tick()
+	if n := len(box.smokeRuns); n != 1 {
+		t.Fatalf("checks after the install ran the smoke test again: %d runs", n)
+	}
+
+	m, err = newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	m.tick()
+	m.tick()
+	m.tick()
+	if n := len(box.smokeRuns); n != 2 {
+		t.Fatalf("a new daemon run: %d smoke runs in total, want 2", n)
+	}
+}

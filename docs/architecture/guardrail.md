@@ -462,14 +462,25 @@ a running box and again at every start while the switch is on:
      with an empty answer (allow), scanning with those rules instead of
      failing closed; it is refused with "the hook binary did not deny with
      no engine configured; it may predate the removal of the built-in
-     rules: refresh it". The same smoke run is repeated once per box and
-     daemon run against the installed binary, so a box that already holds
-     such a binary (with files that otherwise match) is not reported as
-     denying: the check asks for a repair, the reinstall fails the same
-     way, and the box reports `NOT_COVERED_NOT_INSTALLED` with no drop-in,
-     so its client runs with no guardrail hooks until the copy is
-     refreshed. With an engine configured only the exit status is checked,
-     as before. The binary's version is **not** compared;
+     rules: refresh it". (A binary that cannot be smoke-run at all, a
+     non-zero exit, fails the install too, with its own reason.) The same
+     smoke run is repeated once per box and daemon run against the
+     installed binary, so a box that already holds such a binary (with
+     files that otherwise match) is not reported as denying. Only a
+     definite answer is acted on: if the hook ran, exited 0 and did not
+     deny, the check asks for a repair, the reinstall fails the same way,
+     and the box reports `NOT_COVERED_NOT_INSTALLED` with no drop-in, so
+     its client runs with no guardrail hooks until the copy is refreshed.
+     If the run could not complete (non-zero exit, cannot run, timeout),
+     the drop-in is left in place, the box reports `UNKNOWN` ("could not
+     verify ... the existing drop-in was left in place"), and the next
+     check tries again; nothing is remembered until a run completes. The
+     re-check comes after the client check, so a box whose client is below
+     the minimum reports `NOT_COVERED_CLIENT_TOO_OLD` first and, if its
+     files already match, keeps its drop-in naming whatever binary is
+     installed (one that allows, too) until the client is upgraded and the
+     re-check runs. With an engine configured only the exit status is
+     checked, as before. The binary's version is **not** compared;
      what the drop-in asks for is what is checked, so it keeps working when
      a flag is added. If either run fails, the box reports
      `NOT_COVERED_NOT_INSTALLED` with the reason, which carries the
