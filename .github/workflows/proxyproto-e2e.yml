@@ -40,13 +40,32 @@ jobs:
         id: diff
         uses: ./.github/actions/release-only-diff
 
-  unit-and-default-e2e:
-    name: Unit + default e2e
+  # The required check "Unit + default e2e" is the LAST job of this group
+  # (unit-and-default-e2e, below). Its work used to be one job that ran the
+  # Windows guard, the Web UI guard and the whole module's unit tests one
+  # after another, ~7.5 minutes. The same commands now run on two runners
+  # side by side, and the required job only reads their result.
+  #
+  # Two runners, not more. The hosted-runner pool this repo shares is at its
+  # concurrency ceiling during push bursts (2026-12-04..06: jobs created
+  # while 20+ were running waited a median of 55s, up to 8.5 min), and a job
+  # that waits for a runner gives back what running in parallel saved. A
+  # three-way split was measured at 3.9 min against 5 for this one; it is
+  # not worth a third runner on every push and every merge-queue entry.
+  unit-tests:
+    name: Unit tests (${{ matrix.shard }})
     needs: changes
     # !cancelled(): a failed detector leaves the output empty and this job
-    # RUNS. Without it the job would skip, and a skipped required check passes.
+    # RUNS.
     if: ${{ !cancelled() && needs.changes.outputs.release-only != 'true' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Must equal SHARDS in scripts/ci/unit-shard.sh. That script assigns
+        # every package to exactly one shard; a shard it names that is not
+        # listed here would be packages nobody tests.
+        shard: [server, rest]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -55,9 +74,19 @@ jobs:
         uses: ./.github/actions/setup-go-cached
         with:
           go-version: '1.27.4'
+          # One name for both shards, on purpose. Only one job can save a
+          # key, so on main the first shard to finish saves and the other
+          # shard's own test objects are not in the entry; it recompiles
+          # those (tens of seconds) while the shared dependency closure, the
+          # bulk of the compile, is restored. A name per shard would store
+          # that closure twice (~1.7 GB each) in a cache store that is
+          # already over its 10 GB allowance.
           cache-name: unit-race
 
+      # The two build guards the gate has always carried. They run on the
+      # `server` shard, which has the shorter test step of the two.
       - name: Windows client cross-compile guard
+        if: matrix.shard == 'server'
         # The release builds a client-only Windows binary (cmd/containarium for
         # GOOS=windows). It must not pull in the daemon, which imports the
         # Linux-only eBPF loader (internal/netbpf). This catches a new cmd file
@@ -72,11 +101,13 @@ jobs:
         run: GOOS=windows GOARCH=amd64 go build -tags containarium_client -o /dev/null ./cmd/containarium/
 
       - name: Set up Node
+        if: matrix.shard == 'server'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
 
       - name: Web UI build guard
+        if: matrix.shard == 'server'
         # `make build-release` runs a full `next build` (with TypeScript
         # type-checking) that no PR-time job exercised — the same "only
         # caught at release time" gap as the Windows guard above, just for
@@ -95,7 +126,10 @@ jobs:
           npm run test
           npm run build
 
-      - name: Run unit tests (full tree, minus infra integration)
+      - name: Every package is in exactly one shard
+        run: scripts/ci/unit-shard.sh --self-test
+
+      - name: Run unit tests (this shard of the full tree, minus infra integration)
         # Runs the WHOLE module's unit tests, not just sentinel+app, so a
         # regression anywhere — e.g. internal/server's TestDiagnose (#1024),
         # which slipped onto main precisely because this job only tested
@@ -112,9 +146,48 @@ jobs:
         # Removing the list is the point of those changes. While it was here,
         # the three tunnel tests never ran in CI at all — and running them
         # under -race is what surfaced a genuine data race in the seam itself.
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
-          go test -race -timeout 8m \
-            $(go list ./... | grep -v '/test/integration')
+          set -euo pipefail
+          # Resolved first, so a failing shard script stops the step instead
+          # of handing `go test` an empty package list.
+          packages="$(scripts/ci/unit-shard.sh "$SHARD")"
+          # One import path per line, split on purpose.
+          # shellcheck disable=SC2086
+          go test -race -timeout 8m $packages
+
+  unit-and-default-e2e:
+    # The required status check. Its name must not change: branch protection
+    # and the merge-queue ruleset both list "Unit + default e2e".
+    name: Unit + default e2e
+    needs: [changes, unit-tests]
+    # always(): this job reports on every run. It never skips, so "a skipped
+    # required check passes" cannot apply to it; when the jobs it reads were
+    # skipped, failed or cancelled it says so itself.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every unit shard (the build guards run inside one)
+        env:
+          RELEASE_ONLY: ${{ needs.changes.outputs.release-only }}
+          UNIT: ${{ needs.unit-tests.result }}
+        run: |
+          set -euo pipefail
+          echo "release-only=${RELEASE_ONLY:-<empty>} unit-tests=${UNIT}"
+          if [ "$UNIT" = success ]; then
+            echo "Every unit shard passed, build guards included."
+            exit 0
+          fi
+          # The release-only fast path (.github/actions/release-only-diff) is
+          # the one case in which the shards may not have run: the detector
+          # said so explicitly and they were skipped, not failed or cancelled.
+          if [ "$RELEASE_ONLY" = true ] && [ "$UNIT" = skipped ]; then
+            echo "Release-only diff on a tested base; unit shards skipped by design."
+            exit 0
+          fi
+          echo "::error::unit-tests=${UNIT} (release-only=${RELEASE_ONLY:-<empty>}); the gate needs every shard to succeed."
+          exit 1
 
   real-caddy-e2e:
     name: Real Caddy wire-compat e2e
