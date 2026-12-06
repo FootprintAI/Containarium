@@ -1,6 +1,7 @@
 package sshconfig
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -243,6 +244,48 @@ func TestGenerate_SentinelModeRunningWithNoIPStillRenders(t *testing.T) {
 
 // block returns the Host block for name from generated content, so a test
 // asserts on one box's lines rather than the whole file.
+// Every Host block — including a jump alias, which ProxyJump connects to
+// with its own options — pins agent forwarding off and carries the
+// KexAlgorithms list when one was probed.
+func TestGenerate_PinsKexAndForwardAgentOnEveryBlock(t *testing.T) {
+	kex := []string{"sntrup761x25519-sha512@openssh.com", "curve25519-sha256"}
+	g := Generate([]incus.ContainerInfo{
+		{Name: "alice", Username: "alice", State: "Running", IPAddress: "192.0.2.10"},
+	}, Options{JumpHost: "vm.example.com", KexAlgorithms: kex})
+	for _, name := range []string{"alice", "alice-jump"} {
+		blk := block(t, g.Content, name)
+		lines := strings.Split(blk, "\n")
+		if !slices.Contains(lines, "    KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256") {
+			t.Errorf("Host %s: missing KexAlgorithms:\n%s", name, blk)
+		}
+		if !slices.Contains(lines, "    ForwardAgent no") {
+			t.Errorf("Host %s: missing ForwardAgent no:\n%s", name, blk)
+		}
+	}
+}
+
+// No probe result → no KexAlgorithms line: the client's own default
+// (hybrid-PQ first on OpenSSH 9.0+) applies, and nothing unknown to the
+// local binary can be written.
+func TestGenerate_NoKexLineWithoutProbe(t *testing.T) {
+	g := Generate([]incus.ContainerInfo{
+		{Name: "alice", State: "Running", IPAddress: "192.0.2.10"},
+	}, Options{Sentinel: "sentinel.example.com"})
+	if strings.Contains(g.Content, "KexAlgorithms") {
+		t.Fatalf("KexAlgorithms written without a probe:\n%s", g.Content)
+	}
+	if !strings.Contains(block(t, g.Content, "alice"), "ForwardAgent no") {
+		t.Fatalf("ForwardAgent no missing:\n%s", g.Content)
+	}
+}
+
+func TestParseKexList(t *testing.T) {
+	got := parseKexList("curve25519-sha256\n\n sntrup761x25519-sha512@openssh.com \n")
+	if len(got) != 2 || got[0] != "curve25519-sha256" || got[1] != "sntrup761x25519-sha512@openssh.com" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func block(t *testing.T, content, name string) string {
 	t.Helper()
 	_, rest, ok := strings.Cut(content, "Host "+name+"\n")

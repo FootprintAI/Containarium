@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/connectcore"
+	"github.com/footprintai/containarium/pkg/core/sshcrypto"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -81,6 +82,7 @@ func dialSSH(ctx context.Context, t connectcore.Target, privPath string) (*ssh.C
 		return nil, err
 	}
 	cfg := &ssh.ClientConfig{
+		Config:          sshcrypto.ClientConfig(), // hybrid-PQ KEX first, no SHA-1 DH
 		User:            t.User,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback: hostKeyCB,

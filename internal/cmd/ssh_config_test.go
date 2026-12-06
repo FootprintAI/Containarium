@@ -19,12 +19,19 @@ func resetSSHConfigGlobals(t *testing.T) {
 	sentinel, port, identity, user := sshConfigSentinel, sshConfigPort, sshConfigIdentity, sshConfigUser
 	jump := sshConfigJumpHost
 	stopped, out, force := sshConfigIncludeStopped, sshConfigOutPath, sshConfigForce
+	kex := sshConfigLocalKex
 	t.Cleanup(func() {
 		serverAddr, httpMode, authToken = server, http, token
 		sshConfigSentinel, sshConfigPort, sshConfigIdentity, sshConfigUser = sentinel, port, identity, user
 		sshConfigJumpHost = jump
 		sshConfigIncludeStopped, sshConfigOutPath, sshConfigForce = stopped, out, force
+		sshConfigLocalKex = kex
 	})
+	// Pin the probe to a known OpenSSH 9.6 answer so the expected text
+	// does not depend on the test host's ssh binary.
+	sshConfigLocalKex = func() []string {
+		return []string{"curve25519-sha256", "sntrup761x25519-sha512@openssh.com", "diffie-hellman-group14-sha1"}
+	}
 	serverAddr, httpMode, authToken = "", false, ""
 	sshConfigSentinel, sshConfigPort, sshConfigIdentity, sshConfigUser = "", 22, "", ""
 	sshConfigJumpHost = ""
@@ -56,13 +63,17 @@ func TestSSHConfigOptions_RemoteSingleVM(t *testing.T) {
 				"    User alice\n" +
 				"    ProxyJump alice-container-jump\n" +
 				"    IdentityFile ~/.ssh/containarium_ed25519\n" +
-				"    IdentitiesOnly yes\n\n" +
+				"    IdentitiesOnly yes\n" +
+				"    ForwardAgent no\n" +
+				"    KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256\n\n" +
 				"Host alice-container-jump\n" +
 				"    HostName " + host + "\n" +
 				"    Port 22\n" +
 				"    User alice\n" +
 				"    IdentityFile ~/.ssh/containarium_ed25519\n" +
-				"    IdentitiesOnly yes\n\n"
+				"    IdentitiesOnly yes\n" +
+				"    ForwardAgent no\n" +
+				"    KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256\n\n"
 			if !strings.Contains(g.Content, want) || g.Count != 1 {
 				t.Fatalf("missing single-VM ProxyJump config (Count=%d):\n%s", g.Count, g.Content)
 			}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/pkg/core/sshcrypto"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -159,6 +160,7 @@ func (s *sshInstaller) runCommand(ctx context.Context, boxName, cmd string, inpu
 	}
 
 	sshConfig := &ssh.ClientConfig{
+		Config:          sshcrypto.ClientConfig(), // hybrid-PQ KEX first, no SHA-1 DH
 		User:            user,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(s.signer)},
 		HostKeyCallback: s.hostKeyCB,
