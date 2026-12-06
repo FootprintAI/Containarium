@@ -42,8 +42,8 @@ func TestInboundDecision_OverTheEngineContract(t *testing.T) {
 			if d.Reason != tc.reason || d.Blocked != tc.blocked {
 				t.Fatalf("decision = %+v, want reason %v blocked %v", d, tc.reason, tc.blocked)
 			}
-			if err == nil && d.EngineID != "ext" {
-				t.Errorf("engine id = %q, want the engine's own", d.EngineID)
+			if err == nil && (d.EngineID != "ext" || d.EngineVersion != "v2") {
+				t.Errorf("engine = %q %q, want the engine's own, ext v2", d.EngineID, d.EngineVersion)
 			}
 		})
 	}

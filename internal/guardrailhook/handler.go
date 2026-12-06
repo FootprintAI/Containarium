@@ -236,6 +236,17 @@ type call struct {
 	ev    pb.GuardrailHookEvent
 	in    hookInput
 	state *state
+	// engine is what the engine that last answered a scan of this call named
+	// itself; zero until one does (#3951).
+	engine engineLabel
+}
+
+// engineLabel is an engine's id and version as it reported them. Never a
+// stand-in: a call no engine answered has the zero label.
+type engineLabel struct{ id, version string }
+
+func labelOf(resp *pb.GuardrailScanResponse) engineLabel {
+	return engineLabel{resp.GetEngineId(), resp.GetEngineVersion()}
 }
 
 // Handle runs one event and returns what to print on stdout: a JSON object,
@@ -302,5 +313,6 @@ func (c *call) record(r *pb.GuardrailHookRecord) {
 	if r.ToolName == "" {
 		r.ToolName = c.in.ToolName
 	}
+	r.EngineId, r.EngineVersion = c.engine.id, c.engine.version
 	c.state.appendRecord(r)
 }

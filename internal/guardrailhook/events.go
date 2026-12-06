@@ -125,7 +125,9 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 	}
 	tool := c.in.ToolName
 	// The gate: a tool whose output could not be scanned does not run.
-	if err := c.h.ready(ctx); errors.Is(err, guardrail.ErrNotConfigured) {
+	label, err := c.h.ready(ctx)
+	c.engine = label
+	if errors.Is(err, guardrail.ErrNotConfigured) {
 		return c.deny("guardrails are not configured (no detection engine), so this call was not run.", "guardrails not configured")
 	} else if errors.Is(err, guardrail.ErrMockEngine) {
 		return c.deny("the detection engine is the test mock, which detects nothing real, so this call was not run.", "mock engine refused")

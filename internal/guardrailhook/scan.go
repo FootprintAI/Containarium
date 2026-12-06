@@ -81,9 +81,9 @@ const withheldNotice = "[guardrail: this text was not scanned, so it was withhel
 
 // ready reports whether the engine answers and covers the kinds, waiting up
 // to EngineWait for it. guardrail.ErrNotConfigured when there is no engine.
-func (h *Handler) ready(ctx context.Context) error {
+func (h *Handler) ready(ctx context.Context) (engineLabel, error) {
 	if h.cfg.Engine == nil {
-		return guardrail.ErrNotConfigured
+		return engineLabel{}, guardrail.ErrNotConfigured
 	}
 	ctx, cancel := context.WithTimeout(ctx, h.cfg.EngineWait)
 	defer cancel()
@@ -91,10 +91,13 @@ func (h *Handler) ready(ctx context.Context) error {
 		Units: []*pb.GuardrailTextUnit{{UnitId: "ready"}},
 		Kinds: scanKinds,
 	})
-	if err == nil && guardrail.IsMockEngine(resp.GetEngineId()) {
-		return guardrail.ErrMockEngine
+	if err != nil {
+		return engineLabel{}, err
 	}
-	return err
+	if guardrail.IsMockEngine(resp.GetEngineId()) {
+		return labelOf(resp), guardrail.ErrMockEngine
+	}
+	return labelOf(resp), nil
 }
 
 // scanUnits finds and marks what is sensitive in units.
@@ -129,8 +132,12 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		res.notScanned = "the hook's time budget ran out before this text reached the engine"
 	default:
 		sctx, cancel := context.WithTimeout(ctx, c.h.cfg.ScanTimeout)
-		byUnit, err = findSpans(sctx, c.h.cfg.Engine, req)
+		var label engineLabel
+		byUnit, label, err = findSpans(sctx, c.h.cfg.Engine, req)
 		cancel()
+		if label != (engineLabel{}) {
+			c.engine = label
+		}
 		if err != nil {
 			if mode.strict {
 				return nil, fmt.Errorf("guardrail engine: %w", err)
@@ -244,33 +251,39 @@ func withholdTree(v any, key string, replaced, numbers *bool) any {
 // findSpans runs one scan and returns merged, validated spans per unit
 // index. A gap is an error: "no findings" from an engine that did not look
 // is not "clean".
-func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailScanRequest) (map[int][]span, error) {
+//
+// The label is what the engine named itself in its answer, and is returned
+// with an error too whenever it did answer (a gap, findings that do not fit):
+// a record of that failure says which engine it was (#3951). It is zero when
+// the scan itself failed.
+func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailScanRequest) (map[int][]span, engineLabel, error) {
 	resp, err := engine.Scan(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, engineLabel{}, err
 	}
+	label := labelOf(resp)
 	if guardrail.IsMockEngine(resp.GetEngineId()) {
-		return nil, guardrail.ErrMockEngine
+		return nil, label, guardrail.ErrMockEngine
 	}
 	if n := len(resp.GetGaps()); n > 0 {
-		return nil, fmt.Errorf("%w: %d unit(s)", errGap, n)
+		return nil, label, fmt.Errorf("%w: %d unit(s)", errGap, n)
 	}
 	out := map[int][]span{}
 	for _, f := range resp.GetFindings() {
 		i, err := strconv.Atoi(f.GetUnitId())
 		if err != nil || i < 0 || i >= len(req.GetUnits()) {
-			return nil, fmt.Errorf("%w: unknown unit %q", errBadFindings, f.GetUnitId())
+			return nil, label, fmt.Errorf("%w: unknown unit %q", errBadFindings, f.GetUnitId())
 		}
 		s := span{int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence()}
 		if s.start < 0 || s.start >= s.end || s.end > utf8.RuneCountInString(req.GetUnits()[i].GetText()) {
-			return nil, fmt.Errorf("%w: a finding is out of range for its unit", errBadFindings)
+			return nil, label, fmt.Errorf("%w: a finding is out of range for its unit", errBadFindings)
 		}
 		out[i] = append(out[i], s)
 	}
 	for i, spans := range out {
 		out[i] = mergeSpans(dropInsideMarkers(req.GetUnits()[i].GetText(), spans))
 	}
-	return out, nil
+	return out, label, nil
 }
 
 // dropInsideMarkers removes findings that lie inside a marker: a detector

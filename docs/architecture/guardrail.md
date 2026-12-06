@@ -186,8 +186,11 @@ created on first use. The state directory
   only to drop expired or superseded rows;
 - `findings.jsonl`, a bounded spool of `GuardrailHookRecord` rows (protojson,
   `proto/containarium/v1/guardrail_hook.proto`): event, tool, source,
-  outcome, type and a short excerpt of the already-redacted text. A full
-  spool drops rows and never blocks the agent;
+  outcome, type, a short excerpt of the already-redacted text, and the
+  `engine_id` and `engine_version` the answering engine named itself with
+  (#3951). A row from a scan no engine answered (none configured,
+  unreachable, timed out) carries neither: a missing label is never filled in.
+  A full spool drops rows and never blocks the agent;
 - `stamps/<pid>`, touched on every invocation and named after the agent
   process, so an operator can tell whether hooks are firing.
 

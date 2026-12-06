@@ -95,7 +95,7 @@ func TestInboundDecision(t *testing.T) {
 // of a text-bearing type fails here. EngineID is the one allowed string:
 // the engine's own identifier, never response content.
 func TestInboundDecision_NoTextBearingField(t *testing.T) {
-	allowedStrings := map[string]bool{"EngineID": true}
+	allowedStrings := map[string]bool{"EngineID": true, "EngineVersion": true}
 	typ := reflect.TypeOf(InboundDecision{})
 	for i := 0; i < typ.NumField(); i++ {
 		f := typ.Field(i)
