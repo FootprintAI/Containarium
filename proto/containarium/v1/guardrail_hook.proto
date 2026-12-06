@@ -65,22 +65,51 @@ enum GuardrailHookOutcome {
   // Binary or base64 content was not scanned. `count` says how many leaves.
   GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY = 8;
   // A tool result could not be scanned (no engine configured, or the engine
-  // failed, timed out or reported a gap), and it was replaced before the
-  // model saw it: no string text was kept, only its shape (booleans, nulls,
-  // empty strings, array structure), or the whole result became the notice.
-  // `detail` says why it was not scanned.
+  // failed, timed out or reported a gap), and what reached the model in its
+  // place was the handler's replacement: no text of the result was
+  // delivered unscanned. Written by PostToolBatch only, which sees what is
+  // about to be sent, and only when that carries the notice issued for
+  // this tool call and nothing in the batch stopped the turn: PostToolUse
+  // requests the replacement and PostToolBatch confirms it
+  // (NOT_SCANNED_PENDING). `detail` says why the result was not scanned.
   GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD = 9;
   // Text could not be scanned and was not changed: it reaches, or already
-  // reached, the model as it was. Recorded by the events that cannot change
-  // what the model sees (PostToolBatch, InstructionsLoaded), and by
-  // PostToolUse for a result that held nothing to replace (for example only
-  // the notice text itself). `detail` says why it was not scanned.
+  // reached, the model as it was. Recorded by InstructionsLoaded, which
+  // cannot change or stop what the model sees. `detail` says why it was not
+  // scanned. Tool results are never recorded with this outcome: one that
+  // could not be scanned is withheld or the turn is stopped
+  // (NOT_SCANNED_TURN_STOPPED).
   GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED = 10;
-  // A tool result could not be scanned and its strings were replaced by a
-  // notice, but numbers, object keys or type tokens were kept to preserve
-  // its shape, so they reached the model unscanned. `detail` says why it
-  // was not scanned and counts what was kept.
+  // A tool result could not be scanned and the handler's replacement was
+  // confirmed at the batch (as for NOT_SCANNED_WITHHELD), but what was sent
+  // in its place held more than the notice: numbers and type tokens the
+  // replacement kept to preserve the result's shape, and the agent's own
+  // framing around it. PostToolBatch could not scan what was sent as a
+  // whole, and scanned that text on its own and found nothing; had it not
+  // been able to, the turn would have been stopped. Written by PostToolBatch
+  // only. `detail` says why the result was not scanned.
   GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD = 11;
+  // PostToolUse could not scan a tool result. This is a statement of what
+  // the handler asked for, never of what the model received: `detail` says
+  // why the result was not scanned and whether a replacement was requested
+  // (and what it kept), or why none was. A replacement is a
+  // request, so the PostToolBatch record for the same `tool_use_id`
+  // (NOT_SCANNED_WITHHELD, NOT_SCANNED_PARTLY_WITHHELD or
+  // NOT_SCANNED_TURN_STOPPED) is the outcome. A record with no later record
+  // for the call is ambiguous: the batch hook may not have run, or found
+  // nothing to scan.
+  GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING = 12;
+  // PostToolBatch found a tool result about to reach the model that the
+  // engine could not scan and that was not the handler's replacement (none
+  // was requested, what was about to be sent did not carry the call's
+  // notice, or PostToolUse did not run), or one it could not confirm: the engine found
+  // a value at the batch in what was about to be sent, could not scan text
+  // sent with the notice, or the turn was stopped for another call of the
+  // same batch. An engine failure at the batch alone can stop the turn. The
+  // turn was stopped before the result was sent, and the session refuses
+  // prompts and tool calls until it is cleared, because the agent still
+  // holds the result. `detail` says why.
+  GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED = 13;
 }
 
 // GuardrailHookRecord is one line of the local findings spool.
@@ -96,8 +125,7 @@ message GuardrailHookRecord {
   GuardrailHookSource source = 6;
   GuardrailHookOutcome outcome = 7;
   // Set for a finding; UNSPECIFIED for a coverage record (PARTIALLY_SCANNED,
-  // SKIPPED_BINARY, NOT_SCANNED_WITHHELD, NOT_SCANNED_DELIVERED,
-  // NOT_SCANNED_PARTLY_WITHHELD).
+  // SKIPPED_BINARY and every NOT_SCANNED_* outcome).
   GuardrailKind kind = 8;
   // The engine's type name for a finding (GuardrailFinding.type).
   string type = 9;
@@ -115,4 +143,9 @@ message GuardrailHookRecord {
   // never given a stand-in label.
   string engine_id = 13;
   string engine_version = 14;
+  // The agent's identifier for the tool call a tool-result record is about,
+  // as the hook input carried it. The PostToolUse and PostToolBatch records
+  // of one call share it. Empty for prompt and instruction events, and when
+  // the agent sent none.
+  string tool_use_id = 15;
 }

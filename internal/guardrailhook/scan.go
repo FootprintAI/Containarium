@@ -2,6 +2,9 @@ package guardrailhook
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,10 +58,13 @@ type scanned struct {
 	// notScanned says why the text was not scanned at all; "" for a full
 	// scan.
 	notScanned string
-	// withheld says what withholding did with unscanned text. With
-	// notScanned set and withheld withheldNone, the text went to the model
-	// as it was.
-	withheld      withheldOutcome
+	// asked says what PostToolUse asked the agent to do about a result it
+	// could not scan: the replacement it requested and what that kept, or
+	// why it requested none. Empty on every other path.
+	asked string
+	// hitDetail is the note every finding row of this scan carries, "" for
+	// none. A finding left in place has its own note instead.
+	hitDetail     string
 	skippedBinary int64
 	// engine is what the engine that answered this scan named itself, zero
 	// when none did: the scan was skipped, or failed before an answer (#3951).
@@ -68,20 +74,44 @@ type scanned struct {
 
 // scanMode says what a scan may do. There is no weaker fallback pass in any
 // mode (#3952): text is scanned by the engine, or it is not scanned and
-// that is said, and refused or withheld wherever the handler still can.
+// that is said, and refused, withheld or stopped wherever the handler still
+// can.
 type scanMode struct {
 	// strict fails when the engine does: right when the handler can still
 	// stop the text (a prompt).
 	strict bool
 	// rewrite writes markers into the units and remembers them. When the
-	// engine cannot scan, the value is withheld instead (withholdValue), so
-	// unscanned text does not reach the model.
+	// engine cannot scan, a replacement that withholds the value is
+	// requested instead for tools in the allowlist (withholdValue). It is a
+	// request: PostToolBatch decides what happens to the result.
 	rewrite bool
+	// anySize sends the text to the engine whatever its size. Set by the
+	// events that can still withhold or stop it; a record-only scan
+	// (InstructionsLoaded) leaves it off.
+	anySize bool
+	// notice is the withheld notice of the tool call being rewritten
+	// (withheldNotice); "" when the call has no id to derive one from.
+	notice string
 }
 
-// withheldNotice replaces text that could not be scanned in a result the
-// handler can still rewrite.
-const withheldNotice = "[guardrail: this text was not scanned, so it was withheld]"
+// withheldNoticeText opens the notice that replaces text that could not be
+// scanned. The full notice ends with a reference (withheldNotice).
+const withheldNoticeText = "[guardrail: this text was not scanned, so it was withheld; ref "
+
+// withheldNotice is the notice for one tool call: the fixed text and a
+// reference derived from the state key, the session and the call's id.
+//
+// The notice carries a reference the hook can verify. A result that
+// reaches PostToolBatch carrying this call's notice is taken as the
+// replacement; one that does not is not. "" when the call has no id.
+func (c *call) withheldNotice(toolUseID string) string {
+	if toolUseID == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, c.state.key)
+	mac.Write([]byte("withheld-notice\x00" + c.in.SessionID + "\x00" + toolUseID))
+	return withheldNoticeText + hex.EncodeToString(mac.Sum(nil)[:6]) + "]"
+}
 
 // ready reports whether the engine answers and covers the kinds, waiting up
 // to EngineWait for it. guardrail.ErrNotConfigured when there is no engine.
@@ -126,9 +156,9 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 			return nil, guardrail.ErrNotConfigured
 		}
 		res.notScanned = guardrail.ErrNotConfigured.Error()
-	case total > c.h.cfg.FullScanMaxBytes && !mode.strict && !mode.rewrite:
+	case total > c.h.cfg.FullScanMaxBytes && !mode.strict && !mode.rewrite && !mode.anySize:
 		// Only a scan that can change nothing is skipped for its size: one
-		// that can still refuse or withhold the text asks the engine.
+		// that can still refuse, withhold or stop the text asks the engine.
 		res.notScanned = fmt.Sprintf("%d bytes is over the %d byte full-scan limit", total, c.h.cfg.FullScanMaxBytes)
 	case ctx.Err() != nil && !mode.strict:
 		// The caller's budget (PostToolBatch) is spent: do not start a scan
@@ -147,7 +177,8 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 	}
 	if res.notScanned != "" {
 		// Nothing was found because nothing looked: no marks, one record.
-		// A caller that can rewrite withholds the whole value (scanValue).
+		// A caller that can rewrite asks for the value to be withheld
+		// (scanValue).
 		return res, nil
 	}
 	for i, u := range units {
@@ -200,61 +231,77 @@ func engineFailureCause(err error) string {
 	return prefix + "engine error"
 }
 
-// withheldOutcome says what withholding did to a result.
-type withheldOutcome int
-
-const (
-	// withheldNone: nothing in the result could be replaced; it is
-	// delivered as it was.
-	withheldNone withheldOutcome = iota
-	// withheldAll: the whole result is the notice, or every value in it
-	// was replaced and nothing was kept.
-	withheldAll
-	// withheldPartly: every string was replaced except the kept ones, and
-	// something was kept to preserve the result's shape (numbers, object
-	// keys, type tokens); what was kept was delivered unscanned.
-	withheldPartly
-)
-
-// kept counts what withholding left in a result to preserve its shape.
+// kept counts what a withholding replacement leaves in a result to preserve
+// its shape.
 type kept struct {
 	numbers, keys, tokens int
 }
 
-func (k kept) any() bool { return k.numbers+k.keys+k.tokens > 0 }
-
 func (k kept) String() string {
-	return fmt.Sprintf("kept to preserve the result's shape and delivered unscanned: %d number(s), %d object key(s), %d type token(s)", k.numbers, k.keys, k.tokens)
+	return fmt.Sprintf("it keeps, to preserve the result's shape, %d number(s), %d object key(s) and %d type token(s), which are not scanned", k.numbers, k.keys, k.tokens)
 }
 
-// withholdValue is what a rewritable tool result becomes when it could not
-// be scanned. Every string becomes withheldNotice, keeping the result's JSON
-// shape: object keys, booleans and nulls stay, numbers stay, and so does a
-// type token (structuralToken). Numbers, non-empty object keys and type
-// tokens are counted, because they are delivered unscanned. A string that
-// holds an embedded JSON document is replaced as one string. When nothing
-// would be replaced but something would be kept, the whole result becomes
-// withheldNotice as one JSON string. A result with nothing in it to replace
-// or keep is returned as it was (withheldNone).
-func withholdValue(raw []byte) ([]byte, withheldOutcome, kept, error) {
+// withholdAllowlist lists the built-in tools whose result shape the handler
+// has been tested with, with every string replaced (type tokens kept). A
+// tool that is not listed gets no replacement: PostToolBatch stops its
+// result instead.
+var withholdAllowlist = map[string]bool{
+	"Read": true, "Grep": true, "Glob": true, "Bash": true, "Edit": true, "Write": true,
+	"WebSearch": true, "ListAgents": true, "Skill": true,
+}
+
+// mcpToolPrefix opens the name of a tool served over MCP, whose result is
+// content blocks.
+const mcpToolPrefix = "mcp__"
+
+// mediaBlockTypes are the "type" values of a content block or a file
+// result that is not replaced: an image, a document, audio.
+var mediaBlockTypes = map[string]bool{"image": true, "document": true, "audio": true, "pdf": true}
+
+// mediaFieldNames are object fields whose value is not replaced.
+var mediaFieldNames = map[string]bool{"base64": true, "blob": true}
+
+// Why no replacement is requested for a result that could not be scanned.
+const (
+	noReplaceNoID    = "the hook input carried no tool_use_id, so a replacement could not be told apart from the result"
+	noReplaceTool    = "this tool is not in the allowlist of tools a replacement is requested for"
+	noReplaceMedia   = "the result holds an image, a document or other media, which is not replaced"
+	noReplaceNothing = "the result holds no text to replace"
+)
+
+// withholdValue is the replacement requested for a tool result that could
+// not be scanned: every string becomes notice, keeping the result's JSON
+// shape. Object keys, booleans and nulls stay, numbers stay, and so does a
+// type token (structuralToken); those are counted, because they are not
+// scanned. A string that holds an embedded JSON document is replaced as one
+// string.
+//
+// It returns no replacement, and says why, when the result is not one it
+// replaces: the call has no id (no notice), the tool is not in
+// withholdAllowlist, the result holds media, or there is no string in it
+// to replace. A result is never turned into a
+// value of another JSON type: an object stays an object.
+func withholdValue(tool string, raw []byte, notice string) (out []byte, k kept, why string, err error) {
+	if notice == "" {
+		return nil, kept{}, noReplaceNoID, nil
+	}
+	if !withholdAllowlist[tool] && !strings.HasPrefix(tool, mcpToolPrefix) {
+		return nil, kept{}, noReplaceTool, nil
+	}
 	tree, err := decodeTree(raw)
 	if err != nil {
-		return nil, withheldNone, kept{}, err
+		return nil, kept{}, "", err
 	}
-	var w withholding
+	w := withholding{notice: notice}
 	tree = w.walk(tree, "")
 	switch {
-	case w.replaced && w.kept.any():
-		out, err := marshalJSON(tree)
-		return out, withheldPartly, w.kept, err
-	case w.replaced:
-		out, err := marshalJSON(tree)
-		return out, withheldAll, kept{}, err
-	case w.kept.any():
-		out, err := marshalJSON(withheldNotice)
-		return out, withheldAll, kept{}, err
+	case w.media:
+		return nil, kept{}, noReplaceMedia, nil
+	case !w.replaced:
+		return nil, kept{}, noReplaceNothing, nil
 	}
-	return nil, withheldNone, kept{}, nil
+	out, err = marshalJSON(tree)
+	return out, w.kept, "", err
 }
 
 // structuralFieldNames are the object fields whose value may be kept as a
@@ -308,25 +355,35 @@ func lowerWord(s string) bool {
 }
 
 type withholding struct {
+	notice   string
 	replaced bool
-	kept     kept
+	// media is set when the result holds a value that is not replaced.
+	media bool
+	kept  kept
 }
 
 func (w *withholding) walk(v any, key string) any {
 	switch t := v.(type) {
 	case string:
 		switch {
-		case t == "" || t == withheldNotice:
+		case t == "":
+			return t
+		case mediaFieldNames[key] || isBinary(t):
+			w.media = true
 			return t
 		case structuralToken(key, t):
 			w.kept.tokens++
 			return t
 		}
 		w.replaced = true
-		return withheldNotice
+		return w.notice
 	case json.Number:
 		w.kept.numbers++
 	case map[string]any:
+		if typ, _ := t["type"].(string); mediaBlockTypes[typ] {
+			w.media = true
+			return v
+		}
 		for k, e := range t {
 			if k != "" {
 				w.kept.keys++
@@ -538,7 +595,9 @@ func excerpt(redacted string, at int, token string) string {
 
 // scanValue walks one JSON value from tool (a result, or a prompt as a JSON
 // string) and scans every unit in it. With mode.rewrite it returns the
-// redacted value when anything changed, nil otherwise.
+// redacted value when anything changed, nil otherwise. When the engine could
+// not scan, the value it returns with mode.rewrite is the withholding
+// replacement, or nil when none is requested (res.asked says which).
 func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scanMode) ([]byte, *scanned, error) {
 	tree, err := decodeTree(raw)
 	if err != nil {
@@ -556,13 +615,14 @@ func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scan
 		if !mode.rewrite {
 			return nil, res, nil
 		}
-		out, outcome, k, err := withholdValue(raw)
+		out, k, why, err := withholdValue(tool, raw, mode.notice)
 		if err != nil {
 			return nil, nil, err
 		}
-		res.withheld = outcome
-		if outcome == withheldPartly {
-			res.notScanned += "; " + k.String()
+		if out == nil {
+			res.asked = "no replacement was requested: " + why
+		} else {
+			res.asked = "a replacement was requested; " + k.String()
 		}
 		return out, res, nil
 	}
@@ -578,29 +638,29 @@ func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scan
 	return out, res, err
 }
 
-// recordScan writes one row per hit, plus the coverage rows.
-func (c *call) recordScan(tool string, source pb.GuardrailHookSource, outcome pb.GuardrailHookOutcome, res *scanned) {
+// recordScan writes one row per hit, plus the coverage rows. notScanned is
+// the outcome of the row written when the engine could not scan; a caller
+// that writes that row itself passes UNSPECIFIED. toolUseID is the call the
+// rows are about, "" for an event that is not about one.
+func (c *call) recordScan(tool, toolUseID string, source pb.GuardrailHookSource, outcome, notScanned pb.GuardrailHookOutcome, res *scanned) {
 	for _, h := range res.hits {
-		r := &pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: outcome, Kind: h.kind, Type: h.typ, Excerpt: h.excerpt,
-			EngineId: res.engine.id, EngineVersion: res.engine.version}
+		r := &pb.GuardrailHookRecord{ToolName: tool, ToolUseId: toolUseID, Source: source, Outcome: outcome, Kind: h.kind, Type: h.typ, Excerpt: h.excerpt,
+			Detail: res.hitDetail, EngineId: res.engine.id, EngineVersion: res.engine.version}
 		if h.left != "" {
 			r.Outcome, r.Detail = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED, h.left
 		}
 		c.record(r)
 	}
-	if res.notScanned != "" {
-		o := pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED
-		switch res.withheld {
-		case withheldAll:
-			o = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD
-		case withheldPartly:
-			o = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD
+	if res.notScanned != "" && notScanned != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED {
+		detail := res.notScanned
+		if res.asked != "" {
+			detail += "; " + res.asked
 		}
-		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: o, Detail: res.notScanned,
+		c.record(&pb.GuardrailHookRecord{ToolName: tool, ToolUseId: toolUseID, Source: source, Outcome: notScanned, Detail: detail,
 			EngineId: res.engine.id, EngineVersion: res.engine.version})
 	}
 	if res.skippedBinary > 0 {
-		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source,
+		c.record(&pb.GuardrailHookRecord{ToolName: tool, ToolUseId: toolUseID, Source: source,
 			Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY, Count: res.skippedBinary,
 			EngineId: res.engine.id, EngineVersion: res.engine.version})
 	}

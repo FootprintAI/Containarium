@@ -74,7 +74,7 @@ func runHook(t *testing.T, stdin string, args ...string) (stdout, stderr string,
 
 const hookSynthKey = "AKIAIOSFODNN7EXAMPLE" // the provider's documented example id
 
-const hookBashResult = `{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cat .env"},` +
+const hookBashResult = `{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"toolu_01","tool_input":{"command":"cat .env"},` +
 	`"tool_response":{"stdout":"AWS=` + hookSynthKey + `","stderr":"","interrupted":false,"isImage":false}}`
 
 type hookStdout struct {
@@ -112,7 +112,8 @@ func TestGuardrailHook_RedactsThroughAnEngineOnALocalSocket(t *testing.T) {
 		}
 	}
 	// No --engine is "guardrails not configured" (#3952): nothing is
-	// scanned in-process, and the result is withheld, never passed on.
+	// scanned in-process, and a replacement that withholds the result is
+	// requested.
 	stdout, stderr, code := runHook(t, hookBashResult, "PostToolUse")
 	if code != 0 {
 		t.Fatalf("no --engine: exit %d: %s", code, stderr)
