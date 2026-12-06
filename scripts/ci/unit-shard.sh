@@ -32,8 +32,16 @@ shard_of() {
   esac
 }
 
+# node_modules is excluded on purpose. `npm ci` in web-ui/ unpacks an npm
+# dependency that ships Go files, so `go list ./...` grows a package the
+# moment the Web UI guard installs its dependencies. That guard runs alongside
+# this script in the required job, so the list differed from one call to the
+# next and the self-test failed depending on timing; in the other shards'
+# jobs, where npm never runs, the package does not exist at all. It is a
+# third-party package under an install directory, not part of this module's
+# code.
 all_packages() {
-  go list ./... | grep -v '/test/integration'
+  go list ./... | grep -v '/test/integration' | grep -v '/node_modules/'
 }
 
 packages_of() {
