@@ -40,32 +40,29 @@ jobs:
         id: diff
         uses: ./.github/actions/release-only-diff
 
-  # The required check "Unit + default e2e" is the LAST job of this group
-  # (unit-and-default-e2e, below). Its work used to be one job that ran the
+  # The required check "Unit + default e2e" used to be one job that ran the
   # Windows guard, the Web UI guard and the whole module's unit tests one
   # after another, ~7.5 minutes. The same commands now run on two runners
-  # side by side, and the required job only reads their result.
+  # side by side:
   #
-  # Two runners, not more. The hosted-runner pool this repo shares is at its
-  # concurrency ceiling during push bursts (2026-12-04..06: jobs created
-  # while 20+ were running waited a median of 55s, up to 8.5 min), and a job
-  # that waits for a runner gives back what running in parallel saved. A
-  # three-way split was measured at 3.9 min against 5 for this one; it is
-  # not worth a third runner on every push and every merge-queue entry.
-  unit-tests:
-    name: Unit tests (${{ matrix.shard }})
+  #   unit-rest              every package except internal/server
+  #   unit-and-default-e2e   internal/server and the two build guards; this
+  #                          is the required job, and its last step requires
+  #                          unit-rest to have succeeded
+  #
+  # Two runners, not more, and no separate job that only reads results. The
+  # hosted-runner pool this repo shares is at its concurrency ceiling during
+  # push bursts (2026-12-04..06: jobs created while 20+ were running waited a
+  # median of 55s, up to 8.5 min). Every extra job is one more wait for a
+  # runner, and a results-only job waited 3 minutes for one in a measured
+  # burst, after the tests had already finished.
+  unit-rest:
+    name: Unit tests (rest)
     needs: changes
     # !cancelled(): a failed detector leaves the output empty and this job
     # RUNS.
     if: ${{ !cancelled() && needs.changes.outputs.release-only != 'true' }}
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # Must equal SHARDS in scripts/ci/unit-shard.sh. That script assigns
-        # every package to exactly one shard; a shard it names that is not
-        # listed here would be packages nobody tests.
-        shard: [server, rest]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -83,53 +80,10 @@ jobs:
           # already over its 10 GB allowance.
           cache-name: unit-race
 
-      # The two build guards the gate has always carried. They run on the
-      # `server` shard, which has the shorter test step of the two.
-      - name: Windows client cross-compile guard
-        if: matrix.shard == 'server'
-        # The release builds a client-only Windows binary (cmd/containarium for
-        # GOOS=windows). It must not pull in the daemon, which imports the
-        # Linux-only eBPF loader (internal/netbpf). This catches a new cmd file
-        # importing internal/server without a //go:build !windows guard at PR
-        # time instead of at release time (see #884 / v0.47.0).
-        #
-        # #1773: cmd/containarium/main.go now carries
-        # //go:build containarium_client (the tagged client entrypoint;
-        # cmd/containariumd/main.go is today's untagged superset binary), so
-        # the client build requires the tag or the compiler correctly refuses
-        # with "build constraints exclude all Go files".
-        run: GOOS=windows GOARCH=amd64 go build -tags containarium_client -o /dev/null ./cmd/containarium/
-
-      - name: Set up Node
-        if: matrix.shard == 'server'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '22'
-
-      - name: Web UI build guard
-        if: matrix.shard == 'server'
-        # `make build-release` runs a full `next build` (with TypeScript
-        # type-checking) that no PR-time job exercised — the same "only
-        # caught at release time" gap as the Windows guard above, just for
-        # the web UI. A prop destructure typo (#886) and two wrong-argument
-        # client calls broke v0.48.0's release build (webui compiled fine in
-        # `next dev`/lint, only `next build`'s full type-check caught it).
-        # Same fix shape as #884/#885: run the real release build at PR time.
-        #
-        # #2224: `npm run test` (Vitest) runs alongside the build so the
-        # zod schema / swagger-contract tests and component tests gate PRs
-        # too, not just the type-check `next build` happens to do.
-        working-directory: web-ui
-        run: |
-          npm ci
-          npm run typecheck
-          npm run test
-          npm run build
-
       - name: Every package is in exactly one shard
         run: scripts/ci/unit-shard.sh --self-test
 
-      - name: Run unit tests (this shard of the full tree, minus infra integration)
+      - name: Run unit tests (every package but internal/server, minus infra integration)
         # Runs the WHOLE module's unit tests, not just sentinel+app, so a
         # regression anywhere — e.g. internal/server's TestDiagnose (#1024),
         # which slipped onto main precisely because this job only tested
@@ -146,13 +100,11 @@ jobs:
         # Removing the list is the point of those changes. While it was here,
         # the three tunnel tests never ran in CI at all — and running them
         # under -race is what surfaced a genuine data race in the seam itself.
-        env:
-          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           # Resolved first, so a failing shard script stops the step instead
           # of handing `go test` an empty package list.
-          packages="$(scripts/ci/unit-shard.sh "$SHARD")"
+          packages="$(scripts/ci/unit-shard.sh rest)"
           # One import path per line, split on purpose.
           # shellcheck disable=SC2086
           go test -race -timeout 8m $packages
@@ -161,32 +113,154 @@ jobs:
     # The required status check. Its name must not change: branch protection
     # and the merge-queue ruleset both list "Unit + default e2e".
     name: Unit + default e2e
-    needs: [changes, unit-tests]
-    # always(): this job reports on every run. It never skips, so "a skipped
-    # required check passes" cannot apply to it; when the jobs it reads were
-    # skipped, failed or cancelled it says so itself.
-    if: ${{ always() }}
+    # NOT `needs: unit-rest`: the two run side by side, and the last step
+    # here reads unit-rest's result from the API instead.
+    needs: changes
+    # No release-only condition on the job: it runs on every run that is not
+    # cancelled, so "a skipped required check passes" cannot apply to it.
+    # On a release-only diff its work steps skip and the job says why.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # the last step lists this run's jobs
     steps:
-      - name: Require every unit shard (the build guards run inside one)
-        env:
-          RELEASE_ONLY: ${{ needs.changes.outputs.release-only }}
-          UNIT: ${{ needs.unit-tests.result }}
+      - name: Release-only diff on a tested base (nothing to run)
+        if: needs.changes.outputs.release-only == 'true'
+        run: echo "::notice::Release-only diff on a tested base; unit tests and build guards skipped by design."
+
+      - name: Checkout code
+        if: needs.changes.outputs.release-only != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        if: needs.changes.outputs.release-only != 'true'
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version: '1.26.11'
+          cache-name: unit-race
+
+      - name: Set up Node
+        if: needs.changes.outputs.release-only != 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+
+      - name: Web UI build guard (started; result is checked below)
+        id: webui
+        if: needs.changes.outputs.release-only != 'true'
+        # `make build-release` runs a full `next build` (with TypeScript
+        # type-checking) that no PR-time job exercised — the same "only
+        # caught at release time" gap as the Windows guard above, just for
+        # the web UI. A prop destructure typo (#886) and two wrong-argument
+        # client calls broke v0.48.0's release build (webui compiled fine in
+        # `next dev`/lint, only `next build`'s full type-check caught it).
+        # Same fix shape as #884/#885: run the real release build at PR time.
+        #
+        # #2224: `npm run test` (Vitest) runs alongside the build so the
+        # zod schema / swagger-contract tests and component tests gate PRs
+        # too, not just the type-check `next build` happens to do.
+        #
+        # Started here and left running while the Go steps below run: the
+        # internal/server tests are one package and leave cores idle, and
+        # this guard was 66s of the job on its own. "Web UI build guard
+        # result" waits for it, prints its output and fails if it failed.
+        working-directory: web-ui
         run: |
           set -euo pipefail
-          echo "release-only=${RELEASE_ONLY:-<empty>} unit-tests=${UNIT}"
-          if [ "$UNIT" = success ]; then
-            echo "Every unit shard passed, build guards included."
-            exit 0
+          rm -f "$RUNNER_TEMP/webui.rc"
+          # The inner shell expands RUNNER_TEMP and $?, not this one.
+          # shellcheck disable=SC2016
+          nohup bash -c '
+            (
+              set -e
+              npm ci
+              npm run typecheck
+              npm run test
+              npm run build
+            ) >"$RUNNER_TEMP/webui.log" 2>&1
+            echo $? >"$RUNNER_TEMP/webui.rc"
+          ' >/dev/null 2>&1 &
+
+      - name: Windows client cross-compile guard
+        if: needs.changes.outputs.release-only != 'true'
+        # The release builds a client-only Windows binary (cmd/containarium for
+        # GOOS=windows). It must not pull in the daemon, which imports the
+        # Linux-only eBPF loader (internal/netbpf). This catches a new cmd file
+        # importing internal/server without a //go:build !windows guard at PR
+        # time instead of at release time (see #884 / v0.47.0).
+        #
+        # #1773: cmd/containarium/main.go now carries
+        # //go:build containarium_client (the tagged client entrypoint;
+        # cmd/containariumd/main.go is today's untagged superset binary), so
+        # the client build requires the tag or the compiler correctly refuses
+        # with "build constraints exclude all Go files".
+        run: GOOS=windows GOARCH=amd64 go build -tags containarium_client -o /dev/null ./cmd/containarium/
+
+      - name: Every package is in exactly one shard
+        if: needs.changes.outputs.release-only != 'true'
+        run: scripts/ci/unit-shard.sh --self-test
+
+      - name: Run unit tests (internal/server)
+        if: needs.changes.outputs.release-only != 'true'
+        run: |
+          set -euo pipefail
+          packages="$(scripts/ci/unit-shard.sh server)"
+          # shellcheck disable=SC2086
+          go test -race -timeout 8m $packages
+
+      - name: Web UI build guard result
+        # Also after a failed test step, so one run reports both.
+        if: ${{ !cancelled() && steps.webui.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 300); do
+            if [ -e "$RUNNER_TEMP/webui.rc" ]; then break; fi
+            sleep 2
+          done
+          echo "::group::Web UI build guard output"
+          cat "$RUNNER_TEMP/webui.log" || true
+          echo "::endgroup::"
+          if [ ! -e "$RUNNER_TEMP/webui.rc" ]; then
+            echo "::error::the Web UI build guard did not finish within 10 minutes"
+            exit 1
           fi
-          # The release-only fast path (.github/actions/release-only-diff) is
-          # the one case in which the shards may not have run: the detector
-          # said so explicitly and they were skipped, not failed or cancelled.
-          if [ "$RELEASE_ONLY" = true ] && [ "$UNIT" = skipped ]; then
-            echo "Release-only diff on a tested base; unit shards skipped by design."
-            exit 0
+          rc="$(cat "$RUNNER_TEMP/webui.rc")"
+          if [ "$rc" != 0 ]; then
+            echo "::error::the Web UI build guard failed (exit ${rc}); see the output above"
+            exit 1
           fi
-          echo "::error::unit-tests=${UNIT} (release-only=${RELEASE_ONLY:-<empty>}); the gate needs every shard to succeed."
+          echo "Web UI build guard passed."
+
+      - name: Require the other unit shard (Unit tests (rest))
+        # The gate is both shards. This job is the required one, so it does
+        # not finish green until unit-rest has. Fails closed: a job that is
+        # missing, failed, cancelled, skipped, or still not finished at the
+        # deadline fails this step.
+        if: needs.changes.outputs.release-only != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT: Unit tests (rest)
+        run: |
+          set -uo pipefail
+          url="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100"
+          state=""
+          # 15 minutes: unit-rest takes about 4, and may first wait for a runner.
+          for _ in $(seq 1 90); do
+            state="$(gh api --paginate "$url" --jq ".jobs[] | select(.name == \"${WANT}\") | \"\(.status) \(.conclusion)\"" 2>/dev/null)" || state=""
+            case "$state" in
+              "completed success")
+                echo "${WANT}: success. Both unit shards and both build guards passed."
+                exit 0
+                ;;
+              "completed "*)
+                echo "::error::${WANT} finished as: ${state#completed }. The gate needs it to succeed."
+                exit 1
+                ;;
+            esac
+            sleep 10
+          done
+          echo "::error::${WANT} had not finished after 15 minutes (last seen: '${state:-not listed}')."
           exit 1
 
   real-caddy-e2e:
