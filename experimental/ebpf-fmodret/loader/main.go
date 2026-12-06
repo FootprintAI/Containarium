@@ -56,6 +56,7 @@ func main() {
 	mode := flag.String("mode", "log", "log (record, allow) or deny (-EPERM)")
 	var deny multi
 	flag.Var(&deny, "deny", "path to deny (repeatable; keyed by device+inode)")
+	quiet := flag.Bool("quiet", false, "count decisions instead of printing each (for benchmarking)")
 	flag.Parse()
 	if *cg == "" || len(deny) == 0 {
 		log.Fatal("need --cgroup and at least one --deny")
@@ -123,18 +124,24 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() { <-sig; rd.Close() }()
+	var decisions int
 	for {
 		rec, err := rd.Read()
 		if err != nil {
-			return // closed
+			break // closed
 		}
 		if len(rec.RawSample) < int(unsafe.Sizeof(decision{})) {
+			continue
+		}
+		decisions++
+		if *quiet {
 			continue
 		}
 		d := *(*decision)(unsafe.Pointer(&rec.RawSample[0]))
 		hook := map[uint32]string{1: "open", 2: "exec"}[d.Hook]
 		fmt.Printf("DECISION hook=%s denied=%t pid=%d comm=%s ino=%d\n", hook, d.Denied == 1, d.Pid, strings.TrimRight(string(d.Comm[:]), "\x00"), d.Ino)
 	}
+	fmt.Printf("decisions=%d\n", decisions)
 }
 
 type multi []string
