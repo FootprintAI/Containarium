@@ -529,8 +529,9 @@ const (
 	// tenant: tenants legitimately call its auth-gated API, and it must reach
 	// every box to actuate them. The network-policy enforcer excludes it from
 	// tenant tagging so it's reachable as an external destination and its own
-	// egress is unenforced (#780). Distinct from the co-tenant core services
-	// above, which stay tenant-isolated.
+	// egress is unenforced (#780). Distinct from the core services above, which
+	// the enforcer tags with a reserved platform tenant id (#2082) so that boxes
+	// reach only the ports the core guard table opens to them.
 	RoleControlPlane Role = "core-controlplane"
 )
 
@@ -627,6 +628,11 @@ type ContainerInfo struct {
 	// unknown. The two-phase reaper measures the stopped→delete window from
 	// here (#525).
 	StoppedAt time.Time
+
+	// StopReason mirrors user.containarium.stop_reason (#3977): the stored
+	// StopReason enum name, empty when none is stored. internal/boxlifecycle
+	// maps it to the typed enum.
+	StopReason string
 
 	// DeleteAfterStoppedSeconds mirrors
 	// user.containarium.delete_after_stopped_seconds — the per-box
@@ -726,6 +732,13 @@ const TTLExpiresAtKey = "user.containarium.ttl_expires_at"
 // stopped→delete timer runs against (#525). Waking the box (start) clears
 // it, which resets that timer.
 const StoppedAtKey = "user.containarium.stopped_at"
+
+// StopReasonKey is the Incus config key storing why the box last stopped
+// (#3977): the StopReason enum name, written by StopContainer next to
+// StoppedAtKey and cleared by StartContainer with it. Absent on a stopped box
+// means the daemon did not see the stop (a guest shutdown, `incus stop`, a host
+// restart, or a box stopped before the key existed), reported as UNKNOWN.
+const StopReasonKey = "user.containarium.stop_reason"
 
 // DeleteAfterStoppedSecondsKey is the Incus config key storing the
 // per-container stopped→delete window in seconds (#525). When set (> 0) and
@@ -1405,6 +1418,7 @@ func containerInfoFromInstance(inst *api.Instance) ContainerInfo {
 			LastStartedAt:             parseLastStartedAt(inst.Config),
 			TTLExpiresAt:              parseTTLExpiresAt(inst.Config),
 			StoppedAt:                 parseStoppedAt(inst.Config),
+			StopReason:                inst.Config[StopReasonKey],
 			DeleteAfterStoppedSeconds: parseDeleteAfterStoppedSeconds(inst.Config),
 			DeletePolicy:              inst.Config[DeletePolicyKey],
 			ToolAccess:                inst.Config[ToolAccessKey],
@@ -1486,6 +1500,8 @@ func (c *Client) GetContainer(name string) (*ContainerInfo, error) {
 		IdleThresholdMinutes: parseIdleThresholdMinutes(inst.Config),
 		LastStartedAt:        parseLastStartedAt(inst.Config),
 		TTLExpiresAt:         parseTTLExpiresAt(inst.Config),
+		StoppedAt:            parseStoppedAt(inst.Config),
+		StopReason:           inst.Config[StopReasonKey],
 		DeletePolicy:         inst.Config[DeletePolicyKey],
 		ToolAccess:           inst.Config[ToolAccessKey],
 		PostStartPending:     postStartPendingFromConfig(inst.Config),
@@ -3180,6 +3196,67 @@ func (c *Client) ExecWithExitCode(containerName string, command []string) (stdou
 		err = errors.Join(err, capErr)
 	}
 	return stdoutBuf.String(), stderrBuf.String(), exitCode, err
+}
+
+// execDataWait bounds the wait for an exec's streams to drain after the
+// command has exited.
+const execDataWait = 10 * time.Second
+
+// ExecWithStdin is ExecWithExitCode for a command that reads stdin: the
+// bytes are sent to the command's standard input, which is then closed. Use
+// it for data that must not appear in a process listing (#3969). Nothing
+// here logs stdin. A retried attempt is sent all of stdin again.
+//
+// It returns only after stdout and stderr are fully received; if they are
+// not within execDataWait of the command's exit, that is an error, so a
+// caller never acts on part of an answer.
+func (c *Client) ExecWithStdin(containerName string, command []string, stdin []byte) (stdout, stderr string, exitCode int, err error) {
+	stdoutBuf := limitio.NewBuffer(limitio.MaxExecOutputBytes)
+	stderrBuf := limitio.NewBuffer(limitio.MaxExecOutputBytes)
+
+	req := api.InstanceExecPost{
+		Command:     command,
+		WaitForWS:   true,
+		Interactive: false,
+	}
+
+	err = execWithRetry("exec "+containerName, func() error {
+		stdoutBuf.Reset()
+		stderrBuf.Reset()
+		exitCode = 0
+		dataDone := make(chan bool)
+		args := &incus.InstanceExecArgs{Stdin: io.NopCloser(bytes.NewReader(stdin)), Stdout: stdoutBuf, Stderr: stderrBuf, DataDone: dataDone}
+
+		op, opErr := c.server.ExecInstance(containerName, req, args)
+		if opErr != nil {
+			return fmt.Errorf("failed to execute command: %w", opErr)
+		}
+		if opErr := waitOp(context.Background(), "exec "+containerName, op, execOpTimeout); opErr != nil {
+			return fmt.Errorf("command execution failed: %w", opErr)
+		}
+		select {
+		case <-dataDone:
+		case <-time.After(execDataWait):
+			return errors.New("command output was not fully received")
+		}
+		if args.DataErr != nil {
+			return fmt.Errorf("command output was not fully received: %w", args.DataErr)
+		}
+		if opMeta := op.Get(); opMeta.Metadata != nil {
+			if returnVal, ok := opMeta.Metadata["return"].(float64); ok {
+				exitCode = int(returnVal)
+			}
+		}
+		return nil
+	})
+	if capErr := execOutputErr(stdoutBuf, stderrBuf); capErr != nil {
+		err = errors.Join(err, capErr)
+	}
+	if err != nil {
+		// No partial answer: a caller must not act on it.
+		return "", "", exitCode, err
+	}
+	return stdoutBuf.String(), stderrBuf.String(), exitCode, nil
 }
 
 // CleanupDisk frees disk space inside a container by removing temp files,

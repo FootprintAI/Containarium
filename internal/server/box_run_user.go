@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/footprintai/containarium/internal/coderun/engine"
+	"github.com/footprintai/containarium/internal/guardraildropin"
 	"github.com/footprintai/containarium/internal/toolaccess"
 	"github.com/footprintai/containarium/pkg/core/box"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -67,9 +68,10 @@ func validHomePath(p string) bool {
 }
 
 // boxRunProvisionScript is run as root. Idempotent: creates the run user if it
-// is absent, locks its password, makes its home private, and takes it out of
-// every group that is root-equivalent. Prints the run user's home on its last
-// line.
+// is absent, locks its password, makes its home private, takes it out of
+// every group that is root-equivalent, and puts it in the guardrail engine's
+// socket group when the box has that group (#3847). Prints the run user's home
+// on its last line.
 func boxRunProvisionScript() string {
 	u := boxRunUnprivilegedUser
 	return `set -e
@@ -85,6 +87,13 @@ h=$(getent passwd "$u" | cut -d: -f6)
 [ -n "$h" ] && [ -d "$h" ] || { echo "run user has no home" >&2; exit 1; }
 chmod 0700 "$h"
 for g in sudo wheel admin docker podman lxd adm; do gpasswd -d "$u" "$g" >/dev/null 2>&1 || true; done
+# A guardrail engine's socket is open to the guardrail group only. A run
+# user made after the group exists joins it here (#3847). Not fatal: the
+# guardrail coverage check reports a run user that cannot open the socket.
+g=` + guardraildropin.EngineGroup + `
+if getent group "$g" >/dev/null 2>&1; then
+  id -nG "$u" | tr ' ' '\n' | grep -qx -- "$g" || usermod -aG "$g" -- "$u" || echo "cannot add $u to group $g" >&2
+fi
 printf '%s\n' "$h"
 `
 }

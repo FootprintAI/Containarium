@@ -43,8 +43,7 @@ const (
 	// the client then kills the hook and blocks.
 	DefaultHookTimeout = 15 * time.Second
 	// DefaultEngineAddr is where a separately packaged engine service
-	// listens in a box: the default address for an operator's unit. The
-	// built-in engine has its own, ReferenceEngineAddr.
+	// listens in a box: the default address for an operator's unit.
 	DefaultEngineAddr = "unix:///run/containarium-engine/engine.sock"
 	// DefaultMinClientVersion is the oldest Claude Code the check accepts.
 	// 2.1.326 is the only version the drop-in's behaviour was tested on; the
@@ -87,11 +86,27 @@ type hookCommand struct {
 	OnFailure string `json:"onFailure"`
 }
 
+// HookArgs is the argument list of one hook entry: the single place that
+// decides what the drop-in asks the pinned binary to run, so the install's
+// smoke test (#3856) runs exactly what Render writes.
+func HookArgs(event, engineAddr string, wrapFailedCommands bool) []string {
+	args := []string{"guardrail", "hook", event}
+	if engineAddr != "" {
+		args = append(args, "--engine", engineAddr)
+	}
+	if wrapFailedCommands && event == "PreToolUse" {
+		args = append(args, "--wrap-failed-commands")
+	}
+	return args
+}
+
 // Render returns the drop-in's bytes. Deterministic, so the coverage check
 // can compare a box's file against it byte for byte. engineAddr is passed
-// to every hook as --engine; empty leaves it out, and the hook then scans
-// with its in-process reference rules.
-func Render(timeout time.Duration, engineAddr string) ([]byte, error) {
+// to every hook as --engine; empty leaves it out, and the hook then has no
+// engine and fails closed (#3952). wrapFailedCommands adds
+// --wrap-failed-commands to the PreToolUse hook's args, and to no other
+// hook's: it is the hook that rewrites the Bash command (#3765, #3851).
+func Render(timeout time.Duration, engineAddr string, wrapFailedCommands bool) ([]byte, error) {
 	if timeout < time.Second {
 		return nil, fmt.Errorf("guardrail hook timeout %s is under one second", timeout)
 	}
@@ -103,10 +118,7 @@ func Render(timeout time.Duration, engineAddr string) ([]byte, error) {
 		Hooks: map[string][]hookGroup{},
 	}
 	for _, ev := range HookEvents {
-		args := []string{"guardrail", "hook", ev}
-		if engineAddr != "" {
-			args = append(args, "--engine", engineAddr)
-		}
+		args := HookArgs(ev, engineAddr, wrapFailedCommands)
 		s.Hooks[ev] = []hookGroup{{Hooks: []hookCommand{{
 			Type:      "command",
 			Command:   HookBinaryPath,

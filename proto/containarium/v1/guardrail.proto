@@ -16,9 +16,11 @@ option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;
 // process that implements GuardrailEngineService — over a set of text units,
 // rewrites what the engine flagged, re-scans the result as the gate, and
 // signs a GuardrailAttestation that a consumer (a training sandbox, a CI
-// job) verifies before it touches the data. The in-tree reference engine is
-// a handful of regular expressions that exist so the flow is runnable and
-// testable end to end; a production engine plugs in behind the same RPC.
+// job) verifies before it touches the data. The engine is always a separate
+// process behind this RPC (#3952): with none configured every caller reports
+// "guardrails not configured" or fails closed. The gateway's no-policy
+// baseline (internal/guardrail/baseline.go) is a fixed policy over that
+// engine, not a rule list (#3955).
 
 // GuardrailKind is the family a finding belongs to. Enum, not a string: a
 // policy is keyed by it and a consumer decides by it.
@@ -52,8 +54,9 @@ enum CodeModelTrafficScanning {
   // The tenant's own key: traffic does not cross the gateway.
   CODE_MODEL_TRAFFIC_SCANNING_UNSCANNED_TENANT_KEY = 3;
   // Gateway credential and no admin policy was ever set: responses get the
-  // built-in baseline scan (#2736). Whether it only logs or also blocks is
-  // set by the baseline mode (#2738; see `guardrail status`).
+  // baseline scan (#2736), through the configured engine (#3955); with no
+  // engine configured nothing is scanned. Whether it only logs or also blocks
+  // is set by the baseline mode (#2738; see `guardrail status`).
   CODE_MODEL_TRAFFIC_SCANNING_BASELINE = 4;
 }
 
@@ -118,6 +121,16 @@ message GuardrailScanRequest {
   // partial scan, so a caller's policy can never assume a kind was covered
   // when it was not.
   repeated GuardrailKind kinds = 2;
+  // The tenant this scan is for (#3764). Opaque to Containarium, which never
+  // parses it. Empty means single-tenant: an engine serving one box or one
+  // data owner (the in-box hook, `guardrail apply`). The model gateway sets
+  // the tenant its token was minted for. It is a claim, not a credential:
+  // an engine shared by several tenants identifies the caller by a mutual
+  // TLS client certificate, refuses a connection without one, refuses a
+  // tenant_id the authenticated caller may not use, and keys any
+  // per-request state (a cache included) by tenant_id
+  // (docs/architecture/guardrail.md, "Shared engines").
+  string tenant_id = 3;
 }
 
 message GuardrailScanResponse {
@@ -138,6 +151,77 @@ message GuardrailScanResponse {
 // boundary, not a product endpoint.
 service GuardrailEngineService {
   rpc Scan(GuardrailScanRequest) returns (GuardrailScanResponse);
+}
+
+// --- Text redaction (#3948) -----------------------------------------------
+// docs/architecture/guardrail.md, "Text redaction". A text-in, text-out
+// primitive for a caller that assembles text itself (an orchestrator building
+// a prompt from third-party text). Containarium implements it once, on top of
+// whichever engine's Scan is configured, so it applies the same detector and
+// the same rules version as the hook.
+
+// GuardrailRedactRequest is one piece of text and the caller's kind policy.
+message GuardrailRedactRequest {
+  // UTF-8. Invalid UTF-8 is INVALID_ARGUMENT.
+  string text = 1;
+  // Kinds whose findings are replaced by a placeholder. Empty means PII and
+  // SECRET, minus any kind listed in block_kinds.
+  repeated GuardrailKind redact_kinds = 2;
+  // Kinds whose findings refuse the whole text: the call fails with
+  // PERMISSION_DENIED, a GuardrailRedactBlocked detail, and no text. A kind
+  // may not be in both lists.
+  repeated GuardrailKind block_kinds = 3;
+}
+
+// GuardrailRedactCount is findings per (kind, type). The kind is the enum a
+// caller decides by; the type is the engine's own free-text name within it
+// (e.g. "PHONE_US"), reported and never branched on.
+message GuardrailRedactCount {
+  GuardrailKind kind = 1;
+  string type = 2;
+  int64 count = 3;
+}
+
+// GuardrailRedactResponse never carries an original value: only the
+// redacted text, counts, and what judged it.
+message GuardrailRedactResponse {
+  // The input with every finding of a redact kind replaced by a one-way
+  // placeholder [TYPE#n]: n is numbered per type within the call, one number
+  // per distinct value, the smallest numbers no [TYPE#n] of that type in the
+  // input already uses. Text shaped like a placeholder is not exempt: every
+  // finding is acted on wherever it lies. Identical to the input, byte for
+  // byte, when nothing was found.
+  string text = 1;
+  // Findings replaced in this call, sorted by kind then type.
+  repeated GuardrailRedactCount redacted = 2;
+  // The engine and its exact configuration, as GuardrailScanResponse reports
+  // them. Never empty: an engine answer without both is an error.
+  string engine_id = 3;
+  string engine_version = 4;
+  // The kinds the engine was asked for: redact plus block kinds, sorted
+  // ascending. A finding the engine reports of any other kind is ignored.
+  repeated GuardrailKind kinds_scanned = 5;
+}
+
+// GuardrailRedactBlocked is the status detail of a refused Redact: the
+// counts of block-kind findings. Never the values, never the text.
+message GuardrailRedactBlocked {
+  repeated GuardrailRedactCount blocked = 1;
+}
+
+// GuardrailRedactService is implemented by Containarium, not by an engine:
+// `containarium guardrail engine serve` serves it beside
+// GuardrailEngineService on the same unix socket, and `containarium
+// guardrail redact` runs the same code in-process against the engine named
+// by --engine; there is no default engine. It fails closed: no engine, an
+// engine error (reported by its code only), an answer that does not name its
+// engine, a coverage gap, a malformed finding, or a finding left after
+// redaction is an error with no text, never the input returned unchanged.
+// This service has no REST mapping and is not served by the daemon. A caller
+// outside the box uses GuardrailHookService.RedactBoxText, which runs the
+// same code inside the box.
+service GuardrailRedactService {
+  rpc Redact(GuardrailRedactRequest) returns (GuardrailRedactResponse);
 }
 
 // GuardrailRule is one line of policy: what to do with findings of a kind,
@@ -302,8 +386,10 @@ enum GuardrailEffectivePolicy {
   // A policy is configured but has no inbound BLOCK rule (it is empty or
   // has outbound rules only): model responses are not scanned.
   GUARDRAIL_EFFECTIVE_POLICY_NONE = 1;
-  // No policy was ever set: responses are scanned against the built-in
-  // baseline rules (private keys, cloud keys), log-only (#2736).
+  // No policy was ever set: responses are scanned through the configured
+  // engine under the fixed baseline policy (SECRET findings), in the stored
+  // baseline mode (#2736, #3955). With no engine configured nothing is
+  // scanned; see baseline_engine_configured.
   GUARDRAIL_EFFECTIVE_POLICY_BASELINE = 2;
   // The admin policy has at least one inbound BLOCK rule: it decides what
   // is scanned and blocked, and the baseline is off.
@@ -319,12 +405,25 @@ message GetGuardrailStatusResponse {
   // The inbound kinds the admin policy blocks, in rule order. Set only
   // when response_policy is ADMIN.
   repeated GuardrailKind inbound_block_kinds = 3;
-  // Stable ids of the baseline rules in force, e.g.
-  // "baseline.pem_private_key". Set only when response_policy is BASELINE.
-  repeated string baseline_rule_ids = 4;
+  // Deprecated (#3955): the baseline carries no rules of its own, so this is
+  // always empty. Kept, not removed, so existing clients keep decoding the
+  // response; use baseline_engine_configured instead.
+  repeated string baseline_rule_ids = 4 [deprecated = true];
   // The stored baseline mode (#2738), always reported. It applies only while
   // response_policy is BASELINE; under NONE or ADMIN it is kept but unused.
   GuardrailBaselineSetting baseline = 5;
+  // The engine that last answered a model-response scan on this daemon, as it
+  // named itself (#3951). Empty, with no engine_seen_at, until an engine has
+  // answered since the gateway started: a missing label is never filled in.
+  // The gateway's own baseline scan is not an engine and is never reported
+  // here. The value can be stale; engine_seen_at says how stale.
+  string engine_id = 6;
+  string engine_version = 7;
+  google.protobuf.Timestamp engine_seen_at = 8;
+  // Whether an engine is configured for the baseline to scan through (#3955).
+  // Meaningful only when response_policy is BASELINE: false means no admin
+  // policy and no engine, so model responses are not scanned.
+  bool baseline_engine_configured = 9;
 }
 
 // GuardrailBaselineMode is what the baseline does with a detection (#2738,
@@ -335,8 +434,10 @@ enum GuardrailBaselineMode {
   // Default. The response streams to the client unchanged and is scanned at
   // its end; a detection is logged and audited, never blocked.
   GUARDRAIL_BASELINE_MODE_LOG = 1;
-  // The response is held, scanned with the baseline rules and blocked on a
-  // match, with the admin policy's hold-and-block semantics (a stream is held
+  // The response is held, scanned by the configured engine under the fixed
+  // baseline policy and blocked on a SECRET finding (with no engine
+  // configured every response is blocked, as under an admin BLOCK rule), with
+  // the admin policy's hold-and-block semantics (a stream is held
   // to its end; over the hold limit, or a compressed body, is blocked).
   GUARDRAIL_BASELINE_MODE_BLOCK = 2;
 }
@@ -372,7 +473,7 @@ service GuardrailPolicyService {
     };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Get the effective response guardrail policy";
-      description: "Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; built-in rules, log-only) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.";
+      description: "Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; the configured engine scans for secrets under the stored baseline mode, or nothing is scanned when no engine is configured) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.";
       tags: "Guardrail";
     };
   }
@@ -436,8 +537,22 @@ enum GuardrailHookCoverage {
   // The drop-in or hook binary differs from what the daemon installed, or
   // another managed settings file sets disableAllHooks.
   GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED = 7;
-  // The check has not run yet, the box is not running, or the check failed.
+  // The check has not run yet or the box is not running (with an engine
+  // configured; without one such a box reports ENGINE_NOT_CONFIGURED), or
+  // the check failed.
   GUARDRAIL_HOOK_COVERAGE_UNKNOWN = 8;
+  // The daemon names no detection engine for the hook (guardrails not
+  // configured). For a checked box: the drop-in and hook binary are in
+  // place, the client meets the minimum version (else CLIENT_TOO_OLD), and
+  // no long-running client process lacks a hook stamp (else
+  // HOOKS_NOT_FIRING; checked even when the client lookup found no client).
+  // Each hook that runs denies the tool call or refuses the prompt until an
+  // engine is configured; `detail` says whether the hooks were seen firing,
+  // or else whether no client was found, or else that it is not judged
+  // yet. Also
+  // reported, without looking into the box, for a box that is stopped or
+  // not checked yet; its client fields are then unknown (checked_at unset).
+  GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED = 9;
 }
 
 // GuardrailHookBoxCoverage is one box's switch and last coverage result.
@@ -456,6 +571,12 @@ message GuardrailHookBoxCoverage {
   // that is COVERED with this false has the drop-in in place and nothing
   // that would run without it; it has not shown hooks firing.
   bool client_installed = 7;
+  // The daemon names no detection engine for the hook (#3952), known
+  // without checking the box: once the hooks run in this box they deny
+  // every tool call and refuse every prompt. Set whatever `coverage` says,
+  // so a box that is stopped, not checked yet, or reported for another
+  // reason first (for example CLIENT_TOO_OLD) still shows it.
+  bool engine_not_configured = 8;
 }
 
 message SetGuardrailHookRequest {
@@ -482,11 +603,48 @@ message ListGuardrailHookCoverageResponse {
   repeated GuardrailHookBoxCoverage boxes = 1;
 }
 
+// RedactBoxTextRequest is GuardrailRedactRequest for one box (#3969).
+message RedactBoxTextRequest {
+  // The box whose engine redacts the text.
+  string username = 1;
+  // UTF-8. Invalid UTF-8 is INVALID_ARGUMENT.
+  string text = 2;
+  // As GuardrailRedactRequest.redact_kinds. PII and SECRET only.
+  repeated GuardrailKind redact_kinds = 3;
+  // As GuardrailRedactRequest.block_kinds. PII and SECRET only.
+  repeated GuardrailKind block_kinds = 4;
+}
+
+// RedactBoxTextResponse is one of two answers, and neither holds an original
+// value. A failure to redact is neither: it is an error status.
+message RedactBoxTextResponse {
+  oneof result {
+    // The text with every finding of a redact kind replaced, the typed
+    // counts, and the engine id and version that judged it.
+    GuardrailRedactResponse redacted = 1;
+    // The text has a finding of a block kind. The counts say of what; there
+    // is no text, stripped or not.
+    GuardrailRedactBlocked refused = 2;
+  }
+}
+
 // GuardrailHookService switches the managed guardrail hook drop-in per box
-// and reports coverage (#3762). Set and List: admin role only. Get: the
-// box's own tenant or an admin. A scoped token also needs security:write
-// (Set) or security:read (Get, List).
+// and reports coverage (#3762), and redacts text with a box's engine
+// (#3969). Set and List: admin role only. Get and RedactBoxText: the box's
+// own tenant or an admin. A scoped token also needs security:write (Set) or
+// security:read (Get, List, RedactBoxText).
 service GuardrailHookService {
+  rpc RedactBoxText(RedactBoxTextRequest) returns (RedactBoxTextResponse) {
+    option (google.api.http) = {
+      post: "/v1/containers/{username}/guardrail-redact"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Redact text with a box's guardrail engine";
+      description: "Send text through the detection engine the guardrail hook of this box uses and return it with every finding replaced by a one-way placeholder such as [PHONE_US#1], with counts per kind and type and the engine id and version. A finding of a kind listed in block_kinds refuses the text: the response holds `refused` with the counts and no text. Fails closed, with an error status and no text: FAILED_PRECONDITION when the box is not running, its guardrail hook is switched off, the daemon passes no engine to hooks, or the hook binary is not in the box; UNAVAILABLE when the engine cannot be reached or fails; DEADLINE_EXCEEDED when it does not answer in time; INTERNAL when its answer cannot be used. The input is never returned unchanged because of a failure. The daemon does not log or store the text. The box's tenant or an admin.";
+      tags: "Guardrail";
+    };
+  }
   rpc SetGuardrailHook(SetGuardrailHookRequest) returns (SetGuardrailHookResponse) {
     option (google.api.http) = {
       put: "/v1/containers/{username}/guardrail-hook"

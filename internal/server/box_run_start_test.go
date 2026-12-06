@@ -51,6 +51,29 @@ func newFakeBoxUser(t *testing.T, exitCode int, sleep time.Duration) *fakeBoxUse
 	return &fakeBoxUser{home: home}
 }
 
+// holdFakeRunUntilReleased rewrites u's fake claude so a run stays RUNNING
+// until the returned release func is called (or 30s pass, so a test that fails
+// before releasing never leaves a run behind). release is idempotent and also
+// runs at cleanup. Call it after boxRunStartServer: cleanups run in reverse,
+// so this release then runs before that helper's wait for live runs.
+func holdFakeRunUntilReleased(t *testing.T, u *fakeBoxUser) (release func()) {
+	t.Helper()
+	gate := filepath.Join(u.home, "release-fake-run")
+	// Single-quoted for sh, so no character of the temp path is expanded.
+	quoted := "'" + strings.ReplaceAll(gate, "'", `'\''`) + "'"
+	script := fmt.Sprintf("#!/bin/sh\ni=0\nwhile [ ! -e %s ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\necho fake claude output\nexit 0\n", quoted)
+	if err := os.WriteFile(filepath.Join(u.home, ".local", "bin", "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release = func() {
+		if err := os.WriteFile(gate, nil, 0o600); err != nil {
+			t.Errorf("release fake run: %v", err)
+		}
+	}
+	t.Cleanup(release)
+	return release
+}
+
 // hermeticBoxUtilities are the plain utilities the run wrapper, the stop and
 // list scripts and the fake engine use. Anything else on the machine (node, go,
 // git, java, ...) is deliberately absent from a test run's PATH.
@@ -572,9 +595,15 @@ func TestStartBoxRun_PreconditionFailureDoesNotRotateAside(t *testing.T) {
 // mutex in place, exactly one call must succeed and the other must see a
 // clean FailedPrecondition collision — never corruption (a truncated log out
 // from under a running child, or an orphaned PID with no record naming it).
+//
+// The winning run is held RUNNING until every call has returned (#3845). The
+// per-name mutex serializes the calls, and a start after the winner has
+// EXITED rotates it aside and succeeds by design, so a fixed-length fake run
+// let the last serialized calls through whenever CI was slower than it.
 func TestStartBoxRun_ConcurrentSameNameOneWinsCleanly(t *testing.T) {
-	u := newFakeBoxUser(t, 0, 300*time.Millisecond)
+	u := newFakeBoxUser(t, 0, 0)
 	s, dir, _ := boxRunStartServer(t, u)
+	release := holdFakeRunUntilReleased(t, u)
 
 	const n = 8
 	type result struct {
@@ -611,6 +640,7 @@ func TestStartBoxRun_ConcurrentSameNameOneWinsCleanly(t *testing.T) {
 
 	// Exactly one current record under the name, and it decodes cleanly —
 	// no half-written/corrupted record from a lost race.
+	release()
 	waitForOutcome(t, s, "alice", "race-1", pb.BoxRunOutcome_BOX_RUN_OUTCOME_EXITED, 3*time.Second)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -862,7 +892,7 @@ func TestBoxRunSpawnScript_FreshRunSnapshotsBeforeLaunch(t *testing.T) {
 
 func TestDaemonCapabilities(t *testing.T) {
 	got := daemonCapabilities()
-	want := map[string]bool{"box_run_name": true, "box_run_structured_output": true, "box_run_model": true, "box_run_command": true, "box_run_workdir": true, "run_usage": true, "box_skill_sets": true}
+	want := map[string]bool{"box_run_name": true, "box_run_exclusive": true, "box_run_client_token": true, "box_run_structured_output": true, "box_run_model": true, "box_run_command": true, "box_run_workdir": true, "box_run_stderr": true, "run_usage": true, "box_skill_sets": true}
 	for _, c := range got {
 		delete(want, c)
 	}

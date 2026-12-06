@@ -34,12 +34,20 @@ import (
 
 // PeerClient represents a connection to a remote containarium daemon.
 type PeerClient struct {
-	ID         string
-	Addr       string // host:port of the remote daemon's REST API
-	Pool       string // pool tag from the peer's --pool registration (empty if untagged)
-	Healthy    bool
-	LastSeenAt time.Time // Timestamp of last successful health check
-	client     *http.Client
+	ID      string
+	Addr    string // host:port of the remote daemon's REST API
+	Pool    string // pool tag from the peer's --pool registration (empty if untagged)
+	Healthy bool
+	// Cordoned is the sentinel's "reachable and healthy, but do not schedule
+	// here" mark (#3508), carried on the discovery response. The pool pickers
+	// skip a cordoned peer, so an unpinned create never lands on it; a PINNED
+	// create (backend_id set) still may, because the wipe flow needs to land
+	// its own scrubber on the host. Healthy stays truthful. A static --peers
+	// entry is never rewritten by discovery, so it cannot be cordoned this way.
+	Cordoned     bool
+	CordonReason string
+	LastSeenAt   time.Time // Timestamp of last successful health check
+	client       *http.Client
 
 	// static marks a peer added from --peers rather than found through the
 	// sentinel. Discovery neither removes a static peer nor rewrites its
@@ -51,6 +59,11 @@ type PeerClient struct {
 	scheme       string // "http" pre-Phase-0.5; "https" once PeerPool.BootstrapPKI succeeds
 
 	// Cached system info from last discovery poll
+	// cachedMu guards the Cached* fields below. discover starts one
+	// refreshCachedInfo goroutine per healthy peer per tick and does not wait
+	// for it, so a slow peer can still be writing when the next tick's
+	// goroutine starts.
+	cachedMu             sync.Mutex
 	CachedHostname       string
 	CachedOS             string
 	CachedVersion        string
@@ -301,7 +314,11 @@ func (p *PeerPool) BootstrapPKI(ctx context.Context) error {
 		return fmt.Errorf("local backend ID is empty; cannot request peer cert")
 	}
 
-	pki, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret)
+	caPEM, err := loadSentinelCAPEM()
+	if err != nil {
+		return fmt.Errorf("fetch peer PKI from sentinel: %w", err)
+	}
+	pki, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret, caPEM)
 	if err != nil {
 		return fmt.Errorf("fetch peer PKI from sentinel: %w", err)
 	}
@@ -518,7 +535,11 @@ func (p *PeerPool) maybeRenewCert(ctx context.Context) error {
 	if len(secret) < auth.SentinelMinSecretLen {
 		return fmt.Errorf("HMAC secret unavailable")
 	}
-	fresh, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret)
+	caPEM, err := loadSentinelCAPEM()
+	if err != nil {
+		return err
+	}
+	fresh, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret, caPEM)
 	if err != nil {
 		return err
 	}
@@ -666,11 +687,18 @@ func (p *PeerPool) discover() {
 	}
 
 	var result struct {
-		Peers []struct {
+		// CordonSupported is set by a sentinel that reports cordons (to signed
+		// callers). Without it a peer entry says nothing about cordons, so the
+		// daemon keeps what it last learned instead of failing open (#3508).
+		CordonSupported bool `json:"cordon_supported,omitempty"`
+		Peers           []struct {
 			ID        string `json:"id"`
 			ProxyPath string `json:"proxy_path"`
 			Pool      string `json:"pool,omitempty"`
 			Healthy   bool   `json:"healthy"`
+			// #3508: sent to signed daemons only.
+			Cordoned     bool   `json:"cordoned,omitempty"`
+			CordonReason string `json:"cordon_reason,omitempty"`
 		} `json:"peers"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
@@ -706,6 +734,12 @@ func (p *PeerPool) discover() {
 			existing.Addr = peerAddr
 			existing.Pool = peer.Pool
 			existing.Healthy = peer.Healthy
+			if result.CordonSupported {
+				if existing.Cordoned && !peer.Cordoned {
+					log.Printf("[peers] peer %s is no longer cordoned", peer.ID)
+				}
+				existing.Cordoned, existing.CordonReason = peer.Cordoned, peer.CordonReason
+			}
 			if peer.Healthy {
 				existing.LastSeenAt = time.Now()
 			}
@@ -716,6 +750,9 @@ func (p *PeerPool) discover() {
 				Pool:    peer.Pool,
 				Healthy: peer.Healthy,
 				client:  buildPeerHTTPClient(p.pki),
+
+				Cordoned:     peer.Cordoned,
+				CordonReason: peer.CordonReason,
 			}
 			if p.pki != nil {
 				pc.scheme = "https"
@@ -841,7 +878,22 @@ func (p *PeerPool) LocalPool() string {
 	return p.pool
 }
 
-// Peers returns all current peers.
+// HealthOf returns peer's health and last-seen time as one coherent pair,
+// read under the pool lock that discovery writes them under (#3837). Peers()
+// and Get() hand out the live *PeerClient, so reading peer.Healthy or
+// peer.LastSeenAt directly after they return races with discovery; callers
+// use this instead. A nil peer is unhealthy and never seen.
+func (p *PeerPool) HealthOf(peer *PeerClient) (healthy bool, lastSeen time.Time) {
+	if peer == nil {
+		return false, time.Time{}
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return peer.Healthy, peer.LastSeenAt
+}
+
+// Peers returns all current peers. The returned pointers are live: read their
+// Healthy and LastSeenAt through HealthOf, not directly.
 func (p *PeerPool) Peers() []*PeerClient {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -864,6 +916,9 @@ func (p *PeerPool) HealthyPeersInPool(pool string) []*PeerClient {
 			continue
 		}
 		if !peer.Healthy {
+			continue
+		}
+		if peer.Cordoned { // #3508: healthy but out of rotation
 			continue
 		}
 		result = append(result, peer)
@@ -929,7 +984,7 @@ func (p *PeerPool) ListContainers(authToken string) ([]incus.ContainerInfo, []Un
 
 	var unreachable []UnreachablePeer
 	for _, peer := range peers {
-		if !peer.Healthy {
+		if healthy, _ := p.HealthOf(peer); !healthy {
 			unreachable = append(unreachable, UnreachablePeer{
 				BackendID: peer.ID,
 				Reason:    "peer marked unhealthy by sentinel",
@@ -1113,7 +1168,7 @@ func (pc *PeerClient) ForwardCreateContainer(authToken string, pbReq *pb.CreateC
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("peer returned status %d: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("peer returned status %d: %q", resp.StatusCode, string(respBody))
 	}
 
 	// Decode the RESPONSE into its proto type for the same reason (#1001).
@@ -1207,10 +1262,12 @@ func (pc *PeerClient) ForwardInstallClamav(ctx context.Context, authToken, conta
 	if err != nil {
 		return nil, err
 	}
-	long := *pc
 	lc := *pc.client
 	lc.Timeout = 0
-	long.client = &lc
+	// Not a copy of *pc: the struct holds a mutex (cachedMu), and a copy
+	// would read the Cached* fields a refresh goroutine may be writing.
+	// ForwardRequestCtx needs only these three.
+	long := &PeerClient{ID: pc.ID, Addr: pc.Addr, scheme: pc.scheme, client: &lc}
 
 	body, status, err := long.ForwardRequestCtx(ctx, "POST", "/v1/security/clamav-install", authToken, payload)
 	if err != nil {
@@ -1308,9 +1365,11 @@ func (pc *PeerClient) refreshCachedInfo() {
 	if err := json.Unmarshal(body, &result); err != nil {
 		return
 	}
+	pc.cachedMu.Lock()
 	pc.CachedHostname = result.Info.Hostname
 	pc.CachedOS = result.Info.OS
 	pc.CachedContainerCount = result.Info.ContainersRunning
+	pc.cachedMu.Unlock()
 	// Version is not in system info — peers report it separately or we skip it
 }
 
@@ -1416,7 +1475,7 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 	containerName := username + "-container"
 	var unreachable []UnreachablePeer
 	for _, peer := range pp.Peers() {
-		if !peer.Healthy {
+		if healthy, _ := pp.HealthOf(peer); !healthy {
 			log.Printf("[FindContainerPeer] skipping unhealthy peer %s", peer.ID)
 			unreachable = append(unreachable, UnreachablePeer{
 				BackendID: peer.ID,
@@ -1569,7 +1628,7 @@ func (a *PeerMetricsFetcherAdapter) FetchPeerMetrics(authToken string) []peerMet
 		return results
 	}
 	for _, peer := range peers {
-		if !peer.Healthy {
+		if healthy, _ := a.Pool.HealthOf(peer); !healthy {
 			continue
 		}
 		body, err := peer.ForwardGetMetrics(token, "")
@@ -1626,7 +1685,7 @@ func (a *PeerMetricsFetcherAdapter) FetchPeerSystemMetrics(authToken string) []m
 		token = a.serviceToken()
 	}
 	for _, peer := range a.Pool.Peers() {
-		if !peer.Healthy {
+		if healthy, _ := a.Pool.HealthOf(peer); !healthy {
 			continue
 		}
 		body, err := peer.ForwardGetSystemInfo(token)
@@ -1665,10 +1724,11 @@ func (a *PeerMetricsFetcherAdapter) FetchPeerHealth() []metricsPackage.PeerBacke
 		return results
 	}
 	for _, peer := range a.Pool.Peers() {
+		healthy, lastSeen := a.Pool.HealthOf(peer)
 		results = append(results, metricsPackage.PeerBackendHealth{
 			BackendID: peer.ID,
-			Healthy:   peer.Healthy,
-			LastSeen:  peer.LastSeenAt,
+			Healthy:   healthy,
+			LastSeen:  lastSeen,
 		})
 	}
 	return results

@@ -49,6 +49,7 @@ type GatewayServer struct {
 	startupListener        *StartupListener                                // HTTP port bound before the startup waits (#3130); nil = bind in Start
 	restTLSTerminator      bool                                            // an external TLS terminator fronts this listener (#3522)
 	readinessCheck         policyreadiness.CheckFunc                       // in-process core Postgres startup readiness (#3044)
+	sentryHealth           func() *HealthSentry                            // sentry state for the unauthenticated /health (#3940)
 	caddyCertDir           string                                          // Optional: Caddy certificate directory for /certs endpoint
 	grafanaBackendURL      string                                          // Optional: internal Grafana URL for reverse proxy (e.g., "http://10.0.3.229:3000")
 	alertmanagerBackendURL string                                          // Optional: internal Alertmanager URL for reverse proxy (e.g., "http://10.0.3.229:9093")
@@ -953,7 +954,7 @@ func (gs *GatewayServer) Start(ctx context.Context) error {
 	httpMux.HandleFunc("/internal/alert-relay", gs.handleAlertRelay)
 
 	// Health check endpoint (no auth required)
-	httpMux.HandleFunc("/health", healthHandlerWithReadiness(gs.readinessCheck))
+	httpMux.HandleFunc("/health", healthHandlerWithSentry(gs.readinessCheck, gs.sentryHealth))
 
 	// Policy-store readiness (#2483): grpc.health.v1 through the gateway.
 	healthConn, err := grpc.NewClient(grpcTarget, opts...)
@@ -1281,6 +1282,8 @@ type healthResponse struct {
 	// so this unauthenticated endpoint cannot leak a DSN, an address, or a
 	// container name. Empty when healthy.
 	Reason string `json:"reason,omitempty"`
+	// Sentry is the threat-detection sentry's state only (#3940).
+	Sentry *HealthSentry `json:"sentry,omitempty"`
 	// Version answers "what is this box running" without shell access (#1647).
 	// Previously the only way to tell was SSH plus `containarium version`,
 	// which made fleet audits, drift detection, and confirming a fix landed

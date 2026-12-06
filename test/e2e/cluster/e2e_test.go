@@ -825,6 +825,7 @@ func (l *lane) dumpDiagnostics() {
 	out, err := l.runCLI("cluster", "status", clusterName)
 	l.t.Logf("cluster status (err=%v):\n%s", err, out)
 	l.t.Logf("incus instances with prefix %s: %v", instancePrefix, l.clusterInstances())
+	l.dumpVMBootDiagnostics()
 	if l.cs != nil {
 		if evs, err := l.cs.CoreV1().Events("default").List(context.Background(), metav1.ListOptions{Limit: 30}); err == nil {
 			var lines []string
@@ -953,5 +954,61 @@ func (l *lane) dumpNodeJournals() {
 		stdout, _, _ := l.incus.ExecWithOutput(name,
 			[]string{"systemctl", "is-active", "k3s-cluster-autoscaler"})
 		l.t.Logf("autoscaler unit on %s: %s", name, strings.TrimSpace(stdout))
+	}
+}
+
+// dumpVMBootDiagnostics says where a cluster VM's boot stopped (#3811). "Timeout
+// waiting for container network" only says the guest never reported an address;
+// whether the guest never booted, booted without its agent, or booted and got no
+// lease needs the instance's own record, and the failure cleanup deletes the VM,
+// so this has to run before it. Every command is best effort and bounded: a
+// missing binary or permission must not hide the other three.
+func (l *lane) dumpVMBootDiagnostics() {
+	for _, name := range l.clusterInstances() {
+		for _, c := range [][]string{
+			{"incus", "info", name},
+			{"incus", "console", name, "--show-log"},
+			{"incus", "config", "show", name, "--expanded"},
+			{"sudo", "-n", "tail", "-n", "200", "/var/log/incus/" + name + "/qemu.log"},
+			{"sudo", "-n", "tail", "-n", "100", "/var/log/incus/" + name + "/qemu.early.log"},
+		} {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			out, err := exec.CommandContext(ctx, c[0], c[1:]...).CombinedOutput() // #nosec G204 -- fixed argv, instance name from Incus
+			cancel()
+			l.t.Logf("%s (err=%v):\n%s", strings.Join(c, " "), err, TailLines(string(out), 80))
+		}
+	}
+	// Ask the guest too: the VM's agent answers even when its network does
+	// not, and the guest's own view of its link and DHCP client says whether an
+	// offer arrived (#3811).
+	for _, name := range l.clusterInstances() {
+		for _, c := range [][]string{
+			{"ip", "-br", "addr"},
+			{"networkctl", "status", "--no-pager"},
+			{"journalctl", "--no-pager", "-n", "80", "-u", "systemd-networkd"},
+			{"cat", "/etc/netplan/50-cloud-init.yaml"},
+			{"cloud-init", "status", "--long"},
+		} {
+			out, errOut, err := l.incus.ExecWithOutput(name, c)
+			l.t.Logf("in %s: %s (err=%v):\n%s%s", name, strings.Join(c, " "), err, TailLines(out, 80), TailLines(errOut, 10))
+		}
+	}
+	for _, c := range [][]string{
+		// Is the bridge's DHCP server alive? Its journal had nothing newer than
+		// a fortnight-old entry in #3811, though every run adds a VM to it.
+		{"pgrep", "-a", "dnsmasq"},
+		{"ss", "-ulnp", "sport", "=", ":67"},
+		{"systemctl", "is-active", "incus"},
+		{"uptime"},
+		{"sudo", "-n", "nft", "list", "ruleset"},
+		{"sudo", "-n", "journalctl", "--no-pager", "-n", "60", "-t", "dnsmasq", "-t", "dnsmasq-dhcp"},
+		{"ls", "-l", "/dev/kvm"},
+		{"incus", "network", "show", "incusbr0"},
+		{"incus", "network", "list-leases", "incusbr0"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		out, err := exec.CommandContext(ctx, c[0], c[1:]...).CombinedOutput() // #nosec G204 -- fixed argv
+		cancel()
+		l.t.Logf("%s (err=%v):\n%s", strings.Join(c, " "), err, TailLines(string(out), 120))
 	}
 }

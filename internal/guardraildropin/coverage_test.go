@@ -240,7 +240,7 @@ func TestInstallAndRemoveOrder(t *testing.T) {
 			steps = append(steps, strings.Fields(l)[0]+" "+strings.Fields(l)[len(strings.Fields(l))-1])
 		}
 	}
-	want := []string{"write " + tmpBinaryPath, "exec --help", "mv " + HookBinaryPath, "write " + tmpDropInPath, "mv " + DropInPath}
+	want := []string{"write " + tmpBinaryPath, "exec --help", "exec " + SmokeEngineWait, "mv " + HookBinaryPath, "write " + tmpDropInPath, "mv " + DropInPath}
 	if strings.Join(steps, ", ") != strings.Join(want, ", ") {
 		t.Fatalf("install steps:\n got %v\nwant %v", steps, want)
 	}
@@ -256,7 +256,7 @@ func TestInstallAndRemoveOrder(t *testing.T) {
 	if w := box.logged("write "); len(w) != 1 || w[0] != "write "+tmpDropInPath {
 		t.Fatalf("re-install wrote %v, want only the drop-in", w)
 	}
-	if len(box.logged("exec runuser")) != 1 {
+	if len(box.logged("exec runuser")) != 2 {
 		t.Fatal("re-install did not smoke-test the binary")
 	}
 	// Break-glass: with the binary already gone, remove still clears the
@@ -336,5 +336,53 @@ func TestCheckDoesNotWaitForAHungExec(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the check is still waiting on a hung exec")
+	}
+}
+
+// #3851: switching the wrap option, either way, makes a box that was
+// installed under the other setting read as stale (an earlier daemon
+// configuration, not tampering) and due for repair; repairing it brings it
+// back to covered.
+func TestCheckWrapOptionChangeIsStaleBothDirections(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after bool
+	}{
+		{"turned on", false, true},
+		{"turned off again", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			box := newFakeBox()
+			opts := func(wrap bool) Options {
+				o := operatorEngine
+				o.WrapFailedCommands = wrap
+				return o.withDefaults()
+			}
+			old, err := newChecker(box, opts(tc.before), bytesBinary(testBinary))
+			if err != nil {
+				t.Fatal(err)
+			}
+			old.clock = func() time.Time { return testNow }
+			if err := old.install(testBox, testUser); err != nil {
+				t.Fatal(err)
+			}
+			recorded := mustCurrent(t, old)
+
+			c, err := newChecker(box, opts(tc.after), bytesBinary(testBinary))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.clock = func() time.Time { return testNow }
+			got := c.check(testBox, testUser, recorded)
+			if !got.stale || !got.repair || !strings.Contains(got.Detail, "earlier daemon configuration") {
+				t.Fatalf("after the option changed: %+v", got)
+			}
+			if err := c.install(testBox, testUser); err != nil {
+				t.Fatal(err)
+			}
+			if got := c.check(testBox, testUser, mustCurrent(t, c)); got.stale || got.repair {
+				t.Fatalf("after repair: %+v", got)
+			}
+		})
 	}
 }

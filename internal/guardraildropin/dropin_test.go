@@ -2,13 +2,14 @@ package guardraildropin
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestRenderDropIn(t *testing.T) {
-	raw, err := Render(10*time.Second, DefaultEngineAddr)
+	raw, err := Render(10*time.Second, DefaultEngineAddr, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func TestRenderDropIn(t *testing.T) {
 			t.Errorf("%s: command = %q (%s), want %q", ev, h.Command, h.Type, HookBinaryPath)
 		}
 		// The engine address is passed explicitly: without --engine the hook
-		// falls back to its in-process reference rules.
+		// has no engine and denies every call (#3952).
 		if strings.Join(h.Args, " ") != "guardrail hook "+ev+" --engine unix:///run/containarium-engine/engine.sock" {
 			t.Errorf("%s: args = %v", ev, h.Args)
 		}
@@ -52,15 +53,15 @@ func TestRenderDropIn(t *testing.T) {
 }
 
 func TestRenderRejectsSubSecondTimeout(t *testing.T) {
-	if _, err := Render(500*time.Millisecond, DefaultEngineAddr); err == nil {
+	if _, err := Render(500*time.Millisecond, DefaultEngineAddr, false); err == nil {
 		t.Fatal("want an error for a timeout under one second")
 	}
 }
 
-// With no engine address the hook runs its in-process reference rules, and
-// the drop-in passes no --engine.
+// With no engine address the drop-in passes no --engine; the hook then has
+// no engine and fails closed (#3952).
 func TestRenderWithoutEngineAddress(t *testing.T) {
-	raw, err := Render(10*time.Second, "")
+	raw, err := Render(10*time.Second, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,10 +71,10 @@ func TestRenderWithoutEngineAddress(t *testing.T) {
 }
 
 func TestOptionsDefaults(t *testing.T) {
-	// The default is the built-in reference engine on its own socket
-	// (#3767); naming a unit means the operator's engine on the packaged one.
+	// The default is no engine (#3952); naming a unit means the operator's
+	// engine on the packaged socket.
 	o := Options{}.withDefaults()
-	if o.EngineUnit != EngineBuiltin || o.EngineAddr != "unix:///run/containarium-guardrail-reference/engine.sock" {
+	if o.EngineUnit != "" || o.EngineAddr != "" {
 		t.Errorf("engine defaults = %q, %q", o.EngineUnit, o.EngineAddr)
 	}
 	o = operatorEngine.withDefaults()
@@ -97,6 +98,81 @@ func TestOptionsDefaults(t *testing.T) {
 	for _, ok := range []string{"/run/x/engine.sock", "127.0.0.1:9091", "localhost:9091"} {
 		if _, err := newChecker(newFakeBox(), Options{EngineUnit: operatorUnit, EngineAddr: ok}.withDefaults(), bytesBinary(testBinary)); err != nil {
 			t.Errorf("engine address %q refused: %v", ok, err)
+		}
+	}
+}
+
+// #3851: with the wrap option off, Render's bytes are what they were before
+// the option existed. There is no golden file; these digests were taken from
+// Render at the commit before the change, so a drift in any hook's command,
+// args, timeout or onFailure shows here.
+func TestRenderWrapOffIsByteIdenticalToBeforeTheOption(t *testing.T) {
+	for _, tc := range []struct {
+		engine, sha string
+	}{
+		{DefaultEngineAddr, "d31a107faf34fcc6f8295492f85334552ae71cb9f31cf3bfa049259db9977f69"},
+		{"", "e24fb1460c66b92f70527f0961013fc0424b1fba460436e0e5876d4c02f8f01a"},
+		{legacyEngineAddr, "76082cc6d305b47393552c4272c52e7b11d8ce785d047a93804709fab492e26b"},
+	} {
+		raw, err := Render(DefaultHookTimeout, tc.engine, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sha256Hex(raw); got != tc.sha {
+			t.Errorf("engine %q: drop-in digest = %s, want %s\n%s", tc.engine, got, tc.sha, raw)
+		}
+	}
+}
+
+// #3851: with the wrap option on, only PreToolUse gains an arg, as its own
+// element after the engine flag, and nothing else in the file changes.
+func TestRenderWrapOnChangesOnlyPreToolUseArgs(t *testing.T) {
+	for _, engine := range []string{DefaultEngineAddr, ""} {
+		offRaw, err := Render(10*time.Second, engine, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		onRaw, err := Render(10*time.Second, engine, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var off, on settings
+		if err := json.Unmarshal(offRaw, &off); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(onRaw, &on); err != nil {
+			t.Fatal(err)
+		}
+		if len(on.Hooks) != len(off.Hooks) {
+			t.Fatalf("event count %d, want %d", len(on.Hooks), len(off.Hooks))
+		}
+		for ev, groups := range off.Hooks {
+			h := on.Hooks[ev][0].Hooks[0]
+			want := groups[0].Hooks[0]
+			if ev == "PreToolUse" {
+				want.Args = append(append([]string{}, want.Args...), "--wrap-failed-commands")
+			}
+			if !reflect.DeepEqual(h, want) {
+				t.Errorf("engine %q, %s: hook = %+v, want %+v", engine, ev, h, want)
+			}
+			if h.Command != HookBinaryPath {
+				t.Errorf("%s: command = %q, the flag must not go into it", ev, h.Command)
+			}
+		}
+		if !reflect.DeepEqual(on.Env, off.Env) {
+			t.Errorf("env changed: %v vs %v", on.Env, off.Env)
+		}
+	}
+}
+
+func TestOptionsWrapFailedCommandsReachesTheRenderedDropIn(t *testing.T) {
+	for _, wrap := range []bool{false, true} {
+		c, err := newChecker(newFakeBox(), Options{WrapFailedCommands: wrap}.withDefaults(), bytesBinary(testBinary))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(c.dropIn), `"--wrap-failed-commands"`); got != wrap {
+			t.Errorf("WrapFailedCommands=%v: drop-in has the flag = %v\n%s", wrap, got, c.dropIn)
 		}
 	}
 }

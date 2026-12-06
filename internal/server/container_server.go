@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/netip"
 	"os"
 	"sort"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/footprintai/containarium/internal/app"
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/capabilities"
 	"github.com/footprintai/containarium/internal/capacity"
 	appconfig "github.com/footprintai/containarium/internal/config"
@@ -244,6 +246,7 @@ type ContainerServer struct {
 	// value is ready to use — no constructor needed, so test literals that
 	// build a bare &ContainerServer{} still get correct serialization.
 	boxRunLocks      sync.Map // key: box+":"+name -> *sync.Mutex
+	boxRunBoxLocks   sync.Map // key: box -> *sync.RWMutex; exclusive starts take it for writing (#3805)
 	emitter          *events.Emitter
 	pendingCreations map[string]*PendingCreation
 	pendingMu        sync.RWMutex
@@ -259,6 +262,7 @@ type ContainerServer struct {
 	hostRelayURL       string                          // e.g. "http://10.100.0.1:8080/internal/alert-relay"
 	alertRelayConfigFn func(webhookURL, secret string) // callback to update gateway relay config
 	coreServices       *CoreServices
+	hostAddr           HostAddressResolver // host-known box addresses for the source-IP map (#3774)
 	daemonConfigStore  daemonConfigKV
 	peerPool           *PeerPool
 	// backupMgr is the backup core's read side, wired in for the metrics
@@ -376,6 +380,9 @@ type ContainerServer struct {
 	// integrityExecWatch reports, per measurement, whether the exec watcher
 	// actually loaded and attached its object (#3120). Nil means no watcher.
 	integrityExecWatch func() bool
+	// integrityOpenWatch is the same probe for the file-open (openwatch)
+	// object (#3923). Nil means no watcher.
+	integrityOpenWatch func() bool
 	// reportedClass is the self-reported hardware class the operator assigned
 	// this backend (defaults to the pool name). Reconciled against the measured
 	// class in the capability profile. Empty when unset.
@@ -647,7 +654,7 @@ func (s *ContainerServer) validateStackOnPeer(ctx context.Context, req *pb.Creat
 		return nil
 	}
 	peer := s.peerPool.Get(req.BackendId)
-	if peer == nil || !peer.Healthy {
+	if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
 		return nil
 	}
 	ids, err := peer.ForwardListStacks(ctx, extractAuthToken(ctx))
@@ -823,7 +830,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			if peer == nil {
 				return nil, fmt.Errorf("backend %q not found", req.BackendId)
 			}
-			if !peer.Healthy {
+			if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
 				return nil, fmt.Errorf("backend %q is not healthy", req.BackendId)
 			}
 			if req.GetDryRun() {
@@ -1040,7 +1047,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	// platformStats once the operator exposes it.
 	if s.boxWriter != nil {
 		if err := s.boxWriter.Upsert(ctx, spec); err != nil {
-			return nil, fmt.Errorf("create Box CR for %s: %w", req.Username, err)
+			return nil, fmt.Errorf("create Box CR for %q: %w", req.Username, err)
 		}
 		return &pb.CreateContainerResponse{
 			Container: &pb.Container{
@@ -1066,7 +1073,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		s.pendingMu.Lock()
 		if pending, exists := s.pendingCreations[req.Username]; exists && !pending.Done {
 			s.pendingMu.Unlock()
-			return nil, fmt.Errorf("container creation already in progress for user %s", req.Username)
+			return nil, fmt.Errorf("container creation already in progress for user %q", req.Username)
 		}
 
 		// Track pending creation
@@ -1789,7 +1796,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 			// on a real container.
 			if len(unreachablePeers) > 0 {
 				s.uncancelPendingCreation(req.Username, cancelledCreate)
-				return nil, fmt.Errorf("cannot confirm delete for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 		}
@@ -2064,6 +2071,11 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 		if err := s.manager.UnsetConfig(req.Username+"-container", incus.StoppedAtKey); err != nil {
 			log.Printf("[ttl] failed to clear %s on %q: %v (continuing)", incus.StoppedAtKey, req.Username, err)
 		}
+		// The stop reason goes with stopped_at (#3977): a running box has no
+		// stop to explain.
+		if err := s.manager.UnsetConfig(req.Username+"-container", incus.StopReasonKey); err != nil {
+			log.Printf("[stop] failed to clear %s on %q: %v (continuing)", incus.StopReasonKey, req.Username, err)
+		}
 
 		// Guardrail hook drop-in (#3762): a box started while its switch is
 		// on gets the drop-in now, not at the next periodic check. Off the
@@ -2180,6 +2192,18 @@ func (s *ContainerServer) waitForContainerReady(ctx context.Context, username, c
 
 // StopContainer stops a running container
 func (s *ContainerServer) StopContainer(ctx context.Context, req *pb.StopContainerRequest) (*pb.StopContainerResponse, error) {
+	// #3977: the call does not say who sent it, so a user's stop and a
+	// control plane's policy stop are both API_REQUEST.
+	reason := pb.StopReason_STOP_REASON_API_REQUEST
+	if req.Hold {
+		reason = pb.StopReason_STOP_REASON_HOLD
+	}
+	return s.stopContainer(ctx, req, reason)
+}
+
+// stopContainer is StopContainer with the reason it records next to
+// stopped_at (#3977). StopForAutoSleep passes AUTO_SLEEP.
+func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContainerRequest, reason pb.StopReason) (*pb.StopContainerResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeContainersWrite); err != nil {
 		return nil, err
 	}
@@ -2288,6 +2312,13 @@ func (s *ContainerServer) StopContainer(ctx context.Context, req *pb.StopContain
 		if serr := s.manager.SetConfig(info.Ref.Name, incus.StoppedAtKey, time.Now().UTC().Format(time.RFC3339)); serr != nil {
 			log.Printf("[ttl] failed to stamp %s on %q: %v (stopped→delete timer not started)", incus.StoppedAtKey, info.Ref.Name, serr)
 		}
+		// Why it stopped (#3977), next to when. Best-effort like stopped_at: a
+		// failed write leaves the box reporting UNKNOWN, never a wrong reason.
+		if v, ok := boxlifecycle.ConfigValue(reason); ok {
+			if serr := s.manager.SetConfig(info.Ref.Name, incus.StopReasonKey, v); serr != nil {
+				log.Printf("[stop] failed to stamp %s on %q: %v (reports UNKNOWN)", incus.StopReasonKey, info.Ref.Name, serr)
+			}
+		}
 	}
 
 	s.emitter.EmitContainerStopped(toProtoContainer(info))
@@ -2334,7 +2365,7 @@ func (s *ContainerServer) StopForAutoSleep(ctx context.Context, username, reason
 		}
 	}
 
-	if _, err := s.StopContainer(ctx, &pb.StopContainerRequest{Username: username, Force: false}); err != nil {
+	if _, err := s.stopContainer(ctx, &pb.StopContainerRequest{Username: username, Force: false}, pb.StopReason_STOP_REASON_AUTO_SLEEP); err != nil {
 		return err
 	}
 	return nil
@@ -2428,7 +2459,7 @@ func (s *ContainerServer) ResizeContainer(ctx context.Context, req *pb.ResizeCon
 				// #1905: don't report "failed to resize" as if the
 				// container didn't exist when its backend was merely
 				// unreachable.
-				return nil, fmt.Errorf("cannot resize %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot resize %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -2445,7 +2476,7 @@ func (s *ContainerServer) ResizeContainer(ctx context.Context, req *pb.ResizeCon
 					return nil, fmt.Errorf("failed to resize container on peer %s: %w", peer.ID, fwdErr)
 				}
 				if statusCode >= 400 {
-					return nil, fmt.Errorf("peer %s returned status %d for resize: %s", peer.ID, statusCode, string(respBody))
+					return nil, fmt.Errorf("peer %s returned status %d for resize: %q", peer.ID, statusCode, string(respBody))
 				}
 				return &pb.ResizeContainerResponse{
 					Message: fmt.Sprintf("Container %s resized on backend %s", containerName, peer.ID),
@@ -2495,7 +2526,7 @@ func (s *ContainerServer) CleanupDisk(ctx context.Context, req *pb.CleanupDiskRe
 				// #1905: don't report "failed to cleanup" as if the
 				// container didn't exist when its backend was merely
 				// unreachable.
-				return nil, fmt.Errorf("cannot cleanup disk for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot cleanup disk for %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -2504,7 +2535,7 @@ func (s *ContainerServer) CleanupDisk(ctx context.Context, req *pb.CleanupDiskRe
 					return nil, fmt.Errorf("failed to cleanup disk on peer %s: %w", peer.ID, fwdErr)
 				}
 				if statusCode >= 400 {
-					return nil, fmt.Errorf("peer %s returned status %d for cleanup: %s", peer.ID, statusCode, string(respBody))
+					return nil, fmt.Errorf("peer %s returned status %d for cleanup: %q", peer.ID, statusCode, string(respBody))
 				}
 				// Parse peer response
 				var peerResp struct {
@@ -3270,7 +3301,7 @@ func (s *ContainerServer) GetMetrics(ctx context.Context, req *pb.GetMetricsRequ
 		if s.peerPool != nil {
 			authToken := extractAuthToken(ctx)
 			for _, peer := range s.peerPool.Peers() {
-				if !peer.Healthy {
+				if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
 					unreachableBackends = append(unreachableBackends, &pb.UnreachableBackend{
 						BackendId: peer.ID,
 						Reason:    "peer marked unhealthy by sentinel",
@@ -3749,7 +3780,7 @@ func (s *ContainerServer) GetSystemInfo(ctx context.Context, req *pb.GetSystemIn
 	if s.peerPool != nil {
 		authToken := extractAuthToken(ctx)
 		for _, peer := range s.peerPool.Peers() {
-			if !peer.Healthy {
+			if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
 				continue
 			}
 			body, err := peer.ForwardGetSystemInfo(authToken)
@@ -3813,11 +3844,14 @@ func (s *ContainerServer) ListBackends(ctx context.Context, _ *pb.ListBackendsRe
 	// probe resolvePoolPlacement's local-backend auto-placement branch now
 	// gates on — single source of truth, so this listing and placement can
 	// no longer silently disagree about the local backend's health.
+	// unhealthy_reason is derived from the same verdict (#3722).
+	localHealthy := s.localBackendHealthy()
 	local := &pb.BackendInfo{
-		Id:      s.peerPool.LocalBackendID(),
-		Type:    "local",
-		Healthy: s.localBackendHealthy(),
-		Version: version.GetVersion(),
+		Id:              s.peerPool.LocalBackendID(),
+		Type:            "local",
+		Healthy:         localHealthy,
+		UnhealthyReason: localUnhealthyReason(localHealthy),
+		Version:         version.GetVersion(),
 	}
 	if !s.startTime.IsZero() {
 		local.UptimeSeconds = int64(time.Since(s.startTime).Seconds())
@@ -3853,16 +3887,20 @@ func (s *ContainerServer) ListBackends(ctx context.Context, _ *pb.ListBackendsRe
 	peerInfos := make([]*pb.BackendInfo, len(peers))
 	var wg sync.WaitGroup
 	for i, peer := range peers {
+		// Read health and last-seen once, so healthy, unhealthy_reason
+		// (#3722) and last_seen_at describe the same discovery result.
+		healthy, lastSeen := s.peerPool.HealthOf(peer)
 		pi := &pb.BackendInfo{
-			Id:      peer.ID,
-			Type:    "tunnel",
-			Healthy: peer.Healthy,
+			Id:              peer.ID,
+			Type:            "tunnel",
+			Healthy:         healthy,
+			UnhealthyReason: peerUnhealthyReason(healthy, lastSeen),
 		}
-		if !peer.LastSeenAt.IsZero() {
-			pi.LastSeenAt = peer.LastSeenAt.UTC().Format(time.RFC3339)
+		if !lastSeen.IsZero() {
+			pi.LastSeenAt = lastSeen.UTC().Format(time.RFC3339)
 		}
 		peerInfos[i] = pi
-		if !peer.Healthy {
+		if !healthy {
 			continue
 		}
 		wg.Add(1)
@@ -4536,7 +4574,7 @@ func (s *ContainerServer) computeSelfMeasurement() (integrity.Measurement, error
 	// per-veth enforcer only when CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT points
 	// at an object (a path on disk, or the one embedded in the binary); those
 	// loaded bytes are exactly what we attest for this object.
-	setting := os.Getenv(appconfig.EnvNetworkPolicyBPFObject)
+	setting := EffectiveNetworkPolicyBPFObject(os.Getenv(appconfig.EnvNetworkPolicyBPFObject), appconfig.LoadThreatDetect().SentryEnabled)
 	progs, err := integrityProgramObjects(setting, netbpf.EmbeddedObject())
 	if err != nil {
 		return integrity.Measurement{}, err
@@ -4554,6 +4592,17 @@ func (s *ContainerServer) computeSelfMeasurement() (integrity.Measurement, error
 			return integrity.Measurement{}, err
 		}
 		in.Programs = append(in.Programs, execProgs...)
+	}
+
+	// The file-open (openwatch) object (#3906) follows the exec object's rule
+	// (#3923): attested only while its watcher has it loaded, by the bytes
+	// the loader reads.
+	if s.integrityOpenWatch != nil && s.integrityOpenWatch() {
+		openProgs, err := integrityOpenWatchObjects(setting, netbpf.EmbeddedOpenObject())
+		if err != nil {
+			return integrity.Measurement{}, err
+		}
+		in.Programs = append(in.Programs, openProgs...)
 	}
 
 	// Node identity signer: the sentinel-issued peer leaf key.
@@ -4619,6 +4668,51 @@ func integrityExecWatchObjects(setting string, embedded []byte) ([]integrity.Pro
 		return nil, nil
 	}
 	return []integrity.ProgramObject{{Name: path, Path: path}}, nil
+}
+
+// openWatchEmbeddedName is the stable programDigests name of the embedded
+// openwatch object, whichever alias selected it (#3923).
+const openWatchEmbeddedName = "openwatch-embedded"
+
+// integrityOpenWatchObjects maps the network-policy object setting to the
+// openwatch object the file-open watcher loads from it (netbpf.OpenObjectSource,
+// the same selection netbpf.ResolveOpenWatch uses), so the bytes digested are
+// the bytes handed to the loader. Same rules as integrityExecWatchObjects: an
+// empty setting means no program; an object the watcher cannot load (none
+// bundled, or the sibling file missing) is skipped, because the watcher reports
+// that itself as `unavailable (...)` and nothing is loaded to attest.
+func integrityOpenWatchObjects(setting string, embedded []byte) ([]integrity.ProgramObject, error) {
+	setting = strings.TrimSpace(setting)
+	if setting == "" {
+		return nil, nil
+	}
+	isEmbedded, path := netbpf.OpenObjectSource(setting)
+	if isEmbedded {
+		if len(embedded) == 0 {
+			return nil, nil
+		}
+		return []integrity.ProgramObject{{Name: openWatchEmbeddedName, Data: embedded}}, nil
+	}
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return []integrity.ProgramObject{{Name: path, Path: path}}, nil
+}
+
+// wireFileOpenWatcherIntegrity connects a constructed file-open watcher to the
+// self-measurement; a nil watcher (sentry off) leaves it unwired.
+func wireFileOpenWatcherIntegrity(cs *ContainerServer, w *FileOpenWatcher) {
+	if w == nil {
+		return
+	}
+	cs.SetIntegrityOpenWatch(w.Running)
+}
+
+// SetIntegrityOpenWatch wires a live probe of whether the file-open watcher
+// loaded and attached its object, so the self-measurement attests the
+// openwatch object only while it is loaded. Pass FileOpenWatcher.Running.
+func (s *ContainerServer) SetIntegrityOpenWatch(loaded func() bool) {
+	s.integrityOpenWatch = loaded
 }
 
 // wireExecWatcherIntegrity connects a constructed exec watcher to the
@@ -4895,6 +4989,7 @@ func toProtoContainer(st *box.BoxStatus) *pb.Container {
 	// key shouldn't 5xx the list endpoint).
 	if !st.TTLExpiresAt.IsZero() {
 		pc.TtlExpiresAt = timestamppb.New(st.TTLExpiresAt)
+		pc.TtlRemainingSeconds = int64(boxlifecycle.TTLRemaining(st.TTLExpiresAt, time.Now()) / time.Second)
 	}
 	// Two-phase reaping status (#525): stopped_at (cleared on start, so unset
 	// while running) + the stopped→delete window, so a reader sees the full
@@ -4902,6 +4997,9 @@ func toProtoContainer(st *box.BoxStatus) *pb.Container {
 	if !st.StoppedAt.IsZero() {
 		pc.StoppedAt = timestamppb.New(st.StoppedAt)
 	}
+	// Why it last stopped (#3977): UNSPECIFIED unless stopped, UNKNOWN for a
+	// stopped box the daemon did not stamp.
+	pc.LastStopReason = boxlifecycle.Reported(st.State == pb.ContainerState_CONTAINER_STATE_STOPPED, st.StopReason)
 	pc.DeleteAfterStoppedSeconds = st.DeleteAfterStoppedSeconds
 	// Delete policy (#284): protected boxes are skipped by the ttlsweeper
 	// auto-reap and `containarium prune`. Absent / any non-"protected" value
@@ -5080,6 +5178,13 @@ func (s *ContainerServer) SetCoreServices(cs *CoreServices) {
 	s.coreServices = cs
 }
 
+// SetHostAddressResolver wires the host-known box address source the source-IP
+// attribution map is keyed on (#3774). Without one, no entries are pushed: the
+// map never falls back to guest-reported addresses.
+func (s *ContainerServer) SetHostAddressResolver(r HostAddressResolver) {
+	s.hostAddr = r
+}
+
 // refreshContainerIPMap rebuilds the source-IP → container-name map
 // and pushes it into the collector LXC. Best-effort: errors are
 // logged but never bubbled up — a stale IP map degrades source-IP
@@ -5097,7 +5202,7 @@ func (s *ContainerServer) refreshContainerIPMap() {
 		log.Printf("Warning: failed to list containers for IP map refresh: %v", err)
 		return
 	}
-	if err := s.coreServices.WriteContainerIPMap(buildContainerIPMap(infos)); err != nil {
+	if err := s.coreServices.WriteContainerIPMap(buildContainerIPMap(infos, s.hostAddr)); err != nil {
 		log.Printf("Warning: failed to push container IP map to collector: %v", err)
 	}
 }
@@ -5108,17 +5213,33 @@ func (s *ContainerServer) refreshContainerIPMap() {
 // to carry the cloud's join identity into container_ips.json.
 const cloudContainerIDLabel = "cloud_container_id"
 
+// HostAddressResolver returns a box's address as the HOST knows it (the NIC's
+// static ipv4.address or the bridge's DHCP lease), given the guest-reported one
+// for the DHCP cross-check. ok is false when the host knows no address (#3774).
+type HostAddressResolver func(name string, guest netip.Addr) (netip.Addr, bool)
+
 // buildContainerIPMap projects the live container list into the source-IP →
-// identity map the OTel collector attributes telemetry by. Pure (no IO) so the
-// projection is unit-tested directly. Core containers and IP-less boxes (not
-// placed yet) are skipped — neither emits app telemetry to attribute.
-func buildContainerIPMap(infos []incus.ContainerInfo) map[string]ContainerIPEntry {
+// identity map the OTel collector attributes telemetry by. The key is the
+// HOST-known address: what a guest reports about itself is never trusted to
+// name a box (#3774). A box with no host-known address gets no entry, so its
+// telemetry is unattributed rather than attributed to whoever it claims to be.
+// Pure given the resolver, so the projection is unit-tested directly. Core
+// containers and IP-less boxes (not placed yet) are skipped.
+func buildContainerIPMap(infos []incus.ContainerInfo, hostAddr HostAddressResolver) map[string]ContainerIPEntry {
 	ipMap := make(map[string]ContainerIPEntry, len(infos))
+	if hostAddr == nil {
+		return ipMap
+	}
 	for _, c := range infos {
 		if c.Role.IsCoreRole() || c.IPAddress == "" {
 			continue
 		}
-		ipMap[c.IPAddress] = ContainerIPEntry{
+		guest, _ := netip.ParseAddr(c.IPAddress)
+		host, ok := hostAddr(c.Name, guest)
+		if !ok {
+			continue
+		}
+		ipMap[host.String()] = ContainerIPEntry{
 			Name:             c.Name,
 			CloudContainerID: c.Labels[cloudContainerIDLabel],
 		}
@@ -5345,7 +5466,7 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 			if peer == nil && len(unreachablePeers) > 0 {
 				// #1905: "collaborator management not enabled" would be a
 				// false diagnosis when the real cause is an unreachable backend.
-				return nil, fmt.Errorf("cannot add collaborator for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot add collaborator for %q: %d backend(s) unreachable (%q)",
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -5363,7 +5484,7 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 					return nil, fmt.Errorf("failed to add collaborator on peer %s: %w", peer.ID, fwdErr)
 				}
 				if statusCode >= 400 {
-					return nil, fmt.Errorf("peer %s returned status %d: %s", peer.ID, statusCode, string(respBody))
+					return nil, fmt.Errorf("peer %s returned status %d: %q", peer.ID, statusCode, string(respBody))
 				}
 				var peerResp struct {
 					Collaborator *pb.Collaborator `json:"collaborator"`
@@ -5422,7 +5543,7 @@ func (s *ContainerServer) RemoveCollaborator(ctx context.Context, req *pb.Remove
 			if peer == nil && len(unreachablePeers) > 0 {
 				// #1905: "collaborator management not enabled" would be a
 				// false diagnosis when the real cause is an unreachable backend.
-				return nil, fmt.Errorf("cannot remove collaborator for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot remove collaborator for %q: %d backend(s) unreachable (%q)",
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -5471,7 +5592,7 @@ func (s *ContainerServer) ListCollaborators(ctx context.Context, req *pb.ListCol
 			if peer == nil && len(unreachablePeers) > 0 {
 				// #1905: "collaborator management not enabled" would be a
 				// false diagnosis when the real cause is an unreachable backend.
-				return nil, fmt.Errorf("cannot list collaborators for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot list collaborators for %q: %d backend(s) unreachable (%q)",
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {

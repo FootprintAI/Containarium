@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/mtls"
 	"github.com/footprintai/containarium/internal/toolaccess"
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -535,7 +536,7 @@ func (c *GRPCClient) SetSecret(username, name, value, delivery string) (*pb.Secr
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	resp, err := c.client.SetSecret(ctx, &pb.SetSecretRequest{
-		Username: username, Name: name, Value: value, Delivery: delivery,
+		Username: username, Name: name, Value: value, Delivery: delivery, //nolint:staticcheck // SA1019: the deprecated field is still sent for older daemons; see delivery_mode
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("set secret: %w", err)
@@ -1546,6 +1547,18 @@ func (c *GRPCClient) ListGuardrailHookCoverage() ([]*pb.GuardrailHookBoxCoverage
 	return resp.GetBoxes(), nil
 }
 
+// RedactBoxText redacts text with one box's guardrail engine via gRPC
+// (#3969). A refusal is a response, not an error; an error means no text.
+func (c *GRPCClient) RedactBoxText(req *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	resp, err := c.guardrailHookClient.RedactBoxText(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("redact text: %w", err)
+	}
+	return resp, nil
+}
+
 // SetGuardrailPolicy replaces the server-side guardrail policy via gRPC
 // (admin only).
 func (c *GRPCClient) SetGuardrailPolicy(req *pb.SetGuardrailPolicyRequest) (*pb.SetGuardrailPolicyResponse, error) {
@@ -2314,5 +2327,15 @@ func applyProtoLifecycle(info *incus.ContainerInfo, c *pb.Container) {
 	info.PodmanEnabled = c.PodmanEnabled
 	if v, ok := toolaccess.ConfigValue(c.ToolAccess); ok {
 		info.ToolAccess = v
+	}
+	// TTL and the last stop (#3977), so `containarium get` can state them.
+	if c.TtlExpiresAt != nil {
+		info.TTLExpiresAt = c.TtlExpiresAt.AsTime()
+	}
+	if c.StoppedAt != nil {
+		info.StoppedAt = c.StoppedAt.AsTime()
+	}
+	if v, ok := boxlifecycle.ConfigValue(c.LastStopReason); ok {
+		info.StopReason = v
 	}
 }

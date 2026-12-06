@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -25,6 +26,12 @@ func (f *fakeGuardrailHookManager) SetEnabled(username string, enabled bool) (gu
 	if username == "broken" {
 		return guardraildropin.BoxCoverage{}, errors.New("open /var/lib/secret/path: permission denied")
 	}
+	if username == "dynamic-daemon" {
+		// What the enable path returns when the daemon's own binary is
+		// dynamically linked (#3823), host path included.
+		return guardraildropin.BoxCoverage{}, fmt.Errorf("open hook binary: %w",
+			fmt.Errorf("hook binary /usr/local/bin/secret-daemon: %w", guardraildropin.ErrHookBinaryNotStatic))
+	}
 	f.set = append(f.set, enabled)
 	return guardraildropin.BoxCoverage{Username: username, Enabled: enabled}, nil
 }
@@ -35,6 +42,11 @@ func (f *fakeGuardrailHookManager) Coverage(username string) (guardraildropin.Bo
 }
 
 func (f *fakeGuardrailHookManager) List() ([]guardraildropin.BoxCoverage, error) { return f.rows, nil }
+
+// Redact is scripted by fakeRedactManager (guardrail_redact_server_test.go).
+func (f *fakeGuardrailHookManager) Redact(context.Context, *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error) {
+	return nil, errors.New("not scripted")
+}
 
 func TestGuardrailHookServerAuthz(t *testing.T) {
 	mgr := &fakeGuardrailHookManager{rows: []guardraildropin.BoxCoverage{{Username: "alice"}}}
@@ -109,6 +121,27 @@ func TestGuardrailHookServerMapsTheTypedResult(t *testing.T) {
 	}
 }
 
+// The daemon's "no engine" flag reaches the response, true and false:
+// through the mapping function that every RPC uses (the enable warning
+// reads it from SetGuardrailHook) and through the list RPC.
+func TestGuardrailHookServerMapsEngineNotConfigured(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		row := guardraildropin.BoxCoverage{Username: "alice", Enabled: true, EngineNotConfigured: want}
+		if got := toProtoGuardrailHookBox(row).GetEngineNotConfigured(); got != want {
+			t.Errorf("toProtoGuardrailHookBox: engine_not_configured = %v, want %v", got, want)
+		}
+		srv := NewGuardrailHookServer()
+		srv.SetManager(&fakeGuardrailHookManager{rows: []guardraildropin.BoxCoverage{row}})
+		resp, err := srv.ListGuardrailHookCoverage(adminCtx(), &pb.ListGuardrailHookCoverageRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.GetBoxes()) != 1 || resp.GetBoxes()[0].GetEngineNotConfigured() != want {
+			t.Errorf("list: %v, want engine_not_configured %v", resp.GetBoxes(), want)
+		}
+	}
+}
+
 // An internal error's text stays in the daemon's log.
 func TestGuardrailHookServerDoesNotReturnInternalErrorText(t *testing.T) {
 	srv := NewGuardrailHookServer()
@@ -125,5 +158,23 @@ func TestGuardrailHookServerWithoutManager(t *testing.T) {
 	_, err := srv.ListGuardrailHookCoverage(adminCtx(), &pb.ListGuardrailHookCoverageRequest{})
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("code = %v, want Unavailable", status.Code(err))
+	}
+}
+
+// #3823: a daemon that can never pin its hook binary answers with a
+// precondition, not a 500 a caller would retry, and still names no host path.
+func TestGuardrailHookServerReportsANonStaticHookBinaryAsAPrecondition(t *testing.T) {
+	srv := NewGuardrailHookServer()
+	srv.SetManager(&fakeGuardrailHookManager{})
+	_, err := srv.SetGuardrailHook(adminCtx(), &pb.SetGuardrailHookRequest{Username: "dynamic-daemon", Enabled: true})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("code = %v, want FailedPrecondition (err = %v)", status.Code(err), err)
+	}
+	msg := status.Convert(err).Message()
+	if strings.Contains(msg, "/usr/local") || strings.Contains(msg, "secret-daemon") {
+		t.Errorf("the message names a host path: %q", msg)
+	}
+	if !strings.Contains(msg, "CGO_ENABLED=0") || !strings.Contains(msg, "--guardrail-hook-binary") {
+		t.Errorf("the message does not say how to fix it: %q", msg)
 	}
 }

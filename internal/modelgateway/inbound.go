@@ -36,6 +36,10 @@ const (
 	// is discarded and the response blocked, so one long or hostile
 	// response cannot pin memory per request.
 	DefaultInboundHoldLimit = 8 << 20
+	// maxBaselineScans bounds the log-mode baseline scans in flight; each
+	// holds a copy of one response (up to the hold limit).
+	maxBaselineScans = 8
+
 	// DefaultInboundScanTimeout bounds one engine round trip.
 	DefaultInboundScanTimeout = 15 * time.Second
 	// DefaultInboundPolicyTTL is how long a successful policy read is reused
@@ -52,9 +56,6 @@ const (
 	// InboundBlockType is the "type" of the error body a blocked response
 	// receives, so a client can tell a guardrail block from an upstream error.
 	InboundBlockType = "guardrail_inbound_block"
-	// BaselineEngineID is the engine id a baseline BLOCK-mode block records
-	// (#2738): the baseline rule table, not the policy engine.
-	BaselineEngineID = "baseline"
 )
 
 // InboundAuditSink receives one entry per blocked response, and one per
@@ -69,12 +70,13 @@ type InboundAuditSink interface {
 	RecordInboundDetection(ctx context.Context, d InboundDetection) error
 }
 
-// InboundDetection is the audit record of one baseline rule that matched in
-// one response while no admin policy exists (#2736): attribution, the rule
-// id, kind and action, and the match count. Never the matched text.
+// InboundDetection is the audit record of one kind of finding the engine
+// reported in one response while no admin policy exists (#2736, #3955):
+// attribution, the engine's own id and version, the kind and action, and the
+// finding count. Never the matched text.
 type InboundDetection struct {
 	Tenant, SkillID, Provider, Model string
-	RuleID                           guardrail.BaselineRuleID
+	EngineID, EngineVersion          string
 	Kind                             pb.GuardrailKind
 	Action                           guardrail.BaselineAction
 	Matches                          int
@@ -88,6 +90,7 @@ type InboundBlock struct {
 	Kinds                            []pb.GuardrailKind
 	Findings                         int
 	EngineID                         string
+	EngineVersion                    string
 	PolicyRevision                   int64
 }
 
@@ -137,12 +140,16 @@ type InboundStatus struct {
 	PolicyReads   uint64            `json:"policy_reads"`
 	Blocked       map[string]uint64 `json:"blocked"`         // by reason
 	BlockedByKind map[string]uint64 `json:"blocked_by_kind"` // by finding kind
-	// BaselineDetections counts baseline rule matches by rule id while no
-	// admin policy exists (#2736); BaselineUnscanned counts responses the
-	// baseline could not scan (over the buffer limit, or encoded). Log-only:
-	// neither ever blocks.
+	// BaselineDetections counts the engine's baseline findings by kind while
+	// no admin policy exists (#2736, #3955); BaselineUnscanned counts
+	// responses the baseline could not scan (no engine configured, over the
+	// buffer limit, encoded, the engine failed, or too many scans in flight).
+	// Log-only: neither ever blocks.
 	BaselineDetections map[string]uint64 `json:"baseline_detections"`
 	BaselineUnscanned  uint64            `json:"baseline_unscanned"`
+	// BaselineEngine is whether an inbound engine is configured for the
+	// baseline to scan through. False means the baseline scans nothing.
+	BaselineEngine bool `json:"baseline_engine"`
 	// BaselineMode is the last known stored baseline mode, "log" or "block"
 	// (#2738). It applies only while no admin policy is configured; in
 	// "block" a detection blocks and is counted under Blocked as well.
@@ -155,7 +162,7 @@ type inboundMode struct {
 	// baseline is set when the store answered "not configured". In LOG mode
 	// the response is teed to the client and scanned at its end (#2736); with
 	// baselineBlock (BLOCK mode, #2738) scan is set too, and the response
-	// takes the hold-and-block path, scanned with the baseline rules.
+	// takes the hold-and-block path, scanned by the engine under the baseline policy.
 	baseline      bool
 	baselineBlock bool
 	kinds         []pb.GuardrailKind // inbound kinds with a BLOCK rule
@@ -169,8 +176,12 @@ func modeOf(p *pb.ServerGuardrailPolicy, bm pb.GuardrailBaselineMode) inboundMod
 	// Callers only reach here with a nil policy after a read answered
 	// ErrNotConfigured; a wired-but-unread or absent provider never does.
 	m.baseline = p == nil
-	if m.baseline && bm == pb.GuardrailBaselineMode_GUARDRAIL_BASELINE_MODE_BLOCK {
-		m.baselineBlock, m.scan = true, true
+	if m.baseline {
+		// The baseline is the engine under a fixed policy (#3955).
+		m.policy, m.kinds = guardrail.BaselinePolicy(), guardrail.BaselineKinds
+		if bm == pb.GuardrailBaselineMode_GUARDRAIL_BASELINE_MODE_BLOCK {
+			m.baselineBlock, m.scan = true, true
+		}
 	}
 	return m
 }
@@ -201,6 +212,11 @@ type inbound struct {
 	// baselineModes is the stored baseline mode (#2738); nil reads as LOG.
 	baselineModes     guardrailpolicy.BaselineModeProvider
 	baselineUnscanned atomic.Uint64
+	// scanSem bounds the baseline scans in flight (each holds a copy of a
+	// response); scans tracks them so a flush can wait for the audit entries
+	// they will queue.
+	scanSem chan struct{}
+	scans   sync.WaitGroup
 
 	// Policy read cache (#2454). fetchMu serialises refreshes so concurrent
 	// calls share one read; mu guards the fields below it.
@@ -210,6 +226,8 @@ type inbound struct {
 	policyReads atomic.Uint64
 
 	mu sync.Mutex
+	// engineSeen is the engine that last answered a scan (#3951).
+	engineSeen EngineSeen
 	// gen counts invalidations. A read that started before one may still
 	// update the last known state, but it does not mark the cache fresh,
 	// so a switch committed during that read applies on the next call.
@@ -221,7 +239,7 @@ type inbound struct {
 	baselineMode  pb.GuardrailBaselineMode  // last known; read only while not configured
 	blocked       map[guardrail.InboundReason]uint64
 	blockedByKind map[pb.GuardrailKind]uint64
-	baselineHits  map[guardrail.BaselineRuleID]uint64
+	baselineHits  map[pb.GuardrailKind]uint64
 }
 
 func newInbound(cfg Config) *inbound {
@@ -232,7 +250,8 @@ func newInbound(cfg Config) *inbound {
 		holdSeconds: newHistogram(holdSecondsBounds), holdBytes: newHistogram(holdBytesBounds),
 		ttl: cfg.InboundPolicyTTL, baselineModes: cfg.InboundBaselineMode,
 		baselineMode: pb.GuardrailBaselineMode_GUARDRAIL_BASELINE_MODE_LOG,
-		baselineHits: map[guardrail.BaselineRuleID]uint64{},
+		baselineHits: map[pb.GuardrailKind]uint64{},
+		scanSem:      make(chan struct{}, maxBaselineScans),
 	}
 	if in.ttl == 0 {
 		in.ttl = DefaultInboundPolicyTTL
@@ -258,7 +277,7 @@ func newInbound(cfg Config) *inbound {
 	case in.provider == nil:
 		in.logger.Printf("model-gateway: inbound guardrail scan unavailable: no policy provider wired; model traffic through this gateway is unscanned (UNSCANNED_NO_POLICY)")
 	case in.engine == nil:
-		in.logger.Printf("model-gateway: inbound guardrail scan: policy provider wired but no engine; an inbound BLOCK rule will block every response (engine_error)")
+		in.logger.Printf("model-gateway: inbound guardrail scan: guardrails not configured (no inbound engine); an inbound BLOCK rule will block every response (engine_error)")
 	default:
 		in.logger.Printf("model-gateway: inbound guardrail scan: enforced once the server policy carries an inbound BLOCK rule; hold limit %d bytes", in.limit)
 	}
@@ -379,6 +398,32 @@ func (in *inbound) markFresh(gen uint64) {
 	}
 }
 
+// EngineSeen is the engine that last answered an inbound scan, as it named
+// itself, and when (#3951). The zero value means none has answered since the
+// gateway started. The gateway's own baseline scan is not an engine and is
+// never recorded here.
+type EngineSeen struct {
+	ID, Version string
+	At          time.Time
+}
+
+// noteEngine records an engine's answer. An answer that names no engine is
+// not recorded: a missing label is never filled in.
+func (in *inbound) noteEngine(id, version string) {
+	if id == "" {
+		return
+	}
+	in.mu.Lock()
+	in.engineSeen = EngineSeen{ID: id, Version: version, At: time.Now()}
+	in.mu.Unlock()
+}
+
+func (in *inbound) lastEngine() EngineSeen {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.engineSeen
+}
+
 func (in *inbound) status() InboundStatus {
 	st := InboundStatus{PolicySource: in.provider != nil, Blocked: map[string]uint64{}, BlockedByKind: map[string]uint64{}, BaselineDetections: map[string]uint64{}}
 	in.mu.Lock()
@@ -400,9 +445,10 @@ func (in *inbound) status() InboundStatus {
 	for k, n := range in.blockedByKind {
 		st.BlockedByKind[kindName(k)] = n
 	}
-	for id, n := range in.baselineHits {
-		st.BaselineDetections[string(id)] = n
+	for k, n := range in.baselineHits {
+		st.BaselineDetections[kindName(k)] = n
 	}
+	st.BaselineEngine = in.engine != nil
 	st.BaselineUnscanned = in.baselineUnscanned.Load()
 	return st
 }
@@ -417,8 +463,8 @@ type inboundSubject struct {
 // happens off the request path and failing is logged and counted, never a
 // reason to let the response through or to delay it.
 func (in *inbound) block(sub inboundSubject, dec guardrail.InboundDecision, revision int64) *inboundBlockError {
-	in.logger.Printf("model-gateway: INBOUND-BLOCK tenant=%q skill=%q provider=%s model=%q reason=%s kinds=%v findings=%d gaps=%d engine=%q revision=%d",
-		sub.tenant, sub.skill, sub.provider, sub.model, dec.Reason, kindNames(dec.Kinds), dec.Findings, dec.Gaps, dec.EngineID, revision)
+	in.logger.Printf("model-gateway: INBOUND-BLOCK tenant=%q skill=%q provider=%s model=%q reason=%s kinds=%v findings=%d gaps=%d engine=%q engine_version=%q revision=%d",
+		sub.tenant, sub.skill, sub.provider, sub.model, dec.Reason, kindNames(dec.Kinds), dec.Findings, dec.Gaps, dec.EngineID, dec.EngineVersion, revision)
 	in.mu.Lock()
 	in.blocked[dec.Reason]++
 	for _, k := range dec.Kinds {
@@ -427,7 +473,7 @@ func (in *inbound) block(sub inboundSubject, dec guardrail.InboundDecision, revi
 	in.mu.Unlock()
 	in.enqueueAudit(auditJob{b: &InboundBlock{
 		Tenant: sub.tenant, SkillID: sub.skill, Provider: sub.provider, Model: sub.model,
-		Reason: dec.Reason, Kinds: dec.Kinds, Findings: dec.Findings, EngineID: dec.EngineID, PolicyRevision: revision,
+		Reason: dec.Reason, Kinds: dec.Kinds, Findings: dec.Findings, EngineID: dec.EngineID, EngineVersion: dec.EngineVersion, PolicyRevision: revision,
 	}})
 	return &inboundBlockError{dec: dec}
 }
@@ -498,6 +544,14 @@ func (in *inbound) auditWorker() {
 func (in *inbound) flushAudit(ctx context.Context) error {
 	if in.audit == nil {
 		return nil
+	}
+	// A baseline scan still in flight will queue an entry of its own.
+	scansDone := make(chan struct{})
+	go func() { in.scans.Wait(); close(scansDone) }()
+	select {
+	case <-scansDone:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	in.startAuditWorker()
 	done := make(chan struct{})
@@ -626,7 +680,7 @@ func (ir *inboundRequest) enforce(resp *http.Response) error {
 // that is not valid UTF-8 is a coverage gap, as in guardrail.LoadUnits: a
 // lenient decode would hand the engine quietly corrupted text.
 func (ir *inboundRequest) scan(ctx context.Context, units []*pb.GuardrailTextUnit) guardrail.InboundDecision {
-	if ir.in.engine == nil && !ir.mode.baselineBlock {
+	if ir.in.engine == nil {
 		return guardrail.InboundBlocked(guardrail.InboundReasonEngineError)
 	}
 	for _, u := range units {
@@ -634,11 +688,20 @@ func (ir *inboundRequest) scan(ctx context.Context, units []*pb.GuardrailTextUni
 			return guardrail.InboundBlocked(guardrail.InboundReasonCoverageGap)
 		}
 	}
-	if ir.mode.baselineBlock {
-		return ir.scanBaseline(units)
-	}
 	ctx, cancel := context.WithTimeout(ctx, ir.in.timeout)
 	defer cancel()
-	resp, err := ir.in.engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: ir.mode.kinds})
-	return guardrail.DecideInbound(resp, err, ir.mode.policy)
+	resp, err := ir.in.engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: ir.mode.kinds, TenantId: ir.sub.tenant})
+	if err == nil {
+		ir.in.noteEngine(resp.GetEngineId(), resp.GetEngineVersion())
+	}
+	dec := guardrail.DecideInbound(resp, err, ir.mode.policy)
+	if ir.mode.baselineBlock && err == nil {
+		// BLOCK-mode baseline (#2738): each kind the engine found is a
+		// detection with action block, and the block itself is recorded by
+		// enforce as usual.
+		for _, d := range guardrail.BaselineDetections(resp) {
+			ir.in.detect(ir.sub, resp, d, guardrail.BaselineActionBlock)
+		}
+	}
+	return dec
 }

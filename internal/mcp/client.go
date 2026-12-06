@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/boxlogs"
 	"github.com/footprintai/containarium/internal/client"
 	"github.com/footprintai/containarium/internal/limitio"
@@ -37,6 +38,12 @@ type Client struct {
 	// overwrite the file in place — the next call picks up the new
 	// content. Empty falls back to jwtToken.
 	jwtTokenFile string
+
+	// credsPath/credsServer, when set, make readToken re-read the
+	// credentials.json entry for credsServer on every request, so a
+	// `containarium login` takes effect without a restart (#3975).
+	credsPath   string
+	credsServer string
 
 	httpClient *http.Client
 
@@ -93,6 +100,12 @@ func (c *Client) SetTokenFile(path string) {
 	c.jwtTokenFile = path
 }
 
+// SetCredentialsFile switches the client to credentials-file mode: every
+// request re-reads the entry for server in the credentials file at path.
+func (c *Client) SetCredentialsFile(path, server string) {
+	c.credsPath, c.credsServer = path, server
+}
+
 // readToken returns the JWT to use for the next request. When a
 // tokenFile is configured, reads it fresh from disk (whitespace
 // trimmed) on every call so token rotation works without a restart.
@@ -103,6 +116,10 @@ func (c *Client) SetTokenFile(path string) {
 // closed and surface the actual mode in the error so an operator
 // can chmod it without guessing.
 func (c *Client) readToken() (string, error) {
+	if c.credsPath != "" && c.jwtTokenFile == "" {
+		tok, _, err := readCredentialsToken(c.credsPath, c.credsServer)
+		return tok, err
+	}
 	if c.jwtTokenFile == "" {
 		return c.jwtToken, nil
 	}
@@ -904,11 +921,12 @@ func (c *Client) RemoveBadDestination(cidr string) error {
 }
 
 // ListSecuritySentryFindings lists findings raised by the background
-// threat-detection sentry (#1643), most recently seen first. Every filter
-// is optional; pass "" / 0 to skip it. severity/state are the lowercase
-// CLI-style names ("high", "open") — this converts them to the wire enum
-// names, same normalization the CLI applies.
-func (c *Client) ListSecuritySentryFindings(severity, tenant, since, state string, limit int) (*ListSentryFindingsResponse, error) {
+// threat-detection sentry (#1643), most recently seen first, one page at a
+// time. Every filter is optional; pass "" / 0 to skip it. severity/state are
+// the lowercase CLI-style names ("high", "open") — this converts them to the
+// wire enum names, same normalization the CLI applies. pageToken is a
+// previous response's NextPageToken (#3937), "" for the first page.
+func (c *Client) ListSecuritySentryFindings(severity, tenant, since, state string, limit int, pageToken string) (*ListSentryFindingsResponse, error) {
 	q := url.Values{}
 	if severity != "" {
 		q.Set("severity", "THREAT_SEVERITY_"+strings.ToUpper(severity))
@@ -924,6 +942,9 @@ func (c *Client) ListSecuritySentryFindings(severity, tenant, since, state strin
 	}
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
+	}
+	if pageToken != "" {
+		q.Set("page_token", pageToken)
 	}
 	path := "/v1/security/findings"
 	if enc := q.Encode(); enc != "" {
@@ -2093,6 +2114,22 @@ func (c *Client) InstallZap() (*InstallZapResponse, error) {
 	return &resp, nil
 }
 
+// GetZapConfig calls the daemon's GetZapConfig (GET /v1/zap/config): the ZAP
+// scanner's state on this host, including whether ZAP is installed and its
+// version (#3978). The one Go call behind both `containarium security zap
+// status` and the zap_status MCP tool.
+func (c *Client) GetZapConfig() (*ZapConfig, error) {
+	body, err := c.doRequest("GET", "/v1/zap/config", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp getZapConfigResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("parse zap config response: %w", err)
+	}
+	return &resp.Config, nil
+}
+
 // InstallClamav asks the daemon to install ClamAV and its signatures inside
 // one box (#2659). It is the single Go call behind both the
 // `containarium security clamav install` CLI command and the
@@ -2321,7 +2358,10 @@ type Backend struct {
 	ID      string `json:"id"`
 	Type    string `json:"type"` // "local" or "tunnel"
 	Healthy bool   `json:"healthy"`
-	Version string `json:"version,omitempty"`
+	// UnhealthyReason is the BackendUnhealthyReason enum name protojson
+	// emits (#3722); empty from a daemon that predates it.
+	UnhealthyReason string `json:"unhealthyReason,omitempty"`
+	Version         string `json:"version,omitempty"`
 	// IncusVersion is the Incus server version on the backend; absent when
 	// the backend could not report it.
 	IncusVersion   string       `json:"incusVersion,omitempty"`
@@ -2484,6 +2524,27 @@ type Container struct {
 	// sentinel a container belongs to. Empty in direct / no-sentinel
 	// deployments, where clients fall back to the container IP.
 	SSHHost string `json:"sshHost,omitempty"`
+	// Lifecycle state (#3977), never omitted: auto-sleep off reads false,
+	// no TTL reads ttlExpiresAt null and ttlRemainingSeconds 0, and a box
+	// that is not stopped reads STOP_REASON_UNSPECIFIED with stoppedAt null.
+	AutoSleepEnabled     bool                        `json:"autoSleepEnabled"`
+	IdleThresholdMinutes int32                       `json:"idleThresholdMinutes"`
+	TTLExpiresAt         *time.Time                  `json:"ttlExpiresAt"`
+	TTLRemainingSeconds  int64                       `json:"ttlRemainingSeconds,string"`
+	StoppedAt            *time.Time                  `json:"stoppedAt"`
+	LastStopReason       boxlifecycle.JSONStopReason `json:"lastStopReason"`
+}
+
+// Lifecycle is the same summary `containarium get` prints (#3977).
+func (c Container) Lifecycle(now time.Time) boxlifecycle.Summary {
+	var ttl, stopped time.Time
+	if c.TTLExpiresAt != nil {
+		ttl = *c.TTLExpiresAt
+	}
+	if c.StoppedAt != nil {
+		stopped = *c.StoppedAt
+	}
+	return boxlifecycle.Summarize(ttl, c.AutoSleepEnabled, c.IdleThresholdMinutes, pb.StopReason(c.LastStopReason), stopped, now)
 }
 
 type NetworkInfo struct {

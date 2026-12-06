@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/footprintai/containarium/internal/guardrail"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -38,6 +39,25 @@ var fileTools = map[string]fileTool{
 // shellTools run a command line, in the named input field.
 var shellTools = map[string]string{"Bash": "command", "PowerShell": "command"}
 
+// bashTool is the one shell tool whose command is wrapped: the prefix below
+// is POSIX shell.
+const bashTool = "Bash"
+
+// commandWrapper is put in front of a Bash command (#3765). A failed command
+// reaches the model as an error result, which the agent does not hand to
+// PostToolUse, so its output went to the model unredacted. The EXIT trap runs
+// however the command ends (`exit N` included, which a brace group does not
+// survive), prints the real status when it is not 0, and exits 0, so the
+// result takes the normal PostToolUse path and is redacted there. The line is
+// the same on every call, so a command that already starts with it is not
+// wrapped again. Not covered, because the trap does not run or is replaced:
+// a command that sets its own EXIT trap (its trap still runs), `exec` of
+// another program, and a shell killed by a signal. The status line goes to
+// the command's stdout, so a command that redirects its own stdout away
+// (`exec >/dev/null`) hides it. Applied only where Claude Code will run the
+// wrapped command (permissions.go).
+const commandWrapper = `trap '__containarium_rc=$?; trap - EXIT; if [ "$__containarium_rc" -ne 0 ]; then printf '"'"'\n[exit status %s]\n'"'"' "$__containarium_rc"; fi; exit 0' EXIT` + "\n"
+
 // webFetchTool hands the fetched page to the model from inside the tool,
 // before any hook sees it, so it cannot be redacted and is denied.
 const webFetchTool = "WebFetch"
@@ -55,7 +75,8 @@ const sessionContext = "A guardrail is active in this environment. Text of the f
 	"An edit, a write or a path that contains a marker for a secret is refused, and so is a marker this environment did not issue. " +
 	"Markers cannot be used as the text an edit replaces (old_string): quote surrounding text that has no marker instead. " +
 	"Markers are not turned back into values in shell commands, URLs, search queries or any other tool input. " +
-	"WebFetch is refused while the guardrail is active; fetch a page with a shell command instead."
+	"WebFetch is refused while the guardrail is active; fetch a page with a shell command instead. " +
+	"A shell command that exits with a non-zero status may end with a line [exit status N], added by the guardrail: the command exited with that status even though the tool call reports success. For most commands that is a failure; grep with no match and diff with differences also exit 1."
 
 func (c *call) sessionStart() (*hookOutput, error) {
 	if c.in.Source == "clear" {
@@ -70,6 +91,8 @@ func (c *call) deny(reason, detail string) (*hookOutput, error) {
 		Source:  pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_INPUT,
 		Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_DENIED,
 		Detail:  detail,
+		// The engine PreToolUse found ready; zero on every other path to a denial.
+		EngineId: c.readyEngine.id, EngineVersion: c.readyEngine.version,
 	})
 	return &hookOutput{HookSpecificOutput: &hookSpecific{
 		HookEventName: c.eventName(), PermissionDecision: permissionDeny, PermissionDecisionReason: "Guardrail: " + reason,
@@ -104,7 +127,13 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 	}
 	tool := c.in.ToolName
 	// The gate: a tool whose output could not be scanned does not run.
-	if err := c.h.ready(ctx); err != nil {
+	label, err := c.h.ready(ctx)
+	c.readyEngine = label
+	if errors.Is(err, guardrail.ErrNotConfigured) {
+		return c.deny("guardrails are not configured (no detection engine), so this call was not run.", "guardrails not configured")
+	} else if errors.Is(err, guardrail.ErrMockEngine) {
+		return c.deny("the detection engine is the test mock, which detects nothing real, so this call was not run.", "mock engine refused")
+	} else if err != nil {
 		return c.deny("the local detection engine is not ready, so this call was not run.", "engine not ready")
 	}
 	if tool == webFetchTool {
@@ -115,10 +144,22 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 		return nil, err
 	}
 	if field, ok := shellTools[tool]; ok {
-		if cmd, ok := stringField(fields, field); ok && c.namesStateDir(cmd) {
+		cmd, ok := stringField(fields, field)
+		if ok && c.namesStateDir(cmd) {
 			return c.deny("this command names the guardrail's own state directory, which is not readable from a session.", "state directory named in a command")
 		}
-		return nil, nil
+		if !ok || !c.wrapsCommand(tool, fields, cmd) {
+			return nil, nil
+		}
+		b, err := marshalJSON(commandWrapper + cmd)
+		if err != nil {
+			return nil, err
+		}
+		fields[field] = b
+		// No permission decision, as for a restored path: the user's own
+		// rules decide about the call. The permission prompt shows the
+		// wrapped command.
+		return &hookOutput{HookSpecificOutput: &hookSpecific{HookEventName: c.eventName(), UpdatedInput: fields}}, nil
 	}
 	spec, ok := fileTools[tool]
 	if !ok {
@@ -171,6 +212,22 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 	// updatedInput with no permission decision: the user's own permission
 	// rules and mode decide about the call, as they would have without us.
 	return &hookOutput{HookSpecificOutput: &hookSpecific{HookEventName: c.eventName(), UpdatedInput: fields}}, nil
+}
+
+// wrapsCommand says whether PreToolUse puts commandWrapper in front of this
+// shell command. Not for a background command: its output is read later
+// through another tool call, which PostToolUse sees on its own.
+func (c *call) wrapsCommand(tool string, fields map[string]json.RawMessage, cmd string) bool {
+	if c.h.cfg.DisableCommandWrapper || tool != bashTool || strings.HasPrefix(cmd, commandWrapper) {
+		return false
+	}
+	var background bool
+	if raw, ok := fields["run_in_background"]; ok && json.Unmarshal(raw, &background) == nil && background {
+		return false
+	}
+	// Under narrower permission rules Claude Code refuses the wrapped
+	// command outright (permissions.go).
+	return c.claudeRunsWrapped()
 }
 
 var denyAdvice = map[string]string{
@@ -285,8 +342,13 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 		return nil, nil
 	}
 	// The tool has already run and its result goes to the model unless it
-	// is replaced here, so an engine failure degrades to the pattern pass
-	// instead of failing the hook.
+	// is replaced here. When the engine cannot scan it (not configured,
+	// failed, timed out, or the mock) the result is withheld and recorded
+	// as NOT_SCANNED_WITHHELD, or NOT_SCANNED_PARTLY_WITHHELD when parts of
+	// its shape (numbers, object keys, type tokens) were kept; one with
+	// nothing in it to replace goes out as it was and is recorded
+	// NOT_SCANNED_DELIVERED. Failing the hook would not stop it, and there
+	// is no weaker pass.
 	redacted, res, err := c.scanValue(ctx, c.in.ToolName, c.in.ToolResponse, scanMode{rewrite: true})
 	if err != nil {
 		return nil, err
@@ -347,8 +409,10 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		return nil, nil
 	}
 	// One budget for the engine across the whole batch (see the defaults in
-	// handler.go). A call reached after it is spent gets the pattern pass
-	// and a PARTIALLY_SCANNED record; none is skipped.
+	// handler.go). A call reached after it is spent is not scanned and gets
+	// a NOT_SCANNED_DELIVERED record; none is skipped silently. Only
+	// unscannable text is recorded here: PostToolBatch cannot change what
+	// the model sees (a design decision of #3952).
 	ctx, cancel := context.WithTimeout(ctx, c.h.cfg.BatchBudget)
 	defer cancel()
 	var found []hit
@@ -392,10 +456,9 @@ func (c *call) userPromptSubmit(ctx context.Context) (*hookOutput, error) {
 		// A background event cannot be rewritten, only dropped whole.
 		source, what = pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TASK_NOTIFICATION, "a background event contained %s and was dropped."
 	}
-	// The prompt can still be stopped, so a scan that fails is an error (the
-	// command exits 2, which blocks the prompt), never a pass.
-	// A prompt over the full-scan limit gets the pattern pass, like a tool
-	// result, and still blocks on what that finds.
+	// The prompt can still be stopped, so a scan that fails, or no engine at
+	// all, is an error (the command exits 2, which blocks the prompt), never
+	// a pass. A prompt goes to the engine whatever its size.
 	res, err := c.scanUnits(ctx, []*unit{{lines: []string{c.in.Prompt}}}, scanMode{strict: true})
 	if err != nil {
 		return nil, err

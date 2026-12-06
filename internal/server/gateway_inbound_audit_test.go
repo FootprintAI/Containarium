@@ -24,7 +24,7 @@ func TestGatewayInboundAudit_WritesTypedDetailWithoutContent(t *testing.T) {
 	err := gatewayInboundAudit{log: log}.RecordInboundBlock(context.Background(), modelgateway.InboundBlock{
 		Tenant: "tenant-a", SkillID: "s1", Provider: "openai", Model: "m",
 		Reason: guardrail.InboundReasonFinding, Kinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PROMPT_INJECTION},
-		Findings: 2, EngineID: guardrail.RulesEngineID, PolicyRevision: 7,
+		Findings: 2, EngineID: "test-engine", EngineVersion: "v9", PolicyRevision: 7,
 	})
 	if err != nil || len(log.entries) != 1 {
 		t.Fatalf("err=%v entries=%d", err, len(log.entries))
@@ -37,16 +37,16 @@ func TestGatewayInboundAudit_WritesTypedDetailWithoutContent(t *testing.T) {
 	if err := json.Unmarshal([]byte(e.Detail), &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Reason != guardrail.InboundReasonFinding.String() || d.Findings != 2 || d.PolicyRevision != 7 || len(d.Kinds) != 1 || d.Provider != "openai" {
+	if d.Reason != guardrail.InboundReasonFinding.String() || d.Findings != 2 || d.PolicyRevision != 7 || len(d.Kinds) != 1 || d.Provider != "openai" || d.EngineID != "test-engine" || d.EngineVersion != "v9" {
 		t.Errorf("detail wrong: %+v", d)
 	}
 }
 
-func TestGatewayInboundAudit_DetectionRecordsRuleKindAction(t *testing.T) {
+func TestGatewayInboundAudit_DetectionRecordsEngineKindAction(t *testing.T) {
 	log := &captureAuditLog{}
 	err := gatewayInboundAudit{log: log}.RecordInboundDetection(context.Background(), modelgateway.InboundDetection{
 		Tenant: "tenant-a", SkillID: "s1", Provider: "anthropic", Model: "m",
-		RuleID: guardrail.BaselineRulePEMPrivateKey, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET,
+		EngineID: "test-engine", EngineVersion: "v9", Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET,
 		Action: guardrail.BaselineActionLog, Matches: 1,
 	})
 	if err != nil || len(log.entries) != 1 {
@@ -62,7 +62,7 @@ func TestGatewayInboundAudit_DetectionRecordsRuleKindAction(t *testing.T) {
 	}
 	want := inboundDetectionAuditDetail{
 		Skill: "s1", Provider: "anthropic", Model: "m", Policy: "baseline",
-		RuleID: "baseline.pem_private_key", Kind: "GUARDRAIL_KIND_SECRET", Action: "log", Matches: 1,
+		Engine: "test-engine", Version: "v9", Kind: "GUARDRAIL_KIND_SECRET", Action: "log", Matches: 1,
 	}
 	if d != want {
 		t.Errorf("detail = %+v, want %+v", d, want)

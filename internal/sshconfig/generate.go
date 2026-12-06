@@ -51,6 +51,12 @@ type Options struct {
 	// by default — if the container can't accept connections, an entry
 	// just produces confusing timeouts.
 	IncludeStopped bool
+	// KexAlgorithms, if non-empty, is rendered as KexAlgorithms in every
+	// Host block. Build it with sshcrypto.OpenSSHKex(LocalOpenSSHKex()) so
+	// it names only algorithms the local ssh binary implements — OpenSSH
+	// rejects the whole file on one unknown name. Empty keeps the
+	// client's default (hybrid-PQ first on OpenSSH 9.0+).
+	KexAlgorithms []string
 }
 
 // Generated is the rendered config plus metadata for the caller (the CLI
@@ -181,6 +187,7 @@ func writeHost(b *strings.Builder, c incus.ContainerInfo, opts Options, jumpAlia
 	// that live solely in the agent are excluded. Unconditional, not just
 	// alongside --identity (#2089, folded in from #2220's review).
 	fmt.Fprintln(b, "    IdentitiesOnly yes")
+	writeCryptoHygiene(b, opts)
 
 	if c.BackendID != "" {
 		fmt.Fprintf(b, "    # backend: %s\n", c.BackendID)
@@ -198,6 +205,20 @@ func writeHost(b *strings.Builder, c incus.ContainerInfo, opts Options, jumpAlia
 			fmt.Fprintf(b, "    IdentityFile %s\n", opts.IdentityFile)
 		}
 		fmt.Fprintln(b, "    IdentitiesOnly yes")
+		writeCryptoHygiene(b, opts)
 		fmt.Fprintln(b)
+	}
+}
+
+// writeCryptoHygiene renders the per-Host transport hardening. ForwardAgent
+// is OpenSSH's default already; pinning it here keeps a user's global
+// `Host *` ForwardAgent yes from handing the agent socket to a box whose
+// owner has root — as long as the Include line sits above that `Host *`
+// (ssh_config is first-match-wins). KexAlgorithms puts hybrid post-quantum KEX first against
+// harvest-now-decrypt-later; see pkg/core/sshcrypto.
+func writeCryptoHygiene(b *strings.Builder, opts Options) {
+	fmt.Fprintln(b, "    ForwardAgent no")
+	if len(opts.KexAlgorithms) > 0 {
+		fmt.Fprintf(b, "    KexAlgorithms %s\n", strings.Join(opts.KexAlgorithms, ","))
 	}
 }

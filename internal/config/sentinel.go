@@ -22,6 +22,7 @@ const (
 	// nodes — an operator, or the cloud control plane's token-issuance
 	// service. See sentinel.TunnelTokenRegisterHandler.
 	EnvSentinelAdminSecret = "CONTAINARIUM_SENTINEL_ADMIN_SECRET"
+	EnvSentinelCAFile      = "CONTAINARIUM_SENTINEL_CA_FILE"
 	EnvSentinelCertSANs    = "CONTAINARIUM_SENTINEL_CERT_SANS"
 	EnvSentinelHost        = "CONTAINARIUM_SENTINEL_HOST"
 	EnvSentinelHTTPSPort   = "CONTAINARIUM_SENTINEL_HTTPS_PORT"
@@ -50,6 +51,12 @@ type Sentinel struct {
 	// boundary (auth.SentinelMinSecretLen / Manager.HMACSecretConfigured), not
 	// here. (EnvSentinelAuthSecret)
 	AuthSecret string
+
+	// CAFile is the path to the sentinel's peer-CA certificate (PEM),
+	// delivered to the daemon out of band. The daemon's peer-PKI bootstrap
+	// over https:// verifies the sentinel against it and refuses to bootstrap
+	// without it (#3963). (EnvSentinelCAFile)
+	CAFile string
 
 	// CertSANs is a comma-separated list of extra SANs added to the sentinel's
 	// peer-CA-issued server certificate. (EnvSentinelCertSANs)
@@ -86,6 +93,7 @@ func LoadSentinel() Sentinel {
 		Addr:         getString(EnvSentinelAddr, ""),
 		AlertWebhook: getString(EnvSentinelAlertWebhook, ""),
 		AuthSecret:   getString(EnvSentinelAuthSecret, ""),
+		CAFile:       getString(EnvSentinelCAFile, ""),
 		CertSANs:     getString(EnvSentinelCertSANs, ""),
 		Host:         getString(EnvSentinelHost, ""),
 		HTTPSPort:    getString(EnvSentinelHTTPSPort, ""),

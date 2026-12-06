@@ -229,15 +229,15 @@ func TestGather_CachesVethToAvoidInspect(t *testing.T) {
 	}
 }
 
-// TestGather_ExcludesControlPlaneFromTenantTagging locks down #780 step 3: the
-// control plane is infrastructure, not a tenant, so gather() must drop it from
-// the reconcile views entirely (keeping its IP out of ip_tenant so tenants can
-// reach its API as an external dest). Other core services stay tagged/isolated.
+// TestGather_ExcludesControlPlaneFromTenantTagging locks down #780 step 3 and
+// #2082: the control plane is infrastructure and never enters ip_tenant, while
+// the other core services (real names, which resolve to no tenant) are tagged
+// with the reserved platform id and keep their own veths unpoliced.
 func TestGather_ExcludesControlPlaneFromTenantTagging(t *testing.T) {
 	insp := &fakeInspector{
 		containers: []incus.ContainerInfo{
 			{Name: "cld-tenant-container", State: "stopped", IPAddress: "10.100.0.10"},
-			{Name: "core-postgres-container", State: "stopped", IPAddress: "10.100.0.11", Role: incus.RolePostgres},
+			{Name: "containarium-core-postgres", State: "stopped", IPAddress: "10.100.0.11", Role: incus.RolePostgres},
 			{Name: "controlplane-container", State: "stopped", IPAddress: "10.100.0.200", Role: incus.RoleControlPlane},
 		},
 		rawCalls: map[string]int{},
@@ -252,25 +252,22 @@ func TestGather_ExcludesControlPlaneFromTenantTagging(t *testing.T) {
 	tagged := map[string]bool{}
 	for _, v := range views {
 		if v.ValidateOnly {
-			// #2618: present, but marking-only — no tenant, no ip_tenant row.
-			if v.Name != "controlplane-container" {
-				t.Errorf("%s is validate-only; only the control plane should be here", v.Name)
-			}
+			// Not policed and no tenant of its own.
 			if v.Tenant != "" {
-				t.Errorf("control plane view = %+v, want no tenant", v)
+				t.Errorf("unpoliced view %+v, want no tenant", v)
+			}
+			if v.Platform != (v.Name == "containarium-core-postgres") {
+				t.Errorf("%s: Platform = %v", v.Name, v.Platform)
 			}
 			continue
 		}
 		tagged[v.Name] = true
 	}
-	if tagged["controlplane-container"] {
-		t.Error("control plane must be EXCLUDED from tenant tagging (reachable as infra, unenforced source)")
+	if tagged["controlplane-container"] || tagged["containarium-core-postgres"] {
+		t.Error("neither the control plane nor a core service is a policed tenant")
 	}
 	if !tagged["cld-tenant-container"] {
 		t.Error("tenant box must stay tagged (isolated)")
-	}
-	if !tagged["core-postgres-container"] {
-		t.Error("non-control-plane core services must stay tagged (still isolated from tenants)")
 	}
 	// The guest IP is read for every instance (it cross-checks the DHCP lease,
 	// #2618 S4), but a validate-only instance's never reaches ip_tenant.
@@ -278,8 +275,8 @@ func TestGather_ExcludesControlPlaneFromTenantTagging(t *testing.T) {
 	if _, ok := plan.ipTenant[[4]byte{10, 100, 0, 200}]; ok {
 		t.Error("control plane IP reached ip_tenant")
 	}
-	if _, ok := plan.ipTenant[[4]byte{10, 100, 0, 11}]; !ok {
-		t.Error("core-postgres IP must be in ip_tenant")
+	if plan.ipTenant[[4]byte{10, 100, 0, 11}] != netbpf.PlatformTenantID {
+		t.Error("core-postgres IP must be in ip_tenant under the platform id")
 	}
 }
 

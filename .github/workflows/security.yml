@@ -87,9 +87,61 @@ jobs:
             echo "reused=false" >>"$GITHUB_OUTPUT"
           fi
 
+      # gosec loads every package through `go list`, which compiles the whole
+      # dependency closure for its export data. The action runs in a container
+      # that starts with an empty Go build cache and an empty module cache, so
+      # each run downloaded and compiled all of it again: most of the scan's
+      # ~5 minutes. The caches now live in the directory the runner mounts
+      # into the container as its home, and are restored between runs.
+      #
+      # Same pinned action, same image, same arguments: the scan itself is
+      # untouched, only how long its inputs take to load. Both caches are
+      # content-addressed by Go, so a stale entry costs time, never a result.
+      # Policy as in .github/actions/setup-go-cached: only pushes to main
+      # save, the merge queue and everything else restore read-only, and the
+      # key carries the UTC date so main refreshes it once a day. The key
+      # also carries the hash of this file, which pins the gosec image and
+      # with it the Go toolchain that wrote the cache.
+      - name: Resolve the gosec Go cache
+        id: gosec-cache
+        if: steps.reuse.outputs.reused != 'true'
+        env:
+          WORKFLOW_HASH: ${{ hashFiles('.github/workflows/security.yml') }}
+        run: |
+          set -euo pipefail
+          test -n "$WORKFLOW_HASH"
+          {
+            # Container actions get $RUNNER_TEMP/_github_home as /github/home.
+            echo "dir=${RUNNER_TEMP}/_github_home/gosec-go"
+            echo "prefix=gosec-go-${RUNNER_OS}-${RUNNER_ARCH}-${WORKFLOW_HASH}-"
+            echo "date=$(date -u +%Y%m%d)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore and save the gosec Go cache (main)
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.gosec-cache.outputs.dir }}
+          key: ${{ steps.gosec-cache.outputs.prefix }}${{ steps.gosec-cache.outputs.date }}
+          restore-keys: |
+            ${{ steps.gosec-cache.outputs.prefix }}
+
+      - name: Restore the gosec Go cache (read-only)
+        if: ${{ steps.reuse.outputs.reused != 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.gosec-cache.outputs.dir }}
+          key: ${{ steps.gosec-cache.outputs.prefix }}${{ steps.gosec-cache.outputs.date }}
+          restore-keys: |
+            ${{ steps.gosec-cache.outputs.prefix }}
+
       - name: Run gosec
         if: steps.reuse.outputs.reused != 'true'
         uses: securego/gosec@244f1f6f4d1d0d14f89e79a73dab1219eabb5228 # master
+        env:
+          # Paths as the container sees them (see "Resolve the gosec Go cache").
+          GOCACHE: /github/home/gosec-go/build
+          GOMODCACHE: /github/home/gosec-go/mod
         with:
           # -exclude-generated: generated protobuf/grpc-gateway stubs
           # (pkg/pb/**) are never hand-edited (CLAUDE.md) and carry ~130
@@ -104,7 +156,7 @@ jobs:
           args: '-no-fail -exclude-generated -fmt sarif -out gosec-results.sarif ./...'
 
       - name: Upload SARIF results
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
         if: always()
         with:
           sarif_file: gosec-results.sarif
@@ -119,7 +171,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.4'
           cache-name: shared
 
       - name: Install govulncheck
@@ -231,7 +283,7 @@ jobs:
           severity: 'CRITICAL,HIGH'
 
       - name: Upload Trivy SARIF results
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
         if: always()
         with:
           sarif_file: trivy-results.sarif

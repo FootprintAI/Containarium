@@ -169,36 +169,60 @@ const (
 	// hook's input rewrite replaced this handler's, so the marker may have
 	// been written literally.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT GuardrailHookOutcome = 6
-	// The text was larger than the full-scan limit, or the engine failed after
-	// the tool ran: it got the in-process pattern pass only.
+	// A PostToolBatch carried no tool calls, so nothing was rescanned. Until
+	// #3952 it also meant "got the in-process pattern pass only"; there is no
+	// such pass any more, and text that was not scanned is NOT_SCANNED_*.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED GuardrailHookOutcome = 7
 	// Binary or base64 content was not scanned. `count` says how many leaves.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY GuardrailHookOutcome = 8
+	// A tool result could not be scanned (no engine configured, or the engine
+	// failed, timed out or reported a gap), and it was replaced before the
+	// model saw it: no string text was kept, only its shape (booleans, nulls,
+	// empty strings, array structure), or the whole result became the notice.
+	// `detail` says why it was not scanned.
+	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD GuardrailHookOutcome = 9
+	// Text could not be scanned and was not changed: it reaches, or already
+	// reached, the model as it was. Recorded by the events that cannot change
+	// what the model sees (PostToolBatch, InstructionsLoaded), and by
+	// PostToolUse for a result that held nothing to replace (for example only
+	// the notice text itself). `detail` says why it was not scanned.
+	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED GuardrailHookOutcome = 10
+	// A tool result could not be scanned and its strings were replaced by a
+	// notice, but numbers, object keys or type tokens were kept to preserve
+	// its shape, so they reached the model unscanned. `detail` says why it
+	// was not scanned and counts what was kept.
+	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD GuardrailHookOutcome = 11
 )
 
 // Enum value maps for GuardrailHookOutcome.
 var (
 	GuardrailHookOutcome_name = map[int32]string{
-		0: "GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED",
-		1: "GUARDRAIL_HOOK_OUTCOME_REDACTED",
-		2: "GUARDRAIL_HOOK_OUTCOME_BLOCKED",
-		3: "GUARDRAIL_HOOK_OUTCOME_DENIED",
-		4: "GUARDRAIL_HOOK_OUTCOME_RECORDED",
-		5: "GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH",
-		6: "GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT",
-		7: "GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED",
-		8: "GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY",
+		0:  "GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED",
+		1:  "GUARDRAIL_HOOK_OUTCOME_REDACTED",
+		2:  "GUARDRAIL_HOOK_OUTCOME_BLOCKED",
+		3:  "GUARDRAIL_HOOK_OUTCOME_DENIED",
+		4:  "GUARDRAIL_HOOK_OUTCOME_RECORDED",
+		5:  "GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH",
+		6:  "GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT",
+		7:  "GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED",
+		8:  "GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY",
+		9:  "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD",
+		10: "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED",
+		11: "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD",
 	}
 	GuardrailHookOutcome_value = map[string]int32{
-		"GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED":          0,
-		"GUARDRAIL_HOOK_OUTCOME_REDACTED":             1,
-		"GUARDRAIL_HOOK_OUTCOME_BLOCKED":              2,
-		"GUARDRAIL_HOOK_OUTCOME_DENIED":               3,
-		"GUARDRAIL_HOOK_OUTCOME_RECORDED":             4,
-		"GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH":  5,
-		"GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT": 6,
-		"GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED":    7,
-		"GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY":       8,
+		"GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED":                 0,
+		"GUARDRAIL_HOOK_OUTCOME_REDACTED":                    1,
+		"GUARDRAIL_HOOK_OUTCOME_BLOCKED":                     2,
+		"GUARDRAIL_HOOK_OUTCOME_DENIED":                      3,
+		"GUARDRAIL_HOOK_OUTCOME_RECORDED":                    4,
+		"GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH":         5,
+		"GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT":        6,
+		"GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED":           7,
+		"GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY":              8,
+		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD":        9,
+		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED":       10,
+		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD": 11,
 	}
 )
 
@@ -243,7 +267,8 @@ type GuardrailHookRecord struct {
 	Source   GuardrailHookSource  `protobuf:"varint,6,opt,name=source,proto3,enum=containarium.v1.GuardrailHookSource" json:"source,omitempty"`
 	Outcome  GuardrailHookOutcome `protobuf:"varint,7,opt,name=outcome,proto3,enum=containarium.v1.GuardrailHookOutcome" json:"outcome,omitempty"`
 	// Set for a finding; UNSPECIFIED for a coverage record (PARTIALLY_SCANNED,
-	// SKIPPED_BINARY).
+	// SKIPPED_BINARY, NOT_SCANNED_WITHHELD, NOT_SCANNED_DELIVERED,
+	// NOT_SCANNED_PARTLY_WITHHELD).
 	Kind GuardrailKind `protobuf:"varint,8,opt,name=kind,proto3,enum=containarium.v1.GuardrailKind" json:"kind,omitempty"`
 	// The engine's type name for a finding (GuardrailFinding.type).
 	Type string `protobuf:"bytes,9,opt,name=type,proto3" json:"type,omitempty"`
@@ -253,7 +278,14 @@ type GuardrailHookRecord struct {
 	// Reviewer-readable note. Never contains scanned text.
 	Detail string `protobuf:"bytes,11,opt,name=detail,proto3" json:"detail,omitempty"`
 	// How many items a coverage record stands for. 0 means one.
-	Count         int64 `protobuf:"varint,12,opt,name=count,proto3" json:"count,omitempty"`
+	Count int64 `protobuf:"varint,12,opt,name=count,proto3" json:"count,omitempty"`
+	// The engine that answered the scan this record comes from, as it named
+	// itself (GuardrailScanResponse.engine_id and engine_version), so a report
+	// can be read against that engine's release (#3951). Both are empty when no
+	// engine answered: none configured, unreachable, or timed out. A record is
+	// never given a stand-in label.
+	EngineId      string `protobuf:"bytes,13,opt,name=engine_id,json=engineId,proto3" json:"engine_id,omitempty"`
+	EngineVersion string `protobuf:"bytes,14,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -372,11 +404,25 @@ func (x *GuardrailHookRecord) GetCount() int64 {
 	return 0
 }
 
+func (x *GuardrailHookRecord) GetEngineId() string {
+	if x != nil {
+		return x.EngineId
+	}
+	return ""
+}
+
+func (x *GuardrailHookRecord) GetEngineVersion() string {
+	if x != nil {
+		return x.EngineVersion
+	}
+	return ""
+}
+
 var File_containarium_v1_guardrail_hook_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"\n" +
-	"$containarium/v1/guardrail_hook.proto\x12\x0fcontainarium.v1\x1a\x1fcontainarium/v1/guardrail.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf3\x03\n" +
+	"$containarium/v1/guardrail_hook.proto\x12\x0fcontainarium.v1\x1a\x1fcontainarium/v1/guardrail.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb7\x04\n" +
 	"\x13GuardrailHookRecord\x12;\n" +
 	"\vobserved_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"observedAt\x12\x1d\n" +
@@ -392,7 +438,9 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"\aexcerpt\x18\n" +
 	" \x01(\tR\aexcerpt\x12\x16\n" +
 	"\x06detail\x18\v \x01(\tR\x06detail\x12\x14\n" +
-	"\x05count\x18\f \x01(\x03R\x05count*\xb6\x02\n" +
+	"\x05count\x18\f \x01(\x03R\x05count\x12\x1b\n" +
+	"\tengine_id\x18\r \x01(\tR\bengineId\x12%\n" +
+	"\x0eengine_version\x18\x0e \x01(\tR\rengineVersion*\xb6\x02\n" +
 	"\x12GuardrailHookEvent\x12$\n" +
 	" GUARDRAIL_HOOK_EVENT_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"GUARDRAIL_HOOK_EVENT_SESSION_START\x10\x01\x12%\n" +
@@ -407,7 +455,7 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	" GUARDRAIL_HOOK_SOURCE_TOOL_INPUT\x10\x02\x12 \n" +
 	"\x1cGUARDRAIL_HOOK_SOURCE_PROMPT\x10\x03\x12+\n" +
 	"'GUARDRAIL_HOOK_SOURCE_TASK_NOTIFICATION\x10\x04\x12&\n" +
-	"\"GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS\x10\x05*\x89\x03\n" +
+	"\"GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS\x10\x05*\xa4\x04\n" +
 	"\x14GuardrailHookOutcome\x12&\n" +
 	"\"GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fGUARDRAIL_HOOK_OUTCOME_REDACTED\x10\x01\x12\"\n" +
@@ -417,7 +465,11 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"*GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH\x10\x05\x12/\n" +
 	"+GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT\x10\x06\x12,\n" +
 	"(GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED\x10\a\x12)\n" +
-	"%GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY\x10\bBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
+	"%GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY\x10\b\x12/\n" +
+	"+GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD\x10\t\x120\n" +
+	",GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED\x10\n" +
+	"\x126\n" +
+	"2GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD\x10\vBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
 
 var (
 	file_containarium_v1_guardrail_hook_proto_rawDescOnce sync.Once

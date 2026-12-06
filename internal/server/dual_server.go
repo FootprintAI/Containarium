@@ -37,7 +37,6 @@ import (
 	"github.com/footprintai/containarium/internal/events"
 	"github.com/footprintai/containarium/internal/gateway"
 	"github.com/footprintai/containarium/internal/guacamole"
-	"github.com/footprintai/containarium/internal/guardrail"
 	"github.com/footprintai/containarium/internal/guardraildropin"
 	"github.com/footprintai/containarium/internal/guardrailpolicy"
 	guardrailpolicypg "github.com/footprintai/containarium/internal/guardrailpolicy/pgstore"
@@ -65,6 +64,7 @@ import (
 	"github.com/footprintai/containarium/internal/ttlsweeper"
 	"github.com/footprintai/containarium/internal/waf"
 	"github.com/footprintai/containarium/internal/wake"
+	zapscanner "github.com/footprintai/containarium/internal/zap"
 	"github.com/footprintai/containarium/pkg/core/box"
 	"github.com/footprintai/containarium/pkg/core/catalogsig"
 	clustercore "github.com/footprintai/containarium/pkg/core/cluster"
@@ -1897,6 +1897,8 @@ skipAppHosting:
 	// available (IDs must be stable across restarts) and in-memory otherwise.
 	var networkPolicyEnforcer *NetworkPolicyEnforcer
 	netCfg := appconfig.LoadNetwork()
+	// THREAT_SENTRY=1 on a binary that bundles the eBPF objects implies them (#3940).
+	netCfg.PolicyBPFObject = EffectiveNetworkPolicyBPFObject(netCfg.PolicyBPFObject, appconfig.LoadThreatDetect().SentryEnabled)
 	// GetNetworkPolicyStatus reports this host's guard whether or not an
 	// enforcer is configured.
 	npServer.SetEnforcementArmed(netCfg.PolicyEnforce)
@@ -1922,7 +1924,8 @@ skipAppHosting:
 		// would-deny logs, finishes the allow-list, then arms enforce.
 		enforceArmed := netCfg.PolicyEnforce
 		networkPolicyEnforcer = NewNetworkPolicyEnforcer(bpfObj, npServer.Store(), tenantRegistry, fullListInspector{networkIncusClient}, auditStore, events.GetBus(), enforceArmed)
-		networkPolicyEnforcer.SetIncusDataDir(networkIncusClient.DataDir()) // DHCP leases live under it (#2618)
+		networkPolicyEnforcer.SetIncusDataDir(networkIncusClient.DataDir())            // DHCP leases live under it (#2618)
+		containerServer.SetHostAddressResolver(networkPolicyEnforcer.HostKnownAddress) // source-IP map keys on host-known addresses (#3774)
 		// Outbound connection-rate cap (#3709): off unless a rate is set, and it
 		// only counts unless the operator chose enforce AND the daemon is armed.
 		cc := appconfig.LoadEgressConnCap()
@@ -2118,7 +2121,8 @@ skipAppHosting:
 	// so no audit store means no sentry, not a degraded one.
 	threatCfg := appconfig.LoadThreatDetect()
 	var threatDetectEngine *threatdetect.Engine
-	var execWatcher *ExecWatcher // exec telemetry (#2637); nil unless the engine is constructed
+	var execWatcher *ExecWatcher         // exec telemetry (#2637); nil unless the engine is constructed
+	var fileOpenWatcher *FileOpenWatcher // file-open telemetry (#3916); same gate as execWatcher
 	var threatDetectStore threatdetect.FindingReader
 	// Process policy (#2636) is settable before the sentry is armed, like
 	// the bad-destination list; the responder that acts on it exists only
@@ -2127,6 +2131,14 @@ skipAppHosting:
 	processPolicyStore := threatdetect.NewProcessPolicyStore(nil)
 	if config.DaemonConfigStore != nil {
 		processPolicyStore = threatdetect.NewProcessPolicyStore(config.DaemonConfigStore)
+	}
+	// File policy (#4005): settable before the sentry is armed, like the process
+	// policy. The watcher that applies it to the kernel exists only with a
+	// running enforcer; until the kernel binding lands it reports
+	// "unavailable (...)" and refuses nothing.
+	filePolicyStore := threatdetect.NewFilePolicyStore(nil)
+	if config.DaemonConfigStore != nil {
+		filePolicyStore = threatdetect.NewFilePolicyStore(config.DaemonConfigStore)
 	}
 	var threatDetectNotifier *threatdetect.WebhookNotifier
 	sentryAvailable := networkPolicyEnforcer != nil && auditStore != nil
@@ -2274,6 +2286,18 @@ skipAppHosting:
 			// ExecConsumers and to StreamExecEvents.
 			execWatcher = NewExecWatcher(threatDetectEngine.OnExec)
 			networkPolicyEnforcer.SetExecWatcher(execWatcher)
+			// File-open telemetry (#3916): the third object, loaded and
+			// reconciled by the same enforcer lifecycle; detection only (no
+			// engine consumer yet), reached through StreamFileOpenEvents.
+			fileOpenWatcher = NewFileOpenWatcher()
+			// The engine's file-open rule (#3914) judges each attributed open.
+			fileOpenWatcher.SetEngineHook(threatDetectEngine.OnFileOpen)
+			networkPolicyEnforcer.SetFileOpenWatcher(fileOpenWatcher)
+			// File policy (#4005): reconciled on the same pass. The kernel side
+			// is not bound to the embedded object yet, so it reports
+			// unavailable and nothing is refused (fail open).
+			networkPolicyEnforcer.SetFilePolicyWatcher(NewFilePolicyWatcher(
+				filePolicyStore, NewUnboundFilePolicyKernel(fileKernelUnboundReason), FilePolicyEnforceFromEnv()))
 			if degraded {
 				log.Printf("Threat-detection sentry enabled (CONTAINARIUM_THREAT_SENTRY=1) — DEGRADED (no Postgres persistence for findings)")
 			} else {
@@ -2281,6 +2305,9 @@ skipAppHosting:
 			}
 		}
 	}
+	// An armed sentry with no eBPF object named runs nothing and, until #3940,
+	// said nothing: say it once, loudly, with the fix.
+	logSentryObjectGap(log.Printf, threatCfg.SentryEnabled, netCfg.PolicyBPFObject)
 	threatDetectServer := NewThreatDetectionServer(threatDetectEngine, threatCfg.SentryEnabled, sentryAvailable, sentryUnavailableReason)
 	threatDetectServer.SetFindingStore(threatDetectStore)
 	// Flow log (#3709): opt-in, in memory. It rides the enforcer's flow poll, so
@@ -2310,7 +2337,28 @@ skipAppHosting:
 		// (#3120); Running is read live, so a failed load attests nothing.
 		wireExecWatcherIntegrity(containerServer, execWatcher)
 	}
+	if fileOpenWatcher != nil {
+		threatDetectServer.SetFileOpenTelemetry(fileOpenWatcher)
+		// Like the exec object: attested while loaded, read live (#3923).
+		wireFileOpenWatcherIntegrity(containerServer, fileOpenWatcher)
+	}
+	if metricsCollector != nil {
+		// Running, not "constructed": a named object that fails to load only
+		// shows at Start, which runs later.
+		if err := registerSentryMetrics(metricsCollector.MeterProvider(), config.LocalBackendID, threatDetectServer.sentryStatus, networkPolicyEnforcer.Running); err != nil {
+			log.Printf("Warning: threat sentry metrics disabled: %v", err)
+		}
+		// ZAP install state (#3978), cached so a scrape does not run
+		// `incus exec` each time. Not exported where the ZAP scanner is off.
+		if !config.DisableZapScanner {
+			installed := newCachedBoolProbe(zapscanner.NewInstaller().IsInstalled, zapInstalledTTL, time.Now)
+			if err := registerZapMetrics(metricsCollector.MeterProvider(), config.LocalBackendID, installed); err != nil {
+				log.Printf("Warning: ZAP install metric disabled: %v", err)
+			}
+		}
+	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
+	threatDetectServer.SetFilePolicyStore(filePolicyStore)
 	threatDetectServer.SetProcessResponder(processResponder)
 	threatDetectServer.SetResponderDegraded(responderStatusReason)
 	if threatCfg.SentryEnabled && healthStore == nil {
@@ -2377,6 +2425,11 @@ skipAppHosting:
 		} else {
 			threatDetectEngine.Register(toolRule)
 		}
+		// Sensitive-file-open rule (#3914): a credential or key file opened by a
+		// program that is not on its built-in allowlist. MEDIUM and record-only;
+		// it needs the file-open telemetry (the third eBPF object) and stays idle
+		// when that is unavailable.
+		threatDetectEngine.Register(threatdetect.NewSensitiveFileOpenRule())
 		// Outbound fan-out rule: many distinct external addresses in a short
 		// window, on open-proxy ports (a DDoS or scraping tool rotating a public
 		// proxy list) or spread across non-web ports (a scanner). MEDIUM and
@@ -2487,6 +2540,7 @@ skipAppHosting:
 		// server over the in-process listener, the only trusted transport.
 		gatewayServer.SetInternalDialer(internalLis.DialContext)
 		gatewayServer.SetReadinessCheck(policyreadiness.ServerCheck(policyStoreHealth))
+		gatewayServer.SetSentryHealth(threatDetectServer.SentryHealth)
 		if config.StartupListener != nil {
 			gatewayServer.SetStartupListener(config.StartupListener)
 		}
@@ -2611,17 +2665,19 @@ skipAppHosting:
 				// Inbound scan of model responses (#2367). The server policy
 				// decides whether it is enforced: with no inbound BLOCK rule
 				// traffic is unchanged. Blocks are audited when the daemon
-				// has an audit store. The reference rules engine runs
-				// in-process.
+				// has an audit store. No inbound engine is configured: there
+				// is no built-in one (#3952), so an inbound BLOCK rule blocks
+				// every response with engine_error, never a weaker scan.
 				InboundPolicy: guardrailPolicyServer.Provider(),
 				// The baseline's LOG/BLOCK switch (#2738), stored next to
 				// the policy; a switch invalidates the cached read below.
 				InboundBaselineMode: guardrailPolicyServer.BaselineModeProvider(),
-				InboundEngine:       guardrail.RulesEngine{},
 				InboundAudit:        newGatewayInboundAudit(auditStore),
 			})
 			modelGW = gw
 			guardrailPolicyServer.SetOnChange(gw.InvalidateInboundPolicy)
+			guardrailPolicyServer.SetEngineSeen(gw.InboundEngineSeen)
+			guardrailPolicyServer.SetBaselineEngine(gw.InboundEngineConfigured)
 			gatewayServer.SetModelGatewayHandler(gw.Handler())
 			// ModelGatewayService's token verbs only work once the service knows
 			// which gateway to mint against and which host a box reaches it on
@@ -3254,7 +3310,7 @@ func (ds *DualServer) handleBackendSystemInfo(w http.ResponseWriter, r *http.Req
 		http.Error(w, fmt.Sprintf(`{"error":"backend %q not found"}`, backendID), http.StatusNotFound)
 		return
 	}
-	if !peer.Healthy {
+	if healthy, _ := ds.peerPool.HealthOf(peer); !healthy {
 		http.Error(w, fmt.Sprintf(`{"error":"backend %q is not healthy"}`, backendID), http.StatusServiceUnavailable)
 		return
 	}
@@ -3374,7 +3430,7 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		case "1", "true", "yes", "on":
 			netPolicyEnforce = "1"
 		}
-		netPolicyObj := strings.TrimSpace(os.Getenv(appconfig.EnvNetworkPolicyBPFObject))
+		netPolicyObj := strings.TrimSpace(EffectiveNetworkPolicyBPFObject(os.Getenv(appconfig.EnvNetworkPolicyBPFObject), appconfig.LoadThreatDetect().SentryEnabled))
 		ds.containerServer.SetIntegrityConfig(map[string]string{
 			"base_domain":            ds.config.BaseDomain,
 			"pool":                   ds.config.Pool,
@@ -3558,6 +3614,12 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 			ds.guardrailHookServer.SetManager(hookMgr)
 			ds.containerServer.SetBoxStartedHook(hookMgr.BoxStarted)
 			hookMgr.Start(ctx)
+			// The manager opens the binary it pins only when a box is
+			// switched on, so check it now (#3823): a daemon that can never
+			// install the hook says so at start, not on the first enable.
+			if err := guardraildropin.CheckHookBinary(ds.config.GuardrailHook.HookBinary); err != nil {
+				log.Printf("[guardrail-hook] WARNING: switching the guardrail hook on will fail on this daemon: %v", err)
+			}
 		}
 	}
 

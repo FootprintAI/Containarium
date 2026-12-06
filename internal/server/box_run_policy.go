@@ -36,6 +36,12 @@ type boxRunPolicy struct {
 	// Settings is an inline --settings JSON (the command policy's hooks,
 	// #3582); empty adds no flag.
 	Settings string
+	// Access is the level the policy was built for; Home and Workdir are the
+	// run's home and starting directory. The command hooks' effect guards read
+	// all three (#3902); they add no flag.
+	Access  pb.BoxToolAccess
+	Home    string
+	Workdir string
 }
 
 // bashRules spells each command prefix both bare and with arguments, because
@@ -53,6 +59,8 @@ func bashRules(prefixes ...string) []string {
 var boxRunGitSubcommands = []string{
 	"clone", "fetch", "checkout", "switch", "branch", "add", "commit",
 	"status", "diff", "log", "show", "rev-parse", "ls-files",
+	// merge-base only reads history: a run that compares a branch head with its base needs the fork point.
+	"merge-base",
 }
 
 // boxRunGitLeadOptions are the global options an allowed git command may start
@@ -126,10 +134,25 @@ func boxRunGitTransportDenyRules() []string {
 // The base every level gets: the file tools, git (by subcommand), a few
 // read-only shell words, and the skills fetch tool. This is the same set the box
 // bootstrap writes for today's runs, plus the option-led git forms.
-var boxRunBaseAllowed = append(append(append([]string{"Read", "Edit", "Write", "Glob", "Grep"},
+var boxRunBaseAllowed = append(append(append(append([]string{"Read", "Edit", "Write", "Glob", "Grep"},
 	bashRules(gitRulePrefixes()...)...),
-	bashRules("ls", "pwd", "cd", "mkdir", "command -v")...),
+	bashRules("ls", "pwd", "cd", "mkdir", "command -v", "grep", "cat", "head", "tail", "wc", "echo")...),
+	boxRunReadOnlyLookupRules...),
 	append(boxRunGitOptionRules(), boxRunSkillFetchTool)...)
+
+// boxRunReadOnlyLookupRules are the words an agent uses to find out what the box has (#3898): `which` and `type`
+// report where a program is, and `go version|help|env` report the toolchain. None of them builds, writes or runs
+// project code. The bare `go` rule is deliberately the EXACT rule `Bash(go)` and never `Bash(go *)`: the second
+// would allow every go subcommand (run, build, generate, install, test) at the lowest level. `go list` is not
+// here: with build flags it can invoke the build system, so it needs its own review. Bare `env` and `printenv`
+// are not here either: they print the run's whole environment into the model's context.
+var boxRunReadOnlyLookupRules = append(bashRules("which", "type", "go version", "go help", "go env"), "Bash(go)")
+
+// boxRunGoEnvDenied refuses the forms of `go env` that WRITE the go environment (`-w`, `-u`), as deny rules at
+// every level (deny wins over allow, and `*` also matches spaces, so the forms after other arguments are covered
+// too: `go env GOFLAGS -w X=1`). The hook also matches deny rules against the parsed words of a simple line
+// (runhook.levelCovers), which catches quoted, escaped and tab-separated spellings.
+var boxRunGoEnvDenied = bashRules("go env -w*", "go env -u*", "go env * -w*", "go env * -u*")
 
 func gitRulePrefixes() []string {
 	out := make([]string, 0, len(boxRunGitSubcommands))
@@ -155,6 +178,26 @@ var boxRunBuildToolRules = bashRules(
 	"pytest", "python3 -m pytest",
 )
 
+// boxRunAgentPythonRules is the Python dependency helper (#3788 slice 2), the
+// only way a run installs a repository's Python dependencies: `agent-python
+// setup|test|venv [DIR]`. The helper's own grammar is fixed: setup installs
+// only the requirements*.txt files and the package DIR itself declares, into a
+// venv outside the checkout; it takes no index, URL or VCS flag. Plain `pip`
+// and `python3 -m pip` stay closed. Like the rest of BUILD_TOOLS this names the
+// command for the audit trail; installing runs build backends, i.e. repository
+// code, which the level already allows.
+var boxRunAgentPythonRules = bashRules("agent-python setup", "agent-python test", "agent-python venv")
+
+// boxRunAgentPythonDenied refuses the helper's `-- CMD` passthrough (`agent-python
+// test [DIR] -- CMD...` runs any command in the venv) as a deny rule at every
+// level, so the rule is present in the flags and the hook. Deny wins over allow,
+// and `*` also matches spaces, so this covers any position of `--` written with
+// plain spaces. The hook also matches deny rules against the parsed words of a
+// simple line (runhook.levelCovers), which catches quoted, escaped, split-by-empty-quotes
+// and tab-separated spellings of `--`; the `sudo` forms are listed because a rule is
+// anchored at the start of the line. The FULL_SUDO level itself stays advisory.
+var boxRunAgentPythonDenied = bashRules("agent-python * --", "agent-python -- *", "sudo agent-python * --", "sudo agent-python -- *")
+
 // FULL_SUDO adds sudo. The flags are then advisory: the run user also gets a
 // passwordless sudoers rule, so it can step around any rule written here.
 var boxRunSudoRules = bashRules("sudo")
@@ -166,16 +209,17 @@ var boxRunTools = []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}
 // a policy nobody chose.
 func boxRunPolicyFor(level string) (boxRunPolicy, error) {
 	allowed := append([]string(nil), boxRunBaseAllowed...)
-	switch toolaccess.FromConfig(level) {
+	access := toolaccess.FromConfig(level)
+	switch access {
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_NONE:
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS:
-		allowed = append(allowed, boxRunBuildToolRules...)
+		allowed = append(append(allowed, boxRunBuildToolRules...), boxRunAgentPythonRules...)
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
-		allowed = append(append(allowed, boxRunBuildToolRules...), boxRunSudoRules...)
+		allowed = append(append(append(allowed, boxRunBuildToolRules...), boxRunAgentPythonRules...), boxRunSudoRules...)
 	default:
 		return boxRunPolicy{}, fmt.Errorf("no policy for tool-access level %q", level)
 	}
-	return boxRunPolicy{Tools: append([]string(nil), boxRunTools...), Allowed: allowed, Denied: append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...)}, nil
+	return boxRunPolicy{Access: access, Tools: append([]string(nil), boxRunTools...), Allowed: allowed, Denied: append(append(append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...), boxRunAgentPythonDenied...), boxRunGoEnvDenied...)}, nil
 }
 
 // commandFlags renders the policy as flags to append to the run command. Every

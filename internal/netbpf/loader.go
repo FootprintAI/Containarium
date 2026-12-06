@@ -347,6 +347,34 @@ func (l *Loader) DeleteEgress(e EgressEntry) error {
 // netpolicy.bpf.o. AddDeny/DeleteDeny error if it's absent.
 func (l *Loader) HasDenyRules() bool { return l.coll.Maps[mapDenyCIDR] != nil }
 
+// SupportsCorePorts reports whether the loaded object carries the core_ports
+// map, i.e. its program knows the platform tenant's per-port exceptions
+// (#2082). Against an older object core addresses must not be tagged at all.
+func (l *Loader) SupportsCorePorts() bool { return l.coll.Maps[mapCorePorts] != nil }
+
+// AddCorePort lets every box reach one port of a platform-tagged address.
+func (l *Loader) AddCorePort(e CorePortEntry) error {
+	if !l.SupportsCorePorts() {
+		return fmt.Errorf("netbpf: BPF object lacks map %q", mapCorePorts)
+	}
+	key, allow := corePortKeyBytes(e), uint8(1)
+	if err := l.coll.Maps[mapCorePorts].Update(key, allow, ebpf.UpdateAny); err != nil {
+		return fmt.Errorf("netbpf: update core_ports: %w", err)
+	}
+	return nil
+}
+
+// DeleteCorePort removes an exception; a missing key is not an error.
+func (l *Loader) DeleteCorePort(e CorePortEntry) error {
+	if !l.SupportsCorePorts() {
+		return nil
+	}
+	if err := l.coll.Maps[mapCorePorts].Delete(corePortKeyBytes(e)); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		return fmt.Errorf("netbpf: delete core_ports: %w", err)
+	}
+	return nil
+}
+
 // AddDeny installs (or updates) one virtual-patch deny entry: an LPM key
 // (tenant + CIDR) mapping to the rule's port/proto scope. Update is an upsert, so
 // changing only a rule's port/proto rewrites the same map slot. Errors if the

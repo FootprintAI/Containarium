@@ -264,6 +264,11 @@ func (r *storeRecovery) Run(ctx context.Context, startupPool *pgxpool.Pool) {
 			all := append([]*registeredStoreFamily(nil), r.families...)
 			r.mu.Unlock()
 			r.logf("Store families recovered in-process: %s (every registered family is installed)", r.serviceNames(all))
+			// The startup check left the core Postgres entry NOT_SERVING and
+			// /health reads it. With every registered family installed the
+			// degraded start is over, so the entry follows (#3822); while any
+			// family is pending it stays NOT_SERVING.
+			r.health.SetServingStatus(policyreadiness.CorePostgresService, healthpb.HealthCheckResponse_SERVING)
 			return
 		}
 		// A refused family was logged when it entered the refusal; it is

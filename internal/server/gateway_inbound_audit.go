@@ -24,6 +24,7 @@ type inboundBlockAuditDetail struct {
 	Kinds          []string `json:"kinds,omitempty"`
 	Findings       int      `json:"findings"`
 	EngineID       string   `json:"engine_id,omitempty"`
+	EngineVersion  string   `json:"engine_version,omitempty"`
 	PolicyRevision int64    `json:"policy_revision"`
 }
 
@@ -39,7 +40,7 @@ var _ modelgateway.InboundAuditSink = gatewayInboundAudit{}
 func (a gatewayInboundAudit) RecordInboundBlock(ctx context.Context, b modelgateway.InboundBlock) error {
 	d := inboundBlockAuditDetail{
 		Skill: b.SkillID, Provider: b.Provider, Model: b.Model, Reason: b.Reason.String(),
-		Findings: b.Findings, EngineID: b.EngineID, PolicyRevision: b.PolicyRevision,
+		Findings: b.Findings, EngineID: b.EngineID, EngineVersion: b.EngineVersion, PolicyRevision: b.PolicyRevision,
 	}
 	for _, k := range b.Kinds {
 		d.Kinds = append(d.Kinds, k.String())
@@ -66,13 +67,14 @@ const modelGatewayInboundDetectionAction = "model_gateway.inbound_detection"
 
 // inboundDetectionAuditDetail is the Detail of a
 // model_gateway.inbound_detection entry: attribution, which policy flagged it,
-// the rule id, kind and action, and the match count. Never the matched text.
+// the engine id and version, kind and action, and the match count. Never the matched text.
 type inboundDetectionAuditDetail struct {
 	Skill    string `json:"skill,omitempty"`
 	Provider string `json:"provider"`
 	Model    string `json:"model,omitempty"`
 	Policy   string `json:"policy"`
-	RuleID   string `json:"rule_id"`
+	Engine   string `json:"engine,omitempty"`
+	Version  string `json:"engine_version,omitempty"`
 	Kind     string `json:"kind"`
 	Action   string `json:"action"`
 	Matches  int    `json:"matches"`
@@ -81,7 +83,7 @@ type inboundDetectionAuditDetail struct {
 func (a gatewayInboundAudit) RecordInboundDetection(ctx context.Context, d modelgateway.InboundDetection) error {
 	payload, err := json.Marshal(inboundDetectionAuditDetail{
 		Skill: d.SkillID, Provider: d.Provider, Model: d.Model, Policy: "baseline",
-		RuleID: string(d.RuleID), Kind: d.Kind.String(), Action: d.Action.String(), Matches: d.Matches,
+		Engine: d.EngineID, Version: d.EngineVersion, Kind: d.Kind.String(), Action: d.Action.String(), Matches: d.Matches,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal inbound detection detail: %w", err)

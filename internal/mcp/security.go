@@ -68,6 +68,23 @@ type InstallZapResponse struct {
 	Message string `json:"message"`
 }
 
+// ZapConfig mirrors the daemon's ZapConfig (#3978): whether this daemon runs
+// the ZAP scanner (Enabled), its scan interval, and whether ZAP is installed
+// in the host's security container (ZapAvailable) with its version. It is
+// the one message both `containarium security zap status` and the zap_status
+// MCP tool return.
+type ZapConfig struct {
+	Enabled      bool   `json:"enabled"`
+	Interval     string `json:"interval"`
+	ZapAvailable bool   `json:"zapAvailable"`
+	ZapVersion   string `json:"zapVersion"`
+}
+
+// getZapConfigResponse is GetZapConfigResponse's grpc-gateway JSON.
+type getZapConfigResponse struct {
+	Config ZapConfig `json:"config"`
+}
+
 // SentryRuleStatus is one registered detection rule's health.
 type SentryRuleStatus struct {
 	Rule        string `json:"rule"`
@@ -189,8 +206,10 @@ type SentryFinding struct {
 }
 
 // ListSentryFindingsResponse mirrors the daemon's ListFindingsResponse.
+// NextPageToken is empty when no finding follows this page (#3937).
 type ListSentryFindingsResponse struct {
-	Findings []SentryFinding `json:"findings"`
+	Findings      []SentryFinding `json:"findings"`
+	NextPageToken string          `json:"nextPageToken,omitempty"`
 }
 
 // ResolveSentryFindingResponse mirrors the daemon's ResolveFindingResponse.
@@ -334,8 +353,9 @@ func handleListSecuritySentryFindings(client API, args map[string]interface{}) (
 	if v, ok := getInt64Arg(args, "limit"); ok {
 		limit = int(v)
 	}
+	pageToken := getStringArg(args, "page_token", "")
 
-	resp, err := client.ListSecuritySentryFindings(severity, tenant, since, state, limit)
+	resp, err := client.ListSecuritySentryFindings(severity, tenant, since, state, limit, pageToken)
 	if err != nil {
 		return "", fmt.Errorf("list sentry findings: %w", err)
 	}
@@ -433,6 +453,18 @@ func handleInstallZap(client API, _ map[string]interface{}) (string, error) {
 		return "", fmt.Errorf("install zap: %w", err)
 	}
 	out, _ := json.MarshalIndent(resp, "", "  ")
+	return string(out), nil
+}
+
+// handleZapStatus reports whether ZAP is installed on this host, and which
+// version (#3978). A thin wrapper over Client.GetZapConfig, the call the
+// `containarium security zap status` CLI makes.
+func handleZapStatus(client API, _ map[string]interface{}) (string, error) {
+	cfg, err := client.GetZapConfig()
+	if err != nil {
+		return "", fmt.Errorf("zap status: %w", err)
+	}
+	out, _ := json.MarshalIndent(cfg, "", "  ")
 	return string(out), nil
 }
 

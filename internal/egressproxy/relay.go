@@ -32,15 +32,28 @@ type Relay struct {
 	upstream string
 	allow    []netip.Prefix
 	logf     func(string, ...any)
+	verify   UpstreamVerifier
 
 	mu sync.Mutex
 	ln net.Listener
 }
 
+// UpstreamVerifier inspects a freshly dialled upstream connection before any
+// byte is relayed; a non-nil error drops the connection (#3967).
+type UpstreamVerifier func(net.Conn) error
+
+// Option configures a Relay.
+type Option func(*Relay)
+
+// WithUpstreamVerifier checks every upstream connection with v before relaying.
+func WithUpstreamVerifier(v UpstreamVerifier) Option {
+	return func(r *Relay) { r.verify = v }
+}
+
 // New builds a relay. listen and upstream are host:port. allow is a list of
 // source prefixes (CIDR) or bare IPs (treated as /32 or /128) permitted to use
 // the relay; an empty allow list denies everyone (fail-closed). logf may be nil.
-func New(listen, upstream string, allow []string, logf func(string, ...any)) (*Relay, error) {
+func New(listen, upstream string, allow []string, logf func(string, ...any), opts ...Option) (*Relay, error) {
 	if _, _, err := net.SplitHostPort(listen); err != nil {
 		return nil, fmt.Errorf("invalid --listen %q: %w", listen, err)
 	}
@@ -54,7 +67,11 @@ func New(listen, upstream string, allow []string, logf func(string, ...any)) (*R
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &Relay{listen: listen, upstream: upstream, allow: prefixes, logf: logf}, nil
+	r := &Relay{listen: listen, upstream: upstream, allow: prefixes, logf: logf}
+	for _, o := range opts {
+		o(r)
+	}
+	return r, nil
 }
 
 // parseAllow turns CIDR/bare-IP strings into prefixes. A bare IP becomes a
@@ -169,6 +186,12 @@ func (r *Relay) handle(c net.Conn) {
 		return
 	}
 	defer func() { _ = up.Close() }()
+	if r.verify != nil {
+		if err := r.verify(up); err != nil {
+			r.logf("egress-relay upstream %s refused: %v", r.upstream, err)
+			return
+		}
+	}
 	// Bidirectional copy; both directions end when either side closes.
 	done := make(chan struct{}, 2)
 	go func() { _, _ = io.Copy(up, c); done <- struct{}{} }()

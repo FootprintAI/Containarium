@@ -14,6 +14,7 @@ import (
 	"github.com/footprintai/containarium/internal/hostport"
 	"github.com/footprintai/containarium/internal/sshconfig"
 	"github.com/footprintai/containarium/pkg/core/incus"
+	"github.com/footprintai/containarium/pkg/core/sshcrypto"
 	"github.com/spf13/cobra"
 )
 
@@ -186,8 +187,13 @@ func sshConfigOptions() sshconfig.Options {
 		IdentityFile:   sshConfigIdentity,
 		User:           sshConfigUser,
 		IncludeStopped: sshConfigIncludeStopped,
+		KexAlgorithms:  sshcrypto.OpenSSHKex(sshConfigLocalKex()),
 	}
 }
+
+// sshConfigLocalKex asks the local ssh binary which KEX algorithms it
+// implements; a seam so tests do not depend on the host's OpenSSH.
+var sshConfigLocalKex = sshconfig.LocalOpenSSHKex
 
 func generateManagedSSHConfig(containers []incus.ContainerInfo) (sshconfig.Generated, error) {
 	opts := sshConfigOptions()

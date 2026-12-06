@@ -34,12 +34,16 @@
       "description": "GuardrailEngineService is implemented by an ENGINE, not by the\nContainarium daemon: the CLI (and later the daemon) is its client.\nStateless by contract — nothing is persisted on the engine side and\nrepeating a request repeats the scan. No REST mapping: this is an\ninternal plug point between two processes on the same side of a trust\nboundary, not a product endpoint."
     },
     {
+      "name": "GuardrailRedactService",
+      "description": "GuardrailRedactService is implemented by Containarium, not by an engine:\n`containarium guardrail engine serve` serves it beside\nGuardrailEngineService on the same unix socket, and `containarium\nguardrail redact` runs the same code in-process against the engine named\nby --engine; there is no default engine. It fails closed: no engine, an\nengine error (reported by its code only), an answer that does not name its\nengine, a coverage gap, a malformed finding, or a finding left after\nredaction is an error with no text, never the input returned unchanged.\nThis service has no REST mapping and is not served by the daemon. A caller\noutside the box uses GuardrailHookService.RedactBoxText, which runs the\nsame code inside the box."
+    },
+    {
       "name": "GuardrailPolicyService",
       "description": "GuardrailPolicyService is the daemon's store for the server-side policy.\nGet and GetStatus: any authenticated caller (a data owner needs the policy\nto run `guardrail apply` against it). Set: admin role only, audited."
     },
     {
       "name": "GuardrailHookService",
-      "description": "GuardrailHookService switches the managed guardrail hook drop-in per box\nand reports coverage (#3762). Set and List: admin role only. Get: the\nbox's own tenant or an admin. A scoped token also needs security:write\n(Set) or security:read (Get, List)."
+      "description": "GuardrailHookService switches the managed guardrail hook drop-in per box\nand reports coverage (#3762), and redacts text with a box's engine\n(#3969). Set and List: admin role only. Get and RedactBoxText: the box's\nown tenant or an admin. A scoped token also needs security:write (Set) or\nsecurity:read (Get, List, RedactBoxText)."
     },
     {
       "name": "RecipeService",
@@ -3905,7 +3909,7 @@
     "/v1/containers/{username}/code-runs/{runName}/log": {
       "get": {
         "summary": "Tail a box code run's log",
-        "description": "Returns one byte window of a code run's log plus the offset to resume from; ended once the run has an exit code and the log is read to its end. Framed logs are demuxed to stdout, with stderr_dropped set when stderr frames were skipped. Box owner or collaborator, ssh:write scope.",
+        "description": "Returns one byte window of a code run's log plus the offset to resume from; ended once the run has an exit code and the log is read to its end. Framed logs are demuxed to stdout, with stderr_dropped set when stderr frames were skipped. stream=BOX_RUN_LOG_STREAM_STDERR reads a structured_output run's separate stderr log instead (capability box_run_stderr); a run without one is FAILED_PRECONDITION. Box owner or collaborator, ssh:write scope.",
         "operationId": "ContainerService_TailBoxRunLog",
         "responses": {
           "200": {
@@ -3959,6 +3963,19 @@
             "required": false,
             "type": "integer",
             "format": "int32"
+          },
+          {
+            "name": "stream",
+            "description": "Which log to read (#3757). UNSPECIFIED or LOG reads the run's log, as\nbefore. STDERR reads the separate stderr log a structured_output run\nkeeps, with the same offset, window, follow and ended rules; its bytes\nare served as-is. STDERR on a run that keeps no stderr log (any run\nstarted without structured_output) is FAILED_PRECONDITION. Any other\nvalue is INVALID_ARGUMENT. Capability \"box_run_stderr\" in\nSystemInfo.capabilities: an older daemon ignores the field and reads the\nrun's log, which a caller can also tell from the response's stream.\n\n - BOX_RUN_LOG_STREAM_UNSPECIFIED: The run's log (\u003crun_name\u003e.log), exactly as before the field existed.\n - BOX_RUN_LOG_STREAM_LOG: The run's log (\u003crun_name\u003e.log), named explicitly. Same as UNSPECIFIED.\n - BOX_RUN_LOG_STREAM_STDERR: The separate stderr log a structured_output run keeps\n(\u003crun_name\u003e.stderr.log): the engine's error text when it fails before it\nwrites its result object. Only a structured_output run has one.",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "enum": [
+              "BOX_RUN_LOG_STREAM_UNSPECIFIED",
+              "BOX_RUN_LOG_STREAM_LOG",
+              "BOX_RUN_LOG_STREAM_STDERR"
+            ],
+            "default": "BOX_RUN_LOG_STREAM_UNSPECIFIED"
           }
         ],
         "tags": [
@@ -4257,6 +4274,47 @@
             "required": true,
             "schema": {
               "$ref": "#/definitions/SetGuardrailHookBody"
+            }
+          }
+        ],
+        "tags": [
+          "Guardrail"
+        ]
+      }
+    },
+    "/v1/containers/{username}/guardrail-redact": {
+      "post": {
+        "summary": "Redact text with a box's guardrail engine",
+        "description": "Send text through the detection engine the guardrail hook of this box uses and return it with every finding replaced by a one-way placeholder such as [PHONE_US#1], with counts per kind and type and the engine id and version. A finding of a kind listed in block_kinds refuses the text: the response holds `refused` with the counts and no text. Fails closed, with an error status and no text: FAILED_PRECONDITION when the box is not running, its guardrail hook is switched off, the daemon passes no engine to hooks, or the hook binary is not in the box; UNAVAILABLE when the engine cannot be reached or fails; DEADLINE_EXCEEDED when it does not answer in time; INTERNAL when its answer cannot be used. The input is never returned unchanged because of a failure. The daemon does not log or store the text. The box's tenant or an admin.",
+        "operationId": "GuardrailHookService_RedactBoxText",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/RedactBoxTextResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "username",
+            "description": "The box whose engine redacts the text.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/RedactBoxTextBody"
             }
           }
         ],
@@ -5353,7 +5411,7 @@
     "/v1/guardrail/status": {
       "get": {
         "summary": "Get the effective response guardrail policy",
-        "description": "Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; built-in rules, log-only) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.",
+        "description": "Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; the configured engine scans for secrets under the stored baseline mode, or nothing is scanned when no engine is configured) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.",
         "operationId": "GuardrailPolicyService_GetGuardrailStatus",
         "responses": {
           "200": {
@@ -8344,10 +8402,188 @@
         ]
       }
     },
+    "/v1/security/file-events": {
+      "get": {
+        "summary": "Stream sensitive file-open events",
+        "description": "Streams successful opens of sensitive file names in tenant containers (basename and parent directory name only, never contents), attributed to the container, as newline-delimited JSON (each chunk wraps one event under `result.event`). `since` replays the daemon's bounded in-memory buffer; `follow` keeps the stream open. Detection only, not enforcement; events are not written to the audit log.",
+        "operationId": "ThreatDetectionService_StreamFileOpenEvents",
+        "responses": {
+          "200": {
+            "description": "A successful response.(streaming responses)",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "result": {
+                  "$ref": "#/definitions/StreamFileOpenEventsResponse"
+                },
+                "error": {
+                  "$ref": "#/definitions/rpc.Status"
+                }
+              },
+              "title": "Stream result of StreamFileOpenEventsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "container",
+            "description": "Only this container's opens; empty streams every watched container.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "since",
+            "description": "Replay buffered events from this far back before (or instead of) going\nlive. Bounded in-memory ring; no audit-log writes. Unset means no replay.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "follow",
+            "description": "Keep the stream open for new events after the replay.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/v1/security/file-policy": {
+      "get": {
+        "summary": "Get the file policy",
+        "description": "Returns the stored file policy (backend default, or a container's override when ?container= is given) and the effective policy after override -\u003e default -\u003e built-in LOG_ONLY resolution.",
+        "operationId": "ThreatDetectionService_GetFilePolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetFilePolicyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "container",
+            "description": "Empty reads the backend default; a container name reads that\ncontainer's override (policy is unset when none is stored).",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      },
+      "put": {
+        "summary": "Set the file policy",
+        "description": "Sets which paths a box may not open or execute (LOG_ONLY or ENFORCE, with per-path allowed executables). Refusal happens only in ENFORCE and only when the daemon's enforce switch is set. With container set it writes a per-container override; clear_override removes one.",
+        "operationId": "ThreatDetectionService_SetFilePolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/SetFilePolicyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SetFilePolicyRequest"
+            }
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/v1/security/file-policy/events": {
+      "get": {
+        "summary": "Stream file-policy events",
+        "description": "Streams operations that matched a box's file policy, as newline-delimited JSON (each chunk wraps one event under `result.event`). `since` replays the daemon's bounded in-memory buffer; `follow` keeps the stream open. Events are not written to the audit log.",
+        "operationId": "ThreatDetectionService_StreamFilePolicyEvents",
+        "responses": {
+          "200": {
+            "description": "A successful response.(streaming responses)",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "result": {
+                  "$ref": "#/definitions/StreamFilePolicyEventsResponse"
+                },
+                "error": {
+                  "$ref": "#/definitions/rpc.Status"
+                }
+              },
+              "title": "Stream result of StreamFilePolicyEventsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "container",
+            "description": "Restrict to one container; empty streams every container.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "since",
+            "description": "Replay events since this time from the daemon's short in-memory buffer.",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "follow",
+            "description": "Keep the stream open after the replay.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      }
+    },
     "/v1/security/findings": {
       "get": {
         "summary": "List security findings",
-        "description": "Lists security findings with optional severity/tenant/since/state filters, most recently seen first. Non-admin callers only see their own tenant.",
+        "description": "Lists security findings with optional severity/tenant/since/state filters, most recently seen first, one page of at most 200 at a time. Pass next_page_token back as page_token to read the next page; an empty next_page_token means the read is complete. Non-admin callers only see their own tenant.",
         "operationId": "ThreatDetectionService_ListFindings",
         "responses": {
           "200": {
@@ -8408,11 +8644,18 @@
           },
           {
             "name": "limit",
-            "description": "\u003c= 0 or \u003e 200 is treated as the server default (50).",
+            "description": "Page size. \u003c= 0 or \u003e 200 is treated as the server default (50).",
             "in": "query",
             "required": false,
             "type": "integer",
             "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "Resume a read: the next_page_token of the previous response, sent with\nthe same filters. Empty (default) reads the first page. The token holds\nonly a position in the list order (last_seen, then id, both newest\nfirst), so it never widens what the caller may read: tenant_id is\nenforced on every page. A malformed token is INVALID_ARGUMENT.",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -11570,10 +11813,13 @@
         "AGENT_COMMAND_CLASS_LEVEL",
         "AGENT_COMMAND_CLASS_ALLOWLISTED",
         "AGENT_COMMAND_CLASS_HARD_DENIED",
-        "AGENT_COMMAND_CLASS_NOT_ALLOWED"
+        "AGENT_COMMAND_CLASS_NOT_ALLOWED",
+        "AGENT_COMMAND_CLASS_UNLISTED_ALLOWED",
+        "AGENT_COMMAND_CLASS_ORG_DENIED",
+        "AGENT_COMMAND_CLASS_GUARDED"
       ],
       "default": "AGENT_COMMAND_CLASS_UNSPECIFIED",
-      "description": "AgentCommandClass is how the pre hook classified a command.\n\n - AGENT_COMMAND_CLASS_LEVEL: Within the run's tool-access level; the engine's own rules decide it.\n - AGENT_COMMAND_CLASS_ALLOWLISTED: Outside the level, but matched an allowlist entry, so it was allowed.\n - AGENT_COMMAND_CLASS_HARD_DENIED: A hard deny matched (network client, git push, git remote, a git\ntransport option); refused whatever the level or allowlist says.\n - AGENT_COMMAND_CLASS_NOT_ALLOWED: Neither the level nor the allowlist matched; refused."
+      "description": "AgentCommandClass is how the pre hook classified a command.\n\n - AGENT_COMMAND_CLASS_LEVEL: Within the run's tool-access level; the engine's own rules decide it.\n - AGENT_COMMAND_CLASS_ALLOWLISTED: Outside the level, but matched an allowlist entry, so it was allowed.\n - AGENT_COMMAND_CLASS_HARD_DENIED: A hard deny matched (network client, git push, git remote, a git\ntransport option); refused whatever the level or allowlist says.\n - AGENT_COMMAND_CLASS_NOT_ALLOWED: Neither the level nor the allowlist matched; refused.\n - AGENT_COMMAND_CLASS_UNLISTED_ALLOWED: Allowed because the run's unlisted_action is ALLOW_RECORDED and nothing\nelse decided it. A consumer that does not know this class must record it\nas unknown, never read it as LEVEL.\n - AGENT_COMMAND_CLASS_ORG_DENIED: A caller deny entry (AgentCommandPolicy.deny) matched; refused.\n - AGENT_COMMAND_CLASS_GUARDED: An effect guard refused it (see AgentCommandGuard); the event's guard\nfield says which."
     },
     "AgentCommandCloseReason": {
       "type": "string",
@@ -11584,10 +11830,12 @@
         "AGENT_COMMAND_CLOSE_REASON_AUDIT_UNAVAILABLE",
         "AGENT_COMMAND_CLOSE_REASON_ENGINE_REFUSED",
         "AGENT_COMMAND_CLOSE_REASON_INTERRUPTED",
-        "AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE"
+        "AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE",
+        "AGENT_COMMAND_CLOSE_REASON_ORG_DENY",
+        "AGENT_COMMAND_CLOSE_REASON_GUARD"
       ],
       "default": "AGENT_COMMAND_CLOSE_REASON_UNSPECIFIED",
-      "description": "AgentCommandCloseReason says why a command was refused and its run ended\n(BLOCKED), or why the sink closed a START that got no END (END).\n\n - AGENT_COMMAND_CLOSE_REASON_HARD_DENY: A hard deny matched.\n - AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED: Neither the level nor the allowlist matched (or the command could not be\nparsed).\n - AGENT_COMMAND_CLOSE_REASON_AUDIT_UNAVAILABLE: The start event could not be recorded, so the command was refused rather\nthan run unaudited.\n - AGENT_COMMAND_CLOSE_REASON_ENGINE_REFUSED: END written by the sink: the pre hook allowed or deferred the command, the\nengine then reported no result for it (no PostToolUse or\nPostToolUseFailure), and the run ended cleanly (its exit status is 0). The\nengine fires a post hook for every command it runs, success or failure, so\nthis is a command the engine itself refused after the hook, for example by\n--restricted path confinement: it did not run. outcome is NOT_RUN. The\nrun's exit status is recorded by a root process that is the run's parent\n(`agent-box run-supervise`), in a root-only directory, so the run user\ncannot write it; that the engine fires a post hook for every command it\nruns is the engine's behaviour, not a guarantee.\n - AGENT_COMMAND_CLOSE_REASON_INTERRUPTED: END written by the sink: the run ended with this command started and no\nend reported, and not cleanly (killed, timed out, crashed, a non-zero exit\nstatus, no exit status at all, or the sink itself was stopped). The command\nmay have run in part. outcome is UNKNOWN.\n - AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE: The command could not be resolved to the program it runs, so no rule can\nbe applied to it: it is a compound line (operator, redirection, subshell),\nor holds an expansion the parser cannot evaluate (brace expansion, a glob\nin the executable word, ANSI-C quoting, arithmetic expansion), or nests a\nquoted shell command deeper than the supported depth. Refused as the\nhard denies cannot be proven to hold for it; no hard deny matched."
+      "description": "AgentCommandCloseReason says why a command was refused and its run ended\n(BLOCKED), or why the sink closed a START that got no END (END).\n\n - AGENT_COMMAND_CLOSE_REASON_HARD_DENY: A hard deny matched.\n - AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED: Neither the level nor the allowlist matched (or the command could not be\nparsed).\n - AGENT_COMMAND_CLOSE_REASON_AUDIT_UNAVAILABLE: The start event could not be recorded, so the command was refused rather\nthan run unaudited.\n - AGENT_COMMAND_CLOSE_REASON_ENGINE_REFUSED: END written by the sink: the pre hook allowed or deferred the command, the\nengine then reported no result for it (no PostToolUse or\nPostToolUseFailure), and the run ended cleanly (its exit status is 0). The\nengine fires a post hook for every command it runs, success or failure, so\nthis is a command the engine itself refused after the hook, for example by\n--restricted path confinement: it did not run. outcome is NOT_RUN. The\nrun's exit status is recorded by a root process that is the run's parent\n(`agent-box run-supervise`), in a root-only directory, so the run user\ncannot write it; that the engine fires a post hook for every command it\nruns is the engine's behaviour, not a guarantee.\n - AGENT_COMMAND_CLOSE_REASON_INTERRUPTED: END written by the sink: the run ended with this command started and no\nend reported, and not cleanly (killed, timed out, crashed, a non-zero exit\nstatus, no exit status at all, or the sink itself was stopped). The command\nmay have run in part. outcome is UNKNOWN.\n - AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE: The command could not be resolved to the program it runs, so no rule can\nbe applied to it: it is a compound line (operator, redirection, subshell),\nor holds an expansion the parser cannot evaluate (brace expansion, a glob\nin the executable word, ANSI-C quoting, arithmetic expansion), or nests a\nquoted shell command deeper than the supported depth. Refused as the\nhard denies cannot be proven to hold for it; no hard deny matched.\n - AGENT_COMMAND_CLOSE_REASON_ORG_DENY: A caller deny entry matched.\n - AGENT_COMMAND_CLOSE_REASON_GUARD: An effect guard refused the command; AgentCommandEvent.guard says which."
     },
     "AgentCommandEvent": {
       "type": "object",
@@ -11642,6 +11890,27 @@
           "type": "string",
           "format": "uint64",
           "description": "The event's position in its run's feed: 1 for the first event the sink\nwrites, then +1 for each. Assigned by the sink under its write lock,\nnever by a client (a value a client sends is overwritten), and never\nreused: a sink restarted for the same run continues after the last event\nin the file. A reader that sees a jump knows it missed events."
+        },
+        "tool": {
+          "$ref": "#/definitions/AgentToolKind",
+          "description": "The engine tool that made the call. UNSPECIFIED means the shell tool: the\nonly tool recorded before this field existed."
+        },
+        "target": {
+          "type": "string",
+          "description": "READ and GREP/GLOB events only: the file a Read names, or the directory a\nGrep/Glob searches in. Redacted like argv."
+        },
+        "pattern": {
+          "type": "string",
+          "description": "GREP and GLOB events only: the pattern searched for. Redacted like argv."
+        },
+        "continuedRefusals": {
+          "type": "integer",
+          "format": "int64",
+          "description": "BLOCKED events only: how many refused-and-continued calls the run had when\nthis one ended it. Stamped by the sink, not by the hook. Zero when the run\nended for another reason or had none."
+        },
+        "guard": {
+          "$ref": "#/definitions/AgentCommandGuard",
+          "description": "The effect guard that refused the command. Set only when class is GUARDED."
         }
       },
       "description": "AgentCommandEvent is one line of a run's audit file (protojson). Command\noutput and environment variables are never part of it."
@@ -11652,10 +11921,22 @@
         "AGENT_COMMAND_EVENT_KIND_UNSPECIFIED",
         "AGENT_COMMAND_EVENT_KIND_START",
         "AGENT_COMMAND_EVENT_KIND_END",
-        "AGENT_COMMAND_EVENT_KIND_BLOCKED"
+        "AGENT_COMMAND_EVENT_KIND_BLOCKED",
+        "AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED"
       ],
       "default": "AGENT_COMMAND_EVENT_KIND_UNSPECIFIED",
-      "description": "AgentCommandEventKind is the kind of one audit event.\n\n - AGENT_COMMAND_EVENT_KIND_START: Written before the command runs.\n - AGENT_COMMAND_EVENT_KIND_END: Written when the command has finished, with its exit code, by the post\nhook (engine run) or the command hook (command mode). Also written by the\nsink when the run ends with a START that has no END, so every START has\nexactly one END: then outcome is NOT_RUN or UNKNOWN, close_reason says\nwhy, and there is no exit code.\n - AGENT_COMMAND_EVENT_KIND_BLOCKED: The command was refused and the run was told to stop."
+      "description": "AgentCommandEventKind is the kind of one audit event.\n\n - AGENT_COMMAND_EVENT_KIND_START: Written before the command runs.\n - AGENT_COMMAND_EVENT_KIND_END: Written when the command has finished, with its exit code, by the post\nhook (engine run) or the command hook (command mode). Also written by the\nsink when the run ends with a START that has no END, so every START has\nexactly one END: then outcome is NOT_RUN or UNKNOWN, close_reason says\nwhy, and there is no exit code.\n - AGENT_COMMAND_EVENT_KIND_BLOCKED: The command was refused and the run was told to stop.\n - AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED: The command was refused but the run was NOT stopped (#3873): it is not\nwithin the run's tool-access level and has a known allowed equivalent\ntool, so only this one call was denied, with a fixed hint naming the tool.\nUnlike BLOCKED, the run goes on and the agent's next call is decided\nnormally. class is NOT_ALLOWED; close_reason is unset (nothing was closed).\nA run is limited in how many of these it may have; past the limit the next\nrefusal is a BLOCKED that ends the run. Consumers that do not know this\nvalue must treat it as informational, never as a run-ending block."
+    },
+    "AgentCommandGuard": {
+      "type": "string",
+      "enum": [
+        "AGENT_COMMAND_GUARD_UNSPECIFIED",
+        "AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR",
+        "AGENT_COMMAND_GUARD_PRIVILEGE_CHANGE",
+        "AGENT_COMMAND_GUARD_CREDENTIAL_PATH"
+      ],
+      "default": "AGENT_COMMAND_GUARD_UNSPECIFIED",
+      "description": "AgentCommandGuard names the effect guard that refused a command. A guard\nrefuses by what a command would do, whatever its name: it holds for every\nrun the hook decides, with no caller option. Guards are argv-level and\nbest effort, not containment: a command that hides its target from the\nparser (a path built by expansion) is outside what they can see.\n\n - AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR: An output redirection (`\u003e`, `\u003e\u003e`, `\u0026\u003e`) or a `tee` target that is not under\nthe run's work directory or /tmp, and is not /dev/null or a file\ndescriptor. A refusal that, under REFUSE_CONTINUE, continues the run.\n - AGENT_COMMAND_GUARD_PRIVILEGE_CHANGE: A program that changes privilege (sudo su doas pkexec setpriv runuser\nchroot nsenter unshare capsh) or a chmod that sets a setuid or setgid bit.\nNot applied at the full-sudo tool-access level. Ends the run.\n - AGENT_COMMAND_GUARD_CREDENTIAL_PATH: An argument, redirection target, Read target or Grep/Glob search path that\nnames a credential location of the run user or of the daemon's audit\ndirectory. Ends the run."
     },
     "AgentCommandOutcome": {
       "type": "string",
@@ -11684,6 +11965,22 @@
             "type": "string"
           },
           "description": "Regular expressions (RE2) added to the default redaction list. Any part of\na logged argument that matches is replaced by \"[REDACTED]\". At most 64."
+        },
+        "unlistedAction": {
+          "$ref": "#/definitions/AgentUnlistedAction",
+          "description": "What happens to a shell command that no hard deny, allowlist entry or\ntool-access level rule decides. UNSPECIFIED and END_RUN keep today's\nbehaviour. Honoured by a daemon that advertises the capability\nbox_run_refuse_continue; an older daemon ignores it as an unknown field.\nCommand-mode runs treat REFUSE_CONTINUE as END_RUN: there is no next call."
+        },
+        "maxContinuedRefusals": {
+          "type": "integer",
+          "format": "int32",
+          "description": "How many refused-and-continued calls a run may have before the next\nrefusal ends it. 0 means the default (5); 1 to 20; above 20 is\nINVALID_ARGUMENT. Only meaningful with unlisted_action REFUSE_CONTINUE (the\nfive commands with an engine-tool equivalent are refused and continued\nunder END_RUN too, and count against it)."
+        },
+        "deny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Deny entries: same element grammar as allow (whitespace-separated elements;\nthe first is the executable name, matched exactly; every other is a pattern\nwhere `*` matches any run of characters inside ONE element), but matching\nby PREFIX: a command is refused when its leading elements match an entry,\nwhatever follows. Checked in every segment of a compound line and in\nquoted shell commands nested as deep as the hard-deny scan reads. Deny\nbeats allow; hard denies and the effect guards come first. Wrappers such\nas env, nice, timeout or xargs are not recognised, as for allow. At most\n256 entries of at most 512 bytes each. Honoured by a daemon that\nadvertises the capability box_run_command_deny; a caller must not send\ndeny entries to a daemon that does not (it would ignore them)."
         }
       },
       "description": "AgentCommandPolicy is the caller-supplied (org) policy for one run."
@@ -11844,6 +12141,29 @@
       ],
       "default": "AGENT_TASK_STATE_UNSPECIFIED",
       "description": "AgentTaskState tracks the lifecycle of a delegated A2A task."
+    },
+    "AgentToolKind": {
+      "type": "string",
+      "enum": [
+        "AGENT_TOOL_KIND_UNSPECIFIED",
+        "AGENT_TOOL_KIND_SHELL",
+        "AGENT_TOOL_KIND_READ",
+        "AGENT_TOOL_KIND_GREP",
+        "AGENT_TOOL_KIND_GLOB"
+      ],
+      "default": "AGENT_TOOL_KIND_UNSPECIFIED",
+      "description": "AgentToolKind names the engine tool behind a command event. Read-only tools\nare observed, never refused: they are recorded so the audit covers what the\nagent read and searched for, not only what it executed."
+    },
+    "AgentUnlistedAction": {
+      "type": "string",
+      "enum": [
+        "AGENT_UNLISTED_ACTION_UNSPECIFIED",
+        "AGENT_UNLISTED_ACTION_END_RUN",
+        "AGENT_UNLISTED_ACTION_REFUSE_CONTINUE",
+        "AGENT_UNLISTED_ACTION_ALLOW_RECORDED"
+      ],
+      "default": "AGENT_UNLISTED_ACTION_UNSPECIFIED",
+      "description": "AgentUnlistedAction is what a run does with a shell command nothing else\ndecides. Number 3 stays reserved (#3900) and is not used: buf breaking\nrejects removing a reserved range, so ALLOW_RECORDED takes the next number.\n\n - AGENT_UNLISTED_ACTION_UNSPECIFIED: Today's behaviour; what a caller that does not set the field gets.\n - AGENT_UNLISTED_ACTION_END_RUN: The first such command ends the run, as UNSPECIFIED does, written\nexplicitly. Exception, unchanged: a command with an allowed engine-tool\nequivalent (#3873) is refused for that one call and the run continues.\n - AGENT_UNLISTED_ACTION_REFUSE_CONTINUE: The command is refused for that one call with a fixed hint, a\nREFUSED_CONTINUED event is recorded, and the run continues. This covers a\ncommand that does not parse or cannot be resolved as well. Hard denies and\nan audit failure still end the run. Past max_continued_refusals the next\nrefusal ends the run with a BLOCKED event.\n - AGENT_UNLISTED_ACTION_ALLOW_RECORDED: The command is allowed, with its START recorded before it runs and class\nUNLISTED_ALLOWED. Hard denies, deny entries, the effect guards and the\nlevel's own deny rules still refuse it first (and end the run, as under\nEND_RUN); a line that does not parse or cannot be resolved is still\nrefused. A START that cannot be stored refuses the command and ends the\nrun: nothing runs unrecorded. Refused with INVALID_ARGUMENT at run start\nunless the box's tool-access level is build_tools or above (below that it\nwould widen what a run can execute). Honoured by a daemon that advertises\nthe capability box_run_unlisted_allow; an older daemon reads the value as\nunknown and refuses the request."
     },
     "AlertRule": {
       "type": "object",
@@ -12449,6 +12769,10 @@
         "incusVersion": {
           "type": "string",
           "description": "Incus server version running on this backend (e.g. \"6.23\"), as reported\nby the Incus daemon itself. Empty when it could not be read (peer\nunreachable, or the peer's daemon predates this field). Lets an operator\naudit fleet Incus patch levels from one admin-only call instead of\nper-host shell access; deliberately NOT exposed on the unauthenticated\n/health endpoint."
+        },
+        "unhealthyReason": {
+          "$ref": "#/definitions/BackendUnhealthyReason",
+          "description": "Why the backend is unhealthy, or UNSPECIFIED when healthy is true.\nComputed where healthy is, so the two cannot disagree. A client of an\nolder daemon sees UNSPECIFIED on an unhealthy backend: the reason is\nthen unknown, not \"healthy\". See #3722."
         }
       },
       "description": "BackendInfo describes one backend in the fleet — the local daemon\nplus any tunnel-connected peers. Emitted by ListBackends (GET\n/v1/backends). The field shape is the wire contract the CLI and MCP\nclients consume; it supersedes the hand-coded /v1/backends handler\nthis RPC replaced (see #354)."
@@ -12474,6 +12798,17 @@
         }
       },
       "description": "BackendStorage describes the storage pool backing a backend's containers.\nSurfaced through ListBackends so an operator can answer \"which of my\nbackends can have one tenant stall another's fsync?\" from the product,\nrather than by reading a daemon startup log on each host. See #1209."
+    },
+    "BackendUnhealthyReason": {
+      "type": "string",
+      "enum": [
+        "BACKEND_UNHEALTHY_REASON_UNSPECIFIED",
+        "BACKEND_UNHEALTHY_REASON_NO_RECENT_HEARTBEAT",
+        "BACKEND_UNHEALTHY_REASON_NEVER_SEEN",
+        "BACKEND_UNHEALTHY_REASON_DRIVER_ERROR"
+      ],
+      "default": "BACKEND_UNHEALTHY_REASON_UNSPECIFIED",
+      "description": "BackendUnhealthyReason says why a backend in ListBackends is unhealthy.\nIt is derived from the same inputs as BackendInfo.healthy, so healthy is\ntrue exactly when the reason is UNSPECIFIED. See #3722.\n\n - BACKEND_UNHEALTHY_REASON_UNSPECIFIED: The backend is healthy, or the daemon predates this field.\n - BACKEND_UNHEALTHY_REASON_NO_RECENT_HEARTBEAT: A peer that was healthy before is no longer reported healthy: the\nsentinel's health checks stopped succeeding. last_seen_at is when it\nwas last healthy.\n - BACKEND_UNHEALTHY_REASON_NEVER_SEEN: A peer that has not been healthy once since this daemon started\ntracking it (for example a static --peers entry, which discovery does\nnot update, or a peer the sentinel lists as unhealthy from its first\nsighting). last_seen_at is empty.\n - BACKEND_UNHEALTHY_REASON_DRIVER_ERROR: The backend's container driver is failing: for the local backend, the\nIncus liveness probe failed or did not answer within its budget and no\nprobe succeeded within the grace window."
     },
     "BackupDestination": {
       "type": "string",
@@ -12776,6 +13111,10 @@
         "workdir": {
           "type": "string",
           "description": "The directory the run was started in, relative to the run's home, as\nrequested in StartBoxRunRequest.workdir (#3551). Empty when the run started\nin the home itself, and for a run from before the field. Capability\n\"box_run_workdir\"."
+        },
+        "clientToken": {
+          "type": "string",
+          "description": "The caller's own identifier for this run, exactly as sent in\nStartBoxRunRequest.client_token (#3668). Empty for a run started without\none, which includes every run started from the CLI or over SSH, and for a\nrun from before the field. Capability \"box_run_client_token\"."
         }
       },
       "description": "BoxRun is one current run record on a box."
@@ -12823,6 +13162,16 @@
       ],
       "default": "BOX_RUN_CHECKOUT_DISPOSITION_UNSPECIFIED",
       "description": "BoxRunCheckoutDisposition is what a sweep did, or would do, with one\nmatching entry.\n\n - BOX_RUN_CHECKOUT_DISPOSITION_REMOVED: Removed by this sweep.\n - BOX_RUN_CHECKOUT_DISPOSITION_WOULD_REMOVE: A dry run: a real sweep at this moment would remove it.\n - BOX_RUN_CHECKOUT_DISPOSITION_KEPT_RECENT: Its newest modification is within the daemon's maximum age (or could not\nbe read).\n - BOX_RUN_CHECKOUT_DISPOSITION_KEPT_LIVE_RUN: It may be a live run's working directory: modified at or after the start\nof a run on the box that is still going, or named as a live run's cwd.\n - BOX_RUN_CHECKOUT_DISPOSITION_KEPT_IN_USE: A process on the box has its working directory in it.\n - BOX_RUN_CHECKOUT_DISPOSITION_KEPT_SYMLINK: A symbolic link; links are never followed or removed.\n - BOX_RUN_CHECKOUT_DISPOSITION_KEPT_NOT_DIRECTORY: Not a directory.\n - BOX_RUN_CHECKOUT_DISPOSITION_KEPT_CHANGED: Chosen for removal, but at removal time it no longer qualified (it was\nreplaced, modified, or a process entered it); left alone.\n - BOX_RUN_CHECKOUT_DISPOSITION_REMOVE_FAILED: Chosen for removal, but removing it failed (for example a mount inside\nit); whatever is left stays."
+    },
+    "BoxRunLogStream": {
+      "type": "string",
+      "enum": [
+        "BOX_RUN_LOG_STREAM_UNSPECIFIED",
+        "BOX_RUN_LOG_STREAM_LOG",
+        "BOX_RUN_LOG_STREAM_STDERR"
+      ],
+      "default": "BOX_RUN_LOG_STREAM_UNSPECIFIED",
+      "description": "BoxRunLogStream names which of a box run's logs TailBoxRunLog reads (#3757).\n\n - BOX_RUN_LOG_STREAM_UNSPECIFIED: The run's log (\u003crun_name\u003e.log), exactly as before the field existed.\n - BOX_RUN_LOG_STREAM_LOG: The run's log (\u003crun_name\u003e.log), named explicitly. Same as UNSPECIFIED.\n - BOX_RUN_LOG_STREAM_STDERR: The separate stderr log a structured_output run keeps\n(\u003crun_name\u003e.stderr.log): the engine's error text when it fails before it\nwrites its result object. Only a structured_output run has one."
     },
     "BoxRunOutcome": {
       "type": "string",
@@ -14020,6 +14369,15 @@
         "held": {
           "type": "boolean",
           "description": "Whether an operator hold is on the box (#3721). A held box is kept\nstopped: the daemon does not start it on a host or Incus restart, on an\nHTTP wake, or for a skill or crew run. Set by StopContainer with\nhold = true and cleared only by an operator-level (admin role)\nStartContainer that does not set respect_hold. Read-only; backed by the\nuser.containarium.hold Incus\nconfig key, so it survives a daemon restart."
+        },
+        "lastStopReason": {
+          "$ref": "#/definitions/StopReason",
+          "description": "Why the box last became STOPPED (#3977), as the daemon observed it. Its\ntime is stopped_at. Backed by the user.containarium.stop_reason Incus\nconfig key, written next to stopped_at and cleared on start.\nUNSPECIFIED while the box is not stopped; UNKNOWN for a stopped box the\ndaemon did not stamp (a guest shutdown, `incus stop`, a host restart, or a\nbox stopped before this field existed)."
+        },
+        "ttlRemainingSeconds": {
+          "type": "string",
+          "format": "int64",
+          "description": "Seconds until the TTL sweeper deletes the box (ttl_expires_at - now),\nderived when the message is built. 0 when no TTL is set or it has\nalready elapsed; ttl_expires_at tells the two apart."
         }
       }
     },
@@ -15658,6 +16016,14 @@
             "type": "object",
             "$ref": "#/definitions/ExecEvidence"
           }
+        },
+        "fileOpens": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/FileOpenEvidence"
+          },
+          "description": "Sensitive-file opens that triggered the finding (#3914); same message the\nlive StreamFileOpenEvents stream carries."
         }
       },
       "description": "Evidence bundles the flow, deny, configuration, listener, CPU and exec\nrecords that triggered a finding. Capped by the store to the most recent\nentries — see FindingStore."
@@ -15814,6 +16180,170 @@
           "format": "int32"
         }
       }
+    },
+    "FileOpenAccess": {
+      "type": "string",
+      "enum": [
+        "FILE_OPEN_ACCESS_UNSPECIFIED",
+        "FILE_OPEN_ACCESS_READ",
+        "FILE_OPEN_ACCESS_WRITE",
+        "FILE_OPEN_ACCESS_READ_WRITE"
+      ],
+      "default": "FILE_OPEN_ACCESS_UNSPECIFIED",
+      "description": "FileOpenAccess is the access mode of a sensitive file open, decoded from\nthe open flags' O_ACCMODE bits."
+    },
+    "FileOpenEvent": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "type": "string"
+        },
+        "tenantId": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the daemon decoded the event (host wall clock)."
+        },
+        "open": {
+          "$ref": "#/definitions/FileOpenEvidence"
+        }
+      },
+      "description": "FileOpenEvent is one live sensitive-file open in a tenant container, as\nstreamed by StreamFileOpenEvents (#3913). Not persisted: the stream is a\nwindow onto the kernel's ring plus a short in-memory replay."
+    },
+    "FileOpenEvidence": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Process id in the HOST pid namespace."
+        },
+        "uid": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Real uid of the opener."
+        },
+        "comm": {
+          "type": "string",
+          "description": "Task comm of the opener (16 bytes max)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Basename of the opened file (31 bytes max)."
+        },
+        "parent": {
+          "type": "string",
+          "description": "Name of the file's parent directory (15 bytes max)."
+        },
+        "access": {
+          "$ref": "#/definitions/FileOpenAccess"
+        }
+      },
+      "description": "FileOpenEvidence is one successful open of a sensitive file name observed\nby the host-side openwatch telemetry (#3906): a basename and its parent\ndirectory NAME, never a full path or any contents."
+    },
+    "FilePolicy": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/definitions/FilePolicyMode"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/FilePolicyEntry"
+          }
+        }
+      },
+      "description": "FilePolicy is a box's file policy (#4002). Stored per backend (the\ndefault) and optionally per container (an override written by\nSetFilePolicy with `container` set), like ProcessPolicy: effective policy\nis override -\u003e backend default -\u003e built-in {LOG_ONLY, no entries}."
+    },
+    "FilePolicyDecision": {
+      "type": "string",
+      "enum": [
+        "FILE_POLICY_DECISION_UNSPECIFIED",
+        "FILE_POLICY_DECISION_LOGGED",
+        "FILE_POLICY_DECISION_DENIED"
+      ],
+      "default": "FILE_POLICY_DECISION_UNSPECIFIED",
+      "description": "FilePolicyDecision is what the kernel did for one matched operation.\n\n - FILE_POLICY_DECISION_LOGGED: Recorded, allowed (LOG_ONLY, or ENFORCE without the daemon switch).\n - FILE_POLICY_DECISION_DENIED: Refused with EPERM."
+    },
+    "FilePolicyEntry": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute path as seen inside the box."
+        },
+        "op": {
+          "$ref": "#/definitions/FilePolicyOp"
+        },
+        "allowedExes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Executables allowed to touch the path despite the listing, absolute paths\ninside the box (keyed in the kernel by the executable's inode, never by\ncomm, which a tenant can set). Empty means nobody is allowed."
+        }
+      },
+      "description": "FilePolicyEntry lists one path. The kernel key is the file's\n(cgroup, device, inode), so a hardlink or rename of a listed file is still\nmatched; the path is how the operator names it."
+    },
+    "FilePolicyEvent": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "type": "string"
+        },
+        "tenantId": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the daemon decoded the event (host wall clock)."
+        },
+        "op": {
+          "$ref": "#/definitions/FilePolicyOp"
+        },
+        "decision": {
+          "$ref": "#/definitions/FilePolicyDecision"
+        },
+        "policyPath": {
+          "type": "string",
+          "description": "The policy entry's own path (what the operator listed), never a path the\ntenant supplied."
+        },
+        "pid": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Process id in the HOST pid namespace."
+        },
+        "comm": {
+          "type": "string",
+          "description": "Task comm of the caller (16 bytes max). Informational only."
+        }
+      },
+      "description": "FilePolicyEvent is one matched operation. The kernel emits at most one\nper (cgroup, inode, hook) per 100 ms; the verdict itself is never rate\nlimited."
+    },
+    "FilePolicyMode": {
+      "type": "string",
+      "enum": [
+        "FILE_POLICY_MODE_UNSPECIFIED",
+        "FILE_POLICY_MODE_LOG_ONLY",
+        "FILE_POLICY_MODE_ENFORCE"
+      ],
+      "default": "FILE_POLICY_MODE_UNSPECIFIED",
+      "description": "FilePolicyMode is whether a box's file policy is only observed or enforced\n(#4002). It mirrors NetworkPolicyMode. The kernel refuses an open or exec\nonly when the box policy is ENFORCE AND the daemon-wide enforce switch\n(CONTAINARIUM_FILE_POLICY_ENFORCE=1) is set: two opt-ins, like the network\nlayer.\n\n - FILE_POLICY_MODE_UNSPECIFIED: Treated as LOG_ONLY: an unset field never enforces.\n - FILE_POLICY_MODE_LOG_ONLY: Decisions are recorded as findings; nothing is refused.\n - FILE_POLICY_MODE_ENFORCE: A listed path is refused to every program that is not allowed for it."
+    },
+    "FilePolicyOp": {
+      "type": "string",
+      "enum": [
+        "FILE_POLICY_OP_UNSPECIFIED",
+        "FILE_POLICY_OP_OPEN",
+        "FILE_POLICY_OP_EXEC"
+      ],
+      "default": "FILE_POLICY_OP_UNSPECIFIED",
+      "description": "FilePolicyOp is the operation a policy entry governs.\n\n - FILE_POLICY_OP_OPEN: Opening the file (security_file_open).\n - FILE_POLICY_OP_EXEC: Executing the file (security_bprm_check)."
     },
     "Finding": {
       "type": "object",
@@ -16540,6 +17070,23 @@
         }
       }
     },
+    "GetFilePolicyResponse": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "$ref": "#/definitions/FilePolicy",
+          "description": "The policy stored at the requested level, unset if none is stored."
+        },
+        "isOverride": {
+          "type": "boolean",
+          "description": "True when `container` was given and an override is stored for it."
+        },
+        "effective": {
+          "$ref": "#/definitions/FilePolicy",
+          "description": "The fully-resolved policy the responder would apply at that level."
+        }
+      }
+    },
     "GetGuardrailHookCoverageResponse": {
       "type": "object",
       "properties": {
@@ -16587,11 +17134,26 @@
           "items": {
             "type": "string"
           },
-          "description": "Stable ids of the baseline rules in force, e.g.\n\"baseline.pem_private_key\". Set only when response_policy is BASELINE."
+          "description": "Deprecated (#3955): the baseline carries no rules of its own, so this is\nalways empty. Kept, not removed, so existing clients keep decoding the\nresponse; use baseline_engine_configured instead."
         },
         "baseline": {
           "$ref": "#/definitions/GuardrailBaselineSetting",
           "description": "The stored baseline mode (#2738), always reported. It applies only while\nresponse_policy is BASELINE; under NONE or ADMIN it is kept but unused."
+        },
+        "engineId": {
+          "type": "string",
+          "description": "The engine that last answered a model-response scan on this daemon, as it\nnamed itself (#3951). Empty, with no engine_seen_at, until an engine has\nanswered since the gateway started: a missing label is never filled in.\nThe gateway's own baseline scan is not an engine and is never reported\nhere. The value can be stale; engine_seen_at says how stale."
+        },
+        "engineVersion": {
+          "type": "string"
+        },
+        "engineSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "baselineEngineConfigured": {
+          "type": "boolean",
+          "description": "Whether an engine is configured for the baseline to scan through (#3955).\nMeaningful only when response_policy is BASELINE: false means no admin\npolicy and no engine, so model responses are not scanned."
         }
       }
     },
@@ -17046,6 +17608,15 @@
           "type": "string",
           "format": "int64",
           "description": "Exec hash requests the miner-signature hasher dropped because its queue\nwas full, cumulative since the daemon started (#2768). Requests are made\nonly while sha256 entries exist; a dropped exec is never hashed, so a\nsha256 entry can miss it (name and argv entries still matched it).\nAn executable already hashed is served from a cache by (device, inode,\nsize, mtime, ctime) without being read again, so the queue drains fast\nand a non-zero count means a burst of execs the worker could not keep\nup with."
+        },
+        "fileOpenTelemetry": {
+          "type": "string",
+          "description": "Host-side file-open telemetry (#3906, #3916): \"ok\" while the openwatch\neBPF object is attached and watching, or \"unavailable (\u003creason\u003e)\" when it\ncould not be loaded or attached (no BTF, no fentry, object not built). The\nflow rules and exec telemetry keep running either way."
+        },
+        "fileOpenEventsLost": {
+          "type": "string",
+          "format": "int64",
+          "description": "Sensitive-open events the kernel could not hand over because the ring\nbuffer was full, cumulative since the object loaded."
         }
       }
     },
@@ -17467,7 +18038,7 @@
         "GUARDRAIL_BASELINE_MODE_BLOCK"
       ],
       "default": "GUARDRAIL_BASELINE_MODE_UNSPECIFIED",
-      "description": "GuardrailBaselineMode is what the baseline does with a detection (#2738,\nslice C of #2575). A per-daemon setting, separate from the server policy:\nstoring it never marks a policy as configured.\n\n - GUARDRAIL_BASELINE_MODE_LOG: Default. The response streams to the client unchanged and is scanned at\nits end; a detection is logged and audited, never blocked.\n - GUARDRAIL_BASELINE_MODE_BLOCK: The response is held, scanned with the baseline rules and blocked on a\nmatch, with the admin policy's hold-and-block semantics (a stream is held\nto its end; over the hold limit, or a compressed body, is blocked)."
+      "description": "GuardrailBaselineMode is what the baseline does with a detection (#2738,\nslice C of #2575). A per-daemon setting, separate from the server policy:\nstoring it never marks a policy as configured.\n\n - GUARDRAIL_BASELINE_MODE_LOG: Default. The response streams to the client unchanged and is scanned at\nits end; a detection is logged and audited, never blocked.\n - GUARDRAIL_BASELINE_MODE_BLOCK: The response is held, scanned by the configured engine under the fixed\nbaseline policy and blocked on a SECRET finding (with no engine\nconfigured every response is blocked, as under an admin BLOCK rule), with\nthe admin policy's hold-and-block semantics (a stream is held\nto its end; over the hold limit, or a compressed body, is blocked)."
     },
     "GuardrailBaselineSetting": {
       "type": "object",
@@ -17500,7 +18071,7 @@
         "GUARDRAIL_EFFECTIVE_POLICY_ADMIN"
       ],
       "default": "GUARDRAIL_EFFECTIVE_POLICY_UNSPECIFIED",
-      "description": "GuardrailEffectivePolicy is what actually scans model responses on this\ndaemon, derived from the stored server policy (#2737, slice B of #2575).\n\n - GUARDRAIL_EFFECTIVE_POLICY_NONE: A policy is configured but has no inbound BLOCK rule (it is empty or\nhas outbound rules only): model responses are not scanned.\n - GUARDRAIL_EFFECTIVE_POLICY_BASELINE: No policy was ever set: responses are scanned against the built-in\nbaseline rules (private keys, cloud keys), log-only (#2736).\n - GUARDRAIL_EFFECTIVE_POLICY_ADMIN: The admin policy has at least one inbound BLOCK rule: it decides what\nis scanned and blocked, and the baseline is off."
+      "description": "GuardrailEffectivePolicy is what actually scans model responses on this\ndaemon, derived from the stored server policy (#2737, slice B of #2575).\n\n - GUARDRAIL_EFFECTIVE_POLICY_NONE: A policy is configured but has no inbound BLOCK rule (it is empty or\nhas outbound rules only): model responses are not scanned.\n - GUARDRAIL_EFFECTIVE_POLICY_BASELINE: No policy was ever set: responses are scanned through the configured\nengine under the fixed baseline policy (SECRET findings), in the stored\nbaseline mode (#2736, #3955). With no engine configured nothing is\nscanned; see baseline_engine_configured.\n - GUARDRAIL_EFFECTIVE_POLICY_ADMIN: The admin policy has at least one inbound BLOCK rule: it decides what\nis scanned and blocked, and the baseline is off."
     },
     "GuardrailGate": {
       "type": "object",
@@ -17562,6 +18133,10 @@
         "clientInstalled": {
           "type": "boolean",
           "description": "Whether the last check found a coding agent for the box user. A box\nthat is COVERED with this false has the drop-in in place and nothing\nthat would run without it; it has not shown hooks firing."
+        },
+        "engineNotConfigured": {
+          "type": "boolean",
+          "description": "The daemon names no detection engine for the hook (#3952), known\nwithout checking the box: once the hooks run in this box they deny\nevery tool call and refuse every prompt. Set whatever `coverage` says,\nso a box that is stopped, not checked yet, or reported for another\nreason first (for example CLIENT_TOO_OLD) still shows it."
         }
       },
       "description": "GuardrailHookBoxCoverage is one box's switch and last coverage result."
@@ -17577,10 +18152,11 @@
         "GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING",
         "GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING",
         "GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED",
-        "GUARDRAIL_HOOK_COVERAGE_UNKNOWN"
+        "GUARDRAIL_HOOK_COVERAGE_UNKNOWN",
+        "GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED"
       ],
       "default": "GUARDRAIL_HOOK_COVERAGE_UNSPECIFIED",
-      "description": "GuardrailHookCoverage is whether a box's coding agent runs the guardrail\nhook (#3762; docs/architecture/guardrail.md, \"Managed hook drop-in\"). The\ndaemon derives it from outside the box user's control, on a period. It is\ntamper-evident, not tamper-proof: a box user with sudo can change things\nbetween two checks.\n\n - GUARDRAIL_HOOK_COVERAGE_COVERED: The drop-in and hook binary are in place and unchanged, the engine is\nrunning, the client meets the minimum version, and no long-running\nclient process is missing its hook stamp.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_FEATURE_OFF: The switch is off for this box; the drop-in is not installed.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_NOT_INSTALLED: The switch is on but the drop-in or the hook binary is missing.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_CLIENT_TOO_OLD: The coding agent in the box is older than the daemon's minimum version.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING: The detector engine service in the box is not running.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING: A client process has run for longer than the grace period with no hook\nstamp since it started (for example, a higher-ranked managed settings\nsource skipped the drop-in).\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED: The drop-in or hook binary differs from what the daemon installed, or\nanother managed settings file sets disableAllHooks.\n - GUARDRAIL_HOOK_COVERAGE_UNKNOWN: The check has not run yet, the box is not running, or the check failed."
+      "description": "GuardrailHookCoverage is whether a box's coding agent runs the guardrail\nhook (#3762; docs/architecture/guardrail.md, \"Managed hook drop-in\"). The\ndaemon derives it from outside the box user's control, on a period. It is\ntamper-evident, not tamper-proof: a box user with sudo can change things\nbetween two checks.\n\n - GUARDRAIL_HOOK_COVERAGE_COVERED: The drop-in and hook binary are in place and unchanged, the engine is\nrunning, the client meets the minimum version, and no long-running\nclient process is missing its hook stamp.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_FEATURE_OFF: The switch is off for this box; the drop-in is not installed.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_NOT_INSTALLED: The switch is on but the drop-in or the hook binary is missing.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_CLIENT_TOO_OLD: The coding agent in the box is older than the daemon's minimum version.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING: The detector engine service in the box is not running.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING: A client process has run for longer than the grace period with no hook\nstamp since it started (for example, a higher-ranked managed settings\nsource skipped the drop-in).\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED: The drop-in or hook binary differs from what the daemon installed, or\nanother managed settings file sets disableAllHooks.\n - GUARDRAIL_HOOK_COVERAGE_UNKNOWN: The check has not run yet or the box is not running (with an engine\nconfigured; without one such a box reports ENGINE_NOT_CONFIGURED), or\nthe check failed.\n - GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED: The daemon names no detection engine for the hook (guardrails not\nconfigured). For a checked box: the drop-in and hook binary are in\nplace, the client meets the minimum version (else CLIENT_TOO_OLD), and\nno long-running client process lacks a hook stamp (else\nHOOKS_NOT_FIRING; checked even when the client lookup found no client).\nEach hook that runs denies the tool call or refuses the prompt until an\nengine is configured; `detail` says whether the hooks were seen firing,\nor else whether no client was found, or else that it is not judged\nyet. Also\nreported, without looking into the box, for a box that is stopped or\nnot checked yet; its client fields are then unknown (checked_at unset)."
     },
     "GuardrailKind": {
       "type": "string",
@@ -17619,6 +18195,67 @@
         }
       },
       "description": "GuardrailPolicy is the whole policy for one run. Its canonical encoding\nis hashed into the attestation so a verifier knows which policy a PASS\nwas measured against."
+    },
+    "GuardrailRedactBlocked": {
+      "type": "object",
+      "properties": {
+        "blocked": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/GuardrailRedactCount"
+          }
+        }
+      },
+      "description": "GuardrailRedactBlocked is the status detail of a refused Redact: the\ncounts of block-kind findings. Never the values, never the text."
+    },
+    "GuardrailRedactCount": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/GuardrailKind"
+        },
+        "type": {
+          "type": "string"
+        },
+        "count": {
+          "type": "string",
+          "format": "int64"
+        }
+      },
+      "description": "GuardrailRedactCount is findings per (kind, type). The kind is the enum a\ncaller decides by; the type is the engine's own free-text name within it\n(e.g. \"PHONE_US\"), reported and never branched on."
+    },
+    "GuardrailRedactResponse": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The input with every finding of a redact kind replaced by a one-way\nplaceholder [TYPE#n]: n is numbered per type within the call, one number\nper distinct value, the smallest numbers no [TYPE#n] of that type in the\ninput already uses. Text shaped like a placeholder is not exempt: every\nfinding is acted on wherever it lies. Identical to the input, byte for\nbyte, when nothing was found."
+        },
+        "redacted": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/GuardrailRedactCount"
+          },
+          "description": "Findings replaced in this call, sorted by kind then type."
+        },
+        "engineId": {
+          "type": "string",
+          "description": "The engine and its exact configuration, as GuardrailScanResponse reports\nthem. Never empty: an engine answer without both is an error."
+        },
+        "engineVersion": {
+          "type": "string"
+        },
+        "kindsScanned": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GuardrailKind"
+          },
+          "description": "The kinds the engine was asked for: redact plus block kinds, sorted\nascending. A finding the engine reports of any other kind is ignored."
+        }
+      },
+      "description": "GuardrailRedactResponse never carries an original value: only the\nredacted text, counts, and what judged it."
     },
     "GuardrailRevokedKey": {
       "type": "object",
@@ -18348,7 +18985,12 @@
           "items": {
             "type": "object",
             "$ref": "#/definitions/Finding"
-          }
+          },
+          "description": "Most recently seen first; findings seen at the same time, highest id\nfirst."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "Pass back as ListFindingsRequest.page_token to read the next page. Empty\nwhen no finding matching the filters follows this page. A finding seen\nagain while a caller pages moves to the front of the list, so a read\nthat is already past it does not return it; start again without a token\nto see it."
         }
       }
     },
@@ -20716,6 +21358,44 @@
       },
       "description": "RecipeVolume is a named persistent volume mounted into the app container."
     },
+    "RedactBoxTextBody": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "UTF-8. Invalid UTF-8 is INVALID_ARGUMENT."
+        },
+        "redactKinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GuardrailKind"
+          },
+          "description": "As GuardrailRedactRequest.redact_kinds. PII and SECRET only."
+        },
+        "blockKinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GuardrailKind"
+          },
+          "description": "As GuardrailRedactRequest.block_kinds. PII and SECRET only."
+        }
+      },
+      "description": "RedactBoxTextRequest is GuardrailRedactRequest for one box (#3969)."
+    },
+    "RedactBoxTextResponse": {
+      "type": "object",
+      "properties": {
+        "redacted": {
+          "$ref": "#/definitions/GuardrailRedactResponse",
+          "description": "The text with every finding of a redact kind replaced, the typed\ncounts, and the engine id and version that judged it."
+        },
+        "refused": {
+          "$ref": "#/definitions/GuardrailRedactBlocked",
+          "description": "The text has a finding of a block kind. The counts say of what; there\nis no text, stripped or not."
+        }
+      },
+      "description": "RedactBoxTextResponse is one of two answers, and neither holds an original\nvalue. A failure to redact is neither: it is an error status."
+    },
     "RefreshSecretsBody": {
       "type": "object",
       "description": "RefreshSecretsRequest re-stamps the LXC's environment.\u003cNAME\u003e\nconfig keys from the current secret DB state for the tenant. Used\nafter rotation when the operator wants the next process exec'd in\nthe LXC to see the new value without restarting the container.\n\nRunning processes in the container do NOT pick up the new env\n(Linux environments are inherited at fork time, not refreshed).\nFor that, the tenant restarts the container or starts a new\nprocess."
@@ -22605,6 +23285,30 @@
       },
       "description": "SetContainerToolAccessResponse reports the level now recorded."
     },
+    "SetFilePolicyRequest": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "type": "string",
+          "description": "Empty sets the backend default; a container name sets that container's\noverride."
+        },
+        "policy": {
+          "$ref": "#/definitions/FilePolicy"
+        },
+        "clearOverride": {
+          "type": "boolean",
+          "description": "With `container` set, removes the override instead of writing one."
+        }
+      }
+    },
+    "SetFilePolicyResponse": {
+      "type": "object",
+      "properties": {
+        "effective": {
+          "$ref": "#/definitions/FilePolicy"
+        }
+      }
+    },
     "SetGuardrailBaselineModeRequest": {
       "type": "object",
       "properties": {
@@ -23270,7 +23974,7 @@
         },
         "structuredOutput": {
           "type": "boolean",
-          "description": "When true the engine runs with `--output-format json` (Claude Code only;\nany other engine is FAILED_PRECONDITION, before anything on the box is\ntouched). The run's log (\u003crun_name\u003e.log) is then exactly the engine's one\nJSON result object (type, subtype, is_error, result, session_id, usage,\n...); stderr is kept apart in \u003clog-dir\u003e/\u003crun_name\u003e.stderr.log, which\nTailBoxRunLog does not serve. Once the run has exited, ListBoxRuns reads\nthe object and reports its TOP-LEVEL session_id as BoxRun.session_id\n(nested keys are ignored; truncated or invalid JSON, or an object over\n1 MiB, yields no id). The object appears when the run ends: the log is\nempty while it runs. Default false leaves the plain-text behaviour\nunchanged.\n\nNORMATIVE: a caller that needs the session id reliably MUST set\nstructured_output. Without it BoxRun.session_id of a fresh run is\nbest-effort directory discovery (exactly one new transcript must appear\nwhile the run lives; a member's interactive session or another run\nstarting meanwhile makes it ambiguous) and may be missing. A\ncontinue_session run gets no discovered id at all. Capability\n\"box_run_structured_output\" in SystemInfo.capabilities."
+          "description": "When true the engine runs with `--output-format json` (Claude Code only;\nany other engine is FAILED_PRECONDITION, before anything on the box is\ntouched). The run's log (\u003crun_name\u003e.log) is then exactly the engine's one\nJSON result object (type, subtype, is_error, result, session_id, usage,\n...); stderr is kept apart in \u003clog-dir\u003e/\u003crun_name\u003e.stderr.log, which\nTailBoxRunLog serves with stream STDERR (capability \"box_run_stderr\",\n#3757). Once the run has exited, ListBoxRuns reads the object and\nreports its TOP-LEVEL session_id as BoxRun.session_id\n(nested keys are ignored; truncated or invalid JSON, or an object over\n1 MiB, yields no id). The object appears when the run ends: the log is\nempty while it runs. Default false leaves the plain-text behaviour\nunchanged.\n\nNORMATIVE: a caller that needs the session id reliably MUST set\nstructured_output. Without it BoxRun.session_id of a fresh run is\nbest-effort directory discovery (exactly one new transcript must appear\nwhile the run lives; a member's interactive session or another run\nstarting meanwhile makes it ambiguous) and may be missing. A\ncontinue_session run gets no discovered id at all. Capability\n\"box_run_structured_output\" in SystemInfo.capabilities."
         },
         "model": {
           "type": "string",
@@ -23300,6 +24004,14 @@
         "workdir": {
           "type": "string",
           "description": "The directory the run starts in, relative to the home directory a run\nstarts in without it (#3551): the box user's home, or the unprivileged run\nuser's home on a box with a recorded tool-access level. Empty keeps that\nhome. Applies to prompt and command runs alike; the engine's session\nfolder, and what continue_session resumes, follow the directory. The value\nmust be in the canonical relative form WriteBoxFileRequest.path uses: no\nleading \"/\", no \".\" or \"..\" segment, no empty or trailing segment, no\ncontrol characters, at most 1024 bytes, and not under .ssh or\n.containarium; anything else is INVALID_ARGUMENT before the box is\ntouched. The directory must already exist and be a directory the run user\ncan enter, checked as that user before anything on the box is changed:\notherwise FAILED_PRECONDITION naming it, and no run starts. It is never\ncreated, and there is no fallback to the home. BoxRun.workdir reports it.\nCapability \"box_run_workdir\" in SystemInfo.capabilities."
+        },
+        "exclusive": {
+          "type": "boolean",
+          "description": "The run excludes every other run on the box (#3805). Refused with\nFAILED_PRECONDITION (PreconditionFailure type OTHER_RUN_LIVE) while any\nother run is live; while this run is live, every other start on the box is\nrefused the same way with EXCLUSIVE_RUN_LIVE. Checked and recorded under\none per-box lock, so of two concurrent exclusive starts exactly one wins.\nCapability \"box_run_exclusive\" in SystemInfo.capabilities: a caller must\nnot send exclusive to a daemon without it, since that daemon would ignore it."
+        },
+        "clientToken": {
+          "type": "string",
+          "description": "An opaque identifier the caller chooses for this run (#3668), so it can\ntell its own run from one a person started by hand under the same name,\nfor example after it lost the StartBoxRun response to a crash or a network\ncut and the next start is refused because the run is still going. The\ndaemon never interprets it: it is stored on the run record and returned as\nBoxRun.client_token by StartBoxRun, ListBoxRuns and StopBoxRun, also after\na daemon restart, for as long as the record is kept. Empty sets none. At\nmost 128 bytes of UTF-8 with no control character; anything else is\nINVALID_ARGUMENT before the box is touched. A start is never matched to an\nearlier run by its token: a second start with the same token is decided\nlike any other start. It is not a secret (every caller that may list the\nbox's runs reads it back) and not proof of who started a run (the record\nis kept in the box, where the run's user can write it). Capability\n\"box_run_client_token\" in SystemInfo.capabilities: a caller must not send\nclient_token to a daemon without it, which drops the field over gRPC and\nrefuses the request over REST."
         }
       },
       "description": "StartBoxRunRequest starts (or resumes) a coding-agent run on a box through\nthe daemon API — no SSH client, no agent-box RPC (#2193): the daemon\nroot-execs the same on-disk contract `containarium code run` leaves via\nagent-box's process_start, so ListBoxRuns and TailBoxRunLog read a\ndaemon-started run exactly like one `code run` started.\n\nThe engine and its credential source are never request fields: they come\nfrom the box's own ~/.containarium/code.json (`code install`, #1727) —\nthis RPC names WHAT TO SAY, never HOW TO RUN. Interactive sign-in is out of\nscope by the same rule #2030 settled for `code install`: this starts or\nresumes an already-authenticated session only."
@@ -23473,6 +24185,18 @@
       },
       "description": "StopEgressProxyResponse is the (empty) ack for a teardown."
     },
+    "StopReason": {
+      "type": "string",
+      "enum": [
+        "STOP_REASON_UNSPECIFIED",
+        "STOP_REASON_UNKNOWN",
+        "STOP_REASON_API_REQUEST",
+        "STOP_REASON_AUTO_SLEEP",
+        "STOP_REASON_HOLD"
+      ],
+      "default": "STOP_REASON_UNSPECIFIED",
+      "description": "StopReason says why a box last stopped (#3977). The daemon names a reason\nonly by what it observes: a StopContainer call cannot say who sent it, so\na user's stop and a hosted control plane's policy stop are both\nAPI_REQUEST. A TTL here deletes a box, it never stops one, so there is no\nTTL value.\n\n - STOP_REASON_UNSPECIFIED: Not stopped, so there is no stop to explain.\n - STOP_REASON_UNKNOWN: Stopped, but the daemon recorded no reason: the box stopped outside the\ndaemon's stop paths, or before reasons were recorded.\n - STOP_REASON_API_REQUEST: A StopContainer call without hold (a user, a script, or a control plane).\n - STOP_REASON_AUTO_SLEEP: The daemon's auto-sleep ticker stopped the idle box.\n - STOP_REASON_HOLD: A StopContainer call with hold = true: an operator hold keeps it stopped."
+    },
     "StorageDriver": {
       "type": "string",
       "enum": [
@@ -23549,6 +24273,23 @@
         }
       },
       "description": "StreamExecEventsResponse wraps one ExecEvent per stream message."
+    },
+    "StreamFileOpenEventsResponse": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "$ref": "#/definitions/FileOpenEvent"
+        }
+      },
+      "description": "StreamFileOpenEventsResponse wraps one FileOpenEvent per stream message."
+    },
+    "StreamFilePolicyEventsResponse": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "$ref": "#/definitions/FilePolicyEvent"
+        }
+      }
     },
     "SubmitTrackerChangeBody": {
       "type": "object",
@@ -23916,6 +24657,10 @@
         "stderrDropped": {
           "type": "boolean",
           "description": "This window held stderr frames of a FRAMED log, which are not in chunk."
+        },
+        "stream": {
+          "$ref": "#/definitions/BoxRunLogStream",
+          "description": "The log this window was read from: LOG or STDERR (#3757). UNSPECIFIED\nonly from a daemon without the \"box_run_stderr\" capability, which always\nreads the run's log whatever the request's stream."
         }
       },
       "description": "TailBoxRunLogResponse is one window of a box run's log: the\nTailRunLogResponse shape, plus stderr_dropped."
@@ -24232,10 +24977,12 @@
         "THREAT_RULE_ID_MINER_SIGNATURE",
         "THREAT_RULE_ID_PROCESS_ACTION_EXPIRED",
         "THREAT_RULE_ID_OUTBOUND_FANOUT",
-        "THREAT_RULE_ID_ABUSE_TOOL"
+        "THREAT_RULE_ID_ABUSE_TOOL",
+        "THREAT_RULE_ID_SENSITIVE_FILE_OPEN",
+        "THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND"
       ],
       "default": "THREAT_RULE_ID_UNSPECIFIED",
-      "description": "ThreatRuleId identifies which detection rule raised a finding.\n\n - THREAT_RULE_ID_BAD_DESTINATION: Flow to a known-bad destination (e.g. a mining pool).\n - THREAT_RULE_ID_CROSS_TENANT_FLOW: Flow whose source and destination belong to different tenants.\n - THREAT_RULE_ID_DENY_BURST: Burst of policy denies for one tenant within a time window.\n - THREAT_RULE_ID_BOX_SSHD_PASSWORD_AUTH: A box's effective sshd configuration permitted password login, or the\nplatform-managed key-only drop-in had been removed or altered (#2424).\nRaised by the box sshd posture reconciler after it re-asserts the\ndrop-in; the evidence names the offending directive and file.\n - THREAT_RULE_ID_BOX_ROGUE_SSH_LISTENER: A box is listening with an SSH server that is not the distro sshd\nservice on a port its sshd_config declares (#2439): a second sshd, a\ndropbear, or the stock sshd started with its own config. Raised by the\nsame posture pass as rule 4; record-only, the platform never kills a\ntenant's process. The evidence names the port, pid and binary.\n - THREAT_RULE_ID_SENTRY_UNAVAILABLE: An armed backend (CONTAINARIUM_THREAT_SENTRY set) whose sentry is not\nrunning cleanly: UNAVAILABLE, DEGRADED, or any rule unhealthy (#2634).\nRaised by the daemon's sentry-health loop, not by a rule — a rule cannot\nrun when the engine cannot. Subject is the GetSentryStatus reason string;\nresolved automatically once the sentry reports OK. Tenant and container\nare empty: this is a backend-level finding.\n - THREAT_RULE_ID_MINING_BEHAVIOR: A box held sustained CPU while keeping a long-lived flow to a stratum\nport or a listed bad destination (#2635): the shape of a cryptominer.\nSubject is the destination ip:port; evidence is one CPUEvidence plus\nthe qualifying flow. Thresholds: MiningBehaviorThresholds.\n - THREAT_RULE_ID_MINER_SIGNATURE: A process exec in a box matched a known-miner signature (#2638): the\nbinary name, a command-line marker, or the executable's SHA-256 (see\nMinerSignature). HIGH. Subject is \"\u003ckind\u003e:\u003cpattern\u003e\" of the entry that\nhit; evidence is the ExecEvidence of the exec, with `matched` set. With\nProcessPolicy.kill_process the responder also SIGKILLs the process.\n - THREAT_RULE_ID_PROCESS_ACTION_EXPIRED: A process action (throttle or freeze, #2636) reached its TTL with no\noperator decision and was released automatically. MEDIUM, so an\nunattended containment never silently becomes permanent. Subject is the\ncontainer name; the response on the original HIGH finding is EXPIRED.\n - THREAT_RULE_ID_OUTBOUND_FANOUT: A box opened connections to many distinct external addresses inside a\nshort window: either on open-proxy ports (3128, 1080, 8118, 8888, ...),\nthe shape of a DDoS / scraping tool rotating through a public proxy\nlist, or to a very wide spread of addresses on any non-web port, the\nshape of a scanner. MEDIUM and record-only by default; HIGH, and so\neligible for the process responder, only when the operator opts in\n(CONTAINARIUM_THREAT_FANOUT_RESPOND) and the finding names its box. Subject\nis \"proxy-fanout\" or \"wide-fanout\", suffixed \":\u003cbox\u003e\" when the box is known;\nevidence is a capped sample of the qualifying flows.\nThresholds: OutboundFanoutThresholds in internal/threatdetect.\n - THREAT_RULE_ID_ABUSE_TOOL: A process exec in a box matched the abuse-tool baseline (#3709): a\nreverse-tunnel client (a persistent way in for someone outside the box) or\na known DDoS / stress tool. MEDIUM and record-only: unlike the miner\nsignature rule it is never acted on, because a tunnel client in particular\nhas legitimate uses. Subject is \"container:\u003cbox\u003e:\u003ckind\u003e:\u003cpattern\u003e\" of the\nentry that hit; evidence is the ExecEvidence of the exec, with `matched` set."
+      "description": "ThreatRuleId identifies which detection rule raised a finding.\n\n - THREAT_RULE_ID_BAD_DESTINATION: Flow to a known-bad destination (e.g. a mining pool).\n - THREAT_RULE_ID_CROSS_TENANT_FLOW: Flow whose source and destination belong to different tenants.\n - THREAT_RULE_ID_DENY_BURST: Burst of policy denies for one tenant within a time window.\n - THREAT_RULE_ID_BOX_SSHD_PASSWORD_AUTH: A box's effective sshd configuration permitted password login, or the\nplatform-managed key-only drop-in had been removed or altered (#2424).\nRaised by the box sshd posture reconciler after it re-asserts the\ndrop-in; the evidence names the offending directive and file.\n - THREAT_RULE_ID_BOX_ROGUE_SSH_LISTENER: A box is listening with an SSH server that is not the distro sshd\nservice on a port its sshd_config declares (#2439): a second sshd, a\ndropbear, or the stock sshd started with its own config. Raised by the\nsame posture pass as rule 4; record-only, the platform never kills a\ntenant's process. The evidence names the port, pid and binary.\n - THREAT_RULE_ID_SENTRY_UNAVAILABLE: An armed backend (CONTAINARIUM_THREAT_SENTRY set) whose sentry is not\nrunning cleanly: UNAVAILABLE, DEGRADED, or any rule unhealthy (#2634).\nRaised by the daemon's sentry-health loop, not by a rule — a rule cannot\nrun when the engine cannot. Subject is the GetSentryStatus reason string;\nresolved automatically once the sentry reports OK. Tenant and container\nare empty: this is a backend-level finding.\n - THREAT_RULE_ID_MINING_BEHAVIOR: A box held sustained CPU while keeping a long-lived flow to a stratum\nport or a listed bad destination (#2635): the shape of a cryptominer.\nSubject is the destination ip:port; evidence is one CPUEvidence plus\nthe qualifying flow. Thresholds: MiningBehaviorThresholds.\n - THREAT_RULE_ID_MINER_SIGNATURE: A process exec in a box matched a known-miner signature (#2638): the\nbinary name, a command-line marker, or the executable's SHA-256 (see\nMinerSignature). HIGH. Subject is \"\u003ckind\u003e:\u003cpattern\u003e\" of the entry that\nhit; evidence is the ExecEvidence of the exec, with `matched` set. With\nProcessPolicy.kill_process the responder also SIGKILLs the process.\n - THREAT_RULE_ID_PROCESS_ACTION_EXPIRED: A process action (throttle or freeze, #2636) reached its TTL with no\noperator decision and was released automatically. MEDIUM, so an\nunattended containment never silently becomes permanent. Subject is the\ncontainer name; the response on the original HIGH finding is EXPIRED.\n - THREAT_RULE_ID_OUTBOUND_FANOUT: A box opened connections to many distinct external addresses inside a\nshort window: either on open-proxy ports (3128, 1080, 8118, 8888, ...),\nthe shape of a DDoS / scraping tool rotating through a public proxy\nlist, or to a very wide spread of addresses on any non-web port, the\nshape of a scanner. MEDIUM and record-only by default; HIGH, and so\neligible for the process responder, only when the operator opts in\n(CONTAINARIUM_THREAT_FANOUT_RESPOND) and the finding names its box. Subject\nis \"proxy-fanout\" or \"wide-fanout\", suffixed \":\u003cbox\u003e\" when the box is known;\nevidence is a capped sample of the qualifying flows.\nThresholds: OutboundFanoutThresholds in internal/threatdetect.\n - THREAT_RULE_ID_ABUSE_TOOL: A process exec in a box matched the abuse-tool baseline (#3709): a\nreverse-tunnel client (a persistent way in for someone outside the box) or\na known DDoS / stress tool. MEDIUM and record-only: unlike the miner\nsignature rule it is never acted on, because a tunnel client in particular\nhas legitimate uses. Subject is \"container:\u003cbox\u003e:\u003ckind\u003e:\u003cpattern\u003e\" of the\nentry that hit; evidence is the ExecEvidence of the exec, with `matched` set.\n - THREAT_RULE_ID_SENSITIVE_FILE_OPEN: A process in a box opened a well-known credential or key file (an SSH\nprivate key or authorized_keys, cloud or registry or cluster credentials,\na GPG secret keyring, /etc/shadow) and its name is not on the built-in\nallowlist of tools that normally do (#3914, from the file-open telemetry\nof #3906). MEDIUM and record-only: matched by the opener's task name, which\na process can set for itself, and by file NAME, so a hardlink, a rename or\nan already-open descriptor evades it. It is a prompt to look, not a\nverdict. Subject is \"container:\u003cbox\u003e:\u003cparent\u003e/\u003cname\u003e:\u003ccomm\u003e\"; a repeat of\nthe same open by the same program within a few minutes is not reported\nagain. Evidence is the FileOpenEvidence of the open.\n - THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND: The TARGETED side of a cross-tenant connection that got through (#3909):\ntenant A reached tenant B, so B gets this MEDIUM, record-only finding while\nA, the initiator, keeps the CRITICAL THREAT_RULE_ID_CROSS_TENANT_FLOW one.\nTenantId is the targeted tenant and Subject is the initiating (peer) tenant,\nlike the initiator's finding; the evidence flow is oriented as the\nconnection ran (source = the initiator's address and port) with the volume\nthe initiator sent. Who initiated is read from which veth saw the first\npacket earlier; when the other side's record is not in the same poll the\nrecord counts as an initiator."
     },
     "ThreatSeverity": {
       "type": "string",

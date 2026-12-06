@@ -53,9 +53,11 @@ type ThreatDetectionServer struct {
 
 	// policies and responder back the process-policy RPCs (#2636); see
 	// threatdetect_policy_server.go. Either may be nil.
-	policies  *threatdetect.ProcessPolicyStore
-	miningCfg *threatdetect.MiningThresholdsConfig
-	responder *ProcessResponder
+	policies *threatdetect.ProcessPolicyStore
+	// filePolicies backs the file-policy RPCs (#4005, design #4002).
+	filePolicies *threatdetect.FilePolicyStore
+	miningCfg    *threatdetect.MiningThresholdsConfig
+	responder    *ProcessResponder
 
 	// minerSigRule backs the miner-signature RPCs (#2638); like badDestRule
 	// it exists whether or not the sentry is armed. See
@@ -65,9 +67,10 @@ type ThreatDetectionServer struct {
 	mu                sync.Mutex // guards the fields below — SetUnavailable / SetCPUSamplerStatus run after Start()
 	ebpfAvailable     bool       // eBPF object loaded (networkPolicyEnforcer != nil) AND still running
 	unavailableReason string
-	cpuSamplerStatus  string              // GetSentryStatus.cpu_sampler (#2645); "" until wired
-	execTelemetry     execTelemetrySource // exec telemetry (#2637); nil until wired
-	execHash          execHashSource      // miner-signature exec hasher (#2768); nil until wired
+	cpuSamplerStatus  string                  // GetSentryStatus.cpu_sampler (#2645); "" until wired
+	execTelemetry     execTelemetrySource     // exec telemetry (#2637); nil until wired
+	fileOpenTelemetry fileOpenTelemetrySource // file-open telemetry (#3913); nil until wired
+	execHash          execHashSource          // miner-signature exec hasher (#2768); nil until wired
 
 	// responderDegradedReason is why the process responder is ALERT-only
 	// ("" when it can apply THROTTLE/FREEZE). Reported as DEGRADED even when
@@ -319,11 +322,13 @@ func (s *ThreatDetectionServer) RemoveBadDestination(ctx context.Context, req *p
 	return &pb.RemoveBadDestinationResponse{}, nil
 }
 
-// ListFindings lists security findings, most recently seen first.
-// Tenant-scoped the same way ContainerServer.ListContainers scopes by
-// username: a non-admin caller's tenant_id filter is forced to their own
+// ListFindings lists security findings, most recently seen first, one page
+// at a time: a full read follows next_page_token until it comes back empty
+// (#3937). Tenant-scoped the same way ContainerServer.ListContainers scopes
+// by username: a non-admin caller's tenant_id filter is forced to their own
 // subject, and an explicit different tenant_id is denied — findings are the
-// same "who can see whose stuff" boundary as containers.
+// same "who can see whose stuff" boundary as containers. The page token is
+// only a position, so every page is scoped again.
 func (s *ThreatDetectionServer) ListFindings(ctx context.Context, req *pb.ListFindingsRequest) (*pb.ListFindingsResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeSecurityRead); err != nil {
 		return nil, err
@@ -354,8 +359,15 @@ func (s *ThreatDetectionServer) ListFindings(ctx context.Context, req *pb.ListFi
 	if req.GetSince() != nil {
 		filter.Since = req.GetSince().AsTime()
 	}
+	if token := req.GetPageToken(); token != "" {
+		after, err := threatdetect.DecodePageToken(token)
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "page_token: %v", err)
+		}
+		filter.After = &after
+	}
 
-	findings, err := s.store.List(ctx, filter)
+	findings, next, err := threatdetect.ListPage(ctx, s.store, filter)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "list findings: %v", err)
 	}
@@ -363,7 +375,11 @@ func (s *ThreatDetectionServer) ListFindings(ctx context.Context, req *pb.ListFi
 	for _, f := range findings {
 		out = append(out, f.ToProto())
 	}
-	return &pb.ListFindingsResponse{Findings: out}, nil
+	resp := &pb.ListFindingsResponse{Findings: out}
+	if next != nil {
+		resp.NextPageToken = threatdetect.EncodePageToken(*next)
+	}
+	return resp, nil
 }
 
 // maxFlowHistoryLimit and defaultFlowHistoryLimit bound QueryFlowHistory.
@@ -552,6 +568,7 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 	s.mu.Lock()
 	cpuSampler := s.cpuSamplerStatus
 	execSrc := s.execTelemetry
+	fileOpenSrc := s.fileOpenTelemetry
 	hashSrc := s.execHash
 	responderReason := s.responderDegradedReason
 	s.mu.Unlock()
@@ -565,6 +582,10 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 	execStatus, execLost := execTelemetryNotStartedStatus, int64(0)
 	if execSrc != nil {
 		execStatus, execLost = execSrc.Status(), execSrc.Lost()
+	}
+	fileOpenStatus, fileOpenLost := fileOpenTelemetryNotStartedStatus, int64(0)
+	if fileOpenSrc != nil {
+		fileOpenStatus, fileOpenLost = fileOpenSrc.Status(), fileOpenSrc.Lost()
 	}
 
 	degraded, ruleStatus := s.engine.Status()
@@ -602,13 +623,15 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 		}
 	}
 	return &pb.GetSentryStatusResponse{
-		State:             state,
-		Reason:            strings.Join(reasons, "; "),
-		Rules:             rules,
-		CpuSampler:        cpuSampler,
-		ExecTelemetry:     execStatus,
-		ExecEventsLost:    execLost,
-		ExecHashesDropped: hashesDropped,
+		State:              state,
+		Reason:             strings.Join(reasons, "; "),
+		Rules:              rules,
+		CpuSampler:         cpuSampler,
+		ExecTelemetry:      execStatus,
+		ExecEventsLost:     execLost,
+		ExecHashesDropped:  hashesDropped,
+		FileOpenTelemetry:  fileOpenStatus,
+		FileOpenEventsLost: fileOpenLost,
 	}
 }
 

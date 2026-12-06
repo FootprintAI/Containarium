@@ -126,6 +126,8 @@ on:
     paths:
       - 'test/e2e/cluster/**'
       - 'scripts/cluster-e2e.sh'
+      - 'scripts/incus-dhcp-preflight.sh'
+      - 'scripts/test-incus-dhcp-preflight.sh'
       - 'scripts/agent-skill-lease-e2e.sh'
       - 'scripts/engineer-crew-e2e.sh'
       - 'scripts/two-engine-crew-e2e.sh'
@@ -171,7 +173,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.4'
           cache-name: shared
       - name: Compile the gated e2e package
         run: go vet -tags 'incus cluster_e2e' ./test/e2e/cluster/
@@ -186,9 +188,13 @@ jobs:
         # 2:30am red run.
         run: |
           bash -n scripts/cluster-e2e.sh
+          bash -n scripts/incus-dhcp-preflight.sh
           bash -n scripts/agent-skill-lease-e2e.sh
           bash -n scripts/engineer-crew-e2e.sh
           bash -n scripts/two-engine-crew-e2e.sh
+
+      - name: DHCP preflight unit test (#3811)
+        run: bash scripts/test-incus-dhcp-preflight.sh
 
       - name: Lane script lint
         # shellcheck is preinstalled on ubuntu-latest — no apt-get, which
@@ -199,6 +205,7 @@ jobs:
         # disables inline, among others). Cleaning those is a separate change;
         # gating the NEW scripts is what stops new ones.
         run: |
+          shellcheck -x scripts/incus-dhcp-preflight.sh scripts/test-incus-dhcp-preflight.sh
           shellcheck scripts/agent-skill-lease-e2e.sh
           shellcheck scripts/engineer-crew-e2e.sh
           shellcheck scripts/two-engine-crew-e2e.sh

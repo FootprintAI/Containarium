@@ -75,14 +75,20 @@ jobs:
       - name: Free disk space
         run: |
           set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
           df -h /
+          # Detached: the delete takes ~100-130s, so it runs alongside the
+          # setup steps instead of in front of them. "Wait for the disk
+          # cleanup" below holds the first step that drives Incus until it is
+          # done, so the lane's own work never shares the disk with it.
+          sudo nohup sh -c 'rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost; touch /run/disk-cleanup.done' >/dev/null 2>&1 &
 
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
           go-version-file: go.mod
-          cache-name: shared
+          # The cache of cli-split-gates.yml's binaries job, which runs the
+          # same plain `go build ./cmd/containariumd` this lane does.
+          cache-name: cli-binaries
 
       - name: Install ZFS
         run: |
@@ -170,7 +176,24 @@ jobs:
       - name: Build the daemon
         run: |
           set -euo pipefail
-          sudo -E env "PATH=$PATH" go build -o /tmp/containarium ./cmd/containariumd
+          # As the runner user: root does not see the restored module and
+          # build caches on this image, so the sudo build re-downloaded every
+          # module and compiled cold. No other step here runs Go as root.
+          go build -o /tmp/containarium ./cmd/containariumd
+
+      - name: Wait for the disk cleanup
+        run: |
+          set -euo pipefail
+          # Bounded: the cleanup is hygiene (the runner starts with ~85G
+          # free), so a slow or failed delete must not fail the lane.
+          for _ in $(seq 1 150); do
+            if [ -e /run/disk-cleanup.done ]; then break; fi
+            sleep 2
+          done
+          if [ ! -e /run/disk-cleanup.done ]; then
+            echo "::warning::the disk cleanup had not finished after 5 minutes; continuing"
+          fi
+          df -h /
 
       # DEFAULTS on purpose: no CONTAINARIUM_TENANT_GUARD / CORE_GUARD in
       # the environment. This is the posture an upgraded host gets.

@@ -19,20 +19,24 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ThreatDetectionService_GetSentryStatus_FullMethodName      = "/containarium.v1.ThreatDetectionService/GetSentryStatus"
-	ThreatDetectionService_ListBadDestinations_FullMethodName  = "/containarium.v1.ThreatDetectionService/ListBadDestinations"
-	ThreatDetectionService_AddBadDestination_FullMethodName    = "/containarium.v1.ThreatDetectionService/AddBadDestination"
-	ThreatDetectionService_RemoveBadDestination_FullMethodName = "/containarium.v1.ThreatDetectionService/RemoveBadDestination"
-	ThreatDetectionService_ListFindings_FullMethodName         = "/containarium.v1.ThreatDetectionService/ListFindings"
-	ThreatDetectionService_QueryFlowHistory_FullMethodName     = "/containarium.v1.ThreatDetectionService/QueryFlowHistory"
-	ThreatDetectionService_ResolveFinding_FullMethodName       = "/containarium.v1.ThreatDetectionService/ResolveFinding"
-	ThreatDetectionService_GetProcessPolicy_FullMethodName     = "/containarium.v1.ThreatDetectionService/GetProcessPolicy"
-	ThreatDetectionService_SetProcessPolicy_FullMethodName     = "/containarium.v1.ThreatDetectionService/SetProcessPolicy"
-	ThreatDetectionService_ReleaseProcessAction_FullMethodName = "/containarium.v1.ThreatDetectionService/ReleaseProcessAction"
-	ThreatDetectionService_ListMinerSignatures_FullMethodName  = "/containarium.v1.ThreatDetectionService/ListMinerSignatures"
-	ThreatDetectionService_AddMinerSignature_FullMethodName    = "/containarium.v1.ThreatDetectionService/AddMinerSignature"
-	ThreatDetectionService_RemoveMinerSignature_FullMethodName = "/containarium.v1.ThreatDetectionService/RemoveMinerSignature"
-	ThreatDetectionService_StreamExecEvents_FullMethodName     = "/containarium.v1.ThreatDetectionService/StreamExecEvents"
+	ThreatDetectionService_GetSentryStatus_FullMethodName        = "/containarium.v1.ThreatDetectionService/GetSentryStatus"
+	ThreatDetectionService_ListBadDestinations_FullMethodName    = "/containarium.v1.ThreatDetectionService/ListBadDestinations"
+	ThreatDetectionService_AddBadDestination_FullMethodName      = "/containarium.v1.ThreatDetectionService/AddBadDestination"
+	ThreatDetectionService_RemoveBadDestination_FullMethodName   = "/containarium.v1.ThreatDetectionService/RemoveBadDestination"
+	ThreatDetectionService_ListFindings_FullMethodName           = "/containarium.v1.ThreatDetectionService/ListFindings"
+	ThreatDetectionService_QueryFlowHistory_FullMethodName       = "/containarium.v1.ThreatDetectionService/QueryFlowHistory"
+	ThreatDetectionService_ResolveFinding_FullMethodName         = "/containarium.v1.ThreatDetectionService/ResolveFinding"
+	ThreatDetectionService_GetProcessPolicy_FullMethodName       = "/containarium.v1.ThreatDetectionService/GetProcessPolicy"
+	ThreatDetectionService_SetProcessPolicy_FullMethodName       = "/containarium.v1.ThreatDetectionService/SetProcessPolicy"
+	ThreatDetectionService_ReleaseProcessAction_FullMethodName   = "/containarium.v1.ThreatDetectionService/ReleaseProcessAction"
+	ThreatDetectionService_ListMinerSignatures_FullMethodName    = "/containarium.v1.ThreatDetectionService/ListMinerSignatures"
+	ThreatDetectionService_AddMinerSignature_FullMethodName      = "/containarium.v1.ThreatDetectionService/AddMinerSignature"
+	ThreatDetectionService_RemoveMinerSignature_FullMethodName   = "/containarium.v1.ThreatDetectionService/RemoveMinerSignature"
+	ThreatDetectionService_StreamExecEvents_FullMethodName       = "/containarium.v1.ThreatDetectionService/StreamExecEvents"
+	ThreatDetectionService_StreamFileOpenEvents_FullMethodName   = "/containarium.v1.ThreatDetectionService/StreamFileOpenEvents"
+	ThreatDetectionService_GetFilePolicy_FullMethodName          = "/containarium.v1.ThreatDetectionService/GetFilePolicy"
+	ThreatDetectionService_SetFilePolicy_FullMethodName          = "/containarium.v1.ThreatDetectionService/SetFilePolicy"
+	ThreatDetectionService_StreamFilePolicyEvents_FullMethodName = "/containarium.v1.ThreatDetectionService/StreamFilePolicyEvents"
 )
 
 // ThreatDetectionServiceClient is the client API for ThreatDetectionService service.
@@ -60,7 +64,8 @@ type ThreatDetectionServiceClient interface {
 	// (embedded) entries cannot be removed this way — a bare "not found" error
 	// covers the case since only additions are ever tracked as removable.
 	RemoveBadDestination(ctx context.Context, in *RemoveBadDestinationRequest, opts ...grpc.CallOption) (*RemoveBadDestinationResponse, error)
-	// ListFindings lists security findings, most recently seen first.
+	// ListFindings lists security findings, most recently seen first, one page
+	// at a time (next_page_token / page_token).
 	// Tenant-scoped: a non-admin caller only ever sees their own tenant_id.
 	ListFindings(ctx context.Context, in *ListFindingsRequest, opts ...grpc.CallOption) (*ListFindingsResponse, error)
 	// QueryFlowHistory answers "which box contacted this destination, and when",
@@ -99,6 +104,25 @@ type ThreatDetectionServiceClient interface {
 	// exec-events`. UNAVAILABLE when exec telemetry is not running on this
 	// backend (see GetSentryStatus.exec_telemetry).
 	StreamExecEvents(ctx context.Context, in *StreamExecEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StreamExecEventsResponse], error)
+	// StreamFileOpenEvents streams successful opens of sensitive file names
+	// (credential and key locations) in tenant containers, observed by the
+	// host-side openwatch eBPF telemetry (#3906), optionally replaying the
+	// daemon's short in-memory buffer first. Admin + security:read.
+	// UNAVAILABLE when file-open telemetry is not running on this backend.
+	StreamFileOpenEvents(ctx context.Context, in *StreamFileOpenEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StreamFileOpenEventsResponse], error)
+	// GetFilePolicy returns the file policy stored at one level (backend
+	// default, or one container's override) and the effective policy the
+	// responder applies there (#4002). security:read, like GetProcessPolicy.
+	GetFilePolicy(ctx context.Context, in *GetFilePolicyRequest, opts ...grpc.CallOption) (*GetFilePolicyResponse, error)
+	// SetFilePolicy writes the backend default, or one container's override
+	// (clear_override removes it). Admin + security:write: the policy decides
+	// what a tenant's box may open or run. Fails with a FilePolicyErrorDetail
+	// (KEY_MAP_FULL) when the entries do not fit the kernel map.
+	SetFilePolicy(ctx context.Context, in *SetFilePolicyRequest, opts ...grpc.CallOption) (*SetFilePolicyResponse, error)
+	// StreamFilePolicyEvents streams matched operations (logged or denied),
+	// optionally replaying the daemon's short in-memory buffer first.
+	// Admin + security:read.
+	StreamFilePolicyEvents(ctx context.Context, in *StreamFilePolicyEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StreamFilePolicyEventsResponse], error)
 }
 
 type threatDetectionServiceClient struct {
@@ -258,6 +282,64 @@ func (c *threatDetectionServiceClient) StreamExecEvents(ctx context.Context, in 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ThreatDetectionService_StreamExecEventsClient = grpc.ServerStreamingClient[StreamExecEventsResponse]
 
+func (c *threatDetectionServiceClient) StreamFileOpenEvents(ctx context.Context, in *StreamFileOpenEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StreamFileOpenEventsResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &ThreatDetectionService_ServiceDesc.Streams[1], ThreatDetectionService_StreamFileOpenEvents_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[StreamFileOpenEventsRequest, StreamFileOpenEventsResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ThreatDetectionService_StreamFileOpenEventsClient = grpc.ServerStreamingClient[StreamFileOpenEventsResponse]
+
+func (c *threatDetectionServiceClient) GetFilePolicy(ctx context.Context, in *GetFilePolicyRequest, opts ...grpc.CallOption) (*GetFilePolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetFilePolicyResponse)
+	err := c.cc.Invoke(ctx, ThreatDetectionService_GetFilePolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *threatDetectionServiceClient) SetFilePolicy(ctx context.Context, in *SetFilePolicyRequest, opts ...grpc.CallOption) (*SetFilePolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetFilePolicyResponse)
+	err := c.cc.Invoke(ctx, ThreatDetectionService_SetFilePolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *threatDetectionServiceClient) StreamFilePolicyEvents(ctx context.Context, in *StreamFilePolicyEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StreamFilePolicyEventsResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &ThreatDetectionService_ServiceDesc.Streams[2], ThreatDetectionService_StreamFilePolicyEvents_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[StreamFilePolicyEventsRequest, StreamFilePolicyEventsResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ThreatDetectionService_StreamFilePolicyEventsClient = grpc.ServerStreamingClient[StreamFilePolicyEventsResponse]
+
 // ThreatDetectionServiceServer is the server API for ThreatDetectionService service.
 // All implementations must embed UnimplementedThreatDetectionServiceServer
 // for forward compatibility.
@@ -283,7 +365,8 @@ type ThreatDetectionServiceServer interface {
 	// (embedded) entries cannot be removed this way — a bare "not found" error
 	// covers the case since only additions are ever tracked as removable.
 	RemoveBadDestination(context.Context, *RemoveBadDestinationRequest) (*RemoveBadDestinationResponse, error)
-	// ListFindings lists security findings, most recently seen first.
+	// ListFindings lists security findings, most recently seen first, one page
+	// at a time (next_page_token / page_token).
 	// Tenant-scoped: a non-admin caller only ever sees their own tenant_id.
 	ListFindings(context.Context, *ListFindingsRequest) (*ListFindingsResponse, error)
 	// QueryFlowHistory answers "which box contacted this destination, and when",
@@ -322,6 +405,25 @@ type ThreatDetectionServiceServer interface {
 	// exec-events`. UNAVAILABLE when exec telemetry is not running on this
 	// backend (see GetSentryStatus.exec_telemetry).
 	StreamExecEvents(*StreamExecEventsRequest, grpc.ServerStreamingServer[StreamExecEventsResponse]) error
+	// StreamFileOpenEvents streams successful opens of sensitive file names
+	// (credential and key locations) in tenant containers, observed by the
+	// host-side openwatch eBPF telemetry (#3906), optionally replaying the
+	// daemon's short in-memory buffer first. Admin + security:read.
+	// UNAVAILABLE when file-open telemetry is not running on this backend.
+	StreamFileOpenEvents(*StreamFileOpenEventsRequest, grpc.ServerStreamingServer[StreamFileOpenEventsResponse]) error
+	// GetFilePolicy returns the file policy stored at one level (backend
+	// default, or one container's override) and the effective policy the
+	// responder applies there (#4002). security:read, like GetProcessPolicy.
+	GetFilePolicy(context.Context, *GetFilePolicyRequest) (*GetFilePolicyResponse, error)
+	// SetFilePolicy writes the backend default, or one container's override
+	// (clear_override removes it). Admin + security:write: the policy decides
+	// what a tenant's box may open or run. Fails with a FilePolicyErrorDetail
+	// (KEY_MAP_FULL) when the entries do not fit the kernel map.
+	SetFilePolicy(context.Context, *SetFilePolicyRequest) (*SetFilePolicyResponse, error)
+	// StreamFilePolicyEvents streams matched operations (logged or denied),
+	// optionally replaying the daemon's short in-memory buffer first.
+	// Admin + security:read.
+	StreamFilePolicyEvents(*StreamFilePolicyEventsRequest, grpc.ServerStreamingServer[StreamFilePolicyEventsResponse]) error
 	mustEmbedUnimplementedThreatDetectionServiceServer()
 }
 
@@ -373,6 +475,18 @@ func (UnimplementedThreatDetectionServiceServer) RemoveMinerSignature(context.Co
 }
 func (UnimplementedThreatDetectionServiceServer) StreamExecEvents(*StreamExecEventsRequest, grpc.ServerStreamingServer[StreamExecEventsResponse]) error {
 	return status.Error(codes.Unimplemented, "method StreamExecEvents not implemented")
+}
+func (UnimplementedThreatDetectionServiceServer) StreamFileOpenEvents(*StreamFileOpenEventsRequest, grpc.ServerStreamingServer[StreamFileOpenEventsResponse]) error {
+	return status.Error(codes.Unimplemented, "method StreamFileOpenEvents not implemented")
+}
+func (UnimplementedThreatDetectionServiceServer) GetFilePolicy(context.Context, *GetFilePolicyRequest) (*GetFilePolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetFilePolicy not implemented")
+}
+func (UnimplementedThreatDetectionServiceServer) SetFilePolicy(context.Context, *SetFilePolicyRequest) (*SetFilePolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetFilePolicy not implemented")
+}
+func (UnimplementedThreatDetectionServiceServer) StreamFilePolicyEvents(*StreamFilePolicyEventsRequest, grpc.ServerStreamingServer[StreamFilePolicyEventsResponse]) error {
+	return status.Error(codes.Unimplemented, "method StreamFilePolicyEvents not implemented")
 }
 func (UnimplementedThreatDetectionServiceServer) mustEmbedUnimplementedThreatDetectionServiceServer() {
 }
@@ -641,6 +755,64 @@ func _ThreatDetectionService_StreamExecEvents_Handler(srv interface{}, stream gr
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ThreatDetectionService_StreamExecEventsServer = grpc.ServerStreamingServer[StreamExecEventsResponse]
 
+func _ThreatDetectionService_StreamFileOpenEvents_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(StreamFileOpenEventsRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(ThreatDetectionServiceServer).StreamFileOpenEvents(m, &grpc.GenericServerStream[StreamFileOpenEventsRequest, StreamFileOpenEventsResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ThreatDetectionService_StreamFileOpenEventsServer = grpc.ServerStreamingServer[StreamFileOpenEventsResponse]
+
+func _ThreatDetectionService_GetFilePolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetFilePolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ThreatDetectionServiceServer).GetFilePolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ThreatDetectionService_GetFilePolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ThreatDetectionServiceServer).GetFilePolicy(ctx, req.(*GetFilePolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ThreatDetectionService_SetFilePolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetFilePolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ThreatDetectionServiceServer).SetFilePolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ThreatDetectionService_SetFilePolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ThreatDetectionServiceServer).SetFilePolicy(ctx, req.(*SetFilePolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ThreatDetectionService_StreamFilePolicyEvents_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(StreamFilePolicyEventsRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(ThreatDetectionServiceServer).StreamFilePolicyEvents(m, &grpc.GenericServerStream[StreamFilePolicyEventsRequest, StreamFilePolicyEventsResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ThreatDetectionService_StreamFilePolicyEventsServer = grpc.ServerStreamingServer[StreamFilePolicyEventsResponse]
+
 // ThreatDetectionService_ServiceDesc is the grpc.ServiceDesc for ThreatDetectionService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -700,11 +872,29 @@ var ThreatDetectionService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "RemoveMinerSignature",
 			Handler:    _ThreatDetectionService_RemoveMinerSignature_Handler,
 		},
+		{
+			MethodName: "GetFilePolicy",
+			Handler:    _ThreatDetectionService_GetFilePolicy_Handler,
+		},
+		{
+			MethodName: "SetFilePolicy",
+			Handler:    _ThreatDetectionService_SetFilePolicy_Handler,
+		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "StreamExecEvents",
 			Handler:       _ThreatDetectionService_StreamExecEvents_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "StreamFileOpenEvents",
+			Handler:       _ThreatDetectionService_StreamFileOpenEvents_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "StreamFilePolicyEvents",
+			Handler:       _ThreatDetectionService_StreamFilePolicyEvents_Handler,
 			ServerStreams: true,
 		},
 	},

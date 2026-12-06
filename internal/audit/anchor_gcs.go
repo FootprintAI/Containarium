@@ -50,6 +50,47 @@ type GCSAnchorSink struct {
 	bucket string // bucket name, without gs://
 	prefix string // "gs://<bucket>/<prefix>/", always ending in "/"
 	run    gcloudRunFunc
+
+	// The objects of epoch n>1 live under <prefix>epoch-<n>/ (#3772); epoch 1
+	// keeps the original names. epochs, when set, is the anchor file whose
+	// current epoch the sink follows (the daemon's, so a break made while it
+	// runs moves publishing at once); otherwise epoch is fixed, 0 meaning 1.
+	epochs *FileSink
+	epoch  int
+}
+
+// followEpochsOf makes the sink publish to the epoch the anchor file is in.
+func (g *GCSAnchorSink) followEpochsOf(f *FileSink) { g.epochs = f }
+
+// FollowEpochsOf is followEpochsOf for the verify-anchor command, which builds
+// its own sink: the live checks then read the current epoch's prefix.
+func (g *GCSAnchorSink) FollowEpochsOf(f *FileSink) { g.epochs = f }
+
+// AtEpoch is a copy of the sink fixed on one epoch, for reading a sealed one.
+func (g *GCSAnchorSink) AtEpoch(epoch int) *GCSAnchorSink {
+	c := *g
+	c.epochs, c.epoch = nil, epoch
+	return &c
+}
+
+// livePrefix is the prefix of the epoch the sink is in now. A failure to read
+// the anchor file falls back to epoch 1; the local file is written first, so
+// that failure stops the publish before it gets here.
+func (g *GCSAnchorSink) livePrefix() string {
+	epoch := g.epoch
+	if g.epochs != nil {
+		if e, err := g.epochs.CurrentEpoch(); err == nil {
+			epoch = e
+		}
+	}
+	return g.prefixOfEpoch(epoch)
+}
+
+func (g *GCSAnchorSink) prefixOfEpoch(epoch int) string {
+	if epoch <= 1 {
+		return g.prefix
+	}
+	return g.prefix + epochDirName(epoch) + "/"
 }
 
 // NewGCSAnchorSink builds a sink for uri ("gs://<bucket>" or
@@ -112,12 +153,16 @@ func newGCSAnchorSink(uri string, run gcloudRunFunc) (*GCSAnchorSink, error) {
 }
 
 // URI is the sink's location, for log lines.
-func (g *GCSAnchorSink) URI() string { return g.prefix }
+func (g *GCSAnchorSink) URI() string { return g.livePrefix() }
 
 // objectURI zero-pads the checkpoint (int64 fits in 19 digits) so object
 // names sort in checkpoint order.
 func (g *GCSAnchorSink) objectURI(checkpoint int64) string {
-	return fmt.Sprintf("%s%020d.json", g.prefix, checkpoint)
+	return objectURIAt(g.livePrefix(), checkpoint)
+}
+
+func objectURIAt(prefix string, checkpoint int64) string {
+	return fmt.Sprintf("%s%020d.json", prefix, checkpoint)
 }
 
 func (g *GCSAnchorSink) PublishRoot(ctx context.Context, checkpoint int64, root string) error {
@@ -150,17 +195,18 @@ func (g *GCSAnchorSink) PublishRoot(ctx context.Context, checkpoint int64, root 
 // An empty prefix is ok=false; any other gcloud failure is an error, never
 // "never anchored".
 func (g *GCSAnchorSink) LastPublished(ctx context.Context) (int64, string, bool, error) {
-	out, err := g.run(ctx, nil, "storage", "ls", g.prefix)
+	prefix := g.livePrefix()
+	out, err := g.run(ctx, nil, "storage", "ls", prefix)
 	if err != nil {
 		if isGcloudNoMatch(err) {
 			return 0, "", false, nil
 		}
-		return 0, "", false, fmt.Errorf("audit: list anchors under %s: %w", g.prefix, err)
+		return 0, "", false, fmt.Errorf("audit: list anchors under %s: %w", prefix, err)
 	}
 	var best int64 = -1
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, g.prefix) {
+		if !directChild(line, prefix) {
 			continue
 		}
 		name, ok := strings.CutSuffix(path.Base(line), ".json")
@@ -176,11 +222,17 @@ func (g *GCSAnchorSink) LastPublished(ctx context.Context) (int64, string, bool,
 	if best < 0 {
 		return 0, "", false, nil
 	}
-	rec, err := g.readRecord(ctx, g.objectURI(best))
+	rec, err := g.readRecord(ctx, objectURIAt(prefix, best))
 	if err != nil {
 		return 0, "", false, err
 	}
 	return rec.Checkpoint, rec.Root, true, nil
+}
+
+// directChild reports whether an `ls` line is an object directly under prefix,
+// not one in a sub-prefix such as a later epoch's.
+func directChild(line, prefix string) bool {
+	return strings.HasPrefix(line, prefix) && !strings.Contains(strings.TrimPrefix(line, prefix), "/")
 }
 
 func (g *GCSAnchorSink) readRecord(ctx context.Context, uri string) (anchorRecord, error) {
@@ -314,6 +366,7 @@ func AnchorSinkFor(file *FileSink, bucketURI string, newBucket func(string) (*GC
 	if err != nil {
 		return file, nil, err
 	}
+	bucket.followEpochsOf(file)
 	return NewTeeSink(file, bucket), bucket, nil
 }
 

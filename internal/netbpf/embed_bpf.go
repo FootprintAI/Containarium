@@ -22,6 +22,13 @@ var bpfObject []byte
 //go:embed execwatch.bpf.o
 var execObject []byte
 
+// openObject is the compiled openwatch BPF object (#3906): the third object
+// `make build-bpf` produces, embedded under the same tag and kept separate so a
+// missing symbol or verifier rejection for it cannot take the other two down.
+//
+//go:embed openwatch.bpf.o
+var openObject []byte
+
 // EmbeddedObject returns the BPF object compiled into this binary, or nil if
 // this build did not embed one.
 func EmbeddedObject() []byte { return bpfObject }
@@ -29,3 +36,7 @@ func EmbeddedObject() []byte { return bpfObject }
 // EmbeddedExecObject returns the execwatch BPF object compiled into this
 // binary, or nil if this build did not embed one.
 func EmbeddedExecObject() []byte { return execObject }
+
+// EmbeddedOpenObject returns the openwatch BPF object compiled into this
+// binary, or nil if this build did not embed one.
+func EmbeddedOpenObject() []byte { return openObject }

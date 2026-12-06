@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/boxlogs"
 	"github.com/footprintai/containarium/internal/hostport"
 	"github.com/footprintai/containarium/internal/runlog"
@@ -240,6 +241,11 @@ type containerResponse struct {
 	MonitoringEnabled    bool                      `json:"monitoringEnabled"`
 	AutoSleepEnabled     bool                      `json:"autoSleepEnabled"`
 	IdleThresholdMinutes int32                     `json:"idleThresholdMinutes"`
+	// TTL and the last stop (#3977). The gateway emits unset timestamps as
+	// null.
+	TtlExpiresAt   *time.Time                  `json:"ttlExpiresAt"`
+	StoppedAt      *time.Time                  `json:"stoppedAt"`
+	LastStopReason boxlifecycle.JSONStopReason `json:"lastStopReason"`
 }
 
 type resourceLimits struct {
@@ -303,6 +309,16 @@ func containerToIncusInfo(c *containerResponse) incus.ContainerInfo {
 	}
 
 	info.CreatedAt = parseCreatedAt(c.CreatedAt)
+
+	if c.TtlExpiresAt != nil {
+		info.TTLExpiresAt = *c.TtlExpiresAt
+	}
+	if c.StoppedAt != nil {
+		info.StoppedAt = *c.StoppedAt
+	}
+	if v, ok := boxlifecycle.ConfigValue(pb.StopReason(c.LastStopReason)); ok {
+		info.StopReason = v
+	}
 
 	return info
 }
@@ -2815,6 +2831,21 @@ func (c *HTTPClient) ListGuardrailHookCoverage() ([]*pb.GuardrailHookBoxCoverage
 		return nil, err
 	}
 	return out.GetBoxes(), nil
+}
+
+// RedactBoxText redacts text with one box's guardrail engine via HTTP
+// (#3969). A refusal is a response, not an error; an error means no text.
+func (c *HTTPClient) RedactBoxText(req *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error) {
+	// The box is in the path; the body is the rest of the request.
+	body, err := protojson.Marshal(&pb.RedactBoxTextRequest{Text: req.GetText(), RedactKinds: req.GetRedactKinds(), BlockKinds: req.GetBlockKinds()})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	out := &pb.RedactBoxTextResponse{}
+	if err := c.guardrailPolicyCall(http.MethodPost, "/v1/containers/"+url.PathEscape(req.GetUsername())+"/guardrail-redact", body, out, "redact text"); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // SetGuardrailPolicy replaces the server-side guardrail policy via HTTP

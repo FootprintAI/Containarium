@@ -99,6 +99,9 @@ type fakeSSHServer struct {
 	// the sentinel's sshpiper trusted_user_ca_keys) and rejects every plain
 	// key, authKey included.
 	userCA ssh.PublicKey
+	// kex, when set, restricts the server's key exchanges (nil keeps
+	// x/crypto's defaults).
+	kex []string
 }
 
 func newFakeSSHServer(t *testing.T, authKey ssh.PublicKey, stdout, stderr string, exitCode uint32) *fakeSSHServer {
@@ -164,6 +167,7 @@ func (s *fakeSSHServer) serve() {
 			return &ssh.Permissions{}, nil
 		},
 	}
+	cfg.KeyExchanges = s.kex
 	cfg.AddHostKey(s.hostKey)
 	for {
 		conn, err := s.ln.Accept()
@@ -340,6 +344,38 @@ func TestRunMCPSSHExec_RetriesThroughAuthRace(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&srv.authAttempts); got < 3 {
 		t.Errorf("expected ≥3 auth attempts (2 rejected + 1 accepted), got %d", got)
+	}
+}
+
+// TestRunMCPSSHExec_KexPolicy pins the MCP ssh client to the
+// sshcrypto policy: it negotiates the ML-KEM hybrid with a PQ-only server
+// and refuses a server that offers only SHA-1 Diffie-Hellman (which
+// x/crypto's own default list would still accept).
+func TestRunMCPSSHExec_KexPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		kex    string
+		wantOK bool
+	}{
+		{"mlkem768x25519 only", ssh.KeyExchangeMLKEM768X25519, true},
+		{"group14-sha1 only", ssh.InsecureKeyExchangeDH14SHA1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			privPath, pub := writeManagedKey(t)
+			srv := startFakeSSHServer(t, &fakeSSHServer{authKey: pub, stdout: "OK\n", kex: []string{tc.kex}})
+			defer srv.close()
+			host, portStr, _ := net.SplitHostPort(srv.addr())
+			port, _ := strconv.Atoi(portStr)
+
+			_, err := runMCPSSHExec(connectcore.Target{User: "tester", Host: host, Port: port}, privPath, "true")
+			if tc.wantOK && err != nil {
+				t.Fatalf("handshake with %s failed: %v", tc.kex, err)
+			}
+			if !tc.wantOK && err == nil {
+				t.Fatalf("client negotiated %s; the policy must refuse it", tc.kex)
+			}
+		})
 	}
 }
 

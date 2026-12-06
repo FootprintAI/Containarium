@@ -25,24 +25,98 @@ def run_text(job):
 
 class ReleaseWorkflowTest(unittest.TestCase):
 
+    BUILD_JOBS = ("build-core", "build-extras", "build-toolchains")
+
     def test_managed_toolchain_release_contains_inventory_and_scans(self):
-        job = self.jobs["build-and-release"]
+        job = self.jobs["build-toolchains"]
         text = run_text(job)
         self.assertIn("scripts/toolchains/package.sh", text)
         self.assertIn("amd64 arm64", text)
-        scans = [s for s in job["steps"] if s.get("uses", "").startswith("aquasecurity/trivy-action")]
+        scans = [s for name in self.BUILD_JOBS for s in self.jobs[name]["steps"]
+                 if s.get("uses", "").startswith("aquasecurity/trivy-action")]
         self.assertEqual({s["with"]["scan-ref"] for s in scans}, {"dist/toolchains-amd64", "dist/toolchains-arm64", "${{ runner.temp }}/caddy-scan"})
         for scan in scans:
             self.assertEqual(scan["with"]["scan-type"], "rootfs")
             self.assertEqual(scan["with"]["exit-code"], "1")
         self.assertIn("scripts/toolchains/validate_scan.py", text)
-        uploads = "\n".join(str(s.get("with", {}).get("files", "")) for s in job["steps"])
+        uploads = "\n".join(str(s.get("with", {}).get("files", "")) for s in self.jobs["build-and-release"]["steps"])
         for arch in ("amd64", "arm64"):
             for suffix in ("tar.gz", "manifest.json", "spdx.json"):
                 self.assertIn(f"bin/toolchains-linux-{arch}.{suffix}", uploads)
+
+    def test_build_jobs_cannot_publish(self):
+        # The build jobs run the compilers and the downloads. They get the
+        # workflow's read-only token and no OIDC token, and nothing in them
+        # is allowed to fail quietly.
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        for name in ("preflight",) + self.BUILD_JOBS:
+            with self.subTest(job=name):
+                job = self.jobs[name]
+                self.assertNotIn("permissions", job)
+                self.assertNotIn("continue-on-error", job)
+                self.assertNotIn("if", job)
+                for step in job["steps"]:
+                    self.assertNotIn("continue-on-error", step)
+                    self.assertFalse(step.get("uses", "").startswith("softprops/action-gh-release"))
+
+    def test_publish_waits_for_every_build_job(self):
+        job = self.jobs["build-and-release"]
+        self.assertEqual(set(needs(job)), {"preflight"} | set(self.BUILD_JOBS))
+        self.assertNotIn("if", job)
+        for name in self.BUILD_JOBS:
+            with self.subTest(job=name):
+                self.assertEqual(needs(self.jobs[name]), ["preflight"])
+
+    def test_every_published_file_is_handed_over_by_exactly_one_build_job(self):
+        handed = []
+        for name in self.BUILD_JOBS:
+            for step in self.jobs[name]["steps"]:
+                w = step.get("with", {})
+                if step.get("uses", "").startswith("actions/upload-artifact") and str(w.get("name", "")).startswith("release-files-"):
+                    self.assertEqual(w.get("if-no-files-found"), "error")
+                    handed += [line.strip() for line in w["path"].splitlines() if line.strip()]
+        self.assertEqual(len(handed), len(set(handed)))
+        release = next(s for s in self.jobs["build-and-release"]["steps"] if s.get("name") == "Create GitHub Release")
+        published = {f.strip() for f in release["with"]["files"].splitlines() if f.strip().startswith("bin/")}
+        parts = {f for f in handed if f.startswith("bin/SHA256SUMS.")}
+        self.assertEqual(parts, {"bin/SHA256SUMS.core.txt", "bin/SHA256SUMS.extras.txt", "bin/SHA256SUMS.toolchains.txt"})
+        self.assertEqual(set(handed) - parts, published - {"bin/SHA256SUMS.txt"})
+
+    def test_checksum_file_is_assembled_then_verified_before_the_release(self):
+        names = [s.get("name", "") for s in self.jobs["build-and-release"]["steps"]]
+        order = [names.index(n) for n in ("Assemble SHA256SUMS.txt in its fixed order", "Verify SHA256SUMS.txt before publishing (#2702)", "Create GitHub Release")]
+        self.assertEqual(order, sorted(order))
+        text = run_text(self.jobs["build-and-release"])
+        self.assertIn("sha256sum -c SHA256SUMS.txt", text)
+        # The publish job only orders the lines the build jobs computed.
+        self.assertNotIn("shasum -a 256", text)
+
+    def test_bundle_is_uploaded_only_after_the_publish_job_succeeded(self):
+        job = self.jobs["build-bundle"]
+        self.assertEqual(needs(job), ["preflight"])
+        names = [s.get("name", "") for s in job["steps"]]
+        # It takes build-core's binaries only after build-core handed them over.
+        handoff = "Hand the bundle's binaries to build-bundle"
+        self.assertIn(handoff, [s.get("name", "") for s in self.jobs["build-core"]["steps"]])
+        got = names.index("Wait for build-core's binaries")
+        self.assertEqual(names[got + 1], "Fetch the released binaries")
+        self.assertLess(got, names.index("Assemble bundle tarball"))
+        self.assertNotIn("continue-on-error", job["steps"][got])
+        self.assertNotIn("if", job["steps"][got])
+        self.assertIn('select(.name == "build-core")', job["steps"][got]["run"])
+        self.assertIn(handoff.replace("'", "\\u0027"), job["steps"][got]["run"])
+        wait, upload = names.index("Wait for the publish job"), names.index("Upload bundle to release")
+        self.assertEqual(wait + 1, upload)
+        step = job["steps"][wait]
+        self.assertEqual(step["if"], job["steps"][upload]["if"])
+        self.assertNotIn("continue-on-error", step)
+        self.assertIn('select(.name == "build-and-release")', step["run"])
+        self.assertIn('"completed success")', step["run"])
+
     @classmethod
     def setUpClass(cls):
-        cls.jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+        cls.workflow = yaml.safe_load(WORKFLOW.read_text())
+        cls.jobs = cls.workflow["jobs"]
 
     def closure(self, name):
         seen, todo = set(), needs(self.jobs[name])

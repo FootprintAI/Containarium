@@ -36,7 +36,7 @@ func fullCreateRequest() *pb.CreateContainerRequest {
 		Async:                     true,
 		StaticIp:                  "10.0.0.5",
 		Stack:                     "python",
-		Gpu:                       "gpu0",
+		Gpu:                       "gpu0", //nolint:staticcheck // SA1019: exercises the deprecated single-GPU field on purpose
 		BackendId:                 "peer-a",
 		OsType:                    pb.OSType_OS_TYPE_UBUNTU_2404,
 		StackParameters:           map[string]string{"version": "3.12"},

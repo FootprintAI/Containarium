@@ -97,14 +97,21 @@ jobs:
         run: |
           set -euo pipefail
           echo "--- before ---"; df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
-          echo "--- after ---"; df -h /
+          # Detached: the delete takes ~100-130s, so it runs alongside the
+          # setup steps instead of in front of them. "Wait for the disk
+          # cleanup" below holds the first step that drives Incus until it is
+          # done, so the lane's own work never shares the disk with it.
+          sudo nohup sh -c 'rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost; touch /run/disk-cleanup.done' >/dev/null 2>&1 &
 
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
           go-version-file: go.mod
-          cache-name: shared
+          # The cache of cli-split-gates.yml's binaries job, which runs the
+          # same plain `go build ./cmd/containariumd` this lane does. Under
+          # `shared` this job restored a ~40 MB cache holding none of it and
+          # compiled the daemon cold (~115s).
+          cache-name: cli-binaries
 
       - name: Install ZFS
         run: |
@@ -218,16 +225,32 @@ jobs:
           done
           echo "::error::Postgres never became ready"; exit 1
 
-      # #1614's fix (incus-create.yml), matched here for the same reason:
-      # sudo go build/test must run with -E and an explicit $PATH, or the
-      # next privileged Go invocation inherits a root-owned, unreadable
-      # build cache under the plain runner user's $HOME.
+      # Built as the runner user, not under sudo. This job runs no other Go
+      # command as root, so there is no root-owned build cache to collide with
+      # (#1614), and root does not see the restored module and build caches on
+      # this image: the sudo build re-downloaded every module and compiled
+      # cold, ~115s of download in front of each build. Only RUNNING the
+      # daemon needs root.
       - name: Build the daemon (with the eBPF object available)
         run: |
           set -euo pipefail
           # #1773: cmd/containarium is client-only now; the full daemon is
           # cmd/containariumd, untagged, unchanged.
-          sudo -E env "PATH=$PATH" go build -o /tmp/containarium ./cmd/containariumd
+          go build -o /tmp/containarium ./cmd/containariumd
+
+      - name: Wait for the disk cleanup
+        run: |
+          set -euo pipefail
+          # Bounded: the cleanup is hygiene (the runner starts with ~85G
+          # free), so a slow or failed delete must not fail the lane.
+          for _ in $(seq 1 150); do
+            if [ -e /run/disk-cleanup.done ]; then break; fi
+            sleep 2
+          done
+          if [ ! -e /run/disk-cleanup.done ]; then
+            echo "::warning::the disk cleanup had not finished after 5 minutes; continuing"
+          fi
+          df -h /
 
       # Two tenants ("orgs" at this daemon's own tenant boundary — see the
       # design doc / issue #1664: containarium create <username> is what
@@ -377,9 +400,19 @@ jobs:
       - name: Generate a real deny-burst for bob
         run: |
           set -euo pipefail
+          # Six connects at once, each bounded twice. The address never
+          # answers, and the inner `timeout 2` alone did not end the connect:
+          # each one sat out the kernel's full SYN retry budget (~135s), so
+          # this step took 13.5 minutes to send six SYNs one after another.
+          # SIGKILL inside the box cannot be ignored, and the outer timeout
+          # ends the incus client if the inner one is still not honoured. The
+          # first SYN of each connect is what the enforcer records, so the
+          # burst is the same six denies, inside the rule's window.
           for port in 1 2 3 4 5 6; do
-            sudo incus exec bob-container -- timeout 2 bash -c "echo > /dev/tcp/93.184.216.34/${port}" || true
+            sudo timeout -k 2 8 incus exec bob-container -- \
+              timeout -s KILL 3 bash -c "echo > /dev/tcp/93.184.216.34/${port}" &
           done
+          wait || true
 
       - name: Wait for a MEDIUM deny-burst finding
         run: |
@@ -477,14 +510,21 @@ jobs:
         run: |
           set -euo pipefail
           echo "--- before ---"; df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
-          echo "--- after ---"; df -h /
+          # Detached: the delete takes ~100-130s, so it runs alongside the
+          # setup steps instead of in front of them. "Wait for the disk
+          # cleanup" below holds the first step that drives Incus until it is
+          # done, so the lane's own work never shares the disk with it.
+          sudo nohup sh -c 'rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost; touch /run/disk-cleanup.done' >/dev/null 2>&1 &
 
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
           go-version-file: go.mod
-          cache-name: shared
+          # The cache of cli-split-gates.yml's binaries job, which runs the
+          # same plain `go build ./cmd/containariumd` this lane does. Under
+          # `shared` this job restored a ~40 MB cache holding none of it and
+          # compiled the daemon cold (~115s).
+          cache-name: cli-binaries
 
       - name: Install ZFS
         run: |
@@ -586,10 +626,25 @@ jobs:
           done
           echo "::error::Postgres never became ready"; exit 1
 
+      # As the runner user, for the reason given in the job above.
       - name: Build the daemon (with the eBPF object available)
         run: |
           set -euo pipefail
-          sudo -E env "PATH=$PATH" go build -o /tmp/containarium ./cmd/containariumd
+          go build -o /tmp/containarium ./cmd/containariumd
+
+      - name: Wait for the disk cleanup
+        run: |
+          set -euo pipefail
+          # Bounded: the cleanup is hygiene (the runner starts with ~85G
+          # free), so a slow or failed delete must not fail the lane.
+          for _ in $(seq 1 150); do
+            if [ -e /run/disk-cleanup.done ]; then break; fi
+            sleep 2
+          done
+          if [ ! -e /run/disk-cleanup.done ]; then
+            echo "::warning::the disk cleanup had not finished after 5 minutes; continuing"
+          fi
+          df -h /
 
       # The enforce switch: CONTAINARIUM_NETWORK_POLICY_ENFORCE=1 is read once
       # at startup (internal/config/network.go LoadNetwork -> PolicyEnforce),

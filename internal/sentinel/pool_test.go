@@ -15,6 +15,9 @@ type testPeer struct {
 	ProxyPath string `json:"proxy_path"`
 	Healthy   bool   `json:"healthy"`
 	Pool      Pool   `json:"pool,omitempty"`
+	// #3508: out of placement rotation, though still healthy.
+	Cordoned     bool   `json:"cordoned,omitempty"`
+	CordonReason string `json:"cordon_reason,omitempty"`
 }
 
 // TestPeersHandlerPoolFilter verifies that pool tags propagate from the

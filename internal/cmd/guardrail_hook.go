@@ -33,18 +33,22 @@ timeout; it is not meant to be run by hand.
   PreToolUse          deny the call if the engine is not ready; deny WebFetch;
                       restore personal-data markers in file paths and in the
                       new content of Edit / Write / NotebookEdit; deny a
-                      secret marker or an unknown one
+                      secret marker or an unknown one; where the settings
+                      allow all of Bash, prefix a Bash command so a failed
+                      one is redacted too (--wrap-failed-commands, off by default)
   PostToolUse         replace the tool's result with a redacted copy
   PostToolBatch       rescan what is about to reach the model and record
                       anything still unredacted
   UserPromptSubmit    block a prompt (or a background event) with a finding
   InstructionsLoaded  scan an instruction file and record
 
-Detection is done by a GuardrailEngineService on a local socket (--engine),
-or by the in-tree reference rules engine when --engine is empty. The
-reference engine is a handful of regular expressions for proving the flow,
-not a detector to rely on. Text never leaves the machine: --engine must be
-a unix socket or a loopback address.
+Detection is done by a GuardrailEngineService on a local socket (--engine).
+There is no built-in engine: with no --engine, guardrails are not
+configured, so PreToolUse denies every call, a prompt is refused, and a
+tool result is withheld. Text the engine could not scan is never given a
+weaker pass: a tool result is withheld, a prompt is refused, and a
+record-only event writes a NOT_SCANNED_DELIVERED row. Text never leaves the machine:
+--engine must be a unix socket or a loopback address.
 
 Markers are [[TYPE:<12 hex>]] under a per-user key created on first use.
 The key, the marker map, the hook-firing stamps and a bounded findings
@@ -71,6 +75,11 @@ Examples:
 // guardrailHookExit is os.Exit, replaceable in tests.
 var guardrailHookExit = os.Exit
 
+// guardrailHookSettingsFiles replaces the Claude Code settings files the hook
+// reads, in tests only, so they never read the machine's managed settings.
+// nil means the handler's default.
+var guardrailHookSettingsFiles func(projectDir string) []guardrailhook.SettingsFile
+
 // guardrailHookFailed is the exit status for every internal error. Never 1
 // and never 0: an agent treats 2 as "block", and reads exit 0 with unusable
 // output as "go ahead" even when the hook is configured to block on failure.
@@ -85,17 +94,18 @@ var (
 	guardrailHookFullScanMax  int
 	guardrailHookSpoolMax     int64
 	guardrailHookBlockOnBatch bool
+	guardrailHookWrapCommands bool
 )
 
 func init() {
 	guardrailCmd.AddCommand(guardrailHookCmd)
 	f := guardrailHookCmd.Flags()
-	f.StringVar(&guardrailHookEngineAddr, "engine", "", "GuardrailEngineService on this machine: a unix socket path, unix://<path>, or a loopback host:port. Empty = the in-tree reference rules engine, in-process")
+	f.StringVar(&guardrailHookEngineAddr, "engine", "", "GuardrailEngineService on this machine: a unix socket path, unix://<path>, or a loopback host:port. Empty = guardrails not configured: every call is denied")
 	f.StringVar(&guardrailHookStateDir, "state-dir", "", "Where the marker key, marker map, stamps and findings spool live (default $XDG_STATE_HOME/containarium-guardrail, else ~/.local/state/containarium-guardrail)")
 	f.DurationVar(&guardrailHookEngineWait, "engine-wait", guardrailhook.DefaultEngineWait, "How long PreToolUse waits for the engine before it denies the call")
 	f.DurationVar(&guardrailHookScanTimeout, "scan-timeout", guardrailhook.DefaultScanTimeout, "Deadline for one engine scan")
-	f.DurationVar(&guardrailHookBatchBudget, "batch-budget", guardrailhook.DefaultBatchBudget, "Time PostToolBatch may spend on engine scans, all tool calls together. Calls reached after it get the in-process pattern pass. Keep it below the hook's timeout")
-	f.IntVar(&guardrailHookFullScanMax, "full-scan-max-bytes", guardrailhook.DefaultFullScanMaxBytes, "Largest text sent to the engine. A larger one, a prompt included, gets the in-process pattern pass and is recorded as partially scanned")
+	f.DurationVar(&guardrailHookBatchBudget, "batch-budget", guardrailhook.DefaultBatchBudget, "Time PostToolBatch may spend on engine scans, all tool calls together. Calls reached after it are not scanned and are recorded as NOT_SCANNED_DELIVERED. Keep it below the hook's timeout")
+	f.IntVar(&guardrailHookFullScanMax, "full-scan-max-bytes", guardrailhook.DefaultFullScanMaxBytes, "Largest text a record-only event (PostToolBatch, InstructionsLoaded) sends to the engine. A larger one is not scanned and is recorded as NOT_SCANNED_DELIVERED. Tool results and prompts go to the engine whatever their size")
 	// A flag error is an internal error like any other: exit 2, not cobra's 1.
 	guardrailHookCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "containarium guardrail hook: %v\n", err)
@@ -103,6 +113,7 @@ func init() {
 		return nil
 	})
 	f.Int64Var(&guardrailHookSpoolMax, "spool-max-bytes", guardrailhook.DefaultSpoolMaxBytes, "Size bound of the findings spool. Rows that would not fit are dropped")
+	f.BoolVar(&guardrailHookWrapCommands, "wrap-failed-commands", false, "Off by default. =true prefixes each Bash command with an EXIT trap that reports a non-zero exit status and exits 0, so a failed command's output is redacted like any other result (#3765). Applied only in bypassPermissions, or in default, acceptEdits or dontAsk mode when the Claude Code settings allow all of Bash (\"Bash\" or \"Bash(*)\"), and no Bash ask rule is set: under narrower rules, and in plan or auto mode, Claude Code does not run the wrapped command. The permission prompt shows the prefix")
 	f.BoolVar(&guardrailHookBlockOnBatch, "block-on-batch-finding", false, "On a PostToolBatch finding, stop the turn and refuse later prompts in that session until /clear or a new session")
 }
 
@@ -133,6 +144,9 @@ func runGuardrailHook(cmd *cobra.Command, args []string) (code int) {
 		FullScanMaxBytes:    guardrailHookFullScanMax,
 		SpoolMaxBytes:       guardrailHookSpoolMax,
 		BlockOnBatchFinding: guardrailHookBlockOnBatch,
+		// The flag is off by default (#3840); the handler's zero value means on, so the flag decides.
+		DisableCommandWrapper: !guardrailHookWrapCommands,
+		SettingsFiles:         guardrailHookSettingsFiles,
 	}
 	if cfg.StateDir == "" {
 		if cfg.StateDir, err = guardrailhook.DefaultStateDir(); err != nil {

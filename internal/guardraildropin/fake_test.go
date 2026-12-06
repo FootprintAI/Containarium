@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/footprintai/containarium/internal/toolaccess"
 	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
@@ -21,6 +23,12 @@ const fakeClientPath = "/home/alice/.local/bin/claude"
 const operatorUnit = "containarium-engine.service"
 
 var operatorEngine = Options{EngineUnit: operatorUnit}
+
+// smokeRun is one run of the drop-in's PreToolUse command line.
+type smokeRun struct {
+	event, bin string
+	args       []string
+}
 
 // fakeBox is an in-memory box: a file map plus answers for the commands the
 // package runs as root. It models just enough of a filesystem (file type,
@@ -36,18 +44,37 @@ type fakeBox struct {
 	engineActive bool
 	socketDenied bool // the box user cannot reach the engine socket
 	smokeBroken  bool // the hook binary does not run in this box
-	// The built-in reference engine: whether its unit is running, whether
-	// the box user is in the socket's group, and whether a start fails.
-	refRunning       bool
-	inGroup          bool
-	engineStartFails bool
-	ps               string
-	stamps           map[string]string // pid -> stamp mtime (epoch seconds)
-	claudeStat       string            // "" = no client installed
-	version          string
-	versionCalls     int
-	execErr          error
-	exitCode         int // when non-zero, every command exits with it
+	// hookRejects: flags the hook binary does not know (a pinned copy older
+	// than the daemon). hookExit is its exit status for an accepted run.
+	hookRejects []string
+	hookExit    int
+	// hookAllows: the hook binary answers the smoke event with an empty
+	// answer (allow) even with no engine, as a build from before the
+	// built-in rules were removed does. Otherwise, run with no --engine,
+	// it denies, as the current build does.
+	hookAllows bool
+	// smokeErr: the exec of the drop-in's PreToolUse smoke run fails.
+	smokeErr  error
+	smokeRuns []smokeRun
+	// legacyRunning: the retired built-in engine's unit is running (a box
+	// installed before #3952). removeLegacyFails makes its removal fail.
+	legacyRunning     bool
+	removeLegacyFails bool
+	// runUser: the agent's run user (toolaccess.RunUser) exists in the box,
+	// and runUserDenied: it cannot open the engine socket (#3847).
+	runUser       bool
+	runUserDenied bool
+	ps            string
+	psErr         error             // when set, the process listing fails
+	stampErr      error             // when set, reading a hook stamp fails
+	systemctlErr  error             // when set, the engine is-active check fails
+	socketErr     error             // when set, the engine socket test fails
+	stamps        map[string]string // pid -> stamp mtime (epoch seconds)
+	claudeStat    string            // "" = no client installed
+	version       string
+	versionCalls  int
+	execErr       error
+	exitCode      int // when non-zero, every command exits with it
 	// hang blocks the managed-file listing for a container until closed;
 	// entered is closed when the first such call arrives.
 	hang    map[string]chan struct{}
@@ -133,26 +160,30 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 		f.log = append(f.log, "systemctl "+c[1])
 		switch c[1] {
 		case "is-active":
+			if f.systemctlErr != nil && last != legacyEngineUnit {
+				return "", "", 0, f.systemctlErr
+			}
 			active := f.engineActive
-			if last == ReferenceEngineUnit {
-				active = f.refRunning
+			if last == legacyEngineUnit {
+				active = f.legacyRunning
 			}
 			if active {
 				return "", "", 0, nil
 			}
 			return "", "", 3, nil
-		case "start", "restart":
-			_, unit := f.files[EngineUnitPath]
-			_, bin := f.files[HookBinaryPath]
-			if !unit || !bin || f.engineStartFails {
-				return "", "", 1, nil
-			}
-			f.refRunning = true
 		}
 		return "", "", 0, nil
 	case "runuser":
-		return f.asUser(c[4:])
+		return f.asUser(c[2], c[4:])
+	case "getent":
+		if c[1] == "passwd" && c[2] == toolaccess.RunUser && f.runUser {
+			return toolaccess.RunUser + ":x:1002:1002::/home/" + toolaccess.RunUser + ":/bin/bash\n", "", 0, nil
+		}
+		return "", "", 2, nil
 	case "ps":
+		if f.psErr != nil {
+			return "", "", 0, f.psErr
+		}
 		return f.ps, "", 0, nil
 	case "mv":
 		src, dst := c[len(c)-2], last
@@ -185,16 +216,51 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 	return "", "unexpected command " + c[0], 127, nil
 }
 
-// asUser answers a command run as the box user: c is what follows "--".
-func (f *fakeBox) asUser(c []string) (string, string, int, error) {
+// asUser answers a command run as user: c is what follows "--".
+// ExecWithStdin: nothing in the install and coverage tests reads stdin;
+// redactBox scripts it (redact_test.go).
+func (f *fakeBox) ExecWithStdin(string, []string, []byte) (string, string, int, error) {
+	return "", "", 127, errors.New("fakeBox: no command reads stdin")
+}
+
+func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 	if c[0] == "test" {
-		if c[2] == ReferenceEngineSocket && (!f.refRunning || !f.inGroup) {
+		f.log = append(f.log, "socket-test "+user)
+		if f.socketErr != nil {
+			return "", "", 0, f.socketErr
+		}
+		if user == toolaccess.RunUser && f.runUserDenied {
 			return "", "", 1, nil
 		}
 		if f.socketDenied {
 			return "", "", 1, nil
 		}
 		return "", "", 0, nil
+	}
+	// sh -c smokeRunScript sh <event> <binary> args...: the drop-in's own
+	// PreToolUse command line (#3856).
+	if c[0] == "sh" && len(c) > 6 && c[2] == smokeRunScript {
+		run := smokeRun{event: c[4], bin: c[5], args: append([]string(nil), c[6:]...)}
+		f.smokeRuns = append(f.smokeRuns, run)
+		if f.smokeErr != nil {
+			return "", "", 0, f.smokeErr
+		}
+		if _, ok := f.files[run.bin]; !ok || f.smokeBroken {
+			return "", "", 126, nil
+		}
+		// A binary that predates a flag fails the way the real one does:
+		// exit 2 and the flag error, which the script folds into stdout.
+		for _, a := range run.args {
+			for _, bad := range f.hookRejects {
+				if strings.HasPrefix(a, bad) {
+					return "containarium guardrail hook: unknown flag: " + bad + "\n", "", 2, nil
+				}
+			}
+		}
+		if f.hookExit == 0 && !f.hookAllows && !slices.Contains(run.args, "--engine") {
+			return `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Guardrail: guardrails are not configured"}}` + "\n", "", 0, nil
+		}
+		return "", "", f.hookExit, nil
 	}
 	// env -i VAR=... <binary> args...
 	i := 2
@@ -240,15 +306,14 @@ func (f *fakeBox) script(script string, args []string) (string, string, int, err
 			f.dirs[d] = true
 		}
 		return "", "", 0, nil
-	case engineAccountsScript:
-		f.log = append(f.log, "accounts "+strings.Join(args, " "))
-		f.inGroup = true
-		return "", "", 0, nil
 	case removeEngineScript:
-		f.log = append(f.log, "remove-engine")
-		delete(f.files, EngineUnitPath)
-		delete(f.files, tmpUnitPath)
-		f.refRunning = false
+		f.log = append(f.log, "remove-engine "+args[0])
+		if f.removeLegacyFails {
+			return "cannot remove\n", "", 3, nil
+		}
+		delete(f.files, legacyEngineUnitPath)
+		delete(f.files, legacyTmpUnitPath)
+		f.legacyRunning = false
 		return "", "", 0, nil
 	case findClientScript:
 		if f.claudeStat == "" {
@@ -256,6 +321,9 @@ func (f *fakeBox) script(script string, args []string) (string, string, int, err
 		}
 		return f.claudeStat + "\n" + fakeClientPath + "\n/home/alice\n", "", 0, nil
 	case stampMTimeScript:
+		if f.stampErr != nil {
+			return "", "", 0, f.stampErr
+		}
 		if m, ok := f.stamps[args[0]]; ok {
 			return m + "\n", "", 0, nil
 		}

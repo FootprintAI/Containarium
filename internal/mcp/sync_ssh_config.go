@@ -7,6 +7,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/sshconfig"
 	"github.com/footprintai/containarium/pkg/core/incus"
+	"github.com/footprintai/containarium/pkg/core/sshcrypto"
 )
 
 // handleSyncSSHConfig is the agent-native version of `containarium
@@ -36,6 +37,7 @@ func handleSyncSSHConfig(client API, args map[string]interface{}) (string, error
 		Sentinel:       getStringArg(args, "sentinel", ""),
 		IdentityFile:   getStringArg(args, "identity_file", ""),
 		IncludeStopped: getBoolArg(args, "include_stopped", false),
+		KexAlgorithms:  sshcrypto.OpenSSHKex(sshconfig.LocalOpenSSHKex()),
 	}
 	gen := sshconfig.Generate(containers, opts)
 

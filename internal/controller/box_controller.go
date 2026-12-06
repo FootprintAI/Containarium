@@ -111,7 +111,7 @@ func (r *BoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		if err := r.Update(ctx, &b); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{Requeue: true}, nil
+		return ctrl.Result{Requeue: true}, nil //nolint:staticcheck // SA1019: Requeue is still the immediate-requeue form here; moving to RequeueAfter changes timing
 	}
 
 	// Kubernetes has no VM to offer: refuse vm rather than run the box as a

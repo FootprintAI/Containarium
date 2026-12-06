@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - 'scripts/release/**'
+      - 'scripts/build-macos11.sh'
       - '.github/workflows/release-assets.yml'
       - '.github/workflows/release.yml'
   push:
     branches: [main]
     paths:
       - 'scripts/release/**'
+      - 'scripts/build-macos11.sh'
       - '.github/workflows/release-assets.yml'
       - '.github/workflows/release.yml'
   workflow_dispatch:
@@ -32,13 +34,33 @@ jobs:
         # which the runner image's python3 ships.
         run: python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
 
+  # The macOS 11 client is built by patching a private copy of the Go
+  # toolchain (scripts/build-macos11.sh), so a Go bump can break it, and the
+  # only place it used to run was the release itself. The bump to Go 1.27
+  # did break it, unnoticed until a release rehearsal. This workflow runs
+  # when release.yml changes, which every Go bump does, so the build now
+  # fails on the bump's own pull request. The script checks its own output:
+  # both binaries must declare macOS with minimum version 11.0.0.
+  macos11-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version: '1.27.4'
+          cache-name: build-all
+      - name: Build the macOS 11 client
+        run: scripts/build-macos11.sh "$RUNNER_TEMP/macos11" 0.0.0-ci
+
   published-release:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.3
       - name: Download and verify existing published assets

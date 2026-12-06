@@ -16,9 +16,9 @@ import (
 )
 
 // Baseline BLOCK mode (#2738, slice C of #2575): with no admin policy and the
-// baseline switched to BLOCK, a response is held, scanned with the baseline
-// rules and blocked on a match, through the admin policy's hold-and-block
-// path. Key material is synthetic filler.
+// baseline switched to BLOCK, a response is held, scanned by the engine under
+// the fixed baseline policy and blocked on a SECRET finding, through the admin
+// policy's hold-and-block path (#3955). Markers are synthetic filler.
 
 type fakeBaselineMode struct {
 	mu    sync.Mutex
@@ -60,6 +60,7 @@ func newBaselineModeHarness(t *testing.T, prov string, up upstreamFn, mode pb.Gu
 		}
 	})
 	h.provider.set(nil, guardrailpolicy.ErrNotConfigured)
+	h.engine.delegate = baselineTestEngine
 	return h, bm
 }
 
@@ -76,11 +77,10 @@ func TestBaselineBlock_SeededKeyIsBlockedAndAudited(t *testing.T) {
 	cases := []struct {
 		name, prov, body string
 		upstream         func(string) upstreamFn
-		rule             guardrail.BaselineRuleID
 	}{
-		{"anthropic json pem", "anthropic", anthropicText("your key:\n" + fakeKeyBody), jsonUpstream, guardrail.BaselineRulePEMPrivateKey},
-		// The id is split across stream chunks: the held stream is reassembled.
-		{"openai stream aws id split", "openai", oaiToolChunks(`{"k":"AKIA`, `FAKEFAKEFAKEFAKE"}`), sseUpstream, guardrail.BaselineRuleAWSAccessKeyID},
+		{"anthropic json", "anthropic", anthropicText("your key:\n" + fakeKeyBody), jsonUpstream},
+		// The marker is split across stream chunks: the held stream is reassembled.
+		{"openai stream token split", "openai", oaiToolChunks(`{"k":"SYNTHETIC-TO`, `KEN-MARK"}`), sseUpstream},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,27 +93,27 @@ func TestBaselineBlock_SeededKeyIsBlockedAndAudited(t *testing.T) {
 			if b.Error.Reason != guardrail.InboundReasonFinding.String() || len(b.Error.Kinds) != 1 || b.Error.Kinds[0] != "SECRET" {
 				t.Fatalf("block body = %+v, want reason finding, kinds [SECRET]", b.Error)
 			}
-			if strings.Contains(string(got), "FAKE") || strings.Contains(string(got), "BEGIN") {
+			if strings.Contains(string(got), "SYNTHETIC") {
 				t.Fatalf("blocked response carried model output: %q", got)
 			}
 			dets := h.detectionsAll()
-			if len(dets) != 1 || dets[0].RuleID != tc.rule || dets[0].Action != guardrail.BaselineActionBlock ||
-				dets[0].Tenant != "tenant-a" || dets[0].Provider != tc.prov {
-				t.Fatalf("detections = %+v, want one %s detection, action block, attributed", dets, tc.rule)
+			if len(dets) != 1 || dets[0].Kind != pb.GuardrailKind_GUARDRAIL_KIND_SECRET || dets[0].Action != guardrail.BaselineActionBlock ||
+				dets[0].Tenant != "tenant-a" || dets[0].Provider != tc.prov || dets[0].EngineID != "baseline-test-engine" {
+				t.Fatalf("detections = %+v, want one SECRET detection, action block, attributed, naming the engine", dets)
 			}
 			blocks := h.auditAll()
-			if len(blocks) != 1 || blocks[0].Reason != guardrail.InboundReasonFinding || blocks[0].EngineID != BaselineEngineID ||
+			if len(blocks) != 1 || blocks[0].Reason != guardrail.InboundReasonFinding || blocks[0].EngineID != "baseline-test-engine" || blocks[0].EngineVersion != "v1" ||
 				len(blocks[0].Kinds) != 1 || blocks[0].Kinds[0] != pb.GuardrailKind_GUARDRAIL_KIND_SECRET {
 				t.Fatalf("block entries = %+v, want one baseline finding on SECRET", blocks)
 			}
-			if h.engine.Calls() != 0 {
-				t.Errorf("baseline block must use its own rule table, not the policy engine")
+			if h.engine.Calls() != 1 {
+				t.Errorf("engine calls = %d, want 1: the baseline scans through the engine", h.engine.Calls())
 			}
 			st := h.gw.InboundStatus()
-			if st.BaselineMode != "block" || !st.Scanning || st.BaselineDetections[string(tc.rule)] != 1 || st.Blocked[guardrail.InboundReasonFinding.String()] != 1 {
+			if st.BaselineMode != "block" || !st.Scanning || st.BaselineDetections["SECRET"] != 1 || st.Blocked[guardrail.InboundReasonFinding.String()] != 1 {
 				t.Errorf("status = mode %q scanning %v detections %v blocked %v", st.BaselineMode, st.Scanning, st.BaselineDetections, st.Blocked)
 			}
-			if strings.Contains(h.logs.String(), "FAKE") {
+			if strings.Contains(h.logs.String(), "SYNTHETIC") {
 				t.Errorf("matched text leaked into the gateway log")
 			}
 		})
@@ -181,7 +181,7 @@ func TestBaselineBlock_UnscannableIsBlocked(t *testing.T) {
 		if resp.StatusCode != http.StatusBadGateway || decodeBlockBody(t, got).Error.Reason != guardrail.InboundReasonCoverageGap.String() {
 			t.Fatalf("status = %d body %q, want a 502 coverage_gap block", resp.StatusCode, got)
 		}
-		if strings.Contains(string(got), "FAKE") {
+		if strings.Contains(string(got), "SYNTHETIC") {
 			t.Fatalf("blocked response carried model output: %q", got)
 		}
 	})
@@ -215,7 +215,7 @@ func TestBaselineBlock_UpstreamErrorIsRecordedLikeLog(t *testing.T) {
 				t.Fatalf("status = %d body %q, want the upstream error passed through", resp.StatusCode, got)
 			}
 			dets := h.detectionsAll()
-			if len(dets) != 1 || dets[0].RuleID != guardrail.BaselineRulePEMPrivateKey || dets[0].Action != guardrail.BaselineActionLog {
+			if len(dets) != 1 || dets[0].Kind != pb.GuardrailKind_GUARDRAIL_KIND_SECRET || dets[0].Action != guardrail.BaselineActionLog {
 				t.Fatalf("detections = %+v, want one pem detection with action log", dets)
 			}
 			if n := len(h.auditAll()); n != 0 {
@@ -255,6 +255,7 @@ func TestBaselineBlock_SwitchAppliesOnNextCallWithCache(t *testing.T) {
 		c.InboundPolicyTTL = time.Minute
 	})
 	h.provider.set(nil, guardrailpolicy.ErrNotConfigured)
+	h.engine.delegate = baselineTestEngine
 
 	first := make(chan int, 1)
 	go func() {
@@ -349,5 +350,19 @@ func TestBaselineBlock_AdminPolicyIgnoresMode(t *testing.T) {
 	bm.mu.Unlock()
 	if reads != 0 {
 		t.Fatalf("baseline mode read %d times under an admin policy, want 0", reads)
+	}
+}
+
+// #3955: BLOCK is an explicit choice by an admin, so it does not quietly
+// become "scan nothing" when no engine is configured: like an admin BLOCK
+// rule, every response is refused with the engine-error reason.
+func TestBaselineBlock_NoEngineFailsClosed(t *testing.T) {
+	h, _ := newBaselineModeHarness(t, "anthropic", jsonUpstream(anthropicText("all clear")), modeBlock, func(c *Config) { c.InboundEngine = nil })
+	resp, got := h.call(`{"model":"m"}`)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d body %q, want 502", resp.StatusCode, got)
+	}
+	if b := decodeBlockBody(t, got); b.Error.Reason != guardrail.InboundReasonEngineError.String() {
+		t.Fatalf("block reason = %q, want engine_error", b.Error.Reason)
 	}
 }

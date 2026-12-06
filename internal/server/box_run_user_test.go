@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/footprintai/containarium/internal/coderun/engine"
+	"github.com/footprintai/containarium/internal/guardraildropin"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -413,5 +414,43 @@ func TestStartBoxRun_LevelReadErrorRefusesTheRun(t *testing.T) {
 	}
 	if spawned {
 		t.Error("nothing may be spawned when the level could not be read")
+	}
+}
+
+// A run user provisioned after the built-in guardrail engine was installed
+// joins the engine's socket group, so its hook can reach the engine (#3847).
+// Run by a real shell with the account tools stubbed.
+func TestBoxRunProvisionScript_JoinsGuardrailGroup(t *testing.T) {
+	g := guardraildropin.EngineGroup
+	for _, tc := range []struct {
+		name, groups, members string
+		want                  bool
+	}{
+		{"engine group present", g, "", true},
+		{"no engine group", "", "", false},
+		{"already a member", g, boxRunUnprivilegedUser, false},
+	} {
+		home := t.TempDir()
+		stubs := `id() { case "$1" in -u) return 0;; -nG) case " $MEMBERS " in *" $2 "*) echo "$2 ` + g + `";; *) echo "$2";; esac;; esac; }
+getent() { case "$1" in passwd) echo "$2:x:1002:1002::$HOMEDIR:/bin/bash";; group) case " $GROUPS_PRESENT " in *" $2 "*) return 0;; esac; return 2;; esac; }
+passwd() { :; }
+gpasswd() { :; }
+useradd() { echo "useradd $*"; }
+usermod() { echo "usermod $*"; }
+`
+		cmd := exec.Command("sh", "-c", stubs+boxRunProvisionScript())
+		cmd.Env = append(os.Environ(), "HOMEDIR="+home, "GROUPS_PRESENT="+tc.groups, "MEMBERS="+tc.members)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", tc.name, err, out)
+		}
+		joined := strings.Contains(string(out), "usermod -aG "+g+" -- "+boxRunUnprivilegedUser)
+		if joined != tc.want {
+			t.Errorf("%s: joined %s = %v, want %v\n%s", tc.name, g, joined, tc.want, out)
+		}
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if lines[len(lines)-1] != home {
+			t.Errorf("%s: last line %q, want the home %q", tc.name, lines[len(lines)-1], home)
+		}
 	}
 }

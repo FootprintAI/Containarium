@@ -1,8 +1,10 @@
 # Guardrails: scan, redact, gate and attest a dataset before it leaves your side
 
-**Status:** skeleton shipped — contract, CLI, reference engine, attestation.
-A production detection engine is a separate deliverable that plugs in
-behind the contract (see *What is in-tree and what is not*).
+**Status:** shipped — contract, CLI, attestation, hooks. Detection is not in
+this repository: a detection engine is a separate deliverable that plugs in
+behind the contract (see *What is in-tree and what is not*). The built-in
+reference rules engine was removed in #3952 (a breaking change; see *No
+engine configured*).
 
 ## Problem
 
@@ -79,19 +81,58 @@ raw ─► scan ─► redact ─► re-scan (gate) ─► attest ──► ship
   measured against.
 - `GuardrailAttestation` — the signed record. The signature covers the
   message's deterministic proto encoding with the signature field cleared.
+- `GuardrailRedactService.Redact(text, redact_kinds, block_kinds) → text,
+  counts, engine_id, engine_version, kinds_scanned` — implemented by
+  **Containarium**, once, on top of whichever engine's `Scan` is configured
+  (see *Text redaction*). An engine implements only `Scan`. No REST mapping
+  of its own: a caller outside the box uses
+  `GuardrailHookService.RedactBoxText` (*Redaction through the daemon*).
 
 Offsets are code points by contract so an engine written on a runtime with
 a different string model (UTF-16 units, bytes) converts at its adapter and
 Containarium slices one way.
 
+### Shared engines
+
+`GuardrailScanRequest.tenant_id` (#3764) names the tenant a scan is for.
+Containarium treats it as opaque and never parses it. Who sets it:
+
+| Caller | `tenant_id` |
+| --- | --- |
+| the in-box hook (`guardrail hook`) | empty: the engine serves one box |
+| `guardrail scan`, `guardrail apply` | empty: the data owner runs their own engine |
+| the model gateway (scanned mode and the baseline) | the tenant the gateway token was minted for |
+
+Empty means single-tenant. An engine on a local socket inside one box needs
+no credentials and may ignore the field; the mock engine accepts it and
+ignores it.
+
+`tenant_id` is a claim, not a credential, and the contract carries no
+credential field. An engine shared by several tenants must therefore get the
+caller's identity from the transport:
+
+- identify the caller by a **mutual TLS client certificate**, and refuse a
+  connection that presents none;
+- refuse a scan whose `tenant_id` the authenticated caller may not use;
+- key any state it keeps while serving (a cache, a rate limit, a model
+  session) by `tenant_id`, so one tenant's request never uses another's.
+
+Nothing in the tree serves a shared engine yet: `guardrail engine serve`
+listens on a unix socket only, and no engine caches. The test that an
+unauthenticated caller on a shared listener is refused lands with the first
+shared listener, and the cross-tenant cache test with the first engine that
+caches.
+
 ## CLI
 
 ```
 containarium guardrail keygen --out ./tenant
-containarium guardrail scan   ./export [--engine host:port] [--kind pii,secret] [--json]
-containarium guardrail apply  ./export --out ./export-clean --sign-key ./tenant.key [--policy policy.json]
+containarium guardrail scan   ./export --engine host:port [--kind pii,secret] [--json]
+containarium guardrail apply  ./export --out ./export-clean --engine host:port --sign-key ./tenant.key [--policy policy.json]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --public-key ./tenant.pub [--require-kind pii,secret]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --trust-bundle ./bundle.json [--require-kind pii,secret]
+containarium guardrail redact [file] --engine <local socket or loopback> [--kind pii,secret] [--block secret] [--json]
+containarium guardrail dropin redact <box> [file] [--kind pii,secret] [--block secret] [--json]   # through the daemon
 ```
 
 `apply` writes the vault, the redaction key and the attestation **beside**
@@ -104,18 +145,184 @@ bundle` in place of a single `--public-key`, so a rotated key still
 verifies and a revoked one fails naming the revocation; see "Signer
 rotation and revocation" in `guardrail-inbound-and-server-policy.md`.
 
-With no `--engine`, the in-tree **reference rules engine** runs: a handful
-of regular expressions (email, US phone, SSN, IPv4, Luhn-checked card
-numbers, PEM private-key blocks, one cloud access-key shape). It exists so
-the flow is runnable and testable on a fresh checkout. It is not a detector
-anyone should ship data on, and the CLI says so on stderr every time it is
-used.
+`--engine` is required for `scan` and `apply`. There is no built-in engine:
+without one they stop with "guardrails not configured" before reading the
+directory, reading a server policy or writing anything. `verify` and
+`keygen` need no engine.
 
-`containarium guardrail engine serve --listen unix://<absolute path>` runs
-that same reference engine as a process behind `GuardrailEngineService`, on
-a unix socket of mode 0660 and nothing else. It is what the daemon's
-built-in engine service runs inside a box ("Built-in engine service"
-below); it contacts no server and reads no credential.
+### No engine configured
+
+**Operator impact first:** with no external engine configured, the hooks in
+a box with the guardrail hook switched on deny every tool call and refuse
+every prompt once they run, so agent work there is **blocked** until an
+engine is named. A box whose client is below the minimum, or whose hooks
+are not firing, may instead be running **unguarded**; coverage tells which.
+Such a box reports `NOT_COVERED_CLIENT_TOO_OLD` or
+`NOT_COVERED_HOOKS_NOT_FIRING` (both are checked first); otherwise it reports
+`NOT_COVERED_ENGINE_NOT_CONFIGURED`. Every box also carries
+`engine_not_configured`. A box upgraded from the
+built-in engine is in that state, and so is a box switched on with
+`guardrail dropin enable` while no engine is configured (enable warns).
+Recovery: configure an engine on the daemon (`--guardrail-hook-engine-unit`,
+`--guardrail-hook-engine`), or, as the break-glass, switch the hook off for
+the box with `containarium guardrail dropin disable <box>`.
+
+The CLI and the hook carry no detection rules (#3952). Up to that change an
+in-tree reference rules engine (a handful of regular expressions) ran
+whenever no engine was named; it was removed, and nothing replaces it. One
+rule list is left in the tree: the gateway's no-policy baseline was a second
+one (four secret patterns), and it is now a fixed policy over the engine
+(`internal/guardrail/baseline.go`, #3955). This is a **breaking change** for anyone who relied on the reference engine:
+name an engine that implements `GuardrailEngineService`. With none
+configured, each path says so or fails closed, and none falls back to a
+weaker scan:
+
+| Path | No engine configured |
+| --- | --- |
+| `guardrail scan`, `guardrail apply` | exit non-zero with `guardrails not configured`; nothing is read or written, no attestation |
+| `guardrail verify` | unaffected: it checks a signature and a digest and scans nothing |
+| `guardrail hook` | `PreToolUse` denies every call ("guardrails are not configured"); `UserPromptSubmit` exits 2, which blocks the prompt; `PostToolUse` withholds the result and records `NOT_SCANNED_WITHHELD` (or `NOT_SCANNED_PARTLY_WITHHELD` when numbers, object keys or type tokens were kept); `PostToolBatch` and `InstructionsLoaded` cannot change what the model sees, and record `NOT_SCANNED_DELIVERED` |
+| daemon-managed drop-in | installed as before, naming no engine, so the hook in the box fails closed as above; coverage is `NOT_COVERED_ENGINE_NOT_CONFIGURED`, never `COVERED`, and the periodic check does not reinstall |
+| gateway inbound | the daemon wires no inbound engine, so an inbound BLOCK rule blocks every response with `engine_error`, and the gateway logs "guardrails not configured" at start; with no inbound BLOCK rule nothing is scanned, as before |
+| `guardrail engine serve` | refuses to start unless `--mock` is passed |
+
+`containarium guardrail engine serve --mock --listen unix://<absolute path>`
+serves the **mock engine** behind `GuardrailEngineService`, on a unix socket
+of mode 0660 and nothing else, for checking the contract end to end against
+a running process. The mock detects nothing: it reports one finding of type
+`MOCK_MARKER` for each occurrence of `CONTAINARIUM-GUARDRAIL-MOCK-<KIND>`
+(for example `CONTAINARIUM-GUARDRAIL-MOCK-SECRET`) of a requested kind, and
+its engine id is `containarium-mock`. Without `--mock` the command refuses
+to start. Tests use a scripted engine instead
+(`internal/guardrail/guardrailtest`), which reports exactly the findings,
+gaps, errors and version a test sets. A test in `internal/guardrail` fails
+if a detector comes back: a `GuardrailFinding` built outside those two, an
+engine `Scan` method elsewhere, or a regular expression in a guardrail
+package that is not on its short list of structural ones.
+
+The same socket also serves `GuardrailRedactService` over the engine it serves
+for Scan (*Text redaction*).
+
+## Text redaction
+
+`containarium guardrail redact` (#3948) is the text-in, text-out primitive
+for a caller that assembles text itself, for example an orchestrator
+building a prompt from third-party text. `apply` takes a directory and the
+hook takes agent events. The `UserPromptSubmit` hook can only block a
+prompt. `redact` returns the text with every finding replaced, so a caller
+can strip the text and continue.
+
+- **One redactor.** `guardrail.RedactText` is the only implementation. The
+  CLI runs it in-process, against the engine named by `--engine` (a unix
+  socket or loopback address, the same rule as the hook). `--engine` is
+  required: there is no default engine. `guardrail engine serve` serves it
+  as `GuardrailRedactService.Redact` on the engine's socket, over the same
+  engine as `Scan`. An engine implements only `Scan`, so a second engine
+  never brings its own redaction rules. The same engine also gives the same
+  detector and rules version as the hook. A test redacts through an engine
+  socket and runs the hook on the output against the same socket: the hook
+  finds nothing to block or rewrite, including in input that wraps a value
+  in placeholder-shaped brackets.
+- **Placeholders are one-way.** This is a third marker form, used only
+  here: `[PHONE_US#1]`, the engine's type name (folded to `[A-Z0-9_]`) and a
+  number. A number is per type within one call, one per distinct value: the
+  smallest numbers no `[TYPE#n]` of that type in the text already uses, so
+  a number never repeats one and stays small whatever the input holds.
+  Nothing maps a number back to its value: there is no key and no vault,
+  unlike the `[[TYPE:hmac]]` markers of `apply` and the hook.
+- **No text is trusted for its shape.** The input is third-party text, and
+  anything can be written between brackets. Every finding is acted on
+  wherever it lies, inside placeholder-shaped text included. Redacting
+  redacted text changes nothing because a placeholder holds nothing an
+  engine flags; if an engine does flag one, the span is replaced again or
+  the call fails. Text with no findings comes back byte for byte.
+- **Kind policy is the caller's.** `redact_kinds` (`--kind`, default PII
+  and SECRET) are replaced. `block_kinds` (`--block`) refuse the whole text.
+  The RPC answers `PERMISSION_DENIED` with a `GuardrailRedactBlocked` detail
+  holding the counts. The CLI exits 3 and writes nothing to stdout; with
+  `--json` its stderr is that `GuardrailRedactBlocked` as one line of JSON.
+  Counts
+  are typed `{GuardrailKind kind, string type, int64 count}`. The kind is
+  the enum a caller decides by, and the type is the engine's own name,
+  reported and never branched on. A finding of a kind the caller did not
+  ask for is ignored, in the scan and in the re-scan alike.
+- **Fails closed.** No text is returned, and the CLI exits 1, when any of
+  these happens: there is no engine; the engine returns an error; its
+  answer is empty or does not name the engine and its version; it reports a
+  coverage gap; a finding is outside the text or has no kind; the engine
+  answers the re-scan as a different engine or version; or it still finds
+  something when the redacted text is scanned again. The input is never
+  passed through unchanged. No result, error or log line holds a flagged
+  value. Errors name kinds, types and counts only, and an engine's error is
+  reported by its code alone, since its message can quote the text.
+
+The redacted text goes to whoever called. `redact` writes no state, and
+because there is no restore map it cannot restore anything.
+
+### Redaction through the daemon
+
+`guardrail redact` and `GuardrailRedactService` are reachable only from
+inside a box, where the engine's socket is. A caller outside it, for
+example a control plane that assembles an agent's prompt and must strip it
+before it stores or submits it, uses the daemon route (#3969):
+
+```
+POST /v1/containers/{username}/guardrail-redact      GuardrailHookService.RedactBoxText
+containarium guardrail dropin redact <box> [file] [--kind pii,secret] [--block secret] [--json]
+```
+
+- **The box's own engine decides.** The daemon does not scan anything. It
+  runs the pinned hook binary's `guardrail redact --json` inside the box,
+  through its root exec path, against the engine address every hook of that
+  box is given (`--guardrail-hook-engine`). So the redaction is done by
+  `guardrail.RedactText`, the same code as the local command, over the same
+  engine and rules version as the hook that later runs on the same text.
+  The call is synchronous: the answer is the redacted text.
+- **The text travels on stdin.** It is not in the command line, where a
+  process listing in the box would show it, and it is not written to a file.
+  `redact_kinds` and `block_kinds` take PII and SECRET, the kinds the
+  command has flags for.
+- **Same credentials as the hook coverage route.** The box's tenant or an
+  admin; a scoped token needs `security:read`. There is no anonymous form.
+- **Two answers, both typed.** `RedactBoxTextResponse` holds either
+  `redacted` (a `GuardrailRedactResponse`: the text, the counts per kind and
+  type, the engine id and version) or `refused` (a `GuardrailRedactBlocked`:
+  the counts of block-kind findings). A refusal is an answer with HTTP 200,
+  not `PERMISSION_DENIED`, so a caller cannot mistake it for a rejected
+  token. It holds no text, stripped or not. The CLI exits 3 and writes
+  nothing to stdout, as the local command does.
+- **Fails closed.** Anything else is an error status with a fixed message
+  and no response:
+
+  | Status | When |
+  | --- | --- |
+  | `FAILED_PRECONDITION` | The daemon names no engine address, which is the default (*No engine configured*); the box's guardrail hook is switched off, so the box has no pinned binary; the box is not running; the pinned binary is missing from the box. |
+  | `UNAVAILABLE` | The engine cannot be reached, returns an error, cannot fully scan the text, or still finds something after redaction (every exit 1 of the in-box command), or the exec itself fails. Also a daemon with no root path into a box. |
+  | `DEADLINE_EXCEEDED` | No answer within `--guardrail-hook-exec-timeout`, or the caller stopped waiting. |
+  | `INTERNAL` | The in-box command's answer does not decode, names no engine or version, or is a refusal with no counts or for a kind that was not blocked. |
+  | `INVALID_ARGUMENT` | Text that is not UTF-8, a kind in both lists, a kind other than PII or SECRET. Nothing is sent to the box. |
+
+  The input is never returned because of a failure. A box whose pinned
+  binary is older than this route answers `UNAVAILABLE` or `INTERNAL` until
+  the coverage check has replaced the binary. The cause of a failure is not
+  relayed: the in-box command's stderr and stdout are dropped, since
+  either could quote the text.
+- **The daemon keeps nothing of the text.** It does not log or store it, in
+  or out. One log line per call names the caller, the box, the counts and
+  the engine id and version, and the API audit trail records the call as it
+  does any other: caller, method, path and status, never a body. A type name or engine id that is not a
+  plain identifier is logged as `(unprintable)`, because those strings are
+  written inside the box.
+
+What this does not give: the box is the tenant's, so the answer is as
+trustworthy as the box's engine and pinned binary, which is the same trust
+the hook has (*Managed hook drop-in*: tamper-evident, not tamper-proof).
+The daemon checks the answer's shape, not its content: it has no engine of
+its own to scan the result with. An answer from the mock engine
+(`containarium-mock`) is returned like any other, as the local command
+returns it: the engine id in the response is what tells a caller. The route has no rate limit of its own.
+Each call is one exec in the box, bounded by the exec timeout, and the
+request size is bounded by the server's message limit.
 
 ## Coding-agent hooks
 
@@ -131,7 +338,7 @@ map all stay on the machine the agent runs on; no credential is read.
 | Event | What the handler does |
 | --- | --- |
 | `SessionStart` | Adds context for the model: what a marker is, that an edit with a secret marker is refused, and that a marker cannot be used as the text an edit replaces. |
-| `PreToolUse` | The gate. Denies the call when the engine does not answer within `--engine-wait` (3 s). Denies `WebFetch`. Denies a file tool or a command that names the handler's own state directory (best effort for commands). Restores **personal-data** markers in local file-path arguments and in the new content of `Edit` / `Write` / `NotebookEdit`, and returns the changed input with no permission decision, so the user's own permission rules decide. A **secret** marker, or one this machine did not issue, denies the call: a marker is never written literally into a file. No other tool input is ever restored. |
+| `PreToolUse` | The gate. Denies the call when the engine does not answer within `--engine-wait` (3 s). Denies `WebFetch`. Denies a file tool or a command that names the handler's own state directory (best effort for commands). Restores **personal-data** markers in local file-path arguments and in the new content of `Edit` / `Write` / `NotebookEdit`, and returns the changed input with no permission decision, so the user's own permission rules decide. A **secret** marker, or one this machine did not issue, denies the call: a marker is never written literally into a file. No other tool input is ever restored. Prefixes a `Bash` command with an `EXIT` trap that prints `[exit status N]` when the status is not 0 and then exits 0 (`--wrap-failed-commands`, **off by default**, opt-in; #3765; in the managed drop-in, `--guardrail-hook-wrap-failed-commands` on the daemon, "Managed hook drop-in" below), so a failed command's output takes the `PostToolUse` path below instead of reaching the model as an error result no hook rewrites. **Only where Claude Code will run the wrapped command**: its permission check does not approve `trap` under any rule narrower than all of Bash, so a wrapped call under `Bash(git status *)` is refused outright. The hook wraps only when the session's `permission_mode` is `bypassPermissions`, or it is `default`, `acceptEdits` or `dontAsk` and the managed, user or project settings allow `Bash` or `Bash(*)`; and no settings file has a `Bash` ask rule (an ask rule that matches turns the wrapped call into a refusal) or fails to parse. In `plan` and `auto` mode, and in any mode the hook does not know, a wrapped command is not run, so it is not wrapped. When managed settings set `allowManagedPermissionRulesOnly`, only a managed allow counts. Deny rules still deny a wrapped command. Rules given with `--allowedTools` or `--settings` are not visible to a hook: outside `bypassPermissions`, an allow there does not make the session wrapped, and in any mode an ask rule there can turn a prompt for a wrapped command into a refusal. Not for a background command (`run_in_background`; its output is read later through another tool call), not for `PowerShell`, and not twice. The permission prompt and a denial message show the wrapped command. |
 | `PostToolUse` | Replaces the tool's result with a redacted copy of the same shape. Every string is content, for every tool including ones the handler has never seen; only a short per-tool list of enum-like fields is skipped, and never a path. An array of strings is scanned joined, so a key held as lines is seen whole, and keeps its length. Redaction never changes a JSON type or an object's keys in the result's own structure, because the agent rejects a replacement of the wrong shape whole: a finding in a number or a key there is recorded and left. A result that is one JSON string (how MCP results arrive) is decoded first, and inside it numbers and keys are rewritten too. Binary and base64 strings are skipped and counted. |
 | `PostToolBatch` | Rescans what is about to reach the model, with no memory of `PostToolUse`, and records anything still unredacted. |
 | `UserPromptSubmit` | Blocks a prompt that has a finding, naming the type and never the value. A prompt cannot be rewritten. Background events (`<task-notification>`) arrive here too and are dropped whole. |
@@ -152,8 +359,12 @@ created on first use. The state directory
   only to drop expired or superseded rows;
 - `findings.jsonl`, a bounded spool of `GuardrailHookRecord` rows (protojson,
   `proto/containarium/v1/guardrail_hook.proto`): event, tool, source,
-  outcome, type and a short excerpt of the already-redacted text. A full
-  spool drops rows and never blocks the agent;
+  outcome, type, a short excerpt of the already-redacted text, and the
+  `engine_id` and `engine_version` the answering engine named itself with
+  (#3951). A row from a scan no engine answered (none configured,
+  unreachable, timed out) carries neither: a missing label is never filled in.
+  An answer that is refused (a coverage gap, the test mock) still names the
+  engine that gave it. A full spool drops rows and never blocks the agent;
 - `stamps/<pid>`, touched on every invocation and named after the agent
   process, so an operator can tell whether hooks are firing.
 
@@ -163,23 +374,51 @@ fixed, because the key and the map would be readable by others.
 
 **Engine and size limit.** `--engine` names a `GuardrailEngineService` on a
 unix socket or a loopback address; anything else is refused. With no
-`--engine` the reference rules engine runs in-process. A result or a prompt up to
-`--full-scan-max-bytes` (16 KiB) gets the engine's scan. A larger one gets
-the in-process pattern pass only and is recorded as `PARTIALLY_SCANNED`, so
-one large file cannot hold every tool call for seconds. The same fallback
-applies when the engine fails in `PostToolUse`: by then the tool has run, and
-a degraded scan beats none.
+`--engine` guardrails are not configured (see *No engine configured*). There
+is no in-process fallback (#3952): text is scanned by the engine or it is not
+scanned, and that is said. A tool result (`PostToolUse`) and a prompt go to
+the engine whatever their size. When the engine cannot scan a tool result
+(not configured, down, timed out, a coverage gap, or the mock engine), the
+result is **withheld**: every string in it becomes `[guardrail: this text
+was not scanned, so it was withheld]`, and a `NOT_SCANNED_WITHHELD` row is
+recorded with the cause (a class such as "not reachable", "size limit" or
+"scan timeout", never the engine's message, which may echo the text).
+Withholding keeps the result's JSON shape: object keys, numbers, booleans
+and nulls stay, and so does the value of a `type`, `mimeType` or `mode`
+field when it is a type token of at most 20 bytes: a lowercase word
+(letters, `_` and `-`, no digits, such as `text` or `files_with_matches`)
+or a lowercase MIME type (such as `text/plain`). Every other string is
+replaced, those fields included when they hold anything else. A value in
+one of those fields that has the token shape is kept whatever it names, a
+short relative path such as `docs/readme` included; it is counted. A string
+holding an embedded JSON document is replaced as one string. Numbers,
+non-empty object keys and type tokens kept beside replaced strings reached
+the model unscanned: the record is then `NOT_SCANNED_PARTLY_WITHHELD`, with
+a count of each. `NOT_SCANNED_WITHHELD` means no string text was kept,
+only shape (booleans, nulls, empty strings, array structure): the result
+held no numbers, keys or type tokens, or nothing would have been replaced
+while something would have been kept, and the whole result became the
+notice as one JSON string. A result with no text in it is not scanned and
+records nothing; one that holds nothing to replace (for example only the
+notice text itself) is recorded `NOT_SCANNED_DELIVERED`.
+A prompt
+the engine cannot scan is refused (exit 2). The record-only events
+(`PostToolBatch`, `InstructionsLoaded`) send text up to
+`--full-scan-max-bytes` (16 KiB); a larger one, and any they cannot scan,
+is recorded as `NOT_SCANNED_DELIVERED`: those events cannot change what the
+model sees, and they record only text they could not scan (a design
+decision of #3952).
 
 **Time limits.** Three limits nest inside the hook's own `timeout`:
 
 | Limit | Default | Applies to | When it runs out |
 | --- | --- | --- | --- |
 | `--engine-wait` | 3 s | `PreToolUse`, once, waiting for an engine that is still starting | the call is denied |
-| `--scan-timeout` | 2 s | each engine scan: one per `PostToolUse`, `UserPromptSubmit` and `InstructionsLoaded` | pattern pass and a `PARTIALLY_SCANNED` record; for a prompt, exit 2, which blocks it |
-| `--batch-budget` | 10 s | all the engine scans of one `PostToolBatch`, which makes one per tool call | the remaining calls get the pattern pass and a `PARTIALLY_SCANNED` record; none is skipped |
+| `--scan-timeout` | 2 s | each engine scan: one per `PostToolUse`, `UserPromptSubmit` and `InstructionsLoaded` | a tool result is withheld and recorded `NOT_SCANNED_WITHHELD` or `NOT_SCANNED_PARTLY_WITHHELD`; a prompt exits 2, which blocks it; an instruction file is recorded `NOT_SCANNED_DELIVERED` |
+| `--batch-budget` | 10 s | all the engine scans of one `PostToolBatch`, which makes one per tool call | the remaining calls are not scanned and each gets a `NOT_SCANNED_DELIVERED` record; none is skipped silently |
 
-The pattern pass is in-process and has no deadline. Keep the hook `timeout`
-above the largest of these with room to spare: 15 s with the defaults.
+Keep the hook `timeout` above the largest of these with room to spare: 15 s
+with the defaults.
 
 **Failure.** A denial or a block is an answer and exits 0. Every internal
 error exits **2** with nothing on stdout, never 0: `onFailure: "block"` does
@@ -207,9 +446,30 @@ who owns the machine.
   from the conversation. `--block-on-batch-finding` (off by default, not yet
   proven against a live agent, #3765) stops the turn and then refuses later prompts
   in that session until `/clear` or a new session.
-- **A failing command's output** is redacted like any other result only where
-  the agent accepts a replacement for a failed call. Wrapping shell commands
-  so they report their exit status and always succeed is a follow-up (#3765).
+- **A failing command's output** reaches the model as an error result, which
+  the agent does not pass through `PostToolUse` (observed live,
+  `docs/verification/2026-W48-guardrail-hook.md`, step 3). A
+  `PostToolUseFailure` hook sees the raw output but cannot replace it
+  (Claude Code 2.1.332: `updatedToolOutput` is ignored there, and a block
+  adds its reason beside the result). The `Bash` wrapper above turns a
+  failure into a normal result, so it is redacted, but only where it is
+  applied, and it is **off unless `--wrap-failed-commands` is passed**: by
+  default a failed command's output reaches the model unredacted. Still
+  uncovered:
+  - every session, outside `bypassPermissions`, whose rules are narrower
+    than all of Bash or are given only with `--allowedTools`; every session
+    with a `Bash` ask rule in a settings file; and every session in `plan`
+    or `auto` mode: the wrapper is not applied there, because Claude Code
+    would refuse the wrapped command or not run it;
+  - a command that sets its own `EXIT` trap (its trap replaces the
+    wrapper's and still runs), `exec` of another program, and a shell
+    killed by a signal (`kill -TERM $$`): the trap never runs;
+  - a background command, `PowerShell`, and every session that does not pass `--wrap-failed-commands`, which is the default. A box whose hook comes from the managed drop-in passes it only when the daemon runs with `--guardrail-hook-wrap-failed-commands`, and even then the drop-in grants no `Bash` allow (see "Managed hook drop-in").
+
+  The status line goes to the command's stdout, so a command that redirects
+  its own stdout away (`exec >/dev/null`) hides it and the failure looks
+  like a success. The prefix is POSIX shell; it was checked with `bash`,
+  `dash` and, through Claude Code 2.1.332, `zsh` 5.9.
 - **An edit that must match a redacted value** is not possible: the agent
   checks the text to replace against the file before any hook runs.
 - **Another hook's input rewrite can replace this one**, so a marker can end
@@ -227,21 +487,35 @@ who owns the machine.
 - **A file that documents markers** cannot be written with file tools: an
   example marker is one this machine did not issue, so the write is denied.
 - **Binary and base64 content** is not scanned.
-- **Detection is only as good as the engine.** With the reference engine it
-  is a handful of regular expressions.
+- **Detection is only as good as the engine.** This repository ships none;
+  the mock engine detects nothing.
+- **A tool result the engine cannot scan is withheld**, including when it is
+  only large and the engine is slow: there is no weaker pass to give it
+  instead (#3952).
+- **The mock engine's answer is refused** everywhere a real scan is needed:
+  the hook treats it as a failed scan, `guardrail apply` writes nothing,
+  and `guardrail verify` rejects an attestation that names
+  `containarium-mock`.
 
 ## What is in-tree and what is not
 
 | In this repository | Behind the contract (separate deliverable) |
 | --- | --- |
 | the proto contract | a real detection engine: rules packs, NER models, checksum-verified identifiers, per-language recognizers |
-| the CLI: scan / apply / verify / keygen / hook | the engine's own vault semantics if it keeps one (this flow's vault is a local JSON file) |
+| the CLI: scan / apply / verify / keygen / hook / redact | the engine's own vault semantics if it keeps one (this flow's vault is a local JSON file) |
 | redaction, token-aware gate, attestation, verification | distribution and licensing of the engine |
-| the reference rules engine | curated recipes/skills that run the flow unattended |
+| a mock engine for contract checks, and a scripted one for tests | curated recipes/skills that run the flow unattended |
 
 This mirrors how the rest of the platform is built: the OSS repository
-carries the mechanism and a neutral reference implementation; opinionated
-or licensed components plug in at runtime.
+carries the mechanism and the contract; detection, and other opinionated or
+licensed components, plug in at runtime. Since #3952 the CLI and the hook
+carry no detection rules, and neither does the gateway: its no-policy
+baseline scans through the configured engine (#3955).
+`TestNoBuiltInDetectionRules` is a tripwire against a detector
+coming back, not a proof that none exists: it reads syntax, and review is
+what keeps detectors out. `internal/audit/redact.go`, which masks
+credentials in audit log lines, is outside the guardrail detection path and
+out of its scope.
 
 ## Enforcement on the consumer side
 
@@ -302,10 +576,12 @@ this drop-in and its binary are written as root.
 containarium guardrail dropin enable <box>     # admin
 containarium guardrail dropin disable <box>    # admin
 containarium guardrail dropin coverage [box]   # one box: its tenant or an admin
+containarium guardrail dropin redact <box>     # its tenant or an admin; see "Redaction through the daemon"
 ```
 
 (`GuardrailHookService` in `guardrail.proto`; REST under
-`/v1/containers/{username}/guardrail-hook` and `/v1/guardrail/hook-coverage`.)
+`/v1/containers/{username}/guardrail-hook`, `/v1/guardrail/hook-coverage`
+and `/v1/containers/{username}/guardrail-redact`.)
 It is stored on the box's own config, so it survives a daemon restart.
 A newly created box has the switch off: whoever creates boxes that must be
 covered enables each one after creating it. There is no host-wide default.
@@ -319,27 +595,106 @@ a running box and again at every start while the switch is on:
    naming a command that does not run would block every tool. So:
    - the binary must be **statically linked** (`CGO_ENABLED=0`). A box has
      its own libc, which need not be the host's. The daemon refuses to pin
-     a dynamically linked file, its own executable included; point
-     `--guardrail-hook-binary` at a static `containarium` (the released
-     client binary is one) or build the daemon static. The copy costs the
-     binary's size on each box's disk;
-   - after the push, the daemon **runs it once in the box**, as the box
-     user (`guardrail hook --help`), and writes the drop-in only if that
-     works. If it does not, the box reports `NOT_COVERED_NOT_INSTALLED`
-     with the reason and is left with no drop-in, including one from an
-     earlier install.
-2. With the built-in engine (the default), the engine service: see
-   "Built-in engine service" below. It is in place and answering before the
-   next file is written.
-3. `/etc/claude-code/managed-settings.d/containarium-guardrail.json`:
+     a dynamically linked file, its own executable included. The released
+     `containariumd` is built static, so a stock install pins itself and
+     needs no flag (#3823; `scripts/test-release-artifacts.sh` keeps it
+     that way). A daemon built with cgo on has to be pointed at a static
+     `containarium` with `--guardrail-hook-binary` (the released client
+     binary is one); that pinned copy is not refreshed by an upgrade, which
+     swaps only the daemon. A daemon that cannot pin its binary logs a
+     warning at start, and `SetGuardrailHook` answers `FAILED_PRECONDITION`
+     instead of an internal error. The copy costs the binary's size on each
+     box's disk;
+   - after the push, the daemon **runs it in the box** twice, as the box
+     user with a clean environment, and writes the drop-in only if both
+     work (#3856). First `guardrail hook --help`, which proves the file
+     executes there and has the hook subcommand. Then **the drop-in's own
+     `PreToolUse` command line**, exactly the `args` the daemon is about to
+     render (so `--engine <address>`, and `--wrap-failed-commands` when that
+     option is on), with a synthetic event on stdin: a `Read` of
+     `/dev/null`. The hook passes it with exit 0; a binary that rejects an
+     argument exits 2 with the flag error. Exit 2 is refused, whatever the
+     reason. The smoke run needs no engine and leaves no state: it uses a
+     throw-away `HOME`, removed afterwards (the hook creates its state
+     directory under `HOME` on every run, and the `--help` check's
+     `HOME=/nonexistent` would make it fail), and it adds
+     `--engine-wait=100ms`, so that an `--engine` address that answers
+     nothing yet, or no engine at all, makes the hook deny the call, which
+     is still exit 0, instead of waiting its default 3 s. **With no engine
+     configured the answer must also be a deny decision** (#3952): the
+     daemon parses the hook's `PreToolUse` answer and refuses anything
+     else. A binary from before the built-in rules were removed answers
+     with an empty answer (allow), scanning with those rules instead of
+     failing closed; it is refused with "the hook binary did not deny with
+     no engine configured; it may predate the removal of the built-in
+     rules: refresh it". (A binary that cannot be smoke-run at all, a
+     non-zero exit, fails the install too, with its own reason.) The same
+     smoke run is repeated once per box and daemon run against the
+     installed binary, so a box that already holds such a binary (with
+     files that otherwise match) is not reported as denying. Only a
+     definite answer is acted on: if the hook ran, exited 0 and did not
+     deny, the check asks for a repair, the reinstall fails the same way,
+     and the box reports `NOT_COVERED_NOT_INSTALLED` with no drop-in, so
+     its client runs with no guardrail hooks until the copy is refreshed.
+     If the run could not complete (non-zero exit, cannot run, timeout),
+     the drop-in is left in place, the box reports `UNKNOWN` ("could not
+     verify ... the existing drop-in was left in place"), and the next
+     check tries again with backoff (after one check interval, then twice
+     as long each time, up to an hour or the interval if longer; inside the
+     wait no command runs). The failure is logged once per change, and
+     after 3 consecutive attempts the detail starts "could not verify for N
+     checks". Nothing is remembered until a run completes, which clears the
+     wait. The retired unit's removal does not wait for the re-check. The
+     re-check comes after the client check, so a box whose client is below
+     the minimum reports `NOT_COVERED_CLIENT_TOO_OLD` first and, if its
+     files already match, keeps its drop-in naming whatever binary is
+     installed (one that allows, too) until the client is upgraded and the
+     re-check runs. With an engine configured only the exit status is
+     checked, as before. The binary's version is **not** compared;
+     what the drop-in asks for is what is checked, so it keeps working when
+     a flag is added. If either run fails, the box reports
+     `NOT_COVERED_NOT_INSTALLED` with the reason, which carries the
+     binary's own error text (for example `unknown flag:
+     --wrap-failed-commands`), and is left with no drop-in, including one
+     from an earlier install. **A pinned copy (`--guardrail-hook-binary`)
+     must be at least v0.142.0 when `--guardrail-hook-wrap-failed-commands`
+     is on**, the first release with `--wrap-failed-commands`; with the
+     option off an older copy still installs. The smoke run enforces this:
+     refresh the pinned copy after an upgrade that adds a flag.
+2. `/etc/claude-code/managed-settings.d/containarium-guardrail.json`:
    - one **exec-form** hook (`command` plus `args`, no shell) for each of
      `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolBatch`,
      `UserPromptSubmit` and `InstructionsLoaded`;
-   - `--engine <address>` in each hook's `args`: the built-in engine's
-     socket, or with an operator's engine `--guardrail-hook-engine`
-     (default `unix:///run/containarium-engine/engine.sock`). Without it
-     the hook scans with its in-process reference rules, and nothing
-     outside the box could tell; `none` asks for exactly that;
+   - `--engine <address>` in each hook's `args`: `--guardrail-hook-engine`,
+     or `unix:///run/containarium-engine/engine.sock` when
+     `--guardrail-hook-engine-unit` names a unit. Without it the hook has
+     no engine, so guardrails are not configured and it denies every tool
+     call: the default since #3952;
+   - with `--guardrail-hook-wrap-failed-commands` (**off by default**,
+     #3851), `--wrap-failed-commands` as its own element in the
+     `PreToolUse` hook's `args`, and in no other hook's. It turns on the
+     failed-command wrapper described in the `PreToolUse` row above, with
+     that row's gate: the wrapper applies only where Claude Code will run
+     the wrapped command. **The drop-in grants no `Bash` allow**, so the
+     option alone wraps nothing, outside `bypassPermissions`, in a session
+     whose rules are narrower than all of Bash. For a box to be covered,
+     an operator must set one of:
+     `bypassPermissions` as the agent's permission mode; or, under
+     `default`, `acceptEdits` or `dontAsk`, an allow of `Bash` or
+     `Bash(*)` in the managed settings, the box user's settings or the
+     project's settings (when the managed settings set
+     `allowManagedPermissionRulesOnly`, only the managed settings count for
+     this allow). In every mode the wrapper stops if any settings file has a
+     `Bash` ask rule or cannot be parsed. That veto is not narrowed by
+     `allowManagedPermissionRulesOnly`: an ask rule in a file the session
+     itself ignores still counts, because that errs toward not wrapping.
+     Under `bypassPermissions` the `--allowedTools` and `--settings` flags
+     make no difference. Sessions in `plan` or `auto` mode are never
+     wrapped, and under the other modes a session given rules only through
+     those two flags is not wrapped either. Changing
+     the option changes the drop-in's bytes: the coverage check reads a box
+     installed under the other setting as "from an earlier daemon
+     configuration" and repairs it, in both directions;
    - `onFailure: "block"` and an explicit timeout on each
      (`--guardrail-hook-timeout`, default 15 s);
    - `env.CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`, so an `@`-mentioned file is
@@ -351,8 +706,7 @@ a running box and again at every start while the switch is on:
    is. Managed hooks also fire under `--bare`.
 
 Root's writes do not follow a link the box user placed. The directories
-written into (the three above, and `/etc/systemd` and `/etc/systemd/system`
-for the built-in engine's unit) must be real directories owned by root and
+written into (the three above) must be real directories owned by root and
 closed to group and others, or the install refuses and says which one is
 not. Each file is
 written under a temporary name in its directory and renamed into place,
@@ -364,10 +718,9 @@ restarted.
 
 **Timeouts.** The deadline that applies to a scan is the hook's own: it
 waits up to 3 s for the engine and gives one scan 2 s by default, sending
-at most 16 KiB at a time (anything larger gets a fast in-process pattern
-pass). A separately packaged engine service's own per-scan deadline, 10 s,
-is longer and is never reached from a hook; the built-in engine sets none
-of its own. The hook timeout in the drop-in,
+a tool result or a prompt of any size (a record-only event sends at most
+16 KiB). A separately packaged engine service's own per-scan deadline, 10 s,
+is longer and is never reached from a hook. The hook timeout in the drop-in,
 15 s by default, is the outer limit: in the common case the hook answers
 for itself, with a reason the model sees, well inside it. It does not
 bound the worst case. An event that scans many results one after another
@@ -375,88 +728,57 @@ bound the worst case. An event that scans many results one after another
 client then kills the hook and blocks the turn. Raise
 `--guardrail-hook-timeout` if that happens.
 
-**Built-in engine service** (#3767). The hook denies every tool call while
-its engine is not ready, so a box with the drop-in and no engine is a
-blocked box. `--guardrail-hook-engine-unit` says whose engine it is:
+**Engine service.** The daemon installs no engine (#3952). Once it runs, the
+hook denies every tool call while it has no engine, or its engine is not
+ready, so a box with the drop-in and no engine is blocked: that is the
+fail-closed default. A box whose client is too old or whose hooks are not
+firing may be running unguarded instead; coverage tells which. `--guardrail-hook-engine-unit` names your engine's
+unit:
 
 | `--guardrail-hook-engine-unit` | The daemon | Drop-in's `--engine` |
 | --- | --- | --- |
-| `builtin` (default) | installs, starts and checks the in-tree reference engine as `containarium-guardrail-reference-engine.service` | `unix:///run/containarium-guardrail-reference/engine.sock`, fixed; setting `--guardrail-hook-engine` to anything else is refused at start |
-| any other unit name | installs nothing; checks that the unit is active and the socket opens for the box user | `--guardrail-hook-engine` (default `unix:///run/containarium-engine/engine.sock`) |
-| `none` | installs nothing and checks no unit | `--guardrail-hook-engine`, same default; `none` there too means in-process rules |
+| empty or `none` (default) | installs no engine and checks no unit | `--guardrail-hook-engine` if set; otherwise none, and the box reports `NOT_COVERED_ENGINE_NOT_CONFIGURED` |
+| a unit name | installs nothing; checks that the unit is active and the socket opens for each hook user | `--guardrail-hook-engine` (default `unix:///run/containarium-engine/engine.sock`) |
+| `builtin` (retired) | read as empty, with a warning at start | as for empty |
 
-The built-in unit and socket have names of their own on purpose. A
-separately packaged engine uses `containarium-engine.service` and
-`/run/containarium-engine/`; the daemon never writes a unit under that name
-or a socket in that directory, so the two can be installed side by side and
-the flag picks which one the hooks call. The daemon's own unit name is
-refused as an operator's unit.
+**Upgrading from the built-in engine** (#3767 up to #3952). Those daemons
+installed `containarium-guardrail-reference-engine.service`, running the
+in-tree reference rules engine, which was removed. Its command (`guardrail
+engine serve` without `--mock`) now refuses to start. Default, per #3951
+and pending owner confirmation, **fail closed**: at a box's next check (the
+periodic check sees the drop-in from the earlier configuration and updates
+it) the daemon
 
-The reference engine is a handful of regular expressions for proving the
-flow, not a detector to rely on ("What is in-tree and what is not"). The
-built-in service makes a box work end to end with no other install; it does
-not make the detection better than the hook's in-process rules. Name your
-own unit for a real engine.
+1. writes the drop-in again, now naming no engine (unless you named one),
+   so the box keeps its hooks. With no engine named, once they run they
+   deny every tool call (a pinned hook binary that does not deny is
+   refused, see above); with an engine named, they scan through it;
+2. after the check that follows, stops, disables and deletes the retired
+   unit. Only that removal runs, never a reinstall. A failure is logged
+   once per box (again only if the error changes); the unit cannot start,
+   and the removal is tried again after one check interval, then after
+   twice as long each time, up to an hour, or the check interval if longer.
+   Success clears the wait. A box
+   whose check reports a change the daemon did not make (`TAMPERED` with
+   no repair) is left alone, retired unit included;
+3. records the install without a unit hash, and reports the box
+   `NOT_COVERED_ENGINE_NOT_CONFIGURED` (or `NOT_COVERED_CLIENT_TOO_OLD` /
+   `NOT_COVERED_HOOKS_NOT_FIRING`, which are checked first), never `COVERED`. Nothing in that
+   state is the daemon's to repair, so the periodic check does not
+   reinstall on every tick.
 
-What the daemon does for `builtin`, in this order, under the box's lock,
-each command under the exec deadline:
-
-1. The pinned binary, as above. The service runs
-   `containarium guardrail engine serve --listen unix://<socket>` from it,
-   so the engine is pinned to the daemon's version like the hook. The
-   subcommand is in both the client and the server binary, contacts no
-   server and reads no credential.
-2. Accounts, with `groupadd` / `useradd` / `usermod -aG`, each only if
-   needed: a `guardrail` group, a `containarium-guardrail` system user (no
-   shell, no home) in it, and the box user added to the group. The socket
-   is `0660`, owned by that user and group, in a `0750` runtime directory;
-   access is by group and the mode is never widened. These are the tools
-   the box user itself was created with, present in every box image;
-   `systemd-sysusers` would need a second root-owned file to keep in step
-   for the same result.
-3. The unit file, `/etc/systemd/system/containarium-guardrail-reference-engine.service`,
-   written under a temporary name and renamed, then `daemon-reload` and
-   `enable`. It is rewritten only when its content differs.
-4. `systemctl start`, or `restart` after a new binary or unit. The unit is
-   `Type=notify` and the engine reports ready once it listens, so the start
-   returns with the socket there.
-5. The socket is tested as a fresh process of the box user. Only then is
-   the drop-in written. If the unit does not start or the user cannot open
-   the socket, the box reports `NOT_COVERED_NOT_INSTALLED` with the reason
-   and is left with no drop-in, including one from an earlier install: the
-   same rule as for a binary that does not run.
-
-The unit: exec form; `User=containarium-guardrail`, `Group=guardrail`;
-`RuntimeDirectory=` (so the socket's directory exists only while the
-service runs); `UMask=0117`; `Restart=on-failure`; no timer. Hardening is
-limited to what works for a non-root service in an unprivileged system
-container: `NoNewPrivileges=`, an empty `CapabilityBoundingSet=`,
-`RestrictAddressFamilies=AF_UNIX`, `RestrictRealtime=`, `RestrictSUIDSGID=`,
-`LockPersonality=`, `MemoryDenyWriteExecute=`, `SystemCallArchitectures=native`.
-Directives that build a mount or network namespace (`ProtectSystem=`,
-`PrivateTmp=`, `PrivateNetwork=`) are left out: whether they work depends
-on the container's nesting and AppArmor settings, and a unit that fails to
-start blocks the box. `RestrictAddressFamilies=AF_UNIX` is what gives "no
-network": the process cannot create an IP socket.
-
-The engine is not activity for auto-sleep. Auto-sleep decides on two
-inputs only (`internal/autosleep/decide.go`): the box's last-start stamp
-and the newest row of recorded network connections for the box. The engine
-opens a unix socket and cannot open any other kind, so it adds no
-connection row; it has no timer and wakes nothing; and installing it writes
-no box config except the install record, which auto-sleep does not read.
-
-`disable` removes, in reverse: the drop-in, then the unit (stop, disable,
-delete, `daemon-reload`), then the binary. The `guardrail` group, the
-`containarium-guardrail` user and the box user's membership are **left**.
-The group may be shared with a separately packaged engine, the daemon does
-not track who created it, and membership grants nothing but an engine's
-socket. Remove them by hand if you want them gone. Changing the flag from
-`builtin` to another unit removes the daemon's unit from each box at its
-next install.
-
-The built-in engine needs systemd in the box. In a box without it the
-install fails with the reason and no drop-in; use `none`.
+Once their hooks run, those boxes deny every tool call, so agent work there
+is blocked until an engine is configured, or until the hook is switched off
+for the box with `containarium guardrail dropin disable <box>`. A box whose
+client is too old or whose hooks are not firing may be running unguarded
+rather than blocked; coverage tells which (`NOT_COVERED_CLIENT_TOO_OLD`,
+`NOT_COVERED_HOOKS_NOT_FIRING`). `guardrail dropin enable` with no engine configured
+does the same on purpose (an owner decision of #3952, rather than refusing
+to enable): it installs the hooks, which deny, and prints a warning. The
+`guardrail` group, the `containarium-guardrail` user and the box and run
+users' membership are left: the group may be shared with your engine, and
+membership grants nothing but an engine's socket. The retired unit's name
+is refused as an operator's unit.
 
 With an operator's unit, installing it, and adding the box user to the
 group that may open its socket, is the operator's job. The hook runs as the
@@ -467,7 +789,9 @@ the unit's state.
 the hook binary or the engine is broken, every tool call in the box is
 blocked, switch or no switch. Removing the drop-in is what ends that, so the
 file exists only while the switch is on, and `disable` removes it whatever
-state the binary is in. On a stopped box the removal is recorded and done
+state the binary is in. A retired built-in engine unit that cannot be
+removed does not fail `disable`: it is logged, the binary directory is
+removed and the switch is cleared. On a stopped box the removal is recorded and done
 when the box next runs.
 
 **The coverage check** runs every 5 minutes
@@ -479,19 +803,31 @@ on, as root from outside the box user's control. It reports one
 | --- | --- |
 | `COVERED` | Everything below holds. `client_installed` says whether a client was found: `COVERED` with none means the drop-in is in place and nothing would run without it, not that hooks were seen firing. |
 | `NOT_COVERED_FEATURE_OFF` | The switch is off. |
-| `NOT_COVERED_NOT_INSTALLED` | The drop-in, the hook binary, the built-in engine's unit file or one of their directories is missing, or the daemon could not install them (a directory it refuses to write into; a binary that does not run in the box; a built-in engine that does not start or whose socket the box user cannot open). |
-| `NOT_COVERED_TAMPERED` | A change the daemon did not make: the drop-in, the binary or the built-in engine's unit file differs in content, is not a regular file, is not owned by root, or is writable by group or others; one of the directories is; another file in `/etc/claude-code/` or `managed-settings.d/` sets `disableAllHooks` (a second managed file does turn the hooks off, whichever sorts first), or cannot be checked because it is a link, a FIFO or over 1 MiB. |
+| `NOT_COVERED_NOT_INSTALLED` | The drop-in, the hook binary or one of their directories is missing, or the daemon could not install them (a directory it refuses to write into; a binary that does not run in the box). |
+| `NOT_COVERED_TAMPERED` | A change the daemon did not make: the drop-in or the binary differs in content, is not a regular file, is not owned by root, or is writable by group or others; one of the directories is; another file in `/etc/claude-code/` or `managed-settings.d/` sets `disableAllHooks` (a second managed file does turn the hooks off, whichever sorts first), or cannot be checked because it is a link, a FIFO or over 1 MiB. |
 | `NOT_COVERED_CLIENT_TOO_OLD` | Claude Code is older than `--guardrail-hook-min-client-version` (default 2.1.326, the only version this was tested on; the documented floors of the settings used put the true minimum at 2.1.299 or later). The client is looked for in the installers' usual places and on a default `PATH` for the box user, then among running `claude` processes. Its version is read as the box user, with a clean environment and no login shell, and only when the binary changed. |
-| `NOT_COVERED_ENGINE_NOT_RUNNING` | The engine service's systemd unit (the built-in one, or the unit `--guardrail-hook-engine-unit` names) is not active, or its socket is missing or cannot be opened by the box user (for example, the user is not in the socket's group). The detail says which. The built-in engine is then started again by the daemon; an operator's is not touched. |
+| `NOT_COVERED_ENGINE_NOT_RUNNING` | The unit `--guardrail-hook-engine-unit` names is not active, or the engine's socket is missing or cannot be opened by the box user or the agent's run user (for example, the user is not in the socket's group). The detail says which. The engine is the operator's; the daemon does not touch it. |
+| `NOT_COVERED_ENGINE_NOT_CONFIGURED` | The daemon names no engine address (#3952): guardrails are not configured. For a checked box: the drop-in and binary are in place, nothing has been changed, the client meets the minimum version (a client below it reports `NOT_COVERED_CLIENT_TOO_OLD` instead), and no long-running client process is without a hook stamp (that reports `NOT_COVERED_HOOKS_NOT_FIRING`, as with an engine; the hooks write stamps with no engine too). The firing check runs even when the client lookup finds no client, since it can miss one the process list still shows. The client fields are filled. The detail says only what is known, in this order: hooks seen firing (each one that runs denies the tool call or refuses the prompt); else no client found and none running long enough to tell; else no client session long enough yet to show they fire. For a box that is stopped or not checked yet, the daemon reports this value without looking into the box: no check time, client not known (the coverage table's CLIENT column says `not checked`). The default, and the state of a box upgraded from the built-in engine. Not repaired: configure an engine. Separately from this value, every box the daemon reports carries `engine_not_configured` while no engine is configured, whatever its coverage; `guardrail dropin enable` warns from it. |
 | `NOT_COVERED_HOOKS_NOT_FIRING` | A `claude` process has run for more than a few minutes with no hook stamp since it started. Every hook invocation touches a stamp for its client process under the box user's `$XDG_STATE_HOME/containarium-guardrail/stamps/`; the daemon compares them with process start times from `ps`. This catches what the file checks cannot, such as a higher-ranked managed settings source that makes the client skip the drop-in. |
-| `UNKNOWN` | Not checked yet, the box is stopped, or the check could not run. |
+| `UNKNOWN` | With an engine configured: not checked yet, or the box is stopped. Either way: the check could not run. A failure after the client step keeps the client fields it found. With no engine configured, also the once-per-run re-check of the hook binary when its run could not complete: the drop-in stays in place, the retired unit is still removed, and the re-check is retried with backoff (one interval, then doubling up to an hour or the interval if longer); after 3 such checks the detail starts "could not verify for N checks". |
+
+The `dropin coverage` table's CLIENT column shows the client version found
+(`-` when a client was found but its version not read). It shows `unlocated`
+for `NOT_COVERED_HOOKS_NOT_FIRING` when the client lookup found no client but
+a client process is running, and `none` when the check reached the client
+step and found no client. It shows `not checked` when the client was not
+looked at (never checked, box stopped, or a coverage that stops before the
+client step). Two cases the response cannot tell apart yet are shown as
+`none` and `not checked` respectively: a "seen firing" box with no client
+found, and an `UNKNOWN` from a failure after the client step with no client
+found.
 
 A missing or changed daemon file is reported at the check that sees it and
 then installed again. Another managed file is reported and never deleted:
 it is not the daemon's.
 
-A daemon upgrade changes the pinned binary and possibly the built-in
-engine's unit, and a flag change the drop-in.
+A daemon upgrade changes the pinned binary, and a flag change the drop-in
+(as does the upgrade past #3952 for a box that had the built-in engine).
 That is not tampering. The daemon records the hashes of what it last
 installed on the box's config, on the host where the box user cannot edit
 it; files that match that record are replaced at the next check and the
@@ -517,9 +853,7 @@ activity, and stopped boxes are skipped, never woken.
 - The stamp is written by the box user, so it can be forged.
 - A sample every few minutes misses a session shorter than the grace period.
 - A stopped engine is seen; an operator's engine replaced by a no-op on the
-  same unit is not. For the built-in engine a changed unit file is seen; a
-  drop-in under `/etc/systemd/system/<unit>.d/` that changes what it runs is
-  not.
+  same unit is not.
 - Any long-lived process named `claude` is expected to run hooks. One that
   never does (a session left at the sign-in screen, the agent run as a
   server for another tool) reads as `NOT_COVERED_HOOKS_NOT_FIRING`. Not yet

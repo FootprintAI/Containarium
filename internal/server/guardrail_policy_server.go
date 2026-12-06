@@ -10,11 +10,13 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/internal/guardrailpolicy"
 	"github.com/footprintai/containarium/internal/guardrailrate"
+	"github.com/footprintai/containarium/internal/modelgateway"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -60,6 +62,12 @@ type GuardrailPolicyServer struct {
 	// setLimit and getLimit rate-limit Set and Get per subject (#2404;
 	// nil = disabled). Admins are not exempt from setLimit.
 	setLimit, getLimit *guardrailrate.Limiter
+	// engineSeen reports the engine that last answered a model-response scan
+	// (#3951); nil until the model gateway is wired.
+	engineSeen func() modelgateway.EngineSeen
+	// baselineEngine reports whether the gateway has an engine for the
+	// baseline to scan through (#3955); nil reads as false.
+	baselineEngine func() bool
 }
 
 func NewGuardrailPolicyServer(store guardrailpolicy.Store) *GuardrailPolicyServer {
@@ -191,6 +199,15 @@ func (s *GuardrailPolicyServer) InstallDurableStore(open func() (guardrailpolicy
 // before the server serves.
 func (s *GuardrailPolicyServer) SetOnChange(fn func()) { s.onChange = fn }
 
+// SetEngineSeen wires the model gateway's record of the engine that last
+// answered an inbound scan, so GetGuardrailStatus can name it (#3951). Startup
+// wiring only.
+func (s *GuardrailPolicyServer) SetEngineSeen(fn func() modelgateway.EngineSeen) { s.engineSeen = fn }
+
+// SetBaselineEngine wires the gateway's answer to "is an engine configured",
+// so GetGuardrailStatus reports a baseline that scans nothing as such (#3955).
+func (s *GuardrailPolicyServer) SetBaselineEngine(fn func() bool) { s.baselineEngine = fn }
+
 // SetAuditStore wires the audit store once the Postgres pool exists. The nil
 // check keeps a nil *audit.Store from becoming a non-nil interface.
 func (s *GuardrailPolicyServer) SetAuditStore(store *audit.Store) {
@@ -242,6 +259,12 @@ func (s *GuardrailPolicyServer) GetGuardrailStatus(ctx context.Context, _ *pb.Ge
 	if resp.Baseline, err = s.store.GetBaselineMode(ctx); err != nil {
 		log.Printf("[guardrail-policy] status baseline mode read: %v", err)
 		return nil, status.Error(codes.Internal, "read guardrail baseline mode failed")
+	}
+	resp.BaselineEngineConfigured = s.baselineEngine != nil && s.baselineEngine()
+	if s.engineSeen != nil {
+		if e := s.engineSeen(); e.ID != "" {
+			resp.EngineId, resp.EngineVersion, resp.EngineSeenAt = e.ID, e.Version, timestamppb.New(e.At)
+		}
 	}
 	return resp, nil
 }

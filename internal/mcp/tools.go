@@ -12,6 +12,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/agentengine"
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/boxlogs"
 	"github.com/footprintai/containarium/internal/releasecheck"
 	"github.com/footprintai/containarium/internal/runlog"
@@ -658,8 +659,10 @@ func (s *Server) registerTools() {
 		{
 			Name: "list_backends",
 			Description: "List the cluster's backend hosts (the local daemon plus any " +
-				"tunnel-connected peers). Returns id, type (local/tunnel), health, " +
-				"hostname, OS, container count, GPU inventory, and live host load " +
+				"tunnel-connected peers). Returns id, type (local/tunnel), health " +
+				"(with the reason when unhealthy: no recent heartbeat, never seen, " +
+				"or driver error), hostname, OS, container count, GPU inventory, " +
+				"and live host load " +
 				"(hostLoad: 1/5/15-minute CPU load averages with the host's core " +
 				"count, plus memory and disk used vs total) per backend. Use " +
 				"this when the agent needs to reason about peer topology or current " +
@@ -1010,7 +1013,9 @@ func (s *Server) registerTools() {
 				"with evidence (triggering flow 5-tuples / deny counts). Distinct from " +
 				"`security_findings`, which is the unrelated ClamAV/pentest/ZAP scanner surface.\n\n" +
 				"Every filter is optional. Non-admin callers only ever see their own tenant, " +
-				"regardless of what (if anything) `tenant` is set to.",
+				"regardless of what (if anything) `tenant` is set to.\n\n" +
+				"One page is returned at a time. When `nextPageToken` is present, more findings follow: " +
+				"call again with the same filters and `page_token` set to it. No `nextPageToken` means the list is complete.",
 			InputSchema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -1033,6 +1038,10 @@ func (s *Server) registerTools() {
 					"limit": map[string]interface{}{
 						"type":        "integer",
 						"description": "Max findings to return. 0 (default) means the server default (50, capped at 200).",
+					},
+					"page_token": map[string]interface{}{
+						"type":        "string",
+						"description": "The nextPageToken of the previous call, to read the next page. Omit for the first page.",
 					},
 				},
 			},
@@ -1110,6 +1119,20 @@ func (s *Server) registerTools() {
 				"properties": map[string]interface{}{},
 			},
 			Handler: handleInstallZap,
+		},
+		{
+			Name: "zap_status",
+			Description: "Report whether OWASP ZAP is installed in this host's security container, " +
+				"and which version (#3978). `zapAvailable=false` means ZAP scans on this host are " +
+				"rejected until `install_zap` has been run; `enabled=false` means this daemon does " +
+				"not run the ZAP scanner at all. The version is read from the install, so it is " +
+				"known while ZAP is not running. Same answer as `containarium security zap " +
+				"status`. Takes no arguments.",
+			InputSchema: map[string]interface{}{
+				"type":       "object",
+				"properties": map[string]interface{}{},
+			},
+			Handler: handleZapStatus,
 		},
 		{
 			Name: "install_clamav",
@@ -1271,7 +1294,10 @@ func (s *Server) registerTools() {
 				"needed. Returns the bytes plus end_offset; pass end_offset back as start_offset " +
 				"to continue, like tail_log. ended=true once the run has exited and its log is " +
 				"read to the end. A framed (stream-json) run's stderr is left out and flagged by " +
-				"stderr_dropped. Same reader as `containarium code logs`.",
+				"stderr_dropped. stream='stderr' reads the separate stderr log a structured_output " +
+				"run keeps instead (the engine's error text when it failed before writing its result " +
+				"object); a run without one is an error, and so is a daemon too old to serve it " +
+				"(the response's stream is checked). Same reader as `containarium code logs`.",
 			InputSchema: map[string]interface{}{
 				"type":     "object",
 				"required": []string{"box", "run"},
@@ -1280,6 +1306,11 @@ func (s *Server) registerTools() {
 					"run":            map[string]interface{}{"type": "string", "description": "Run name, from code_runs."},
 					"start_offset":   map[string]interface{}{"type": "number", "description": "Byte offset to read from (default 0)."},
 					"follow_seconds": map[string]interface{}{"type": "number", "description": "Wait up to this many seconds (0-10) for new bytes when none are available."},
+					"stream": map[string]interface{}{
+						"type":        "string",
+						"enum":        []string{"log", "stderr"},
+						"description": "Which log to read: 'log' (default) or 'stderr', a structured_output run's separate stderr log.",
+					},
 				},
 			},
 			Handler: handleCodeLogs,
@@ -1968,6 +1999,10 @@ func (s *Server) registerTools() {
 	// thin wrappers over the routes `containarium security process-policy`
 	// also calls.
 	s.tools = append(s.tools, processPolicyTools()...)
+	// File policy get/set (#4006, file_policy_tools.go) — thin wrappers over the
+	// routes `containarium security file-policy` also calls, through the same
+	// internal/filepolicy builders.
+	s.tools = append(s.tools, filePolicyTools()...)
 	s.tools = append(s.tools, minerSignatureTools()...)
 
 	// Tracker broker agent-facing verbs (#1922 step 7, tracker_tools.go)
@@ -2146,6 +2181,10 @@ func toolScopeAssignments() map[string]string {
 		"security_process_policy_get":     auth.ScopeSecurityRead,
 		"security_process_policy_set":     auth.ScopeSecurityWrite,
 		"security_process_policy_release": auth.ScopeSecurityWrite,
+		// file policy (#4006): get is a read; set writes what a box may open or
+		// run (the daemon also requires the admin role).
+		"security_file_policy_get": auth.ScopeSecurityRead,
+		"security_file_policy_set": auth.ScopeSecurityWrite,
 		// miner-signature list (#2763): list is a read; add/remove change what
 		// the miner rule matches.
 		"list_miner_signatures":  auth.ScopeSecurityRead,
@@ -2174,6 +2213,8 @@ func toolScopeAssignments() map[string]string {
 		// RoleAdmin server-side); scope-gated the same as the other
 		// security-write tools at the MCP layer.
 		"install_zap": auth.ScopeSecurityWrite,
+		// zap_status (#3978) reads the install state only.
+		"zap_status": auth.ScopeSecurityRead,
 		// install_clamav runs a package install inside one box; the daemon
 		// authorizes the box owner.
 		"install_clamav": auth.ScopeSecurityWrite,
@@ -2359,6 +2400,10 @@ func handleCreateContainer(client API, args map[string]interface{}) (string, err
 		result += fmt.Sprintf("Memory: %s\n", resp.Container.Resources.Memory)
 		result += fmt.Sprintf("Disk: %s\n", resp.Container.Resources.Disk)
 	}
+	// TTL and auto-sleep, stated even when none/off (#3977).
+	lc := resp.Container.Lifecycle(time.Now())
+	result += fmt.Sprintf("TTL: %s\n", lc.TTL)
+	result += fmt.Sprintf("Auto-sleep: %s\n", lc.AutoSleep)
 	result += fmt.Sprintf("\n%s", resp.Message)
 
 	// Always tell the caller how to reach the box and which tool to use —
@@ -2505,8 +2550,13 @@ func handleGetContainer(client API, args map[string]interface{}) (string, error)
 		return "", fmt.Errorf("failed to get container: %w", err)
 	}
 
-	// Pretty print as JSON
-	jsonData, err := json.MarshalIndent(resp, "", "  ")
+	// Pretty print as JSON, with the lifecycle lines `containarium get`
+	// prints (#3977) next to the typed fields.
+	out := struct {
+		*GetContainerResponse
+		Lifecycle boxlifecycle.Summary `json:"lifecycle"`
+	}{resp, resp.Container.Lifecycle(time.Now())}
+	jsonData, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal response: %w", err)
 	}
@@ -3020,11 +3070,7 @@ func handleGetBackend(client API, args map[string]interface{}) (string, error) {
 // writeBackendDetail renders one Backend in the same shape used by both
 // list_backends and get_backend so the agent sees a consistent format.
 func writeBackendDetail(b *strings.Builder, bk *Backend) {
-	health := "✓ healthy"
-	if !bk.Healthy {
-		health = "✗ unhealthy"
-	}
-	fmt.Fprintf(b, "🖥️  %s  (%s, %s)\n", bk.ID, bk.Type, health)
+	fmt.Fprintf(b, "🖥️  %s  (%s, %s)\n", bk.ID, bk.Type, backendHealthText(bk))
 	if bk.Hostname != "" {
 		fmt.Fprintf(b, "   Hostname:   %s\n", bk.Hostname)
 	}
@@ -3053,6 +3099,26 @@ func writeBackendDetail(b *strings.Builder, bk *Backend) {
 			}
 			fmt.Fprintf(b, "     - %s %s%s\n", g.Vendor, g.ModelName, vram)
 		}
+	}
+}
+
+// backendHealthText is the health part of a backend's heading: healthy, or
+// unhealthy with the daemon's reason (#3722). Plain "✗ unhealthy" is a daemon
+// that predates unhealthy_reason (or a reason this build does not know), so
+// the agent is not told a cause the daemon never gave.
+func backendHealthText(bk *Backend) string {
+	if bk.Healthy {
+		return "✓ healthy"
+	}
+	switch pb.BackendUnhealthyReason(pb.BackendUnhealthyReason_value[bk.UnhealthyReason]) {
+	case pb.BackendUnhealthyReason_BACKEND_UNHEALTHY_REASON_NO_RECENT_HEARTBEAT:
+		return "✗ unhealthy: no recent heartbeat"
+	case pb.BackendUnhealthyReason_BACKEND_UNHEALTHY_REASON_NEVER_SEEN:
+		return "✗ unhealthy: never seen"
+	case pb.BackendUnhealthyReason_BACKEND_UNHEALTHY_REASON_DRIVER_ERROR:
+		return "✗ unhealthy: driver error"
+	default:
+		return "✗ unhealthy"
 	}
 }
 
@@ -3703,6 +3769,18 @@ func handleCodeLogs(client API, args map[string]interface{}) (string, error) {
 	}
 	if v, ok := getIntArg(args, "follow_seconds"); ok {
 		req.FollowSeconds = int32(min(max(v, 0), runlog.FollowSeconds)) // #nosec G115 -- clamped to 0..10
+	}
+	if raw, ok := args["stream"]; ok && raw != nil {
+		if _, isString := raw.(string); !isString {
+			return "", fmt.Errorf("`stream` must be a string (log or stderr), not %T", raw)
+		}
+	}
+	switch stream := strings.TrimSpace(getStringArg(args, "stream", "")); stream {
+	case "", "log":
+	case "stderr":
+		req.Stream = pb.BoxRunLogStream_BOX_RUN_LOG_STREAM_STDERR
+	default:
+		return "", fmt.Errorf("`stream` must be log or stderr, not %q", stream)
 	}
 	resp, err := runlog.BoxWindow(client, req)
 	if err != nil {

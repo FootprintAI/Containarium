@@ -36,3 +36,10 @@ extensions:
 # Drop this once a collector release requires >= v0.62.0.
 replaces:
   - golang.org/x/net => golang.org/x/net v0.62.0
+  # GHSA-vf52-ppm4-c35w (HIGH): the collector's gRPC/HTTP zstd decoder permits
+  # pre-authentication memory exhaustion; fixed in config/configgrpc and
+  # config/confighttp v1.71.0. v0.162.0 resolves configgrpc v1.68.0 and
+  # confighttp v0.162.0, which failed the v0.145.0 sidecar Trivy gate. Drop
+  # these two once a collector release requires >= v1.71.0.
+  - go.opentelemetry.io/collector/config/configgrpc => go.opentelemetry.io/collector/config/configgrpc v1.71.0
+  - go.opentelemetry.io/collector/config/confighttp => go.opentelemetry.io/collector/config/confighttp v1.71.0

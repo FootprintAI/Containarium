@@ -58,11 +58,29 @@ enum GuardrailHookOutcome {
   // hook's input rewrite replaced this handler's, so the marker may have
   // been written literally.
   GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT = 6;
-  // The text was larger than the full-scan limit, or the engine failed after
-  // the tool ran: it got the in-process pattern pass only.
+  // A PostToolBatch carried no tool calls, so nothing was rescanned. Until
+  // #3952 it also meant "got the in-process pattern pass only"; there is no
+  // such pass any more, and text that was not scanned is NOT_SCANNED_*.
   GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED = 7;
   // Binary or base64 content was not scanned. `count` says how many leaves.
   GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY = 8;
+  // A tool result could not be scanned (no engine configured, or the engine
+  // failed, timed out or reported a gap), and it was replaced before the
+  // model saw it: no string text was kept, only its shape (booleans, nulls,
+  // empty strings, array structure), or the whole result became the notice.
+  // `detail` says why it was not scanned.
+  GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD = 9;
+  // Text could not be scanned and was not changed: it reaches, or already
+  // reached, the model as it was. Recorded by the events that cannot change
+  // what the model sees (PostToolBatch, InstructionsLoaded), and by
+  // PostToolUse for a result that held nothing to replace (for example only
+  // the notice text itself). `detail` says why it was not scanned.
+  GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED = 10;
+  // A tool result could not be scanned and its strings were replaced by a
+  // notice, but numbers, object keys or type tokens were kept to preserve
+  // its shape, so they reached the model unscanned. `detail` says why it
+  // was not scanned and counts what was kept.
+  GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD = 11;
 }
 
 // GuardrailHookRecord is one line of the local findings spool.
@@ -78,7 +96,8 @@ message GuardrailHookRecord {
   GuardrailHookSource source = 6;
   GuardrailHookOutcome outcome = 7;
   // Set for a finding; UNSPECIFIED for a coverage record (PARTIALLY_SCANNED,
-  // SKIPPED_BINARY).
+  // SKIPPED_BINARY, NOT_SCANNED_WITHHELD, NOT_SCANNED_DELIVERED,
+  // NOT_SCANNED_PARTLY_WITHHELD).
   GuardrailKind kind = 8;
   // The engine's type name for a finding (GuardrailFinding.type).
   string type = 9;
@@ -89,4 +108,11 @@ message GuardrailHookRecord {
   string detail = 11;
   // How many items a coverage record stands for. 0 means one.
   int64 count = 12;
+  // The engine that answered the scan this record comes from, as it named
+  // itself (GuardrailScanResponse.engine_id and engine_version), so a report
+  // can be read against that engine's release (#3951). Both are empty when no
+  // engine answered: none configured, unreachable, or timed out. A record is
+  // never given a stand-in label.
+  string engine_id = 13;
+  string engine_version = 14;
 }

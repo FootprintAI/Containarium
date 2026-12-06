@@ -57,7 +57,42 @@ under the new CA on the next renewal tick.`,
 	},
 }
 
+var pkiCACertKey string
+
+var pkiCACertCmd = &cobra.Command{
+	Use:   "ca-cert",
+	Short: "Print the peer-CA certificate (PEM) for a CA key, to give each daemon out of band",
+	Long: `Prints the public peer-CA certificate derived from the CA private key, to
+stdout. Copy it to every daemon over a channel you trust (for example scp from
+the machine that holds the key) and point the daemon at it:
+
+    containarium pki ca-cert --key /etc/containarium/ca.key > sentinel-ca.crt
+    CONTAINARIUM_SENTINEL_CA_FILE=/etc/containarium/sentinel-ca.crt
+
+A daemon bootstrapping its peer certificate over https:// verifies the sentinel
+against this file and refuses to bootstrap without it. The output is public;
+only its integrity matters. It stays valid across sentinel restarts (the key,
+not the certificate's serial, is what is trusted) and changes only when the CA
+key is rotated. The private key is never printed.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		keyPEM, err := os.ReadFile(pkiCACertKey) // #nosec G304 -- operator-supplied key path
+		if err != nil {
+			return fmt.Errorf("read CA key: %w", err)
+		}
+		p, err := pki.NewFromKey(keyPEM, 0)
+		if err != nil {
+			return fmt.Errorf("load CA key %s: %w", pkiCACertKey, err)
+		}
+		_, err = cmd.OutOrStdout().Write(p.CACertPEM())
+		return err
+	},
+}
+
 func init() {
+	pkiCACertCmd.Flags().StringVar(&pkiCACertKey, "key", "", "path to the CA private key (PEM) the sentinel runs with (CONTAINARIUM_CA_KEY_FILE)")
+	_ = pkiCACertCmd.MarkFlagRequired("key")
+	pkiCmd.AddCommand(pkiCACertCmd)
 	pkiCmd.AddCommand(pkiGenerateCACmd)
 	rootCmd.AddCommand(pkiCmd)
 }

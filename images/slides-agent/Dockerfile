@@ -30,8 +30,17 @@
 # Build context is the repo root:
 #   docker build -f images/slides-agent/Dockerfile -t containarium-slides-agent .
 
-ARG NODE_IMAGE=docker.io/library/node:22.23.4-bookworm-slim
-ARG GO_IMAGE=docker.io/library/golang:1.26.11-bookworm
+ARG NODE_IMAGE=docker.io/library/node:22.23.4-trixie-slim
+ARG GO_IMAGE=docker.io/library/golang:1.27.4-bookworm
+# Minimum Debian chromium (trixie-security) the runtime may ship. Chromium
+# gets a batch of HIGH CVEs most weeks and the Trivy gate blocks on them, so a
+# stale apt layer reused from the build cache fails the release. Bump this to
+# the current trixie-security version when the gate flags chromium; changing
+# it also invalidates the cached apt layer below, and the build fails if apt
+# still resolves anything older.
+# The runtime is Debian 13 (trixie): bookworm's security archive lagged the
+# Debian tracker on this fix, so the image moved to the base that already ships it.
+ARG CHROMIUM_MIN_VERSION=156.0.8078.114-1~deb13u1
 
 # --- the proxy binary -------------------------------------------------------
 # Caddy is built from source rather than copied from the upstream image: the
@@ -89,6 +98,29 @@ RUN git init -q . \
     && test "$(git rev-parse HEAD)" = "${OPEN_SLIDE_COMMIT}" \
     && git rev-parse HEAD > /opt/open-slide/COMMIT \
     && rm -rf .git
+
+# Pin two transitive dependencies past advisories the image's blocking Trivy
+# gate refuses (react-router < 7.18.5: CVE-2026-139995/139996; cross-spawn
+# < 7.1.0: CVE-2026-137199). pnpm 10 reads `overrides` from
+# pnpm-workspace.yaml and refuses a --frozen-lockfile install whose lockfile
+# does not carry them, so the lockfile needs the same two overrides. That
+# change is NOT resolved from the registry at build time: it is the committed
+# patch images/slides-agent/open-slide-overrides.patch (exact versions
+# react-router 7.18.7, cross-spawn 7.1.2). The lockfile is checked against its
+# sha256 before the patch applies and again after, so a changed upstream commit
+# or a hand edit fails the build instead of resolving something new.
+# To regenerate (new versions or a new OPEN_SLIDE_COMMIT): fetch that commit,
+# append the same `overrides:` block to pnpm-workspace.yaml, run
+# `npx pnpm@10.17.0 install --lockfile-only --ignore-scripts`, write
+# `diff -u --label a/pnpm-lock.yaml --label b/pnpm-lock.yaml old new` to the
+# patch file, and update both sha256 values and the versions below.
+# Drop all of this once OPEN_SLIDE_COMMIT's own lockfile resolves past both.
+COPY images/slides-agent/open-slide-overrides.patch /tmp/open-slide-overrides.patch
+RUN printf '\noverrides:\n  react-router: "7.18.7"\n  cross-spawn: "7.1.2"\n' >> pnpm-workspace.yaml \
+    && echo "773c32c4ac2c998243501c7a398b5fe4719966e2885eb82b58a2d9aeb1b58b08  pnpm-lock.yaml" | sha256sum -c - \
+    && git apply /tmp/open-slide-overrides.patch \
+    && echo "a9de433802c7e2db93cd19b283abb6d962d1a0eb87d090726dd081aeb2af0ea2  pnpm-lock.yaml" | sha256sum -c - \
+    && rm /tmp/open-slide-overrides.patch
 
 # Two workspace packages from the monorepo's lockfile: the core package and
 # the `demo` app, whose only runtime dependencies are core (a workspace link)
@@ -160,6 +192,7 @@ RUN mkdir -p node_modules/.open-slide node_modules/@open-slide/core/node_modules
 
 # --- runtime ----------------------------------------------------------------
 FROM ${NODE_IMAGE}
+ARG CHROMIUM_MIN_VERSION
 # apt-get upgrade: security patches that shipped since the base's last rebuild
 # (same reasoning as images/agent-box/Dockerfile). chromium: Debian's package,
 # for headless PDF/PNG rendering; fonts so text renders the same everywhere.
@@ -168,6 +201,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
          ca-certificates curl \
          chromium fonts-liberation fonts-noto-core fonts-noto-color-emoji \
+    # Refuse a chromium older than the floor rather than ship known-HIGH CVEs.
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' chromium)" ge "${CHROMIUM_MIN_VERSION}" \
     && rm -rf /var/lib/apt/lists/* \
     # The runtime needs node only. The base image's bundled npm, npx, corepack
     # and yarn are package managers with their own dependency trees (and the

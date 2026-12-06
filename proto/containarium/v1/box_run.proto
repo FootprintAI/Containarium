@@ -71,6 +71,11 @@ message BoxRun {
   // in the home itself, and for a run from before the field. Capability
   // "box_run_workdir".
   string workdir = 12;
+  // The caller's own identifier for this run, exactly as sent in
+  // StartBoxRunRequest.client_token (#3668). Empty for a run started without
+  // one, which includes every run started from the CLI or over SSH, and for a
+  // run from before the field. Capability "box_run_client_token".
+  string client_token = 13;
 }
 
 // BoxRunTool is one tool the box's run wrapper found on the run's PATH. It says
@@ -151,8 +156,9 @@ message StartBoxRunRequest {
   // touched). The run's log (<run_name>.log) is then exactly the engine's one
   // JSON result object (type, subtype, is_error, result, session_id, usage,
   // ...); stderr is kept apart in <log-dir>/<run_name>.stderr.log, which
-  // TailBoxRunLog does not serve. Once the run has exited, ListBoxRuns reads
-  // the object and reports its TOP-LEVEL session_id as BoxRun.session_id
+  // TailBoxRunLog serves with stream STDERR (capability "box_run_stderr",
+  // #3757). Once the run has exited, ListBoxRuns reads the object and
+  // reports its TOP-LEVEL session_id as BoxRun.session_id
   // (nested keys are ignored; truncated or invalid JSON, or an object over
   // 1 MiB, yields no id). The object appears when the run ends: the log is
   // empty while it runs. Default false leaves the plain-text behaviour
@@ -258,6 +264,31 @@ message StartBoxRunRequest {
   // created, and there is no fallback to the home. BoxRun.workdir reports it.
   // Capability "box_run_workdir" in SystemInfo.capabilities.
   string workdir = 13;
+  // The run excludes every other run on the box (#3805). Refused with
+  // FAILED_PRECONDITION (PreconditionFailure type OTHER_RUN_LIVE) while any
+  // other run is live; while this run is live, every other start on the box is
+  // refused the same way with EXCLUSIVE_RUN_LIVE. Checked and recorded under
+  // one per-box lock, so of two concurrent exclusive starts exactly one wins.
+  // Capability "box_run_exclusive" in SystemInfo.capabilities: a caller must
+  // not send exclusive to a daemon without it, since that daemon would ignore it.
+  bool exclusive = 14;
+  // An opaque identifier the caller chooses for this run (#3668), so it can
+  // tell its own run from one a person started by hand under the same name,
+  // for example after it lost the StartBoxRun response to a crash or a network
+  // cut and the next start is refused because the run is still going. The
+  // daemon never interprets it: it is stored on the run record and returned as
+  // BoxRun.client_token by StartBoxRun, ListBoxRuns and StopBoxRun, also after
+  // a daemon restart, for as long as the record is kept. Empty sets none. At
+  // most 128 bytes of UTF-8 with no control character; anything else is
+  // INVALID_ARGUMENT before the box is touched. A start is never matched to an
+  // earlier run by its token: a second start with the same token is decided
+  // like any other start. It is not a secret (every caller that may list the
+  // box's runs reads it back) and not proof of who started a run (the record
+  // is kept in the box, where the run's user can write it). Capability
+  // "box_run_client_token" in SystemInfo.capabilities: a caller must not send
+  // client_token to a daemon without it, which drops the field over gRPC and
+  // refuses the request over REST.
+  string client_token = 15;
 }
 
 message StartBoxRunResponse {
@@ -303,6 +334,18 @@ message ListBoxRunsResponse {
   repeated BoxRun runs = 1;
 }
 
+// BoxRunLogStream names which of a box run's logs TailBoxRunLog reads (#3757).
+enum BoxRunLogStream {
+  // The run's log (<run_name>.log), exactly as before the field existed.
+  BOX_RUN_LOG_STREAM_UNSPECIFIED = 0;
+  // The run's log (<run_name>.log), named explicitly. Same as UNSPECIFIED.
+  BOX_RUN_LOG_STREAM_LOG = 1;
+  // The separate stderr log a structured_output run keeps
+  // (<run_name>.stderr.log): the engine's error text when it fails before it
+  // writes its result object. Only a structured_output run has one.
+  BOX_RUN_LOG_STREAM_STDERR = 2;
+}
+
 // TailBoxRunLogRequest reads one byte window of a box run's log. Fields and
 // bounds mirror TailRunLogRequest (#2096).
 message TailBoxRunLogRequest {
@@ -322,6 +365,15 @@ message TailBoxRunLogRequest {
   // 0..10: when no bytes are available at start_offset, wait up to this
   // many seconds for the log to grow before answering with an empty chunk.
   int32 follow_seconds = 5;
+  // Which log to read (#3757). UNSPECIFIED or LOG reads the run's log, as
+  // before. STDERR reads the separate stderr log a structured_output run
+  // keeps, with the same offset, window, follow and ended rules; its bytes
+  // are served as-is. STDERR on a run that keeps no stderr log (any run
+  // started without structured_output) is FAILED_PRECONDITION. Any other
+  // value is INVALID_ARGUMENT. Capability "box_run_stderr" in
+  // SystemInfo.capabilities: an older daemon ignores the field and reads the
+  // run's log, which a caller can also tell from the response's stream.
+  BoxRunLogStream stream = 6;
 }
 
 // TailBoxRunLogResponse is one window of a box run's log: the
@@ -342,6 +394,10 @@ message TailBoxRunLogResponse {
   reserved 5;
   // This window held stderr frames of a FRAMED log, which are not in chunk.
   bool stderr_dropped = 6;
+  // The log this window was read from: LOG or STDERR (#3757). UNSPECIFIED
+  // only from a daemon without the "box_run_stderr" capability, which always
+  // reads the run's log whatever the request's stream.
+  BoxRunLogStream stream = 7;
 }
 
 // BoxRunStopSignal is the signal StopBoxRun actually sent.
@@ -921,4 +977,14 @@ message GetRunApprovalKeyResponse {
   // Hex Ed25519 public key that AnswerRunInput signs this box's answers with.
   // `code run --approvals ask` passes it to the box's approval server.
   string public_key = 1;
+}
+
+// BoxRunBusyReason is the typed reason a start is refused because of other
+// live runs on the box (#3805). It is the PreconditionFailure type.
+enum BoxRunBusyReason {
+  BOX_RUN_BUSY_REASON_UNSPECIFIED = 0;
+  // An exclusive start was refused: another run is live on the box.
+  BOX_RUN_BUSY_REASON_OTHER_RUN_LIVE = 1;
+  // A start was refused: a live exclusive run holds the box.
+  BOX_RUN_BUSY_REASON_EXCLUSIVE_RUN_LIVE = 2;
 }

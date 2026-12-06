@@ -29,6 +29,11 @@ type Config struct {
 	// Whitespace around the token in the file is trimmed.
 	JWTTokenFile string
 
+	// TokenSource records which of the three sources supplied the token,
+	// for 401 messages and `containarium mcp doctor` (#3975). Never holds
+	// the token value.
+	TokenSource TokenSource
+
 	// Debug enables debug logging
 	Debug bool
 
@@ -51,11 +56,13 @@ type Config struct {
 //  1. CONTAINARIUM_JWT_TOKEN (static, in-process)
 //  2. CONTAINARIUM_JWT_TOKEN_FILE (re-read per request — rotation-safe)
 //  3. credentials.json lookup for ServerURL (or DefaultServer when
-//     ServerURL is empty). Static for the life of the process —
-//     prefer (2) when you need long-running token rotation.
+//     ServerURL is empty). Re-read on every request, like (2), so a
+//     `containarium login` takes effect without restarting the MCP
+//     server (#3975). A missing entry or malformed file is an error on
+//     the call, never a silent fall-through to another source.
 //
-// Fallback (3) is best-effort: any error reading credentials.json is
-// logged + ignored, leaving JWTToken empty so the existing
+// Fallback (3) is best-effort at startup: any error reading
+// credentials.json is logged + ignored, leaving JWTToken empty so the existing
 // "missing token" message in cmd/mcp-server fires with full guidance.
 // Logging lands on stderr (the MCP protocol owns stdout), so it
 // never corrupts the JSON-RPC stream.
@@ -74,7 +81,12 @@ func LoadConfig() *Config {
 		MCPTools:     os.Getenv(EnvMCPTools),
 	}
 
-	if cfg.JWTToken == "" && cfg.JWTTokenFile == "" {
+	switch {
+	case cfg.JWTToken != "":
+		cfg.TokenSource = TokenSource{Kind: TokenSourceEnv}
+	case cfg.JWTTokenFile != "":
+		cfg.TokenSource = TokenSource{Kind: TokenSourceFile, Path: cfg.JWTTokenFile}
+	default:
 		applyCredentialsFileFallback(cfg)
 	}
 
@@ -101,11 +113,12 @@ func applyCredentialsFileFallback(cfg *Config) {
 		log.Printf("[mcp-config] credentials.json at %s unreadable, ignoring: %v", path, err)
 		return
 	}
-	creds, ok := cf.Get(cfg.ServerURL) // empty ServerURL → falls back to DefaultServer
+	key, creds, ok := cf.Lookup(cfg.ServerURL) // empty ServerURL → falls back to DefaultServer
 	if !ok {
 		return
 	}
 	cfg.JWTToken = creds.Token
+	cfg.TokenSource = TokenSource{Kind: TokenSourceCredentials, Path: path, Server: key}
 	if cfg.ServerURL == "" {
 		// User didn't pin a server; credentials.json's DefaultServer
 		// answered the lookup, so adopt it as ServerURL too. Required

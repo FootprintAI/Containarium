@@ -126,6 +126,10 @@ type API interface {
 	SetProcessPolicy(req *pb.SetProcessPolicyRequest) (*pb.SetProcessPolicyResponse, error)
 	ReleaseProcessAction(container string) (*pb.ReleaseProcessActionResponse, error)
 
+	// File policy (#4006, design #4002): which paths a box may not open or run.
+	GetFilePolicy(container string) (*pb.GetFilePolicyResponse, error)
+	SetFilePolicy(req *pb.SetFilePolicyRequest) (*pb.SetFilePolicyResponse, error)
+
 	// Miner-signature list (#2638, #2763).
 	ListMinerSignatures() (*pb.ListMinerSignaturesResponse, error)
 	AddMinerSignature(req *pb.AddMinerSignatureRequest) (*pb.AddMinerSignatureResponse, error)
@@ -137,7 +141,7 @@ type API interface {
 	RemoveBadDestination(cidr string) error
 
 	// Findings delivery + triage (#1643).
-	ListSecuritySentryFindings(severity, tenant, since, state string, limit int) (*ListSentryFindingsResponse, error)
+	ListSecuritySentryFindings(severity, tenant, since, state string, limit int, pageToken string) (*ListSentryFindingsResponse, error)
 	ResolveSecuritySentryFinding(id int64) (*ResolveSentryFindingResponse, error)
 
 	// Flow history (#3709): which box contacted a destination. The response is
@@ -186,6 +190,9 @@ type API interface {
 	// security container. Host-level — a daemon manages exactly one
 	// security container, so there's no per-tenant scoping.
 	InstallZap() (*InstallZapResponse, error)
+	// GetZapConfig reports whether ZAP is installed on this host, and its
+	// version (#3978). Host-level, like InstallZap.
+	GetZapConfig() (*ZapConfig, error)
 	// InstallClamav installs ClamAV and its signatures inside one box so the
 	// tenant-run malware scan can run (#2659).
 	InstallClamav(containerName string) (*InstallClamavResponse, error)
@@ -249,6 +256,10 @@ func (cloudClient) InstallZap() (*InstallZapResponse, error) {
 	return nil, errUnsupportedOnCloud("install_zap", "the platform provisions ZAP on managed hosts")
 }
 
+func (cloudClient) GetZapConfig() (*ZapConfig, error) {
+	return nil, errUnsupportedOnCloud("zap_status", "the platform provisions ZAP on managed hosts")
+}
+
 func (cloudClient) InstallClamav(string) (*InstallClamavResponse, error) {
 	return nil, errUnsupportedOnCloud("install_clamav", "run this against the box owner's own daemon")
 }
@@ -287,6 +298,8 @@ func newBackend(cfg *Config) API {
 	base := NewClient(cfg.ServerURL, cfg.JWTToken)
 	if cfg.JWTTokenFile != "" {
 		base.SetTokenFile(cfg.JWTTokenFile)
+	} else if cfg.TokenSource.Kind == TokenSourceCredentials {
+		base.SetCredentialsFile(cfg.TokenSource.Path, cfg.TokenSource.Server)
 	}
 	tok, _ := base.readToken()
 	if credentials.IsCloudToken(tok) {

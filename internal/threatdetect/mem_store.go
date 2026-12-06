@@ -154,13 +154,11 @@ func (s *MemFindingStore) Get(ctx context.Context, id int64) (*Finding, error) {
 	return nil, fmt.Errorf("threatdetect: finding %d: %w", id, ErrFindingNotFound)
 }
 
-// List returns findings matching filter, ordered most-recently-seen first
-// (mirrors FindingStore.List — same ListFilter, same zero-value semantics).
+// List returns findings matching filter, ordered most-recently-seen first,
+// highest id first among findings seen at the same time (mirrors
+// FindingStore.List — same ListFilter, same zero-value semantics, same order).
 func (s *MemFindingStore) List(ctx context.Context, filter ListFilter) ([]*Finding, error) {
-	limit := filter.Limit
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
+	limit := filter.rows()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	matches := make([]*Finding, 0, len(s.ring))
@@ -183,9 +181,12 @@ func (s *MemFindingStore) List(ctx context.Context, filter ListFilter) ([]*Findi
 		if filter.BackendID != "" && f.BackendID != filter.BackendID {
 			continue
 		}
+		if filter.After != nil && !filter.After.before(f.cursor()) {
+			continue
+		}
 		matches = append(matches, f.clone())
 	}
-	sort.Slice(matches, func(i, j int) bool { return matches[i].LastSeen.After(matches[j].LastSeen) })
+	sort.Slice(matches, func(i, j int) bool { return matches[i].cursor().before(matches[j].cursor()) })
 	if len(matches) > limit {
 		matches = matches[:limit]
 	}

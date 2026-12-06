@@ -206,7 +206,7 @@ func TestStartBoxRun_CommandPolicy_InstallsHooksAndRootSinkBeforeTheRun(t *testi
 	settings := settingsFromSpawn(t, spawn)
 	for _, ev := range []string{"PreToolUse", "PostToolUse", "PostToolUseFailure"} {
 		ms := settings.Hooks[ev]
-		if len(ms) != 1 || ms[0].Matcher != "Bash" || len(ms[0].Hooks) != 1 {
+		if len(ms) != 1 || ms[0].Matcher != "Bash|Read|Grep|Glob" || len(ms[0].Hooks) != 1 {
 			t.Fatalf("hooks[%s] = %+v", ev, ms)
 		}
 		cmd := ms[0].Hooks[0].Command
@@ -766,5 +766,75 @@ func TestBoxRunUnrotateScript_PlantedDirectoryIsReportedNotDeleted(t *testing.T)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "r.77.json")); err != nil || string(b) != "real" {
 		t.Errorf("the original file was lost: %v %q", err, b)
+	}
+}
+
+// A staged agent-box is accepted only if it records Read/Grep/Glob (#3860):
+// either its hook says so (the observes line), or its version is >= 0.141.0.
+// The probe runs against real executables standing in for the box's agent-box,
+// as the daemon runs it against the staged copy.
+func TestBoxRunAgentBoxProbe_RefusesAnAgentBoxWithoutReadToolObservation(t *testing.T) {
+	const noLine = "usage: agent-box permission-hook pre|post|command --config <path>"
+	startLog := func(v string) string {
+		return "2026/12/04 10:00:00.000000 [agent-box] starting MCP server on stdio (version " + v + ")"
+	}
+	const stale = "predates read-tool observation"
+	cases := []struct {
+		name    string
+		hook    string // what `permission-hook` prints (stderr)
+		version string // what `version` prints (stderr); "-" = the command prints nothing
+		wantErr string // "" = accepted
+	}{
+		{"current build, observes line", runhook.HookUsage + "\n" + runhook.ObservesLine(), "-", ""},
+		{"observes line wins over an old version", runhook.HookUsage + "\n" + runhook.ObservesLine(), startLog("0.139.0"), ""},
+		{"0.141.0 without the line", noLine, startLog("0.141.0"), ""},
+		{"0.145.0 without the line", noLine, startLog("0.145.0"), ""},
+		{"v-prefixed version", noLine, startLog("v0.142.1"), ""},
+		{"a later major", noLine, startLog("1.0.0"), ""},
+		{"0.1000.0 (numeric, not string, compare)", noLine, startLog("0.1000.0"), ""},
+		{"0.141.0 prerelease counts as 0.141.0", noLine, startLog("0.141.0-rc1"), ""},
+		{"0.140.9 is too old", noLine, startLog("0.140.9"), stale},
+		{"0.139.0 is too old", noLine, startLog("0.139.0"), stale},
+		{"0.9.0 is not newer than 0.141.0 (string compare would say so)", noLine, startLog("0.9.0"), stale},
+		{"garbled version", noLine, startLog("banana"), stale},
+		{"two-part version", noLine, startLog("0.141"), stale},
+		{"no version output", noLine, "-", stale},
+		{"observes fewer tools, old version", runhook.HookUsage + "\nobserves: Read", startLog("0.139.0"), stale},
+		{"no permission hook at all", "unknown command", startLog("0.145.0"), "predates the permission hook"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "agent-box")
+			ver := ""
+			if c.version != "-" {
+				ver = " version) printf '%s\\n' " + shellSingleQuote(c.version) + " >&2; exit 0;;\n"
+			}
+			script := "#!/bin/sh\ncase \"$1\" in\n permission-hook) printf '%s\\n' " + shellSingleQuote(c.hook) + " >&2; exit 2;;\n run-supervise) printf '%s\\n' " + shellSingleQuote(runhook.SuperviseUsage) + " >&2; exit 2;;\n" + ver + "esac\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command("sh", "-c", "set -e\n"+boxRunAgentBoxProbeScript(bin)).CombinedOutput()
+			if c.wantErr == "" {
+				if err != nil {
+					t.Fatalf("an agent-box that records the tools was refused: %v\n%s", err, out)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(string(out), c.wantErr) {
+				t.Fatalf("want a refusal containing %q, got err=%v\n%s", c.wantErr, err, out)
+			}
+		})
+	}
+}
+
+// The staging script runs that probe, so a box's stale agent-box cannot slip in.
+func TestBoxRunAuditSetup_RunsTheAgentBoxProbe(t *testing.T) {
+	setup, err := boxRunAuditSetupScript(runhook.Config{RunName: "r-1", ExitPath: runhook.ExitPath("r-1")}, "/tmp/run", "/home/u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(setup, boxRunAgentBoxProbeScript(runhook.AgentBoxPath)) {
+		t.Fatalf("audit setup does not run the agent-box probe:\n%s", setup)
 	}
 }

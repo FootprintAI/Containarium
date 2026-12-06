@@ -26,6 +26,9 @@ var errExecTimeout = errors.New("timed out")
 // *incus.Client satisfies it.
 type Box interface {
 	ExecWithExitCode(container string, command []string) (stdout, stderr string, exitCode int, err error)
+	// ExecWithStdin is ExecWithExitCode with the bytes sent to the command's
+	// standard input. It must not log them.
+	ExecWithStdin(container string, command []string, stdin []byte) (stdout, stderr string, exitCode int, err error)
 	WriteFile(container, path string, content []byte, mode string) error
 	PushFile(container, path string, content io.ReadSeeker, mode string) error
 }

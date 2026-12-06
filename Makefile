@@ -69,12 +69,16 @@ BPF_OBJ := internal/netbpf/netpolicy.bpf.o
 # when the wrapper on PATH does not match the running kernel.
 EXEC_BPF_SRC := experimental/ebpf-phaseA/execwatch.bpf.c
 EXEC_BPF_OBJ := internal/netbpf/execwatch.bpf.o
+# Third object (#3906): sensitive-file-open telemetry (fentry/security_file_open).
+# Built by build-bpf, loaded from a path for now (not embedded yet).
+OPEN_BPF_SRC := experimental/ebpf-phaseA/openwatch.bpf.c
+OPEN_BPF_OBJ := internal/netbpf/openwatch.bpf.o
 BPF_VMLINUX_H := internal/netbpf/vmlinux.h
 BPFTOOL ?= bpftool
 BTF_VMLINUX ?= /sys/kernel/btf/vmlinux
 GO_TAGS :=
-# embed_bpf.go embeds BOTH objects, so the tag is only usable when both exist.
-ifneq ($(and $(wildcard $(BPF_OBJ)),$(wildcard $(EXEC_BPF_OBJ))),)
+# embed_bpf.go embeds ALL THREE objects, so the tag is only usable when all exist.
+ifneq ($(and $(wildcard $(BPF_OBJ)),$(wildcard $(EXEC_BPF_OBJ)),$(wildcard $(OPEN_BPF_OBJ))),)
 	GO_TAGS := -tags embed_bpf
 endif
 
@@ -138,11 +142,16 @@ build-bpf: ## Compile both eBPF objects for embedding (Linux; needs clang, kerne
 		-I$(dir $(BPF_VMLINUX_H)) \
 		-c $(EXEC_BPF_SRC) -o $(EXEC_BPF_OBJ)
 	@echo "==> eBPF object built: $(EXEC_BPF_OBJ) ($$(wc -c < $(EXEC_BPF_OBJ)) bytes). Re-run make to pick up -tags embed_bpf."
+	@echo "==> Compiling eBPF object $(OPEN_BPF_OBJ)..."
+	@clang -O2 -g -target bpfel \
+		-I$(dir $(BPF_VMLINUX_H)) \
+		-c $(OPEN_BPF_SRC) -o $(OPEN_BPF_OBJ)
+	@echo "==> eBPF object built: $(OPEN_BPF_OBJ) ($$(wc -c < $(OPEN_BPF_OBJ)) bytes)."
 
 build: proto web-ui swagger-ui ## Build both containariumd (server, today's binary) and containarium (client) (includes Swagger UI)
 	@echo "==> Building containariumd..."
 	@mkdir -p $(BUILD_DIR)
-	@go build $(GOFLAGS) $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME) cmd/containariumd/main.go
+	@CGO_ENABLED=0 go build $(GOFLAGS) $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME) cmd/containariumd/main.go
 	@echo "==> Binary built: $(BUILD_DIR)/$(DAEMON_BINARY_NAME)"
 	@echo "==> Building containarium (client)..."
 	@CGO_ENABLED=0 go build $(GOFLAGS) -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) cmd/containarium/main.go
@@ -151,7 +160,7 @@ build: proto web-ui swagger-ui ## Build both containariumd (server, today's bina
 build-fast: proto ## Build both containariumd and containarium (skip Swagger UI download, uses CDN)
 	@echo "==> Building containariumd (fast mode - CDN fallback)..."
 	@mkdir -p $(BUILD_DIR)
-	@go build $(GOFLAGS) $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME) cmd/containariumd/main.go
+	@CGO_ENABLED=0 go build $(GOFLAGS) $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME) cmd/containariumd/main.go
 	@echo "==> Binary built: $(BUILD_DIR)/$(DAEMON_BINARY_NAME)"
 	@echo "==> Building containarium (client, fast mode)..."
 	@CGO_ENABLED=0 go build $(GOFLAGS) -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) cmd/containarium/main.go
@@ -160,30 +169,48 @@ build-fast: proto ## Build both containariumd and containarium (skip Swagger UI 
 build-linux: proto web-ui swagger-ui ## Build for Linux (for deployment to GCE, includes Swagger UI)
 	@echo "==> Building containariumd for Linux..."
 	@mkdir -p $(BUILD_DIR)
-	@GOOS=linux GOARCH=amd64 go build $(GOFLAGS) $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-linux-amd64 cmd/containariumd/main.go
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOFLAGS) $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-linux-amd64 cmd/containariumd/main.go
 	@echo "==> Binary built: $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-linux-amd64"
 
+# The seven binaries below are independent of each other, and with a warm
+# build cache each `go build` is mostly its link step, which uses one core.
+# Run one after another they were the longest part of this target (~85s of
+# the release build, most of the PR-time release-artifact gate), so the
+# recipe starts them together and waits for all of them. Any failure fails
+# the target. BUILD_ALL_SERIAL=1 restores one-at-a-time builds, for a machine
+# short on memory or to read one build's errors without the others'.
+#
+# containariumd-*: the server build (cmd/containariumd, $(GO_TAGS) so the
+# eBPF object is embedded when present). What hosts install and the
+# fleet's self-update chain fetches by name (#1779's releaseBinaryName).
+# The daemon never ships for windows. CGO_ENABLED=0, so it is static like
+# the client (#3823): the daemon pins its own executable into a box as the
+# guardrail hook binary and refuses a dynamically linked one, and a native
+# linux build would otherwise link glibc dynamically.
+#
+# containarium-*: the CLIENT build (#1784, design doc Rollout Phase 2) —
+# cmd/containarium with a fixed -tags containarium_client (never
+# $(GO_TAGS): repeated -tags flags don't merge, and the eBPF object is
+# daemon-side) and CGO_ENABLED=0, so every platform is static. Replaces
+# Phase 1's byte-identical mirror of the daemon build (#1782). Windows
+# gets the same client build: the client inherits none of the server
+# commands' !windows exclusions.
 build-all: proto web-ui swagger-ui ## Build for all platforms (includes Swagger UI)
 	@echo "==> Building for all platforms..."
 	@mkdir -p $(BUILD_DIR)
-	# containariumd-*: the server build (cmd/containariumd, $(GO_TAGS) so the
-	# eBPF object is embedded when present). What hosts install and the
-	# fleet's self-update chain fetches by name (#1779's releaseBinaryName).
-	# The daemon never ships for windows.
-	@GOOS=linux GOARCH=amd64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-linux-amd64 cmd/containariumd/main.go
-	@GOOS=darwin GOARCH=amd64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-darwin-amd64 cmd/containariumd/main.go
-	@GOOS=darwin GOARCH=arm64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-darwin-arm64 cmd/containariumd/main.go
-	# containarium-*: the CLIENT build (#1784, design doc Rollout Phase 2) —
-	# cmd/containarium with a fixed -tags containarium_client (never
-	# $(GO_TAGS): repeated -tags flags don't merge, and the eBPF object is
-	# daemon-side) and CGO_ENABLED=0, so every platform is static. Replaces
-	# Phase 1's byte-identical mirror of the daemon build (#1782). Windows
-	# gets the same client build: the client inherits none of the server
-	# commands' !windows exclusions.
-	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-linux-amd64 cmd/containarium/main.go
-	@CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 cmd/containarium/main.go
-	@CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 cmd/containarium/main.go
-	@CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-windows-amd64.exe cmd/containarium/main.go
+	@set -e; pids=""; \
+	start() { \
+	  if [ -n "$${BUILD_ALL_SERIAL:-}" ]; then "$$@"; else "$$@" & pids="$$pids $$!"; fi; \
+	}; \
+	start env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-linux-amd64 cmd/containariumd/main.go; \
+	start env CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-darwin-amd64 cmd/containariumd/main.go; \
+	start env CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-darwin-arm64 cmd/containariumd/main.go; \
+	start env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-linux-amd64 cmd/containarium/main.go; \
+	start env CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 cmd/containarium/main.go; \
+	start env CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 cmd/containarium/main.go; \
+	start env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-windows-amd64.exe cmd/containarium/main.go; \
+	failed=0; for pid in $$pids; do wait "$$pid" || failed=1; done; \
+	if [ "$$failed" -ne 0 ]; then echo "==> build-all: at least one binary failed to build (see above)" >&2; exit 1; fi
 	@echo "==> Binaries built in $(BUILD_DIR)/"
 
 # NOTE: mcp-server is a pure-Go REST/gRPC client and is dropped into arbitrary
@@ -314,9 +341,10 @@ build-release: build-all build-mcp-all build-agent-box-all ## Build all 13 relea
 	@ls -1 $(BUILD_DIR)/
 
 # ---- macOS 11 client (best effort) -----------------------------------------
-# Stock Go >= 1.25 only targets macOS 12+. scripts/build-macos11.sh builds the
-# CLIENT with a privately patched toolchain (Go 1.24's certificate verification
-# + linker minos 11.0) so Big Sur machines get a working binary. Published as a
+# Stock Go >= 1.25 only targets macOS 12+ (13+ from Go 1.27).
+# scripts/build-macos11.sh builds the CLIENT with a privately patched toolchain
+# (Go 1.24's way of reading the verified certificate chain + minimum macOS 11.0
+# in the binary) so Big Sur machines get a working binary. Published as a
 # separate containarium-darwin-<arch>-macos11 asset, never in place of the
 # normal one. Checksums are appended (>>) to the SHA256SUMS.txt build-release
 # wrote, same as build-caddy.
@@ -354,27 +382,44 @@ CADDY_VERSION=v2.11.4
 # Keep it at the newest caddy-l4 whose go.mod requires CADDY_VERSION or older,
 # and bump the two together, deliberately.
 CADDY_L4_VERSION=v0.1.2
+# The caddy-dns/* providers in build-caddy are pinned for the same reason, each
+# to the version the v0.141.0 release asset was built with (read back from that
+# binary with `go version -m`): v0.141.1's release build failed when
+# caddy-dns/azure v0.7.0 started requiring Caddy v2.11.9. Bump a provider only
+# to a release whose go.mod requires CADDY_VERSION or older, and run
+# `make build-caddy` before tagging. TestCaddyModulesInSyncWithMakefile fails on
+# an unpinned one.
 # CADDY_XNET_VERSION replaces golang.org/x/net in the Caddy build, matching the
 # image builds (sshpiper, slides-agent): Caddy's own go.mod resolves an x/net
 # older than the golang.org/x/net/html fix (#3579). The release build scans the
 # asset, so drop this only once the scan passes without it.
 CADDY_XNET_VERSION=v0.62.0
+# The release build's Trivy scan of the Caddy asset fails on HIGH findings in
+# modules Caddy's own go.mod resolves too old (v0.140.0 failed on these). Each
+# is replaced with its first fixed version; drop one only once the scan passes
+# without it.
+CADDY_JOSE_VERSION=v4.1.6
+CADDY_COMPRESS_VERSION=v1.18.7
+CADDY_GRPC_VERSION=v1.83.2
 build-caddy: ## Build the pre-configured Caddy release binary (caddy-l4 + every DNS-01 provider)
 	@echo "==> Installing xcaddy..."
 	@scripts/install-xcaddy.sh $$(go env GOPATH)/bin/xcaddy
 	@echo "==> Building Caddy $(CADDY_VERSION) with caddy-l4 + every DNS-01 provider (this takes a few minutes)..."
 	@$$(go env GOPATH)/bin/xcaddy build $(CADDY_VERSION) \
 	    --replace golang.org/x/net=golang.org/x/net@$(CADDY_XNET_VERSION) \
+	    --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@$(CADDY_JOSE_VERSION) \
+	    --replace github.com/klauspost/compress=github.com/klauspost/compress@$(CADDY_COMPRESS_VERSION) \
+	    --replace google.golang.org/grpc=google.golang.org/grpc@$(CADDY_GRPC_VERSION) \
 	    --with github.com/mholt/caddy-l4@$(CADDY_L4_VERSION) \
-	    --with github.com/caddy-dns/azure \
-	    --with github.com/caddy-dns/cloudflare \
-	    --with github.com/caddy-dns/digitalocean \
-	    --with github.com/caddy-dns/duckdns \
-	    --with github.com/caddy-dns/godaddy \
-	    --with github.com/caddy-dns/googleclouddns \
-	    --with github.com/caddy-dns/namecheap \
-	    --with github.com/caddy-dns/route53 \
-	    --with github.com/caddy-dns/vultr \
+	    --with github.com/caddy-dns/azure@v0.6.0 \
+	    --with github.com/caddy-dns/cloudflare@v0.2.4 \
+	    --with github.com/caddy-dns/digitalocean@v0.0.0-20250606074528-04bde2867106 \
+	    --with github.com/caddy-dns/duckdns@v0.5.0 \
+	    --with github.com/caddy-dns/godaddy@v1.2.0 \
+	    --with github.com/caddy-dns/googleclouddns@v1.1.0 \
+	    --with github.com/caddy-dns/namecheap@v1.0.0 \
+	    --with github.com/caddy-dns/route53@v1.6.3 \
+	    --with github.com/caddy-dns/vultr@v0.0.0-20250723121531-55bf3e9768be \
 	    --output $(BUILD_DIR)/caddy-linux-amd64
 	@cd $(BUILD_DIR) && shasum -a 256 caddy-linux-amd64 >> SHA256SUMS.txt
 	@echo "==> caddy-linux-amd64 built: $$(du -h $(BUILD_DIR)/caddy-linux-amd64 | cut -f1)"

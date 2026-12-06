@@ -30,13 +30,16 @@ type guardrailHookManager interface {
 	SetEnabled(username string, enabled bool) (guardraildropin.BoxCoverage, error)
 	Coverage(username string) (guardraildropin.BoxCoverage, error)
 	List() ([]guardraildropin.BoxCoverage, error)
+	Redact(ctx context.Context, req *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error)
 }
 
 // GuardrailHookServer serves the per-box switch of the managed guardrail
-// hook drop-in and its coverage (#3762). Set and List are admin-only: the
+// hook drop-in and its coverage (#3762), and redaction with a box's engine
+// (#3969, guardrail_redact_server.go). Set and List are admin-only: the
 // switch is the operator's, and a box's own tenant must not be able to turn
-// it off. Get is open to the box's tenant. A scoped token also needs
-// security:write (Set) or security:read (Get, List).
+// it off. Get and RedactBoxText are open to the box's tenant. A scoped token
+// also needs security:write (Set) or security:read (Get, List,
+// RedactBoxText).
 type GuardrailHookServer struct {
 	pb.UnimplementedGuardrailHookServiceServer
 	// mgr is set once the daemon has an Incus client; nil on a runtime with
@@ -64,6 +67,12 @@ func (s *GuardrailHookServer) manager() (guardrailHookManager, error) {
 	return nil, status.Error(codes.Unavailable, "the guardrail hook drop-in needs the daemon's root path into a box, which this runtime does not have")
 }
 
+// guardrailHookNotStaticMessage is what a caller is told when this daemon can
+// never install the hook (#3823). Fixed text: the wrapped error names a host
+// path, and Get is open to a box's tenant.
+const guardrailHookNotStaticMessage = "guardrail hook: this daemon cannot pin its hook binary into a box because the binary is not a static Linux executable; " +
+	"build the daemon with CGO_ENABLED=0 or start it with --guardrail-hook-binary pointing at a static containarium binary"
+
 // guardrailHookError maps a manager error. The cause goes to the daemon's
 // log only: Get is open to a box's tenant, and an internal error can name
 // host paths.
@@ -72,13 +81,18 @@ func guardrailHookError(err error) error {
 		return status.Error(codes.NotFound, "box not found")
 	}
 	log.Printf("[guardrail-hook] request failed: %v", err)
+	if errors.Is(err, guardraildropin.ErrHookBinaryNotStatic) {
+		// Permanent until the operator changes the daemon: a precondition,
+		// so a caller does not retry it as if it were transient.
+		return status.Error(codes.FailedPrecondition, guardrailHookNotStaticMessage)
+	}
 	return status.Error(codes.Internal, "guardrail hook: internal error; see the daemon log")
 }
 
 func toProtoGuardrailHookBox(b guardraildropin.BoxCoverage) *pb.GuardrailHookBoxCoverage {
 	out := &pb.GuardrailHookBoxCoverage{
 		Username: b.Username, Enabled: b.Enabled, Coverage: b.Coverage, Detail: b.Detail, ClientVersion: b.ClientVersion,
-		ClientInstalled: b.ClientInstalled,
+		ClientInstalled: b.ClientInstalled, EngineNotConfigured: b.EngineNotConfigured,
 	}
 	if !b.CheckedAt.IsZero() {
 		out.CheckedAt = timestamppb.New(b.CheckedAt)

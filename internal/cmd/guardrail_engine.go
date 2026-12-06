@@ -17,24 +17,29 @@ import (
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// `containarium guardrail engine serve`: the in-tree reference rules engine
-// behind GuardrailEngineService on a unix socket, so the hooks in a box have
-// an engine process to call (#3767; docs/architecture/guardrail.md,
-// "Built-in engine service"). The daemon installs it as a systemd unit of
-// the box, run from the pinned binary. It talks to no server and reads no
-// credential, so it is in the client build as well as the server's.
+// `containarium guardrail engine serve --mock`: the mock engine behind
+// GuardrailEngineService on a unix socket, for checking the engine contract
+// end to end (#3952; docs/architecture/guardrail.md). Containarium carries
+// no detection engine, so without --mock the command refuses to start. It
+// talks to no server and reads no credential, so it is in the client build
+// as well as the server's.
 var guardrailEngineCmd = &cobra.Command{
 	Use:   "engine",
-	Short: "Run the reference detection engine as a local service",
+	Short: "Run a mock detection engine for contract checks",
 }
 
 var guardrailEngineServeCmd = &cobra.Command{
-	Use:   "serve",
-	Short: "Serve the reference rules engine on a unix socket",
-	Long: `Serve GuardrailEngineService.Scan on a unix socket with the in-tree
-reference rules engine: a handful of regular expressions for proving the
-flow, not a detector to rely on. A production engine is a separate process
-behind the same RPC.
+	Use:   "serve --mock",
+	Short: "Serve the mock engine on a unix socket (contract checks only)",
+	Long: `Serve GuardrailEngineService.Scan on a unix socket with the mock engine.
+Containarium carries no detection engine (#3952): a real one is a separate
+process behind the same RPC. Without --mock this command refuses to start.
+
+The mock detects nothing. It reports one finding, of type MOCK_MARKER, for
+each occurrence of CONTAINARIUM-GUARDRAIL-MOCK-<KIND> of a requested kind
+(for example CONTAINARIUM-GUARDRAIL-MOCK-SECRET), and nothing else. Its
+engine id is containarium-mock. Never point a guardrail that protects real
+data at it.
 
 The socket is created with mode 0660: whoever may open it is decided by the
 socket's group and its directory, which are the caller's to set up (the
@@ -45,20 +50,26 @@ Under systemd (Type=notify) readiness is reported once the socket listens.
 SIGTERM or SIGINT stops the service after the scans in flight.
 
 Example:
-  containarium guardrail engine serve --listen unix:///run/containarium-guardrail-reference/engine.sock`,
+  containarium guardrail engine serve --mock --listen unix:///run/guardrail-mock/engine.sock`,
 	Args: cobra.NoArgs,
 	// Replaces the root command's hook, which resolves a server address and
 	// reads the platform credentials file. This command talks to no server.
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		cmd.SilenceUsage = true
+		if !guardrailEngineMock {
+			return fmt.Errorf("%w: this binary carries no detection engine; run one that implements GuardrailEngineService, or pass --mock for a contract check", guardrail.ErrNotConfigured)
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return serveGuardrailEngine(ctx, guardrailEngineListen)
+		return serveGuardrailEngine(ctx, guardrailEngineListen, guardrail.MockEngine{})
 	},
 }
 
-var guardrailEngineListen string
+var (
+	guardrailEngineListen string
+	guardrailEngineMock   bool
+)
 
 // guardrailEngineSocketMode is the mode of the listening socket. Access is
 // by group; the mode is never wider.
@@ -68,19 +79,22 @@ func init() {
 	guardrailCmd.AddCommand(guardrailEngineCmd)
 	guardrailEngineCmd.AddCommand(guardrailEngineServeCmd)
 	guardrailEngineServeCmd.Flags().StringVar(&guardrailEngineListen, "listen", "", "Where to listen: unix://<absolute path>, or an absolute socket path (required)")
+	guardrailEngineServeCmd.Flags().BoolVar(&guardrailEngineMock, "mock", false, "Serve the mock engine, which flags only its CONTAINARIUM-GUARDRAIL-MOCK-<KIND> markers. Required: there is no other engine in this binary")
 }
 
-// guardrailReferenceEngineServer is the reference engine behind the RPC.
-type guardrailReferenceEngineServer struct {
+// guardrailEngineServer is an Engine behind the RPC.
+type guardrailEngineServer struct {
 	pb.UnimplementedGuardrailEngineServiceServer
+	engine guardrail.Engine
 }
 
-func (guardrailReferenceEngineServer) Scan(ctx context.Context, req *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
-	return guardrail.RulesEngine{}.Scan(ctx, req)
+func (s guardrailEngineServer) Scan(ctx context.Context, req *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
+	return s.engine.Scan(ctx, req)
 }
 
-// serveGuardrailEngine listens on a unix socket and serves until ctx is done.
-func serveGuardrailEngine(ctx context.Context, listen string) error {
+// serveGuardrailEngine listens on a unix socket and serves engine until ctx
+// is done.
+func serveGuardrailEngine(ctx context.Context, listen string, engine guardrail.Engine) error {
 	sock := strings.TrimPrefix(listen, "unix://")
 	if !strings.HasPrefix(sock, "/") {
 		return fmt.Errorf("--listen %q: want unix://<absolute path> (the engine listens on a unix socket only)", listen)
@@ -99,7 +113,10 @@ func serveGuardrailEngine(ctx context.Context, listen string) error {
 		return fmt.Errorf("--listen %s: %w", listen, err)
 	}
 	srv := grpc.NewServer()
-	pb.RegisterGuardrailEngineServiceServer(srv, guardrailReferenceEngineServer{})
+	pb.RegisterGuardrailEngineServiceServer(srv, guardrailEngineServer{engine: engine})
+	// Text redaction (#3948) on the same socket, over the same engine this
+	// socket serves: Redact follows Scan if the engine is replaced.
+	pb.RegisterGuardrailRedactServiceServer(srv, guardrail.NewRedactServer(engine))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	if err := notifySystemdReady(); err != nil {

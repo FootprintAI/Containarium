@@ -77,7 +77,7 @@ finished run of the same name is not rotated) the engine runs with
 | File | Content |
 | --- | --- |
 | `<run_name>.log` | Exactly the engine's one JSON result object: `type` (`result`), `subtype` (for example `success` or an error subtype), `is_error`, `result` (the final text), `session_id`, `usage`, and the engine's other result fields. |
-| `/tmp/agent-box/<user>/<run_name>.stderr.log` | The engine's stderr, kept apart so the main log stays valid JSON. It is not served by `TailBoxRunLog` (no RPC reads it yet); read it on the box. |
+| `/tmp/agent-box/<user>/<run_name>.stderr.log` | The engine's stderr, kept apart so the main log stays valid JSON. Read it through `TailBoxRunLog` with `stream: BOX_RUN_LOG_STREAM_STDERR` (see below). |
 
 The object is written when the run ends; while it runs the main log is empty.
 `TailBoxRunLog` and `containarium code logs` return the log as opaque bytes, so
@@ -85,6 +85,31 @@ they return the object verbatim. The run record's capture mode is still
 `combined` ("plain text, not framed"): the name predates this option and does
 not mean stdout and stderr are merged here. For a structured run the log holds
 stdout only; stderr is in the separate file above.
+
+### Reading a structured run's stderr: `stream`
+
+When the engine fails before it writes its result object (an expired sign-in, a
+network error, a crash), the log stays empty and the reason is only on stderr.
+`TailBoxRunLog` reads that file when the request sets
+`stream: BOX_RUN_LOG_STREAM_STDERR` (REST: `?stream=BOX_RUN_LOG_STREAM_STDERR`):
+
+- The same offset, `max_bytes`, `follow_seconds` and `ended` rules as the log
+  apply, measured against the stderr file. Its bytes are returned as-is.
+- The response's `stream` names the log the window was read from (`LOG` or
+  `STDERR`).
+- A run that keeps no stderr log, which is any run started without
+  `structured_output`, is `FAILED_PRECONDITION`: a plain-text run's stderr is
+  already in its log.
+- The default (`UNSPECIFIED`, or `LOG`) reads the run's log, exactly as before.
+
+A daemon advertises this as `box_run_stderr` in `SystemInfo.capabilities`. An
+older daemon ignores the field and serves the run's log, with no `stream` in
+the response; `containarium code logs --stderr` and the MCP `code_logs` tool
+(`stream: "stderr"`) refuse such a window instead of showing it as stderr.
+
+```bash
+containarium code logs alice my-run --stderr --server <host>
+```
 
 `BoxRun.session_id` is decoded by the daemon, not by a shell script: once the
 run has exited, `ListBoxRuns` parses the log with a JSON decoder and uses ONLY
@@ -170,7 +195,11 @@ engine. It applies to both kinds of run:
 
 - **Engine run.** The daemon installs a PreToolUse and a PostToolUse hook pair
   (`agent-box permission-hook pre|post`) through `--settings`. Each shell
-  command the agent requests is decided by the pre hook.
+  command the agent requests is decided by the pre hook. The `Read`, `Grep`
+  and `Glob` tools are recorded too, as START and END events that name the
+  tool, the file or search directory, and the search pattern. They are never
+  refused by this policy: the engine's own rules still decide them, and what a
+  read returned is never recorded.
 - **Command run** (`command`). The run executes `agent-box permission-hook
   command` in place of `sh -c`. It applies the same decision to the command,
   which the daemon wrote into the run's root-owned configuration, and runs it
@@ -221,6 +250,82 @@ an `AgentCommandCloseReason` (`HARD_DENY`, `NOT_ALLOWED`, `UNRESOLVABLE`, or
 `AUDIT_UNAVAILABLE` when the start event cannot be recorded). An engine run is
 stopped by the hook (`continue: false`). A command run never starts the
 command: it prints the reason to its log and exits `120`.
+
+One refusal does not end the run: a command that is refused only because no
+level or allowlist entry covers it (`NOT_ALLOWED`), and that has an allowed
+equivalent tool (`grep` for `Grep`; `cat`, `head`, `tail` for `Read`; `find`
+for `Glob`, each only when that tool is allowed at the run's level), is denied
+for that one call with a fixed hint naming the tool, and the run continues. It
+records a `REFUSED_CONTINUED` event (class `NOT_ALLOWED`, no close reason), not
+a `BLOCKED` one; a client that does not know the value must treat it as
+informational. Only a single plain command qualifies. A run may have at most
+five such events; the sink counts them, and the next refusal is a `BLOCKED`
+that ends the run. Hard denies and an unavailable audit always end the run, and
+so do unresolvable commands unless the caller chose `REFUSE_CONTINUE`.
+
+A caller can extend that to every command nothing else decides:
+`command_policy.unlisted_action` (capability `box_run_refuse_continue`).
+`END_RUN`, the default and what an unset field means, behaves as described
+above. `REFUSE_CONTINUE` refuses every command that is only `NOT_ALLOWED` or
+`UNRESOLVABLE`, one that does not parse included, for that one call only: the
+run continues, a `REFUSED_CONTINUED` event is recorded, and the hint is fixed
+text that names the kind of refusal and never an argument of the command (the
+five commands with an equivalent tool keep their own hint). Nothing runs either
+way; the limit below bounds how often an agent can probe. Hard denies, an
+unreadable hook input and an audit failure still end the run.
+
+`command_policy.max_continued_refusals` is the per-run limit: `0` means the
+default (5), `1` to `20` are accepted, anything above `20` or below `0` is
+`INVALID_ARGUMENT`. Once a run has that many `REFUSED_CONTINUED` events the next
+refusal is a `BLOCKED` that ends it; the sink stamps that `BLOCKED` with
+`continued_refusals`, the number the run had, so a run that ended at the limit
+can be told from one a hard deny ended. An `unlisted_action` this daemon does not
+know is `INVALID_ARGUMENT`. A command run treats `REFUSE_CONTINUE` as `END_RUN`
+(there is no next call). An older daemon ignores both fields as unknown fields
+and keeps ending the run, so a caller that relies on them checks
+`SystemInfo.capabilities` for `box_run_refuse_continue` first.
+
+`ALLOW_RECORDED` (capability `box_run_unlisted_allow`) goes the other way for a
+caller who trusts the box more than its allowlist: a command that no allowlist
+entry, tool-access level or rule decides is allowed, with its `START` event
+(class `UNLISTED_ALLOWED`) stored before it runs, so a Python task or a database
+check does not need its program listed. A `START` that cannot be stored refuses
+the command and ends the run: nothing runs unrecorded. What refuses a command
+before this point still refuses it, and ends the run as under `END_RUN`: hard
+denies, `deny` entries, the effect guards and the level's own deny rules (for
+example `git push`). A line that does not parse or cannot be resolved to the
+program it runs is still refused. The action is `INVALID_ARGUMENT` at run start
+on a box whose tool access is below `build_tools`, where it would widen what a
+run can execute. There is no per-run cap on such commands: each is recorded. A
+command run applies it to its one command. A client that sees an audit class it
+does not know must record it as unknown, not read it as `LEVEL`. An older daemon
+rejects the value as unknown, so a caller checks `SystemInfo.capabilities` for
+`box_run_unlisted_allow` first.
+
+A caller can also name what must never run: `command_policy.deny` (capability
+`box_run_command_deny`). Each entry is written like an allow entry (a command
+prefix, so `curl` or `git push *`), is matched against every command of a line
+and of a nested shell, and wins over the allowlist and the tool-access level.
+A hard deny still comes first. A command a deny entry matches is
+`ORG_DENIED` and ends the run with close reason `ORG_DENY`, or, under
+`REFUSE_CONTINUE`, is refused for that one call. Unlike allow entries, an entry
+for an interpreter (`python3`, `bash -c *`) is accepted, since denying one is
+safe. An entry that does not parse is `INVALID_ARGUMENT`; a list the run's hook
+cannot read refuses every command rather than none.
+
+Every policed run also has three effect guards that no entry turns off, because
+they judge what a command would do and not which program it names. A command is
+`GUARDED` (event field `guard`, close reason `GUARD`) when it redirects output
+outside the working directory and `/tmp` (`REDIRECT_OUTSIDE_WORKDIR`, which
+continues under `REFUSE_CONTINUE`), changes privilege (`PRIVILEGE_CHANGE`:
+`sudo`, `su`, setuid or setgid `chmod`), or names a credential location such as
+an SSH key directory or a cloud credentials file (`CREDENTIAL_PATH`); the Read,
+Grep and Glob tools are held to the same credential rule. At full sudo the
+guards still decide but are advisory, like the rest of the policy. This is a
+behaviour change for existing policed runs: a command that did one of these
+things and was allowed by the level before is now refused. An older daemon
+ignores `deny` as an unknown field and has no guards, so a caller that relies on
+either checks `SystemInfo.capabilities` for `box_run_command_deny` first.
 
 Every command that runs gets a `START` event before it runs and an `END` event
 with its exit code. Every `START` gets exactly one `END`, and each `END` has an
@@ -336,6 +441,57 @@ aside). A refused value starts no run. With `--run-token-file` the value goes to
 the daemon as `workdir`, and the CLI sends it only to a daemon that lists
 `box_run_workdir` (an older daemon would drop the field over gRPC and start the
 run in the home).
+
+## Exclusive runs: `exclusive`
+
+`StartBoxRunRequest.exclusive` (capability `box_run_exclusive`) starts a run
+that is the only run on its box while it is live. The daemon checks and records
+the start under one per-box lock, so of two concurrent exclusive starts exactly
+one succeeds. Both refusals are `FAILED_PRECONDITION` with a
+`PreconditionFailure` whose type is a `BoxRunBusyReason`:
+
+- `OTHER_RUN_LIVE`: an exclusive start while any other run is live.
+- `EXCLUSIVE_RUN_LIVE`: any start while a live exclusive run holds the box.
+
+A run that has not exited counts as live, including one whose state is
+unknown. Once the exclusive run exits, the box takes starts again. The flag is
+recorded on the run, so a daemon restart still sees it.
+
+Send `exclusive` only to a daemon that lists `box_run_exclusive`: an older
+daemon would drop the field and start the run without the guarantee. This is
+daemon-side only; the CLI and MCP do not expose it yet.
+
+## Identifying your own run: `client_token`
+
+A caller that starts a run and then loses the `StartBoxRun` response (it
+crashed, a write on its side failed, or the connection dropped after the daemon
+accepted the start) cannot tell from the run name alone whether the run going
+under that name is its own or one a person started by hand. Matching on the
+name and a start-time window is not safe. `StartBoxRunRequest.client_token`
+(capability `box_run_client_token`) lets the caller label its run instead.
+
+- The token is an opaque string the caller chooses, for example a job id. The
+  daemon never interprets it. It is stored on the run record and returned as
+  `BoxRun.client_token` by `StartBoxRun`, `ListBoxRuns` and `StopBoxRun`,
+  including after a daemon restart, for as long as the record is kept (a run
+  rotated aside by a later run under the same name is no longer listed).
+- At most 128 bytes of UTF-8, with no control character (no line break, tab or
+  escape sequence). Anything else is `INVALID_ARGUMENT` before the box is
+  touched. Empty sets no token.
+- A run started without a token shows an empty one. That includes every run
+  started from the CLI (`code run`, over SSH or with `--run-token-file`) and by
+  the MCP tools, so a hand-started run never shows a caller's token.
+- The daemon does not deduplicate on it: a second start with the same token is
+  decided like any other start, so it is still refused while a run under the
+  same name is going. The caller lists the box's runs and matches on the token
+  itself.
+- It is not a secret and not proof of who started a run. Every caller that may
+  list the box's runs reads it back, and the record is kept in the box, where
+  the run's user can write it.
+
+Send `client_token` only to a daemon that lists `box_run_client_token`: an older
+daemon drops the field over gRPC and refuses the request over REST. This is
+daemon-side only; the CLI and MCP do not set it.
 
 ## Per-run token: `run_token`
 
@@ -561,20 +717,16 @@ which the typed HTTP client maps to `UNIMPLEMENTED`. From the shell:
 ## Feature detection
 
 The REST gateway rejects request fields it does not know, so a caller must not
-send `run_name`, `structured_output`, `model`, `command` or `workdir` to a
-daemon that predates them. `GetSystemInfo` (`SystemInfo.capabilities`) lists the
-optional features a daemon supports: `box_run_name`, `box_run_structured_output`,
-`box_run_model`, `box_run_command`, `box_run_command_policy`, `box_run_workdir`,
-
-send `run_name`, `structured_output`, `model` or `command` to a daemon that
-predates them. `GetSystemInfo` (`SystemInfo.capabilities`) lists the optional
-features a daemon supports: `box_run_name`, `box_run_structured_output`,
-`box_run_model`, `box_run_token`, `box_run_command`, `box_run_command_policy`,
-`box_files`, `box_files_stream` and `box_files_run_user`. An older daemon does
-not send the field at all; treat a missing name as unsupported. Names are only
-added. `GetSystemInfo` requires an admin principal. A caller that cannot read it
-can gate on the daemon version instead: the first release that contains these
-fields (see the changelog entry).
+send `run_name`, `structured_output`, `model`, `command`, `workdir`,
+`exclusive` or `client_token` to a daemon that predates them. `GetSystemInfo`
+(`SystemInfo.capabilities`) lists the optional features a daemon supports:
+`box_run_name`, `box_run_structured_output`, `box_run_model`, `box_run_token`,
+`box_run_command`, `box_run_command_policy`, `box_run_workdir`,
+`box_run_exclusive`, `box_run_client_token`, `box_files`, `box_files_stream`
+and `box_files_run_user`. An older daemon does not send the field at all; treat
+a missing name as unsupported. Names are only added. `GetSystemInfo` requires an
+admin principal. A caller that cannot read it can gate on the daemon version
+instead: the first release that contains these fields (see the changelog entry).
 
 ## Answering permission requests: the `code:answer` scope
 
