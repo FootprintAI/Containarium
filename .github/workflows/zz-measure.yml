@@ -152,3 +152,92 @@ jobs:
           run "together" env GIT_COMMIT=m2
           run "one at a time" env GIT_COMMIT=m3 BUILD_ALL_SERIAL=1
           run "together" env GIT_COMMIT=m4
+
+  release-build-one-after-another:
+    name: measure release build then Caddy (today's order)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version: '1.26.11'
+          cache-name: build-all
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+
+      - name: Build all release artifacts
+        # -o proto: pkg/pb is committed; the release job installs buf first.
+        run: make -o proto build-release VERSION=0.0.0-measure
+
+      - name: Build pre-built Caddy binary
+        run: make build-caddy
+
+      - name: Show SHA256SUMS.txt names
+        run: awk '{print $2}' bin/SHA256SUMS.txt
+
+  release-build-caddy-alongside:
+    name: measure release build with Caddy alongside (this PR)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version: '1.26.11'
+          cache-name: build-all
+
+      - name: Start the Caddy build (runs alongside the release build)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/caddy-prebuilt"
+          # The inner shell expands RUNNER_TEMP and $?, not this one.
+          # shellcheck disable=SC2016
+          nohup bash -c '
+            make build-caddy BUILD_DIR="$RUNNER_TEMP/caddy-prebuilt" >"$RUNNER_TEMP/caddy-build.log" 2>&1
+            echo $? >"$RUNNER_TEMP/caddy-build.rc"
+          ' >/dev/null 2>&1 &
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+
+      - name: Build all release artifacts
+        run: make -o proto build-release VERSION=0.0.0-measure
+
+      - name: Build pre-built Caddy binary
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 600); do
+            if [ -e "$RUNNER_TEMP/caddy-build.rc" ]; then break; fi
+            sleep 2
+          done
+          echo "::group::Caddy build output"
+          cat "$RUNNER_TEMP/caddy-build.log" || true
+          echo "::endgroup::"
+          if [ ! -e "$RUNNER_TEMP/caddy-build.rc" ]; then
+            echo "::error::the Caddy build did not finish within 20 minutes"
+            exit 1
+          fi
+          rc="$(cat "$RUNNER_TEMP/caddy-build.rc")"
+          if [ "$rc" != 0 ]; then
+            echo "::error::make build-caddy failed (exit ${rc}); see the output above"
+            exit 1
+          fi
+          test -s "$RUNNER_TEMP/caddy-prebuilt/caddy-linux-amd64"
+          cp "$RUNNER_TEMP/caddy-prebuilt/caddy-linux-amd64" bin/caddy-linux-amd64
+          (cd bin && shasum -a 256 caddy-linux-amd64 >> SHA256SUMS.txt)
+          echo "==> caddy-linux-amd64 built: $(du -h bin/caddy-linux-amd64 | cut -f1)"
+
+      - name: Show SHA256SUMS.txt names
+        run: |
+          awk '{print $2}' bin/SHA256SUMS.txt
+          (cd bin && shasum -a 256 -c SHA256SUMS.txt >/dev/null && echo "every listed file matches its checksum")
