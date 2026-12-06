@@ -114,7 +114,8 @@ out=$(in_box alice-container cat /root/renamed) && fail "a renamed link to the l
 echo "$out" | grep -qi 'operation not permitted' || fail "rename: refused for another reason: $out"
 pass "ENFORCE: a renamed link is refused"
 
-out=$(in_box alice-container /usr/bin/tac /dev/null) && fail "the listed executable ran"
+# Through a shell: incus exec itself prints nothing when the exec is refused, the shell reports the errno.
+out=$(in_box alice-container sh -c '/usr/bin/tac /dev/null') && fail "the listed executable ran"
 echo "$out" | grep -qi 'operation not permitted' || fail "exec: refused for another reason: $out"
 pass "ENFORCE: a listed executable is refused"
 
