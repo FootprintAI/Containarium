@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command loader is the userspace half of the fmod_ret prototype: it loads
 // fmodret.bpf.o, attaches both fmod_ret programs, registers one cgroup and the
 // inodes to deny, and prints each decision. Detach is automatic on exit (the
@@ -147,7 +149,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("attach %s: %v", name, err)
 		}
-		defer l.Close()
+		defer func() { _ = l.Close() }()
 	}
 	log.Printf("attached; cgroup=%s mode=%s (ready)", *cg, *mode)
 
@@ -157,7 +159,7 @@ func main() {
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	go func() { <-sig; rd.Close() }()
+	go func() { <-sig; _ = rd.Close() }()
 	var decisions int
 	for {
 		// The programs submit with BPF_RB_NO_WAKEUP, so drain on a timer.
