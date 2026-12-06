@@ -112,8 +112,9 @@ type Instances interface {
 type BoxCoverage struct {
 	Username string
 	Enabled  bool
-	// EngineNotConfigured: the daemon names no engine, so the hooks deny
-	// every tool call in any box that has them. Known without a check.
+	// EngineNotConfigured: the daemon names no engine, so in any box that
+	// has the hooks they deny every tool call once they run (coverage says
+	// whether they do). Known without a check.
 	EngineNotConfigured bool
 	Result
 }

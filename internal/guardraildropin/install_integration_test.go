@@ -17,8 +17,14 @@ import (
 )
 
 // fakeHookBinary stands in for the pinned binary: it answers the install's
-// smoke test the way the real subcommand's help does.
-const fakeHookBinary = "#!/bin/sh\necho 'Usage:'\necho '  containarium guardrail hook <event> [flags]'\n"
+// smoke test the way the real binary does with no engine configured (this
+// file's tests configure none): `--help` prints the hook subcommand's usage,
+// and the PreToolUse smoke run reads its event and answers with a deny
+// decision (#3952), which the install now requires with no engine.
+const fakeHookBinary = "#!/bin/sh\n" +
+	"case \" $* \" in *\" --help \"*) echo 'Usage:'; echo '  containarium guardrail hook <event> [flags]'; exit 0;; esac\n" +
+	"cat >/dev/null\n" +
+	"echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"fake hook: no engine\"}}'\n"
 
 // The unit tests run against a fake that models links and ownership. This
 // runs the same install and check against a real box, where the shell
