@@ -87,8 +87,7 @@ func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
 		return nil, err
 	}
 	engineUnit := opts.EngineUnit
-	switch {
-	case engineUnit == legacyEngineUnit:
+	if engineUnit == legacyEngineUnit {
 		return nil, fmt.Errorf("engine unit %q is the retired built-in engine, which the daemon removes from boxes; name your own engine's unit", engineUnit)
 	}
 	dropIn, err := Render(opts.HookTimeout, opts.EngineAddr, opts.WrapFailedCommands)
