@@ -62,6 +62,33 @@ func local_request_GuardrailEngineService_Scan_0(ctx context.Context, marshaler 
 	return msg, metadata, err
 }
 
+func request_GuardrailRedactService_Redact_0(ctx context.Context, marshaler runtime.Marshaler, client GuardrailRedactServiceClient, req *http.Request, pathParams map[string]string) (proto.Message, runtime.ServerMetadata, error) {
+	var (
+		protoReq GuardrailRedactRequest
+		metadata runtime.ServerMetadata
+	)
+	if err := marshaler.NewDecoder(req.Body).Decode(&protoReq); err != nil && !errors.Is(err, io.EOF) {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+	if req.Body != nil {
+		_, _ = io.Copy(io.Discard, req.Body)
+	}
+	msg, err := client.Redact(ctx, &protoReq, grpc.Header(&metadata.HeaderMD), grpc.Trailer(&metadata.TrailerMD))
+	return msg, metadata, err
+}
+
+func local_request_GuardrailRedactService_Redact_0(ctx context.Context, marshaler runtime.Marshaler, server GuardrailRedactServiceServer, req *http.Request, pathParams map[string]string) (proto.Message, runtime.ServerMetadata, error) {
+	var (
+		protoReq GuardrailRedactRequest
+		metadata runtime.ServerMetadata
+	)
+	if err := marshaler.NewDecoder(req.Body).Decode(&protoReq); err != nil && !errors.Is(err, io.EOF) {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+	msg, err := server.Redact(ctx, &protoReq)
+	return msg, metadata, err
+}
+
 func request_GuardrailPolicyService_GetGuardrailStatus_0(ctx context.Context, marshaler runtime.Marshaler, client GuardrailPolicyServiceClient, req *http.Request, pathParams map[string]string) (proto.Message, runtime.ServerMetadata, error) {
 	var (
 		protoReq GetGuardrailStatusRequest
@@ -155,6 +182,51 @@ func local_request_GuardrailPolicyService_SetGuardrailBaselineMode_0(ctx context
 		return nil, metadata, status.Errorf(codes.InvalidArgument, "%v", err)
 	}
 	msg, err := server.SetGuardrailBaselineMode(ctx, &protoReq)
+	return msg, metadata, err
+}
+
+func request_GuardrailHookService_RedactBoxText_0(ctx context.Context, marshaler runtime.Marshaler, client GuardrailHookServiceClient, req *http.Request, pathParams map[string]string) (proto.Message, runtime.ServerMetadata, error) {
+	var (
+		protoReq RedactBoxTextRequest
+		metadata runtime.ServerMetadata
+		err      error
+	)
+	if err := marshaler.NewDecoder(req.Body).Decode(&protoReq); err != nil && !errors.Is(err, io.EOF) {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+	val, ok := pathParams["username"]
+	if !ok {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "missing parameter %s", "username")
+	}
+	protoReq.Username, err = runtime.String(val)
+	if err != nil {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "type mismatch, parameter: %s, error: %v", "username", err)
+	}
+	if req.Body != nil {
+		_, _ = io.Copy(io.Discard, req.Body)
+	}
+	msg, err := client.RedactBoxText(ctx, &protoReq, grpc.Header(&metadata.HeaderMD), grpc.Trailer(&metadata.TrailerMD))
+	return msg, metadata, err
+}
+
+func local_request_GuardrailHookService_RedactBoxText_0(ctx context.Context, marshaler runtime.Marshaler, server GuardrailHookServiceServer, req *http.Request, pathParams map[string]string) (proto.Message, runtime.ServerMetadata, error) {
+	var (
+		protoReq RedactBoxTextRequest
+		metadata runtime.ServerMetadata
+		err      error
+	)
+	if err := marshaler.NewDecoder(req.Body).Decode(&protoReq); err != nil && !errors.Is(err, io.EOF) {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+	val, ok := pathParams["username"]
+	if !ok {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "missing parameter %s", "username")
+	}
+	protoReq.Username, err = runtime.String(val)
+	if err != nil {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "type mismatch, parameter: %s, error: %v", "username", err)
+	}
+	msg, err := server.RedactBoxText(ctx, &protoReq)
 	return msg, metadata, err
 }
 
@@ -293,6 +365,36 @@ func RegisterGuardrailEngineServiceHandlerServer(ctx context.Context, mux *runti
 	return nil
 }
 
+// RegisterGuardrailRedactServiceHandlerServer registers the http handlers for service GuardrailRedactService to "mux".
+// UnaryRPC     :call GuardrailRedactServiceServer directly.
+// StreamingRPC :currently unsupported pending https://github.com/grpc/grpc-go/issues/906.
+// Note that using this registration option will cause many gRPC library features to stop working. Consider using RegisterGuardrailRedactServiceHandlerFromEndpoint instead.
+// GRPC interceptors will not work for this type of registration. To use interceptors, you must use the "runtime.WithMiddlewares" option in the "runtime.NewServeMux" call.
+func RegisterGuardrailRedactServiceHandlerServer(ctx context.Context, mux *runtime.ServeMux, server GuardrailRedactServiceServer) error {
+	mux.Handle(http.MethodPost, pattern_GuardrailRedactService_Redact_0, func(w http.ResponseWriter, req *http.Request, pathParams map[string]string) {
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		var stream runtime.ServerTransportStream
+		ctx = grpc.NewContextWithServerTransportStream(ctx, &stream)
+		inboundMarshaler, outboundMarshaler := runtime.MarshalerForRequest(mux, req)
+		annotatedContext, err := runtime.AnnotateIncomingContext(ctx, mux, req, "/containarium.v1.GuardrailRedactService/Redact", runtime.WithHTTPPathPattern("/containarium.v1.GuardrailRedactService/Redact"))
+		if err != nil {
+			runtime.HTTPError(ctx, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		resp, md, err := local_request_GuardrailRedactService_Redact_0(annotatedContext, inboundMarshaler, server, req, pathParams)
+		md.HeaderMD, md.TrailerMD = metadata.Join(md.HeaderMD, stream.Header()), metadata.Join(md.TrailerMD, stream.Trailer())
+		annotatedContext = runtime.NewServerMetadataContext(annotatedContext, md)
+		if err != nil {
+			runtime.HTTPError(annotatedContext, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		forward_GuardrailRedactService_Redact_0(annotatedContext, mux, outboundMarshaler, w, req, resp, mux.GetForwardResponseOptions()...)
+	})
+
+	return nil
+}
+
 // RegisterGuardrailPolicyServiceHandlerServer registers the http handlers for service GuardrailPolicyService to "mux".
 // UnaryRPC     :call GuardrailPolicyServiceServer directly.
 // StreamingRPC :currently unsupported pending https://github.com/grpc/grpc-go/issues/906.
@@ -389,6 +491,26 @@ func RegisterGuardrailPolicyServiceHandlerServer(ctx context.Context, mux *runti
 // Note that using this registration option will cause many gRPC library features to stop working. Consider using RegisterGuardrailHookServiceHandlerFromEndpoint instead.
 // GRPC interceptors will not work for this type of registration. To use interceptors, you must use the "runtime.WithMiddlewares" option in the "runtime.NewServeMux" call.
 func RegisterGuardrailHookServiceHandlerServer(ctx context.Context, mux *runtime.ServeMux, server GuardrailHookServiceServer) error {
+	mux.Handle(http.MethodPost, pattern_GuardrailHookService_RedactBoxText_0, func(w http.ResponseWriter, req *http.Request, pathParams map[string]string) {
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		var stream runtime.ServerTransportStream
+		ctx = grpc.NewContextWithServerTransportStream(ctx, &stream)
+		inboundMarshaler, outboundMarshaler := runtime.MarshalerForRequest(mux, req)
+		annotatedContext, err := runtime.AnnotateIncomingContext(ctx, mux, req, "/containarium.v1.GuardrailHookService/RedactBoxText", runtime.WithHTTPPathPattern("/v1/containers/{username}/guardrail-redact"))
+		if err != nil {
+			runtime.HTTPError(ctx, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		resp, md, err := local_request_GuardrailHookService_RedactBoxText_0(annotatedContext, inboundMarshaler, server, req, pathParams)
+		md.HeaderMD, md.TrailerMD = metadata.Join(md.HeaderMD, stream.Header()), metadata.Join(md.TrailerMD, stream.Trailer())
+		annotatedContext = runtime.NewServerMetadataContext(annotatedContext, md)
+		if err != nil {
+			runtime.HTTPError(annotatedContext, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		forward_GuardrailHookService_RedactBoxText_0(annotatedContext, mux, outboundMarshaler, w, req, resp, mux.GetForwardResponseOptions()...)
+	})
 	mux.Handle(http.MethodPut, pattern_GuardrailHookService_SetGuardrailHook_0, func(w http.ResponseWriter, req *http.Request, pathParams map[string]string) {
 		ctx, cancel := context.WithCancel(req.Context())
 		defer cancel()
@@ -515,6 +637,70 @@ var (
 
 var (
 	forward_GuardrailEngineService_Scan_0 = runtime.ForwardResponseMessage
+)
+
+// RegisterGuardrailRedactServiceHandlerFromEndpoint is same as RegisterGuardrailRedactServiceHandler but
+// automatically dials to "endpoint" and closes the connection when "ctx" gets done.
+func RegisterGuardrailRedactServiceHandlerFromEndpoint(ctx context.Context, mux *runtime.ServeMux, endpoint string, opts []grpc.DialOption) (err error) {
+	conn, err := grpc.NewClient(endpoint, opts...)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			if cerr := conn.Close(); cerr != nil {
+				grpclog.Errorf("Failed to close conn to %s: %v", endpoint, cerr)
+			}
+			return
+		}
+		go func() {
+			<-ctx.Done()
+			if cerr := conn.Close(); cerr != nil {
+				grpclog.Errorf("Failed to close conn to %s: %v", endpoint, cerr)
+			}
+		}()
+	}()
+	return RegisterGuardrailRedactServiceHandler(ctx, mux, conn)
+}
+
+// RegisterGuardrailRedactServiceHandler registers the http handlers for service GuardrailRedactService to "mux".
+// The handlers forward requests to the grpc endpoint over "conn".
+func RegisterGuardrailRedactServiceHandler(ctx context.Context, mux *runtime.ServeMux, conn *grpc.ClientConn) error {
+	return RegisterGuardrailRedactServiceHandlerClient(ctx, mux, NewGuardrailRedactServiceClient(conn))
+}
+
+// RegisterGuardrailRedactServiceHandlerClient registers the http handlers for service GuardrailRedactService
+// to "mux". The handlers forward requests to the grpc endpoint over the given implementation of "GuardrailRedactServiceClient".
+// Note: the gRPC framework executes interceptors within the gRPC handler. If the passed in "GuardrailRedactServiceClient"
+// doesn't go through the normal gRPC flow (creating a gRPC client etc.) then it will be up to the passed in
+// "GuardrailRedactServiceClient" to call the correct interceptors. This client ignores the HTTP middlewares.
+func RegisterGuardrailRedactServiceHandlerClient(ctx context.Context, mux *runtime.ServeMux, client GuardrailRedactServiceClient) error {
+	mux.Handle(http.MethodPost, pattern_GuardrailRedactService_Redact_0, func(w http.ResponseWriter, req *http.Request, pathParams map[string]string) {
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		inboundMarshaler, outboundMarshaler := runtime.MarshalerForRequest(mux, req)
+		annotatedContext, err := runtime.AnnotateContext(ctx, mux, req, "/containarium.v1.GuardrailRedactService/Redact", runtime.WithHTTPPathPattern("/containarium.v1.GuardrailRedactService/Redact"))
+		if err != nil {
+			runtime.HTTPError(ctx, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		resp, md, err := request_GuardrailRedactService_Redact_0(annotatedContext, inboundMarshaler, client, req, pathParams)
+		annotatedContext = runtime.NewServerMetadataContext(annotatedContext, md)
+		if err != nil {
+			runtime.HTTPError(annotatedContext, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		forward_GuardrailRedactService_Redact_0(annotatedContext, mux, outboundMarshaler, w, req, resp, mux.GetForwardResponseOptions()...)
+	})
+	return nil
+}
+
+var (
+	pattern_GuardrailRedactService_Redact_0 = runtime.MustPattern(runtime.NewPattern(1, []int{2, 0, 2, 1}, []string{"containarium.v1.GuardrailRedactService", "Redact"}, ""))
+)
+
+var (
+	forward_GuardrailRedactService_Redact_0 = runtime.ForwardResponseMessage
 )
 
 // RegisterGuardrailPolicyServiceHandlerFromEndpoint is same as RegisterGuardrailPolicyServiceHandler but
@@ -674,6 +860,23 @@ func RegisterGuardrailHookServiceHandler(ctx context.Context, mux *runtime.Serve
 // doesn't go through the normal gRPC flow (creating a gRPC client etc.) then it will be up to the passed in
 // "GuardrailHookServiceClient" to call the correct interceptors. This client ignores the HTTP middlewares.
 func RegisterGuardrailHookServiceHandlerClient(ctx context.Context, mux *runtime.ServeMux, client GuardrailHookServiceClient) error {
+	mux.Handle(http.MethodPost, pattern_GuardrailHookService_RedactBoxText_0, func(w http.ResponseWriter, req *http.Request, pathParams map[string]string) {
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		inboundMarshaler, outboundMarshaler := runtime.MarshalerForRequest(mux, req)
+		annotatedContext, err := runtime.AnnotateContext(ctx, mux, req, "/containarium.v1.GuardrailHookService/RedactBoxText", runtime.WithHTTPPathPattern("/v1/containers/{username}/guardrail-redact"))
+		if err != nil {
+			runtime.HTTPError(ctx, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		resp, md, err := request_GuardrailHookService_RedactBoxText_0(annotatedContext, inboundMarshaler, client, req, pathParams)
+		annotatedContext = runtime.NewServerMetadataContext(annotatedContext, md)
+		if err != nil {
+			runtime.HTTPError(annotatedContext, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		forward_GuardrailHookService_RedactBoxText_0(annotatedContext, mux, outboundMarshaler, w, req, resp, mux.GetForwardResponseOptions()...)
+	})
 	mux.Handle(http.MethodPut, pattern_GuardrailHookService_SetGuardrailHook_0, func(w http.ResponseWriter, req *http.Request, pathParams map[string]string) {
 		ctx, cancel := context.WithCancel(req.Context())
 		defer cancel()
@@ -729,12 +932,14 @@ func RegisterGuardrailHookServiceHandlerClient(ctx context.Context, mux *runtime
 }
 
 var (
+	pattern_GuardrailHookService_RedactBoxText_0             = runtime.MustPattern(runtime.NewPattern(1, []int{2, 0, 2, 1, 1, 0, 4, 1, 5, 2, 2, 3}, []string{"v1", "containers", "username", "guardrail-redact"}, ""))
 	pattern_GuardrailHookService_SetGuardrailHook_0          = runtime.MustPattern(runtime.NewPattern(1, []int{2, 0, 2, 1, 1, 0, 4, 1, 5, 2, 2, 3}, []string{"v1", "containers", "username", "guardrail-hook"}, ""))
 	pattern_GuardrailHookService_GetGuardrailHookCoverage_0  = runtime.MustPattern(runtime.NewPattern(1, []int{2, 0, 2, 1, 1, 0, 4, 1, 5, 2, 2, 3}, []string{"v1", "containers", "username", "guardrail-hook"}, ""))
 	pattern_GuardrailHookService_ListGuardrailHookCoverage_0 = runtime.MustPattern(runtime.NewPattern(1, []int{2, 0, 2, 1, 2, 2}, []string{"v1", "guardrail", "hook-coverage"}, ""))
 )
 
 var (
+	forward_GuardrailHookService_RedactBoxText_0             = runtime.ForwardResponseMessage
 	forward_GuardrailHookService_SetGuardrailHook_0          = runtime.ForwardResponseMessage
 	forward_GuardrailHookService_GetGuardrailHookCoverage_0  = runtime.ForwardResponseMessage
 	forward_GuardrailHookService_ListGuardrailHookCoverage_0 = runtime.ForwardResponseMessage

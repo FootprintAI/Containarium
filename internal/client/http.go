@@ -2833,6 +2833,21 @@ func (c *HTTPClient) ListGuardrailHookCoverage() ([]*pb.GuardrailHookBoxCoverage
 	return out.GetBoxes(), nil
 }
 
+// RedactBoxText redacts text with one box's guardrail engine via HTTP
+// (#3969). A refusal is a response, not an error; an error means no text.
+func (c *HTTPClient) RedactBoxText(req *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error) {
+	// The box is in the path; the body is the rest of the request.
+	body, err := protojson.Marshal(&pb.RedactBoxTextRequest{Text: req.GetText(), RedactKinds: req.GetRedactKinds(), BlockKinds: req.GetBlockKinds()})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	out := &pb.RedactBoxTextResponse{}
+	if err := c.guardrailPolicyCall(http.MethodPost, "/v1/containers/"+url.PathEscape(req.GetUsername())+"/guardrail-redact", body, out, "redact text"); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SetGuardrailPolicy replaces the server-side guardrail policy via HTTP
 // (admin only).
 func (c *HTTPClient) SetGuardrailPolicy(req *pb.SetGuardrailPolicyRequest) (*pb.SetGuardrailPolicyResponse, error) {
