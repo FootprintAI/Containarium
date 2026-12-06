@@ -237,6 +237,7 @@ security scan-opt-in allow
 security scan-opt-in list
 security scan-opt-in refuse
 security sentry status
+security zap status
 security-findings
 security-remediate
 security-scan
