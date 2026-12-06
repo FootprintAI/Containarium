@@ -18,9 +18,9 @@ option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;
 // signs a GuardrailAttestation that a consumer (a training sandbox, a CI
 // job) verifies before it touches the data. The engine is always a separate
 // process behind this RPC (#3952): with none configured every caller reports
-// "guardrails not configured" or fails closed. The one in-tree rule list
-// left is the gateway's no-policy baseline (internal/guardrail/baseline.go),
-// whose removal is tracked in #3955.
+// "guardrails not configured" or fails closed. The gateway's no-policy
+// baseline (internal/guardrail/baseline.go) is a fixed policy over that
+// engine, not a rule list (#3955).
 
 // GuardrailKind is the family a finding belongs to. Enum, not a string: a
 // policy is keyed by it and a consumer decides by it.
@@ -54,8 +54,9 @@ enum CodeModelTrafficScanning {
   // The tenant's own key: traffic does not cross the gateway.
   CODE_MODEL_TRAFFIC_SCANNING_UNSCANNED_TENANT_KEY = 3;
   // Gateway credential and no admin policy was ever set: responses get the
-  // built-in baseline scan (#2736). Whether it only logs or also blocks is
-  // set by the baseline mode (#2738; see `guardrail status`).
+  // baseline scan (#2736), through the configured engine (#3955); with no
+  // engine configured nothing is scanned. Whether it only logs or also blocks
+  // is set by the baseline mode (#2738; see `guardrail status`).
   CODE_MODEL_TRAFFIC_SCANNING_BASELINE = 4;
 }
 
@@ -304,8 +305,10 @@ enum GuardrailEffectivePolicy {
   // A policy is configured but has no inbound BLOCK rule (it is empty or
   // has outbound rules only): model responses are not scanned.
   GUARDRAIL_EFFECTIVE_POLICY_NONE = 1;
-  // No policy was ever set: responses are scanned against the built-in
-  // baseline rules (private keys, cloud keys), log-only (#2736).
+  // No policy was ever set: responses are scanned through the configured
+  // engine under the fixed baseline policy (SECRET findings), in the stored
+  // baseline mode (#2736, #3955). With no engine configured nothing is
+  // scanned; see baseline_engine_configured.
   GUARDRAIL_EFFECTIVE_POLICY_BASELINE = 2;
   // The admin policy has at least one inbound BLOCK rule: it decides what
   // is scanned and blocked, and the baseline is off.
@@ -321,9 +324,10 @@ message GetGuardrailStatusResponse {
   // The inbound kinds the admin policy blocks, in rule order. Set only
   // when response_policy is ADMIN.
   repeated GuardrailKind inbound_block_kinds = 3;
-  // Stable ids of the baseline rules in force, e.g.
-  // "baseline.pem_private_key". Set only when response_policy is BASELINE.
-  repeated string baseline_rule_ids = 4;
+  // Deprecated (#3955): the baseline carries no rules of its own, so this is
+  // always empty. Kept, not removed, so existing clients keep decoding the
+  // response; use baseline_engine_configured instead.
+  repeated string baseline_rule_ids = 4 [deprecated = true];
   // The stored baseline mode (#2738), always reported. It applies only while
   // response_policy is BASELINE; under NONE or ADMIN it is kept but unused.
   GuardrailBaselineSetting baseline = 5;
@@ -335,6 +339,10 @@ message GetGuardrailStatusResponse {
   string engine_id = 6;
   string engine_version = 7;
   google.protobuf.Timestamp engine_seen_at = 8;
+  // Whether an engine is configured for the baseline to scan through (#3955).
+  // Meaningful only when response_policy is BASELINE: false means no admin
+  // policy and no engine, so model responses are not scanned.
+  bool baseline_engine_configured = 9;
 }
 
 // GuardrailBaselineMode is what the baseline does with a detection (#2738,
@@ -345,8 +353,10 @@ enum GuardrailBaselineMode {
   // Default. The response streams to the client unchanged and is scanned at
   // its end; a detection is logged and audited, never blocked.
   GUARDRAIL_BASELINE_MODE_LOG = 1;
-  // The response is held, scanned with the baseline rules and blocked on a
-  // match, with the admin policy's hold-and-block semantics (a stream is held
+  // The response is held, scanned by the configured engine under the fixed
+  // baseline policy and blocked on a SECRET finding (with no engine
+  // configured every response is blocked, as under an admin BLOCK rule), with
+  // the admin policy's hold-and-block semantics (a stream is held
   // to its end; over the hold limit, or a compressed body, is blocked).
   GUARDRAIL_BASELINE_MODE_BLOCK = 2;
 }
@@ -382,7 +392,7 @@ service GuardrailPolicyService {
     };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Get the effective response guardrail policy";
-      description: "Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; built-in rules, log-only) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.";
+      description: "Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; the configured engine scans for secrets under the stored baseline mode, or nothing is scanned when no engine is configured) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.";
       tags: "Guardrail";
     };
   }

@@ -42,11 +42,14 @@ var guardrailBaselineSetCmd = &cobra.Command{
 	Use:   "set",
 	Short: "Switch the baseline response scan between log and block (admin only)",
 	Long: `Switch what the baseline does with a match. The baseline scans model
-responses only while no admin guardrail policy has been set.
+responses only while no admin guardrail policy has been set, and only through
+the configured engine: Containarium carries no detection rules of its own, and
+with no engine configured the baseline scans nothing ('log') or blocks every
+response ('block').
 
   log    default: the response streams to the client unchanged and is
-         scanned at its end; a match is audited and logged
-  block  the response is held to its end, scanned, and blocked on a match
+         scanned at its end; a finding is audited and logged
+  block  the response is held to its end, scanned, and blocked on a finding
          (HTTP 502, audited); a 2xx response over the hold limit, with a
          content encoding, or neither JSON nor an event stream is blocked
          too, for every tenant, as under an admin BLOCK rule

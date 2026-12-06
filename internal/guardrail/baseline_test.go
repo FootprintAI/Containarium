@@ -2,128 +2,60 @@ package guardrail
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// Every key below is synthetic: built from fixed filler, never a real key.
-var (
-	fakePEMHeader  = "-----BEGIN " + "RSA PRIVATE KEY-----"
-	fakeAWSKeyID   = "AKIA" + "FAKEFAKEFAKEFAKE"
-	fakeGoogleKey  = "AIza" + strings.Repeat("F", 35)
-	fakeAzureKey   = "AccountKey=" + strings.Repeat("A", 86) + "=="
-	fakeOpenSSHKey = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
-)
+func finding(k pb.GuardrailKind) *pb.GuardrailFinding { return &pb.GuardrailFinding{Kind: k} }
 
-func TestScanBaseline_Rules(t *testing.T) {
-	cases := []struct {
-		name string
-		text string
-		want []BaselineDetection
-	}{
-		{"clean text", "nothing to see; -----BEGIN PUBLIC KEY----- is not secret", nil},
-		{"pem rsa header", "here:\n" + fakePEMHeader + "\nMIIFAKE",
-			[]BaselineDetection{{RuleID: BaselineRulePEMPrivateKey, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Matches: 1}}},
-		{"pem openssh header", fakeOpenSSHKey,
-			[]BaselineDetection{{RuleID: BaselineRulePEMPrivateKey, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Matches: 1}}},
-		{"bare pem header", "-----BEGIN " + "PRIVATE KEY-----",
-			[]BaselineDetection{{RuleID: BaselineRulePEMPrivateKey, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Matches: 1}}},
-		{"aws access key id twice", "id " + fakeAWSKeyID + " and " + fakeAWSKeyID,
-			[]BaselineDetection{{RuleID: BaselineRuleAWSAccessKeyID, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Matches: 2}}},
-		{"google api key", "key=" + fakeGoogleKey,
-			[]BaselineDetection{{RuleID: BaselineRuleGoogleAPIKey, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Matches: 1}}},
-		{"azure storage key", "DefaultEndpointsProtocol=https;" + fakeAzureKey,
-			[]BaselineDetection{{RuleID: BaselineRuleAzureStorageKey, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Matches: 1}}},
-		{"two rules, table order", fakeAWSKeyID + " " + fakePEMHeader,
-			[]BaselineDetection{
-				{RuleID: BaselineRulePEMPrivateKey, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Matches: 1},
-				{RuleID: BaselineRuleAWSAccessKeyID, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Matches: 1},
-			}},
-		// Out of the baseline on purpose (Q4: PEM headers and cloud-key shapes only).
-		{"pii is not baseline", "mail a@example.com, card 4111 1111 1111 1111", nil},
-		{"short AKIA is not a key id", "AKIA123", nil},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := ScanBaseline([]*pb.GuardrailTextUnit{{UnitId: "u", Text: tc.text}})
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("ScanBaseline = %+v, want %+v", got, tc.want)
-			}
-		})
-	}
-}
-
-// Matches are summed per rule across units, so one response gives one
-// detection per rule however its text was split.
-func TestScanBaseline_SumsAcrossUnits(t *testing.T) {
-	got := ScanBaseline([]*pb.GuardrailTextUnit{
-		{UnitId: "text/0", Text: fakeAWSKeyID},
-		{UnitId: "tool/0/0", Text: `{"k":"` + fakeAWSKeyID + `"}`},
-	})
-	want := []BaselineDetection{{RuleID: BaselineRuleAWSAccessKeyID, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Matches: 2}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("ScanBaseline = %+v, want %+v", got, want)
-	}
-}
-
-// The baseline is its own table: stable ids, unique, and the set is exactly
-// the accepted one. Widening it is a reviewed change to this test.
-func TestBaselineRules_StableIDs(t *testing.T) {
-	var ids []BaselineRuleID
-	for _, r := range BaselineRules() {
-		ids = append(ids, r.ID)
-		if r.Kind != pb.GuardrailKind_GUARDRAIL_KIND_SECRET {
-			t.Errorf("rule %s kind = %v, want SECRET", r.ID, r.Kind)
+func TestBaselineDetections_CountsPerKindInKindOrder(t *testing.T) {
+	secret, pii := pb.GuardrailKind_GUARDRAIL_KIND_SECRET, pb.GuardrailKind_GUARDRAIL_KIND_PII
+	got := BaselineDetections(&pb.GuardrailScanResponse{Findings: []*pb.GuardrailFinding{finding(secret), finding(pii), finding(secret)}})
+	want := []BaselineDetection{{Kind: min(secret, pii), Matches: 0}, {Kind: max(secret, pii), Matches: 0}}
+	for i := range want {
+		if want[i].Kind == secret {
+			want[i].Matches = 2
+		} else {
+			want[i].Matches = 1
 		}
 	}
-	want := []BaselineRuleID{"baseline.pem_private_key", "baseline.aws_access_key_id", "baseline.google_api_key", "baseline.azure_storage_account_key"}
-	if !reflect.DeepEqual(ids, want) {
-		t.Errorf("baseline rule ids = %v, want %v", ids, want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("BaselineDetections = %+v, want %+v", got, want)
+	}
+	if got := BaselineDetections(&pb.GuardrailScanResponse{}); got != nil {
+		t.Errorf("no findings = %+v, want nil", got)
+	}
+	if got := BaselineDetections(nil); got != nil {
+		t.Errorf("nil response = %+v, want nil", got)
 	}
 }
 
-// A detection carries counts and ids only; no field can hold matched text.
+// The baseline policy blocks exactly on the baseline kinds, and DecideInbound
+// turns an engine SECRET finding into a block under it while a finding of a
+// kind outside it is counted but does not block.
+func TestBaselinePolicy_BlocksOnSecretOnly(t *testing.T) {
+	p := BaselinePolicy()
+	if len(p.GetRules()) != len(BaselineKinds) {
+		t.Fatalf("rules = %d, want %d", len(p.GetRules()), len(BaselineKinds))
+	}
+	secret := &pb.GuardrailScanResponse{Findings: []*pb.GuardrailFinding{finding(pb.GuardrailKind_GUARDRAIL_KIND_SECRET)}}
+	if d := DecideInbound(secret, nil, p); !d.Blocked || d.Reason != InboundReasonFinding {
+		t.Errorf("secret finding: %+v, want blocked by finding", d)
+	}
+	pii := &pb.GuardrailScanResponse{Findings: []*pb.GuardrailFinding{finding(pb.GuardrailKind_GUARDRAIL_KIND_PII)}}
+	if d := DecideInbound(pii, nil, p); d.Blocked {
+		t.Errorf("pii finding blocked under the baseline policy: %+v", d)
+	}
+}
+
+// A detection carries a kind and a count; no field can hold matched text.
 func TestBaselineDetection_NoTextBearingField(t *testing.T) {
 	typ := reflect.TypeOf(BaselineDetection{})
 	for i := 0; i < typ.NumField(); i++ {
 		f := typ.Field(i)
-		if f.Type == reflect.TypeOf("") || f.Type.Kind() == reflect.Slice {
-			t.Errorf("BaselineDetection.%s is a plain string; only typed ids and counts are allowed", f.Name)
+		if f.Type.Kind() == reflect.String || f.Type.Kind() == reflect.Slice {
+			t.Errorf("BaselineDetection.%s is %s; only typed kinds and counts are allowed", f.Name, f.Type)
 		}
-	}
-}
-
-// The literal prefilter only skips text that cannot match: ScanBaseline must
-// find exactly what the bare patterns find, on hits, near-misses and text
-// with the literal but no match.
-func TestScanBaseline_PrefilterKeepsMatches(t *testing.T) {
-	corpus := []string{
-		fakePEMHeader, fakeOpenSSHKey, "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----", "PRIVATE KEY but no header",
-		fakeAWSKeyID, "ASIA" + "FAKEFAKEFAKEFAKE", "xAKIAFAKEFAKEFAKEFAKE", "AKIA too short", "AKIA" + "FAKEFAKEFAKEFAKEX",
-		fakeGoogleKey, "AIza short", "_" + fakeGoogleKey,
-		fakeAzureKey, "AccountKey=short==",
-		"no literal at all", strings.Repeat("filler ", 100) + fakeAWSKeyID + " " + fakePEMHeader,
-	}
-	for _, text := range corpus {
-		got := map[BaselineRuleID]int{}
-		for _, d := range ScanBaseline([]*pb.GuardrailTextUnit{{UnitId: "u", Text: text}}) {
-			got[d.RuleID] = d.Matches
-		}
-		for _, r := range BaselineRules() {
-			if want := len(r.pattern.FindAllStringIndex(text, -1)); got[r.ID] != want {
-				t.Errorf("%q: rule %s matches = %d, bare pattern finds %d", text, r.ID, got[r.ID], want)
-			}
-		}
-	}
-}
-
-func TestBaselineAction_String(t *testing.T) {
-	if s := BaselineActionLog.String(); s != "log" {
-		t.Errorf("BaselineActionLog = %q, want log", s)
-	}
-	if s := BaselineAction(0).String(); s != "unknown" {
-		t.Errorf("zero action = %q, want unknown", s)
 	}
 }

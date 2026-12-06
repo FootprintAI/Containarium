@@ -25,9 +25,15 @@ func TestGetGuardrailStatus_ReportsEachEffectivePolicy(t *testing.T) {
 		return resp
 	}
 
+	// #3955: with no gateway engine wired the baseline scans nothing, and the
+	// status says so; wiring one flips it.
 	if got := get(gpUserCtx()); got.GetResponsePolicy() != pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE ||
-		!slices.Contains(got.GetBaselineRuleIds(), "baseline.pem_private_key") || got.GetPolicyRevision() != 0 {
-		t.Fatalf("fresh daemon status = %v, want BASELINE with the baseline rule ids and revision 0", got)
+		got.GetBaselineEngineConfigured() || got.GetPolicyRevision() != 0 {
+		t.Fatalf("fresh daemon status = %v, want BASELINE, no engine, revision 0", got)
+	}
+	s.SetBaselineEngine(func() bool { return true })
+	if got := get(gpUserCtx()); !got.GetBaselineEngineConfigured() {
+		t.Fatalf("status with an engine wired = %v, want baseline_engine_configured", got)
 	}
 
 	inbound := &pb.SetGuardrailPolicyRequest{Policy: &pb.GuardrailPolicy{Rules: []*pb.GuardrailRule{
@@ -37,7 +43,7 @@ func TestGetGuardrailStatus_ReportsEachEffectivePolicy(t *testing.T) {
 		t.Fatalf("Set inbound policy: %v", err)
 	}
 	if got := get(gpUserCtx()); got.GetResponsePolicy() != pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_ADMIN ||
-		got.GetPolicyRevision() != 1 || len(got.GetBaselineRuleIds()) != 0 ||
+		got.GetPolicyRevision() != 1 ||
 		!slices.Equal(got.GetInboundBlockKinds(), []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_UNSAFE_CODE}) {
 		t.Fatalf("status after inbound BLOCK policy = %v, want ADMIN revision 1 blocking UNSAFE_CODE", got)
 	}
@@ -47,7 +53,7 @@ func TestGetGuardrailStatus_ReportsEachEffectivePolicy(t *testing.T) {
 		t.Fatalf("Set outbound-only policy: %v", err)
 	}
 	if got := get(gpAdminCtx()); got.GetResponsePolicy() != pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_NONE ||
-		got.GetPolicyRevision() != 2 || len(got.GetInboundBlockKinds()) != 0 || len(got.GetBaselineRuleIds()) != 0 {
+		got.GetPolicyRevision() != 2 || len(got.GetInboundBlockKinds()) != 0 {
 		t.Fatalf("status after outbound-only policy = %v, want NONE revision 2", got)
 	}
 }

@@ -1,67 +1,33 @@
 package guardrail
 
 import (
-	"regexp"
-	"strings"
+	"slices"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// Baseline response policy (#2736, slice A of #2575). When no admin policy
-// exists the model gateway scans responses against this table instead of
-// scanning nothing. It is deliberately its own table, not the engine's SECRET
-// rules: a pluggable engine must not widen or narrow what a default install
-// checks. The accepted scope is PEM private-key headers and common cloud-key
-// shapes only; widening it is a reviewed change to TestBaselineRules_StableIDs.
+// Baseline response policy (#2736, slice A of #2575; reworked by #3955).
+//
+// When no admin policy exists the model gateway still scans responses, but it
+// no longer carries rules of its own: the scan goes through the configured
+// inbound engine under a fixed policy that treats a SECRET finding as the
+// thing to flag (log) or hold (block, per the stored baseline mode, #2738).
+// What counts as a secret is the engine's call. With no engine configured the
+// baseline does not scan, and `guardrail status` says so.
 
-// BaselineRuleID is the stable id of one baseline rule, as audit records and
-// counters name it.
-type BaselineRuleID string
+// BaselineKinds is the kind set the baseline asks the engine for.
+var BaselineKinds = []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_SECRET}
 
-const (
-	BaselineRulePEMPrivateKey   BaselineRuleID = "baseline.pem_private_key"
-	BaselineRuleAWSAccessKeyID  BaselineRuleID = "baseline.aws_access_key_id"
-	BaselineRuleGoogleAPIKey    BaselineRuleID = "baseline.google_api_key"
-	BaselineRuleAzureStorageKey BaselineRuleID = "baseline.azure_storage_account_key"
-)
-
-// BaselineRule is one entry of the baseline table. literals is a prefilter:
-// every match contains at least one of them, so a unit with none is skipped
-// without running the pattern (a leading \b defeats the regexp package's own
-// literal-prefix scan, which made a clean 8 MiB response cost ~0.3 s).
-type BaselineRule struct {
-	ID       BaselineRuleID
-	Kind     pb.GuardrailKind
-	pattern  *regexp.Regexp
-	literals []string
-}
-
-var baselineRules = []BaselineRule{
-	// RSA, EC, DSA, OPENSSH, ENCRYPTED, PGP ("... PRIVATE KEY BLOCK") or bare.
-	{BaselineRulePEMPrivateKey, pb.GuardrailKind_GUARDRAIL_KIND_SECRET,
-		regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`), []string{"PRIVATE KEY"}},
-	// Long-term (AKIA) and temporary (ASIA) access key ids.
-	{BaselineRuleAWSAccessKeyID, pb.GuardrailKind_GUARDRAIL_KIND_SECRET,
-		regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), []string{"AKIA", "ASIA"}},
-	{BaselineRuleGoogleAPIKey, pb.GuardrailKind_GUARDRAIL_KIND_SECRET,
-		regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}`), []string{"AIza"}},
-	// Storage account key as it appears in a connection string.
-	{BaselineRuleAzureStorageKey, pb.GuardrailKind_GUARDRAIL_KIND_SECRET,
-		regexp.MustCompile(`AccountKey=[A-Za-z0-9+/]{86}==`), []string{"AccountKey="}},
-}
-
-func (r BaselineRule) mayMatch(text string) bool {
-	for _, l := range r.literals {
-		if strings.Contains(text, l) {
-			return true
-		}
+// BaselinePolicy is the fixed policy a baseline scan is decided under: block
+// on a SECRET finding, which the stored baseline mode turns into either a
+// block or a log line. It is a policy, not a detector: it names a kind and an
+// action and contains no pattern.
+func BaselinePolicy() *pb.GuardrailPolicy {
+	rules := make([]*pb.GuardrailRule, 0, len(BaselineKinds))
+	for _, k := range BaselineKinds {
+		rules = append(rules, &pb.GuardrailRule{Kind: k, Action: pb.GuardrailAction_GUARDRAIL_ACTION_BLOCK})
 	}
-	return false
-}
-
-// BaselineRules returns the baseline table in evaluation order.
-func BaselineRules() []BaselineRule {
-	return append([]BaselineRule(nil), baselineRules...)
+	return &pb.GuardrailPolicy{Rules: rules}
 }
 
 // BaselineAction is what the baseline did with a detection, as logs and audit
@@ -87,30 +53,32 @@ func (a BaselineAction) String() string {
 	return "unknown"
 }
 
-// BaselineDetection is one rule that matched in one response: ids and a
-// count only. No field can hold the matched text
+// BaselineDetection is one kind of finding the engine reported in one
+// response: a kind and a count only. No field can hold the matched text
 // (TestBaselineDetection_NoTextBearingField enforces this by reflection).
 type BaselineDetection struct {
-	RuleID  BaselineRuleID
 	Kind    pb.GuardrailKind
 	Matches int
 }
 
-// ScanBaseline runs the baseline table over the units and returns one
-// detection per rule that matched, in table order, with matches summed over
-// all units. Nil when nothing matched.
-func ScanBaseline(units []*pb.GuardrailTextUnit) []BaselineDetection {
-	var out []BaselineDetection
-	for _, r := range baselineRules {
-		n := 0
-		for _, u := range units {
-			if r.mayMatch(u.GetText()) {
-				n += len(r.pattern.FindAllStringIndex(u.GetText(), -1))
-			}
-		}
-		if n > 0 {
-			out = append(out, BaselineDetection{RuleID: r.ID, Kind: r.Kind, Matches: n})
-		}
+// BaselineDetections counts the engine's findings per kind, in kind order.
+// Nil when the engine found nothing.
+func BaselineDetections(resp *pb.GuardrailScanResponse) []BaselineDetection {
+	counts := map[pb.GuardrailKind]int{}
+	for _, f := range resp.GetFindings() {
+		counts[f.GetKind()]++
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	kinds := make([]pb.GuardrailKind, 0, len(counts))
+	for k := range counts {
+		kinds = append(kinds, k)
+	}
+	slices.Sort(kinds)
+	out := make([]BaselineDetection, 0, len(kinds))
+	for _, k := range kinds {
+		out = append(out, BaselineDetection{Kind: k, Matches: counts[k]})
 	}
 	return out
 }

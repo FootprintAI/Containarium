@@ -32,9 +32,10 @@ var guardrailStatusCmd = &cobra.Command{
 	Long: `Print the effective response guardrail policy on the daemon. Any
 authenticated caller may read it.
 
-  baseline  no admin policy was ever set: responses are scanned with the
-            built-in rules (private keys, cloud keys), log-only or blocking
-            as 'Baseline mode' shows (see 'guardrail baseline set')
+  baseline  no admin policy was ever set: responses are scanned for secrets
+            by the configured engine, log-only or blocking as 'Baseline
+            mode' shows (see 'guardrail baseline set'). With no engine
+            configured nothing is scanned, and the output says so
   admin     the admin policy has an inbound BLOCK rule: it decides what is
             scanned and blocked, and the baseline is off
   none      an admin policy is set but has no inbound BLOCK rule: responses

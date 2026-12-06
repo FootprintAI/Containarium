@@ -349,27 +349,36 @@ a policy with no inbound BLOCK rule stays `UNSCANNED_NO_POLICY` (#2851).
 
 ### Scanned by default: the baseline, and how to read the effective policy (#2575)
 
-**What is scanned by default.** A daemon on which no admin has ever set a
-guardrail policy scans model responses against a small built-in baseline
-(#2736, `internal/guardrail/baseline.go`). It is separate from the engine's
-rules, so a pluggable engine cannot change what a default install checks:
+**What is scanned by default.** Containarium carries no detection rules of
+its own (#3952). A daemon on which no admin has ever set a guardrail policy
+scans model responses through the **configured inbound engine** under one
+fixed policy, `guardrail.BaselinePolicy`: a `SECRET` finding is the thing to
+flag (log mode) or hold (block mode). That policy names a kind and an action
+and contains no pattern; what counts as a secret is the engine's call, and
+each record names the engine that said so (#3951). It is code-defined, not
+stored, and an admin policy replaces it entirely.
 
-| Rule id | Matches |
-| --- | --- |
-| `baseline.pem_private_key` | a PEM private-key header (`-----BEGIN ... PRIVATE KEY-----`) |
-| `baseline.aws_access_key_id` | an AWS access key id (`AKIA` / `ASIA` + 16) |
-| `baseline.google_api_key` | a Google API key (`AIza` + 35) |
-| `baseline.azure_storage_account_key` | `AccountKey=<88 chars>` in an Azure storage connection string |
+**With no engine configured, nothing is scanned, and it says so.** There is
+no fallback to a built-in detector (#3951): `containarium guardrail status`
+reports "Model responses are NOT scanned: there is no admin policy and no
+engine is configured" (`baseline_engine_configured` is false in the
+response), the gateway counts every response under `baseline_unscanned` on
+`/__gateway/status`, and no detection is ever written. This is a change from
+#2575, where the baseline was on by default with its own patterns.
 
-**In which mode.** The baseline is **log-only**. The response goes to the
+**In which mode.** The default is **log-only**. The response goes to the
 client byte for byte as it arrives, streamed or not, and nothing is held
 back. A copy of up to the hold limit is scanned once the last byte has been
-written. Each rule that matched writes one `model_gateway.inbound_detection`
-audit entry with the rule id, kind, action `log` and match count, plus an
-`INBOUND-BASELINE` log line. The matched text is never recorded. A response
-over the limit, or one with a content encoding, is counted as
-`baseline_unscanned` on `/__gateway/status` and is never blocked. That is the
-default, **LOG** mode.
+written, in the background, so an engine round trip never delays the client
+(at most 8 such scans run at once; beyond that a response is counted as
+unscanned). Each kind of finding the engine reports writes one
+`model_gateway.inbound_detection` audit entry with the engine's id and
+version, the kind, action `log` and finding count, plus an `INBOUND-BASELINE`
+log line. The matched text is never recorded. A response over the limit, one
+with a content encoding, one the engine could not scan (an error, a coverage
+gap, a unit that is not valid UTF-8) or one that arrived with no engine is
+counted as `baseline_unscanned` and is never blocked. That is the default,
+**LOG** mode.
 
 **Block mode (#2738).** An admin can switch the baseline to **BLOCK** with
 `containarium guardrail baseline set --mode block`
@@ -411,16 +420,20 @@ switch and the next read fails, the gateway keeps the stale LOG it last read
 until the store can be read again.
 
 In BLOCK mode the baseline uses the admin policy's hold-and-block path
-("Enforcement in the gateway" above) with the baseline rules in place of the
-engine:
+("Enforcement in the gateway" above), scanning through the engine under the
+baseline policy:
 
 - A response, streamed or not, is held to its end, scanned, then replayed
   unchanged or blocked with the typed 502. A held stream adds the hold latency
   in the table below to every response on a default install, which is why LOG
   is the default.
-- A match writes one `model_gateway.inbound_detection` entry per rule with
+- A finding writes one `model_gateway.inbound_detection` entry per kind with
   action `block`, plus one `model_gateway.inbound_block` entry (reason
-  `finding`, kind `SECRET`, engine id `baseline`).
+  `finding`, kind `SECRET`, the engine's own id and version).
+- With **no engine configured**, BLOCK fails closed: every response is
+  refused with reason `engine_error`, exactly as an admin BLOCK rule does.
+  BLOCK is an explicit admin choice, so it never quietly becomes "scan
+  nothing"; switch to LOG, or configure an engine.
 - The fail-closed rows of the scope table apply: a 2xx response that is over
   the hold limit, compressed, or neither JSON nor an event stream is blocked
   rather than counted as `baseline_unscanned`. This applies to every tenant
@@ -449,7 +462,7 @@ same policy store the model gateway reads:
 
 | `guardrail status` | `GuardrailEffectivePolicy` | Store state | What happens to responses |
 | --- | --- | --- | --- |
-| `baseline` | `BASELINE` | no policy was ever set | scanned with the baseline rules, log-only or blocking per the baseline mode; `baseline_rule_ids` lists them |
+| `baseline` | `BASELINE` | no policy was ever set | scanned through the configured engine under the baseline policy, log-only or blocking per the baseline mode; with no engine (`baseline_engine_configured` false) **not scanned** |
 | `admin` | `ADMIN` | a policy with at least one inbound BLOCK rule | scanned for, and blocked on, the kinds in `inbound_block_kinds` |
 | `none` | `NONE` | a policy with no inbound BLOCK rule | not scanned |
 

@@ -65,6 +65,9 @@ type GuardrailPolicyServer struct {
 	// engineSeen reports the engine that last answered a model-response scan
 	// (#3951); nil until the model gateway is wired.
 	engineSeen func() modelgateway.EngineSeen
+	// baselineEngine reports whether the gateway has an engine for the
+	// baseline to scan through (#3955); nil reads as false.
+	baselineEngine func() bool
 }
 
 func NewGuardrailPolicyServer(store guardrailpolicy.Store) *GuardrailPolicyServer {
@@ -201,6 +204,10 @@ func (s *GuardrailPolicyServer) SetOnChange(fn func()) { s.onChange = fn }
 // wiring only.
 func (s *GuardrailPolicyServer) SetEngineSeen(fn func() modelgateway.EngineSeen) { s.engineSeen = fn }
 
+// SetBaselineEngine wires the gateway's answer to "is an engine configured",
+// so GetGuardrailStatus reports a baseline that scans nothing as such (#3955).
+func (s *GuardrailPolicyServer) SetBaselineEngine(fn func() bool) { s.baselineEngine = fn }
+
 // SetAuditStore wires the audit store once the Postgres pool exists. The nil
 // check keeps a nil *audit.Store from becoming a non-nil interface.
 func (s *GuardrailPolicyServer) SetAuditStore(store *audit.Store) {
@@ -253,6 +260,7 @@ func (s *GuardrailPolicyServer) GetGuardrailStatus(ctx context.Context, _ *pb.Ge
 		log.Printf("[guardrail-policy] status baseline mode read: %v", err)
 		return nil, status.Error(codes.Internal, "read guardrail baseline mode failed")
 	}
+	resp.BaselineEngineConfigured = s.baselineEngine != nil && s.baselineEngine()
 	if s.engineSeen != nil {
 		if e := s.engineSeen(); e.ID != "" {
 			resp.EngineId, resp.EngineVersion, resp.EngineSeenAt = e.ID, e.Version, timestamppb.New(e.At)

@@ -9,7 +9,6 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/footprintai/containarium/internal/guardrail"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -19,14 +18,6 @@ func statusPolicy(revision int64, rules ...*pb.GuardrailRule) *pb.ServerGuardrai
 
 func rule(k pb.GuardrailKind, a pb.GuardrailAction) *pb.GuardrailRule {
 	return &pb.GuardrailRule{Kind: k, Action: a}
-}
-
-func allBaselineRuleIDs() []string {
-	var ids []string
-	for _, r := range guardrail.BaselineRules() {
-		ids = append(ids, string(r.ID))
-	}
-	return ids
 }
 
 // TestEffectiveStatus: each store state maps to the effective response
@@ -49,13 +40,12 @@ func TestEffectiveStatus(t *testing.T) {
 		want      pb.GuardrailEffectivePolicy
 		revision  int64
 		kinds     []pb.GuardrailKind
-		baseline  []string
 		wantError bool
 	}{
 		{name: "never set", err: ErrNotConfigured,
-			want: pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE, baseline: allBaselineRuleIDs()},
+			want: pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE},
 		{name: "wrapped not configured", err: errors.Join(errors.New("ctx"), ErrNotConfigured),
-			want: pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE, baseline: allBaselineRuleIDs()},
+			want: pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE},
 		{name: "inbound block", policy: statusPolicy(3, rule(pii, redact), rule(code, block)),
 			want: pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_ADMIN, revision: 3, kinds: []pb.GuardrailKind{code}},
 		{name: "both inbound kinds in rule order", policy: statusPolicy(4, rule(inject, block), rule(code, block)),
@@ -90,9 +80,6 @@ func TestEffectiveStatus(t *testing.T) {
 			if !slices.Equal(got.GetInboundBlockKinds(), tc.kinds) {
 				t.Errorf("inbound_block_kinds = %v, want %v", got.GetInboundBlockKinds(), tc.kinds)
 			}
-			if !slices.Equal(got.GetBaselineRuleIds(), tc.baseline) {
-				t.Errorf("baseline_rule_ids = %v, want %v", got.GetBaselineRuleIds(), tc.baseline)
-			}
 		})
 	}
 }
@@ -105,10 +92,15 @@ func TestDescribeStatus(t *testing.T) {
 		resp *pb.GetGuardrailStatusResponse
 		want []string
 	}{
-		{"baseline", &pb.GetGuardrailStatusResponse{
-			ResponsePolicy:  pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE,
-			BaselineRuleIds: allBaselineRuleIDs(),
-		}, append([]string{"Response policy: baseline", "log-only", "no admin policy"}, allBaselineRuleIDs()...)},
+		{"baseline with an engine", &pb.GetGuardrailStatusResponse{
+			ResponsePolicy:           pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE,
+			BaselineEngineConfigured: true,
+		}, []string{"Response policy: baseline", "configured engine", "log-only", "no admin policy"}},
+		// #3955: no engine, no scan, and the status says so rather than
+		// describing a scan that does not happen.
+		{"baseline without an engine", &pb.GetGuardrailStatusResponse{
+			ResponsePolicy: pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE,
+		}, []string{"Response policy: baseline", "NOT scanned", "no engine is"}},
 		{"admin", &pb.GetGuardrailStatusResponse{
 			ResponsePolicy:    pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_ADMIN,
 			PolicyRevision:    7,
@@ -121,15 +113,15 @@ func TestDescribeStatus(t *testing.T) {
 		{"unspecified", &pb.GetGuardrailStatusResponse{}, []string{"Response policy: unknown"}},
 		// #2738: the stored baseline mode shows, and BLOCK changes the meaning.
 		{"baseline log, mode set", &pb.GetGuardrailStatusResponse{
-			ResponsePolicy:  pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE,
-			BaselineRuleIds: allBaselineRuleIDs(),
-			Baseline:        &pb.GuardrailBaselineSetting{Mode: pb.GuardrailBaselineMode_GUARDRAIL_BASELINE_MODE_LOG, Revision: 2, UpdatedBy: "admin-a"},
+			ResponsePolicy:           pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE,
+			BaselineEngineConfigured: true,
+			Baseline:                 &pb.GuardrailBaselineSetting{Mode: pb.GuardrailBaselineMode_GUARDRAIL_BASELINE_MODE_LOG, Revision: 2, UpdatedBy: "admin-a"},
 		}, []string{"Response policy: baseline", "Baseline mode: log (revision 2, set by admin-a)", "log-only"}},
 		{"baseline block", &pb.GetGuardrailStatusResponse{
-			ResponsePolicy:  pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE,
-			BaselineRuleIds: allBaselineRuleIDs(),
-			Baseline:        &pb.GuardrailBaselineSetting{Mode: pb.GuardrailBaselineMode_GUARDRAIL_BASELINE_MODE_BLOCK, Revision: 1, UpdatedBy: "admin-a"},
-		}, append([]string{"Response policy: baseline", "Baseline mode: block (revision 1, set by admin-a)", "held", "blocked"}, allBaselineRuleIDs()...)},
+			ResponsePolicy:           pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE,
+			BaselineEngineConfigured: true,
+			Baseline:                 &pb.GuardrailBaselineSetting{Mode: pb.GuardrailBaselineMode_GUARDRAIL_BASELINE_MODE_BLOCK, Revision: 1, UpdatedBy: "admin-a"},
+		}, []string{"Response policy: baseline", "Baseline mode: block (revision 1, set by admin-a)", "held", "blocked"}},
 		// #3951: the engine that last answered, and the plain case of none yet.
 		{"admin, engine named", &pb.GetGuardrailStatusResponse{
 			ResponsePolicy:    pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_ADMIN,
