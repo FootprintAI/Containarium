@@ -56,8 +56,11 @@ type ThreatDetectionServer struct {
 	policies *threatdetect.ProcessPolicyStore
 	// filePolicies backs the file-policy RPCs (#4005, design #4002).
 	filePolicies *threatdetect.FilePolicyStore
-	miningCfg    *threatdetect.MiningThresholdsConfig
-	responder    *ProcessResponder
+	// filePolicyEvents is the kernel decision stream behind
+	// StreamFilePolicyEvents (#4014); nil until wired.
+	filePolicyEvents filePolicyEventSource
+	miningCfg        *threatdetect.MiningThresholdsConfig
+	responder        *ProcessResponder
 
 	// minerSigRule backs the miner-signature RPCs (#2638); like badDestRule
 	// it exists whether or not the sentry is armed. See

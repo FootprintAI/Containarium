@@ -1,24 +1,90 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
+	"sync"
+	"time"
+
+	"github.com/cilium/ebpf/ringbuf"
 
 	"github.com/footprintai/containarium/internal/netbpf"
 )
+
+// decisionRing is the reader on the kernel's decision ring.
+type decisionRing interface {
+	ReadInto(rec *ringbuf.Record) error
+	SetDeadline(t time.Time)
+	AvailableBytes() int
+	Close() error
+}
 
 // fileBackend is the loaded fmod_ret object (*netbpf.FilePolicy).
 type fileBackend interface {
 	Apply(cgroup uint64, level uint32, st netbpf.FilePolicyState) error
 	Remove(cgroup uint64) error
 	Close() error
+	NewDecisionReader() (decisionRing, error)
+	Stats() (netbpf.FileStats, error)
+}
+
+// filePolicyBackend adapts *netbpf.FilePolicy, whose NewDecisionReader returns
+// the concrete *ringbuf.Reader.
+type filePolicyBackend struct{ *netbpf.FilePolicy }
+
+func (b filePolicyBackend) NewDecisionReader() (decisionRing, error) {
+	return b.FilePolicy.NewDecisionReader()
+}
+
+// filePolicyDecisionSource is a kernel that can stream its decisions (#4014).
+type filePolicyDecisionSource interface {
+	StartDecisions(ctx context.Context, sink func(netbpf.FileDecision), onStop func(error)) error
+	Stats() (netbpf.FileStats, error)
 }
 
 // boundFileKernel is the FilePolicyKernel over the real object (#4013).
-type boundFileKernel struct{ be fileBackend }
+type boundFileKernel struct {
+	be fileBackend
+	wg sync.WaitGroup
+}
 
 func newBoundFileKernel(be fileBackend) *boundFileKernel { return &boundFileKernel{be: be} }
+
+// StartDecisions starts the ring consumer (#4014): each kernel decision goes to
+// sink until ctx ends. If the consumer dies while ctx is still live, onStop
+// receives the reason, because a daemon that stopped hearing the kernel is a
+// blind spot, not a quiet one. The reader is closed after the consumer returns.
+func (k *boundFileKernel) StartDecisions(ctx context.Context, sink func(netbpf.FileDecision), onStop func(error)) error {
+	rd, err := k.be.NewDecisionReader()
+	if err != nil {
+		return fmt.Errorf("open the decision ring: %w", err)
+	}
+	k.wg.Add(1)
+	go func() {
+		defer k.wg.Done()
+		defer func() { _ = rd.Close() }()
+		var last error
+		netbpf.ConsumeFileDecisionsEvery(ctx, rd, 0, sink, func(err error) {
+			log.Printf("[file-policy] decision ring: %v", err)
+			last = err
+		})
+		if ctx.Err() == nil {
+			if last == nil {
+				last = errors.New("decision consumer exited")
+			}
+			onStop(fmt.Errorf("decision consumer exited: %w", last))
+		}
+	}()
+	return nil
+}
+
+// WaitDecisions blocks until the consumer has returned.
+func (k *boundFileKernel) WaitDecisions() { k.wg.Wait() }
+
+// Stats reads the kernel counters.
+func (k *boundFileKernel) Stats() (netbpf.FileStats, error) { return k.be.Stats() }
 
 func (k *boundFileKernel) Available() (bool, string) { return true, "" }
 
@@ -54,5 +120,5 @@ func LoadFilePolicyKernel(obj []byte) FilePolicyKernel {
 		return NewUnboundFilePolicyKernel(reason)
 	}
 	log.Printf("file policy: fmod_ret programs attached (refusal also needs the box policy ENFORCE and %s=1)", EnvFilePolicyEnforce)
-	return newBoundFileKernel(fp)
+	return newBoundFileKernel(filePolicyBackend{fp})
 }
