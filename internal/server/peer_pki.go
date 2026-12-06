@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -225,6 +226,15 @@ func bootstrapTransport(sentinelBaseURL string, trusted []*x509.Certificate) (*h
 	}}, nil
 }
 
+// sentinelNoPeerCAMessage is the text the sentinel's peer-cert endpoint
+// answers 503 with when it has no peer CA (internal/sentinel/ca_handler.go).
+const sentinelNoPeerCAMessage = "peer CA not configured"
+
+// ErrSentinelNoPeerCA reports that the sentinel has no peer CA, so it issues
+// no peer certificate. It is a supported configuration (#3971): peer calls
+// stay on plain HTTP, and the caller logs that once instead of a bootstrap error.
+var ErrSentinelNoPeerCA = errors.New("sentinel has no peer CA")
+
 // FetchPeerPKI asks the sentinel to mint a leaf cert for `peerID`
 // and returns a populated peerPKI ready for use. Authenticates the
 // request with the sentinel HMAC secret. `sentinelBaseURL` is the
@@ -238,6 +248,8 @@ func bootstrapTransport(sentinelBaseURL string, trusted []*x509.Certificate) (*h
 //
 // Over plain http:// the request is still HMAC-signed, but the transport is
 // unauthenticated and the leaf private key travels in clear; use https://.
+//
+// A sentinel with no peer CA yields ErrSentinelNoPeerCA.
 func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecret, trustedCAPEM []byte) (*peerPKI, error) {
 	if len(hmacSecret) < auth.SentinelMinSecretLen {
 		return nil, fmt.Errorf("sentinel HMAC secret is missing or too short — Phase 0.5 bootstrap requires CONTAINARIUM_SENTINEL_AUTH_SECRET")
@@ -280,6 +292,9 @@ func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecre
 	respBody, err := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read peer-cert response: %w", err)
+	}
+	if resp.StatusCode == http.StatusServiceUnavailable && strings.Contains(string(respBody), sentinelNoPeerCAMessage) {
+		return nil, ErrSentinelNoPeerCA
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("peer-cert request failed: status=%d body=%s", resp.StatusCode, truncate(string(respBody), 200))
