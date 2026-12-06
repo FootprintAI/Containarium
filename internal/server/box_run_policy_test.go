@@ -277,7 +277,8 @@ func TestBoxRunPolicyFor_PytestGrammarIsNarrow(t *testing.T) {
 	}
 	for _, p := range []boxRunPolicy{none, build, full} {
 		for _, r := range p.Allowed {
-			if strings.Contains(r, "python") && !strings.HasPrefix(r, "Bash(python3 -m pytest") {
+			// agent-python is the separate, narrow dependency helper (#3788 slice 2).
+			if strings.Contains(r, "python") && !strings.HasPrefix(r, "Bash(python3 -m pytest") && !strings.HasPrefix(r, "Bash(agent-python ") {
 				t.Errorf("rule %q opens python3 beyond `-m pytest`", r)
 			}
 		}
@@ -300,7 +301,6 @@ func TestBoxRunPolicy_PytestDecidedByTheHook(t *testing.T) {
 		"pytest", "pytest -q", "pytest -k x tests/", "pytest tests/test_a.py::test_b",
 		"python3 -m pytest", "python3 -m pytest -q", "python3 -m pytest -k 'a and b' tests/",
 		"python3 -m pytest -q && pytest tests/", "cd sub && python3 -m pytest -q", "pytest -q | ls",
-		"pytest -q > out.txt",
 	}
 	refused := []string{
 		"python3", "python3 -c 'print(1)'", "python3 script.py", "python3 -m pip install x",
@@ -313,6 +313,8 @@ func TestBoxRunPolicy_PytestDecidedByTheHook(t *testing.T) {
 		"pytest -q || python3 -m pip install x",
 		"pytest -q | python3",
 		"pytest -q; rm -rf x",
+		// A redirect target is refused at every level (#3868).
+		"pytest -q > out.txt",
 		"pytest $(python3 -c 'print(1)')",
 	}
 	for _, cmd := range allowed {
