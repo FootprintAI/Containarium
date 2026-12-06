@@ -28,7 +28,7 @@ outside the cgroup, the decision stream, and detach on loader exit.
 On Ubuntu 22.04 (6.8) and 24.04 (7.0) runners:
 
 - Both hooks attach and the verifier accepts the program.
-- `test.sh` passes 16/16: hardlink, rename, exec, an inline and an async
+- `test.sh` passes 16/16 (23 with the per-box, allow-list and per-operation checks of #4004): hardlink, rename, exec, an inline and an async
   (io-wq) io_uring open are all refused; unlisted targets and processes outside
   the cgroup are untouched; the hook detaches on loader exit.
 - Overhead per open+close (shared VMs, `bench.sh`): unwatched caller roughly

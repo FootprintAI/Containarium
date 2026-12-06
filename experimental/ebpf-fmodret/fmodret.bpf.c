@@ -16,14 +16,22 @@
 //    stats counts decisions, events emitted, events suppressed and ring-full drops.
 //
 // Safe by construction: nothing matches unless userspace registers BOTH a
-// cgroup in watched_cgroups AND an inode in deny_inodes. Matching is by
-// (device, inode), not by name, so a hardlink or a rename of a denied file is
-// still denied. Per-cgroup mode: LOG records the decision and allows; DENY
-// returns -EPERM.
+// cgroup in watched_cgroups AND an inode listed FOR THAT CGROUP in deny_inodes.
+// Matching is by (cgroup, device, inode), not by name, so a hardlink or a rename
+// of a denied file is still denied, and a file listed for one box is untouched
+// in every other box. Per-cgroup mode: LOG records the decision and allows;
+// DENY returns -EPERM.
+//
+// Exceptions (#4004): allow_exes lists, per (cgroup, listed file), the
+// executables that may touch it anyway, keyed by the CALLER's executable inode
+// (current->mm->exe_file), never by comm, which a tenant can set. One decision
+// function (decide) serves both hooks, so a BPF-LSM entry point can reuse it
+// (#4008).
 //
 // Build: clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -c fmodret.bpf.c -o fmodret.bpf.o
 // (no vmlinux.h: the four kernel structs below are CO-RE-relocated by name.)
 
+#include <stdbool.h>
 #include <linux/bpf.h>
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
@@ -34,6 +42,9 @@
 #define MODE_DENY    2
 #define HOOK_OPEN    1
 #define HOOK_EXEC    2
+/* deny_inodes value: which operations are refused on the listed file. */
+#define OP_OPEN      1
+#define OP_EXEC      2
 #define CGROUP_LEVELS 12
 #define EVENT_WINDOW_NS 100000000ULL /* one event per (cgroup, inode, hook) per 100 ms */
 #define RING_BYTES      (1 << 18)
@@ -42,11 +53,25 @@ struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
 struct inode { struct super_block *i_sb; unsigned long i_ino; } __attribute__((preserve_access_index));
 struct file { struct inode *f_inode; } __attribute__((preserve_access_index));
 struct linux_binprm { struct file *file; } __attribute__((preserve_access_index));
+struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
+struct task_struct { struct mm_struct *mm; } __attribute__((preserve_access_index));
 
+// A listed file, in one cgroup. Every field is naturally aligned, so the key has
+// no padding holes and userspace and the kernel hash the same bytes.
 struct inode_key {
+	__u64 cgroup_id;
 	__u32 dev; // kernel dev_t encoding: major<<20 | minor
 	__u32 pad;
 	__u64 ino;
+};
+
+// An executable allowed to touch a listed file in one cgroup.
+struct allow_key {
+	__u64 cgroup_id;
+	__u32 dev;      // of the listed file
+	__u32 exe_dev;  // of the caller's executable
+	__u64 ino;      // of the listed file
+	__u64 exe_ino;  // of the caller's executable
 };
 
 struct decision {
@@ -61,6 +86,7 @@ struct decision {
 
 struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 1024); __type(key, __u64); __type(value, __u32); } watched_cgroups SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 4096); __type(key, struct inode_key); __type(value, __u32); } deny_inodes SEC(".maps");
+struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 4096); __type(key, struct allow_key); __type(value, __u32); } allow_exes SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_RINGBUF); __uint(max_entries, RING_BYTES); } decisions SEC(".maps");
 
 // Bit L is set when some watched cgroup sits at depth L (root = 0). Written by
@@ -75,7 +101,7 @@ struct event_key {
 };
 struct { __uint(type, BPF_MAP_TYPE_LRU_HASH); __uint(max_entries, 4096); __type(key, struct event_key); __type(value, __u64); } last_event SEC(".maps");
 
-enum { ST_DECISIONS, ST_EMITTED, ST_SUPPRESSED, ST_RING_FULL, ST_MAX };
+enum { ST_DECISIONS, ST_EMITTED, ST_SUPPRESSED, ST_RING_FULL, ST_ALLOWED, ST_MAX };
 struct { __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY); __uint(max_entries, ST_MAX); __type(key, __u32); __type(value, __u64); } stats SEC(".maps");
 
 static __always_inline void bump(__u32 idx)
@@ -148,6 +174,25 @@ static __always_inline void record(struct inode_key *k, __u64 cg, __u32 hook, __
 	bump(ST_EMITTED);
 }
 
+// True when the caller's executable is on the allow list for this listed file
+// in this cgroup. A caller with no mm (a kernel thread) has no executable and
+// is therefore never allowed: for a deny list that is the conservative answer.
+static __always_inline bool exe_allowed(const struct inode_key *k)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct file *exe = BPF_CORE_READ(task, mm, exe_file);
+	if (!exe)
+		return false;
+	struct allow_key ak = {};
+	ak.cgroup_id = k->cgroup_id;
+	ak.dev = k->dev;
+	ak.ino = k->ino;
+	ak.exe_dev = BPF_CORE_READ(exe, f_inode, i_sb, s_dev);
+	ak.exe_ino = BPF_CORE_READ(exe, f_inode, i_ino);
+	return bpf_map_lookup_elem(&allow_exes, &ak) != NULL;
+}
+
+// The one decision function both hooks call.
 static __always_inline int decide(struct file *f, __u32 hook)
 {
 	__u64 cg = 0;
@@ -156,10 +201,21 @@ static __always_inline int decide(struct file *f, __u32 hook)
 		return 0; // not a watched box: untouched
 
 	struct inode_key k = {};
+	k.cgroup_id = cg;
 	k.dev = BPF_CORE_READ(f, f_inode, i_sb, s_dev);
 	k.ino = BPF_CORE_READ(f, f_inode, i_ino);
-	if (!bpf_map_lookup_elem(&deny_inodes, &k))
+	__u32 *ops = bpf_map_lookup_elem(&deny_inodes, &k);
+	if (!ops)
+		return 0; // not listed in this box
+	// The listing names the operations it governs: a file listed for EXEC only
+	// stays readable, and only the matching hook refuses it. (A file listed for
+	// OPEN cannot be executed either: exec opens it through the open hook.)
+	if (!(*ops & (hook == HOOK_EXEC ? OP_EXEC : OP_OPEN)))
 		return 0;
+	if (exe_allowed(&k)) {
+		bump(ST_ALLOWED);
+		return 0;
+	}
 
 	bump(ST_DECISIONS);
 	record(&k, cg, hook, mode);
