@@ -52,6 +52,25 @@ jobs:
           go-version: '1.27.4'
           cache-name: build-all
 
+      # The Caddy build takes ~80s and depends on nothing in this repository's
+      # tree: xcaddy compiles upstream Caddy and its plugins in a directory of
+      # its own. It used to run after the release build, with the runner
+      # otherwise idle. It is started here instead and runs alongside the
+      # steps below; "Build pre-built Caddy binary" further down waits for
+      # it, fails if it failed, and puts the binary and its checksum line
+      # where they always went. The build command is the same Makefile
+      # target, pointed at a scratch directory.
+      - name: Start the Caddy build (runs alongside the release build)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/caddy-prebuilt"
+          # The inner shell expands RUNNER_TEMP and $?, not this one.
+          # shellcheck disable=SC2016
+          nohup bash -c '
+            make build-caddy BUILD_DIR="$RUNNER_TEMP/caddy-prebuilt" >"$RUNNER_TEMP/caddy-build.log" 2>&1
+            echo $? >"$RUNNER_TEMP/caddy-build.rc"
+          ' >/dev/null 2>&1 &
+
       - name: Install buf
         # `make build-release` transitively runs `make proto`, which
         # needs the buf CLI. Ubuntu runners don't have it preinstalled.
@@ -256,9 +275,36 @@ jobs:
         # One Caddy binary with caddy-l4 + every DNS-01 provider baked in, so
         # setupCaddy (internal/server/core_services.go) can download+verify
         # it instead of running xcaddy on every host at provisioning time.
-        # Appends to the SHA256SUMS.txt build-release just wrote (>> in the
-        # Makefile target, not >) rather than a separate checksum file.
-        run: make build-caddy
+        # Appends to the SHA256SUMS.txt build-release just wrote (>>, not >)
+        # rather than a separate checksum file.
+        #
+        # The binary was built by `make build-caddy` in "Start the Caddy
+        # build" above, into a scratch directory. This step waits for that
+        # build, fails if it failed, and then does what the target's last
+        # lines do for bin/: the binary, and its line appended to
+        # SHA256SUMS.txt at the same position as before.
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 600); do
+            if [ -e "$RUNNER_TEMP/caddy-build.rc" ]; then break; fi
+            sleep 2
+          done
+          echo "::group::Caddy build output"
+          cat "$RUNNER_TEMP/caddy-build.log" || true
+          echo "::endgroup::"
+          if [ ! -e "$RUNNER_TEMP/caddy-build.rc" ]; then
+            echo "::error::the Caddy build did not finish within 20 minutes"
+            exit 1
+          fi
+          rc="$(cat "$RUNNER_TEMP/caddy-build.rc")"
+          if [ "$rc" != 0 ]; then
+            echo "::error::make build-caddy failed (exit ${rc}); see the output above"
+            exit 1
+          fi
+          test -s "$RUNNER_TEMP/caddy-prebuilt/caddy-linux-amd64"
+          cp "$RUNNER_TEMP/caddy-prebuilt/caddy-linux-amd64" bin/caddy-linux-amd64
+          (cd bin && shasum -a 256 caddy-linux-amd64 >> SHA256SUMS.txt)
+          echo "==> caddy-linux-amd64 built: $(du -h bin/caddy-linux-amd64 | cut -f1)"
 
       - name: Scan Caddy release asset (#3579)
         # The asset is not an image, so no image scan covers it. Same Trivy
