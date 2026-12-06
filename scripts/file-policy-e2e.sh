@@ -59,6 +59,9 @@ set_policy() { # <mode> <entry>...
   "${CLI[@]}" "${args[@]}"
 }
 
+# ---- daemon with the enforce switch ---------------------------------------
+daemon_start on
+
 # ---- boxes --------------------------------------------------------------
 for t in alice bob; do
   "${CLI[@]}" create "$t" --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE"
@@ -67,8 +70,6 @@ for b in alice-container bob-container; do
   in_box "$b" sh -c 'echo hunter2 > /root/secret'
 done
 
-# ---- daemon with the enforce switch ---------------------------------------
-daemon_start on
 "${CLI[@]}" security sentry status | tee /tmp/sentry-status.txt
 grep -q '^file-policy: ok' /tmp/sentry-status.txt \
   || fail "the file policy is not running on this kernel: $(grep '^file-policy' /tmp/sentry-status.txt || echo 'no file-policy line')"
