@@ -116,6 +116,26 @@ func TestGuardrailHookServerMapsTheTypedResult(t *testing.T) {
 	}
 }
 
+// The daemon's "no engine" flag reaches the response, on the enable path
+// (which the CLI warning reads) and on the list path, true and false.
+func TestGuardrailHookServerMapsEngineNotConfigured(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		row := guardraildropin.BoxCoverage{Username: "alice", Enabled: true, EngineNotConfigured: want}
+		if got := toProtoGuardrailHookBox(row).GetEngineNotConfigured(); got != want {
+			t.Errorf("toProtoGuardrailHookBox: engine_not_configured = %v, want %v", got, want)
+		}
+		srv := NewGuardrailHookServer()
+		srv.SetManager(&fakeGuardrailHookManager{rows: []guardraildropin.BoxCoverage{row}})
+		resp, err := srv.ListGuardrailHookCoverage(adminCtx(), &pb.ListGuardrailHookCoverageRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.GetBoxes()) != 1 || resp.GetBoxes()[0].GetEngineNotConfigured() != want {
+			t.Errorf("list: %v, want engine_not_configured %v", resp.GetBoxes(), want)
+		}
+	}
+}
+
 // An internal error's text stays in the daemon's log.
 func TestGuardrailHookServerDoesNotReturnInternalErrorText(t *testing.T) {
 	srv := NewGuardrailHookServer()

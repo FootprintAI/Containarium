@@ -2,6 +2,7 @@ package guardraildropin
 
 import (
 	"bytes"
+	"errors"
 	"log"
 	"os"
 	"strings"
@@ -343,8 +344,9 @@ func newNoEngineChecker(t *testing.T) (*checker, *fakeBox) {
 
 // With no engine the client is still checked first: its fields are filled
 // in every case, a client below the minimum is reported as such, and
-// tampering still wins. Only then is the box reported not configured, with
-// a detail that says what is known about the client.
+// tampering still wins. The firing check then runs as it does with an
+// engine. Only then is the box reported not configured, with a detail that
+// says what is known about the client and its hooks.
 func TestNoEngineCoverageKeepsTheClientState(t *testing.T) {
 	t.Run("old client", func(t *testing.T) {
 		c, box := newNoEngineChecker(t)
@@ -365,10 +367,28 @@ func TestNoEngineCoverageKeepsTheClientState(t *testing.T) {
 			t.Fatalf("got %+v", r)
 		}
 	})
-	t.Run("current client", func(t *testing.T) {
-		c, _ := newNoEngineChecker(t)
+	t.Run("current client, no session long enough to judge", func(t *testing.T) {
+		c, box := newNoEngineChecker(t)
+		box.ps = "41 30 claude\n"
 		r := c.check(testBox, testUser, mustCurrent(t, c))
-		if r.Coverage != notConfigured || !r.ClientInstalled || r.ClientVersion != "2.1.326" || !strings.Contains(r.Detail, "deny every tool call") {
+		if r.Coverage != notConfigured || !r.ClientInstalled || r.ClientVersion != "2.1.326" || !strings.Contains(r.Detail, "no client session has run long enough") {
+			t.Fatalf("got %+v", r)
+		}
+	})
+	t.Run("current client, long-running with no hook stamp", func(t *testing.T) {
+		c, box := newNoEngineChecker(t)
+		box.ps = "41 9960 claude\n"
+		r := c.check(testBox, testUser, mustCurrent(t, c))
+		if r.Coverage != notFiring || !r.ClientInstalled || r.ClientVersion != "2.1.326" {
+			t.Fatalf("got %+v", r)
+		}
+	})
+	t.Run("current client, long-running with a hook stamp", func(t *testing.T) {
+		c, box := newNoEngineChecker(t)
+		box.ps = "41 900 claude\n"
+		box.stamps["41"] = epoch(-10 * time.Minute)
+		r := c.check(testBox, testUser, mustCurrent(t, c))
+		if r.Coverage != notConfigured || !r.ClientInstalled || !strings.Contains(r.Detail, "seen firing") {
 			t.Fatalf("got %+v", r)
 		}
 	})
@@ -439,5 +459,86 @@ func TestRetireStateIsForgotten(t *testing.T) {
 	m.tick()
 	if retrying() {
 		t.Fatal("retry state kept for a deleted box")
+	}
+}
+
+// One failed check (it did not look for the unit) keeps the removal
+// backoff: no early retry, no second log line.
+func TestRetireBackoffSurvivesAFailedCheck(t *testing.T) {
+	box, inst := legacyBox(t)
+	box.removeLegacyFails = true
+	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := testNow
+	m.checker.clock = func() time.Time { return now }
+	m.tick()
+	m.mu.Lock()
+	next := m.retiring[testBox].next
+	m.mu.Unlock()
+	box.execErr = errors.New("box unreachable") // the check fails: UNKNOWN
+	m.tick()
+	if got, _ := m.Coverage(testUser); got.Coverage != unknownC {
+		t.Fatalf("setup: got %+v", got)
+	}
+	m.mu.Lock()
+	st := m.retiring[testBox]
+	m.mu.Unlock()
+	if st == nil || !st.next.Equal(next) {
+		t.Fatalf("retry state after a failed check: %+v", st)
+	}
+}
+
+// In the repair branch an install that fails after the check stores its own
+// result; a successful removal of the retired unit right after must not
+// replace it with the pre-install result.
+func TestInstallFailureSurvivesARetiredUnitRemoval(t *testing.T) {
+	box := newFakeBox()
+	inst := &fakeInstances{boxes: map[string]*incus.ContainerInfo{testBox: {Name: testBox, State: "Running", GuardrailHook: incus.GuardrailHookOn}}}
+	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	m.tick()
+	if !box.has(DropInPath) {
+		t.Fatal("setup: not installed")
+	}
+	// The retired unit is back, the drop-in is gone (repair), and the
+	// reinstall fails.
+	box.files[legacyEngineUnitPath] = []byte("[Service]\n")
+	delete(box.files, DropInPath)
+	box.smokeBroken = true
+	m.tick()
+	got, _ := m.Coverage(testUser)
+	if box.has(legacyEngineUnitPath) {
+		t.Fatalf("setup: the retired unit was not removed: %+v", got)
+	}
+	if got.Coverage != notInstalledC || !strings.Contains(got.Detail, "could not install") || strings.Contains(got.Detail, "retired") {
+		t.Fatalf("the install failure was overwritten: %+v", got)
+	}
+}
+
+// A check interval over the backoff cap is not shortened: the wait stays
+// at the interval.
+func TestRetireBackoffNeverDropsBelowTheInterval(t *testing.T) {
+	box, inst := legacyBox(t)
+	box.removeLegacyFails = true
+	m, err := newManager(inst, box, Options{CheckInterval: 3 * time.Hour}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := testNow
+	m.checker.clock = func() time.Time { return now }
+	for i := 0; i < 4; i++ {
+		m.tick()
+		now = now.Add(3 * time.Hour)
+	}
+	m.mu.Lock()
+	delay := m.retiring[testBox].delay
+	m.mu.Unlock()
+	if delay != 3*time.Hour {
+		t.Fatalf("delay %v, want 3h", delay)
 	}
 }

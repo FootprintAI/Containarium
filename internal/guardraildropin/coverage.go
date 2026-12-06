@@ -62,14 +62,19 @@ type Result struct {
 	// The manager removes it on its own (Manager.retireUnit), without a
 	// reinstall.
 	retiredUnit bool
+	// retiredUnitGone: the check looked for the retired unit and found
+	// none. Unset when it did not look (a failed or stale check), so one
+	// failed check does not reset the removal backoff.
+	retiredUnitGone bool
 }
 
-// The details of a box with no engine configured: with a client found and
-// at the minimum version, without a client, and when the box was not
-// looked at (stopped, or not checked yet).
+// The details of a box with no engine configured: with a current client
+// whose hooks are seen firing, or not judged yet; without a client; and
+// when the box was not looked at (stopped, or not checked yet).
 const (
-	notConfiguredDetail          = "guardrails not configured: the daemon names no detection engine, so the hooks in this box deny every tool call"
-	notConfiguredNoClientDetail  = "guardrails not configured: the daemon names no detection engine; no client is installed for the box user, and the hooks will deny every tool call once one runs"
+	notConfiguredFiringDetail    = "guardrails not configured: the daemon names no detection engine; the hooks are seen firing in this box, and with no engine each of them denies the tool call or refuses the prompt"
+	notConfiguredNotJudgedDetail = "guardrails not configured: the daemon names no detection engine; with no engine the hooks deny every tool call when they run, and no client session has run long enough yet to show that they fire"
+	notConfiguredNoClientDetail  = "guardrails not configured: the daemon names no detection engine; no client is installed for the box user, so whether the hooks fire is not known"
 	notConfiguredUncheckedDetail = "guardrails not configured: the daemon names no detection engine; the box is not checked yet (stopped, or no check has run), so its client is not known"
 )
 
@@ -209,7 +214,11 @@ func (c *checker) markRetiredUnit(container string, r *Result) {
 		return
 	}
 	nodes, err := c.stat(container, legacyEngineUnitPath, legacyTmpUnitPath)
-	if err != nil || (nodes[0].missing && nodes[1].missing) {
+	if err != nil {
+		return
+	}
+	if nodes[0].missing && nodes[1].missing {
+		r.retiredUnitGone = true
 		return
 	}
 	r.retiredUnit = true
@@ -323,12 +332,24 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 
 	// 3b. No engine configured (#3952). Never COVERED, and nothing for the
 	// daemon to repair, so the periodic check does not reinstall. The
-	// client fields found above stay in the result.
+	// client fields found above stay in the result. The hooks write their
+	// stamps with no engine too, so the firing check (step 5) runs first
+	// and a client running without our hooks reports HOOKS_NOT_FIRING as
+	// it would with an engine. The detail says only what is known.
 	if c.opts.EngineAddr == "" {
-		res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED
-		res.Detail = notConfiguredDetail
 		if !res.ClientInstalled {
+			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED
 			res.Detail = notConfiguredNoClientDetail
+			return res
+		}
+		judged, stop := c.hooksFiring(container, &res)
+		if stop {
+			return res
+		}
+		res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED
+		res.Detail = notConfiguredNotJudgedDetail
+		if judged {
+			res.Detail = notConfiguredFiringDetail
 		}
 		return res
 	}
@@ -363,38 +384,9 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		}
 	}
 
-	// 5. Are the hooks firing? Every hook invocation touches a stamp named
-	// after its client process; a client that has run past the grace period
-	// with no stamp since it started is running without our hooks.
-	ps, _, err := c.run.run(container, "ps", "-eo", "pid=,etimes=,comm=")
-	if err != nil {
-		return unknown(err)
-	}
-	now := c.clock()
-	for _, line := range strings.Split(ps, "\n") {
-		f := strings.Fields(line)
-		if len(f) != 3 || f[2] != clientProcessName {
-			continue
-		}
-		pid, perr := strconv.Atoi(f[0])
-		secs, serr := strconv.ParseInt(f[1], 10, 64)
-		if perr != nil || serr != nil {
-			continue
-		}
-		age := time.Duration(secs) * time.Second
-		if age < c.opts.StampGrace {
-			continue
-		}
-		out, code, err := c.run.script(container, stampMTimeScript, strconv.Itoa(pid))
-		if err != nil {
-			return unknown(err)
-		}
-		mtime, perr := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
-		if code != 0 || perr != nil || time.Unix(mtime, 0).Before(now.Add(-age-stampSlack)) {
-			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING
-			res.Detail = fmt.Sprintf("client process %d has run for %s with no hook stamp since it started", pid, age.Round(time.Second))
-			return res
-		}
+	// 5. Are the hooks firing?
+	if _, stop := c.hooksFiring(container, &res); stop {
+		return res
 	}
 
 	res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED
@@ -539,4 +531,46 @@ func disablesHooks(raw []byte) bool {
 		return bytes.Contains(raw, []byte("disableAllHooks"))
 	}
 	return s.DisableAllHooks
+}
+
+// hooksFiring is the firing check. Every hook invocation touches a stamp
+// named after its client process; a client that has run past the grace
+// period with no stamp since it started is running without our hooks, and
+// res becomes HOOKS_NOT_FIRING (stop). judged reports whether any client
+// process had run long enough to tell, and all of those had a stamp.
+func (c *checker) hooksFiring(container string, res *Result) (judged, stop bool) {
+	ps, _, err := c.run.run(container, "ps", "-eo", "pid=,etimes=,comm=")
+	if err != nil {
+		*res = unknown(err)
+		return false, true
+	}
+	now := c.clock()
+	for _, line := range strings.Split(ps, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[2] != clientProcessName {
+			continue
+		}
+		pid, perr := strconv.Atoi(f[0])
+		secs, serr := strconv.ParseInt(f[1], 10, 64)
+		if perr != nil || serr != nil {
+			continue
+		}
+		age := time.Duration(secs) * time.Second
+		if age < c.opts.StampGrace {
+			continue
+		}
+		out, code, err := c.run.script(container, stampMTimeScript, strconv.Itoa(pid))
+		if err != nil {
+			*res = unknown(err)
+			return false, true
+		}
+		mtime, perr := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+		if code != 0 || perr != nil || time.Unix(mtime, 0).Before(now.Add(-age-stampSlack)) {
+			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING
+			res.Detail = fmt.Sprintf("client process %d has run for %s with no hook stamp since it started", pid, age.Round(time.Second))
+			return false, true
+		}
+		judged = true
+	}
+	return judged, false
 }

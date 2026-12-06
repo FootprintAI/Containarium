@@ -353,7 +353,7 @@ func (m *Manager) reconcile(container string, installFirst bool) {
 		}
 		if r.retiredUnit {
 			m.retireUnit(container)
-		} else {
+		} else if r.retiredUnitGone {
 			m.forgetRetire(container)
 		}
 	case incus.GuardrailHookRemoving:
@@ -417,8 +417,9 @@ func (m *Manager) retireUnit(container string) {
 	}
 }
 
-// forgetRetire drops a box's retry state, once its check no longer finds
-// the retired unit (removed by someone else, say).
+// forgetRetire drops a box's retry state, once its check looked for the
+// retired unit and found none (removed by someone else, say). A check that
+// did not look (failed, stale) keeps the state and its backoff.
 func (m *Manager) forgetRetire(container string) {
 	m.mu.Lock()
 	delete(m.retiring, container)

@@ -444,8 +444,11 @@ enum GuardrailHookCoverage {
   GUARDRAIL_HOOK_COVERAGE_UNKNOWN = 8;
   // The daemon names no detection engine for the hook (guardrails not
   // configured). For a checked box: the drop-in and hook binary are in
-  // place and the client meets the minimum version, so the hooks deny every
-  // tool call and refuse every prompt until an engine is configured. Also
+  // place, the client meets the minimum version (else CLIENT_TOO_OLD), and
+  // no long-running client lacks a hook stamp (else HOOKS_NOT_FIRING). Each
+  // hook that runs denies the tool call or refuses the prompt until an
+  // engine is configured; `detail` says whether the hooks were seen
+  // firing, not judged yet, or no client is installed. Also
   // reported, without looking into the box, for a box that is stopped or
   // not checked yet; its client fields are then unknown (checked_at unset).
   GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED = 9;

@@ -93,8 +93,9 @@ func TestGuardrailDropInCoverageEmpty(t *testing.T) {
 // Enabling with no engine on the daemon installs hooks that deny
 // everything (fail closed, #3952). The warning follows the daemon's own
 // "no engine" flag, not the coverage value, so it also prints for a box
-// reported for another reason first (here CLIENT_TOO_OLD) and for a box
-// that is stopped (UNKNOWN until it runs).
+// reported for another reason first (here CLIENT_TOO_OLD, worded so it
+// does not claim its hooks run) and for a stopped box (which with no
+// engine reports ENGINE_NOT_CONFIGURED; UNKNOWN is a failed check).
 func TestGuardrailDropInEnableWithNoEngineWarns(t *testing.T) {
 	for _, cov := range []pb.GuardrailHookCoverage{
 		pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED,
@@ -102,7 +103,14 @@ func TestGuardrailDropInEnableWithNoEngineWarns(t *testing.T) {
 		pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN,
 	} {
 		out := runGuardrailDropIn(t, &fakeGuardrailDropInAPI{enabled: cov, noEngine: true}, "enable", "alice")
-		for _, want := range []string{"WARNING: guardrails are not configured", "Once the hooks are installed in alice", "deny every tool call", "containarium guardrail dropin disable alice"} {
+		wants := []string{"WARNING: guardrails are not configured", "Once the hooks are installed in alice", "denies the tool call", "containarium guardrail dropin disable alice"}
+		if cov == pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_CLIENT_TOO_OLD {
+			wants[1] = "may not run at all"
+			if strings.Contains(out, "Once the hooks are installed") {
+				t.Errorf("CLIENT_TOO_OLD: the warning claims the hooks run:\n%s", out)
+			}
+		}
+		for _, want := range wants {
 			if !strings.Contains(out, want) {
 				t.Errorf("%v: enable output lacks %q:\n%s", cov, want, out)
 			}
@@ -113,20 +121,55 @@ func TestGuardrailDropInEnableWithNoEngineWarns(t *testing.T) {
 	}
 }
 
-// The CLIENT column tells a box that was not checked from one checked
-// with no client.
+// The CLIENT column says "none" only where the client step ran and found
+// no client, and "not checked" where the client was not looked at.
 func TestGuardrailDropInClientColumn(t *testing.T) {
-	var out bytes.Buffer
 	now := timestamppb.Now()
-	if err := printGuardrailHookBoxes(&out, []*pb.GuardrailHookBoxCoverage{
-		{Username: "stopped", Enabled: true, Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED},
-		{Username: "noclient", Enabled: true, Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED, CheckedAt: now},
-	}); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		box  *pb.GuardrailHookBoxCoverage
+		want string
+	}{
+		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED}, "not checked"},
+		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED, CheckedAt: now}, "none"},
+		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED, CheckedAt: now}, "none"},
+		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED, CheckedAt: now}, "not checked"},
+		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_NOT_INSTALLED, CheckedAt: now}, "not checked"},
+		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN, CheckedAt: now}, "not checked"},
+		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN, CheckedAt: now, ClientInstalled: true}, "-"},
+		{&pb.GuardrailHookBoxCoverage{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_CLIENT_TOO_OLD, CheckedAt: now, ClientInstalled: true, ClientVersion: "2.0.0"}, "2.0.0"},
+	} {
+		tc.box.Username = "box1"
+		var out bytes.Buffer
+		if err := printGuardrailHookBoxes(&out, []*pb.GuardrailHookBoxCoverage{tc.box}); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(out.String(), "\n")
+		cov := strings.TrimPrefix(tc.box.GetCoverage().String(), "GUARDRAIL_HOOK_COVERAGE_")
+		if len(lines) < 2 || !strings.Contains(lines[1], cov+"  "+tc.want+"  ") && !strings.Contains(lines[1], " "+tc.want+" ") {
+			t.Errorf("%s: CLIENT is not %q:\n%s", cov, tc.want, out.String())
+		}
 	}
-	lines := strings.Split(out.String(), "\n")
-	if len(lines) < 3 || !strings.Contains(lines[1], "not checked") || !strings.Contains(lines[2], "none") {
-		t.Fatalf("got:\n%s", out.String())
+}
+
+// The coverage help matches the docs on the points that changed with
+// #3952: what ENGINE_NOT_CONFIGURED means, what is reported first, what
+// UNKNOWN means, and the CLIENT column values.
+func TestGuardrailDropInCoverageHelp(t *testing.T) {
+	help := guardrailDropInCoverageCmd.Long
+	for _, want := range []string{
+		"NOT_COVERED_ENGINE_NOT_CONFIGURED",
+		"CLIENT_TOO_OLD and\n                                   HOOKS_NOT_FIRING are reported first",
+		"stopped or not checked yet",
+		"UNKNOWN                          the check failed",
+		`"none" when the check`,
+		"\"not\nchecked\" when the client was not looked at",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("coverage help lacks %q", want)
+		}
+	}
+	if strings.Contains(help, "the hook\n                                   denies every tool call") {
+		t.Error("coverage help still states the old ENGINE_NOT_CONFIGURED meaning")
 	}
 }
 
