@@ -235,3 +235,41 @@ func TestRecords_EachScanNamesItsOwnEngine(t *testing.T) {
 		t.Fatalf("want the rows to name v2 then v3, got %v", got)
 	}
 }
+
+// An answer the hook cannot use still names the engine that gave it: findings that point at a unit that does not
+// exist, or at text beyond the unit, and a mock engine that PreToolUse refuses.
+type answerEngine struct{ resp *pb.GuardrailScanResponse }
+
+func (e answerEngine) Scan(context.Context, *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
+	return e.resp, nil
+}
+
+func TestRecords_AnAnswerTheHookCannotUseStillNamesItsEngine(t *testing.T) {
+	secret := pb.GuardrailKind_GUARDRAIL_KIND_SECRET
+	for name, f := range map[string]*pb.GuardrailFinding{
+		"unknown unit": {UnitId: "99", Kind: secret, Type: "T", Start: 0, End: 3},
+		"out of range": {UnitId: "0", Kind: secret, Type: "T", Start: 0, End: 100000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng := answerEngine{&pb.GuardrailScanResponse{EngineId: "ext", EngineVersion: "v2", Findings: []*pb.GuardrailFinding{f}}}
+			h, dir := newHandler(t, func(c *Config) { c.Engine = eng })
+			fire(t, h, evPost, readResult("/w/.env", "k="+synthKey))
+			rows := spoolRows(t, dir)
+			if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD ||
+				!strings.Contains(rows[0].GetDetail(), "do not fit") ||
+				rows[0].GetEngineId() != "ext" || rows[0].GetEngineVersion() != "v2" {
+				t.Fatalf("want one withheld row for unusable findings, naming ext v2, got %v", rows)
+			}
+		})
+	}
+}
+
+func TestRecords_APreToolUseMockRefusalNamesTheMock(t *testing.T) {
+	h, dir := newHandler(t, func(c *Config) { c.Engine = guardrail.MockEngine{} })
+	fire(t, h, evPre, `{"session_id":"s","tool_name":"Read","tool_input":{"file_path":"/w/a"}}`)
+	rows := spoolRows(t, dir)
+	if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_DENIED ||
+		rows[0].GetEngineId() != guardrail.MockEngineID || rows[0].GetEngineVersion() != guardrail.MockEngineVersion {
+		t.Fatalf("want one DENIED row naming the mock engine, got %v", rows)
+	}
+}

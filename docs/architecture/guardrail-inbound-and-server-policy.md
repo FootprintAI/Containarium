@@ -121,13 +121,13 @@ A typed block decision in `internal/guardrail`:
 
 ```go
 type InboundDecision struct {
-    Blocked  bool
-    Kinds    []pb.GuardrailKind // kinds with at least one finding, sorted
-    Findings int
-    Gaps     int
-    EngineID string        // the engine's own id and version (#3951);
-    EngineVersion string   // empty when no engine answered
-    Reason   InboundReason // typed enum below
+    Blocked       bool
+    Kinds         []pb.GuardrailKind // kinds with at least one finding, sorted
+    Findings      int
+    Gaps          int
+    EngineID      string // the engine's own id and version (#3951);
+    EngineVersion string // empty when no engine answered
+    Reason        InboundReason // typed enum below
 }
 
 type InboundReason int
