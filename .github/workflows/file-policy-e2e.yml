@@ -46,8 +46,13 @@ concurrency:
 
 jobs:
   file-policy-e2e:
-    name: File policy on a real box (real Incus + real fmod_ret + real daemon)
-    runs-on: ubuntu-latest
+    name: File policy on a real box (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Two runner images, two kernels (the kernel is stamped in the log).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-latest]
     timeout-minutes: 45
 
     services:
@@ -68,7 +73,7 @@ jobs:
     env:
       CONTAINARIUM_LANE_IMAGE: lane-box
       POSTGRES_DSN: postgres://containarium:test@127.0.0.1:5432/containarium?sslmode=disable
-      FILE_POLICY_E2E_CHECKS: "15"
+      FILE_POLICY_E2E_CHECKS: "16"
 
     steps:
       - name: Checkout code
@@ -204,7 +209,7 @@ jobs:
             echo "::error::$got file-policy e2e checks passed, expected $FILE_POLICY_E2E_CHECKS"
             exit 1
           fi
-          grep -E '^(kernel|bpf_stats)' /tmp/file-policy-e2e.log | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -E '^(kernel|bpf_stats|burst)' /tmp/file-policy-e2e.log | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Collect diagnostics on failure
         if: failure()
