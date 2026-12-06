@@ -8357,10 +8357,66 @@
         ]
       }
     },
+    "/v1/security/file-events": {
+      "get": {
+        "summary": "Stream sensitive file-open events",
+        "description": "Streams successful opens of sensitive file names in tenant containers (basename and parent directory name only, never contents), attributed to the container, as newline-delimited JSON (each chunk wraps one event under `result.event`). `since` replays the daemon's bounded in-memory buffer; `follow` keeps the stream open. Detection only, not enforcement; events are not written to the audit log.",
+        "operationId": "ThreatDetectionService_StreamFileOpenEvents",
+        "responses": {
+          "200": {
+            "description": "A successful response.(streaming responses)",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "result": {
+                  "$ref": "#/definitions/StreamFileOpenEventsResponse"
+                },
+                "error": {
+                  "$ref": "#/definitions/rpc.Status"
+                }
+              },
+              "title": "Stream result of StreamFileOpenEventsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "container",
+            "description": "Only this container's opens; empty streams every watched container.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "since",
+            "description": "Replay buffered events from this far back before (or instead of) going\nlive. Bounded in-memory ring; no audit-log writes. Unset means no replay.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "follow",
+            "description": "Keep the stream open for new events after the replay.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      }
+    },
     "/v1/security/findings": {
       "get": {
         "summary": "List security findings",
-        "description": "Lists security findings with optional severity/tenant/since/state filters, most recently seen first. Non-admin callers only see their own tenant.",
+        "description": "Lists security findings with optional severity/tenant/since/state filters, most recently seen first, one page of at most 200 at a time. Pass next_page_token back as page_token to read the next page; an empty next_page_token means the read is complete. Non-admin callers only see their own tenant.",
         "operationId": "ThreatDetectionService_ListFindings",
         "responses": {
           "200": {
@@ -8421,11 +8477,18 @@
           },
           {
             "name": "limit",
-            "description": "\u003c= 0 or \u003e 200 is treated as the server default (50).",
+            "description": "Page size. \u003c= 0 or \u003e 200 is treated as the server default (50).",
             "in": "query",
             "required": false,
             "type": "integer",
             "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "Resume a read: the next_page_token of the previous response, sent with\nthe same filters. Empty (default) reads the first page. The token holds\nonly a position in the list order (last_seen, then id, both newest\nfirst), so it never widens what the caller may read: tenant_id is\nenforced on every page. A malformed token is INVALID_ARGUMENT.",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -11583,10 +11646,13 @@
         "AGENT_COMMAND_CLASS_LEVEL",
         "AGENT_COMMAND_CLASS_ALLOWLISTED",
         "AGENT_COMMAND_CLASS_HARD_DENIED",
-        "AGENT_COMMAND_CLASS_NOT_ALLOWED"
+        "AGENT_COMMAND_CLASS_NOT_ALLOWED",
+        "AGENT_COMMAND_CLASS_UNLISTED_ALLOWED",
+        "AGENT_COMMAND_CLASS_ORG_DENIED",
+        "AGENT_COMMAND_CLASS_GUARDED"
       ],
       "default": "AGENT_COMMAND_CLASS_UNSPECIFIED",
-      "description": "AgentCommandClass is how the pre hook classified a command.\n\n - AGENT_COMMAND_CLASS_LEVEL: Within the run's tool-access level; the engine's own rules decide it.\n - AGENT_COMMAND_CLASS_ALLOWLISTED: Outside the level, but matched an allowlist entry, so it was allowed.\n - AGENT_COMMAND_CLASS_HARD_DENIED: A hard deny matched (network client, git push, git remote, a git\ntransport option); refused whatever the level or allowlist says.\n - AGENT_COMMAND_CLASS_NOT_ALLOWED: Neither the level nor the allowlist matched; refused."
+      "description": "AgentCommandClass is how the pre hook classified a command.\n\n - AGENT_COMMAND_CLASS_LEVEL: Within the run's tool-access level; the engine's own rules decide it.\n - AGENT_COMMAND_CLASS_ALLOWLISTED: Outside the level, but matched an allowlist entry, so it was allowed.\n - AGENT_COMMAND_CLASS_HARD_DENIED: A hard deny matched (network client, git push, git remote, a git\ntransport option); refused whatever the level or allowlist says.\n - AGENT_COMMAND_CLASS_NOT_ALLOWED: Neither the level nor the allowlist matched; refused.\n - AGENT_COMMAND_CLASS_UNLISTED_ALLOWED: Allowed because the run's unlisted_action is ALLOW_RECORDED and nothing\nelse decided it. A consumer that does not know this class must record it\nas unknown, never read it as LEVEL.\n - AGENT_COMMAND_CLASS_ORG_DENIED: A caller deny entry (AgentCommandPolicy.deny) matched; refused.\n - AGENT_COMMAND_CLASS_GUARDED: An effect guard refused it (see AgentCommandGuard); the event's guard\nfield says which."
     },
     "AgentCommandCloseReason": {
       "type": "string",
@@ -11597,10 +11663,12 @@
         "AGENT_COMMAND_CLOSE_REASON_AUDIT_UNAVAILABLE",
         "AGENT_COMMAND_CLOSE_REASON_ENGINE_REFUSED",
         "AGENT_COMMAND_CLOSE_REASON_INTERRUPTED",
-        "AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE"
+        "AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE",
+        "AGENT_COMMAND_CLOSE_REASON_ORG_DENY",
+        "AGENT_COMMAND_CLOSE_REASON_GUARD"
       ],
       "default": "AGENT_COMMAND_CLOSE_REASON_UNSPECIFIED",
-      "description": "AgentCommandCloseReason says why a command was refused and its run ended\n(BLOCKED), or why the sink closed a START that got no END (END).\n\n - AGENT_COMMAND_CLOSE_REASON_HARD_DENY: A hard deny matched.\n - AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED: Neither the level nor the allowlist matched (or the command could not be\nparsed).\n - AGENT_COMMAND_CLOSE_REASON_AUDIT_UNAVAILABLE: The start event could not be recorded, so the command was refused rather\nthan run unaudited.\n - AGENT_COMMAND_CLOSE_REASON_ENGINE_REFUSED: END written by the sink: the pre hook allowed or deferred the command, the\nengine then reported no result for it (no PostToolUse or\nPostToolUseFailure), and the run ended cleanly (its exit status is 0). The\nengine fires a post hook for every command it runs, success or failure, so\nthis is a command the engine itself refused after the hook, for example by\n--restricted path confinement: it did not run. outcome is NOT_RUN. The\nrun's exit status is recorded by a root process that is the run's parent\n(`agent-box run-supervise`), in a root-only directory, so the run user\ncannot write it; that the engine fires a post hook for every command it\nruns is the engine's behaviour, not a guarantee.\n - AGENT_COMMAND_CLOSE_REASON_INTERRUPTED: END written by the sink: the run ended with this command started and no\nend reported, and not cleanly (killed, timed out, crashed, a non-zero exit\nstatus, no exit status at all, or the sink itself was stopped). The command\nmay have run in part. outcome is UNKNOWN.\n - AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE: The command could not be resolved to the program it runs, so no rule can\nbe applied to it: it is a compound line (operator, redirection, subshell),\nor holds an expansion the parser cannot evaluate (brace expansion, a glob\nin the executable word, ANSI-C quoting, arithmetic expansion), or nests a\nquoted shell command deeper than the supported depth. Refused as the\nhard denies cannot be proven to hold for it; no hard deny matched."
+      "description": "AgentCommandCloseReason says why a command was refused and its run ended\n(BLOCKED), or why the sink closed a START that got no END (END).\n\n - AGENT_COMMAND_CLOSE_REASON_HARD_DENY: A hard deny matched.\n - AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED: Neither the level nor the allowlist matched (or the command could not be\nparsed).\n - AGENT_COMMAND_CLOSE_REASON_AUDIT_UNAVAILABLE: The start event could not be recorded, so the command was refused rather\nthan run unaudited.\n - AGENT_COMMAND_CLOSE_REASON_ENGINE_REFUSED: END written by the sink: the pre hook allowed or deferred the command, the\nengine then reported no result for it (no PostToolUse or\nPostToolUseFailure), and the run ended cleanly (its exit status is 0). The\nengine fires a post hook for every command it runs, success or failure, so\nthis is a command the engine itself refused after the hook, for example by\n--restricted path confinement: it did not run. outcome is NOT_RUN. The\nrun's exit status is recorded by a root process that is the run's parent\n(`agent-box run-supervise`), in a root-only directory, so the run user\ncannot write it; that the engine fires a post hook for every command it\nruns is the engine's behaviour, not a guarantee.\n - AGENT_COMMAND_CLOSE_REASON_INTERRUPTED: END written by the sink: the run ended with this command started and no\nend reported, and not cleanly (killed, timed out, crashed, a non-zero exit\nstatus, no exit status at all, or the sink itself was stopped). The command\nmay have run in part. outcome is UNKNOWN.\n - AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE: The command could not be resolved to the program it runs, so no rule can\nbe applied to it: it is a compound line (operator, redirection, subshell),\nor holds an expansion the parser cannot evaluate (brace expansion, a glob\nin the executable word, ANSI-C quoting, arithmetic expansion), or nests a\nquoted shell command deeper than the supported depth. Refused as the\nhard denies cannot be proven to hold for it; no hard deny matched.\n - AGENT_COMMAND_CLOSE_REASON_ORG_DENY: A caller deny entry matched.\n - AGENT_COMMAND_CLOSE_REASON_GUARD: An effect guard refused the command; AgentCommandEvent.guard says which."
     },
     "AgentCommandEvent": {
       "type": "object",
@@ -11667,6 +11735,15 @@
         "pattern": {
           "type": "string",
           "description": "GREP and GLOB events only: the pattern searched for. Redacted like argv."
+        },
+        "continuedRefusals": {
+          "type": "integer",
+          "format": "int64",
+          "description": "BLOCKED events only: how many refused-and-continued calls the run had when\nthis one ended it. Stamped by the sink, not by the hook. Zero when the run\nended for another reason or had none."
+        },
+        "guard": {
+          "$ref": "#/definitions/AgentCommandGuard",
+          "description": "The effect guard that refused the command. Set only when class is GUARDED."
         }
       },
       "description": "AgentCommandEvent is one line of a run's audit file (protojson). Command\noutput and environment variables are never part of it."
@@ -11677,10 +11754,22 @@
         "AGENT_COMMAND_EVENT_KIND_UNSPECIFIED",
         "AGENT_COMMAND_EVENT_KIND_START",
         "AGENT_COMMAND_EVENT_KIND_END",
-        "AGENT_COMMAND_EVENT_KIND_BLOCKED"
+        "AGENT_COMMAND_EVENT_KIND_BLOCKED",
+        "AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED"
       ],
       "default": "AGENT_COMMAND_EVENT_KIND_UNSPECIFIED",
-      "description": "AgentCommandEventKind is the kind of one audit event.\n\n - AGENT_COMMAND_EVENT_KIND_START: Written before the command runs.\n - AGENT_COMMAND_EVENT_KIND_END: Written when the command has finished, with its exit code, by the post\nhook (engine run) or the command hook (command mode). Also written by the\nsink when the run ends with a START that has no END, so every START has\nexactly one END: then outcome is NOT_RUN or UNKNOWN, close_reason says\nwhy, and there is no exit code.\n - AGENT_COMMAND_EVENT_KIND_BLOCKED: The command was refused and the run was told to stop."
+      "description": "AgentCommandEventKind is the kind of one audit event.\n\n - AGENT_COMMAND_EVENT_KIND_START: Written before the command runs.\n - AGENT_COMMAND_EVENT_KIND_END: Written when the command has finished, with its exit code, by the post\nhook (engine run) or the command hook (command mode). Also written by the\nsink when the run ends with a START that has no END, so every START has\nexactly one END: then outcome is NOT_RUN or UNKNOWN, close_reason says\nwhy, and there is no exit code.\n - AGENT_COMMAND_EVENT_KIND_BLOCKED: The command was refused and the run was told to stop.\n - AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED: The command was refused but the run was NOT stopped (#3873): it is not\nwithin the run's tool-access level and has a known allowed equivalent\ntool, so only this one call was denied, with a fixed hint naming the tool.\nUnlike BLOCKED, the run goes on and the agent's next call is decided\nnormally. class is NOT_ALLOWED; close_reason is unset (nothing was closed).\nA run is limited in how many of these it may have; past the limit the next\nrefusal is a BLOCKED that ends the run. Consumers that do not know this\nvalue must treat it as informational, never as a run-ending block."
+    },
+    "AgentCommandGuard": {
+      "type": "string",
+      "enum": [
+        "AGENT_COMMAND_GUARD_UNSPECIFIED",
+        "AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR",
+        "AGENT_COMMAND_GUARD_PRIVILEGE_CHANGE",
+        "AGENT_COMMAND_GUARD_CREDENTIAL_PATH"
+      ],
+      "default": "AGENT_COMMAND_GUARD_UNSPECIFIED",
+      "description": "AgentCommandGuard names the effect guard that refused a command. A guard\nrefuses by what a command would do, whatever its name: it holds for every\nrun the hook decides, with no caller option. Guards are argv-level and\nbest effort, not containment: a command that hides its target from the\nparser (a path built by expansion) is outside what they can see.\n\n - AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR: An output redirection (`\u003e`, `\u003e\u003e`, `\u0026\u003e`) or a `tee` target that is not under\nthe run's work directory or /tmp, and is not /dev/null or a file\ndescriptor. A refusal that, under REFUSE_CONTINUE, continues the run.\n - AGENT_COMMAND_GUARD_PRIVILEGE_CHANGE: A program that changes privilege (sudo su doas pkexec setpriv runuser\nchroot nsenter unshare capsh) or a chmod that sets a setuid or setgid bit.\nNot applied at the full-sudo tool-access level. Ends the run.\n - AGENT_COMMAND_GUARD_CREDENTIAL_PATH: An argument, redirection target, Read target or Grep/Glob search path that\nnames a credential location of the run user or of the daemon's audit\ndirectory. Ends the run."
     },
     "AgentCommandOutcome": {
       "type": "string",
@@ -11709,6 +11798,22 @@
             "type": "string"
           },
           "description": "Regular expressions (RE2) added to the default redaction list. Any part of\na logged argument that matches is replaced by \"[REDACTED]\". At most 64."
+        },
+        "unlistedAction": {
+          "$ref": "#/definitions/AgentUnlistedAction",
+          "description": "What happens to a shell command that no hard deny, allowlist entry or\ntool-access level rule decides. UNSPECIFIED and END_RUN keep today's\nbehaviour. Honoured by a daemon that advertises the capability\nbox_run_refuse_continue; an older daemon ignores it as an unknown field.\nCommand-mode runs treat REFUSE_CONTINUE as END_RUN: there is no next call."
+        },
+        "maxContinuedRefusals": {
+          "type": "integer",
+          "format": "int32",
+          "description": "How many refused-and-continued calls a run may have before the next\nrefusal ends it. 0 means the default (5); 1 to 20; above 20 is\nINVALID_ARGUMENT. Only meaningful with unlisted_action REFUSE_CONTINUE (the\nfive commands with an engine-tool equivalent are refused and continued\nunder END_RUN too, and count against it)."
+        },
+        "deny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Deny entries: same element grammar as allow (whitespace-separated elements;\nthe first is the executable name, matched exactly; every other is a pattern\nwhere `*` matches any run of characters inside ONE element), but matching\nby PREFIX: a command is refused when its leading elements match an entry,\nwhatever follows. Checked in every segment of a compound line and in\nquoted shell commands nested as deep as the hard-deny scan reads. Deny\nbeats allow; hard denies and the effect guards come first. Wrappers such\nas env, nice, timeout or xargs are not recognised, as for allow. At most\n256 entries of at most 512 bytes each. Honoured by a daemon that\nadvertises the capability box_run_command_deny; a caller must not send\ndeny entries to a daemon that does not (it would ignore them)."
         }
       },
       "description": "AgentCommandPolicy is the caller-supplied (org) policy for one run."
@@ -11881,6 +11986,17 @@
       ],
       "default": "AGENT_TOOL_KIND_UNSPECIFIED",
       "description": "AgentToolKind names the engine tool behind a command event. Read-only tools\nare observed, never refused: they are recorded so the audit covers what the\nagent read and searched for, not only what it executed."
+    },
+    "AgentUnlistedAction": {
+      "type": "string",
+      "enum": [
+        "AGENT_UNLISTED_ACTION_UNSPECIFIED",
+        "AGENT_UNLISTED_ACTION_END_RUN",
+        "AGENT_UNLISTED_ACTION_REFUSE_CONTINUE",
+        "AGENT_UNLISTED_ACTION_ALLOW_RECORDED"
+      ],
+      "default": "AGENT_UNLISTED_ACTION_UNSPECIFIED",
+      "description": "AgentUnlistedAction is what a run does with a shell command nothing else\ndecides. Number 3 stays reserved (#3900) and is not used: buf breaking\nrejects removing a reserved range, so ALLOW_RECORDED takes the next number.\n\n - AGENT_UNLISTED_ACTION_UNSPECIFIED: Today's behaviour; what a caller that does not set the field gets.\n - AGENT_UNLISTED_ACTION_END_RUN: The first such command ends the run, as UNSPECIFIED does, written\nexplicitly. Exception, unchanged: a command with an allowed engine-tool\nequivalent (#3873) is refused for that one call and the run continues.\n - AGENT_UNLISTED_ACTION_REFUSE_CONTINUE: The command is refused for that one call with a fixed hint, a\nREFUSED_CONTINUED event is recorded, and the run continues. This covers a\ncommand that does not parse or cannot be resolved as well. Hard denies and\nan audit failure still end the run. Past max_continued_refusals the next\nrefusal ends the run with a BLOCKED event.\n - AGENT_UNLISTED_ACTION_ALLOW_RECORDED: The command is allowed, with its START recorded before it runs and class\nUNLISTED_ALLOWED. Hard denies, deny entries, the effect guards and the\nlevel's own deny rules still refuse it first (and end the run, as under\nEND_RUN); a line that does not parse or cannot be resolved is still\nrefused. A START that cannot be stored refuses the command and ends the\nrun: nothing runs unrecorded. Refused with INVALID_ARGUMENT at run start\nunless the box's tool-access level is build_tools or above (below that it\nwould widen what a run can execute). Honoured by a daemon that advertises\nthe capability box_run_unlisted_allow; an older daemon reads the value as\nunknown and refuses the request."
     },
     "AlertRule": {
       "type": "object",
@@ -15724,6 +15840,14 @@
             "type": "object",
             "$ref": "#/definitions/ExecEvidence"
           }
+        },
+        "fileOpens": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/FileOpenEvidence"
+          },
+          "description": "Sensitive-file opens that triggered the finding (#3914); same message the\nlive StreamFileOpenEvents stream carries."
         }
       },
       "description": "Evidence bundles the flow, deny, configuration, listener, CPU and exec\nrecords that triggered a finding. Capped by the store to the most recent\nentries — see FindingStore."
@@ -15880,6 +16004,68 @@
           "format": "int32"
         }
       }
+    },
+    "FileOpenAccess": {
+      "type": "string",
+      "enum": [
+        "FILE_OPEN_ACCESS_UNSPECIFIED",
+        "FILE_OPEN_ACCESS_READ",
+        "FILE_OPEN_ACCESS_WRITE",
+        "FILE_OPEN_ACCESS_READ_WRITE"
+      ],
+      "default": "FILE_OPEN_ACCESS_UNSPECIFIED",
+      "description": "FileOpenAccess is the access mode of a sensitive file open, decoded from\nthe open flags' O_ACCMODE bits."
+    },
+    "FileOpenEvent": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "type": "string"
+        },
+        "tenantId": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the daemon decoded the event (host wall clock)."
+        },
+        "open": {
+          "$ref": "#/definitions/FileOpenEvidence"
+        }
+      },
+      "description": "FileOpenEvent is one live sensitive-file open in a tenant container, as\nstreamed by StreamFileOpenEvents (#3913). Not persisted: the stream is a\nwindow onto the kernel's ring plus a short in-memory replay."
+    },
+    "FileOpenEvidence": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Process id in the HOST pid namespace."
+        },
+        "uid": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Real uid of the opener."
+        },
+        "comm": {
+          "type": "string",
+          "description": "Task comm of the opener (16 bytes max)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Basename of the opened file (31 bytes max)."
+        },
+        "parent": {
+          "type": "string",
+          "description": "Name of the file's parent directory (15 bytes max)."
+        },
+        "access": {
+          "$ref": "#/definitions/FileOpenAccess"
+        }
+      },
+      "description": "FileOpenEvidence is one successful open of a sensitive file name observed\nby the host-side openwatch telemetry (#3906): a basename and its parent\ndirectory NAME, never a full path or any contents."
     },
     "Finding": {
       "type": "object",
@@ -17112,6 +17298,15 @@
           "type": "string",
           "format": "int64",
           "description": "Exec hash requests the miner-signature hasher dropped because its queue\nwas full, cumulative since the daemon started (#2768). Requests are made\nonly while sha256 entries exist; a dropped exec is never hashed, so a\nsha256 entry can miss it (name and argv entries still matched it).\nAn executable already hashed is served from a cache by (device, inode,\nsize, mtime, ctime) without being read again, so the queue drains fast\nand a non-zero count means a burst of execs the worker could not keep\nup with."
+        },
+        "fileOpenTelemetry": {
+          "type": "string",
+          "description": "Host-side file-open telemetry (#3906, #3916): \"ok\" while the openwatch\neBPF object is attached and watching, or \"unavailable (\u003creason\u003e)\" when it\ncould not be loaded or attached (no BTF, no fentry, object not built). The\nflow rules and exec telemetry keep running either way."
+        },
+        "fileOpenEventsLost": {
+          "type": "string",
+          "format": "int64",
+          "description": "Sensitive-open events the kernel could not hand over because the ring\nbuffer was full, cumulative since the object loaded."
         }
       }
     },
@@ -18414,7 +18609,12 @@
           "items": {
             "type": "object",
             "$ref": "#/definitions/Finding"
-          }
+          },
+          "description": "Most recently seen first; findings seen at the same time, highest id\nfirst."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "Pass back as ListFindingsRequest.page_token to read the next page. Empty\nwhen no finding matching the filters follows this page. A finding seen\nagain while a caller pages moves to the front of the list, so a read\nthat is already past it does not return it; start again without a token\nto see it."
         }
       }
     },
@@ -23624,6 +23824,15 @@
       },
       "description": "StreamExecEventsResponse wraps one ExecEvent per stream message."
     },
+    "StreamFileOpenEventsResponse": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "$ref": "#/definitions/FileOpenEvent"
+        }
+      },
+      "description": "StreamFileOpenEventsResponse wraps one FileOpenEvent per stream message."
+    },
     "SubmitTrackerChangeBody": {
       "type": "object",
       "properties": {
@@ -24310,10 +24519,12 @@
         "THREAT_RULE_ID_MINER_SIGNATURE",
         "THREAT_RULE_ID_PROCESS_ACTION_EXPIRED",
         "THREAT_RULE_ID_OUTBOUND_FANOUT",
-        "THREAT_RULE_ID_ABUSE_TOOL"
+        "THREAT_RULE_ID_ABUSE_TOOL",
+        "THREAT_RULE_ID_SENSITIVE_FILE_OPEN",
+        "THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND"
       ],
       "default": "THREAT_RULE_ID_UNSPECIFIED",
-      "description": "ThreatRuleId identifies which detection rule raised a finding.\n\n - THREAT_RULE_ID_BAD_DESTINATION: Flow to a known-bad destination (e.g. a mining pool).\n - THREAT_RULE_ID_CROSS_TENANT_FLOW: Flow whose source and destination belong to different tenants.\n - THREAT_RULE_ID_DENY_BURST: Burst of policy denies for one tenant within a time window.\n - THREAT_RULE_ID_BOX_SSHD_PASSWORD_AUTH: A box's effective sshd configuration permitted password login, or the\nplatform-managed key-only drop-in had been removed or altered (#2424).\nRaised by the box sshd posture reconciler after it re-asserts the\ndrop-in; the evidence names the offending directive and file.\n - THREAT_RULE_ID_BOX_ROGUE_SSH_LISTENER: A box is listening with an SSH server that is not the distro sshd\nservice on a port its sshd_config declares (#2439): a second sshd, a\ndropbear, or the stock sshd started with its own config. Raised by the\nsame posture pass as rule 4; record-only, the platform never kills a\ntenant's process. The evidence names the port, pid and binary.\n - THREAT_RULE_ID_SENTRY_UNAVAILABLE: An armed backend (CONTAINARIUM_THREAT_SENTRY set) whose sentry is not\nrunning cleanly: UNAVAILABLE, DEGRADED, or any rule unhealthy (#2634).\nRaised by the daemon's sentry-health loop, not by a rule — a rule cannot\nrun when the engine cannot. Subject is the GetSentryStatus reason string;\nresolved automatically once the sentry reports OK. Tenant and container\nare empty: this is a backend-level finding.\n - THREAT_RULE_ID_MINING_BEHAVIOR: A box held sustained CPU while keeping a long-lived flow to a stratum\nport or a listed bad destination (#2635): the shape of a cryptominer.\nSubject is the destination ip:port; evidence is one CPUEvidence plus\nthe qualifying flow. Thresholds: MiningBehaviorThresholds.\n - THREAT_RULE_ID_MINER_SIGNATURE: A process exec in a box matched a known-miner signature (#2638): the\nbinary name, a command-line marker, or the executable's SHA-256 (see\nMinerSignature). HIGH. Subject is \"\u003ckind\u003e:\u003cpattern\u003e\" of the entry that\nhit; evidence is the ExecEvidence of the exec, with `matched` set. With\nProcessPolicy.kill_process the responder also SIGKILLs the process.\n - THREAT_RULE_ID_PROCESS_ACTION_EXPIRED: A process action (throttle or freeze, #2636) reached its TTL with no\noperator decision and was released automatically. MEDIUM, so an\nunattended containment never silently becomes permanent. Subject is the\ncontainer name; the response on the original HIGH finding is EXPIRED.\n - THREAT_RULE_ID_OUTBOUND_FANOUT: A box opened connections to many distinct external addresses inside a\nshort window: either on open-proxy ports (3128, 1080, 8118, 8888, ...),\nthe shape of a DDoS / scraping tool rotating through a public proxy\nlist, or to a very wide spread of addresses on any non-web port, the\nshape of a scanner. MEDIUM and record-only by default; HIGH, and so\neligible for the process responder, only when the operator opts in\n(CONTAINARIUM_THREAT_FANOUT_RESPOND) and the finding names its box. Subject\nis \"proxy-fanout\" or \"wide-fanout\", suffixed \":\u003cbox\u003e\" when the box is known;\nevidence is a capped sample of the qualifying flows.\nThresholds: OutboundFanoutThresholds in internal/threatdetect.\n - THREAT_RULE_ID_ABUSE_TOOL: A process exec in a box matched the abuse-tool baseline (#3709): a\nreverse-tunnel client (a persistent way in for someone outside the box) or\na known DDoS / stress tool. MEDIUM and record-only: unlike the miner\nsignature rule it is never acted on, because a tunnel client in particular\nhas legitimate uses. Subject is \"container:\u003cbox\u003e:\u003ckind\u003e:\u003cpattern\u003e\" of the\nentry that hit; evidence is the ExecEvidence of the exec, with `matched` set."
+      "description": "ThreatRuleId identifies which detection rule raised a finding.\n\n - THREAT_RULE_ID_BAD_DESTINATION: Flow to a known-bad destination (e.g. a mining pool).\n - THREAT_RULE_ID_CROSS_TENANT_FLOW: Flow whose source and destination belong to different tenants.\n - THREAT_RULE_ID_DENY_BURST: Burst of policy denies for one tenant within a time window.\n - THREAT_RULE_ID_BOX_SSHD_PASSWORD_AUTH: A box's effective sshd configuration permitted password login, or the\nplatform-managed key-only drop-in had been removed or altered (#2424).\nRaised by the box sshd posture reconciler after it re-asserts the\ndrop-in; the evidence names the offending directive and file.\n - THREAT_RULE_ID_BOX_ROGUE_SSH_LISTENER: A box is listening with an SSH server that is not the distro sshd\nservice on a port its sshd_config declares (#2439): a second sshd, a\ndropbear, or the stock sshd started with its own config. Raised by the\nsame posture pass as rule 4; record-only, the platform never kills a\ntenant's process. The evidence names the port, pid and binary.\n - THREAT_RULE_ID_SENTRY_UNAVAILABLE: An armed backend (CONTAINARIUM_THREAT_SENTRY set) whose sentry is not\nrunning cleanly: UNAVAILABLE, DEGRADED, or any rule unhealthy (#2634).\nRaised by the daemon's sentry-health loop, not by a rule — a rule cannot\nrun when the engine cannot. Subject is the GetSentryStatus reason string;\nresolved automatically once the sentry reports OK. Tenant and container\nare empty: this is a backend-level finding.\n - THREAT_RULE_ID_MINING_BEHAVIOR: A box held sustained CPU while keeping a long-lived flow to a stratum\nport or a listed bad destination (#2635): the shape of a cryptominer.\nSubject is the destination ip:port; evidence is one CPUEvidence plus\nthe qualifying flow. Thresholds: MiningBehaviorThresholds.\n - THREAT_RULE_ID_MINER_SIGNATURE: A process exec in a box matched a known-miner signature (#2638): the\nbinary name, a command-line marker, or the executable's SHA-256 (see\nMinerSignature). HIGH. Subject is \"\u003ckind\u003e:\u003cpattern\u003e\" of the entry that\nhit; evidence is the ExecEvidence of the exec, with `matched` set. With\nProcessPolicy.kill_process the responder also SIGKILLs the process.\n - THREAT_RULE_ID_PROCESS_ACTION_EXPIRED: A process action (throttle or freeze, #2636) reached its TTL with no\noperator decision and was released automatically. MEDIUM, so an\nunattended containment never silently becomes permanent. Subject is the\ncontainer name; the response on the original HIGH finding is EXPIRED.\n - THREAT_RULE_ID_OUTBOUND_FANOUT: A box opened connections to many distinct external addresses inside a\nshort window: either on open-proxy ports (3128, 1080, 8118, 8888, ...),\nthe shape of a DDoS / scraping tool rotating through a public proxy\nlist, or to a very wide spread of addresses on any non-web port, the\nshape of a scanner. MEDIUM and record-only by default; HIGH, and so\neligible for the process responder, only when the operator opts in\n(CONTAINARIUM_THREAT_FANOUT_RESPOND) and the finding names its box. Subject\nis \"proxy-fanout\" or \"wide-fanout\", suffixed \":\u003cbox\u003e\" when the box is known;\nevidence is a capped sample of the qualifying flows.\nThresholds: OutboundFanoutThresholds in internal/threatdetect.\n - THREAT_RULE_ID_ABUSE_TOOL: A process exec in a box matched the abuse-tool baseline (#3709): a\nreverse-tunnel client (a persistent way in for someone outside the box) or\na known DDoS / stress tool. MEDIUM and record-only: unlike the miner\nsignature rule it is never acted on, because a tunnel client in particular\nhas legitimate uses. Subject is \"container:\u003cbox\u003e:\u003ckind\u003e:\u003cpattern\u003e\" of the\nentry that hit; evidence is the ExecEvidence of the exec, with `matched` set.\n - THREAT_RULE_ID_SENSITIVE_FILE_OPEN: A process in a box opened a well-known credential or key file (an SSH\nprivate key or authorized_keys, cloud or registry or cluster credentials,\na GPG secret keyring, /etc/shadow) and its name is not on the built-in\nallowlist of tools that normally do (#3914, from the file-open telemetry\nof #3906). MEDIUM and record-only: matched by the opener's task name, which\na process can set for itself, and by file NAME, so a hardlink, a rename or\nan already-open descriptor evades it. It is a prompt to look, not a\nverdict. Subject is \"container:\u003cbox\u003e:\u003cparent\u003e/\u003cname\u003e:\u003ccomm\u003e\"; a repeat of\nthe same open by the same program within a few minutes is not reported\nagain. Evidence is the FileOpenEvidence of the open.\n - THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND: The TARGETED side of a cross-tenant connection that got through (#3909):\ntenant A reached tenant B, so B gets this MEDIUM, record-only finding while\nA, the initiator, keeps the CRITICAL THREAT_RULE_ID_CROSS_TENANT_FLOW one.\nTenantId is the targeted tenant and Subject is the initiating (peer) tenant,\nlike the initiator's finding; the evidence flow is oriented as the\nconnection ran (source = the initiator's address and port) with the volume\nthe initiator sent. Who initiated is read from which veth saw the first\npacket earlier; when the other side's record is not in the same poll the\nrecord counts as an initiator."
     },
     "ThreatSeverity": {
       "type": "string",

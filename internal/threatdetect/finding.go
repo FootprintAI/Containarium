@@ -147,6 +147,34 @@ func (e ExecEvidence) ToProto() *pb.ExecEvidence {
 	}
 }
 
+// FileOpenEvidence is one sensitive-file open attached to a finding (#3914):
+// the file-open telemetry record, attributed to the container. PID is in the
+// host pid namespace. Name and Parent are the basename and the parent
+// directory NAME, never a path.
+type FileOpenEvidence struct {
+	PID    uint32 `json:"pid"`
+	UID    uint32 `json:"uid"`
+	Comm   string `json:"comm"`
+	Name   string `json:"name"`
+	Parent string `json:"parent"`
+	// Access is "read", "write" or "read-write".
+	Access string `json:"access"`
+}
+
+// ToProto renders the evidence as the wire message.
+func (e FileOpenEvidence) ToProto() *pb.FileOpenEvidence {
+	access := pb.FileOpenAccess_FILE_OPEN_ACCESS_UNSPECIFIED
+	switch e.Access {
+	case "read":
+		access = pb.FileOpenAccess_FILE_OPEN_ACCESS_READ
+	case "write":
+		access = pb.FileOpenAccess_FILE_OPEN_ACCESS_WRITE
+	case "read-write":
+		access = pb.FileOpenAccess_FILE_OPEN_ACCESS_READ_WRITE
+	}
+	return &pb.FileOpenEvidence{Pid: e.PID, Uid: e.UID, Comm: e.Comm, Name: e.Name, Parent: e.Parent, Access: access}
+}
+
 // Evidence bundles the flow, deny and configuration records that triggered
 // a finding. It is the named struct written into the
 // security_findings.evidence JSONB column — a storage encoding, never an
@@ -158,12 +186,13 @@ type Evidence struct {
 	Listeners []ListenerEvidence `json:"listeners,omitempty"`
 	CPU       []CPUEvidence      `json:"cpu,omitempty"`
 	Execs     []ExecEvidence     `json:"execs,omitempty"`
+	FileOpens []FileOpenEvidence `json:"file_opens,omitempty"`
 }
 
 // Capped returns a copy of e with each evidence kind truncated to the most
 // recent EvidenceCap entries.
 func (e Evidence) Capped() Evidence {
-	out := Evidence{Flows: e.Flows, Denies: e.Denies, Configs: e.Configs, Listeners: e.Listeners, CPU: e.CPU, Execs: e.Execs}
+	out := Evidence{Flows: e.Flows, Denies: e.Denies, Configs: e.Configs, Listeners: e.Listeners, CPU: e.CPU, Execs: e.Execs, FileOpens: e.FileOpens}
 	if len(out.Flows) > EvidenceCap {
 		out.Flows = out.Flows[len(out.Flows)-EvidenceCap:]
 	}
@@ -181,6 +210,9 @@ func (e Evidence) Capped() Evidence {
 	}
 	if len(out.Execs) > EvidenceCap {
 		out.Execs = out.Execs[len(out.Execs)-EvidenceCap:]
+	}
+	if len(out.FileOpens) > EvidenceCap {
+		out.FileOpens = out.FileOpens[len(out.FileOpens)-EvidenceCap:]
 	}
 	return out
 }
@@ -206,6 +238,7 @@ func (e Evidence) merged(more Evidence) Evidence {
 		Listeners: append(append([]ListenerEvidence(nil), e.Listeners...), more.Listeners...),
 		CPU:       append(append([]CPUEvidence(nil), e.CPU...), more.CPU...),
 		Execs:     append(append([]ExecEvidence(nil), e.Execs...), more.Execs...),
+		FileOpens: append(append([]FileOpenEvidence(nil), e.FileOpens...), more.FileOpens...),
 	}
 }
 
@@ -415,7 +448,8 @@ const (
 	FindingStateResolved FindingState = "resolved"
 )
 
-// ListFilter narrows FindingStore.List / MemFindingStore.List (#1643). Zero
+// ListFilter narrows FindingStore.List / MemFindingStore.List (#1643). Both
+// order findings by last_seen, then id, both newest first. Zero
 // values mean "no filter on this field" — Severity's zero value is
 // THREAT_SEVERITY_UNSPECIFIED, which no real finding has, so an unset
 // filter matches every severity rather than none. TenantID empty means
@@ -431,7 +465,15 @@ type ListFilter struct {
 	Rule pb.ThreatRuleId
 	// BackendID narrows to findings written by one backend; "" = any backend.
 	BackendID string
-	Limit     int // <= 0 or > 200 => default/cap 50/200
+	// Limit is the page size: <= 0 or > MaxListLimit reads DefaultListLimit.
+	Limit int
+	// After resumes a read: only findings that come after this position in
+	// List's order (#3937). nil starts at the most recently seen.
+	After *ListCursor
+
+	// probe makes List read one finding past the page, so ListPage can tell
+	// whether another page follows. Set only by ListPage.
+	probe bool
 }
 
 // Finding is a single security finding: an open or resolved instance of a
@@ -465,6 +507,7 @@ func (f *Finding) clone() *Finding {
 	snapshot.Evidence.Listeners = slices.Clone(f.Evidence.Listeners)
 	snapshot.Evidence.CPU = slices.Clone(f.Evidence.CPU)
 	snapshot.Evidence.Execs = slices.Clone(f.Evidence.Execs)
+	snapshot.Evidence.FileOpens = slices.Clone(f.Evidence.FileOpens)
 
 	if f.Response != nil {
 		response := *f.Response
@@ -546,6 +589,11 @@ func (f *Finding) ToProto() *pb.Finding {
 		execs = append(execs, x.ToProto())
 	}
 
+	fileOpens := make([]*pb.FileOpenEvidence, 0, len(f.Evidence.FileOpens))
+	for _, o := range f.Evidence.FileOpens {
+		fileOpens = append(fileOpens, o.ToProto())
+	}
+
 	return &pb.Finding{
 		Id:        f.ID,
 		Rule:      f.Rule,
@@ -563,6 +611,7 @@ func (f *Finding) ToProto() *pb.Finding {
 			Listeners: listeners,
 			Cpu:       cpu,
 			Execs:     execs,
+			FileOpens: fileOpens,
 		},
 		FirstSeen: timestampProto(f.FirstSeen),
 		LastSeen:  timestampProto(f.LastSeen),

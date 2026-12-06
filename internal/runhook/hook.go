@@ -85,7 +85,16 @@ func RunPre(cfg Config, in io.Reader, out io.Writer, send Sender) error {
 		return writeDeny(out, pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED, "unreadable hook input")
 	}
 	if kind, ok := observedTools[hi.ToolName]; ok {
-		// Observation only: a failed record does not refuse a read.
+		// The credential guard (#3902) is the one thing that refuses a read-only tool: a Read of, or a search in,
+		// a credential location ends the run, as the shell's guard does. Refused whether or not the refusal could be
+		// recorded. Anything else is observation only: a failed record does not refuse a read.
+		if g, hit := guardObservedTool(cfg, kind, hi.ToolInput.FilePath+hi.ToolInput.Path, hi.ToolInput.Pattern); hit {
+			ev := observedEvent(hi, kind, pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_BLOCKED)
+			ev.Class, ev.Guard = pb.AgentCommandClass_AGENT_COMMAND_CLASS_GUARDED, g
+			ev.CloseReason = pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_GUARD
+			_ = send(ev)
+			return writeDeny(out, ev.CloseReason, reasonGuardCredential)
+		}
 		_ = send(observedEvent(hi, kind, pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_START))
 		return nil
 	}
@@ -93,8 +102,21 @@ func RunPre(cfg Config, in io.Reader, out io.Writer, send Sender) error {
 		return nil
 	}
 	d := Decide(cfg, hi.ToolInput.Command)
-	ev := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class}
+	ev := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class, Guard: d.Guard}
 	if d.Verdict == VerdictDeny {
+		// #3873 and #3897: a refusal that is only "not allowed" (an allowed
+		// equivalent tool, or any unlisted command under REFUSE_CONTINUE)
+		// refuses this one call and lets the run continue. The sink records it
+		// and refuses once the run's limit is spent; any failure to record it
+		// falls through to the run-ending block below, so a full audit is never
+		// traded for a continued run.
+		if hint, ok := continueFor(cfg, hi.ToolInput.Command, d); ok {
+			cont := &pb.AgentCommandEvent{ToolUseId: hi.ToolUseID, Argv: d.Argv, Class: d.Class, Guard: d.Guard,
+				Kind: pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED}
+			if err := send(cont); err == nil {
+				return writeDenyContinue(out, hint)
+			}
+		}
 		ev.Kind = pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_BLOCKED
 		ev.CloseReason = d.CloseReason
 		_ = send(ev) // refused either way
@@ -106,9 +128,12 @@ func RunPre(cfg Config, in io.Reader, out io.Writer, send Sender) error {
 			"the start event could not be recorded: "+err.Error())
 	}
 	if d.Verdict == VerdictAllow {
+		why := "matched the org command allowlist"
+		if d.Class == pb.AgentCommandClass_AGENT_COMMAND_CLASS_UNLISTED_ALLOWED {
+			why = "allowed and recorded: no rule decides this command and the run allows unlisted commands"
+		}
 		return json.NewEncoder(out).Encode(preToolUseOutput{HookSpecificOutput: &hookSpecific{
-			HookEventName: "PreToolUse", PermissionDecision: "allow",
-			PermissionDecisionReason: "matched the org command allowlist",
+			HookEventName: "PreToolUse", PermissionDecision: "allow", PermissionDecisionReason: why,
 		}})
 	}
 	return nil // deferred to the level's own rules
@@ -129,6 +154,15 @@ func observedEvent(hi hookInput, kind pb.AgentToolKind, eventKind pb.AgentComman
 		ev.Outcome = pb.AgentCommandOutcome_AGENT_COMMAND_OUTCOME_RAN
 	}
 	return ev
+}
+
+// writeDenyContinue denies one call and leaves the run going: no continue:false.
+func writeDenyContinue(out io.Writer, hint string) error {
+	return json.NewEncoder(out).Encode(preToolUseOutput{
+		HookSpecificOutput: &hookSpecific{
+			HookEventName: "PreToolUse", PermissionDecision: "deny", PermissionDecisionReason: hint,
+		},
+	})
 }
 
 func writeDeny(out io.Writer, reason pb.AgentCommandCloseReason, why string) error {

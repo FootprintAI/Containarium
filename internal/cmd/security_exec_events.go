@@ -71,27 +71,9 @@ func runSecurityExecEvents(cmd *cobra.Command, _ []string) error {
 	if serverAddr == "" {
 		return errServerRequired()
 	}
-	q := url.Values{}
-	if execEventsContainer != "" {
-		q.Set("container", execEventsContainer)
-	}
-	if execEventsSince != "" {
-		d, err := time.ParseDuration(execEventsSince)
-		if err != nil || d < 0 {
-			return fmt.Errorf("invalid --since %q: want a duration such as 5m or 1h (0 for no replay)", execEventsSince)
-		}
-		if d > 0 {
-			// google.protobuf.Duration in a query string is its protojson
-			// form: decimal seconds with an "s" suffix.
-			q.Set("since", strconv.FormatFloat(d.Seconds(), 'f', -1, 64)+"s")
-		}
-	}
-	if execEventsFollow {
-		q.Set("follow", "true")
-	}
-	rawURL := strings.TrimSuffix(serverAddr, "/") + execEventsPath
-	if enc := q.Encode(); enc != "" {
-		rawURL += "?" + enc
+	rawURL, err := buildEventsURL(serverAddr, execEventsPath, execEventsContainer, execEventsSince, execEventsFollow)
+	if err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -108,10 +90,31 @@ type gatewayStreamChunk struct {
 	} `json:"error"`
 }
 
-// streamExecEvents reads the gateway stream at rawURL and writes one line
-// per event (or the raw event JSON with jsonOut) until the stream ends, the
-// server reports an error, or ctx is cancelled (Ctrl-C under --follow).
+// streamExecEvents reads the exec-events gateway stream at rawURL and writes
+// one line per event (or the raw event JSON with jsonOut) until the stream
+// ends, the server reports an error, or ctx is cancelled (Ctrl-C under
+// --follow).
 func streamExecEvents(ctx context.Context, rawURL string, w io.Writer, jsonOut bool) error {
+	return streamGatewayEvents(ctx, rawURL, w, jsonOut, func(result json.RawMessage) (string, error) {
+		var msg pb.StreamExecEventsResponse
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(result, &msg); err != nil {
+			return "", fmt.Errorf("decode exec event: %w", err)
+		}
+		if msg.GetEvent() == nil {
+			return "", nil
+		}
+		return formatExecEvent(msg.GetEvent()), nil
+	})
+}
+
+// streamGatewayEvents reads a grpc-gateway server stream at rawURL. Each
+// `{"result": …}` chunk is either printed as the unwrapped `event` JSON (one
+// per line, with jsonOut) or handed to render, whose returned line is
+// printed ("" skips the chunk). It returns when the stream ends, the server
+// reports an error, or ctx is cancelled (Ctrl-C under --follow). Shared by
+// every event-stream command (`exec-events`, `file-events`) so the transport
+// behaviour cannot drift between them.
+func streamGatewayEvents(ctx context.Context, rawURL string, w io.Writer, jsonOut bool, render func(result json.RawMessage) (string, error)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
@@ -150,8 +153,8 @@ func streamExecEvents(ctx context.Context, rawURL string, w io.Writer, jsonOut b
 			continue
 		}
 		if jsonOut {
-			// One ExecEvent object per line: the server's bytes, unwrapped
-			// from the StreamExecEventsResponse envelope.
+			// One event object per line: the server's bytes, unwrapped from
+			// the response envelope.
 			var env struct {
 				Event json.RawMessage `json:"event"`
 			}
@@ -163,19 +166,47 @@ func streamExecEvents(ctx context.Context, rawURL string, w io.Writer, jsonOut b
 			}
 			continue
 		}
-		var msg pb.StreamExecEventsResponse
-		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(chunk.Result, &msg); err != nil {
-			return fmt.Errorf("decode exec event: %w", err)
+		out, err := render(chunk.Result)
+		if err != nil {
+			return err
 		}
-		if msg.GetEvent() == nil {
-			continue
+		if out != "" {
+			fmt.Fprintln(w, out)
 		}
-		fmt.Fprintln(w, formatExecEvent(msg.GetEvent()))
 	}
 	if err := sc.Err(); err != nil && ctx.Err() == nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return fmt.Errorf("read stream: %w", err)
 	}
 	return nil
+}
+
+// buildEventsURL builds the gateway URL for an event stream: --container,
+// --since and --follow become the query parameters of the server-streaming
+// RPC at path. since "" or a zero duration sends no replay window.
+func buildEventsURL(server, path, container, since string, follow bool) (string, error) {
+	q := url.Values{}
+	if container != "" {
+		q.Set("container", container)
+	}
+	if since != "" {
+		d, err := time.ParseDuration(since)
+		if err != nil || d < 0 {
+			return "", fmt.Errorf("invalid --since %q: want a duration such as 5m or 1h (0 for no replay)", since)
+		}
+		if d > 0 {
+			// google.protobuf.Duration in a query string is its protojson
+			// form: decimal seconds with an "s" suffix.
+			q.Set("since", strconv.FormatFloat(d.Seconds(), 'f', -1, 64)+"s")
+		}
+	}
+	if follow {
+		q.Set("follow", "true")
+	}
+	rawURL := strings.TrimSuffix(server, "/") + path
+	if enc := q.Encode(); enc != "" {
+		rawURL += "?" + enc
+	}
+	return rawURL, nil
 }
 
 // gatewayErrorMessage pulls the message out of a grpc-gateway error body,

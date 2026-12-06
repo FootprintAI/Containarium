@@ -2,7 +2,6 @@ package audit
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -50,9 +49,9 @@ func (f *FileSink) Checkpoints() ([]AnchorCheckpoint, error) {
 		if line == "" {
 			continue
 		}
-		var rec anchorRecord
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			continue
+		rec, brk, ok := parseAnchorLine(line)
+		if !ok || brk != nil {
+			continue // damaged tail, or an epoch break (#3772): never an anchor
 		}
 		out = append(out, AnchorCheckpoint{Checkpoint: rec.Checkpoint, Root: rec.Root})
 	}
@@ -74,17 +73,21 @@ type BucketCheckpoint struct {
 // unrecognised. Any gcloud failure, a 403 on the listing included, is an
 // error: only gcloud's "matched no objects" means an empty bucket.
 func (g *GCSAnchorSink) ListCheckpoints(ctx context.Context) (cps []BucketCheckpoint, unrecognised []string, err error) {
-	out, err := g.run(ctx, nil, "storage", "ls", g.prefix)
+	prefix := g.livePrefix()
+	out, err := g.run(ctx, nil, "storage", "ls", prefix)
 	if err != nil {
 		if isGcloudNoMatch(err) {
 			return nil, nil, nil
 		}
-		return nil, nil, fmt.Errorf("audit: list anchors under %s: %w", g.prefix, err)
+		return nil, nil, fmt.Errorf("audit: list anchors under %s: %w", prefix, err)
 	}
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, g.prefix) {
+		if !strings.HasPrefix(line, prefix) {
 			continue
+		}
+		if !directChild(line, prefix) {
+			continue // a later epoch's prefix (#3772), not an object of this one
 		}
 		name, ok := strings.CutSuffix(path.Base(line), ".json")
 		if !ok || len(name) != 20 {
@@ -98,7 +101,7 @@ func (g *GCSAnchorSink) ListCheckpoints(ctx context.Context) (cps []BucketCheckp
 			unrecognised = append(unrecognised, line)
 			continue
 		}
-		rec, problem, err := g.fetchRecord(ctx, g.objectURI(cp))
+		rec, problem, err := g.fetchRecord(ctx, objectURIAt(prefix, cp))
 		if err != nil {
 			return nil, nil, err
 		}

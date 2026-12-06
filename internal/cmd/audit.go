@@ -397,13 +397,19 @@ func verifyStartID(from int64, base audit.ChainBase, purged bool) (int64, string
 }
 
 func runAuditVerifyAnchor(cmd *cobra.Command, args []string) error {
-	ctx := context.Background()
-	store, cleanup, err := openAuditStore(ctx)
+	// Epoch breaks (#3772) are read from the anchor file alone, so they are
+	// reported before, and regardless of, the database check below.
+	sink, err := audit.NewFileSink(resolveAnchorPath())
 	if err != nil {
-		return err
+		return fmt.Errorf("open anchor sink %q: %w", resolveAnchorPath(), err)
 	}
-	defer cleanup()
+	breakErr := reportAnchorBreaks(sink, os.Stdout, os.Stderr)
+	return errors.Join(breakErr, verifyAnchorAgainstChain(cmd, args))
+}
 
+// resolveAnchorPath is the anchor file this run checks: --anchor-path, else
+// $CONTAINARIUM_AUDIT_ANCHOR_PATH, else the daemon's default.
+func resolveAnchorPath() string {
 	path := auditAnchorPath
 	if path == "" {
 		path = os.Getenv("CONTAINARIUM_AUDIT_ANCHOR_PATH")
@@ -411,6 +417,18 @@ func runAuditVerifyAnchor(cmd *cobra.Command, args []string) error {
 	if path == "" {
 		path = defaultAuditAnchorPath
 	}
+	return path
+}
+
+func verifyAnchorAgainstChain(cmd *cobra.Command, args []string) error {
+	ctx := context.Background()
+	store, cleanup, err := openAuditStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	path := resolveAnchorPath()
 	sink, err := audit.NewFileSink(path)
 	if err != nil {
 		return fmt.Errorf("open anchor sink %q: %w", path, err)
@@ -510,7 +528,15 @@ func runAuditVerifyAnchorBucket(ctx context.Context, chain anchorChain, local *a
 	if err != nil {
 		return fmt.Errorf("open anchor bucket %q: %w", uri, err)
 	}
-	return verifyAnchorBucket(ctx, chain, local, localPath, bucket, os.Stdout, os.Stderr)
+	// The live check reads the bucket prefix of the epoch the anchor file is
+	// in (#3772); the epochs before it are checked against their archives.
+	bucket.FollowEpochsOf(local)
+	live := verifyAnchorBucket(ctx, chain, local, localPath, bucket, os.Stdout, os.Stderr)
+	sealed, err := audit.VerifySealedEpochsAgainstBucket(ctx, local, func(e int) audit.AnchorBucket { return bucket.AtEpoch(e) })
+	if err != nil {
+		return errors.Join(live, fmt.Errorf("verify earlier epochs against the anchor bucket: %w", err))
+	}
+	return errors.Join(live, printSealedEpochReport(os.Stdout, os.Stderr, "bucket", sealed))
 }
 
 func verifyAnchorBucket(ctx context.Context, chain anchorChain, local *audit.FileSink, localPath string, bucket audit.AnchorBucket, out, errOut io.Writer) error {
@@ -541,11 +567,17 @@ func runAuditVerifyAnchorTSA(ctx context.Context, chain anchorChain, local *audi
 	if err != nil {
 		return err
 	}
-	return verifyAnchorTSA(ctx, chain, local, localPath, trust, os.Stdout, os.Stderr)
+	live := verifyAnchorTSA(ctx, chain, local, localPath, trust, os.Stdout, os.Stderr)
+	sealed, err := audit.VerifySealedEpochsAgainstTSA(ctx, local, trust)
+	if err != nil {
+		return errors.Join(live, fmt.Errorf("verify earlier epochs against timestamp tokens: %w", err))
+	}
+	return errors.Join(live, printSealedEpochReport(os.Stdout, os.Stderr, "timestamp token", sealed))
 }
 
 func verifyAnchorTSA(ctx context.Context, chain anchorChain, local *audit.FileSink, localPath string, trust *x509.CertPool, out, errOut io.Writer) error {
-	dir := audit.TSATokenDir(localPath)
+	epoch, _ := local.CurrentEpoch()
+	dir := audit.TSATokenDirForEpoch(localPath, epoch)
 	report, err := audit.VerifyAnchorsAgainstTSA(ctx, chain, local, trust)
 	if err != nil {
 		if errors.Is(err, audit.ErrNoAnchor) {

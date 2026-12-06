@@ -163,6 +163,16 @@ func AnchorRecordDigest(checkpoint int64, root string) []byte {
 // TSATokenDir is where the tokens for the anchor file at anchorPath live.
 func TSATokenDir(anchorPath string) string { return anchorPath + ".tsa" }
 
+// TSATokenDirForEpoch is where the tokens of one epoch live (#3772): epoch 1
+// keeps TSATokenDir, a later one has its own sub-directory, because tokens are
+// named by checkpoint alone and a new epoch restarts at low checkpoints.
+func TSATokenDirForEpoch(anchorPath string, epoch int) string {
+	if epoch <= 1 {
+		return TSATokenDir(anchorPath)
+	}
+	return filepath.Join(TSATokenDir(anchorPath), epochDirName(epoch))
+}
+
 func tsaTokenName(checkpoint int64) string { return fmt.Sprintf("%020d.tsr", checkpoint) }
 
 // TSATokenInfo is what a verified token says.
@@ -424,15 +434,27 @@ func newTSAAnchorSink(local *FileSink, tsaURL string, trust *x509.CertPool, post
 func (s *TSAAnchorSink) URI() string { return s.url }
 
 // TokenDir is where tokens are stored.
-func (s *TSAAnchorSink) TokenDir() string { return s.dir }
+func (s *TSAAnchorSink) TokenDir() string { return s.liveDir() }
 
-func (s *TSAAnchorSink) tokenPath(checkpoint int64) string {
-	return filepath.Join(s.dir, tsaTokenName(checkpoint))
+// liveDir is the token directory of the epoch the local file is in now. If the
+// file cannot be read the sink keeps to epoch 1's directory; the local file is
+// written first, so that failure stops the publish before it gets here.
+func (s *TSAAnchorSink) liveDir() string {
+	e, err := s.local.CurrentEpoch()
+	if err != nil {
+		return s.dir
+	}
+	return TSATokenDirForEpoch(s.local.path, e)
+}
+
+func tokenPathIn(dir string, checkpoint int64) string {
+	return filepath.Join(dir, tsaTokenName(checkpoint))
 }
 
 func (s *TSAAnchorSink) PublishRoot(ctx context.Context, checkpoint int64, root string) error {
 	digest := AnchorRecordDigest(checkpoint, root)
-	path := s.tokenPath(checkpoint)
+	dir := s.liveDir()
+	path := tokenPathIn(dir, checkpoint)
 	existing, err := readTokenFile(path)
 	switch {
 	case err == nil:
@@ -445,7 +467,7 @@ func (s *TSAAnchorSink) PublishRoot(ctx context.Context, checkpoint int64, root 
 	if err != nil {
 		return err
 	}
-	if err := writeTokenOnce(s.dir, path, token); err != nil {
+	if err := writeTokenOnce(dir, path, token); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			if existing, rerr := readTokenFile(path); rerr == nil {
 				return s.checkExisting(existing, digest, checkpoint, path)
@@ -560,7 +582,8 @@ func writeTokenOnce(dir, path string, token []byte) error {
 // local file's root for it. The token must verify against that root: a token
 // the local record does not match is an error, never "not anchored".
 func (s *TSAAnchorSink) LastPublished(ctx context.Context) (int64, string, bool, error) {
-	cps, _, err := listTSATokens(s.dir)
+	dir := s.liveDir()
+	cps, _, err := listTSATokens(dir)
 	if err != nil {
 		return 0, "", false, err
 	}
@@ -581,7 +604,7 @@ func (s *TSAAnchorSink) LastPublished(ctx context.Context) (int64, string, bool,
 	if !found {
 		return 0, "", false, fmt.Errorf("audit: timestamp token for checkpoint %d has no record in the local anchor file", cp)
 	}
-	token, err := readTokenFile(s.tokenPath(cp))
+	token, err := readTokenFile(tokenPathIn(dir, cp))
 	if err != nil {
 		return 0, "", false, fmt.Errorf("audit: read timestamp token: %w", err)
 	}
@@ -589,6 +612,15 @@ func (s *TSAAnchorSink) LastPublished(ctx context.Context) (int64, string, bool,
 		return 0, "", false, fmt.Errorf("audit: timestamp token for checkpoint %d: %w", cp, err)
 	}
 	return cp, root, true, nil
+}
+
+func isEpochDirName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "epoch-")
+	if !ok {
+		return false
+	}
+	n, err := strconv.Atoi(rest)
+	return err == nil && n > 1 && epochDirName(n) == name
 }
 
 // listTSATokens returns the checkpoints with a token file in dir, ascending,
@@ -605,6 +637,9 @@ func listTSATokens(dir string) (cps []int64, unrecognised []string, err error) {
 		name := e.Name()
 		if strings.HasPrefix(name, ".tmp-") {
 			continue // a write interrupted before the link
+		}
+		if e.IsDir() && isEpochDirName(name) {
+			continue // a later epoch's tokens (#3772), listed from its own directory
 		}
 		base, ok := strings.CutSuffix(name, ".tsr")
 		cp, perr := strconv.ParseInt(base, 10, 64)

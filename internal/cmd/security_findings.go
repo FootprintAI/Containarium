@@ -28,18 +28,23 @@ var securitySentryFindingsCmd = &cobra.Command{
 	Use:   "findings",
 	Short: "List and resolve security findings raised by the threat-detection sentry",
 	Long: `Lists security findings raised by the background threat-detection sentry
-(#1640-#1642), with evidence. Non-admin callers only see their own tenant.`,
+(#1640-#1642), with evidence. Non-admin callers only see their own tenant.
+
+One page of at most 200 findings is read at a time (--limit, default 50).
+When more follow, the output ends with the --page-token that reads the next
+page; run the same command again with it.`,
 	Args: cobra.NoArgs,
 	RunE: runSecurityFindingsList,
 }
 
 var (
-	findingsSeverity string
-	findingsTenant   string
-	findingsSince    string
-	findingsState    string
-	findingsLimit    int
-	findingsJSONOut  bool
+	findingsSeverity  string
+	findingsTenant    string
+	findingsSince     string
+	findingsState     string
+	findingsLimit     int
+	findingsPageToken string
+	findingsJSONOut   bool
 )
 
 // securitySentryFindingsListCmd is an explicit `list` alias for the parent
@@ -118,6 +123,9 @@ func runSecurityFindingsList(cmd *cobra.Command, _ []string) error {
 	if findingsLimit > 0 {
 		q.Set("limit", strconv.Itoa(findingsLimit))
 	}
+	if findingsPageToken != "" {
+		q.Set("page_token", findingsPageToken)
+	}
 	base := strings.TrimSuffix(serverAddr, "/") + "/v1/security/findings"
 	reqURL := base
 	if enc := q.Encode(); enc != "" {
@@ -185,6 +193,12 @@ func runSecurityFindingsList(cmd *cobra.Command, _ []string) error {
 			fmt.Fprintf(w, "       %s\n", detail)
 		}
 	}
+	if next := out.GetNextPageToken(); next != "" {
+		// The daemon's token is URL-safe base64, so it prints and pastes as
+		// one shell word; escapeControl keeps a misbehaving server's answer
+		// from writing to the terminal.
+		fmt.Fprintf(w, "\nMore findings follow. Next page: the same command with --page-token %s\n", escapeControl(next))
+	}
 	return nil
 }
 
@@ -207,17 +221,18 @@ func runSecurityFindingsResolve(cmd *cobra.Command, args []string) error {
 }
 
 // addFindingsListFlags registers the --severity/--tenant/--since/--state/
-// --limit/--json flag set. Called for both securitySentryFindingsCmd (the
-// AC's literal `security findings [--severity ...]` syntax) and
-// securitySentryFindingsListCmd (the explicit `list` alias) — both bind the same
-// package-level vars, which is safe since only one RunE executes per
-// invocation.
+// --limit/--page-token/--json flag set. Called for both
+// securitySentryFindingsCmd (the AC's literal `security findings
+// [--severity ...]` syntax) and securitySentryFindingsListCmd (the explicit
+// `list` alias) — both bind the same package-level vars, which is safe since
+// only one RunE executes per invocation.
 func addFindingsListFlags(c *cobra.Command) {
 	c.Flags().StringVar(&findingsSeverity, "severity", "", "Filter by severity: low, medium, high, critical")
 	c.Flags().StringVar(&findingsTenant, "tenant", "", "Filter by tenant id (admin only; non-admins always see their own tenant)")
 	c.Flags().StringVar(&findingsSince, "since", "", "Only findings last seen at or after this RFC3339 timestamp")
 	c.Flags().StringVar(&findingsState, "state", "", "Filter by state: open, resolved")
 	c.Flags().IntVar(&findingsLimit, "limit", 0, "Max findings to return (default 50, cap 200)")
+	c.Flags().StringVar(&findingsPageToken, "page-token", "", "Read the next page: the token a previous list printed (use the same filters)")
 	c.Flags().BoolVar(&findingsJSONOut, "json", false, "Output raw JSON")
 }
 

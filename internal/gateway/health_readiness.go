@@ -23,22 +23,37 @@ const (
 )
 
 func healthHandlerWithReadiness(check policyreadiness.CheckFunc) http.HandlerFunc {
+	return healthHandlerWithSentry(check, nil)
+}
+
+// HealthSentry is the sentry's state as /health reports it (#3940): enough for
+// a fleet tool to see that a host's watchers are blind without an admin token,
+// and nothing else. No reason text (it can name paths) and no findings.
+type HealthSentry struct {
+	State      string `json:"state"` // disabled | ok | degraded | unavailable
+	ExecUp     bool   `json:"exec_up"`
+	FileOpenUp bool   `json:"file_open_up"`
+}
+
+// SetSentryHealth supplies the in-process sentry state for /health (#3940).
+func (gs *GatewayServer) SetSentryHealth(f func() *HealthSentry) {
+	gs.sentryHealth = f
+}
+
+func healthHandlerWithSentry(check policyreadiness.CheckFunc, sentry func() *HealthSentry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if check == nil {
-			healthHandler(w, r)
-			return
+		resp := healthResponse{Status: healthStatusHealthy, Version: version.GetVersion()}
+		if check != nil {
+			if reason := readinessDegradedReason(r, check); reason != "" {
+				resp.Status, resp.Reason = healthStatusDegraded, reason
+			}
 		}
-		if reason := readinessDegradedReason(r, check); reason != "" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(healthResponse{
-				Status:  healthStatusDegraded,
-				Reason:  reason,
-				Version: version.GetVersion(),
-			})
-			return
+		if sentry != nil {
+			resp.Sentry = sentry()
 		}
-		healthHandler(w, r)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(resp)
 	}
 }
 
@@ -46,8 +61,9 @@ func healthHandlerWithReadiness(check policyreadiness.CheckFunc) http.HandlerFun
 // healthy. Postgres first: with no database the audit chain cannot be read.
 func readinessDegradedReason(r *http.Request, check policyreadiness.CheckFunc) string {
 	st, err := check(r.Context(), policyreadiness.CorePostgresService)
-	// No entry means Postgres is not configured. A failed startup entry
-	// stays NOT_SERVING until restart, even if policy stores recover.
+	// No entry means Postgres is not configured. A failed startup entry stays
+	// NOT_SERVING until the store-recovery helper has installed every
+	// registered family in-process (#3822), or the daemon restarts.
 	if err != nil || (st != healthpb.HealthCheckResponse_SERVING && st != healthpb.HealthCheckResponse_SERVICE_UNKNOWN) {
 		return healthReasonPostgresUnavailable
 	}

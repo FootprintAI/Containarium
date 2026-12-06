@@ -69,12 +69,16 @@ BPF_OBJ := internal/netbpf/netpolicy.bpf.o
 # when the wrapper on PATH does not match the running kernel.
 EXEC_BPF_SRC := experimental/ebpf-phaseA/execwatch.bpf.c
 EXEC_BPF_OBJ := internal/netbpf/execwatch.bpf.o
+# Third object (#3906): sensitive-file-open telemetry (fentry/security_file_open).
+# Built by build-bpf, loaded from a path for now (not embedded yet).
+OPEN_BPF_SRC := experimental/ebpf-phaseA/openwatch.bpf.c
+OPEN_BPF_OBJ := internal/netbpf/openwatch.bpf.o
 BPF_VMLINUX_H := internal/netbpf/vmlinux.h
 BPFTOOL ?= bpftool
 BTF_VMLINUX ?= /sys/kernel/btf/vmlinux
 GO_TAGS :=
-# embed_bpf.go embeds BOTH objects, so the tag is only usable when both exist.
-ifneq ($(and $(wildcard $(BPF_OBJ)),$(wildcard $(EXEC_BPF_OBJ))),)
+# embed_bpf.go embeds ALL THREE objects, so the tag is only usable when all exist.
+ifneq ($(and $(wildcard $(BPF_OBJ)),$(wildcard $(EXEC_BPF_OBJ)),$(wildcard $(OPEN_BPF_OBJ))),)
 	GO_TAGS := -tags embed_bpf
 endif
 
@@ -138,6 +142,11 @@ build-bpf: ## Compile both eBPF objects for embedding (Linux; needs clang, kerne
 		-I$(dir $(BPF_VMLINUX_H)) \
 		-c $(EXEC_BPF_SRC) -o $(EXEC_BPF_OBJ)
 	@echo "==> eBPF object built: $(EXEC_BPF_OBJ) ($$(wc -c < $(EXEC_BPF_OBJ)) bytes). Re-run make to pick up -tags embed_bpf."
+	@echo "==> Compiling eBPF object $(OPEN_BPF_OBJ)..."
+	@clang -O2 -g -target bpfel \
+		-I$(dir $(BPF_VMLINUX_H)) \
+		-c $(OPEN_BPF_SRC) -o $(OPEN_BPF_OBJ)
+	@echo "==> eBPF object built: $(OPEN_BPF_OBJ) ($$(wc -c < $(OPEN_BPF_OBJ)) bytes)."
 
 build: proto web-ui swagger-ui ## Build both containariumd (server, today's binary) and containarium (client) (includes Swagger UI)
 	@echo "==> Building containariumd..."

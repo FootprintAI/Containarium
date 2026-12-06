@@ -32,6 +32,7 @@
 .github/workflows/tenant-guard-e2e.yml	curl	d4caf07f25aa	curl -fsSL https://pkgs.zabbly.com/key.asc | sudo gpg --dearmor -o /us
 .github/workflows/workflow-lint.yml	curl	afe7011db51b	curl -fsSL -o "$RUNNER_TEMP/actionlint.tgz" "https://github.com/rhysd/
 .github/workflows/workflow-lint.yml	curl	f2fe9668674b	curl -fsSL -o "$RUNNER_TEMP/zizmor.tgz" "https://github.com/zizmorcore
+docs/verification/2026-W48-guardrail-hook/run.sh	npm install	9a0f8c7518b1	npm install -g --silent @anthropic-ai/claude-code@2.1.332 >/out/npm.lo
 images/slides-agent/Dockerfile	xcaddy build	8fb9d2589a79	xcaddy build "${CADDY_VERSION}" --replace golang.org/x/net=golang.org/
 images/slides-agent/Dockerfile	npm install	40c10a38c595	npm install -g "pnpm@${PNPM_VERSION}"
 images/slides-agent/Dockerfile	npm install	449e79fe8ad7	pnpm install --frozen-lockfile --ignore-scripts --filter @open-slide/c

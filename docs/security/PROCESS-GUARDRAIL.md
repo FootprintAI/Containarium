@@ -559,8 +559,11 @@ whatever the running engine registers.
 ### `containarium security findings list`
 
 Flags: `--state open|resolved`, `--severity low|medium|high|critical`,
-`--tenant`, `--since <RFC3339>`, `--limit`, `--json`. There is no rule
-filter. Mining findings show as rule `MINING_BEHAVIOR` (subject: the pool's
+`--tenant`, `--since <RFC3339>`, `--limit`, `--page-token`, `--json`. There
+is no rule filter. One call lists one page (at most 200); when more follow,
+the output ends with the `--page-token` for the next page (see
+[Triaging findings](../THREAT-DETECTION-SENTRY-GUIDE.md#triaging-findings)).
+Mining findings show as rule `MINING_BEHAVIOR` (subject: the pool's
 `ip:port`) or `MINER_SIGNATURE` (subject: `container:<container>:<kind>:<pattern>`). Under each
 finding the table prints its evidence and, once the responder has acted,
 the `response` line shown above. `--json` has the full CPU summary, flow and
