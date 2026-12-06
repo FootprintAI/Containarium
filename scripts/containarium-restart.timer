@@ -1,0 +1,12 @@
+[Unit]
+Description=Containarium periodic daemon restart timer
+Documentation=https://github.com/footprintai/Containarium/issues/3045
+
+[Timer]
+OnBootSec=3h
+OnUnitActiveSec=3h
+RandomizedDelaySec=300
+AccuracySec=60
+
+[Install]
+WantedBy=timers.target
