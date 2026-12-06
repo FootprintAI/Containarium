@@ -23,9 +23,10 @@ func NewManager() *Manager {
 // Start (re)starts the relay for key. Any existing relay for the same key is
 // torn down first (idempotent re-invoke). It binds synchronously so a bind
 // error is returned to the caller; on success it returns the actually-bound
-// listen address (useful when listen used port 0). logf may be nil.
-func (m *Manager) Start(key, listen, upstream string, allow []string, logf func(string, ...any)) (string, error) {
-	r, err := New(listen, upstream, allow, logf)
+// listen address (useful when listen used port 0). logf may be nil; opts are
+// passed to New.
+func (m *Manager) Start(key, listen, upstream string, allow []string, logf func(string, ...any), opts ...Option) (string, error) {
+	r, err := New(listen, upstream, allow, logf, opts...)
 	if err != nil {
 		return "", err
 	}
