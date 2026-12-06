@@ -114,6 +114,28 @@ type FileOpenEvent struct {
 	Access string
 }
 
+// FilePolicyEvent is one attributed operation that matched a box's file policy
+// (#4014): the kernel's decision, with the container and tenant the daemon
+// resolved from the cgroup. PolicyPath is the entry's own path (what the
+// operator listed); Comm is the caller's task name, which the caller sets.
+type FilePolicyEvent struct {
+	Container  string
+	TenantID   string
+	At         time.Time
+	PID        uint32
+	Comm       string
+	PolicyPath string
+	// Op is "open" or "exec"; Decision is "denied" or "logged".
+	Op       string
+	Decision string
+}
+
+// FilePolicyConsumer is an optional interface a Rule implements to receive
+// file-policy matches (#4014), the file-policy twin of FileOpenConsumer.
+type FilePolicyConsumer interface {
+	OnFilePolicy(ctx RuleContext, ev FilePolicyEvent) []RawFinding
+}
+
 // FileOpenConsumer is an optional interface a Rule implements to receive
 // sensitive-file opens (#3914), the file-open twin of ExecConsumer.
 type FileOpenConsumer interface {
@@ -204,12 +226,13 @@ type Engine struct {
 
 	ruleCtx RuleContext
 
-	mu            sync.Mutex
-	rules         []Rule
-	cpuRules      []CPUConsumer
-	execRules     []ExecConsumer
-	fileOpenRules []FileOpenConsumer
-	health        map[pb.ThreatRuleId]*ruleHealth
+	mu              sync.Mutex
+	rules           []Rule
+	cpuRules        []CPUConsumer
+	execRules       []ExecConsumer
+	fileOpenRules   []FileOpenConsumer
+	filePolicyRules []FilePolicyConsumer
+	health          map[pb.ThreatRuleId]*ruleHealth
 }
 
 // NewEngine builds a detection engine over sink. backendID is stamped onto
@@ -259,6 +282,9 @@ func (e *Engine) Register(r Rule) {
 	}
 	if c, ok := r.(FileOpenConsumer); ok {
 		e.fileOpenRules = append(e.fileOpenRules, c)
+	}
+	if c, ok := r.(FilePolicyConsumer); ok {
+		e.filePolicyRules = append(e.filePolicyRules, c)
 	}
 	e.health[r.ID()] = &ruleHealth{healthy: true}
 }
@@ -342,6 +368,28 @@ func (e *Engine) evalFileOpen(r FileOpenConsumer, ev FileOpenEvent) (out []RawFi
 	}
 	defer e.recoverRule(id)
 	return r.OnFileOpen(e.ruleCtx, ev)
+}
+
+// OnFilePolicy is the file-policy event hub's hook (#4014): fan one attributed
+// match out to every rule implementing FilePolicyConsumer, with the same panic
+// recovery as the other paths. Called off the hub's lock (a finding upsert can
+// reach the database).
+func (e *Engine) OnFilePolicy(ev FilePolicyEvent) {
+	e.mu.Lock()
+	rules := append([]FilePolicyConsumer(nil), e.filePolicyRules...)
+	e.mu.Unlock()
+	for _, r := range rules {
+		e.upsertAll(e.evalFilePolicy(r, ev))
+	}
+}
+
+func (e *Engine) evalFilePolicy(r FilePolicyConsumer, ev FilePolicyEvent) (out []RawFinding) {
+	id := pb.ThreatRuleId_THREAT_RULE_ID_UNSPECIFIED
+	if rule, ok := r.(Rule); ok {
+		id = rule.ID()
+	}
+	defer e.recoverRule(id)
+	return r.OnFilePolicy(e.ruleCtx, ev)
 }
 
 // RedeliverExec hands ev to the one exec rule with id only — the exec

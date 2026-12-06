@@ -9,6 +9,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/netbpf"
+	"github.com/footprintai/containarium/internal/threatdetect"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -87,6 +88,9 @@ type FilePolicyEvents struct {
 	unattributed uint64
 	subsDropped  uint64
 	series       map[auditSeriesKey]*auditSeries
+
+	engine func(threatdetect.FilePolicyEvent) // nil = findings off
+	stats  func() (netbpf.FileStats, error)   // nil = no kernel counters
 }
 
 // NewFilePolicyEvents builds the hub. audit may be nil (no audit rows).
@@ -99,6 +103,38 @@ func NewFilePolicyEvents(attribute filePolicyAttributor, audit filePolicyAuditSi
 		subs:      map[int]*filePolicySubscriber{},
 		series:    map[auditSeriesKey]*auditSeries{},
 	}
+}
+
+// SetEngineHook wires the threat-detection engine's file-policy consumer
+// (Engine.OnFilePolicy). Call it before decisions flow; nil leaves the hub
+// stream-and-audit only.
+func (h *FilePolicyEvents) SetEngineHook(fn func(threatdetect.FilePolicyEvent)) {
+	h.mu.Lock()
+	h.engine = fn
+	h.mu.Unlock()
+}
+
+// SetStatsSource wires the kernel counters (netbpf.FilePolicy.Stats).
+func (h *FilePolicyEvents) SetStatsSource(fn func() (netbpf.FileStats, error)) {
+	h.mu.Lock()
+	h.stats = fn
+	h.mu.Unlock()
+}
+
+// Counters reads the kernel counters; ok is false when no source is wired or
+// the read failed (a failed read is not reported as zeros).
+func (h *FilePolicyEvents) Counters() (netbpf.FileStats, bool) {
+	h.mu.Lock()
+	fn := h.stats
+	h.mu.Unlock()
+	if fn == nil {
+		return netbpf.FileStats{}, false
+	}
+	st, err := fn()
+	if err != nil {
+		return netbpf.FileStats{}, false
+	}
+	return st, true
 }
 
 // SetStatus records whether the decision stream is flowing: "ok" or
@@ -177,9 +213,16 @@ func (h *FilePolicyEvents) OnDecision(d netbpf.FileDecision) {
 		}
 	}
 	row, suppressed := h.auditDue(rec)
+	engine := h.engine
 	h.mu.Unlock()
 	if row {
 		h.writeAudit(rec, suppressed)
+	}
+	if engine != nil {
+		engine(threatdetect.FilePolicyEvent{
+			Container: rec.Container, TenantID: rec.TenantID, At: rec.At, PID: rec.PID, Comm: rec.Comm,
+			PolicyPath: rec.PolicyPath, Op: filePolicyOpName(rec.Op), Decision: filePolicyDecisionName(rec.Decision),
+		})
 	}
 }
 
@@ -258,4 +301,18 @@ func (h *FilePolicyEvents) Subscribe(container string, since time.Time, buffer i
 			delete(h.subs, id)
 		}
 	}
+}
+
+func filePolicyOpName(o pb.FilePolicyOp) string {
+	if o == pb.FilePolicyOp_FILE_POLICY_OP_EXEC {
+		return "exec"
+	}
+	return "open"
+}
+
+func filePolicyDecisionName(d pb.FilePolicyDecision) string {
+	if d == pb.FilePolicyDecision_FILE_POLICY_DECISION_DENIED {
+		return "denied"
+	}
+	return "logged"
 }

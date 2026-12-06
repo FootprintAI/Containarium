@@ -100,6 +100,14 @@ enum ThreatRuleId {
   // packet earlier; when the other side's record is not in the same poll the
   // record counts as an initiator.
   THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND = 13;
+  // A process in a box touched a path the box's file policy lists (#4014,
+  // design #4002): an open or an exec the operator named. MEDIUM and
+  // record-only: in LOG_ONLY it is the dry run that shows what ENFORCE would
+  // refuse, and a refused match is the policy working, so neither is a verdict.
+  // Subject is "container:<box>:<policy path>:<op>:<decision>"; a repeat of the
+  // same match inside a few minutes is not reported again. Evidence is the
+  // FilePolicyMatchEvidence of the match.
+  THREAT_RULE_ID_FILE_POLICY_MATCH = 14;
 }
 
 // FindingState is the lifecycle state of a security finding.
@@ -230,6 +238,21 @@ message Evidence {
   // Sensitive-file opens that triggered the finding (#3914); same message the
   // live StreamFileOpenEvents stream carries.
   repeated FileOpenEvidence file_opens = 7;
+  // File-policy matches that triggered the finding (#4014).
+  repeated FilePolicyMatchEvidence file_policy_matches = 8;
+}
+
+// FilePolicyMatchEvidence is one operation that matched a box's file policy
+// (#4014): the entry's own path (what the operator listed, never a path the
+// tenant supplied), what was done, and whether it was refused or only recorded.
+message FilePolicyMatchEvidence {
+  FilePolicyOp op = 1;
+  FilePolicyDecision decision = 2;
+  string policy_path = 3;
+  // Process id in the HOST pid namespace.
+  uint32 pid = 4;
+  // Task comm of the caller (16 bytes max). Informational only.
+  string comm = 5;
 }
 
 // MiningBehaviorThresholds tunes the mining-behavior rule (#2635). Persisted
@@ -656,6 +679,30 @@ message GetSentryStatusResponse {
   // Sensitive-open events the kernel could not hand over because the ring
   // buffer was full, cumulative since the object loaded.
   int64 file_open_events_lost = 9;
+  // Host-side file policy (#4014, design #4002): "ok" while the fmod_ret
+  // programs are attached and their decisions are flowing, or "unavailable
+  // (<reason>)" when they could not be loaded or attached, or the decision
+  // consumer died. Nothing is refused while unavailable; the flow rules and
+  // the exec and file-open telemetry keep running either way.
+  string file_policy = 10;
+  // The kernel's cumulative counters for the file policy since the object
+  // loaded; unset while it is unavailable.
+  FilePolicyCounters file_policy_counters = 11;
+}
+
+// FilePolicyCounters are the fmod_ret object's counters, summed over CPUs.
+message FilePolicyCounters {
+  // Verdicts reached (an operation matched a listed file and was not excepted).
+  int64 decisions = 1;
+  // Decision records written to the ring.
+  int64 emitted = 2;
+  // Decision records skipped by the per-file 100 ms rate limit. The verdict
+  // itself is never rate limited.
+  int64 suppressed = 3;
+  // Decision records dropped because the ring was full.
+  int64 ring_full = 4;
+  // Matches excepted by an allowed executable.
+  int64 allowed = 5;
 }
 
 // ExecEvent is one live exec in a tenant container, as streamed by

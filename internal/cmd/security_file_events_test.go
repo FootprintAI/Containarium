@@ -196,3 +196,36 @@ func TestPrintSentryStatus_FileOpenTelemetry(t *testing.T) {
 		})
 	}
 }
+
+// file-policy: "ok" or "unavailable (<reason>)"; a status from an older daemon
+// without the field prints no file-policy line (#4014).
+func TestPrintSentryStatus_FilePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		env     sentryStatusEnvelope
+		want    []string
+		notWant []string
+	}{
+		{name: "ok", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK", FilePolicy: "ok"}, want: []string{"file-policy: ok"}, notWant: []string{"file-policy-ring-full"}},
+		{name: "unavailable with reason", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK", FilePolicy: "unavailable (this build does not embed the file-policy object)"},
+			want: []string{"file-policy: unavailable (this build does not embed the file-policy object)"}},
+		{name: "ring full is called out", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK", FilePolicy: "ok", FilePolicyCounters: &sentryFilePolicyCounters{RingFull: "4"}},
+			want: []string{"file-policy: ok", "file-policy-ring-full: 4"}},
+		{name: "older daemon", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK"}, notWant: []string{"file-policy"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			printSentryStatus(&buf, tc.env)
+			for _, w := range tc.want {
+				if !strings.Contains(buf.String(), w) {
+					t.Errorf("missing %q in:\n%s", w, buf.String())
+				}
+			}
+			for _, nw := range tc.notWant {
+				if strings.Contains(buf.String(), nw) {
+					t.Errorf("unexpected %q in:\n%s", nw, buf.String())
+				}
+			}
+		})
+	}
+}

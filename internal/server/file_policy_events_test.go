@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/netbpf"
+	"github.com/footprintai/containarium/internal/threatdetect"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -186,5 +188,44 @@ func TestFilePolicyEventsReplayRingIsBounded(t *testing.T) {
 	defer cancel()
 	if len(replay) != filePolicyReplayRing {
 		t.Fatalf("replay = %d, want %d", len(replay), filePolicyReplayRing)
+	}
+}
+
+// The threat-detection engine hears every attributed decision (#4014).
+func TestFilePolicyEventsFeedsTheEngineHook(t *testing.T) {
+	h, _, _ := newTestHub(t)
+	var got []threatdetect.FilePolicyEvent
+	h.SetEngineHook(func(ev threatdetect.FilePolicyEvent) { got = append(got, ev) })
+	h.OnDecision(dec(100, true, netbpf.FileHookOpen))
+	h.OnDecision(dec(100, false, netbpf.FileHookExec))
+	h.OnDecision(dec(999, true, netbpf.FileHookOpen)) // unattributed: never reaches the engine
+	if len(got) != 2 {
+		t.Fatalf("engine heard %d, want 2", len(got))
+	}
+	want := threatdetect.FilePolicyEvent{Container: "alice-container", TenantID: "alice", PID: 4242, Comm: "cat",
+		PolicyPath: "/home/u/.ssh/id_ed25519", Op: "open", Decision: "denied"}
+	g := got[0]
+	g.At = time.Time{}
+	if g != want {
+		t.Errorf("first = %+v, want %+v", g, want)
+	}
+	if got[1].Op != "exec" || got[1].Decision != "logged" {
+		t.Errorf("second = %+v", got[1])
+	}
+}
+
+func TestFilePolicyEventsCounters(t *testing.T) {
+	h, _, _ := newTestHub(t)
+	if _, ok := h.Counters(); ok {
+		t.Fatal("counters reported with no stats source")
+	}
+	h.SetStatsSource(func() (netbpf.FileStats, error) { return netbpf.FileStats{Decisions: 5, RingFull: 2}, nil })
+	c, ok := h.Counters()
+	if !ok || c.Decisions != 5 || c.RingFull != 2 {
+		t.Fatalf("counters = %+v, %v", c, ok)
+	}
+	h.SetStatsSource(func() (netbpf.FileStats, error) { return netbpf.FileStats{}, errors.New("map gone") })
+	if _, ok := h.Counters(); ok {
+		t.Fatal("a failing stats read was reported as zeros")
 	}
 }

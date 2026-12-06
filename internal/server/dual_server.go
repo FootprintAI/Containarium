@@ -2309,7 +2309,11 @@ skipAppHosting:
 				filePolicyAudit = auditStore
 			}
 			filePolicyEvents = NewFilePolicyEvents(filePolicyWatcher.Attribute, filePolicyAudit)
+			// Findings: a listed operation raises one MEDIUM, record-only
+			// finding per quiet period (the rule is registered with the others).
+			filePolicyEvents.SetEngineHook(threatDetectEngine.OnFilePolicy)
 			if src, ok := filePolicyKernel.(filePolicyDecisionSource); ok {
+				filePolicyEvents.SetStatsSource(src.Stats)
 				if err := src.StartDecisions(context.Background(), filePolicyEvents.OnDecision, func(err error) {
 					filePolicyEvents.SetStatus("unavailable (" + err.Error() + ")")
 				}); err != nil {
@@ -2455,6 +2459,7 @@ skipAppHosting:
 		// it needs the file-open telemetry (the third eBPF object) and stays idle
 		// when that is unavailable.
 		threatDetectEngine.Register(threatdetect.NewSensitiveFileOpenRule())
+		threatDetectEngine.Register(threatdetect.NewFilePolicyMatchRule()) // #4014
 		// Outbound fan-out rule: many distinct external addresses in a short
 		// window, on open-proxy ports (a DDoS or scraping tool rotating a public
 		// proxy list) or spread across non-web ports (a scanner). MEDIUM and
