@@ -105,8 +105,9 @@ const (
 	// The tenant's own key: traffic does not cross the gateway.
 	CodeModelTrafficScanning_CODE_MODEL_TRAFFIC_SCANNING_UNSCANNED_TENANT_KEY CodeModelTrafficScanning = 3
 	// Gateway credential and no admin policy was ever set: responses get the
-	// built-in baseline scan (#2736). Whether it only logs or also blocks is
-	// set by the baseline mode (#2738; see `guardrail status`).
+	// baseline scan (#2736), through the configured engine (#3955); with no
+	// engine configured nothing is scanned. Whether it only logs or also blocks
+	// is set by the baseline mode (#2738; see `guardrail status`).
 	CodeModelTrafficScanning_CODE_MODEL_TRAFFIC_SCANNING_BASELINE CodeModelTrafficScanning = 4
 )
 
@@ -271,8 +272,10 @@ const (
 	// A policy is configured but has no inbound BLOCK rule (it is empty or
 	// has outbound rules only): model responses are not scanned.
 	GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_NONE GuardrailEffectivePolicy = 1
-	// No policy was ever set: responses are scanned against the built-in
-	// baseline rules (private keys, cloud keys), log-only (#2736).
+	// No policy was ever set: responses are scanned through the configured
+	// engine under the fixed baseline policy (SECRET findings), in the stored
+	// baseline mode (#2736, #3955). With no engine configured nothing is
+	// scanned; see baseline_engine_configured.
 	GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE GuardrailEffectivePolicy = 2
 	// The admin policy has at least one inbound BLOCK rule: it decides what
 	// is scanned and blocked, and the baseline is off.
@@ -332,8 +335,10 @@ const (
 	// Default. The response streams to the client unchanged and is scanned at
 	// its end; a detection is logged and audited, never blocked.
 	GuardrailBaselineMode_GUARDRAIL_BASELINE_MODE_LOG GuardrailBaselineMode = 1
-	// The response is held, scanned with the baseline rules and blocked on a
-	// match, with the admin policy's hold-and-block semantics (a stream is held
+	// The response is held, scanned by the configured engine under the fixed
+	// baseline policy and blocked on a SECRET finding (with no engine
+	// configured every response is blocked, as under an admin BLOCK rule), with
+	// the admin policy's hold-and-block semantics (a stream is held
 	// to its end; over the hold limit, or a compressed body, is blocked).
 	GuardrailBaselineMode_GUARDRAIL_BASELINE_MODE_BLOCK GuardrailBaselineMode = 2
 )
@@ -1688,9 +1693,6 @@ type GetGuardrailStatusResponse struct {
 	// The inbound kinds the admin policy blocks, in rule order. Set only
 	// when response_policy is ADMIN.
 	InboundBlockKinds []GuardrailKind `protobuf:"varint,3,rep,packed,name=inbound_block_kinds,json=inboundBlockKinds,proto3,enum=containarium.v1.GuardrailKind" json:"inbound_block_kinds,omitempty"`
-	// Stable ids of the baseline rules in force, e.g.
-	// "baseline.pem_private_key". Set only when response_policy is BASELINE.
-	BaselineRuleIds []string `protobuf:"bytes,4,rep,name=baseline_rule_ids,json=baselineRuleIds,proto3" json:"baseline_rule_ids,omitempty"`
 	// The stored baseline mode (#2738), always reported. It applies only while
 	// response_policy is BASELINE; under NONE or ADMIN it is kept but unused.
 	Baseline *GuardrailBaselineSetting `protobuf:"bytes,5,opt,name=baseline,proto3" json:"baseline,omitempty"`
@@ -1702,8 +1704,12 @@ type GetGuardrailStatusResponse struct {
 	EngineId      string                 `protobuf:"bytes,6,opt,name=engine_id,json=engineId,proto3" json:"engine_id,omitempty"`
 	EngineVersion string                 `protobuf:"bytes,7,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
 	EngineSeenAt  *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=engine_seen_at,json=engineSeenAt,proto3" json:"engine_seen_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Whether an engine is configured for the baseline to scan through (#3955).
+	// Meaningful only when response_policy is BASELINE: false means no admin
+	// policy and no engine, so model responses are not scanned.
+	BaselineEngineConfigured bool `protobuf:"varint,9,opt,name=baseline_engine_configured,json=baselineEngineConfigured,proto3" json:"baseline_engine_configured,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *GetGuardrailStatusResponse) Reset() {
@@ -1757,13 +1763,6 @@ func (x *GetGuardrailStatusResponse) GetInboundBlockKinds() []GuardrailKind {
 	return nil
 }
 
-func (x *GetGuardrailStatusResponse) GetBaselineRuleIds() []string {
-	if x != nil {
-		return x.BaselineRuleIds
-	}
-	return nil
-}
-
 func (x *GetGuardrailStatusResponse) GetBaseline() *GuardrailBaselineSetting {
 	if x != nil {
 		return x.Baseline
@@ -1790,6 +1789,13 @@ func (x *GetGuardrailStatusResponse) GetEngineSeenAt() *timestamppb.Timestamp {
 		return x.EngineSeenAt
 	}
 	return nil
+}
+
+func (x *GetGuardrailStatusResponse) GetBaselineEngineConfigured() bool {
+	if x != nil {
+		return x.BaselineEngineConfigured
+	}
+	return false
 }
 
 // GuardrailBaselineSetting is the stored baseline mode plus its bookkeeping.
@@ -2425,16 +2431,16 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x06policy\x18\x01 \x01(\v2&.containarium.v1.ServerGuardrailPolicyR\x06policy\x12\x1f\n" +
 	"\vpolicy_hash\x18\x02 \x01(\tR\n" +
 	"policyHash\"\x1b\n" +
-	"\x19GetGuardrailStatusRequest\"\xe2\x03\n" +
+	"\x19GetGuardrailStatusRequest\"\x8d\x04\n" +
 	"\x1aGetGuardrailStatusResponse\x12R\n" +
 	"\x0fresponse_policy\x18\x01 \x01(\x0e2).containarium.v1.GuardrailEffectivePolicyR\x0eresponsePolicy\x12'\n" +
 	"\x0fpolicy_revision\x18\x02 \x01(\x03R\x0epolicyRevision\x12N\n" +
-	"\x13inbound_block_kinds\x18\x03 \x03(\x0e2\x1e.containarium.v1.GuardrailKindR\x11inboundBlockKinds\x12*\n" +
-	"\x11baseline_rule_ids\x18\x04 \x03(\tR\x0fbaselineRuleIds\x12E\n" +
+	"\x13inbound_block_kinds\x18\x03 \x03(\x0e2\x1e.containarium.v1.GuardrailKindR\x11inboundBlockKinds\x12E\n" +
 	"\bbaseline\x18\x05 \x01(\v2).containarium.v1.GuardrailBaselineSettingR\bbaseline\x12\x1b\n" +
 	"\tengine_id\x18\x06 \x01(\tR\bengineId\x12%\n" +
 	"\x0eengine_version\x18\a \x01(\tR\rengineVersion\x12@\n" +
-	"\x0eengine_seen_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\fengineSeenAt\"\xcc\x01\n" +
+	"\x0eengine_seen_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\fengineSeenAt\x12<\n" +
+	"\x1abaseline_engine_configured\x18\t \x01(\bR\x18baselineEngineConfiguredJ\x04\b\x04\x10\x05R\x11baseline_rule_ids\"\xcc\x01\n" +
 	"\x18GuardrailBaselineSetting\x12:\n" +
 	"\x04mode\x18\x01 \x01(\x0e2&.containarium.v1.GuardrailBaselineModeR\x04mode\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x129\n" +
@@ -2510,10 +2516,10 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x1fGUARDRAIL_HOOK_COVERAGE_UNKNOWN\x10\b\x12=\n" +
 	"9GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED\x10\t2o\n" +
 	"\x16GuardrailEngineService\x12U\n" +
-	"\x04Scan\x12%.containarium.v1.GuardrailScanRequest\x1a&.containarium.v1.GuardrailScanResponse2\xbc\x13\n" +
-	"\x16GuardrailPolicyService\x12\xe6\x03\n" +
-	"\x12GetGuardrailStatus\x12*.containarium.v1.GetGuardrailStatusRequest\x1a+.containarium.v1.GetGuardrailStatusResponse\"\xf6\x02\x92A\xd6\x02\n" +
-	"\tGuardrail\x12+Get the effective response guardrail policy\x1a\x9b\x02Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; built-in rules, log-only) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.\x82\xd3\xe4\x93\x02\x16\x12\x14/v1/guardrail/status\x12\xdf\x02\n" +
+	"\x04Scan\x12%.containarium.v1.GuardrailScanRequest\x1a&.containarium.v1.GuardrailScanResponse2\x9e\x14\n" +
+	"\x16GuardrailPolicyService\x12\xc8\x04\n" +
+	"\x12GetGuardrailStatus\x12*.containarium.v1.GetGuardrailStatusRequest\x1a+.containarium.v1.GetGuardrailStatusResponse\"\xd8\x03\x92A\xb8\x03\n" +
+	"\tGuardrail\x12+Get the effective response guardrail policy\x1a\xfd\x02Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; the configured engine scans for secrets under the stored baseline mode, or nothing is scanned when no engine is configured) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.\x82\xd3\xe4\x93\x02\x16\x12\x14/v1/guardrail/status\x12\xdf\x02\n" +
 	"\x12GetGuardrailPolicy\x12*.containarium.v1.GetGuardrailPolicyRequest\x1a+.containarium.v1.GetGuardrailPolicyResponse\"\xef\x01\x92A\xcf\x01\n" +
 	"\tGuardrail\x12\x1fGet the server guardrail policy\x1a\xa0\x01Return the cluster-wide guardrail policy, its trusted signers, revision and policy hash. configured=false when no policy was ever set. Any authenticated caller.\x82\xd3\xe4\x93\x02\x16\x12\x14/v1/guardrail/policy\x12\xf0\x05\n" +
 	"\x12SetGuardrailPolicy\x12*.containarium.v1.SetGuardrailPolicyRequest\x1a+.containarium.v1.SetGuardrailPolicyResponse\"\x80\x05\x92A\xdd\x04\n" +

@@ -7,8 +7,8 @@
 // Engine: in production, an external process implementing
 // GuardrailEngineService. MockEngine exists only for contract checks
 // (`guardrail engine serve --mock`), and guardrailtest.Engine only for
-// tests. The one rule list left in the tree is the gateway's no-policy
-// baseline (baseline.go), whose removal is tracked in #3955.
+// tests. The gateway's no-policy baseline (baseline.go) is a fixed policy
+// over the engine, not a rule list.
 package guardrail
 
 import (

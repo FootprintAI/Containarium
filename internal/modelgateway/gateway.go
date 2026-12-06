@@ -95,8 +95,8 @@ type Config struct {
 	// startup. With a provider wired, responses are scanned by InboundEngine
 	// whenever the policy carries an inbound BLOCK rule, and every failure
 	// to scan blocks. When the provider answers "not configured", responses
-	// are instead scanned log-only against the baseline rules, never held
-	// (inbound_baseline.go). InboundAudit receives one entry per block or
+	// are instead scanned log-only through the engine under the fixed
+	// baseline policy, never held (inbound_baseline.go). InboundAudit receives one entry per block or
 	// baseline detection (nil = log only). InboundHoldLimit (bytes; also
 	// the baseline's scan buffer) and InboundScanTimeout take the Default*
 	// constants when zero.
@@ -166,6 +166,10 @@ func (g *Gateway) InboundStatus() InboundStatus { return g.inbound.status() }
 
 // InboundEngineSeen is the engine that last answered an inbound scan (#3951).
 func (g *Gateway) InboundEngineSeen() EngineSeen { return g.inbound.lastEngine() }
+
+// InboundEngineConfigured is whether an inbound engine is wired: without one
+// the baseline scans nothing (#3955).
+func (g *Gateway) InboundEngineConfigured() bool { return g.inbound.engine != nil }
 
 // FlushInboundAudit waits until every inbound-block audit entry queued so far
 // has been handed to the sink, or ctx ends. Call it before shutting the daemon

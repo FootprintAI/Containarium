@@ -9,7 +9,7 @@ import (
 // directly, so its traffic never crosses the gateway and is never scanned.
 // A gateway run follows effective, the daemon's own answer to `guardrail
 // status` (#2737): ADMIN is SCANNED, BASELINE (no policy ever set) is the
-// built-in baseline scan (#2851), and NONE (a policy with no inbound BLOCK
+// baseline scan through the configured engine (#2851, #3955), and NONE (a policy with no inbound BLOCK
 // rule) is unscanned. UNSPECIFIED means the policy could not be read, which is
 // reported as unknown rather than a guess in either direction.
 func ModelTrafficScanning(cred Kind, effective pb.GuardrailEffectivePolicy) pb.CodeModelTrafficScanning {
@@ -36,7 +36,7 @@ func ScanningLine(s pb.CodeModelTrafficScanning) string {
 	case pb.CodeModelTrafficScanning_CODE_MODEL_TRAFFIC_SCANNING_SCANNED:
 		return "model traffic: SCANNED (gateway credential, inbound guardrail rule in force)"
 	case pb.CodeModelTrafficScanning_CODE_MODEL_TRAFFIC_SCANNING_BASELINE:
-		return "model traffic: BASELINE (gateway credential, no server policy set; built-in baseline rules scan responses)"
+		return "model traffic: BASELINE (gateway credential, no server policy set; the baseline scans responses through the configured engine, and not at all if none is configured: see `guardrail status`)"
 	case pb.CodeModelTrafficScanning_CODE_MODEL_TRAFFIC_SCANNING_UNSCANNED_NO_POLICY:
 		return "model traffic: NOT SCANNED (gateway credential, but the server policy has no inbound BLOCK rule)"
 	case pb.CodeModelTrafficScanning_CODE_MODEL_TRAFFIC_SCANNING_UNSCANNED_TENANT_KEY:

@@ -12,26 +12,36 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/guardrail"
+	"github.com/footprintai/containarium/internal/guardrail/guardrailtest"
 	"github.com/footprintai/containarium/internal/guardrailpolicy"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// Baseline response scan (#2736, slice A of #2575): with no admin policy the
-// gateway scans responses against the baseline rule table, log-only. The key
-// material below is synthetic filler, never a real key.
+// Baseline response scan (#2736, slice A of #2575; reworked by #3955): with no
+// admin policy the gateway scans responses through the configured engine under
+// the fixed baseline policy, log-only. The repository carries no detector, so
+// the tests flag two synthetic marker strings with a scripted engine.
 
-var (
-	fakeKeyHeader = "-----BEGIN " + "RSA PRIVATE KEY-----"
-	fakeKeyBody   = fakeKeyHeader + "\nMIIEFAKEFAKEFAKEFAKE\n-----END " + "RSA PRIVATE KEY-----"
-	fakeAWSID     = "AKIA" + "FAKEFAKEFAKEFAKE"
+const (
+	fakeKeyHeader = "SYNTHETIC-SECRET-MARK"
+	fakeKeyBody   = "material: " + fakeKeyHeader + " end"
+	fakeAWSID     = "SYNTHETIC-TOKEN-MARK"
 )
 
+// baselineTestEngine flags the two markers above as SECRET and names itself,
+// so audit records can be checked for the engine's own id and version.
+var baselineTestEngine = &guardrailtest.Engine{ID: "baseline-test-engine", Version: "v1", Marks: []guardrailtest.Mark{
+	{Literal: fakeKeyHeader, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Type: "KEY"},
+	{Literal: fakeAWSID, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Type: "TOKEN"},
+}}
+
 // newBaselineHarness is a gateway whose policy store answers "not
-// configured": a fresh install.
+// configured" (a fresh install) and whose engine is baselineTestEngine.
 func newBaselineHarness(t *testing.T, prov string, up upstreamFn) *inboundHarness {
 	t.Helper()
 	h := newInboundHarness(t, prov, up, nil)
 	h.provider.set(nil, guardrailpolicy.ErrNotConfigured)
+	h.engine.delegate = baselineTestEngine
 	return h
 }
 
@@ -79,14 +89,13 @@ func TestBaseline_NoPolicy_SeededKeyIsFlaggedAndAudited(t *testing.T) {
 	cases := []struct {
 		name, prov, body string
 		upstream         func(string) upstreamFn
-		rule             guardrail.BaselineRuleID
 	}{
-		{"anthropic json pem", "anthropic", anthropicText("your key:\n" + fakeKeyBody), jsonUpstream, guardrail.BaselineRulePEMPrivateKey},
-		{"openai json aws id in tool call", "openai", openAIToolCall(`{"env":"AWS_ACCESS_KEY_ID=` + fakeAWSID + `"}`), jsonUpstream, guardrail.BaselineRuleAWSAccessKeyID},
-		{"gemini json pem", "gemini", geminiText(fakeKeyBody), jsonUpstream, guardrail.BaselineRulePEMPrivateKey},
-		// The header is split across stream chunks; the scan reassembles it.
-		{"anthropic stream pem split", "anthropic", anthropicTextStream("ok -----BEGIN RSA ", "PRIVATE KEY-----\nMIIEFAKE"), sseUpstream, guardrail.BaselineRulePEMPrivateKey},
-		{"openai stream aws id split", "openai", oaiToolChunks(`{"k":"AKIA`, `FAKEFAKEFAKEFAKE"}`), sseUpstream, guardrail.BaselineRuleAWSAccessKeyID},
+		{"anthropic json", "anthropic", anthropicText("your key:\n" + fakeKeyBody), jsonUpstream},
+		{"openai json token in tool call", "openai", openAIToolCall(`{"env":"TOKEN=` + fakeAWSID + `"}`), jsonUpstream},
+		{"gemini json", "gemini", geminiText(fakeKeyBody), jsonUpstream},
+		// The marker is split across stream chunks; the scan reassembles it.
+		{"anthropic stream split", "anthropic", anthropicTextStream("ok SYNTHETIC-SECR", "ET-MARK end"), sseUpstream},
+		{"openai stream token split", "openai", oaiToolChunks(`{"k":"SYNTHETIC-TO`, `KEN-MARK"}`), sseUpstream},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,17 +115,21 @@ func TestBaseline_NoPolicy_SeededKeyIsFlaggedAndAudited(t *testing.T) {
 				t.Fatalf("detections = %+v, want exactly one", dets)
 			}
 			d := dets[0]
-			if d.RuleID != tc.rule || d.Kind != pb.GuardrailKind_GUARDRAIL_KIND_SECRET || d.Action != guardrail.BaselineActionLog || d.Matches < 1 {
-				t.Errorf("detection = %+v, want rule %s kind SECRET action log", d, tc.rule)
+			if d.Kind != pb.GuardrailKind_GUARDRAIL_KIND_SECRET || d.Action != guardrail.BaselineActionLog || d.Matches < 1 {
+				t.Errorf("detection = %+v, want kind SECRET action log", d)
+			}
+			// #3951/#3955: the record names the engine that found it.
+			if d.EngineID != "baseline-test-engine" || d.EngineVersion != "v1" {
+				t.Errorf("detection engine = %q %q, want the engine's own id and version", d.EngineID, d.EngineVersion)
 			}
 			if d.Tenant != "tenant-a" || d.SkillID != "skill-1" || d.Provider != tc.prov {
 				t.Errorf("detection attribution = %+v", d)
 			}
 			// Never the matched text: not in the audit record, not in the log.
-			if b, _ := json.Marshal(d); strings.Contains(string(b), "FAKE") || strings.Contains(string(b), "BEGIN") {
+			if b, _ := json.Marshal(d); strings.Contains(string(b), "SYNTHETIC") {
 				t.Errorf("matched text leaked into the audit record: %s", b)
 			}
-			if strings.Contains(h.logs.String(), "FAKE") || strings.Contains(h.logs.String(), "BEGIN RSA") {
+			if strings.Contains(h.logs.String(), "SYNTHETIC") {
 				t.Errorf("matched text leaked into the gateway log")
 			}
 			if !strings.Contains(h.logs.String(), "INBOUND-BASELINE") {
@@ -125,10 +138,14 @@ func TestBaseline_NoPolicy_SeededKeyIsFlaggedAndAudited(t *testing.T) {
 			if n := len(h.audit.all()); n != 0 {
 				t.Errorf("log-only baseline wrote %d block entries", n)
 			}
-			if h.engine.Calls() != 0 {
-				t.Errorf("baseline must use its own rule table, not the policy engine")
+			// The scan goes through the engine, asking for the baseline kinds only.
+			if h.engine.Calls() != 1 {
+				t.Errorf("engine calls = %d, want 1", h.engine.Calls())
 			}
-			if st := h.gw.InboundStatus(); st.BaselineDetections[string(tc.rule)] != 1 {
+			if req := h.engine.lastReq; req == nil || len(req.GetKinds()) != 1 || req.GetKinds()[0] != pb.GuardrailKind_GUARDRAIL_KIND_SECRET {
+				t.Errorf("baseline scan request kinds = %v, want [SECRET]", req.GetKinds())
+			}
+			if st := h.gw.InboundStatus(); st.BaselineDetections["SECRET"] != 1 {
 				t.Errorf("status baseline detections = %v", st.BaselineDetections)
 			}
 		})
@@ -216,8 +233,8 @@ func TestBaseline_StreamIsNotHeldBack(t *testing.T) {
 		t.Fatalf("baseline changed the forwarded stream:\n got %q\nwant %q", f.line+string(restBody), want)
 	}
 	dets := h.detectionsAll()
-	if len(dets) != 1 || dets[0].RuleID != guardrail.BaselineRulePEMPrivateKey {
-		t.Fatalf("detections after the stream ended = %+v, want one PEM detection", dets)
+	if len(dets) != 1 || dets[0].Kind != pb.GuardrailKind_GUARDRAIL_KIND_SECRET {
+		t.Fatalf("detections after the stream ended = %+v, want one SECRET detection", dets)
 	}
 }
 
@@ -227,6 +244,7 @@ func TestBaseline_OverLimitPassesThroughAndIsCounted(t *testing.T) {
 	body := anthropicText(strings.Repeat("x", 4096) + fakeKeyHeader)
 	h := newInboundHarness(t, "anthropic", jsonUpstream(body), func(c *Config) { c.InboundHoldLimit = 1024 })
 	h.provider.set(nil, guardrailpolicy.ErrNotConfigured)
+	h.engine.delegate = baselineTestEngine
 	resp, got := h.call(`{"model":"m"}`)
 	if resp.StatusCode != 200 || string(got) != body {
 		t.Fatalf("status = %d len %d, want 200 and the whole body", resp.StatusCode, len(got))
@@ -293,7 +311,7 @@ func TestBaseline_NoProviderIsUnchanged(t *testing.T) {
 	}
 }
 
-// An encoded body is opaque to the rules: it passes through byte for byte,
+// An encoded body is opaque to the engine: it passes through byte for byte,
 // is counted as unscanned, and never yields a detection. The body is plain
 // text carrying a seeded key, so a scan that ran anyway would find it.
 func TestBaseline_ContentEncodedPassesThroughUnscanned(t *testing.T) {
@@ -373,5 +391,82 @@ func TestBaselineTee_CopyNeverExceedsLimit(t *testing.T) {
 		if over := size > limit; tee.over != over {
 			t.Errorf("size %d: over = %v, want %v", size, tee.over, over)
 		}
+	}
+}
+
+// #3955: with no admin policy and no engine configured the baseline scans
+// nothing. The response is delivered unchanged, nothing is detected, every
+// response is counted as unscanned, and the gateway status says there is no
+// engine, which is what `guardrail status` reports.
+func TestBaseline_NoEngineScansNothingAndSaysSo(t *testing.T) {
+	body := anthropicText(fakeKeyBody)
+	h := newInboundHarness(t, "anthropic", jsonUpstream(body), func(c *Config) { c.InboundEngine = nil })
+	h.provider.set(nil, guardrailpolicy.ErrNotConfigured)
+	for i := 0; i < 2; i++ {
+		resp, got := h.call(`{"model":"m"}`)
+		if resp.StatusCode != 200 || string(got) != body {
+			t.Fatalf("status = %d body %q, want 200 and the upstream body", resp.StatusCode, got)
+		}
+	}
+	if dets := h.detectionsAll(); len(dets) != 0 {
+		t.Errorf("detections with no engine: %+v", dets)
+	}
+	st := h.gw.InboundStatus()
+	if st.BaselineEngine || st.BaselineUnscanned != 2 {
+		t.Errorf("status engine=%v unscanned=%d, want no engine and 2 unscanned", st.BaselineEngine, st.BaselineUnscanned)
+	}
+	if h.gw.InboundEngineConfigured() {
+		t.Errorf("InboundEngineConfigured = true with no engine")
+	}
+}
+
+// An engine that fails, or reports a coverage gap, never makes a response look
+// clean: it is delivered (log-only), counted as unscanned, and not audited.
+func TestBaseline_EngineFailureIsCountedNotClean(t *testing.T) {
+	gap := &pb.GuardrailScanResponse{EngineId: "baseline-test-engine", Gaps: []*pb.GuardrailScanGap{{UnitId: "text/0"}}}
+	cases := []struct {
+		name string
+		set  func(*fakeEngine)
+	}{
+		{"error", func(e *fakeEngine) { e.err = errors.New("engine down") }},
+		{"coverage gap", func(e *fakeEngine) { e.resp = gap }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := anthropicText(fakeKeyBody)
+			h := newBaselineHarness(t, "anthropic", jsonUpstream(body))
+			tc.set(h.engine)
+			resp, got := h.call(`{"model":"m"}`)
+			if resp.StatusCode != 200 || string(got) != body {
+				t.Fatalf("status = %d body %q, want 200 and the upstream body", resp.StatusCode, got)
+			}
+			if dets := h.detectionsAll(); len(dets) != 0 {
+				t.Errorf("detections from a failed scan: %+v", dets)
+			}
+			if st := h.gw.InboundStatus(); st.BaselineUnscanned != 1 {
+				t.Errorf("baseline unscanned = %d, want 1", st.BaselineUnscanned)
+			}
+		})
+	}
+}
+
+// The scan runs after the response is delivered: a slow engine never delays
+// the client (#3955). The engine hangs until its timeout; the call returns
+// first, and the flush waits for the scan to give up.
+func TestBaseline_SlowEngineDoesNotDelayTheClient(t *testing.T) {
+	body := anthropicText(fakeKeyBody)
+	h := newInboundHarness(t, "anthropic", jsonUpstream(body), func(c *Config) { c.InboundScanTimeout = 400 * time.Millisecond })
+	h.provider.set(nil, guardrailpolicy.ErrNotConfigured)
+	h.engine.hang = true
+	start := time.Now()
+	resp, got := h.call(`{"model":"m"}`)
+	if elapsed := time.Since(start); resp.StatusCode != 200 || string(got) != body || elapsed > 300*time.Millisecond {
+		t.Fatalf("status %d after %v, want 200 well before the 400ms engine timeout", resp.StatusCode, elapsed)
+	}
+	if dets := h.detectionsAll(); len(dets) != 0 {
+		t.Errorf("detections from a timed-out scan: %+v", dets)
+	}
+	if st := h.gw.InboundStatus(); st.BaselineUnscanned != 1 {
+		t.Errorf("baseline unscanned = %d, want 1", st.BaselineUnscanned)
 	}
 }

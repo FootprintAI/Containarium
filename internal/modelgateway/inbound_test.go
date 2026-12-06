@@ -401,15 +401,16 @@ func TestInbound_NonStreaming_CleanPassesUnchanged(t *testing.T) {
 	}
 }
 
-// Scanned mode is opt-in: with no inbound BLOCK rule (or no policy at all) the
-// gateway behaves exactly as today and never calls the engine.
+// Scanned mode is opt-in: with a policy but no inbound BLOCK rule the gateway
+// behaves exactly as today and never calls the engine. (With no policy at all
+// the baseline scans through the engine after delivery, #3955; see
+// inbound_baseline_test.go.)
 func TestInbound_NoActiveRule_PassesThrough(t *testing.T) {
 	cases := []struct {
 		name   string
 		policy *pb.ServerGuardrailPolicy
 		err    error
 	}{
-		{"not configured", nil, guardrailpolicy.ErrNotConfigured},
 		{"outbound rules only", blockPolicy(pb.GuardrailKind_GUARDRAIL_KIND_SECRET), nil},
 		{"inbound rule but REDACT, not BLOCK", &pb.ServerGuardrailPolicy{Policy: &pb.GuardrailPolicy{Rules: []*pb.GuardrailRule{
 			{Kind: pb.GuardrailKind_GUARDRAIL_KIND_PROMPT_INJECTION, Action: pb.GuardrailAction_GUARDRAIL_ACTION_REDACT}}}}, nil},

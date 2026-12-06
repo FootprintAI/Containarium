@@ -42,11 +42,11 @@ func TestGatewayInboundAudit_WritesTypedDetailWithoutContent(t *testing.T) {
 	}
 }
 
-func TestGatewayInboundAudit_DetectionRecordsRuleKindAction(t *testing.T) {
+func TestGatewayInboundAudit_DetectionRecordsEngineKindAction(t *testing.T) {
 	log := &captureAuditLog{}
 	err := gatewayInboundAudit{log: log}.RecordInboundDetection(context.Background(), modelgateway.InboundDetection{
 		Tenant: "tenant-a", SkillID: "s1", Provider: "anthropic", Model: "m",
-		RuleID: guardrail.BaselineRulePEMPrivateKey, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET,
+		EngineID: "test-engine", EngineVersion: "v9", Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET,
 		Action: guardrail.BaselineActionLog, Matches: 1,
 	})
 	if err != nil || len(log.entries) != 1 {
@@ -62,7 +62,7 @@ func TestGatewayInboundAudit_DetectionRecordsRuleKindAction(t *testing.T) {
 	}
 	want := inboundDetectionAuditDetail{
 		Skill: "s1", Provider: "anthropic", Model: "m", Policy: "baseline",
-		RuleID: "baseline.pem_private_key", Kind: "GUARDRAIL_KIND_SECRET", Action: "log", Matches: 1,
+		Engine: "test-engine", Version: "v9", Kind: "GUARDRAIL_KIND_SECRET", Action: "log", Matches: 1,
 	}
 	if d != want {
 		t.Errorf("detail = %+v, want %+v", d, want)

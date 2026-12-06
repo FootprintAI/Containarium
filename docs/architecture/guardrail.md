@@ -131,9 +131,9 @@ the box with `containarium guardrail dropin disable <box>`.
 The CLI and the hook carry no detection rules (#3952). Up to that change an
 in-tree reference rules engine (a handful of regular expressions) ran
 whenever no engine was named; it was removed, and nothing replaces it. One
-rule list is left in the tree: the gateway's no-policy baseline
-(`internal/guardrail/baseline.go`), whose removal is tracked in #3955. This
-is a **breaking change** for anyone who relied on the reference engine:
+rule list is left in the tree: the gateway's no-policy baseline was a second
+one (four secret patterns), and it is now a fixed policy over the engine
+(`internal/guardrail/baseline.go`, #3955). This is a **breaking change** for anyone who relied on the reference engine:
 name an engine that implements `GuardrailEngineService`. With none
 configured, each path says so or fails closed, and none falls back to a
 weaker scan:
@@ -346,9 +346,9 @@ who owns the machine.
 This mirrors how the rest of the platform is built: the OSS repository
 carries the mechanism and the contract; detection, and other opinionated or
 licensed components, plug in at runtime. Since #3952 the CLI and the hook
-carry no detection rules. The one rule list left is the gateway's
-no-policy baseline (`internal/guardrail/baseline.go`), tracked for removal
-in #3955. `TestNoBuiltInDetectionRules` is a tripwire against a detector
+carry no detection rules, and neither does the gateway: its no-policy
+baseline scans through the configured engine (#3955).
+`TestNoBuiltInDetectionRules` is a tripwire against a detector
 coming back, not a proof that none exists: it reads syntax, and review is
 what keeps detectors out. `internal/audit/redact.go`, which masks
 credentials in audit log lines, is outside the guardrail detection path and

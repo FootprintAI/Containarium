@@ -70,10 +70,6 @@ var structuralRegexps = map[string]bool{
 	"internal/guardrailpolicy/validate.go keyIDPattern": true, // a signer key id
 	"internal/modelgateway/keyowner.go keyOwnerIDRE":    true, // a key owner id
 	"internal/modelgateway/providers.go providerNameRE": true, // a provider name
-	// The gateway's no-policy baseline table (#2736). It is a rule list;
-	// its removal is tracked in #3955. Until then it is the one tolerated
-	// exception, and nothing may be added beside it.
-	"internal/guardrail/baseline.go baselineRules": true,
 }
 
 // regexpGuarded reports whether a file is in a package whose regular

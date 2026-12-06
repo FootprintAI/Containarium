@@ -5366,7 +5366,7 @@
     "/v1/guardrail/status": {
       "get": {
         "summary": "Get the effective response guardrail policy",
-        "description": "Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; built-in rules, log-only) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.",
+        "description": "Report what scans model responses: NONE (a policy is configured with no inbound BLOCK rule), BASELINE (no policy was ever set; the configured engine scans for secrets under the stored baseline mode, or nothing is scanned when no engine is configured) or ADMIN (the policy has an inbound BLOCK rule). A store read error is an error, never NONE or BASELINE. Any authenticated caller.",
         "operationId": "GuardrailPolicyService_GetGuardrailStatus",
         "responses": {
           "200": {
@@ -16834,13 +16834,6 @@
           },
           "description": "The inbound kinds the admin policy blocks, in rule order. Set only\nwhen response_policy is ADMIN."
         },
-        "baselineRuleIds": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Stable ids of the baseline rules in force, e.g.\n\"baseline.pem_private_key\". Set only when response_policy is BASELINE."
-        },
         "baseline": {
           "$ref": "#/definitions/GuardrailBaselineSetting",
           "description": "The stored baseline mode (#2738), always reported. It applies only while\nresponse_policy is BASELINE; under NONE or ADMIN it is kept but unused."
@@ -16855,6 +16848,10 @@
         "engineSeenAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "baselineEngineConfigured": {
+          "type": "boolean",
+          "description": "Whether an engine is configured for the baseline to scan through (#3955).\nMeaningful only when response_policy is BASELINE: false means no admin\npolicy and no engine, so model responses are not scanned."
         }
       }
     },
@@ -17739,7 +17736,7 @@
         "GUARDRAIL_BASELINE_MODE_BLOCK"
       ],
       "default": "GUARDRAIL_BASELINE_MODE_UNSPECIFIED",
-      "description": "GuardrailBaselineMode is what the baseline does with a detection (#2738,\nslice C of #2575). A per-daemon setting, separate from the server policy:\nstoring it never marks a policy as configured.\n\n - GUARDRAIL_BASELINE_MODE_LOG: Default. The response streams to the client unchanged and is scanned at\nits end; a detection is logged and audited, never blocked.\n - GUARDRAIL_BASELINE_MODE_BLOCK: The response is held, scanned with the baseline rules and blocked on a\nmatch, with the admin policy's hold-and-block semantics (a stream is held\nto its end; over the hold limit, or a compressed body, is blocked)."
+      "description": "GuardrailBaselineMode is what the baseline does with a detection (#2738,\nslice C of #2575). A per-daemon setting, separate from the server policy:\nstoring it never marks a policy as configured.\n\n - GUARDRAIL_BASELINE_MODE_LOG: Default. The response streams to the client unchanged and is scanned at\nits end; a detection is logged and audited, never blocked.\n - GUARDRAIL_BASELINE_MODE_BLOCK: The response is held, scanned by the configured engine under the fixed\nbaseline policy and blocked on a SECRET finding (with no engine\nconfigured every response is blocked, as under an admin BLOCK rule), with\nthe admin policy's hold-and-block semantics (a stream is held\nto its end; over the hold limit, or a compressed body, is blocked)."
     },
     "GuardrailBaselineSetting": {
       "type": "object",
@@ -17772,7 +17769,7 @@
         "GUARDRAIL_EFFECTIVE_POLICY_ADMIN"
       ],
       "default": "GUARDRAIL_EFFECTIVE_POLICY_UNSPECIFIED",
-      "description": "GuardrailEffectivePolicy is what actually scans model responses on this\ndaemon, derived from the stored server policy (#2737, slice B of #2575).\n\n - GUARDRAIL_EFFECTIVE_POLICY_NONE: A policy is configured but has no inbound BLOCK rule (it is empty or\nhas outbound rules only): model responses are not scanned.\n - GUARDRAIL_EFFECTIVE_POLICY_BASELINE: No policy was ever set: responses are scanned against the built-in\nbaseline rules (private keys, cloud keys), log-only (#2736).\n - GUARDRAIL_EFFECTIVE_POLICY_ADMIN: The admin policy has at least one inbound BLOCK rule: it decides what\nis scanned and blocked, and the baseline is off."
+      "description": "GuardrailEffectivePolicy is what actually scans model responses on this\ndaemon, derived from the stored server policy (#2737, slice B of #2575).\n\n - GUARDRAIL_EFFECTIVE_POLICY_NONE: A policy is configured but has no inbound BLOCK rule (it is empty or\nhas outbound rules only): model responses are not scanned.\n - GUARDRAIL_EFFECTIVE_POLICY_BASELINE: No policy was ever set: responses are scanned through the configured\nengine under the fixed baseline policy (SECRET findings), in the stored\nbaseline mode (#2736, #3955). With no engine configured nothing is\nscanned; see baseline_engine_configured.\n - GUARDRAIL_EFFECTIVE_POLICY_ADMIN: The admin policy has at least one inbound BLOCK rule: it decides what\nis scanned and blocked, and the baseline is off."
     },
     "GuardrailGate": {
       "type": "object",

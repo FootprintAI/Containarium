@@ -3,6 +3,7 @@ package modelgateway
 import (
 	"context"
 	"errors"
+	"github.com/footprintai/containarium/internal/guardrailpolicy"
 	"testing"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -75,24 +76,43 @@ func TestInboundEngineSeen_AFailedScanNamesNoEngine(t *testing.T) {
 	}
 }
 
-// The gateway's own baseline scan is not an engine: it is never reported as one, whether it blocks or passes.
-func TestInboundEngineSeen_TheBaselineScanIsNeverAnEngine(t *testing.T) {
+// #3955: the baseline scans through the engine, so the engine that answered a
+// baseline scan is the one reported (#3951), in BLOCK mode (a block or a pass)
+// and in LOG mode alike. A baseline that scanned nothing reports no engine.
+func TestInboundEngineSeen_TheBaselineScanNamesItsEngine(t *testing.T) {
 	for name, body := range map[string]string{
 		"a block": anthropicText("your key:\n" + fakeKeyBody),
 		"a pass":  anthropicText("hello"),
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run("block mode, "+name, func(t *testing.T) {
 			h, _ := newBaselineModeHarness(t, "anthropic", jsonUpstream(body), modeBlock, nil)
 			h.engine.resp = &pb.GuardrailScanResponse{EngineId: "ext", EngineVersion: "v2"}
 			h.call(`{"model":"m"}`)
-			if h.engine.Calls() != 0 {
-				t.Fatalf("the baseline scan must not call the engine")
+			if h.engine.Calls() != 1 {
+				t.Fatalf("engine calls = %d, want 1: the baseline scans through the engine", h.engine.Calls())
 			}
-			if got := h.gw.InboundEngineSeen(); got != (EngineSeen{}) {
-				t.Fatalf("after a baseline scan: %+v, want none", got)
+			if got := h.gw.InboundEngineSeen(); got.ID != "ext" || got.Version != "v2" || got.At.IsZero() {
+				t.Fatalf("after a baseline scan: %+v, want ext v2", got)
 			}
 		})
 	}
+	t.Run("log mode", func(t *testing.T) {
+		h := newBaselineHarness(t, "anthropic", jsonUpstream(anthropicText("hello")))
+		h.engine.resp = &pb.GuardrailScanResponse{EngineId: "ext", EngineVersion: "v2"}
+		h.call(`{"model":"m"}`)
+		h.detectionsAll() // waits for the background scan
+		if got := h.gw.InboundEngineSeen(); got.ID != "ext" || got.Version != "v2" {
+			t.Fatalf("after a log-mode baseline scan: %+v, want ext v2", got)
+		}
+	})
+	t.Run("no engine, nothing scanned, none named", func(t *testing.T) {
+		h := newInboundHarness(t, "anthropic", jsonUpstream(anthropicText("hello")), func(c *Config) { c.InboundEngine = nil })
+		h.provider.set(nil, guardrailpolicy.ErrNotConfigured)
+		h.call(`{"model":"m"}`)
+		if got := h.gw.InboundEngineSeen(); got != (EngineSeen{}) {
+			t.Fatalf("with no engine: %+v, want none", got)
+		}
+	})
 }
 
 // A streamed response is scanned through the same path as a JSON one and names its engine the same way.
