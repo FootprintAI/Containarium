@@ -212,11 +212,16 @@ hybrid TLS off without any error.
    envelope has no algorithm or key id field to say which key and scheme
    signed.
 7. **Monitoring.** Count negotiated KEX per connection on the sentinel
-   (the sshpiper log level permitting). Once the sentinel offers a hybrid
-   KEX on the public port (step 1), alert on any classical-only session
-   from a client that advertises one, since that indicates a downgrade.
-   Before then, every session negotiates classical because the server
-   offers nothing else, so the alert would fire on all of them.
+   (the sshpiper log level permitting), plus the client's offered KEX
+   list if it can be logged. SSH picks the first algorithm in the
+   *client's* list that the server also offers, so a classical session is
+   not by itself a downgrade: a client that lists a classical KEX first
+   negotiates classical even when a hybrid one is shared. Alert only when
+   the first KEX the client and server share is hybrid and a classical
+   one was negotiated. Until the sentinel offers a hybrid KEX on the public
+   port (step 1) nothing is shared, so every session is classical and
+   this alert cannot fire meaningfully; track the share of classical
+   sessions instead.
 
 ## 8. Open questions
 
