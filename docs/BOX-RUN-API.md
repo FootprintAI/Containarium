@@ -319,6 +319,20 @@ integrity of the text it sent, not for who sent it: whoever may start a
 policy-governed command run may pin its command. The script is inline text in the
 request, not a file path, so there is no file to swap or path to escape. An older
 daemon ignores the field and decides the command as usual.
+`command_policy.exact_allow` (capability `box_run_exact_allow`) allows one approved
+command exactly. Each entry is an argv array of literal elements: no glob, no
+whitespace splitting, so `python3 -c "print(1)"`, `git commit -m "fix bug"` and an
+argument holding `*` are each allowed as exactly that command and nothing wider.
+The command must be one plain command (no operator, redirection, expansion or
+leading assignment) whose argv equals an entry element for element; a command
+that differs in any element is decided as before. An entry is single-use, so it is
+honoured only in a command run (`command`), which has one command; an engine run
+that sends one is `INVALID_ARGUMENT`. It is checked after the hard denies, the
+effect guards and the `deny` entries, so any of those still refuses a command an
+entry matches. Events of the allowed command carry class `EXACT_ALLOWED`. At most
+64 entries of 1 to 256 elements, 4096 bytes per element, 65536 bytes in all, no NUL
+byte. An older daemon ignores the field, so a caller checks `SystemInfo.capabilities`
+for `box_run_exact_allow` first.
 
 A caller can also name what must never run: `command_policy.deny` (capability
 `box_run_command_deny`). Each entry is written like an allow entry (a command

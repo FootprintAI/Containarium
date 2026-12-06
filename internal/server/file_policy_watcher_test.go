@@ -322,3 +322,28 @@ func TestReconcileSkipsABoxWhoseDepthIsUnknown(t *testing.T) {
 		t.Fatalf("applied despite an unknown depth: %+v", f.kernel.boxes)
 	}
 }
+
+// Decisions come back from the kernel as (cgroup, dev, inode); the watcher
+// knows which box and which policy entry those are.
+func TestAttributeResolvesBoxAndPolicyPath(t *testing.T) {
+	f := newFPFixture(t, true)
+	f.boxes[0].Tenant = "alice"
+	f.setPolicy(t, pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE, sshKeyEntry())
+	f.pass()
+	c, tenant, path, ok := f.w.Attribute(4242*10, 7, 100)
+	if !ok || c != "alice-container" || tenant != "alice" || path != "/home/u/.ssh/id_ed25519" {
+		t.Fatalf("Attribute = %q %q %q %v", c, tenant, path, ok)
+	}
+	if _, _, _, ok := f.w.Attribute(4242*10, 7, 999); ok {
+		t.Error("an inode that is not in the policy was attributed")
+	}
+	if _, _, _, ok := f.w.Attribute(1, 7, 100); ok {
+		t.Error("an unknown cgroup was attributed")
+	}
+	// Once the box is gone nothing resolves, so a late decision is "unattributed".
+	f.boxes = nil
+	f.pass()
+	if _, _, _, ok := f.w.Attribute(4242*10, 7, 100); ok {
+		t.Error("a removed box is still attributed")
+	}
+}

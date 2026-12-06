@@ -175,6 +175,39 @@ func (e FileOpenEvidence) ToProto() *pb.FileOpenEvidence {
 	return &pb.FileOpenEvidence{Pid: e.PID, Uid: e.UID, Comm: e.Comm, Name: e.Name, Parent: e.Parent, Access: access}
 }
 
+// FilePolicyMatchEvidence is one operation that matched a box's file policy
+// (#4014): the policy entry's own path (what the operator listed, never a path
+// the tenant supplied), what was done, and whether it was refused or only
+// recorded. PID is in the host pid namespace.
+type FilePolicyMatchEvidence struct {
+	// Op is "open" or "exec".
+	Op string `json:"op"`
+	// Decision is "denied" (refused with EPERM) or "logged" (recorded only).
+	Decision   string `json:"decision"`
+	PolicyPath string `json:"policy_path"`
+	PID        uint32 `json:"pid"`
+	Comm       string `json:"comm"`
+}
+
+// ToProto renders the evidence as the wire message.
+func (e FilePolicyMatchEvidence) ToProto() *pb.FilePolicyMatchEvidence {
+	op := pb.FilePolicyOp_FILE_POLICY_OP_UNSPECIFIED
+	switch e.Op {
+	case "open":
+		op = pb.FilePolicyOp_FILE_POLICY_OP_OPEN
+	case "exec":
+		op = pb.FilePolicyOp_FILE_POLICY_OP_EXEC
+	}
+	decision := pb.FilePolicyDecision_FILE_POLICY_DECISION_UNSPECIFIED
+	switch e.Decision {
+	case "logged":
+		decision = pb.FilePolicyDecision_FILE_POLICY_DECISION_LOGGED
+	case "denied":
+		decision = pb.FilePolicyDecision_FILE_POLICY_DECISION_DENIED
+	}
+	return &pb.FilePolicyMatchEvidence{Op: op, Decision: decision, PolicyPath: e.PolicyPath, Pid: e.PID, Comm: e.Comm}
+}
+
 // Evidence bundles the flow, deny and configuration records that triggered
 // a finding. It is the named struct written into the
 // security_findings.evidence JSONB column — a storage encoding, never an
@@ -187,12 +220,14 @@ type Evidence struct {
 	CPU       []CPUEvidence      `json:"cpu,omitempty"`
 	Execs     []ExecEvidence     `json:"execs,omitempty"`
 	FileOpens []FileOpenEvidence `json:"file_opens,omitempty"`
+	// FilePolicyMatches are the operations that matched a box's file policy (#4014).
+	FilePolicyMatches []FilePolicyMatchEvidence `json:"file_policy_matches,omitempty"`
 }
 
 // Capped returns a copy of e with each evidence kind truncated to the most
 // recent EvidenceCap entries.
 func (e Evidence) Capped() Evidence {
-	out := Evidence{Flows: e.Flows, Denies: e.Denies, Configs: e.Configs, Listeners: e.Listeners, CPU: e.CPU, Execs: e.Execs, FileOpens: e.FileOpens}
+	out := Evidence{Flows: e.Flows, Denies: e.Denies, Configs: e.Configs, Listeners: e.Listeners, CPU: e.CPU, Execs: e.Execs, FileOpens: e.FileOpens, FilePolicyMatches: e.FilePolicyMatches}
 	if len(out.Flows) > EvidenceCap {
 		out.Flows = out.Flows[len(out.Flows)-EvidenceCap:]
 	}
@@ -214,6 +249,9 @@ func (e Evidence) Capped() Evidence {
 	if len(out.FileOpens) > EvidenceCap {
 		out.FileOpens = out.FileOpens[len(out.FileOpens)-EvidenceCap:]
 	}
+	if len(out.FilePolicyMatches) > EvidenceCap {
+		out.FilePolicyMatches = out.FilePolicyMatches[len(out.FilePolicyMatches)-EvidenceCap:]
+	}
 	return out
 }
 
@@ -232,13 +270,14 @@ func maxSeverity(a, b pb.ThreatSeverity) pb.ThreatSeverity {
 
 func (e Evidence) merged(more Evidence) Evidence {
 	return Evidence{
-		Flows:     append(append([]FlowEvidence(nil), e.Flows...), more.Flows...),
-		Denies:    append(append([]DenyEvidence(nil), e.Denies...), more.Denies...),
-		Configs:   mergeConfigEvidence(e.Configs, more.Configs),
-		Listeners: append(append([]ListenerEvidence(nil), e.Listeners...), more.Listeners...),
-		CPU:       append(append([]CPUEvidence(nil), e.CPU...), more.CPU...),
-		Execs:     append(append([]ExecEvidence(nil), e.Execs...), more.Execs...),
-		FileOpens: append(append([]FileOpenEvidence(nil), e.FileOpens...), more.FileOpens...),
+		Flows:             append(append([]FlowEvidence(nil), e.Flows...), more.Flows...),
+		Denies:            append(append([]DenyEvidence(nil), e.Denies...), more.Denies...),
+		Configs:           mergeConfigEvidence(e.Configs, more.Configs),
+		Listeners:         append(append([]ListenerEvidence(nil), e.Listeners...), more.Listeners...),
+		CPU:               append(append([]CPUEvidence(nil), e.CPU...), more.CPU...),
+		Execs:             append(append([]ExecEvidence(nil), e.Execs...), more.Execs...),
+		FileOpens:         append(append([]FileOpenEvidence(nil), e.FileOpens...), more.FileOpens...),
+		FilePolicyMatches: append(append([]FilePolicyMatchEvidence(nil), e.FilePolicyMatches...), more.FilePolicyMatches...),
 	}
 }
 
@@ -508,6 +547,7 @@ func (f *Finding) clone() *Finding {
 	snapshot.Evidence.CPU = slices.Clone(f.Evidence.CPU)
 	snapshot.Evidence.Execs = slices.Clone(f.Evidence.Execs)
 	snapshot.Evidence.FileOpens = slices.Clone(f.Evidence.FileOpens)
+	snapshot.Evidence.FilePolicyMatches = slices.Clone(f.Evidence.FilePolicyMatches)
 
 	if f.Response != nil {
 		response := *f.Response
@@ -594,6 +634,11 @@ func (f *Finding) ToProto() *pb.Finding {
 		fileOpens = append(fileOpens, o.ToProto())
 	}
 
+	fpMatches := make([]*pb.FilePolicyMatchEvidence, 0, len(f.Evidence.FilePolicyMatches))
+	for _, m := range f.Evidence.FilePolicyMatches {
+		fpMatches = append(fpMatches, m.ToProto())
+	}
+
 	return &pb.Finding{
 		Id:        f.ID,
 		Rule:      f.Rule,
@@ -605,13 +650,14 @@ func (f *Finding) ToProto() *pb.Finding {
 		State:     state,
 		Count:     f.Count,
 		Evidence: &pb.Evidence{
-			Flows:     flows,
-			Denies:    denies,
-			Configs:   configs,
-			Listeners: listeners,
-			Cpu:       cpu,
-			Execs:     execs,
-			FileOpens: fileOpens,
+			Flows:             flows,
+			Denies:            denies,
+			Configs:           configs,
+			Listeners:         listeners,
+			Cpu:               cpu,
+			Execs:             execs,
+			FileOpens:         fileOpens,
+			FilePolicyMatches: fpMatches,
 		},
 		FirstSeen: timestampProto(f.FirstSeen),
 		LastSeen:  timestampProto(f.LastSeen),

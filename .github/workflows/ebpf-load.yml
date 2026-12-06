@@ -203,7 +203,7 @@ jobs:
       - name: Assert every file-policy load test passed (exact count)
         if: always()
         env:
-          FILEPOLICY_LOAD_TESTS: "10"
+          FILEPOLICY_LOAD_TESTS: "11"
         run: |
           set -euo pipefail
           test -f internal/netbpf/ebpf-load-test.log || {
