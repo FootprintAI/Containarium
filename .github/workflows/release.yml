@@ -147,6 +147,22 @@ jobs:
           # A full clone, as the single job had.
           fetch-depth: 0
 
+      - name: Start the Web UI build (runs alongside the toolchain setup)
+        # `make build-release` builds the Web UI first (npm ci + next build,
+        # ~85s) and only then compiles. That build needs nothing the steps
+        # between here and there produce (Go, buf, the eBPF object), and they
+        # take about as long, so it is started now with the same target.
+        # "Build all release artifacts" waits for it, fails if it failed, and
+        # tells make the Web UI is already built.
+        run: |
+          set -euo pipefail
+          # The inner shell expands RUNNER_TEMP and $?, not this one.
+          # shellcheck disable=SC2016
+          nohup bash -c '
+            make web-ui >"$RUNNER_TEMP/web-ui.log" 2>&1
+            echo $? >"$RUNNER_TEMP/web-ui.rc"
+          ' >/dev/null 2>&1 &
+
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
@@ -208,7 +224,30 @@ jobs:
         # It then runs scripts/test-release-artifacts.sh, which fails the
         # release if containarium-* is not the client build. The eBPF object
         # built above is embedded in containariumd-* only (-tags embed_bpf).
-        run: make build-release VERSION="${GITHUB_REF_NAME#v}"
+        #
+        # The Web UI was built by `make web-ui` in "Start the Web UI build"
+        # above. This waits for it and passes `-o web-ui`, which tells make
+        # that target is done; everything else runs as before.
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 600); do
+            if [ -e "$RUNNER_TEMP/web-ui.rc" ]; then break; fi
+            sleep 1
+          done
+          echo "::group::make web-ui"
+          cat "$RUNNER_TEMP/web-ui.log" || true
+          echo "::endgroup::"
+          if [ ! -e "$RUNNER_TEMP/web-ui.rc" ]; then
+            echo "::error::the Web UI build did not finish within 10 minutes"
+            exit 1
+          fi
+          rc="$(cat "$RUNNER_TEMP/web-ui.rc")"
+          if [ "$rc" != 0 ]; then
+            echo "::error::make web-ui failed (exit ${rc}); see the output above"
+            exit 1
+          fi
+          test -s internal/gateway/webui/index.html
+          make -o web-ui build-release VERSION="${GITHUB_REF_NAME#v}"
 
       - name: Hand the bundle's binaries to build-bundle
         # build-bundle used to rerun `make build-release` (plus buf and the
@@ -921,11 +960,12 @@ jobs:
   # Runs as a parallel matrix job so the binary release isn't blocked
   # if the bundle build is slow or flaky.
   build-bundle:
-    # After build-core, which hands over the three binaries, and no longer
-    # after the publish job: the bundle is assembled while the Release is
-    # being published. Its upload step still waits for that (see "Wait for
-    # the publish job").
-    needs: build-core
+    # Starts with the build jobs, not after them: its downloads and the
+    # sidecar image need nothing they build. It then waits for build-core
+    # to hand over the three binaries ("Wait for build-core's binaries"),
+    # assembles the bundle while the Release is being published, and
+    # uploads only once that has succeeded ("Wait for the publish job").
+    needs: preflight
     # Pinned, not ubuntu-latest: the bundled .debs are only valid for the
     # Ubuntu release that downloads them, and the bundle targets 24.04.
     runs-on: ubuntu-24.04
@@ -934,7 +974,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write   # appends the bundle to the Release
-      actions: read     # "Wait for the publish job" reads this run's jobs
+      actions: read     # the two "Wait for ..." steps read this run's jobs
     strategy:
       fail-fast: false
       matrix:
@@ -970,21 +1010,6 @@ jobs:
         # apt-get update, which download-deps.sh's resolver needs.
         run: scripts/bundle/add-zabbly-repo.sh
 
-      - name: Fetch the released binaries
-        # The exact files build-and-release attached to the Release (eBPF
-        # object embedded in containariumd), not a rebuild. build-bundle.sh
-        # reads only these three from bin/. No Go toolchain or buf is needed
-        # in this job any more: download-deps.sh fetches its toolchains as
-        # tarballs.
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: bundle-binaries-${{ matrix.target.os }}-${{ matrix.target.arch }}
-          path: bin
-
-      - name: Restore executable bits
-        # Workflow artifacts do not preserve file modes.
-        run: chmod 0755 bin/*-${{ matrix.target.os }}-${{ matrix.target.arch }}
-
       - name: Download bundle dependencies
         run: |
           make bundle-download-deps \
@@ -1014,6 +1039,55 @@ jobs:
             pkill -f 'make sidecar-build-otel' || true
           fi
           exit 0
+
+      - name: Wait for build-core's binaries
+        # This job no longer starts after build-core, so it waits here for
+        # the step in which build-core hands over the three binaries, in this
+        # attempt of this run. It goes on when that step has succeeded and
+        # fails if build-core ended without it. The binaries are the ones
+        # build-core lists in SHA256SUMS.txt; if a later step of build-core
+        # fails, nothing is published and "Wait for the publish job" below
+        # stops this job before it uploads.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          # filter=latest: each job's most recent execution, across re-runs.
+          url="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100"
+          query='.jobs[] | select(.name == "build-core") | "\(.status) \(.conclusion) \([.steps[]? | select(.name == "Hand the bundle\u0027s binaries to build-bundle") | .conclusion] | first)"'
+          state=""
+          # 30 polls a minute for 20 minutes; build-core gets there in about 3.
+          for _ in $(seq 1 240); do
+            state="$(gh api --paginate "$url" --jq "$query" 2>/dev/null)" || state=""
+            case "$state" in
+              *" success")
+                echo "build-core has handed over the binaries."
+                exit 0
+                ;;
+              "completed "*)
+                echo "::error::build-core finished (${state}) without handing over the binaries."
+                exit 1
+                ;;
+            esac
+            sleep 5
+          done
+          echo "::error::build-core had not handed over the binaries after 20 minutes (last seen: '${state:-not listed}')."
+          exit 1
+
+      - name: Fetch the released binaries
+        # The exact files build-and-release attached to the Release (eBPF
+        # object embedded in containariumd), not a rebuild. build-bundle.sh
+        # reads only these three from bin/. No Go toolchain or buf is needed
+        # in this job any more: download-deps.sh fetches its toolchains as
+        # tarballs.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle-binaries-${{ matrix.target.os }}-${{ matrix.target.arch }}
+          path: bin
+
+      - name: Restore executable bits
+        # Workflow artifacts do not preserve file modes.
+        run: chmod 0755 bin/*-${{ matrix.target.os }}-${{ matrix.target.arch }}
 
       - name: Assemble bundle tarball
         # Untrusted: a tag name may contain shell metacharacters (#1602).

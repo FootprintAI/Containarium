@@ -93,8 +93,18 @@ class ReleaseWorkflowTest(unittest.TestCase):
 
     def test_bundle_is_uploaded_only_after_the_publish_job_succeeded(self):
         job = self.jobs["build-bundle"]
-        self.assertEqual(needs(job), ["build-core"])
+        self.assertEqual(needs(job), ["preflight"])
         names = [s.get("name", "") for s in job["steps"]]
+        # It takes build-core's binaries only after build-core handed them over.
+        handoff = "Hand the bundle's binaries to build-bundle"
+        self.assertIn(handoff, [s.get("name", "") for s in self.jobs["build-core"]["steps"]])
+        got = names.index("Wait for build-core's binaries")
+        self.assertEqual(names[got + 1], "Fetch the released binaries")
+        self.assertLess(got, names.index("Assemble bundle tarball"))
+        self.assertNotIn("continue-on-error", job["steps"][got])
+        self.assertNotIn("if", job["steps"][got])
+        self.assertIn('select(.name == "build-core")', job["steps"][got]["run"])
+        self.assertIn(handoff.replace("'", "\\u0027"), job["steps"][got]["run"])
         wait, upload = names.index("Wait for the publish job"), names.index("Upload bundle to release")
         self.assertEqual(wait + 1, upload)
         step = job["steps"][wait]
