@@ -120,7 +120,7 @@ check with a checksum for each download.
 | `scripts/ci/check-licenses.sh` | go install | go-licenses | hint text in an error message; module version `v1.6.0` |
 | `sidecars/otel-sidecar/Dockerfile` | go install | OpenTelemetry collector builder | module version (`OTELCOL_VERSION`) |
 | `sidecars/otel-sidecar/Dockerfile` | wget | `wget` is an apt package installed for the health check; no download | not a build fetch |
-| `scripts/build-macos11.sh` | go install | rebuilds the patched Go linker from the local toolchain tree | not a network fetch |
+| `scripts/build-macos11.sh` | go install | rebuilds the patched Go linker from the local toolchain tree (Go 1.26 and older only; from Go 1.27 the linker takes the version as a flag) | not a network fetch |
 
 ### Version only or floating (known gaps, follow-up)
 
