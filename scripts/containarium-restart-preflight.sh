@@ -41,17 +41,23 @@ restart_preflight_decide() {
 
   local pools pool
   # shellcheck disable=SC2086
-  pools="$("$timeout_bin" "$tmo" $incus storage list --format csv -c n 2>/dev/null)" || {
+  pools="$("$timeout_bin" "$tmo" $incus storage list --format csv 2>/dev/null)" || {
     echo "pool_unreadable"
     echo "could not list storage pools" >&2
     return 1
   }
+  # CSV rows start with the pool name; `storage list` has no column selector.
+  pools="$(printf '%s\n' "$pools" | cut -d, -f1)"
   for pool in $pools; do
-    local raw used total free_pct
+    local raw space used total free_pct
     # shellcheck disable=SC2086
     raw="$("$timeout_bin" "$tmo" $incus query "/1.0/storage-pools/${pool}/resources" 2>/dev/null | tr -d ' \n\t')"
-    used="$(printf '%s' "$raw" | sed -n 's/.*"space":{"used":\([0-9]*\),"total":\([0-9]*\).*/\1/p')"
-    total="$(printf '%s' "$raw" | sed -n 's/.*"space":{"used":\([0-9]*\),"total":\([0-9]*\).*/\2/p')"
+    # Read the two keys from the "space" object only ("inodes" has the same
+    # names), in either order. A zero "used" is omitted from the output.
+    space="$(printf '%s' "$raw" | sed -n 's/.*"space":{\([^}]*\)}.*/\1/p')"
+    used="$(printf '%s' "$space" | sed -n 's/.*"used":\([0-9]*\).*/\1/p')"
+    total="$(printf '%s' "$space" | sed -n 's/.*"total":\([0-9]*\).*/\1/p')"
+    [ -n "$total" ] && used="${used:-0}"
     if [ -z "$used" ] || [ -z "$total" ] || [ "$total" -eq 0 ]; then
       echo "pool_unreadable"
       echo "storage pool '${pool}' usage unreadable" >&2

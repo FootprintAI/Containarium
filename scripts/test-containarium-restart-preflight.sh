@@ -16,7 +16,10 @@ fail() { echo "FAIL: $1"; fails=$((fails+1)); }
 fake_incus() {
   case "$1" in
     info) return "${FAKE_INFO_RC:-0}" ;;
-    storage) for p in ${FAKE_POOLS-default}; do echo "$p"; done ;;
+    storage)
+      # Like Incus 6.0: `storage list` takes --format only; there is no -c.
+      [ "$*" = "storage list --format csv" ] || { echo "Error: unknown shorthand flag" >&2; return 1; }
+      for p in ${FAKE_POOLS-default}; do echo "$p,zfs,,1,CREATED"; done ;;
     query)
       local pool="${2#/1.0/storage-pools/}" var v
       pool="${pool%/resources}"
@@ -24,7 +27,10 @@ fake_incus() {
       v="${!var-}"
       if [ "$v" = "bad" ] || [ -z "$v" ]; then echo '{}'; return 0; fi
       read -r used total <<<"$v"
-      printf '{\n  "inodes": {"used": 5, "total": 10},\n  "space": {\n    "used": %s,\n    "total": %s\n  }\n}\n' "$used" "$total"
+      # Keys come out sorted ("total" before "used"), and a zero "used" is omitted.
+      local u=""
+      [ "$used" = 0 ] || u=$(printf ',\n\t\t"used": %s' "$used")
+      printf '{\n\t"inodes": {\n\t\t"total": 10,\n\t\t"used": 10\n\t},\n\t"space": {\n\t\t"total": %s%s\n\t}\n}\n' "$total" "$u"
       ;;
   esac
 }
@@ -42,6 +48,7 @@ decide() { # name want-reason
 
 export FAKE_SPACE_default="50 100"
 decide "healthy" none
+FAKE_SPACE_default="0 100" decide "empty pool (used omitted) passes" none
 FAKE_INFO_RC=1 decide "incus unanswerable" incus_unresponsive
 FAKE_SPACE_default="95 100" decide "pool below floor" pool_low
 FAKE_SPACE_default="90 100" decide "exactly at floor passes" none
