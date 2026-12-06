@@ -190,7 +190,8 @@ created on first use. The state directory
   `engine_id` and `engine_version` the answering engine named itself with
   (#3951). A row from a scan no engine answered (none configured,
   unreachable, timed out) carries neither: a missing label is never filled in.
-  A full spool drops rows and never blocks the agent;
+  An answer that is refused (a coverage gap, the test mock) still names the
+  engine that gave it. A full spool drops rows and never blocks the agent;
 - `stamps/<pid>`, touched on every invocation and named after the agent
   process, so an operator can tell whether hooks are firing.
 

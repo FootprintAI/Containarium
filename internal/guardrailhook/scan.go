@@ -254,8 +254,9 @@ func withholdTree(v any, key string, replaced, numbers *bool) any {
 //
 // The label is what the engine named itself in its answer, and is returned
 // with an error too whenever it did answer (a gap, findings that do not fit):
-// a record of that failure says which engine it was (#3951). It is zero when
-// the scan itself failed.
+// a record of that failure says which engine it was (#3951). That includes the
+// mock engine, which is refused but did answer: its row names the mock. The
+// label is zero when the scan itself failed.
 func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailScanRequest) (map[int][]span, engineLabel, error) {
 	resp, err := engine.Scan(ctx, req)
 	if err != nil {

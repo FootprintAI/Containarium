@@ -70,16 +70,52 @@ func TestRecords_EveryScanningEventNamesTheEngine(t *testing.T) {
 	}
 }
 
-// The label is the engine's own words, and the record still carries no text.
-func TestRecords_TheLabelIsNotTheScannedText(t *testing.T) {
+// An engine's error message may echo the scanned text, and a record never carries it: the label comes only from a
+// scan response, so a failed scan names no engine and no part of the message reaches a row.
+func TestRecords_AnErrorMessageNeverBecomesALabel(t *testing.T) {
+	eng := &guardrailtest.Engine{ID: "ext", Version: "v2", Err: status.Error(codes.Internal, "failed on k="+synthKey)}
+	h, dir := newHandler(t, func(c *Config) { c.Engine = eng })
+	fire(t, h, evPost, readResult("/w/.env", "k="+synthKey))
+	rows := spoolRows(t, dir)
+	if len(rows) == 0 {
+		t.Fatal("no record was written")
+	}
+	for _, r := range rows {
+		if r.GetEngineId() != "" || r.GetEngineVersion() != "" || strings.Contains(r.String(), synthKey) {
+			t.Fatalf("record carries an engine label or scanned text: %v", r)
+		}
+	}
+}
+
+// The count of skipped binary leaves is recorded by the scan that skipped them, so it names that scan's engine.
+func TestRecords_ASkippedBinaryRowNamesTheScanThatSkippedIt(t *testing.T) {
 	eng := testEngine()
 	eng.ID, eng.Version = "ext", "v2"
 	h, dir := newHandler(t, func(c *Config) { c.Engine = eng })
-	fire(t, h, evPost, readResult("/w/.env", "k="+synthKey))
+	blob := q(strings.Repeat("QUJDREVGR0g=", 40))
+	fire(t, h, evPost, postInput("Read", `{}`, `{"type":"image","file":{"base64":`+blob+`},"note":"k=`+synthKey+`"}`))
+	var skipped *pb.GuardrailHookRecord
 	for _, r := range spoolRows(t, dir) {
-		if strings.Contains(r.GetEngineId()+r.GetEngineVersion(), synthKey) {
-			t.Fatalf("record carries scanned text: %v", r)
+		if r.GetOutcome() == pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY {
+			skipped = r
 		}
+	}
+	if skipped == nil {
+		t.Fatal("want a SKIPPED_BINARY row")
+	}
+	if skipped.GetEngineId() != "ext" || skipped.GetEngineVersion() != "v2" {
+		t.Errorf("engine %q %q, want ext v2", skipped.GetEngineId(), skipped.GetEngineVersion())
+	}
+}
+
+// The mock engine is refused, and the row says so by the mock's own name: the engine did answer.
+func TestRecords_AMockEngineRefusalNamesTheMock(t *testing.T) {
+	h, dir := newHandler(t, func(c *Config) { c.Engine = guardrail.MockEngine{} })
+	fire(t, h, evPost, readResult("/w/a.txt", "k="+synthKey))
+	rows := spoolRows(t, dir)
+	if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD ||
+		rows[0].GetEngineId() != guardrail.MockEngineID || rows[0].GetEngineVersion() != guardrail.MockEngineVersion {
+		t.Fatalf("want one withheld row naming the mock engine, got %v", rows)
 	}
 }
 
