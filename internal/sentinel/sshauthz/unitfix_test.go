@@ -10,7 +10,7 @@ ExecStart=/usr/local/bin/sshpiperd \
   -i /etc/sshpiper/host_key \
   -p 22 \
   --drop-hostkeys-message \
-  /usr/local/bin/containarium sentinel ssh-authz-plugin
+  /usr/local/bin/containariumd sentinel ssh-authz-plugin
 Restart=always
 `
 
