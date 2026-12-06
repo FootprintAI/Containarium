@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os/user"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -42,10 +43,16 @@ type NetworkServer struct {
 	proxyIP          string // e.g., "10.100.0.1"
 	baseDomain       string // e.g., "example.com"
 	emitter          *events.Emitter
-	egressMgr        *egressproxy.Manager             // egress-via-client relays, keyed by box (#808)
-	anonGuard        func(containerName string) error // #2200: refuses routes to unclaimed anonymous boxes; nil = no check
-	coreGuard        *coreguard.Reconciler            // #2084: reported by GetNetworkGuardStatus; nil = no incus here
-	tenantGuard      *tenantguard.Reconciler          // #2347: same
+	egressMgr        *egressproxy.Manager // egress-via-client relays, keyed by box (#808)
+	// egressOwner checks that an egress upstream port is the box account's own
+	// `ssh -R` listener (#3967); nil reads the host's /proc.
+	egressOwner *egressproxy.LoopbackOwner
+	// lookupHostAccountUID resolves a box's host account to its uid; nil uses
+	// the host's user database. Tests only.
+	lookupHostAccountUID func(account string) (uint32, error)
+	anonGuard            func(containerName string) error // #2200: refuses routes to unclaimed anonymous boxes; nil = no check
+	coreGuard            *coreguard.Reconciler            // #2084: reported by GetNetworkGuardStatus; nil = no incus here
+	tenantGuard          *tenantguard.Reconciler          // #2347: same
 
 	// passthroughStore is the source of truth for passthrough routes
 	// (PostgreSQL), read through currentPassthroughStore: it can be installed
@@ -1356,6 +1363,23 @@ func (s *NetworkServer) StartEgressProxy(ctx context.Context, req *pb.StartEgres
 	if req.GetUpstreamPort() <= 0 || req.GetUpstreamPort() > 65535 {
 		return nil, status.Error(codes.InvalidArgument, "upstream_port must be 1-65535 (the host-loopback port from your `ssh -R`)")
 	}
+	upstreamPort := uint16(req.GetUpstreamPort()) // #nosec G115 -- range-checked above
+	// The upstream must be the listener the box account's own `ssh -R`
+	// opened (#3967): sshd binds it as the logged-in account, so the socket's
+	// owner is the box's host account. Anything else on the host loopback —
+	// another box's tunnel, a daemon port, nothing at all — is refused, with
+	// one answer for all of them so the call cannot map other ports.
+	ownerUID, err := s.egressBoxAccountUID(strings.TrimSuffix(instanceName, "-container"))
+	if err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "box %q has no host account to own an ssh -R listener", name)
+	}
+	owner := s.loopbackOwner()
+	listener, err := owner.VerifyListener(upstreamPort, ownerUID)
+	if err != nil {
+		log.Printf("[egress-via-client] box %q: refused upstream host-loopback:%d: %v", name, upstreamPort, err)
+		return nil, status.Errorf(codes.PermissionDenied,
+			"upstream_port %d is not a host-loopback listener opened by box %q's own ssh session", upstreamPort, name)
+	}
 	// Resolve the bridge gateway the box reaches the daemon on. proxyIP is only
 	// populated on the app-hosting path; otherwise derive it from the container
 	// network CIDR (the gateway is its first host address, e.g. 10.100.0.0/24 ->
@@ -1388,12 +1412,40 @@ func (s *NetworkServer) StartEgressProxy(ctx context.Context, req *pb.StartEgres
 
 	// allow ONLY the target box's IP — the multi-tenant boundary so a sibling
 	// box on the same bridge can't use this operator's egress channel.
-	addr, err := s.egressMgr.Start(name, listen, upstream, []string{info.IPAddress}, log.Printf)
+	// Every upstream connection is re-checked after the dial: the port must
+	// still be served by the listener checked above, so once the box's
+	// session drops it, whatever takes the port next is never relayed to.
+	addr, err := s.egressMgr.Start(name, listen, upstream, []string{info.IPAddress}, log.Printf,
+		egressproxy.WithUpstreamVerifier(func(net.Conn) error { return owner.VerifyUnchanged(listener) }))
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "start egress relay: %v", err)
 	}
 	log.Printf("[egress-via-client] box %q (%s) -> relay %s -> host-loopback:%d", name, info.IPAddress, addr, req.GetUpstreamPort())
 	return &pb.StartEgressProxyResponse{SocksAddress: addr}, nil
+}
+
+// egressBoxAccountUID resolves a box's host account (the account its SSH
+// sessions, and so its `ssh -R` listeners, run as) to a uid.
+func (s *NetworkServer) egressBoxAccountUID(account string) (uint32, error) {
+	if s.lookupHostAccountUID != nil {
+		return s.lookupHostAccountUID(account)
+	}
+	u, err := user.Lookup(account)
+	if err != nil {
+		return 0, err
+	}
+	uid, err := strconv.ParseUint(u.Uid, 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("account %q has a non-numeric uid %q", account, u.Uid)
+	}
+	return uint32(uid), nil
+}
+
+func (s *NetworkServer) loopbackOwner() *egressproxy.LoopbackOwner {
+	if s.egressOwner != nil {
+		return s.egressOwner
+	}
+	return &egressproxy.LoopbackOwner{ProcRoot: "/proc"}
 }
 
 // StopEgressProxy tears down the egress-via-client relay for a box.
