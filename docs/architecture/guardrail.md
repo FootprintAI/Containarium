@@ -84,7 +84,9 @@ raw ─► scan ─► redact ─► re-scan (gate) ─► attest ──► ship
 - `GuardrailRedactService.Redact(text, redact_kinds, block_kinds) → text,
   counts, engine_id, engine_version, kinds_scanned` — implemented by
   **Containarium**, once, on top of whichever engine's `Scan` is configured
-  (see *Text redaction*). An engine implements only `Scan`. No REST mapping.
+  (see *Text redaction*). An engine implements only `Scan`. No REST mapping
+  of its own: a caller outside the box uses
+  `GuardrailHookService.RedactBoxText` (*Redaction through the daemon*).
 
 Offsets are code points by contract so an engine written on a runtime with
 a different string model (UTF-16 units, bytes) converts at its adapter and
@@ -99,6 +101,7 @@ containarium guardrail apply  ./export --out ./export-clean --engine host:port -
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --public-key ./tenant.pub [--require-kind pii,secret]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --trust-bundle ./bundle.json [--require-kind pii,secret]
 containarium guardrail redact [file] --engine <local socket or loopback> [--kind pii,secret] [--block secret] [--json]
+containarium guardrail dropin redact <box> [file] [--kind pii,secret] [--block secret] [--json]   # through the daemon
 ```
 
 `apply` writes the vault, the redaction key and the attestation **beside**
@@ -205,7 +208,9 @@ can strip the text and continue.
 - **Kind policy is the caller's.** `redact_kinds` (`--kind`, default PII
   and SECRET) are replaced. `block_kinds` (`--block`) refuse the whole text.
   The RPC answers `PERMISSION_DENIED` with a `GuardrailRedactBlocked` detail
-  holding the counts. The CLI exits 3 and writes nothing to stdout. Counts
+  holding the counts. The CLI exits 3 and writes nothing to stdout; with
+  `--json` its stderr is that `GuardrailRedactBlocked` as one line of JSON.
+  Counts
   are typed `{GuardrailKind kind, string type, int64 count}`. The kind is
   the enum a caller decides by, and the type is the engine's own name,
   reported and never branched on. A finding of a kind the caller did not
@@ -222,6 +227,71 @@ can strip the text and continue.
 
 The redacted text goes to whoever called. `redact` writes no state, and
 because there is no restore map it cannot restore anything.
+
+### Redaction through the daemon
+
+`guardrail redact` and `GuardrailRedactService` are reachable only from
+inside a box, where the engine's socket is. A caller outside it, for
+example a control plane that assembles an agent's prompt and must strip it
+before it stores or submits it, uses the daemon route (#3969):
+
+```
+POST /v1/containers/{username}/guardrail-redact      GuardrailHookService.RedactBoxText
+containarium guardrail dropin redact <box> [file] [--kind pii,secret] [--block secret] [--json]
+```
+
+- **The box's own engine decides.** The daemon does not scan anything. It
+  runs the pinned hook binary's `guardrail redact --json` inside the box,
+  through its root exec path, against the engine address every hook of that
+  box is given (`--guardrail-hook-engine`). So the redaction is done by
+  `guardrail.RedactText`, the same code as the local command, over the same
+  engine and rules version as the hook that later runs on the same text.
+  The call is synchronous: the answer is the redacted text.
+- **The text travels on stdin.** It is not in the command line, where a
+  process listing in the box would show it, and it is not written to a file.
+  `redact_kinds` and `block_kinds` take PII and SECRET, the kinds the
+  command has flags for.
+- **Same credentials as the hook coverage route.** The box's tenant or an
+  admin; a scoped token needs `security:read`. There is no anonymous form.
+- **Two answers, both typed.** `RedactBoxTextResponse` holds either
+  `redacted` (a `GuardrailRedactResponse`: the text, the counts per kind and
+  type, the engine id and version) or `refused` (a `GuardrailRedactBlocked`:
+  the counts of block-kind findings). A refusal is an answer with HTTP 200,
+  not `PERMISSION_DENIED`, so a caller cannot mistake it for a rejected
+  token. It holds no text, stripped or not. The CLI exits 3 and writes
+  nothing to stdout, as the local command does.
+- **Fails closed.** Anything else is an error status with a fixed message
+  and no response:
+
+  | Status | When |
+  | --- | --- |
+  | `FAILED_PRECONDITION` | The daemon names no engine address, which is the default (*No engine configured*); the box's guardrail hook is switched off, so the box has no pinned binary; the box is not running; the pinned binary is missing from the box. |
+  | `UNAVAILABLE` | The engine cannot be reached, returns an error, cannot fully scan the text, or still finds something after redaction (every exit 1 of the in-box command), or the exec itself fails. Also a daemon with no root path into a box. |
+  | `DEADLINE_EXCEEDED` | No answer within `--guardrail-hook-exec-timeout`, or the caller stopped waiting. |
+  | `INTERNAL` | The in-box command's answer does not decode, names no engine or version, or is a refusal with no counts or for a kind that was not blocked. |
+  | `INVALID_ARGUMENT` | Text that is not UTF-8, a kind in both lists, a kind other than PII or SECRET. Nothing is sent to the box. |
+
+  The input is never returned because of a failure. A box whose pinned
+  binary is older than this route answers `UNAVAILABLE` or `INTERNAL` until
+  the coverage check has replaced the binary. The cause of a failure is not
+  relayed: the in-box command's stderr and stdout are dropped, since
+  either could quote the text.
+- **The daemon keeps nothing of the text.** It does not log or store it, in
+  or out. One log line per call names the caller, the box, the counts and
+  the engine id and version, and the API audit trail records the call as it
+  does any other: caller, method, path and status, never a body. A type name or engine id that is not a
+  plain identifier is logged as `(unprintable)`, because those strings are
+  written inside the box.
+
+What this does not give: the box is the tenant's, so the answer is as
+trustworthy as the box's engine and pinned binary, which is the same trust
+the hook has (*Managed hook drop-in*: tamper-evident, not tamper-proof).
+The daemon checks the answer's shape, not its content: it has no engine of
+its own to scan the result with. An answer from the mock engine
+(`containarium-mock`) is returned like any other, as the local command
+returns it: the engine id in the response is what tells a caller. The route has no rate limit of its own.
+Each call is one exec in the box, bounded by the exec timeout, and the
+request size is bounded by the server's message limit.
 
 ## Coding-agent hooks
 
@@ -475,10 +545,12 @@ this drop-in and its binary are written as root.
 containarium guardrail dropin enable <box>     # admin
 containarium guardrail dropin disable <box>    # admin
 containarium guardrail dropin coverage [box]   # one box: its tenant or an admin
+containarium guardrail dropin redact <box>     # its tenant or an admin; see "Redaction through the daemon"
 ```
 
 (`GuardrailHookService` in `guardrail.proto`; REST under
-`/v1/containers/{username}/guardrail-hook` and `/v1/guardrail/hook-coverage`.)
+`/v1/containers/{username}/guardrail-hook`, `/v1/guardrail/hook-coverage`
+and `/v1/containers/{username}/guardrail-redact`.)
 It is stored on the box's own config, so it survives a daemon restart.
 A newly created box has the switch off: whoever creates boxes that must be
 covered enables each one after creating it. There is no host-wide default.

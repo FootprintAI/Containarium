@@ -43,7 +43,9 @@ or still finds something after redaction, nothing is written to stdout and
 the exit status is 1. The input is never passed through unchanged.
 
 --json writes a GuardrailRedactResponse instead: the text, per-kind and
-type counts, the engine id and version, and the kinds scanned.
+type counts, the engine id and version, and the kinds scanned. With --json a
+refusal writes its counts to stderr as one line of JSON, a
+GuardrailRedactBlocked; stdout stays empty and the exit status stays 3.
 
 Detection is done by the GuardrailEngineService named by --engine, which
 must be on this machine: a unix socket or a loopback address, as for
@@ -70,7 +72,7 @@ var (
 
 // guardrailRedactBlockedExit is the exit status of a refusal: distinct from
 // 1, which is every failure to redact.
-const guardrailRedactBlockedExit = 3
+const guardrailRedactBlockedExit = guardrail.RedactBlockedExit
 
 // guardrailRedactExit is os.Exit, replaceable in tests.
 var guardrailRedactExit = os.Exit
@@ -112,8 +114,8 @@ func runGuardrailRedact(cmd *cobra.Command, args []string) error {
 		RedactKinds: redactKinds,
 		BlockKinds:  blockKinds,
 	})
-	if _, blocked := guardrail.BlockedDetail(err); blocked {
-		fmt.Fprintf(cmd.ErrOrStderr(), "guardrail redact: %v\n", err)
+	if detail, blocked := guardrail.BlockedDetail(err); blocked {
+		writeRedactRefusal(cmd.ErrOrStderr(), "guardrail redact: "+err.Error(), detail, guardrailRedactJSON)
 		guardrailRedactExit(guardrailRedactBlockedExit)
 		return nil
 	}
@@ -131,6 +133,20 @@ func runGuardrailRedact(cmd *cobra.Command, args []string) error {
 	}
 	_, err = cmd.OutOrStdout().Write(out)
 	return err
+}
+
+// writeRedactRefusal reports a refusal on stderr: one sentence for a person,
+// or with --json the GuardrailRedactBlocked counts as a single JSON line and
+// nothing else, for a program. The daemon reads the JSON form when it runs
+// this command in a box (#3969). Neither form holds a value.
+func writeRedactRefusal(w io.Writer, sentence string, detail *pb.GuardrailRedactBlocked, asJSON bool) {
+	if asJSON {
+		if b, err := protojson.Marshal(detail); err == nil {
+			_, _ = w.Write(append(b, '\n'))
+			return
+		}
+	}
+	fmt.Fprintln(w, sentence)
 }
 
 func readRedactInput(cmd *cobra.Command, args []string) (string, error) {
