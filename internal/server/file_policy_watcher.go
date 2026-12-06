@@ -1,0 +1,367 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/footprintai/containarium/internal/threatdetect"
+	"github.com/footprintai/containarium/pkg/core/incus"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// FilePolicyWatcher keeps the kernel's per-box file-policy maps (#4004) in step
+// with the stored policy (#4005, design #4002). It rides the same reconcile pass
+// as the exec and file-open watchers and resolves a box the same way: a running,
+// non-core container whose init pid names its Incus payload cgroup.
+//
+// Every failure path FAILS OPEN and says so: a box whose cgroup, store entry or
+// kernel write cannot be resolved is simply not policed this pass, and the next
+// pass retries. Nothing here can refuse an open or exec by erroring.
+
+// EnvFilePolicyEnforce is the daemon-wide enforce switch. A box is refused
+// access only when ITS policy is ENFORCE AND this is "1": two opt-ins, like the
+// network layer.
+const EnvFilePolicyEnforce = "CONTAINARIUM_FILE_POLICY_ENFORCE"
+
+// Kernel modes, matching MODE_LOG / MODE_DENY in fmodret.bpf.c.
+const (
+	FileModeLog  uint32 = 1
+	FileModeDeny uint32 = 2
+)
+
+// Operation bits of a listed file, matching the kernel's per-key value.
+const (
+	FileOpOpen uint32 = 1 << 0
+	FileOpExec uint32 = 1 << 1
+)
+
+// ErrFileKernelFull is what a FilePolicyKernel returns when its key map has no
+// room for a box's entries.
+var ErrFileKernelFull = errors.New("file policy kernel map is full")
+
+// FileKey names one file by the kernel's own identity: its device (kernel s_dev
+// encoding, major<<20|minor) and inode.
+type FileKey struct {
+	Dev uint32
+	Ino uint64
+}
+
+// FileDeny is a listed file and the operations that are refused on it.
+type FileDeny struct {
+	File FileKey
+	Ops  uint32
+}
+
+// FileAllow excepts one executable (by its own inode) for one listed file.
+type FileAllow struct {
+	File FileKey
+	Exe  FileKey
+}
+
+// FileBoxState is everything the kernel holds for one box's cgroup.
+type FileBoxState struct {
+	Mode  uint32
+	Deny  []FileDeny
+	Allow []FileAllow
+}
+
+// FilePolicyKernel is the daemon's view of the kernel maps. The real binding to
+// the embedded fmod_ret object is a separate slice; tests use a fake.
+type FilePolicyKernel interface {
+	// Available reports whether the kernel side loaded and attached; reason
+	// says why not.
+	Available() (ok bool, reason string)
+	// Apply makes the kernel hold exactly st for the cgroup (replacing, not
+	// merging, whatever it held).
+	Apply(cgroupID uint64, st FileBoxState) error
+	// Remove forgets the cgroup and all its keys.
+	Remove(cgroupID uint64) error
+}
+
+type appliedBox struct {
+	cgroup uint64
+	state  FileBoxState
+}
+
+// FilePolicyWatcher reconciles stored policy into the kernel maps.
+type FilePolicyWatcher struct {
+	store  *threatdetect.FilePolicyStore
+	kernel FilePolicyKernel
+	// enforceSwitch is the daemon-wide opt-in (EnvFilePolicyEnforce=1).
+	enforceSwitch bool
+
+	// Seams for tests; the defaults read /proc and the cgroup tree.
+	resolveCgroup func(pid int64) (uint64, error)
+	statInBox     func(pid int64, path string) (FileKey, error)
+
+	mu      sync.Mutex
+	applied map[string]appliedBox // by container name
+	status  string
+	noted   map[string]string // last logged problem per container, to log once
+}
+
+// NewFilePolicyWatcher builds a watcher. enforceSwitch is the daemon-wide
+// opt-in; pass FilePolicyEnforceFromEnv() in production.
+func NewFilePolicyWatcher(store *threatdetect.FilePolicyStore, kernel FilePolicyKernel, enforceSwitch bool) *FilePolicyWatcher {
+	return &FilePolicyWatcher{
+		store:         store,
+		kernel:        kernel,
+		enforceSwitch: enforceSwitch,
+		resolveCgroup: func(pid int64) (uint64, error) { return cgroupIDForPID(execProcRoot, execCgroupRoot, pid) },
+		statInBox:     func(pid int64, path string) (FileKey, error) { return statInBox(execProcRoot, pid, path) },
+		applied:       map[string]appliedBox{},
+		noted:         map[string]string{},
+		status:        "unavailable (not started)",
+	}
+}
+
+// FilePolicyEnforceFromEnv reads the daemon-wide enforce switch.
+func FilePolicyEnforceFromEnv() bool { return os.Getenv(EnvFilePolicyEnforce) == "1" }
+
+// Status is the sentry status line: "ok" or "unavailable (<reason>)".
+func (w *FilePolicyWatcher) Status() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.status
+}
+
+func (w *FilePolicyWatcher) setStatus(s string) {
+	w.mu.Lock()
+	w.status = s
+	w.mu.Unlock()
+}
+
+// note logs a per-container problem once until it changes or clears.
+func (w *FilePolicyWatcher) note(name, msg string) {
+	w.mu.Lock()
+	prev := w.noted[name]
+	w.noted[name] = msg
+	w.mu.Unlock()
+	if prev != msg {
+		log.Printf("[file-policy] %q: %s", name, msg)
+	}
+}
+
+func (w *FilePolicyWatcher) clearNote(name string) {
+	w.mu.Lock()
+	delete(w.noted, name)
+	w.mu.Unlock()
+}
+
+// Reconcile runs one pass over the running containers.
+func (w *FilePolicyWatcher) Reconcile(ctx context.Context, containers []incus.ContainerInfo) {
+	if ok, reason := w.kernel.Available(); !ok {
+		w.setStatus("unavailable (" + reason + ")")
+		return // fail open: nothing is applied, nothing is refused
+	}
+	w.setStatus("ok")
+
+	running := map[string]incus.ContainerInfo{}
+	for _, c := range containers {
+		if c.Role != "" || !strings.EqualFold(c.State, "running") || c.Pid <= 0 {
+			continue
+		}
+		running[c.Name] = c
+	}
+
+	// Removals first, so a reused cgroup inode never has a stopped box's removal
+	// delete a new box's entry.
+	w.mu.Lock()
+	var gone []string
+	for name := range w.applied {
+		if _, still := running[name]; !still {
+			gone = append(gone, name)
+		}
+	}
+	w.mu.Unlock()
+	for _, name := range gone {
+		w.removeBox(name)
+	}
+
+	names := make([]string, 0, len(running))
+	for n := range running {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		w.reconcileBox(ctx, running[name])
+	}
+}
+
+func (w *FilePolicyWatcher) removeBox(name string) {
+	w.mu.Lock()
+	cur := w.applied[name]
+	w.mu.Unlock()
+	if err := w.kernel.Remove(cur.cgroup); err != nil {
+		w.note(name, fmt.Sprintf("remove cgroup %d: %v (keys stay until the next pass)", cur.cgroup, err))
+		return
+	}
+	w.mu.Lock()
+	delete(w.applied, name)
+	w.mu.Unlock()
+	w.clearNote(name)
+}
+
+func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerInfo) {
+	eff, err := w.store.Effective(ctx, c.Name)
+	if err != nil {
+		// Keep whatever is applied: a transient store error must neither wipe
+		// protections nor apply a guess.
+		w.note(c.Name, fmt.Sprintf("read policy: %v (previous state kept)", err))
+		return
+	}
+	if len(eff.GetEntries()) == 0 {
+		w.mu.Lock()
+		_, had := w.applied[c.Name]
+		w.mu.Unlock()
+		if had {
+			w.removeBox(c.Name)
+		}
+		return
+	}
+	cg, err := w.resolveCgroup(c.Pid)
+	if err != nil {
+		w.note(c.Name, fmt.Sprintf("cannot resolve cgroup: %v (box not policed until it resolves)", err))
+		return
+	}
+
+	desired := FileBoxState{Mode: FileModeLog}
+	if eff.GetMode() == pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE && w.enforceSwitch {
+		desired.Mode = FileModeDeny
+	}
+	for _, e := range eff.GetEntries() {
+		file, err := w.statInBox(c.Pid, e.GetPath())
+		if err != nil {
+			continue // not there (yet): no key, so nothing stale can linger
+		}
+		desired.Deny = append(desired.Deny, FileDeny{File: file, Ops: opsFor(e.GetOp())})
+		for _, x := range e.GetAllowedExes() {
+			exe, err := w.statInBox(c.Pid, x)
+			if err != nil {
+				continue // an allowed exe that is missing grants nothing
+			}
+			desired.Allow = append(desired.Allow, FileAllow{File: file, Exe: exe})
+		}
+	}
+	canonicalize(&desired)
+
+	w.mu.Lock()
+	cur, had := w.applied[c.Name]
+	w.mu.Unlock()
+	if had && cur.cgroup != cg {
+		w.removeBox(c.Name) // the box restarted into a new cgroup
+		had = false
+	}
+	if had && reflect.DeepEqual(cur.state, desired) {
+		w.clearNote(c.Name)
+		return
+	}
+	if err := w.kernel.Apply(cg, desired); err != nil {
+		w.note(c.Name, fmt.Sprintf("apply to the kernel: %v (retried next pass)", err))
+		return
+	}
+	w.mu.Lock()
+	w.applied[c.Name] = appliedBox{cgroup: cg, state: desired}
+	w.mu.Unlock()
+	w.clearNote(c.Name)
+}
+
+func opsFor(op pb.FilePolicyOp) uint32 {
+	if op == pb.FilePolicyOp_FILE_POLICY_OP_EXEC {
+		return FileOpExec
+	}
+	return FileOpOpen
+}
+
+// canonicalize sorts and merges so two passes over the same policy compare equal
+// and one file listed twice for OPEN and EXEC becomes a single key with both bits.
+func canonicalize(st *FileBoxState) {
+	merged := map[FileKey]uint32{}
+	for _, d := range st.Deny {
+		merged[d.File] |= d.Ops
+	}
+	st.Deny = st.Deny[:0:0]
+	for f, ops := range merged {
+		st.Deny = append(st.Deny, FileDeny{File: f, Ops: ops})
+	}
+	sort.Slice(st.Deny, func(i, j int) bool {
+		if st.Deny[i].File.Dev != st.Deny[j].File.Dev {
+			return st.Deny[i].File.Dev < st.Deny[j].File.Dev
+		}
+		return st.Deny[i].File.Ino < st.Deny[j].File.Ino
+	})
+	seen := map[FileAllow]bool{}
+	allow := st.Allow[:0:0]
+	for _, a := range st.Allow {
+		if !seen[a] {
+			seen[a] = true
+			allow = append(allow, a)
+		}
+	}
+	sort.Slice(allow, func(i, j int) bool {
+		a, b := allow[i], allow[j]
+		if a.File != b.File {
+			if a.File.Dev != b.File.Dev {
+				return a.File.Dev < b.File.Dev
+			}
+			return a.File.Ino < b.File.Ino
+		}
+		if a.Exe.Dev != b.Exe.Dev {
+			return a.Exe.Dev < b.Exe.Dev
+		}
+		return a.Exe.Ino < b.Exe.Ino
+	})
+	st.Allow = allow
+	if len(st.Deny) == 0 {
+		st.Deny = nil
+	}
+	if len(st.Allow) == 0 {
+		st.Allow = nil
+	}
+}
+
+// statInBox stats path as the box sees it, through /proc/<pid>/root. os.Root
+// confines resolution to the box's own tree, so a symlink the tenant plants
+// cannot point the daemon at a host file.
+func statInBox(procRoot string, pid int64, path string) (FileKey, error) {
+	root, err := os.OpenRoot(filepath.Join(procRoot, strconv.FormatInt(pid, 10), "root"))
+	if err != nil {
+		return FileKey{}, err
+	}
+	defer func() { _ = root.Close() }()
+	fi, err := root.Stat(strings.TrimPrefix(path, "/"))
+	if err != nil {
+		return FileKey{}, err
+	}
+	sys, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return FileKey{}, errors.New("stat: no inode information")
+	}
+	return FileKey{Dev: unix.Major(uint64(sys.Dev))<<20 | unix.Minor(uint64(sys.Dev)), Ino: sys.Ino}, nil
+}
+
+// fileKernelUnboundReason is why the kernel side is unavailable until the
+// watcher is bound to the embedded fmod_ret object.
+const fileKernelUnboundReason = "kernel binding to the fmod_ret object is not built yet"
+
+type unboundFileKernel struct{ reason string }
+
+// NewUnboundFilePolicyKernel is the FilePolicyKernel used while no real binding
+// exists: it is never available, so the watcher applies nothing and reports why.
+func NewUnboundFilePolicyKernel(reason string) FilePolicyKernel { return unboundFileKernel{reason} }
+
+func (k unboundFileKernel) Available() (bool, string)        { return false, k.reason }
+func (k unboundFileKernel) Apply(uint64, FileBoxState) error { return errors.New(k.reason) }
+func (k unboundFileKernel) Remove(uint64) error              { return errors.New(k.reason) }

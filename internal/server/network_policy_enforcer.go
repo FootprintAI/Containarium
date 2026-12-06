@@ -143,6 +143,9 @@ type NetworkPolicyEnforcer struct {
 	// object, so its failure never touches flow rules or exec telemetry.
 	// nil = sentry off.
 	fileOpenWatcher *FileOpenWatcher
+	// filePolicyWatcher keeps the kernel's file-policy maps in step with the
+	// stored policy (#4005); reconciled on the same pass as the watchers above.
+	filePolicyWatcher *FilePolicyWatcher
 	// lastContainers is the raw ListContainers result of the latest gather,
 	// handed to the exec watcher's reconcile. Only touched from reconcile.
 	lastContainers []incus.ContainerInfo
@@ -347,6 +350,10 @@ func (e *NetworkPolicyEnforcer) SetExecWatcher(w *ExecWatcher) { e.execWatcher =
 // loads its object after this enforcer's, every reconcile hands it the
 // container list, Stop stops it. Must be called before Start.
 func (e *NetworkPolicyEnforcer) SetFileOpenWatcher(w *FileOpenWatcher) { e.fileOpenWatcher = w }
+
+// SetFilePolicyWatcher wires the file-policy watcher (#4005): every reconcile
+// hands it the container list. Must be called before Start.
+func (e *NetworkPolicyEnforcer) SetFilePolicyWatcher(w *FilePolicyWatcher) { e.filePolicyWatcher = w }
 
 // SetDenyHook wires the threat-detection engine's deny-event consumer
 // (#1640). Called synchronously from OnDenyEvent, alongside the existing
@@ -1185,6 +1192,13 @@ func (e *NetworkPolicyEnforcer) reconcileExec() {
 	}
 	if e.fileOpenWatcher != nil {
 		e.fileOpenWatcher.Reconcile(e.lastContainers)
+	}
+	if e.filePolicyWatcher != nil {
+		ctx := e.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		e.filePolicyWatcher.Reconcile(ctx, e.lastContainers)
 	}
 }
 

@@ -2132,6 +2132,14 @@ skipAppHosting:
 	if config.DaemonConfigStore != nil {
 		processPolicyStore = threatdetect.NewProcessPolicyStore(config.DaemonConfigStore)
 	}
+	// File policy (#4005): settable before the sentry is armed, like the process
+	// policy. The watcher that applies it to the kernel exists only with a
+	// running enforcer; until the kernel binding lands it reports
+	// "unavailable (...)" and refuses nothing.
+	filePolicyStore := threatdetect.NewFilePolicyStore(nil)
+	if config.DaemonConfigStore != nil {
+		filePolicyStore = threatdetect.NewFilePolicyStore(config.DaemonConfigStore)
+	}
 	var threatDetectNotifier *threatdetect.WebhookNotifier
 	sentryAvailable := networkPolicyEnforcer != nil && auditStore != nil
 	sentryUnavailableReason := ""
@@ -2285,6 +2293,11 @@ skipAppHosting:
 			// The engine's file-open rule (#3914) judges each attributed open.
 			fileOpenWatcher.SetEngineHook(threatDetectEngine.OnFileOpen)
 			networkPolicyEnforcer.SetFileOpenWatcher(fileOpenWatcher)
+			// File policy (#4005): reconciled on the same pass. The kernel side
+			// is not bound to the embedded object yet, so it reports
+			// unavailable and nothing is refused (fail open).
+			networkPolicyEnforcer.SetFilePolicyWatcher(NewFilePolicyWatcher(
+				filePolicyStore, NewUnboundFilePolicyKernel(fileKernelUnboundReason), FilePolicyEnforceFromEnv()))
 			if degraded {
 				log.Printf("Threat-detection sentry enabled (CONTAINARIUM_THREAT_SENTRY=1) — DEGRADED (no Postgres persistence for findings)")
 			} else {
@@ -2345,6 +2358,7 @@ skipAppHosting:
 		}
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
+	threatDetectServer.SetFilePolicyStore(filePolicyStore)
 	threatDetectServer.SetProcessResponder(processResponder)
 	threatDetectServer.SetResponderDegraded(responderStatusReason)
 	if threatCfg.SentryEnabled && healthStore == nil {
