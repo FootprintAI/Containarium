@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/netbpf"
 	"github.com/footprintai/containarium/internal/threatdetect"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -122,6 +123,7 @@ func keyMapFullStatus(err error) error {
 // an interface so the handler is testable with a fake.
 type filePolicyEventSource interface {
 	Status() string
+	Counters() (netbpf.FileStats, bool)
 	Subscribe(container string, since time.Time, buffer int) (replay []FilePolicyRecord, ch <-chan FilePolicyRecord, cancel func())
 }
 

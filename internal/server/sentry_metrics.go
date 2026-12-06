@@ -24,6 +24,8 @@ const (
 	sentryWatcherNetworkPolicy = "network_policy"
 	sentryWatcherExec          = "exec"
 	sentryWatcherFileOpen      = "file_open"
+	sentryWatcherFilePolicy    = "file_policy"
+	sentryFilePolicyEventsName = "threat_sentry.file_policy_events"
 )
 
 // sentryStateLabels is every state the state gauge reports. All of them are
@@ -63,6 +65,11 @@ func registerSentryMetrics(provider *sdkmetric.MeterProvider, backendID string, 
 	if err != nil {
 		return fmt.Errorf("sentry metrics: %w", err)
 	}
+	fpEvents, err := meter.Int64ObservableCounter(sentryFilePolicyEventsName,
+		otelmetric.WithDescription("File-policy kernel counters since the object loaded (label kind: decisions, emitted, suppressed, allowed); armed hosts with the file policy running only"))
+	if err != nil {
+		return fmt.Errorf("sentry metrics: %w", err)
+	}
 	_, err = meter.RegisterCallback(func(_ context.Context, o otelmetric.Observer) error {
 		st := status()
 		backend := attribute.String("backend.id", backendID)
@@ -83,8 +90,20 @@ func registerSentryMetrics(provider *sdkmetric.MeterProvider, backendID string, 
 		o.ObserveInt64(watcher, boolGauge(st.GetFileOpenTelemetry() == fileOpenTelemetryOK), attrs(sentryWatcherFileOpen))
 		o.ObserveInt64(lost, st.GetExecEventsLost(), attrs(sentryWatcherExec))
 		o.ObserveInt64(lost, st.GetFileOpenEventsLost(), attrs(sentryWatcherFileOpen))
+		fpUp := st.GetFilePolicy() == "ok"
+		o.ObserveInt64(watcher, boolGauge(fpUp), attrs(sentryWatcherFilePolicy))
+		if c := st.GetFilePolicyCounters(); fpUp && c != nil {
+			o.ObserveInt64(lost, c.GetRingFull(), attrs(sentryWatcherFilePolicy))
+			kind := func(k string) otelmetric.MeasurementOption {
+				return otelmetric.WithAttributes(backend, attribute.String("kind", k))
+			}
+			o.ObserveInt64(fpEvents, c.GetDecisions(), kind("decisions"))
+			o.ObserveInt64(fpEvents, c.GetEmitted(), kind("emitted"))
+			o.ObserveInt64(fpEvents, c.GetSuppressed(), kind("suppressed"))
+			o.ObserveInt64(fpEvents, c.GetAllowed(), kind("allowed"))
+		}
 		return nil
-	}, state, watcher, lost)
+	}, state, watcher, lost, fpEvents)
 	if err != nil {
 		return fmt.Errorf("sentry metrics: %w", err)
 	}
