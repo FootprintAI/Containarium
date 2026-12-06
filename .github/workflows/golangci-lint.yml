@@ -65,12 +65,85 @@ jobs:
         uses: ./.github/actions/setup-go-cached
         with:
           go-version: '1.27.4'
-          cache-name: shared
+          # Its own build cache. golangci-lint type-checks the whole module
+          # through the Go build cache, and under the `shared` name this job
+          # restored another job's ~40 MB cache that held none of it.
+          cache-name: lint
+
+      # Three things made this gate ~5 minutes on every run: golangci-lint was
+      # compiled from source each time (~45s), and both the Go build cache and
+      # golangci-lint's own analysis cache started empty (~230s of analysis).
+      # All three are now restored from main. The policy is the one
+      # .github/actions/setup-go-cached documents: only pushes to main save,
+      # every other event restores read-only, and the analysis cache key
+      # carries the UTC date so main refreshes it once a day. Both caches are
+      # content-addressed (file hashes, config and linter version), so a stale
+      # entry costs time, never a wrong result.
+      #
+      # The binary's key carries the hash of THIS file, because the pinned
+      # version lives in the install step below as a literal (the build-fetch
+      # gate requires that). Bumping the version edits this file, which
+      # changes the key, so a cached binary of the old version is never used.
+      - name: Resolve lint cache keys
+        id: lint-cache
+        env:
+          WORKFLOW_HASH: ${{ hashFiles('.github/workflows/golangci-lint.yml') }}
+        run: |
+          set -euo pipefail
+          test -n "$WORKFLOW_HASH"
+          {
+            echo "bin=$(go env GOPATH)/bin/golangci-lint"
+            echo "bin-key=golangci-lint-bin-${RUNNER_OS}-${RUNNER_ARCH}-$(go env GOVERSION)-${WORKFLOW_HASH}"
+            echo "dir=${HOME}/.cache/golangci-lint"
+            echo "prefix=golangci-lint-cache-${RUNNER_OS}-${RUNNER_ARCH}-"
+            echo "date=$(date -u +%Y%m%d)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore and save the golangci-lint binary (main)
+        id: bin-main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.lint-cache.outputs.bin }}
+          key: ${{ steps.lint-cache.outputs.bin-key }}
+
+      - name: Restore the golangci-lint binary (read-only)
+        id: bin-ro
+        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.lint-cache.outputs.bin }}
+          key: ${{ steps.lint-cache.outputs.bin-key }}
 
       - name: Install golangci-lint
         # Pinned to the version the config (version: "2") targets. `go install`
-        # avoids the install.sh tarball-checksum flake seen in box CI.
+        # avoids the install.sh tarball-checksum flake seen in box CI. Skipped
+        # when main's build from this exact workflow file and Go toolchain was
+        # restored.
+        if: steps.bin-main.outputs.cache-hit != 'true' && steps.bin-ro.outputs.cache-hit != 'true'
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
+      - name: Restore and save the analysis cache (main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.lint-cache.outputs.dir }}
+          key: ${{ steps.lint-cache.outputs.prefix }}${{ steps.lint-cache.outputs.date }}
+          restore-keys: |
+            ${{ steps.lint-cache.outputs.prefix }}
+
+      - name: Restore the analysis cache (read-only)
+        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ steps.lint-cache.outputs.dir }}
+          key: ${{ steps.lint-cache.outputs.prefix }}${{ steps.lint-cache.outputs.date }}
+          restore-keys: |
+            ${{ steps.lint-cache.outputs.prefix }}
+
       - name: Run golangci-lint
-        run: golangci-lint run --timeout=10m
+        env:
+          GOLANGCI_LINT_CACHE: ${{ steps.lint-cache.outputs.dir }}
+        run: |
+          golangci-lint version
+          golangci-lint run --timeout=10m
