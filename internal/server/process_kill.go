@@ -98,10 +98,10 @@ func (k *hostProcessKiller) KillInContainer(container string, pid uint32, stamp 
 	}
 	initPID, err := k.initPID(container)
 	if err != nil {
-		return fmt.Errorf("read init pid of %s: %w", container, err)
+		return fmt.Errorf("read init pid of %q: %w", container, err)
 	}
 	if initPID <= 0 {
-		return fmt.Errorf("container %s is not running: %w", container, errKillProcessGone)
+		return fmt.Errorf("container %q is not running: %w", container, errKillProcessGone)
 	}
 	// Up front, before any pid is pinned or compared (#2768, decided on
 	// #2781): only an Incus container has a payload cgroup that every one of
@@ -109,11 +109,11 @@ func (k *hostProcessKiller) KillInContainer(container string, pid uint32, stamp 
 	// never hold and would misreport every kill as "pid reused".
 	initRel, err := cgroupV2PathOf(k.procRoot, initPID)
 	if err != nil {
-		return fmt.Errorf("resolve cgroup of %s init %d: %w", container, initPID, err)
+		return fmt.Errorf("resolve cgroup of %q init %d: %w", container, initPID, err)
 	}
 	want, ok := incusPayloadRoot(initRel)
 	if !ok {
-		return fmt.Errorf("container %s init cgroup %q: %w", container, initRel, errKillRuntimeUnsupported)
+		return fmt.Errorf("container %q init cgroup %q: %w", container, initRel, errKillRuntimeUnsupported)
 	}
 	if int64(pid) == initPID {
 		return fmt.Errorf("pid %d: %w", pid, errKillContainerInit)
@@ -135,7 +135,7 @@ func (k *hostProcessKiller) KillInContainer(container string, pid uint32, stamp 
 		return fmt.Errorf("resolve cgroup of pid %d: %w", pid, err)
 	}
 	if got != want {
-		return fmt.Errorf("pid %d in %q, container %s in %q: %w", pid, got, container, want, errKillPIDReused)
+		return fmt.Errorf("pid %d in %q, container %q in %q: %w", pid, got, container, want, errKillPIDReused)
 	}
 	// After the pin: while the pinned process lives it holds the pid, so
 	// /proc/<pid> is that process; if it died since, /proc/<pid> is gone

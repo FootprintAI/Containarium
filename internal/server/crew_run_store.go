@@ -180,7 +180,7 @@ func (s *PostgresCrewRunStore) Put(ctx context.Context, r *pb.CrewRun) error {
 	}
 	body, err := protojson.Marshal(r)
 	if err != nil {
-		return fmt.Errorf("marshal crew run %s: %w", r.GetId(), err)
+		return fmt.Errorf("marshal crew run %q: %w", r.GetId(), err)
 	}
 	const q = `
 		INSERT INTO crew_runs (id, crew_id, state, run, owner, created_at, updated_at)
@@ -196,7 +196,7 @@ func (s *PostgresCrewRunStore) Put(ctx context.Context, r *pb.CrewRun) error {
 	// reconciliation sweep filters on it in SQL, and filtering on a JSON field
 	// would cost an index this table does not have.
 	if _, err := s.pool.Exec(ctx, q, r.GetId(), r.GetCrewId(), int32(r.GetState()), body, r.GetOwner()); err != nil {
-		return fmt.Errorf("put crew run %s: %w", r.GetId(), err)
+		return fmt.Errorf("put crew run %q: %w", r.GetId(), err)
 	}
 	return nil
 }
@@ -208,13 +208,13 @@ func (s *PostgresCrewRunStore) Get(ctx context.Context, id string) (*pb.CrewRun,
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, false, nil
 	case err != nil:
-		return nil, false, fmt.Errorf("get crew run %s: %w", id, err)
+		return nil, false, fmt.Errorf("get crew run %q: %w", id, err)
 	}
 	var r pb.CrewRun
 	// DiscardUnknown so a daemon rolled back to an older build can still read
 	// runs written by a newer one, rather than failing every Get.
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &r); err != nil {
-		return nil, false, fmt.Errorf("unmarshal crew run %s: %w", id, err)
+		return nil, false, fmt.Errorf("unmarshal crew run %q: %w", id, err)
 	}
 	return &r, true, nil
 }
@@ -269,7 +269,7 @@ func (s *PostgresCrewRunStore) FailStranded(ctx context.Context, owner, reason s
 func (s *PostgresCrewRunStore) DeleteSkillRun(ctx context.Context, id string) error {
 	const q = `DELETE FROM crew_runs WHERE id = $1 AND crew_id = ''`
 	if _, err := s.pool.Exec(ctx, q, id); err != nil {
-		return fmt.Errorf("delete skill run %s: %w", id, err)
+		return fmt.Errorf("delete skill run %q: %w", id, err)
 	}
 	return nil
 }

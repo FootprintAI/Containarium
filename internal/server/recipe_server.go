@@ -1004,7 +1004,7 @@ func (s *RecipeServer) exposePassthroughPort(ctx context.Context, recipe *pb.Rec
 	}
 	for _, r := range existing.Routes {
 		if r.ExternalPort == externalPort && r.Protocol == p.Protocol && r.ContainerName != "" && r.ContainerName != info.Name {
-			return "", fmt.Errorf("port %d/%s is already claimed by %s; set a different external_port for container_port %d",
+			return "", fmt.Errorf("port %d/%s is already claimed by %q; set a different external_port for container_port %d",
 				externalPort, protocolLabel, r.ContainerName, p.ContainerPort)
 		}
 	}

@@ -436,7 +436,7 @@ func setUpBoxRunAuditOrRestore(listExec boxScriptFunc, startExec boxRunStartFunc
 		out, _ = startExec(box, username, undo)
 	}
 	if out = strings.TrimSpace(out); out != "" {
-		return fmt.Errorf("%w; %s", err, strings.ReplaceAll(out, "\n", "; "))
+		return fmt.Errorf("%w; %q", err, strings.ReplaceAll(out, "\n", "; "))
 	}
 	return err
 }

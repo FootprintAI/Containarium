@@ -231,7 +231,7 @@ func (sw runCheckoutSweep) sweepHome(user, home string) ([]*pb.BoxRunCheckout, e
 	}
 	out, err := sw.exec(sw.box, runCheckoutListScript(home))
 	if err != nil {
-		return nil, fmt.Errorf("list %s's ~/work: %w", user, err)
+		return nil, fmt.Errorf("list %q's ~/work: %w", user, err)
 	}
 	entries, refused := parseRunCheckoutList(out)
 	if refused {
@@ -263,7 +263,7 @@ func (sw runCheckoutSweep) sweepHome(user, home string) ([]*pb.BoxRunCheckout, e
 
 	out, err = sw.exec(sw.box, runCheckoutRemoveScript(home, remove, cutoff.Unix()))
 	if err != nil {
-		return nil, fmt.Errorf("remove from %s's ~/work: %w", user, err)
+		return nil, fmt.Errorf("remove from %q's ~/work: %w", user, err)
 	}
 	// Anything chosen that the script did not report on was not removed.
 	for _, name := range remove {

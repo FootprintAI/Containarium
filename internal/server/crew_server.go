@@ -285,7 +285,7 @@ func (s *CrewServer) serveMember(ctx context.Context, skill *pb.AgentSkill, cont
 		return nil
 	}
 	s.agents.endRunLease(ctx, lease, w, provisionFailedReason)
-	return fmt.Errorf("crew member %q (box %s) did not start serving: %w", skill.Id, containerName, err)
+	return fmt.Errorf("crew member %q (box %q) did not start serving: %w", skill.Id, containerName, err)
 }
 
 // endMemberLeases ends every collected member lease: revoke its credentials,
@@ -492,7 +492,7 @@ func driveCrew(ctx context.Context, crew *pb.Crew, trace, input string, send tas
 			return "", fmt.Errorf("hop %q->%q returned no artifact", from, to)
 		}
 		if resp.Artifact.State == pb.AgentTaskState_AGENT_TASK_STATE_FAILED {
-			return "", fmt.Errorf("hop %q->%q failed: %s", from, to, resp.Artifact.Error)
+			return "", fmt.Errorf("hop %q->%q failed: %q", from, to, resp.Artifact.Error)
 		}
 		return resp.Artifact.OutputJson, nil
 	}
@@ -558,7 +558,7 @@ func validateCrewTopology(crew *pb.Crew, getSkill func(id string) (*pb.AgentSkil
 		from, _ := getSkill(edge[0])
 		if !peersContain(from.AllowedPeers, edge[1]) {
 			return fmt.Errorf(
-				"crew %q topology requires edge %s->%s, but %s.allowed_peers does not permit it (the trust fabric would drop the hop)",
+				"crew %q topology requires edge %q->%q, but %q.allowed_peers does not permit it (the trust fabric would drop the hop)",
 				crew.Id, edge[0], edge[1], edge[0])
 		}
 	}
@@ -608,7 +608,7 @@ func validateCrewRoles(crew *pb.Crew) error {
 		return fmt.Errorf("crew %q: the PACK_PRODUCER %q must be the last member, so it tests the final files", crew.Id, ids[producer])
 	}
 	if skillBoxName(ids[producer]) == skillBoxName(ids[coder]) {
-		return fmt.Errorf("crew %q: PACK_PRODUCER %q and CODER %q run in the same box %s; the pack must come from a box other than the coder's",
+		return fmt.Errorf("crew %q: PACK_PRODUCER %q and CODER %q run in the same box %q; the pack must come from a box other than the coder's",
 			crew.Id, ids[producer], ids[coder], skillBoxName(ids[coder]))
 	}
 	return nil
