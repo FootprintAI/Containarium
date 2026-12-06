@@ -287,6 +287,8 @@ func newBackend(cfg *Config) API {
 	base := NewClient(cfg.ServerURL, cfg.JWTToken)
 	if cfg.JWTTokenFile != "" {
 		base.SetTokenFile(cfg.JWTTokenFile)
+	} else if cfg.TokenSource.Kind == TokenSourceCredentials {
+		base.SetCredentialsFile(cfg.TokenSource.Path, cfg.TokenSource.Server)
 	}
 	tok, _ := base.readToken()
 	if credentials.IsCloudToken(tok) {

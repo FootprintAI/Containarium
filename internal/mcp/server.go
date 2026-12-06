@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"time"
 
 	"github.com/footprintai/containarium/pkg/version"
 )
@@ -223,6 +224,8 @@ func (s *Server) handleToolsCall(req *MCPRequest) *MCPResponse {
 	// Execute tool
 	result, err := tool.Handler(s.client, params.Arguments)
 	if err != nil {
+		// A 401 names the token source and its expiry (#3975).
+		err = annotateAuthError(err, s.config.TokenSource, s.client.readToken, time.Now())
 		// Surface the actual error message in `message` so it reaches MCP
 		// clients that only render the top-level `message` field (most do,
 		// including Claude Code). The full err string also lands in `data`
