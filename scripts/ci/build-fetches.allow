@@ -107,3 +107,4 @@ scripts/ci/managed-key-verify.sh	curl	944df6386d5c	curl -fsSL --retry 3 --connec
 .github/workflows/sidecars.yml	docker pull	d6a5755fd2d5	docker pull localhost:5000/containarium-sshpiper:scan
 .github/workflows/sidecars.yml	docker pull	1ee38bb3a9da	docker pull localhost:5000/containarium-agent-box:scan
 .github/workflows/sidecars.yml	docker pull	98c1df4a9372	docker pull localhost:5000/containarium-slides-agent:scan
+.github/workflows/file-policy-e2e.yml	curl	bcba666dbe30	curl -sSfL -o /tmp/bpftool.tar.gz "https://github.com/libbpf/bpftool/r
