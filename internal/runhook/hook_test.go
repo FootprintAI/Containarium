@@ -82,9 +82,16 @@ func TestRunPre_AllowlistedCommandIsAllowed(t *testing.T) {
 // A non-matching command is denied with a typed close reason and a blocked
 // event, and the run ends (continue:false) instead of pausing for an answer.
 func TestRunPre_NonMatchingCommandBlocksAndEndsTheRun(t *testing.T) {
+	// With the run's one retry (#3801) already spent, the sink refuses the continued event and the run ends.
 	var rec recorder
 	var out strings.Builder
-	if err := RunPre(testConfig(), strings.NewReader(preInput("rm -rf /tmp/x")), &out, rec.send); err != nil {
+	spent := func(e *pb.AgentCommandEvent) error {
+		if e.GetKind() == pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_REFUSED_CONTINUED {
+			return errCapReached
+		}
+		return rec.send(e)
+	}
+	if err := RunPre(testConfig(), strings.NewReader(preInput("rm -rf /tmp/x")), &out, spent); err != nil {
 		t.Fatal(err)
 	}
 	o := decodeOutput(t, out.String())

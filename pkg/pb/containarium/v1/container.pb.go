@@ -336,6 +336,13 @@ const (
 	// Passwordless sudo for the unprivileged run user. An explicit, per-box
 	// choice; software installed this way is the owner's to maintain.
 	BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO BoxToolAccess = 3
+	// General shell commands (#3801): everything BUILD_TOOLS allows, plus any
+	// other shell command, with no sudo. In what it permits it sits between
+	// BUILD_TOOLS and FULL_SUDO. The hard denies (network clients, git push and
+	// remote, git transport options), the effect guards (privilege change,
+	// credential paths, writes outside the work directory) and the audit are
+	// unchanged. An explicit, per-box opt-in; BUILD_TOOLS stays the default.
+	BoxToolAccess_BOX_TOOL_ACCESS_SHELL BoxToolAccess = 4
 )
 
 // Enum value maps for BoxToolAccess.
@@ -345,12 +352,14 @@ var (
 		1: "BOX_TOOL_ACCESS_NONE",
 		2: "BOX_TOOL_ACCESS_BUILD_TOOLS",
 		3: "BOX_TOOL_ACCESS_FULL_SUDO",
+		4: "BOX_TOOL_ACCESS_SHELL",
 	}
 	BoxToolAccess_value = map[string]int32{
 		"BOX_TOOL_ACCESS_UNSPECIFIED": 0,
 		"BOX_TOOL_ACCESS_NONE":        1,
 		"BOX_TOOL_ACCESS_BUILD_TOOLS": 2,
 		"BOX_TOOL_ACCESS_FULL_SUDO":   3,
+		"BOX_TOOL_ACCESS_SHELL":       4,
 	}
 )
 
@@ -7632,12 +7641,13 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\x1cCONTAINER_STATE_PROVISIONING\x10\x06\x1a\x10\x8a\xb5\x18\fProvisioning*J\n" +
 	"\fDeletePolicy\x12\x1d\n" +
 	"\x19DELETE_POLICY_UNSPECIFIED\x10\x00\x12\x1b\n" +
-	"\x17DELETE_POLICY_PROTECTED\x10\x01*\x8a\x01\n" +
+	"\x17DELETE_POLICY_PROTECTED\x10\x01*\xa5\x01\n" +
 	"\rBoxToolAccess\x12\x1f\n" +
 	"\x1bBOX_TOOL_ACCESS_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14BOX_TOOL_ACCESS_NONE\x10\x01\x12\x1f\n" +
 	"\x1bBOX_TOOL_ACCESS_BUILD_TOOLS\x10\x02\x12\x1d\n" +
-	"\x19BOX_TOOL_ACCESS_FULL_SUDO\x10\x03*\x93\x01\n" +
+	"\x19BOX_TOOL_ACCESS_FULL_SUDO\x10\x03\x12\x19\n" +
+	"\x15BOX_TOOL_ACCESS_SHELL\x10\x04*\x93\x01\n" +
 	"\x0fEncryptionState\x12 \n" +
 	"\x1cENCRYPTION_STATE_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15ENCRYPTION_STATE_NONE\x10\x01\x12\x1d\n" +

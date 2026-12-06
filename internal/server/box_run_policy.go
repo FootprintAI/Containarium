@@ -202,6 +202,17 @@ var boxRunAgentPythonDenied = bashRules("agent-python * --", "agent-python -- *"
 // passwordless sudoers rule, so it can step around any rule written here.
 var boxRunSudoRules = bashRules("sudo")
 
+// SHELL (#3801) adds every shell command, with sudo still refused. The wildcard
+// is what the engine's own rules read; the hook that audits every run applies
+// the hard denies and the effect guards first, and the deny rules below keep
+// sudo (and everything the lower levels deny) refused whatever the wildcard
+// allows, because deny wins over allow.
+var boxRunShellRules = []string{"Bash(*)"}
+
+// boxRunShellDenied refuses sudo at SHELL: the run user has no sudo grant
+// there, and the hook's privilege guard refuses it as well.
+var boxRunShellDenied = bashRules("sudo")
+
 var boxRunTools = []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}
 
 // boxRunPolicyFor maps a recorded level (the stored string) to its policy. An
@@ -209,17 +220,21 @@ var boxRunTools = []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}
 // a policy nobody chose.
 func boxRunPolicyFor(level string) (boxRunPolicy, error) {
 	allowed := append([]string(nil), boxRunBaseAllowed...)
+	denied := append(append(append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...), boxRunAgentPythonDenied...), boxRunGoEnvDenied...)
 	access := toolaccess.FromConfig(level)
 	switch access {
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_NONE:
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS:
 		allowed = append(append(allowed, boxRunBuildToolRules...), boxRunAgentPythonRules...)
+	case pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL:
+		allowed = append(append(append(allowed, boxRunBuildToolRules...), boxRunAgentPythonRules...), boxRunShellRules...)
+		denied = append(denied, boxRunShellDenied...)
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
 		allowed = append(append(append(allowed, boxRunBuildToolRules...), boxRunAgentPythonRules...), boxRunSudoRules...)
 	default:
 		return boxRunPolicy{}, fmt.Errorf("no policy for tool-access level %q", level)
 	}
-	return boxRunPolicy{Access: access, Tools: append([]string(nil), boxRunTools...), Allowed: allowed, Denied: append(append(append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...), boxRunAgentPythonDenied...), boxRunGoEnvDenied...)}, nil
+	return boxRunPolicy{Access: access, Tools: append([]string(nil), boxRunTools...), Allowed: allowed, Denied: denied}, nil
 }
 
 // commandFlags renders the policy as flags to append to the run command. Every
@@ -264,4 +279,15 @@ chmod 0440 "$tmp"
 visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; echo "refusing to install an invalid sudoers rule" >&2; exit 1; }
 mv -f "$tmp" '` + file + `'
 `
+}
+
+// boxRunLevelNeedsToolchain reports whether a run at the recorded level needs
+// the managed build toolchains attached: BUILD_TOOLS, and SHELL, which allows
+// everything BUILD_TOOLS does.
+func boxRunLevelNeedsToolchain(level string) bool {
+	switch toolaccess.FromConfig(level) {
+	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS, pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL:
+		return true
+	}
+	return false
 }

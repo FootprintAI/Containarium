@@ -775,13 +775,13 @@ func (s *ContainerServer) StartBoxRun(ctx context.Context, req *pb.StartBoxRunRe
 	}
 
 	// Lazily attach the release to old boxes before rotating any previous run.
-	// Only BUILD_TOOLS requires it; the other levels keep working on hosts
+	// Only BUILD_TOOLS and SHELL require it; the other levels keep working on hosts
 	// that have not installed a managed toolchain release.
 	ensureTools := s.boxRunEnsureToolchain
 	if ensureTools == nil && s.manager != nil {
 		ensureTools = s.manager.EnsureManagedToolchains
 	}
-	if level == "build_tools" {
+	if boxRunLevelNeedsToolchain(level) {
 		if ensureTools == nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "missing managed toolchain mount %s", toolchain.HostRoot)
 		}
@@ -976,7 +976,7 @@ func (s *ContainerServer) startBoxRunCommand(ctx context.Context, req *pb.StartB
 	if ensureTools == nil && s.manager != nil {
 		ensureTools = s.manager.EnsureManagedToolchains
 	}
-	if level == "build_tools" {
+	if boxRunLevelNeedsToolchain(level) {
 		if ensureTools == nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "missing managed toolchain mount %s", toolchain.HostRoot)
 		}
