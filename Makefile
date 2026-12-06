@@ -172,30 +172,45 @@ build-linux: proto web-ui swagger-ui ## Build for Linux (for deployment to GCE, 
 	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOFLAGS) $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-linux-amd64 cmd/containariumd/main.go
 	@echo "==> Binary built: $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-linux-amd64"
 
+# The seven binaries below are independent of each other, and with a warm
+# build cache each `go build` is mostly its link step, which uses one core.
+# Run one after another they were the longest part of this target (~85s of
+# the release build, most of the PR-time release-artifact gate), so the
+# recipe starts them together and waits for all of them. Any failure fails
+# the target. BUILD_ALL_SERIAL=1 restores one-at-a-time builds, for a machine
+# short on memory or to read one build's errors without the others'.
+#
+# containariumd-*: the server build (cmd/containariumd, $(GO_TAGS) so the
+# eBPF object is embedded when present). What hosts install and the
+# fleet's self-update chain fetches by name (#1779's releaseBinaryName).
+# The daemon never ships for windows. CGO_ENABLED=0, so it is static like
+# the client (#3823): the daemon pins its own executable into a box as the
+# guardrail hook binary and refuses a dynamically linked one, and a native
+# linux build would otherwise link glibc dynamically.
+#
+# containarium-*: the CLIENT build (#1784, design doc Rollout Phase 2) —
+# cmd/containarium with a fixed -tags containarium_client (never
+# $(GO_TAGS): repeated -tags flags don't merge, and the eBPF object is
+# daemon-side) and CGO_ENABLED=0, so every platform is static. Replaces
+# Phase 1's byte-identical mirror of the daemon build (#1782). Windows
+# gets the same client build: the client inherits none of the server
+# commands' !windows exclusions.
 build-all: proto web-ui swagger-ui ## Build for all platforms (includes Swagger UI)
 	@echo "==> Building for all platforms..."
 	@mkdir -p $(BUILD_DIR)
-	# containariumd-*: the server build (cmd/containariumd, $(GO_TAGS) so the
-	# eBPF object is embedded when present). What hosts install and the
-	# fleet's self-update chain fetches by name (#1779's releaseBinaryName).
-	# The daemon never ships for windows. CGO_ENABLED=0, so it is static like
-	# the client (#3823): the daemon pins its own executable into a box as the
-	# guardrail hook binary and refuses a dynamically linked one, and a native
-	# linux build would otherwise link glibc dynamically.
-	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-linux-amd64 cmd/containariumd/main.go
-	@CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-darwin-amd64 cmd/containariumd/main.go
-	@CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-darwin-arm64 cmd/containariumd/main.go
-	# containarium-*: the CLIENT build (#1784, design doc Rollout Phase 2) —
-	# cmd/containarium with a fixed -tags containarium_client (never
-	# $(GO_TAGS): repeated -tags flags don't merge, and the eBPF object is
-	# daemon-side) and CGO_ENABLED=0, so every platform is static. Replaces
-	# Phase 1's byte-identical mirror of the daemon build (#1782). Windows
-	# gets the same client build: the client inherits none of the server
-	# commands' !windows exclusions.
-	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-linux-amd64 cmd/containarium/main.go
-	@CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 cmd/containarium/main.go
-	@CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 cmd/containarium/main.go
-	@CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-windows-amd64.exe cmd/containarium/main.go
+	@set -e; pids=""; \
+	start() { \
+	  if [ -n "$${BUILD_ALL_SERIAL:-}" ]; then "$$@"; else "$$@" & pids="$$pids $$!"; fi; \
+	}; \
+	start env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-linux-amd64 cmd/containariumd/main.go; \
+	start env CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-darwin-amd64 cmd/containariumd/main.go; \
+	start env CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build $(GO_TAGS) $(LDFLAGS) -o $(BUILD_DIR)/$(DAEMON_BINARY_NAME)-darwin-arm64 cmd/containariumd/main.go; \
+	start env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-linux-amd64 cmd/containarium/main.go; \
+	start env CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 cmd/containarium/main.go; \
+	start env CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 cmd/containarium/main.go; \
+	start env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags containarium_client $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME)-windows-amd64.exe cmd/containarium/main.go; \
+	failed=0; for pid in $$pids; do wait "$$pid" || failed=1; done; \
+	if [ "$$failed" -ne 0 ]; then echo "==> build-all: at least one binary failed to build (see above)" >&2; exit 1; fi
 	@echo "==> Binaries built in $(BUILD_DIR)/"
 
 # NOTE: mcp-server is a pure-Go REST/gRPC client and is dropped into arbitrary
