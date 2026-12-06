@@ -359,11 +359,30 @@ func TestNoEngineCoverageKeepsTheClientState(t *testing.T) {
 			t.Errorf("a client below the minimum is not known to run the hooks: %q", r.Detail)
 		}
 	})
-	t.Run("no client", func(t *testing.T) {
+	// The client lookup can miss a client (one under a path it does not
+	// search) that the firing check still sees running.
+	t.Run("no client found, no process", func(t *testing.T) {
 		c, box := newNoEngineChecker(t)
 		box.claudeStat = ""
 		r := c.check(testBox, testUser, mustCurrent(t, c))
-		if r.Coverage != notConfigured || r.ClientInstalled || !strings.Contains(r.Detail, "no client is installed") {
+		if r.Coverage != notConfigured || r.ClientInstalled || !strings.Contains(r.Detail, "no client was found") || strings.Contains(r.Detail, "seen firing") {
+			t.Fatalf("got %+v", r)
+		}
+	})
+	t.Run("no client found, long-running process with no stamp", func(t *testing.T) {
+		c, box := newNoEngineChecker(t)
+		box.claudeStat = ""
+		box.ps = "41 9960 claude\n"
+		if r := c.check(testBox, testUser, mustCurrent(t, c)); r.Coverage != notFiring || r.ClientInstalled {
+			t.Fatalf("got %+v", r)
+		}
+	})
+	t.Run("no client found, long-running process with a stamp", func(t *testing.T) {
+		c, box := newNoEngineChecker(t)
+		box.claudeStat = ""
+		box.ps = "41 900 claude\n"
+		box.stamps["41"] = epoch(-10 * time.Minute)
+		if r := c.check(testBox, testUser, mustCurrent(t, c)); r.Coverage != notConfigured || !strings.Contains(r.Detail, "seen firing") {
 			t.Fatalf("got %+v", r)
 		}
 	})
@@ -540,5 +559,38 @@ func TestRetireBackoffNeverDropsBelowTheInterval(t *testing.T) {
 	m.mu.Unlock()
 	if delay != 3*time.Hour {
 		t.Fatalf("delay %v, want 3h", delay)
+	}
+}
+
+// A check that fails after the client step (the process listing here)
+// keeps what that step found, with or without an engine.
+func TestFailureAfterTheClientStepKeepsTheClient(t *testing.T) {
+	for name, opts := range map[string]Options{"no engine": {}, "engine": operatorEngine} {
+		box := newFakeBox()
+		c, err := newChecker(box, opts.withDefaults(), bytesBinary(testBinary))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.clock = func() time.Time { return testNow }
+		if err := c.install(testBox, testUser); err != nil {
+			t.Fatal(err)
+		}
+		box.psErr = errors.New("ps failed")
+		r := c.check(testBox, testUser, mustCurrent(t, c))
+		if r.Coverage != unknownC || !r.ClientInstalled || r.ClientVersion != "2.1.326" {
+			t.Fatalf("%s: got %+v", name, r)
+		}
+	}
+}
+
+// A stat failure while looking for the retired unit is not "the unit is
+// gone": it neither flags the result nor clears the retry state.
+func TestRetiredUnitStatErrorIsNotGone(t *testing.T) {
+	c, box := newNoEngineChecker(t)
+	box.meta[legacyEngineUnitPath] = "regular file|x|644"
+	r := Result{Coverage: notConfigured}
+	c.markRetiredUnit(testBox, &r)
+	if r.retiredUnit || r.retiredUnitGone {
+		t.Fatalf("got %+v", r)
 	}
 }

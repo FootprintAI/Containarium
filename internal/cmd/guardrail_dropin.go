@@ -56,9 +56,12 @@ in the box stop working until it is fixed or switched off with
 'guardrail dropin disable'.
 
 With no detection engine configured on the daemon (the default since
-#3952), enable still installs the hooks, and they deny every tool call and
-refuse every prompt in the box: guardrails fail closed. The box reports
-NOT_COVERED_ENGINE_NOT_CONFIGURED and enable prints a warning. Configure an
+#3952), enable still installs the hooks, and once they run they deny every
+tool call and refuse every prompt in the box: guardrails fail closed. A box
+whose client is too old or whose hooks are not firing may be running
+unguarded instead; 'guardrail dropin coverage' tells which
+(NOT_COVERED_CLIENT_TOO_OLD, NOT_COVERED_HOOKS_NOT_FIRING, otherwise
+NOT_COVERED_ENGINE_NOT_CONFIGURED). Enable prints a warning. Configure an
 engine on the daemon (--guardrail-hook-engine-unit, --guardrail-hook-engine),
 or switch the hook off again with 'guardrail dropin disable <box>'.`,
 	Args: cobra.ExactArgs(1),

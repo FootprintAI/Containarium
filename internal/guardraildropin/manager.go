@@ -216,7 +216,7 @@ func newManager(inst Instances, box Box, opts Options, open openBinary) (*Manage
 	}
 	opts = opts.withDefaults()
 	if opts.EngineAddr == "" {
-		log.Printf("[guardrail-hook] guardrails not configured: no engine address, so the hook denies every tool call in boxes that have it switched on")
+		log.Printf("[guardrail-hook] guardrails not configured: no engine address, so in boxes that have the hook switched on it denies every tool call once it runs; a box whose client is too old or whose hooks are not firing may be unguarded instead (see coverage)")
 	}
 	c, err := newChecker(box, opts, open)
 	if err != nil {

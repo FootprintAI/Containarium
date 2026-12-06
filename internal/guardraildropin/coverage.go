@@ -74,7 +74,7 @@ type Result struct {
 const (
 	notConfiguredFiringDetail    = "guardrails not configured: the daemon names no detection engine; the hooks are seen firing in this box, and with no engine each of them denies the tool call or refuses the prompt"
 	notConfiguredNotJudgedDetail = "guardrails not configured: the daemon names no detection engine; with no engine the hooks deny every tool call when they run, and no client session has run long enough yet to show that they fire"
-	notConfiguredNoClientDetail  = "guardrails not configured: the daemon names no detection engine; no client is installed for the box user, so whether the hooks fire is not known"
+	notConfiguredNoClientDetail  = "guardrails not configured: the daemon names no detection engine; no client was found for the box user and none has run long enough to show whether the hooks fire"
 	notConfiguredUncheckedDetail = "guardrails not configured: the daemon names no detection engine; the box is not checked yet (stopped, or no check has run), so its client is not known"
 )
 
@@ -333,23 +333,25 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 	// 3b. No engine configured (#3952). Never COVERED, and nothing for the
 	// daemon to repair, so the periodic check does not reinstall. The
 	// client fields found above stay in the result. The hooks write their
-	// stamps with no engine too, so the firing check (step 5) runs first
-	// and a client running without our hooks reports HOOKS_NOT_FIRING as
-	// it would with an engine. The detail says only what is known.
+	// stamps with no engine too, so the firing check (step 5) runs first,
+	// whether or not the client lookup found a client (it may miss one the
+	// firing check still sees running), and a client running without our
+	// hooks reports HOOKS_NOT_FIRING as it would with an engine. The detail
+	// says only what is known: hooks seen firing, else no client found,
+	// else not judged yet.
 	if c.opts.EngineAddr == "" {
-		if !res.ClientInstalled {
-			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED
-			res.Detail = notConfiguredNoClientDetail
-			return res
-		}
 		judged, stop := c.hooksFiring(container, &res)
 		if stop {
 			return res
 		}
 		res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED
-		res.Detail = notConfiguredNotJudgedDetail
-		if judged {
+		switch {
+		case judged:
 			res.Detail = notConfiguredFiringDetail
+		case !res.ClientInstalled:
+			res.Detail = notConfiguredNoClientDetail
+		default:
+			res.Detail = notConfiguredNotJudgedDetail
 		}
 		return res
 	}
@@ -541,7 +543,7 @@ func disablesHooks(raw []byte) bool {
 func (c *checker) hooksFiring(container string, res *Result) (judged, stop bool) {
 	ps, _, err := c.run.run(container, "ps", "-eo", "pid=,etimes=,comm=")
 	if err != nil {
-		*res = unknown(err)
+		*res = keepClient(unknown(err), *res)
 		return false, true
 	}
 	now := c.clock()
@@ -561,7 +563,7 @@ func (c *checker) hooksFiring(container string, res *Result) (judged, stop bool)
 		}
 		out, code, err := c.run.script(container, stampMTimeScript, strconv.Itoa(pid))
 		if err != nil {
-			*res = unknown(err)
+			*res = keepClient(unknown(err), *res)
 			return false, true
 		}
 		mtime, perr := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
@@ -573,4 +575,11 @@ func (c *checker) hooksFiring(container string, res *Result) (judged, stop bool)
 		judged = true
 	}
 	return judged, false
+}
+
+// keepClient is r with the client fields of found, so a check that fails
+// after the client step still reports what that step found.
+func keepClient(r, found Result) Result {
+	r.ClientInstalled, r.ClientVersion = found.ClientInstalled, found.ClientVersion
+	return r
 }

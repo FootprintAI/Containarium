@@ -116,8 +116,9 @@ func TestGuardrailHookServerMapsTheTypedResult(t *testing.T) {
 	}
 }
 
-// The daemon's "no engine" flag reaches the response, on the enable path
-// (which the CLI warning reads) and on the list path, true and false.
+// The daemon's "no engine" flag reaches the response, true and false:
+// through the mapping function that every RPC uses (the enable warning
+// reads it from SetGuardrailHook) and through the list RPC.
 func TestGuardrailHookServerMapsEngineNotConfigured(t *testing.T) {
 	for _, want := range []bool{true, false} {
 		row := guardraildropin.BoxCoverage{Username: "alice", Enabled: true, EngineNotConfigured: want}

@@ -113,13 +113,15 @@ directory, reading a server policy or writing anything. `verify` and
 
 ### No engine configured
 
-**Operator impact first:** with no external engine configured, agent work
-in a box with the guardrail hook switched on is **blocked** (every tool call
-is denied, every prompt refused) until an engine is named, and the box
-reports `NOT_COVERED_ENGINE_NOT_CONFIGURED` (or `NOT_COVERED_CLIENT_TOO_OLD`
-when its client is below the minimum, or `NOT_COVERED_HOOKS_NOT_FIRING` when
-a long-running client has no hook stamp, since both are checked first;
-every box also carries `engine_not_configured`). A box upgraded from the
+**Operator impact first:** with no external engine configured, the hooks in
+a box with the guardrail hook switched on deny every tool call and refuse
+every prompt once they run, so agent work there is **blocked** until an
+engine is named. A box whose client is below the minimum, or whose hooks
+are not firing, may instead be running **unguarded**; coverage tells which.
+Such a box reports `NOT_COVERED_CLIENT_TOO_OLD` or
+`NOT_COVERED_HOOKS_NOT_FIRING` (both are checked first); otherwise it reports
+`NOT_COVERED_ENGINE_NOT_CONFIGURED`. Every box also carries
+`engine_not_configured`. A box upgraded from the
 built-in engine is in that state, and so is a box switched on with
 `guardrail dropin enable` while no engine is configured (enable warns).
 Recovery: configure an engine on the daemon (`--guardrail-hook-engine-unit`,
@@ -598,7 +600,7 @@ on, as root from outside the box user's control. It reports one
 | `NOT_COVERED_TAMPERED` | A change the daemon did not make: the drop-in or the binary differs in content, is not a regular file, is not owned by root, or is writable by group or others; one of the directories is; another file in `/etc/claude-code/` or `managed-settings.d/` sets `disableAllHooks` (a second managed file does turn the hooks off, whichever sorts first), or cannot be checked because it is a link, a FIFO or over 1 MiB. |
 | `NOT_COVERED_CLIENT_TOO_OLD` | Claude Code is older than `--guardrail-hook-min-client-version` (default 2.1.326, the only version this was tested on; the documented floors of the settings used put the true minimum at 2.1.299 or later). The client is looked for in the installers' usual places and on a default `PATH` for the box user, then among running `claude` processes. Its version is read as the box user, with a clean environment and no login shell, and only when the binary changed. |
 | `NOT_COVERED_ENGINE_NOT_RUNNING` | The unit `--guardrail-hook-engine-unit` names is not active, or the engine's socket is missing or cannot be opened by the box user or the agent's run user (for example, the user is not in the socket's group). The detail says which. The engine is the operator's; the daemon does not touch it. |
-| `NOT_COVERED_ENGINE_NOT_CONFIGURED` | The daemon names no engine address (#3952): guardrails are not configured. For a checked box: the drop-in and binary are in place, nothing has been changed, the client meets the minimum version (a client below it reports `NOT_COVERED_CLIENT_TOO_OLD` instead), and no long-running client is without a hook stamp (that reports `NOT_COVERED_HOOKS_NOT_FIRING`, as with an engine; the hooks write stamps with no engine too). The client fields are filled. The detail says only what is known: hooks seen firing (each one that runs denies the tool call or refuses the prompt); no client session long enough yet to show they fire; or no client installed, so whether they fire is not known. For a box that is stopped or not checked yet, the daemon reports this value without looking into the box: no check time, client not known (the coverage table's CLIENT column says `not checked`). The default, and the state of a box upgraded from the built-in engine. Not repaired: configure an engine. Separately from this value, every box the daemon reports carries `engine_not_configured` while no engine is configured, whatever its coverage; `guardrail dropin enable` warns from it. |
+| `NOT_COVERED_ENGINE_NOT_CONFIGURED` | The daemon names no engine address (#3952): guardrails are not configured. For a checked box: the drop-in and binary are in place, nothing has been changed, the client meets the minimum version (a client below it reports `NOT_COVERED_CLIENT_TOO_OLD` instead), and no long-running client process is without a hook stamp (that reports `NOT_COVERED_HOOKS_NOT_FIRING`, as with an engine; the hooks write stamps with no engine too). The firing check runs even when the client lookup finds no client, since it can miss one the process list still shows. The client fields are filled. The detail says only what is known, in this order: hooks seen firing (each one that runs denies the tool call or refuses the prompt); else no client found and none running long enough to tell; else no client session long enough yet to show they fire. For a box that is stopped or not checked yet, the daemon reports this value without looking into the box: no check time, client not known (the coverage table's CLIENT column says `not checked`). The default, and the state of a box upgraded from the built-in engine. Not repaired: configure an engine. Separately from this value, every box the daemon reports carries `engine_not_configured` while no engine is configured, whatever its coverage; `guardrail dropin enable` warns from it. |
 | `NOT_COVERED_HOOKS_NOT_FIRING` | A `claude` process has run for more than a few minutes with no hook stamp since it started. Every hook invocation touches a stamp for its client process under the box user's `$XDG_STATE_HOME/containarium-guardrail/stamps/`; the daemon compares them with process start times from `ps`. This catches what the file checks cannot, such as a higher-ranked managed settings source that makes the client skip the drop-in. |
 | `UNKNOWN` | With an engine configured: not checked yet, or the box is stopped. Either way: the check could not run. |
 
