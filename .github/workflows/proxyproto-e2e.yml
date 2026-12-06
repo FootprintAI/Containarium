@@ -24,6 +24,9 @@ jobs:
   # workflow, the heavy jobs below skip. Any doubt runs them.
   changes:
     name: Release-only diff?
+    # Only real-caddy-e2e reads this job's output, and that job does not run
+    # on pull requests. The unit jobs make the same decision in a step.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -58,16 +61,26 @@ jobs:
   # burst, after the tests had already finished.
   unit-rest:
     name: Unit tests (rest)
-    needs: changes
-    # !cancelled(): a failed detector leaves the output empty and this job
-    # RUNS.
-    if: ${{ !cancelled() && needs.changes.outputs.release-only != 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # the release-only detector lists this workflow's runs
     steps:
+      # The release-only decision is made here, as a step, and not read from
+      # the `changes` job: waiting for that job cost this one a second wait
+      # for a runner (measured 20-40s in total) before it could start. Same
+      # action, same fail-safe: anything but a clear "true" runs everything.
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2   # the detector compares HEAD with HEAD^1
+
+      - name: Release-only diff?
+        id: ro
+        uses: ./.github/actions/release-only-diff
 
       - name: Set up Go
+        if: steps.ro.outputs.release-only != 'true'
         uses: ./.github/actions/setup-go-cached
         with:
           go-version: '1.27.4'
@@ -81,9 +94,11 @@ jobs:
           cache-name: unit-race
 
       - name: Every package is in exactly one shard
+        if: steps.ro.outputs.release-only != 'true'
         run: scripts/ci/unit-shard.sh --self-test
 
       - name: Run unit tests (every package but internal/server, minus infra integration)
+        if: steps.ro.outputs.release-only != 'true'
         # Runs the WHOLE module's unit tests, not just sentinel+app, so a
         # regression anywhere — e.g. internal/server's TestDiagnose (#1024),
         # which slipped onto main precisely because this job only tested
@@ -115,7 +130,6 @@ jobs:
     name: Unit + default e2e
     # NOT `needs: unit-rest`: the two run side by side, and the last step
     # here reads unit-rest's result from the API instead.
-    needs: changes
     # No release-only condition on the job: it runs on every run that is not
     # cancelled, so "a skipped required check passes" cannot apply to it.
     # On a release-only diff its work steps skip and the job says why.
@@ -125,30 +139,39 @@ jobs:
       contents: read
       actions: read   # the last step lists this run's jobs
     steps:
+      # The release-only decision is made here, as a step, and not read from
+      # the `changes` job: waiting for that job cost this one a second wait
+      # for a runner (measured 20-40s in total) before it could start. Same
+      # action, same fail-safe: anything but a clear "true" runs everything.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2   # the detector compares HEAD with HEAD^1
+
+      - name: Release-only diff?
+        id: ro
+        uses: ./.github/actions/release-only-diff
+
       - name: Release-only diff on a tested base (nothing to run)
-        if: needs.changes.outputs.release-only == 'true'
+        if: steps.ro.outputs.release-only == 'true'
         run: echo "::notice::Release-only diff on a tested base; unit tests and build guards skipped by design."
 
-      - name: Checkout code
-        if: needs.changes.outputs.release-only != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
       - name: Set up Go
-        if: needs.changes.outputs.release-only != 'true'
+        if: steps.ro.outputs.release-only != 'true'
         uses: ./.github/actions/setup-go-cached
         with:
           go-version: '1.26.11'
           cache-name: unit-race
 
       - name: Set up Node
-        if: needs.changes.outputs.release-only != 'true'
+        if: steps.ro.outputs.release-only != 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
 
       - name: Web UI build guard (started; result is checked below)
         id: webui
-        if: needs.changes.outputs.release-only != 'true'
+        if: steps.ro.outputs.release-only != 'true'
         # `make build-release` runs a full `next build` (with TypeScript
         # type-checking) that no PR-time job exercised — the same "only
         # caught at release time" gap as the Windows guard above, just for
@@ -183,7 +206,7 @@ jobs:
           ' >/dev/null 2>&1 &
 
       - name: Windows client cross-compile guard
-        if: needs.changes.outputs.release-only != 'true'
+        if: steps.ro.outputs.release-only != 'true'
         # The release builds a client-only Windows binary (cmd/containarium for
         # GOOS=windows). It must not pull in the daemon, which imports the
         # Linux-only eBPF loader (internal/netbpf). This catches a new cmd file
@@ -198,11 +221,11 @@ jobs:
         run: GOOS=windows GOARCH=amd64 go build -tags containarium_client -o /dev/null ./cmd/containarium/
 
       - name: Every package is in exactly one shard
-        if: needs.changes.outputs.release-only != 'true'
+        if: steps.ro.outputs.release-only != 'true'
         run: scripts/ci/unit-shard.sh --self-test
 
       - name: Run unit tests (internal/server)
-        if: needs.changes.outputs.release-only != 'true'
+        if: steps.ro.outputs.release-only != 'true'
         run: |
           set -euo pipefail
           packages="$(scripts/ci/unit-shard.sh server)"
@@ -237,7 +260,7 @@ jobs:
         # not finish green until unit-rest has. Fails closed: a job that is
         # missing, failed, cancelled, skipped, or still not finished at the
         # deadline fails this step.
-        if: needs.changes.outputs.release-only != 'true'
+        if: steps.ro.outputs.release-only != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           WANT: Unit tests (rest)
