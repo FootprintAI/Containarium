@@ -123,6 +123,7 @@ list
 login
 logout
 logs
+mcp doctor
 monitoring disable
 monitoring enable
 monitoring export disable
