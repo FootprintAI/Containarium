@@ -168,11 +168,11 @@ logged_only() {
 eventually 120 "ENFORCE without the switch to record, not refuse" logged_only
 pass "ENFORCE without the daemon switch: recorded, not refused"
 
-# ---- burst: the 4096-entry table under load (#4007) ---------------------------
-# 4000 distinct listed files, each opened once, with the switch off (so every
+# ---- burst: the entry cap under load (#4007) ---------------------------
+# 1000 distinct listed files (the API caps a policy at 1024 entries), each opened once, with the switch off (so every
 # match is recorded, none refused). Counters are read from the daemon the way an
 # operator would, and ring-full / suppressed are reported, not thresholded.
-N=4000
+N=1000
 in_box alice-container sh -c "mkdir -p /root/burst && i=1 && while [ \$i -le $N ]; do echo x > /root/burst/f\$i; i=\$((i+1)); done"
 args=()
 for ((i = 1; i <= N; i++)); do args+=(--entry "open:/root/burst/f$i"); done
