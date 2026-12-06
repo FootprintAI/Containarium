@@ -44,6 +44,9 @@ jobs:
         run: |
           sudo bash dist/toolchains-amd64/install.sh
           sudo su -s /bin/sh nobody -c 'env -i PATH=/opt/containarium/toolchains/current/bin:/usr/bin:/bin sh -c "go version && gofmt -h && node --version && npm --version && pnpm --version && buf --version && protoc --version && staticcheck -version"'
+          # From /tmp: Maven's launcher walks up from the working directory and loops
+          # forever in one the user cannot enter. nobody has no home for Gradle.
+          (cd /tmp && sudo su -s /bin/sh nobody -c 'env -i PATH=/opt/containarium/toolchains/current/bin:/usr/bin:/bin GRADLE_USER_HOME=/tmp/gradle-smoke sh -c "java -version && javac -version && mvn --version && gradle --version"')
           sudo su -s /bin/sh nobody -c 'env -i PATH=/opt/containarium/toolchains/current/bin:/usr/bin:/bin sh -c "go env GOTOOLCHAIN"' | tee gotoolchain.txt
           test "$(cat gotoolchain.txt)" = local
       - name: Scan managed tools

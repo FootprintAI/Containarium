@@ -176,7 +176,20 @@ var boxRunBuildToolRules = bashRules(
 	// `python3` are not allowed. This names the command for the audit trail; the
 	// level already lets a run execute repository code (make, npm run, go test).
 	"pytest", "python3 -m pytest",
+	// Java builds (#4035), on the managed Maven and Gradle. Bare `java`, other
+	// goals and tasks, and the repository's own `./mvnw` and `./gradlew` stay
+	// closed: a wrapper downloads and runs a build tool the repository chose.
+	"mvn test", "mvn verify", "mvn -B test", "mvn -B verify",
+	"gradle test", "gradle build",
 )
+
+// boxRunMavenExecDenied refuses Maven's exec plugin named after an allowed
+// goal (`mvn test exec:java`), which the allow rules' trailing `*` would
+// otherwise carry. A deny rule at every level, like the other denies here, so
+// no higher level loses a refusal a lower one has. It keeps the audit trail
+// honest and is not a security boundary: a pom.xml can bind any plugin to the
+// test phase.
+var boxRunMavenExecDenied = bashRules("mvn * exec:*", "mvn * org.codehaus.mojo:exec-maven-plugin:*")
 
 // boxRunAgentPythonRules is the Python dependency helper (#3788 slice 2), the
 // only way a run installs a repository's Python dependencies: `agent-python
@@ -221,6 +234,7 @@ var boxRunTools = []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}
 func boxRunPolicyFor(level string) (boxRunPolicy, error) {
 	allowed := append([]string(nil), boxRunBaseAllowed...)
 	denied := append(append(append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...), boxRunAgentPythonDenied...), boxRunGoEnvDenied...)
+	denied = append(denied, boxRunMavenExecDenied...)
 	access := toolaccess.FromConfig(level)
 	switch access {
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_NONE:

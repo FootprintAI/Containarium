@@ -25,12 +25,18 @@ class ToolchainBuildTest(unittest.TestCase):
         layouts = {"go": ["go/bin/go", "go/bin/gofmt"],
                    "node": ["node-v1/bin/node", "node-v1/bin/npm", "node-v1/bin/npx"],
                    "npm": ["package/bin/npm-cli.js", "package/bin/npx-cli.js"],
-                   "pnpm": ["pnpm"], "staticcheck": ["staticcheck/staticcheck"]}
-        for name in ("go", "node", "npm", "pnpm", "buf", "protoc", "staticcheck"):
+                   "pnpm": ["pnpm"], "staticcheck": ["staticcheck/staticcheck"],
+                   "temurin": ["jdk-21/bin/java", "jdk-21/bin/javac"], "maven": ["apache-maven-1/bin/mvn"]}
+        for name in ("go", "node", "npm", "pnpm", "buf", "protoc", "staticcheck", "temurin", "maven", "gradle"):
             artifact = self.root / (name + ".download")
             if name == "buf":
                 artifact.write_bytes(b"#!/bin/sh\necho fixture\n")
                 kind = "binary"
+            elif name == "gradle":
+                # A zip records no executable bit the extractor keeps.
+                with zipfile.ZipFile(artifact, "w") as archive:
+                    archive.writestr("gradle-1/bin/gradle", "#!/bin/sh\necho fixture\n")
+                kind = "zip"
             elif name == "protoc":
                 with zipfile.ZipFile(artifact, "w") as archive:
                     archive.writestr("bin/protoc", "#!/bin/sh\necho fixture\n")
@@ -62,6 +68,41 @@ class ToolchainBuildTest(unittest.TestCase):
         self.assertTrue((destination / "install.sh").is_file())
         self.assertEqual((destination / "bin/npm").readlink(), Path("../npm/bin/npm-cli.js"))
         self.assertFalse((destination / "node/bin/npm").exists())
+
+    def test_java_tools_are_linked_and_launch_with_the_managed_jdk(self):
+        destination = self.root / "java-release"
+        self.builder.build(self.lock, "amd64", "v0.1.0", destination, self.root / "cache")
+        self.assertEqual((destination / "bin/java").readlink(), Path("../temurin/bin/java"))
+        self.assertEqual((destination / "bin/javac").readlink(), Path("../temurin/bin/javac"))
+        for name, home in (("mvn", "maven"), ("gradle", "gradle")):
+            launcher = destination / "bin" / name
+            text = launcher.read_text()
+            self.assertIn("/opt/containarium/toolchains/current/temurin", text, name)
+            self.assertIn(f"/opt/containarium/toolchains/current/{home}/bin/{name}", text, name)
+            self.assertTrue(launcher.stat().st_mode & 0o111, name)
+            self.assertTrue((destination / home / "bin" / name).stat().st_mode & 0o111, name)
+
+    def test_launcher_keeps_a_java_home_the_caller_set(self):
+        destination = self.root / "java-home"
+        with mock.patch.object(self.builder, "MOUNT", str(self.root / "mnt")):
+            self.builder.build(self.lock, "amd64", "v0.1.0", destination, self.root / "cache")
+        (self.root / "mnt").mkdir()
+        (self.root / "mnt/current").symlink_to(destination)
+        (destination / "maven/bin/mvn").write_text('#!/bin/sh\necho "$JAVA_HOME $*"\n')
+        run = lambda env: subprocess.check_output(
+            [str(destination / "bin/mvn"), "-B", "test"], env=env, text=True).strip()
+        self.assertEqual(run({"PATH": "/usr/bin:/bin"}), f"{self.root}/mnt/current/temurin -B test")
+        self.assertEqual(run({"PATH": "/usr/bin:/bin", "JAVA_HOME": "/own/jdk"}), "/own/jdk -B test")
+
+    def test_extra_lock_cannot_shadow_the_managed_java_commands(self):
+        locked = json.loads(Path(__file__).with_name("tools.lock.json").read_text())
+        taken = {t["name"] for t in locked["tools"]} | {
+            Path(b).name for t in locked["tools"] for b in t.get("bin", [])}
+        self.assertLessEqual({"temurin", "maven", "gradle", "java", "javac", "mvn"}, taken)
+        for name in ("temurin", "maven", "gradle"):
+            tool = next(t for t in locked["tools"] if t["name"] == name)
+            for arch in ("amd64", "arm64"):
+                self.assertRegex(tool["artifacts"][arch]["sha256"], r"^[a-f0-9]{64}$")
 
     def test_staticcheck_rebuild_uses_verified_source_and_pinned_go(self):
         tool = next(t for t in self.lock["tools"] if t["name"] == "staticcheck")

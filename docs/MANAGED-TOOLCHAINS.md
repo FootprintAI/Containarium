@@ -7,7 +7,8 @@ read-only at the same path. `/usr/local/bin` links resolve through
 Toolchains consume host storage once, rather than each box's root filesystem.
 
 The release includes Go (with gofmt), Node, npm (with npx), pnpm, buf,
-protoc (with its standard includes), and staticcheck. Exact versions, source
+protoc (with its standard includes), staticcheck, the Temurin JDK (`java`,
+`javac`), Maven and Gradle. Exact versions, source
 URLs, archive SHA-256 digests and Go module checksums for Linux amd64/arm64 live in
 [`tools.lock.json`](../scripts/toolchains/tools.lock.json). Bump that lock
 deliberately from the vendors' stable releases; builds never resolve
@@ -36,6 +37,26 @@ so the audit trail reads clearly. It is not a new security boundary:
 `BUILD_TOOLS` already lets a run execute repository code through `make`,
 `npm run` or `go test -exec`. Note that `pytest --pastebin=all` uploads
 results to a public paste service, and egress is open at `BUILD_TOOLS` by design.
+
+A `BUILD_TOOLS` run may build and test a Java repository with `mvn test`,
+`mvn verify`, `mvn -B test`, `mvn -B verify`, `gradle test` and
+`gradle build`, each bare or with further arguments (#4035). Bare `java`,
+`javac`, other goals and tasks, Maven's exec plugin (`exec:*`, also when it
+follows an allowed goal) and the repository's own `./mvnw` and `./gradlew`
+stay refused; a wrapper downloads and runs a build tool the repository chose
+(#4037). As with the Python rules this keeps the audit trail readable and is
+not a new security boundary: a build file can run any code during the test
+phase. Dependencies are downloaded from the repository's registries into the
+run user's `~/.m2` and `~/.gradle`. Run `mvn` from a directory the user can
+enter: its upstream launcher script otherwise loops without exiting.
+
+The `mvn` and `gradle` launchers use the managed JDK (Temurin 21) unless
+`JAVA_HOME` is already set. The Java commands are linked into
+`/usr/local/bin`, so they come before a distro JDK, Maven or Gradle on
+`PATH`; set `JAVA_HOME` or call `/usr/bin/java` to use the box's own. Unlike
+the other managed tools they are optional links: a release without them, or an
+executable of the same name already in `/usr/local/bin`, is skipped and does
+not refuse a `BUILD_TOOLS` run.
 
 Each architecture's tree is catalogued into an SPDX SBOM and scanned by
 Trivy during both PR checks and the host release build. The scan uses
@@ -117,7 +138,7 @@ the toolchains themselves remain exclusively on the shared read-only mount.
 ## Extra tools from a deployer lock
 
 The OSS release ships the fixed tool set above. To add language toolchains of
-your own (a COBOL compiler, a JDK with Maven, PHP CLI), build the release
+your own (a COBOL compiler, a PHP CLI, a .NET SDK), build the release
 yourself with an **extra lock** that has the same shape as `tools.lock.json`:
 
 ```bash

@@ -116,6 +116,57 @@
       "module_version": "v0.8.2",
       "module_sum": "h1:+jPbCzuYxYrcoOvCecYUFDj+XJQRmzIhJmlbpps21Zk=",
       "built_with": "go1.27.4"
+    },
+    {
+      "name": "temurin",
+      "version": "21.0.13.1+2",
+      "bin": ["bin/java", "bin/javac"],
+      "artifacts": {
+        "amd64": {
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "sha256": "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e",
+          "format": "tar"
+        },
+        "arm64": {
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "sha256": "8c72816a6b308842d5ed1f13e5826b69c567da4784f7238d7e800efa71fe54b1",
+          "format": "tar"
+        }
+      }
+    },
+    {
+      "name": "maven",
+      "version": "3.10.2",
+      "bin": ["bin/mvn"],
+      "artifacts": {
+        "amd64": {
+          "url": "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.2/apache-maven-3.10.2-bin.tar.gz",
+          "sha256": "8ba13121794243e604dbca50439f6ae649ce602675a167129556fd502947b249",
+          "format": "tar"
+        },
+        "arm64": {
+          "url": "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.2/apache-maven-3.10.2-bin.tar.gz",
+          "sha256": "8ba13121794243e604dbca50439f6ae649ce602675a167129556fd502947b249",
+          "format": "tar"
+        }
+      }
+    },
+    {
+      "name": "gradle",
+      "version": "9.9.3",
+      "bin": ["bin/gradle"],
+      "artifacts": {
+        "amd64": {
+          "url": "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip",
+          "sha256": "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b",
+          "format": "zip"
+        },
+        "arm64": {
+          "url": "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip",
+          "sha256": "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b",
+          "format": "zip"
+        }
+      }
     }
   ],
   "system_tools": [
