@@ -96,6 +96,10 @@ type FilePolicyKernel interface {
 type appliedBox struct {
 	cgroup uint64
 	state  FileBoxState
+	tenant string
+	// paths names each listed file by the path the operator wrote, for
+	// attributing kernel decisions (#4014). Never a path the tenant supplied.
+	paths map[FileKey]string
 }
 
 // FilePolicyWatcher reconciles stored policy into the kernel maps.
@@ -248,6 +252,7 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 		return
 	}
 
+	paths := map[FileKey]string{}
 	desired := FileBoxState{Level: level, Mode: FileModeLog}
 	if eff.GetMode() == pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE && w.enforceSwitch {
 		desired.Mode = FileModeDeny
@@ -258,6 +263,9 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 			continue // not there (yet): no key, so nothing stale can linger
 		}
 		desired.Deny = append(desired.Deny, FileDeny{File: file, Ops: opsFor(e.GetOp())})
+		if _, seen := paths[file]; !seen {
+			paths[file] = e.GetPath()
+		}
 		for _, x := range e.GetAllowedExes() {
 			exe, err := w.statInBox(c.Pid, x)
 			if err != nil {
@@ -276,6 +284,12 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 		had = false
 	}
 	if had && reflect.DeepEqual(cur.state, desired) {
+		// Nothing to write to the kernel, but the operator may have renamed an
+		// entry that lists the same file: keep the attribution current.
+		w.mu.Lock()
+		cur.tenant, cur.paths = resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name), paths
+		w.applied[c.Name] = cur
+		w.mu.Unlock()
 		w.clearNote(c.Name)
 		return
 	}
@@ -284,7 +298,7 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 		return
 	}
 	w.mu.Lock()
-	w.applied[c.Name] = appliedBox{cgroup: cg, state: desired}
+	w.applied[c.Name] = appliedBox{cgroup: cg, state: desired, tenant: resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name), paths: paths}
 	w.mu.Unlock()
 	w.clearNote(c.Name)
 }
@@ -376,3 +390,22 @@ func NewUnboundFilePolicyKernel(reason string) FilePolicyKernel { return unbound
 func (k unboundFileKernel) Available() (bool, string)        { return false, k.reason }
 func (k unboundFileKernel) Apply(uint64, FileBoxState) error { return errors.New(k.reason) }
 func (k unboundFileKernel) Remove(uint64) error              { return errors.New(k.reason) }
+
+// Attribute resolves a kernel decision to the box it happened in and the policy
+// entry that matched (#4014). ok is false for a cgroup or file the watcher no
+// longer holds, for example a box that stopped between the decision and now.
+func (w *FilePolicyWatcher) Attribute(cgroup uint64, dev uint32, ino uint64) (container, tenant, policyPath string, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for name, b := range w.applied {
+		if b.cgroup != cgroup {
+			continue
+		}
+		p, found := b.paths[FileKey{Dev: dev, Ino: ino}]
+		if !found {
+			return "", "", "", false
+		}
+		return name, b.tenant, p, true
+	}
+	return "", "", "", false
+}

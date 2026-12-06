@@ -2121,8 +2121,9 @@ skipAppHosting:
 	// so no audit store means no sentry, not a degraded one.
 	threatCfg := appconfig.LoadThreatDetect()
 	var threatDetectEngine *threatdetect.Engine
-	var execWatcher *ExecWatcher         // exec telemetry (#2637); nil unless the engine is constructed
-	var fileOpenWatcher *FileOpenWatcher // file-open telemetry (#3916); same gate as execWatcher
+	var execWatcher *ExecWatcher           // exec telemetry (#2637); nil unless the engine is constructed
+	var fileOpenWatcher *FileOpenWatcher   // file-open telemetry (#3916); same gate as execWatcher
+	var filePolicyEvents *FilePolicyEvents // file-policy decision stream (#4014); same gate
 	var threatDetectStore threatdetect.FindingReader
 	// Process policy (#2636) is settable before the sentry is armed, like
 	// the bad-destination list; the responder that acts on it exists only
@@ -2297,8 +2298,28 @@ skipAppHosting:
 			// is the embedded fmod_ret object (#4013); a build without it, or a
 			// kernel that refuses it, reports unavailable and nothing is
 			// refused (fail open).
-			networkPolicyEnforcer.SetFilePolicyWatcher(NewFilePolicyWatcher(
-				filePolicyStore, LoadFilePolicyKernel(netbpf.EmbeddedFilePolicyObject()), FilePolicyEnforceFromEnv()))
+			filePolicyKernel := LoadFilePolicyKernel(netbpf.EmbeddedFilePolicyObject())
+			filePolicyWatcher := NewFilePolicyWatcher(filePolicyStore, filePolicyKernel, FilePolicyEnforceFromEnv())
+			networkPolicyEnforcer.SetFilePolicyWatcher(filePolicyWatcher)
+			// The kernel's decision stream (#4014): attributed to its box and
+			// policy entry, buffered for StreamFilePolicyEvents, and audited
+			// (rate limited). The consumer lives as long as the daemon.
+			var filePolicyAudit filePolicyAuditSink
+			if auditStore != nil {
+				filePolicyAudit = auditStore
+			}
+			filePolicyEvents = NewFilePolicyEvents(filePolicyWatcher.Attribute, filePolicyAudit)
+			if src, ok := filePolicyKernel.(filePolicyDecisionSource); ok {
+				if err := src.StartDecisions(context.Background(), filePolicyEvents.OnDecision, func(err error) {
+					filePolicyEvents.SetStatus("unavailable (" + err.Error() + ")")
+				}); err != nil {
+					filePolicyEvents.SetStatus("unavailable (" + err.Error() + ")")
+				} else {
+					filePolicyEvents.SetStatus("ok")
+				}
+			} else if ok, reason := filePolicyKernel.Available(); !ok {
+				filePolicyEvents.SetStatus("unavailable (" + reason + ")")
+			}
 			if degraded {
 				log.Printf("Threat-detection sentry enabled (CONTAINARIUM_THREAT_SENTRY=1) — DEGRADED (no Postgres persistence for findings)")
 			} else {
@@ -2360,6 +2381,9 @@ skipAppHosting:
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
 	threatDetectServer.SetFilePolicyStore(filePolicyStore)
+	if filePolicyEvents != nil {
+		threatDetectServer.SetFilePolicyEvents(filePolicyEvents)
+	}
 	threatDetectServer.SetProcessResponder(processResponder)
 	threatDetectServer.SetResponderDegraded(responderStatusReason)
 	if threatCfg.SentryEnabled && healthStore == nil {
