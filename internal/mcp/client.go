@@ -38,6 +38,12 @@ type Client struct {
 	// content. Empty falls back to jwtToken.
 	jwtTokenFile string
 
+	// credsPath/credsServer, when set, make readToken re-read the
+	// credentials.json entry for credsServer on every request, so a
+	// `containarium login` takes effect without a restart (#3975).
+	credsPath   string
+	credsServer string
+
 	httpClient *http.Client
 
 	// tlsConfigErr is set when buildMCPTLSConfig refuses the
@@ -93,6 +99,12 @@ func (c *Client) SetTokenFile(path string) {
 	c.jwtTokenFile = path
 }
 
+// SetCredentialsFile switches the client to credentials-file mode: every
+// request re-reads the entry for server in the credentials file at path.
+func (c *Client) SetCredentialsFile(path, server string) {
+	c.credsPath, c.credsServer = path, server
+}
+
 // readToken returns the JWT to use for the next request. When a
 // tokenFile is configured, reads it fresh from disk (whitespace
 // trimmed) on every call so token rotation works without a restart.
@@ -103,6 +115,10 @@ func (c *Client) SetTokenFile(path string) {
 // closed and surface the actual mode in the error so an operator
 // can chmod it without guessing.
 func (c *Client) readToken() (string, error) {
+	if c.credsPath != "" && c.jwtTokenFile == "" {
+		tok, _, err := readCredentialsToken(c.credsPath, c.credsServer)
+		return tok, err
+	}
 	if c.jwtTokenFile == "" {
 		return c.jwtToken, nil
 	}
