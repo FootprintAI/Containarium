@@ -57,14 +57,33 @@ hybrid. It does **not** list `mlkem768x25519-sha256`.
 Conclusion: the OS default is already post-quantum-first with no SHA-1
 KEX; a KEX line would add risk and no gain.
 
-### Rocky Linux 9 / RHEL 9 - unverified
+### Rocky Linux 9 (OpenSSH 9.9p1) - measured
 
-Not captured; no image was available when this was written. Expected
-(not measured): OpenSSH 8.7p1 with crypto-policies, so no sntrup761 or
-ML-KEM, and algorithm sets governed by the active policy (the `DEFAULT`
-policy may still permit SHA-1 in some positions). Capture with the
-procedure above, including `update-crypto-policies --show`, before
-deciding anything. Do not write a static KEX list for this family.
+Captured on 2026-12-07 in the `rockylinux:9` container image with
+`openssh-server` 9.9p1-17.el9_9 and `update-crypto-policies --show` =
+`DEFAULT`, using the procedure above. RHEL 9 proper was not captured; it
+shares the package and policy mechanism, but re-capture it before relying
+on the row.
+
+The client binary supports `sntrup761x25519-sha512` and
+`mlkem768x25519-sha256` (`ssh -Q kex`), and also the SHA-1 names
+`diffie-hellman-group1-sha1`, `diffie-hellman-group14-sha1` and
+`diffie-hellman-group-exchange-sha1`. The crypto policy decides what the
+server offers:
+
+| Setting | Value |
+| --- | --- |
+| `kexalgorithms` (in order) | `curve25519-sha256`, the curve25519-sha256 libssh.org alias, `ecdh-sha2-nistp256/384/521`, `diffie-hellman-group-exchange-sha256`, `diffie-hellman-group14-sha256`, `diffie-hellman-group16-sha512`, `diffie-hellman-group18-sha512` |
+| SHA-1 KEX offered by the server | none |
+| Hybrid post-quantum | **not offered**, although the binary supports ML-KEM and sntrup761; the `DEFAULT` policy leaves them out |
+| `macs` | includes `hmac-sha1`, its etm variant |
+| `ciphers` | AES-GCM, chacha20-poly1305, AES-CTR |
+| `allowagentforwarding` | `yes` (OpenSSH default) |
+
+Conclusion: no SHA-1 KEX, but no post-quantum hybrid either. Offering one on
+this family is a crypto-policy or subpolicy change, never a static
+`KexAlgorithms` line in `sshd_config`, and it needs the policy to be
+validated against the clients that connect.
 
 ### Host and sentinel OS
 
@@ -78,7 +97,9 @@ Dropbear, not OpenSSH; see `SSH-PQ-CRYPTO-INVENTORY.md` section 6.1.
 ## Constraints for a future change
 
 - ML-KEM (`mlkem768x25519-sha256`) on a server needs OpenSSH 9.9+ on the
-  host and in the box image. Neither default image has it today.
+  host and in the box image. The Ubuntu 24.04 default image (9.6) does not
+  have it; the Rocky 9 package (9.9) has it but its `DEFAULT` crypto policy
+  does not offer it.
 - A rollout must not be able to lock out an owner: probe-then-apply
   (only add names the local `ssh -Q kex` reports, validate with
   `sshd -t` before reload), or per-OS rendering at box creation only.
