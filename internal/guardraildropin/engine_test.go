@@ -145,8 +145,10 @@ func TestUpgradeFromTheBuiltinEngineFailsClosed(t *testing.T) {
 }
 
 // A retired unit that cannot be removed does not cost the box its drop-in:
-// the install still succeeds and the hooks deny (#3952).
-func TestRetiredUnitRemovalFailureKeepsTheDropIn(t *testing.T) {
+// the install still succeeds and the hooks deny (#3952). The periodic check
+// sees the unit is still there and tries again, and once it is gone a check
+// writes nothing.
+func TestRetiredUnitRemovalIsRetriedUntilItSucceeds(t *testing.T) {
 	box, inst := legacyBox(t)
 	box.removeLegacyFails = true
 	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
@@ -158,8 +160,45 @@ func TestRetiredUnitRemovalFailureKeepsTheDropIn(t *testing.T) {
 	if string(box.files[DropInPath]) != string(m.checker.dropIn) {
 		t.Fatal("the drop-in was not kept")
 	}
-	if got, _ := m.Coverage(testUser); got.Coverage != notConfigured {
+	if got, _ := m.Coverage(testUser); got.Coverage != notConfigured || !strings.Contains(got.Detail, "retired") {
 		t.Fatalf("got %+v", got)
+	}
+	box.log = nil
+	m.tick()
+	if len(box.logged("remove-engine")) == 0 {
+		t.Fatal("the failed removal was not tried again")
+	}
+	box.removeLegacyFails = false
+	m.tick()
+	if box.has(legacyEngineUnitPath) {
+		t.Fatal("the retired unit is still there once removal works")
+	}
+	box.log, inst.writes = nil, nil
+	m.tick()
+	if len(box.logged("write ")) != 0 || len(box.logged("remove-engine")) != 0 || len(inst.writes) != 0 {
+		t.Fatalf("a settled box was reinstalled: %v %v", box.log, inst.writes)
+	}
+	if got, _ := m.Coverage(testUser); got.Coverage != notConfigured || strings.Contains(got.Detail, "retired") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// A box whose drop-in and binary already match this daemon's (the old
+// engine address named explicitly, the binary pinned) still loses the
+// retired unit: the check asks for an install while the unit is there.
+func TestRetiredUnitIsRemovedWhenNothingElseChanged(t *testing.T) {
+	box, inst := legacyBox(t)
+	m, err := newManager(inst, box, Options{EngineAddr: legacyEngineAddr}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	if string(box.files[DropInPath]) != string(m.checker.dropIn) {
+		t.Fatal("setup: the drop-in should already match")
+	}
+	m.tick()
+	if box.has(legacyEngineUnitPath) || box.legacyRunning {
+		t.Fatal("the retired unit was left in place")
 	}
 }
 

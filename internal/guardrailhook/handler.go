@@ -5,8 +5,8 @@
 // It reads one hook event as JSON, asks a guardrail engine what is sensitive,
 // and answers in the agent's hook protocol: replace a tool result with a
 // redacted copy, restore personal-data markers in a file edit, deny a call,
-// or block a prompt. Nothing leaves the machine: the engine is in-process or
-// on a local socket, and the marker key, the marker map and the findings
+// or block a prompt. Nothing leaves the machine: the engine is on a local
+// socket or a loopback address, and the marker key, the marker map and the findings
 // spool live in a per-user state directory.
 //
 // The package detects nothing itself and never reads a credential.
@@ -80,7 +80,7 @@ type Config struct {
 	BatchBudget time.Duration
 	// FullScanMaxBytes is the largest text a record-only scan
 	// (PostToolBatch, InstructionsLoaded) sends to the engine. A larger one
-	// is not scanned and is recorded as NOT_SCANNED. A tool result
+	// is not scanned and is recorded as NOT_SCANNED_DELIVERED. A tool result
 	// (PostToolUse) and a prompt go to the engine whatever their size,
 	// because they can still be withheld or refused.
 	FullScanMaxBytes int

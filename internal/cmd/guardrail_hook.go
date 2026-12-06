@@ -47,7 +47,7 @@ There is no built-in engine: with no --engine, guardrails are not
 configured, so PreToolUse denies every call, a prompt is refused, and a
 tool result is withheld. Text the engine could not scan is never given a
 weaker pass: a tool result is withheld, a prompt is refused, and a
-record-only event writes a NOT_SCANNED row. Text never leaves the machine:
+record-only event writes a NOT_SCANNED_DELIVERED row. Text never leaves the machine:
 --engine must be a unix socket or a loopback address.
 
 Markers are [[TYPE:<12 hex>]] under a per-user key created on first use.
@@ -104,8 +104,8 @@ func init() {
 	f.StringVar(&guardrailHookStateDir, "state-dir", "", "Where the marker key, marker map, stamps and findings spool live (default $XDG_STATE_HOME/containarium-guardrail, else ~/.local/state/containarium-guardrail)")
 	f.DurationVar(&guardrailHookEngineWait, "engine-wait", guardrailhook.DefaultEngineWait, "How long PreToolUse waits for the engine before it denies the call")
 	f.DurationVar(&guardrailHookScanTimeout, "scan-timeout", guardrailhook.DefaultScanTimeout, "Deadline for one engine scan")
-	f.DurationVar(&guardrailHookBatchBudget, "batch-budget", guardrailhook.DefaultBatchBudget, "Time PostToolBatch may spend on engine scans, all tool calls together. Calls reached after it are not scanned and are recorded as NOT_SCANNED. Keep it below the hook's timeout")
-	f.IntVar(&guardrailHookFullScanMax, "full-scan-max-bytes", guardrailhook.DefaultFullScanMaxBytes, "Largest text a record-only event (PostToolBatch, InstructionsLoaded) sends to the engine. A larger one is not scanned and is recorded as NOT_SCANNED. Tool results and prompts go to the engine whatever their size")
+	f.DurationVar(&guardrailHookBatchBudget, "batch-budget", guardrailhook.DefaultBatchBudget, "Time PostToolBatch may spend on engine scans, all tool calls together. Calls reached after it are not scanned and are recorded as NOT_SCANNED_DELIVERED. Keep it below the hook's timeout")
+	f.IntVar(&guardrailHookFullScanMax, "full-scan-max-bytes", guardrailhook.DefaultFullScanMaxBytes, "Largest text a record-only event (PostToolBatch, InstructionsLoaded) sends to the engine. A larger one is not scanned and is recorded as NOT_SCANNED_DELIVERED. Tool results and prompts go to the engine whatever their size")
 	// A flag error is an internal error like any other: exit 2, not cobra's 1.
 	guardrailHookCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "containarium guardrail hook: %v\n", err)

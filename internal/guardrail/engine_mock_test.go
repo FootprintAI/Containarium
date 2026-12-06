@@ -33,7 +33,7 @@ func TestMockEngine_FlagsOnlyItsMarkers(t *testing.T) {
 	// Ordinary sensitive-looking text is not a finding: the mock detects
 	// nothing.
 	resp, err = MockEngine{}.Scan(context.Background(), &pb.GuardrailScanRequest{
-		Units: []*pb.GuardrailTextUnit{{UnitId: "u", Text: "ann@example.com 123-45-6789 -----BEGIN PRIVATE KEY-----"}},
+		Units: []*pb.GuardrailTextUnit{{UnitId: "u", Text: "AKIAIOSFODNN7EXAMPLE 123-45-6789 -----BEGIN PRIVATE KEY-----"}},
 	})
 	if err != nil || len(resp.GetFindings()) != 0 {
 		t.Errorf("resp = %v, err = %v; want no findings", resp, err)

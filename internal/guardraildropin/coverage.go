@@ -175,8 +175,25 @@ func (c *checker) stat(container string, paths ...string) ([]node, error) {
 // reads; it never writes into the box.
 func (c *checker) check(container, user string, prev installed) Result {
 	r := c.evaluate(container, user, prev)
+	if !r.stale && r.Coverage != pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN {
+		c.markRetiredUnit(container, &r)
+	}
 	r.CheckedAt = c.clock()
 	return r
+}
+
+// markRetiredUnit asks for an install while the retired built-in engine's
+// unit is still in the box (#3952): the install removes it. The coverage
+// found stands; only the repair flag and the detail change. A box with
+// nothing left of that unit is not touched, so a settled box is not
+// reinstalled on every check.
+func (c *checker) markRetiredUnit(container string, r *Result) {
+	nodes, err := c.stat(container, legacyEngineUnitPath, legacyTmpUnitPath)
+	if err != nil || (nodes[0].missing && nodes[1].missing) {
+		return
+	}
+	r.repair = true
+	r.Detail += "; the retired built-in engine unit is still installed and is removed by the next install"
 }
 
 func unknown(err error) Result {

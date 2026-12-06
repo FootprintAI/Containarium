@@ -130,6 +130,9 @@ func TestGuardrail_MockEngineIsRefused(t *testing.T) {
 	if _, err := os.Stat(out); err == nil {
 		t.Fatal("output was written from the mock engine's answer")
 	}
+	if _, err := os.Stat(out + ".redaction.key"); err == nil {
+		t.Fatal("a redaction key minted by the refused run was left behind")
+	}
 
 	att := filepath.Join(work, "mock.attestation.json")
 	must(t, os.WriteFile(att, []byte(`{"engineId":"`+guardrail.MockEngineID+`","verdict":"GUARDRAIL_VERDICT_PASS"}`), 0o644))
@@ -142,14 +145,14 @@ func TestGuardrail_NoEngineIsNotConfigured(t *testing.T) {
 	work := t.TempDir()
 	in := filepath.Join(work, "raw")
 	must(t, os.MkdirAll(in, 0o755))
-	must(t, os.WriteFile(filepath.Join(in, "a.txt"), []byte("mail ann@example.com\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(in, "a.txt"), []byte("key AKIAIOSFODNN7EXAMPLE\n"), 0o644))
 	out := filepath.Join(work, "clean")
 	for _, args := range [][]string{{"scan", in}, {"apply", in, "--out", out}} {
 		o, err := runGuardrailNoEngine(t, args...)
 		if !errors.Is(err, guardrail.ErrNotConfigured) {
 			t.Errorf("%s: want ErrNotConfigured, got %v\n%s", args[0], err, o)
 		}
-		if strings.Contains(o, "EMAIL") {
+		if strings.Contains(o, "AWS_ACCESS_KEY_ID") || strings.Contains(o, "SECRET") {
 			t.Errorf("%s: something detected with no engine configured:\n%s", args[0], o)
 		}
 	}

@@ -74,6 +74,11 @@ enum GuardrailHookOutcome {
   // PostToolUse when the result held no text to replace. `detail` says why
   // it was not scanned.
   GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED = 10;
+  // A tool result could not be scanned and its strings were replaced by a
+  // notice, but numbers in it were kept to preserve its shape, so they
+  // reached the model unscanned. `detail` says why it was not scanned and
+  // how many numbers were delivered.
+  GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD = 11;
 }
 
 // GuardrailHookRecord is one line of the local findings spool.
@@ -89,7 +94,8 @@ message GuardrailHookRecord {
   GuardrailHookSource source = 6;
   GuardrailHookOutcome outcome = 7;
   // Set for a finding; UNSPECIFIED for a coverage record (PARTIALLY_SCANNED,
-  // SKIPPED_BINARY, NOT_SCANNED_WITHHELD, NOT_SCANNED_DELIVERED).
+  // SKIPPED_BINARY, NOT_SCANNED_WITHHELD, NOT_SCANNED_DELIVERED,
+  // NOT_SCANNED_PARTLY_WITHHELD).
   GuardrailKind kind = 8;
   // The engine's type name for a finding (GuardrailFinding.type).
   string type = 9;

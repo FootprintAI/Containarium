@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sort"
 	"strings"
@@ -301,6 +302,8 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	// Exactly the kinds the policy covers, never empty (#2362): an engine
 	// that cannot scan one of them must fail this run, not pass it.
 	kinds := guardrail.KindsFor(policy)
+	_, statErr := os.Stat(guardrailRedactKey)
+	keyIsNew := errors.Is(statErr, fs.ErrNotExist)
 	key, err := loadOrCreateRedactionKey(cmd, guardrailRedactKey)
 	if err != nil {
 		return err
@@ -332,6 +335,10 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("scan for %s: %w — nothing written; the engine must cover every kind the policy names", kindNames(kinds), err)
 	}
 	if guardrail.IsMockEngine(first.GetEngineId()) {
+		// Take back the key this run minted, so nothing of it is left.
+		if keyIsNew {
+			_ = os.Remove(guardrailRedactKey)
+		}
 		return fmt.Errorf("%w — nothing written, no attestation", guardrail.ErrMockEngine)
 	}
 	red, err := guardrail.Redact(units, first.GetFindings(), policy, key)

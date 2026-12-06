@@ -31,10 +31,10 @@ const (
 		`"tool_name":"Read","tool_input":{"file_path":"/dev/null"}}`
 
 	// SmokeEngineWait replaces the hook's 3 s wait for an engine. At smoke
-	// time the built-in engine is not installed yet, so the rendered
-	// --engine address answers nothing; without this every install would
-	// wait out the full 3 s. The flag has been on the hook since it was
-	// first shipped.
+	// time the rendered --engine address may answer nothing yet (or there
+	// is no engine at all, and the hook denies at once); without this an
+	// install could wait out the full 3 s. The flag has been on the hook
+	// since it was first shipped.
 	SmokeEngineWait = "--engine-wait=100ms"
 )
 
@@ -79,8 +79,10 @@ done`
 // "an earlier version of ours" from a change someone else made.
 //
 // unit is the hash of the retired built-in engine's unit file, set by
-// daemons from #3767 up to #3952. This daemon never sets it, so a record
-// that carries one differs from current() and the box is updated.
+// daemons from #3767 up to #3952. This daemon never sets it, and the check
+// does not read it: what brings an upgraded box up to date is its drop-in,
+// which named that engine, and the retired unit still being in the box
+// (checker.markRetiredUnit).
 type installed struct{ binary, dropIn, unit string }
 
 func (i installed) String() string {
@@ -146,12 +148,11 @@ func (c *checker) smoke(container, user, path string) error {
 	return nil
 }
 
-// install puts the pinned binary, then the engine, then the drop-in into a
-// running box. The drop-in is written only after the binary it names has
-// run there and, with the built-in engine, after that engine answers on its
-// socket for the box user: with onFailure "block", a drop-in naming a
-// command that does not run, or an engine that is not there, blocks every
-// tool call. Both files are written under a temporary name and
+// install puts the pinned binary, then the drop-in into a running box, and
+// then takes out the retired built-in engine unit if the box still has
+// one. The drop-in is written only after the binary it names has run
+// there: with onFailure "block", a drop-in naming a command that does not
+// run blocks every tool call. Both files are written under a temporary name and
 // renamed, which replaces a symlink at the final path instead of following
 // it and never exposes a half-written file.
 func (c *checker) install(container, user string) error {
@@ -220,14 +221,14 @@ func (c *checker) install(container, user string) error {
 	// built-in engine's unit, whose command no longer starts. Take it out
 	// after the drop-in is written, and never fail the install over it: the
 	// drop-in stays and its hooks deny every call until an engine is
-	// configured (#3952). A unit left behind cannot start, and the next
-	// install tries again.
+	// configured (#3952). A unit left behind cannot start; the periodic
+	// check sees it and installs again (checker.markRetiredUnit).
 	legacy, err := c.stat(container, legacyEngineUnitPath, legacyTmpUnitPath)
 	if err == nil && (!legacy[0].missing || !legacy[1].missing) {
 		err = c.removeLegacyEngine(container)
 	}
 	if err != nil {
-		log.Printf("[guardrail-hook] %q: the retired built-in engine unit: %v (it cannot start; the next install tries again)", container, err)
+		log.Printf("[guardrail-hook] %q: the retired built-in engine unit: %v (it cannot start; the next check tries again)", container, err)
 	}
 	return nil
 }

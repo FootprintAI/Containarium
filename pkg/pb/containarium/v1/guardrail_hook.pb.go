@@ -185,6 +185,11 @@ const (
 	// PostToolUse when the result held no text to replace. `detail` says why
 	// it was not scanned.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED GuardrailHookOutcome = 10
+	// A tool result could not be scanned and its strings were replaced by a
+	// notice, but numbers in it were kept to preserve its shape, so they
+	// reached the model unscanned. `detail` says why it was not scanned and
+	// how many numbers were delivered.
+	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD GuardrailHookOutcome = 11
 )
 
 // Enum value maps for GuardrailHookOutcome.
@@ -201,19 +206,21 @@ var (
 		8:  "GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY",
 		9:  "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD",
 		10: "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED",
+		11: "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD",
 	}
 	GuardrailHookOutcome_value = map[string]int32{
-		"GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED":           0,
-		"GUARDRAIL_HOOK_OUTCOME_REDACTED":              1,
-		"GUARDRAIL_HOOK_OUTCOME_BLOCKED":               2,
-		"GUARDRAIL_HOOK_OUTCOME_DENIED":                3,
-		"GUARDRAIL_HOOK_OUTCOME_RECORDED":              4,
-		"GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH":   5,
-		"GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT":  6,
-		"GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED":     7,
-		"GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY":        8,
-		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD":  9,
-		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED": 10,
+		"GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED":                 0,
+		"GUARDRAIL_HOOK_OUTCOME_REDACTED":                    1,
+		"GUARDRAIL_HOOK_OUTCOME_BLOCKED":                     2,
+		"GUARDRAIL_HOOK_OUTCOME_DENIED":                      3,
+		"GUARDRAIL_HOOK_OUTCOME_RECORDED":                    4,
+		"GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH":         5,
+		"GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT":        6,
+		"GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED":           7,
+		"GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY":              8,
+		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD":        9,
+		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED":       10,
+		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD": 11,
 	}
 )
 
@@ -258,7 +265,8 @@ type GuardrailHookRecord struct {
 	Source   GuardrailHookSource  `protobuf:"varint,6,opt,name=source,proto3,enum=containarium.v1.GuardrailHookSource" json:"source,omitempty"`
 	Outcome  GuardrailHookOutcome `protobuf:"varint,7,opt,name=outcome,proto3,enum=containarium.v1.GuardrailHookOutcome" json:"outcome,omitempty"`
 	// Set for a finding; UNSPECIFIED for a coverage record (PARTIALLY_SCANNED,
-	// SKIPPED_BINARY, NOT_SCANNED_WITHHELD, NOT_SCANNED_DELIVERED).
+	// SKIPPED_BINARY, NOT_SCANNED_WITHHELD, NOT_SCANNED_DELIVERED,
+	// NOT_SCANNED_PARTLY_WITHHELD).
 	Kind GuardrailKind `protobuf:"varint,8,opt,name=kind,proto3,enum=containarium.v1.GuardrailKind" json:"kind,omitempty"`
 	// The engine's type name for a finding (GuardrailFinding.type).
 	Type string `protobuf:"bytes,9,opt,name=type,proto3" json:"type,omitempty"`
@@ -422,7 +430,7 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	" GUARDRAIL_HOOK_SOURCE_TOOL_INPUT\x10\x02\x12 \n" +
 	"\x1cGUARDRAIL_HOOK_SOURCE_PROMPT\x10\x03\x12+\n" +
 	"'GUARDRAIL_HOOK_SOURCE_TASK_NOTIFICATION\x10\x04\x12&\n" +
-	"\"GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS\x10\x05*\xec\x03\n" +
+	"\"GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS\x10\x05*\xa4\x04\n" +
 	"\x14GuardrailHookOutcome\x12&\n" +
 	"\"GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fGUARDRAIL_HOOK_OUTCOME_REDACTED\x10\x01\x12\"\n" +
@@ -435,7 +443,8 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"%GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY\x10\b\x12/\n" +
 	"+GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD\x10\t\x120\n" +
 	",GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED\x10\n" +
-	"BKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
+	"\x126\n" +
+	"2GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD\x10\vBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
 
 var (
 	file_containarium_v1_guardrail_hook_proto_rawDescOnce sync.Once
