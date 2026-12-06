@@ -236,9 +236,11 @@ type call struct {
 	ev    pb.GuardrailHookEvent
 	in    hookInput
 	state *state
-	// engine is what the engine that last answered a scan of this call named
-	// itself; zero until one does (#3951).
-	engine engineLabel
+	// readyEngine is what the engine named itself when PreToolUse asked it
+	// whether it was ready; zero for any other event, or when none answered
+	// (#3951). It labels that event's denial row and nothing else: a scan's
+	// rows carry the label of their own scan (scanned.engine).
+	readyEngine engineLabel
 }
 
 // engineLabel is an engine's id and version as it reported them. Never a
@@ -313,6 +315,5 @@ func (c *call) record(r *pb.GuardrailHookRecord) {
 	if r.ToolName == "" {
 		r.ToolName = c.in.ToolName
 	}
-	r.EngineId, r.EngineVersion = c.engine.id, c.engine.version
 	c.state.appendRecord(r)
 }

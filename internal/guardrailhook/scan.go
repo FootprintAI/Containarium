@@ -60,6 +60,10 @@ type scanned struct {
 	// text went to the model as it was.
 	withheld      bool
 	skippedBinary int64
+	// engine is what the engine that answered this scan named itself, zero
+	// when none did: the scan was skipped, or failed before an answer (#3951).
+	// Every row recorded for this scan carries it, and no other scan's.
+	engine engineLabel
 }
 
 // scanMode says what a scan may do. There is no weaker fallback pass in any
@@ -132,12 +136,8 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		res.notScanned = "the hook's time budget ran out before this text reached the engine"
 	default:
 		sctx, cancel := context.WithTimeout(ctx, c.h.cfg.ScanTimeout)
-		var label engineLabel
-		byUnit, label, err = findSpans(sctx, c.h.cfg.Engine, req)
+		byUnit, res.engine, err = findSpans(sctx, c.h.cfg.Engine, req)
 		cancel()
-		if label != (engineLabel{}) {
-			c.engine = label
-		}
 		if err != nil {
 			if mode.strict {
 				return nil, fmt.Errorf("guardrail engine: %w", err)
@@ -484,7 +484,8 @@ func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scan
 // recordScan writes one row per hit, plus the coverage rows.
 func (c *call) recordScan(tool string, source pb.GuardrailHookSource, outcome pb.GuardrailHookOutcome, res *scanned) {
 	for _, h := range res.hits {
-		r := &pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: outcome, Kind: h.kind, Type: h.typ, Excerpt: h.excerpt}
+		r := &pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: outcome, Kind: h.kind, Type: h.typ, Excerpt: h.excerpt,
+			EngineId: res.engine.id, EngineVersion: res.engine.version}
 		if h.left != "" {
 			r.Outcome, r.Detail = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED, h.left
 		}
@@ -495,11 +496,13 @@ func (c *call) recordScan(tool string, source pb.GuardrailHookSource, outcome pb
 		if res.withheld {
 			o = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD
 		}
-		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: o, Detail: res.notScanned})
+		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source, Outcome: o, Detail: res.notScanned,
+			EngineId: res.engine.id, EngineVersion: res.engine.version})
 	}
 	if res.skippedBinary > 0 {
 		c.record(&pb.GuardrailHookRecord{ToolName: tool, Source: source,
-			Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY, Count: res.skippedBinary})
+			Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY, Count: res.skippedBinary,
+			EngineId: res.engine.id, EngineVersion: res.engine.version})
 	}
 }
 

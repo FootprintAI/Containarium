@@ -1,6 +1,8 @@
 package guardrailhook
 
 import (
+	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -98,5 +100,102 @@ func TestRecords_ADenialNamesTheEngineItWasReadyWith(t *testing.T) {
 	rows = spoolRows(t, dir)
 	if len(rows) != 1 || rows[0].GetEngineId() != "" || rows[0].GetEngineVersion() != "" {
 		t.Fatalf("want one DENIED row with no engine, got %v", rows)
+	}
+}
+
+// byCall answers each scan with the next engine of its list; once the list is spent it fails. It lets one hook call
+// scan twice with different outcomes.
+type byCall struct {
+	engines []guardrail.Engine
+	n       int
+}
+
+func (b *byCall) Scan(ctx context.Context, req *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
+	i := b.n
+	b.n++
+	if i >= len(b.engines) {
+		return nil, status.Error(codes.Unavailable, "down")
+	}
+	return b.engines[i].Scan(ctx, req)
+}
+
+// batchOf is a PostToolBatch with one tool result per text.
+func batchOf(texts ...string) string {
+	var calls []string
+	for i, text := range texts {
+		calls = append(calls, `{"tool_name":"Read","tool_input":{"file_path":"/w/.env"},"tool_use_id":"t`+strconv.Itoa(i)+`","tool_response":`+q(text)+`}`)
+	}
+	return `{"session_id":"s1","hook_event_name":"PostToolBatch","tool_calls":[` + strings.Join(calls, ",") + `]}`
+}
+
+// twoResultBatch is a PostToolBatch of two tool results, each holding the synthetic key.
+func twoResultBatch() string { return batchOf("1\tAWS="+synthKey, "1\tAWS="+synthKey) }
+
+// #3951: the label belongs to the scan that produced a row, not to the call. A second scan that fails, or is
+// skipped, must not borrow the label of the first.
+func TestRecords_ALaterScanThatNoEngineAnsweredDoesNotBorrowTheLabel(t *testing.T) {
+	first := testEngine()
+	first.ID, first.Version = "ext", "v2"
+	h, dir := newHandler(t, func(c *Config) { c.Engine = &byCall{engines: []guardrail.Engine{first}} })
+	fire(t, h, evBatch, twoResultBatch())
+	var found, notScanned int
+	for _, r := range spoolRows(t, dir) {
+		switch r.GetOutcome() {
+		case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH:
+			found++
+			if r.GetEngineId() != "ext" || r.GetEngineVersion() != "v2" {
+				t.Errorf("the finding from the first scan: engine %q %q, want ext v2", r.GetEngineId(), r.GetEngineVersion())
+			}
+		case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED:
+			notScanned++
+			if r.GetEngineId() != "" || r.GetEngineVersion() != "" {
+				t.Errorf("the second scan no engine answered: engine %q %q, want none", r.GetEngineId(), r.GetEngineVersion())
+			}
+		}
+	}
+	if found != 1 || notScanned != 1 {
+		t.Fatalf("want one finding row and one NOT_SCANNED_DELIVERED row, got %d and %d", found, notScanned)
+	}
+}
+
+// A scan skipped without asking any engine (here: the full-scan size limit) names none, even after one that did.
+func TestRecords_ASkippedScanNamesNoEngine(t *testing.T) {
+	first := testEngine()
+	first.ID, first.Version = "ext", "v2"
+	h, dir := newHandler(t, func(c *Config) {
+		c.Engine = &byCall{engines: []guardrail.Engine{first}}
+		c.FullScanMaxBytes = len("1\tAWS=" + synthKey) // the first result fits, the longer second one does not
+	})
+	fire(t, h, evBatch, batchOf("1\tAWS="+synthKey, "1\tAWS="+synthKey+" and a longer line"))
+	skipped := 0
+	for _, r := range spoolRows(t, dir) {
+		if r.GetOutcome() == pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED {
+			skipped++
+			if !strings.Contains(r.GetDetail(), "full-scan limit") || r.GetEngineId() != "" || r.GetEngineVersion() != "" {
+				t.Errorf("a scan that never reached an engine: engine %q %q, detail %q, want no engine and the size limit", r.GetEngineId(), r.GetEngineVersion(), r.GetDetail())
+			}
+		}
+	}
+	if skipped != 1 {
+		t.Fatalf("want one skipped scan, got %d", skipped)
+	}
+}
+
+// When the engine behind the connection changes between two scans of one call, each row names the engine that
+// produced it.
+func TestRecords_EachScanNamesItsOwnEngine(t *testing.T) {
+	a, b := testEngine(), testEngine()
+	a.ID, a.Version = "ext", "v2"
+	b.ID, b.Version = "ext", "v3"
+	h, dir := newHandler(t, func(c *Config) { c.Engine = &byCall{engines: []guardrail.Engine{a, b}} })
+	fire(t, h, evBatch, twoResultBatch())
+	var got []string
+	for _, r := range spoolRows(t, dir) {
+		if r.GetOutcome() == pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH {
+			got = append(got, r.GetEngineVersion())
+		}
+	}
+	if len(got) != 2 || got[0] != "v2" || got[1] != "v3" {
+		t.Fatalf("want the rows to name v2 then v3, got %v", got)
 	}
 }
