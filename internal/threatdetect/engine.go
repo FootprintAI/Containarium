@@ -96,6 +96,30 @@ type ExecEvent struct {
 // evidence, logs and the CLI carry.
 func (e ExecEvent) ArgvString() string { return strings.Join(e.Argv, " ") }
 
+// FileOpenEvent is one attributed sensitive-file open (#3906, #3914): the
+// host-side file-open telemetry's record, with the container and tenant the
+// daemon resolved from the cgroup. Name and Parent are the file's basename and
+// its parent directory NAME, never a path; Comm is the opener's task name,
+// which the opening process can set for itself.
+type FileOpenEvent struct {
+	Container string
+	TenantID  string
+	At        time.Time
+	PID       uint32
+	UID       uint32
+	Comm      string
+	Name      string
+	Parent    string
+	// Access is "read", "write" or "read-write" (netbpf.OpenAccess.String).
+	Access string
+}
+
+// FileOpenConsumer is an optional interface a Rule implements to receive
+// sensitive-file opens (#3914), the file-open twin of ExecConsumer.
+type FileOpenConsumer interface {
+	OnFileOpen(ctx RuleContext, ev FileOpenEvent) []RawFinding
+}
+
 // ExecConsumer is an optional interface a Rule implements to receive exec
 // events (#2637), the exec twin of CPUConsumer: type-asserted on Register,
 // fanned out by OnExec with the same per-rule panic recovery.
@@ -180,11 +204,12 @@ type Engine struct {
 
 	ruleCtx RuleContext
 
-	mu        sync.Mutex
-	rules     []Rule
-	cpuRules  []CPUConsumer
-	execRules []ExecConsumer
-	health    map[pb.ThreatRuleId]*ruleHealth
+	mu            sync.Mutex
+	rules         []Rule
+	cpuRules      []CPUConsumer
+	execRules     []ExecConsumer
+	fileOpenRules []FileOpenConsumer
+	health        map[pb.ThreatRuleId]*ruleHealth
 }
 
 // NewEngine builds a detection engine over sink. backendID is stamped onto
@@ -231,6 +256,9 @@ func (e *Engine) Register(r Rule) {
 	}
 	if c, ok := r.(ExecConsumer); ok {
 		e.execRules = append(e.execRules, c)
+	}
+	if c, ok := r.(FileOpenConsumer); ok {
+		e.fileOpenRules = append(e.fileOpenRules, c)
 	}
 	e.health[r.ID()] = &ruleHealth{healthy: true}
 }
@@ -292,6 +320,28 @@ func (e *Engine) OnExec(ev ExecEvent) {
 	for _, r := range rules {
 		e.upsertAll(e.evalExec(r, ev))
 	}
+}
+
+// OnFileOpen is the FileOpenWatcher's hook (#3914): fan one attributed
+// sensitive-file open out to every rule implementing FileOpenConsumer, with
+// the same panic recovery as the other paths. Called off the watcher's lock
+// (a finding upsert can reach the database).
+func (e *Engine) OnFileOpen(ev FileOpenEvent) {
+	e.mu.Lock()
+	rules := append([]FileOpenConsumer(nil), e.fileOpenRules...)
+	e.mu.Unlock()
+	for _, r := range rules {
+		e.upsertAll(e.evalFileOpen(r, ev))
+	}
+}
+
+func (e *Engine) evalFileOpen(r FileOpenConsumer, ev FileOpenEvent) (out []RawFinding) {
+	id := pb.ThreatRuleId_THREAT_RULE_ID_UNSPECIFIED
+	if rule, ok := r.(Rule); ok {
+		id = rule.ID()
+	}
+	defer e.recoverRule(id)
+	return r.OnFileOpen(e.ruleCtx, ev)
 }
 
 // RedeliverExec hands ev to the one exec rule with id only — the exec

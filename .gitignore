@@ -122,3 +122,8 @@ internal/netbpf/vmlinux.h.tmp
 # per-run logs. Reviewed summaries go in benchmark/*/RESULTS.md instead.
 benchmark/*/config.env
 benchmark/*/results/
+
+# Python bytecode: running the scripts/ unit tests (python3 -m unittest) writes
+# __pycache__ next to the sources; it was committed once by accident (#3920).
+__pycache__/
+*.pyc

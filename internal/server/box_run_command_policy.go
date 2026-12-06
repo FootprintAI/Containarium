@@ -53,10 +53,40 @@ func validateBoxRunCommandPolicy(req *pb.StartBoxRunRequest) error {
 	if _, err := runhook.ParseAllowlist(pol.GetAllow()); err != nil {
 		return status.Errorf(codes.InvalidArgument, "command_policy.allow: %v", err)
 	}
+	if _, err := runhook.ParseDenylist(pol.GetDeny()); err != nil {
+		return status.Errorf(codes.InvalidArgument, "command_policy.deny: %v", err)
+	}
 	if _, err := runhook.NewRedactor(pol.GetRedactPatterns()); err != nil {
 		return status.Errorf(codes.InvalidArgument, "command_policy.redact_patterns: %v", err)
 	}
+	switch pol.GetUnlistedAction() {
+	case pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_UNSPECIFIED,
+		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN,
+		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE,
+		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_ALLOW_RECORDED:
+	default:
+		return status.Errorf(codes.InvalidArgument, "command_policy.unlisted_action: unknown value %d", int32(pol.GetUnlistedAction()))
+	}
+	if n := pol.GetMaxContinuedRefusals(); n < 0 || n > runhook.MaxContinuedRefusalsLimit {
+		return status.Errorf(codes.InvalidArgument, "command_policy.max_continued_refusals must be 0 (the default) or 1 to %d, got %d", runhook.MaxContinuedRefusalsLimit, n)
+	}
 	return nil
+}
+
+// requireUnlistedAllowLevel refuses ALLOW_RECORDED (#3903) unless the box's
+// tool-access level, which is only known once the box is read, is build_tools or
+// above: below that the action would widen what a run can execute, so it is not
+// offered there. INVALID_ARGUMENT, before anything is mutated.
+func requireUnlistedAllowLevel(req *pb.StartBoxRunRequest, level boxRunPolicy) error {
+	if req.GetCommandPolicy().GetUnlistedAction() != pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_ALLOW_RECORDED {
+		return nil
+	}
+	switch level.Access {
+	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS, pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
+		return nil
+	}
+	return status.Error(codes.InvalidArgument,
+		"command_policy.unlisted_action ALLOW_RECORDED needs a box with tool access build_tools or above; this box's level does not allow it")
 }
 
 // newBoxRunAuditID is the id of one start of a run: it names the sink's socket
@@ -72,18 +102,28 @@ func newBoxRunAuditID() (string, error) {
 // boxRunAuditConfig is what the hooks and the sink of run name read.
 func boxRunAuditConfig(name, runID string, level boxRunPolicy, req *pb.StartBoxRunRequest) runhook.Config {
 	cfg := runhook.Config{
-		RunName:        name,
-		RunID:          runID,
-		Socket:         runhook.SocketPath(runID),
-		EventsPath:     runhook.EventsPath(name),
-		ExitPath:       runhook.ExitPath(name),
-		Allow:          append([]string(nil), req.GetCommandPolicy().GetAllow()...),
-		LevelAllowed:   append([]string(nil), level.Allowed...),
-		LevelDenied:    append([]string(nil), level.Denied...),
-		RedactPatterns: append([]string(nil), req.GetCommandPolicy().GetRedactPatterns()...),
+		RunName:              name,
+		RunID:                runID,
+		Socket:               runhook.SocketPath(runID),
+		EventsPath:           runhook.EventsPath(name),
+		ExitPath:             runhook.ExitPath(name),
+		Allow:                append([]string(nil), req.GetCommandPolicy().GetAllow()...),
+		Deny:                 append([]string(nil), req.GetCommandPolicy().GetDeny()...),
+		Home:                 level.Home,
+		Workdir:              level.Workdir,
+		ToolAccess:           level.Access,
+		LevelAllowed:         append([]string(nil), level.Allowed...),
+		LevelDenied:          append([]string(nil), level.Denied...),
+		RedactPatterns:       append([]string(nil), req.GetCommandPolicy().GetRedactPatterns()...),
+		UnlistedAction:       req.GetCommandPolicy().GetUnlistedAction(),
+		MaxContinuedRefusals: int(req.GetCommandPolicy().GetMaxContinuedRefusals()),
 	}
 	if req.GetCommand() != "" {
 		cfg.Command = req.GetCommand()
+		// A command-mode run has no next call to continue to: REFUSE_CONTINUE is END_RUN there.
+		if cfg.UnlistedAction == pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE {
+			cfg.UnlistedAction = pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN
+		}
 	}
 	if a := req.GetApproval(); a != nil {
 		cfg.Approval = &runhook.Approval{ID: a.GetApprovalId(), Approver: a.GetApproverId()}
@@ -121,8 +161,7 @@ cp -L "$src" "$a/bin/agent-box.new"
 chown root:root "$a/bin/agent-box.new"
 chmod 0755 "$a/bin/agent-box.new"
 mv -f "$a/bin/agent-box.new" ` + q(runhook.AgentBoxPath) + `
-` + q(runhook.AgentBoxPath) + ` permission-hook </dev/null 2>&1 | grep -qF ` + q(runhook.HookUsage) + ` || { echo "agent-box on this box predates the permission hook: update it" >&2; exit 1; }
-` + q(runhook.AgentBoxPath) + ` run-supervise </dev/null 2>&1 | grep -qF ` + q(runhook.SuperviseUsage) + ` || { echo "agent-box on this box predates the run supervisor: update it" >&2; exit 1; }
+` + boxRunAgentBoxProbeScript(runhook.AgentBoxPath) + `
 rm -f ` + q(cfg.ExitPath) + ` ` + q(cfg.ExitPath+".tmp") + ` ` + q(runhook.LaunchPath(cfg.RunName)) + `
 printf '%s' ` + q(string(cfgJSON)) + ` > ` + q(conf+".new") + `
 chown root:root ` + q(conf+".new") + `
@@ -146,6 +185,35 @@ done
 // with a note on stderr; with none left the script exits 1. On success it sets
 // $src and $srcstat (the file's owner, mode, inode, mtime and size, which the
 // caller compares again after copying to catch a swap).
+// readToolObservationSince is the first agent-box release whose hook records
+// Read, Grep and Glob. Builds from it up to the one that added the `observes:`
+// usage line (#3860) observe the tools without announcing it, so a version at or
+// above this is accepted too.
+var readToolObservationSince = [3]int{0, 141, 0}
+
+// boxRunAgentBoxProbeScript refuses a staged agent-box that lacks what a policed
+// run relies on: the permission hook, its observation of Read/Grep/Glob
+// (#3860: an older build answers `permission-hook` but returns early for every
+// non-shell tool, so those calls would go unrecorded), and the run supervisor.
+// Each probe runs the staged binary. Observation is accepted when the hook
+// prints the `observes:` line, or else when the binary's version (the stderr
+// line `agent-box version` logs before it exits on EOF) is >= 0.141.0 compared
+// numerically; a missing or unparseable version is refused. A prerelease suffix
+// is ignored, so 0.141.0-rc1 counts as 0.141.0.
+func boxRunAgentBoxProbeScript(bin string) string {
+	q := shellSingleQuote
+	m := readToolObservationSince
+	atLeast := fmt.Sprintf(`[ "$ab_a" -gt %[1]d ] || { [ "$ab_a" -eq %[1]d ] && { [ "$ab_b" -gt %[2]d ] || { [ "$ab_b" -eq %[2]d ] && [ "$ab_c" -ge %[3]d ]; }; }; }`, m[0], m[1], m[2])
+	return q(bin) + ` permission-hook </dev/null 2>&1 | grep -qF ` + q(runhook.HookUsage) + ` || { echo "agent-box on this box predates the permission hook: update it" >&2; exit 1; }
+if ! ` + q(bin) + ` permission-hook </dev/null 2>&1 | grep -qxF ` + q(runhook.ObservesLine()) + `; then
+ab_v=$(` + q(bin) + ` version </dev/null 2>&1 | sed -n 's/.*(version v\{0,1\}\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\)[^)]*).*/\1 \2 \3/p' | head -n 1)
+set -- $ab_v
+ab_a=$1; ab_b=$2; ab_c=$3
+{ [ $# -eq 3 ] && { ` + atLeast + `; }; } || { echo "agent-box on this box predates read-tool observation (Read, Grep, Glob would go unrecorded): update it" >&2; exit 1; }
+fi
+` + q(bin) + ` run-supervise </dev/null 2>&1 | grep -qF ` + q(runhook.SuperviseUsage) + ` || { echo "agent-box on this box predates the run supervisor: update it" >&2; exit 1; }`
+}
+
 func boxRunAgentBoxSourceScript(candidates []string, uid string) string {
 	return boxRunTrustedSourceScript(candidates, shellSingleQuote(uid+" "), "agent-box",
 		"not owned by uid "+uid+" or is group/world-writable",

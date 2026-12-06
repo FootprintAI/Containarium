@@ -1897,6 +1897,8 @@ skipAppHosting:
 	// available (IDs must be stable across restarts) and in-memory otherwise.
 	var networkPolicyEnforcer *NetworkPolicyEnforcer
 	netCfg := appconfig.LoadNetwork()
+	// THREAT_SENTRY=1 on a binary that bundles the eBPF objects implies them (#3940).
+	netCfg.PolicyBPFObject = EffectiveNetworkPolicyBPFObject(netCfg.PolicyBPFObject, appconfig.LoadThreatDetect().SentryEnabled)
 	// GetNetworkPolicyStatus reports this host's guard whether or not an
 	// enforcer is configured.
 	npServer.SetEnforcementArmed(netCfg.PolicyEnforce)
@@ -2119,7 +2121,8 @@ skipAppHosting:
 	// so no audit store means no sentry, not a degraded one.
 	threatCfg := appconfig.LoadThreatDetect()
 	var threatDetectEngine *threatdetect.Engine
-	var execWatcher *ExecWatcher // exec telemetry (#2637); nil unless the engine is constructed
+	var execWatcher *ExecWatcher         // exec telemetry (#2637); nil unless the engine is constructed
+	var fileOpenWatcher *FileOpenWatcher // file-open telemetry (#3916); same gate as execWatcher
 	var threatDetectStore threatdetect.FindingReader
 	// Process policy (#2636) is settable before the sentry is armed, like
 	// the bad-destination list; the responder that acts on it exists only
@@ -2275,6 +2278,13 @@ skipAppHosting:
 			// ExecConsumers and to StreamExecEvents.
 			execWatcher = NewExecWatcher(threatDetectEngine.OnExec)
 			networkPolicyEnforcer.SetExecWatcher(execWatcher)
+			// File-open telemetry (#3916): the third object, loaded and
+			// reconciled by the same enforcer lifecycle; detection only (no
+			// engine consumer yet), reached through StreamFileOpenEvents.
+			fileOpenWatcher = NewFileOpenWatcher()
+			// The engine's file-open rule (#3914) judges each attributed open.
+			fileOpenWatcher.SetEngineHook(threatDetectEngine.OnFileOpen)
+			networkPolicyEnforcer.SetFileOpenWatcher(fileOpenWatcher)
 			if degraded {
 				log.Printf("Threat-detection sentry enabled (CONTAINARIUM_THREAT_SENTRY=1) — DEGRADED (no Postgres persistence for findings)")
 			} else {
@@ -2282,6 +2292,9 @@ skipAppHosting:
 			}
 		}
 	}
+	// An armed sentry with no eBPF object named runs nothing and, until #3940,
+	// said nothing: say it once, loudly, with the fix.
+	logSentryObjectGap(log.Printf, threatCfg.SentryEnabled, netCfg.PolicyBPFObject)
 	threatDetectServer := NewThreatDetectionServer(threatDetectEngine, threatCfg.SentryEnabled, sentryAvailable, sentryUnavailableReason)
 	threatDetectServer.SetFindingStore(threatDetectStore)
 	// Flow log (#3709): opt-in, in memory. It rides the enforcer's flow poll, so
@@ -2310,6 +2323,18 @@ skipAppHosting:
 		// setting, so the self-measurement attests it too while it is loaded
 		// (#3120); Running is read live, so a failed load attests nothing.
 		wireExecWatcherIntegrity(containerServer, execWatcher)
+	}
+	if fileOpenWatcher != nil {
+		threatDetectServer.SetFileOpenTelemetry(fileOpenWatcher)
+		// Like the exec object: attested while loaded, read live (#3923).
+		wireFileOpenWatcherIntegrity(containerServer, fileOpenWatcher)
+	}
+	if metricsCollector != nil {
+		// Running, not "constructed": a named object that fails to load only
+		// shows at Start, which runs later.
+		if err := registerSentryMetrics(metricsCollector.MeterProvider(), config.LocalBackendID, threatDetectServer.sentryStatus, networkPolicyEnforcer.Running); err != nil {
+			log.Printf("Warning: threat sentry metrics disabled: %v", err)
+		}
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
 	threatDetectServer.SetProcessResponder(processResponder)
@@ -2378,6 +2403,11 @@ skipAppHosting:
 		} else {
 			threatDetectEngine.Register(toolRule)
 		}
+		// Sensitive-file-open rule (#3914): a credential or key file opened by a
+		// program that is not on its built-in allowlist. MEDIUM and record-only;
+		// it needs the file-open telemetry (the third eBPF object) and stays idle
+		// when that is unavailable.
+		threatDetectEngine.Register(threatdetect.NewSensitiveFileOpenRule())
 		// Outbound fan-out rule: many distinct external addresses in a short
 		// window, on open-proxy ports (a DDoS or scraping tool rotating a public
 		// proxy list) or spread across non-web ports (a scanner). MEDIUM and
@@ -2488,6 +2518,7 @@ skipAppHosting:
 		// server over the in-process listener, the only trusted transport.
 		gatewayServer.SetInternalDialer(internalLis.DialContext)
 		gatewayServer.SetReadinessCheck(policyreadiness.ServerCheck(policyStoreHealth))
+		gatewayServer.SetSentryHealth(threatDetectServer.SentryHealth)
 		if config.StartupListener != nil {
 			gatewayServer.SetStartupListener(config.StartupListener)
 		}
@@ -3255,7 +3286,7 @@ func (ds *DualServer) handleBackendSystemInfo(w http.ResponseWriter, r *http.Req
 		http.Error(w, fmt.Sprintf(`{"error":"backend %q not found"}`, backendID), http.StatusNotFound)
 		return
 	}
-	if !peer.Healthy {
+	if healthy, _ := ds.peerPool.HealthOf(peer); !healthy {
 		http.Error(w, fmt.Sprintf(`{"error":"backend %q is not healthy"}`, backendID), http.StatusServiceUnavailable)
 		return
 	}
@@ -3375,7 +3406,7 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		case "1", "true", "yes", "on":
 			netPolicyEnforce = "1"
 		}
-		netPolicyObj := strings.TrimSpace(os.Getenv(appconfig.EnvNetworkPolicyBPFObject))
+		netPolicyObj := strings.TrimSpace(EffectiveNetworkPolicyBPFObject(os.Getenv(appconfig.EnvNetworkPolicyBPFObject), appconfig.LoadThreatDetect().SentryEnabled))
 		ds.containerServer.SetIntegrityConfig(map[string]string{
 			"base_domain":            ds.config.BaseDomain,
 			"pool":                   ds.config.Pool,

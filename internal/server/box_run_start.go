@@ -767,6 +767,9 @@ func (s *ContainerServer) StartBoxRun(ctx context.Context, req *pb.StartBoxRunRe
 		return nil, status.Errorf(codes.FailedPrecondition,
 			"%q has no tool-access level recorded; command_policy needs one", req.GetUsername())
 	}
+	if err := requireUnlistedAllowLevel(req, policy); err != nil {
+		return nil, err
+	}
 	if err := requireRunTokenForRunUser(req, level); err != nil {
 		return nil, err
 	}
@@ -851,6 +854,7 @@ func (s *ContainerServer) StartBoxRun(ctx context.Context, req *pb.StartBoxRunRe
 	if req.GetCommandPolicy() != nil {
 		// Root-owned configuration and sink first: the run must not start
 		// before its first command can be recorded (#3582).
+		policy.Home, policy.Workdir = home, cwd
 		if err := setUpBoxRunAuditOrRestore(listExec, startExec, box, dir, collisionDir, name, ownerHome, req.GetUsername(), policy, req, rotate, collision.GetStartedAt().AsTime().Unix(), rotateAsRoot); err != nil {
 			return nil, err
 		}
@@ -962,6 +966,9 @@ func (s *ContainerServer) startBoxRunCommand(ctx context.Context, req *pb.StartB
 		return nil, status.Errorf(codes.FailedPrecondition,
 			"%q has no tool-access level recorded; command_policy needs one", req.GetUsername())
 	}
+	if err := requireUnlistedAllowLevel(req, policy); err != nil {
+		return nil, err
+	}
 	if err := requireRunTokenForRunUser(req, level); err != nil {
 		return nil, err
 	}
@@ -1015,6 +1022,7 @@ func (s *ContainerServer) startBoxRunCommand(ctx context.Context, req *pb.StartB
 		// The same sink, decision and events as an engine run's shell commands
 		// (#3582): the command is in the root-owned configuration, and the
 		// root-owned agent-box decides it before running it.
+		policy.Home, policy.Workdir = home, cwd
 		if err := setUpBoxRunAuditOrRestore(listExec, startExec, box, dir, collisionDir, name, ownerHome, req.GetUsername(), policy, req, rotate, collision.GetStartedAt().AsTime().Unix(), rotateAsRoot); err != nil {
 			return nil, err
 		}
@@ -1087,6 +1095,16 @@ const (
 	// structured_output run's stderr log, and TailBoxRunLogResponse.stream
 	// names the log a window was read from (#3757).
 	DaemonCapBoxRunStderr = "box_run_stderr"
+	// DaemonCapBoxRunRefuseContinue: StartBoxRunRequest.command_policy.unlisted_action
+	// (END_RUN, REFUSE_CONTINUE) and max_continued_refusals are honoured (#3897).
+	DaemonCapBoxRunRefuseContinue = "box_run_refuse_continue"
+	// DaemonCapBoxRunCommandDeny: StartBoxRunRequest.command_policy.deny is
+	// honoured, and the effect guards (redirect outside the working directory,
+	// privilege change, credential paths) apply to every policed run (#3902).
+	DaemonCapBoxRunCommandDeny = "box_run_command_deny"
+	// DaemonCapBoxRunUnlistedAllow: command_policy.unlisted_action ALLOW_RECORDED
+	// is honoured (#3903), and audit class UNLISTED_ALLOWED is written.
+	DaemonCapBoxRunUnlistedAllow = "box_run_unlisted_allow"
 	// DaemonCapBoxFiles (the WriteBoxFile RPC, #3548) is declared in box_file_write.go,
 	// DaemonCapBoxFilesStream (WriteBoxFileStream) in box_file_stream.go,
 	// DaemonCapBoxFilesRunUser (#3678) in box_file_write.go,
@@ -1095,7 +1113,7 @@ const (
 
 // daemonCapabilities is the list GetSystemInfo reports.
 func daemonCapabilities() []string {
-	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap}
+	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap, DaemonCapBoxRunRefuseContinue, DaemonCapBoxRunCommandDeny, DaemonCapBoxRunUnlistedAllow}
 }
 
 // boxRunNameCollidesWithDerivedFile reports whether name would alias a file or

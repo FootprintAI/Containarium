@@ -123,7 +123,7 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 func TestDecide_CompoundShapesAreJudgedSegmentBySegment(t *testing.T) {
 	covered := []string{
 		"ls && ls", "ls || ls", "ls; ls", "ls | ls", "ls | git status",
-		"ls *.go", "ls > /tmp/x", "ls $HOME", "(ls)", "ls $(ls)", "ls `ls`",
+		"ls *.go", "ls > /dev/null", "ls $HOME", "(ls)", "ls $(ls)", "ls `ls`",
 	}
 	for _, cmd := range covered {
 		d := Decide(testConfig(), cmd)

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -41,6 +42,7 @@ func LoadConfig(path string) (Config, error) {
 func RunHookCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) < 1 || (args[0] != "pre" && args[0] != "post" && args[0] != "command") {
 		fmt.Fprintln(stderr, HookUsage)
+		fmt.Fprintln(stderr, ObservesLine())
 		return 2
 	}
 	fs := flag.NewFlagSet("permission-hook", flag.ContinueOnError)
@@ -84,6 +86,20 @@ func RunHookCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // box's agent-box prints it, so an agent-box without the command mode is
 // refused rather than trusted.
 const HookUsage = "usage: agent-box permission-hook pre|post|command --config <path>"
+
+// ObservesLine is the second line of the permission-hook usage output: the
+// read-only tools this build's hook records (observedTools), so the daemon can
+// refuse an agent-box whose hook returns early for them (#3860). It is derived
+// from observedTools, so adding a tool changes it and an older agent-box, which
+// prints a shorter list or none, no longer matches.
+func ObservesLine() string {
+	names := make([]string, 0, len(observedTools))
+	for n := range observedTools {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return "observes: " + strings.Join(names, ",")
+}
 
 // recordGrace is how long the sink waits for its run's record to appear.
 const recordGrace = 10 * time.Minute

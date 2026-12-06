@@ -117,7 +117,11 @@ func (r TSAAnchorReport) OK() bool { return len(r.Failures) == 0 }
 // means neither the file nor the token directory holds anything.
 func VerifyAnchorsAgainstTSA(ctx context.Context, chain ChainStore, local *FileSink, trust *x509.CertPool) (TSAAnchorReport, error) {
 	var r TSAAnchorReport
-	dir := TSATokenDir(local.path)
+	epoch, err := local.CurrentEpoch()
+	if err != nil {
+		return r, err
+	}
+	dir := TSATokenDirForEpoch(local.path, epoch)
 	tokenCPs, unrecognised, err := listTSATokens(dir)
 	if err != nil {
 		return r, err

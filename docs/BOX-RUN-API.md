@@ -251,6 +251,82 @@ an `AgentCommandCloseReason` (`HARD_DENY`, `NOT_ALLOWED`, `UNRESOLVABLE`, or
 stopped by the hook (`continue: false`). A command run never starts the
 command: it prints the reason to its log and exits `120`.
 
+One refusal does not end the run: a command that is refused only because no
+level or allowlist entry covers it (`NOT_ALLOWED`), and that has an allowed
+equivalent tool (`grep` for `Grep`; `cat`, `head`, `tail` for `Read`; `find`
+for `Glob`, each only when that tool is allowed at the run's level), is denied
+for that one call with a fixed hint naming the tool, and the run continues. It
+records a `REFUSED_CONTINUED` event (class `NOT_ALLOWED`, no close reason), not
+a `BLOCKED` one; a client that does not know the value must treat it as
+informational. Only a single plain command qualifies. A run may have at most
+five such events; the sink counts them, and the next refusal is a `BLOCKED`
+that ends the run. Hard denies and an unavailable audit always end the run, and
+so do unresolvable commands unless the caller chose `REFUSE_CONTINUE`.
+
+A caller can extend that to every command nothing else decides:
+`command_policy.unlisted_action` (capability `box_run_refuse_continue`).
+`END_RUN`, the default and what an unset field means, behaves as described
+above. `REFUSE_CONTINUE` refuses every command that is only `NOT_ALLOWED` or
+`UNRESOLVABLE`, one that does not parse included, for that one call only: the
+run continues, a `REFUSED_CONTINUED` event is recorded, and the hint is fixed
+text that names the kind of refusal and never an argument of the command (the
+five commands with an equivalent tool keep their own hint). Nothing runs either
+way; the limit below bounds how often an agent can probe. Hard denies, an
+unreadable hook input and an audit failure still end the run.
+
+`command_policy.max_continued_refusals` is the per-run limit: `0` means the
+default (5), `1` to `20` are accepted, anything above `20` or below `0` is
+`INVALID_ARGUMENT`. Once a run has that many `REFUSED_CONTINUED` events the next
+refusal is a `BLOCKED` that ends it; the sink stamps that `BLOCKED` with
+`continued_refusals`, the number the run had, so a run that ended at the limit
+can be told from one a hard deny ended. An `unlisted_action` this daemon does not
+know is `INVALID_ARGUMENT`. A command run treats `REFUSE_CONTINUE` as `END_RUN`
+(there is no next call). An older daemon ignores both fields as unknown fields
+and keeps ending the run, so a caller that relies on them checks
+`SystemInfo.capabilities` for `box_run_refuse_continue` first.
+
+`ALLOW_RECORDED` (capability `box_run_unlisted_allow`) goes the other way for a
+caller who trusts the box more than its allowlist: a command that no allowlist
+entry, tool-access level or rule decides is allowed, with its `START` event
+(class `UNLISTED_ALLOWED`) stored before it runs, so a Python task or a database
+check does not need its program listed. A `START` that cannot be stored refuses
+the command and ends the run: nothing runs unrecorded. What refuses a command
+before this point still refuses it, and ends the run as under `END_RUN`: hard
+denies, `deny` entries, the effect guards and the level's own deny rules (for
+example `git push`). A line that does not parse or cannot be resolved to the
+program it runs is still refused. The action is `INVALID_ARGUMENT` at run start
+on a box whose tool access is below `build_tools`, where it would widen what a
+run can execute. There is no per-run cap on such commands: each is recorded. A
+command run applies it to its one command. A client that sees an audit class it
+does not know must record it as unknown, not read it as `LEVEL`. An older daemon
+rejects the value as unknown, so a caller checks `SystemInfo.capabilities` for
+`box_run_unlisted_allow` first.
+
+A caller can also name what must never run: `command_policy.deny` (capability
+`box_run_command_deny`). Each entry is written like an allow entry (a command
+prefix, so `curl` or `git push *`), is matched against every command of a line
+and of a nested shell, and wins over the allowlist and the tool-access level.
+A hard deny still comes first. A command a deny entry matches is
+`ORG_DENIED` and ends the run with close reason `ORG_DENY`, or, under
+`REFUSE_CONTINUE`, is refused for that one call. Unlike allow entries, an entry
+for an interpreter (`python3`, `bash -c *`) is accepted, since denying one is
+safe. An entry that does not parse is `INVALID_ARGUMENT`; a list the run's hook
+cannot read refuses every command rather than none.
+
+Every policed run also has three effect guards that no entry turns off, because
+they judge what a command would do and not which program it names. A command is
+`GUARDED` (event field `guard`, close reason `GUARD`) when it redirects output
+outside the working directory and `/tmp` (`REDIRECT_OUTSIDE_WORKDIR`, which
+continues under `REFUSE_CONTINUE`), changes privilege (`PRIVILEGE_CHANGE`:
+`sudo`, `su`, setuid or setgid `chmod`), or names a credential location such as
+an SSH key directory or a cloud credentials file (`CREDENTIAL_PATH`); the Read,
+Grep and Glob tools are held to the same credential rule. At full sudo the
+guards still decide but are advisory, like the rest of the policy. This is a
+behaviour change for existing policed runs: a command that did one of these
+things and was allowed by the level before is now refused. An older daemon
+ignores `deny` as an unknown field and has no guards, so a caller that relies on
+either checks `SystemInfo.capabilities` for `box_run_command_deny` first.
+
 Every command that runs gets a `START` event before it runs and an `END` event
 with its exit code. Every `START` gets exactly one `END`, and each `END` has an
 `outcome` (`AgentCommandOutcome`):

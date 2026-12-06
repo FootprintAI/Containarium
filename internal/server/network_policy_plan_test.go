@@ -376,12 +376,12 @@ func TestPlanIPTenantIgnoresGuestClaimedAddress(t *testing.T) {
 // tenant box that claims an address with no host-known one attributes nothing.
 func TestPlanIPTenant_GuestFallbackOnlyForCoreRoles(t *testing.T) {
 	views := []containerView{
-		{Name: "postgres", Tenant: "org", TenantID: 1, IP: [4]byte{10, 0, 0, 40}, HasIP: true, CoreRole: true, Running: true},
+		{Name: "postgres", ValidateOnly: true, Platform: true, IP: [4]byte{10, 0, 0, 40}, HasIP: true, CoreRole: true, Running: true},
 		{Name: "tenant-box", Tenant: "mallory", TenantID: 9, IP: [4]byte{10, 0, 0, 50}, HasIP: true, Running: true},
 	}
 	plan := planReconcile(views, nil, true)
-	if got := plan.ipTenant[[4]byte{10, 0, 0, 40}]; got != 1 {
-		t.Errorf("core role with no host-known address: ip_tenant = %d, want 1 (isolation tag kept)", got)
+	if got := plan.ipTenant[[4]byte{10, 0, 0, 40}]; got != netbpf.PlatformTenantID {
+		t.Errorf("core role with no host-known address: ip_tenant = %d, want the platform id (isolation tag kept)", got)
 	}
 	if _, ok := plan.ipTenant[[4]byte{10, 0, 0, 50}]; ok {
 		t.Error("tenant box's guest-reported address reached ip_tenant")

@@ -352,6 +352,12 @@ jobs:
           ignore-unfixed: 'true'
           exit-code: '1'
 
+      - name: Show findings (amd64)
+        if: failure()
+        run: |
+          # The scan writes its findings to bin/toolchains-linux-amd64.vulnerabilities.json; the job log shows none of them.
+          test -s bin/toolchains-linux-amd64.vulnerabilities.json && jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? | "\(.VulnerabilityID) \(.Severity) \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion) | \(.PkgPath // $t)"' bin/toolchains-linux-amd64.vulnerabilities.json | sort -u || echo 'no findings file at bin/toolchains-linux-amd64.vulnerabilities.json'
+
       - name: Scan managed tools (arm64)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
@@ -367,6 +373,12 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: 'true'
           exit-code: '1'
+
+      - name: Show findings (arm64)
+        if: failure()
+        run: |
+          # The scan writes its findings to bin/toolchains-linux-arm64.vulnerabilities.json; the job log shows none of them.
+          test -s bin/toolchains-linux-arm64.vulnerabilities.json && jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? | "\(.VulnerabilityID) \(.Severity) \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion) | \(.PkgPath // $t)"' bin/toolchains-linux-arm64.vulnerabilities.json | sort -u || echo 'no findings file at bin/toolchains-linux-arm64.vulnerabilities.json'
 
       - name: Require executable scan coverage and checksum the reports
         run: |

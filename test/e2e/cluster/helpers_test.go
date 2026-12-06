@@ -564,3 +564,28 @@ func TestDropPreroutingCommandTargetsTheInboundRuleOnly(t *testing.T) {
 			"and the suite would go red without proving anything about the tenant-facing path")
 	}
 }
+
+// A VM's console log can be megabytes of boot chatter; the failure dump keeps
+// the end of it, where a boot that stalls stops, and says it cut the rest.
+func TestTailLines(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		n    int
+		want string
+	}{
+		{"shorter than the cap is returned whole", "a\nb\nc", 5, "a\nb\nc"},
+		{"exactly the cap is returned whole", "a\nb\nc", 3, "a\nb\nc"},
+		{"longer keeps the last lines and says how many were cut", "a\nb\nc\nd\ne", 2, "[... 3 earlier lines cut]\nd\ne"},
+		{"a trailing newline is not an extra line", "a\nb\nc\n", 2, "[... 1 earlier lines cut]\nb\nc"},
+		{"empty stays empty", "", 3, ""},
+		{"a cap of zero or less keeps nothing but the count", "a\nb", 0, "[... 2 earlier lines cut]"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := TailLines(c.in, c.n); got != c.want {
+				t.Errorf("TailLines(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+			}
+		})
+	}
+}

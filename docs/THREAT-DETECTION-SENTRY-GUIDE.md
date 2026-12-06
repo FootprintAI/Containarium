@@ -48,7 +48,13 @@ Prerequisites:
   (`CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT` set) — the sentry runs in
   **observation mode**, so `CONTAINARIUM_NETWORK_POLICY_ENFORCE` does
   **not** need to be set. Detection works on a fleet that hasn't turned on
-  enforcement yet.
+  enforcement yet. Release binaries bundle the object, and with
+  `CONTAINARIUM_THREAT_SENTRY=1` and the variable unset the daemon uses the
+  bundled one (as if `CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT=embedded`); an
+  explicit setting always wins. A binary without the bundled object (a source
+  build) still needs the variable: the daemon logs a `WARNING:` naming it at
+  startup, and `containarium doctor` (run with the daemon's environment)
+  reports the same.
 - A working audit store (Postgres) — every finding rides the tamper-evident
   audit hash chain unconditionally, so no audit store means no sentry, not
   a degraded one.
@@ -62,10 +68,11 @@ Prerequisites:
 | Rule | Severity | Fires when |
 |------|----------|------------|
 | Known-bad destination | HIGH | A flow's destination matches the embedded (versioned, mining-pools-first) or operator-added bad-destination list. |
-| Cross-tenant flow | CRITICAL | A flow's source and destination resolve to containers in *different* tenants on the same backend — the continuous form of the one-shot isolation check. Never fires on an IP it can't attribute to a tenant. |
+| Cross-tenant flow | CRITICAL | A flow's source and destination resolve to containers in *different* tenants on the same backend — the continuous form of the one-shot isolation check. Never fires on an IP it can't attribute to a tenant. **Who gets a finding:** one connection that goes through is seen by both boxes' veths, and the flow record does not say who started it, so the sentry pairs the two records of the same connection (same addresses and ports, swapped) in one poll and reads the side whose veth saw the first packet earlier as the **initiator**. The initiating tenant gets this CRITICAL finding (attributed to it, `subject` = the peer tenant). The **targeted** tenant gets a separate, **MEDIUM, record-only** finding with rule `CROSS_TENANT_FLOW_INBOUND` (attributed to it, `subject` = the initiating tenant), whose evidence is oriented as the connection ran (the initiator's address and port as the source) with the volume the initiator sent: it says the box was *reached*, not that it reached out. Two tenants each opening their own connection towards the other are two initiations, one CRITICAL finding each. **Limits:** a connection dropped before it reaches the target (a tenant guard or a network ACL in front of the box) never shows up on the target's veth, so only the initiator has a finding; an ICMP reply the target sends back (for example port unreachable after a probe of a closed UDP port) is recognised as the answer to that flow, from context (a non-ICMP flow the other way between the same hosts, started less than a second earlier, in the same poll), and raises nothing of its own; the cost is that a real ICMP echo between the same two tenants within that second of a flow is folded into that flow's finding; when only one side's record is in the poll (the other veth does no flow accounting, or its record was reaped in a different poll) the lone record counts as an initiator, so a receive-side record on its own still reads as an initiation; a timestamp tie falls back to the side with the higher (ephemeral) source port, and equal ports leave both as initiators. Existing open CRITICAL findings raised for a targeted tenant before this change stay open until resolved. |
 | Mining behavior | HIGH | A container's mean CPU over `window` (default 5 min) is at least `min(min_cores, min_fraction_of_limit × limits.cpu)` (defaults 1.5 cores and 0.75; a box with no CPU limit uses `min_cores` alone) **and** it holds a flow, at least `flow_min_age` (default 3 min) old and seen within the window, to a stratum port (default 3333, 4444, 5555, 7777, 14444, 14433) or to a listed bad destination on any port. Subject is the destination `ip:port`, so a second pool opens a second finding. Evidence: a CPU summary (mean, peak, window, samples) and the flow, with its first/last seen (anchored on the flow poll that reported it, since kernel flow stamps are monotonic) and what matched it (`port:<n>` or `bad-destination:<cidr>`). CPU samples come from the metrics collector's tick when one runs, otherwise from a standalone sampler in the daemon that reads each container's CPU counter every 30 s, so the rule does not need VictoriaMetrics. `containarium security sentry status` shows which source is active on its `cpu-sampler:` line. Thresholds are persisted in the daemon config store under `threatdetect.mining_behavior.thresholds` (protojson of `MiningBehaviorThresholds`; a zero field keeps its default) and are written with `containarium security process-policy set --rule mining-behavior` (see [Process policy](#process-policy-what-a-mining-finding-does)). |
 | Miner signature | HIGH | A process exec in a box matches the miner-signature list (#2638): a known miner's binary name (basename or comm, exact or glob, case-insensitive), a command-line marker (`--donate-level`, `stratum+tcp://`, `-o <host>:<stratum port>`, …), or an operator-added SHA-256 of the executable. Fires on the exec itself, within one detection cycle. Subject is `<kind>:<pattern>` of the entry that hit; evidence is the exec (pid, ppid, uid, comm, path, argv, and the hash when computed). See [Miner signatures and kill-process](#miner-signatures-and-kill-process). Needs exec telemetry. |
 | Abuse tool | MEDIUM | A process exec in a box is a **reverse-tunnel client** (`frpc`, `frps`, `chisel`, `rathole`: a persistent way in for someone outside the box) or a known **DDoS / stress tool** (`slowloris`, `xerxes`, `torshammer`, `THC-SSL-DOS`, or a script such as `hulk.py`, `goldeneye.py`, `mhddos*.py`, `pyddos*.py`, `blankdisk*.py`). Matches a basename: the exec'd file or task comm, or the script an interpreter (`python`, `perl`, `ruby`, `node`, `php`, `bash`, `sh`) was asked to run, meaning its first non-option argument. Reading or editing a file with one of those names (`cat`, `vim`, `git add`) does not match. Subject is `container:<box>:name:<pattern>`; evidence is the exec. **Record-only, always:** unlike the miner-signature rule it is never acted on by the process responder and never kills, because a tunnel client has legitimate uses and a hit is a prompt to look, not a verdict. Baseline only: there is no operator add/remove yet, and a renamed binary or a tool launched from a generic entry point (`python3 start.py`) is not seen, which is what the outbound fan-out rule is for. Needs [exec telemetry](#exec-telemetry-process-guardrail). |
+| Sensitive file open | MEDIUM | A process in a box opened a well-known credential or key file (`~/.ssh/id_rsa`, `id_ed25519`, `id_ecdsa` or `authorized_keys`, `~/.aws/credentials`, `~/.docker/config.json`, `~/.kube/config`, `~/.gnupg/secring.gpg`, `/etc/shadow`) and its task name is **not on the built-in allowlist for that file** (for the SSH keys: `ssh`, `ssh-add`, `scp`, `git`, `rsync` and similar; for a kubeconfig: `kubectl`, `helm` and similar). An allowlist is per file, so `ssh` reading `/etc/shadow` is reported. Subject is `container:<box>:<dir>/<file>:<program>`; evidence is the open (pid, uid, program, file name and parent directory name, access mode), never a path or contents. A repeat of the same open by the same program in the same mode within 5 minutes is not reported again, so a loop on a key is one finding, not thousands. **Record-only.** Needs the file-open telemetry (see "File-open telemetry"); when it is unavailable the rule sees nothing. **Blind spots, by design:** the program is identified by its task name, which a process can set for itself, so a program that renames itself to an allowed name is not reported; a hardlink, a rename or a descriptor opened before the box started evades the by-name match; a script reading a credentials file (a Python program using an AWS SDK reads `~/.aws/credentials`) is reported, because the interpreter's name is not on the list, so expect some benign findings there. The allowlist is built in, with no operator additions yet. |
 | Deny burst | MEDIUM | A tenant accumulates ≥`CONTAINARIUM_THREAT_DENY_BURST_N` (default 20) policy denies within `CONTAINARIUM_THREAT_DENY_BURST_WINDOW_MINUTES` (default 5) minutes. Both tunable per operator, without a daemon rebuild — set the env var and restart. **Counts enforced drops only** by default: a would-deny from a tenant whose policy is only observed (`log_only`) is not counted, so enabling the sentry on an observation-only host does not raise "fence probing" findings for ordinary egress. Set `CONTAINARIUM_THREAT_DENY_BURST_COUNT_LOG_ONLY=1` to count those too. |
 | Outbound fan-out | MEDIUM | One container reaches many distinct **public** addresses within a 5-minute window (counted from each flow's last packet): at least 15 on open-proxy ports (1080, 3128, 3129, 8000, 8080, 8081, 8118, 8888, 9050), the shape of a DDoS or scraping tool rotating through a public proxy list (subject `proxy-fanout`, suffixed `:<box>` when the box is known); or at least 200 on any other port below 32768, excluding web (80, 443), DNS and NTP, the shape of a scanner (subject `wide-fanout`). Private, loopback, link-local, multicast and reserved ranges (CGNAT, benchmarking, TEST-NETs) never count, and neither does a source IP the sentry cannot attribute to a tenant. Evidence is a capped sample of the newest qualifying flows; `matched` states how many distinct addresses qualified. It fires when a container gains or refreshes an address, so a finished burst is reported once, not on every sweep. **Record-only by default** (opt-in response below). It exists because this traffic is neither cross-tenant, CPU-heavy nor headed to a listed destination, so no other rule sees it. Thresholds are the defaults in `OutboundFanoutThresholds`; there is no operator knob yet. **Blind spots, by design:** IPv4 only (the flow hooks do not see IPv6); ICMP; anything on 80, 443, 53 or 123 (an HTTP flood or a proxy list filtered to port 80/443); a scanner that targets only ports at or above 32768 (that range is excluded so a public-facing server's replies to its clients are not read as scanning); and proxy ports not in the list need the 200-address threshold. A flow whose source address is not the one its veth is known to own is dropped before any rule sees it (the BPF program tallies a forged packet before its spoof check), so a tenant cannot provoke a finding against a neighbour by forging its address; a veth with no known address cannot be checked. It complements, and does not replace, the conntrack-based per-container fan-out metric in [EGRESS-FANOUT-DETECTION.md](EGRESS-FANOUT-DETECTION.md), which is an aggregate count and deliberately does not retain destinations; this rule's evidence does keep a capped sample of them. |
 
@@ -204,6 +211,27 @@ events because the ring buffer was full (a counter, not a fault).
 Add `--json` for the raw response. MCP equivalent: `security_sentry_status`
 (no arguments).
 
+### Metrics
+
+A daemon with a metrics pipeline exports the same facts, so an alert does not
+need an admin token or a log search (names as VictoriaMetrics stores them;
+every series carries `backend_id`):
+
+| Series | Meaning |
+|--------|---------|
+| `threat_sentry_state{state}` | `1` for the current state (`ok`, `degraded`, `unavailable`, `disabled`), `0` for the others. |
+| `threat_sentry_watcher_available{watcher}` | `1` while `network_policy`, `exec` or `file_open` is loaded, else `0`. Not emitted while the sentry is `disabled`. |
+| `threat_sentry_watcher_events_lost_total{watcher}` | Events `exec` or `file_open` lost since the daemon started. |
+
+A starting point for an alert:
+`threat_sentry_state{state="unavailable"} == 1 or threat_sentry_watcher_available == 0`.
+
+A fleet tool that has no admin token can read the same state from the
+unauthenticated `GET /health`: its `sentry` object carries `state` (`ok`,
+`degraded`, `unavailable`, `disabled`), `exec_up` and `file_open_up`. It is
+state only: no reason text and no findings, and it never changes the `status`
+field.
+
 ## Exec telemetry (process guardrail)
 
 Since #2637 the daemon also watches **process execs** in tenant boxes from
@@ -280,6 +308,44 @@ grow with a flood; `BenchmarkExecCapture` in `internal/server` measures it
 on Linux and the eBPF lane logs it. On a 4-vCPU runner, the stamp costs
 ~0.4 µs per exec. The stat read it replaced cost ~14 µs, which at 20,000
 execs/s is ~28 % of one core on the consumer alone.
+
+## File-open telemetry (sensitive-file opens)
+
+A third host-side eBPF object, `openwatch` (#3906), reports successful opens
+of a **named set of sensitive files** — credential and key locations such as
+`~/.ssh/id_rsa`, `~/.aws/credentials`, `~/.kube/config` and `/etc/shadow` —
+from inside tenant containers, attributed to the container:
+
+```bash
+containarium security file-events                       # last 5 minutes, all boxes
+containarium security file-events --container box-a --follow
+containarium security file-events --since 1h --json
+```
+
+Each event carries the host pid, uid, opening command, access mode (read /
+write / read-write) and the file's **basename and parent directory name only**
+— never a full path and never contents. Events are not written to the audit
+log; the daemon keeps a bounded in-memory buffer for `--since`. Admin only
+(`security:read`).
+
+What it is and is not: **detection of successful opens by name**, not
+enforcement and not an audit log. A hardlink, a rename, or a descriptor opened
+before the watch started is not seen, and opens that fail before the kernel's
+file-open hook (a missing file, a permission denial) are not reported. There is
+one detection rule reads these events, the sensitive-file-open rule in the table above; the stream itself is for an operator.
+
+Requirements and failure mode: kernel ≥ 5.11 (fentry), kernel BTF, and the
+the `openwatch.bpf.o` object, resolved from the same
+`CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT` value as the other two (`embedded`,
+which release binaries bundle, or the sibling `openwatch.bpf.o` of a netpolicy
+object path). When it cannot be loaded or
+attached, `sentry status` reports `file-open-telemetry: unavailable (<reason>)`
+and `file-events` fails with the same reason; **flow rules and exec telemetry
+keep running** — the objects are independent. `file-open-events-lost: N`
+appears when the kernel had to drop events because the ring was full. The
+object runs on every open on the host and exits at the first cgroup check for
+host processes; the eBPF loading lane measures it (`TestOpenWatch_OverheadMeasurement`,
+about 100 ns per open on a CI runner).
 
 ## Miner signatures and kill-process
 
@@ -574,7 +640,7 @@ Limits to read the output against:
 ## Triaging findings
 
 ```bash
-containarium security findings [--severity --tenant --since --state --limit]
+containarium security findings [--severity --tenant --since --state --limit --page-token]
 ```
 
 `findings` with no subcommand lists (an explicit `findings list` alias
@@ -586,7 +652,30 @@ runs the identical thing). Filters, all optional:
 | `--tenant` | Tenant id — admin-only; a non-admin caller always sees their own tenant regardless of this flag. |
 | `--since` | RFC3339 timestamp; only findings last seen at or after this time. |
 | `--state` | `open`, `resolved` |
-| `--limit` | Max rows (server default 50, cap 200). |
+| `--limit` | Max rows per page (server default 50, cap 200). |
+| `--page-token` | Read the next page: the token the previous page printed. Use the same filters. |
+
+Findings are listed by when they were last seen, newest first, and by id
+(highest first) among findings seen at the same instant. One call returns
+one page. When more findings match, the output ends with the token for the
+next page:
+
+```text
+More findings follow. Next page: the same command with --page-token <token>
+```
+
+Run the command again with `--page-token <token>` until no token is
+printed; only then have you read every matching finding. With `--json`
+the token is the response's `nextPageToken`, absent on the last page. Over
+the API it is `ListFindingsResponse.next_page_token`, passed back as
+`page_token` (`GET /v1/security/findings?page_token=<token>`).
+
+- The token holds only a position in that order, never a tenant or a
+  filter, so the tenant rule above applies on every page. A malformed
+  token is refused with `INVALID_ARGUMENT`.
+- A finding that is seen again while you page moves to the front of the
+  list. A read that is already past its old position does not return it;
+  start again without a token to see it.
 
 Resolve a finding once handled:
 
@@ -594,8 +683,9 @@ Resolve a finding once handled:
 containarium security findings resolve <id>
 ```
 
-MCP equivalents: `list_security_sentry_findings` (same filter arguments)
-and `resolve_security_sentry_finding` (`id`).
+MCP equivalents: `list_security_sentry_findings` (same filter arguments,
+plus `page_token`; the result carries `nextPageToken` while more findings
+follow) and `resolve_security_sentry_finding` (`id`).
 
 > **Naming note:** this is distinct from the pre-existing
 > `containarium security-findings <username>` (hyphenated) command, which

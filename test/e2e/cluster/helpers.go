@@ -374,3 +374,23 @@ func OffHostDialCommand(hostPort string, timeout time.Duration) []string {
 		"https://" + hostPort + "/version",
 	}
 }
+
+// TailLines keeps the last n lines of s. When it cuts, it says how many lines
+// went, so a reader of the failure log knows the output is the end of more.
+func TailLines(s string, n int) string {
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	if n < 0 {
+		n = 0
+	}
+	if len(lines) <= n {
+		return strings.Join(lines, "\n")
+	}
+	cut := fmt.Sprintf("[... %d earlier lines cut]", len(lines)-n)
+	if n == 0 {
+		return cut
+	}
+	return cut + "\n" + strings.Join(lines[len(lines)-n:], "\n")
+}

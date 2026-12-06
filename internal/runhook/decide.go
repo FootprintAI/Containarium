@@ -81,6 +81,26 @@ type Config struct {
 	// `agent-box permission-hook command` decides and runs exactly this text, so
 	// what is decided is what the daemon wrote as root. Empty for engine runs.
 	Command string `json:"command,omitempty"`
+	// UnlistedAction is StartBoxRunRequest.command_policy.unlisted_action: what
+	// happens to a command nothing else decides. A value this build does not
+	// know reads as END_RUN, and so does REFUSE_CONTINUE in a command-mode run
+	// (there is no next call to continue to). ALLOW_RECORDED applies in both.
+	UnlistedAction pb.AgentUnlistedAction `json:"unlisted_action,omitempty"`
+	// MaxContinuedRefusals is how many refused-and-continued calls the run may
+	// have (command_policy.max_continued_refusals); 0 means
+	// MaxContinuedRefusals, the default.
+	MaxContinuedRefusals int `json:"max_continued_refusals,omitempty"`
+	// Deny is the caller's deny list (AgentCommandPolicy.deny): a command whose
+	// leading elements match an entry is refused, whatever the allowlist says.
+	Deny []string `json:"deny,omitempty"`
+	// Home is the run user's home and Workdir the directory the run starts in:
+	// what the effect guards resolve `~`, `$HOME` and relative paths against. An
+	// empty Home reads as the platform run user's home, an empty Workdir as Home.
+	Home    string `json:"home,omitempty"`
+	Workdir string `json:"workdir,omitempty"`
+	// ToolAccess is the run's tool-access level. At full sudo the privilege
+	// guard is not applied: the platform granted sudo on purpose.
+	ToolAccess pb.BoxToolAccess `json:"tool_access,omitempty"`
 }
 
 // Verdict is what the pre hook tells the engine.
@@ -100,6 +120,8 @@ type Decision struct {
 	Class       pb.AgentCommandClass
 	Verdict     Verdict
 	CloseReason pb.AgentCommandCloseReason
+	// Guard names the effect guard that refused the command; set only for class GUARDED.
+	Guard pb.AgentCommandGuard
 	// Reason is a short human-readable reason for a deny.
 	Reason string
 	// Argv is what the audit event records: redacted, assignments dropped.
@@ -127,6 +149,25 @@ func Decide(cfg Config, command string) Decision {
 			CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_HARD_DENY,
 			Reason:      "hard deny: " + r, Argv: argv}
 	}
+	// Effect guards, then the caller's deny entries (#3902): what a command would
+	// DO, and what the owner said never to run, both ahead of the allowlist and
+	// the level. A hard deny still comes first.
+	if h, ok := scanGuards(cfg, c); ok {
+		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_GUARDED, Verdict: VerdictDeny,
+			CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_GUARD, Guard: h.Guard,
+			Reason: h.Reason, Argv: argv}
+	}
+	if len(cfg.Deny) > 0 {
+		dl, derr := ParseDenylist(cfg.Deny)
+		if derr != nil || dl.Match(c) {
+			why := "a caller deny entry matched"
+			if derr != nil {
+				why = "the caller's deny list could not be read" // refused, not ignored: an unreadable list denies nothing otherwise
+			}
+			return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_ORG_DENIED, Verdict: VerdictDeny,
+				CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_ORG_DENY, Reason: why, Argv: argv}
+		}
+	}
 	// What the parser cannot resolve to the program it runs cannot be checked
 	// against the hard denies, so it is refused here by name: brace expansion,
 	// a glob in the executable word, ANSI-C quoting and arithmetic expansion in
@@ -145,9 +186,46 @@ func Decide(cfg Config, command string) Decision {
 	if levelCovers(cfg, command, c) {
 		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_LEVEL, Verdict: VerdictDefer, Argv: argv}
 	}
+	// Nothing else decides it. Under ALLOW_RECORDED (#3903) it runs, with its
+	// START recorded first (RunPre writes it before it answers). The level's own
+	// deny rules still hold: the engine applies them to a line this lets
+	// through, and a command-mode run has no engine to.
+	if cfg.allowRecorded() && !levelDenies(cfg, command, c) {
+		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_UNLISTED_ALLOWED, Verdict: VerdictAllow, Argv: argv}
+	}
 	return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_NOT_ALLOWED, Verdict: VerdictDeny,
 		CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED,
 		Reason:      "not within the run's tool-access level and no allowlist entry matches", Argv: argv}
+}
+
+// allowRecorded reports whether the run chose ALLOW_RECORDED. Any other value,
+// one this build does not know included, is END_RUN.
+func (c Config) allowRecorded() bool {
+	return c.UnlistedAction == pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_ALLOW_RECORDED
+}
+
+// levelDenies reports whether one of the level's deny rules matches the line as
+// written, or any of its commands (segments, with their leading assignments) on
+// its own, or the parsed words of a simple line (so a deny written against
+// spaces holds for what the shell sees once quotes and escapes are resolved).
+func levelDenies(cfg Config, command string, c Command) bool {
+	if len(cfg.LevelDenied) == 0 {
+		return false
+	}
+	denied := func(line string) bool { return !levelAllows([]string{"Bash(*)"}, cfg.LevelDenied, line) }
+	if denied(command) {
+		return true
+	}
+	for i, s := range c.Segments {
+		words := s
+		if i < len(c.SegmentAssigns) {
+			words = append(append([]string(nil), c.SegmentAssigns[i]...), s...)
+		}
+		if denied(strings.Join(words, " ")) {
+			return true
+		}
+	}
+	return false
 }
 
 // levelCovers reports whether the level's rules allow the line. A simple
@@ -172,7 +250,7 @@ func levelCovers(cfg Config, command string, c Command) bool {
 		}
 		return true
 	}
-	if len(c.Segments) == 0 {
+	if len(c.Segments) == 0 || c.RedirectRefused != "" {
 		return false
 	}
 	for i, s := range c.Segments {
