@@ -45,6 +45,8 @@ var boxRunToolAllowlist = []boxRunToolSpec{
 	{"rustc", []string{"--version"}},
 	{"cargo", []string{"--version"}},
 	{"java", []string{"-version"}},
+	{"mvn", []string{"--version"}},
+	{"gradle", []string{"--version"}},
 	{"jq", []string{"--version"}},
 	{"curl", []string{"--version"}},
 }

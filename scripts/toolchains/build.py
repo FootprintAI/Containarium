@@ -156,7 +156,7 @@ def build(lock, arch, release, destination, cache, extra=None, extra_digest=None
             with tempfile.TemporaryDirectory() as temp:
                 extracted = Path(temp)
                 unpack(source, asset["format"], extracted)
-                if name in ("go", "node", "npm", "staticcheck"):
+                if name in ("go", "node", "npm", "staticcheck", "temurin", "maven", "gradle"):
                     roots = list(extracted.iterdir())
                     if len(roots) != 1 or not roots[0].is_dir():
                         raise ValueError(f"unexpected {name} archive layout")
@@ -197,6 +197,14 @@ def build(lock, arch, release, destination, cache, extra=None, extra_digest=None
                            "protoc": "../protoc/bin/protoc", "staticcheck": "../staticcheck/staticcheck"}.items():
         (bin_dir / name).symlink_to(relative)
     (bin_dir / "go").write_text(f'#!/bin/sh\nGOTOOLCHAIN=local exec {MOUNT}/current/go/bin/go "$@"\n')
+    for name in ("java", "javac"):
+        (bin_dir / name).symlink_to(f"../temurin/bin/{name}")
+    # Maven and Gradle run on the managed JDK unless the caller names another.
+    for name, home in (("mvn", "maven"), ("gradle", "gradle")):
+        (destination / home / "bin" / name).chmod(0o755)  # a zip keeps no executable bit
+        (bin_dir / name).write_text(
+            f'#!/bin/sh\nexport JAVA_HOME="${{JAVA_HOME:-{MOUNT}/current/temurin}}"\n'
+            f'exec {MOUNT}/current/{home}/bin/{name} "$@"\n')
     for path in bin_dir.iterdir():
         path.chmod(path.stat().st_mode | 0o555)
     manifest = {"schema_version": 1, "release": release, "arch": arch,

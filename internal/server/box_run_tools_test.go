@@ -431,3 +431,20 @@ func TestBoxRunToolEndProbe_ReportsPytest(t *testing.T) {
 		t.Errorf("pytest line = %v, want its version", f)
 	}
 }
+
+// Maven and Gradle are on the tool report's allowlist (#4035).
+func TestBoxRunToolEndProbe_ReportsJavaBuildTools(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFakeTool(t, bin, "mvn", "Apache Maven 3.10.2", "")
+	writeFakeTool(t, bin, "gradle", "Gradle 9.9.3", "")
+	out := runShell(t, probeEnv(t, root, []string{bin}), boxRunToolEndProbeFn()+"; __probe_end "+shellSingleQuote(filepath.Join(t.TempDir(), "p")))
+	for name, version := range map[string]string{"mvn": "Apache Maven 3.10.2", "gradle": "Gradle 9.9.3"} {
+		if f := fields(out)[name]; len(f) != 5 || f[2] != version {
+			t.Errorf("%s line = %v, want its version", name, f)
+		}
+	}
+}

@@ -17,6 +17,12 @@ const DeviceName = "toolchains"
 
 var Tools = []string{"go", "gofmt", "node", "npm", "npx", "pnpm", "buf", "protoc", "staticcheck"}
 
+// OptionalTools are the Java commands (#4035). They are linked when the active
+// release has them and the box has nothing of that name in the link directory,
+// and are never required: a host still on a release without them keeps serving
+// BUILD_TOOLS for the other languages.
+var OptionalTools = []string{"java", "javac", "mvn", "gradle"}
+
 // Available distinguishes hosts without a toolchain release from installed ones.
 func Available(root string) bool {
 	info, err := os.Stat(filepath.Join(root, "current", "manifest.json"))
@@ -78,6 +84,7 @@ fi
 
 // LinkScript creates only platform-owned links and refuses to replace an
 // owner's existing executable. Check all destinations before changing any.
+// OptionalTools never fail it: a missing one is skipped, an owner's is kept.
 func LinkScript(root, bin string) string {
 	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 	var b strings.Builder
@@ -94,6 +101,10 @@ func LinkScript(root, bin string) string {
 	for _, name := range names {
 		src, dst := filepath.Join(root, "current/bin", name), filepath.Join(bin, name)
 		fmt.Fprintf(&b, "[ \"$(readlink %s)\" = %s ] || ln -sfn %s %s\n", q(dst), q(src), q(src), q(dst))
+	}
+	for _, name := range OptionalTools {
+		src, dst := filepath.Join(root, "current/bin", name), filepath.Join(bin, name)
+		fmt.Fprintf(&b, "if [ -x %s ] && [ ! -e %s ] && [ ! -L %s ]; then ln -s %s %s; fi\n", q(src), q(dst), q(dst), q(src), q(dst))
 	}
 	return b.String()
 }

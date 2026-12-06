@@ -94,3 +94,52 @@ func TestLinkConflictLeavesOwnerToolUntouched(t *testing.T) {
 		t.Fatal("must validate all destinations before exposing tools")
 	}
 }
+
+// The Java tools are optional links (#4035): a host still on a release without
+// them must keep serving BUILD_TOOLS, and a box's own copy is left alone.
+func TestOptionalToolsLinkOnlyWhenPresentAndNeverReplace(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	dir := filepath.Join(root, "current/bin")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tool := range Tools {
+		write(filepath.Join(dir, tool), "#!/bin/sh\n")
+	}
+	link := func() {
+		t.Helper()
+		if out, err := exec.Command("sh", "-c", LinkScript(root, bin)).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+	}
+	// An older release has none of them.
+	link()
+	for _, tool := range OptionalTools {
+		if _, err := os.Lstat(filepath.Join(bin, tool)); !os.IsNotExist(err) {
+			t.Fatalf("%s must not be linked from a release without it: %v", tool, err)
+		}
+	}
+	// The release gains them; the box already has its own mvn.
+	for _, tool := range OptionalTools {
+		write(filepath.Join(dir, tool), "#!/bin/sh\n")
+	}
+	own := filepath.Join(bin, "mvn")
+	write(own, "own")
+	link()
+	link() // idempotent
+	for _, tool := range []string{"java", "javac", "gradle"} {
+		got, err := os.Readlink(filepath.Join(bin, tool))
+		if err != nil || got != filepath.Join(dir, tool) {
+			t.Fatalf("%s link = %q %v", tool, got, err)
+		}
+	}
+	if data, err := os.ReadFile(own); err != nil || string(data) != "own" {
+		t.Fatalf("the box's own mvn must be kept: %q %v", data, err)
+	}
+}
