@@ -302,6 +302,24 @@ does not know must record it as unknown, not read it as `LEVEL`. An older daemon
 rejects the value as unknown, so a caller checks `SystemInfo.capabilities` for
 `box_run_unlisted_allow` first.
 
+`command_policy.pinned_command_sha256` (capability `box_run_pinned_script`) lets a
+caller pin a fixed script it authored. A longer script can be refused as a whole
+before any allowlist or level is read: a shell function or `${v%%.*}` is
+`unresolvable`, `git -c` is a hard deny. The caller sends the lowercase hex
+SHA-256 of the exact `command` bytes. When the hash of the text the run is about
+to execute equals it, that top-level text is not decided; its `START` (class
+`PINNED_SCRIPT`, with `pinned_script_sha256`; the argv is a placeholder, never the
+script) is stored before it runs and an `END` follows. A hash that does not match
+is not an error: the command is decided as without the field, and refused if it
+would be, and a run with no hash is unchanged. Only the outer text is exempt;
+anything the script starts that goes through the hook is decided as before. A
+command run only (`INVALID_ARGUMENT` with an engine run or a hash that is not 64
+lowercase hex characters). The caller supplies the hash, so it vouches for the
+integrity of the text it sent, not for who sent it: whoever may start a
+policy-governed command run may pin its command. The script is inline text in the
+request, not a file path, so there is no file to swap or path to escape. An older
+daemon ignores the field and decides the command as usual.
+
 A caller can also name what must never run: `command_policy.deny` (capability
 `box_run_command_deny`). Each entry is written like an allow entry (a command
 prefix, so `curl` or `git push *`), is matched against every command of a line

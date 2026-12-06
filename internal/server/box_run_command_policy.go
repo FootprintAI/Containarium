@@ -59,6 +59,14 @@ func validateBoxRunCommandPolicy(req *pb.StartBoxRunRequest) error {
 	if _, err := runhook.NewRedactor(pol.GetRedactPatterns()); err != nil {
 		return status.Errorf(codes.InvalidArgument, "command_policy.redact_patterns: %v", err)
 	}
+	if pin := pol.GetPinnedCommandSha256(); pin != "" {
+		if req.GetCommand() == "" {
+			return status.Error(codes.InvalidArgument, "command_policy.pinned_command_sha256 needs a command-mode run (command)")
+		}
+		if !runhook.ValidScriptSHA256(pin) {
+			return status.Error(codes.InvalidArgument, "command_policy.pinned_command_sha256 must be 64 lowercase hex characters (SHA-256)")
+		}
+	}
 	switch pol.GetUnlistedAction() {
 	case pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_UNSPECIFIED,
 		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN,
@@ -120,6 +128,7 @@ func boxRunAuditConfig(name, runID string, level boxRunPolicy, req *pb.StartBoxR
 	}
 	if req.GetCommand() != "" {
 		cfg.Command = req.GetCommand()
+		cfg.PinnedCommandSHA256 = req.GetCommandPolicy().GetPinnedCommandSha256()
 		// A command-mode run has no next call to continue to: REFUSE_CONTINUE is END_RUN there.
 		if cfg.UnlistedAction == pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE {
 			cfg.UnlistedAction = pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN

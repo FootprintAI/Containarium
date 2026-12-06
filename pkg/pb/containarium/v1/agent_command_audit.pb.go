@@ -119,19 +119,25 @@ const (
 	// An effect guard refused it (see AgentCommandGuard); the event's guard
 	// field says which.
 	AgentCommandClass_AGENT_COMMAND_CLASS_GUARDED AgentCommandClass = 7
+	// The run's command matched AgentCommandPolicy.pinned_command_sha256 and was
+	// not decided (#3707); the event's pinned_script_sha256 holds the hash. A
+	// consumer that does not know this class must record it as unknown, never
+	// read it as LEVEL or ALLOWLISTED.
+	AgentCommandClass_AGENT_COMMAND_CLASS_PINNED_SCRIPT AgentCommandClass = 10
 )
 
 // Enum value maps for AgentCommandClass.
 var (
 	AgentCommandClass_name = map[int32]string{
-		0: "AGENT_COMMAND_CLASS_UNSPECIFIED",
-		1: "AGENT_COMMAND_CLASS_LEVEL",
-		2: "AGENT_COMMAND_CLASS_ALLOWLISTED",
-		3: "AGENT_COMMAND_CLASS_HARD_DENIED",
-		4: "AGENT_COMMAND_CLASS_NOT_ALLOWED",
-		8: "AGENT_COMMAND_CLASS_UNLISTED_ALLOWED",
-		6: "AGENT_COMMAND_CLASS_ORG_DENIED",
-		7: "AGENT_COMMAND_CLASS_GUARDED",
+		0:  "AGENT_COMMAND_CLASS_UNSPECIFIED",
+		1:  "AGENT_COMMAND_CLASS_LEVEL",
+		2:  "AGENT_COMMAND_CLASS_ALLOWLISTED",
+		3:  "AGENT_COMMAND_CLASS_HARD_DENIED",
+		4:  "AGENT_COMMAND_CLASS_NOT_ALLOWED",
+		8:  "AGENT_COMMAND_CLASS_UNLISTED_ALLOWED",
+		6:  "AGENT_COMMAND_CLASS_ORG_DENIED",
+		7:  "AGENT_COMMAND_CLASS_GUARDED",
+		10: "AGENT_COMMAND_CLASS_PINNED_SCRIPT",
 	}
 	AgentCommandClass_value = map[string]int32{
 		"AGENT_COMMAND_CLASS_UNSPECIFIED":      0,
@@ -142,6 +148,7 @@ var (
 		"AGENT_COMMAND_CLASS_UNLISTED_ALLOWED": 8,
 		"AGENT_COMMAND_CLASS_ORG_DENIED":       6,
 		"AGENT_COMMAND_CLASS_GUARDED":          7,
+		"AGENT_COMMAND_CLASS_PINNED_SCRIPT":    10,
 	}
 )
 
@@ -556,9 +563,28 @@ type AgentCommandPolicy struct {
 	// 256 entries of at most 512 bytes each. Honoured by a daemon that
 	// advertises the capability box_run_command_deny; a caller must not send
 	// deny entries to a daemon that does not (it would ignore them).
-	Deny          []string `protobuf:"bytes,6,rep,name=deny,proto3" json:"deny,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Deny []string `protobuf:"bytes,6,rep,name=deny,proto3" json:"deny,omitempty"`
+	// Pins the run's command (#3707). Lowercase hex SHA-256 of the exact bytes of
+	// StartBoxRunRequest.command, for a caller-authored fixed script that Decide
+	// would refuse as a whole (a shell function or parameter expansion is
+	// "unresolvable", `git -c` is a hard deny). When the hash of the command the
+	// run is about to execute equals this value, the run's top-level command text
+	// is not decided: no hard deny, guard, deny entry, allowlist or level check
+	// applies to it, and the run goes straight to its START event (class
+	// PINNED_SCRIPT, carrying the hash). Only that outer text is exempt: what the
+	// script starts that goes through the hook (agent tool calls, nested runs)
+	// is decided as before. A hash that does not match is not an error: the
+	// command is decided as without the field, and refused if it would be.
+	// Command-mode runs only (INVALID_ARGUMENT with an engine run, or when not 64
+	// lowercase hex characters). The caller supplies the hash, so it vouches for
+	// integrity of the text it sent, not for who sent it: whoever may start a
+	// command-mode run under a policy may pin its command. Honoured by a daemon
+	// that advertises the capability box_run_pinned_script; a caller must not
+	// send it to a daemon that does not (it would ignore it, and decide the
+	// command as usual).
+	PinnedCommandSha256 string `protobuf:"bytes,8,opt,name=pinned_command_sha256,json=pinnedCommandSha256,proto3" json:"pinned_command_sha256,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *AgentCommandPolicy) Reset() {
@@ -624,6 +650,13 @@ func (x *AgentCommandPolicy) GetDeny() []string {
 		return x.Deny
 	}
 	return nil
+}
+
+func (x *AgentCommandPolicy) GetPinnedCommandSha256() string {
+	if x != nil {
+		return x.PinnedCommandSha256
+	}
+	return ""
 }
 
 // AgentRunApproval names the human approval a re-run carries: a command that
@@ -735,9 +768,12 @@ type AgentCommandEvent struct {
 	// ended for another reason or had none.
 	ContinuedRefusals uint32 `protobuf:"varint,17,opt,name=continued_refusals,json=continuedRefusals,proto3" json:"continued_refusals,omitempty"`
 	// The effect guard that refused the command. Set only when class is GUARDED.
-	Guard         AgentCommandGuard `protobuf:"varint,18,opt,name=guard,proto3,enum=containarium.v1.AgentCommandGuard" json:"guard,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Guard AgentCommandGuard `protobuf:"varint,18,opt,name=guard,proto3,enum=containarium.v1.AgentCommandGuard" json:"guard,omitempty"`
+	// Set only when class is PINNED_SCRIPT: the SHA-256 (lowercase hex) of the
+	// command text that ran undecided.
+	PinnedScriptSha256 string `protobuf:"bytes,19,opt,name=pinned_script_sha256,json=pinnedScriptSha256,proto3" json:"pinned_script_sha256,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *AgentCommandEvent) Reset() {
@@ -889,22 +925,30 @@ func (x *AgentCommandEvent) GetGuard() AgentCommandGuard {
 	return AgentCommandGuard_AGENT_COMMAND_GUARD_UNSPECIFIED
 }
 
+func (x *AgentCommandEvent) GetPinnedScriptSha256() string {
+	if x != nil {
+		return x.PinnedScriptSha256
+	}
+	return ""
+}
+
 var File_containarium_v1_agent_command_audit_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	"\n" +
-	")containarium/v1/agent_command_audit.proto\x12\x0fcontainarium.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf2\x01\n" +
+	")containarium/v1/agent_command_audit.proto\x12\x0fcontainarium.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa6\x02\n" +
 	"\x12AgentCommandPolicy\x12\x14\n" +
 	"\x05allow\x18\x01 \x03(\tR\x05allow\x12'\n" +
 	"\x0fredact_patterns\x18\x02 \x03(\tR\x0eredactPatterns\x12M\n" +
 	"\x0funlisted_action\x18\x03 \x01(\x0e2$.containarium.v1.AgentUnlistedActionR\x0eunlistedAction\x124\n" +
 	"\x16max_continued_refusals\x18\x05 \x01(\x05R\x14maxContinuedRefusals\x12\x12\n" +
-	"\x04deny\x18\x06 \x03(\tR\x04denyJ\x04\b\x04\x10\x05\"T\n" +
+	"\x04deny\x18\x06 \x03(\tR\x04deny\x122\n" +
+	"\x15pinned_command_sha256\x18\b \x01(\tR\x13pinnedCommandSha256J\x04\b\x04\x10\x05\"T\n" +
 	"\x10AgentRunApproval\x12\x1f\n" +
 	"\vapproval_id\x18\x01 \x01(\tR\n" +
 	"approvalId\x12\x1f\n" +
 	"\vapprover_id\x18\x02 \x01(\tR\n" +
-	"approverId\"\x82\x06\n" +
+	"approverId\"\xb4\x06\n" +
 	"\x11AgentCommandEvent\x12:\n" +
 	"\x04kind\x18\x01 \x01(\x0e2&.containarium.v1.AgentCommandEventKindR\x04kind\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x19\n" +
@@ -923,14 +967,15 @@ const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	"\x06target\x18\x0e \x01(\tR\x06target\x12\x18\n" +
 	"\apattern\x18\x0f \x01(\tR\apattern\x12-\n" +
 	"\x12continued_refusals\x18\x11 \x01(\rR\x11continuedRefusals\x128\n" +
-	"\x05guard\x18\x12 \x01(\x0e2\".containarium.v1.AgentCommandGuardR\x05guardB\f\n" +
+	"\x05guard\x18\x12 \x01(\x0e2\".containarium.v1.AgentCommandGuardR\x05guard\x120\n" +
+	"\x14pinned_script_sha256\x18\x13 \x01(\tR\x12pinnedScriptSha256B\f\n" +
 	"\n" +
 	"_exit_codeJ\x04\b\x10\x10\x11*\xba\x01\n" +
 	"\x13AgentUnlistedAction\x12%\n" +
 	"!AGENT_UNLISTED_ACTION_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dAGENT_UNLISTED_ACTION_END_RUN\x10\x01\x12)\n" +
 	"%AGENT_UNLISTED_ACTION_REFUSE_CONTINUE\x10\x02\x12(\n" +
-	"$AGENT_UNLISTED_ACTION_ALLOW_RECORDED\x10\x04\"\x04\b\x03\x10\x03*\xbb\x02\n" +
+	"$AGENT_UNLISTED_ACTION_ALLOW_RECORDED\x10\x04\"\x04\b\x03\x10\x03*\xe2\x02\n" +
 	"\x11AgentCommandClass\x12#\n" +
 	"\x1fAGENT_COMMAND_CLASS_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19AGENT_COMMAND_CLASS_LEVEL\x10\x01\x12#\n" +
@@ -939,7 +984,9 @@ const file_containarium_v1_agent_command_audit_proto_rawDesc = "" +
 	"\x1fAGENT_COMMAND_CLASS_NOT_ALLOWED\x10\x04\x12(\n" +
 	"$AGENT_COMMAND_CLASS_UNLISTED_ALLOWED\x10\b\x12\"\n" +
 	"\x1eAGENT_COMMAND_CLASS_ORG_DENIED\x10\x06\x12\x1f\n" +
-	"\x1bAGENT_COMMAND_CLASS_GUARDED\x10\a\"\x04\b\x05\x10\x05*\xbd\x01\n" +
+	"\x1bAGENT_COMMAND_CLASS_GUARDED\x10\a\x12%\n" +
+	"!AGENT_COMMAND_CLASS_PINNED_SCRIPT\x10\n" +
+	"\"\x04\b\x05\x10\x05*\xbd\x01\n" +
 	"\x11AgentCommandGuard\x12#\n" +
 	"\x1fAGENT_COMMAND_GUARD_UNSPECIFIED\x10\x00\x120\n" +
 	",AGENT_COMMAND_GUARD_REDIRECT_OUTSIDE_WORKDIR\x10\x01\x12(\n" +
