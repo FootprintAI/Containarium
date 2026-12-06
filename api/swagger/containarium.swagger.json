@@ -8458,6 +8458,128 @@
         ]
       }
     },
+    "/v1/security/file-policy": {
+      "get": {
+        "summary": "Get the file policy",
+        "description": "Returns the stored file policy (backend default, or a container's override when ?container= is given) and the effective policy after override -\u003e default -\u003e built-in LOG_ONLY resolution.",
+        "operationId": "ThreatDetectionService_GetFilePolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetFilePolicyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "container",
+            "description": "Empty reads the backend default; a container name reads that\ncontainer's override (policy is unset when none is stored).",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      },
+      "put": {
+        "summary": "Set the file policy",
+        "description": "Sets which paths a box may not open or execute (LOG_ONLY or ENFORCE, with per-path allowed executables). Refusal happens only in ENFORCE and only when the daemon's enforce switch is set. With container set it writes a per-container override; clear_override removes one.",
+        "operationId": "ThreatDetectionService_SetFilePolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/SetFilePolicyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SetFilePolicyRequest"
+            }
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/v1/security/file-policy/events": {
+      "get": {
+        "summary": "Stream file-policy events",
+        "description": "Streams operations that matched a box's file policy, as newline-delimited JSON (each chunk wraps one event under `result.event`). `since` replays the daemon's bounded in-memory buffer; `follow` keeps the stream open. Events are not written to the audit log.",
+        "operationId": "ThreatDetectionService_StreamFilePolicyEvents",
+        "responses": {
+          "200": {
+            "description": "A successful response.(streaming responses)",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "result": {
+                  "$ref": "#/definitions/StreamFilePolicyEventsResponse"
+                },
+                "error": {
+                  "$ref": "#/definitions/rpc.Status"
+                }
+              },
+              "title": "Stream result of StreamFilePolicyEventsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "container",
+            "description": "Restrict to one container; empty streams every container.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "since",
+            "description": "Replay events since this time from the daemon's short in-memory buffer.",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "follow",
+            "description": "Keep the stream open after the replay.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      }
+    },
     "/v1/security/findings": {
       "get": {
         "summary": "List security findings",
@@ -16121,6 +16243,108 @@
       },
       "description": "FileOpenEvidence is one successful open of a sensitive file name observed\nby the host-side openwatch telemetry (#3906): a basename and its parent\ndirectory NAME, never a full path or any contents."
     },
+    "FilePolicy": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/definitions/FilePolicyMode"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/FilePolicyEntry"
+          }
+        }
+      },
+      "description": "FilePolicy is a box's file policy (#4002). Stored per backend (the\ndefault) and optionally per container (an override written by\nSetFilePolicy with `container` set), like ProcessPolicy: effective policy\nis override -\u003e backend default -\u003e built-in {LOG_ONLY, no entries}."
+    },
+    "FilePolicyDecision": {
+      "type": "string",
+      "enum": [
+        "FILE_POLICY_DECISION_UNSPECIFIED",
+        "FILE_POLICY_DECISION_LOGGED",
+        "FILE_POLICY_DECISION_DENIED"
+      ],
+      "default": "FILE_POLICY_DECISION_UNSPECIFIED",
+      "description": "FilePolicyDecision is what the kernel did for one matched operation.\n\n - FILE_POLICY_DECISION_LOGGED: Recorded, allowed (LOG_ONLY, or ENFORCE without the daemon switch).\n - FILE_POLICY_DECISION_DENIED: Refused with EPERM."
+    },
+    "FilePolicyEntry": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute path as seen inside the box."
+        },
+        "op": {
+          "$ref": "#/definitions/FilePolicyOp"
+        },
+        "allowedExes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Executables allowed to touch the path despite the listing, absolute paths\ninside the box (keyed in the kernel by the executable's inode, never by\ncomm, which a tenant can set). Empty means nobody is allowed."
+        }
+      },
+      "description": "FilePolicyEntry lists one path. The kernel key is the file's\n(cgroup, device, inode), so a hardlink or rename of a listed file is still\nmatched; the path is how the operator names it."
+    },
+    "FilePolicyEvent": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "type": "string"
+        },
+        "tenantId": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the daemon decoded the event (host wall clock)."
+        },
+        "op": {
+          "$ref": "#/definitions/FilePolicyOp"
+        },
+        "decision": {
+          "$ref": "#/definitions/FilePolicyDecision"
+        },
+        "policyPath": {
+          "type": "string",
+          "description": "The policy entry's own path (what the operator listed), never a path the\ntenant supplied."
+        },
+        "pid": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Process id in the HOST pid namespace."
+        },
+        "comm": {
+          "type": "string",
+          "description": "Task comm of the caller (16 bytes max). Informational only."
+        }
+      },
+      "description": "FilePolicyEvent is one matched operation. The kernel emits at most one\nper (cgroup, inode, hook) per 100 ms; the verdict itself is never rate\nlimited."
+    },
+    "FilePolicyMode": {
+      "type": "string",
+      "enum": [
+        "FILE_POLICY_MODE_UNSPECIFIED",
+        "FILE_POLICY_MODE_LOG_ONLY",
+        "FILE_POLICY_MODE_ENFORCE"
+      ],
+      "default": "FILE_POLICY_MODE_UNSPECIFIED",
+      "description": "FilePolicyMode is whether a box's file policy is only observed or enforced\n(#4002). It mirrors NetworkPolicyMode. The kernel refuses an open or exec\nonly when the box policy is ENFORCE AND the daemon-wide enforce switch\n(CONTAINARIUM_FILE_POLICY_ENFORCE=1) is set: two opt-ins, like the network\nlayer.\n\n - FILE_POLICY_MODE_UNSPECIFIED: Treated as LOG_ONLY: an unset field never enforces.\n - FILE_POLICY_MODE_LOG_ONLY: Decisions are recorded as findings; nothing is refused.\n - FILE_POLICY_MODE_ENFORCE: A listed path is refused to every program that is not allowed for it."
+    },
+    "FilePolicyOp": {
+      "type": "string",
+      "enum": [
+        "FILE_POLICY_OP_UNSPECIFIED",
+        "FILE_POLICY_OP_OPEN",
+        "FILE_POLICY_OP_EXEC"
+      ],
+      "default": "FILE_POLICY_OP_UNSPECIFIED",
+      "description": "FilePolicyOp is the operation a policy entry governs.\n\n - FILE_POLICY_OP_OPEN: Opening the file (security_file_open).\n - FILE_POLICY_OP_EXEC: Executing the file (security_bprm_check)."
+    },
     "Finding": {
       "type": "object",
       "properties": {
@@ -16843,6 +17067,23 @@
         "envelope": {
           "type": "string",
           "format": "int64"
+        }
+      }
+    },
+    "GetFilePolicyResponse": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "$ref": "#/definitions/FilePolicy",
+          "description": "The policy stored at the requested level, unset if none is stored."
+        },
+        "isOverride": {
+          "type": "boolean",
+          "description": "True when `container` was given and an override is stored for it."
+        },
+        "effective": {
+          "$ref": "#/definitions/FilePolicy",
+          "description": "The fully-resolved policy the responder would apply at that level."
         }
       }
     },
@@ -23044,6 +23285,30 @@
       },
       "description": "SetContainerToolAccessResponse reports the level now recorded."
     },
+    "SetFilePolicyRequest": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "type": "string",
+          "description": "Empty sets the backend default; a container name sets that container's\noverride."
+        },
+        "policy": {
+          "$ref": "#/definitions/FilePolicy"
+        },
+        "clearOverride": {
+          "type": "boolean",
+          "description": "With `container` set, removes the override instead of writing one."
+        }
+      }
+    },
+    "SetFilePolicyResponse": {
+      "type": "object",
+      "properties": {
+        "effective": {
+          "$ref": "#/definitions/FilePolicy"
+        }
+      }
+    },
     "SetGuardrailBaselineModeRequest": {
       "type": "object",
       "properties": {
@@ -24017,6 +24282,14 @@
         }
       },
       "description": "StreamFileOpenEventsResponse wraps one FileOpenEvent per stream message."
+    },
+    "StreamFilePolicyEventsResponse": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "$ref": "#/definitions/FilePolicyEvent"
+        }
+      }
     },
     "SubmitTrackerChangeBody": {
       "type": "object",
