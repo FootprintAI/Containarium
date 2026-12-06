@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,7 +48,12 @@ type fakeBox struct {
 	// than the daemon). hookExit is its exit status for an accepted run.
 	hookRejects []string
 	hookExit    int
-	smokeRuns   []smokeRun
+	// hookAllows: the hook binary answers the smoke event with an empty
+	// answer (allow) even with no engine, as a build from before the
+	// built-in rules were removed does. Otherwise, run with no --engine,
+	// it denies, as the current build does.
+	hookAllows bool
+	smokeRuns  []smokeRun
 	// legacyRunning: the retired built-in engine's unit is running (a box
 	// installed before #3952). removeLegacyFails makes its removal fail.
 	legacyRunning     bool
@@ -239,6 +245,9 @@ func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 					return "containarium guardrail hook: unknown flag: " + bad + "\n", "", 2, nil
 				}
 			}
+		}
+		if f.hookExit == 0 && !f.hookAllows && !slices.Contains(run.args, "--engine") {
+			return `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Guardrail: guardrails are not configured"}}` + "\n", "", 0, nil
 		}
 		return "", "", f.hookExit, nil
 	}
