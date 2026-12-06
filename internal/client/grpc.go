@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/mtls"
 	"github.com/footprintai/containarium/internal/toolaccess"
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -2314,5 +2315,15 @@ func applyProtoLifecycle(info *incus.ContainerInfo, c *pb.Container) {
 	info.PodmanEnabled = c.PodmanEnabled
 	if v, ok := toolaccess.ConfigValue(c.ToolAccess); ok {
 		info.ToolAccess = v
+	}
+	// TTL and the last stop (#3977), so `containarium get` can state them.
+	if c.TtlExpiresAt != nil {
+		info.TTLExpiresAt = c.TtlExpiresAt.AsTime()
+	}
+	if c.StoppedAt != nil {
+		info.StoppedAt = c.StoppedAt.AsTime()
+	}
+	if v, ok := boxlifecycle.ConfigValue(c.LastStopReason); ok {
+		info.StopReason = v
 	}
 }

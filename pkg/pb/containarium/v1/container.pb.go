@@ -452,6 +452,72 @@ func (EncryptionState) EnumDescriptor() ([]byte, []int) {
 	return file_containarium_v1_container_proto_rawDescGZIP(), []int{6}
 }
 
+// StopReason says why a box last stopped (#3977). The daemon names a reason
+// only by what it observes: a StopContainer call cannot say who sent it, so
+// a user's stop and a hosted control plane's policy stop are both
+// API_REQUEST. A TTL here deletes a box, it never stops one, so there is no
+// TTL value.
+type StopReason int32
+
+const (
+	// Not stopped, so there is no stop to explain.
+	StopReason_STOP_REASON_UNSPECIFIED StopReason = 0
+	// Stopped, but the daemon recorded no reason: the box stopped outside the
+	// daemon's stop paths, or before reasons were recorded.
+	StopReason_STOP_REASON_UNKNOWN StopReason = 1
+	// A StopContainer call without hold (a user, a script, or a control plane).
+	StopReason_STOP_REASON_API_REQUEST StopReason = 2
+	// The daemon's auto-sleep ticker stopped the idle box.
+	StopReason_STOP_REASON_AUTO_SLEEP StopReason = 3
+	// A StopContainer call with hold = true: an operator hold keeps it stopped.
+	StopReason_STOP_REASON_HOLD StopReason = 4
+)
+
+// Enum value maps for StopReason.
+var (
+	StopReason_name = map[int32]string{
+		0: "STOP_REASON_UNSPECIFIED",
+		1: "STOP_REASON_UNKNOWN",
+		2: "STOP_REASON_API_REQUEST",
+		3: "STOP_REASON_AUTO_SLEEP",
+		4: "STOP_REASON_HOLD",
+	}
+	StopReason_value = map[string]int32{
+		"STOP_REASON_UNSPECIFIED": 0,
+		"STOP_REASON_UNKNOWN":     1,
+		"STOP_REASON_API_REQUEST": 2,
+		"STOP_REASON_AUTO_SLEEP":  3,
+		"STOP_REASON_HOLD":        4,
+	}
+)
+
+func (x StopReason) Enum() *StopReason {
+	p := new(StopReason)
+	*p = x
+	return p
+}
+
+func (x StopReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (StopReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_container_proto_enumTypes[7].Descriptor()
+}
+
+func (StopReason) Type() protoreflect.EnumType {
+	return &file_containarium_v1_container_proto_enumTypes[7]
+}
+
+func (x StopReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use StopReason.Descriptor instead.
+func (StopReason) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_container_proto_rawDescGZIP(), []int{7}
+}
+
 // NetworkTenantSource identifies the authoritative Provider resolution input.
 type NetworkTenantSource int32
 
@@ -489,11 +555,11 @@ func (x NetworkTenantSource) String() string {
 }
 
 func (NetworkTenantSource) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_container_proto_enumTypes[7].Descriptor()
+	return file_containarium_v1_container_proto_enumTypes[8].Descriptor()
 }
 
 func (NetworkTenantSource) Type() protoreflect.EnumType {
-	return &file_containarium_v1_container_proto_enumTypes[7]
+	return &file_containarium_v1_container_proto_enumTypes[8]
 }
 
 func (x NetworkTenantSource) Number() protoreflect.EnumNumber {
@@ -502,7 +568,7 @@ func (x NetworkTenantSource) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use NetworkTenantSource.Descriptor instead.
 func (NetworkTenantSource) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_container_proto_rawDescGZIP(), []int{7}
+	return file_containarium_v1_container_proto_rawDescGZIP(), []int{8}
 }
 
 // CodingAgent names a coding agent installed on a box.
@@ -538,11 +604,11 @@ func (x CodingAgent) String() string {
 }
 
 func (CodingAgent) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_container_proto_enumTypes[8].Descriptor()
+	return file_containarium_v1_container_proto_enumTypes[9].Descriptor()
 }
 
 func (CodingAgent) Type() protoreflect.EnumType {
-	return &file_containarium_v1_container_proto_enumTypes[8]
+	return &file_containarium_v1_container_proto_enumTypes[9]
 }
 
 func (x CodingAgent) Number() protoreflect.EnumNumber {
@@ -551,7 +617,7 @@ func (x CodingAgent) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CodingAgent.Descriptor instead.
 func (CodingAgent) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_container_proto_rawDescGZIP(), []int{8}
+	return file_containarium_v1_container_proto_rawDescGZIP(), []int{9}
 }
 
 // CloudMetricsProvider identifies which host cloud's native monitoring
@@ -598,11 +664,11 @@ func (x CloudMetricsProvider) String() string {
 }
 
 func (CloudMetricsProvider) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_container_proto_enumTypes[9].Descriptor()
+	return file_containarium_v1_container_proto_enumTypes[10].Descriptor()
 }
 
 func (CloudMetricsProvider) Type() protoreflect.EnumType {
-	return &file_containarium_v1_container_proto_enumTypes[9]
+	return &file_containarium_v1_container_proto_enumTypes[10]
 }
 
 func (x CloudMetricsProvider) Number() protoreflect.EnumNumber {
@@ -611,7 +677,7 @@ func (x CloudMetricsProvider) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CloudMetricsProvider.Descriptor instead.
 func (CloudMetricsProvider) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_container_proto_rawDescGZIP(), []int{9}
+	return file_containarium_v1_container_proto_rawDescGZIP(), []int{10}
 }
 
 // CloudMetricsGroup names an independently enableable set of exported
@@ -670,11 +736,11 @@ func (x CloudMetricsGroup) String() string {
 }
 
 func (CloudMetricsGroup) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_container_proto_enumTypes[10].Descriptor()
+	return file_containarium_v1_container_proto_enumTypes[11].Descriptor()
 }
 
 func (CloudMetricsGroup) Type() protoreflect.EnumType {
-	return &file_containarium_v1_container_proto_enumTypes[10]
+	return &file_containarium_v1_container_proto_enumTypes[11]
 }
 
 func (x CloudMetricsGroup) Number() protoreflect.EnumNumber {
@@ -683,7 +749,7 @@ func (x CloudMetricsGroup) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CloudMetricsGroup.Descriptor instead.
 func (CloudMetricsGroup) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_container_proto_rawDescGZIP(), []int{10}
+	return file_containarium_v1_container_proto_rawDescGZIP(), []int{11}
 }
 
 // ResourceLimits defines resource constraints for a container
@@ -1019,9 +1085,20 @@ type Container struct {
 	// StartContainer that does not set respect_hold. Read-only; backed by the
 	// user.containarium.hold Incus
 	// config key, so it survives a daemon restart.
-	Held          bool `protobuf:"varint,33,opt,name=held,proto3" json:"held,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Held bool `protobuf:"varint,33,opt,name=held,proto3" json:"held,omitempty"`
+	// Why the box last became STOPPED (#3977), as the daemon observed it. Its
+	// time is stopped_at. Backed by the user.containarium.stop_reason Incus
+	// config key, written next to stopped_at and cleared on start.
+	// UNSPECIFIED while the box is not stopped; UNKNOWN for a stopped box the
+	// daemon did not stamp (a guest shutdown, `incus stop`, a host restart, or a
+	// box stopped before this field existed).
+	LastStopReason StopReason `protobuf:"varint,34,opt,name=last_stop_reason,json=lastStopReason,proto3,enum=containarium.v1.StopReason" json:"last_stop_reason,omitempty"`
+	// Seconds until the TTL sweeper deletes the box (ttl_expires_at - now),
+	// derived when the message is built. 0 when no TTL is set or it has
+	// already elapsed; ttl_expires_at tells the two apart.
+	TtlRemainingSeconds int64 `protobuf:"varint,35,opt,name=ttl_remaining_seconds,json=ttlRemainingSeconds,proto3" json:"ttl_remaining_seconds,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Container) Reset() {
@@ -1283,6 +1360,20 @@ func (x *Container) GetHeld() bool {
 		return x.Held
 	}
 	return false
+}
+
+func (x *Container) GetLastStopReason() StopReason {
+	if x != nil {
+		return x.LastStopReason
+	}
+	return StopReason_STOP_REASON_UNSPECIFIED
+}
+
+func (x *Container) GetTtlRemainingSeconds() int64 {
+	if x != nil {
+		return x.TtlRemainingSeconds
+	}
+	return 0
 }
 
 // ContainerMetrics contains runtime metrics for a container
@@ -7075,7 +7166,7 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\vmac_address\x18\x02 \x01(\tR\n" +
 	"macAddress\x12\x1c\n" +
 	"\tinterface\x18\x03 \x01(\tR\tinterface\x12\x16\n" +
-	"\x06bridge\x18\x04 \x01(\tR\x06bridge\"\xa5\f\n" +
+	"\x06bridge\x18\x04 \x01(\tR\x06bridge\"\xa0\r\n" +
 	"\tContainer\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x125\n" +
@@ -7119,7 +7210,9 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"toolAccess\x12%\n" +
 	"\x0enetwork_tenant\x18\x1f \x01(\tR\rnetworkTenant\x12X\n" +
 	"\x15network_tenant_source\x18  \x01(\x0e2$.containarium.v1.NetworkTenantSourceR\x13networkTenantSource\x12\x12\n" +
-	"\x04held\x18! \x01(\bR\x04held\x1a9\n" +
+	"\x04held\x18! \x01(\bR\x04held\x12E\n" +
+	"\x10last_stop_reason\x18\" \x01(\x0e2\x1b.containarium.v1.StopReasonR\x0elastStopReason\x122\n" +
+	"\x15ttl_remaining_seconds\x18# \x01(\x03R\x13ttlRemainingSeconds\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcd\x03\n" +
@@ -7548,7 +7641,14 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\x1cENCRYPTION_STATE_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15ENCRYPTION_STATE_NONE\x10\x01\x12\x1d\n" +
 	"\x19ENCRYPTION_STATE_UNLOCKED\x10\x02\x12$\n" +
-	" ENCRYPTION_STATE_KEY_UNAVAILABLE\x10\x03*\xa6\x01\n" +
+	" ENCRYPTION_STATE_KEY_UNAVAILABLE\x10\x03*\x91\x01\n" +
+	"\n" +
+	"StopReason\x12\x1b\n" +
+	"\x17STOP_REASON_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13STOP_REASON_UNKNOWN\x10\x01\x12\x1b\n" +
+	"\x17STOP_REASON_API_REQUEST\x10\x02\x12\x1a\n" +
+	"\x16STOP_REASON_AUTO_SLEEP\x10\x03\x12\x14\n" +
+	"\x10STOP_REASON_HOLD\x10\x04*\xa6\x01\n" +
 	"\x13NetworkTenantSource\x12%\n" +
 	"!NETWORK_TENANT_SOURCE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cNETWORK_TENANT_SOURCE_NATIVE\x10\x01\x12&\n" +
@@ -7581,7 +7681,7 @@ func file_containarium_v1_container_proto_rawDescGZIP() []byte {
 	return file_containarium_v1_container_proto_rawDescData
 }
 
-var file_containarium_v1_container_proto_enumTypes = make([]protoimpl.EnumInfo, 11)
+var file_containarium_v1_container_proto_enumTypes = make([]protoimpl.EnumInfo, 12)
 var file_containarium_v1_container_proto_msgTypes = make([]protoimpl.MessageInfo, 93)
 var file_containarium_v1_container_proto_goTypes = []any{
 	(OSType)(0),                               // 0: containarium.v1.OSType
@@ -7591,166 +7691,168 @@ var file_containarium_v1_container_proto_goTypes = []any{
 	(DeletePolicy)(0),                         // 4: containarium.v1.DeletePolicy
 	(BoxToolAccess)(0),                        // 5: containarium.v1.BoxToolAccess
 	(EncryptionState)(0),                      // 6: containarium.v1.EncryptionState
-	(NetworkTenantSource)(0),                  // 7: containarium.v1.NetworkTenantSource
-	(CodingAgent)(0),                          // 8: containarium.v1.CodingAgent
-	(CloudMetricsProvider)(0),                 // 9: containarium.v1.CloudMetricsProvider
-	(CloudMetricsGroup)(0),                    // 10: containarium.v1.CloudMetricsGroup
-	(*ResourceLimits)(nil),                    // 11: containarium.v1.ResourceLimits
-	(*NetworkInfo)(nil),                       // 12: containarium.v1.NetworkInfo
-	(*Container)(nil),                         // 13: containarium.v1.Container
-	(*ContainerMetrics)(nil),                  // 14: containarium.v1.ContainerMetrics
-	(*CreateContainerRequest)(nil),            // 15: containarium.v1.CreateContainerRequest
-	(*CreateContainerResponse)(nil),           // 16: containarium.v1.CreateContainerResponse
-	(*ListContainersRequest)(nil),             // 17: containarium.v1.ListContainersRequest
-	(*ListContainersResponse)(nil),            // 18: containarium.v1.ListContainersResponse
-	(*GetContainerRequest)(nil),               // 19: containarium.v1.GetContainerRequest
-	(*GetContainerResponse)(nil),              // 20: containarium.v1.GetContainerResponse
-	(*DebugContainerRequest)(nil),             // 21: containarium.v1.DebugContainerRequest
-	(*DebugContainerResponse)(nil),            // 22: containarium.v1.DebugContainerResponse
-	(*GetConsoleLogRequest)(nil),              // 23: containarium.v1.GetConsoleLogRequest
-	(*GetConsoleLogResponse)(nil),             // 24: containarium.v1.GetConsoleLogResponse
-	(*DeleteContainerRequest)(nil),            // 25: containarium.v1.DeleteContainerRequest
-	(*DeleteContainerResponse)(nil),           // 26: containarium.v1.DeleteContainerResponse
-	(*StartContainerRequest)(nil),             // 27: containarium.v1.StartContainerRequest
-	(*StartContainerResponse)(nil),            // 28: containarium.v1.StartContainerResponse
-	(*StopContainerRequest)(nil),              // 29: containarium.v1.StopContainerRequest
-	(*StopContainerResponse)(nil),             // 30: containarium.v1.StopContainerResponse
-	(*ToggleMonitoringRequest)(nil),           // 31: containarium.v1.ToggleMonitoringRequest
-	(*ToggleMonitoringResponse)(nil),          // 32: containarium.v1.ToggleMonitoringResponse
-	(*ToggleAutoSleepRequest)(nil),            // 33: containarium.v1.ToggleAutoSleepRequest
-	(*ToggleAutoSleepResponse)(nil),           // 34: containarium.v1.ToggleAutoSleepResponse
-	(*SetContainerTTLRequest)(nil),            // 35: containarium.v1.SetContainerTTLRequest
-	(*SetContainerTTLResponse)(nil),           // 36: containarium.v1.SetContainerTTLResponse
-	(*SetContainerDeletePolicyRequest)(nil),   // 37: containarium.v1.SetContainerDeletePolicyRequest
-	(*SetContainerDeletePolicyResponse)(nil),  // 38: containarium.v1.SetContainerDeletePolicyResponse
-	(*SetContainerToolAccessRequest)(nil),     // 39: containarium.v1.SetContainerToolAccessRequest
-	(*SetContainerToolAccessResponse)(nil),    // 40: containarium.v1.SetContainerToolAccessResponse
-	(*SetContainerAttributionRequest)(nil),    // 41: containarium.v1.SetContainerAttributionRequest
-	(*SetContainerAttributionResponse)(nil),   // 42: containarium.v1.SetContainerAttributionResponse
-	(*SetCodingAgentRequest)(nil),             // 43: containarium.v1.SetCodingAgentRequest
-	(*SetCodingAgentResponse)(nil),            // 44: containarium.v1.SetCodingAgentResponse
-	(*AddSSHKeyRequest)(nil),                  // 45: containarium.v1.AddSSHKeyRequest
-	(*AddSSHKeyResponse)(nil),                 // 46: containarium.v1.AddSSHKeyResponse
-	(*SetSSHKeysRequest)(nil),                 // 47: containarium.v1.SetSSHKeysRequest
-	(*SetSSHKeysResponse)(nil),                // 48: containarium.v1.SetSSHKeysResponse
-	(*RemoveSSHKeyRequest)(nil),               // 49: containarium.v1.RemoveSSHKeyRequest
-	(*RemoveSSHKeyResponse)(nil),              // 50: containarium.v1.RemoveSSHKeyResponse
-	(*GetMetricsRequest)(nil),                 // 51: containarium.v1.GetMetricsRequest
-	(*GetMetricsResponse)(nil),                // 52: containarium.v1.GetMetricsResponse
-	(*UnreachableBackend)(nil),                // 53: containarium.v1.UnreachableBackend
-	(*ResizeContainerRequest)(nil),            // 54: containarium.v1.ResizeContainerRequest
-	(*ResizeContainerResponse)(nil),           // 55: containarium.v1.ResizeContainerResponse
-	(*Collaborator)(nil),                      // 56: containarium.v1.Collaborator
-	(*AddCollaboratorRequest)(nil),            // 57: containarium.v1.AddCollaboratorRequest
-	(*AddCollaboratorResponse)(nil),           // 58: containarium.v1.AddCollaboratorResponse
-	(*RemoveCollaboratorRequest)(nil),         // 59: containarium.v1.RemoveCollaboratorRequest
-	(*RemoveCollaboratorResponse)(nil),        // 60: containarium.v1.RemoveCollaboratorResponse
-	(*TerminateUserSessionsRequest)(nil),      // 61: containarium.v1.TerminateUserSessionsRequest
-	(*TerminateUserSessionsResponse)(nil),     // 62: containarium.v1.TerminateUserSessionsResponse
-	(*ListCollaboratorsRequest)(nil),          // 63: containarium.v1.ListCollaboratorsRequest
-	(*ListCollaboratorsResponse)(nil),         // 64: containarium.v1.ListCollaboratorsResponse
-	(*CleanupDiskRequest)(nil),                // 65: containarium.v1.CleanupDiskRequest
-	(*CleanupDiskResponse)(nil),               // 66: containarium.v1.CleanupDiskResponse
-	(*InstallStackRequest)(nil),               // 67: containarium.v1.InstallStackRequest
-	(*InstallStackResponse)(nil),              // 68: containarium.v1.InstallStackResponse
-	(*StackParameter)(nil),                    // 69: containarium.v1.StackParameter
-	(*StackInfo)(nil),                         // 70: containarium.v1.StackInfo
-	(*ListStacksRequest)(nil),                 // 71: containarium.v1.ListStacksRequest
-	(*ListStacksResponse)(nil),                // 72: containarium.v1.ListStacksResponse
-	(*GetMonitoringInfoRequest)(nil),          // 73: containarium.v1.GetMonitoringInfoRequest
-	(*GetMonitoringInfoResponse)(nil),         // 74: containarium.v1.GetMonitoringInfoResponse
-	(*SetMetricsExportRequest)(nil),           // 75: containarium.v1.SetMetricsExportRequest
-	(*SetMetricsExportResponse)(nil),          // 76: containarium.v1.SetMetricsExportResponse
-	(*GetMetricsExportRequest)(nil),           // 77: containarium.v1.GetMetricsExportRequest
-	(*GetMetricsExportResponse)(nil),          // 78: containarium.v1.GetMetricsExportResponse
-	(*MoveContainerRequest)(nil),              // 79: containarium.v1.MoveContainerRequest
-	(*MoveContainerResponse)(nil),             // 80: containarium.v1.MoveContainerResponse
-	(*AdoptMigratedContainerRequest)(nil),     // 81: containarium.v1.AdoptMigratedContainerRequest
-	(*ContainerSnapshot)(nil),                 // 82: containarium.v1.ContainerSnapshot
-	(*CreateContainerSnapshotRequest)(nil),    // 83: containarium.v1.CreateContainerSnapshotRequest
-	(*CreateContainerSnapshotResponse)(nil),   // 84: containarium.v1.CreateContainerSnapshotResponse
-	(*ListContainerSnapshotsRequest)(nil),     // 85: containarium.v1.ListContainerSnapshotsRequest
-	(*ListContainerSnapshotsResponse)(nil),    // 86: containarium.v1.ListContainerSnapshotsResponse
-	(*DeleteContainerSnapshotRequest)(nil),    // 87: containarium.v1.DeleteContainerSnapshotRequest
-	(*DeleteContainerSnapshotResponse)(nil),   // 88: containarium.v1.DeleteContainerSnapshotResponse
-	(*RollbackContainerSnapshotRequest)(nil),  // 89: containarium.v1.RollbackContainerSnapshotRequest
-	(*RollbackContainerSnapshotResponse)(nil), // 90: containarium.v1.RollbackContainerSnapshotResponse
-	(*DeleteTenantStorageRequest)(nil),        // 91: containarium.v1.DeleteTenantStorageRequest
-	(*DeleteTenantStorageResponse)(nil),       // 92: containarium.v1.DeleteTenantStorageResponse
-	(*RewrapContainerRequest)(nil),            // 93: containarium.v1.RewrapContainerRequest
-	(*RewrapContainerResponse)(nil),           // 94: containarium.v1.RewrapContainerResponse
-	(*PrepareEncryptedMigrationRequest)(nil),  // 95: containarium.v1.PrepareEncryptedMigrationRequest
-	(*PrepareEncryptedMigrationResponse)(nil), // 96: containarium.v1.PrepareEncryptedMigrationResponse
-	(*AdoptMigratedContainerResponse)(nil),    // 97: containarium.v1.AdoptMigratedContainerResponse
-	nil,                                       // 98: containarium.v1.Container.LabelsEntry
-	nil,                                       // 99: containarium.v1.CreateContainerRequest.LabelsEntry
-	nil,                                       // 100: containarium.v1.CreateContainerRequest.StackParametersEntry
-	nil,                                       // 101: containarium.v1.ListContainersRequest.LabelFilterEntry
-	nil,                                       // 102: containarium.v1.SetContainerAttributionRequest.LabelsEntry
-	nil,                                       // 103: containarium.v1.SetContainerAttributionResponse.LabelsEntry
-	(*timestamppb.Timestamp)(nil),             // 104: google.protobuf.Timestamp
-	(*descriptorpb.EnumValueOptions)(nil),     // 105: google.protobuf.EnumValueOptions
+	(StopReason)(0),                           // 7: containarium.v1.StopReason
+	(NetworkTenantSource)(0),                  // 8: containarium.v1.NetworkTenantSource
+	(CodingAgent)(0),                          // 9: containarium.v1.CodingAgent
+	(CloudMetricsProvider)(0),                 // 10: containarium.v1.CloudMetricsProvider
+	(CloudMetricsGroup)(0),                    // 11: containarium.v1.CloudMetricsGroup
+	(*ResourceLimits)(nil),                    // 12: containarium.v1.ResourceLimits
+	(*NetworkInfo)(nil),                       // 13: containarium.v1.NetworkInfo
+	(*Container)(nil),                         // 14: containarium.v1.Container
+	(*ContainerMetrics)(nil),                  // 15: containarium.v1.ContainerMetrics
+	(*CreateContainerRequest)(nil),            // 16: containarium.v1.CreateContainerRequest
+	(*CreateContainerResponse)(nil),           // 17: containarium.v1.CreateContainerResponse
+	(*ListContainersRequest)(nil),             // 18: containarium.v1.ListContainersRequest
+	(*ListContainersResponse)(nil),            // 19: containarium.v1.ListContainersResponse
+	(*GetContainerRequest)(nil),               // 20: containarium.v1.GetContainerRequest
+	(*GetContainerResponse)(nil),              // 21: containarium.v1.GetContainerResponse
+	(*DebugContainerRequest)(nil),             // 22: containarium.v1.DebugContainerRequest
+	(*DebugContainerResponse)(nil),            // 23: containarium.v1.DebugContainerResponse
+	(*GetConsoleLogRequest)(nil),              // 24: containarium.v1.GetConsoleLogRequest
+	(*GetConsoleLogResponse)(nil),             // 25: containarium.v1.GetConsoleLogResponse
+	(*DeleteContainerRequest)(nil),            // 26: containarium.v1.DeleteContainerRequest
+	(*DeleteContainerResponse)(nil),           // 27: containarium.v1.DeleteContainerResponse
+	(*StartContainerRequest)(nil),             // 28: containarium.v1.StartContainerRequest
+	(*StartContainerResponse)(nil),            // 29: containarium.v1.StartContainerResponse
+	(*StopContainerRequest)(nil),              // 30: containarium.v1.StopContainerRequest
+	(*StopContainerResponse)(nil),             // 31: containarium.v1.StopContainerResponse
+	(*ToggleMonitoringRequest)(nil),           // 32: containarium.v1.ToggleMonitoringRequest
+	(*ToggleMonitoringResponse)(nil),          // 33: containarium.v1.ToggleMonitoringResponse
+	(*ToggleAutoSleepRequest)(nil),            // 34: containarium.v1.ToggleAutoSleepRequest
+	(*ToggleAutoSleepResponse)(nil),           // 35: containarium.v1.ToggleAutoSleepResponse
+	(*SetContainerTTLRequest)(nil),            // 36: containarium.v1.SetContainerTTLRequest
+	(*SetContainerTTLResponse)(nil),           // 37: containarium.v1.SetContainerTTLResponse
+	(*SetContainerDeletePolicyRequest)(nil),   // 38: containarium.v1.SetContainerDeletePolicyRequest
+	(*SetContainerDeletePolicyResponse)(nil),  // 39: containarium.v1.SetContainerDeletePolicyResponse
+	(*SetContainerToolAccessRequest)(nil),     // 40: containarium.v1.SetContainerToolAccessRequest
+	(*SetContainerToolAccessResponse)(nil),    // 41: containarium.v1.SetContainerToolAccessResponse
+	(*SetContainerAttributionRequest)(nil),    // 42: containarium.v1.SetContainerAttributionRequest
+	(*SetContainerAttributionResponse)(nil),   // 43: containarium.v1.SetContainerAttributionResponse
+	(*SetCodingAgentRequest)(nil),             // 44: containarium.v1.SetCodingAgentRequest
+	(*SetCodingAgentResponse)(nil),            // 45: containarium.v1.SetCodingAgentResponse
+	(*AddSSHKeyRequest)(nil),                  // 46: containarium.v1.AddSSHKeyRequest
+	(*AddSSHKeyResponse)(nil),                 // 47: containarium.v1.AddSSHKeyResponse
+	(*SetSSHKeysRequest)(nil),                 // 48: containarium.v1.SetSSHKeysRequest
+	(*SetSSHKeysResponse)(nil),                // 49: containarium.v1.SetSSHKeysResponse
+	(*RemoveSSHKeyRequest)(nil),               // 50: containarium.v1.RemoveSSHKeyRequest
+	(*RemoveSSHKeyResponse)(nil),              // 51: containarium.v1.RemoveSSHKeyResponse
+	(*GetMetricsRequest)(nil),                 // 52: containarium.v1.GetMetricsRequest
+	(*GetMetricsResponse)(nil),                // 53: containarium.v1.GetMetricsResponse
+	(*UnreachableBackend)(nil),                // 54: containarium.v1.UnreachableBackend
+	(*ResizeContainerRequest)(nil),            // 55: containarium.v1.ResizeContainerRequest
+	(*ResizeContainerResponse)(nil),           // 56: containarium.v1.ResizeContainerResponse
+	(*Collaborator)(nil),                      // 57: containarium.v1.Collaborator
+	(*AddCollaboratorRequest)(nil),            // 58: containarium.v1.AddCollaboratorRequest
+	(*AddCollaboratorResponse)(nil),           // 59: containarium.v1.AddCollaboratorResponse
+	(*RemoveCollaboratorRequest)(nil),         // 60: containarium.v1.RemoveCollaboratorRequest
+	(*RemoveCollaboratorResponse)(nil),        // 61: containarium.v1.RemoveCollaboratorResponse
+	(*TerminateUserSessionsRequest)(nil),      // 62: containarium.v1.TerminateUserSessionsRequest
+	(*TerminateUserSessionsResponse)(nil),     // 63: containarium.v1.TerminateUserSessionsResponse
+	(*ListCollaboratorsRequest)(nil),          // 64: containarium.v1.ListCollaboratorsRequest
+	(*ListCollaboratorsResponse)(nil),         // 65: containarium.v1.ListCollaboratorsResponse
+	(*CleanupDiskRequest)(nil),                // 66: containarium.v1.CleanupDiskRequest
+	(*CleanupDiskResponse)(nil),               // 67: containarium.v1.CleanupDiskResponse
+	(*InstallStackRequest)(nil),               // 68: containarium.v1.InstallStackRequest
+	(*InstallStackResponse)(nil),              // 69: containarium.v1.InstallStackResponse
+	(*StackParameter)(nil),                    // 70: containarium.v1.StackParameter
+	(*StackInfo)(nil),                         // 71: containarium.v1.StackInfo
+	(*ListStacksRequest)(nil),                 // 72: containarium.v1.ListStacksRequest
+	(*ListStacksResponse)(nil),                // 73: containarium.v1.ListStacksResponse
+	(*GetMonitoringInfoRequest)(nil),          // 74: containarium.v1.GetMonitoringInfoRequest
+	(*GetMonitoringInfoResponse)(nil),         // 75: containarium.v1.GetMonitoringInfoResponse
+	(*SetMetricsExportRequest)(nil),           // 76: containarium.v1.SetMetricsExportRequest
+	(*SetMetricsExportResponse)(nil),          // 77: containarium.v1.SetMetricsExportResponse
+	(*GetMetricsExportRequest)(nil),           // 78: containarium.v1.GetMetricsExportRequest
+	(*GetMetricsExportResponse)(nil),          // 79: containarium.v1.GetMetricsExportResponse
+	(*MoveContainerRequest)(nil),              // 80: containarium.v1.MoveContainerRequest
+	(*MoveContainerResponse)(nil),             // 81: containarium.v1.MoveContainerResponse
+	(*AdoptMigratedContainerRequest)(nil),     // 82: containarium.v1.AdoptMigratedContainerRequest
+	(*ContainerSnapshot)(nil),                 // 83: containarium.v1.ContainerSnapshot
+	(*CreateContainerSnapshotRequest)(nil),    // 84: containarium.v1.CreateContainerSnapshotRequest
+	(*CreateContainerSnapshotResponse)(nil),   // 85: containarium.v1.CreateContainerSnapshotResponse
+	(*ListContainerSnapshotsRequest)(nil),     // 86: containarium.v1.ListContainerSnapshotsRequest
+	(*ListContainerSnapshotsResponse)(nil),    // 87: containarium.v1.ListContainerSnapshotsResponse
+	(*DeleteContainerSnapshotRequest)(nil),    // 88: containarium.v1.DeleteContainerSnapshotRequest
+	(*DeleteContainerSnapshotResponse)(nil),   // 89: containarium.v1.DeleteContainerSnapshotResponse
+	(*RollbackContainerSnapshotRequest)(nil),  // 90: containarium.v1.RollbackContainerSnapshotRequest
+	(*RollbackContainerSnapshotResponse)(nil), // 91: containarium.v1.RollbackContainerSnapshotResponse
+	(*DeleteTenantStorageRequest)(nil),        // 92: containarium.v1.DeleteTenantStorageRequest
+	(*DeleteTenantStorageResponse)(nil),       // 93: containarium.v1.DeleteTenantStorageResponse
+	(*RewrapContainerRequest)(nil),            // 94: containarium.v1.RewrapContainerRequest
+	(*RewrapContainerResponse)(nil),           // 95: containarium.v1.RewrapContainerResponse
+	(*PrepareEncryptedMigrationRequest)(nil),  // 96: containarium.v1.PrepareEncryptedMigrationRequest
+	(*PrepareEncryptedMigrationResponse)(nil), // 97: containarium.v1.PrepareEncryptedMigrationResponse
+	(*AdoptMigratedContainerResponse)(nil),    // 98: containarium.v1.AdoptMigratedContainerResponse
+	nil,                                       // 99: containarium.v1.Container.LabelsEntry
+	nil,                                       // 100: containarium.v1.CreateContainerRequest.LabelsEntry
+	nil,                                       // 101: containarium.v1.CreateContainerRequest.StackParametersEntry
+	nil,                                       // 102: containarium.v1.ListContainersRequest.LabelFilterEntry
+	nil,                                       // 103: containarium.v1.SetContainerAttributionRequest.LabelsEntry
+	nil,                                       // 104: containarium.v1.SetContainerAttributionResponse.LabelsEntry
+	(*timestamppb.Timestamp)(nil),             // 105: google.protobuf.Timestamp
+	(*descriptorpb.EnumValueOptions)(nil),     // 106: google.protobuf.EnumValueOptions
 }
 var file_containarium_v1_container_proto_depIdxs = []int32{
 	3,   // 0: containarium.v1.Container.state:type_name -> containarium.v1.ContainerState
-	11,  // 1: containarium.v1.Container.resources:type_name -> containarium.v1.ResourceLimits
-	12,  // 2: containarium.v1.Container.network:type_name -> containarium.v1.NetworkInfo
-	98,  // 3: containarium.v1.Container.labels:type_name -> containarium.v1.Container.LabelsEntry
+	12,  // 1: containarium.v1.Container.resources:type_name -> containarium.v1.ResourceLimits
+	13,  // 2: containarium.v1.Container.network:type_name -> containarium.v1.NetworkInfo
+	99,  // 3: containarium.v1.Container.labels:type_name -> containarium.v1.Container.LabelsEntry
 	0,   // 4: containarium.v1.Container.os_type:type_name -> containarium.v1.OSType
 	2,   // 5: containarium.v1.Container.access_type:type_name -> containarium.v1.AccessType
-	104, // 6: containarium.v1.Container.ttl_expires_at:type_name -> google.protobuf.Timestamp
-	104, // 7: containarium.v1.Container.stopped_at:type_name -> google.protobuf.Timestamp
+	105, // 6: containarium.v1.Container.ttl_expires_at:type_name -> google.protobuf.Timestamp
+	105, // 7: containarium.v1.Container.stopped_at:type_name -> google.protobuf.Timestamp
 	4,   // 8: containarium.v1.Container.delete_policy:type_name -> containarium.v1.DeletePolicy
 	6,   // 9: containarium.v1.Container.encryption_state:type_name -> containarium.v1.EncryptionState
 	1,   // 10: containarium.v1.Container.isolation:type_name -> containarium.v1.IsolationType
 	5,   // 11: containarium.v1.Container.tool_access:type_name -> containarium.v1.BoxToolAccess
-	7,   // 12: containarium.v1.Container.network_tenant_source:type_name -> containarium.v1.NetworkTenantSource
-	11,  // 13: containarium.v1.CreateContainerRequest.resources:type_name -> containarium.v1.ResourceLimits
-	99,  // 14: containarium.v1.CreateContainerRequest.labels:type_name -> containarium.v1.CreateContainerRequest.LabelsEntry
-	0,   // 15: containarium.v1.CreateContainerRequest.os_type:type_name -> containarium.v1.OSType
-	100, // 16: containarium.v1.CreateContainerRequest.stack_parameters:type_name -> containarium.v1.CreateContainerRequest.StackParametersEntry
-	1,   // 17: containarium.v1.CreateContainerRequest.isolation:type_name -> containarium.v1.IsolationType
-	13,  // 18: containarium.v1.CreateContainerResponse.container:type_name -> containarium.v1.Container
-	3,   // 19: containarium.v1.ListContainersRequest.state:type_name -> containarium.v1.ContainerState
-	101, // 20: containarium.v1.ListContainersRequest.label_filter:type_name -> containarium.v1.ListContainersRequest.LabelFilterEntry
-	13,  // 21: containarium.v1.ListContainersResponse.containers:type_name -> containarium.v1.Container
-	53,  // 22: containarium.v1.ListContainersResponse.unreachable_backends:type_name -> containarium.v1.UnreachableBackend
-	13,  // 23: containarium.v1.GetContainerResponse.container:type_name -> containarium.v1.Container
-	14,  // 24: containarium.v1.GetContainerResponse.metrics:type_name -> containarium.v1.ContainerMetrics
-	13,  // 25: containarium.v1.StartContainerResponse.container:type_name -> containarium.v1.Container
-	13,  // 26: containarium.v1.StopContainerResponse.container:type_name -> containarium.v1.Container
-	104, // 27: containarium.v1.SetContainerTTLResponse.ttl_expires_at:type_name -> google.protobuf.Timestamp
-	4,   // 28: containarium.v1.SetContainerDeletePolicyRequest.delete_policy:type_name -> containarium.v1.DeletePolicy
-	4,   // 29: containarium.v1.SetContainerDeletePolicyResponse.delete_policy:type_name -> containarium.v1.DeletePolicy
-	5,   // 30: containarium.v1.SetContainerToolAccessRequest.tool_access:type_name -> containarium.v1.BoxToolAccess
-	5,   // 31: containarium.v1.SetContainerToolAccessResponse.tool_access:type_name -> containarium.v1.BoxToolAccess
-	102, // 32: containarium.v1.SetContainerAttributionRequest.labels:type_name -> containarium.v1.SetContainerAttributionRequest.LabelsEntry
-	103, // 33: containarium.v1.SetContainerAttributionResponse.labels:type_name -> containarium.v1.SetContainerAttributionResponse.LabelsEntry
-	8,   // 34: containarium.v1.SetCodingAgentRequest.coding_agent:type_name -> containarium.v1.CodingAgent
-	14,  // 35: containarium.v1.GetMetricsResponse.metrics:type_name -> containarium.v1.ContainerMetrics
-	53,  // 36: containarium.v1.GetMetricsResponse.unreachable_backends:type_name -> containarium.v1.UnreachableBackend
-	13,  // 37: containarium.v1.ResizeContainerResponse.container:type_name -> containarium.v1.Container
-	56,  // 38: containarium.v1.AddCollaboratorResponse.collaborator:type_name -> containarium.v1.Collaborator
-	56,  // 39: containarium.v1.ListCollaboratorsResponse.collaborators:type_name -> containarium.v1.Collaborator
-	13,  // 40: containarium.v1.CleanupDiskResponse.container:type_name -> containarium.v1.Container
-	13,  // 41: containarium.v1.InstallStackResponse.container:type_name -> containarium.v1.Container
-	69,  // 42: containarium.v1.StackInfo.parameters:type_name -> containarium.v1.StackParameter
-	70,  // 43: containarium.v1.ListStacksResponse.stacks:type_name -> containarium.v1.StackInfo
-	9,   // 44: containarium.v1.SetMetricsExportRequest.provider:type_name -> containarium.v1.CloudMetricsProvider
-	10,  // 45: containarium.v1.SetMetricsExportRequest.groups:type_name -> containarium.v1.CloudMetricsGroup
-	9,   // 46: containarium.v1.SetMetricsExportResponse.provider:type_name -> containarium.v1.CloudMetricsProvider
-	10,  // 47: containarium.v1.SetMetricsExportResponse.groups:type_name -> containarium.v1.CloudMetricsGroup
-	9,   // 48: containarium.v1.GetMetricsExportResponse.provider:type_name -> containarium.v1.CloudMetricsProvider
-	104, // 49: containarium.v1.GetMetricsExportResponse.last_success_at:type_name -> google.protobuf.Timestamp
-	10,  // 50: containarium.v1.GetMetricsExportResponse.groups:type_name -> containarium.v1.CloudMetricsGroup
-	82,  // 51: containarium.v1.CreateContainerSnapshotResponse.snapshot:type_name -> containarium.v1.ContainerSnapshot
-	82,  // 52: containarium.v1.ListContainerSnapshotsResponse.snapshots:type_name -> containarium.v1.ContainerSnapshot
-	105, // 53: containarium.v1.state_name:extendee -> google.protobuf.EnumValueOptions
-	54,  // [54:54] is the sub-list for method output_type
-	54,  // [54:54] is the sub-list for method input_type
-	54,  // [54:54] is the sub-list for extension type_name
-	53,  // [53:54] is the sub-list for extension extendee
-	0,   // [0:53] is the sub-list for field type_name
+	8,   // 12: containarium.v1.Container.network_tenant_source:type_name -> containarium.v1.NetworkTenantSource
+	7,   // 13: containarium.v1.Container.last_stop_reason:type_name -> containarium.v1.StopReason
+	12,  // 14: containarium.v1.CreateContainerRequest.resources:type_name -> containarium.v1.ResourceLimits
+	100, // 15: containarium.v1.CreateContainerRequest.labels:type_name -> containarium.v1.CreateContainerRequest.LabelsEntry
+	0,   // 16: containarium.v1.CreateContainerRequest.os_type:type_name -> containarium.v1.OSType
+	101, // 17: containarium.v1.CreateContainerRequest.stack_parameters:type_name -> containarium.v1.CreateContainerRequest.StackParametersEntry
+	1,   // 18: containarium.v1.CreateContainerRequest.isolation:type_name -> containarium.v1.IsolationType
+	14,  // 19: containarium.v1.CreateContainerResponse.container:type_name -> containarium.v1.Container
+	3,   // 20: containarium.v1.ListContainersRequest.state:type_name -> containarium.v1.ContainerState
+	102, // 21: containarium.v1.ListContainersRequest.label_filter:type_name -> containarium.v1.ListContainersRequest.LabelFilterEntry
+	14,  // 22: containarium.v1.ListContainersResponse.containers:type_name -> containarium.v1.Container
+	54,  // 23: containarium.v1.ListContainersResponse.unreachable_backends:type_name -> containarium.v1.UnreachableBackend
+	14,  // 24: containarium.v1.GetContainerResponse.container:type_name -> containarium.v1.Container
+	15,  // 25: containarium.v1.GetContainerResponse.metrics:type_name -> containarium.v1.ContainerMetrics
+	14,  // 26: containarium.v1.StartContainerResponse.container:type_name -> containarium.v1.Container
+	14,  // 27: containarium.v1.StopContainerResponse.container:type_name -> containarium.v1.Container
+	105, // 28: containarium.v1.SetContainerTTLResponse.ttl_expires_at:type_name -> google.protobuf.Timestamp
+	4,   // 29: containarium.v1.SetContainerDeletePolicyRequest.delete_policy:type_name -> containarium.v1.DeletePolicy
+	4,   // 30: containarium.v1.SetContainerDeletePolicyResponse.delete_policy:type_name -> containarium.v1.DeletePolicy
+	5,   // 31: containarium.v1.SetContainerToolAccessRequest.tool_access:type_name -> containarium.v1.BoxToolAccess
+	5,   // 32: containarium.v1.SetContainerToolAccessResponse.tool_access:type_name -> containarium.v1.BoxToolAccess
+	103, // 33: containarium.v1.SetContainerAttributionRequest.labels:type_name -> containarium.v1.SetContainerAttributionRequest.LabelsEntry
+	104, // 34: containarium.v1.SetContainerAttributionResponse.labels:type_name -> containarium.v1.SetContainerAttributionResponse.LabelsEntry
+	9,   // 35: containarium.v1.SetCodingAgentRequest.coding_agent:type_name -> containarium.v1.CodingAgent
+	15,  // 36: containarium.v1.GetMetricsResponse.metrics:type_name -> containarium.v1.ContainerMetrics
+	54,  // 37: containarium.v1.GetMetricsResponse.unreachable_backends:type_name -> containarium.v1.UnreachableBackend
+	14,  // 38: containarium.v1.ResizeContainerResponse.container:type_name -> containarium.v1.Container
+	57,  // 39: containarium.v1.AddCollaboratorResponse.collaborator:type_name -> containarium.v1.Collaborator
+	57,  // 40: containarium.v1.ListCollaboratorsResponse.collaborators:type_name -> containarium.v1.Collaborator
+	14,  // 41: containarium.v1.CleanupDiskResponse.container:type_name -> containarium.v1.Container
+	14,  // 42: containarium.v1.InstallStackResponse.container:type_name -> containarium.v1.Container
+	70,  // 43: containarium.v1.StackInfo.parameters:type_name -> containarium.v1.StackParameter
+	71,  // 44: containarium.v1.ListStacksResponse.stacks:type_name -> containarium.v1.StackInfo
+	10,  // 45: containarium.v1.SetMetricsExportRequest.provider:type_name -> containarium.v1.CloudMetricsProvider
+	11,  // 46: containarium.v1.SetMetricsExportRequest.groups:type_name -> containarium.v1.CloudMetricsGroup
+	10,  // 47: containarium.v1.SetMetricsExportResponse.provider:type_name -> containarium.v1.CloudMetricsProvider
+	11,  // 48: containarium.v1.SetMetricsExportResponse.groups:type_name -> containarium.v1.CloudMetricsGroup
+	10,  // 49: containarium.v1.GetMetricsExportResponse.provider:type_name -> containarium.v1.CloudMetricsProvider
+	105, // 50: containarium.v1.GetMetricsExportResponse.last_success_at:type_name -> google.protobuf.Timestamp
+	11,  // 51: containarium.v1.GetMetricsExportResponse.groups:type_name -> containarium.v1.CloudMetricsGroup
+	83,  // 52: containarium.v1.CreateContainerSnapshotResponse.snapshot:type_name -> containarium.v1.ContainerSnapshot
+	83,  // 53: containarium.v1.ListContainerSnapshotsResponse.snapshots:type_name -> containarium.v1.ContainerSnapshot
+	106, // 54: containarium.v1.state_name:extendee -> google.protobuf.EnumValueOptions
+	55,  // [55:55] is the sub-list for method output_type
+	55,  // [55:55] is the sub-list for method input_type
+	55,  // [55:55] is the sub-list for extension type_name
+	54,  // [54:55] is the sub-list for extension extendee
+	0,   // [0:54] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_container_proto_init() }
@@ -7763,7 +7865,7 @@ func file_containarium_v1_container_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_container_proto_rawDesc), len(file_containarium_v1_container_proto_rawDesc)),
-			NumEnums:      11,
+			NumEnums:      12,
 			NumMessages:   93,
 			NumExtensions: 1,
 			NumServices:   0,

@@ -232,6 +232,7 @@ func StatusFromInfo(info *incus.ContainerInfo) box.BoxStatus {
 		IdleThresholdMinutes:      info.IdleThresholdMinutes,
 		TTLExpiresAt:              info.TTLExpiresAt,
 		StoppedAt:                 info.StoppedAt,
+		StopReason:                info.StopReason,
 		DeleteAfterStoppedSeconds: info.DeleteAfterStoppedSeconds,
 		DeletePolicy:              info.DeletePolicy,
 		ToolAccess:                info.ToolAccess,

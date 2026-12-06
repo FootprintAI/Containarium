@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/boxlogs"
 	"github.com/footprintai/containarium/internal/hostport"
 	"github.com/footprintai/containarium/internal/runlog"
@@ -240,6 +241,11 @@ type containerResponse struct {
 	MonitoringEnabled    bool                      `json:"monitoringEnabled"`
 	AutoSleepEnabled     bool                      `json:"autoSleepEnabled"`
 	IdleThresholdMinutes int32                     `json:"idleThresholdMinutes"`
+	// TTL and the last stop (#3977). The gateway emits unset timestamps as
+	// null.
+	TtlExpiresAt   *time.Time                  `json:"ttlExpiresAt"`
+	StoppedAt      *time.Time                  `json:"stoppedAt"`
+	LastStopReason boxlifecycle.JSONStopReason `json:"lastStopReason"`
 }
 
 type resourceLimits struct {
@@ -303,6 +309,16 @@ func containerToIncusInfo(c *containerResponse) incus.ContainerInfo {
 	}
 
 	info.CreatedAt = parseCreatedAt(c.CreatedAt)
+
+	if c.TtlExpiresAt != nil {
+		info.TTLExpiresAt = *c.TtlExpiresAt
+	}
+	if c.StoppedAt != nil {
+		info.StoppedAt = *c.StoppedAt
+	}
+	if v, ok := boxlifecycle.ConfigValue(pb.StopReason(c.LastStopReason)); ok {
+		info.StopReason = v
+	}
 
 	return info
 }
