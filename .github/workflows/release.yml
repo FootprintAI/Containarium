@@ -26,17 +26,29 @@ permissions:
   contents: read
 
 jobs:
-  build-and-release:
+  # The release build, as one job, was ~9-11 minutes of steps in a row, and
+  # everything that signs or verifies waited behind it. The same steps now
+  # run in three build jobs side by side, and build-and-release publishes
+  # what they built:
+  #
+  #   preflight          holds, version, "the release is described"
+  #   build-core         eBPF object, `make build-release`, tunnel gates,
+  #                      macOS 11 client, SBOMs of the Linux binaries
+  #   build-extras       Caddy and its scan, agent-runtime and skills bundles
+  #   build-toolchains   managed toolchains (both architectures), their scans
+  #   build-and-release  checksum file, notes, the GitHub Release
+  #
+  # The build jobs hold a read-only token and publish nothing; they hand
+  # their files to build-and-release as workflow artifacts. That job keeps
+  # its name, its permissions and its publish steps, and every job that
+  # signs or verifies still reads the Release, not the build jobs.
+  preflight:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write   # creates the GitHub Release and attaches the binaries
+    outputs:
+      version: ${{ steps.get_version.outputs.VERSION }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          # Full history + tags: the changelog step below diffs this ref
-          # against the previous tag, which a depth-1 clone cannot see.
-          fetch-depth: 0
 
       # A tag push is the point of no return, so an open release hold stops it
       # here, before anything is built or published (release-holds/README.md).
@@ -45,50 +57,6 @@ jobs:
       - name: No open release holds
         if: github.event_name == 'push'
         run: scripts/ci/check-release-holds.sh
-
-      - name: Set up Go
-        uses: ./.github/actions/setup-go-cached
-        with:
-          go-version: '1.27.4'
-          cache-name: build-all
-
-      # The Caddy build takes ~80s and depends on nothing in this repository's
-      # tree: xcaddy compiles upstream Caddy and its plugins in a directory of
-      # its own. It used to run after the release build, with the runner
-      # otherwise idle. It is started here instead and runs alongside the
-      # steps below; "Build pre-built Caddy binary" further down waits for
-      # it, fails if it failed, and puts the binary and its checksum line
-      # where they always went. The build command is the same Makefile
-      # target, pointed at a scratch directory.
-      - name: Start the Caddy build (runs alongside the release build)
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/caddy-prebuilt"
-          # The inner shell expands RUNNER_TEMP and $?, not this one.
-          # shellcheck disable=SC2016
-          nohup bash -c '
-            make build-caddy BUILD_DIR="$RUNNER_TEMP/caddy-prebuilt" >"$RUNNER_TEMP/caddy-build.log" 2>&1
-            echo $? >"$RUNNER_TEMP/caddy-build.rc"
-          ' >/dev/null 2>&1 &
-
-      - name: Install buf
-        # `make build-release` transitively runs `make proto`, which
-        # needs the buf CLI. Ubuntu runners don't have it preinstalled.
-        # The .pb.go files are already committed, but the dep chain
-        # still triggers buf generate; installing it satisfies that.
-        #
-        # Pinned release BINARY, not `go install .../buf@latest`: buf's
-        # own go.mod tracks current Go releases closely (e.g. v1.73.0
-        # requires go >= 1.26.7), so `@latest` silently breaks this step
-        # the day upstream bumps past whatever Go version this repo's
-        # workflows pin — with no code change on our side to explain it
-        # (caught rehearsing the v0.77.0 release build, 2026-09-13).
-        # A pinned binary download has no such dependency on the runner's
-        # Go toolchain at all. Bump scripts/buf-version.env deliberately.
-        run: |
-          set -euo pipefail
-          ./scripts/install-buf.sh /usr/local/bin/buf
-          buf --version
 
       - name: Get version
         id: get_version
@@ -167,6 +135,43 @@ jobs:
 
           [ "${failed}" = "0" ] || exit 1
           echo "✓ CHANGELOG has a [${VERSION}] section with entries; version constant matches."
+
+  build-core:
+    needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # A full clone, as the single job had: the macOS 11 build stamps
+          # `git rev-parse --short HEAD`, and the length git abbreviates to
+          # depends on how many objects the clone holds.
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version: '1.27.4'
+          cache-name: build-all
+
+      - name: Install buf
+        # `make build-release` transitively runs `make proto`, which
+        # needs the buf CLI. Ubuntu runners don't have it preinstalled.
+        # The .pb.go files are already committed, but the dep chain
+        # still triggers buf generate; installing it satisfies that.
+        #
+        # Pinned release BINARY, not `go install .../buf@latest`: buf's
+        # own go.mod tracks current Go releases closely (e.g. v1.73.0
+        # requires go >= 1.26.7), so `@latest` silently breaks this step
+        # the day upstream bumps past whatever Go version this repo's
+        # workflows pin — with no code change on our side to explain it
+        # (caught rehearsing the v0.77.0 release build, 2026-09-13).
+        # A pinned binary download has no such dependency on the runner's
+        # Go toolchain at all. Bump scripts/buf-version.env deliberately.
+        run: |
+          set -euo pipefail
+          ./scripts/install-buf.sh /usr/local/bin/buf
+          buf --version
 
       - name: Compile eBPF network-policy object (#627)
         # Builds internal/netbpf/netpolicy.bpf.o so the next `make` invocation
@@ -271,40 +276,83 @@ jobs:
         # only gates that the macOS-12-only symbol is gone from the binary.
         run: make build-macos11 VERSION="${GITHUB_REF_NAME#v}"
 
+      - name: Install syft (SBOM generator)
+        id: syft
+        # Pinned to an exact tool version: the SPDX output differs between
+        # syft releases and a release's SBOMs should be reproducible by
+        # rerunning the same version.
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.54.1
+
+      - name: Generate SBOMs for the Linux binaries (#2561)
+        # One SPDX document per distinct program, read from the shipped binary
+        # itself (Go embeds its module list), then listed in SHA256SUMS.txt so
+        # verifying the release's checksums covers them. Fails the release if a
+        # document is empty. The container images carry their own SBOM.
+        env:
+          # The download action returns the binary's path as an output rather
+          # than promising it is on PATH.
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        run: scripts/release/generate-sboms.sh bin
+
+      - name: Hand this job's release files to the publish job
+        # Exactly the files the Release attaches from this job, plus this
+        # job's part of SHA256SUMS.txt under a name of its own. The publish
+        # job puts the parts together in the order the single job wrote them.
+        run: mv bin/SHA256SUMS.txt bin/SHA256SUMS.core.txt
+
+      - name: Upload the release files (core)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-files-core
+          path: |
+            bin/containarium-linux-amd64
+            bin/containarium-darwin-amd64
+            bin/containarium-darwin-arm64
+            bin/containarium-darwin-amd64-macos11
+            bin/containarium-darwin-arm64-macos11
+            bin/containarium-windows-amd64.exe
+            bin/containariumd-linux-amd64
+            bin/containariumd-darwin-amd64
+            bin/containariumd-darwin-arm64
+            bin/mcp-server-linux-amd64
+            bin/mcp-server-darwin-amd64
+            bin/mcp-server-darwin-arm64
+            bin/agent-box-linux-amd64
+            bin/agent-box-darwin-amd64
+            bin/agent-box-darwin-arm64
+            bin/containariumd-linux-amd64.spdx.json
+            bin/containarium-linux-amd64.spdx.json
+            bin/mcp-server-linux-amd64.spdx.json
+            bin/agent-box-linux-amd64.spdx.json
+            bin/SHA256SUMS.core.txt
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+
+  build-extras:
+    needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version: '1.27.4'
+          cache-name: build-all
+
       - name: Build pre-built Caddy binary (#1617)
         # One Caddy binary with caddy-l4 + every DNS-01 provider baked in, so
         # setupCaddy (internal/server/core_services.go) can download+verify
         # it instead of running xcaddy on every host at provisioning time.
-        # Appends to the SHA256SUMS.txt build-release just wrote (>>, not >)
-        # rather than a separate checksum file.
-        #
-        # The binary was built by `make build-caddy` in "Start the Caddy
-        # build" above, into a scratch directory. This step waits for that
-        # build, fails if it failed, and then does what the target's last
-        # lines do for bin/: the binary, and its line appended to
-        # SHA256SUMS.txt at the same position as before.
+        # Its line is the first in this job's SHA256SUMS.txt part.
         run: |
           set -euo pipefail
-          for _ in $(seq 1 600); do
-            if [ -e "$RUNNER_TEMP/caddy-build.rc" ]; then break; fi
-            sleep 2
-          done
-          echo "::group::Caddy build output"
-          cat "$RUNNER_TEMP/caddy-build.log" || true
-          echo "::endgroup::"
-          if [ ! -e "$RUNNER_TEMP/caddy-build.rc" ]; then
-            echo "::error::the Caddy build did not finish within 20 minutes"
-            exit 1
-          fi
-          rc="$(cat "$RUNNER_TEMP/caddy-build.rc")"
-          if [ "$rc" != 0 ]; then
-            echo "::error::make build-caddy failed (exit ${rc}); see the output above"
-            exit 1
-          fi
-          test -s "$RUNNER_TEMP/caddy-prebuilt/caddy-linux-amd64"
-          cp "$RUNNER_TEMP/caddy-prebuilt/caddy-linux-amd64" bin/caddy-linux-amd64
-          (cd bin && shasum -a 256 caddy-linux-amd64 >> SHA256SUMS.txt)
-          echo "==> caddy-linux-amd64 built: $(du -h bin/caddy-linux-amd64 | cut -f1)"
+          mkdir -p bin
+          make build-caddy
 
       - name: Scan Caddy release asset (#3579)
         # The asset is not an image, so no image scan covers it. Same Trivy
@@ -353,6 +401,39 @@ jobs:
       - name: List SDLC skills bundle in SHA256SUMS.txt (#2702)
         run: (cd bin && shasum -a 256 sdlc-skills.tar.gz >> SHA256SUMS.txt)
 
+      - name: Hand this job's release files to the publish job
+        # Exactly the files the Release attaches from this job, plus this
+        # job's part of SHA256SUMS.txt under a name of its own. The publish
+        # job puts the parts together in the order the single job wrote them.
+        run: mv bin/SHA256SUMS.txt bin/SHA256SUMS.extras.txt
+
+      - name: Upload the release files (extras)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-files-extras
+          path: |
+            bin/caddy-linux-amd64
+            bin/agent-runtime-bundle.tar.gz
+            bin/sdlc-skills.tar.gz
+            bin/sdlc-skills.tar.gz.sha256
+            bin/SHA256SUMS.extras.txt
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+
+  build-toolchains:
+    needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version: '1.27.4'
+          cache-name: build-all
+
       - name: Install syft (SBOM generator)
         id: syft
         # Pinned to an exact tool version: the SPDX output differs between
@@ -362,21 +443,10 @@ jobs:
         with:
           syft-version: v1.54.1
 
-      - name: Generate SBOMs for the Linux binaries (#2561)
-        # One SPDX document per distinct program, read from the shipped binary
-        # itself (Go embeds its module list), then listed in SHA256SUMS.txt so
-        # verifying the release's checksums covers them. Fails the release if a
-        # document is empty. The container images carry their own SBOM.
-        env:
-          # The download action returns the binary's path as an output rather
-          # than promising it is on PATH.
-          SYFT: ${{ steps.syft.outputs.cmd }}
-        run: scripts/release/generate-sboms.sh bin
-
       - name: Build the managed toolchain releases (#3164)
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
-          VERSION: ${{ steps.get_version.outputs.VERSION }}
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           for arch in amd64 arm64; do
             bash scripts/toolchains/package.sh "v$VERSION" "$arch"
@@ -432,6 +502,91 @@ jobs:
             python3 scripts/toolchains/validate_scan.py "bin/toolchains-linux-$arch.vulnerabilities.json" "dist/toolchains-$arch/manifest.json"
           done
           (cd bin && sha256sum toolchains-linux-*.vulnerabilities.json >> SHA256SUMS.txt)
+
+      - name: Hand this job's release files to the publish job
+        # Exactly the files the Release attaches from this job, plus this
+        # job's part of SHA256SUMS.txt under a name of its own. The publish
+        # job puts the parts together in the order the single job wrote them.
+        run: mv bin/SHA256SUMS.txt bin/SHA256SUMS.toolchains.txt
+
+      - name: Upload the release files (toolchains)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-files-toolchains
+          path: |
+            bin/toolchains-linux-amd64.tar.gz
+            bin/toolchains-linux-amd64.manifest.json
+            bin/toolchains-linux-amd64.spdx.json
+            bin/toolchains-linux-amd64.vulnerabilities.json
+            bin/toolchains-linux-arm64.tar.gz
+            bin/toolchains-linux-arm64.manifest.json
+            bin/toolchains-linux-arm64.spdx.json
+            bin/toolchains-linux-arm64.vulnerabilities.json
+            bin/SHA256SUMS.toolchains.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  build-and-release:
+    needs: [preflight, build-core, build-extras, build-toolchains]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # creates the GitHub Release and attaches the binaries
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Full history + tags: the changelog step below diffs this ref
+          # against the previous tag, which a depth-1 clone cannot see.
+          fetch-depth: 0
+
+      - name: Fetch the release files (core)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-core
+          path: bin
+
+      - name: Fetch the release files (extras)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-extras
+          path: bin
+
+      - name: Fetch the release files (toolchains)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-toolchains
+          path: bin
+
+      - name: Assemble SHA256SUMS.txt in its fixed order
+        # The single job appended to one file as it went, so the order of the
+        # lines was the order of its steps: the release binaries, the macOS 11
+        # clients, Caddy, the agent-runtime bundle, the skills bundle, the
+        # four SBOMs, the managed toolchains, their scan reports. The build
+        # jobs each wrote their own part with the same commands; this puts
+        # the parts back in that order. Nothing is re-hashed here: every line
+        # is the one the build job computed from the file it built, and the
+        # "Verify SHA256SUMS.txt before publishing" step below checks each
+        # line against the bytes that arrived.
+        run: |
+          set -euo pipefail
+          cd bin
+          for part in core extras toolchains; do
+            test -s "SHA256SUMS.${part}.txt" || { echo "::error::SHA256SUMS.${part}.txt is missing or empty"; exit 1; }
+          done
+          {
+            grep -v '\.spdx\.json$' SHA256SUMS.core.txt
+            cat SHA256SUMS.extras.txt
+            grep '\.spdx\.json$' SHA256SUMS.core.txt
+            cat SHA256SUMS.toolchains.txt
+          } > SHA256SUMS.txt
+          parts="$(cat SHA256SUMS.core.txt SHA256SUMS.extras.txt SHA256SUMS.toolchains.txt | wc -l)"
+          whole="$(wc -l < SHA256SUMS.txt)"
+          [ "$parts" = "$whole" ] || { echo "::error::SHA256SUMS.txt has ${whole} lines, the parts have ${parts}"; exit 1; }
+          dupes="$(awk '{print $2}' SHA256SUMS.txt | sort | uniq -d)"
+          [ -z "$dupes" ] || { echo "::error::listed more than once in SHA256SUMS.txt: ${dupes}"; exit 1; }
+          rm SHA256SUMS.core.txt SHA256SUMS.extras.txt SHA256SUMS.toolchains.txt
+          awk '{print $2}' SHA256SUMS.txt
 
       - name: Generate changelog
         # The boilerplate below is identical on every release, so without
@@ -758,7 +913,11 @@ jobs:
   # Runs as a parallel matrix job so the binary release isn't blocked
   # if the bundle build is slow or flaky.
   build-bundle:
-    needs: build-and-release
+    # After build-core, which hands over the three binaries, and no longer
+    # after the publish job: the bundle is assembled while the Release is
+    # being published. Its upload step still waits for that (see "Wait for
+    # the publish job").
+    needs: build-core
     # Pinned, not ubuntu-latest: the bundled .debs are only valid for the
     # Ubuntu release that downloads them, and the bundle targets 24.04.
     runs-on: ubuntu-24.04
@@ -767,6 +926,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write   # appends the bundle to the Release
+      actions: read     # "Wait for the publish job" reads this run's jobs
     strategy:
       fail-fast: false
       matrix:
@@ -781,6 +941,19 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Start the OTel sidecar build (runs alongside the downloads)
+        # The image build is ~85s and shares nothing with the downloads
+        # below, which used to wait behind it. "Build OTel sidecar" further
+        # down waits for it. Best-effort, as before: see that step.
+        run: |
+          set -euo pipefail
+          # The inner shell expands RUNNER_TEMP and $?, not this one.
+          # shellcheck disable=SC2016
+          nohup bash -c '
+            make sidecar-build-otel >"$RUNNER_TEMP/sidecar-build.log" 2>&1
+            echo $? >"$RUNNER_TEMP/sidecar-build.rc"
+          ' >/dev/null 2>&1 &
 
       - name: Add the Zabbly Incus repo
         # incus, incus-client and incus-extra come from Zabbly, as on a
@@ -813,7 +986,26 @@ jobs:
       - name: Build OTel sidecar (for docker-save into bundle)
         # Best-effort: if the sidecar build fails the bundle still ships,
         # just without the OTel image. Tier 3 customers can add it later.
-        run: make sidecar-build-otel || true
+        #
+        # The build was started by "Start the OTel sidecar build" above; this
+        # waits for it to end, shows its output, and (as `|| true` did) goes
+        # on whether it succeeded or not.
+        run: |
+          set -uo pipefail
+          for _ in $(seq 1 300); do
+            if [ -e "$RUNNER_TEMP/sidecar-build.rc" ]; then break; fi
+            sleep 2
+          done
+          echo "::group::make sidecar-build-otel"
+          cat "$RUNNER_TEMP/sidecar-build.log" || true
+          echo "::endgroup::"
+          rc="$(cat "$RUNNER_TEMP/sidecar-build.rc" 2>/dev/null || echo "not finished after 10 minutes")"
+          if [ "$rc" != 0 ]; then
+            echo "::warning::OTel sidecar build did not succeed (${rc}); the bundle ships without the OTel image"
+            # Nothing may still be building while the bundle is assembled.
+            pkill -f 'make sidecar-build-otel' || true
+          fi
+          exit 0
 
       - name: Assemble bundle tarball
         # Untrusted: a tag name may contain shell metacharacters (#1602).
@@ -849,6 +1041,39 @@ jobs:
 
       - name: List bundle outputs
         run: ls -lh dist/
+
+      - name: Wait for the publish job
+        # This job used to start only after build-and-release had succeeded,
+        # so the Release always existed, complete, before the bundle was
+        # added to it. It now starts earlier, so that condition is checked
+        # here instead: go on only once build-and-release has succeeded in
+        # this run, and fail if it ended any other way. Without this the
+        # upload below could create the Release on its own.
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          # filter=latest: each job's most recent execution, across re-runs.
+          url="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100"
+          state=""
+          # 20 minutes: publishing takes about 2 once the build jobs are done.
+          for _ in $(seq 1 120); do
+            state="$(gh api --paginate "$url" --jq '.jobs[] | select(.name == "build-and-release") | "\(.status) \(.conclusion)"' 2>/dev/null)" || state=""
+            case "$state" in
+              "completed success")
+                echo "build-and-release succeeded; the Release is published."
+                exit 0
+                ;;
+              "completed "*)
+                echo "::error::build-and-release finished as: ${state#completed }. The bundle is not uploaded."
+                exit 1
+                ;;
+            esac
+            sleep 10
+          done
+          echo "::error::build-and-release had not finished after 20 minutes (last seen: '${state:-not listed}')."
+          exit 1
 
       - name: Upload bundle to release
         # Tag pushes only — same guard as the Release step in the job above.
