@@ -15,8 +15,8 @@ fail=0; npass=0; nfail=0
 ok(){ echo "PASS  $*"; npass=$((npass+1)); }
 bad(){ echo "FAIL  $*"; fail=1; nfail=$((nfail+1)); }
 summary(){ echo "SUMMARY pass=$npass fail=$nfail"; }
-W=$(mktemp -d); CG=/sys/fs/cgroup/fmodret-test
-trap 'kill $LP 2>/dev/null; wait $LP 2>/dev/null; rmdir $CG 2>/dev/null; rm -rf "$W"' EXIT
+W=$(mktemp -d); CG=/sys/fs/cgroup/fmodret-test; CG2=/sys/fs/cgroup/fmodret-test2; CG3=/sys/fs/cgroup/fmodret-test3
+trap 'kill $LP 2>/dev/null; wait $LP 2>/dev/null; rmdir $CG $CG2 $CG3 2>/dev/null; rm -rf "$W"' EXIT
 # CI builds both as the unprivileged user and passes them in, so only the
 # privileged part runs as root. Locally, with neither set, build here.
 if [ -n "${FMODRET_OBJ:-}" ] && [ -n "${FMODRET_LOADER:-}" ]; then
@@ -31,9 +31,11 @@ else
   cc -O2 -Wall -o "$W/uringopen" uringopen.c || exit 2
 fi
 echo "kernel: $(uname -r)  lsm: $(cat /sys/kernel/security/lsm 2>/dev/null)  btf: $(test -e /sys/kernel/btf/vmlinux && echo yes || echo NO)"
-mkdir -p $CG
+mkdir -p $CG $CG2 $CG3
 echo secret > "$W/cred"; echo harmless > "$W/other"; cp /bin/true "$W/denied-bin"; cp /bin/true "$W/allowed-bin"
 inbox(){ sh -c "echo \$\$ > $CG/cgroup.procs; exec \"\$@\"" _ "$@"; }
+# inbox_in CGROUP CMD...: run CMD inside the given cgroup.
+inbox_in(){ c=$1; shift; sh -c "echo \$\$ > $c/cgroup.procs; exec \"\$@\"" _ "$@"; }
 
 # Phase 1: LOG mode records but allows.
 "$W/loader" -obj "$W/fmodret.bpf.o" -cgroup $CG -mode log -deny "$W/cred" -deny "$W/denied-bin" >"$W/log1" 2>&1 & LP=$!
@@ -73,7 +75,23 @@ out=$("$W/uringopen" "$W/renamed" async 2>&1); rc=$?
 [ $rc -eq 0 ] && ok "outside the cgroup: io_uring open allowed" || bad "outside the cgroup: io_uring open blocked (rc=$rc: $out)"
 sleep 0.3; grep -q "denied=true" "$W/log2" && ok "deny: decision recorded" || bad "deny: no decision recorded"
 kill $LP; wait $LP 2>/dev/null
-# Phase 3: detach on exit.
+# Phase 3: per-box lists and the executable allow list (#4004). One loader, three
+# boxes: CG lists the file and allows one executable; CG2 is policed but lists
+# nothing; CG3 lists the same file with no exception. The same inode must be
+# refused only where it is listed, and an allowed executable only where allowed.
+echo shared-secret > "$W/shared"; cp /bin/cat "$W/allowed-reader"
+"$W/loader" -obj "$W/fmodret.bpf.o" \
+  -box "cgroup=$CG;mode=deny;deny=$W/shared;allow=$W/shared:$W/allowed-reader" \
+  -box "cgroup=$CG2;mode=deny" \
+  -box "cgroup=$CG3;mode=deny;deny=$W/shared" >"$W/log3" 2>&1 & LP=$!
+sleep 1
+inbox_in $CG "$W/allowed-reader" "$W/shared" >/dev/null 2>&1 && ok "boxes: allowed executable reads the listed file" || bad "boxes: allowed executable was refused"
+inbox_in $CG cat "$W/shared" >/dev/null 2>&1 && bad "boxes: another executable read the listed file" || ok "boxes: another executable is refused for the listed file"
+inbox_in $CG2 cat "$W/shared" >/dev/null 2>&1 && ok "boxes: the same file opens in a box that does not list it" || bad "boxes: a file listed for another box was refused here"
+inbox_in $CG3 cat "$W/shared" >/dev/null 2>&1 && bad "boxes: the file opened in a box that lists it" || ok "boxes: the same file is refused in a second box that lists it"
+inbox_in $CG3 "$W/allowed-reader" "$W/shared" >/dev/null 2>&1 && bad "boxes: an exception from another box applied here" || ok "boxes: an allowed executable is allowed only in its own box"
+kill $LP; wait $LP 2>/dev/null
+# Phase 4: detach on exit.
 inbox cat "$W/renamed" >/dev/null 2>&1 && ok "after loader exit: hook gone" || bad "hook still active after loader exit"
 summary
 exit $fail

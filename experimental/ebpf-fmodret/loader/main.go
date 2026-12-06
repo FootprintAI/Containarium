@@ -34,10 +34,77 @@ const (
 	modeDeny = 2
 )
 
+// inodeKey and allowKey must match struct inode_key and struct allow_key in
+// fmodret.bpf.c byte for byte (no padding holes on either side).
 type inodeKey struct {
-	Dev uint32
-	Pad uint32
-	Ino uint64
+	Cgroup uint64
+	Dev    uint32
+	Pad    uint32
+	Ino    uint64
+}
+
+type allowKey struct {
+	Cgroup uint64
+	Dev    uint32
+	ExeDev uint32
+	Ino    uint64
+	ExeIno uint64
+}
+
+// box is one policed cgroup: its mode, the files listed for it, and the
+// executables allowed to touch a listed file anyway.
+type box struct {
+	cgroup string
+	mode   uint32
+	deny   []string
+	allow  []allowSpec
+}
+
+type allowSpec struct{ file, exe string }
+
+// parseBox reads "cgroup=DIR;mode=log|deny;deny=A,B;allow=FILE:EXE,FILE:EXE".
+func parseBox(spec string) (box, error) {
+	b := box{mode: modeLog}
+	for _, field := range strings.Split(spec, ";") {
+		k, v, ok := strings.Cut(field, "=")
+		if !ok {
+			return b, fmt.Errorf("box field %q is not key=value", field)
+		}
+		switch k {
+		case "cgroup":
+			b.cgroup = v
+		case "mode":
+			switch v {
+			case "log":
+				b.mode = modeLog
+			case "deny":
+				b.mode = modeDeny
+			default:
+				return b, fmt.Errorf("mode must be log or deny, got %q", v)
+			}
+		case "deny":
+			if v != "" {
+				b.deny = strings.Split(v, ",")
+			}
+		case "allow":
+			for _, a := range strings.Split(v, ",") {
+				if a == "" {
+					continue
+				}
+				f, e, ok := strings.Cut(a, ":")
+				if !ok {
+					return b, fmt.Errorf("allow %q is not FILE:EXE", a)
+				}
+				b.allow = append(b.allow, allowSpec{file: f, exe: e})
+			}
+		default:
+			return b, fmt.Errorf("unknown box field %q", k)
+		}
+	}
+	if b.cgroup == "" {
+		return b, errors.New("box needs cgroup=")
+	}
+	return b, nil
 }
 
 type decision struct {
@@ -81,22 +148,40 @@ func kernelDev(st uint64) uint32 { return unix.Major(st)<<20 | unix.Minor(st) }
 
 func main() {
 	obj := flag.String("obj", "fmodret.bpf.o", "compiled BPF object")
-	cg := flag.String("cgroup", "", "cgroup v2 directory of the box to police (required)")
-	mode := flag.String("mode", "log", "log (record, allow) or deny (-EPERM)")
-	var deny multi
-	flag.Var(&deny, "deny", "path to deny (repeatable; keyed by device+inode)")
+	cg := flag.String("cgroup", "", "shorthand for a single -box: cgroup v2 directory of the box to police")
+	mode := flag.String("mode", "log", "shorthand box: log (record, allow) or deny (-EPERM)")
+	var deny, allow, boxSpecs multi
+	flag.Var(&deny, "deny", "shorthand box: path to deny (repeatable; keyed by cgroup+device+inode)")
+	flag.Var(&allow, "allow", "shorthand box: FILE:EXE, an executable allowed to touch a listed file (repeatable)")
+	flag.Var(&boxSpecs, "box", "cgroup=DIR;mode=log|deny;deny=A,B;allow=FILE:EXE (repeatable: several boxes, each with its own list)")
 	quiet := flag.Bool("quiet", false, "count decisions instead of printing each (for benchmarking)")
 	flag.Parse()
-	if *cg == "" || len(deny) == 0 {
-		log.Fatal("need --cgroup and at least one --deny")
+
+	var boxes []box
+	for _, spec := range boxSpecs {
+		b, err := parseBox(spec)
+		if err != nil {
+			log.Fatalf("-box %q: %v", spec, err)
+		}
+		boxes = append(boxes, b)
 	}
-	m := uint32(modeLog)
-	switch *mode {
-	case "log":
-	case "deny":
-		m = modeDeny
-	default:
-		log.Fatalf("--mode must be log or deny, got %q", *mode)
+	if *cg != "" || len(deny) > 0 {
+		b, err := parseBox("cgroup=" + *cg + ";mode=" + *mode)
+		if err != nil {
+			log.Fatal(err)
+		}
+		b.deny = deny
+		for _, a := range allow {
+			f, e, ok := strings.Cut(a, ":")
+			if !ok {
+				log.Fatalf("-allow %q is not FILE:EXE", a)
+			}
+			b.allow = append(b.allow, allowSpec{file: f, exe: e})
+		}
+		boxes = append(boxes, b)
+	}
+	if len(boxes) == 0 {
+		log.Fatal("need a box: -box SPEC, or --cgroup with at least one --deny")
 	}
 
 	if err := rlimit.RemoveMemlock(); err != nil {
@@ -118,30 +203,39 @@ func main() {
 
 	// Register policy BEFORE attaching, so the hooks never run on an empty map
 	// they could mis-handle, and nothing is denied until both maps are filled.
-	var st unix.Stat_t
-	if err := unix.Stat(*cg, &st); err != nil {
-		log.Fatalf("stat cgroup: %v", err)
-	}
-	if err := coll.Maps["watched_cgroups"].Put(st.Ino, m); err != nil {
-		log.Fatal(err)
-	}
-	lvl, err := cgroupLevel(*cg)
-	if err != nil || lvl >= maxLevels {
-		log.Fatalf("cgroup %s: level %d, err %v (need 0 <= level < %d)", *cg, lvl, err, maxLevels)
-	}
-	if err := coll.Maps["watch_levels"].Put(uint32(0), uint64(1)<<lvl); err != nil {
-		log.Fatal(err)
-	}
-	for _, p := range deny {
-		var fs unix.Stat_t
-		if err := unix.Stat(p, &fs); err != nil {
-			log.Fatalf("stat %s: %v", p, err)
+	var levels uint64
+	for _, b := range boxes {
+		var st unix.Stat_t
+		if err := unix.Stat(b.cgroup, &st); err != nil {
+			log.Fatalf("stat cgroup: %v", err)
 		}
-		k := inodeKey{Dev: kernelDev(uint64(fs.Dev)), Ino: fs.Ino}
-		if err := coll.Maps["deny_inodes"].Put(k, uint32(1)); err != nil {
+		if err := coll.Maps["watched_cgroups"].Put(st.Ino, b.mode); err != nil {
 			log.Fatal(err)
 		}
-		log.Printf("deny %s => dev=%#x ino=%d", p, k.Dev, k.Ino)
+		lvl, err := cgroupLevel(b.cgroup)
+		if err != nil || lvl >= maxLevels {
+			log.Fatalf("cgroup %s: level %d, err %v (need 0 <= level < %d)", b.cgroup, lvl, err, maxLevels)
+		}
+		levels |= uint64(1) << lvl
+		for _, p := range b.deny {
+			fs := statOrDie(p)
+			k := inodeKey{Cgroup: st.Ino, Dev: kernelDev(uint64(fs.Dev)), Ino: fs.Ino}
+			if err := coll.Maps["deny_inodes"].Put(k, uint32(1)); err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("deny %s in %s => dev=%#x ino=%d", p, b.cgroup, k.Dev, k.Ino)
+		}
+		for _, a := range b.allow {
+			fs, es := statOrDie(a.file), statOrDie(a.exe)
+			k := allowKey{Cgroup: st.Ino, Dev: kernelDev(uint64(fs.Dev)), Ino: fs.Ino, ExeDev: kernelDev(uint64(es.Dev)), ExeIno: es.Ino}
+			if err := coll.Maps["allow_exes"].Put(k, uint32(1)); err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("allow %s to touch %s in %s", a.exe, a.file, b.cgroup)
+		}
+	}
+	if err := coll.Maps["watch_levels"].Put(uint32(0), levels); err != nil {
+		log.Fatal(err)
 	}
 
 	for _, name := range []string{"deny_open", "deny_exec"} {
@@ -151,7 +245,7 @@ func main() {
 		}
 		defer func() { _ = l.Close() }()
 	}
-	log.Printf("attached; cgroup=%s mode=%s (ready)", *cg, *mode)
+	log.Printf("attached; boxes=%d (ready)", len(boxes))
 
 	rd, err := ringbuf.NewReader(coll.Maps["decisions"])
 	if err != nil {
@@ -183,7 +277,7 @@ func main() {
 		fmt.Printf("DECISION hook=%s denied=%t pid=%d comm=%s ino=%d\n", hook, d.Denied == 1, d.Pid, strings.TrimRight(string(d.Comm[:]), "\x00"), d.Ino)
 	}
 	fmt.Printf("events_read=%d\n", decisions)
-	var tot [4]uint64
+	var tot [5]uint64
 	for i := range tot {
 		var per []uint64
 		if err := coll.Maps["stats"].Lookup(uint32(i), &per); err != nil {
@@ -194,7 +288,15 @@ func main() {
 			tot[i] += v
 		}
 	}
-	fmt.Printf("stats decisions=%d emitted=%d suppressed=%d ring_full=%d\n", tot[0], tot[1], tot[2], tot[3])
+	fmt.Printf("stats decisions=%d emitted=%d suppressed=%d ring_full=%d allowed=%d\n", tot[0], tot[1], tot[2], tot[3], tot[4])
+}
+
+func statOrDie(p string) unix.Stat_t {
+	var st unix.Stat_t
+	if err := unix.Stat(p, &st); err != nil {
+		log.Fatalf("stat %s: %v", p, err)
+	}
+	return st
 }
 
 type multi []string

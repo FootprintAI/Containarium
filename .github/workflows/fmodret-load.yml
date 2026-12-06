@@ -42,7 +42,7 @@ jobs:
     env:
       # Assertions in experimental/ebpf-fmodret/test.sh. A script that exits 0
       # after running fewer checks (a skipped phase) must not pass.
-      EXPECTED_PASS: "16"
+      EXPECTED_PASS: "21"
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
