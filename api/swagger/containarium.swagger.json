@@ -14202,6 +14202,15 @@
         "held": {
           "type": "boolean",
           "description": "Whether an operator hold is on the box (#3721). A held box is kept\nstopped: the daemon does not start it on a host or Incus restart, on an\nHTTP wake, or for a skill or crew run. Set by StopContainer with\nhold = true and cleared only by an operator-level (admin role)\nStartContainer that does not set respect_hold. Read-only; backed by the\nuser.containarium.hold Incus\nconfig key, so it survives a daemon restart."
+        },
+        "lastStopReason": {
+          "$ref": "#/definitions/StopReason",
+          "description": "Why the box last became STOPPED (#3977), as the daemon observed it. Its\ntime is stopped_at. Backed by the user.containarium.stop_reason Incus\nconfig key, written next to stopped_at and cleared on start.\nUNSPECIFIED while the box is not stopped; UNKNOWN for a stopped box the\ndaemon did not stamp (a guest shutdown, `incus stop`, a host restart, or a\nbox stopped before this field existed)."
+        },
+        "ttlRemainingSeconds": {
+          "type": "string",
+          "format": "int64",
+          "description": "Seconds until the TTL sweeper deletes the box (ttl_expires_at - now),\nderived when the message is built. 0 when no TTL is set or it has\nalready elapsed; ttl_expires_at tells the two apart."
         }
       }
     },
@@ -23766,6 +23775,18 @@
         }
       },
       "description": "StopEgressProxyResponse is the (empty) ack for a teardown."
+    },
+    "StopReason": {
+      "type": "string",
+      "enum": [
+        "STOP_REASON_UNSPECIFIED",
+        "STOP_REASON_UNKNOWN",
+        "STOP_REASON_API_REQUEST",
+        "STOP_REASON_AUTO_SLEEP",
+        "STOP_REASON_HOLD"
+      ],
+      "default": "STOP_REASON_UNSPECIFIED",
+      "description": "StopReason says why a box last stopped (#3977). The daemon names a reason\nonly by what it observes: a StopContainer call cannot say who sent it, so\na user's stop and a hosted control plane's policy stop are both\nAPI_REQUEST. A TTL here deletes a box, it never stops one, so there is no\nTTL value.\n\n - STOP_REASON_UNSPECIFIED: Not stopped, so there is no stop to explain.\n - STOP_REASON_UNKNOWN: Stopped, but the daemon recorded no reason: the box stopped outside the\ndaemon's stop paths, or before reasons were recorded.\n - STOP_REASON_API_REQUEST: A StopContainer call without hold (a user, a script, or a control plane).\n - STOP_REASON_AUTO_SLEEP: The daemon's auto-sleep ticker stopped the idle box.\n - STOP_REASON_HOLD: A StopContainer call with hold = true: an operator hold keeps it stopped."
     },
     "StorageDriver": {
       "type": "string",
