@@ -62,6 +62,25 @@ type box struct {
 
 type allowSpec struct{ file, exe string }
 
+// Operation bits of a deny_inodes value; match OP_OPEN / OP_EXEC in the object.
+const (
+	opOpen uint32 = 1
+	opExec uint32 = 2
+)
+
+// splitDeny reads "PATH" (open and exec) or "PATH@open" / "PATH@exec".
+func splitDeny(spec string) (string, uint32) {
+	if p, op, ok := strings.Cut(spec, "@"); ok {
+		switch op {
+		case "open":
+			return p, opOpen
+		case "exec":
+			return p, opExec
+		}
+	}
+	return spec, opOpen | opExec
+}
+
 // parseBox reads "cgroup=DIR;mode=log|deny;deny=A,B;allow=FILE:EXE,FILE:EXE".
 func parseBox(spec string) (box, error) {
 	b := box{mode: modeLog}
@@ -217,13 +236,14 @@ func main() {
 			log.Fatalf("cgroup %s: level %d, err %v (need 0 <= level < %d)", b.cgroup, lvl, err, maxLevels)
 		}
 		levels |= uint64(1) << lvl
-		for _, p := range b.deny {
+		for _, spec := range b.deny {
+			p, ops := splitDeny(spec)
 			fs := statOrDie(p)
 			k := inodeKey{Cgroup: st.Ino, Dev: kernelDev(uint64(fs.Dev)), Ino: fs.Ino}
-			if err := coll.Maps["deny_inodes"].Put(k, uint32(1)); err != nil {
+			if err := coll.Maps["deny_inodes"].Put(k, ops); err != nil {
 				log.Fatal(err)
 			}
-			log.Printf("deny %s in %s => dev=%#x ino=%d", p, b.cgroup, k.Dev, k.Ino)
+			log.Printf("deny %s (ops=%d) in %s => dev=%#x ino=%d", p, ops, b.cgroup, k.Dev, k.Ino)
 		}
 		for _, a := range b.allow {
 			fs, es := statOrDie(a.file), statOrDie(a.exe)

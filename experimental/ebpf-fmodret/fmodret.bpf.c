@@ -42,6 +42,9 @@
 #define MODE_DENY    2
 #define HOOK_OPEN    1
 #define HOOK_EXEC    2
+/* deny_inodes value: which operations are refused on the listed file. */
+#define OP_OPEN      1
+#define OP_EXEC      2
 #define CGROUP_LEVELS 12
 #define EVENT_WINDOW_NS 100000000ULL /* one event per (cgroup, inode, hook) per 100 ms */
 #define RING_BYTES      (1 << 18)
@@ -201,8 +204,14 @@ static __always_inline int decide(struct file *f, __u32 hook)
 	k.cgroup_id = cg;
 	k.dev = BPF_CORE_READ(f, f_inode, i_sb, s_dev);
 	k.ino = BPF_CORE_READ(f, f_inode, i_ino);
-	if (!bpf_map_lookup_elem(&deny_inodes, &k))
+	__u32 *ops = bpf_map_lookup_elem(&deny_inodes, &k);
+	if (!ops)
 		return 0; // not listed in this box
+	// The listing names the operations it governs: a file listed for EXEC only
+	// stays readable, and only the matching hook refuses it. (A file listed for
+	// OPEN cannot be executed either: exec opens it through the open hook.)
+	if (!(*ops & (hook == HOOK_EXEC ? OP_EXEC : OP_OPEN)))
+		return 0;
 	if (exe_allowed(&k)) {
 		bump(ST_ALLOWED);
 		return 0;

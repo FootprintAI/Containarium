@@ -91,6 +91,14 @@ inbox_in $CG2 cat "$W/shared" >/dev/null 2>&1 && ok "boxes: the same file opens 
 inbox_in $CG3 cat "$W/shared" >/dev/null 2>&1 && bad "boxes: the file opened in a box that lists it" || ok "boxes: the same file is refused in a second box that lists it"
 inbox_in $CG3 "$W/allowed-reader" "$W/shared" >/dev/null 2>&1 && bad "boxes: an exception from another box applied here" || ok "boxes: an allowed executable is allowed only in its own box"
 kill $LP; wait $LP 2>/dev/null
+# Phase 3b: a listing names the operations it governs (#4004). A binary listed
+# for EXEC only must stay readable, and must be refused for exec.
+cp /bin/true "$W/exec-only-bin"
+"$W/loader" -obj "$W/fmodret.bpf.o" -box "cgroup=$CG;mode=deny;deny=$W/exec-only-bin@exec" >"$W/log3b" 2>&1 & LP=$!
+sleep 1
+inbox cat "$W/exec-only-bin" >/dev/null 2>&1 && ok "ops: a file listed for exec only is still readable" || bad "ops: a file listed for exec only was refused for open"
+inbox "$W/exec-only-bin" >/dev/null 2>&1 && bad "ops: a file listed for exec was executed" || ok "ops: a file listed for exec is refused for exec"
+kill $LP; wait $LP 2>/dev/null
 # Phase 4: detach on exit.
 inbox cat "$W/renamed" >/dev/null 2>&1 && ok "after loader exit: hook gone" || bad "hook still active after loader exit"
 summary
