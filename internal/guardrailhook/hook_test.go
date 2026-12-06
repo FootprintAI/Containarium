@@ -13,10 +13,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/footprintai/containarium/internal/guardrail"
-	"github.com/footprintai/containarium/internal/safecast"
+	"github.com/footprintai/containarium/internal/guardrail/guardrailtest"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -30,6 +34,18 @@ const (
 	pemEnd     = "-----END PRIVATE KEY-----"
 )
 
+// testEngine is the scripted engine every test scans with unless it says
+// otherwise (#3952: the repository carries no detector). It flags exactly
+// the synthetic values above, so each test states what counts as found.
+func testEngine(extra ...guardrailtest.Mark) *guardrailtest.Engine {
+	secret, pii := pb.GuardrailKind_GUARDRAIL_KIND_SECRET, pb.GuardrailKind_GUARDRAIL_KIND_PII
+	return &guardrailtest.Engine{Marks: append([]guardrailtest.Mark{
+		{Literal: synthKey, Kind: secret, Type: "AWS_ACCESS_KEY_ID"},
+		{Literal: synthEmail, Kind: pii, Type: "EMAIL"},
+		{Literal: pemBegin + "\n" + pemBody + "\n" + pemEnd, Kind: secret, Type: "PRIVATE_KEY"},
+	}, extra...)}
+}
+
 const (
 	evSession = pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_SESSION_START
 	evPre     = pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_PRE_TOOL_USE
@@ -42,7 +58,7 @@ const (
 func newHandler(t *testing.T, mut func(*Config)) (*Handler, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "state")
-	cfg := Config{StateDir: dir, Engine: guardrail.RulesEngine{}, SettingsFiles: func(string) []SettingsFile { return nil }}
+	cfg := Config{StateDir: dir, Engine: testEngine(), SettingsFiles: func(string) []SettingsFile { return nil }}
 	if mut != nil {
 		mut(&cfg)
 	}
@@ -352,7 +368,10 @@ func postInput(tool, toolInput, toolResponse string) string {
 // array length is unchanged. Also covers an unknown tool, and a result that
 // arrives as one JSON string (how MCP results reach the hook).
 func TestPostToolUse_LineArraysAndEmbeddedJSON(t *testing.T) {
-	h, dir := newHandler(t, nil)
+	block := strings.Join([]string{pemBegin, pemBody, pemBody, pemEnd}, "\n")
+	h, dir := newHandler(t, func(c *Config) {
+		c.Engine = testEngine(guardrailtest.Mark{Literal: block, Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Type: "PRIVATE_KEY"})
+	})
 	lines := []string{"# 設定 header", pemBegin, pemBody, pemBody, pemEnd, "owner " + synthEmail}
 	object := `{"lines":` + q(lines) + `,"count":6,"ok":true}`
 
@@ -438,18 +457,6 @@ func TestPostToolUse_BinaryIsSkippedAndCounted(t *testing.T) {
 	}
 }
 
-// countingEngine is the reference engine with a call counter, for the tests
-// that need to know which path scanned.
-type countingEngine struct {
-	guardrail.RulesEngine
-	calls int
-}
-
-func (e *countingEngine) Scan(ctx context.Context, req *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
-	e.calls++
-	return e.RulesEngine.Scan(ctx, req)
-}
-
 // downEngine stands in for an engine process that is not running.
 type downEngine struct{}
 
@@ -457,34 +464,284 @@ func (downEngine) Scan(context.Context, *pb.GuardrailScanRequest) (*pb.Guardrail
 	return nil, errors.New("connection refused")
 }
 
-func TestPostToolUse_OverTheSizeLimitGetsThePatternPass(t *testing.T) {
-	eng := &countingEngine{}
-	h, dir := newHandler(t, func(c *Config) { c.Engine = eng; c.FullScanMaxBytes = 64 })
+// A tool result over the full-scan limit still goes to the engine: it can
+// still be withheld, and there is no weaker pass to give it instead (#3952).
+func TestPostToolUse_OverTheSizeLimitStillGoesToTheEngine(t *testing.T) {
+	eng := testEngine()
+	h, _ := newHandler(t, func(c *Config) { c.Engine = eng; c.FullScanMaxBytes = 64 })
 	big := strings.Repeat("filler line\n", 20) + "key " + synthKey
 	r := decodeRead(t, fire(t, h, evPost, readResult("/w/big.log", big)))
 	if strings.Contains(r.File.Content, synthKey) {
-		t.Fatal("an oversize result must still get the pattern pass")
+		t.Fatal("an oversize result is redacted by the engine")
 	}
-	if eng.calls != 0 {
-		t.Errorf("engine called %d times for an oversize result", eng.calls)
-	}
-	if !hasRow(spoolRows(t, dir), pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED, "") {
-		t.Error("an oversize result is recorded as partially scanned")
-	}
-	fire(t, h, evPost, readResult("/w/small", "x"))
-	if eng.calls != 1 {
-		t.Errorf("a small result goes to the engine, calls=%d", eng.calls)
+	if eng.Calls() != 1 {
+		t.Errorf("engine called %d times for an oversize result, want 1", eng.Calls())
 	}
 }
 
-func TestPostToolUse_EngineFailureAfterTheToolRanFallsBackAndRecords(t *testing.T) {
-	h, dir := newHandler(t, func(c *Config) { c.Engine = downEngine{} })
-	r := decodeRead(t, fire(t, h, evPost, readResult("/w/.env", "k="+synthKey)))
-	if strings.Contains(r.File.Content, synthKey) {
-		t.Fatal("the tool already ran: the result must not go out unscanned")
+// The tool already ran, so a result the engine could not scan is withheld,
+// never passed on unscanned and never given a weaker pass (#3952).
+func TestPostToolUse_EngineFailureAfterTheToolRanWithholdsAndRecords(t *testing.T) {
+	for name, tc := range map[string]struct {
+		eng   guardrail.Engine
+		cause string
+	}{
+		"engine down":    {downEngine{}, "engine error"},
+		"unreachable":    {&guardrailtest.Engine{Err: status.Error(codes.Unavailable, "dial k="+synthKey)}, "not reachable"},
+		"size limit":     {&guardrailtest.Engine{Err: status.Error(codes.ResourceExhausted, "text k="+synthKey)}, "size limit"},
+		"coverage gap":   {&guardrailtest.Engine{GapAll: true}, "coverage gap"},
+		"timed out":      {&guardrailtest.Engine{Hang: true}, "scan timeout"},
+		"not configured": {nil, "not configured"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, dir := newHandler(t, func(c *Config) { c.Engine = tc.eng; c.ScanTimeout = 50 * time.Millisecond })
+			r := decodeRead(t, fire(t, h, evPost, readResult("/w/.env", "line one\nk="+synthKey)))
+			if strings.Contains(r.File.Content, synthKey) || strings.Contains(r.File.Content, "line one") {
+				t.Fatalf("the tool already ran: the result must not go out unscanned, got %q", r.File.Content)
+			}
+			if !strings.Contains(r.File.Content, withheldNotice) {
+				t.Errorf("the withheld result says why, got %q", r.File.Content)
+			}
+			if r.Type != "text" || r.File.NumLines != "2" {
+				t.Errorf("withholding changed the result's shape: %+v", r)
+			}
+			rows := spoolRows(t, dir)
+			// The read result's line counts are numbers, kept for its
+			// shape, so the record says the result was partly withheld.
+			if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD {
+				t.Fatalf("want one NOT_SCANNED_PARTLY_WITHHELD row, got %v", rows)
+			}
+			// The cause is kept, and only as a class: an engine error's
+			// message may echo the text, and the record never carries it.
+			if d := rows[0].GetDetail(); !strings.Contains(d, tc.cause) || strings.Contains(d, synthKey) {
+				t.Errorf("detail %q: want the cause %q and no text", d, tc.cause)
+			}
+		})
 	}
-	if !hasRow(spoolRows(t, dir), pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED, "") {
-		t.Error("the fallback is recorded")
+}
+
+// Withholding keeps a result's shape: object keys, numbers, booleans, and a
+// type token (a short lowercase word or MIME type) in a "type", "mimeType"
+// or "mode" field. Every other string is replaced, those fields included
+// when they hold anything else. What is kept is counted, and a result with
+// anything kept is recorded as partly withheld. A result with nothing to
+// replace but something to keep is replaced whole; one with nothing to
+// replace or keep is delivered as it was (#3952).
+func TestPostToolUse_WithholdingKeepsTheResultsShape(t *testing.T) {
+	const secret = "k=" + synthKey
+	const (
+		withheld  = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD
+		partly    = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD
+		delivered = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED
+	)
+	for _, tc := range []struct {
+		name, tool, resp string
+		want             pb.GuardrailHookOutcome
+		kept             string
+		check            func(t *testing.T, out []byte)
+	}{
+		{name: "MCP content blocks", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 8 object key(s), 3 type token(s)",
+			resp: `{"content":[{"type":"text","text":` + q(secret) + `},{"type":"resource","mimeType":"text/plain","uri":"file:///w/.env","text":` + q(secret) + `}],"isError":false}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct {
+					Content []struct{ Type, MimeType, URI, Text string }
+					IsError *bool
+				}
+				mustUnmarshal(t, out, &v)
+				if len(v.Content) != 2 || v.Content[0].Type != "text" || v.Content[1].Type != "resource" || v.Content[1].MimeType != "text/plain" || v.IsError == nil {
+					t.Errorf("block kinds or fields changed: %s", out)
+				}
+				for _, b := range v.Content {
+					if b.Text != withheldNotice {
+						t.Errorf("block text = %q, want the notice", b.Text)
+					}
+				}
+				if v.Content[1].URI != withheldNotice {
+					t.Errorf("a resource uri is content and is replaced, got %q", v.Content[1].URI)
+				}
+			}},
+		{name: "type fields holding more than a type token", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 4 object key(s), 0 type token(s)",
+			resp: `{"type":` + q(synthKey) + `,"mimeType":"tok_8f3a91c2e7","mode":"a sentence, not a token","text":"x"}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct{ Type, MimeType, Mode string }
+				mustUnmarshal(t, out, &v)
+				if v.Type != withheldNotice || v.MimeType != withheldNotice || v.Mode != withheldNotice {
+					t.Errorf("a key-like, an id-like and a sentence value are replaced, got %s", out)
+				}
+			}},
+		{name: "a lowercase word in a type field is kept and counted", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 2 object key(s), 1 type token(s)",
+			resp: `{"type":"plaintextword","text":"x"}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct{ Type, Text string }
+				mustUnmarshal(t, out, &v)
+				if v.Type != "plaintextword" || v.Text != withheldNotice {
+					t.Errorf("got %s", out)
+				}
+			}},
+		{name: "a value over the token length cap", tool: "mcp__srv__get", want: partly, kept: "0 number(s), 1 object key(s), 0 type token(s)",
+			resp: `{"mimeType":"application/vnd.example-long"}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct{ MimeType string }
+				mustUnmarshal(t, out, &v)
+				if v.MimeType != withheldNotice {
+					t.Errorf("got %s", out)
+				}
+			}},
+		{name: "MCP result as one JSON string", tool: "mcp__srv__get", want: withheld, resp: q(`[{"type":"text","text":"` + secret + `"}]`),
+			check: func(t *testing.T, out []byte) {
+				var s string
+				mustUnmarshal(t, out, &s)
+				if s != withheldNotice {
+					t.Errorf("an embedded JSON document is withheld as one string, got %q", s)
+				}
+			}},
+		{name: "Grep", tool: "Grep", want: partly, kept: "2 number(s), 5 object key(s), 1 type token(s)",
+			resp: `{"mode":"content","numFiles":1,"filenames":["/w/.env"],"content":` + q("/w/.env:1:"+secret) + `,"numLines":1}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct {
+					Mode      string
+					NumFiles  json.Number
+					Filenames []string
+					Content   string
+					NumLines  json.Number
+				}
+				mustUnmarshal(t, out, &v)
+				if v.Mode != "content" {
+					t.Errorf("mode is a structural token and is kept, got %q", v.Mode)
+				}
+				if v.NumFiles != "1" || v.NumLines != "1" || len(v.Filenames) != 1 {
+					t.Errorf("counts or list length changed: %s", out)
+				}
+				if v.Content != withheldNotice || v.Filenames[0] != withheldNotice {
+					t.Errorf("file names and matched lines are content and are replaced: %s", out)
+				}
+			}},
+		{name: "Read", tool: "Read", want: partly, kept: "3 number(s), 7 object key(s), 1 type token(s)",
+			resp: `{"type":"text","file":{"filePath":"/w/.env","content":` + q(secret) + `,"numLines":1,"startLine":1,"totalLines":1}}`,
+			check: func(t *testing.T, out []byte) {
+				r := decodeRead(t, hookOutput{HookSpecificOutput: &hookSpecific{UpdatedToolOutput: out}})
+				if r.Type != "text" || r.File.FilePath != withheldNotice || r.File.Content != withheldNotice || r.File.NumLines != "1" {
+					t.Errorf("got %s", out)
+				}
+			}},
+		{name: "embedded JSON in a field", tool: "Bash", want: partly, kept: "0 number(s), 3 object key(s), 0 type token(s)",
+			resp: `{"stdout":` + q(`{"type":"cfg","token":"`+secret+`"}`) + `,"stderr":"","interrupted":false}`,
+			check: func(t *testing.T, out []byte) {
+				var v struct {
+					Stdout, Stderr string
+					Interrupted    *bool
+				}
+				mustUnmarshal(t, out, &v)
+				if v.Stdout != withheldNotice || v.Stderr != "" || v.Interrupted == nil {
+					t.Errorf("got %s", out)
+				}
+			}},
+		{name: "numbers only", tool: "mcp__srv__count", want: withheld, resp: `{"count":4111111111111111,"items":[1,2]}`,
+			check: func(t *testing.T, out []byte) {
+				var s string
+				mustUnmarshal(t, out, &s)
+				if s != withheldNotice {
+					t.Errorf("a result of numbers only is withheld whole, got %s", out)
+				}
+			}},
+		{name: "a bare number", tool: "mcp__srv__count", want: withheld, resp: `4111111111111111`,
+			check: func(t *testing.T, out []byte) {
+				var s string
+				mustUnmarshal(t, out, &s)
+				if s != withheldNotice {
+					t.Errorf("got %s", out)
+				}
+			}},
+		{name: "only keys to keep, so replaced whole", tool: "mcp__srv__ok", want: withheld, resp: `{"ok":true,"note":""}`,
+			check: func(t *testing.T, out []byte) {
+				var s string
+				mustUnmarshal(t, out, &s)
+				if s != withheldNotice {
+					t.Errorf("got %s", out)
+				}
+			}},
+		// No text at all: nothing to scan, so nothing is replaced or recorded.
+		{name: "no text", tool: "mcp__srv__ok", resp: `[true,null,""]`, want: delivered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, dir := newHandler(t, func(c *Config) { c.Engine = downEngine{} })
+			out := fire(t, h, evPost, postInput(tc.tool, `{}`, tc.resp))
+			rows := spoolRows(t, dir)
+			if tc.want == delivered {
+				if out.HookSpecificOutput != nil {
+					t.Errorf("nothing to replace, yet a replacement was returned: %+v", out.HookSpecificOutput)
+				}
+			} else {
+				if out.HookSpecificOutput == nil || len(out.HookSpecificOutput.UpdatedToolOutput) == 0 {
+					t.Fatalf("no replacement for an unscanned result")
+				}
+				got := out.HookSpecificOutput.UpdatedToolOutput
+				if strings.Contains(string(got), synthKey) || strings.Contains(string(got), "4111111111111111") {
+					t.Fatalf("unscanned content reached the model: %s", got)
+				}
+				tc.check(t, got)
+			}
+			if tc.want == delivered {
+				if len(rows) != 0 {
+					t.Fatalf("no text, yet rows: %v", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].GetOutcome() != tc.want {
+				t.Fatalf("want one %v row, got %v", tc.want, rows)
+			}
+			if tc.want == partly && !strings.Contains(rows[0].GetDetail(), "delivered unscanned: "+tc.kept) {
+				t.Errorf("a partly withheld record counts what was kept: want %q in %q", tc.kept, rows[0].GetDetail())
+			}
+		})
+	}
+}
+
+// An engine socket that does not exist fails the call at the scan
+// deadline; the record names the cause, not the deadline.
+func TestEngineFailureCause_UnreachableSocket(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "none.sock")
+	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.WaitForReady(true)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err = guardrail.NewGRPCEngine(conn).Scan(ctx, &pb.GuardrailScanRequest{})
+	if got := engineFailureCause(err); !strings.Contains(got, "not reachable") {
+		t.Fatalf("cause = %q for %v", got, err)
+	}
+}
+
+func mustUnmarshal(t *testing.T, b []byte, v any) {
+	t.Helper()
+	if err := json.Unmarshal(b, v); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+}
+
+// No engine is "guardrails not configured" on every event that scans:
+// PreToolUse denies, a prompt is refused (an error, exit 2), and a record-
+// only event says it did not scan. Nothing is ever scanned in-process.
+func TestNoEngine_GuardrailsNotConfiguredFailsClosed(t *testing.T) {
+	h, dir := newHandler(t, func(c *Config) { c.Engine = nil })
+	out := fire(t, h, evPre, preInput("Bash", `{"command":"ls"}`))
+	if hs := out.HookSpecificOutput; hs == nil || hs.PermissionDecision != "deny" || !strings.Contains(hs.PermissionDecisionReason, "not configured") {
+		t.Fatalf("want a deny saying guardrails are not configured, got %+v", out)
+	}
+	if _, err := h.Handle(context.Background(), evPrompt, []byte(`{"session_id":"s1","prompt":"hello"}`)); !errors.Is(err, guardrail.ErrNotConfigured) {
+		t.Errorf("a prompt with no engine must be refused with ErrNotConfigured, got %v", err)
+	}
+	fire(t, h, evBatch, `{"session_id":"s1","tool_calls":[{"tool_name":"Bash","tool_input":{},"tool_response":`+q("k="+synthKey)+`}]}`)
+	n := 0
+	for _, r := range spoolRows(t, dir) {
+		if r.GetOutcome() == pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED && strings.Contains(r.GetDetail(), "not configured") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("want one NOT_SCANNED_DELIVERED row naming the missing configuration, got %v", spoolRows(t, dir))
 	}
 }
 
@@ -694,7 +951,7 @@ func TestHandle_InternalErrorsAreErrors(t *testing.T) {
 func TestState_KeyIsPrivateAndStable(t *testing.T) {
 	h, dir := newHandler(t, nil)
 	a, _ := seedMarkers(t, h)
-	b, _ := seedMarkers(t, New(Config{StateDir: dir, Engine: guardrail.RulesEngine{}}))
+	b, _ := seedMarkers(t, New(Config{StateDir: dir, Engine: testEngine()}))
 	if a != b {
 		t.Errorf("the same value must get the same marker across invocations: %s vs %s", a, b)
 	}
@@ -818,52 +1075,23 @@ func TestPreToolUse_DeniesGlobsThatReachTheStateDirectory(t *testing.T) {
 	}
 }
 
-// A prompt over the full-scan limit gets the pattern pass, like a tool
-// result: it still blocks on a finding, the engine is not asked, and the
-// record says the scan was partial. A prompt under the limit goes to the
-// engine, and a finding only the engine makes blocks it.
-func TestUserPromptSubmit_SizeLimitAppliesToPrompts(t *testing.T) {
-	eng := &countingEngine{}
-	h, dir := newHandler(t, func(c *Config) { c.Engine = eng; c.FullScanMaxBytes = 64 })
+// A prompt goes to the engine whatever its size: it can still be refused,
+// and there is no weaker pass to give it instead (#3952). A clean oversized
+// prompt passes; one with a finding is blocked.
+func TestUserPromptSubmit_PromptsOfAnySizeGoToTheEngine(t *testing.T) {
+	eng := testEngine(guardrailtest.Mark{Literal: "BLUEHERON", Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Type: "CODENAME"})
+	h, _ := newHandler(t, func(c *Config) { c.Engine = eng; c.FullScanMaxBytes = 64 })
 	big := strings.Repeat("filler words ", 20)
-	out := fire(t, h, evPrompt, `{"session_id":"s1","prompt":`+q(big+"key "+synthKey)+`}`)
-	if out.Decision != "block" || !strings.Contains(out.Reason, "AWS_ACCESS_KEY_ID") {
+	out := fire(t, h, evPrompt, `{"session_id":"s1","prompt":`+q(big+"codename BLUEHERON")+`}`)
+	if out.Decision != "block" || !strings.Contains(out.Reason, "CODENAME") {
 		t.Fatalf("an oversized prompt with a finding is blocked: %+v", out)
 	}
 	if out := fire(t, h, evPrompt, `{"session_id":"s1","prompt":`+q(big)+`}`); out.Decision != "" {
 		t.Errorf("a clean oversized prompt passes, it is not refused for its size: %+v", out)
 	}
-	if eng.calls != 0 {
-		t.Errorf("the engine was asked %d times for prompts over the limit", eng.calls)
+	if eng.Calls() != 2 {
+		t.Errorf("the engine was asked %d times for two prompts over the limit, want 2", eng.Calls())
 	}
-	if !hasRow(spoolRows(t, dir), pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_PARTIALLY_SCANNED, "") {
-		t.Error("an oversized prompt is recorded as partially scanned")
-	}
-
-	h, _ = newHandler(t, func(c *Config) { c.Engine = wordEngine{} })
-	out = fire(t, h, evPrompt, `{"session_id":"s1","prompt":"codename BLUEHERON"}`)
-	if out.Decision != "block" || !strings.Contains(out.Reason, "CODENAME") {
-		t.Fatalf("a finding only the engine makes blocks a prompt under the limit: %+v", out)
-	}
-}
-
-// wordEngine is the reference engine plus one finding the pattern pass
-// does not make: the word BLUEHERON, as a secret.
-type wordEngine struct{ guardrail.RulesEngine }
-
-func (e wordEngine) Scan(ctx context.Context, req *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
-	resp, err := e.RulesEngine.Scan(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	for _, u := range req.GetUnits() {
-		if at := strings.Index(u.GetText(), "BLUEHERON"); at >= 0 {
-			start := safecast.I32(utf8.RuneCountInString(u.GetText()[:at]))
-			resp.Findings = append(resp.Findings, &pb.GuardrailFinding{UnitId: u.GetUnitId(), Start: start, End: start + 9,
-				Kind: pb.GuardrailKind_GUARDRAIL_KIND_SECRET, Type: "CODENAME", Confidence: 1})
-		}
-	}
-	return resp, nil
 }
 
 // A secret that touches or overlaps personal data keeps the merged span a
@@ -936,8 +1164,10 @@ func TestPostToolUse_ExcerptIsTheWindowAroundEachMarker(t *testing.T) {
 // that arrives as one JSON string they are rewritten: the container stays a
 // string whatever happens inside it.
 func TestPostToolUse_KeysAndNumbersAreRedactedInsideEmbeddedJSON(t *testing.T) {
-	h, dir := newHandler(t, nil)
 	const card = "4111111111111111" // the card network's documented test number
+	h, dir := newHandler(t, func(c *Config) {
+		c.Engine = testEngine(guardrailtest.Mark{Literal: card, Kind: pb.GuardrailKind_GUARDRAIL_KIND_PII, Type: "CREDIT_CARD"})
+	})
 	out := fire(t, h, evPost, postInput("FutureTool", `{}`, q(`{"users":{`+q(synthEmail)+`:{"id":1}},"card":`+card+`,"count":6}`)))
 	if out.HookSpecificOutput == nil {
 		t.Fatal("a result with a personal-data key must be redacted")
@@ -1067,8 +1297,8 @@ func (e *slowEngine) Scan(ctx context.Context, _ *pb.GuardrailScanRequest) (*pb.
 
 // One budget covers the engine scans of a whole batch. Without it a batch
 // costs one scan deadline per call and outlives the hook's own timeout.
-// Calls reached after the budget is spent are still scanned, by the
-// pattern pass, and recorded.
+// Calls reached after the budget is spent are not scanned, and each one is
+// recorded as NOT_SCANNED_DELIVERED: none is skipped silently.
 func TestPostToolBatch_OneBudgetForTheWholeBatch(t *testing.T) {
 	eng := &slowEngine{}
 	h, dir := newHandler(t, func(c *Config) {
@@ -1084,20 +1314,21 @@ func TestPostToolBatch_OneBudgetForTheWholeBatch(t *testing.T) {
 	if eng.calls > 2 {
 		t.Errorf("the engine was asked %d times after a 150ms budget of 100ms scans", eng.calls)
 	}
-	found, overBudget := 0, 0
+	notScanned, overBudget := 0, 0
 	for _, r := range spoolRows(t, dir) {
-		switch {
-		case r.GetOutcome() == pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH:
-			found++
-		case strings.Contains(r.GetDetail(), "time budget"):
+		if r.GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED {
+			continue
+		}
+		notScanned++
+		if strings.Contains(r.GetDetail(), "time budget") {
 			overBudget++
 		}
 	}
-	if found != calls {
-		t.Errorf("%d of %d calls were scanned: a call past the budget must not be skipped", found, calls)
+	if notScanned != calls {
+		t.Errorf("%d of %d calls were recorded as not scanned: a call the engine never answered must not be skipped silently", notScanned, calls)
 	}
 	if overBudget == 0 {
-		t.Error("calls scanned after the budget ran out are recorded as partially scanned")
+		t.Error("calls reached after the budget ran out are recorded as such")
 	}
 }
 
@@ -1162,7 +1393,7 @@ func TestState_MarkersExpireWhenUnused(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	dir := filepath.Join(t.TempDir(), "state")
 	at := func(d time.Duration) *Handler {
-		return New(Config{StateDir: dir, Now: func() time.Time { return t0.Add(d) }})
+		return New(Config{StateDir: dir, Engine: testEngine(), Now: func() time.Time { return t0.Add(d) }})
 	}
 	lines := func() int {
 		b, err := os.ReadFile(filepath.Join(dir, markersFile))

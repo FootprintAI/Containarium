@@ -40,17 +40,17 @@ type Options struct {
 	// ExecTimeout bounds each command the daemon runs inside a box.
 	ExecTimeout time.Duration
 	// EngineUnit is the systemd unit of the detector engine in the box.
-	// Empty or EngineBuiltin: the daemon installs the reference engine as
-	// ReferenceEngineUnit and runs it. Any other name is a unit the
-	// operator provides; the daemon installs none and only checks it.
-	// EngineNone skips the unit check too.
+	// The daemon installs no engine (#3952). A name is a unit the operator
+	// provides, which the coverage check requires to be active. Empty or
+	// EngineNone: no unit to check. The retired value "builtin" is read
+	// as empty.
 	EngineUnit string
 	// EngineAddr is the engine's address inside the box, passed to every
 	// hook as --engine: unix://<absolute path>, an absolute socket path, or
-	// a loopback host:port. Empty follows EngineUnit: the built-in
-	// engine's socket, or DefaultEngineAddr for an operator's unit.
-	// EngineNone passes none, and the hook scans with its in-process
-	// reference rules.
+	// a loopback host:port. Empty follows EngineUnit: DefaultEngineAddr
+	// when a unit is named, otherwise none. With no address the guardrails
+	// are not configured: the hook denies every tool call and the box
+	// reports NOT_COVERED_ENGINE_NOT_CONFIGURED.
 	EngineAddr string
 	// HookBinary is the host path of the CLI binary copied into boxes.
 	// Empty means the daemon's own executable, which carries the same
@@ -86,16 +86,13 @@ func (o Options) withDefaults() Options {
 		o.StampGrace = DefaultStampGrace
 	}
 	switch o.EngineUnit {
-	case "":
-		o.EngineUnit = EngineBuiltin
-	case EngineNone:
+	case EngineNone, legacyEngineBuiltin:
 		o.EngineUnit = ""
 	}
 	switch o.EngineAddr {
 	case "":
-		o.EngineAddr = DefaultEngineAddr
-		if o.EngineUnit == EngineBuiltin {
-			o.EngineAddr = ReferenceEngineAddr
+		if o.EngineUnit != "" {
+			o.EngineAddr = DefaultEngineAddr
 		}
 	case EngineNone:
 		o.EngineAddr = ""
@@ -115,6 +112,10 @@ type Instances interface {
 type BoxCoverage struct {
 	Username string
 	Enabled  bool
+	// EngineNotConfigured: the daemon names no engine, so in any box that
+	// has the hooks they deny every tool call once they run (coverage says
+	// whether they do). Known without a check.
+	EngineNotConfigured bool
 	Result
 }
 
@@ -139,6 +140,9 @@ type Manager struct {
 
 	mu      sync.Mutex
 	results map[string]Result // container name -> last check
+	// retiring tracks boxes whose retired engine unit could not be removed:
+	// when to try again, and the last error logged (Manager.retireUnit).
+	retiring map[string]*retireState
 
 	stopCh   chan struct{}
 	done     chan struct{}
@@ -208,12 +212,18 @@ func CheckHookBinary(path string) error {
 }
 
 func newManager(inst Instances, box Box, opts Options, open openBinary) (*Manager, error) {
+	if opts.EngineUnit == legacyEngineBuiltin {
+		log.Printf("[guardrail-hook] WARNING: --guardrail-hook-engine-unit=%s is retired (#3952): the daemon no longer installs an engine and removes the old unit from boxes; guardrails are not configured until an engine is named", legacyEngineBuiltin)
+	}
 	opts = opts.withDefaults()
+	if opts.EngineAddr == "" {
+		log.Printf("[guardrail-hook] guardrails not configured: no engine address, so in boxes that have the hook switched on it denies every tool call once it runs; a box whose client is too old or whose hooks are not firing may be unguarded instead (see coverage)")
+	}
 	c, err := newChecker(box, opts, open)
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{inst: inst, checker: c, interval: opts.CheckInterval, results: map[string]Result{},
+	return &Manager{inst: inst, checker: c, interval: opts.CheckInterval, results: map[string]Result{}, retiring: map[string]*retireState{},
 		stopCh: make(chan struct{}), done: make(chan struct{})}, nil
 }
 
@@ -256,11 +266,32 @@ func (m *Manager) tick() {
 		log.Printf("[guardrail-hook] list boxes: %v", err)
 		return
 	}
+	present := make(map[string]bool, len(boxes))
 	for _, b := range boxes {
+		present[b.Name] = true
 		if b.Role.IsCoreRole() || b.GuardrailHook == incus.GuardrailHookOff || b.State != stateRunning {
 			continue
 		}
 		m.reconcile(b.Name, false)
+	}
+	// A deleted box keeps no retry state.
+	m.mu.Lock()
+	for name := range m.retiring {
+		if !present[name] {
+			delete(m.retiring, name)
+		}
+	}
+	m.mu.Unlock()
+	m.checker.mu.Lock()
+	var gone []string
+	for name := range m.checker.rechecks {
+		if !present[name] {
+			gone = append(gone, name)
+		}
+	}
+	m.checker.mu.Unlock()
+	for _, name := range gone {
+		m.checker.forgetRecheck(name)
 	}
 }
 
@@ -323,7 +354,8 @@ func (m *Manager) reconcile(container string, installFirst bool) {
 			if _, prev, err = m.state(container); err != nil {
 				return
 			}
-			m.setResult(container, m.checker.check(container, user, prev))
+			r = m.checker.check(container, user, prev)
+			m.setResult(container, r)
 		case r.repair && !installFirst:
 			m.setResult(container, r)
 			log.Printf("[guardrail-hook] %q: %s; installing again", container, r.Detail)
@@ -331,11 +363,79 @@ func (m *Manager) reconcile(container string, installFirst bool) {
 		default:
 			m.setResult(container, r)
 		}
+		if r.retiredUnit {
+			m.retireUnit(container)
+		} else if r.retiredUnitGone {
+			m.forgetRetire(container)
+		}
 	case incus.GuardrailHookRemoving:
 		if err := m.finishRemoval(container); err != nil {
 			log.Printf("[guardrail-hook] %v (will retry)", err)
 		}
 	}
+}
+
+// retireState is a box whose retired engine unit could not be removed.
+type retireState struct {
+	next    time.Time
+	delay   time.Duration
+	lastErr string
+}
+
+// maxRetireBackoff caps the wait between attempts to remove a retired
+// engine unit that keeps failing (or the check interval, if longer).
+const maxRetireBackoff = time.Hour
+
+// retireUnit removes the retired built-in engine's unit from a box (#3952).
+// Only the removal runs: no reinstall, no drop-in write. After a failure
+// the next attempt waits one check interval, doubling up to
+// maxRetireBackoff, and the failure is logged once per box and again only
+// when the error changes. Success clears the wait and the note on the
+// stored result.
+func (m *Manager) retireUnit(container string) {
+	now := m.checker.clock()
+	m.mu.Lock()
+	st := m.retiring[container]
+	m.mu.Unlock()
+	if st != nil && now.Before(st.next) {
+		return
+	}
+	err := m.checker.removeLegacyEngine(container)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		log.Printf("[guardrail-hook] %q: removed the retired built-in engine unit", container)
+		delete(m.retiring, container)
+		// Clear the note only on the stored result that carries it: in the
+		// repair branch an install that failed after the check has stored
+		// its own result, which stays.
+		if cur, ok := m.results[container]; ok && cur.retiredUnit {
+			cur.Detail = strings.TrimSuffix(cur.Detail, retiredUnitNote)
+			cur.retiredUnit = false
+			m.results[container] = cur
+		}
+		return
+	}
+	if st == nil {
+		st = &retireState{delay: m.interval}
+		m.retiring[container] = st
+	} else {
+		st.delay = min(2*st.delay, max(maxRetireBackoff, m.interval))
+	}
+	st.next = now.Add(st.delay)
+	if msg := err.Error(); msg != st.lastErr {
+		st.lastErr = msg
+		log.Printf("[guardrail-hook] %q: cannot remove the retired built-in engine unit (it cannot start; trying again with backoff): %v", container, err)
+	}
+}
+
+// forgetRetire drops a box's retry state, once its check looked for the
+// retired unit and found none (removed by someone else, say). A check that
+// did not look (failed, stale) keeps the state and its backoff.
+func (m *Manager) forgetRetire(container string) {
+	m.mu.Lock()
+	delete(m.retiring, container)
+	m.mu.Unlock()
 }
 
 // install installs into a box and records what it installed on the box's
@@ -373,6 +473,7 @@ func (m *Manager) finishRemoval(container string) error {
 	}
 	m.mu.Lock()
 	delete(m.results, container)
+	delete(m.retiring, container)
 	m.mu.Unlock()
 	if err := m.inst.UnsetConfig(container, incus.GuardrailHookInstalledKey); err != nil {
 		return err
@@ -450,7 +551,8 @@ func (m *Manager) Coverage(username string) (BoxCoverage, error) {
 }
 
 func (m *Manager) coverageOf(b *incus.ContainerInfo) BoxCoverage {
-	out := BoxCoverage{Username: usernameOf(b.Name), Enabled: b.GuardrailHook == incus.GuardrailHookOn}
+	out := BoxCoverage{Username: usernameOf(b.Name), Enabled: b.GuardrailHook == incus.GuardrailHookOn,
+		EngineNotConfigured: m.checker.opts.EngineAddr == ""}
 	m.mu.Lock()
 	last, checked := m.results[b.Name]
 	m.mu.Unlock()
@@ -460,6 +562,9 @@ func (m *Manager) coverageOf(b *incus.ContainerInfo) BoxCoverage {
 			Detail: "the feature is off; the drop-in is removed when the box next runs"}
 	case !out.Enabled:
 		out.Result = Result{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_FEATURE_OFF, Detail: "the feature is off for this box"}
+	case (b.State != stateRunning || !checked) && m.checker.opts.EngineAddr == "":
+		// Known without looking into the box: the daemon names no engine.
+		out.Result = Result{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED, Detail: notConfiguredUncheckedDetail}
 	case b.State != stateRunning:
 		out.Result = Result{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN, Detail: "the box is not running; stopped boxes are not checked"}
 	case !checked:

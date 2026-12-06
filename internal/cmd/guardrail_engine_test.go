@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,7 +15,6 @@ import (
 	grpcinsecure "google.golang.org/grpc/credentials/insecure"
 
 	"github.com/footprintai/containarium/internal/guardrail"
-	"github.com/footprintai/containarium/internal/guardraildropin"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -28,8 +28,8 @@ func shortSocketDir(t *testing.T) string {
 	return dir
 }
 
-// `guardrail engine serve` answers GuardrailEngineService.Scan with the
-// reference engine on a unix socket of mode 0660, tells systemd it is ready
+// `guardrail engine serve --mock` answers GuardrailEngineService.Scan with
+// the mock engine on a unix socket of mode 0660, tells systemd it is ready
 // only once it listens, and stops cleanly.
 func TestGuardrailEngineServe(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -51,7 +51,7 @@ func TestGuardrailEngineServe(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serveGuardrailEngine(ctx, "unix://"+sock) }()
+	go func() { done <- serveGuardrailEngine(ctx, "unix://"+sock, guardrail.MockEngine{}) }()
 
 	buf := make([]byte, 64)
 	_ = notify.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -72,11 +72,11 @@ func TestGuardrailEngineServe(t *testing.T) {
 	scanCtx, scanCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer scanCancel()
 	resp, err := guardrail.NewGRPCEngine(conn).Scan(scanCtx, &pb.GuardrailScanRequest{
-		Units: []*pb.GuardrailTextUnit{{UnitId: "u", Text: "write to someone@example.com"}},
+		Units: []*pb.GuardrailTextUnit{{UnitId: "u", Text: "write to " + guardrail.MockMarker(pb.GuardrailKind_GUARDRAIL_KIND_PII)}},
 		Kinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PII},
 	})
 	must(t, err)
-	if resp.GetEngineId() != guardrail.RulesEngineID || len(resp.GetFindings()) != 1 || resp.GetFindings()[0].GetType() != "EMAIL" {
+	if resp.GetEngineId() != guardrail.MockEngineID || len(resp.GetFindings()) != 1 || resp.GetFindings()[0].GetType() != guardrail.MockFindingType {
 		t.Fatalf("scan through the socket: %v", resp)
 	}
 
@@ -93,9 +93,42 @@ func TestGuardrailEngineServe(t *testing.T) {
 
 func TestGuardrailEngineServeRefusesAnythingButAUnixSocket(t *testing.T) {
 	for _, listen := range []string{"", "127.0.0.1:9091", "unix://relative.sock", "relative.sock", "tcp://0.0.0.0:9091"} {
-		if err := serveGuardrailEngine(context.Background(), listen); err == nil || !strings.Contains(err.Error(), "--listen") {
+		if err := serveGuardrailEngine(context.Background(), listen, guardrail.MockEngine{}); err == nil || !strings.Contains(err.Error(), "--listen") {
 			t.Errorf("--listen %q: err = %v", listen, err)
 		}
+	}
+}
+
+// executeRoot runs the root command with args and fails the test if it has
+// not returned within a few seconds: a serve that started listening would
+// otherwise hang the test binary until its global timeout.
+func executeRoot(t *testing.T, args ...string) error {
+	t.Helper()
+	guardrailEngineListen, guardrailEngineMock = "", false
+	t.Cleanup(func() { guardrailEngineListen, guardrailEngineMock = "", false })
+	rootCmd.SetArgs(args)
+	defer rootCmd.SetArgs(nil)
+	done := make(chan error, 1)
+	go func() { done <- rootCmd.Execute() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%v did not return: it is serving", args)
+		return nil
+	}
+}
+
+// Containarium carries no detection engine (#3952): serve without --mock
+// refuses to start, says guardrails are not configured, and opens no socket.
+func TestGuardrailEngineServeRefusesWithoutMock(t *testing.T) {
+	sock := filepath.Join(shortSocketDir(t), "e.sock")
+	err := executeRoot(t, "guardrail", "engine", "serve", "--listen", "unix://"+sock)
+	if !errors.Is(err, guardrail.ErrNotConfigured) || !strings.Contains(err.Error(), "--mock") {
+		t.Fatalf("err = %v, want ErrNotConfigured naming --mock", err)
+	}
+	if _, err := os.Stat(sock); err == nil {
+		t.Error("a socket was opened without --mock")
 	}
 }
 
@@ -112,24 +145,14 @@ func TestGuardrailEngineServeNeedsNoServerOrCredentials(t *testing.T) {
 	}
 }
 
-// The unit the daemon installs runs exactly this command, and the daemon's
-// install smoke test looks for the hook's usage line in the same binary.
-func TestInstalledUnitRunsACommandThisBinaryHas(t *testing.T) {
-	unit := string(guardraildropin.RenderEngineUnit())
-	_, after, ok := strings.Cut(unit, "ExecStart="+guardraildropin.HookBinaryPath+" ")
-	if !ok {
-		t.Fatalf("no ExecStart for the pinned binary:\n%s", unit)
+// Daemons from #3767 up to #3952 installed a unit whose ExecStart is the
+// command below. Run, not just parsed: this binary refuses it, which is why
+// the daemon now removes that unit from boxes instead of starting it
+// (internal/guardraildropin). A change that made it start again without a
+// real engine behind it fails here.
+func TestRetiredEngineUnitCommandIsRefused(t *testing.T) {
+	err := executeRoot(t, "guardrail", "engine", "serve", "--listen", "unix:///run/containarium-guardrail-reference/engine.sock")
+	if !errors.Is(err, guardrail.ErrNotConfigured) {
+		t.Fatalf("the retired unit's command: err = %v, want ErrNotConfigured", err)
 	}
-	args := strings.Fields(strings.SplitN(after, "\n", 2)[0])
-	found, rest, err := rootCmd.Find(args)
-	if err != nil || found != guardrailEngineServeCmd {
-		t.Fatalf("ExecStart args %v resolve to %v, %v", args, found, err)
-	}
-	if err := found.ParseFlags(rest); err != nil {
-		t.Fatalf("ExecStart flags %v: %v", rest, err)
-	}
-	if got := found.Flag("listen").Value.String(); got != guardraildropin.ReferenceEngineAddr {
-		t.Fatalf("--listen = %q", got)
-	}
-	_ = found.Flag("listen").Value.Set("")
 }

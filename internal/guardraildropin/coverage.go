@@ -58,7 +58,34 @@ type Result struct {
 	// stale: the files are the ones an earlier daemon version or earlier
 	// flags installed. Not tampering; repaired without being reported.
 	stale bool
+	// retiredUnit: the retired built-in engine's unit is still in the box.
+	// The manager removes it on its own (Manager.retireUnit), without a
+	// reinstall.
+	retiredUnit bool
+	// retiredUnitGone: the check looked for the retired unit and found
+	// none. Unset when it did not look (a failed or stale check), so one
+	// failed check does not reset the removal backoff.
+	retiredUnitGone bool
+	// recheckUnknown: UNKNOWN because the no-engine re-check of the hook
+	// binary could not complete (the box itself answered).
+	recheckUnknown bool
 }
+
+// The details of a box with no engine configured, in the order they are
+// chosen: hooks seen firing (a long-running client process has a stamp,
+// whether or not the client lookup found the client); no client found
+// and none running long enough to tell; a client found but not judged yet;
+// and, without a look inside, a box that is stopped or not checked yet.
+const (
+	notConfiguredFiringDetail    = "guardrails not configured: the daemon names no detection engine; the hooks are seen firing in this box, and with no engine each of them denies the tool call or refuses the prompt"
+	notConfiguredNotJudgedDetail = "guardrails not configured: the daemon names no detection engine; with no engine the hooks deny every tool call when they run, and no client session has run long enough yet to show that they fire"
+	notConfiguredNoClientDetail  = "guardrails not configured: the daemon names no detection engine; no client was found for the box user and none has run long enough to show whether the hooks fire"
+	notConfiguredUncheckedDetail = "guardrails not configured: the daemon names no detection engine; the box is not checked yet (stopped, or no check has run), so its client is not known"
+)
+
+// retiredUnitNote is appended to a result's detail while the retired
+// built-in engine's unit is still in the box.
+const retiredUnitNote = "; the retired built-in engine unit is still installed and is being removed"
 
 type clientVersion struct{ fingerprint, version string }
 
@@ -71,8 +98,6 @@ type checker struct {
 	// socket is the engine's unix socket path in the box; "" when the
 	// engine address is not a unix socket.
 	socket string
-	// builtin: the daemon installs and runs the reference engine itself.
-	builtin bool
 	// engineUnit is the unit the check requires to be active; "" for none.
 	engineUnit string
 	open       openBinary
@@ -81,6 +106,13 @@ type checker struct {
 	mu       sync.Mutex
 	binSHA   string
 	versions map[string]clientVersion // container -> last read
+	// denyVerified: containers whose installed hook binary answered the
+	// smoke event with a deny decision, with no engine configured, in this
+	// daemon run (verifyDenies).
+	denyVerified map[string]bool
+	// rechecks: the backoff of a re-check that could not complete
+	// (verifyDenies), per container.
+	rechecks map[string]*recheckState
 }
 
 func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
@@ -88,14 +120,9 @@ func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
 	if err != nil {
 		return nil, err
 	}
-	builtin, engineUnit := opts.EngineUnit == EngineBuiltin, opts.EngineUnit
-	switch {
-	case builtin && opts.EngineAddr != ReferenceEngineAddr:
-		return nil, fmt.Errorf("engine address %q: the built-in engine listens on %s only; leave the address unset, or name your own engine's unit", opts.EngineAddr, ReferenceEngineAddr)
-	case builtin:
-		engineUnit = ReferenceEngineUnit
-	case engineUnit == ReferenceEngineUnit:
-		return nil, fmt.Errorf("engine unit %q is the daemon's own; use %q to have the daemon install it", engineUnit, EngineBuiltin)
+	engineUnit := opts.EngineUnit
+	if engineUnit == legacyEngineUnit {
+		return nil, fmt.Errorf("engine unit %q is the retired built-in engine, which the daemon removes from boxes; name your own engine's unit", engineUnit)
 	}
 	dropIn, err := Render(opts.HookTimeout, opts.EngineAddr, opts.WrapFailedCommands)
 	if err != nil {
@@ -108,7 +135,7 @@ func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
 		return nil, fmt.Errorf("guardrail hook exec timeout %s is under one second", opts.ExecTimeout)
 	}
 	return &checker{box: box, run: runner{box: box, timeout: opts.ExecTimeout, grace: execGrace}, opts: opts,
-		dropIn: dropIn, socket: socket, builtin: builtin, engineUnit: engineUnit, open: open, clock: time.Now, versions: map[string]clientVersion{}}, nil
+		dropIn: dropIn, socket: socket, engineUnit: engineUnit, open: open, clock: time.Now, versions: map[string]clientVersion{}, denyVerified: map[string]bool{}, rechecks: map[string]*recheckState{}}, nil
 }
 
 // engineSocket validates an engine address the way the hook does and
@@ -182,8 +209,34 @@ func (c *checker) stat(container string, paths ...string) ([]node, error) {
 // reads; it never writes into the box.
 func (c *checker) check(container, user string, prev installed) Result {
 	r := c.evaluate(container, user, prev)
+	// An UNKNOWN from the re-check is a box that answered: the retired
+	// unit's removal does not wait for the re-check to complete.
+	if !r.stale && (r.Coverage != pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN || r.recheckUnknown) {
+		c.markRetiredUnit(container, &r)
+	}
 	r.CheckedAt = c.clock()
 	return r
+}
+
+// markRetiredUnit flags a result while the retired built-in engine's unit
+// is still in the box (#3952), so the manager removes it. The coverage
+// found stands; only the flag and the detail change. A result the daemon
+// deliberately does not repair (a change it did not make, such as a
+// replaced directory) is left as it is: nothing is written into that box.
+func (c *checker) markRetiredUnit(container string, r *Result) {
+	if r.Coverage == pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED && !r.repair {
+		return
+	}
+	nodes, err := c.stat(container, legacyEngineUnitPath, legacyTmpUnitPath)
+	if err != nil {
+		return
+	}
+	if nodes[0].missing && nodes[1].missing {
+		r.retiredUnitGone = true
+		return
+	}
+	r.retiredUnit = true
+	r.Detail += retiredUnitNote
 }
 
 func unknown(err error) Result {
@@ -252,13 +305,6 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		}
 		return tampered("the hook binary differs from the pinned one", true)
 	}
-	if c.builtin {
-		if r, err := c.checkUnitFile(container, prev); err != nil {
-			return unknown(err)
-		} else if r.repair {
-			return r
-		}
-	}
 
 	// 2. Any other managed file that turns hooks off. A second managed file
 	// with disableAllHooks does disable ours, whichever sorts first. Names
@@ -290,76 +336,95 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 		}
 	}
 
-	// 3. The client and its version.
+	// 3. The client and its version. A client below the minimum is
+	// reported as such whether or not an engine is configured: its hooks
+	// may not run at all.
 	res := Result{}
 	if stop := c.client(container, user, &res); stop {
 		return res
 	}
 
-	// 4. The engine service, then its socket as the box user and, when the
-	// box has one, the agent's run user (#3847): the hook runs as each of
-	// them, so a running engine whose socket one of them cannot
+	// 3b. No engine configured (#3952). Never COVERED. Nothing for the
+	// daemon to repair (so the periodic check does not reinstall), unless
+	// the installed hook binary answers without a deny (below). The
+	// client fields found above stay in the result. The hooks write their
+	// stamps with no engine too, so the firing check (step 5) runs first,
+	// whether or not the client lookup found a client (it may miss one the
+	// firing check still sees running), and a client running without our
+	// hooks reports HOOKS_NOT_FIRING as it would with an engine. The detail
+	// says only what is known: hooks seen firing, else no client found,
+	// else not judged yet.
+	if c.opts.EngineAddr == "" {
+		// The installed binary must fail closed: one that predates the
+		// removal of the built-in rules allows instead. Only a definite
+		// answer that is not a deny (the hook ran, exited 0, and did not
+		// deny) is acted on: the box is repaired, and the reinstall's smoke
+		// test fails and removes the drop-in (NOT_INSTALLED). A run that
+		// could not complete (non-zero exit, cannot run, timeout) proves
+		// nothing about the binary: the drop-in is left in place, the box
+		// reports UNKNOWN, and the next check tries again.
+		if err := c.verifyDenies(container, user); err != nil {
+			if errors.Is(err, errNoDeny) {
+				return keepClient(notInstalled("the installed hook binary failed its check: "+err.Error()), res)
+			}
+			r := unknown(err)
+			var re *recheckError
+			if errors.As(err, &re) {
+				r.Detail = re.detail()
+			}
+			// The box answered; the retired unit is still looked for.
+			r.recheckUnknown = true
+			return keepClient(r, res)
+		}
+		judged, stop := c.hooksFiring(container, &res)
+		if stop {
+			return res
+		}
+		res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED
+		switch {
+		case judged:
+			res.Detail = notConfiguredFiringDetail
+		case !res.ClientInstalled:
+			res.Detail = notConfiguredNoClientDetail
+		default:
+			res.Detail = notConfiguredNotJudgedDetail
+		}
+		return res
+	}
+
+	// 4. The engine service, then its socket as the box user and,
+	// when the box has one, the agent's run user (#3847): the hook runs as
+	// each of them, so a running engine whose socket one of them cannot
 	// open is the same outcome, no scan. A fresh process is tested; a
 	// session started before the user joined the socket's group keeps its
-	// old groups until it is restarted. The built-in engine is the
-	// daemon's to put back, so its failures are repaired after reporting.
+	// old groups until it is restarted. The engine is the operator's, so
+	// the daemon reports its failures and does not repair them.
 	if c.engineUnit != "" {
 		_, code, err := c.run.run(container, "systemctl", "is-active", "--quiet", c.engineUnit)
 		if err != nil {
-			return unknown(err)
+			return keepClient(unknown(err), res)
 		}
 		if code != 0 {
 			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING
 			res.Detail = "the engine service " + c.engineUnit + " is not active"
-			res.repair = c.builtin
 			return res
 		}
 	}
 	if c.socket != "" {
 		denied, err := c.socketDenied(container, user)
 		if err != nil {
-			return unknown(err)
+			return keepClient(unknown(err), res)
 		}
 		if denied != "" {
 			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING
 			res.Detail = "the engine socket " + c.socket + " is missing or " + denied + " may not open it (is the user in the socket's group?)"
-			res.repair = c.builtin
 			return res
 		}
 	}
 
-	// 5. Are the hooks firing? Every hook invocation touches a stamp named
-	// after its client process; a client that has run past the grace period
-	// with no stamp since it started is running without our hooks.
-	ps, _, err := c.run.run(container, "ps", "-eo", "pid=,etimes=,comm=")
-	if err != nil {
-		return unknown(err)
-	}
-	now := c.clock()
-	for _, line := range strings.Split(ps, "\n") {
-		f := strings.Fields(line)
-		if len(f) != 3 || f[2] != clientProcessName {
-			continue
-		}
-		pid, perr := strconv.Atoi(f[0])
-		secs, serr := strconv.ParseInt(f[1], 10, 64)
-		if perr != nil || serr != nil {
-			continue
-		}
-		age := time.Duration(secs) * time.Second
-		if age < c.opts.StampGrace {
-			continue
-		}
-		out, code, err := c.run.script(container, stampMTimeScript, strconv.Itoa(pid))
-		if err != nil {
-			return unknown(err)
-		}
-		mtime, perr := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
-		if code != 0 || perr != nil || time.Unix(mtime, 0).Before(now.Add(-age-stampSlack)) {
-			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING
-			res.Detail = fmt.Sprintf("client process %d has run for %s with no hook stamp since it started", pid, age.Round(time.Second))
-			return res
-		}
+	// 5. Are the hooks firing?
+	if _, stop := c.hooksFiring(container, &res); stop {
+		return res
 	}
 
 	res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED
@@ -504,4 +569,53 @@ func disablesHooks(raw []byte) bool {
 		return bytes.Contains(raw, []byte("disableAllHooks"))
 	}
 	return s.DisableAllHooks
+}
+
+// hooksFiring is the firing check. Every hook invocation touches a stamp
+// named after its client process; a client that has run past the grace
+// period with no stamp since it started is running without our hooks, and
+// res becomes HOOKS_NOT_FIRING (stop). judged reports whether any client
+// process had run long enough to tell, and all of those had a stamp.
+func (c *checker) hooksFiring(container string, res *Result) (judged, stop bool) {
+	ps, _, err := c.run.run(container, "ps", "-eo", "pid=,etimes=,comm=")
+	if err != nil {
+		*res = keepClient(unknown(err), *res)
+		return false, true
+	}
+	now := c.clock()
+	for _, line := range strings.Split(ps, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[2] != clientProcessName {
+			continue
+		}
+		pid, perr := strconv.Atoi(f[0])
+		secs, serr := strconv.ParseInt(f[1], 10, 64)
+		if perr != nil || serr != nil {
+			continue
+		}
+		age := time.Duration(secs) * time.Second
+		if age < c.opts.StampGrace {
+			continue
+		}
+		out, code, err := c.run.script(container, stampMTimeScript, strconv.Itoa(pid))
+		if err != nil {
+			*res = keepClient(unknown(err), *res)
+			return false, true
+		}
+		mtime, perr := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+		if code != 0 || perr != nil || time.Unix(mtime, 0).Before(now.Add(-age-stampSlack)) {
+			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING
+			res.Detail = fmt.Sprintf("client process %d has run for %s with no hook stamp since it started", pid, age.Round(time.Second))
+			return false, true
+		}
+		judged = true
+	}
+	return judged, false
+}
+
+// keepClient is r with the client fields of found, so a check that fails
+// after the client step still reports what that step found.
+func keepClient(r, found Result) Result {
+	r.ClientInstalled, r.ClientVersion = found.ClientInstalled, found.ClientVersion
+	return r
 }

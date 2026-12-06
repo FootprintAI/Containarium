@@ -164,6 +164,9 @@ func New(cfg Config) *Gateway {
 // scans, and the block counters.
 func (g *Gateway) InboundStatus() InboundStatus { return g.inbound.status() }
 
+// InboundEngineSeen is the engine that last answered an inbound scan (#3951).
+func (g *Gateway) InboundEngineSeen() EngineSeen { return g.inbound.lastEngine() }
+
 // FlushInboundAudit waits until every inbound-block audit entry queued so far
 // has been handed to the sink, or ctx ends. Call it before shutting the daemon
 // down; the request path never does.

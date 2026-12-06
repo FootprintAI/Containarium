@@ -407,8 +407,22 @@ const (
 	// The drop-in or hook binary differs from what the daemon installed, or
 	// another managed settings file sets disableAllHooks.
 	GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED GuardrailHookCoverage = 7
-	// The check has not run yet, the box is not running, or the check failed.
+	// The check has not run yet or the box is not running (with an engine
+	// configured; without one such a box reports ENGINE_NOT_CONFIGURED), or
+	// the check failed.
 	GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN GuardrailHookCoverage = 8
+	// The daemon names no detection engine for the hook (guardrails not
+	// configured). For a checked box: the drop-in and hook binary are in
+	// place, the client meets the minimum version (else CLIENT_TOO_OLD), and
+	// no long-running client process lacks a hook stamp (else
+	// HOOKS_NOT_FIRING; checked even when the client lookup found no client).
+	// Each hook that runs denies the tool call or refuses the prompt until an
+	// engine is configured; `detail` says whether the hooks were seen firing,
+	// or else whether no client was found, or else that it is not judged
+	// yet. Also
+	// reported, without looking into the box, for a box that is stopped or
+	// not checked yet; its client fields are then unknown (checked_at unset).
+	GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED GuardrailHookCoverage = 9
 )
 
 // Enum value maps for GuardrailHookCoverage.
@@ -423,17 +437,19 @@ var (
 		6: "GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING",
 		7: "GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED",
 		8: "GUARDRAIL_HOOK_COVERAGE_UNKNOWN",
+		9: "GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED",
 	}
 	GuardrailHookCoverage_value = map[string]int32{
-		"GUARDRAIL_HOOK_COVERAGE_UNSPECIFIED":                    0,
-		"GUARDRAIL_HOOK_COVERAGE_COVERED":                        1,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_FEATURE_OFF":        2,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_NOT_INSTALLED":      3,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_CLIENT_TOO_OLD":     4,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING": 5,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING":   6,
-		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED":           7,
-		"GUARDRAIL_HOOK_COVERAGE_UNKNOWN":                        8,
+		"GUARDRAIL_HOOK_COVERAGE_UNSPECIFIED":                       0,
+		"GUARDRAIL_HOOK_COVERAGE_COVERED":                           1,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_FEATURE_OFF":           2,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_NOT_INSTALLED":         3,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_CLIENT_TOO_OLD":        4,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING":    5,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING":      6,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED":              7,
+		"GUARDRAIL_HOOK_COVERAGE_UNKNOWN":                           8,
+		"GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED": 9,
 	}
 )
 
@@ -1677,7 +1693,15 @@ type GetGuardrailStatusResponse struct {
 	BaselineRuleIds []string `protobuf:"bytes,4,rep,name=baseline_rule_ids,json=baselineRuleIds,proto3" json:"baseline_rule_ids,omitempty"`
 	// The stored baseline mode (#2738), always reported. It applies only while
 	// response_policy is BASELINE; under NONE or ADMIN it is kept but unused.
-	Baseline      *GuardrailBaselineSetting `protobuf:"bytes,5,opt,name=baseline,proto3" json:"baseline,omitempty"`
+	Baseline *GuardrailBaselineSetting `protobuf:"bytes,5,opt,name=baseline,proto3" json:"baseline,omitempty"`
+	// The engine that last answered a model-response scan on this daemon, as it
+	// named itself (#3951). Empty, with no engine_seen_at, until an engine has
+	// answered since the gateway started: a missing label is never filled in.
+	// The gateway's own baseline scan is not an engine and is never reported
+	// here. The value can be stale; engine_seen_at says how stale.
+	EngineId      string                 `protobuf:"bytes,6,opt,name=engine_id,json=engineId,proto3" json:"engine_id,omitempty"`
+	EngineVersion string                 `protobuf:"bytes,7,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
+	EngineSeenAt  *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=engine_seen_at,json=engineSeenAt,proto3" json:"engine_seen_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1743,6 +1767,27 @@ func (x *GetGuardrailStatusResponse) GetBaselineRuleIds() []string {
 func (x *GetGuardrailStatusResponse) GetBaseline() *GuardrailBaselineSetting {
 	if x != nil {
 		return x.Baseline
+	}
+	return nil
+}
+
+func (x *GetGuardrailStatusResponse) GetEngineId() string {
+	if x != nil {
+		return x.EngineId
+	}
+	return ""
+}
+
+func (x *GetGuardrailStatusResponse) GetEngineVersion() string {
+	if x != nil {
+		return x.EngineVersion
+	}
+	return ""
+}
+
+func (x *GetGuardrailStatusResponse) GetEngineSeenAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EngineSeenAt
 	}
 	return nil
 }
@@ -1926,8 +1971,14 @@ type GuardrailHookBoxCoverage struct {
 	// that is COVERED with this false has the drop-in in place and nothing
 	// that would run without it; it has not shown hooks firing.
 	ClientInstalled bool `protobuf:"varint,7,opt,name=client_installed,json=clientInstalled,proto3" json:"client_installed,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// The daemon names no detection engine for the hook (#3952), known
+	// without checking the box: once the hooks run in this box they deny
+	// every tool call and refuse every prompt. Set whatever `coverage` says,
+	// so a box that is stopped, not checked yet, or reported for another
+	// reason first (for example CLIENT_TOO_OLD) still shows it.
+	EngineNotConfigured bool `protobuf:"varint,8,opt,name=engine_not_configured,json=engineNotConfigured,proto3" json:"engine_not_configured,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *GuardrailHookBoxCoverage) Reset() {
@@ -2005,6 +2056,13 @@ func (x *GuardrailHookBoxCoverage) GetClientVersion() string {
 func (x *GuardrailHookBoxCoverage) GetClientInstalled() bool {
 	if x != nil {
 		return x.ClientInstalled
+	}
+	return false
+}
+
+func (x *GuardrailHookBoxCoverage) GetEngineNotConfigured() bool {
+	if x != nil {
+		return x.EngineNotConfigured
 	}
 	return false
 }
@@ -2367,13 +2425,16 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x06policy\x18\x01 \x01(\v2&.containarium.v1.ServerGuardrailPolicyR\x06policy\x12\x1f\n" +
 	"\vpolicy_hash\x18\x02 \x01(\tR\n" +
 	"policyHash\"\x1b\n" +
-	"\x19GetGuardrailStatusRequest\"\xdc\x02\n" +
+	"\x19GetGuardrailStatusRequest\"\xe2\x03\n" +
 	"\x1aGetGuardrailStatusResponse\x12R\n" +
 	"\x0fresponse_policy\x18\x01 \x01(\x0e2).containarium.v1.GuardrailEffectivePolicyR\x0eresponsePolicy\x12'\n" +
 	"\x0fpolicy_revision\x18\x02 \x01(\x03R\x0epolicyRevision\x12N\n" +
 	"\x13inbound_block_kinds\x18\x03 \x03(\x0e2\x1e.containarium.v1.GuardrailKindR\x11inboundBlockKinds\x12*\n" +
 	"\x11baseline_rule_ids\x18\x04 \x03(\tR\x0fbaselineRuleIds\x12E\n" +
-	"\bbaseline\x18\x05 \x01(\v2).containarium.v1.GuardrailBaselineSettingR\bbaseline\"\xcc\x01\n" +
+	"\bbaseline\x18\x05 \x01(\v2).containarium.v1.GuardrailBaselineSettingR\bbaseline\x12\x1b\n" +
+	"\tengine_id\x18\x06 \x01(\tR\bengineId\x12%\n" +
+	"\x0eengine_version\x18\a \x01(\tR\rengineVersion\x12@\n" +
+	"\x0eengine_seen_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\fengineSeenAt\"\xcc\x01\n" +
 	"\x18GuardrailBaselineSetting\x12:\n" +
 	"\x04mode\x18\x01 \x01(\x0e2&.containarium.v1.GuardrailBaselineModeR\x04mode\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x03R\brevision\x129\n" +
@@ -2384,7 +2445,7 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x1fSetGuardrailBaselineModeRequest\x12:\n" +
 	"\x04mode\x18\x01 \x01(\x0e2&.containarium.v1.GuardrailBaselineModeR\x04mode\"i\n" +
 	" SetGuardrailBaselineModeResponse\x12E\n" +
-	"\bbaseline\x18\x01 \x01(\v2).containarium.v1.GuardrailBaselineSettingR\bbaseline\"\xb9\x02\n" +
+	"\bbaseline\x18\x01 \x01(\v2).containarium.v1.GuardrailBaselineSettingR\bbaseline\"\xed\x02\n" +
 	"\x18GuardrailHookBoxCoverage\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\x12B\n" +
@@ -2393,7 +2454,8 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\n" +
 	"checked_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tcheckedAt\x12%\n" +
 	"\x0eclient_version\x18\x06 \x01(\tR\rclientVersion\x12)\n" +
-	"\x10client_installed\x18\a \x01(\bR\x0fclientInstalled\"O\n" +
+	"\x10client_installed\x18\a \x01(\bR\x0fclientInstalled\x122\n" +
+	"\x15engine_not_configured\x18\b \x01(\bR\x13engineNotConfigured\"O\n" +
 	"\x17SetGuardrailHookRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\"W\n" +
@@ -2435,7 +2497,7 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x15GuardrailBaselineMode\x12'\n" +
 	"#GUARDRAIL_BASELINE_MODE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bGUARDRAIL_BASELINE_MODE_LOG\x10\x01\x12!\n" +
-	"\x1dGUARDRAIL_BASELINE_MODE_BLOCK\x10\x02*\xd6\x03\n" +
+	"\x1dGUARDRAIL_BASELINE_MODE_BLOCK\x10\x02*\x95\x04\n" +
 	"\x15GuardrailHookCoverage\x12'\n" +
 	"#GUARDRAIL_HOOK_COVERAGE_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fGUARDRAIL_HOOK_COVERAGE_COVERED\x10\x01\x123\n" +
@@ -2445,7 +2507,8 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"6GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING\x10\x05\x128\n" +
 	"4GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING\x10\x06\x120\n" +
 	",GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED\x10\a\x12#\n" +
-	"\x1fGUARDRAIL_HOOK_COVERAGE_UNKNOWN\x10\b2o\n" +
+	"\x1fGUARDRAIL_HOOK_COVERAGE_UNKNOWN\x10\b\x12=\n" +
+	"9GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED\x10\t2o\n" +
 	"\x16GuardrailEngineService\x12U\n" +
 	"\x04Scan\x12%.containarium.v1.GuardrailScanRequest\x1a&.containarium.v1.GuardrailScanResponse2\xbc\x13\n" +
 	"\x16GuardrailPolicyService\x12\xe6\x03\n" +
@@ -2549,36 +2612,37 @@ var file_containarium_v1_guardrail_proto_depIdxs = []int32{
 	4,  // 26: containarium.v1.GetGuardrailStatusResponse.response_policy:type_name -> containarium.v1.GuardrailEffectivePolicy
 	0,  // 27: containarium.v1.GetGuardrailStatusResponse.inbound_block_kinds:type_name -> containarium.v1.GuardrailKind
 	26, // 28: containarium.v1.GetGuardrailStatusResponse.baseline:type_name -> containarium.v1.GuardrailBaselineSetting
-	5,  // 29: containarium.v1.GuardrailBaselineSetting.mode:type_name -> containarium.v1.GuardrailBaselineMode
-	36, // 30: containarium.v1.GuardrailBaselineSetting.updated_at:type_name -> google.protobuf.Timestamp
-	5,  // 31: containarium.v1.SetGuardrailBaselineModeRequest.mode:type_name -> containarium.v1.GuardrailBaselineMode
-	26, // 32: containarium.v1.SetGuardrailBaselineModeResponse.baseline:type_name -> containarium.v1.GuardrailBaselineSetting
-	6,  // 33: containarium.v1.GuardrailHookBoxCoverage.coverage:type_name -> containarium.v1.GuardrailHookCoverage
-	36, // 34: containarium.v1.GuardrailHookBoxCoverage.checked_at:type_name -> google.protobuf.Timestamp
-	29, // 35: containarium.v1.SetGuardrailHookResponse.box:type_name -> containarium.v1.GuardrailHookBoxCoverage
-	29, // 36: containarium.v1.GetGuardrailHookCoverageResponse.box:type_name -> containarium.v1.GuardrailHookBoxCoverage
-	29, // 37: containarium.v1.ListGuardrailHookCoverageResponse.boxes:type_name -> containarium.v1.GuardrailHookBoxCoverage
-	10, // 38: containarium.v1.GuardrailEngineService.Scan:input_type -> containarium.v1.GuardrailScanRequest
-	24, // 39: containarium.v1.GuardrailPolicyService.GetGuardrailStatus:input_type -> containarium.v1.GetGuardrailStatusRequest
-	20, // 40: containarium.v1.GuardrailPolicyService.GetGuardrailPolicy:input_type -> containarium.v1.GetGuardrailPolicyRequest
-	22, // 41: containarium.v1.GuardrailPolicyService.SetGuardrailPolicy:input_type -> containarium.v1.SetGuardrailPolicyRequest
-	27, // 42: containarium.v1.GuardrailPolicyService.SetGuardrailBaselineMode:input_type -> containarium.v1.SetGuardrailBaselineModeRequest
-	30, // 43: containarium.v1.GuardrailHookService.SetGuardrailHook:input_type -> containarium.v1.SetGuardrailHookRequest
-	32, // 44: containarium.v1.GuardrailHookService.GetGuardrailHookCoverage:input_type -> containarium.v1.GetGuardrailHookCoverageRequest
-	34, // 45: containarium.v1.GuardrailHookService.ListGuardrailHookCoverage:input_type -> containarium.v1.ListGuardrailHookCoverageRequest
-	11, // 46: containarium.v1.GuardrailEngineService.Scan:output_type -> containarium.v1.GuardrailScanResponse
-	25, // 47: containarium.v1.GuardrailPolicyService.GetGuardrailStatus:output_type -> containarium.v1.GetGuardrailStatusResponse
-	21, // 48: containarium.v1.GuardrailPolicyService.GetGuardrailPolicy:output_type -> containarium.v1.GetGuardrailPolicyResponse
-	23, // 49: containarium.v1.GuardrailPolicyService.SetGuardrailPolicy:output_type -> containarium.v1.SetGuardrailPolicyResponse
-	28, // 50: containarium.v1.GuardrailPolicyService.SetGuardrailBaselineMode:output_type -> containarium.v1.SetGuardrailBaselineModeResponse
-	31, // 51: containarium.v1.GuardrailHookService.SetGuardrailHook:output_type -> containarium.v1.SetGuardrailHookResponse
-	33, // 52: containarium.v1.GuardrailHookService.GetGuardrailHookCoverage:output_type -> containarium.v1.GetGuardrailHookCoverageResponse
-	35, // 53: containarium.v1.GuardrailHookService.ListGuardrailHookCoverage:output_type -> containarium.v1.ListGuardrailHookCoverageResponse
-	46, // [46:54] is the sub-list for method output_type
-	38, // [38:46] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	36, // 29: containarium.v1.GetGuardrailStatusResponse.engine_seen_at:type_name -> google.protobuf.Timestamp
+	5,  // 30: containarium.v1.GuardrailBaselineSetting.mode:type_name -> containarium.v1.GuardrailBaselineMode
+	36, // 31: containarium.v1.GuardrailBaselineSetting.updated_at:type_name -> google.protobuf.Timestamp
+	5,  // 32: containarium.v1.SetGuardrailBaselineModeRequest.mode:type_name -> containarium.v1.GuardrailBaselineMode
+	26, // 33: containarium.v1.SetGuardrailBaselineModeResponse.baseline:type_name -> containarium.v1.GuardrailBaselineSetting
+	6,  // 34: containarium.v1.GuardrailHookBoxCoverage.coverage:type_name -> containarium.v1.GuardrailHookCoverage
+	36, // 35: containarium.v1.GuardrailHookBoxCoverage.checked_at:type_name -> google.protobuf.Timestamp
+	29, // 36: containarium.v1.SetGuardrailHookResponse.box:type_name -> containarium.v1.GuardrailHookBoxCoverage
+	29, // 37: containarium.v1.GetGuardrailHookCoverageResponse.box:type_name -> containarium.v1.GuardrailHookBoxCoverage
+	29, // 38: containarium.v1.ListGuardrailHookCoverageResponse.boxes:type_name -> containarium.v1.GuardrailHookBoxCoverage
+	10, // 39: containarium.v1.GuardrailEngineService.Scan:input_type -> containarium.v1.GuardrailScanRequest
+	24, // 40: containarium.v1.GuardrailPolicyService.GetGuardrailStatus:input_type -> containarium.v1.GetGuardrailStatusRequest
+	20, // 41: containarium.v1.GuardrailPolicyService.GetGuardrailPolicy:input_type -> containarium.v1.GetGuardrailPolicyRequest
+	22, // 42: containarium.v1.GuardrailPolicyService.SetGuardrailPolicy:input_type -> containarium.v1.SetGuardrailPolicyRequest
+	27, // 43: containarium.v1.GuardrailPolicyService.SetGuardrailBaselineMode:input_type -> containarium.v1.SetGuardrailBaselineModeRequest
+	30, // 44: containarium.v1.GuardrailHookService.SetGuardrailHook:input_type -> containarium.v1.SetGuardrailHookRequest
+	32, // 45: containarium.v1.GuardrailHookService.GetGuardrailHookCoverage:input_type -> containarium.v1.GetGuardrailHookCoverageRequest
+	34, // 46: containarium.v1.GuardrailHookService.ListGuardrailHookCoverage:input_type -> containarium.v1.ListGuardrailHookCoverageRequest
+	11, // 47: containarium.v1.GuardrailEngineService.Scan:output_type -> containarium.v1.GuardrailScanResponse
+	25, // 48: containarium.v1.GuardrailPolicyService.GetGuardrailStatus:output_type -> containarium.v1.GetGuardrailStatusResponse
+	21, // 49: containarium.v1.GuardrailPolicyService.GetGuardrailPolicy:output_type -> containarium.v1.GetGuardrailPolicyResponse
+	23, // 50: containarium.v1.GuardrailPolicyService.SetGuardrailPolicy:output_type -> containarium.v1.SetGuardrailPolicyResponse
+	28, // 51: containarium.v1.GuardrailPolicyService.SetGuardrailBaselineMode:output_type -> containarium.v1.SetGuardrailBaselineModeResponse
+	31, // 52: containarium.v1.GuardrailHookService.SetGuardrailHook:output_type -> containarium.v1.SetGuardrailHookResponse
+	33, // 53: containarium.v1.GuardrailHookService.GetGuardrailHookCoverage:output_type -> containarium.v1.GetGuardrailHookCoverageResponse
+	35, // 54: containarium.v1.GuardrailHookService.ListGuardrailHookCoverage:output_type -> containarium.v1.ListGuardrailHookCoverageResponse
+	47, // [47:55] is the sub-list for method output_type
+	39, // [39:47] is the sub-list for method input_type
+	39, // [39:39] is the sub-list for extension type_name
+	39, // [39:39] is the sub-list for extension extendee
+	0,  // [0:39] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_guardrail_proto_init() }

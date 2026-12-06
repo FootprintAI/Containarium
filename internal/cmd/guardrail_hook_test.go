@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net"
 	"os"
@@ -13,23 +12,13 @@ import (
 	"github.com/spf13/pflag"
 	"google.golang.org/grpc"
 
-	"github.com/footprintai/containarium/internal/guardrail"
 	"github.com/footprintai/containarium/internal/guardrailhook"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// referenceEngineServer serves the in-tree reference engine over real gRPC,
-// so the hook's --engine path is the one under test.
-type referenceEngineServer struct {
-	pb.UnimplementedGuardrailEngineServiceServer
-}
-
-func (referenceEngineServer) Scan(ctx context.Context, req *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
-	return guardrail.RulesEngine{}.Scan(ctx, req)
-}
-
-// serveEngineOnSocket returns the path of a unix socket with the reference
-// engine behind it. The directory is short on purpose: a socket path has a
+// serveEngineOnSocket returns the path of a unix socket with cmdTestEngine
+// behind it, over real gRPC, so the hook's --engine path is the one under
+// test. The directory is short on purpose: a socket path has a
 // small length limit.
 func serveEngineOnSocket(t *testing.T) string {
 	t.Helper()
@@ -40,7 +29,7 @@ func serveEngineOnSocket(t *testing.T) string {
 	lis, err := net.Listen("unix", sock)
 	must(t, err)
 	srv := grpc.NewServer()
-	pb.RegisterGuardrailEngineServiceServer(srv, referenceEngineServer{})
+	pb.RegisterGuardrailEngineServiceServer(srv, engineServer{eng: cmdTestEngine()})
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 	return sock
@@ -109,7 +98,7 @@ func decodeHookStdout(t *testing.T, s string) hookStdout {
 
 func TestGuardrailHook_RedactsThroughAnEngineOnALocalSocket(t *testing.T) {
 	sock := serveEngineOnSocket(t)
-	for _, addr := range []string{sock, "unix://" + sock, ""} {
+	for _, addr := range []string{sock, "unix://" + sock} {
 		stdout, stderr, code := runHook(t, hookBashResult, "PostToolUse", "--engine", addr)
 		if code != 0 {
 			t.Fatalf("--engine %q: exit %d: %s", addr, code, stderr)
@@ -121,6 +110,15 @@ func TestGuardrailHook_RedactsThroughAnEngineOnALocalSocket(t *testing.T) {
 		if got.Interrupted == nil || *got.Interrupted {
 			t.Errorf("--engine %q: the result's other fields must come back unchanged: %q", addr, stdout)
 		}
+	}
+	// No --engine is "guardrails not configured" (#3952): nothing is
+	// scanned in-process, and the result is withheld, never passed on.
+	stdout, stderr, code := runHook(t, hookBashResult, "PostToolUse")
+	if code != 0 {
+		t.Fatalf("no --engine: exit %d: %s", code, stderr)
+	}
+	if got := decodeHookStdout(t, stdout).HookSpecificOutput.UpdatedToolOutput; strings.Contains(stdout, hookSynthKey) || !strings.Contains(got.Stdout, "withheld") {
+		t.Errorf("no --engine: stdout %q", stdout)
 	}
 }
 
@@ -150,10 +148,11 @@ func TestGuardrailHook_WrapFailedCommandsFlag(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(cfg, "settings.json"), []byte(`{"permissions":{"allow":["Bash"]}}`), 0o600))
 	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
 	in := `{"session_id":"s","hook_event_name":"PreToolUse","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"false"}}`
-	if stdout, _, code := runHook(t, in, "PreToolUse"); code != 0 || stdout != "" {
+	sock := serveEngineOnSocket(t)
+	if stdout, _, code := runHook(t, in, "PreToolUse", "--engine", sock); code != 0 || stdout != "" {
 		t.Fatalf("by default the call passes untouched: exit %d stdout %q", code, stdout)
 	}
-	stdout, stderr, code := runHook(t, in, "PreToolUse", "--wrap-failed-commands=true")
+	stdout, stderr, code := runHook(t, in, "PreToolUse", "--engine", sock, "--wrap-failed-commands=true")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
@@ -170,7 +169,7 @@ func TestGuardrailHook_WrapFailedCommandsFlag(t *testing.T) {
 	if cmd := out.HookSpecificOutput.UpdatedInput.Command; !strings.HasPrefix(cmd, "trap ") || !strings.HasSuffix(cmd, "\nfalse") {
 		t.Fatalf("with --wrap-failed-commands=true the command must be wrapped, got %q", cmd)
 	}
-	if stdout, _, code := runHook(t, in, "PreToolUse", "--wrap-failed-commands=false"); code != 0 || stdout != "" {
+	if stdout, _, code := runHook(t, in, "PreToolUse", "--engine", sock, "--wrap-failed-commands=false"); code != 0 || stdout != "" {
 		t.Errorf("with the wrapper explicitly off the call passes untouched: exit %d stdout %q", code, stdout)
 	}
 }

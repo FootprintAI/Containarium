@@ -88,6 +88,7 @@ type InboundBlock struct {
 	Kinds                            []pb.GuardrailKind
 	Findings                         int
 	EngineID                         string
+	EngineVersion                    string
 	PolicyRevision                   int64
 }
 
@@ -210,6 +211,8 @@ type inbound struct {
 	policyReads atomic.Uint64
 
 	mu sync.Mutex
+	// engineSeen is the engine that last answered a scan (#3951).
+	engineSeen EngineSeen
 	// gen counts invalidations. A read that started before one may still
 	// update the last known state, but it does not mark the cache fresh,
 	// so a switch committed during that read applies on the next call.
@@ -258,7 +261,7 @@ func newInbound(cfg Config) *inbound {
 	case in.provider == nil:
 		in.logger.Printf("model-gateway: inbound guardrail scan unavailable: no policy provider wired; model traffic through this gateway is unscanned (UNSCANNED_NO_POLICY)")
 	case in.engine == nil:
-		in.logger.Printf("model-gateway: inbound guardrail scan: policy provider wired but no engine; an inbound BLOCK rule will block every response (engine_error)")
+		in.logger.Printf("model-gateway: inbound guardrail scan: guardrails not configured (no inbound engine); an inbound BLOCK rule will block every response (engine_error)")
 	default:
 		in.logger.Printf("model-gateway: inbound guardrail scan: enforced once the server policy carries an inbound BLOCK rule; hold limit %d bytes", in.limit)
 	}
@@ -379,6 +382,32 @@ func (in *inbound) markFresh(gen uint64) {
 	}
 }
 
+// EngineSeen is the engine that last answered an inbound scan, as it named
+// itself, and when (#3951). The zero value means none has answered since the
+// gateway started. The gateway's own baseline scan is not an engine and is
+// never recorded here.
+type EngineSeen struct {
+	ID, Version string
+	At          time.Time
+}
+
+// noteEngine records an engine's answer. An answer that names no engine is
+// not recorded: a missing label is never filled in.
+func (in *inbound) noteEngine(id, version string) {
+	if id == "" {
+		return
+	}
+	in.mu.Lock()
+	in.engineSeen = EngineSeen{ID: id, Version: version, At: time.Now()}
+	in.mu.Unlock()
+}
+
+func (in *inbound) lastEngine() EngineSeen {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.engineSeen
+}
+
 func (in *inbound) status() InboundStatus {
 	st := InboundStatus{PolicySource: in.provider != nil, Blocked: map[string]uint64{}, BlockedByKind: map[string]uint64{}, BaselineDetections: map[string]uint64{}}
 	in.mu.Lock()
@@ -417,8 +446,8 @@ type inboundSubject struct {
 // happens off the request path and failing is logged and counted, never a
 // reason to let the response through or to delay it.
 func (in *inbound) block(sub inboundSubject, dec guardrail.InboundDecision, revision int64) *inboundBlockError {
-	in.logger.Printf("model-gateway: INBOUND-BLOCK tenant=%q skill=%q provider=%s model=%q reason=%s kinds=%v findings=%d gaps=%d engine=%q revision=%d",
-		sub.tenant, sub.skill, sub.provider, sub.model, dec.Reason, kindNames(dec.Kinds), dec.Findings, dec.Gaps, dec.EngineID, revision)
+	in.logger.Printf("model-gateway: INBOUND-BLOCK tenant=%q skill=%q provider=%s model=%q reason=%s kinds=%v findings=%d gaps=%d engine=%q engine_version=%q revision=%d",
+		sub.tenant, sub.skill, sub.provider, sub.model, dec.Reason, kindNames(dec.Kinds), dec.Findings, dec.Gaps, dec.EngineID, dec.EngineVersion, revision)
 	in.mu.Lock()
 	in.blocked[dec.Reason]++
 	for _, k := range dec.Kinds {
@@ -427,7 +456,7 @@ func (in *inbound) block(sub inboundSubject, dec guardrail.InboundDecision, revi
 	in.mu.Unlock()
 	in.enqueueAudit(auditJob{b: &InboundBlock{
 		Tenant: sub.tenant, SkillID: sub.skill, Provider: sub.provider, Model: sub.model,
-		Reason: dec.Reason, Kinds: dec.Kinds, Findings: dec.Findings, EngineID: dec.EngineID, PolicyRevision: revision,
+		Reason: dec.Reason, Kinds: dec.Kinds, Findings: dec.Findings, EngineID: dec.EngineID, EngineVersion: dec.EngineVersion, PolicyRevision: revision,
 	}})
 	return &inboundBlockError{dec: dec}
 }
@@ -640,5 +669,8 @@ func (ir *inboundRequest) scan(ctx context.Context, units []*pb.GuardrailTextUni
 	ctx, cancel := context.WithTimeout(ctx, ir.in.timeout)
 	defer cancel()
 	resp, err := ir.in.engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: ir.mode.kinds})
+	if err == nil {
+		ir.in.noteEngine(resp.GetEngineId(), resp.GetEngineVersion())
+	}
 	return guardrail.DecideInbound(resp, err, ir.mode.policy)
 }

@@ -13,8 +13,9 @@ import (
 // line with a synthetic event. The real hook command must accept both, for
 // every shape of that command line the daemon renders, with no engine
 // needed: exit 0, nothing on stderr. With the engine up the call passes with
-// no output; with it down the call is denied, which is still exit 0, and the
-// short engine wait keeps the run quick.
+// no output; with it down, or with none configured (#3952), the call is
+// denied, which is still exit 0, and the short engine wait keeps the run
+// quick.
 func TestGuardrailHook_AcceptsTheInstallSmokeRun(t *testing.T) {
 	live := serveEngineOnSocket(t)
 	dead := filepath.Join(t.TempDir(), "none.sock")
@@ -23,8 +24,8 @@ func TestGuardrailHook_AcceptsTheInstallSmokeRun(t *testing.T) {
 		wrap         bool
 		wantDeny     bool
 	}{
-		{"no engine, wrapper off", "", false, false},
-		{"no engine, wrapper on", "", true, false},
+		{"no engine, wrapper off", "", false, true},
+		{"no engine, wrapper on", "", true, true},
 		{"live engine, wrapper on", "unix://" + live, true, false},
 		{"engine not up yet, wrapper on", "unix://" + dead, true, true},
 		{"engine not up yet, wrapper off", "unix://" + dead, false, true},

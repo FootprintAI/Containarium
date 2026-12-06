@@ -5,6 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/guardrail"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -127,6 +130,23 @@ func TestDescribeStatus(t *testing.T) {
 			BaselineRuleIds: allBaselineRuleIDs(),
 			Baseline:        &pb.GuardrailBaselineSetting{Mode: pb.GuardrailBaselineMode_GUARDRAIL_BASELINE_MODE_BLOCK, Revision: 1, UpdatedBy: "admin-a"},
 		}, append([]string{"Response policy: baseline", "Baseline mode: block (revision 1, set by admin-a)", "held", "blocked"}, allBaselineRuleIDs()...)},
+		// #3951: the engine that last answered, and the plain case of none yet.
+		{"admin, engine named", &pb.GetGuardrailStatusResponse{
+			ResponsePolicy:    pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_ADMIN,
+			PolicyRevision:    7,
+			InboundBlockKinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_UNSAFE_CODE},
+			EngineId:          "ext", EngineVersion: "v2",
+			EngineSeenAt: timestamppb.New(time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)),
+		}, []string{"Engine: ext v2", "last answered 2026-12-06T08:00:00Z"}},
+		{"admin, no engine yet", &pb.GetGuardrailStatusResponse{
+			ResponsePolicy:    pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_ADMIN,
+			PolicyRevision:    7,
+			InboundBlockKinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_UNSAFE_CODE},
+		}, []string{"Engine: none has answered a scan since the gateway started"}},
+		{"engine with no version", &pb.GetGuardrailStatusResponse{
+			ResponsePolicy: pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_NONE,
+			EngineId:       "ext",
+		}, []string{"Engine: ext (no version reported)"}},
 		{"admin with a stored block mode", &pb.GetGuardrailStatusResponse{
 			ResponsePolicy:    pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_ADMIN,
 			PolicyRevision:    7,
@@ -143,5 +163,27 @@ func TestDescribeStatus(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// #3951: with no engine seen, only an admin policy (the one an engine scans for) says so; the baseline and none
+// say nothing about an engine they do not use.
+func TestDescribeStatus_NoEngineLineWhereNoEngineScans(t *testing.T) {
+	for _, p := range []pb.GuardrailEffectivePolicy{
+		pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_BASELINE,
+		pb.GuardrailEffectivePolicy_GUARDRAIL_EFFECTIVE_POLICY_NONE,
+	} {
+		if out := DescribeStatus(&pb.GetGuardrailStatusResponse{ResponsePolicy: p}); strings.Contains(out, "Engine:") {
+			t.Errorf("%v with no engine seen printed an engine line:\n%s", p, out)
+		}
+	}
+}
+
+// #3951: a status whose policy the daemon did not report says only that, even when an engine was seen; it does
+// not guess what the engine was scanning for.
+func TestDescribeStatus_UnknownPolicyNamesNoEngine(t *testing.T) {
+	out := DescribeStatus(&pb.GetGuardrailStatusResponse{EngineId: "ext", EngineVersion: "v2"})
+	if !strings.Contains(out, "Response policy: unknown") || strings.Contains(out, "Engine:") {
+		t.Errorf("unknown policy printed an engine line:\n%s", out)
 	}
 }

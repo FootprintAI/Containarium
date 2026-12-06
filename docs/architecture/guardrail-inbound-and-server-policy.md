@@ -93,7 +93,7 @@ flowchart LR
 | Component | Responsibility | Language |
 | --- | --- | --- |
 | `proto/containarium/v1/guardrail.proto` | New kinds; policy messages; `GuardrailPolicyService` | protobuf |
-| `internal/guardrail` | Reference rules for the new kinds; typed block decision; hash and verify against a server policy | Go |
+| `internal/guardrail` | Typed block decision (the reference rules for the new kinds were removed in #3952); hash and verify against a server policy | Go |
 | `internal/guardrailpolicy` (new) | Policy store (get/set, revision) and the `PolicyProvider` interface the gateway and deploy path read | Go |
 | `internal/server` (`guardrail_policy_server.go`) | gRPC + REST handlers, admin check | Go |
 | `internal/modelgateway` | Inbound enforcement; audit sink | Go |
@@ -112,22 +112,22 @@ GUARDRAIL_KIND_UNSAFE_CODE = 3;       // e.g. download-and-execute, destructive 
 GUARDRAIL_KIND_PROMPT_INJECTION = 4;  // instruction-override signatures embedded in returned content
 ```
 
-The existing `Scan` RPC is reused unchanged: only the kinds are new. The
-reference engine gains a small set of signature rules for each, and says so
-on stderr like it does today (it is a starting point, not a detector to rely
-on). An engine that cannot scan a requested kind already answers
+The existing `Scan` RPC is reused unchanged: only the kinds are new. (The
+reference engine's signature rules for them were removed with the rest of
+the built-in rules in #3952; detection is an external engine's.) An engine that cannot scan a requested kind already answers
 `FAILED_PRECONDITION`; that behaviour is what makes the gateway fail closed.
 
 A typed block decision in `internal/guardrail`:
 
 ```go
 type InboundDecision struct {
-    Blocked  bool
-    Kinds    []pb.GuardrailKind // kinds with at least one finding, sorted
-    Findings int
-    Gaps     int
-    EngineID string
-    Reason   InboundReason // typed enum below
+    Blocked       bool
+    Kinds         []pb.GuardrailKind // kinds with at least one finding, sorted
+    Findings      int
+    Gaps          int
+    EngineID      string // the engine's own id and version (#3951);
+    EngineVersion string // empty when no engine answered, or the source (the baseline scan) has none
+    Reason        InboundReason // typed enum below
 }
 
 type InboundReason int
@@ -269,10 +269,12 @@ will fail as cut connections or `OverLimit` blocks.
 ### Daemon wiring
 
 The daemon's gateway reads the server policy from the same store the
-`GuardrailPolicyService` writes, scans with the in-process reference rules
-engine, and writes each block to the audit log as a
+`GuardrailPolicyService` writes. It has no inbound engine configured (#3952:
+there is no built-in one), so an inbound BLOCK rule blocks every response
+with `engine_error` and the gateway logs "guardrails not configured" at
+start. It writes each block to the audit log as a
 `model_gateway.inbound_block` entry (tenant, provider, model, reason, kinds,
-counts, engine id, policy revision; no text). `SetGuardrailPolicy` invalidates
+counts, engine id and version, policy revision; no text). `SetGuardrailPolicy` invalidates
 the gateway's cached policy read, so a new rule applies on the next call.
 Queued audit entries are flushed on shutdown, before the audit store closes.
 Because a wired gateway refuses model calls until its first policy read
@@ -450,6 +452,16 @@ same policy store the model gateway reads:
 | `baseline` | `BASELINE` | no policy was ever set | scanned with the baseline rules, log-only or blocking per the baseline mode; `baseline_rule_ids` lists them |
 | `admin` | `ADMIN` | a policy with at least one inbound BLOCK rule | scanned for, and blocked on, the kinds in `inbound_block_kinds` |
 | `none` | `NONE` | a policy with no inbound BLOCK rule | not scanned |
+
+The response also names the engine that last answered a model-response scan
+(#3951): `engine_id`, `engine_version` and `engine_seen_at`, printed as an
+`Engine:` line. The model gateway keeps the last answer in memory, so the
+fields are empty until an engine has answered since the daemon started, and
+the value can be stale; the time says how stale. An answer that names no
+engine is not recorded, a failed scan is not an answer, and the gateway's own
+baseline scan is not an engine and is never reported. Under `admin` the line
+always appears (`none has answered a scan since the gateway started` when
+empty); under `baseline` and `none` it appears only if an engine was seen.
 
 The response also carries `baseline` (#2738): the stored mode, its revision
 and who set it, printed as a `Baseline mode:` line (`log (default, never
@@ -844,7 +856,7 @@ from the existing fixtures); a fake container backend for the gate.
 | **No platform path to stage a dataset on the daemon host** | `staging_ref` assumes an operator or `ship` put it there; a remote control plane cannot yet | The `ship` verb |
 | **Dataset read-only in the box** | Recipes have no read-only mount field | A typed recipe field, separate change |
 | **The verification snapshot is unbounded in size and file count** | By decision: there are no byte or file-count limits on a staged dataset. Capacity is the daemon's provisioned storage (point `--guardrail-snapshot-dir` at it; a full disk refuses the deploy with `RESOURCE_EXHAUSTED` and creates no box). Delivery into the box streams each file, so a large file costs disk, not daemon memory | Usage is controlled by rate limiting the guardrail APIs (#2404), not by a size cap |
-| **Reference engine is not a production detector** | Unchanged from `guardrail.md` | A production engine behind the same `Scan` contract |
+| **No inbound engine is configured in the daemon** | Since #3952 the repository carries no inbound detector (the no-policy baseline is the one rule list left, tracked in #3955), and the daemon has no setting yet that names an external engine for the gateway: an inbound BLOCK rule blocks every response with `engine_error` | A daemon setting for an external engine behind the same `Scan` contract. It must land before the release that carries #3952, or that release leaves inbound BLOCK rules unusable |
 | **Gateway availability for scanned tenants** | Fail-closed is the decision (Q10) | Engine redundancy; the audited break-glass is clearing the inbound rules |
 
 ## What would change at 10x

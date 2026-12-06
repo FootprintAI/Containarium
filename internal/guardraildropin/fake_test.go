@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,23 +48,33 @@ type fakeBox struct {
 	// than the daemon). hookExit is its exit status for an accepted run.
 	hookRejects []string
 	hookExit    int
-	smokeRuns   []smokeRun
-	// The built-in reference engine: whether its unit is running, whether
-	// the box user is in the socket's group, and whether a start fails.
-	refRunning       bool
-	inGroup          bool
-	engineStartFails bool
-	// The agent's run user (toolaccess.RunUser): whether it exists in the
-	// box, and whether it is in the socket's group (#3847).
-	runUser        bool
-	runUserInGroup bool
-	ps             string
-	stamps         map[string]string // pid -> stamp mtime (epoch seconds)
-	claudeStat     string            // "" = no client installed
-	version        string
-	versionCalls   int
-	execErr        error
-	exitCode       int // when non-zero, every command exits with it
+	// hookAllows: the hook binary answers the smoke event with an empty
+	// answer (allow) even with no engine, as a build from before the
+	// built-in rules were removed does. Otherwise, run with no --engine,
+	// it denies, as the current build does.
+	hookAllows bool
+	// smokeErr: the exec of the drop-in's PreToolUse smoke run fails.
+	smokeErr  error
+	smokeRuns []smokeRun
+	// legacyRunning: the retired built-in engine's unit is running (a box
+	// installed before #3952). removeLegacyFails makes its removal fail.
+	legacyRunning     bool
+	removeLegacyFails bool
+	// runUser: the agent's run user (toolaccess.RunUser) exists in the box,
+	// and runUserDenied: it cannot open the engine socket (#3847).
+	runUser       bool
+	runUserDenied bool
+	ps            string
+	psErr         error             // when set, the process listing fails
+	stampErr      error             // when set, reading a hook stamp fails
+	systemctlErr  error             // when set, the engine is-active check fails
+	socketErr     error             // when set, the engine socket test fails
+	stamps        map[string]string // pid -> stamp mtime (epoch seconds)
+	claudeStat    string            // "" = no client installed
+	version       string
+	versionCalls  int
+	execErr       error
+	exitCode      int // when non-zero, every command exits with it
 	// hang blocks the managed-file listing for a container until closed;
 	// entered is closed when the first such call arrives.
 	hang    map[string]chan struct{}
@@ -149,21 +160,17 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 		f.log = append(f.log, "systemctl "+c[1])
 		switch c[1] {
 		case "is-active":
+			if f.systemctlErr != nil && last != legacyEngineUnit {
+				return "", "", 0, f.systemctlErr
+			}
 			active := f.engineActive
-			if last == ReferenceEngineUnit {
-				active = f.refRunning
+			if last == legacyEngineUnit {
+				active = f.legacyRunning
 			}
 			if active {
 				return "", "", 0, nil
 			}
 			return "", "", 3, nil
-		case "start", "restart":
-			_, unit := f.files[EngineUnitPath]
-			_, bin := f.files[HookBinaryPath]
-			if !unit || !bin || f.engineStartFails {
-				return "", "", 1, nil
-			}
-			f.refRunning = true
 		}
 		return "", "", 0, nil
 	case "runuser":
@@ -174,6 +181,9 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 		}
 		return "", "", 2, nil
 	case "ps":
+		if f.psErr != nil {
+			return "", "", 0, f.psErr
+		}
 		return f.ps, "", 0, nil
 	case "mv":
 		src, dst := c[len(c)-2], last
@@ -210,11 +220,10 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 	if c[0] == "test" {
 		f.log = append(f.log, "socket-test "+user)
-		inGroup := f.inGroup
-		if user == toolaccess.RunUser {
-			inGroup = f.runUser && f.runUserInGroup
+		if f.socketErr != nil {
+			return "", "", 0, f.socketErr
 		}
-		if c[2] == ReferenceEngineSocket && (!f.refRunning || !inGroup) {
+		if user == toolaccess.RunUser && f.runUserDenied {
 			return "", "", 1, nil
 		}
 		if f.socketDenied {
@@ -227,6 +236,9 @@ func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 	if c[0] == "sh" && len(c) > 6 && c[2] == smokeRunScript {
 		run := smokeRun{event: c[4], bin: c[5], args: append([]string(nil), c[6:]...)}
 		f.smokeRuns = append(f.smokeRuns, run)
+		if f.smokeErr != nil {
+			return "", "", 0, f.smokeErr
+		}
 		if _, ok := f.files[run.bin]; !ok || f.smokeBroken {
 			return "", "", 126, nil
 		}
@@ -238,6 +250,9 @@ func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 					return "containarium guardrail hook: unknown flag: " + bad + "\n", "", 2, nil
 				}
 			}
+		}
+		if f.hookExit == 0 && !f.hookAllows && !slices.Contains(run.args, "--engine") {
+			return `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Guardrail: guardrails are not configured"}}` + "\n", "", 0, nil
 		}
 		return "", "", f.hookExit, nil
 	}
@@ -285,18 +300,14 @@ func (f *fakeBox) script(script string, args []string) (string, string, int, err
 			f.dirs[d] = true
 		}
 		return "", "", 0, nil
-	case engineAccountsScript:
-		f.log = append(f.log, "accounts "+strings.Join(args, " "))
-		f.inGroup = true
-		if len(args) > 3 && args[3] == toolaccess.RunUser && f.runUser {
-			f.runUserInGroup = true
-		}
-		return "", "", 0, nil
 	case removeEngineScript:
-		f.log = append(f.log, "remove-engine")
-		delete(f.files, EngineUnitPath)
-		delete(f.files, tmpUnitPath)
-		f.refRunning = false
+		f.log = append(f.log, "remove-engine "+args[0])
+		if f.removeLegacyFails {
+			return "cannot remove\n", "", 3, nil
+		}
+		delete(f.files, legacyEngineUnitPath)
+		delete(f.files, legacyTmpUnitPath)
+		f.legacyRunning = false
 		return "", "", 0, nil
 	case findClientScript:
 		if f.claudeStat == "" {
@@ -304,6 +315,9 @@ func (f *fakeBox) script(script string, args []string) (string, string, int, err
 		}
 		return f.claudeStat + "\n" + fakeClientPath + "\n/home/alice\n", "", 0, nil
 	case stampMTimeScript:
+		if f.stampErr != nil {
+			return "", "", 0, f.stampErr
+		}
 		if m, ok := f.stamps[args[0]]; ok {
 			return m + "\n", "", 0, nil
 		}

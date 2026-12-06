@@ -42,11 +42,13 @@ timeout; it is not meant to be run by hand.
   UserPromptSubmit    block a prompt (or a background event) with a finding
   InstructionsLoaded  scan an instruction file and record
 
-Detection is done by a GuardrailEngineService on a local socket (--engine),
-or by the in-tree reference rules engine when --engine is empty. The
-reference engine is a handful of regular expressions for proving the flow,
-not a detector to rely on. Text never leaves the machine: --engine must be
-a unix socket or a loopback address.
+Detection is done by a GuardrailEngineService on a local socket (--engine).
+There is no built-in engine: with no --engine, guardrails are not
+configured, so PreToolUse denies every call, a prompt is refused, and a
+tool result is withheld. Text the engine could not scan is never given a
+weaker pass: a tool result is withheld, a prompt is refused, and a
+record-only event writes a NOT_SCANNED_DELIVERED row. Text never leaves the machine:
+--engine must be a unix socket or a loopback address.
 
 Markers are [[TYPE:<12 hex>]] under a per-user key created on first use.
 The key, the marker map, the hook-firing stamps and a bounded findings
@@ -98,12 +100,12 @@ var (
 func init() {
 	guardrailCmd.AddCommand(guardrailHookCmd)
 	f := guardrailHookCmd.Flags()
-	f.StringVar(&guardrailHookEngineAddr, "engine", "", "GuardrailEngineService on this machine: a unix socket path, unix://<path>, or a loopback host:port. Empty = the in-tree reference rules engine, in-process")
+	f.StringVar(&guardrailHookEngineAddr, "engine", "", "GuardrailEngineService on this machine: a unix socket path, unix://<path>, or a loopback host:port. Empty = guardrails not configured: every call is denied")
 	f.StringVar(&guardrailHookStateDir, "state-dir", "", "Where the marker key, marker map, stamps and findings spool live (default $XDG_STATE_HOME/containarium-guardrail, else ~/.local/state/containarium-guardrail)")
 	f.DurationVar(&guardrailHookEngineWait, "engine-wait", guardrailhook.DefaultEngineWait, "How long PreToolUse waits for the engine before it denies the call")
 	f.DurationVar(&guardrailHookScanTimeout, "scan-timeout", guardrailhook.DefaultScanTimeout, "Deadline for one engine scan")
-	f.DurationVar(&guardrailHookBatchBudget, "batch-budget", guardrailhook.DefaultBatchBudget, "Time PostToolBatch may spend on engine scans, all tool calls together. Calls reached after it get the in-process pattern pass. Keep it below the hook's timeout")
-	f.IntVar(&guardrailHookFullScanMax, "full-scan-max-bytes", guardrailhook.DefaultFullScanMaxBytes, "Largest text sent to the engine. A larger one, a prompt included, gets the in-process pattern pass and is recorded as partially scanned")
+	f.DurationVar(&guardrailHookBatchBudget, "batch-budget", guardrailhook.DefaultBatchBudget, "Time PostToolBatch may spend on engine scans, all tool calls together. Calls reached after it are not scanned and are recorded as NOT_SCANNED_DELIVERED. Keep it below the hook's timeout")
+	f.IntVar(&guardrailHookFullScanMax, "full-scan-max-bytes", guardrailhook.DefaultFullScanMaxBytes, "Largest text a record-only event (PostToolBatch, InstructionsLoaded) sends to the engine. A larger one is not scanned and is recorded as NOT_SCANNED_DELIVERED. Tool results and prompts go to the engine whatever their size")
 	// A flag error is an internal error like any other: exit 2, not cobra's 1.
 	guardrailHookCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "containarium guardrail hook: %v\n", err)

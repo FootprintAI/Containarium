@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/footprintai/containarium/internal/guardrail"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -90,6 +91,8 @@ func (c *call) deny(reason, detail string) (*hookOutput, error) {
 		Source:  pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_INPUT,
 		Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_DENIED,
 		Detail:  detail,
+		// The engine PreToolUse found ready; zero on every other path to a denial.
+		EngineId: c.readyEngine.id, EngineVersion: c.readyEngine.version,
 	})
 	return &hookOutput{HookSpecificOutput: &hookSpecific{
 		HookEventName: c.eventName(), PermissionDecision: permissionDeny, PermissionDecisionReason: "Guardrail: " + reason,
@@ -124,7 +127,13 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 	}
 	tool := c.in.ToolName
 	// The gate: a tool whose output could not be scanned does not run.
-	if err := c.h.ready(ctx); err != nil {
+	label, err := c.h.ready(ctx)
+	c.readyEngine = label
+	if errors.Is(err, guardrail.ErrNotConfigured) {
+		return c.deny("guardrails are not configured (no detection engine), so this call was not run.", "guardrails not configured")
+	} else if errors.Is(err, guardrail.ErrMockEngine) {
+		return c.deny("the detection engine is the test mock, which detects nothing real, so this call was not run.", "mock engine refused")
+	} else if err != nil {
 		return c.deny("the local detection engine is not ready, so this call was not run.", "engine not ready")
 	}
 	if tool == webFetchTool {
@@ -333,8 +342,13 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 		return nil, nil
 	}
 	// The tool has already run and its result goes to the model unless it
-	// is replaced here, so an engine failure degrades to the pattern pass
-	// instead of failing the hook.
+	// is replaced here. When the engine cannot scan it (not configured,
+	// failed, timed out, or the mock) the result is withheld and recorded
+	// as NOT_SCANNED_WITHHELD, or NOT_SCANNED_PARTLY_WITHHELD when parts of
+	// its shape (numbers, object keys, type tokens) were kept; one with
+	// nothing in it to replace goes out as it was and is recorded
+	// NOT_SCANNED_DELIVERED. Failing the hook would not stop it, and there
+	// is no weaker pass.
 	redacted, res, err := c.scanValue(ctx, c.in.ToolName, c.in.ToolResponse, scanMode{rewrite: true})
 	if err != nil {
 		return nil, err
@@ -395,8 +409,10 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		return nil, nil
 	}
 	// One budget for the engine across the whole batch (see the defaults in
-	// handler.go). A call reached after it is spent gets the pattern pass
-	// and a PARTIALLY_SCANNED record; none is skipped.
+	// handler.go). A call reached after it is spent is not scanned and gets
+	// a NOT_SCANNED_DELIVERED record; none is skipped silently. Only
+	// unscannable text is recorded here: PostToolBatch cannot change what
+	// the model sees (a design decision of #3952).
 	ctx, cancel := context.WithTimeout(ctx, c.h.cfg.BatchBudget)
 	defer cancel()
 	var found []hit
@@ -440,10 +456,9 @@ func (c *call) userPromptSubmit(ctx context.Context) (*hookOutput, error) {
 		// A background event cannot be rewritten, only dropped whole.
 		source, what = pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TASK_NOTIFICATION, "a background event contained %s and was dropped."
 	}
-	// The prompt can still be stopped, so a scan that fails is an error (the
-	// command exits 2, which blocks the prompt), never a pass.
-	// A prompt over the full-scan limit gets the pattern pass, like a tool
-	// result, and still blocks on what that finds.
+	// The prompt can still be stopped, so a scan that fails, or no engine at
+	// all, is an error (the command exits 2, which blocks the prompt), never
+	// a pass. A prompt goes to the engine whatever its size.
 	res, err := c.scanUnits(ctx, []*unit{{lines: []string{c.in.Prompt}}}, scanMode{strict: true})
 	if err != nil {
 		return nil, err

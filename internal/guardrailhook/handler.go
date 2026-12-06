@@ -5,8 +5,8 @@
 // It reads one hook event as JSON, asks a guardrail engine what is sensitive,
 // and answers in the agent's hook protocol: replace a tool result with a
 // redacted copy, restore personal-data markers in a file edit, deny a call,
-// or block a prompt. Nothing leaves the machine: the engine is in-process or
-// on a local socket, and the marker key, the marker map and the findings
+// or block a prompt. Nothing leaves the machine: the engine is on a local
+// socket or a loopback address, and the marker key, the marker map and the findings
 // spool live in a per-user state directory.
 //
 // The package detects nothing itself and never reads a credential.
@@ -37,12 +37,13 @@ import (
 //     InstructionsLoaded make exactly one.
 //   - BatchBudget (10 s) bounds all the engine scans of one PostToolBatch,
 //     which makes one per tool call. Each is still cut at ScanTimeout; once
-//     the budget is spent the remaining calls get the in-process pattern
-//     pass and are recorded as partially scanned.
+//     the budget is spent the remaining calls are not scanned and are
+//     recorded as NOT_SCANNED_DELIVERED.
 //
 // So the longest a hook waits on the engine is 3 s (PreToolUse), 2 s (the
-// single-scan events) or 10 s (PostToolBatch). The pattern pass that
-// follows a failed or skipped scan is in-process and has no deadline.
+// single-scan events) or 10 s (PostToolBatch). There is no in-process
+// fallback: Containarium carries no detector (#3952), so text the engine
+// did not scan is recorded as not scanned, or refused where it still can be.
 const (
 	DefaultEngineWait       = 3 * time.Second
 	DefaultScanTimeout      = 2 * time.Second
@@ -62,8 +63,14 @@ type Config struct {
 	// StateDir holds the marker key, the marker map, the stamps and the
 	// findings spool. Created 0700 on first use.
 	StateDir string
-	// Engine does the full scan. nil means the in-tree reference rules
-	// engine, in-process.
+	// Engine does every scan. nil means guardrails are not configured:
+	// PreToolUse denies every call, a prompt is refused, a tool result is
+	// withheld (NOT_SCANNED_WITHHELD, or NOT_SCANNED_PARTLY_WITHHELD when
+	// numbers, object keys or type tokens were kept), and text the hook
+	// cannot change is
+	// recorded as NOT_SCANNED_DELIVERED. There is no built-in engine. An
+	// answer from the mock engine (guardrail.MockEngineID) is refused like
+	// a failed scan.
 	Engine guardrail.Engine
 	// EngineWait is how long PreToolUse waits for the engine before it
 	// denies the call.
@@ -73,9 +80,11 @@ type Config struct {
 	// BatchBudget bounds the engine scans of one PostToolBatch, all tool
 	// calls together.
 	BatchBudget time.Duration
-	// FullScanMaxBytes is the largest text the engine is asked to scan. A
-	// larger one, a prompt included, gets the in-process pattern pass and
-	// is recorded as partially scanned.
+	// FullScanMaxBytes is the largest text a record-only scan
+	// (PostToolBatch, InstructionsLoaded) sends to the engine. A larger one
+	// is not scanned and is recorded as NOT_SCANNED_DELIVERED. A tool result
+	// (PostToolUse) and a prompt go to the engine whatever their size,
+	// because they can still be withheld or refused.
 	FullScanMaxBytes int
 	// SpoolMaxBytes bounds the findings spool. A row that would not fit is
 	// dropped.
@@ -108,15 +117,12 @@ type Config struct {
 
 // Handler handles hook events under one Config.
 type Handler struct {
-	cfg  Config
-	fast guardrail.Engine
+	cfg Config
 }
 
-// New fills in the defaults.
+// New fills in the defaults. A nil Config.Engine stays nil: no engine is
+// "guardrails not configured", never a built-in one.
 func New(cfg Config) *Handler {
-	if cfg.Engine == nil {
-		cfg.Engine = guardrail.RulesEngine{}
-	}
 	if cfg.EngineWait <= 0 {
 		cfg.EngineWait = DefaultEngineWait
 	}
@@ -147,7 +153,7 @@ func New(cfg Config) *Handler {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Handler{cfg: cfg, fast: guardrail.RulesEngine{}}
+	return &Handler{cfg: cfg}
 }
 
 // hookInput is the hook event as the agent sends it. Only the fields the
@@ -232,6 +238,19 @@ type call struct {
 	ev    pb.GuardrailHookEvent
 	in    hookInput
 	state *state
+	// readyEngine is what the engine named itself when PreToolUse asked it
+	// whether it was ready; zero for any other event, or when none answered
+	// (#3951). It labels that event's denial row and nothing else: a scan's
+	// rows carry the label of their own scan (scanned.engine).
+	readyEngine engineLabel
+}
+
+// engineLabel is an engine's id and version as it reported them. Never a
+// stand-in: a call no engine answered has the zero label.
+type engineLabel struct{ id, version string }
+
+func labelOf(resp *pb.GuardrailScanResponse) engineLabel {
+	return engineLabel{resp.GetEngineId(), resp.GetEngineVersion()}
 }
 
 // Handle runs one event and returns what to print on stdout: a JSON object,

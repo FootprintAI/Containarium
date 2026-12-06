@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sort"
 	"strings"
@@ -35,9 +36,9 @@ import (
 // CONTAINARIUM_SERVER (guardrail_server.go states the rule and exactly what
 // is sent, which is only that read), and `guardrail policy`
 // (guardrail_policy.go) reads or sets it. The engine is a separate process reached over
-// gRPC (--engine); with no --engine the in-tree reference rules engine
-// runs, which is a handful of regular expressions for proving the flow,
-// not a detector anyone should ship data on.
+// gRPC (--engine). There is no built-in engine (#3952): with no --engine,
+// scan and apply stop with "guardrails not configured" before reading the
+// directory or writing anything.
 var guardrailCmd = &cobra.Command{
 	Use:   "guardrail",
 	Short: "Scan, redact, gate and attest a dataset before it leaves your side",
@@ -66,8 +67,10 @@ type. Nothing is written. --json prints each finding with its unit and
 code-point offsets — never the flagged text itself, so the output is safe
 to keep in a log.
 
+--engine is required: Containarium carries no detection engine of its own.
+
 Examples:
-  containarium guardrail scan ./export
+  containarium guardrail scan ./export --engine 127.0.0.1:9090
   containarium guardrail scan ./export --engine 127.0.0.1:9090 --kind pii --json`,
 	Args: cobra.ExactArgs(1),
 	RunE: runGuardrailScan,
@@ -97,9 +100,11 @@ error, apply fails (non-zero exit); it never falls back silently. With no
 named server, or a named server that has no policy configured, apply runs
 under --policy (or the default) and says the result is NOT server-attested.
 
+--engine is required: Containarium carries no detection engine of its own.
+
 Examples:
   containarium guardrail keygen --out ./tenant
-  containarium guardrail apply ./export --out ./export-clean --sign-key ./tenant.key
+  containarium guardrail apply ./export --out ./export-clean --engine 127.0.0.1:9090 --sign-key ./tenant.key
   containarium guardrail apply ./export --out ./clean --engine 127.0.0.1:9090 --policy ./policy.json`,
 	Args: cobra.ExactArgs(1),
 	RunE: runGuardrailApply,
@@ -148,7 +153,7 @@ func init() {
 	rootCmd.AddCommand(guardrailCmd)
 
 	for _, c := range []*cobra.Command{guardrailScanCmd, guardrailApplyCmd} {
-		c.Flags().StringVar(&guardrailEngineAddr, "engine", "", "GuardrailEngineService gRPC address (host:port). Empty = the in-tree reference rules engine")
+		c.Flags().StringVar(&guardrailEngineAddr, "engine", "", "GuardrailEngineService gRPC address (host:port). Required: there is no built-in engine")
 	}
 	// --kind is a scan-only diagnostic. apply derives the kinds from its
 	// policy (#2362): an empty list would mean "whatever the engine has
@@ -178,11 +183,11 @@ func init() {
 // guardrailEngine picks the engine from --engine. The gRPC path is plain
 // text: the engine is a local plug point on the data owner's own host, and
 // a remote engine would mean shipping the raw text somewhere — which is
-// the thing this command exists to avoid.
-func guardrailEngine(cmd *cobra.Command) (guardrail.Engine, func(), error) {
+// the thing this command exists to avoid. No --engine is
+// guardrail.ErrNotConfigured: there is no built-in engine (#3952).
+func guardrailEngine() (guardrail.Engine, func(), error) {
 	if guardrailEngineAddr == "" {
-		fmt.Fprintln(cmd.ErrOrStderr(), "guardrail: using the reference rules engine (regular expressions only — for proving the flow, not for production data)")
-		return guardrail.RulesEngine{}, func() {}, nil
+		return nil, nil, fmt.Errorf("%w: pass --engine <host:port> of a GuardrailEngineService", guardrail.ErrNotConfigured)
 	}
 	conn, err := grpc.NewClient(guardrailEngineAddr, grpc.WithTransportCredentials(grpcinsecure.NewCredentials()))
 	if err != nil {
@@ -220,7 +225,7 @@ func kindNames(kinds []pb.GuardrailKind) string {
 }
 
 func runGuardrailScan(cmd *cobra.Command, args []string) error {
-	engine, closeEngine, err := guardrailEngine(cmd)
+	engine, closeEngine, err := guardrailEngine()
 	if err != nil {
 		return err
 	}
@@ -282,20 +287,23 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 		guardrailRedactKey = strings.TrimRight(out, "/") + ".redaction.key"
 	}
 
+	// No engine stops the run before anything else, a policy read included.
+	engine, closeEngine, err := guardrailEngine()
+	if err != nil {
+		return err
+	}
+	defer closeEngine()
 	// The policy is settled before anything is written, so a refused
 	// --policy leaves nothing behind.
 	policy, server, err := resolveApplyPolicy(cmd)
 	if err != nil {
 		return err
 	}
-	engine, closeEngine, err := guardrailEngine(cmd)
-	if err != nil {
-		return err
-	}
-	defer closeEngine()
 	// Exactly the kinds the policy covers, never empty (#2362): an engine
 	// that cannot scan one of them must fail this run, not pass it.
 	kinds := guardrail.KindsFor(policy)
+	_, statErr := os.Stat(guardrailRedactKey)
+	keyIsNew := errors.Is(statErr, fs.ErrNotExist)
 	key, err := loadOrCreateRedactionKey(cmd, guardrailRedactKey)
 	if err != nil {
 		return err
@@ -324,7 +332,18 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	}
 	first, err := engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: kinds})
 	if err != nil {
+		// Take back the key this run minted, so "nothing written" holds.
+		if keyIsNew {
+			_ = os.Remove(guardrailRedactKey)
+		}
 		return fmt.Errorf("scan for %s: %w — nothing written; the engine must cover every kind the policy names", kindNames(kinds), err)
+	}
+	if guardrail.IsMockEngine(first.GetEngineId()) {
+		// Take back the key this run minted, so "nothing written" holds.
+		if keyIsNew {
+			_ = os.Remove(guardrailRedactKey)
+		}
+		return fmt.Errorf("%w — nothing written, no attestation", guardrail.ErrMockEngine)
 	}
 	red, err := guardrail.Redact(units, first.GetFindings(), policy, key)
 	if err != nil {
@@ -410,6 +429,9 @@ func runGuardrailVerify(cmd *cobra.Command, args []string) error {
 	att := &pb.GuardrailAttestation{}
 	if err := protojson.Unmarshal(b, att); err != nil {
 		return fmt.Errorf("attestation %s: %w", guardrailAttestFile, err)
+	}
+	if guardrail.IsMockEngine(att.GetEngineId()) {
+		return fmt.Errorf("attestation %s: %w; it does not verify", guardrailAttestFile, guardrail.ErrMockEngine)
 	}
 	required, err := parseGuardrailKinds("require-kind", guardrailRequireKinds)
 	if err != nil {
