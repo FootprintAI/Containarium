@@ -94,7 +94,7 @@ func (r *dnsTTLResolver) LookupAddrsTTL(ctx context.Context, host string) (dnsAn
 		}
 	}
 	if len(out.Addrs) == 0 {
-		return dnsAnswer{}, fmt.Errorf("dns: no A/AAAA records for %s", host)
+		return dnsAnswer{}, fmt.Errorf("dns: no A/AAAA records for %q", host)
 	}
 	return out, nil
 }
@@ -190,7 +190,7 @@ func parseDNSReply(msg []byte, id uint16, name dnsmessage.Name, qtype dnsmessage
 	case h.Truncated:
 		return nil, ttlUnknown, errors.New("dns: truncated reply")
 	case h.RCode != dnsmessage.RCodeSuccess:
-		return nil, ttlUnknown, fmt.Errorf("dns: %s for %s", h.RCode, name)
+		return nil, ttlUnknown, fmt.Errorf("dns: %s for %q", h.RCode, name.String())
 	}
 	qs, err := p.AllQuestions()
 	if err != nil {

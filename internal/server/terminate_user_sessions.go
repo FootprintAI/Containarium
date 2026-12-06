@@ -73,7 +73,7 @@ func (s *ContainerServer) EndUserSessions(ctx context.Context, username, orgID s
 	if access := s.collaboratorAccessor(); access != nil {
 		rows, err := access.ListByCollaborator(ctx, username)
 		if err != nil {
-			listErr = fmt.Errorf("list collaborator boxes for %s: %w", username, err)
+			listErr = fmt.Errorf("list collaborator boxes for %q: %w", username, err)
 		}
 		for _, r := range rows {
 			targets = append(targets, target{box: r.ContainerName, account: r.AccountName})

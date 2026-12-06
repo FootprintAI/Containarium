@@ -150,7 +150,7 @@ func verifyImageDigestAgainstRegistry(ctx context.Context, image string) error {
 		return fmt.Errorf("registry digest verification: alias %q not found in %s/streams/v1/images.json (typo? recently-removed product? stale registry?)", alias, server)
 	}
 	if !incus.DigestMatchesSet(digest, published) {
-		return fmt.Errorf("registry digest verification: image %q declares %s but the registry at %s publishes a different set of digests for alias %q (allowlisted-registry MITM, stale operator pin, or bytes-vs-declared-digest divergence — refusing pull)",
+		return fmt.Errorf("registry digest verification: image %q declares %q but the registry at %s publishes a different set of digests for alias %q (allowlisted-registry MITM, stale operator pin, or bytes-vs-declared-digest divergence — refusing pull)",
 			image, digest, server, alias)
 	}
 	return nil
@@ -233,7 +233,7 @@ func verifyImageDigestPostPull(ctx context.Context, image, containerName string,
 	// image" match.
 	published, err := resolver().ResolveImageDigests(ctx, server, alias)
 	if err != nil {
-		return fmt.Errorf("post-pull digest verification: re-resolve %s/%s: %w", server, alias, err)
+		return fmt.Errorf("post-pull digest verification: re-resolve alias %q on %s: %w", alias, server, err)
 	}
 	declaredMatches := incus.DigestMatchesSet(declared, published)
 	fingerprintMatches := incus.DigestMatchesSet(fingerprint, published)
@@ -242,7 +242,7 @@ func verifyImageDigestPostPull(ctx context.Context, image, containerName string,
 		// "two faces of the same image." Accept.
 		return nil
 	}
-	return fmt.Errorf("post-pull digest verification: container %q was created from fingerprint %s, but operator declared %s and the registry's current index for alias %q does not co-publish both digests (local-cache tampering, index race, or stale operator pin)",
+	return fmt.Errorf("post-pull digest verification: container %q was created from fingerprint %q, but operator declared %q and the registry's current index for alias %q does not co-publish both digests (local-cache tampering, index race, or stale operator pin)",
 		containerName, fingerprint, declared, alias)
 }
 
