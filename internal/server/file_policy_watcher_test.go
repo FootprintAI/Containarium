@@ -81,7 +81,7 @@ func newFPFixture(t *testing.T, enforceSwitch bool) *fpFixture {
 		boxes: []incus.ContainerInfo{{Name: "alice-container", State: "Running", Pid: 4242}},
 	}
 	f.w = NewFilePolicyWatcher(f.store, f.kernel, enforceSwitch)
-	f.w.resolveCgroup = func(pid int64) (uint64, error) { return uint64(pid) * 10, nil }
+	f.w.resolveCgroup = func(pid int64) (uint64, error) { return uint64(pid) * 10, nil // #nosec G115 -- test pids are small positive numbers }
 	f.w.statInBox = f.fs.stat
 	return f
 }
