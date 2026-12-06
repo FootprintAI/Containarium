@@ -103,6 +103,10 @@ type checker struct {
 	mu       sync.Mutex
 	binSHA   string
 	versions map[string]clientVersion // container -> last read
+	// denyVerified: containers whose installed hook binary answered the
+	// smoke event with a deny decision, with no engine configured, in this
+	// daemon run (verifyDenies).
+	denyVerified map[string]bool
 }
 
 func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
@@ -125,7 +129,7 @@ func newChecker(box Box, opts Options, open openBinary) (*checker, error) {
 		return nil, fmt.Errorf("guardrail hook exec timeout %s is under one second", opts.ExecTimeout)
 	}
 	return &checker{box: box, run: runner{box: box, timeout: opts.ExecTimeout, grace: execGrace}, opts: opts,
-		dropIn: dropIn, socket: socket, engineUnit: engineUnit, open: open, clock: time.Now, versions: map[string]clientVersion{}}, nil
+		dropIn: dropIn, socket: socket, engineUnit: engineUnit, open: open, clock: time.Now, versions: map[string]clientVersion{}, denyVerified: map[string]bool{}}, nil
 }
 
 // engineSocket validates an engine address the way the hook does and
@@ -342,6 +346,16 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 	// says only what is known: hooks seen firing, else no client found,
 	// else not judged yet.
 	if c.opts.EngineAddr == "" {
+		// The installed binary must fail closed: one that predates the
+		// removal of the built-in rules allows instead. Such a box is not
+		// reported as denying; it is repaired, and the reinstall's smoke
+		// test fails and removes the drop-in (NOT_INSTALLED).
+		if err := c.verifyDenies(container, user); err != nil {
+			if errors.Is(err, errNoDeny) || errors.Is(err, errNotRunnable) {
+				return keepClient(notInstalled("the installed hook binary failed its check: "+err.Error()), res)
+			}
+			return keepClient(unknown(err), res)
+		}
 		judged, stop := c.hooksFiring(container, &res)
 		if stop {
 			return res

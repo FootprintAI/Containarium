@@ -612,3 +612,107 @@ func TestRetiredUnitStatErrorIsNotGone(t *testing.T) {
 		t.Fatalf("got %+v", r)
 	}
 }
+
+// With no engine configured the install's smoke test needs a deny
+// decision: a hook binary from before the built-in rules were removed
+// answers with an empty answer (allow) and is refused, leaving no drop-in.
+// With an engine the exit status alone is checked, as before.
+func TestSmokeRequiresADenyWithNoEngine(t *testing.T) {
+	t.Run("no engine, binary allows", func(t *testing.T) {
+		box := newFakeBox()
+		box.hookAllows = true
+		c, err := newChecker(box, Options{}.withDefaults(), bytesBinary(testBinary))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.install(testBox, testUser)
+		if !errors.Is(err, errNoDeny) || !strings.Contains(err.Error(), "refresh it") {
+			t.Fatalf("install: %v", err)
+		}
+		if box.has(DropInPath) {
+			t.Fatal("a drop-in was left naming a binary that does not deny")
+		}
+	})
+	t.Run("no engine, binary denies", func(t *testing.T) {
+		box := newFakeBox()
+		c, err := newChecker(box, Options{}.withDefaults(), bytesBinary(testBinary))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.install(testBox, testUser); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("engine configured, empty answer", func(t *testing.T) {
+		box := newFakeBox()
+		box.hookAllows = true
+		c, err := newChecker(box, operatorEngine.withDefaults(), bytesBinary(testBinary))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.install(testBox, testUser); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A box that already holds a binary that does not deny, with files that
+// match this daemon's (installed before the check existed), is not
+// reported as denying: the check asks for a repair, the reinstall's smoke
+// test fails, the drop-in is removed and the box reports NOT_INSTALLED.
+func TestInstalledBinaryThatDoesNotDenyIsNotReportedAsDenying(t *testing.T) {
+	box := newFakeBox()
+	inst := &fakeInstances{boxes: map[string]*incus.ContainerInfo{testBox: {Name: testBox, State: "Running", GuardrailHook: incus.GuardrailHookOn}}}
+	m, err := newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	m.tick() // installs
+	m.tick() // checks
+	if got, _ := m.Coverage(testUser); got.Coverage != notConfigured {
+		t.Fatalf("setup: %+v", got)
+	}
+
+	// A new daemon run, and the box's binary is one that allows.
+	box.hookAllows = true
+	m, err = newManager(inst, box, Options{}, bytesBinary(testBinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.checker.clock = func() time.Time { return testNow }
+	r := m.checker.check(testBox, testUser, mustCurrent(t, m.checker))
+	if r.Coverage != notInstalledC || !r.repair || !strings.Contains(r.Detail, "did not deny") {
+		t.Fatalf("check: %+v", r)
+	}
+	m.tick()
+	got, _ := m.Coverage(testUser)
+	if got.Coverage != notInstalledC || !strings.Contains(got.Detail, "did not deny") || strings.Contains(got.Detail, "deny every tool call") {
+		t.Fatalf("after the repair: %+v", got)
+	}
+	if box.has(DropInPath) {
+		t.Fatal("the drop-in was left in place")
+	}
+}
+
+func TestDeniesPreToolUse(t *testing.T) {
+	deny := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"r"}}`
+	for _, tc := range []struct {
+		out  string
+		want bool
+	}{
+		{deny + "\n", true},
+		{"a log line on stderr\n" + deny + "\n", true},
+		{"", false},
+		{"\n", false},
+		{`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}`, false},
+		{`{"hookSpecificOutput":{"hookEventName":"PostToolUse","permissionDecision":"deny"}}`, false},
+		{`{"decision":"block","reason":"deny"}`, false},
+		{`text mentioning "permissionDecision":"deny" outside JSON`, false},
+		{`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"`, false},
+	} {
+		if got := deniesPreToolUse(tc.out); got != tc.want {
+			t.Errorf("deniesPreToolUse(%q) = %v, want %v", tc.out, got, tc.want)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package guardraildropin
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,10 +24,12 @@ const (
 	SmokeMarker = "guardrail hook <event>"
 
 	// SmokeEvent is the PreToolUse event the smoke test feeds the hook: a
-	// Read of /dev/null, which no rule touches and which needs no engine.
-	// The hook answers it with exit 0 (an empty answer, or a denial when
-	// the engine is not up yet: both are normal answers); exit 2 is an
-	// internal error, which an unknown flag is.
+	// Read of /dev/null. With an engine the hook answers it with exit 0 (an
+	// empty answer, or a denial when the engine is not up yet: both are
+	// normal answers); exit 2 is an internal error, which an unknown flag
+	// is. With no engine configured the answer must be a deny decision
+	// (#3952): a binary from before the built-in rules were removed allows
+	// it, scanning with those rules instead of failing closed.
 	SmokeEvent = `{"hook_event_name":"PreToolUse","session_id":"containarium-smoke","cwd":"/","permission_mode":"default",` +
 		`"tool_name":"Read","tool_input":{"file_path":"/dev/null"}}`
 
@@ -60,6 +63,39 @@ func SmokeArgs(engineAddr string, wrapFailedCommands bool) []string {
 // errNotRunnable is a hook binary that did not pass the smoke test in the
 // box. No drop-in is left behind in that case.
 var errNotRunnable = errors.New("the hook binary does not run in this box")
+
+// errNoDeny is a hook binary that, with no engine configured, answered the
+// smoke event with anything but a deny decision. No drop-in is left behind.
+var errNoDeny = errors.New("the hook binary did not deny with no engine configured; it may predate the removal of the built-in rules: refresh it")
+
+// smokeAnswer is the part of a PreToolUse hook answer the smoke test reads.
+// The field names and values are the coding agent's hook protocol.
+type smokeAnswer struct {
+	HookSpecificOutput *struct {
+		HookEventName      string `json:"hookEventName"`
+		PermissionDecision string `json:"permissionDecision"`
+	} `json:"hookSpecificOutput"`
+}
+
+// deniesPreToolUse reports whether out (the hook's stdout, stderr folded
+// in) holds a PreToolUse answer whose decision is deny. Each line that
+// parses as a JSON object is read; anything else on the line is ignored.
+func deniesPreToolUse(out string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var a smokeAnswer
+		if err := json.Unmarshal([]byte(line), &a); err != nil {
+			continue
+		}
+		if h := a.HookSpecificOutput; h != nil && h.HookEventName == "PreToolUse" && h.PermissionDecision == "deny" {
+			return true
+		}
+	}
+	return false
+}
 
 // prepareDirsScript makes the directories the daemon writes into and refuses
 // any that is not a real, root-owned directory closed to group and others.
@@ -145,7 +181,40 @@ func (c *checker) smoke(container, user, path string) error {
 		return fmt.Errorf("%w (exit %d running `%s` as the box user: %s); the pinned hook binary does not accept the arguments the drop-in passes it, so refresh the copy at --guardrail-hook-binary",
 			errNotRunnable, code, strings.Join(args, " "), strconv.Quote(out))
 	}
+	if c.opts.EngineAddr == "" && !deniesPreToolUse(out) {
+		out = strings.TrimSpace(out)
+		if len(out) > 300 {
+			out = out[:300] + "..."
+		}
+		return fmt.Errorf("%w (running `%s` as the box user answered %s; the copy at --guardrail-hook-binary, if pinned, is the one to refresh)",
+			errNoDeny, strings.Join(args, " "), strconv.Quote(out))
+	}
 	return nil
+}
+
+// verifyDenies runs the smoke test once per box and daemon run against the
+// installed hook binary when no engine is configured, so a box that already
+// holds a binary that does not deny is found even when its files match
+// (installed before this check existed). An install that passes the smoke
+// test marks the box verified.
+func (c *checker) verifyDenies(container, user string) error {
+	c.mu.Lock()
+	done := c.denyVerified[container]
+	c.mu.Unlock()
+	if done {
+		return nil
+	}
+	if err := c.smoke(container, user, HookBinaryPath); err != nil {
+		return err
+	}
+	c.markDenyVerified(container)
+	return nil
+}
+
+func (c *checker) markDenyVerified(container string) {
+	c.mu.Lock()
+	c.denyVerified[container] = true
+	c.mu.Unlock()
 }
 
 // install puts the pinned binary, then the drop-in into a running box. (A
@@ -201,6 +270,9 @@ func (c *checker) install(container, user string) error {
 		// earlier install.
 		_ = c.run.mustRun(container, "rm", "-f", "--", DropInPath, tmpBinaryPath)
 		return err
+	}
+	if c.opts.EngineAddr == "" {
+		c.markDenyVerified(container)
 	}
 	if candidate != HookBinaryPath {
 		if err := c.run.mustRun(container, "mv", "-T", "--", tmpBinaryPath, HookBinaryPath); err != nil {

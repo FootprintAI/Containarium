@@ -455,7 +455,21 @@ a running box and again at every start while the switch is on:
      `HOME=/nonexistent` would make it fail), and it adds
      `--engine-wait=100ms`, so that an `--engine` address that answers
      nothing yet, or no engine at all, makes the hook deny the call, which
-     is still exit 0, instead of waiting its default 3 s. The binary's version is **not** compared;
+     is still exit 0, instead of waiting its default 3 s. **With no engine
+     configured the answer must also be a deny decision** (#3952): the
+     daemon parses the hook's `PreToolUse` answer and refuses anything
+     else. A binary from before the built-in rules were removed answers
+     with an empty answer (allow), scanning with those rules instead of
+     failing closed; it is refused with "the hook binary did not deny with
+     no engine configured; it may predate the removal of the built-in
+     rules: refresh it". The same smoke run is repeated once per box and
+     daemon run against the installed binary, so a box that already holds
+     such a binary (with files that otherwise match) is not reported as
+     denying: the check asks for a repair, the reinstall fails the same
+     way, and the box reports `NOT_COVERED_NOT_INSTALLED` with no drop-in,
+     so its client runs with no guardrail hooks until the copy is
+     refreshed. With an engine configured only the exit status is checked,
+     as before. The binary's version is **not** compared;
      what the drop-in asks for is what is checked, so it keeps working when
      a flag is added. If either run fails, the box reports
      `NOT_COVERED_NOT_INSTALLED` with the reason, which carries the
@@ -533,10 +547,11 @@ bound the worst case. An event that scans many results one after another
 client then kills the hook and blocks the turn. Raise
 `--guardrail-hook-timeout` if that happens.
 
-**Engine service.** The daemon installs no engine (#3952). The hook denies
-every tool call while it has no engine, or its engine is not ready, so a
-box with the drop-in and no engine is a blocked box: that is the
-fail-closed default. `--guardrail-hook-engine-unit` names your engine's
+**Engine service.** The daemon installs no engine (#3952). Once it runs, the
+hook denies every tool call while it has no engine, or its engine is not
+ready, so a box with the drop-in and no engine is blocked: that is the
+fail-closed default. A box whose client is too old or whose hooks are not
+firing may be running unguarded instead; coverage tells which. `--guardrail-hook-engine-unit` names your engine's
 unit:
 
 | `--guardrail-hook-engine-unit` | The daemon | Drop-in's `--engine` |
@@ -554,7 +569,8 @@ periodic check sees the drop-in from the earlier configuration and updates
 it) the daemon
 
 1. writes the drop-in again, now naming no engine (unless you named one),
-   so the box keeps its hooks and they deny every tool call;
+   so the box keeps its hooks and, once they run, they deny every tool call
+   (a pinned hook binary that does not deny is refused, see above);
 2. after the check that follows, stops, disables and deletes the retired
    unit. Only that removal runs, never a reinstall. A failure is logged
    once per box (again only if the error changes); the unit cannot start,
@@ -620,8 +636,9 @@ a client process is running, and `none` when the check reached the client
 step and found no client. It shows `not checked` when the client was not
 looked at (never checked, box stopped, or a coverage that stops before the
 client step). Two cases the response cannot tell apart yet are shown as
-`none` or `not checked`: a "seen firing" box with no client found, and an
-`UNKNOWN` from a failure after the client step with no client found.
+`none` and `not checked` respectively: a "seen firing" box with no client
+found, and an `UNKNOWN` from a failure after the client step with no client
+found.
 
 A missing or changed daemon file is reported at the check that sees it and
 then installed again. Another managed file is reported and never deleted:
