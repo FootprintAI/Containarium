@@ -68,6 +68,9 @@ type IngressWAFReport struct {
 	At       time.Time
 	Snapshot IngressWAFSnapshot
 	Routes   []WAFRouteOutcome
+	// Patches is what became of the virtual patches of each host with one
+	// that has not expired, sorted by host.
+	Patches []PatchOutcome
 }
 
 // maxInspectedBody is how much of a request body the WAF inspects.
@@ -122,6 +125,7 @@ const refusalBody = "Service unavailable: this request cannot be inspected."
 type wafRejection struct {
 	fingerprint string
 	at          time.Time
+	reason      string // Caddy's error
 }
 
 var errWAFPoliciesUnavailable = errors.New("ingress WAF policies have not been read yet")
@@ -178,7 +182,7 @@ func (p *ProxyManager) wafSnapshot() (IngressWAFSnapshot, error) {
 
 // publishWAFReport stores a sync's outcomes and announces the routes that are
 // newly not inspected as their policy says.
-func (p *ProxyManager) publishWAFReport(snap IngressWAFSnapshot, routes []WAFRouteOutcome) {
+func (p *ProxyManager) publishWAFReport(snap IngressWAFSnapshot, routes []WAFRouteOutcome, patches []PatchOutcome) {
 	p.wafMu.Lock()
 	previous := map[string]WAFRouteOutcome{}
 	if p.wafReport != nil {
@@ -186,7 +190,7 @@ func (p *ProxyManager) publishWAFReport(snap IngressWAFSnapshot, routes []WAFRou
 			previous[o.Host] = o
 		}
 	}
-	p.wafReport = &IngressWAFReport{At: time.Now(), Snapshot: snap, Routes: routes}
+	p.wafReport = &IngressWAFReport{At: time.Now(), Snapshot: snap, Routes: routes, Patches: patches}
 	notify := p.wafOnDegraded
 	p.wafMu.Unlock()
 
@@ -224,11 +228,14 @@ type routePlan struct {
 	port     int
 	protocol RouteProtocol
 	// waf is the fingerprint of the WAF handler in route, "" for none.
-	waf    string
+	waf string
+	// patch is the fingerprint of the virtual patch handler, "" for none.
+	patch  string
 	refuse bool
 	// keep leaves the live route as it is.
 	keep    bool
 	outcome *WAFRouteOutcome // nil when there is nothing to report
+	patches *PatchOutcome    // nil when the host has no unexpired patch
 }
 
 // differs reports whether live has to be rewritten to match the plan.
@@ -240,12 +247,24 @@ func (pl routePlan) differs(live Route) bool {
 		return !live.Refused
 	}
 	return live.Refused || live.UpstreamIP != pl.ip || live.UpstreamPort != pl.port ||
-		live.Protocol != pl.protocol || live.WAFFingerprint != pl.waf
+		live.Protocol != pl.protocol || live.WAFFingerprint != pl.waf || live.PatchFingerprint != pl.patch
 }
 
-// planRoute decides the route for a host. live is the route being served for
-// it, nil if there is none. An error means the route must not be written.
+// planRoute decides the route for a host: its tenant's WAF policy, then its
+// virtual patches in front. live is the route being served for it, nil if
+// there is none. An error means the route must not be written.
 func (p *ProxyManager) planRoute(snap IngressWAFSnapshot, snapErr error, subdomain, ip string, port int, protocol RouteProtocol, live *Route) (routePlan, error) {
+	plan, err := p.planTenantPolicy(snap, snapErr, subdomain, ip, port, protocol, live)
+	if err != nil || snap == nil || snapErr != nil {
+		return plan, err
+	}
+	pol := snap.RouteWAF(plan.host, ip).Policy
+	p.planPatches(&plan, snap, protocol, pol != nil && pol.Exempt, live)
+	return plan, nil
+}
+
+// planTenantPolicy is the route as its tenant's WAF policy asks for it.
+func (p *ProxyManager) planTenantPolicy(snap IngressWAFSnapshot, snapErr error, subdomain, ip string, port int, protocol RouteProtocol, live *Route) (routePlan, error) {
 	route, host := p.buildRoute(subdomain, ip, port, protocol)
 	plan := routePlan{route: route, host: host, ip: ip, port: port, protocol: protocol}
 	if p.wafSource == nil {

@@ -106,7 +106,7 @@ func (p *ProxyManager) wafModule() wafModuleState {
 // noteLiveWAF takes a WAF handler in the running config as the answer when no
 // probe has given one: Caddy only runs a handler it could load.
 func (p *ProxyManager) noteLiveWAF(routes []Route) {
-	if !p.wafOffered || !slices.ContainsFunc(routes, func(r Route) bool { return r.WAFFingerprint != "" }) {
+	if !p.wafOffered || !slices.ContainsFunc(routes, func(r Route) bool { return r.WAFFingerprint != "" || r.PatchFingerprint != "" }) {
 		return
 	}
 	p.wafMu.Lock()
