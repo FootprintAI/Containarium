@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/internal/waf/crs"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -78,20 +79,12 @@ const wafRetryRejectedAfter = time.Minute
 // IngressWAFDirectives is the SecLang for a tenant's routes. Tenants with the
 // same settings produce the same text, so they share one engine in Caddy.
 func IngressWAFDirectives(p IngressWAFPolicy) string {
-	engine := "DetectionOnly"
-	if p.Block {
-		engine = "On"
-	}
+	// The rules are the configuration both data planes share; what follows is
+	// the ingress plane's body handling. Exclusions are applied last, here, so
+	// they also reach the rule re-added below.
 	var b strings.Builder
-	b.WriteString("Include @coraza.conf-recommended\n" +
-		"Include @crs-setup.conf.example\n" +
-		"SecAction \"id:900200,phase:1,pass,t:none,nolog,setvar:'tx.allowed_methods=" + crsAllowedMethods + "'\"\n")
-	if p.ParanoiaLevel > 1 {
-		fmt.Fprintf(&b, "SecAction \"id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=%d\"\n", p.ParanoiaLevel)
-	}
-	b.WriteString("Include @owasp_crs/*.conf\n" +
-		"SecRuleEngine " + engine + "\n" +
-		"SecRequestBodyAccess On\n" +
+	b.WriteString(crs.Directives(crs.Options{Enforce: p.Block, ParanoiaLevel: p.ParanoiaLevel}))
+	b.WriteString("\nSecRequestBodyAccess On\n" +
 		"SecResponseBodyAccess Off\n" +
 		"SecRequestBodyInMemoryLimit " + strconv.Itoa(maxInspectedBody) + "\n")
 	if p.Block && p.FailClosed {

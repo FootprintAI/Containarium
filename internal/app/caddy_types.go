@@ -147,15 +147,6 @@ func (h CaddyWAFHandler) fingerprint() string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// crsAllowedMethods is the CRS allowed-methods value the ingress WAF sets
-// (crs-setup.conf rule 900200). The CRS default rejects PUT, PATCH and DELETE,
-// which would break ordinary REST apps as soon as blocking is on. No rule is
-// removed, and rule 911100 still rejects any other method. Request content types
-// stay at the CRS default: gRPC routes get no handler, and an HTTP route cannot
-// carry native gRPC, so listing gRPC types would only admit bodies the rules
-// cannot read.
-const crsAllowedMethods = "GET HEAD POST OPTIONS PUT PATCH DELETE"
-
 // DefaultWAFDirectives is IngressWAFDirectives for the default settings:
 // blocking when enforce, detection only otherwise.
 func DefaultWAFDirectives(enforce bool) string {

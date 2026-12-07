@@ -176,22 +176,51 @@ const (
 	// Binary or base64 content was not scanned. `count` says how many leaves.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_SKIPPED_BINARY GuardrailHookOutcome = 8
 	// A tool result could not be scanned (no engine configured, or the engine
-	// failed, timed out or reported a gap), and it was replaced before the
-	// model saw it: no string text was kept, only its shape (booleans, nulls,
-	// empty strings, array structure), or the whole result became the notice.
-	// `detail` says why it was not scanned.
+	// failed, timed out or reported a gap), and what reached the model in its
+	// place was the handler's replacement: no text of the result was
+	// delivered unscanned. Written by PostToolBatch only, which sees what is
+	// about to be sent, and only when that carries the notice issued for
+	// this tool call and nothing in the batch stopped the turn: PostToolUse
+	// requests the replacement and PostToolBatch confirms it
+	// (NOT_SCANNED_PENDING). `detail` says why the result was not scanned.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD GuardrailHookOutcome = 9
 	// Text could not be scanned and was not changed: it reaches, or already
-	// reached, the model as it was. Recorded by the events that cannot change
-	// what the model sees (PostToolBatch, InstructionsLoaded), and by
-	// PostToolUse for a result that held nothing to replace (for example only
-	// the notice text itself). `detail` says why it was not scanned.
+	// reached, the model as it was. Recorded by InstructionsLoaded, which
+	// cannot change or stop what the model sees. `detail` says why it was not
+	// scanned. Tool results are never recorded with this outcome: one that
+	// could not be scanned is withheld or the turn is stopped
+	// (NOT_SCANNED_TURN_STOPPED).
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED GuardrailHookOutcome = 10
-	// A tool result could not be scanned and its strings were replaced by a
-	// notice, but numbers, object keys or type tokens were kept to preserve
-	// its shape, so they reached the model unscanned. `detail` says why it
-	// was not scanned and counts what was kept.
+	// A tool result could not be scanned and the handler's replacement was
+	// confirmed at the batch (as for NOT_SCANNED_WITHHELD), but what was sent
+	// in its place held more than the notice: numbers and type tokens the
+	// replacement kept to preserve the result's shape, and the agent's own
+	// framing around it. PostToolBatch could not scan what was sent as a
+	// whole, and scanned that text on its own and found nothing; had it not
+	// been able to, the turn would have been stopped. Written by PostToolBatch
+	// only. `detail` says why the result was not scanned.
 	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD GuardrailHookOutcome = 11
+	// PostToolUse could not scan a tool result. This is a statement of what
+	// the handler asked for, never of what the model received: `detail` says
+	// why the result was not scanned and whether a replacement was requested
+	// (and what it kept), or why none was. A replacement is a
+	// request, so the PostToolBatch record for the same `tool_use_id`
+	// (NOT_SCANNED_WITHHELD, NOT_SCANNED_PARTLY_WITHHELD or
+	// NOT_SCANNED_TURN_STOPPED) is the outcome. A NOT_SCANNED_PENDING record
+	// with no later record for the call means the batch hook did not run, or
+	// scanned the result and found nothing to record.
+	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING GuardrailHookOutcome = 12
+	// PostToolBatch found a tool result about to reach the model that the
+	// engine could not scan and that was not the handler's replacement (none
+	// was requested, what was about to be sent did not carry the call's
+	// notice, or PostToolUse did not run), or one it could not confirm: the engine found
+	// a value at the batch in what was about to be sent, could not scan text
+	// sent with the notice, or the turn was stopped for another call of the
+	// same batch. An engine failure at the batch alone can stop the turn. The
+	// turn was stopped before the result was sent, and the session refuses
+	// prompts and tool calls until it is cleared, because the agent still
+	// holds the result. `detail` says why.
+	GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED GuardrailHookOutcome = 13
 )
 
 // Enum value maps for GuardrailHookOutcome.
@@ -209,6 +238,8 @@ var (
 		9:  "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD",
 		10: "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED",
 		11: "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD",
+		12: "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING",
+		13: "GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED",
 	}
 	GuardrailHookOutcome_value = map[string]int32{
 		"GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED":                 0,
@@ -223,6 +254,8 @@ var (
 		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD":        9,
 		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED":       10,
 		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD": 11,
+		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING":         12,
+		"GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED":    13,
 	}
 )
 
@@ -267,8 +300,7 @@ type GuardrailHookRecord struct {
 	Source   GuardrailHookSource  `protobuf:"varint,6,opt,name=source,proto3,enum=containarium.v1.GuardrailHookSource" json:"source,omitempty"`
 	Outcome  GuardrailHookOutcome `protobuf:"varint,7,opt,name=outcome,proto3,enum=containarium.v1.GuardrailHookOutcome" json:"outcome,omitempty"`
 	// Set for a finding; UNSPECIFIED for a coverage record (PARTIALLY_SCANNED,
-	// SKIPPED_BINARY, NOT_SCANNED_WITHHELD, NOT_SCANNED_DELIVERED,
-	// NOT_SCANNED_PARTLY_WITHHELD).
+	// SKIPPED_BINARY and every NOT_SCANNED_* outcome).
 	Kind GuardrailKind `protobuf:"varint,8,opt,name=kind,proto3,enum=containarium.v1.GuardrailKind" json:"kind,omitempty"`
 	// The engine's type name for a finding (GuardrailFinding.type).
 	Type string `protobuf:"bytes,9,opt,name=type,proto3" json:"type,omitempty"`
@@ -286,6 +318,11 @@ type GuardrailHookRecord struct {
 	// never given a stand-in label.
 	EngineId      string `protobuf:"bytes,13,opt,name=engine_id,json=engineId,proto3" json:"engine_id,omitempty"`
 	EngineVersion string `protobuf:"bytes,14,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
+	// The agent's identifier for the tool call a tool-result record is about,
+	// as the hook input carried it. The PostToolUse and PostToolBatch records
+	// of one call share it. Empty for prompt and instruction events, and when
+	// the agent sent none.
+	ToolUseId     string `protobuf:"bytes,15,opt,name=tool_use_id,json=toolUseId,proto3" json:"tool_use_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -418,11 +455,18 @@ func (x *GuardrailHookRecord) GetEngineVersion() string {
 	return ""
 }
 
+func (x *GuardrailHookRecord) GetToolUseId() string {
+	if x != nil {
+		return x.ToolUseId
+	}
+	return ""
+}
+
 var File_containarium_v1_guardrail_hook_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"\n" +
-	"$containarium/v1/guardrail_hook.proto\x12\x0fcontainarium.v1\x1a\x1fcontainarium/v1/guardrail.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb7\x04\n" +
+	"$containarium/v1/guardrail_hook.proto\x12\x0fcontainarium.v1\x1a\x1fcontainarium/v1/guardrail.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xd7\x04\n" +
 	"\x13GuardrailHookRecord\x12;\n" +
 	"\vobserved_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"observedAt\x12\x1d\n" +
@@ -440,7 +484,8 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"\x06detail\x18\v \x01(\tR\x06detail\x12\x14\n" +
 	"\x05count\x18\f \x01(\x03R\x05count\x12\x1b\n" +
 	"\tengine_id\x18\r \x01(\tR\bengineId\x12%\n" +
-	"\x0eengine_version\x18\x0e \x01(\tR\rengineVersion*\xb6\x02\n" +
+	"\x0eengine_version\x18\x0e \x01(\tR\rengineVersion\x12\x1e\n" +
+	"\vtool_use_id\x18\x0f \x01(\tR\ttoolUseId*\xb6\x02\n" +
 	"\x12GuardrailHookEvent\x12$\n" +
 	" GUARDRAIL_HOOK_EVENT_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"GUARDRAIL_HOOK_EVENT_SESSION_START\x10\x01\x12%\n" +
@@ -455,7 +500,7 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	" GUARDRAIL_HOOK_SOURCE_TOOL_INPUT\x10\x02\x12 \n" +
 	"\x1cGUARDRAIL_HOOK_SOURCE_PROMPT\x10\x03\x12+\n" +
 	"'GUARDRAIL_HOOK_SOURCE_TASK_NOTIFICATION\x10\x04\x12&\n" +
-	"\"GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS\x10\x05*\xa4\x04\n" +
+	"\"GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS\x10\x05*\x89\x05\n" +
 	"\x14GuardrailHookOutcome\x12&\n" +
 	"\"GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fGUARDRAIL_HOOK_OUTCOME_REDACTED\x10\x01\x12\"\n" +
@@ -469,7 +514,9 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"+GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD\x10\t\x120\n" +
 	",GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED\x10\n" +
 	"\x126\n" +
-	"2GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD\x10\vBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
+	"2GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD\x10\v\x12.\n" +
+	"*GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING\x10\f\x123\n" +
+	"/GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED\x10\rBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
 
 var (
 	file_containarium_v1_guardrail_hook_proto_rawDescOnce sync.Once

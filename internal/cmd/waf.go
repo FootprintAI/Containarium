@@ -29,9 +29,11 @@ Intra-tenant ports are stored and not applied yet. 'waf status' says what is in
 effect.
 
 This is separate from network-policy: it never changes a tenant's own
-NetworkPolicy. All subcommands are admin-only and require --server.`,
+NetworkPolicy. The policy subcommands are admin-only and require --server;
+serve is the process that runs on a host.`,
 	}
 	root.AddCommand(newWafSetCmd(), newWafGetCmd(), newWafListCmd(), newWafStatusCmd(), newWafDeleteCmd())
+	addWafServeCmd(root)
 	return root
 }
 

@@ -1,12 +1,56 @@
 # eBPF Virtual Patching — Tier 3 (userspace WAF behind flow steering)
 
-> Status: **Design — not yet approved or built.** This tier is a large,
-> multi-PR effort with a new dependency (an embedded WAF + the OWASP CRS) and a
-> new operational surface (a per-host transparent proxy). It should not start
-> until the design is signed off. Part of the virtual-patching epic (#659);
-> #662. Builds on Tiers 1–2
+> Status: **Accepted design, partly built.** The design that is being delivered
+> is the one on
+> [#662](https://github.com/FootprintAI/Containarium/issues/662#issuecomment-7468783774);
+> where the text below this section disagrees with it, #662 is current. Part of
+> the virtual-patching epic (#659). Builds on Tiers 1–2
 > ([`VIRTUAL-PATCHING-DESIGN.md`](./VIRTUAL-PATCHING-DESIGN.md),
 > [`VIRTUAL-PATCHING-TIER2.md`](./VIRTUAL-PATCHING-TIER2.md)).
+
+## In-host process: `containarium waf serve`
+
+The east-west half is its own process (unit
+[`scripts/containarium-waf.service`](../../scripts/containarium-waf.service)),
+with Coraza and the OWASP CRS. **Nothing steers traffic to it yet**, and the
+daemon does not write its steer set yet, so installing it protects nothing on its
+own.
+
+**Input.** A protojson `WafSteerSet` file (`--steer-set`, default
+`/run/containarium/waf/steer-set.json`), reread when it changes. Write it by
+rename. A connection is accepted only if its original destination is a flagged
+port of a listed box and its source is a box of the same tenant. Until the first
+valid file, everything is refused.
+
+**Liveness.** While it has a steer set and its accept loop answers, the process
+writes `CLOCK_MONOTONIC` nanoseconds into key 0 of a one-entry array map pinned
+at `/sys/fs/bpf/containarium/waf_heartbeat`, once a second, and 0 when it stops.
+
+**What each kind of traffic gets.** "Fail closed" applies only to a tenant whose
+effective mode is block; detect never refuses anything.
+
+| Traffic | Inspected | Not inspected |
+|---|---|---|
+| HTTP/1.x | every request on the connection; bodies up to 128 KiB | body beyond 128 KiB passes (fail closed: 413); responses |
+| HTTP/2 with prior knowledge, including cleartext gRPC | nothing | the whole connection passes, **also when failing closed** |
+| HTTP/1.x with a gRPC content type (gRPC-Web) | request line and headers | the body, **also when failing closed** |
+| Upgrade (WebSocket) | the upgrade request | the tunnelled bytes (an upgrade to HTTP/2 is not forwarded) |
+| Other protocols, server speaks first | nothing | passes (fail closed: closed) |
+
+HTTP/2 and gRPC bodies are skipped because reading a request body before
+forwarding it stalls a stream. That leaves two ways around the rules, both visible
+only in the counters: a server that accepts HTTP/2 on a flagged port can be
+reached by speaking HTTP/2 to it, and any client can keep a request body from the
+rules by giving it a gRPC content type.
+
+The allowed methods and content types are the ingress ones (`internal/waf/crs`).
+The one difference: a gRPC content type is not held against a request (rule
+920420), because there is no route declaration here to say which traffic is gRPC.
+
+**Output.** One JSON line per blocked or detected request
+(`network_policy.waf_block` / `waf_detect`: tenant, destination, rule ids;
+nothing from the request) and counters once a minute, on stdout. They do not
+reach the daemon's audit log yet.
 
 ## Why a third tier
 
@@ -107,22 +151,10 @@ believes a TLS flow was inspected when it wasn't.
 
 ## Phased PR breakdown (proposed)
 
-1. **PR-1 — transparent proxy skeleton (DONE).** Daemon binds an
-   `IP_TRANSPARENT` listener; an nft TPROXY rule (manually applied) steers one
-   test port to it; the proxy forwards to the original dst (no WAF yet). Proves
-   the steering + original-dst recovery + forward path end to end.
-2. **PR-2 — inspection seam + reference inspector (DONE).** An `Inspector`
-   interface is wired into the proxy: it reads + **reassembles** the request head
-   across TCP segments, inspects, and — armed — returns a 403 instead of
-   forwarding (observe-only otherwise; both audit `network_policy.waf_block`).
-   The reference `BuiltinInspector` substring-matches the curated cleartext
-   signatures over the reassembled head — already a win over Tier 2 (which can't
-   reassemble), with **no new dependency**. The Coraza-backed inspector (full
-   HTTP parse + OWASP CRS) is a drop-in behind the same `Inspector` interface,
-   deliberately deferred so the supply-chain decision (Coraza + CRS into go.mod,
-   likely behind a `waf` build tag) is made explicitly rather than smuggled in —
-   see the open questions. Enabled via `CONTAINARIUM_WAF_INSPECT=1`; blocks only
-   when `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1` (same arm as the kernel tiers).
+1. **PR-1 — transparent proxy skeleton (replaced).** The in-daemon proxy and its
+   environment variables are gone; see "In-host process" above.
+2. **PR-2 — inspection seam + reference inspector (replaced).** The substring
+   scan of the first request head is gone, replaced by Coraza on every request.
 3. **PR-3 — policy-driven nft generation.** Per-tenant/per-port `waf_ports`
    reconciled into nft rules by the enforcer (no manual nft); eBPF classification
    wired.

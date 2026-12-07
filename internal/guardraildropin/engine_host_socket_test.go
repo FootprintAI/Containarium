@@ -2,6 +2,8 @@ package guardraildropin
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"strings"
 	"testing"
 	"time"
@@ -134,7 +136,7 @@ func TestAnUnsafeTenantNameIsNotCoveredAndGetsNoDevice(t *testing.T) {
 	}
 }
 
-func TestAMissingHostSocketIsNotCoveredAndGetsNoDevice(t *testing.T) {
+func TestAMissingHostSocketIsNotCovered(t *testing.T) {
 	m, _, inst := hostManager(t, "acme", incus.GuardrailHookOff)
 	m.hostSocketOK = func(p string) error { return errors.New("no such file: " + p) }
 	got, err := m.SetEnabled(testUser, true)
@@ -144,8 +146,26 @@ func TestAMissingHostSocketIsNotCoveredAndGetsNoDevice(t *testing.T) {
 	if got.Coverage == covered || !strings.Contains(got.Detail, "/run/containarium-engines/acme.sock") {
 		t.Fatalf("a missing tenant engine read as %+v", got)
 	}
+	// The device is attached anyway, to the tenant's own socket (#4066 N1): when
+	// that engine starts, its boxes are served on the very next connection.
+	if d := inst.proxies[testBox]; d.Connect != "/run/containarium-engines/acme.sock" {
+		t.Fatalf("the device = %+v, want one to the tenant's own socket", d)
+	}
+}
+
+// A socket path that cannot be trusted is never made a target.
+func TestAnUntrustedHostSocketIsNotCoveredAndGetsNoDevice(t *testing.T) {
+	m, _, inst := hostManager(t, "acme", incus.GuardrailHookOff)
+	m.hostSocketOK = func(p string) error { return fmt.Errorf("%w: /run is writable by others", errUntrustedSocket) }
+	got, err := m.SetEnabled(testUser, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Coverage == covered || !strings.Contains(got.Detail, "cannot be trusted") {
+		t.Fatalf("an untrusted socket path read as %+v", got)
+	}
 	if inst.ensures() != 0 {
-		t.Fatalf("a device was attached to a socket that is not there: %v", inst.devOps)
+		t.Fatalf("a device was attached to an untrusted path: %v", inst.devOps)
 	}
 }
 
@@ -227,7 +247,7 @@ func TestPerBoxModeNeverAttachesButDisableRemovesAStrayDevice(t *testing.T) {
 // B2: with the tenant's engine absent the hook is still installed (it then
 // denies every call, #3952); a box with no hook at all would be unguarded.
 func TestAnEngineAbsentStillInstallsTheHook(t *testing.T) {
-	m, box, inst := hostManager(t, "acme", incus.GuardrailHookOff)
+	m, box, _ := hostManager(t, "acme", incus.GuardrailHookOff)
 	m.hostSocketOK = func(string) error { return errors.New("connection refused") }
 	got, err := m.SetEnabled(testUser, true)
 	if err != nil {
@@ -238,9 +258,6 @@ func TestAnEngineAbsentStillInstallsTheHook(t *testing.T) {
 	}
 	if !box.has(DropInPath) || !box.has(HookBinaryPath) {
 		t.Fatal("the hook was not installed while the engine was absent: the box would run with no hook at all")
-	}
-	if inst.ensures() != 0 {
-		t.Fatalf("a device was attached to an engine that is not there: %v", inst.devOps)
 	}
 }
 
@@ -312,8 +329,8 @@ func TestAnUnattachableBoxIsDetachedFromItsOldEngine(t *testing.T) {
 		},
 		"label removed":      func(b *incus.ContainerInfo, _ *Manager) { b.Tenant = "" },
 		"label made invalid": func(b *incus.ContainerInfo, _ *Manager) { b.Tenant = "../x" },
-		"engine went away": func(_ *incus.ContainerInfo, m *Manager) {
-			m.hostSocketOK = func(string) error { return errors.New("connection refused") }
+		"socket path stops being trusted": func(_ *incus.ContainerInfo, m *Manager) {
+			m.hostSocketOK = func(string) error { return fmt.Errorf("%w: /run is writable by others", errUntrustedSocket) }
 		},
 	}
 	for name, change := range cases {
@@ -328,11 +345,11 @@ func TestAnUnattachableBoxIsDetachedFromItsOldEngine(t *testing.T) {
 			box.files[HostEngineBoxSocket] = nil
 			change(inst.boxes[testBox], m)
 			m.reconcile(testBox, false)
-			if d, still := inst.proxies[testBox]; still {
-				t.Fatalf("the box still reaches %s", d.Connect)
+			if d, still := inst.proxies[testBox]; still && strings.HasSuffix(d.Connect, "/acme.sock") {
+				t.Fatalf("the box still reaches the engine it had before: %s", d.Connect)
 			}
-			if box.has(HostEngineBoxSocket) {
-				t.Fatal("the box socket file was left in place")
+			if _, attached := inst.proxies[testBox]; !attached && box.has(HostEngineBoxSocket) {
+				t.Fatal("the box was detached but its socket file was left in place")
 			}
 			if got, _ := m.Coverage(testUser); got.Coverage == covered {
 				t.Fatalf("an unattachable box read as covered: %+v", got)
@@ -386,5 +403,72 @@ func TestOptionsValidateRefusesAnImpossibleCombination(t *testing.T) {
 		if err := o.Validate(); err != nil {
 			t.Errorf("%s: Validate refused %+v: %v", name, o, err)
 		}
+	}
+}
+
+// N1: the same tenant's engine being down is not a reason to detach its boxes.
+// The device forwards to the tenant's own socket and the hook fails closed, so
+// when the engine is back the boxes recover at once instead of on the next pass.
+func TestAnEngineRestartDoesNotDetachTheTenantsBoxes(t *testing.T) {
+	for name, down := range map[string]error{
+		"nothing accepts connections": errors.New("connection refused"),
+		"the socket is missing":       fmt.Errorf("lstat: %w", fs.ErrNotExist),
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _, inst := hostManager(t, "acme", incus.GuardrailHookOff)
+			if _, err := m.SetEnabled(testUser, true); err != nil {
+				t.Fatal(err)
+			}
+			want := inst.proxies[testBox]
+			m.hostSocketOK = func(string) error { return down }
+			m.reconcile(testBox, false)
+			got, _ := m.Coverage(testUser)
+			if got.Coverage == covered || !strings.Contains(got.Detail, down.Error()) {
+				t.Fatalf("an engine that is down read as %+v", got)
+			}
+			if inst.proxies[testBox] != want {
+				t.Fatalf("the device was changed while the same tenant's engine was down: %+v -> %+v", want, inst.proxies[testBox])
+			}
+			// The engine is back: covered on the very next pass, no re-attach needed.
+			ensures := inst.ensures()
+			m.hostSocketOK = func(string) error { return nil }
+			m.reconcile(testBox, false)
+			if got, _ := m.Coverage(testUser); got.Coverage != covered {
+				t.Fatalf("with the engine back the box read %+v", got)
+			}
+			if inst.proxies[testBox] != want {
+				t.Fatalf("the device after recovery = %+v, want %+v", inst.proxies[testBox], want)
+			}
+			_ = ensures
+		})
+	}
+}
+
+// A tenant's engine socket that is missing is still not attached to anything
+// else: a box that used to reach another tenant's engine is moved off it.
+func TestARelabelledBoxIsMovedOffItsOldEngineEvenIfTheNewOneIsDown(t *testing.T) {
+	m, _, inst := hostManager(t, "acme", incus.GuardrailHookOff)
+	if _, err := m.SetEnabled(testUser, true); err != nil {
+		t.Fatal(err)
+	}
+	inst.boxes[testBox].Tenant = "other"
+	m.hostSocketOK = func(p string) error { return fmt.Errorf("lstat %s: %w", p, fs.ErrNotExist) }
+	m.reconcile(testBox, false)
+	if d := inst.proxies[testBox]; strings.HasSuffix(d.Connect, "/acme.sock") {
+		t.Fatalf("the box still reaches the old tenant's engine: %+v", d)
+	}
+}
+
+// S3(b): a hook-off box that was left with an engine device loses it when the
+// hook is switched off again.
+func TestSwitchingOffAHookOffBoxRemovesALeftoverDevice(t *testing.T) {
+	m, box, inst := hostManager(t, "acme", incus.GuardrailHookOff)
+	inst.proxies = map[string]incus.ProxyDevice{testBox: {Listen: HostEngineBoxSocket, Connect: "/run/x/acme.sock"}}
+	box.files[HostEngineBoxSocket] = nil
+	if _, err := m.SetEnabled(testUser, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, still := inst.proxies[testBox]; still || box.has(HostEngineBoxSocket) {
+		t.Fatalf("a leftover device on a hook-off box survived switching it off: %v", inst.proxies)
 	}
 }

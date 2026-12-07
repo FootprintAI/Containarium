@@ -16,6 +16,7 @@ on:
       - internal/caddytest/**
       - internal/server/waf_*
       - internal/wafpolicy/**
+      - internal/waf/crs/**
       - scripts/install-xcaddy.sh
       - scripts/xcaddy-version.env
       - .github/workflows/waf-caddy-e2e.yml
@@ -28,6 +29,7 @@ on:
       - internal/caddytest/**
       - internal/server/waf_*
       - internal/wafpolicy/**
+      - internal/waf/crs/**
       - scripts/install-xcaddy.sh
       - scripts/xcaddy-version.env
       - .github/workflows/waf-caddy-e2e.yml

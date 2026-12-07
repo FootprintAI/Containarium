@@ -249,3 +249,21 @@ message GetTenantWafStatusRequest {
 message GetTenantWafStatusResponse {
   TenantWafStatus status = 1;
 }
+
+// WafSteerSet is what the in-host WAF process (`containarium waf serve`) is told
+// to inspect: a protojson file written on the same host, not an RPC payload. The
+// process refuses a connection whose original destination is not one of
+// addresses x intra_tenant_ports of a tenant listed here, or whose source is not
+// one of that tenant's addresses.
+message WafSteerSet {
+  // host_armed is the host's enforce switch; see WAF_MODE_BLOCK.
+  bool host_armed = 1;
+  repeated WafSteerTenant tenants = 2;
+}
+
+// WafSteerTenant is one opted-in tenant and the boxes it has on this host.
+message WafSteerTenant {
+  TenantWafPolicy policy = 1;
+  // addresses are the IPv4 addresses of the tenant's boxes.
+  repeated string addresses = 2;
+}

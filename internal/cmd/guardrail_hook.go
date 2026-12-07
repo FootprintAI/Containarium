@@ -36,19 +36,32 @@ timeout; it is not meant to be run by hand.
                       secret marker or an unknown one; where the settings
                       allow all of Bash, prefix a Bash command so a failed
                       one is redacted too (--wrap-failed-commands, off by default)
-  PostToolUse         replace the tool's result with a redacted copy
-  PostToolBatch       rescan what is about to reach the model and record
-                      anything still unredacted
+  PostToolUse         replace the tool's result with a redacted copy; when
+                      the engine cannot scan it, ask for it to be withheld
+                      where the result's shape is known (a request, not an outcome)
+  PostToolBatch       rescan what is about to reach the model and confirm
+                      it: stop the turn and hold the session for a result
+                      the engine cannot scan that is not the hook's own
+                      replacement, and for a value in a result PostToolUse
+                      did not scan; record anything else still unredacted
   UserPromptSubmit    block a prompt (or a background event) with a finding
   InstructionsLoaded  scan an instruction file and record
 
 Detection is done by a GuardrailEngineService on a local socket (--engine).
 There is no built-in engine: with no --engine, guardrails are not
-configured, so PreToolUse denies every call, a prompt is refused, and a
-tool result is withheld. Text the engine could not scan is never given a
-weaker pass: a tool result is withheld, a prompt is refused, and a
-record-only event writes a NOT_SCANNED_DELIVERED row. Text never leaves the machine:
---engine must be a unix socket or a loopback address.
+configured, so PreToolUse denies every call and a prompt is refused. Text
+the engine could not scan is never given a weaker pass: a prompt is
+refused; PostToolUse requests a replacement of a tool result by a notice
+where the result's shape is known (NOT_SCANNED_PENDING), and PostToolBatch,
+which sees what is about to be sent, confirms it and is the guarantee: if
+it cannot confirm the replacement, the turn is stopped
+(NOT_SCANNED_WITHHELD or NOT_SCANNED_PARTLY_WITHHELD, else
+NOT_SCANNED_TURN_STOPPED); InstructionsLoaded, which cannot stop anything,
+writes a NOT_SCANNED_DELIVERED row. So an engine that fails while a tool
+runs stops the turn. A session whose turn was stopped still holds the
+result: its prompts and tool calls are refused until /clear or a new
+session. Text never leaves the machine: --engine must be a unix socket or a
+loopback address.
 
 Markers are [[TYPE:<12 hex>]] under a per-user key created on first use.
 The key, the marker map, the hook-firing stamps and a bounded findings
@@ -104,8 +117,8 @@ func init() {
 	f.StringVar(&guardrailHookStateDir, "state-dir", "", "Where the marker key, marker map, stamps and findings spool live (default $XDG_STATE_HOME/containarium-guardrail, else ~/.local/state/containarium-guardrail)")
 	f.DurationVar(&guardrailHookEngineWait, "engine-wait", guardrailhook.DefaultEngineWait, "How long PreToolUse waits for the engine before it denies the call")
 	f.DurationVar(&guardrailHookScanTimeout, "scan-timeout", guardrailhook.DefaultScanTimeout, "Deadline for one engine scan")
-	f.DurationVar(&guardrailHookBatchBudget, "batch-budget", guardrailhook.DefaultBatchBudget, "Time PostToolBatch may spend on engine scans, all tool calls together. Calls reached after it are not scanned and are recorded as NOT_SCANNED_DELIVERED. Keep it below the hook's timeout")
-	f.IntVar(&guardrailHookFullScanMax, "full-scan-max-bytes", guardrailhook.DefaultFullScanMaxBytes, "Largest text a record-only event (PostToolBatch, InstructionsLoaded) sends to the engine. A larger one is not scanned and is recorded as NOT_SCANNED_DELIVERED. Tool results and prompts go to the engine whatever their size")
+	f.DurationVar(&guardrailHookBatchBudget, "batch-budget", guardrailhook.DefaultBatchBudget, "Time PostToolBatch may spend on engine scans, all tool calls together. Calls reached after it are not scanned, which stops the turn (NOT_SCANNED_TURN_STOPPED). Keep it below the hook's timeout")
+	f.IntVar(&guardrailHookFullScanMax, "full-scan-max-bytes", guardrailhook.DefaultFullScanMaxBytes, "Largest instruction file InstructionsLoaded, which only records, sends to the engine. A larger one is not scanned and is recorded as NOT_SCANNED_DELIVERED. Tool results (PostToolUse and PostToolBatch) and prompts go to the engine whatever their size")
 	// A flag error is an internal error like any other: exit 2, not cobra's 1.
 	guardrailHookCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "containarium guardrail hook: %v\n", err)
@@ -114,7 +127,7 @@ func init() {
 	})
 	f.Int64Var(&guardrailHookSpoolMax, "spool-max-bytes", guardrailhook.DefaultSpoolMaxBytes, "Size bound of the findings spool. Rows that would not fit are dropped")
 	f.BoolVar(&guardrailHookWrapCommands, "wrap-failed-commands", false, "Off by default. =true prefixes each Bash command with an EXIT trap that reports a non-zero exit status and exits 0, so a failed command's output is redacted like any other result (#3765). Applied only in bypassPermissions, or in default, acceptEdits or dontAsk mode when the Claude Code settings allow all of Bash (\"Bash\" or \"Bash(*)\"), and no Bash ask rule is set: under narrower rules, and in plan or auto mode, Claude Code does not run the wrapped command. The permission prompt shows the prefix")
-	f.BoolVar(&guardrailHookBlockOnBatch, "block-on-batch-finding", false, "On a PostToolBatch finding, stop the turn and refuse later prompts in that session until /clear or a new session")
+	f.BoolVar(&guardrailHookBlockOnBatch, "block-on-batch-finding", false, "Stop the turn and hold the session on any value PostToolBatch finds, not only on one in a result PostToolUse did not scan. A result the engine could not scan stops the turn with or without this flag")
 }
 
 // runGuardrailHook handles one event and returns the exit status.

@@ -29,7 +29,12 @@ const (
 	spoolFile    = "findings.jsonl" // one GuardrailHookRecord per line
 	stampsDir    = "stamps"         // one empty file per agent pid
 	blockedDir   = "blocked-sessions"
+	callsDir     = "calls" // one callNote per tool call, from its earlier hooks to PostToolBatch
 )
+
+// callNoteTTL is how long a call note is kept. PostToolBatch reads it within
+// the same turn; SessionStart removes older ones.
+const callNoteTTL = 24 * time.Hour
 
 // DefaultStateDir is $XDG_STATE_HOME/containarium-guardrail, falling back to
 // ~/.local/state/containarium-guardrail.
@@ -263,7 +268,23 @@ func (s *state) touchStamp(pid int) {
 	_ = os.Chtimes(p, now, now)
 }
 
+// noSessionHold is the hold file for hook input that carries no session id.
+// Such input cannot be told apart by session, so it shares one hold for
+// this state directory: a stop with no session id holds every later event
+// that has none, until a /clear that has none either.
+const noSessionHold = "no-session"
+
+// blockedTTL is how long a hold is kept before SessionStart removes it: the
+// marker map's retention, so a held result outlives no marker it used. The
+// age is counted from the hold's last use: every prompt it refuses and every
+// call it denies starts it again (touchHold), so a session in use is never
+// released by the sweep.
+const blockedTTL = MarkerTTL
+
 func (s *state) blockedPath(session string) string {
+	if session == "" {
+		return filepath.Join(s.dir, blockedDir, noSessionHold)
+	}
 	sum := sha256.Sum256([]byte(session))
 	return filepath.Join(s.dir, blockedDir, hex.EncodeToString(sum[:16]))
 }
@@ -273,7 +294,18 @@ func (s *state) blockSession(session string) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(p, nil, 0o600)
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		return err
+	}
+	s.touchHold(session)
+	return nil
+}
+
+// touchHold dates a hold to now. Best effort: a hold that is not touched
+// is only swept sooner.
+func (s *state) touchHold(session string) {
+	now := s.now()
+	_ = os.Chtimes(s.blockedPath(session), now, now)
 }
 
 // sessionBlocked fails closed: only a marker known not to exist releases
@@ -284,6 +316,97 @@ func (s *state) sessionBlocked(session string) bool {
 }
 
 func (s *state) unblockSession(session string) { _ = os.Remove(s.blockedPath(session)) }
+
+// callNote is what the earlier hooks of one tool call leave for
+// PostToolBatch, which otherwise sees only what is about to be sent. It
+// never holds text from the call.
+type callNote struct {
+	// Denied: PreToolUse refused the call. The tool did not run, so what the
+	// batch carries for it is the agent's wording of the refusal, not a
+	// result.
+	Denied bool `json:"denied,omitempty"`
+	// Scanned: PostToolUse scanned the result. A call with no note, or a
+	// note that says neither this nor NotScanned, was not scanned as far as
+	// PostToolBatch can tell.
+	Scanned bool `json:"scanned,omitempty"`
+	// NotScanned is why PostToolUse could not scan the result (a cause
+	// class, as in the record); "" when it scanned it.
+	NotScanned string `json:"not_scanned,omitempty"`
+}
+
+func (s *state) callPath(session, toolUseID string) string {
+	sum := sha256.Sum256([]byte(session + "\x00" + toolUseID))
+	return filepath.Join(s.dir, callsDir, hex.EncodeToString(sum[:16]))
+}
+
+// noteCall stores n for a tool call, by writing a new file and renaming it
+// into place, so a reader sees the whole note or none. Best effort. A call
+// with no id has no note, and a note that is lost or cannot be read is the
+// same as none: PostToolBatch then takes the result as not scanned by
+// PostToolUse, so a finding or a result it cannot scan stops the turn.
+func (s *state) noteCall(session, toolUseID string, n callNote) {
+	if toolUseID == "" {
+		return
+	}
+	b, err := json.Marshal(n)
+	if err != nil {
+		return
+	}
+	p := s.callPath(session, toolUseID)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".note.*")
+	if err != nil {
+		return
+	}
+	_, werr := tmp.Write(b)
+	if cerr := tmp.Close(); werr != nil || cerr != nil || os.Rename(tmp.Name(), p) != nil {
+		_ = os.Remove(tmp.Name())
+	}
+}
+
+// clearCallNote removes the note for a tool call, so a note left under the
+// same id by an earlier call is not read as this one's. Best effort.
+func (s *state) clearCallNote(session, toolUseID string) {
+	if toolUseID != "" {
+		_ = os.Remove(s.callPath(session, toolUseID))
+	}
+}
+
+// callNoteFor returns the note for a tool call, and whether there was one
+// that could be read. A call with no id has none.
+func (s *state) callNoteFor(session, toolUseID string) (callNote, bool) {
+	var n callNote
+	if toolUseID == "" {
+		return n, false
+	}
+	b, err := os.ReadFile(s.callPath(session, toolUseID)) // #nosec G304 -- a hash under the state directory
+	if err != nil || json.Unmarshal(b, &n) != nil {
+		return callNote{}, false
+	}
+	return n, true
+}
+
+// sweepCallNotes removes notes older than callNoteTTL, and holds older than
+// blockedTTL. Best effort.
+func (s *state) sweepCallNotes() {
+	sweepOlder(filepath.Join(s.dir, callsDir), s.now().Add(-callNoteTTL))
+	sweepOlder(filepath.Join(s.dir, blockedDir), s.now().Add(-blockedTTL))
+}
+
+// sweepOlder removes the files in dir last changed before cutoff.
+func sweepOlder(dir string, cutoff time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
 
 // ProcTable reads the process table, to find the agent process a hook runs
 // under.

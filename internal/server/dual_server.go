@@ -62,7 +62,6 @@ import (
 	trackerstore "github.com/footprintai/containarium/internal/tracker"
 	"github.com/footprintai/containarium/internal/traffic"
 	"github.com/footprintai/containarium/internal/ttlsweeper"
-	"github.com/footprintai/containarium/internal/waf"
 	"github.com/footprintai/containarium/internal/wake"
 	zapscanner "github.com/footprintai/containarium/internal/zap"
 	"github.com/footprintai/containarium/pkg/core/box"
@@ -4047,46 +4046,6 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 	// enforcer block so a failed enforcer start is already reflected in
 	// GetSentryStatus when the loop's first check runs.
 	ds.startSentryHealth(ctx)
-
-	// Tier 3 PR-1 (#662): the WAF steering proxy. OFF by default — only starts
-	// when CONTAINARIUM_WAF_TPROXY_ADDR is set, and steering needs an
-	// operator-applied nft TPROXY rule (see the runbook), so an existing
-	// deployment is unaffected. Forward-only at this stage (no inspection); the
-	// Coraza WAF lands in PR-2. A bind failure is non-fatal.
-	if wafAddr := strings.TrimSpace(os.Getenv(appconfig.EnvWAFTProxyAddr)); wafAddr != "" {
-		if !waf.ListenAddrValid(wafAddr) {
-			log.Printf("Warning: CONTAINARIUM_WAF_TPROXY_ADDR=%q is not a valid host:port; WAF steering disabled", wafAddr)
-		} else {
-			cfg := waf.Config{Addr: wafAddr}
-			// PR-2: attach the reference inspector when CONTAINARIUM_WAF_INSPECT=1.
-			// Observe-only unless ENFORCE is also armed (same gate as the kernel
-			// drop path). Blocks audit as network_policy.waf_block.
-			switch strings.ToLower(strings.TrimSpace(os.Getenv(appconfig.EnvWAFInspect))) {
-			case "1", "true", "yes", "on":
-				cfg.Inspector = waf.NewBuiltinInspector()
-				switch strings.ToLower(strings.TrimSpace(os.Getenv(appconfig.EnvNetworkPolicyEnforce))) {
-				case "1", "true", "yes", "on":
-					cfg.EnforceBlock = true
-				}
-				if ds.auditStore != nil {
-					auditStore := ds.auditStore
-					cfg.OnBlock = func(orig string, v waf.Verdict, dropped bool) {
-						detail := `{"orig":"` + orig + `","rule_id":` + itoa(int(v.RuleID)) +
-							`,"rule":"` + v.RuleName + `","dropped":` + boolStr(dropped) + `}`
-						if err := auditStore.Log(ctx, &audit.AuditEntry{
-							Username: "_system", Action: "network_policy.waf_block", ResourceType: "network_policy",
-							ResourceID: orig, Detail: detail,
-						}); err != nil {
-							log.Printf("[waf] audit block: %v", err)
-						}
-					}
-				}
-			}
-			if err := waf.Start(ctx, cfg); err != nil {
-				log.Printf("Warning: WAF steering proxy failed to start: %v (continuing without it)", err)
-			}
-		}
-	}
 
 	// Start the cloud-actuation client if the host is enrolled (#354). A dial
 	// failure is logged and the daemon serves on — cloud connectivity must never

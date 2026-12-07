@@ -125,13 +125,12 @@ that caches.
 
 #### One engine per tenant per host (#4065)
 
-An engine inside every box costs a process per box. An external engine such
-as palimpsest's detect service on JDK 21 measured, in `rules_only` mode on a
-developer workstation, about **125 MB resident idle and 175 MB after a few
-calls**, and capping the heap barely changes it (most of it is the JVM); the
-full jar is 257 MB on disk. Per box that is about 170 MB of memory for every
-running box (a host with 36 running boxes: about 6 GB), plus an install, a
-licence and a unit to keep running in each. For an engine that is stateless
+An engine inside every box costs a process per box. A detection engine that
+runs on a JVM measured, on a developer workstation, about **125 MB resident
+idle and 175 MB after a few calls**, and capping the heap barely changes it
+(most of it is the JVM); its jar was 257 MB on disk. Per box that is roughly
+170 MB of memory for every running box (a host with a few dozen running boxes:
+several GB), plus an install, a licence and a unit to keep running in each. For an engine that is stateless
 (it keeps nothing between requests), the daemon can instead run it **once per
 tenant on the host** (about the same 170 MB per tenant per host) and give each
 of the tenant's boxes its own socket to it. Nothing about the hook changes: it
@@ -188,15 +187,22 @@ containarium daemon ... --guardrail-hook-engine-host-socket '/run/containarium-e
   with the reason when the box has no usable tenant label, the tenant's host
   socket fails the checks above, or the device could not be attached. A box
   whose hook is missing or tampered with keeps that finding.
-- **A box that cannot be attached is detached.** When the label changes, is
-  removed or becomes invalid, or the engine goes away, the daemon removes the
-  device and the box socket before it reports, so a box never keeps reaching
-  the engine it was attached to before. If the removal itself fails, the
-  result says so.
+- **A box is detached when it must not reach the old target, and only then.**
+  When the label changes, is removed or becomes invalid, or the socket path
+  cannot be trusted (a link, a directory or socket someone else could swap, an
+  unknown owner), the daemon removes the device and the box socket before it
+  reports, so a box never keeps reaching an engine it should not. If the
+  removal itself fails, the result says so. A tenant's engine that is merely
+  **missing or not answering** is different: the box keeps its device, which
+  forwards to that tenant's own socket, and is reported not covered with the
+  reason. The hook fails closed meanwhile, and when the engine is back (a
+  restart, a crash and a supervisor's retry) the box is served on the next
+  connection and covered on the next pass, with no re-attach.
 - Switching the hook off removes the device and the socket file in the box,
-  also when the daemon runs without the flag (a device an earlier run left).
-  A box whose hook is already off keeps a device it was left with until the
-  hook is switched off again.
+  also when the daemon runs without the flag (a device an earlier run left),
+  and also for a box whose hook is already off. One case remains: with the
+  flag removed while a box's hook stays on, the device stays until that hook
+  is switched off, since no pass looks for it.
 - The box socket is mode 0666 and root-owned: it exposes one detection
   service to that box alone, and the box user and the agent's run user both
   open it.
@@ -266,7 +272,7 @@ weaker scan:
 | --- | --- |
 | `guardrail scan`, `guardrail apply` | exit non-zero with `guardrails not configured`; nothing is read or written, no attestation |
 | `guardrail verify` | unaffected: it checks a signature and a digest and scans nothing |
-| `guardrail hook` | `PreToolUse` denies every call ("guardrails are not configured"); `UserPromptSubmit` exits 2, which blocks the prompt; `PostToolUse` withholds the result and records `NOT_SCANNED_WITHHELD` (or `NOT_SCANNED_PARTLY_WITHHELD` when numbers, object keys or type tokens were kept); `PostToolBatch` and `InstructionsLoaded` cannot change what the model sees, and record `NOT_SCANNED_DELIVERED` |
+| `guardrail hook` | `PreToolUse` denies every call ("guardrails are not configured"); `UserPromptSubmit` exits 2, which blocks the prompt; a tool result that reaches the hooks all the same is stopped: `PostToolUse` requests a replacement where the result's shape is known (`NOT_SCANNED_PENDING`) and `PostToolBatch` confirms it, or stops the turn if it cannot (`NOT_SCANNED_TURN_STOPPED`; see *When the engine cannot scan a tool result*); `InstructionsLoaded` cannot change or stop what the model sees, and records `NOT_SCANNED_DELIVERED` |
 | daemon-managed drop-in | installed as before, naming no engine, so the hook in the box fails closed as above; coverage is `NOT_COVERED_ENGINE_NOT_CONFIGURED`, never `COVERED`, and the periodic check does not reinstall |
 | gateway inbound | the daemon wires no inbound engine, so an inbound BLOCK rule blocks every response with `engine_error`, and the gateway logs "guardrails not configured" at start; with no inbound BLOCK rule nothing is scanned, as before |
 | `guardrail engine serve` | refuses to start unless `--mock` is passed |
@@ -423,9 +429,9 @@ map all stay on the machine the agent runs on; no credential is read.
 | Event | What the handler does |
 | --- | --- |
 | `SessionStart` | Adds context for the model: what a marker is, that an edit with a secret marker is refused, and that a marker cannot be used as the text an edit replaces. |
-| `PreToolUse` | The gate. Denies the call when the engine does not answer within `--engine-wait` (3 s). Denies `WebFetch`. Denies a file tool or a command that names the handler's own state directory (best effort for commands). Restores **personal-data** markers in local file-path arguments and in the new content of `Edit` / `Write` / `NotebookEdit`, and returns the changed input with no permission decision, so the user's own permission rules decide. A **secret** marker, or one this machine did not issue, denies the call: a marker is never written literally into a file. No other tool input is ever restored. Prefixes a `Bash` command with an `EXIT` trap that prints `[exit status N]` when the status is not 0 and then exits 0 (`--wrap-failed-commands`, **off by default**, opt-in; #3765; in the managed drop-in, `--guardrail-hook-wrap-failed-commands` on the daemon, "Managed hook drop-in" below), so a failed command's output takes the `PostToolUse` path below instead of reaching the model as an error result no hook rewrites. **Only where Claude Code will run the wrapped command**: its permission check does not approve `trap` under any rule narrower than all of Bash, so a wrapped call under `Bash(git status *)` is refused outright. The hook wraps only when the session's `permission_mode` is `bypassPermissions`, or it is `default`, `acceptEdits` or `dontAsk` and the managed, user or project settings allow `Bash` or `Bash(*)`; and no settings file has a `Bash` ask rule (an ask rule that matches turns the wrapped call into a refusal) or fails to parse. In `plan` and `auto` mode, and in any mode the hook does not know, a wrapped command is not run, so it is not wrapped. When managed settings set `allowManagedPermissionRulesOnly`, only a managed allow counts. Deny rules still deny a wrapped command. Rules given with `--allowedTools` or `--settings` are not visible to a hook: outside `bypassPermissions`, an allow there does not make the session wrapped, and in any mode an ask rule there can turn a prompt for a wrapped command into a refusal. Not for a background command (`run_in_background`; its output is read later through another tool call), not for `PowerShell`, and not twice. The permission prompt and a denial message show the wrapped command. |
+| `PreToolUse` | The gate. Denies the call when the engine does not answer within `--engine-wait` (3 s). Denies `WebFetch`. Denies a file tool or a command that names the handler's own state directory (best effort for commands). Restores **personal-data** markers in local file-path arguments and in the new content of `Edit` / `Write` / `NotebookEdit`, and returns the changed input with no permission decision, so the user's own permission rules decide. A **secret** marker, or one this machine did not issue, denies the call: a marker is never written literally into a file. No other tool input is ever restored. Prefixes a `Bash` command with an `EXIT` trap that prints `[exit status N]` when the status is not 0 and then exits 0 (`--wrap-failed-commands`, **off by default**, opt-in; #3765; in the managed drop-in, `--guardrail-hook-wrap-failed-commands` on the daemon, "Managed hook drop-in" below), so a failed command's output takes the `PostToolUse` path below; what a failed command produces otherwise depends on the agent and its settings. **Only where Claude Code will run the wrapped command**: its permission check does not approve `trap` under any rule narrower than all of Bash, so a wrapped call under `Bash(git status *)` is refused outright. The hook wraps only when the session's `permission_mode` is `bypassPermissions`, or it is `default`, `acceptEdits` or `dontAsk` and the managed, user or project settings allow `Bash` or `Bash(*)`; and no settings file has a `Bash` ask rule (an ask rule that matches turns the wrapped call into a refusal) or fails to parse. In `plan` and `auto` mode, and in any mode the hook does not know, a wrapped command is not run, so it is not wrapped. When managed settings set `allowManagedPermissionRulesOnly`, only a managed allow counts. Deny rules still deny a wrapped command. Rules given with `--allowedTools` or `--settings` are not visible to a hook: outside `bypassPermissions`, an allow there does not make the session wrapped, and in any mode an ask rule there can turn a prompt for a wrapped command into a refusal. Not for a background command (`run_in_background`; its output is read later through another tool call), not for `PowerShell`, and not twice. The permission prompt and a denial message show the wrapped command. |
 | `PostToolUse` | Replaces the tool's result with a redacted copy of the same shape. Every string is content, for every tool including ones the handler has never seen; only a short per-tool list of enum-like fields is skipped, and never a path. An array of strings is scanned joined, so a key held as lines is seen whole, and keeps its length. Redaction never changes a JSON type or an object's keys in the result's own structure, because the agent rejects a replacement of the wrong shape whole: a finding in a number or a key there is recorded and left. A result that is one JSON string (how MCP results arrive) is decoded first, and inside it numbers and keys are rewritten too. Binary and base64 strings are skipped and counted. |
-| `PostToolBatch` | Rescans what is about to reach the model, with no memory of `PostToolUse`, and records anything still unredacted. |
+| `PostToolBatch` | The guarantee for tool results. It is the last hook before a batch of results is sent, the only one that is given what will actually be sent, and the only one whose block stops it. It rescans every result, whatever its size. A result the engine cannot scan stops the turn and holds the session, unless it is the handler's own replacement. So does a finding in a result `PostToolUse` did not scan. Any other finding still unredacted is recorded, and stops the turn only with `--block-on-batch-finding`. See *When the engine cannot scan a tool result*. |
 | `UserPromptSubmit` | Blocks a prompt that has a finding, naming the type and never the value. A prompt cannot be rewritten. Background events (`<task-notification>`) arrive here too and are dropped whole. |
 | `InstructionsLoaded` | Scans the instruction file and records; this event cannot change anything. |
 
@@ -444,14 +450,22 @@ created on first use. The state directory
   only to drop expired or superseded rows;
 - `findings.jsonl`, a bounded spool of `GuardrailHookRecord` rows (protojson,
   `proto/containarium/v1/guardrail_hook.proto`): event, tool, source,
-  outcome, type, a short excerpt of the already-redacted text, and the
+  outcome, type, a short excerpt of the already-redacted text, the
+  `tool_use_id` of the call a tool-result row is about, and the
   `engine_id` and `engine_version` the answering engine named itself with
   (#3951). A row from a scan no engine answered (none configured,
   unreachable, timed out) carries neither: a missing label is never filled in.
   An answer that is refused (a coverage gap, the test mock) still names the
   engine that gave it. A full spool drops rows and never blocks the agent;
 - `stamps/<pid>`, touched on every invocation and named after the agent
-  process, so an operator can tell whether hooks are firing.
+  process, so an operator can tell whether hooks are firing;
+- `calls/<hash>`, a note per tool call from its earlier hooks to
+  `PostToolBatch`: that `PreToolUse` denied it, or whether `PostToolUse`
+  scanned its result and, if not, why. Never text of the call. Written whole
+  or not at all; removed after a day, at the next session start;
+- `blocked-sessions/<hash>`, an empty file per held session (see *When the
+  engine cannot scan a tool result*). The hold is per session id and is
+  removed after 30 days unused; `/clear` starts a new one.
 
 An existing state directory must belong to the user and have mode 0700, and
 must not be a symbolic link. Otherwise every event fails (exit 2) until it is
@@ -462,45 +476,118 @@ unix socket or a loopback address; anything else is refused. With no
 `--engine` guardrails are not configured (see *No engine configured*). There
 is no in-process fallback (#3952): text is scanned by the engine or it is not
 scanned, and that is said. A tool result (`PostToolUse`) and a prompt go to
-the engine whatever their size. When the engine cannot scan a tool result
-(not configured, down, timed out, a coverage gap, or the mock engine), the
-result is **withheld**: every string in it becomes `[guardrail: this text
-was not scanned, so it was withheld]`, and a `NOT_SCANNED_WITHHELD` row is
-recorded with the cause (a class such as "not reachable", "size limit" or
-"scan timeout", never the engine's message, which may echo the text).
-Withholding keeps the result's JSON shape: object keys, numbers, booleans
-and nulls stay, and so does the value of a `type`, `mimeType` or `mode`
-field when it is a type token of at most 20 bytes: a lowercase word
-(letters, `_` and `-`, no digits, such as `text` or `files_with_matches`)
-or a lowercase MIME type (such as `text/plain`). Every other string is
-replaced, those fields included when they hold anything else. A value in
-one of those fields that has the token shape is kept whatever it names, a
-short relative path such as `docs/readme` included; it is counted. A string
-holding an embedded JSON document is replaced as one string. Numbers,
-non-empty object keys and type tokens kept beside replaced strings reached
-the model unscanned: the record is then `NOT_SCANNED_PARTLY_WITHHELD`, with
-a count of each. `NOT_SCANNED_WITHHELD` means no string text was kept,
-only shape (booleans, nulls, empty strings, array structure): the result
-held no numbers, keys or type tokens, or nothing would have been replaced
-while something would have been kept, and the whole result became the
-notice as one JSON string. A result with no text in it is not scanned and
-records nothing; one that holds nothing to replace (for example only the
-notice text itself) is recorded `NOT_SCANNED_DELIVERED`.
-A prompt
-the engine cannot scan is refused (exit 2). The record-only events
-(`PostToolBatch`, `InstructionsLoaded`) send text up to
-`--full-scan-max-bytes` (16 KiB); a larger one, and any they cannot scan,
-is recorded as `NOT_SCANNED_DELIVERED`: those events cannot change what the
-model sees, and they record only text they could not scan (a design
-decision of #3952).
+the engine whatever their size, at `PostToolUse` and again at
+`PostToolBatch`. A prompt the engine cannot scan is refused (exit 2).
+`InstructionsLoaded`, which can only record, sends a file of up to
+`--full-scan-max-bytes` (16 KiB); a larger one, and any it cannot scan, is
+recorded as `NOT_SCANNED_DELIVERED`.
+
+### When the engine cannot scan a tool result
+
+The tool has already run. `PostToolUse` requests a replacement;
+`PostToolBatch` confirms what is about to be sent and is the guarantee. If
+confirmation is not possible, the turn is stopped; content the scanner does not scan (see *What the hooks do not cover*) is outside this guarantee.
+
+**Why `PostToolUse` cannot be the guarantee.** `PostToolUse` asks for a
+replacement (`updatedToolOutput`); `PostToolBatch` confirms what is sent.
+`PostToolUse` has no way to stop a result either. So a row written at `PostToolUse` cannot say a result was withheld.
+
+**What `PostToolUse` does** when the engine cannot scan (not configured,
+down, timed out, a coverage gap, the request over its size limit, or the
+mock engine): it asks for a replacement in which every string is the notice
+`[guardrail: this text was not scanned, so it was withheld; ref <12 hex>]`,
+and records `NOT_SCANNED_PENDING` with the cause (a class such as "not
+reachable", "size limit" or "scan timeout", never the engine's message,
+which may echo the text) and what it asked for. The row says what was
+requested, not what the model received.
+
+- The replacement keeps the result's JSON shape: object keys, numbers,
+  booleans and nulls stay, and so does the value of a `type`, `mimeType` or
+  `mode` field when it is a type token of at most 20 bytes: a lowercase word
+  (letters, `_` and `-`, no digits, such as `text` or `files_with_matches`)
+  or a lowercase MIME type (such as `text/plain`). Every other string is
+  replaced, those fields included when they hold anything else. A value in
+  one of those fields that has the token shape is kept whatever it names, a
+  short relative path such as `docs/readme` included. A string holding an
+  embedded JSON document is replaced as one string. The row counts the
+  numbers, keys and type tokens kept.
+- A replacement is requested for the tools in the allowlist. For any other
+  result, `PostToolBatch` decides as for any result that is not the
+  handler's replacement (below). A result is never replaced by a bare
+  notice: the replacement always has the JSON type of the result.
+- The notice carries a verifiable reference.
+
+**What `PostToolBatch` does.** It is given, for every call of the batch, the
+content about to be sent to the model. It scans each one with the engine, whatever its size, and:
+
+| What is about to be sent for the call | Result | Row |
+| --- | --- | --- |
+| the engine scans it, nothing found; content the scanner does not scan (see *What the hooks do not cover*) is outside this guarantee | sent | none |
+| it carries this call's notice, and the engine scans it and finds nothing | sent | `NOT_SCANNED_WITHHELD` |
+| it carries this call's notice, the engine cannot scan it, and it is only the notice | sent | `NOT_SCANNED_WITHHELD` |
+| it carries this call's notice, the engine cannot scan it as a whole, and there is more (numbers and type tokens the replacement kept, the agent's own framing such as a line number or "has been updated") that the engine then scans on its own and finds nothing in | sent | `NOT_SCANNED_PARTLY_WITHHELD` |
+| it carries this call's notice and more that the engine cannot scan, or finds a value in | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
+| the engine cannot scan it and it does not carry this call's notice: a result no replacement was requested for, a result `PostToolUse` never saw, an error result, another call's notice, or anything else | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
+| the engine scans it and finds a value, and `PostToolUse` did not scan this result (it could not, it did not run, or its note for the call is missing, cannot be read or says neither) | **turn stopped, session held**, with a healthy engine too | `UNREDACTED_AT_BATCH`, detail says stopped; `NOT_SCANNED_TURN_STOPPED` too if what is sent carries this call's notice or `PostToolUse` recorded that it could not scan the result. A result `PostToolUse` never ran on gets the `UNREDACTED_AT_BATCH` row only |
+| the engine scans it and finds a value in a result `PostToolUse` scanned | sent; with `--block-on-batch-finding`, **turn stopped, session held** | `UNREDACTED_AT_BATCH`; when the flag stopped the turn, its detail says so |
+
+When the turn is stopped, for any call of the batch or by
+`--block-on-batch-finding`, nothing of the batch is sent: a call whose
+replacement would have gone out is recorded `NOT_SCANNED_TURN_STOPPED` too,
+never `NOT_SCANNED_WITHHELD`. Rows that say the turn was stopped are written
+only once the session is held. If it cannot be, the hook exits with an error
+(exit 2) and the session may not be held; only the finding rows
+(`UNREDACTED_AT_BATCH`) are written, and their detail says the session could
+not be held. If the hook fails before the batch is decided, the findings of
+the calls already scanned are still recorded.
+
+A call the handler itself denied at `PreToolUse` never ran; the batch
+carries the agent's wording of the denial for it, which is skipped.
+
+The `PostToolUse` and `PostToolBatch` rows of one call share its
+`tool_use_id`. A `NOT_SCANNED_PENDING` row is never the outcome: the batch
+row for the same call is. A `NOT_SCANNED_PENDING` row with no later row
+means the batch hook did not run, or scanned the result and found nothing
+to record.
+
+**A stopped turn.** The block ends the turn before the request is made, in
+the main thread and in a subagent, with the hook in managed or in user
+settings. It does not remove
+the result from the agent's memory, so the session is held: every later
+prompt and every later tool call in it is refused until `/clear` or a new
+session. This needs no flag.
+
+**What this costs. An engine outage now stops work in progress.** While the
+engine is down `PreToolUse` already denies every new call. What is new is
+the call that was already allowed: if the engine fails between `PreToolUse`
+and the end of the batch, or cannot take one particular result (too large,
+too slow), the turn may stop and the session must be cleared. An engine
+failure at the batch alone can stop the turn, whatever happened at
+`PostToolUse`. The alternative is to send text nothing scanned, which is
+what #3952 set out to end.
+
+With the engine down at both hooks, results the hook cannot confirm,
+including those of the tools listed above, stop the turn and hold the
+session. The table above is the full list of cases.
+
+**With a healthy engine**, one case changes too: a value the engine finds at
+`PostToolBatch` in a result `PostToolUse` did not scan stops the turn and
+holds the session, without `--block-on-batch-finding`. A failed command's
+output can be such a result (below).
+
+**This reverses a decision of #3952**, that `PostToolBatch` only records
+because it "cannot change what the model sees". It cannot change a result,
+but it can stop one, and nothing else can: the decision rested on
+`PostToolUse` being able to withhold on its own. A replacement is a request,
+so the guarantee has to sit where the result can be stopped.
 
 **Time limits.** Three limits nest inside the hook's own `timeout`:
 
 | Limit | Default | Applies to | When it runs out |
 | --- | --- | --- | --- |
 | `--engine-wait` | 3 s | `PreToolUse`, once, waiting for an engine that is still starting | the call is denied |
-| `--scan-timeout` | 2 s | each engine scan: one per `PostToolUse`, `UserPromptSubmit` and `InstructionsLoaded` | a tool result is withheld and recorded `NOT_SCANNED_WITHHELD` or `NOT_SCANNED_PARTLY_WITHHELD`; a prompt exits 2, which blocks it; an instruction file is recorded `NOT_SCANNED_DELIVERED` |
-| `--batch-budget` | 10 s | all the engine scans of one `PostToolBatch`, which makes one per tool call | the remaining calls are not scanned and each gets a `NOT_SCANNED_DELIVERED` record; none is skipped silently |
+| `--scan-timeout` | 2 s | each engine scan: one per `PostToolUse`, `UserPromptSubmit` and `InstructionsLoaded`, and one per tool call of a `PostToolBatch` | a tool result is not scanned (see *When the engine cannot scan a tool result*); a prompt exits 2, which blocks it; an instruction file is recorded `NOT_SCANNED_DELIVERED` |
+| `--batch-budget` | 10 s | all the engine scans of one `PostToolBatch`, which makes one per tool call | the remaining calls are not scanned, so the turn is stopped unless what each carries is its own notice alone; each one is recorded |
 
 Keep the hook `timeout` above the largest of these with room to spare: 15 s
 with the defaults.
@@ -515,7 +602,7 @@ exec form with `onFailure: "block"` and a short `timeout`:
 ```
 
 Installing the hooks is a separate change (#3762). Behaviour was checked
-against Claude Code 2.1.326; `onFailure` needs 2.1.295 or later.
+against Claude Code 2.1.326 to 2.1.337; `onFailure` needs 2.1.295 or later.
 
 ### What the hooks do not cover
 
@@ -526,21 +613,38 @@ who owns the machine.
 - **A typed prompt** can be blocked, not redacted, and its text stays in the
   agent's local transcript.
 - **After the tool has run**, a handler that crashes or times out in
-  `PostToolUse` cannot stop the original result. `PostToolBatch` records it.
+  `PostToolUse` cannot stop the original result. `PostToolBatch` scans it
+  again and stops the turn if the engine cannot scan it or finds a value in
+  it.
 - **A `PostToolBatch` block stops the turn but does not remove the result**
-  from the conversation. `--block-on-batch-finding` (off by default, not yet
-  proven against a live agent, #3765) stops the turn and then refuses later prompts
-  in that session until `/clear` or a new session.
-- **A failing command's output** reaches the model as an error result, which
-  the agent does not pass through `PostToolUse` (observed live,
-  `docs/verification/2026-W48-guardrail-hook.md`, step 3). A
-  `PostToolUseFailure` hook sees the raw output but cannot replace it
+  from the agent's memory. The session is held instead: later prompts and
+  tool calls in it are refused until `/clear` or a new session. The hold is
+  per session id and is removed after 30 days unused; `/clear` starts a new one.
+- **A value the engine finds at `PostToolBatch`** in a result `PostToolUse`
+  scanned is recorded; `--block-on-batch-finding` (off by default) stops the
+  turn. One in a result `PostToolUse` did not scan,
+  or never saw, stops the turn without the flag.
+- **What a withholding replacement keeps** (numbers, object keys, type
+  tokens) and what the agent writes around it reach the model. They are
+  scanned at `PostToolBatch`; if the engine cannot scan them, the turn is
+  stopped.
+- **A failing command's output**: what a failed command produces depends
+  on the agent and its settings; the hook records what it sees. Output that
+  reaches `PostToolBatch` without having been through `PostToolUse` (one
+  case: `docs/verification/2026-W48-guardrail-hook.md`, step 3) is not
+  redacted. A `PostToolUseFailure` hook sees the raw output but cannot replace it
   (Claude Code 2.1.332: `updatedToolOutput` is ignored there, and a block
   adds its reason beside the result). The `Bash` wrapper above turns a
   failure into a normal result, so it is redacted, but only where it is
-  applied, and it is **off unless `--wrap-failed-commands` is passed**: by
-  default a failed command's output reaches the model unredacted. Still
-  uncovered:
+  applied, and it is **off unless `--wrap-failed-commands` is passed**.
+  Output that reaches `PostToolBatch` without having been through
+  `PostToolUse` is sent if the engine finds nothing in it;
+  if it finds a value, the turn is stopped and the session is held, so the
+  user has to run `/clear` (or start a new session) to go on. With
+  `--wrap-failed-commands`, where the wrapper is applied, the output is
+  redacted at `PostToolUse` instead and the turn goes on. The output is
+  handled as by default (sent if nothing is found, the turn stopped if a
+  value is) wherever the wrapper is not applied:
   - every session, outside `bypassPermissions`, whose rules are narrower
     than all of Bash or are given only with `--allowedTools`; every session
     with a `Bash` ask rule in a settings file; and every session in `plan`
@@ -565,6 +669,7 @@ who owns the machine.
   agent adds at session start pass no hook; `@`-mentioned files are inlined
   with no tool call unless the agent is run with
   `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`.
+- **A skill's body**: text a skill loads into the conversation is not passed through these hooks.
 - **`WebFetch`** hands the page to the model inside the tool, so it is denied
   rather than redacted. A fetch through a shell command is covered.
 - **A number or an object key in a tool's structured result** is scanned but
@@ -574,9 +679,10 @@ who owns the machine.
 - **Binary and base64 content** is not scanned.
 - **Detection is only as good as the engine.** This repository ships none;
   the mock engine detects nothing.
-- **A tool result the engine cannot scan is withheld**, including when it is
-  only large and the engine is slow: there is no weaker pass to give it
-  instead (#3952).
+- **A tool result the engine cannot scan is withheld or stops the turn**,
+  including when it is only large and the engine is slow: there is no
+  weaker pass to give it instead (#3952). Content the scanner does not scan
+  (above) is outside this guarantee.
 - **The mock engine's answer is refused** everywhere a real scan is needed:
   the hook treats it as a failed scan, `guardrail apply` writes nothing,
   and `guardrail verify` rejects an attestation that names
@@ -803,8 +909,8 @@ restarted.
 
 **Timeouts.** The deadline that applies to a scan is the hook's own: it
 waits up to 3 s for the engine and gives one scan 2 s by default, sending
-a tool result or a prompt of any size (a record-only event sends at most
-16 KiB). A separately packaged engine service's own per-scan deadline, 10 s,
+a tool result or a prompt of any size (`InstructionsLoaded`, which only
+records, sends at most 16 KiB). A separately packaged engine service's own per-scan deadline, 10 s,
 is longer and is never reached from a hook. The hook timeout in the drop-in,
 15 s by default, is the outer limit: in the common case the hook answers
 for itself, with a reason the model sees, well inside it. It does not
@@ -891,7 +997,7 @@ on, as root from outside the box user's control. It reports one
 | `NOT_COVERED_FEATURE_OFF` | The switch is off. |
 | `NOT_COVERED_NOT_INSTALLED` | The drop-in, the hook binary or one of their directories is missing, or the daemon could not install them (a directory it refuses to write into; a binary that does not run in the box). |
 | `NOT_COVERED_TAMPERED` | A change the daemon did not make: the drop-in or the binary differs in content, is not a regular file, is not owned by root, or is writable by group or others; one of the directories is; another file in `/etc/claude-code/` or `managed-settings.d/` sets `disableAllHooks` (a second managed file does turn the hooks off, whichever sorts first), or cannot be checked because it is a link, a FIFO or over 1 MiB. |
-| `NOT_COVERED_CLIENT_TOO_OLD` | Claude Code is older than `--guardrail-hook-min-client-version` (default 2.1.326, the only version this was tested on; the documented floors of the settings used put the true minimum at 2.1.299 or later). The client is looked for in the installers' usual places and on a default `PATH` for the box user, then among running `claude` processes. Its version is read as the box user, with a clean environment and no login shell, and only when the binary changed. |
+| `NOT_COVERED_CLIENT_TOO_OLD` | Claude Code is older than `--guardrail-hook-min-client-version` (default 2.1.326, the oldest version this was tested on; the documented floors of the settings used put the true minimum at 2.1.299 or later). The client is looked for in the installers' usual places and on a default `PATH` for the box user, then among running `claude` processes. Its version is read as the box user, with a clean environment and no login shell, and only when the binary changed. |
 | `NOT_COVERED_ENGINE_NOT_RUNNING` | The unit `--guardrail-hook-engine-unit` names is not active, or the engine's socket is missing or cannot be opened by the box user or the agent's run user (for example, the user is not in the socket's group). The detail says which. The engine is the operator's; the daemon does not touch it. With `--guardrail-hook-engine-host-socket`: the box has no usable tenant label, its tenant's host socket is missing, linked, not root-owned, under a directory others can write, or has nothing accepting connections, or the proxy device could not be attached (the detail says which; #4065). |
 | `NOT_COVERED_ENGINE_NOT_CONFIGURED` | The daemon names no engine address (#3952): guardrails are not configured. For a checked box: the drop-in and binary are in place, nothing has been changed, the client meets the minimum version (a client below it reports `NOT_COVERED_CLIENT_TOO_OLD` instead), and no long-running client process is without a hook stamp (that reports `NOT_COVERED_HOOKS_NOT_FIRING`, as with an engine; the hooks write stamps with no engine too). The firing check runs even when the client lookup finds no client, since it can miss one the process list still shows. The client fields are filled. The detail says only what is known, in this order: hooks seen firing (each one that runs denies the tool call or refuses the prompt); else no client found and none running long enough to tell; else no client session long enough yet to show they fire. For a box that is stopped or not checked yet, the daemon reports this value without looking into the box: no check time, client not known (the coverage table's CLIENT column says `not checked`). The default, and the state of a box upgraded from the built-in engine. Not repaired: configure an engine. Separately from this value, every box the daemon reports carries `engine_not_configured` while no engine is configured, whatever its coverage; `guardrail dropin enable` warns from it. |
 | `NOT_COVERED_HOOKS_NOT_FIRING` | A `claude` process has run for more than a few minutes with no hook stamp since it started. Every hook invocation touches a stamp for its client process under the box user's `$XDG_STATE_HOME/containarium-guardrail/stamps/`; the daemon compares them with process start times from `ps`. This catches what the file checks cannot, such as a higher-ranked managed settings source that makes the client skip the drop-in. |

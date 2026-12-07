@@ -591,6 +591,13 @@ func (m *Manager) SetEnabled(username string, enabled bool) (BoxCoverage, error)
 		return m.Coverage(username)
 	}
 	if b.GuardrailHook == incus.GuardrailHookOff {
+		// Already off. A device left from an earlier run (the hook was switched
+		// off with the flag unset, or the box was copied) still goes.
+		if running {
+			if err := m.detachEngine(b.Name); err != nil {
+				return BoxCoverage{}, err
+			}
+		}
 		return m.Coverage(username)
 	}
 	// Mark first: if the removal below fails, the periodic check retries it.
@@ -688,8 +695,18 @@ func (m *Manager) attachEngine(container string) error {
 	if err != nil {
 		return cannot("the box has no usable tenant, so its engine cannot be chosen: %v", err)
 	}
+	// A socket path that cannot be trusted is never a target. One that is merely
+	// missing or silent is the same tenant's engine being down: the box keeps
+	// (or gets) its device, which forwards to that tenant's own socket and fails
+	// closed until the engine is back, so a restart recovers at once. It is
+	// reported after the device is in place.
+	var engineDown error
 	if err := m.hostSocketOK(host); err != nil {
-		return cannot("the tenant's engine socket %s is not usable on the host: %v", host, err)
+		if errors.Is(err, errUntrustedSocket) {
+			return cannot("the tenant's engine socket %s cannot be trusted: %v", host, err)
+		}
+		engineDown = fmt.Errorf("the tenant's engine socket %s is not usable on the host: %w", host, err)
+		log.Printf("[guardrail-hook] %q: %v", container, engineDown)
 	}
 	if err := m.checker.run.mustRun(container, "mkdir", "-p", "-m", "0755", path.Dir(HostEngineBoxSocket)); err != nil {
 		return cannot("create the engine socket directory in the box: %v", err)
@@ -705,7 +722,7 @@ func (m *Manager) attachEngine(container string) error {
 		}
 		return errSwitchedOff
 	}
-	return nil
+	return engineDown
 }
 
 // detachEngine removes the engine device from a box, and the socket file

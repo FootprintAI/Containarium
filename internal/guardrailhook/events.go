@@ -1,6 +1,7 @@
 package guardrailhook
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,9 +44,9 @@ var shellTools = map[string]string{"Bash": "command", "PowerShell": "command"}
 // is POSIX shell.
 const bashTool = "Bash"
 
-// commandWrapper is put in front of a Bash command (#3765). A failed command
-// reaches the model as an error result, which the agent does not hand to
-// PostToolUse, so its output went to the model unredacted. The EXIT trap runs
+// commandWrapper is put in front of a Bash command (#3765). What a failed
+// command produces depends on the agent and its settings; output that did
+// not go through PostToolUse went to the model unredacted. The EXIT trap runs
 // however the command ends (`exit N` included, which a brace group does not
 // survive), prints the real status when it is not 0, and exits 0, so the
 // result takes the normal PostToolUse path and is redacted there. The line is
@@ -82,11 +83,15 @@ func (c *call) sessionStart() (*hookOutput, error) {
 	if c.in.Source == "clear" {
 		c.state.unblockSession(c.in.SessionID)
 	}
+	c.state.sweepCallNotes()
 	return &hookOutput{HookSpecificOutput: &hookSpecific{HookEventName: c.eventName(), AdditionalContext: sessionContext}}, nil
 }
 
-// deny refuses a tool call and records why.
+// deny refuses a tool call and records why. It also leaves a note for
+// PostToolBatch, which is handed the refusal as if it were the call's
+// result: the tool did not run, so there is nothing of it to scan or stop.
 func (c *call) deny(reason, detail string) (*hookOutput, error) {
+	c.state.noteCall(c.in.SessionID, c.in.ToolUseID, callNote{Denied: true})
 	c.record(&pb.GuardrailHookRecord{
 		Source:  pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_INPUT,
 		Outcome: pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_DENIED,
@@ -126,6 +131,15 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 		return nil, err
 	}
 	tool := c.in.ToolName
+	// A note left under this id by an earlier call is not this call's. A
+	// denial below writes a new one.
+	c.state.clearCallNote(c.in.SessionID, c.in.ToolUseID)
+	// A held session still has, in the agent's memory, a result that was
+	// stopped at PostToolBatch, so no call runs.
+	if c.state.sessionBlocked(c.in.SessionID) {
+		c.state.touchHold(c.in.SessionID)
+		return c.deny("a tool result that was not checked or not redacted is held in this session, so no further call is run. "+heldAdvice, "session held")
+	}
 	// The gate: a tool whose output could not be scanned does not run.
 	label, err := c.h.ready(ctx)
 	c.readyEngine = label
@@ -341,20 +355,27 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	if len(c.in.ToolResponse) == 0 {
 		return nil, nil
 	}
-	// The tool has already run and its result goes to the model unless it
-	// is replaced here. When the engine cannot scan it (not configured,
-	// failed, timed out, or the mock) the result is withheld and recorded
-	// as NOT_SCANNED_WITHHELD, or NOT_SCANNED_PARTLY_WITHHELD when parts of
-	// its shape (numbers, object keys, type tokens) were kept; one with
-	// nothing in it to replace goes out as it was and is recorded
-	// NOT_SCANNED_DELIVERED. Failing the hook would not stop it, and there
-	// is no weaker pass.
-	redacted, res, err := c.scanValue(ctx, c.in.ToolName, c.in.ToolResponse, scanMode{rewrite: true})
+	// The tool has already run and its result goes to the model unless
+	// something stops it. Failing the hook would not, and neither does a
+	// PostToolUse block. PostToolUse asks for a replacement; PostToolBatch
+	// confirms what is sent and is the guarantee.
+	//
+	// When the engine cannot scan the result (not configured, failed, timed
+	// out, or the mock) there is no weaker pass. A replacement is requested
+	// for the tools in the allowlist (withholdValue), and the row says
+	// NOT_SCANNED_PENDING: what was asked for, not the outcome.
+	// PostToolBatch sees what is about to be sent and decides: withheld, or
+	// the turn is stopped.
+	redacted, res, err := c.scanValue(ctx, c.in.ToolName, c.in.ToolResponse,
+		scanMode{rewrite: true, notice: c.withheldNotice(c.in.ToolUseID)})
 	if err != nil {
 		return nil, err
 	}
-	c.recordScan(c.in.ToolName, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT,
-		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, res)
+	// The note tells PostToolBatch whether this result was scanned here.
+	// Without it the batch takes the result as not scanned.
+	c.state.noteCall(c.in.SessionID, c.in.ToolUseID, callNote{Scanned: res.notScanned == "", NotScanned: res.notScanned})
+	c.recordScan(c.in.ToolName, c.in.ToolUseID, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT,
+		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING, res)
 	if redacted == nil {
 		return nil, nil
 	}
@@ -394,10 +415,31 @@ func (c *call) recordMarkersLeftInInput() {
 	}
 }
 
+// postToolBatch is the guarantee for tool results: the last hook before a
+// batch of them is sent to the model, the only one that sees what will
+// actually be sent (toolCall), and the only one that can stop it. A block
+// here ends the turn before the request is made, in the main thread and in
+// a subagent, wherever the hook is configured.
+//
+// Every call's content is scanned, whatever PostToolUse did or did not do:
+// PostToolUse asks for a replacement; PostToolBatch confirms what is sent.
+// PostToolUse does not run for every result. The turn is stopped for:
+//
+//   - content the engine cannot scan, with one exception: content that is
+//     this call's notice (withheldNotice), alone or with other text the
+//     engine scans clean, is the handler's own replacement and goes out;
+//   - a finding in the content of a call PostToolUse did not scan: it could
+//     not, it did not run, or it left no note for the call that can be
+//     read. This scan is then the first one the result got, nothing
+//     redacted it, and this event cannot.
+//
+// Any other finding is recorded (UNREDACTED_AT_BATCH) and stops the turn
+// only with BlockOnBatchFinding.
+//
+// When the turn is stopped nothing in the batch is sent, so no row may say
+// a call's replacement was: rows are written once the outcome of the whole
+// batch is known.
 func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
-	// A rescan with no memory of what PostToolUse did: whatever is found
-	// here is about to reach the model, whether a replacement was rejected
-	// or the PostToolUse hook never ran.
 	if len(c.in.ToolCalls) == 0 {
 		// Nothing to rescan. Said out loud, so an input whose shape changed
 		// does not look like a rescan that found nothing.
@@ -409,36 +451,274 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		return nil, nil
 	}
 	// One budget for the engine across the whole batch (see the defaults in
-	// handler.go). A call reached after it is spent is not scanned and gets
-	// a NOT_SCANNED_DELIVERED record; none is skipped silently. Only
-	// unscannable text is recorded here: PostToolBatch cannot change what
-	// the model sees (a design decision of #3952).
+	// handler.go). A call reached after it is spent is not scanned, and is
+	// treated like any other the engine could not scan.
 	ctx, cancel := context.WithTimeout(ctx, c.h.cfg.BatchBudget)
 	defer cancel()
+	const source = pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT
 	var found []hit
+	// stopped are the rows of the calls the turn is stopped for; sent are
+	// the rows of calls whose replacement goes out if nothing in the batch
+	// stops the turn. Neither is written until that is known.
+	var stopped, sent []*pb.GuardrailHookRecord
+	// findings are the UNREDACTED_AT_BATCH rows, written with the others:
+	// one that says the turn was stopped is written only once it was.
+	var findings []batchFinding
+	stop := false
 	for _, tc := range c.in.ToolCalls {
 		if len(tc.ToolResponse) == 0 {
 			continue
 		}
-		_, res, err := c.scanValue(ctx, tc.ToolName, tc.ToolResponse, scanMode{})
+		note, noted := c.state.callNoteFor(c.in.SessionID, tc.ToolUseID)
+		if note.Denied {
+			// The tool did not run: this is the agent's wording of the
+			// handler's own refusal, already recorded as DENIED.
+			continue
+		}
+		_, res, err := c.scanValue(ctx, tc.ToolName, tc.ToolResponse, scanMode{anySize: true})
 		if err != nil {
+			// An earlier call of the batch already stops the turn: the
+			// error stops it too (exit 2), and the result is still in the
+			// agent's memory, so the session is held first. What earlier
+			// calls of the batch found is still recorded.
+			if stop {
+				if herr := c.state.blockSession(c.in.SessionID); herr != nil {
+					c.recordFindings(findings, batchNotHeld)
+					return nil, errors.Join(err, fmt.Errorf("guardrail: could not hold the session: %w", herr))
+				}
+				c.recordFindings(findings, batchUnfinishedHeld)
+				return nil, err
+			}
+			c.recordFindings(findings, batchUnfinished)
 			return nil, err
 		}
-		c.recordScan(tc.ToolName, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT,
-			pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH, res)
+		// Why the result itself was not scanned at PostToolUse.
+		why := note.NotScanned
+		if why == "" && !note.Scanned {
+			why = "PostToolUse left no note that it scanned this call"
+			if !noted {
+				why = "PostToolUse left no note for this call"
+			}
+		}
+		foundHere := why != "" && len(res.hits) > 0
+		f := batchFinding{tool: tc.ToolName, id: tc.ToolUseID, res: res}
+		if foundHere {
+			stop = true
+			f.why = why + ", so nothing redacted this result"
+		}
+		findings = append(findings, f)
 		found = append(found, res.hits...)
+
+		row := &pb.GuardrailHookRecord{ToolName: tc.ToolName, ToolUseId: tc.ToolUseID, Source: source,
+			EngineId: res.engine.id, EngineVersion: res.engine.version}
+		notice := c.withheldNotice(tc.ToolUseID)
+		replaced := notice != "" && bytes.Contains(tc.ToolResponse, []byte(notice))
+		if why == "" {
+			why = "PostToolUse scanned this result"
+		}
+		switch {
+		case foundHere:
+			if replaced || note.NotScanned != "" {
+				row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED
+				row.Detail = why + "; the engine found a value at the batch in what was about to be sent for this call"
+				stopped = append(stopped, row)
+			}
+		case replaced && res.notScanned == "":
+			row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD
+			row.Detail = why + "; the replacement was confirmed at the batch, and what was sent in its place was scanned"
+			sent = append(sent, row)
+		case replaced && onlyNotice(tc.ToolResponse, notice):
+			row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD
+			row.Detail = why + "; the replacement was confirmed at the batch, and nothing but the notice was sent in its place"
+			sent = append(sent, row)
+		case replaced:
+			// More than the notice is about to be sent, and the engine could
+			// not scan it. It goes out only if what is left without the notice
+			// is scanned clean now.
+			rest, label, restErr := c.scanRemainder(ctx, tc, notice)
+			if restErr != "" {
+				row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED
+				row.Detail = why + "; the notice was about to be sent with other text that could not be scanned: " + restErr
+				stopped = append(stopped, row)
+				stop = true
+				break
+			}
+			row.EngineId, row.EngineVersion = label.id, label.version
+			if len(rest) > 0 {
+				findings = append(findings, batchFinding{tool: tc.ToolName, id: tc.ToolUseID,
+					res: &scanned{hits: rest, engine: label}, why: why + ", and the text sent with the notice holds a value"})
+				found = append(found, rest...)
+				row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED
+				row.Detail = why + "; the engine found a value at the batch in the text sent with the notice"
+				stopped = append(stopped, row)
+				stop = true
+				break
+			}
+			row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD
+			row.Detail = why + "; the replacement was confirmed at the batch; what was sent could not be scanned whole (" + res.notScanned +
+				"), and the text sent with the notice (numbers and type tokens it kept, the agent's own framing) was scanned on its own and was clean"
+			sent = append(sent, row)
+		case res.notScanned != "":
+			row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED
+			row.Detail = res.notScanned + "; what was about to be sent for this call is not the handler's replacement"
+			stopped = append(stopped, row)
+			stop = true
+		}
 	}
-	if len(found) == 0 || !c.h.cfg.BlockOnBatchFinding {
+	if !stop && (len(found) == 0 || !c.h.cfg.BlockOnBatchFinding) {
+		c.recordFindings(findings, batchGoesOn)
+		for _, row := range sent {
+			c.record(row)
+		}
 		return nil, nil
 	}
 	// Stopping here ends the turn but does not take the result out of the
-	// conversation: it would go out with the next prompt. So the session
-	// refuses prompts from now on.
+	// agent's memory: it would go out with the next prompt or the next call.
+	// So the session is held first, and the rows that say the turn was
+	// stopped are written only once it is. A replacement that would have
+	// gone out did not either: nothing in the batch was sent.
 	if err := c.state.blockSession(c.in.SessionID); err != nil {
+		c.recordFindings(findings, batchNotHeld)
 		return nil, fmt.Errorf("guardrail: could not hold the session: %w", err)
 	}
-	return &hookOutput{Decision: decisionBlock, Reason: "Guardrail: a tool result containing " + hitTypes(found) +
-		" was about to reach the model unredacted, so the turn was stopped. " + heldAdvice}, nil
+	if stop {
+		c.recordFindings(findings, batchHeld)
+	} else {
+		c.recordFindings(findings, batchHeldByFlag)
+	}
+	why := "another result of this batch"
+	if !stop {
+		why = "a value found at the batch (--block-on-batch-finding)"
+	}
+	for _, row := range sent {
+		row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED
+		row.Detail += "; the turn was stopped for " + why + ", so nothing was sent"
+		c.record(row)
+	}
+	for _, row := range stopped {
+		c.record(row)
+	}
+	if !stop {
+		return &hookOutput{Decision: decisionBlock, Reason: "Guardrail: a tool result containing " + hitTypes(found) +
+			" was about to reach the model unredacted, so the turn was stopped. " + heldAdvice}, nil
+	}
+	return &hookOutput{Decision: decisionBlock, Reason: "Guardrail: a tool result that could not be checked or redacted was about to reach the model, so the turn was stopped. " + heldAdvice}, nil
+}
+
+// batchFinding is what the engine found at PostToolBatch in one call. why
+// is set when the finding itself stops the turn.
+type batchFinding struct {
+	tool, id string
+	res      *scanned
+	why      string
+}
+
+// batchEnd is how a batch ended, for its UNREDACTED_AT_BATCH rows.
+type batchEnd int
+
+const (
+	// batchGoesOn: nothing stopped the turn.
+	batchGoesOn batchEnd = iota
+	// batchHeld: a result of the batch stopped the turn and the session is
+	// held.
+	batchHeld
+	// batchHeldByFlag: only a value found at the batch stopped the turn,
+	// because of BlockOnBatchFinding, and the session is held.
+	batchHeldByFlag
+	// batchNotHeld: the turn was to be stopped but the session could not be
+	// held.
+	batchNotHeld
+	// batchUnfinished: the hook failed before the batch was decided.
+	batchUnfinished
+	// batchUnfinishedHeld: the hook failed after a result of the batch had
+	// already stopped the turn, and the session is held.
+	batchUnfinishedHeld
+)
+
+// recordFindings writes the UNREDACTED_AT_BATCH rows of a batch. Only a row
+// written once the session is held says the turn was stopped.
+func (c *call) recordFindings(findings []batchFinding, end batchEnd) {
+	for _, f := range findings {
+		switch {
+		case f.why != "" && (end == batchHeld || end == batchHeldByFlag):
+			f.res.hitDetail = f.why + ": the turn was stopped"
+		case f.why != "" && end == batchNotHeld:
+			f.res.hitDetail = f.why + "; the session could not be held"
+		case f.why != "" && end == batchUnfinished:
+			f.res.hitDetail = f.why + "; the hook failed before the batch was decided"
+		case f.why != "" && end == batchUnfinishedHeld:
+			f.res.hitDetail = f.why + "; the hook failed later in the batch and the session is held"
+		case end == batchHeldByFlag:
+			f.res.hitDetail = "the turn was stopped by --block-on-batch-finding"
+		}
+		c.recordScan(f.tool, f.id, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH,
+			pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED, f.res)
+	}
+}
+
+// scanRemainder scans what is about to be sent for a call with every copy of
+// its notice taken out. It returns the findings and the engine that
+// answered, or why that text could not be scanned.
+func (c *call) scanRemainder(ctx context.Context, tc toolCall, notice string) ([]hit, engineLabel, string) {
+	rest := bytes.ReplaceAll(tc.ToolResponse, []byte(notice), nil)
+	_, res, err := c.scanValue(ctx, tc.ToolName, rest, scanMode{anySize: true})
+	switch {
+	case err != nil:
+		return nil, engineLabel{}, "the text could not be read"
+	case res.notScanned != "":
+		return nil, res.engine, res.notScanned
+	}
+	return res.hits, res.engine, ""
+}
+
+// onlyNotice reports whether content, which carries notice, carries nothing
+// else that could be text of the result: every string in it is the notice
+// (repeated, with white space around it), empty, or a type token, there is
+// no number, and every object key is a field name (keyToken).
+func onlyNotice(content []byte, notice string) bool {
+	tree, err := decodeTree(content)
+	if err != nil {
+		return false
+	}
+	var only func(v any, key string) bool
+	only = func(v any, key string) bool {
+		switch t := v.(type) {
+		case string:
+			return strings.TrimSpace(strings.ReplaceAll(t, notice, "")) == "" || structuralToken(key, t)
+		case json.Number:
+			return false
+		case map[string]any:
+			for k, e := range t {
+				if !keyToken(k) || !only(e, k) {
+					return false
+				}
+			}
+		case []any:
+			for _, e := range t {
+				if !only(e, "") {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return only(tree, "")
+}
+
+// keyToken reports whether an object key has the shape of a field name: an
+// ASCII letter, then letters and "_", at most maxTokenLen bytes ("text",
+// "type", "mimeType", "media_type"). Anything else could be text.
+func keyToken(k string) bool {
+	if k == "" || len(k) > maxTokenLen {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c != '_' || i == 0) {
+			return false
+		}
+	}
+	return true
 }
 
 const heldAdvice = "This session still holds that result: run /clear or start a new session to continue."
@@ -448,8 +728,11 @@ func (c *call) userPromptSubmit(ctx context.Context) (*hookOutput, error) {
 		return &hookOutput{Decision: decisionBlock, Reason: "Guardrail: " + reason,
 			HookSpecificOutput: &hookSpecific{HookEventName: c.eventName(), SuppressOriginalPrompt: true}}
 	}
-	if c.h.cfg.BlockOnBatchFinding && c.state.sessionBlocked(c.in.SessionID) {
-		return block("an unredacted tool result is held in this session, so prompts are refused. " + heldAdvice), nil
+	// Whatever stopped the turn: the result is still in the agent's memory
+	// and would go out with this prompt.
+	if c.state.sessionBlocked(c.in.SessionID) {
+		c.state.touchHold(c.in.SessionID)
+		return block("a tool result that was not checked or not redacted is held in this session, so prompts are refused. " + heldAdvice), nil
 	}
 	source, what := pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_PROMPT, "this prompt contains %s and was not sent. Remove it and send the prompt again."
 	if strings.HasPrefix(strings.TrimSpace(c.in.Prompt), taskNotificationPrefix) {
@@ -463,7 +746,7 @@ func (c *call) userPromptSubmit(ctx context.Context) (*hookOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.recordScan("", source, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_BLOCKED, res)
+	c.recordScan("", "", source, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_BLOCKED, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNSPECIFIED, res)
 	if len(res.hits) == 0 {
 		return nil, nil
 	}
@@ -490,7 +773,7 @@ func (c *call) instructionsLoaded(ctx context.Context) error {
 			return err
 		}
 	}
-	c.recordScan("", pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS,
-		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED, res)
+	c.recordScan("", "", pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS,
+		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED, res)
 	return nil
 }
