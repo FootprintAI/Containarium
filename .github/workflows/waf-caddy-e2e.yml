@@ -17,6 +17,7 @@ on:
       - internal/server/waf_*
       - internal/wafpolicy/**
       - internal/waf/crs/**
+      - internal/waflog/**
       - scripts/install-xcaddy.sh
       - scripts/xcaddy-version.env
       - .github/workflows/waf-caddy-e2e.yml
@@ -30,6 +31,7 @@ on:
       - internal/server/waf_*
       - internal/wafpolicy/**
       - internal/waf/crs/**
+      - internal/waflog/**
       - scripts/install-xcaddy.sh
       - scripts/xcaddy-version.env
       - .github/workflows/waf-caddy-e2e.yml
@@ -86,11 +88,15 @@ jobs:
       - name: Run the real-Caddy WAF tests
         run: |
           set -euo pipefail
+          # WAF_JOURNAL_TEST: the runner has systemd and passwordless sudo, so
+          # the audit collection also reads a real journal.
+          WAF_JOURNAL_TEST=1 \
           WAF_CADDY_BIN="$RUNNER_TEMP/asset/caddy-linux-amd64" \
           STOCK_CADDY_BIN="$RUNNER_TEMP/stock/caddy" \
             go test -v -count=1 -timeout 10m -tags=waf_real_caddy \
               -run '^TestWAFRealCaddy' ./internal/app/ ./internal/server/ | tee "$RUNNER_TEMP/waf-e2e.log"
-          for t in TestWAFRealCaddy TestWAFRealCaddy_StockCaddy TestWAFRealCaddy_EngineMemory TestWAFRealCaddy_TenantPolicy; do
+          for t in TestWAFRealCaddy TestWAFRealCaddy_StockCaddy TestWAFRealCaddy_EngineMemory TestWAFRealCaddy_TenantPolicy \
+              TestWAFRealCaddy_Audit TestWAFRealCaddy_Audit/systemd_journal; do
             grep -q -- "--- PASS: ${t} (" "$RUNNER_TEMP/waf-e2e.log" \
               || { echo "::error::${t} did not run and pass"; exit 1; }
           done
