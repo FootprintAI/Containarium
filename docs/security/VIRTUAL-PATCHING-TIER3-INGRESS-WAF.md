@@ -52,12 +52,50 @@ lives in the Caddy build, not the daemon's `go.mod`):
 - A Caddy already installed without the module is **not** reinstalled by the
   daemon; see step 1.
 
+## What the CRS is told to allow
+
+The ingress WAF widens two CRS setup values. Nothing else is tuned and no rule
+is removed or edited.
+
+| CRS setup rule | Value | Added to the CRS default |
+|---|---|---|
+| 900200 `tx.allowed_methods` | `GET HEAD POST OPTIONS PUT PATCH DELETE` | `PUT`, `PATCH`, `DELETE` |
+| 900220 `tx.allowed_request_content_type` | CRS default plus `application/grpc`, `+proto`, `+json`, `application/grpc-web`, `+proto`, `+json`, `application/grpc-web-text`, `+proto` | the gRPC and gRPC-Web types |
+
+Every CRS rule still applies at paranoia level 1. Rule 911100 still rejects
+other methods, rule 920420 other content types, and the attack rules still
+inspect the request line, headers, arguments and bodies of the newly allowed
+requests.
+
 ## Before arming blocking
 
-The CRS setup is loaded with its defaults, and they are strict. Against the
-release asset, an armed WAF answered **403** to a JSON `PUT`, to a `DELETE`, and
-to a `POST` with `Content-Type: application/grpc`. REST APIs and gRPC routes
-will break. Soak in DetectionOnly first; there is no per-tenant tuning yet.
+**Do not put the WAF on gRPC routes yet.** Checked against the release asset:
+
+- **Binary gRPC and gRPC-Web messages are rejected (403) when armed.** The type
+  is allowed, but the CRS inspects the body of any type it has no parser for,
+  as form data, and the NUL and newline bytes of a protobuf frame match rules
+  920270 and 921150. No CRS setup value changes that. `grpc-web-text` (base64)
+  and empty bodies pass.
+- **Bidirectional streams are never answered**, in DetectionOnly too: Coraza
+  reads the whole request body before forwarding it. Client streaming is
+  held back the same way (not separately tested). Unary and server-streaming
+  calls work in DetectionOnly.
+
+The toggle is all HTTP and gRPC routes, so a host serving gRPC should leave
+`CONTAINARIUM_WAF_INGRESS` unset.
+
+REST traffic that is still rejected when armed:
+
+- request types other than the CRS defaults, for example
+  `application/merge-patch+json`, `application/json-patch+json`,
+  `application/vnd.api+json`, `application/cloudevents+json`,
+  `application/csp-report`, `application/x-ndjson`, `application/graphql`,
+  `text/plain`, `application/octet-stream`, `application/x-protobuf`,
+  `application/connect+proto`, `image/png`, git smart HTTP (rule 920420);
+- paths ending in a restricted extension such as `.conf` (920440);
+- `X-HTTP-Method-Override` and `Content-Encoding` request headers (920450).
+
+Soak in DetectionOnly first; there is no per-tenant tuning yet.
 
 ## Enabling it (operator runbook)
 

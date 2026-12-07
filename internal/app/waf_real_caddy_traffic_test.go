@@ -21,7 +21,6 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/reflection"
 	reflectionpb "google.golang.org/grpc/reflection/grpc_reflection_v1"
 	"google.golang.org/grpc/status"
@@ -64,19 +63,30 @@ func armedTraffic(t *testing.T, c *realCaddy, hits *atomic.Int64) {
 	const grpcFrame = "\x00\x00\x00\x00\x04\x0a\x02hi"
 
 	allowed := map[string]wireRequest{
-		"JSON PUT":            {method: "PUT", contentType: "application/json", body: jsonBody},
-		"JSON PATCH":          {method: "PATCH", contentType: "application/json", body: jsonBody},
-		"DELETE":              {method: "DELETE"},
-		"JSON DELETE":         {method: "DELETE", contentType: "application/json", body: jsonBody},
-		"gRPC":                {method: "POST", contentType: "application/grpc", body: grpcFrame},
-		"gRPC+proto":          {method: "POST", contentType: "application/grpc+proto", body: grpcFrame},
-		"gRPC-Web":            {method: "POST", contentType: "application/grpc-web", body: grpcFrame},
-		"gRPC-Web+proto":      {method: "POST", contentType: "application/grpc-web+proto", body: grpcFrame},
-		"gRPC-Web text":       {method: "POST", contentType: "application/grpc-web-text", body: "AAAAAAQKAmhp"},
-		"gRPC-Web text+proto": {method: "POST", contentType: "application/grpc-web-text+proto", body: "AAAAAAQKAmhp"},
+		"JSON PUT":             {method: "PUT", contentType: "application/json", body: jsonBody},
+		"JSON PATCH":           {method: "PATCH", contentType: "application/json", body: jsonBody},
+		"DELETE":               {method: "DELETE"},
+		"JSON DELETE":          {method: "DELETE", contentType: "application/json", body: jsonBody},
+		"gRPC, empty body":     {method: "POST", contentType: "application/grpc"},
+		"gRPC-Web, empty body": {method: "POST", contentType: "application/grpc-web"},
+		"gRPC-Web text":        {method: "POST", contentType: "application/grpc-web-text", body: "AAAAAAQKAmhp"},
+		"gRPC-Web text+proto":  {method: "POST", contentType: "application/grpc-web-text+proto", body: "AAAAAAQKAmhp"},
 	}
 	for name, r := range allowed {
 		expect(t, c, hits, "armed, "+name, r.chunks(wafWebHost), http.StatusOK, true)
+	}
+
+	// KNOWN GAP, pinned so it cannot be mistaken for working: a binary gRPC
+	// message is still rejected. The type is allowed (920420), but CRS rule
+	// 901340 forces body inspection for types without a body parser, Coraza
+	// parses such a body as form data, and its NUL and newline bytes match
+	// 920270 and 921150. No CRS setup variable changes that.
+	for name, contentType := range map[string]string{
+		"gRPC": "application/grpc", "gRPC+proto": "application/grpc+proto",
+		"gRPC-Web": "application/grpc-web", "gRPC-Web+proto": "application/grpc-web+proto",
+	} {
+		r := wireRequest{method: "POST", contentType: contentType, body: grpcFrame}
+		expect(t, c, hits, "armed, known gap, binary "+name, r.chunks(wafWebHost), http.StatusForbidden, false)
 	}
 
 	// The widened policy is only the lists: the rules still apply.
@@ -84,7 +94,8 @@ func armedTraffic(t *testing.T, c *realCaddy, hits *atomic.Int64) {
 		"Log4Shell in a JSON PUT body":  {method: "PUT", contentType: "application/json", body: `{"a":"` + jndi + `"}`},
 		"Log4Shell in a JSON PATCH":     {method: "PATCH", contentType: "application/json", body: `{"a":"` + jndi + `"}`},
 		"Log4Shell header on DELETE":    {method: "DELETE", headers: []string{"X-Api-Version: " + jndi}},
-		"Log4Shell header on gRPC":      {method: "POST", contentType: "application/grpc", body: grpcFrame, headers: []string{"X-Api-Version: " + jndi}},
+		"Log4Shell header on gRPC":      {method: "POST", contentType: "application/grpc", headers: []string{"X-Api-Version: " + jndi}},
+		"Log4Shell in a gRPC body":      {method: "POST", contentType: "application/grpc", body: jndi},
 		"unlisted method (rule 911100)": {method: "PROPFIND"},
 		"unlisted type (rule 920420)":   {method: "POST", contentType: "application/x-unlisted", body: "x"},
 	}
@@ -113,7 +124,8 @@ func armedTraffic(t *testing.T, c *realCaddy, hits *atomic.Int64) {
 		{"PUT of a .conf path", wireRequest{method: "PUT", path: "/files/app.conf", contentType: "application/json", body: jsonBody}},
 		{"method override header", wireRequest{method: "POST", contentType: "application/json", body: jsonBody, headers: []string{"X-HTTP-Method-Override: PUT"}}},
 		{"gzip request body", wireRequest{method: "POST", contentType: "application/json", body: "\x1f\x8b", headers: []string{"Content-Encoding: gzip"}}},
-		{"Log4Shell in a gRPC body", wireRequest{method: "POST", contentType: "application/grpc", body: jndi}},
+		{"binary multipart upload", wireRequest{method: "POST", contentType: "multipart/form-data; boundary=b",
+			body: "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n\x89PNG\r\n\x00\x00\r\n--b--\r\n"}},
 		{"WebSocket upgrade", wireRequest{method: "GET", headers: []string{
 			"Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="}}},
 	} {
@@ -140,8 +152,13 @@ func startGRPCServer(t *testing.T) (ip string, port int) {
 	return addr.IP.String(), addr.Port
 }
 
-// armedGRPC runs real gRPC over TLS and HTTP/2 through the armed gRPC route.
-func armedGRPC(t *testing.T, c *realCaddy) {
+// grpcResult is what real gRPC over TLS and HTTP/2 got through the gRPC route.
+type grpcResult struct {
+	unary, serverStream, bidi codes.Code
+}
+
+// realGRPC makes a unary call, a server stream and a bidirectional stream.
+func realGRPC(t *testing.T, c *realCaddy, step string) grpcResult {
 	t.Helper()
 	conn, err := grpc.NewClient("passthrough:///"+c.tlsAddr,
 		// The certificate comes from this process's own throwaway CA.
@@ -150,48 +167,38 @@ func armedGRPC(t *testing.T, c *realCaddy) {
 	if err != nil {
 		t.Fatalf("grpc client: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
 	within := func(d time.Duration) context.Context {
-		ctx, cancel := context.WithTimeout(context.Background(), d)
-		t.Cleanup(cancel)
-		return ctx
+		sub, stop := context.WithTimeout(ctx, d)
+		t.Cleanup(stop)
+		return sub
 	}
 	healthClient := healthpb.NewHealthClient(conn)
+	var out grpcResult
 
-	resp, err := healthClient.Check(within(30*time.Second), &healthpb.HealthCheckRequest{}, grpc.WaitForReady(true))
-	if err != nil || resp.Status != healthpb.HealthCheckResponse_SERVING {
-		t.Errorf("armed, real gRPC unary call: %v, %v", resp, err)
-	} else {
-		t.Logf("armed, real gRPC unary call: %s", resp.Status)
-	}
-
-	_, err = healthClient.Check(metadata.AppendToOutgoingContext(within(10*time.Second), "x-api-version", jndi), &healthpb.HealthCheckRequest{})
-	t.Logf("armed, real gRPC call with a Log4Shell header: %v", err)
-	if status.Code(err) != codes.PermissionDenied {
-		t.Errorf("armed, real gRPC call with a Log4Shell header: code %s, want PermissionDenied", status.Code(err))
-	}
+	_, err = healthClient.Check(within(30*time.Second), &healthpb.HealthCheckRequest{}, grpc.WaitForReady(true))
+	out.unary = status.Code(err)
 
 	watch, err := healthClient.Watch(within(10*time.Second), &healthpb.HealthCheckRequest{})
-	if err != nil {
-		t.Errorf("armed, real gRPC server stream: %v", err)
-	} else if first, err := watch.Recv(); err != nil {
-		t.Errorf("armed, real gRPC server stream: %v", err)
-	} else {
-		t.Logf("armed, real gRPC server stream: first message %s", first.Status)
+	if err == nil {
+		_, err = watch.Recv()
 	}
+	out.serverStream = status.Code(err)
 
-	// Recorded, not asserted: a bidirectional stream, which waits for a reply
-	// while the request is still open.
-	stream, err := reflectionpb.NewServerReflectionClient(conn).ServerReflectionInfo(within(10 * time.Second))
-	if err != nil {
-		t.Logf("recorded, real gRPC bidirectional stream: open: %v", err)
-		return
+	// A bidirectional stream waits for a reply while the request is still open.
+	stream, err := reflectionpb.NewServerReflectionClient(conn).ServerReflectionInfo(within(8 * time.Second))
+	if err == nil {
+		err = stream.Send(&reflectionpb.ServerReflectionRequest{
+			MessageRequest: &reflectionpb.ServerReflectionRequest_ListServices{},
+		})
 	}
-	err = stream.Send(&reflectionpb.ServerReflectionRequest{
-		MessageRequest: &reflectionpb.ServerReflectionRequest_ListServices{},
-	})
 	if err == nil {
 		_, err = stream.Recv()
 	}
-	t.Logf("recorded, real gRPC bidirectional stream, reply before the request closes: code %s (%v)", status.Code(err), err)
+	out.bidi = status.Code(err)
+
+	t.Logf("%s, real gRPC: unary %s, server stream %s, bidirectional %s", step, out.unary, out.serverStream, out.bidi)
+	return out
 }

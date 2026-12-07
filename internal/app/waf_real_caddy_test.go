@@ -31,6 +31,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
 )
 
 const (
@@ -281,7 +283,12 @@ func TestWAFRealCaddy(t *testing.T) {
 
 	// Ordinary REST and gRPC traffic passes; the rules still apply.
 	armedTraffic(t, c, hits)
-	armedGRPC(t, c)
+	// KNOWN GAP: real gRPC is rejected when armed (see armedTraffic), and a
+	// bidirectional stream is never answered because Coraza reads the whole
+	// request body before forwarding.
+	if got := realGRPC(t, c, "armed"); got != (grpcResult{codes.PermissionDenied, codes.PermissionDenied, codes.DeadlineExceeded}) {
+		t.Errorf("armed, real gRPC = %+v; the documented gap changed, update the runbook", got)
+	}
 
 	// Detection only: passes, and the match is logged.
 	p.WithWAF(DefaultWAFDirectives(false))
@@ -295,10 +302,20 @@ func TestWAFRealCaddy(t *testing.T) {
 		}
 	}
 
+	// Detection only lets unary and server streams through, but still holds a
+	// bidirectional stream.
+	if got := realGRPC(t, c, "detect"); got != (grpcResult{codes.OK, codes.OK, codes.DeadlineExceeded}) {
+		t.Errorf("detect, real gRPC = %+v, want unary and server stream OK, bidirectional DeadlineExceeded", got)
+	}
+
 	// Off again reaches the existing route too.
 	p.wafEnabled, p.wafDirectives = false, ""
 	syncAndCheck("disabled")
 	expect(t, c, hits, "disabled again", log4shell(wafWebHost), http.StatusOK, true)
+	// Control: without the WAF all three work, so the above is the WAF's doing.
+	if got := realGRPC(t, c, "disabled"); got != (grpcResult{codes.OK, codes.OK, codes.OK}) {
+		t.Errorf("WAF off, real gRPC = %+v, want all OK", got)
+	}
 }
 
 // A Caddy without the module: the route is served, unprotected, not rejected.
