@@ -52,7 +52,7 @@ The issue text says `webui/`; the directory is `web-ui/`.
 `apt-get install` in Dockerfiles, CI jobs and host setup scripts is not tracked
 per file. It resolves against the distribution archive signed by the distro
 keyring, with no per-package version pin. Third-party apt repositories add a
-signing key fetch (rows below for `tenant-guard-e2e.yml`,
+signing key fetch (rows below for `tenant-guard-e2e.yml`, `waf-inhost-e2e.yml`,
 `scripts/install-lab-phase-b.sh`, `scripts/setup-gpu-host.sh`).
 
 ## Install-time and non-product trees (not scanned)
@@ -136,6 +136,8 @@ check with a checksum for each download.
 | `.github/workflows/distros-py-ci.yml` | pip install | `pip install --upgrade pip`, `pip install -e ".[dev]"` | unpinned |
 | `.github/workflows/distros-py-release.yml` | pip install | `pip install --upgrade pip`, `pip install build` | unpinned |
 | `.github/workflows/tenant-guard-e2e.yml` | curl | Incus apt repository signing key | unpinned key fetch |
+| `.github/workflows/waf-inhost-e2e.yml` | curl | Incus apt repository signing key | unpinned key fetch |
+| `.github/workflows/waf-inhost-e2e.yml` | curl | bpftool release tarball | version + sha256 |
 | `scripts/install-lab-phase-b.sh` | curl | Incus apt repository signing key | unpinned key fetch |
 | `scripts/setup-gpu-host.sh` | curl | NVIDIA and Incus apt signing keys and source list | unpinned |
 | `scripts/setup-gpu-host.sh` | wget | `wget` in an apt package list | not a build fetch |

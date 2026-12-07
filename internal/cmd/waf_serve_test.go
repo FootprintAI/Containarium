@@ -52,6 +52,20 @@ func TestWafServeIsASubcommand(t *testing.T) {
 	}
 }
 
+// The datapath calls a heartbeat older than a few seconds dead, so a slower
+// beat would read as a process that is always down.
+func TestWafServeRejectsASlowHeartbeat(t *testing.T) {
+	for _, interval := range []string{"0s", "-1s", "3s", "1m"} {
+		cmd := newWafCmd()
+		cmd.SetArgs([]string{"serve", "--heartbeat-interval", interval})
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--heartbeat-interval") {
+			t.Errorf("--heartbeat-interval %s: %v, want a refusal", interval, err)
+		}
+	}
+}
+
 // The process beats only once it has been told what to inspect, and says
 // "stopped" on the way out.
 func TestRunWafServe_HeartbeatFollowsTheSteerSet(t *testing.T) {

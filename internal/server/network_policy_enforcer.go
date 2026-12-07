@@ -133,6 +133,10 @@ type NetworkPolicyEnforcer struct {
 
 	loader *netbpf.Loader
 
+	// wafSteer keeps the in-host WAF's steering in step with the tenant WAF
+	// policies (#4084), as part of the reconcile pass. nil = not wired.
+	wafSteer wafSteering
+
 	// execWatcher is the exec-telemetry userspace half (#2637). It rides this
 	// enforcer's lifecycle and 10 s reconcile (the container list with init
 	// pids is already gathered here) but loads its own BPF object, so its
@@ -355,6 +359,31 @@ func (e *NetworkPolicyEnforcer) SetFileOpenWatcher(w *FileOpenWatcher) { e.fileO
 // hands it the container list. Must be called before Start.
 func (e *NetworkPolicyEnforcer) SetFilePolicyWatcher(w *FilePolicyWatcher) { e.filePolicyWatcher = w }
 
+// SetWAFSteerer wires the in-host WAF steering (#4084). Must be called before
+// Start.
+func (e *NetworkPolicyEnforcer) SetWAFSteerer(s wafSteering) { e.wafSteer = s }
+
+// wafBoxes is every tenant box with what the host knows about it. An address
+// counts only once it is the one tagged in ip_tenant.
+func (e *NetworkPolicyEnforcer) wafBoxes(views []containerView) []wafBox {
+	var out []wafBox
+	for _, v := range views {
+		if v.ValidateOnly || v.Tenant == "" {
+			continue
+		}
+		b := wafBox{Name: v.Name, Tenant: v.Tenant, TenantID: v.TenantID, Running: v.Running}
+		if id, ok := e.ipTenantInstalled[v.HostIP]; v.HasHostIP && ok && id == v.TenantID {
+			b.Addr, b.HasAddr = v.HostIP, true
+		}
+		if v.HasVeth {
+			info := e.vethCache[v.Name]
+			b.Ifindex, b.Veth, b.MAC = v.Ifindex, info.veth, info.nic.HWAddr
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
 // SetDenyHook wires the threat-detection engine's deny-event consumer
 // (#1640). Called synchronously from OnDenyEvent, alongside the existing
 // audit-log write. Must be called before Start. Nil (default) leaves
@@ -573,6 +602,13 @@ func (e *NetworkPolicyEnforcer) Start(ctx context.Context) error {
 	e.running = true
 	e.mu.Unlock()
 
+	if e.wafSteer != nil {
+		if err := loader.WAFHeartbeatError(); err != nil {
+			log.Printf("[netpolicy] the in-host WAF's heartbeat map is not available (%v); box-to-box inspection treats the WAF as down", err)
+		}
+		e.wafSteer.attach(loader)
+	}
+
 	// Exec telemetry (#2637): the second object. Resolved from the same
 	// operator value; a failure (no BTF, verifier reject, object not built) is
 	// the watcher's own `unavailable (<reason>)` status and nothing else —
@@ -693,10 +729,17 @@ func (e *NetworkPolicyEnforcer) Stop() {
 	if e.fileOpenWatcher != nil {
 		e.fileOpenWatcher.Stop()
 	}
+	if e.wafSteer != nil {
+		e.wafSteer.detach() // before the maps it reads are closed
+	}
 	if e.loader != nil {
 		if err := e.loader.Close(); err != nil {
 			log.Printf("[netpolicy] loader close: %v", err)
 		}
+	}
+	// After the programs are detached, so nothing is still marking frames.
+	if e.wafSteer != nil {
+		e.wafSteer.close(context.Background())
 	}
 }
 
@@ -1120,6 +1163,10 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 	e.vethBoxIP = boxIPByIfindex(plan)
 	e.enforced = enforced
 	e.mu.Unlock()
+	// After the ip_tenant tags and veth programs it relies on are in place.
+	if e.wafSteer != nil {
+		e.wafSteer.Reconcile(ctx, e.wafBoxes(views))
+	}
 	// What GetNetworkPolicyStatus reports: built from the plan this pass
 	// actually wrote, never from the stored request.
 	e.recordApplied(appliedFromPass(views, plan, loaded, policies, egressIncomplete, egressNames), time.Now())

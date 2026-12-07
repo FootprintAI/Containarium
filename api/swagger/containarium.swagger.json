@@ -158,7 +158,7 @@
     },
     {
       "name": "WafService",
-      "description": "WafService stores the per-tenant WAF policy (Tier 3 virtual patching, #662)\nand reports whether it is applied. Admin-only.\n\nSeparate from NetworkPolicyService on purpose: a stored NetworkPolicy\nreplaces the host's default egress posture, so opting a tenant into the WAF\nmust not create one.\n\nThe ingress proxy applies a stored policy to the tenant's HTTP routes on the\nnext route sync. Intra-tenant (box-to-box) inspection is not applied yet.\nGetTenantWafStatus says what is in effect."
+      "description": "WafService stores the per-tenant WAF policy (Tier 3 virtual patching, #662)\nand reports whether it is applied. Admin-only.\n\nSeparate from NetworkPolicyService on purpose: a stored NetworkPolicy\nreplaces the host's default egress posture, so opting a tenant into the WAF\nmust not create one.\n\nThe ingress proxy applies a stored policy to the tenant's HTTP routes on the\nnext route sync. The network-policy enforcer applies its intra-tenant\n(box-to-box) ports on its next reconcile, with `containarium waf serve`\nrunning on the host. GetTenantWafStatus says what is in effect."
     },
     {
       "name": "ZapService",
@@ -11116,7 +11116,7 @@
     "/v1/waf-policies/{policy.tenant}": {
       "put": {
         "summary": "Set a tenant's WAF policy",
-        "description": "Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. With ingress set, the ingress proxy applies the policy to the tenant's HTTP routes on the next route sync; intra_tenant_ports are stored and not applied yet.",
+        "description": "Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. With ingress set, the ingress proxy applies the policy to the tenant's HTTP routes on the next route sync; intra_tenant_ports are applied by the network-policy enforcer on its next reconcile: new box-to-box connections within the tenant to those ports go through the in-host WAF process (containarium waf serve).",
         "operationId": "WafService_SetTenantWafPolicy",
         "responses": {
           "200": {
@@ -11261,7 +11261,7 @@
     "/v1/waf-policies/{tenant}/status": {
       "get": {
         "summary": "Get a tenant's WAF status",
-        "description": "Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. Ingress reports what the last route sync programmed, route by route; the intra-tenant plane reads NOT_APPLIED because nothing applies it yet. Requires the admin role and network-policy:read.",
+        "description": "Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. Ingress reports what the last route sync programmed, route by route; The intra-tenant plane reads APPLIED once the enforcer steers to a live WAF process, DEGRADED when the process or some box cannot be steered to, UNAVAILABLE when this host has no enforcer, and NOT_APPLIED before the enforcer has caught up. Requires the admin role and network-policy:read.",
         "operationId": "WafService_GetTenantWafStatus",
         "responses": {
           "200": {

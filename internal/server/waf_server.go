@@ -29,6 +29,8 @@ type WafServer struct {
 	hostArmed bool
 	// ingress reports the ingress plane. Startup only.
 	ingress *wafIngressReporter
+	// intraTenant reports the box-to-box plane. Startup only.
+	intraTenant func(tenant string, p *pb.TenantWafPolicy) pb.WafPlaneState
 }
 
 // NewWafServer serves from store; nil makes every RPC answer UNAVAILABLE until
@@ -39,6 +41,11 @@ func NewWafServer(store WafPolicyStore) *WafServer {
 
 // setIngressReporter wires the status of the ingress plane. Startup only.
 func (s *WafServer) setIngressReporter(r *wafIngressReporter) { s.ingress = r }
+
+// setIntraTenantReporter wires the status of the box-to-box plane. Startup only.
+func (s *WafServer) setIntraTenantReporter(f func(string, *pb.TenantWafPolicy) pb.WafPlaneState) {
+	s.intraTenant = f
+}
 
 // SetHostArmed records the host's enforce switch. Startup only.
 func (s *WafServer) SetHostArmed(armed bool) { s.hostArmed = armed }
@@ -189,5 +196,9 @@ func (s *WafServer) GetTenantWafStatus(ctx context.Context, req *pb.GetTenantWaf
 	if s.ingress != nil {
 		ingress = s.ingress.Ingress(ctx, tenant, p)
 	}
-	return &pb.GetTenantWafStatusResponse{Status: wafpolicy.Status(tenant, p, s.hostArmed, ingress)}, nil
+	st := wafpolicy.Status(tenant, p, s.hostArmed, ingress)
+	if s.intraTenant != nil {
+		wafpolicy.ApplyIntraTenant(st, s.intraTenant(tenant, p))
+	}
+	return &pb.GetTenantWafStatusResponse{Status: st}, nil
 }

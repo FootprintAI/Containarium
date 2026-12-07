@@ -205,6 +205,63 @@ func TestParseModeAndFailureMode(t *testing.T) {
 	}
 }
 
+// The in-host plane replaces "not applied" with what the enforcer did, and says
+// what it never covers. A policy that does not ask for it stays off whatever the
+// host says.
+func TestApplyIntraTenant(t *testing.T) {
+	asks := &pb.TenantWafPolicy{Mode: pb.WafMode_WAF_MODE_DETECT, IntraTenantPorts: []uint32{80}}
+	always := []pb.WafUncoveredPath{
+		pb.WafUncoveredPath_WAF_UNCOVERED_PATH_IPV6,
+		pb.WafUncoveredPath_WAF_UNCOVERED_PATH_CROSS_TENANT,
+	}
+	for _, c := range []struct {
+		state pb.WafPlaneState
+		paths []pb.WafUncoveredPath
+	}{
+		{pb.WafPlaneState_WAF_PLANE_STATE_APPLIED, always},
+		{pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED, always},
+		{pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED, nil},
+		{pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE, nil},
+	} {
+		st := Status("alice", asks, true, nil)
+		ApplyIntraTenant(st, c.state)
+		if st.GetIntraTenantState() != c.state || !slices.Equal(st.GetUncoveredPaths(), c.paths) {
+			t.Errorf("%v: state=%v uncovered=%v, want uncovered %v", c.state, st.GetIntraTenantState(), st.GetUncoveredPaths(), c.paths)
+		}
+	}
+	st := Status("alice", &pb.TenantWafPolicy{Mode: pb.WafMode_WAF_MODE_DETECT, Ingress: true}, true, nil)
+	ApplyIntraTenant(st, pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+	if st.GetIntraTenantState() != pb.WafPlaneState_WAF_PLANE_STATE_OFF || len(st.GetUncoveredPaths()) != 0 {
+		t.Errorf("a policy with no intra-tenant ports reads %v %v", st.GetIntraTenantState(), st.GetUncoveredPaths())
+	}
+
+	// Paths the ingress already reported are kept, in enum order.
+	st = Status("alice", asks, true, nil)
+	st.UncoveredPaths = []pb.WafUncoveredPath{pb.WafUncoveredPath_WAF_UNCOVERED_PATH_GRPC, pb.WafUncoveredPath_WAF_UNCOVERED_PATH_IPV6}
+	ApplyIntraTenant(st, pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+	want := append(slices.Clone(always), pb.WafUncoveredPath_WAF_UNCOVERED_PATH_GRPC)
+	slices.Sort(want)
+	if !slices.Equal(st.GetUncoveredPaths(), want) {
+		t.Errorf("uncovered = %v, want %v", st.GetUncoveredPaths(), want)
+	}
+}
+
+func TestWriteStatus_SaysWhyIntraTenantIsNotInEffect(t *testing.T) {
+	for state, want := range map[pb.WafPlaneState]string{
+		pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED: "intra-tenant: not applied: no box-to-box traffic is inspected yet",
+		pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED:    "intra-tenant: degraded:",
+		pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE: "intra-tenant: this host cannot inspect",
+	} {
+		var b strings.Builder
+		if err := WriteStatus(&b, &pb.TenantWafStatus{Tenant: "alice", IntraTenantState: state}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("%v: output lacks %q:\n%s", state, want, b.String())
+		}
+	}
+}
+
 func TestPaths(t *testing.T) {
 	if got := PolicyPath("a b"); got != "/v1/waf-policies/a%20b" {
 		t.Errorf("PolicyPath = %q", got)

@@ -19,13 +19,17 @@ import (
 
 	"github.com/footprintai/containarium/internal/netbpf"
 	"github.com/footprintai/containarium/internal/waf"
+	"github.com/footprintai/containarium/internal/wafpolicy"
 )
 
 const (
-	defaultWafListen   = ":15001"
-	defaultWafSteerSet = "/run/containarium/waf/steer-set.json"
-	wafStatsInterval   = time.Minute
+	wafStatsInterval = time.Minute
+	// maxWafHeartbeatInterval keeps at least two beats inside the age at which
+	// the datapath calls the process down.
+	maxWafHeartbeatInterval = netbpf.WAFHeartbeatStale / 2
 )
+
+var defaultWafListen = fmt.Sprintf(":%d", wafpolicy.DefaultListenPort)
 
 type wafServeOptions struct {
 	listen            string
@@ -65,12 +69,14 @@ It inspects only what the steer set file lists (a protojson WafSteerSet) and
 refuses every other connection; until the file appears it refuses everything and
 sends no heartbeat.
 
-Nothing steers traffic to it yet, and the daemon does not write the steer set
-yet: running it inspects no tenant traffic on its own.`,
+The daemon writes that file and steers to this process the box-to-box
+connections of tenants whose WAF policy lists intra-tenant ports, while this
+process's heartbeat is fresh. Its steering rule targets the default --listen
+port.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if opts.heartbeatInterval <= 0 {
-				return fmt.Errorf("--heartbeat-interval must be positive")
+			if opts.heartbeatInterval <= 0 || opts.heartbeatInterval > maxWafHeartbeatInterval {
+				return fmt.Errorf("--heartbeat-interval must be positive and at most %s", maxWafHeartbeatInterval)
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -84,7 +90,7 @@ yet: running it inspects no tenant traffic on its own.`,
 		},
 	}
 	cmd.Flags().StringVar(&opts.listen, "listen", defaultWafListen, "Address of the transparent listener")
-	cmd.Flags().StringVar(&opts.steerSet, "steer-set", defaultWafSteerSet, "File listing what to inspect (protojson WafSteerSet), reread when it changes")
+	cmd.Flags().StringVar(&opts.steerSet, "steer-set", wafpolicy.DefaultSteerSetPath, "File listing what to inspect (protojson WafSteerSet), reread when it changes")
 	cmd.Flags().StringVar(&opts.heartbeatPin, "heartbeat-pin", netbpf.WAFHeartbeatPin, "bpffs path of the liveness map")
 	cmd.Flags().DurationVar(&opts.heartbeatInterval, "heartbeat-interval", time.Second, "How often a healthy process beats")
 	return cmd

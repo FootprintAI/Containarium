@@ -112,6 +112,10 @@ struct policy_cfg {
 // kernel; the attach path (TCX) already needs 6.6.
 #define NETPOLICY_MARK_SEEN      0x40000000u
 #define NETPOLICY_MARK_VALIDATED 0x80000000u
+// Set only on a frame the WAF steering diverts to the host's own IP stack
+// (#4084); the one nft TPROXY rule and the fwmark rule match it. A box cannot set
+// it: the kernel scrubs the mark on the netns crossing.
+#define NETPOLICY_MARK_WAF_STEER 0x20000000u
 
 // Cloud metadata service IP (169.254.169.254). Compared against the packet's
 // network-byte-order daddr via bpf_htonl. #315 Phase D.
@@ -805,6 +809,209 @@ static __always_inline void account_reply(struct __sk_buff *skb, __u32 ifindex,
     bpf_map_update_elem(&flows, &fk, &nfs, BPF_ANY);
 }
 
+// --- #4084: in-host WAF steering (Tier 3, #662) -------------------------------
+//
+// A TCP connection a box opens to a flagged port of another box of the SAME
+// tenant is diverted to the in-host WAF process (`containarium waf serve`): the
+// frame gets NETPOLICY_MARK_WAF_STEER and the bridge's own MAC as destination,
+// and is redirected to the bridge device's ingress, where a static nft rule
+// TPROXYs it. Redirect, not "let the bridge pass it up": the latter is not
+// delivered with bridge netfilter on (#4062). A redirect ends the TCX chain,
+// which is why this lives in netpolicy_ingress, after its verdict: a packet the
+// policy drops is never steered.
+//
+// The daemon writes waf_on, waf_steer and waf_sender; the WAF process writes
+// waf_heartbeat (the loader replaces it with the pinned map the process opens).
+#define WAF_FLAG_BLOCK       1 // effective mode is block: refuse what dodges the WAF
+#define WAF_FLAG_FAIL_CLOSED 2 // drop new connections that cannot be steered
+// A heartbeat older than this means the process is down or hung. The process
+// beats every second. Mirrored by netbpf.WAFHeartbeatStale.
+#define WAF_HEARTBEAT_STALE_NS (5ULL * 1000000000ULL)
+
+struct waf_steer_key {
+    __u32 daddr;     // network byte order
+    __u16 dport;     // host byte order; 0 = the entry for packets with unreadable ports
+    __u16 pad;
+};
+
+struct waf_steer_val {
+    __u32 tenant_id; // only this tenant's boxes are steered
+    __u8  flags;     // WAF_FLAG_*
+    __u8  pad[3];
+};
+
+// How a box's frames reach the host: its bridge, and the MAC the box is
+// configured with (the daemon keeps a static FDB entry for it, since a
+// redirected frame never enters the bridge port and so teaches it nothing).
+struct waf_via {
+    __u32 bridge_ifindex;
+    __u8  bridge_mac[ETH_ALEN];
+    __u8  box_mac[ETH_ALEN];
+};
+
+struct waf_flow_key {
+    __u32 ifindex;
+    __u32 saddr;
+    __u32 daddr;
+    __u16 sport;     // host byte order
+    __u16 dport;     // host byte order
+};
+
+// 0 until the daemon first steers anything: a host with no in-host WAF policy
+// pays this one lookup and nothing else.
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, __u32);
+    __type(value, __u32);
+    __uint(max_entries, 1);
+} waf_on SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __type(key, struct waf_steer_key);
+    __type(value, struct waf_steer_val);
+    __uint(max_entries, 16384);
+} waf_steer SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __type(key, __u32);                 // sender's host veth ifindex
+    __type(value, struct waf_via);
+    __uint(max_entries, 4096);
+} waf_sender SEC(".maps");
+
+// Connections whose SYN was steered. Only they stay steered, so switching the
+// WAF on or off resets nothing already established. LRU.
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key, struct waf_flow_key);
+    __type(value, struct waf_via);
+    __uint(max_entries, 65536);
+} waf_flows SEC(".maps");
+
+// CLOCK_MONOTONIC ns of the WAF process's last healthy beat; 0 = stopped.
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, __u32);
+    __type(value, __u64);
+    __uint(max_entries, 1);
+} waf_heartbeat SEC(".maps");
+
+#define WAF_STAT_STEERED  0 // new connections sent to the WAF
+#define WAF_STAT_BYPASSED 1 // new connections to a flagged port that went direct
+#define WAF_STAT_DROPPED  2 // packets to a flagged destination that were dropped
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, __u32);
+    __type(value, __u64);
+    __uint(max_entries, 3);
+} waf_stats SEC(".maps");
+
+static __always_inline void waf_bump(__u32 idx) {
+    __u64 *v = bpf_map_lookup_elem(&waf_stats, &idx);
+    if (v)
+        __sync_fetch_and_add(v, 1);
+}
+
+static __always_inline int waf_alive(void) {
+    __u32 zero = 0;
+    __u64 *hb = bpf_map_lookup_elem(&waf_heartbeat, &zero);
+    if (!hb)
+        return 0;
+    __u64 last = *hb;              // read before the clock, as in conn_bucket_bump
+    __u64 now = bpf_ktime_get_ns();
+    if (!last)
+        return 0;
+    return now < last || now - last <= WAF_HEARTBEAT_STALE_NS;
+}
+
+static __always_inline int waf_divert(struct __sk_buff *skb, const struct waf_via *via) {
+    skb->mark |= NETPOLICY_MARK_WAF_STEER;
+    if (bpf_skb_store_bytes(skb, 0, via->bridge_mac, ETH_ALEN, 0))
+        return TC_ACT_SHOT;
+    return bpf_redirect(via->bridge_ifindex, BPF_F_INGRESS);
+}
+
+static __always_inline int waf_same_mac(const __u8 *a, const __u8 *b) {
+    return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] &&
+           a[3] == b[3] && a[4] == b[4] && a[5] == b[5];
+}
+
+// waf_classify is the last word on a packet the network policy lets through.
+static __always_inline int waf_classify(struct __sk_buff *skb, struct ethhdr *eth,
+                                        struct iphdr *ip, const struct l4_info *l4,
+                                        const struct policy_cfg *cfg) {
+    __u32 zero = 0;
+    __u32 *on = bpf_map_lookup_elem(&waf_on, &zero);
+    if (!on || !*on || ip->protocol != IPPROTO_TCP)
+        return TC_ACT_OK;
+
+    __u32 ifindex = skb->ingress_ifindex;
+    __u32 daddr = ip->daddr;
+    int opening = l4->ok && l4->tcp_syn && !l4->tcp_ack;
+
+    struct waf_flow_key fk = {};
+    fk.ifindex = ifindex;
+    fk.saddr = ip->saddr;
+    fk.daddr = daddr;
+    fk.sport = l4->sport;
+    fk.dport = l4->dport;
+
+    if (l4->ok && !opening) {
+        // Whatever waf_steer says now: an established connection stays where
+        // its SYN went.
+        struct waf_via *via = bpf_map_lookup_elem(&waf_flows, &fk);
+        if (!via || !(skb->mark & NETPOLICY_MARK_VALIDATED))
+            return TC_ACT_OK;
+        return waf_divert(skb, via);
+    }
+    if (opening)
+        bpf_map_delete_elem(&waf_flows, &fk); // a new connection is judged afresh
+
+    struct waf_steer_key k = {};
+    k.daddr = daddr;
+    k.dport = l4->ok ? l4->dport : 0;
+    struct waf_steer_val *v = bpf_map_lookup_elem(&waf_steer, &k);
+    if (!v || v->tenant_id != cfg->tenant_id)
+        return TC_ACT_OK;
+    // Same tenant only: the WAF connects onwards from the host, which tenant
+    // isolation admits, so steering anyone else would walk them past it.
+    __u32 *dst_tenant = bpf_map_lookup_elem(&ip_tenant, &daddr);
+    if (!dst_tenant || *dst_tenant != cfg->tenant_id)
+        return TC_ACT_OK;
+
+    // A packet the WAF could not be handed because of what the box itself did
+    // (IP options or fragments hiding the port, a source address or MAC that
+    // is not its own) is refused by a blocking tenant, whatever its failure
+    // mode: failure modes are for the WAF failing, not for a client dodging it.
+    struct waf_via *via = bpf_map_lookup_elem(&waf_sender, &ifindex);
+    int dodging = !l4->ok ||
+                  (cfg->box_ip && ip->saddr != cfg->box_ip) ||
+                  (via && !waf_same_mac(eth->h_source, via->box_mac));
+    if (dodging) {
+        if (v->flags & WAF_FLAG_BLOCK) {
+            waf_bump(WAF_STAT_DROPPED);
+            return TC_ACT_SHOT;
+        }
+        waf_bump(WAF_STAT_BYPASSED);
+        return TC_ACT_OK;
+    }
+
+    if (via && (skb->mark & NETPOLICY_MARK_VALIDATED) && waf_alive()) {
+        // Copied: via points into waf_sender, which the daemon rewrites.
+        struct waf_via use = *via;
+        bpf_map_update_elem(&waf_flows, &fk, &use, BPF_ANY);
+        waf_bump(WAF_STAT_STEERED);
+        return waf_divert(skb, &use);
+    }
+    if (v->flags & WAF_FLAG_FAIL_CLOSED) {
+        waf_bump(WAF_STAT_DROPPED);
+        return TC_ACT_SHOT;
+    }
+    waf_bump(WAF_STAT_BYPASSED);
+    return TC_ACT_OK;
+}
+
 SEC("classifier/netpolicy")
 int netpolicy_ingress(struct __sk_buff *skb) {
     void *data = (void *)(long)skb->data;
@@ -837,7 +1044,8 @@ int netpolicy_ingress(struct __sk_buff *skb) {
     // with no known address never validates. The mark is cleared of VALIDATED
     // first so nothing upstream could have pre-set it (the kernel scrubs the
     // mark on the netns crossing, so the box itself cannot).
-    __u32 mark = (skb->mark & ~NETPOLICY_MARK_VALIDATED) | NETPOLICY_MARK_SEEN;
+    __u32 mark = (skb->mark & ~NETPOLICY_MARK_VALIDATED) |
+                 NETPOLICY_MARK_SEEN;
     if (cfg->box_ip && saddr == cfg->box_ip)
         mark |= NETPOLICY_MARK_VALIDATED;
     skb->mark = mark;
@@ -994,7 +1202,7 @@ int netpolicy_ingress(struct __sk_buff *skb) {
     }
 
     if (allowed)
-        return TC_ACT_OK;
+        return waf_classify(skb, eth, ip, &l4, cfg);
 
     // Would-deny. Record + emit, but only drop in ENFORCE (Phase B).
     bump(STAT_WOULD_DENY);
@@ -1015,7 +1223,8 @@ int netpolicy_ingress(struct __sk_buff *skb) {
 
     if (deny_mode == MODE_ENFORCE)
         return TC_ACT_SHOT; // Phase B path; Phase A never sets ENFORCE here.
-    return TC_ACT_OK;
+    // A would-deny that passes is traffic like any other to the WAF.
+    return waf_classify(skb, eth, ip, &l4, cfg);
 }
 
 // netpolicy_egress runs on the container veth's TC_EGRESS hook — packets the

@@ -25,7 +25,10 @@ func newWafCmd() *cobra.Command {
 
 With --ingress, the ingress proxy applies the policy to the tenant's HTTP
 routes on the next route sync, on a host started with CONTAINARIUM_WAF_INGRESS=1.
-Intra-tenant ports are stored and not applied yet. 'waf status' says what is in
+With --intra-port, new box-to-box connections within the tenant to those ports
+are inspected by 'waf serve' on the host. That needs the network-policy enforcer
+and a running 'waf serve'; with --failure-mode closed on a blocking tenant, those
+connections are refused while it is not running. 'waf status' says what is in
 effect.
 
 This is separate from network-policy: it never changes a tenant's own

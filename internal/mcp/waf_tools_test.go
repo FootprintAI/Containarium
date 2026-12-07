@@ -63,7 +63,7 @@ func TestWafTools_CallTheRESTRoutes(t *testing.T) {
 		"intra_tenant_ports": []interface{}{float64(80)}, "paranoia_level": float64(2),
 		"excluded_rule_ids": []interface{}{float64(920350)},
 	})
-	if !strings.Contains(out, "not applied") {
+	if !strings.Contains(out, "applied on the network-policy enforcer's next reconcile") {
 		t.Errorf("set_waf_policy: %s", out)
 	}
 	if setBody.GetMode() != pb.WafMode_WAF_MODE_DETECT || setBody.GetFailureMode() != pb.WafFailureMode_WAF_FAILURE_MODE_CLOSED ||

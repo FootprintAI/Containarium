@@ -105,8 +105,8 @@ func TestWafCLI_RoundTrip(t *testing.T) {
 
 			out := mustWafCLI(t, "set", "alice", "--mode", "block", "--failure-mode", "closed", "--ingress",
 				"--intra-port", "8080", "--intra-port", "80", "--paranoia", "2", "--exclude-rule", "920350")
-			if !strings.Contains(out, "not applied") {
-				t.Errorf("set output does not say not applied:\n%s", out)
+			if !strings.Contains(out, "applied on the network-policy enforcer's next reconcile") {
+				t.Errorf("set output does not say when the ports apply:\n%s", out)
 			}
 
 			want := &pb.TenantWafPolicy{

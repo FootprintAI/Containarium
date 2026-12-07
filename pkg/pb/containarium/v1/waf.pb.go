@@ -1317,19 +1317,19 @@ const file_containarium_v1_waf_proto_rawDesc = "" +
 	"!WAF_ROUTE_REASON_HOST_NOT_ENABLED\x10\x04\x12\"\n" +
 	"\x1eWAF_ROUTE_REASON_MODULE_ABSENT\x10\x05\x12#\n" +
 	"\x1fWAF_ROUTE_REASON_MODULE_UNKNOWN\x10\x06\x12$\n" +
-	" WAF_ROUTE_REASON_CONFIG_REJECTED\x10\a2\xf5\x0e\n" +
+	" WAF_ROUTE_REASON_CONFIG_REJECTED\x10\a2\xb7\x11\n" +
 	"\n" +
-	"WafService\x12\xd3\x04\n" +
-	"\x12SetTenantWafPolicy\x12*.containarium.v1.SetTenantWafPolicyRequest\x1a+.containarium.v1.SetTenantWafPolicyResponse\"\xe3\x03\x92A\xaf\x03\n" +
-	"\x03WAF\x12\x19Set a tenant's WAF policy\x1a\x8c\x03Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. With ingress set, the ingress proxy applies the policy to the tenant's HTTP routes on the next route sync; intra_tenant_ports are stored and not applied yet.\x82\xd3\xe4\x93\x02*:\x06policy\x1a /v1/waf-policies/{policy.tenant}\x12\x8b\x02\n" +
+	"WafService\x12\xee\x05\n" +
+	"\x12SetTenantWafPolicy\x12*.containarium.v1.SetTenantWafPolicyRequest\x1a+.containarium.v1.SetTenantWafPolicyResponse\"\xfe\x04\x92A\xca\x04\n" +
+	"\x03WAF\x12\x19Set a tenant's WAF policy\x1a\xa7\x04Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. With ingress set, the ingress proxy applies the policy to the tenant's HTTP routes on the next route sync; intra_tenant_ports are applied by the network-policy enforcer on its next reconcile: new box-to-box connections within the tenant to those ports go through the in-host WAF process (containarium waf serve).\x82\xd3\xe4\x93\x02*:\x06policy\x1a /v1/waf-policies/{policy.tenant}\x12\x8b\x02\n" +
 	"\x12GetTenantWafPolicy\x12*.containarium.v1.GetTenantWafPolicyRequest\x1a+.containarium.v1.GetTenantWafPolicyResponse\"\x9b\x01\x92Aw\n" +
 	"\x03WAF\x12\x19Get a tenant's WAF policy\x1aUReturn a tenant's stored WAF policy. Requires the admin role and network-policy:read.\x82\xd3\xe4\x93\x02\x1b\x12\x19/v1/waf-policies/{tenant}\x12\x85\x02\n" +
 	"\x15ListTenantWafPolicies\x12-.containarium.v1.ListTenantWafPoliciesRequest\x1a..containarium.v1.ListTenantWafPoliciesResponse\"\x8c\x01\x92Aq\n" +
 	"\x03WAF\x12\x11List WAF policies\x1aWList every tenant's stored WAF policy. Requires the admin role and network-policy:read.\x82\xd3\xe4\x93\x02\x12\x12\x10/v1/waf-policies\x12\x9f\x02\n" +
 	"\x15DeleteTenantWafPolicy\x12-.containarium.v1.DeleteTenantWafPolicyRequest\x1a..containarium.v1.DeleteTenantWafPolicyResponse\"\xa6\x01\x92A\x81\x01\n" +
-	"\x03WAF\x12\x1cDelete a tenant's WAF policy\x1a\\Remove a tenant's WAF policy (idempotent). Requires the admin role and network-policy:write.\x82\xd3\xe4\x93\x02\x1b*\x19/v1/waf-policies/{tenant}\x12\xd8\x03\n" +
-	"\x12GetTenantWafStatus\x12*.containarium.v1.GetTenantWafStatusRequest\x1a+.containarium.v1.GetTenantWafStatusResponse\"\xe8\x02\x92A\xbc\x02\n" +
-	"\x03WAF\x12\x19Get a tenant's WAF status\x1a\x99\x02Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. Ingress reports what the last route sync programmed, route by route; the intra-tenant plane reads NOT_APPLIED because nothing applies it yet. Requires the admin role and network-policy:read.\x82\xd3\xe4\x93\x02\"\x12 /v1/waf-policies/{tenant}/statusBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
+	"\x03WAF\x12\x1cDelete a tenant's WAF policy\x1a\\Remove a tenant's WAF policy (idempotent). Requires the admin role and network-policy:write.\x82\xd3\xe4\x93\x02\x1b*\x19/v1/waf-policies/{tenant}\x12\xff\x04\n" +
+	"\x12GetTenantWafStatus\x12*.containarium.v1.GetTenantWafStatusRequest\x1a+.containarium.v1.GetTenantWafStatusResponse\"\x8f\x04\x92A\xe3\x03\n" +
+	"\x03WAF\x12\x19Get a tenant's WAF status\x1a\xc0\x03Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. Ingress reports what the last route sync programmed, route by route; The intra-tenant plane reads APPLIED once the enforcer steers to a live WAF process, DEGRADED when the process or some box cannot be steered to, UNAVAILABLE when this host has no enforcer, and NOT_APPLIED before the enforcer has caught up. Requires the admin role and network-policy:read.\x82\xd3\xe4\x93\x02\"\x12 /v1/waf-policies/{tenant}/statusBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
 
 var (
 	file_containarium_v1_waf_proto_rawDescOnce sync.Once
