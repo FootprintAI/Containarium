@@ -42,6 +42,14 @@
 #define MODE_DENY    2
 #define HOOK_OPEN    1
 #define HOOK_EXEC    2
+#define HOOK_WRITE   3 /* allow list: writing to an admitted file */
+#define HOOK_MMAP    4 /* allow list: mapping an unadmitted file executable */
+/* watched_cgroups value: MODE_* in the low bits, plus this flag when the box
+ * runs only what exec_admit lists for it (#4009). */
+#define MODE_MASK        3
+#define FLAG_EXEC_ALLOW  4
+#define FMODE_WRITE      2
+#define PROT_EXEC        4
 /* deny_inodes value: which operations are refused on the listed file. */
 #define OP_OPEN      1
 #define OP_EXEC      2
@@ -51,7 +59,7 @@
 
 struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
 struct inode { struct super_block *i_sb; unsigned long i_ino; } __attribute__((preserve_access_index));
-struct file { struct inode *f_inode; } __attribute__((preserve_access_index));
+struct file { unsigned int f_mode; struct inode *f_inode; } __attribute__((preserve_access_index));
 struct linux_binprm { struct file *file; } __attribute__((preserve_access_index));
 struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
 struct task_struct { struct mm_struct *mm; } __attribute__((preserve_access_index));
@@ -87,6 +95,8 @@ struct decision {
 struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 1024); __type(key, __u64); __type(value, __u32); } watched_cgroups SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 4096); __type(key, struct inode_key); __type(value, __u32); } deny_inodes SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 4096); __type(key, struct allow_key); __type(value, __u32); } allow_exes SEC(".maps");
+// Files an allow-list box may execute or map executable (#4009).
+struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 8192); __type(key, struct inode_key); __type(value, __u32); } exec_admit SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_RINGBUF); __uint(max_entries, RING_BYTES); } decisions SEC(".maps");
 
 // Bit L is set when some watched cgroup sits at depth L (root = 0). Written by
@@ -192,31 +202,49 @@ static __always_inline bool exe_allowed(const struct inode_key *k)
 	return bpf_map_lookup_elem(&allow_exes, &ak) != NULL;
 }
 
-// The one decision function both hooks call.
+// The one decision function every hook calls. The deny list governs open and
+// exec. In an allow-list box (#4009) three more things are refused: executing a
+// file that is not admitted, mapping one executable (so "ld.so ./copy" is no way
+// round), and opening an admitted file for writing (so its content stays what
+// was admitted).
 static __always_inline int decide(struct file *f, __u32 hook)
 {
 	__u64 cg = 0;
-	__u32 mode = cgroup_mode(&cg);
-	if (!mode)
+	__u32 val = cgroup_mode(&cg);
+	if (!val)
 		return 0; // not a watched box: untouched
+	__u32 mode = val & MODE_MASK;
+	bool allow_list = val & FLAG_EXEC_ALLOW;
+	if (hook == HOOK_MMAP && !allow_list)
+		return 0;
 
 	struct inode_key k = {};
 	k.cgroup_id = cg;
 	k.dev = BPF_CORE_READ(f, f_inode, i_sb, s_dev);
 	k.ino = BPF_CORE_READ(f, f_inode, i_ino);
-	__u32 *ops = bpf_map_lookup_elem(&deny_inodes, &k);
-	if (!ops)
-		return 0; // not listed in this box
-	// The listing names the operations it governs: a file listed for EXEC only
-	// stays readable, and only the matching hook refuses it. (A file listed for
-	// OPEN cannot be executed either: exec opens it through the open hook.)
-	if (!(*ops & (hook == HOOK_EXEC ? OP_EXEC : OP_OPEN)))
-		return 0;
-	if (exe_allowed(&k)) {
+
+	// The deny list. A listing names the operations it governs: a file listed
+	// for EXEC only stays readable. (A file listed for OPEN cannot be executed
+	// either: exec opens it through the open hook.)
+	__u32 *ops = hook == HOOK_MMAP ? 0 : bpf_map_lookup_elem(&deny_inodes, &k);
+	if (ops && (*ops & (hook == HOOK_EXEC ? OP_EXEC : OP_OPEN))) {
+		if (!exe_allowed(&k))
+			goto refuse;
 		bump(ST_ALLOWED);
+	}
+
+	if (!allow_list)
+		return 0;
+	bool admitted = bpf_map_lookup_elem(&exec_admit, &k) != NULL;
+	if (hook == HOOK_OPEN) {
+		if (!admitted || !(BPF_CORE_READ(f, f_mode) & FMODE_WRITE))
+			return 0;
+		hook = HOOK_WRITE;
+	} else if (admitted) {
 		return 0;
 	}
 
+refuse:
 	bump(ST_DECISIONS);
 	record(&k, cg, hook, mode);
 	return mode == MODE_DENY ? -EPERM : 0;
@@ -238,6 +266,16 @@ int BPF_PROG(deny_exec, struct linux_binprm *bprm, int ret)
 	return decide(BPF_CORE_READ(bprm, file), HOOK_EXEC);
 }
 
+SEC("fmod_ret/security_mmap_file")
+int BPF_PROG(deny_mmap, struct file *file, unsigned long prot, unsigned long flags, int ret)
+{
+	if (ret)
+		return ret;
+	if (!file || !(prot & PROT_EXEC))
+		return 0; // anonymous, or not executable
+	return decide(file, HOOK_MMAP);
+}
+
 // The BPF-LSM entry points (#4008): the same decision function, attached where
 // "bpf" is in the active LSM list. ret is an earlier BPF program's answer.
 SEC("lsm/file_open")
@@ -254,6 +292,16 @@ int BPF_PROG(lsm_deny_exec, struct linux_binprm *bprm, int ret)
 	if (ret)
 		return ret;
 	return decide(BPF_CORE_READ(bprm, file), HOOK_EXEC);
+}
+
+SEC("lsm/mmap_file")
+int BPF_PROG(lsm_deny_mmap, struct file *file, unsigned long reqprot, unsigned long prot, unsigned long flags, int ret)
+{
+	if (ret)
+		return ret;
+	if (!file || !(prot & PROT_EXEC))
+		return 0;
+	return decide(file, HOOK_MMAP);
 }
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";

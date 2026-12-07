@@ -22,6 +22,9 @@ const (
 	// FileHookOpen and FileHookExec are the kernel's HOOK_* values.
 	FileHookOpen uint32 = 1
 	FileHookExec uint32 = 2
+	// FileHookWrite and FileHookMmap are only raised in an exec allow-list box.
+	FileHookWrite uint32 = 3
+	FileHookMmap  uint32 = 4
 
 	mapFileDecisions = "decisions"
 	mapFileStats     = "stats"

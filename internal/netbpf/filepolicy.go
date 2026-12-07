@@ -28,12 +28,22 @@ const (
 
 	progLSMFileOpen = "lsm_deny_open"
 	progLSMFileExec = "lsm_deny_exec"
+	progFileMmap    = "deny_mmap"
+	progLSMFileMmap = "lsm_deny_mmap"
 
 	mapFileWatched = "watched_cgroups"
 	mapFileDeny    = "deny_inodes"
 	mapFileAllow   = "allow_exes"
 	mapFileLevels  = "watch_levels"
+	mapFileAdmit   = "exec_admit"
 )
+
+// fileFlagExecAllowList is FLAG_EXEC_ALLOW in fmodret.bpf.c, OR'd into the mode
+// a watched cgroup holds.
+const fileFlagExecAllowList uint32 = 4
+
+// errEmptyAllowList refuses a state that would stop a box running anything.
+var errEmptyAllowList = errors.New("an exec allow list with nothing on it would stop the box running anything")
 
 // ErrFileMapFull is returned by Apply when a shared key map has no room. The
 // box is left exactly as it was.
@@ -57,11 +67,22 @@ type FileAllowEntry struct {
 	Ino, ExeIno uint64
 }
 
+// FileAdmitEntry is a file an allow-list box may execute or map executable.
+type FileAdmitEntry struct {
+	Dev uint32
+	Ino uint64
+}
+
 // FilePolicyState is everything the kernel holds for one cgroup.
 type FilePolicyState struct {
 	Mode  uint32 // 1 = log, 2 = deny
 	Deny  []FileDenyEntry
 	Allow []FileAllowEntry
+	// ExecAllowList makes the box run only the files in Admit (#4009): nothing
+	// else can be executed or mapped executable, and an admitted file cannot be
+	// opened for writing.
+	ExecAllowList bool
+	Admit         []FileAdmitEntry
 }
 
 // fileMaps is the map layer under fileBinding, so the bookkeeping is tested
@@ -73,6 +94,8 @@ type fileMaps interface {
 	delDeny(k fileInodeKey) error
 	putAllow(k fileAllowKey) error
 	delAllow(k fileAllowKey) error
+	putAdmit(k fileInodeKey) error
+	delAdmit(k fileInodeKey) error
 	putLevels(mask uint64) error
 }
 
@@ -81,6 +104,7 @@ type fileBox struct {
 	mode  uint32
 	deny  map[fileInodeKey]uint32
 	allow map[fileAllowKey]struct{}
+	admit map[fileInodeKey]struct{}
 }
 
 // fileBinding tracks what it wrote per cgroup so Apply can replace a box's
@@ -109,8 +133,18 @@ func (b *fileBinding) apply(cgroup uint64, level uint32, st FilePolicyState) err
 	if level >= fileMaxLevels {
 		return fmt.Errorf("cgroup depth %d is beyond the %d levels the kernel examines", level, fileMaxLevels)
 	}
+	if st.ExecAllowList && len(st.Admit) == 0 {
+		return errEmptyAllowList
+	}
 	prior := b.boxes[cgroup]
-	next := &fileBox{level: level, mode: st.Mode, deny: map[fileInodeKey]uint32{}, allow: map[fileAllowKey]struct{}{}}
+	next := &fileBox{level: level, mode: st.Mode, deny: map[fileInodeKey]uint32{}, allow: map[fileAllowKey]struct{}{}, admit: map[fileInodeKey]struct{}{}}
+	value := st.Mode
+	if st.ExecAllowList {
+		value |= fileFlagExecAllowList
+		for _, a := range st.Admit {
+			next.admit[fileInodeKey{Cgroup: cgroup, Dev: a.Dev, Ino: a.Ino}] = struct{}{}
+		}
+	}
 	for _, d := range st.Deny {
 		next.deny[fileInodeKey{Cgroup: cgroup, Dev: d.Dev, Ino: d.Ino}] |= d.Ops
 	}
@@ -160,6 +194,20 @@ func (b *fileBinding) apply(cgroup uint64, level uint32, st FilePolicyState) err
 		undo = append(undo, func() { _ = b.maps.delAllow(k) })
 	}
 
+	for k := range next.admit {
+		if prior != nil {
+			if _, had := prior.admit[k]; had {
+				continue
+			}
+		}
+		if err := b.maps.putAdmit(k); err != nil {
+			rollback()
+			return wrapFull(err)
+		}
+		k := k
+		undo = append(undo, func() { _ = b.maps.delAdmit(k) })
+	}
+
 	// Depth bit, then the mode that makes the box live.
 	lv := b.levels
 	if prior != nil {
@@ -170,7 +218,7 @@ func (b *fileBinding) apply(cgroup uint64, level uint32, st FilePolicyState) err
 		rollback()
 		return err
 	}
-	if err := b.maps.putWatched(cgroup, st.Mode); err != nil {
+	if err := b.maps.putWatched(cgroup, value); err != nil {
 		_ = b.maps.putLevels(b.levels.mask())
 		rollback()
 		return err
@@ -187,6 +235,11 @@ func (b *fileBinding) apply(cgroup uint64, level uint32, st FilePolicyState) err
 		for k := range prior.allow {
 			if _, keep := next.allow[k]; !keep {
 				_ = b.maps.delAllow(k)
+			}
+		}
+		for k := range prior.admit {
+			if _, keep := next.admit[k]; !keep {
+				_ = b.maps.delAdmit(k)
 			}
 		}
 	}
@@ -214,6 +267,11 @@ func (b *fileBinding) remove(cgroup uint64) error {
 	}
 	for k := range box.allow {
 		if e := b.maps.delAllow(k); e != nil && err == nil {
+			err = e
+		}
+	}
+	for k := range box.admit {
+		if e := b.maps.delAdmit(k); e != nil && err == nil {
 			err = e
 		}
 	}
@@ -247,6 +305,12 @@ func (m bpfFileMaps) putAllow(k fileAllowKey) error {
 }
 func (m bpfFileMaps) delAllow(k fileAllowKey) error {
 	return ignoreMissing(m.coll.Maps[mapFileAllow].Delete(k))
+}
+func (m bpfFileMaps) putAdmit(k fileInodeKey) error {
+	return mapErr(m.coll.Maps[mapFileAdmit].Put(k, uint32(1)))
+}
+func (m bpfFileMaps) delAdmit(k fileInodeKey) error {
+	return ignoreMissing(m.coll.Maps[mapFileAdmit].Delete(k))
 }
 func (m bpfFileMaps) putLevels(mask uint64) error {
 	return m.coll.Maps[mapFileLevels].Put(uint32(0), mask)
@@ -310,9 +374,9 @@ func ActiveFileHookPath() FileHookPath {
 
 func fileHookPrograms(p FileHookPath) []string {
 	if p == FileHookPathBPFLSM {
-		return []string{progLSMFileOpen, progLSMFileExec}
+		return []string{progLSMFileOpen, progLSMFileExec, progLSMFileMmap}
 	}
-	return []string{progFileOpen, progFileExec}
+	return []string{progFileOpen, progFileExec, progFileMmap}
 }
 
 // LoadFilePolicyFromBytes loads the object and attaches both hooks through the
