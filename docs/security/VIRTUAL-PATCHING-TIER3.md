@@ -87,7 +87,8 @@ is block, drops them. `waf status` reads `degraded` and an audit row
 
 **A box dodging the WAF** (another source address or MAC, IP options or
 fragments that hide the port) is dropped by a blocking tenant whatever its
-failure mode, and passes under detect.
+failure mode, and passes under detect. Options and fragments hide the port, so
+for them this applies toward every port of the tenant's other boxes.
 
 **Not covered:** cross-tenant, outbound, IPv6, the k8s box backend. Also:
 

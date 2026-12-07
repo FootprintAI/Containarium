@@ -113,8 +113,8 @@ struct policy_cfg {
 #define NETPOLICY_MARK_SEEN      0x40000000u
 #define NETPOLICY_MARK_VALIDATED 0x80000000u
 // Set only on a frame the WAF steering diverts to the host's own IP stack
-// (#4084); the one nft TPROXY rule and the fwmark rule match it. Cleared on
-// every managed frame first, like VALIDATED.
+// (#4084); the one nft TPROXY rule and the fwmark rule match it. A box cannot set
+// it: the kernel scrubs the mark on the netns crossing.
 #define NETPOLICY_MARK_WAF_STEER 0x20000000u
 
 // Cloud metadata service IP (169.254.169.254). Compared against the packet's
@@ -1044,7 +1044,7 @@ int netpolicy_ingress(struct __sk_buff *skb) {
     // with no known address never validates. The mark is cleared of VALIDATED
     // first so nothing upstream could have pre-set it (the kernel scrubs the
     // mark on the netns crossing, so the box itself cannot).
-    __u32 mark = (skb->mark & ~(NETPOLICY_MARK_VALIDATED | NETPOLICY_MARK_WAF_STEER)) |
+    __u32 mark = (skb->mark & ~NETPOLICY_MARK_VALIDATED) |
                  NETPOLICY_MARK_SEEN;
     if (cfg->box_ip && saddr == cfg->box_ip)
         mark |= NETPOLICY_MARK_VALIDATED;

@@ -49,7 +49,7 @@ func runHostCommand(ctx context.Context, stdin, name string, args ...string) (st
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return string(out), fmt.Errorf("%q %q: %w: %q", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
 }
@@ -105,7 +105,7 @@ func (h *wafHostPlumbing) Remove(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("nft table %s is still there", wafNftTableName))
 	}
 	if rules, err := h.run(ctx, "", "ip", "rule", "show"); err == nil && strings.Contains(rules, "fwmark "+fwmark) {
-		errs = append(errs, fmt.Errorf("the fwmark %s rule is still there", fwmark))
+		errs = append(errs, fmt.Errorf("the fwmark %q rule is still there", fwmark))
 	}
 	return errors.Join(errs...)
 }
@@ -118,17 +118,17 @@ func (h *wafHostPlumbing) Bridge(veth string) (int, [6]byte, error) {
 		return 0, mac, err
 	}
 	if master == "" {
-		return 0, mac, fmt.Errorf("%s is not on a bridge", veth)
+		return 0, mac, fmt.Errorf("%q is not on a bridge", veth)
 	}
 	if _, err := os.Stat(filepath.Join(sysClassNet, master, "bridge")); err != nil {
-		return 0, mac, fmt.Errorf("%s's master %s is not a Linux bridge", veth, master)
+		return 0, mac, fmt.Errorf("the master %q of %q is not a Linux bridge", master, veth)
 	}
 	br, err := net.InterfaceByName(master)
 	if err != nil {
-		return 0, mac, fmt.Errorf("bridge %s: %w", master, err)
+		return 0, mac, fmt.Errorf("bridge %q: %w", master, err)
 	}
 	if len(br.HardwareAddr) != len(mac) {
-		return 0, mac, fmt.Errorf("bridge %s has no Ethernet address", master)
+		return 0, mac, fmt.Errorf("bridge %q has no Ethernet address", master)
 	}
 	copy(mac[:], br.HardwareAddr)
 	return br.Index, mac, nil

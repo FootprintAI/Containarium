@@ -132,7 +132,7 @@ func newWafSteerHarness(t *testing.T, hostArmed bool) *wafSteerHarness {
 			return nil
 		},
 		Now:       func() time.Time { return h.now },
-		Monotonic: func() uint64 { return wafTestBeatBase + uint64(h.now.Unix()-1_700_000_000)*uint64(time.Second) },
+		Monotonic: func() uint64 { return wafTestBeatBase + uint64(h.now.Unix()-1_700_000_000)*uint64(time.Second) }, // #nosec G115 -- the test clock only moves forward
 	})
 	h.s.attach(h.kernel)
 	return h

@@ -32,6 +32,8 @@
 .github/workflows/security.yml	go install	1cd36a9816f8	go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
 .github/workflows/ssh-approval-spike.yml	git clone	ef6dbf43ff6c	git clone --depth 1 --branch v1.6.1 https://github.com/tg123/sshpiper 
 .github/workflows/tenant-guard-e2e.yml	curl	d4caf07f25aa	curl -fsSL https://pkgs.zabbly.com/key.asc | sudo gpg --dearmor -o /us
+.github/workflows/waf-inhost-e2e.yml	curl	d4caf07f25aa	curl -fsSL https://pkgs.zabbly.com/key.asc | sudo gpg --dearmor -o /us
+.github/workflows/waf-inhost-e2e.yml	curl	bcba666dbe30	curl -sSfL -o /tmp/bpftool.tar.gz "https://github.com/libbpf/bpftool/r
 .github/workflows/workflow-lint.yml	curl	afe7011db51b	curl -fsSL -o "$RUNNER_TEMP/actionlint.tgz" "https://github.com/rhysd/
 .github/workflows/workflow-lint.yml	curl	f2fe9668674b	curl -fsSL -o "$RUNNER_TEMP/zizmor.tgz" "https://github.com/zizmorcore
 docs/verification/2026-W48-guardrail-hook/run.sh	npm install	9a0f8c7518b1	npm install -g --silent @anthropic-ai/claude-code@2.1.332 >/out/npm.lo

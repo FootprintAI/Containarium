@@ -701,9 +701,9 @@ func TestWAFDatapath_Dodging(t *testing.T) {
 	alias, options := wafdAlice, wafdAlice
 	alias.source, options.options = wafdAlias, "ipoptions"
 
-	// run makes each attempt against the flagged port, with the same attempt on
-	// the unflagged port as the control that it can connect at all. refused
-	// says whether the flagged one is dropped or goes through direct.
+	// run makes each attempt against the flagged port. refused says whether it
+	// is dropped or goes through direct; the detect run is also the control that
+	// each attempt can connect at all.
 	run := func(phase string, refused bool) {
 		t.Helper()
 		flagged := func(direct string) string {
@@ -715,7 +715,9 @@ func TestWAFDatapath_Dodging(t *testing.T) {
 		aliasPeer := "200 peer=" + wafdAlias
 		wafdExpectAttack(t, phase+": second address, unflagged", wafdWithPort(alias, wafdOther), aliasPeer)
 		wafdExpectAttack(t, phase+": second address", alias, flagged(aliasPeer))
-		wafdExpectAttack(t, phase+": IP options, unflagged", wafdWithPort(options, wafdOther), wafdDirect("a1"))
+		// IP options hide the port from the program, so every port is treated
+		// as possibly the flagged one.
+		wafdExpectAttack(t, phase+": IP options, unflagged", wafdWithPort(options, wafdOther), flagged(wafdDirect("a1")))
 		wafdExpectAttack(t, phase+": IP options", options, flagged(wafdDirect("a1")))
 		setMAC(otherMAC)
 		defer setMAC(wafdSpec("a1").mac)
