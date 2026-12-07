@@ -1,0 +1,111 @@
+# Runbook: ingress WAF
+
+Operating the per-tenant ingress WAF (#662). What it is and how it behaves:
+[`VIRTUAL-PATCHING-TIER3-INGRESS-WAF.md`](./VIRTUAL-PATCHING-TIER3-INGRESS-WAF.md).
+What it costs: [`INGRESS-WAF-OVERHEAD.md`](./INGRESS-WAF-OVERHEAD.md).
+
+## Before enabling
+
+1. The edge Caddy has the module. In the ingress container:
+   ```sh
+   caddy list-modules | grep http.handlers.waf
+   ```
+   Nothing printed means replacing `/usr/bin/caddy` with the release's
+   `caddy-linux-amd64` asset (verify its checksum) and restarting Caddy.
+2. Size the ingress for it. An inspected request costs CPU in proportion to its
+   body, and every route on that Caddy shares the CPU, including routes of
+   tenants that did not opt in. Read the overhead numbers first, in particular
+   for tenants that upload large JSON or form bodies.
+3. Check what the tenant sends against
+   [what blocking rejects](./VIRTUAL-PATCHING-TIER3-INGRESS-WAF.md#before-blocking).
+
+## Enable
+
+1. Set `CONTAINARIUM_WAF_INGRESS=1` on the daemon and restart it. This protects
+   nothing yet.
+2. Start every tenant in `detect`:
+   ```sh
+   containarium waf set <tenant> --mode detect --ingress
+   containarium waf status <tenant>
+   ```
+   Wait for the ingress state to read `applied`.
+3. Soak, and review what would have been blocked
+   ([where matches show up](./VIRTUAL-PATCHING-TIER3-INGRESS-WAF.md#seeing-what-is-covered)).
+4. To block, set the policy to `--mode block` **and** arm the host with
+   `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1`.
+
+   **That switch is not specific to the WAF.** It also arms the packet drops of
+   network policies on the host. Check what is configured there before setting
+   it. Without it a `block` policy only detects.
+
+`waf set` replaces the whole policy. Give every setting each time, and read the
+current one first with `containarium waf get <tenant>`.
+
+## Check it is working
+
+```sh
+containarium waf list
+containarium waf status <tenant>   # ingress state, each route, uncovered paths
+containarium route list            # WAF column
+```
+
+| Route reason | What to do |
+|---|---|
+| `EXEMPT` | Intended. Remove `--exempt-host` to inspect it. |
+| `GRPC` | The WAF cannot inspect gRPC. Exempt the host, or declare the route HTTP if it is not really gRPC. A `block` tenant gets 503 until then. |
+| `TLS_PASSTHROUGH` | Caddy does not terminate TLS, so it cannot be inspected. |
+| `HOST_NOT_ENABLED` | Set `CONTAINARIUM_WAF_INGRESS=1`. |
+| `MODULE_ABSENT` | Install the release asset (above). |
+| `MODULE_UNKNOWN` | Caddy's admin API did not answer when asked. Check Caddy is up. |
+| `CONFIG_REJECTED` | Caddy refused the config. Its log says why; check excluded rule ids and the Caddy version. |
+
+A route that loses inspection is also logged by the daemon and, with an audit
+store, recorded as `network_policy.waf_degraded`.
+
+## A legitimate request is blocked
+
+1. Find the rule id. For the tenant and time, see
+   [where matches show up](./VIRTUAL-PATCHING-TIER3-INGRESS-WAF.md#seeing-what-is-covered).
+   Caddy's own log in the ingress container has the full match
+   (`journalctl -u caddy`), including request data, so handle it as sensitive.
+   Ids 949110 and 949111 only say the score reached the threshold: exclude the
+   rules that scored, not those two.
+2. To stop the blocking at once, drop that tenant to detection:
+   ```sh
+   containarium waf set <tenant> --mode detect --ingress
+   ```
+3. Then exclude the rule and go back to blocking:
+   ```sh
+   containarium waf set <tenant> --mode block --ingress --exclude-rule <id>
+   ```
+   Each distinct combination of settings is another rule engine in Caddy, with
+   its own memory.
+
+## Ingress is slow or short of CPU
+
+1. Confirm it is the WAF: Caddy's CPU is high and the slow requests, or their
+   neighbors, are on tenants with `--ingress`.
+2. `detect` does **not** reduce the cost; the rules still run. Remove the tenant
+   from the ingress WAF instead:
+   ```sh
+   containarium waf set <tenant> --mode off
+   ```
+3. Request size limits in the application, or `--exempt-host` for an upload
+   hostname, avoid paying for large bodies. An exempt host is not inspected at
+   all.
+
+## Turn it off
+
+One tenant:
+
+```sh
+containarium waf delete <tenant>
+```
+
+Existing routes are rewritten without the WAF on the next route sync. Check with
+`containarium route list`.
+
+The whole host: **delete the policies first**, wait for a sync, then unset
+`CONTAINARIUM_WAF_INGRESS` and restart. Unsetting the switch alone does not
+remove protection from a `closed` tenant: its already-inspected routes keep the
+WAF, and routes that need rewriting answer 503.

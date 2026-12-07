@@ -9,6 +9,10 @@ The OWASP CRS runs in the edge Caddy, through the coraza-caddy plugin, on the
 routes of the tenants that opted in. Coraza lives in the Caddy build, not in the
 daemon's `go.mod`.
 
+Operating it: [`INGRESS-WAF-RUNBOOK.md`](./INGRESS-WAF-RUNBOOK.md). What it
+costs, including the effect of large uploads on every route of the ingress:
+[`INGRESS-WAF-OVERHEAD.md`](./INGRESS-WAF-OVERHEAD.md).
+
 ## Turning it on
 
 Three things decide what happens to a route:
