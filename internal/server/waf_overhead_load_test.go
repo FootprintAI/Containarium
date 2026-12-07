@@ -347,7 +347,7 @@ func wafoEnter(t *testing.T, setPath string, p wafoPhase) (*wafdEnv, func()) {
 		Host:      newWafHostPlumbing(),
 	})
 	// The production reconcile interval: no extra daemon work during a measurement.
-	env.enforcer = NewNetworkPolicyEnforcer(wafdObject, env.network, NewMemTenantRegistry(), wafdInventory{}, nil, events.GetBus(), true)
+	env.enforcer = NewNetworkPolicyEnforcer(wafdObject, env.network, NewMemTenantRegistry(), wafdInventory{down: &env.inventoryDown}, nil, events.GetBus(), true)
 	env.enforcer.SetWAFSteerer(env.steerer)
 	if err := env.enforcer.Start(context.Background()); err != nil {
 		t.Fatalf("enforcer: %v", err)
