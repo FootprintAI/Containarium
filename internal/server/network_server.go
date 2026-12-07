@@ -187,6 +187,10 @@ func (s *NetworkServer) GetRoutes(ctx context.Context, req *pb.GetRoutesRequest)
 			pbRoutes = append(pbRoutes, pbRoute)
 		}
 
+		if s.proxyManager != nil {
+			s.proxyManager.AnnotateIngressWAF(pbRoutes)
+		}
+
 		return &pb.GetRoutesResponse{
 			Routes:     pbRoutes,
 			TotalCount: safecast.I32(len(pbRoutes)),
@@ -259,6 +263,8 @@ func (s *NetworkServer) GetRoutes(ctx context.Context, req *pb.GetRoutesRequest)
 		}
 		pbRoutes = append(pbRoutes, pbRoute)
 	}
+
+	s.proxyManager.AnnotateIngressWAF(pbRoutes)
 
 	return &pb.GetRoutesResponse{
 		Routes:     pbRoutes,

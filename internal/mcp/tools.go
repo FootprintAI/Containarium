@@ -1448,6 +1448,9 @@ func (s *Server) registerTools() {
 				"been claimed but not yet bound to a container, and it still counts " +
 				"against the caller's route quota. After a quota error, list without " +
 				"`active_only` to see which reservations are using it.\n\n" +
+				"`ingressWaf` says whether the host's ingress WAF inspects the route; any " +
+				"`INGRESS_WAF_STATUS_UNPROTECTED_*` value means it does not (gRPC routes " +
+				"never are).\n\n" +
 				"Read-only — no side effects. For TCP/UDP passthrough routes (raw L4, not " +
 				"HTTPS), those live on a different daemon endpoint — use " +
 				"list_passthrough_routes instead.",

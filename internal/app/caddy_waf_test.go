@@ -115,25 +115,22 @@ func TestPrependWAF_LoadsEmbeddedCRS(t *testing.T) {
 	}
 }
 
-// The CRS defaults reject PUT, PATCH, DELETE and gRPC content types. The
-// directives widen them through the CRS setup variables, which only take effect
-// when set before the rules are included.
-func TestDefaultWAFDirectives_AllowsRESTAndGRPC(t *testing.T) {
+// The CRS defaults reject PUT, PATCH and DELETE. The directives widen the
+// methods through the CRS setup variable, which only takes effect when set before
+// the rules are included. Content types stay at the CRS default: gRPC routes get
+// no handler, and an HTTP route cannot carry native gRPC.
+func TestDefaultWAFDirectives_AllowsRESTMethodsOnly(t *testing.T) {
 	for _, enforce := range []bool{true, false} {
 		d := DefaultWAFDirectives(enforce)
 		rules := strings.Index(d, "Include @owasp_crs/")
-		for _, want := range []string{
-			"id:900200,", "setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE'",
-			"id:900220,", "|application/json|", "|application/x-www-form-urlencoded|",
-			"|application/grpc|", "|application/grpc+proto|", "|application/grpc-web|", "|application/grpc-web-text|",
-		} {
+		for _, want := range []string{"id:900200,", "setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE'"} {
 			if i := strings.Index(d, want); i < 0 || i > rules {
 				t.Errorf("enforce=%v: %q is not set before the CRS rules", enforce, want)
 			}
 		}
-		for _, removed := range []string{"SecRuleRemove", "SecRuleUpdate", "ctl:ruleRemove"} {
-			if strings.Contains(d, removed) {
-				t.Errorf("enforce=%v: directives remove or rewrite rules (%s)", enforce, removed)
+		for _, unwanted := range []string{"allowed_request_content_type", "grpc", "SecRuleRemove", "SecRuleUpdate", "ctl:ruleRemove"} {
+			if strings.Contains(d, unwanted) {
+				t.Errorf("enforce=%v: directives contain %q", enforce, unwanted)
 			}
 		}
 	}

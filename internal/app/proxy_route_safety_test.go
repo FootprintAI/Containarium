@@ -189,21 +189,17 @@ func dbRoute(domain, ip string, port int, protocol RouteProtocol) *RouteRecord {
 // A WAF config Caddy cannot load is rejected. That rejection must not take the
 // already-serving route down with it.
 func TestUpdateRoute_RejectedConfigKeepsExistingRoute(t *testing.T) {
-	for _, protocol := range []RouteProtocol{RouteProtocolHTTP, RouteProtocolGRPC} {
-		t.Run(string(protocol), func(t *testing.T) {
-			f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
-			f.broken = []string{"waf"}
-			if err := p.addRouteWithProtocol("app.example.com", "10.0.0.5", 8080, protocol); err != nil {
-				t.Fatalf("add: %v", err)
-			}
-
-			p.WithWAF(DefaultWAFDirectives(true))
-			if err := p.UpdateRouteWithProtocol("app.example.com", "10.0.0.5", 8080, protocol); err == nil {
-				t.Error("update with a handler Caddy cannot load reported success")
-			}
-			wantRoute(t, p, "app.example.com", "10.0.0.5", 8080, protocol)
-		})
+	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
+	f.broken = []string{"waf"}
+	if err := p.AddRoute("app.example.com", "10.0.0.5", 8080); err != nil {
+		t.Fatalf("add: %v", err)
 	}
+
+	p.WithWAF(DefaultWAFDirectives(true))
+	if err := p.UpdateRoute("app.example.com", "10.0.0.5", 8080); err == nil {
+		t.Error("update with a handler Caddy cannot load reported success")
+	}
+	wantRoute(t, p, "app.example.com", "10.0.0.5", 8080, RouteProtocolHTTP)
 }
 
 func TestUpdateRoute_ReplacesInPlace(t *testing.T) {

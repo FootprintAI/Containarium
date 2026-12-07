@@ -18699,6 +18699,19 @@
         }
       }
     },
+    "IngressWafStatus": {
+      "type": "string",
+      "enum": [
+        "INGRESS_WAF_STATUS_UNSPECIFIED",
+        "INGRESS_WAF_STATUS_ATTACHED",
+        "INGRESS_WAF_STATUS_NOT_REQUESTED",
+        "INGRESS_WAF_STATUS_UNPROTECTED_GRPC",
+        "INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH",
+        "INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED"
+      ],
+      "default": "INGRESS_WAF_STATUS_UNSPECIFIED",
+      "description": "IngressWafStatus says whether the host's ingress WAF inspects a proxy route's\nrequests. It does not say whether the WAF blocks: that is a host setting.\n\n - INGRESS_WAF_STATUS_UNSPECIFIED: Not determined: the edge could not be read, or the route is not being\nserved.\n - INGRESS_WAF_STATUS_ATTACHED: The live route carries the WAF handler.\n - INGRESS_WAF_STATUS_NOT_REQUESTED: This host does not ask for the ingress WAF.\n - INGRESS_WAF_STATUS_UNPROTECTED_GRPC: NOT protected: the route is declared gRPC, which gets no WAF handler.\n - INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH: NOT protected: TLS passes through the edge, which cannot read the request.\n - INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED: NOT protected: the WAF is requested but the live route has no handler (for\nexample, the edge binary lacks the module)."
+    },
     "InstallClamavRequest": {
       "type": "object",
       "properties": {
@@ -21218,6 +21231,10 @@
         "containerName": {
           "type": "string",
           "description": "Name of the container this route forwards to (the box behind the\nupstream IP), e.g. \"cld-abc123\". Resolved from the route record or by\nreverse-lookup of container_ip. Distinct from app_name (the display\nname): a multi-tenant control plane keys its route reconciler on the\ncontainer, so it needs the box identity, not just the display label."
+        },
+        "ingressWaf": {
+          "$ref": "#/definitions/IngressWafStatus",
+          "description": "Whether the ingress WAF inspects this route. Set by GetRoutes."
         }
       },
       "title": "ProxyRoute represents a DNS/domain to container mapping"

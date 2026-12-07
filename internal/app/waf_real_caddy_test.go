@@ -33,6 +33,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 const (
@@ -281,13 +283,30 @@ func TestWAFRealCaddy(t *testing.T) {
 	t.Logf("without load_owasp_crs: %v", err)
 	expect(t, c, hits, "after a rejected update", log4shell(wafWebHost), http.StatusForbidden, false)
 
-	// Ordinary REST and gRPC traffic passes; the rules still apply.
+	// Ordinary REST traffic passes; the rules still apply.
 	armedTraffic(t, c, hits)
-	// KNOWN GAP: real gRPC is rejected when armed (see armedTraffic), and a
-	// bidirectional stream is never answered because Coraza reads the whole
-	// request body before forwarding.
-	if got := realGRPC(t, c, "armed"); got != (grpcResult{codes.PermissionDenied, codes.PermissionDenied, codes.DeadlineExceeded}) {
-		t.Errorf("armed, real gRPC = %+v; the documented gap changed, update the runbook", got)
+
+	// The gRPC route has no handler: every kind of call works with blocking on.
+	allOK := grpcResult{codes.OK, codes.OK, codes.OK}
+	if got := realGRPC(t, c, "armed"); got != allOK {
+		t.Errorf("armed, real gRPC = %+v, want all OK", got)
+	}
+	expect(t, c, hits, "armed, Log4Shell on the REST route beside it", log4shell(wafWebHost), http.StatusForbidden, false)
+	// The cost, pinned: nothing sent to the gRPC route's host is inspected, an
+	// ordinary HTTP/1.1 request included. The gRPC server itself answers it.
+	got := c.send(t, wafRPCHost, log4shell(wafRPCHost))
+	t.Logf("armed, Log4Shell as plain HTTP to the gRPC route: status %d (not inspected)", got)
+	if got == http.StatusForbidden || got == http.StatusBadGateway {
+		t.Errorf("armed, plain HTTP to the gRPC route: status %d, want the upstream's own answer", got)
+	}
+	listedRoutes := []*pb.ProxyRoute{
+		{FullDomain: wafWebHost, Protocol: pb.RouteProtocol_ROUTE_PROTOCOL_HTTP, Active: true},
+		{FullDomain: wafRPCHost, Protocol: pb.RouteProtocol_ROUTE_PROTOCOL_GRPC, Active: true},
+	}
+	p.AnnotateIngressWAF(listedRoutes)
+	if listedRoutes[0].IngressWaf != pb.IngressWafStatus_INGRESS_WAF_STATUS_ATTACHED ||
+		listedRoutes[1].IngressWaf != pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_GRPC {
+		t.Errorf("armed, listed WAF status = %s, %s", listedRoutes[0].IngressWaf, listedRoutes[1].IngressWaf)
 	}
 
 	// Detection only: passes, and the match is logged.
@@ -302,20 +321,14 @@ func TestWAFRealCaddy(t *testing.T) {
 		}
 	}
 
-	// Detection only lets unary and server streams through, but still holds a
-	// bidirectional stream.
-	if got := realGRPC(t, c, "detect"); got != (grpcResult{codes.OK, codes.OK, codes.DeadlineExceeded}) {
-		t.Errorf("detect, real gRPC = %+v, want unary and server stream OK, bidirectional DeadlineExceeded", got)
+	if got := realGRPC(t, c, "detect"); got != allOK {
+		t.Errorf("detect, real gRPC = %+v, want all OK", got)
 	}
 
 	// Off again reaches the existing route too.
 	p.wafEnabled, p.wafDirectives = false, ""
 	syncAndCheck("disabled")
 	expect(t, c, hits, "disabled again", log4shell(wafWebHost), http.StatusOK, true)
-	// Control: without the WAF all three work, so the above is the WAF's doing.
-	if got := realGRPC(t, c, "disabled"); got != (grpcResult{codes.OK, codes.OK, codes.OK}) {
-		t.Errorf("WAF off, real gRPC = %+v, want all OK", got)
-	}
 }
 
 // A Caddy without the module: the route is served, unprotected, not rejected.

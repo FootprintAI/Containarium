@@ -59,6 +59,9 @@ type ProxyManager struct {
 	wafMu            sync.Mutex
 	wafModuleSeen    wafModuleState
 	wafProbeFailedAt time.Time
+	// wafGRPCReported holds the gRPC route domains already logged as
+	// unprotected.
+	wafGRPCReported sync.Map
 	// byocIngressAddr, when non-empty, adds one extra plaintext listener to the
 	// edge server (e.g. "127.0.0.1:8081") that serves the SAME Host-matched
 	// routes as :443 but WITHOUT TLS — the sentinel-terminate BYOC public HTTP
@@ -164,7 +167,7 @@ func (p *ProxyManager) HasDNSChallenge() bool {
 // (#662 PR-3): the WAF handler is prepended to the handler chain so Coraza
 // evaluates the request (CRS + virtual-patch rules in directives) before it
 // reaches the upstream. On a Caddy without the coraza module the routes are
-// programmed without it, and that is logged.
+// programmed without it, and that is logged. gRPC routes never get it.
 // directives is the SecLang to load (see DefaultWAFDirectives — enforce vs
 // detection-only). Off by default; returns the manager for chaining.
 func (p *ProxyManager) WithWAF(directives string) *ProxyManager {
@@ -273,6 +276,18 @@ func (p *ProxyManager) AddGRPCRoute(subdomain, containerIP string, port int) err
 	return p.addRouteWithProtocol(subdomain, containerIP, port, RouteProtocolGRPC)
 }
 
+// reportUnprotectedGRPC logs, once per domain, that a gRPC route is served
+// without the ingress WAF this host asked for.
+func (p *ProxyManager) reportUnprotectedGRPC(domain string) {
+	if !p.wafEnabled {
+		return
+	}
+	if _, seen := p.wafGRPCReported.LoadOrStore(domain, struct{}{}); !seen {
+		log.Printf("[ProxyManager] WARNING: route %q is declared gRPC: it is served WITHOUT the ingress WAF "+
+			"and NOT protected, including any other HTTP request sent to that host", domain)
+	}
+}
+
 // buildRoute returns the Caddy route for subdomain and the host it matches.
 func (p *ProxyManager) buildRoute(subdomain, containerIP string, port int, protocol RouteProtocol) (caddyRouteJSON, string) {
 	fullDomain := subdomain
@@ -310,8 +325,16 @@ func (p *ProxyManager) buildRoute(subdomain, containerIP string, port int, proto
 	}
 
 	// Never emit a handler the edge cannot load: that would cost the route.
+	// A gRPC route gets no handler in either mode: the handler reads a request
+	// body to its end before forwarding, which hangs a bidirectional stream,
+	// and applies HTTP body rules to protobuf.
 	waf := false
-	if p.wafEnabled {
+	switch {
+	case !p.wafEnabled:
+	case protocol == RouteProtocolGRPC:
+		p.reportUnprotectedGRPC(fullDomain)
+	default:
+		p.wafGRPCReported.Delete(fullDomain)
 		switch p.wafModule() {
 		case wafModulePresent:
 			waf = true

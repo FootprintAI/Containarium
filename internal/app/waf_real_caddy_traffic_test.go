@@ -1,6 +1,7 @@
 //go:build waf_real_caddy
 
-// What an armed WAF does to ordinary traffic (#4053). See waf_real_caddy_test.go
+// What an armed WAF does to ordinary traffic on an HTTP route, and the gRPC
+// calls made against a gRPC route (#4053). See waf_real_caddy_test.go
 // for how these are run.
 
 package app
@@ -63,39 +64,24 @@ func armedTraffic(t *testing.T, c *realCaddy, hits *atomic.Int64) {
 	const grpcFrame = "\x00\x00\x00\x00\x04\x0a\x02hi"
 
 	allowed := map[string]wireRequest{
-		"JSON PUT":             {method: "PUT", contentType: "application/json", body: jsonBody},
-		"JSON PATCH":           {method: "PATCH", contentType: "application/json", body: jsonBody},
-		"DELETE":               {method: "DELETE"},
-		"JSON DELETE":          {method: "DELETE", contentType: "application/json", body: jsonBody},
-		"gRPC, empty body":     {method: "POST", contentType: "application/grpc"},
-		"gRPC-Web, empty body": {method: "POST", contentType: "application/grpc-web"},
-		"gRPC-Web text":        {method: "POST", contentType: "application/grpc-web-text", body: "AAAAAAQKAmhp"},
-		"gRPC-Web text+proto":  {method: "POST", contentType: "application/grpc-web-text+proto", body: "AAAAAAQKAmhp"},
+		"JSON PUT":    {method: "PUT", contentType: "application/json", body: jsonBody},
+		"JSON PATCH":  {method: "PATCH", contentType: "application/json", body: jsonBody},
+		"DELETE":      {method: "DELETE"},
+		"JSON DELETE": {method: "DELETE", contentType: "application/json", body: jsonBody},
 	}
 	for name, r := range allowed {
 		expect(t, c, hits, "armed, "+name, r.chunks(wafWebHost), http.StatusOK, true)
 	}
 
-	// KNOWN GAP, pinned so it cannot be mistaken for working: a binary gRPC
-	// message is still rejected. The type is allowed (920420), but CRS rule
-	// 901340 forces body inspection for types without a body parser, Coraza
-	// parses such a body as form data, and its NUL and newline bytes match
-	// 920270 and 921150. No CRS setup variable changes that.
-	for name, contentType := range map[string]string{
-		"gRPC": "application/grpc", "gRPC+proto": "application/grpc+proto",
-		"gRPC-Web": "application/grpc-web", "gRPC-Web+proto": "application/grpc-web+proto",
-	} {
-		r := wireRequest{method: "POST", contentType: contentType, body: grpcFrame}
-		expect(t, c, hits, "armed, known gap, binary "+name, r.chunks(wafWebHost), http.StatusForbidden, false)
-	}
-
-	// The widened policy is only the lists: the rules still apply.
+	// Only the method list is widened: the rules still apply. gRPC content types
+	// are not listed, so an HTTP route rejects them; gRPC needs a gRPC route.
 	blocked := map[string]wireRequest{
 		"Log4Shell in a JSON PUT body":  {method: "PUT", contentType: "application/json", body: `{"a":"` + jndi + `"}`},
 		"Log4Shell in a JSON PATCH":     {method: "PATCH", contentType: "application/json", body: `{"a":"` + jndi + `"}`},
 		"Log4Shell header on DELETE":    {method: "DELETE", headers: []string{"X-Api-Version: " + jndi}},
-		"Log4Shell header on gRPC":      {method: "POST", contentType: "application/grpc", headers: []string{"X-Api-Version: " + jndi}},
-		"Log4Shell in a gRPC body":      {method: "POST", contentType: "application/grpc", body: jndi},
+		"gRPC on an HTTP route":         {method: "POST", contentType: "application/grpc", body: grpcFrame},
+		"gRPC-Web on an HTTP route":     {method: "POST", contentType: "application/grpc-web+proto", body: grpcFrame},
+		"gRPC-Web text on HTTP route":   {method: "POST", contentType: "application/grpc-web-text", body: "AAAAAAQKAmhp"},
 		"unlisted method (rule 911100)": {method: "PROPFIND"},
 		"unlisted type (rule 920420)":   {method: "POST", contentType: "application/x-unlisted", body: "x"},
 	}

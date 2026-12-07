@@ -325,6 +325,12 @@ func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord) error {
 	for domain, dbRoute := range dbRouteMap {
 		caddyRoute, exists := caddyRouteMap[domain]
 
+		// A route already programmed is never rebuilt, so report it from here
+		// too (after a restart, or when the WAF is turned on).
+		if dbRoute.Protocol == string(RouteProtocolGRPC) {
+			j.proxyManager.reportUnprotectedGRPC(domain)
+		}
+
 		if !exists {
 			if err := j.addRouteToCaddy(dbRoute); err != nil {
 				log.Printf("[RouteSyncJob] Failed to add route %q: %v", domain, err)
@@ -521,7 +527,10 @@ func (j *RouteSyncJob) needsUpdate(dbRoute *RouteRecord, caddyRoute Route) bool 
 		return true
 	}
 	// The WAF was turned on or off, or its config changed, since the route was
-	// programmed (#4052).
+	// programmed (#4052). A gRPC route carries no handler (#4053).
+	if dbRoute.Protocol == string(RouteProtocolGRPC) {
+		return caddyRoute.WAFFingerprint != ""
+	}
 	fingerprint, known := j.proxyManager.wafFingerprint()
 	return known && caddyRoute.WAFFingerprint != fingerprint
 }

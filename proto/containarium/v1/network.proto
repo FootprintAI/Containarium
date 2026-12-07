@@ -124,6 +124,25 @@ message NetworkACL {
   string container_name = 8;
 }
 
+// IngressWafStatus says whether the host's ingress WAF inspects a proxy route's
+// requests. It does not say whether the WAF blocks: that is a host setting.
+enum IngressWafStatus {
+  // Not determined: the edge could not be read, or the route is not being
+  // served.
+  INGRESS_WAF_STATUS_UNSPECIFIED = 0;
+  // The live route carries the WAF handler.
+  INGRESS_WAF_STATUS_ATTACHED = 1;
+  // This host does not ask for the ingress WAF.
+  INGRESS_WAF_STATUS_NOT_REQUESTED = 2;
+  // NOT protected: the route is declared gRPC, which gets no WAF handler.
+  INGRESS_WAF_STATUS_UNPROTECTED_GRPC = 3;
+  // NOT protected: TLS passes through the edge, which cannot read the request.
+  INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH = 4;
+  // NOT protected: the WAF is requested but the live route has no handler (for
+  // example, the edge binary lacks the module).
+  INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED = 5;
+}
+
 // ProxyRoute represents a DNS/domain to container mapping
 message ProxyRoute {
   // Subdomain (e.g., "alice-web")
@@ -159,6 +178,9 @@ message ProxyRoute {
   // name): a multi-tenant control plane keys its route reconciler on the
   // container, so it needs the box identity, not just the display label.
   string container_name = 10;
+
+  // Whether the ingress WAF inspects this route. Set by GetRoutes.
+  IngressWafStatus ingress_waf = 11;
 }
 
 // PassthroughRoute represents a direct TCP/UDP port forwarding rule
