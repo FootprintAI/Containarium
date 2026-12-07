@@ -189,8 +189,14 @@ func (c *realCaddy) send(t *testing.T, host string, chunks []string) int {
 func echoBackend(t *testing.T) (ip string, port int, hits *atomic.Int64) {
 	t.Helper()
 	hits = &atomic.Int64{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		if r.Header.Get("Upgrade") == "websocket" {
+			w.Header().Set("Upgrade", "websocket")
+			w.Header().Set("Connection", "Upgrade")
+			w.WriteHeader(http.StatusSwitchingProtocols)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, "ok")
 	}))
@@ -220,6 +226,7 @@ func TestWAFRealCaddy(t *testing.T) {
 	}
 	c := startRealCaddy(t, "WAF_CADDY_BIN")
 	ip, port, hits := echoBackend(t)
+	grpcIP, grpcPort := startGRPCServer(t)
 
 	p := NewProxyManager(c.adminURL, "waf.test")
 	if state, err := p.probeWAFModule(); err != nil || state != wafModulePresent {
@@ -228,7 +235,7 @@ func TestWAFRealCaddy(t *testing.T) {
 	job := NewRouteSyncJob(nil, p, 0)
 	want := []*RouteRecord{
 		dbRoute(wafWebHost, ip, port, RouteProtocolHTTP),
-		dbRoute(wafRPCHost, ip, port, RouteProtocolGRPC),
+		dbRoute(wafRPCHost, grpcIP, grpcPort, RouteProtocolGRPC),
 	}
 	syncAndCheck := func(step string) {
 		t.Helper()
@@ -272,15 +279,9 @@ func TestWAFRealCaddy(t *testing.T) {
 	t.Logf("without load_owasp_crs: %v", err)
 	expect(t, c, hits, "after a rejected update", log4shell(wafWebHost), http.StatusForbidden, false)
 
-	// What the default CRS setup does to ordinary API traffic when armed.
-	// Recorded, not asserted: tuning belongs to the per-tenant policy.
-	for _, r := range []struct{ name, method, contentType, body string }{
-		{"PUT JSON", "PUT", "application/json", `{"a":1}`},
-		{"DELETE", "DELETE", "", ""},
-		{"gRPC content type", "POST", "application/grpc", ""},
-	} {
-		t.Logf("armed, %s: status %d", r.name, c.send(t, wafWebHost, plainRequest(wafWebHost, r.method, r.contentType, r.body)))
-	}
+	// Ordinary REST and gRPC traffic passes; the rules still apply.
+	armedTraffic(t, c, hits)
+	armedGRPC(t, c)
 
 	// Detection only: passes, and the match is logged.
 	p.WithWAF(DefaultWAFDirectives(false))
