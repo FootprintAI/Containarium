@@ -394,6 +394,10 @@ CADDY_VERSION=v2.11.4
 # Keep it at the newest caddy-l4 whose go.mod requires CADDY_VERSION or older,
 # and bump the two together, deliberately.
 CADDY_L4_VERSION=v0.1.2
+# CORAZA_CADDY_VERSION is the ingress WAF module (#4053), with the OWASP CRS it
+# embeds; inert unless a route carries the waf handler. v2.6.2 requires Caddy
+# v2.11.4. Keep app.CorazaCaddyVersion in step.
+CORAZA_CADDY_VERSION=v2.6.2
 # The caddy-dns/* providers in build-caddy are pinned for the same reason, each
 # to the version the v0.141.0 release asset was built with (read back from that
 # binary with `go version -m`): v0.141.1's release build failed when
@@ -413,16 +417,17 @@ CADDY_XNET_VERSION=v0.62.0
 CADDY_JOSE_VERSION=v4.1.6
 CADDY_COMPRESS_VERSION=v1.18.7
 CADDY_GRPC_VERSION=v1.83.2
-build-caddy: ## Build the pre-configured Caddy release binary (caddy-l4 + every DNS-01 provider)
+build-caddy: ## Build the pre-configured Caddy release binary (caddy-l4, coraza-caddy + every DNS-01 provider)
 	@echo "==> Installing xcaddy..."
 	@scripts/install-xcaddy.sh $$(go env GOPATH)/bin/xcaddy
-	@echo "==> Building Caddy $(CADDY_VERSION) with caddy-l4 + every DNS-01 provider (this takes a few minutes)..."
+	@echo "==> Building Caddy $(CADDY_VERSION) with caddy-l4, coraza-caddy + every DNS-01 provider (this takes a few minutes)..."
 	@$$(go env GOPATH)/bin/xcaddy build $(CADDY_VERSION) \
 	    --replace golang.org/x/net=golang.org/x/net@$(CADDY_XNET_VERSION) \
 	    --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@$(CADDY_JOSE_VERSION) \
 	    --replace github.com/klauspost/compress=github.com/klauspost/compress@$(CADDY_COMPRESS_VERSION) \
 	    --replace google.golang.org/grpc=google.golang.org/grpc@$(CADDY_GRPC_VERSION) \
 	    --with github.com/mholt/caddy-l4@$(CADDY_L4_VERSION) \
+	    --with github.com/corazawaf/coraza-caddy/v2@$(CORAZA_CADDY_VERSION) \
 	    --with github.com/caddy-dns/azure@v0.6.0 \
 	    --with github.com/caddy-dns/cloudflare@v0.2.4 \
 	    --with github.com/caddy-dns/digitalocean@v0.0.0-20250606074528-04bde2867106 \

@@ -157,6 +157,10 @@
       "description": "VolumeService manages shared, multi-writer data volumes (#384).\n\nThe only storage mechanism that lets N containers mount the SAME volume\nread-write without corruption is a CephFS custom (filesystem) volume:\nCephFS's MDS + capability/lease protocol coordinates concurrent POSIX\nwriters, which a block device on a non-cluster filesystem (ext4/xfs/zfs)\ncannot. So this service is capability-gated: it only works on hosts\nbacked by a `cephfs` Incus storage pool, and rejects create/attach on\nsingle-node ZFS hosts (today's default) with a clear error. Callers\ncheck support via ListVolumes.shared_volumes_supported.\n\nNOTE: this is a single-writer-safe DATA volume, not an instance rootfs\n(Incus restricts the cephfs driver to custom volumes)."
     },
     {
+      "name": "WafService",
+      "description": "WafService stores the per-tenant WAF policy (Tier 3 virtual patching, #662)\nand reports whether it is applied. Admin-only.\n\nSeparate from NetworkPolicyService on purpose: a stored NetworkPolicy\nreplaces the host's default egress posture, so opting a tenant into the WAF\nmust not create one.\n\nThis service is the policy store only. Nothing reads a stored policy to\ninspect traffic yet; GetTenantWafStatus says so."
+    },
+    {
       "name": "ZapService",
       "description": "ZapService provides OWASP ZAP web application security scanning"
     }
@@ -11085,6 +11089,200 @@
         ]
       }
     },
+    "/v1/waf-policies": {
+      "get": {
+        "summary": "List WAF policies",
+        "description": "List every tenant's stored WAF policy. Requires the admin role and network-policy:read.",
+        "operationId": "WafService_ListTenantWafPolicies",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ListTenantWafPoliciesResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "tags": [
+          "WAF"
+        ]
+      }
+    },
+    "/v1/waf-policies/{policy.tenant}": {
+      "put": {
+        "summary": "Set a tenant's WAF policy",
+        "description": "Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. The policy is stored only: no traffic is inspected yet.",
+        "operationId": "WafService_SetTenantWafPolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/SetTenantWafPolicyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "policy.tenant",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "policy",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "$ref": "#/definitions/WafMode",
+                  "description": "mode is required on Set; UNSPECIFIED is rejected."
+                },
+                "failureMode": {
+                  "$ref": "#/definitions/WafFailureMode",
+                  "description": "failure_mode UNSPECIFIED is stored as OPEN."
+                },
+                "ingress": {
+                  "type": "boolean",
+                  "description": "ingress selects the tenant's HTTP routes at the ingress proxy."
+                },
+                "intraTenantPorts": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "description": "intra_tenant_ports are the cleartext HTTP ports on the tenant's boxes to\ninspect for box-to-box traffic within the tenant (1-65535)."
+                },
+                "paranoiaLevel": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "paranoia_level is the rule set's paranoia level, 1-4; 0 is stored as 1."
+                },
+                "excludedRuleIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "description": "excluded_rule_ids are rule ids that are not evaluated for this tenant."
+                }
+              },
+              "description": "TenantWafPolicy is one tenant's WAF opt-in."
+            }
+          }
+        ],
+        "tags": [
+          "WAF"
+        ]
+      }
+    },
+    "/v1/waf-policies/{tenant}": {
+      "get": {
+        "summary": "Get a tenant's WAF policy",
+        "description": "Return a tenant's stored WAF policy. Requires the admin role and network-policy:read.",
+        "operationId": "WafService_GetTenantWafPolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetTenantWafPolicyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "WAF"
+        ]
+      },
+      "delete": {
+        "summary": "Delete a tenant's WAF policy",
+        "description": "Remove a tenant's WAF policy (idempotent). Requires the admin role and network-policy:write.",
+        "operationId": "WafService_DeleteTenantWafPolicy",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/DeleteTenantWafPolicyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "WAF"
+        ]
+      }
+    },
+    "/v1/waf-policies/{tenant}/status": {
+      "get": {
+        "summary": "Get a tenant's WAF status",
+        "description": "Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. A plane the policy asks for reads NOT_APPLIED: no data plane applies WAF policies yet. Requires the admin role and network-policy:read.",
+        "operationId": "WafService_GetTenantWafStatus",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetTenantWafStatusResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "WAF"
+        ]
+      }
+    },
     "/v1/zap/alerts": {
       "get": {
         "summary": "List ZAP alerts",
@@ -15330,6 +15528,9 @@
       },
       "description": "DeleteTenantStorageResponse records what was destroyed, so an operator has\na statement of what this removed rather than only that it succeeded."
     },
+    "DeleteTenantWafPolicyResponse": {
+      "type": "object"
+    },
     "DeleteTrackerConnectionResponse": {
       "type": "object",
       "properties": {
@@ -17836,6 +18037,22 @@
         }
       }
     },
+    "GetTenantWafPolicyResponse": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "$ref": "#/definitions/TenantWafPolicy"
+        }
+      }
+    },
+    "GetTenantWafStatusResponse": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/definitions/TenantWafStatus"
+        }
+      }
+    },
     "GetTrackerChangeResponse": {
       "type": "object",
       "properties": {
@@ -18699,6 +18916,19 @@
         }
       }
     },
+    "IngressWafStatus": {
+      "type": "string",
+      "enum": [
+        "INGRESS_WAF_STATUS_UNSPECIFIED",
+        "INGRESS_WAF_STATUS_ATTACHED",
+        "INGRESS_WAF_STATUS_NOT_REQUESTED",
+        "INGRESS_WAF_STATUS_UNPROTECTED_GRPC",
+        "INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH",
+        "INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED"
+      ],
+      "default": "INGRESS_WAF_STATUS_UNSPECIFIED",
+      "description": "IngressWafStatus says whether the host's ingress WAF inspects a proxy route's\nrequests. It does not say whether the WAF blocks: that is a host setting.\n\n - INGRESS_WAF_STATUS_UNSPECIFIED: Not determined: the edge could not be read, or the route is not being\nserved.\n - INGRESS_WAF_STATUS_ATTACHED: The live route carries the WAF handler.\n - INGRESS_WAF_STATUS_NOT_REQUESTED: This host does not ask for the ingress WAF.\n - INGRESS_WAF_STATUS_UNPROTECTED_GRPC: NOT protected: the route is declared gRPC, which gets no WAF handler.\n - INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH: NOT protected: TLS passes through the edge, which cannot read the request.\n - INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED: NOT protected: the WAF is requested but the live route has no handler (for\nexample, the edge binary lacks the module)."
+    },
     "InstallClamavRequest": {
       "type": "object",
       "properties": {
@@ -19436,6 +19666,18 @@
         }
       },
       "description": "ListStacksResponse returns all configured software stacks."
+    },
+    "ListTenantWafPoliciesResponse": {
+      "type": "object",
+      "properties": {
+        "policies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/TenantWafPolicy"
+          }
+        }
+      }
     },
     "ListTrackerConnectionsResponse": {
       "type": "object",
@@ -21218,6 +21460,10 @@
         "containerName": {
           "type": "string",
           "description": "Name of the container this route forwards to (the box behind the\nupstream IP), e.g. \"cld-abc123\". Resolved from the route record or by\nreverse-lookup of container_ip. Distinct from app_name (the display\nname): a multi-tenant control plane keys its route reconciler on the\ncontainer, so it needs the box identity, not just the display label."
+        },
+        "ingressWaf": {
+          "$ref": "#/definitions/IngressWafStatus",
+          "description": "Whether the ingress WAF inspects this route. Set by GetRoutes."
         }
       },
       "title": "ProxyRoute represents a DNS/domain to container mapping"
@@ -23890,6 +24136,14 @@
         }
       }
     },
+    "SetTenantWafPolicyResponse": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "$ref": "#/definitions/TenantWafPolicy"
+        }
+      }
+    },
     "SetTrackerConnectionRequest": {
       "type": "object",
       "properties": {
@@ -25059,6 +25313,87 @@
           "type": "string"
         }
       }
+    },
+    "TenantWafPolicy": {
+      "type": "object",
+      "properties": {
+        "tenant": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/definitions/WafMode",
+          "description": "mode is required on Set; UNSPECIFIED is rejected."
+        },
+        "failureMode": {
+          "$ref": "#/definitions/WafFailureMode",
+          "description": "failure_mode UNSPECIFIED is stored as OPEN."
+        },
+        "ingress": {
+          "type": "boolean",
+          "description": "ingress selects the tenant's HTTP routes at the ingress proxy."
+        },
+        "intraTenantPorts": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "description": "intra_tenant_ports are the cleartext HTTP ports on the tenant's boxes to\ninspect for box-to-box traffic within the tenant (1-65535)."
+        },
+        "paranoiaLevel": {
+          "type": "integer",
+          "format": "int64",
+          "description": "paranoia_level is the rule set's paranoia level, 1-4; 0 is stored as 1."
+        },
+        "excludedRuleIds": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "description": "excluded_rule_ids are rule ids that are not evaluated for this tenant."
+        }
+      },
+      "description": "TenantWafPolicy is one tenant's WAF opt-in."
+    },
+    "TenantWafStatus": {
+      "type": "object",
+      "properties": {
+        "tenant": {
+          "type": "string"
+        },
+        "effectiveMode": {
+          "$ref": "#/definitions/WafMode",
+          "description": "effective_mode is the policy's mode capped by the host: BLOCK reads as\nDETECT unless host_armed. It says what the policy resolves to, not that\nanything inspects traffic; the plane states say that."
+        },
+        "hostArmed": {
+          "type": "boolean",
+          "description": "host_armed is the host's enforce switch."
+        },
+        "ingressState": {
+          "$ref": "#/definitions/WafPlaneState"
+        },
+        "intraTenantState": {
+          "$ref": "#/definitions/WafPlaneState"
+        },
+        "protectedRouteCount": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "uncoveredPaths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WafUncoveredPath"
+          },
+          "description": "uncovered_paths is empty while no data plane applies the policy; empty is\nthen not a claim of full coverage."
+        },
+        "lastReconcileTime": {
+          "type": "string",
+          "format": "date-time",
+          "description": "last_reconcile_time is unset when no data plane has reconciled the policy."
+        }
+      },
+      "description": "TenantWafStatus is what the daemon does with a tenant's policy right now."
     },
     "TerminateUserSessionsBody": {
       "type": "object",
@@ -26254,6 +26589,53 @@
         }
       },
       "description": "VolumeAttachment is one container a volume is mounted into."
+    },
+    "WafFailureMode": {
+      "type": "string",
+      "enum": [
+        "WAF_FAILURE_MODE_UNSPECIFIED",
+        "WAF_FAILURE_MODE_OPEN",
+        "WAF_FAILURE_MODE_CLOSED"
+      ],
+      "default": "WAF_FAILURE_MODE_UNSPECIFIED",
+      "description": "WafFailureMode is what happens to traffic when the WAF cannot inspect it.\n\n - WAF_FAILURE_MODE_OPEN: OPEN: traffic passes uninspected (the default).\n - WAF_FAILURE_MODE_CLOSED: CLOSED: traffic is refused."
+    },
+    "WafMode": {
+      "type": "string",
+      "enum": [
+        "WAF_MODE_UNSPECIFIED",
+        "WAF_MODE_OFF",
+        "WAF_MODE_DETECT",
+        "WAF_MODE_BLOCK"
+      ],
+      "default": "WAF_MODE_UNSPECIFIED",
+      "description": "WafMode is what the WAF does with a request that matches a rule.\n\n - WAF_MODE_OFF: OFF: the tenant is not inspected.\n - WAF_MODE_DETECT: DETECT: inspect and record, never block.\n - WAF_MODE_BLOCK: BLOCK: reject matching requests. Blocks only on a host whose enforce\nswitch is armed; otherwise it behaves as DETECT."
+    },
+    "WafPlaneState": {
+      "type": "string",
+      "enum": [
+        "WAF_PLANE_STATE_UNSPECIFIED",
+        "WAF_PLANE_STATE_OFF",
+        "WAF_PLANE_STATE_APPLIED",
+        "WAF_PLANE_STATE_DEGRADED",
+        "WAF_PLANE_STATE_UNAVAILABLE",
+        "WAF_PLANE_STATE_NOT_APPLIED"
+      ],
+      "default": "WAF_PLANE_STATE_UNSPECIFIED",
+      "description": "WafPlaneState is the state of one data plane for one tenant.\n\n - WAF_PLANE_STATE_OFF: OFF: the policy does not ask for this plane: the plane is not selected,\nor the mode is OFF (or there is no policy), which overrides the selection.\n - WAF_PLANE_STATE_APPLIED: APPLIED: traffic on this plane is inspected as the policy says.\n - WAF_PLANE_STATE_DEGRADED: DEGRADED: asked for, and only partly in effect.\n - WAF_PLANE_STATE_UNAVAILABLE: UNAVAILABLE: asked for, and this host cannot provide it.\n - WAF_PLANE_STATE_NOT_APPLIED: NOT_APPLIED: asked for and stored, but not applied to any traffic."
+    },
+    "WafUncoveredPath": {
+      "type": "string",
+      "enum": [
+        "WAF_UNCOVERED_PATH_UNSPECIFIED",
+        "WAF_UNCOVERED_PATH_TLS_PASSTHROUGH",
+        "WAF_UNCOVERED_PATH_PORT_FORWARD",
+        "WAF_UNCOVERED_PATH_IPV6",
+        "WAF_UNCOVERED_PATH_UNRESOLVED_ROUTE",
+        "WAF_UNCOVERED_PATH_CROSS_TENANT"
+      ],
+      "default": "WAF_UNCOVERED_PATH_UNSPECIFIED",
+      "description": "WafUncoveredPath is a way traffic can reach a tenant without inspection."
     },
     "WebhookDelivery": {
       "type": "object",

@@ -259,6 +259,74 @@ func (ACLPreset) EnumDescriptor() ([]byte, []int) {
 	return file_containarium_v1_network_proto_rawDescGZIP(), []int{3}
 }
 
+// IngressWafStatus says whether the host's ingress WAF inspects a proxy route's
+// requests. It does not say whether the WAF blocks: that is a host setting.
+type IngressWafStatus int32
+
+const (
+	// Not determined: the edge could not be read, or the route is not being
+	// served.
+	IngressWafStatus_INGRESS_WAF_STATUS_UNSPECIFIED IngressWafStatus = 0
+	// The live route carries the WAF handler.
+	IngressWafStatus_INGRESS_WAF_STATUS_ATTACHED IngressWafStatus = 1
+	// This host does not ask for the ingress WAF.
+	IngressWafStatus_INGRESS_WAF_STATUS_NOT_REQUESTED IngressWafStatus = 2
+	// NOT protected: the route is declared gRPC, which gets no WAF handler.
+	IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_GRPC IngressWafStatus = 3
+	// NOT protected: TLS passes through the edge, which cannot read the request.
+	IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH IngressWafStatus = 4
+	// NOT protected: the WAF is requested but the live route has no handler (for
+	// example, the edge binary lacks the module).
+	IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED IngressWafStatus = 5
+)
+
+// Enum value maps for IngressWafStatus.
+var (
+	IngressWafStatus_name = map[int32]string{
+		0: "INGRESS_WAF_STATUS_UNSPECIFIED",
+		1: "INGRESS_WAF_STATUS_ATTACHED",
+		2: "INGRESS_WAF_STATUS_NOT_REQUESTED",
+		3: "INGRESS_WAF_STATUS_UNPROTECTED_GRPC",
+		4: "INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH",
+		5: "INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED",
+	}
+	IngressWafStatus_value = map[string]int32{
+		"INGRESS_WAF_STATUS_UNSPECIFIED":                 0,
+		"INGRESS_WAF_STATUS_ATTACHED":                    1,
+		"INGRESS_WAF_STATUS_NOT_REQUESTED":               2,
+		"INGRESS_WAF_STATUS_UNPROTECTED_GRPC":            3,
+		"INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH": 4,
+		"INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED":    5,
+	}
+)
+
+func (x IngressWafStatus) Enum() *IngressWafStatus {
+	p := new(IngressWafStatus)
+	*p = x
+	return p
+}
+
+func (x IngressWafStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (IngressWafStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_network_proto_enumTypes[4].Descriptor()
+}
+
+func (IngressWafStatus) Type() protoreflect.EnumType {
+	return &file_containarium_v1_network_proto_enumTypes[4]
+}
+
+func (x IngressWafStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use IngressWafStatus.Descriptor instead.
+func (IngressWafStatus) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_network_proto_rawDescGZIP(), []int{4}
+}
+
 // GuardMode is a NIC-ACL guard's arming state (internal/nicguard). There
 // is no audit mode: an Incus NIC ACL either drops or it doesn't.
 type GuardMode int32
@@ -296,11 +364,11 @@ func (x GuardMode) String() string {
 }
 
 func (GuardMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_network_proto_enumTypes[4].Descriptor()
+	return file_containarium_v1_network_proto_enumTypes[5].Descriptor()
 }
 
 func (GuardMode) Type() protoreflect.EnumType {
-	return &file_containarium_v1_network_proto_enumTypes[4]
+	return &file_containarium_v1_network_proto_enumTypes[5]
 }
 
 func (x GuardMode) Number() protoreflect.EnumNumber {
@@ -309,7 +377,7 @@ func (x GuardMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use GuardMode.Descriptor instead.
 func (GuardMode) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_network_proto_rawDescGZIP(), []int{4}
+	return file_containarium_v1_network_proto_rawDescGZIP(), []int{5}
 }
 
 // ACLRule represents a single firewall rule
@@ -548,6 +616,8 @@ type ProxyRoute struct {
 	// name): a multi-tenant control plane keys its route reconciler on the
 	// container, so it needs the box identity, not just the display label.
 	ContainerName string `protobuf:"bytes,10,opt,name=container_name,json=containerName,proto3" json:"container_name,omitempty"`
+	// Whether the ingress WAF inspects this route. Set by GetRoutes.
+	IngressWaf    IngressWafStatus `protobuf:"varint,11,opt,name=ingress_waf,json=ingressWaf,proto3,enum=containarium.v1.IngressWafStatus" json:"ingress_waf,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -650,6 +720,13 @@ func (x *ProxyRoute) GetContainerName() string {
 		return x.ContainerName
 	}
 	return ""
+}
+
+func (x *ProxyRoute) GetIngressWaf() IngressWafStatus {
+	if x != nil {
+		return x.IngressWaf
+	}
+	return IngressWafStatus_INGRESS_WAF_STATUS_UNSPECIFIED
 }
 
 // PassthroughRoute represents a direct TCP/UDP port forwarding rule
@@ -3337,7 +3414,7 @@ const file_containarium_v1_network_proto_rawDesc = "" +
 	"\ringress_rules\x18\x05 \x03(\v2\x18.containarium.v1.ACLRuleR\fingressRules\x12;\n" +
 	"\fegress_rules\x18\x06 \x03(\v2\x18.containarium.v1.ACLRuleR\vegressRules\x12\x15\n" +
 	"\x06app_id\x18\a \x01(\tR\x05appId\x12%\n" +
-	"\x0econtainer_name\x18\b \x01(\tR\rcontainerName\"\xcb\x02\n" +
+	"\x0econtainer_name\x18\b \x01(\tR\rcontainerName\"\x8f\x03\n" +
 	"\n" +
 	"ProxyRoute\x12\x1c\n" +
 	"\tsubdomain\x18\x01 \x01(\tR\tsubdomain\x12\x1f\n" +
@@ -3351,7 +3428,9 @@ const file_containarium_v1_network_proto_rawDesc = "" +
 	"\busername\x18\b \x01(\tR\busername\x12:\n" +
 	"\bprotocol\x18\t \x01(\x0e2\x1e.containarium.v1.RouteProtocolR\bprotocol\x12%\n" +
 	"\x0econtainer_name\x18\n" +
-	" \x01(\tR\rcontainerName\"\x92\x02\n" +
+	" \x01(\tR\rcontainerName\x12B\n" +
+	"\vingress_waf\x18\v \x01(\x0e2!.containarium.v1.IngressWafStatusR\n" +
+	"ingressWaf\"\x92\x02\n" +
 	"\x10PassthroughRoute\x12#\n" +
 	"\rexternal_port\x18\x01 \x01(\x05R\fexternalPort\x12\x1b\n" +
 	"\ttarget_ip\x18\x02 \x01(\tR\btargetIp\x12\x1f\n" +
@@ -3561,7 +3640,14 @@ const file_containarium_v1_network_proto_rawDesc = "" +
 	"\x19ACL_PRESET_FULL_ISOLATION\x10\x01\x12\x18\n" +
 	"\x14ACL_PRESET_HTTP_ONLY\x10\x02\x12\x19\n" +
 	"\x15ACL_PRESET_PERMISSIVE\x10\x03\x12\x15\n" +
-	"\x11ACL_PRESET_CUSTOM\x10\x04*S\n" +
+	"\x11ACL_PRESET_CUSTOM\x10\x04*\x8b\x02\n" +
+	"\x10IngressWafStatus\x12\"\n" +
+	"\x1eINGRESS_WAF_STATUS_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bINGRESS_WAF_STATUS_ATTACHED\x10\x01\x12$\n" +
+	" INGRESS_WAF_STATUS_NOT_REQUESTED\x10\x02\x12'\n" +
+	"#INGRESS_WAF_STATUS_UNPROTECTED_GRPC\x10\x03\x122\n" +
+	".INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH\x10\x04\x12/\n" +
+	"+INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED\x10\x05*S\n" +
 	"\tGuardMode\x12\x1a\n" +
 	"\x16GUARD_MODE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eGUARD_MODE_OFF\x10\x01\x12\x16\n" +
@@ -3614,134 +3700,136 @@ func file_containarium_v1_network_proto_rawDescGZIP() []byte {
 	return file_containarium_v1_network_proto_rawDescData
 }
 
-var file_containarium_v1_network_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_containarium_v1_network_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
 var file_containarium_v1_network_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
 var file_containarium_v1_network_proto_goTypes = []any{
 	(RouteType)(0),                               // 0: containarium.v1.RouteType
 	(RouteProtocol)(0),                           // 1: containarium.v1.RouteProtocol
 	(ACLAction)(0),                               // 2: containarium.v1.ACLAction
 	(ACLPreset)(0),                               // 3: containarium.v1.ACLPreset
-	(GuardMode)(0),                               // 4: containarium.v1.GuardMode
-	(*ACLRule)(nil),                              // 5: containarium.v1.ACLRule
-	(*NetworkACL)(nil),                           // 6: containarium.v1.NetworkACL
-	(*ProxyRoute)(nil),                           // 7: containarium.v1.ProxyRoute
-	(*PassthroughRoute)(nil),                     // 8: containarium.v1.PassthroughRoute
-	(*NetworkNode)(nil),                          // 9: containarium.v1.NetworkNode
-	(*NetworkEdge)(nil),                          // 10: containarium.v1.NetworkEdge
-	(*NetworkTopology)(nil),                      // 11: containarium.v1.NetworkTopology
-	(*GetRoutesRequest)(nil),                     // 12: containarium.v1.GetRoutesRequest
-	(*GetRoutesResponse)(nil),                    // 13: containarium.v1.GetRoutesResponse
-	(*AddRouteRequest)(nil),                      // 14: containarium.v1.AddRouteRequest
-	(*AddRouteResponse)(nil),                     // 15: containarium.v1.AddRouteResponse
-	(*UpdateRouteRequest)(nil),                   // 16: containarium.v1.UpdateRouteRequest
-	(*UpdateRouteResponse)(nil),                  // 17: containarium.v1.UpdateRouteResponse
-	(*DeleteRouteRequest)(nil),                   // 18: containarium.v1.DeleteRouteRequest
-	(*DeleteRouteResponse)(nil),                  // 19: containarium.v1.DeleteRouteResponse
-	(*ListPassthroughRoutesRequest)(nil),         // 20: containarium.v1.ListPassthroughRoutesRequest
-	(*ListPassthroughRoutesResponse)(nil),        // 21: containarium.v1.ListPassthroughRoutesResponse
-	(*AddPassthroughRouteRequest)(nil),           // 22: containarium.v1.AddPassthroughRouteRequest
-	(*AddPassthroughRouteResponse)(nil),          // 23: containarium.v1.AddPassthroughRouteResponse
-	(*DeletePassthroughRouteRequest)(nil),        // 24: containarium.v1.DeletePassthroughRouteRequest
-	(*DeletePassthroughRouteResponse)(nil),       // 25: containarium.v1.DeletePassthroughRouteResponse
-	(*UpdatePassthroughRouteRequest)(nil),        // 26: containarium.v1.UpdatePassthroughRouteRequest
-	(*UpdatePassthroughRouteResponse)(nil),       // 27: containarium.v1.UpdatePassthroughRouteResponse
-	(*DNSRecord)(nil),                            // 28: containarium.v1.DNSRecord
-	(*ListDNSRecordsRequest)(nil),                // 29: containarium.v1.ListDNSRecordsRequest
-	(*ListDNSRecordsResponse)(nil),               // 30: containarium.v1.ListDNSRecordsResponse
-	(*GetContainerACLRequest)(nil),               // 31: containarium.v1.GetContainerACLRequest
-	(*GetContainerACLResponse)(nil),              // 32: containarium.v1.GetContainerACLResponse
-	(*UpdateContainerACLRequest)(nil),            // 33: containarium.v1.UpdateContainerACLRequest
-	(*UpdateContainerACLResponse)(nil),           // 34: containarium.v1.UpdateContainerACLResponse
-	(*GetNetworkTopologyRequest)(nil),            // 35: containarium.v1.GetNetworkTopologyRequest
-	(*GetNetworkTopologyResponse)(nil),           // 36: containarium.v1.GetNetworkTopologyResponse
-	(*ListACLPresetsRequest)(nil),                // 37: containarium.v1.ListACLPresetsRequest
-	(*ACLPresetInfo)(nil),                        // 38: containarium.v1.ACLPresetInfo
-	(*ListACLPresetsResponse)(nil),               // 39: containarium.v1.ListACLPresetsResponse
-	(*GuardEntry)(nil),                           // 40: containarium.v1.GuardEntry
-	(*GuardStatus)(nil),                          // 41: containarium.v1.GuardStatus
-	(*GetNetworkGuardStatusRequest)(nil),         // 42: containarium.v1.GetNetworkGuardStatusRequest
-	(*NetworkGuardStatus)(nil),                   // 43: containarium.v1.NetworkGuardStatus
-	(*StartEgressProxyRequest)(nil),              // 44: containarium.v1.StartEgressProxyRequest
-	(*StartEgressProxyResponse)(nil),             // 45: containarium.v1.StartEgressProxyResponse
-	(*StopEgressProxyRequest)(nil),               // 46: containarium.v1.StopEgressProxyRequest
-	(*StopEgressProxyResponse)(nil),              // 47: containarium.v1.StopEgressProxyResponse
-	(*GetNetworkTenantCapabilitiesRequest)(nil),  // 48: containarium.v1.GetNetworkTenantCapabilitiesRequest
-	(*GetNetworkTenantCapabilitiesResponse)(nil), // 49: containarium.v1.GetNetworkTenantCapabilitiesResponse
+	(IngressWafStatus)(0),                        // 4: containarium.v1.IngressWafStatus
+	(GuardMode)(0),                               // 5: containarium.v1.GuardMode
+	(*ACLRule)(nil),                              // 6: containarium.v1.ACLRule
+	(*NetworkACL)(nil),                           // 7: containarium.v1.NetworkACL
+	(*ProxyRoute)(nil),                           // 8: containarium.v1.ProxyRoute
+	(*PassthroughRoute)(nil),                     // 9: containarium.v1.PassthroughRoute
+	(*NetworkNode)(nil),                          // 10: containarium.v1.NetworkNode
+	(*NetworkEdge)(nil),                          // 11: containarium.v1.NetworkEdge
+	(*NetworkTopology)(nil),                      // 12: containarium.v1.NetworkTopology
+	(*GetRoutesRequest)(nil),                     // 13: containarium.v1.GetRoutesRequest
+	(*GetRoutesResponse)(nil),                    // 14: containarium.v1.GetRoutesResponse
+	(*AddRouteRequest)(nil),                      // 15: containarium.v1.AddRouteRequest
+	(*AddRouteResponse)(nil),                     // 16: containarium.v1.AddRouteResponse
+	(*UpdateRouteRequest)(nil),                   // 17: containarium.v1.UpdateRouteRequest
+	(*UpdateRouteResponse)(nil),                  // 18: containarium.v1.UpdateRouteResponse
+	(*DeleteRouteRequest)(nil),                   // 19: containarium.v1.DeleteRouteRequest
+	(*DeleteRouteResponse)(nil),                  // 20: containarium.v1.DeleteRouteResponse
+	(*ListPassthroughRoutesRequest)(nil),         // 21: containarium.v1.ListPassthroughRoutesRequest
+	(*ListPassthroughRoutesResponse)(nil),        // 22: containarium.v1.ListPassthroughRoutesResponse
+	(*AddPassthroughRouteRequest)(nil),           // 23: containarium.v1.AddPassthroughRouteRequest
+	(*AddPassthroughRouteResponse)(nil),          // 24: containarium.v1.AddPassthroughRouteResponse
+	(*DeletePassthroughRouteRequest)(nil),        // 25: containarium.v1.DeletePassthroughRouteRequest
+	(*DeletePassthroughRouteResponse)(nil),       // 26: containarium.v1.DeletePassthroughRouteResponse
+	(*UpdatePassthroughRouteRequest)(nil),        // 27: containarium.v1.UpdatePassthroughRouteRequest
+	(*UpdatePassthroughRouteResponse)(nil),       // 28: containarium.v1.UpdatePassthroughRouteResponse
+	(*DNSRecord)(nil),                            // 29: containarium.v1.DNSRecord
+	(*ListDNSRecordsRequest)(nil),                // 30: containarium.v1.ListDNSRecordsRequest
+	(*ListDNSRecordsResponse)(nil),               // 31: containarium.v1.ListDNSRecordsResponse
+	(*GetContainerACLRequest)(nil),               // 32: containarium.v1.GetContainerACLRequest
+	(*GetContainerACLResponse)(nil),              // 33: containarium.v1.GetContainerACLResponse
+	(*UpdateContainerACLRequest)(nil),            // 34: containarium.v1.UpdateContainerACLRequest
+	(*UpdateContainerACLResponse)(nil),           // 35: containarium.v1.UpdateContainerACLResponse
+	(*GetNetworkTopologyRequest)(nil),            // 36: containarium.v1.GetNetworkTopologyRequest
+	(*GetNetworkTopologyResponse)(nil),           // 37: containarium.v1.GetNetworkTopologyResponse
+	(*ListACLPresetsRequest)(nil),                // 38: containarium.v1.ListACLPresetsRequest
+	(*ACLPresetInfo)(nil),                        // 39: containarium.v1.ACLPresetInfo
+	(*ListACLPresetsResponse)(nil),               // 40: containarium.v1.ListACLPresetsResponse
+	(*GuardEntry)(nil),                           // 41: containarium.v1.GuardEntry
+	(*GuardStatus)(nil),                          // 42: containarium.v1.GuardStatus
+	(*GetNetworkGuardStatusRequest)(nil),         // 43: containarium.v1.GetNetworkGuardStatusRequest
+	(*NetworkGuardStatus)(nil),                   // 44: containarium.v1.NetworkGuardStatus
+	(*StartEgressProxyRequest)(nil),              // 45: containarium.v1.StartEgressProxyRequest
+	(*StartEgressProxyResponse)(nil),             // 46: containarium.v1.StartEgressProxyResponse
+	(*StopEgressProxyRequest)(nil),               // 47: containarium.v1.StopEgressProxyRequest
+	(*StopEgressProxyResponse)(nil),              // 48: containarium.v1.StopEgressProxyResponse
+	(*GetNetworkTenantCapabilitiesRequest)(nil),  // 49: containarium.v1.GetNetworkTenantCapabilitiesRequest
+	(*GetNetworkTenantCapabilitiesResponse)(nil), // 50: containarium.v1.GetNetworkTenantCapabilitiesResponse
 }
 var file_containarium_v1_network_proto_depIdxs = []int32{
 	2,  // 0: containarium.v1.ACLRule.action:type_name -> containarium.v1.ACLAction
 	3,  // 1: containarium.v1.NetworkACL.preset:type_name -> containarium.v1.ACLPreset
-	5,  // 2: containarium.v1.NetworkACL.ingress_rules:type_name -> containarium.v1.ACLRule
-	5,  // 3: containarium.v1.NetworkACL.egress_rules:type_name -> containarium.v1.ACLRule
+	6,  // 2: containarium.v1.NetworkACL.ingress_rules:type_name -> containarium.v1.ACLRule
+	6,  // 3: containarium.v1.NetworkACL.egress_rules:type_name -> containarium.v1.ACLRule
 	1,  // 4: containarium.v1.ProxyRoute.protocol:type_name -> containarium.v1.RouteProtocol
-	1,  // 5: containarium.v1.PassthroughRoute.protocol:type_name -> containarium.v1.RouteProtocol
-	9,  // 6: containarium.v1.NetworkTopology.nodes:type_name -> containarium.v1.NetworkNode
-	10, // 7: containarium.v1.NetworkTopology.edges:type_name -> containarium.v1.NetworkEdge
-	7,  // 8: containarium.v1.GetRoutesResponse.routes:type_name -> containarium.v1.ProxyRoute
-	1,  // 9: containarium.v1.AddRouteRequest.protocol:type_name -> containarium.v1.RouteProtocol
-	7,  // 10: containarium.v1.AddRouteResponse.route:type_name -> containarium.v1.ProxyRoute
-	1,  // 11: containarium.v1.UpdateRouteRequest.protocol:type_name -> containarium.v1.RouteProtocol
-	7,  // 12: containarium.v1.UpdateRouteResponse.route:type_name -> containarium.v1.ProxyRoute
-	8,  // 13: containarium.v1.ListPassthroughRoutesResponse.routes:type_name -> containarium.v1.PassthroughRoute
-	1,  // 14: containarium.v1.AddPassthroughRouteRequest.protocol:type_name -> containarium.v1.RouteProtocol
-	8,  // 15: containarium.v1.AddPassthroughRouteResponse.route:type_name -> containarium.v1.PassthroughRoute
-	1,  // 16: containarium.v1.DeletePassthroughRouteRequest.protocol:type_name -> containarium.v1.RouteProtocol
-	1,  // 17: containarium.v1.UpdatePassthroughRouteRequest.protocol:type_name -> containarium.v1.RouteProtocol
-	8,  // 18: containarium.v1.UpdatePassthroughRouteResponse.route:type_name -> containarium.v1.PassthroughRoute
-	28, // 19: containarium.v1.ListDNSRecordsResponse.records:type_name -> containarium.v1.DNSRecord
-	6,  // 20: containarium.v1.GetContainerACLResponse.acl:type_name -> containarium.v1.NetworkACL
-	3,  // 21: containarium.v1.UpdateContainerACLRequest.preset:type_name -> containarium.v1.ACLPreset
-	5,  // 22: containarium.v1.UpdateContainerACLRequest.ingress_rules:type_name -> containarium.v1.ACLRule
-	5,  // 23: containarium.v1.UpdateContainerACLRequest.egress_rules:type_name -> containarium.v1.ACLRule
-	6,  // 24: containarium.v1.UpdateContainerACLResponse.acl:type_name -> containarium.v1.NetworkACL
-	11, // 25: containarium.v1.GetNetworkTopologyResponse.topology:type_name -> containarium.v1.NetworkTopology
-	3,  // 26: containarium.v1.ACLPresetInfo.preset:type_name -> containarium.v1.ACLPreset
-	5,  // 27: containarium.v1.ACLPresetInfo.default_ingress_rules:type_name -> containarium.v1.ACLRule
-	5,  // 28: containarium.v1.ACLPresetInfo.default_egress_rules:type_name -> containarium.v1.ACLRule
-	38, // 29: containarium.v1.ListACLPresetsResponse.presets:type_name -> containarium.v1.ACLPresetInfo
-	4,  // 30: containarium.v1.GuardStatus.mode:type_name -> containarium.v1.GuardMode
-	40, // 31: containarium.v1.GuardStatus.entries:type_name -> containarium.v1.GuardEntry
-	41, // 32: containarium.v1.NetworkGuardStatus.core:type_name -> containarium.v1.GuardStatus
-	41, // 33: containarium.v1.NetworkGuardStatus.tenant:type_name -> containarium.v1.GuardStatus
-	48, // 34: containarium.v1.NetworkService.GetNetworkTenantCapabilities:input_type -> containarium.v1.GetNetworkTenantCapabilitiesRequest
-	42, // 35: containarium.v1.NetworkService.GetNetworkGuardStatus:input_type -> containarium.v1.GetNetworkGuardStatusRequest
-	12, // 36: containarium.v1.NetworkService.GetRoutes:input_type -> containarium.v1.GetRoutesRequest
-	14, // 37: containarium.v1.NetworkService.AddRoute:input_type -> containarium.v1.AddRouteRequest
-	16, // 38: containarium.v1.NetworkService.UpdateRoute:input_type -> containarium.v1.UpdateRouteRequest
-	18, // 39: containarium.v1.NetworkService.DeleteRoute:input_type -> containarium.v1.DeleteRouteRequest
-	29, // 40: containarium.v1.NetworkService.ListDNSRecords:input_type -> containarium.v1.ListDNSRecordsRequest
-	20, // 41: containarium.v1.NetworkService.ListPassthroughRoutes:input_type -> containarium.v1.ListPassthroughRoutesRequest
-	22, // 42: containarium.v1.NetworkService.AddPassthroughRoute:input_type -> containarium.v1.AddPassthroughRouteRequest
-	24, // 43: containarium.v1.NetworkService.DeletePassthroughRoute:input_type -> containarium.v1.DeletePassthroughRouteRequest
-	26, // 44: containarium.v1.NetworkService.UpdatePassthroughRoute:input_type -> containarium.v1.UpdatePassthroughRouteRequest
-	31, // 45: containarium.v1.NetworkService.GetContainerACL:input_type -> containarium.v1.GetContainerACLRequest
-	33, // 46: containarium.v1.NetworkService.UpdateContainerACL:input_type -> containarium.v1.UpdateContainerACLRequest
-	35, // 47: containarium.v1.NetworkService.GetNetworkTopology:input_type -> containarium.v1.GetNetworkTopologyRequest
-	37, // 48: containarium.v1.NetworkService.ListACLPresets:input_type -> containarium.v1.ListACLPresetsRequest
-	44, // 49: containarium.v1.NetworkService.StartEgressProxy:input_type -> containarium.v1.StartEgressProxyRequest
-	46, // 50: containarium.v1.NetworkService.StopEgressProxy:input_type -> containarium.v1.StopEgressProxyRequest
-	49, // 51: containarium.v1.NetworkService.GetNetworkTenantCapabilities:output_type -> containarium.v1.GetNetworkTenantCapabilitiesResponse
-	43, // 52: containarium.v1.NetworkService.GetNetworkGuardStatus:output_type -> containarium.v1.NetworkGuardStatus
-	13, // 53: containarium.v1.NetworkService.GetRoutes:output_type -> containarium.v1.GetRoutesResponse
-	15, // 54: containarium.v1.NetworkService.AddRoute:output_type -> containarium.v1.AddRouteResponse
-	17, // 55: containarium.v1.NetworkService.UpdateRoute:output_type -> containarium.v1.UpdateRouteResponse
-	19, // 56: containarium.v1.NetworkService.DeleteRoute:output_type -> containarium.v1.DeleteRouteResponse
-	30, // 57: containarium.v1.NetworkService.ListDNSRecords:output_type -> containarium.v1.ListDNSRecordsResponse
-	21, // 58: containarium.v1.NetworkService.ListPassthroughRoutes:output_type -> containarium.v1.ListPassthroughRoutesResponse
-	23, // 59: containarium.v1.NetworkService.AddPassthroughRoute:output_type -> containarium.v1.AddPassthroughRouteResponse
-	25, // 60: containarium.v1.NetworkService.DeletePassthroughRoute:output_type -> containarium.v1.DeletePassthroughRouteResponse
-	27, // 61: containarium.v1.NetworkService.UpdatePassthroughRoute:output_type -> containarium.v1.UpdatePassthroughRouteResponse
-	32, // 62: containarium.v1.NetworkService.GetContainerACL:output_type -> containarium.v1.GetContainerACLResponse
-	34, // 63: containarium.v1.NetworkService.UpdateContainerACL:output_type -> containarium.v1.UpdateContainerACLResponse
-	36, // 64: containarium.v1.NetworkService.GetNetworkTopology:output_type -> containarium.v1.GetNetworkTopologyResponse
-	39, // 65: containarium.v1.NetworkService.ListACLPresets:output_type -> containarium.v1.ListACLPresetsResponse
-	45, // 66: containarium.v1.NetworkService.StartEgressProxy:output_type -> containarium.v1.StartEgressProxyResponse
-	47, // 67: containarium.v1.NetworkService.StopEgressProxy:output_type -> containarium.v1.StopEgressProxyResponse
-	51, // [51:68] is the sub-list for method output_type
-	34, // [34:51] is the sub-list for method input_type
-	34, // [34:34] is the sub-list for extension type_name
-	34, // [34:34] is the sub-list for extension extendee
-	0,  // [0:34] is the sub-list for field type_name
+	4,  // 5: containarium.v1.ProxyRoute.ingress_waf:type_name -> containarium.v1.IngressWafStatus
+	1,  // 6: containarium.v1.PassthroughRoute.protocol:type_name -> containarium.v1.RouteProtocol
+	10, // 7: containarium.v1.NetworkTopology.nodes:type_name -> containarium.v1.NetworkNode
+	11, // 8: containarium.v1.NetworkTopology.edges:type_name -> containarium.v1.NetworkEdge
+	8,  // 9: containarium.v1.GetRoutesResponse.routes:type_name -> containarium.v1.ProxyRoute
+	1,  // 10: containarium.v1.AddRouteRequest.protocol:type_name -> containarium.v1.RouteProtocol
+	8,  // 11: containarium.v1.AddRouteResponse.route:type_name -> containarium.v1.ProxyRoute
+	1,  // 12: containarium.v1.UpdateRouteRequest.protocol:type_name -> containarium.v1.RouteProtocol
+	8,  // 13: containarium.v1.UpdateRouteResponse.route:type_name -> containarium.v1.ProxyRoute
+	9,  // 14: containarium.v1.ListPassthroughRoutesResponse.routes:type_name -> containarium.v1.PassthroughRoute
+	1,  // 15: containarium.v1.AddPassthroughRouteRequest.protocol:type_name -> containarium.v1.RouteProtocol
+	9,  // 16: containarium.v1.AddPassthroughRouteResponse.route:type_name -> containarium.v1.PassthroughRoute
+	1,  // 17: containarium.v1.DeletePassthroughRouteRequest.protocol:type_name -> containarium.v1.RouteProtocol
+	1,  // 18: containarium.v1.UpdatePassthroughRouteRequest.protocol:type_name -> containarium.v1.RouteProtocol
+	9,  // 19: containarium.v1.UpdatePassthroughRouteResponse.route:type_name -> containarium.v1.PassthroughRoute
+	29, // 20: containarium.v1.ListDNSRecordsResponse.records:type_name -> containarium.v1.DNSRecord
+	7,  // 21: containarium.v1.GetContainerACLResponse.acl:type_name -> containarium.v1.NetworkACL
+	3,  // 22: containarium.v1.UpdateContainerACLRequest.preset:type_name -> containarium.v1.ACLPreset
+	6,  // 23: containarium.v1.UpdateContainerACLRequest.ingress_rules:type_name -> containarium.v1.ACLRule
+	6,  // 24: containarium.v1.UpdateContainerACLRequest.egress_rules:type_name -> containarium.v1.ACLRule
+	7,  // 25: containarium.v1.UpdateContainerACLResponse.acl:type_name -> containarium.v1.NetworkACL
+	12, // 26: containarium.v1.GetNetworkTopologyResponse.topology:type_name -> containarium.v1.NetworkTopology
+	3,  // 27: containarium.v1.ACLPresetInfo.preset:type_name -> containarium.v1.ACLPreset
+	6,  // 28: containarium.v1.ACLPresetInfo.default_ingress_rules:type_name -> containarium.v1.ACLRule
+	6,  // 29: containarium.v1.ACLPresetInfo.default_egress_rules:type_name -> containarium.v1.ACLRule
+	39, // 30: containarium.v1.ListACLPresetsResponse.presets:type_name -> containarium.v1.ACLPresetInfo
+	5,  // 31: containarium.v1.GuardStatus.mode:type_name -> containarium.v1.GuardMode
+	41, // 32: containarium.v1.GuardStatus.entries:type_name -> containarium.v1.GuardEntry
+	42, // 33: containarium.v1.NetworkGuardStatus.core:type_name -> containarium.v1.GuardStatus
+	42, // 34: containarium.v1.NetworkGuardStatus.tenant:type_name -> containarium.v1.GuardStatus
+	49, // 35: containarium.v1.NetworkService.GetNetworkTenantCapabilities:input_type -> containarium.v1.GetNetworkTenantCapabilitiesRequest
+	43, // 36: containarium.v1.NetworkService.GetNetworkGuardStatus:input_type -> containarium.v1.GetNetworkGuardStatusRequest
+	13, // 37: containarium.v1.NetworkService.GetRoutes:input_type -> containarium.v1.GetRoutesRequest
+	15, // 38: containarium.v1.NetworkService.AddRoute:input_type -> containarium.v1.AddRouteRequest
+	17, // 39: containarium.v1.NetworkService.UpdateRoute:input_type -> containarium.v1.UpdateRouteRequest
+	19, // 40: containarium.v1.NetworkService.DeleteRoute:input_type -> containarium.v1.DeleteRouteRequest
+	30, // 41: containarium.v1.NetworkService.ListDNSRecords:input_type -> containarium.v1.ListDNSRecordsRequest
+	21, // 42: containarium.v1.NetworkService.ListPassthroughRoutes:input_type -> containarium.v1.ListPassthroughRoutesRequest
+	23, // 43: containarium.v1.NetworkService.AddPassthroughRoute:input_type -> containarium.v1.AddPassthroughRouteRequest
+	25, // 44: containarium.v1.NetworkService.DeletePassthroughRoute:input_type -> containarium.v1.DeletePassthroughRouteRequest
+	27, // 45: containarium.v1.NetworkService.UpdatePassthroughRoute:input_type -> containarium.v1.UpdatePassthroughRouteRequest
+	32, // 46: containarium.v1.NetworkService.GetContainerACL:input_type -> containarium.v1.GetContainerACLRequest
+	34, // 47: containarium.v1.NetworkService.UpdateContainerACL:input_type -> containarium.v1.UpdateContainerACLRequest
+	36, // 48: containarium.v1.NetworkService.GetNetworkTopology:input_type -> containarium.v1.GetNetworkTopologyRequest
+	38, // 49: containarium.v1.NetworkService.ListACLPresets:input_type -> containarium.v1.ListACLPresetsRequest
+	45, // 50: containarium.v1.NetworkService.StartEgressProxy:input_type -> containarium.v1.StartEgressProxyRequest
+	47, // 51: containarium.v1.NetworkService.StopEgressProxy:input_type -> containarium.v1.StopEgressProxyRequest
+	50, // 52: containarium.v1.NetworkService.GetNetworkTenantCapabilities:output_type -> containarium.v1.GetNetworkTenantCapabilitiesResponse
+	44, // 53: containarium.v1.NetworkService.GetNetworkGuardStatus:output_type -> containarium.v1.NetworkGuardStatus
+	14, // 54: containarium.v1.NetworkService.GetRoutes:output_type -> containarium.v1.GetRoutesResponse
+	16, // 55: containarium.v1.NetworkService.AddRoute:output_type -> containarium.v1.AddRouteResponse
+	18, // 56: containarium.v1.NetworkService.UpdateRoute:output_type -> containarium.v1.UpdateRouteResponse
+	20, // 57: containarium.v1.NetworkService.DeleteRoute:output_type -> containarium.v1.DeleteRouteResponse
+	31, // 58: containarium.v1.NetworkService.ListDNSRecords:output_type -> containarium.v1.ListDNSRecordsResponse
+	22, // 59: containarium.v1.NetworkService.ListPassthroughRoutes:output_type -> containarium.v1.ListPassthroughRoutesResponse
+	24, // 60: containarium.v1.NetworkService.AddPassthroughRoute:output_type -> containarium.v1.AddPassthroughRouteResponse
+	26, // 61: containarium.v1.NetworkService.DeletePassthroughRoute:output_type -> containarium.v1.DeletePassthroughRouteResponse
+	28, // 62: containarium.v1.NetworkService.UpdatePassthroughRoute:output_type -> containarium.v1.UpdatePassthroughRouteResponse
+	33, // 63: containarium.v1.NetworkService.GetContainerACL:output_type -> containarium.v1.GetContainerACLResponse
+	35, // 64: containarium.v1.NetworkService.UpdateContainerACL:output_type -> containarium.v1.UpdateContainerACLResponse
+	37, // 65: containarium.v1.NetworkService.GetNetworkTopology:output_type -> containarium.v1.GetNetworkTopologyResponse
+	40, // 66: containarium.v1.NetworkService.ListACLPresets:output_type -> containarium.v1.ListACLPresetsResponse
+	46, // 67: containarium.v1.NetworkService.StartEgressProxy:output_type -> containarium.v1.StartEgressProxyResponse
+	48, // 68: containarium.v1.NetworkService.StopEgressProxy:output_type -> containarium.v1.StopEgressProxyResponse
+	52, // [52:69] is the sub-list for method output_type
+	35, // [35:52] is the sub-list for method input_type
+	35, // [35:35] is the sub-list for extension type_name
+	35, // [35:35] is the sub-list for extension extendee
+	0,  // [0:35] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_network_proto_init() }
@@ -3756,7 +3844,7 @@ func file_containarium_v1_network_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_network_proto_rawDesc), len(file_containarium_v1_network_proto_rawDesc)),
-			NumEnums:      5,
+			NumEnums:      6,
 			NumMessages:   45,
 			NumExtensions: 0,
 			NumServices:   1,

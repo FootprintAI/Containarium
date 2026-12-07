@@ -1,0 +1,196 @@
+syntax = "proto3";
+
+package containarium.v1;
+
+option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1";
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// WafService stores the per-tenant WAF policy (Tier 3 virtual patching, #662)
+// and reports whether it is applied. Admin-only.
+//
+// Separate from NetworkPolicyService on purpose: a stored NetworkPolicy
+// replaces the host's default egress posture, so opting a tenant into the WAF
+// must not create one.
+//
+// This service is the policy store only. Nothing reads a stored policy to
+// inspect traffic yet; GetTenantWafStatus says so.
+service WafService {
+  // SetTenantWafPolicy creates or replaces a tenant's policy (upsert by
+  // tenant). The stored, normalized form is echoed back. On the REST route the
+  // tenant is the URL value, which wins over a policy.tenant in the body.
+  rpc SetTenantWafPolicy(SetTenantWafPolicyRequest) returns (SetTenantWafPolicyResponse) {
+    option (google.api.http) = {
+      put: "/v1/waf-policies/{policy.tenant}"
+      body: "policy"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Set a tenant's WAF policy";
+      description: "Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. The policy is stored only: no traffic is inspected yet.";
+      tags: "WAF";
+    };
+  }
+
+  // GetTenantWafPolicy returns a tenant's policy, or NotFound if none is set.
+  rpc GetTenantWafPolicy(GetTenantWafPolicyRequest) returns (GetTenantWafPolicyResponse) {
+    option (google.api.http) = {get: "/v1/waf-policies/{tenant}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a tenant's WAF policy";
+      description: "Return a tenant's stored WAF policy. Requires the admin role and network-policy:read.";
+      tags: "WAF";
+    };
+  }
+
+  // ListTenantWafPolicies returns every stored policy, ordered by tenant.
+  rpc ListTenantWafPolicies(ListTenantWafPoliciesRequest) returns (ListTenantWafPoliciesResponse) {
+    option (google.api.http) = {get: "/v1/waf-policies"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List WAF policies";
+      description: "List every tenant's stored WAF policy. Requires the admin role and network-policy:read.";
+      tags: "WAF";
+    };
+  }
+
+  // DeleteTenantWafPolicy removes a tenant's policy. Idempotent.
+  rpc DeleteTenantWafPolicy(DeleteTenantWafPolicyRequest) returns (DeleteTenantWafPolicyResponse) {
+    option (google.api.http) = {delete: "/v1/waf-policies/{tenant}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Delete a tenant's WAF policy";
+      description: "Remove a tenant's WAF policy (idempotent). Requires the admin role and network-policy:write.";
+      tags: "WAF";
+    };
+  }
+
+  // GetTenantWafStatus reports what the daemon does with a tenant's policy.
+  // A tenant with no policy reports OFF.
+  rpc GetTenantWafStatus(GetTenantWafStatusRequest) returns (GetTenantWafStatusResponse) {
+    option (google.api.http) = {get: "/v1/waf-policies/{tenant}/status"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a tenant's WAF status";
+      description: "Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. A plane the policy asks for reads NOT_APPLIED: no data plane applies WAF policies yet. Requires the admin role and network-policy:read.";
+      tags: "WAF";
+    };
+  }
+}
+
+// WafMode is what the WAF does with a request that matches a rule.
+enum WafMode {
+  WAF_MODE_UNSPECIFIED = 0;
+  // OFF: the tenant is not inspected.
+  WAF_MODE_OFF = 1;
+  // DETECT: inspect and record, never block.
+  WAF_MODE_DETECT = 2;
+  // BLOCK: reject matching requests. Blocks only on a host whose enforce
+  // switch is armed; otherwise it behaves as DETECT.
+  WAF_MODE_BLOCK = 3;
+}
+
+// WafFailureMode is what happens to traffic when the WAF cannot inspect it.
+enum WafFailureMode {
+  WAF_FAILURE_MODE_UNSPECIFIED = 0;
+  // OPEN: traffic passes uninspected (the default).
+  WAF_FAILURE_MODE_OPEN = 1;
+  // CLOSED: traffic is refused.
+  WAF_FAILURE_MODE_CLOSED = 2;
+}
+
+// TenantWafPolicy is one tenant's WAF opt-in.
+message TenantWafPolicy {
+  string tenant = 1;
+  // mode is required on Set; UNSPECIFIED is rejected.
+  WafMode mode = 2;
+  // failure_mode UNSPECIFIED is stored as OPEN.
+  WafFailureMode failure_mode = 3;
+  // ingress selects the tenant's HTTP routes at the ingress proxy.
+  bool ingress = 4;
+  // intra_tenant_ports are the cleartext HTTP ports on the tenant's boxes to
+  // inspect for box-to-box traffic within the tenant (1-65535).
+  repeated uint32 intra_tenant_ports = 5;
+  // paranoia_level is the rule set's paranoia level, 1-4; 0 is stored as 1.
+  uint32 paranoia_level = 6;
+  // excluded_rule_ids are rule ids that are not evaluated for this tenant.
+  repeated uint32 excluded_rule_ids = 7;
+}
+
+// WafPlaneState is the state of one data plane for one tenant.
+enum WafPlaneState {
+  WAF_PLANE_STATE_UNSPECIFIED = 0;
+  // OFF: the policy does not ask for this plane: the plane is not selected,
+  // or the mode is OFF (or there is no policy), which overrides the selection.
+  WAF_PLANE_STATE_OFF = 1;
+  // APPLIED: traffic on this plane is inspected as the policy says.
+  WAF_PLANE_STATE_APPLIED = 2;
+  // DEGRADED: asked for, and only partly in effect.
+  WAF_PLANE_STATE_DEGRADED = 3;
+  // UNAVAILABLE: asked for, and this host cannot provide it.
+  WAF_PLANE_STATE_UNAVAILABLE = 4;
+  // NOT_APPLIED: asked for and stored, but not applied to any traffic.
+  WAF_PLANE_STATE_NOT_APPLIED = 5;
+}
+
+// WafUncoveredPath is a way traffic can reach a tenant without inspection.
+enum WafUncoveredPath {
+  WAF_UNCOVERED_PATH_UNSPECIFIED = 0;
+  WAF_UNCOVERED_PATH_TLS_PASSTHROUGH = 1;
+  WAF_UNCOVERED_PATH_PORT_FORWARD = 2;
+  WAF_UNCOVERED_PATH_IPV6 = 3;
+  WAF_UNCOVERED_PATH_UNRESOLVED_ROUTE = 4;
+  WAF_UNCOVERED_PATH_CROSS_TENANT = 5;
+}
+
+// TenantWafStatus is what the daemon does with a tenant's policy right now.
+message TenantWafStatus {
+  string tenant = 1;
+  // effective_mode is the policy's mode capped by the host: BLOCK reads as
+  // DETECT unless host_armed. It says what the policy resolves to, not that
+  // anything inspects traffic; the plane states say that.
+  WafMode effective_mode = 2;
+  // host_armed is the host's enforce switch.
+  bool host_armed = 3;
+  WafPlaneState ingress_state = 4;
+  WafPlaneState intra_tenant_state = 5;
+  uint32 protected_route_count = 6;
+  // uncovered_paths is empty while no data plane applies the policy; empty is
+  // then not a claim of full coverage.
+  repeated WafUncoveredPath uncovered_paths = 7;
+  // last_reconcile_time is unset when no data plane has reconciled the policy.
+  google.protobuf.Timestamp last_reconcile_time = 8;
+}
+
+message SetTenantWafPolicyRequest {
+  TenantWafPolicy policy = 1;
+}
+
+message SetTenantWafPolicyResponse {
+  TenantWafPolicy policy = 1;
+}
+
+message GetTenantWafPolicyRequest {
+  string tenant = 1;
+}
+
+message GetTenantWafPolicyResponse {
+  TenantWafPolicy policy = 1;
+}
+
+message ListTenantWafPoliciesRequest {}
+
+message ListTenantWafPoliciesResponse {
+  repeated TenantWafPolicy policies = 1;
+}
+
+message DeleteTenantWafPolicyRequest {
+  string tenant = 1;
+}
+
+message DeleteTenantWafPolicyResponse {}
+
+message GetTenantWafStatusRequest {
+  string tenant = 1;
+}
+
+message GetTenantWafStatusResponse {
+  TenantWafStatus status = 1;
+}

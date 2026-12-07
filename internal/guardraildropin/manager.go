@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -52,6 +53,14 @@ type Options struct {
 	// are not configured: the hook denies every tool call and the box
 	// reports NOT_COVERED_ENGINE_NOT_CONFIGURED.
 	EngineAddr string
+	// EngineHostSocket switches to a shared engine per tenant per host (#4065):
+	// an absolute path with one "{tenant}" naming the host socket of that
+	// tenant's engine, for example /run/containarium-engines/{tenant}.sock.
+	// Each box of the tenant gets a proxy socket to it at HostEngineBoxSocket,
+	// and the hook is pointed there. EngineUnit must be empty and EngineAddr
+	// empty or that box socket. A box with no usable tenant label, or whose
+	// tenant's socket is not on the host, is reported not covered.
+	EngineHostSocket string
 	// HookBinary is the host path of the CLI binary copied into boxes.
 	// Empty means the daemon's own executable, which carries the same
 	// command tree and is by construction the daemon's version. Either way
@@ -63,6 +72,28 @@ type Options struct {
 	// Changing it changes the rendered drop-in, so boxes installed under
 	// the other setting read as stale and are repaired.
 	WrapFailedCommands bool
+}
+
+// Validate reports why the engine options cannot work together, so the daemon
+// can refuse to start rather than run with no hook manager at all.
+func (o Options) Validate() error { return o.withDefaults().validateEngine() }
+
+// validateEngine checks shared-engine mode on options that have their
+// defaults. Per-box mode has nothing to validate here.
+func (o Options) validateEngine() error {
+	if o.EngineHostSocket == "" {
+		return nil
+	}
+	if err := checkHostSocketTemplate(o.EngineHostSocket); err != nil {
+		return err
+	}
+	if o.EngineUnit != "" {
+		return fmt.Errorf("an engine unit (%q) and a host engine socket cannot both be set: the engine runs on the host, not in the box", o.EngineUnit)
+	}
+	if want := "unix://" + HostEngineBoxSocket; o.EngineAddr != want {
+		return fmt.Errorf("with a host engine socket the hook's engine address is the box socket %s, not %q", want, o.EngineAddr)
+	}
+	return nil
 }
 
 // EngineNone as Options.EngineUnit or Options.EngineAddr means "no engine
@@ -91,7 +122,9 @@ func (o Options) withDefaults() Options {
 	}
 	switch o.EngineAddr {
 	case "":
-		if o.EngineUnit != "" {
+		if o.EngineHostSocket != "" {
+			o.EngineAddr = "unix://" + HostEngineBoxSocket
+		} else if o.EngineUnit != "" {
 			o.EngineAddr = DefaultEngineAddr
 		}
 	case EngineNone:
@@ -132,6 +165,13 @@ type Manager struct {
 	inst     Instances
 	checker  *checker
 	interval time.Duration
+
+	// devices is the Incus client's device calls, when it has them; hostSocket is
+	// the shared-engine template (Options.EngineHostSocket), empty in per-box mode.
+	// hostSocketOK is the host-side test of a tenant's socket; tests replace it.
+	devices      engineDevices
+	hostSocket   string
+	hostSocketOK func(path string) error
 
 	// boxMu holds one lock per box: enable, start and the periodic check
 	// of one box run one at a time, and a slow box holds up no other.
@@ -216,6 +256,16 @@ func newManager(inst Instances, box Box, opts Options, open openBinary) (*Manage
 		log.Printf("[guardrail-hook] WARNING: --guardrail-hook-engine-unit=%s is retired (#3952): the daemon no longer installs an engine and removes the old unit from boxes; guardrails are not configured until an engine is named", legacyEngineBuiltin)
 	}
 	opts = opts.withDefaults()
+	if err := opts.validateEngine(); err != nil {
+		return nil, err
+	}
+	// Devices are reached whenever the client can, not only in shared-engine
+	// mode: switching the hook off removes a device an earlier run of the
+	// daemon, with the mode on, left in the box.
+	devices, canAttach := inst.(engineDevices)
+	if opts.EngineHostSocket != "" && !canAttach {
+		return nil, fmt.Errorf("a host engine socket needs an Incus client that can attach devices")
+	}
 	if opts.EngineAddr == "" {
 		log.Printf("[guardrail-hook] guardrails not configured: no engine address, so in boxes that have the hook switched on it denies every tool call once it runs; a box whose client is too old or whose hooks are not firing may be unguarded instead (see coverage)")
 	}
@@ -224,6 +274,7 @@ func newManager(inst Instances, box Box, opts Options, open openBinary) (*Manage
 		return nil, err
 	}
 	return &Manager{inst: inst, checker: c, interval: opts.CheckInterval, results: map[string]Result{}, retiring: map[string]*retireState{},
+		devices: devices, hostSocket: opts.EngineHostSocket, hostSocketOK: hostSocketOK,
 		stopCh: make(chan struct{}), done: make(chan struct{})}, nil
 }
 
@@ -336,6 +387,16 @@ func (m *Manager) reconcile(container string, installFirst bool) {
 	user := usernameOf(container)
 	switch sw {
 	case incus.GuardrailHookOn:
+		// The tenant's engine is attached first, but a box that cannot reach one
+		// still gets the hook installed, checked and repaired: with no engine
+		// the hook denies every call, which is the safe state, and a box with no
+		// hook at all would be unguarded. The attach failure only decides the
+		// engine step of the result.
+		engineErr := m.attachEngine(container)
+		if errors.Is(engineErr, errSwitchedOff) {
+			return
+		}
+		record := func(r Result) { m.setResult(container, withEngineError(r, engineErr)) }
 		if installFirst {
 			if !m.install(container, user, prev) {
 				return
@@ -355,13 +416,13 @@ func (m *Manager) reconcile(container string, installFirst bool) {
 				return
 			}
 			r = m.checker.check(container, user, prev)
-			m.setResult(container, r)
+			record(r)
 		case r.repair && !installFirst:
-			m.setResult(container, r)
+			record(r)
 			log.Printf("[guardrail-hook] %q: %s; installing again", container, r.Detail)
 			m.install(container, user, prev)
 		default:
-			m.setResult(container, r)
+			record(r)
 		}
 		if r.retiredUnit {
 			m.retireUnit(container)
@@ -469,6 +530,9 @@ func (m *Manager) install(container, user string, prev installed) bool {
 // finishRemoval removes the files from a running box and clears the switch.
 func (m *Manager) finishRemoval(container string) error {
 	if err := m.checker.remove(container); err != nil {
+		return err
+	}
+	if err := m.detachEngine(container); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -590,4 +654,91 @@ func (m *Manager) List() ([]BoxCoverage, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
 	return out, nil
+}
+
+// errSwitchedOff is attachEngine's answer when the hook was switched off while
+// it ran: the pass has nothing more to do.
+var errSwitchedOff = errors.New("the hook was switched off while the engine was being attached")
+
+// attachEngine makes sure a box whose hook is on can reach its tenant's
+// engine, in shared-engine mode (#4065): the socket directory in the box, then
+// the proxy device from the box to the tenant's host socket. It runs on every
+// pass, so a device that was removed or changed comes back. It returns nil
+// when the box is attached, and otherwise why it is not, after detaching the
+// box from whatever it was attached to: a box whose tenant changed, or whose
+// engine went away, must never keep reaching another tenant's engine. In
+// per-box mode it does nothing.
+func (m *Manager) attachEngine(container string) error {
+	if m.devices == nil || m.hostSocket == "" {
+		return nil
+	}
+	cannot := func(format string, a ...any) error {
+		err := fmt.Errorf(format, a...)
+		log.Printf("[guardrail-hook] %q: %v", container, err)
+		if derr := m.detachEngine(container); derr != nil {
+			err = fmt.Errorf("%w; and the box could not be detached from its old engine: %v", err, derr)
+		}
+		return err
+	}
+	cfg, _, err := m.inst.GetRawInstance(container)
+	if err != nil {
+		return cannot("read the box's tenant: %v", err)
+	}
+	host, err := tenantEngineSocket(m.hostSocket, cfg[incus.TenantLabelKey])
+	if err != nil {
+		return cannot("the box has no usable tenant, so its engine cannot be chosen: %v", err)
+	}
+	if err := m.hostSocketOK(host); err != nil {
+		return cannot("the tenant's engine socket %s is not usable on the host: %v", host, err)
+	}
+	if err := m.checker.run.mustRun(container, "mkdir", "-p", "-m", "0755", path.Dir(HostEngineBoxSocket)); err != nil {
+		return cannot("create the engine socket directory in the box: %v", err)
+	}
+	if err := m.devices.EnsureProxyDevice(container, EngineDeviceName, incus.ProxyDevice{Listen: HostEngineBoxSocket, Connect: host}); err != nil {
+		return cannot("attach the tenant's engine to the box: %v", err)
+	}
+	// Switching the hook off takes no lock (see SetEnabled): if it happened
+	// while this ran, its removal may have come before the attach.
+	if sw, _, err := m.state(container); err == nil && sw != incus.GuardrailHookOn {
+		if derr := m.detachEngine(container); derr != nil {
+			log.Printf("[guardrail-hook] %v (will retry)", derr)
+		}
+		return errSwitchedOff
+	}
+	return nil
+}
+
+// detachEngine removes the engine device from a box, and the socket file
+// Incus leaves behind when a device goes (found on a real host, #4065): a dead
+// socket is harmless without the hook, but it reads as a live engine. It is
+// safe on a box with neither, and a client that cannot attach devices has none
+// to remove. The device is what carries a box to an engine, so its removal is
+// the part that must succeed.
+func (m *Manager) detachEngine(container string) error {
+	if m.devices == nil {
+		return nil
+	}
+	if err := m.devices.RemoveDevice(container, EngineDeviceName); err != nil {
+		return fmt.Errorf("remove the engine device from %q: %w", container, err)
+	}
+	if err := m.checker.run.mustRun(container, "rm", "-f", "--", HostEngineBoxSocket); err != nil {
+		log.Printf("[guardrail-hook] remove the stale engine socket from %q: %v", container, err)
+	}
+	return nil
+}
+
+// withEngineError lets a failed attach decide the engine step of a result and
+// nothing else: a box whose hook is missing, tampered with or too old keeps
+// that, more fundamental, finding.
+func withEngineError(r Result, err error) Result {
+	if err == nil {
+		return r
+	}
+	switch r.Coverage {
+	case pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED,
+		pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING:
+		r.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING
+		r.Detail = err.Error()
+	}
+	return r
 }

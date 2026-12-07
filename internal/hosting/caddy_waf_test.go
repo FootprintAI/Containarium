@@ -20,6 +20,9 @@ func TestXcaddyBuildArgs(t *testing.T) {
 	if !strings.Contains(waf, corazaCaddyModule) {
 		t.Fatalf("WAF build must include the coraza module: %s", waf)
 	}
+	if !strings.Contains(waf, "--with github.com/corazawaf/coraza-caddy/v2@v2.6.2") {
+		t.Fatalf("WAF build must pin the coraza module: %s", waf)
+	}
 	// Output is last.
 	args := xcaddyBuildArgs("m", true, "/out")
 	if args[len(args)-2] != "--output" || args[len(args)-1] != "/out" {

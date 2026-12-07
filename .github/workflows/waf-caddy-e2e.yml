@@ -1,0 +1,106 @@
+name: Ingress WAF (real Caddy)
+
+# The ingress WAF against the Caddy release asset itself (#662): builds the
+# asset with `make build-caddy`, sends a split Log4Shell request over TLS and
+# expects a CRS 403, with a control where the same bytes reach the server.
+# Path-triggered, because building two Caddy binaries takes minutes.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Makefile
+      - go.mod
+      - internal/app/**
+      - scripts/install-xcaddy.sh
+      - scripts/xcaddy-version.env
+      - .github/workflows/waf-caddy-e2e.yml
+  # No `branches:` filter: stacked PRs must get checks too (#1215).
+  pull_request:
+    paths:
+      - Makefile
+      - go.mod
+      - internal/app/**
+      - scripts/install-xcaddy.sh
+      - scripts/xcaddy-version.env
+      - .github/workflows/waf-caddy-e2e.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  waf-caddy-e2e:
+    name: CRS block through the Caddy release asset
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version: '1.27.4'
+          cache-name: shared
+
+      - name: Build the Caddy release asset
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/asset"
+          make build-caddy BUILD_DIR="$RUNNER_TEMP/asset"
+
+      - name: Build a stock Caddy of the same version
+        run: |
+          set -euo pipefail
+          caddy_version="$(sed -n 's/^CADDY_VERSION=//p' Makefile)"
+          test -n "$caddy_version"
+          mkdir -p "$RUNNER_TEMP/stock"
+          "$(go env GOPATH)/bin/xcaddy" build "$caddy_version" --output "$RUNNER_TEMP/stock/caddy"
+
+      - name: Only the asset has the WAF module
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/asset/caddy-linux-amd64" list-modules > "$RUNNER_TEMP/asset.modules"
+          "$RUNNER_TEMP/stock/caddy" list-modules > "$RUNNER_TEMP/stock.modules"
+          grep -qx 'http.handlers.waf' "$RUNNER_TEMP/asset.modules" \
+            || { echo "::error::the release asset has no http.handlers.waf"; exit 1; }
+          if grep -qx 'http.handlers.waf' "$RUNNER_TEMP/stock.modules"; then
+            echo "::error::the stock build has http.handlers.waf; the absent-module test would prove nothing"
+            exit 1
+          fi
+          go version -m "$RUNNER_TEMP/asset/caddy-linux-amd64" | grep -E 'corazawaf/(coraza|coraza-caddy|coraza-coreruleset)'
+
+      - name: Run the real-Caddy WAF tests
+        run: |
+          set -euo pipefail
+          WAF_CADDY_BIN="$RUNNER_TEMP/asset/caddy-linux-amd64" \
+          STOCK_CADDY_BIN="$RUNNER_TEMP/stock/caddy" \
+            go test -v -count=1 -timeout 5m -tags=waf_real_caddy \
+              -run '^TestWAFRealCaddy' ./internal/app/ | tee "$RUNNER_TEMP/waf-e2e.log"
+          for t in TestWAFRealCaddy TestWAFRealCaddy_StockCaddy; do
+            grep -q -- "--- PASS: ${t} (" "$RUNNER_TEMP/waf-e2e.log" \
+              || { echo "::error::${t} did not run and pass"; exit 1; }
+          done
+
+      - name: Copy the asset for the scan
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/caddy-scan"
+          cp "$RUNNER_TEMP/asset/caddy-linux-amd64" "$RUNNER_TEMP/caddy-scan/"
+
+      - name: Run Trivy on the asset
+        # The same scan release.yml runs on it (#3579), here so a finding in the
+        # WAF module's dependencies shows on the PR and not at the next release.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: 'v0.76.1' # Trivy binary: bump deliberately, not with the action
+          scan-type: rootfs
+          scan-ref: ${{ runner.temp }}/caddy-scan
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: 'true'
+          exit-code: '1'

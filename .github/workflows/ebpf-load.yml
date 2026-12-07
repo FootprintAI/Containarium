@@ -40,6 +40,8 @@ on:
     branches: [main]
     paths:
       - 'internal/netbpf/**'
+      - 'internal/waf/**'
+      - 'scripts/waf-steer-guest.sh'
       - 'scripts/file-policy-lsm-guest.sh'
       - 'experimental/ebpf-phaseA/**'
       - 'experimental/ebpf-fmodret/fmodret.bpf.c'
@@ -53,6 +55,8 @@ on:
   pull_request:
     paths:
       - 'internal/netbpf/**'
+      - 'internal/waf/**'
+      - 'scripts/waf-steer-guest.sh'
       - 'scripts/file-policy-lsm-guest.sh'
       - 'experimental/ebpf-phaseA/**'
       - 'experimental/ebpf-fmodret/fmodret.bpf.c'
@@ -95,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev
+          sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev nftables iptables
           # bpftool for vmlinux.h (#2637): a pinned static release from
           # github.com/libbpf/bpftool, checksum-verified. Not Ubuntu's
           # linux-tools: on the Azure runner kernels the only thing those
@@ -224,6 +228,27 @@ jobs:
           fi
           echo "All $got file-policy load tests passed."
 
+      # WAF steering go/no-go (#4062, slice S7 of #662): a same-bridge box-to-box
+      # connection delivered to a local transparent listener. The answer is only
+      # as good as the set of combinations that ran, so require the exact count.
+      - name: Assert every WAF steering test passed (exact count)
+        if: always()
+        env:
+          WAF_STEER_TESTS: "6"
+        run: |
+          set -euo pipefail
+          test -f internal/netbpf/ebpf-load-test.log || {
+            echo "::error::no test log"
+            exit 1
+          }
+          got=$(grep -c '^--- PASS: TestWAFSteer_' internal/netbpf/ebpf-load-test.log || true)
+          if [ "$got" != "$WAF_STEER_TESTS" ]; then
+            echo "::error::$got WAF steering tests passed, expected $WAF_STEER_TESTS"
+            grep '^--- FAIL: TestWAFSteer_' internal/netbpf/ebpf-load-test.log || true
+            exit 1
+          fi
+          echo "All $got WAF steering tests passed."
+
       # Per-exec capture cost on the exec ring consumer (#2765 follow-up):
       # the boot-clock stamp the watcher takes on every exec against the
       # /proc/<pid>/stat read it replaced, which now runs once per kill.
@@ -261,6 +286,7 @@ jobs:
     env:
       FILEPOLICY_LOAD_TESTS: "16"
       PROTOTYPE_CHECKS: "23"
+      WAF_STEER_TESTS: "6"
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -275,7 +301,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev
+          sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev nftables iptables
           # bpftool for vmlinux.h (#2637): a pinned static release from
           # github.com/libbpf/bpftool, checksum-verified. Not Ubuntu's
           # linux-tools: on the Azure runner kernels the only thing those
@@ -321,6 +347,18 @@ jobs:
           vng --run "$kernel" --memory 4G --cpus 2 --user root --rwdir "$PWD" \
             --append "lsm=lockdown,capability,landlock,yama,apparmor" \
             --exec "$PWD/scripts/file-policy-lsm-guest.sh $PWD $FILEPOLICY_LOAD_TESTS $PROTOTYPE_CHECKS no-bpf"
+
+      # The same WAF steering tests (#4062) on this second kernel line: whether a
+      # diverted frame reaches the socket is the kernel's bridge and netfilter
+      # behaviour, which can differ between versions.
+      - name: Run the WAF steering tests inside the VM
+        if: always()
+        run: |
+          set -euo pipefail
+          kernel=$(printf '%s\n' /boot/vmlinuz-*-generic | sort -V | tail -1)
+          vng --run "$kernel" --memory 4G --cpus 2 --user root --rwdir "$PWD" \
+            --exec "$PWD/scripts/waf-steer-guest.sh $PWD $WAF_STEER_TESTS"
+          test -f waf-steer-vm.ok || { echo "::error::the guest did not pass the WAF steering tests"; exit 1; }
 
       # The VM's exit status is not trusted on its own: the guest writes this
       # file only after every suite passed through both paths.

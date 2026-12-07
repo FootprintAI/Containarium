@@ -31,6 +31,8 @@ type fakeRoute struct {
 type fakeCaddyAdmin struct {
 	mu      sync.Mutex
 	modules []string          // handler modules this "binary" was built with
+	broken  []string          // modules present whose config fails to load
+	adapt   int               // forced status for /adapt; 0 = model the binary
 	routes  []json.RawMessage // srv0 routes, in order
 	writes  []string          // "METHOD path" of every non-GET on routes or ids
 }
@@ -49,7 +51,7 @@ func (f *fakeCaddyAdmin) loads(raw []byte) bool {
 		return false
 	}
 	for _, h := range r.Handle {
-		if !slices.Contains(f.modules, h.Handler) {
+		if !slices.Contains(f.modules, h.Handler) || slices.Contains(f.broken, h.Handler) {
 			return false
 		}
 	}
@@ -69,6 +71,20 @@ func (f *fakeCaddyAdmin) indexOfID(id string) int {
 func (f *fakeCaddyAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	// The Caddyfile adapter: it knows the coraza_waf directive exactly when
+	// the binary was built with the module that registers it.
+	if r.URL.Path == "/adapt" {
+		switch {
+		case f.adapt != 0:
+			w.WriteHeader(f.adapt)
+		case slices.Contains(f.modules, "waf"):
+			_, _ = io.WriteString(w, `{"result":{}}`)
+		default:
+			http.Error(w, `{"error":"adapting config using caddyfile adapter: Caddyfile:3: unrecognized directive: coraza_waf"}`, http.StatusBadRequest)
+		}
+		return
+	}
 
 	idx := -1
 	switch {
@@ -170,23 +186,20 @@ func dbRoute(domain, ip string, port int, protocol RouteProtocol) *RouteRecord {
 	return &RouteRecord{FullDomain: domain, TargetIP: ip, TargetPort: port, Protocol: string(protocol), Active: true}
 }
 
-// A Caddy without the coraza module rejects the WAF handler. That rejection
-// must not take the already-serving route down with it.
+// A WAF config Caddy cannot load is rejected. That rejection must not take the
+// already-serving route down with it.
 func TestUpdateRoute_RejectedConfigKeepsExistingRoute(t *testing.T) {
-	for _, protocol := range []RouteProtocol{RouteProtocolHTTP, RouteProtocolGRPC} {
-		t.Run(string(protocol), func(t *testing.T) {
-			_, p := newFakeCaddyAdmin(t, "reverse_proxy")
-			if err := p.addRouteWithProtocol("app.example.com", "10.0.0.5", 8080, protocol); err != nil {
-				t.Fatalf("add: %v", err)
-			}
-
-			p.WithWAF(DefaultWAFDirectives(true))
-			if err := p.UpdateRouteWithProtocol("app.example.com", "10.0.0.5", 8080, protocol); err == nil {
-				t.Error("update with a handler Caddy cannot load reported success")
-			}
-			wantRoute(t, p, "app.example.com", "10.0.0.5", 8080, protocol)
-		})
+	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
+	f.broken = []string{"waf"}
+	if err := p.AddRoute("app.example.com", "10.0.0.5", 8080); err != nil {
+		t.Fatalf("add: %v", err)
 	}
+
+	p.WithWAF(DefaultWAFDirectives(true))
+	if err := p.UpdateRoute("app.example.com", "10.0.0.5", 8080); err == nil {
+		t.Error("update with a handler Caddy cannot load reported success")
+	}
+	wantRoute(t, p, "app.example.com", "10.0.0.5", 8080, RouteProtocolHTTP)
 }
 
 func TestUpdateRoute_ReplacesInPlace(t *testing.T) {

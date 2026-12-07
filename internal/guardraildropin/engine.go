@@ -2,10 +2,12 @@ package guardraildropin
 
 import (
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 
 	"github.com/footprintai/containarium/internal/toolaccess"
+	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
 // The daemon installs no detection engine (#3952). An engine is the
@@ -107,4 +109,82 @@ func (c *checker) removeLegacyEngine(container string) error {
 		return fmt.Errorf("remove the retired engine unit in %q: exit %d %s", container, code, strconv.Quote(strings.TrimSpace(out)))
 	}
 	return nil
+}
+
+// A tenant's engine can run once on the host and reach each of the tenant's
+// boxes through a proxy socket (#4065), instead of one engine process inside
+// every box. Options.EngineHostSocket names where those host sockets are:
+// an absolute path with one "{tenant}", for example
+// /run/containarium-engines/{tenant}.sock. Per box the daemon attaches an
+// Incus proxy device that listens at HostEngineBoxSocket inside the box and
+// forwards to the tenant's host socket. The hook is pointed at that box path,
+// so it still only ever opens a unix socket inside its own box.
+//
+// What names the caller is the box: it sees only its own tenant's socket,
+// because the daemon, from outside the box, chose which host socket to attach
+// from the box's tenant label. No claim in a request is trusted.
+const (
+	// EngineDeviceName is the name of the proxy device the daemon manages in a
+	// box.
+	EngineDeviceName = "guardrail-engine"
+	// HostEngineBoxSocket is where the proxy listens inside the box. It is on
+	// the box's disk, not under /run: /run is a tmpfs the box's init mounts at
+	// boot, which would hide a socket created before it, as a proxy device is.
+	HostEngineBoxSocket = "/usr/local/lib/containarium-guardrail-engine/engine.sock"
+)
+
+// validTenantName is what a tenant may be called for it to become part of a
+// host path: letters, digits, dot, dash and underscore, not starting with a
+// dot, no "..", at most 64 bytes. A byte loop, not a regular expression: the
+// guardrail packages hold none (#3952).
+func validTenantName(s string) bool {
+	if len(s) == 0 || len(s) > 64 || strings.Contains(s, "..") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
+		if i > 0 && c == '.' {
+			ok = true
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// tenantEngineSocket returns the host socket of tenant's engine under
+// template, which must be an absolute, clean path holding "{tenant}" once. The
+// tenant name comes from a label, so it is checked before it is spliced into a
+// path: an unsafe name is refused, never cleaned.
+func tenantEngineSocket(template, tenant string) (string, error) {
+	if err := checkHostSocketTemplate(template); err != nil {
+		return "", err
+	}
+	if !validTenantName(tenant) {
+		return "", fmt.Errorf("tenant %q cannot name an engine socket: want 1 to 64 letters, digits, dots, dashes or underscores, not starting with a dot", tenant)
+	}
+	return strings.Replace(template, "{tenant}", tenant, 1), nil
+}
+
+// checkHostSocketTemplate refuses a template that is not an absolute clean
+// path with exactly one "{tenant}".
+func checkHostSocketTemplate(template string) error {
+	switch {
+	case !strings.HasPrefix(template, "/"):
+		return fmt.Errorf("engine host socket %q: want an absolute path", template)
+	case strings.Count(template, "{tenant}") != 1:
+		return fmt.Errorf("engine host socket %q: want exactly one {tenant}", template)
+	case path.Clean(template) != template:
+		return fmt.Errorf("engine host socket %q: want a clean path with no .. or repeated slashes", template)
+	}
+	return nil
+}
+
+// engineDevices is what the daemon needs from the Incus client to attach a
+// tenant's engine to a box. *incus.Client satisfies it.
+type engineDevices interface {
+	EnsureProxyDevice(container, name string, want incus.ProxyDevice) error
+	RemoveDevice(container, name string) error
 }

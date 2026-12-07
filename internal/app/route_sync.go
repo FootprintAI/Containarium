@@ -297,11 +297,16 @@ func (j *RouteSyncJob) syncTLSSubjects(dbRoutes []*RouteRecord) error {
 
 // syncHTTPRoutes synchronizes HTTP/gRPC routes to the Caddy HTTP server
 func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord) error {
+	// The edge binary can change under a running daemon; ask once per sync
+	// whether it has the WAF module. No-op unless the WAF is requested.
+	j.proxyManager.refreshWAFModule()
+
 	// Get current routes from Caddy
 	caddyRoutes, err := j.proxyManager.ListRoutes()
 	if err != nil {
 		return err
 	}
+	j.proxyManager.noteLiveWAF(caddyRoutes)
 
 	// Build maps for efficient diffing
 	dbRouteMap := make(map[string]*RouteRecord)
@@ -319,6 +324,12 @@ func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord) error {
 	// Find routes to add or update (in DB but not in Caddy, or different)
 	for domain, dbRoute := range dbRouteMap {
 		caddyRoute, exists := caddyRouteMap[domain]
+
+		// A route already programmed is never rebuilt, so report it from here
+		// too (after a restart, or when the WAF is turned on).
+		if dbRoute.Protocol == string(RouteProtocolGRPC) {
+			j.proxyManager.reportUnprotectedGRPC(domain)
+		}
 
 		if !exists {
 			if err := j.addRouteToCaddy(dbRoute); err != nil {
@@ -516,8 +527,12 @@ func (j *RouteSyncJob) needsUpdate(dbRoute *RouteRecord, caddyRoute Route) bool 
 		return true
 	}
 	// The WAF was turned on or off, or its config changed, since the route was
-	// programmed (#4052).
-	return caddyRoute.WAFFingerprint != j.proxyManager.wafFingerprint()
+	// programmed (#4052). A gRPC route carries no handler (#4053).
+	if dbRoute.Protocol == string(RouteProtocolGRPC) {
+		return caddyRoute.WAFFingerprint != ""
+	}
+	fingerprint, known := j.proxyManager.wafFingerprint()
+	return known && caddyRoute.WAFFingerprint != fingerprint
 }
 
 // addRouteToCaddy adds a route to Caddy based on the database record

@@ -64,12 +64,13 @@ func runRouteList(cmd *cobra.Command, args []string) error {
 }
 
 func printRouteTableFormat(routes []*pb.ProxyRoute, totalCount int32) {
-	fmt.Printf("%-35s %-25s %-8s %-12s\n", "DOMAIN", "TARGET", "PORT", "STATUS")
-	fmt.Printf("%-35s %-25s %-8s %-12s\n",
+	fmt.Printf("%-35s %-25s %-8s %-12s %s\n", "DOMAIN", "TARGET", "PORT", "STATUS", "WAF")
+	fmt.Printf("%-35s %-25s %-8s %-12s %s\n",
 		strings.Repeat("-", 35),
 		strings.Repeat("-", 25),
 		strings.Repeat("-", 8),
-		strings.Repeat("-", 12))
+		strings.Repeat("-", 12),
+		strings.Repeat("-", 18))
 
 	if len(routes) == 0 {
 		fmt.Println("No routes configured.")
@@ -87,15 +88,35 @@ func printRouteTableFormat(routes []*pb.ProxyRoute, totalCount int32) {
 			domain = route.Subdomain
 		}
 
-		fmt.Printf("%-35s %-25s %-8d %-12s\n",
+		fmt.Printf("%-35s %-25s %-8d %-12s %s\n",
 			truncateRoute(escapeControl(domain), 35),
 			truncateRoute(route.ContainerIp, 25),
 			route.Port,
-			status)
+			status,
+			routeWAFColumn(route.IngressWaf))
 	}
 
 	fmt.Println()
 	fmt.Printf("Total: %d routes\n", totalCount)
+}
+
+// routeWAFColumn labels whether the ingress WAF inspects a route. "NONE" means
+// it does not.
+func routeWAFColumn(s pb.IngressWafStatus) string {
+	switch s {
+	case pb.IngressWafStatus_INGRESS_WAF_STATUS_ATTACHED:
+		return "attached"
+	case pb.IngressWafStatus_INGRESS_WAF_STATUS_NOT_REQUESTED:
+		return "off"
+	case pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_GRPC:
+		return "NONE (gRPC)"
+	case pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH:
+		return "NONE (passthrough)"
+	case pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED:
+		return "NONE (no handler)"
+	default:
+		return "unknown"
+	}
 }
 
 func printRouteJSONFormat(routes []*pb.ProxyRoute) error {
