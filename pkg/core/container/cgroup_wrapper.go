@@ -1,8 +1,12 @@
 package container
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"log"
+	"path"
+	"strconv"
 
 	"github.com/footprintai/containarium/pkg/core/ostype"
 )
@@ -150,12 +154,65 @@ exec $REAL_RUNC "$@"
 `
 }
 
+const (
+	ociRuntimeName   = "containarium"
+	ociRuntimePath   = "/usr/local/bin/containarium-runtime"
+	dockerDaemonJSON = "/etc/docker/daemon.json"
+)
+
 // installDockerOCIRuntime installs the containarium OCI runtime wrapper and
 // registers it as Docker's default runtime via daemon.json. This ensures all
 // Docker container creation paths (CLI, Compose v2, API) have cgroup limits
 // injected from the LXC container.
+//
+// It runs in every box at daemon startup, so each step acts only on a
+// difference: restarting Docker stops the tenant's containers (#4068).
 func (m *Manager) installDockerOCIRuntime(containerName string) error {
-	// Step 1: Ensure jq is installed (needed by the runtime script)
+	if err := m.ensureJQ(containerName); err != nil {
+		return err
+	}
+	if err := m.ensureOCIRuntimeScript(containerName); err != nil {
+		return err
+	}
+	configChanged, err := m.ensureDockerDaemonConfig(containerName)
+	if err != nil {
+		return fmt.Errorf("failed to configure daemon.json: %w", err)
+	}
+
+	// Whether to restart is decided by what the running daemon has loaded,
+	// not by whether the files changed: an earlier run may have written them
+	// and then failed to restart Docker.
+	loaded, answered := m.dockerRuntimeLoaded(containerName)
+	if loaded {
+		return nil
+	}
+	// With no answer and nothing newly written, leave Docker alone (stopped
+	// or busy), unless its unit failed.
+	if !answered && !configChanged {
+		_, _, code, err := m.incus.ExecWithExitCode(containerName, []string{"systemctl", "is-failed", "--quiet", "docker"})
+		if err != nil {
+			return fmt.Errorf("failed to check the docker unit: %w", err)
+		}
+		if code != 0 {
+			return nil
+		}
+	}
+	if err := m.incus.Exec(containerName, []string{"systemctl", "restart", "docker"}); err != nil {
+		return fmt.Errorf("failed to restart docker: %w", err)
+	}
+
+	return nil
+}
+
+// ensureJQ installs jq, which the runtime script needs, if it is missing.
+func (m *Manager) ensureJQ(containerName string) error {
+	_, _, code, err := m.incus.ExecWithExitCode(containerName, []string{"sh", "-c", "command -v jq"})
+	if err != nil {
+		return fmt.Errorf("failed to check for jq: %w", err)
+	}
+	if code == 0 {
+		return nil
+	}
 	// Detect OS family from container labels
 	jqInstallCmd := []string{"apt-get", "install", "-y", "jq"}
 	if info, err := m.incus.GetContainer(containerName); err == nil {
@@ -166,38 +223,128 @@ func (m *Manager) installDockerOCIRuntime(containerName string) error {
 	if err := m.incus.Exec(containerName, jqInstallCmd); err != nil {
 		return fmt.Errorf("failed to install jq: %w", err)
 	}
+	return nil
+}
 
-	// Step 2: Write the OCI runtime script
-	runtimePath := "/usr/local/bin/containarium-runtime"
+// ensureOCIRuntimeScript writes the runtime script unless the box already has
+// this version of it, executable. Docker runs it by path for each new
+// container, so replacing it needs no restart.
+func (m *Manager) ensureOCIRuntimeScript(containerName string) error {
 	script := ociRuntimeScript()
-	if err := m.incus.WriteFile(containerName, runtimePath, []byte(script), "0755"); err != nil {
+	if current, err := m.incus.ReadFile(containerName, ociRuntimePath); err == nil && string(current) == script {
+		if m.incus.Exec(containerName, []string{"test", "-x", ociRuntimePath}) == nil {
+			return nil
+		}
+	}
+	if err := m.incus.WriteFile(containerName, ociRuntimePath, []byte(script), "0755"); err != nil {
 		return fmt.Errorf("failed to write OCI runtime script: %w", err)
 	}
-
-	// Step 3: Merge our runtime config into daemon.json using jq
-	// This preserves any existing daemon.json settings (log drivers, registries, etc.)
-	mergeScript := `
-if [ -f /etc/docker/daemon.json ]; then
-  jq -s '.[0] * .[1]' /etc/docker/daemon.json /dev/stdin <<'JSONEOF' > /etc/docker/daemon.json.tmp && mv /etc/docker/daemon.json.tmp /etc/docker/daemon.json
-{"default-runtime":"containarium","runtimes":{"containarium":{"path":"/usr/local/bin/containarium-runtime"}}}
-JSONEOF
-else
-  mkdir -p /etc/docker
-  cat > /etc/docker/daemon.json <<'JSONEOF'
-{"default-runtime":"containarium","runtimes":{"containarium":{"path":"/usr/local/bin/containarium-runtime"}}}
-JSONEOF
-fi
-`
-	if err := m.incus.Exec(containerName, []string{"bash", "-c", mergeScript}); err != nil {
-		return fmt.Errorf("failed to configure daemon.json: %w", err)
-	}
-
-	// Step 4: Restart Docker to pick up the new default runtime
-	if err := m.incus.Exec(containerName, []string{"systemctl", "restart", "docker"}); err != nil {
-		return fmt.Errorf("failed to restart docker: %w", err)
-	}
-
 	return nil
+}
+
+// ensureDockerDaemonConfig registers the runtime in daemon.json and reports
+// whether the file had to be written. A file that exists but cannot be read
+// or parsed is an error, so the tenant's settings are never overwritten.
+func (m *Manager) ensureDockerDaemonConfig(containerName string) (bool, error) {
+	_, _, code, err := m.incus.ExecWithExitCode(containerName, []string{"test", "-e", dockerDaemonJSON})
+	if err != nil {
+		return false, err
+	}
+	var current []byte
+	if code == 0 {
+		if current, err = m.incus.ReadFile(containerName, dockerDaemonJSON); err != nil {
+			return false, err
+		}
+	}
+	merged, changed, err := mergeDockerRuntimeConfig(current)
+	if err != nil || !changed {
+		return false, err
+	}
+	// Write beside the target and rename, so Docker never reads half a file.
+	tmp := dockerDaemonJSON + ".tmp"
+	if err := m.incus.Exec(containerName, []string{"mkdir", "-p", path.Dir(dockerDaemonJSON)}); err != nil {
+		return false, err
+	}
+	if err := m.incus.WriteFile(containerName, tmp, merged, "0644"); err != nil {
+		return false, err
+	}
+	if err := m.incus.Exec(containerName, []string{"mv", "-f", tmp, dockerDaemonJSON}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// mergeDockerRuntimeConfig sets our runtime as the default in a daemon.json
+// document, keeping every other setting. changed is false when the document
+// already says so. The tenant's keys are unknown, hence the raw messages.
+func mergeDockerRuntimeConfig(current []byte) (merged []byte, changed bool, err error) {
+	var root, runtimes, entry map[string]json.RawMessage
+	parse := func(data []byte, into *map[string]json.RawMessage) error {
+		if len(bytes.TrimSpace(data)) > 0 {
+			if err := json.Unmarshal(data, into); err != nil {
+				return fmt.Errorf("invalid daemon.json: %w", err)
+			}
+		}
+		if *into == nil {
+			*into = map[string]json.RawMessage{}
+		}
+		return nil
+	}
+	if err := parse(current, &root); err != nil {
+		return nil, false, err
+	}
+	if err := parse(root["runtimes"], &runtimes); err != nil {
+		return nil, false, err
+	}
+	if err := parse(runtimes[ociRuntimeName], &entry); err != nil {
+		return nil, false, err
+	}
+
+	set := func(m map[string]json.RawMessage, key, value string) {
+		var have string
+		if json.Unmarshal(m[key], &have) == nil && have == value {
+			return
+		}
+		m[key] = json.RawMessage(strconv.Quote(value))
+		changed = true
+	}
+	set(root, "default-runtime", ociRuntimeName)
+	set(entry, "path", ociRuntimePath)
+	if !changed {
+		return current, false, nil
+	}
+
+	if runtimes[ociRuntimeName], err = json.Marshal(entry); err != nil {
+		return nil, false, err
+	}
+	if root["runtimes"], err = json.Marshal(runtimes); err != nil {
+		return nil, false, err
+	}
+	if merged, err = json.MarshalIndent(root, "", "  "); err != nil {
+		return nil, false, err
+	}
+	return append(merged, '\n'), true, nil
+}
+
+// dockerInfo is the part of `docker info` that shows which runtimes the
+// running daemon has loaded.
+type dockerInfo struct {
+	DefaultRuntime string
+	Runtimes       map[string]struct {
+		Path string `json:"path"`
+	}
+}
+
+// dockerRuntimeLoaded asks the running Docker daemon whether our runtime is
+// its default. answered is false when no daemon replied; some CLI versions
+// exit 0 in that case, with no server fields.
+func (m *Manager) dockerRuntimeLoaded(containerName string) (loaded, answered bool) {
+	out, _, err := m.incus.ExecWithOutput(containerName, []string{"/usr/bin/docker", "info", "--format", "{{json .}}"})
+	var info dockerInfo
+	if err != nil || json.Unmarshal([]byte(out), &info) != nil || info.DefaultRuntime == "" {
+		return false, false
+	}
+	return info.DefaultRuntime == ociRuntimeName && info.Runtimes[ociRuntimeName].Path == ociRuntimePath, true
 }
 
 // installCgroupWrappers installs wrapper scripts at /usr/local/bin/ that
@@ -234,7 +381,8 @@ func (m *Manager) installCgroupWrappers(containerName string, podman bool, docke
 // UpgradeCgroupWrappers installs cgroup wrapper scripts on all running user
 // containers. This is intended to be called on daemon startup to retrofit
 // existing containers that were created before the wrapper feature existed.
-// It is idempotent — WriteFile with overwrite mode replaces existing wrappers.
+// It is idempotent: the CLI wrappers are overwritten in place, and Docker is
+// restarted only when its daemon is not already running with the OCI runtime.
 func (m *Manager) UpgradeCgroupWrappers() (int, error) {
 	containers, err := m.incus.ListContainers()
 	if err != nil {
