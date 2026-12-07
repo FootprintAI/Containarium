@@ -115,13 +115,17 @@ type CaddyHeaderOps struct {
 // (already TLS-terminated, reassembled) HTTP request, evaluates the OWASP CRS +
 // any virtual-patch rules carried in Directives, and either blocks (returns the
 // configured deny status) or passes through to the upstream. The Caddy binary
-// must be built with `--with github.com/corazawaf/coraza-caddy/v2` (see
-// internal/hosting/caddy.go); JSON module id is `waf` under http.handlers.
+// must be built with CorazaCaddyModule (the release asset is); JSON module id is
+// `waf` under http.handlers.
 type CaddyWAFHandler struct {
 	Handler string `json:"handler"` // Always "waf"
 	// Directives is the SecLang config the engine loads — the recommended Coraza
 	// conf + CRS setup + the rule set, plus SecRuleEngine On/DetectionOnly.
 	Directives string `json:"directives,omitempty"`
+	// LoadOWASPCRS mounts the rule files coraza-caddy embeds. Without it the
+	// "@..." Include paths in Directives do not resolve and Caddy rejects the
+	// config.
+	LoadOWASPCRS bool `json:"load_owasp_crs,omitempty"`
 }
 
 // HandlerName implements CaddyHandler
@@ -131,7 +135,7 @@ func (h CaddyWAFHandler) HandlerName() string {
 
 // newCaddyWAFHandler is the WAF handler loading directives.
 func newCaddyWAFHandler(directives string) CaddyWAFHandler {
-	return CaddyWAFHandler{Handler: "waf", Directives: directives}
+	return CaddyWAFHandler{Handler: "waf", Directives: directives, LoadOWASPCRS: true}
 }
 
 // fingerprint identifies this handler's config, so the route sync can tell a
@@ -143,9 +147,20 @@ func (h CaddyWAFHandler) fingerprint() string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// crsAllowedMethods is the CRS allowed-methods value the ingress WAF sets
+// (crs-setup.conf rule 900200). The CRS default rejects PUT, PATCH and DELETE,
+// which would break ordinary REST apps as soon as blocking is on. No rule is
+// removed, and rule 911100 still rejects any other method. Request content types
+// stay at the CRS default: gRPC routes get no handler, and an HTTP route cannot
+// carry native gRPC, so listing gRPC types would only admit bodies the rules
+// cannot read.
+const crsAllowedMethods = "GET HEAD POST OPTIONS PUT PATCH DELETE"
+
 // DefaultWAFDirectives returns the SecLang the WAF handler loads: the
 // recommended Coraza baseline, the CRS setup, and the full OWASP CRS, all from
-// the rule files coraza-caddy embeds (the @-prefixed paths). enforce selects
+// the rule files coraza-caddy embeds (the @-prefixed paths). The allowed methods
+// are set before the rules are included, because the CRS applies its own default
+// only to what is still unset. enforce selects
 // SecRuleEngine On (block) vs DetectionOnly (observe + log only) — mirroring the
 // rest of the stack's observe-then-arm gating.
 func DefaultWAFDirectives(enforce bool) string {
@@ -155,6 +170,7 @@ func DefaultWAFDirectives(enforce bool) string {
 	}
 	return "Include @coraza.conf-recommended\n" +
 		"Include @crs-setup.conf.example\n" +
+		"SecAction \"id:900200,phase:1,pass,t:none,nolog,setvar:'tx.allowed_methods=" + crsAllowedMethods + "'\"\n" +
 		"Include @owasp_crs/*.conf\n" +
 		"SecRuleEngine " + engine
 }
@@ -507,6 +523,19 @@ func EnvPlaceholdersInDNSProvider(dns *CaddyACMEChallenges) []string {
 // just moved to CI cadence instead of removed. Bump it deliberately, in its
 // own reviewable commit, keeping the Makefile's CADDY_VERSION in sync.
 const CaddyVersion = "v2.11.4"
+
+// Plugin and tool pins for the Caddy builds this repo's Go code runs. They match
+// the Makefile (CADDY_L4_VERSION, CORAZA_CADDY_VERSION) and
+// scripts/xcaddy-version.env; TestCaddyModulesInSyncWithMakefile checks it.
+// coraza-caddy v2.6.2 requires Caddy v2.11.4, so bump it with CaddyVersion in
+// mind.
+const (
+	CaddyL4Module      = "github.com/mholt/caddy-l4"
+	CaddyL4Version     = "v0.1.2"
+	CorazaCaddyModule  = "github.com/corazawaf/coraza-caddy/v2"
+	CorazaCaddyVersion = "v2.6.2"
+	XcaddyVersion      = "v0.4.7"
+)
 
 // dnsProviderModules maps a caddy-dns provider name to its Go module path,
 // for the xcaddy build of Caddy. This is the single source of truth shared by

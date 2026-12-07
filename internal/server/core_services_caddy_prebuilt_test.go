@@ -145,6 +145,33 @@ func TestBuildCaddyFromSource_PinsVersionAndIncludesConfiguredProvider(t *testin
 	}
 }
 
+// The source-build fallback is the other way the ingress Caddy gets installed;
+// it carries the same pinned modules as the release asset (#4053).
+func TestBuildCaddyFromSource_IncludesPinnedWAFModule(t *testing.T) {
+	t.Setenv("CONTAINARIUM_ACME_DNS_PROVIDER", "")
+
+	backend := &fakePrebuiltCaddyBackend{}
+	cs := &CoreServices{incusClient: backend}
+	if err := cs.buildCaddyFromSource(); err != nil {
+		t.Fatalf("buildCaddyFromSource: %v", err)
+	}
+
+	var all []string
+	for _, call := range backend.execCalls {
+		all = append(all, strings.Join(call, " "))
+	}
+	script := strings.Join(all, "\n")
+	for _, want := range []string{
+		"--with github.com/corazawaf/coraza-caddy/v2@v2.6.2",
+		"--with github.com/mholt/caddy-l4@v0.1.2",
+		"github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("source build is missing %q:\n%s", want, script)
+		}
+	}
+}
+
 func TestVerifyCaddyModules_NoProviderConfigured_NoOp(t *testing.T) {
 	t.Setenv("CONTAINARIUM_ACME_DNS_PROVIDER", "")
 	backend := &fakePrebuiltCaddyBackend{}

@@ -101,3 +101,37 @@ func TestProxyManager_WithWAF(t *testing.T) {
 		t.Fatal("WithWAF should enable it")
 	}
 }
+
+// The directives Include "@..." paths, which coraza-caddy resolves only against
+// the rule set it embeds, and it mounts that only with load_owasp_crs.
+func TestPrependWAF_LoadsEmbeddedCRS(t *testing.T) {
+	got := PrependWAF(nil, true, DefaultWAFDirectives(true))
+	b, err := json.Marshal(got[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(b), `"load_owasp_crs":true`) {
+		t.Fatalf("WAF handler does not load the embedded CRS: %s", b)
+	}
+}
+
+// The CRS defaults reject PUT, PATCH and DELETE. The directives widen the
+// methods through the CRS setup variable, which only takes effect when set before
+// the rules are included. Content types stay at the CRS default: gRPC routes get
+// no handler, and an HTTP route cannot carry native gRPC.
+func TestDefaultWAFDirectives_AllowsRESTMethodsOnly(t *testing.T) {
+	for _, enforce := range []bool{true, false} {
+		d := DefaultWAFDirectives(enforce)
+		rules := strings.Index(d, "Include @owasp_crs/")
+		for _, want := range []string{"id:900200,", "setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE'"} {
+			if i := strings.Index(d, want); i < 0 || i > rules {
+				t.Errorf("enforce=%v: %q is not set before the CRS rules", enforce, want)
+			}
+		}
+		for _, unwanted := range []string{"allowed_request_content_type", "grpc", "SecRuleRemove", "SecRuleUpdate", "ctl:ruleRemove"} {
+			if strings.Contains(d, unwanted) {
+				t.Errorf("enforce=%v: directives contain %q", enforce, unwanted)
+			}
+		}
+	}
+}

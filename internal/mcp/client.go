@@ -2451,6 +2451,8 @@ type ProxyRoute struct {
 	Description   string `json:"description,omitempty"`
 	AppID         string `json:"appId,omitempty"`
 	AppName       string `json:"appName,omitempty"`
+	// IngressWaf is the IngressWafStatus enum name; GetRoutes sets it.
+	IngressWaf string `json:"ingressWaf,omitempty"`
 }
 
 // ListRoutesResponse mirrors the daemon's GetRoutesResponse.

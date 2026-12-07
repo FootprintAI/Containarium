@@ -58,9 +58,8 @@ type CaddyConfig struct {
 }
 
 // corazaCaddyModule is the coraza-caddy WAF plugin added to the xcaddy build
-// when CaddyConfig.WAF is set. Pinned major version; the exact patch is resolved
-// by xcaddy/go at build time.
-const corazaCaddyModule = "github.com/corazawaf/coraza-caddy/v2"
+// when CaddyConfig.WAF is set, at the version the release asset carries.
+const corazaCaddyModule = app.CorazaCaddyModule + "@" + app.CorazaCaddyVersion
 
 // xcaddyBuildArgs assembles the `xcaddy build` arguments: always the DNS
 // provider + caddy-l4, plus the coraza WAF module when waf is set (#662 PR-3),
