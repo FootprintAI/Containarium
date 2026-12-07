@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/footprintai/containarium/internal/waf/vpatch"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -58,6 +59,10 @@ type ProxyManager struct {
 	wafOnDegraded func(WAFRouteOutcome)
 	// wafRejected is the last wafRejection per host.
 	wafRejected sync.Map
+	// patchRejected is the last wafRejection of a host's virtual patch handler.
+	patchRejected sync.Map
+	// now is the clock virtual patches expire by; nil is time.Now.
+	now func() time.Time
 	// wafModuleSeen is the last answer of the module probe and wafProbeFailedAt
 	// when it last failed, both guarded by wafMu. wafProbeMu is held for the
 	// length of a probe.
@@ -109,6 +114,12 @@ type Route struct {
 	// empty when the route has none. The route sync compares it with the one
 	// the route's tenant policy asks for.
 	WAFFingerprint string `json:"waf_fingerprint,omitempty"`
+	// PatchFingerprint identifies the virtual patch handler in the chain;
+	// empty when the route has none.
+	PatchFingerprint string `json:"patch_fingerprint,omitempty"`
+	// tenantWAF is the live tenant WAF handler, so a route kept with it can
+	// be rewritten with a different patch handler; nil when there is none.
+	tenantWAF *CaddyWAFHandler
 	// Refused marks the 503 a CLOSED tenant's route gets when it cannot be
 	// inspected. Such a route has no upstream.
 	Refused bool `json:"refused,omitempty"`
@@ -308,7 +319,8 @@ func (p *ProxyManager) programRoute(subdomain, containerIP string, port int, pro
 		_, host := p.buildRoute(subdomain, containerIP, port, protocol)
 		live = p.liveRoute(host)
 	}
-	outcome, err := p.applyRoute(snap, snapErr, subdomain, containerIP, port, protocol, live, update)
+	plan, err := p.applyRoute(snap, snapErr, subdomain, containerIP, port, protocol, live, update)
+	outcome := plan.outcome
 	if err == nil && outcome != nil && outcome.Tenant != "" && outcome.Reason != pb.WafRouteReason_WAF_ROUTE_REASON_UNSPECIFIED &&
 		outcome.Reason != pb.WafRouteReason_WAF_ROUTE_REASON_EXEMPT && outcome.State == pb.WafRouteState_WAF_ROUTE_STATE_UNINSPECTED {
 		log.Printf("[ProxyManager] WARNING: programmed route %q WITHOUT the ingress WAF: %s", outcome.Host, outcome.Reason)
@@ -332,42 +344,70 @@ func (p *ProxyManager) liveRoute(host string) *Route {
 }
 
 // applyRoute writes the planned route: replacing the live one when update,
-// appending otherwise. A WAF config Caddy rejects leaves its running config as
-// it was, and the route then follows the tenant's failure mode.
-func (p *ProxyManager) applyRoute(snap IngressWAFSnapshot, snapErr error, subdomain, containerIP string, port int, protocol RouteProtocol, live *Route, update bool) (*WAFRouteOutcome, error) {
-	plan, err := p.planRoute(snap, snapErr, subdomain, containerIP, port, protocol, live)
-	if err != nil {
-		return nil, err
-	}
-	if plan.keep {
-		return plan.outcome, nil
-	}
-	err = p.writeRoute(plan, update)
-	if err == nil {
-		if plan.waf != "" {
-			p.wafRejected.Delete(plan.host)
+// appending otherwise, and returns the plan that was written. A WAF config
+// Caddy rejects leaves its running config as it was. Which handler it rejected
+// is found by leaving handlers out, the virtual patch first: a patch Caddy
+// rejects is left off and the route keeps serving; a tenant WAF config it
+// rejects makes the route follow the tenant's failure mode. A handler left out
+// without the route loading either was not the cause, and is let back in.
+func (p *ProxyManager) applyRoute(snap IngressWAFSnapshot, snapErr error, subdomain, containerIP string, port int, protocol RouteProtocol, live *Route, update bool) (routePlan, error) {
+	var host string
+	var markedPatch, markedWAF bool
+	unmark := func() {
+		if markedPatch {
+			p.patchRejected.Delete(host)
 		}
-		return plan.outcome, nil
+		if markedWAF {
+			p.wafRejected.Delete(host)
+		}
 	}
-	var rejected *caddyRejection
-	if plan.waf == "" || !errors.As(err, &rejected) {
-		return nil, err
+	// A pass that does not return marks a handler not marked now; the tenant
+	// WAF is marked at most once and the patch at most twice, so this ends.
+	for {
+		plan, err := p.planRoute(snap, snapErr, subdomain, containerIP, port, protocol, live)
+		if err != nil {
+			unmark()
+			return routePlan{}, err
+		}
+		host = plan.host
+		if plan.keep {
+			return plan, nil
+		}
+		err = p.writeRoute(plan, update)
+		if err == nil {
+			if plan.waf != "" && !plan.liveWAF {
+				p.wafRejected.Delete(host)
+			}
+			if plan.patch != "" {
+				p.patchRejected.Delete(host)
+			}
+			return plan, nil
+		}
+		var rejected *caddyRejection
+		if !errors.As(err, &rejected) {
+			unmark()
+			return routePlan{}, err
+		}
+		switch {
+		case plan.patch != "" && !markedPatch:
+			log.Printf("[ProxyManager] Caddy rejected the config for route %q with its virtual patch: %q", host, err.Error())
+			p.patchRejected.Store(host, wafRejection{fingerprint: plan.patch, at: p.clock(), reason: err.Error()})
+			markedPatch = true
+		case plan.waf != "" && !plan.liveWAF && !markedWAF:
+			if markedPatch {
+				// Rejected without the patch too: the patch was not the cause.
+				p.patchRejected.Delete(host)
+				markedPatch = false
+			}
+			log.Printf("[ProxyManager] Caddy rejected the WAF config for route %q: %q", host, err.Error())
+			p.wafRejected.Store(host, wafRejection{fingerprint: plan.waf, at: time.Now(), reason: err.Error()})
+			markedWAF = true
+		default:
+			// Not the WAF after all: the route fails without it too.
+			unmark()
+			return routePlan{}, err
+		}
 	}
-	log.Printf("[ProxyManager] Caddy rejected the WAF config for route %q: %q", plan.host, err.Error())
-	p.wafRejected.Store(plan.host, wafRejection{fingerprint: plan.waf, at: time.Now()})
-	fallback, ferr := p.planRoute(snap, snapErr, subdomain, containerIP, port, protocol, live)
-	if ferr != nil {
-		return nil, ferr
-	}
-	if fallback.keep {
-		return fallback.outcome, nil
-	}
-	if ferr := p.writeRoute(fallback, update); ferr != nil {
-		// Not the WAF after all: the route fails without it too.
-		p.wafRejected.Delete(plan.host)
-		return nil, ferr
-	}
-	return fallback.outcome, nil
 }
 
 // writeRoute sends the planned route to Caddy and provisions its certificate.
@@ -1205,7 +1245,12 @@ func readHandlers(chain []json.RawMessage, route *Route) {
 		case CaddyWAFHandler{}.HandlerName():
 			var waf CaddyWAFHandler
 			if err := json.Unmarshal(raw, &waf); err == nil {
-				route.WAFFingerprint = waf.fingerprint()
+				if vpatch.IsPatch(waf.Directives) {
+					route.PatchFingerprint = waf.fingerprint()
+				} else {
+					route.WAFFingerprint = waf.fingerprint()
+					route.tenantWAF = &waf
+				}
 			}
 		case CaddyStaticResponseHandler{}.HandlerName():
 			var static CaddyStaticResponseHandler

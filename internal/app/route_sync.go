@@ -321,10 +321,16 @@ func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord, passthrough ...*R
 	// One read of the tenant WAF policies for the whole pass.
 	snap, snapErr := j.proxyManager.wafSnapshot()
 	var outcomes []WAFRouteOutcome
+	var patches []PatchOutcome
 	record := func(o *WAFRouteOutcome, route *RouteRecord) {
 		// The daemon's own routes have no tenant to resolve.
 		if o != nil && (o.Tenant != "" || route.CreatedBy != string(RouteCreatorSystem)) {
 			outcomes = append(outcomes, *o)
+		}
+	}
+	recordPatches := func(o *PatchOutcome) {
+		if o != nil {
+			patches = append(patches, *o)
 		}
 	}
 	var held int
@@ -358,14 +364,16 @@ func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord, passthrough ...*R
 		}
 		if live != nil && !plan.differs(*live) {
 			record(plan.outcome, dbRoute)
+			recordPatches(plan.patches)
 			continue
 		}
-		outcome, err := j.proxyManager.applyRoute(snap, snapErr, dbRoute.FullDomain, ip, port, protocol, live, live != nil)
+		written, err := j.proxyManager.applyRoute(snap, snapErr, dbRoute.FullDomain, ip, port, protocol, live, live != nil)
 		if err != nil {
 			log.Printf("[RouteSyncJob] Failed to program route %q: %v", domain, err)
 			continue
 		}
-		record(outcome, dbRoute)
+		record(written.outcome, dbRoute)
+		recordPatches(written.patches)
 		if live == nil {
 			added++
 		} else {
@@ -385,9 +393,11 @@ func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord, passthrough ...*R
 					Reason: pb.WafRouteReason_WAF_ROUTE_REASON_TLS_PASSTHROUGH,
 				}, r)
 			}
+			recordPatches(j.proxyManager.passthroughPatches(snap, r.FullDomain))
 		}
 		slices.SortFunc(outcomes, func(a, b WAFRouteOutcome) int { return strings.Compare(a.Host, b.Host) })
-		j.proxyManager.publishWAFReport(snap, outcomes)
+		slices.SortFunc(patches, func(a, b PatchOutcome) int { return strings.Compare(a.Host, b.Host) })
+		j.proxyManager.publishWAFReport(snap, outcomes, patches)
 	}
 
 	// Find routes to remove (in Caddy but not in DB)

@@ -30,11 +30,14 @@ type fakeRoute struct {
 // it was (caddy.go changeConfig).
 type fakeCaddyAdmin struct {
 	mu      sync.Mutex
-	modules []string          // handler modules this "binary" was built with
-	broken  []string          // modules present whose config fails to load
-	adapt   int               // forced status for /adapt; 0 = model the binary
-	routes  []json.RawMessage // srv0 routes, in order
-	writes  []string          // "METHOD path" of every non-GET on routes or ids
+	modules []string // handler modules this "binary" was built with
+	broken  []string // modules present whose config fails to load
+	// brokenText fails to load any route whose config contains one of these,
+	// to reject one of two handlers of the same module.
+	brokenText []string
+	adapt      int               // forced status for /adapt; 0 = model the binary
+	routes     []json.RawMessage // srv0 routes, in order
+	writes     []string          // "METHOD path" of every non-GET on routes or ids
 }
 
 func newFakeCaddyAdmin(t *testing.T, modules ...string) (*fakeCaddyAdmin, *ProxyManager) {
@@ -49,6 +52,11 @@ func (f *fakeCaddyAdmin) loads(raw []byte) bool {
 	var r fakeRoute
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return false
+	}
+	for _, text := range f.brokenText {
+		if strings.Contains(string(raw), text) {
+			return false
+		}
 	}
 	for _, h := range r.Handle {
 		// Part of every Caddy build.
