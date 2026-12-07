@@ -584,6 +584,10 @@ func (gs *GatewayServer) Start(ctx context.Context) error {
 	if err := pb.RegisterNetworkPolicyServiceHandlerFromEndpoint(ctx, mux, grpcTarget, opts); err != nil {
 		return fmt.Errorf("failed to register network policy service gateway: %w", err)
 	}
+	// WafService (#662): the per-tenant WAF policy.
+	if err := pb.RegisterWafServiceHandlerFromEndpoint(ctx, mux, grpcTarget, opts); err != nil {
+		return fmt.Errorf("failed to register waf service gateway: %w", err)
+	}
 	// CodingToolEgressPolicyService (#2378)
 	if err := pb.RegisterCodingToolEgressPolicyServiceHandlerFromEndpoint(ctx, mux, grpcTarget, opts); err != nil {
 		return fmt.Errorf("failed to register coding-tool egress policy service gateway: %w", err)
