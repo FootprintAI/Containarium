@@ -220,6 +220,10 @@ type NetworkPolicyEnforcer struct {
 	applied            map[string]tenantApplied            // per-tenant state the last reconcile pass loaded; nil until a pass completes
 	appliedAt          time.Time                           // when the pass that produced applied ended
 
+	// vethPolicyInstalled is what each veth_policy entry was last given. Only
+	// touched from reconcile.
+	vethPolicyInstalled map[int]netbpf.PolicyConfig
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -255,6 +259,8 @@ func NewNetworkPolicyEnforcer(objPath string, store NetworkPolicyStore, registry
 		ipTenantInstalled:  make(map[[4]byte]uint32),
 		corePortsInstalled: make(map[netbpf.CorePortEntry]bool),
 		validatedInstalled: make(map[int][4]byte),
+
+		vethPolicyInstalled: make(map[int]netbpf.PolicyConfig),
 	}
 }
 
@@ -1054,7 +1060,14 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 		// The WAF steering needs no network policy: let it drop what this
 		// pass's box list no longer bears out (#4093).
 		if e.wafSteer != nil {
-			e.wafSteer.Reconcile(ctx, e.wafBoxes(views))
+			// First: a veth must not go on validating an address while the
+			// steerer takes its sender away. If it cannot be told, leave the
+			// steering as it is.
+			if rerr := revokeUnobservedSources(e.vethPolicyInstalled, views, e.loader); rerr != nil {
+				log.Printf("[netpolicy] withdraw validated addresses: %v; the WAF steering is left as it is", rerr)
+			} else {
+				e.wafSteer.Reconcile(ctx, e.wafBoxes(views))
+			}
 		}
 		return err
 	}
@@ -1141,6 +1154,7 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 			continue
 		}
 		noteValidation(e.validatedInstalled, ifindex, cfg)
+		e.vethPolicyInstalled[ifindex] = cfg
 		if err := e.loader.AttachVeth(ifindex); err != nil {
 			log.Printf("[netpolicy] attach ifindex %d: %v", ifindex, err)
 			continue
@@ -1165,6 +1179,7 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 				log.Printf("[netpolicy] detach ifindex %d: %v", ifindex, err)
 			}
 			delete(e.attached, ifindex)
+			delete(e.vethPolicyInstalled, ifindex)
 		}
 	}
 	e.idName = idName
