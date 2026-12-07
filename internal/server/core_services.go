@@ -637,7 +637,8 @@ mv /tmp/caddy.new /usr/bin/caddy
 }
 
 // buildCaddyFromSource is setupCaddy's pre-#1617 behavior: install Go +
-// xcaddy in the container and compile Caddy with caddy-l4 plus, when an ACME
+// xcaddy in the container and compile Caddy with caddy-l4 and coraza-caddy
+// plus, when an ACME
 // DNS-01 provider is configured, the matching caddy-dns module — without it
 // Caddy rejects the DNS-01 config the daemon emits (#378). Only the
 // configured provider's module is included here (unlike the prebuilt asset,
@@ -659,7 +660,7 @@ func (cs *CoreServices) buildCaddyFromSource() error {
 	// Install xcaddy
 	log.Printf("Installing xcaddy...")
 	if err := cs.incusClient.Exec(CoreCaddyContainer, []string{
-		"bash", "-c", "GOBIN=/usr/local/bin go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest",
+		"bash", "-c", "GOBIN=/usr/local/bin go install github.com/caddyserver/xcaddy/cmd/xcaddy@" + app.XcaddyVersion,
 	}); err != nil {
 		return fmt.Errorf("failed to install xcaddy: %w", err)
 	}
@@ -667,16 +668,18 @@ func (cs *CoreServices) buildCaddyFromSource() error {
 	// Pin the same Caddy version the prebuilt asset targets (app.CaddyVersion)
 	// so a source-build fallback doesn't reintroduce the per-host version
 	// drift #1617 removed from the download path.
-	buildCmd := "xcaddy build " + app.CaddyVersion + " --with github.com/mholt/caddy-l4"
+	buildCmd := "xcaddy build " + app.CaddyVersion +
+		" --with " + app.CaddyL4Module + "@" + app.CaddyL4Version +
+		" --with " + app.CorazaCaddyModule + "@" + app.CorazaCaddyVersion
 	if provider := app.DNSProviderFromEnv(); provider != "" {
 		if mod := app.DNSProviderModule(provider); mod != "" {
 			buildCmd += " --with " + mod
-			log.Printf("Building Caddy %s with caddy-l4 + DNS-01 provider %q (%s) (this may take a few minutes)...", app.CaddyVersion, provider, mod)
+			log.Printf("Building Caddy %s with caddy-l4, coraza-caddy + DNS-01 provider %q (%s) (this may take a few minutes)...", app.CaddyVersion, provider, mod)
 		} else {
 			log.Printf("WARNING: CONTAINARIUM_ACME_DNS_PROVIDER=%q has no known caddy-dns module; building Caddy without it — DNS-01 wildcard issuance will fail until a module is added", provider)
 		}
 	} else {
-		log.Printf("Building Caddy %s with caddy-l4 plugin (this may take a few minutes)...", app.CaddyVersion)
+		log.Printf("Building Caddy %s with caddy-l4 and coraza-caddy (this may take a few minutes)...", app.CaddyVersion)
 	}
 	buildCmd += " --output /usr/bin/caddy"
 	if err := cs.incusClient.Exec(CoreCaddyContainer, []string{"bash", "-c", buildCmd}); err != nil {

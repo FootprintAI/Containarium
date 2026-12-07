@@ -101,3 +101,16 @@ func TestProxyManager_WithWAF(t *testing.T) {
 		t.Fatal("WithWAF should enable it")
 	}
 }
+
+// The directives Include "@..." paths, which coraza-caddy resolves only against
+// the rule set it embeds, and it mounts that only with load_owasp_crs.
+func TestPrependWAF_LoadsEmbeddedCRS(t *testing.T) {
+	got := PrependWAF(nil, true, DefaultWAFDirectives(true))
+	b, err := json.Marshal(got[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(b), `"load_owasp_crs":true`) {
+		t.Fatalf("WAF handler does not load the embedded CRS: %s", b)
+	}
+}

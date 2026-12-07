@@ -53,9 +53,16 @@ func TestCaddyModulesInSyncWithMakefile(t *testing.T) {
 	// Catch drift in the other direction too: a module the Makefile still
 	// lists but that was removed from dnsProviderModules would silently keep
 	// shipping in every release forever.
-	sawL4 := false
+	sawL4, sawCoraza := false, false
 	for _, mod := range extractWithModules(target) {
 		base, version, pinned := strings.Cut(mod, "@")
+		if base == "github.com/corazawaf/coraza-caddy/v2" {
+			sawCoraza = true
+			if version != "$(CORAZA_CADDY_VERSION)" {
+				t.Errorf("Makefile's build-caddy lists --with %s; want it pinned to $(CORAZA_CADDY_VERSION)", mod)
+			}
+			continue
+		}
 		if base == "github.com/mholt/caddy-l4" {
 			sawL4 = true
 			// Not a DNS provider module; always present by design. It must be
@@ -97,6 +104,23 @@ func TestCaddyModulesInSyncWithMakefile(t *testing.T) {
 	}
 	if !strings.Contains(makefile, "\nCADDY_L4_VERSION=v") {
 		t.Error("Makefile has no CADDY_L4_VERSION=v... line; build-caddy references it to pin caddy-l4 (#3714)")
+	}
+	// The release asset is the ingress Caddy: without coraza-caddy in it the
+	// ingress WAF cannot be switched on (#4053).
+	if !sawCoraza {
+		t.Error("Makefile's build-caddy target has no --with github.com/corazawaf/coraza-caddy/v2")
+	}
+	for _, pin := range []string{"CORAZA_CADDY_VERSION=" + CorazaCaddyVersion, "CADDY_L4_VERSION=" + CaddyL4Version} {
+		if !strings.Contains(makefile, "\n"+pin+"\n") {
+			t.Errorf("Makefile has no %s line", pin)
+		}
+	}
+	xcaddyEnv, err := os.ReadFile(filepath.Join(root, "scripts", "xcaddy-version.env"))
+	if err != nil {
+		t.Fatalf("read xcaddy-version.env: %v", err)
+	}
+	if want := "\nXCADDY_VERSION=" + strings.TrimPrefix(XcaddyVersion, "v") + "\n"; !strings.Contains(string(xcaddyEnv), want) {
+		t.Errorf("scripts/xcaddy-version.env does not match app.XcaddyVersion=%s", XcaddyVersion)
 	}
 	if !sawL4 {
 		t.Error("Makefile's build-caddy target has no --with github.com/mholt/caddy-l4 (SNI passthrough needs it)")

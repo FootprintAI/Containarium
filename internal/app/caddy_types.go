@@ -115,13 +115,17 @@ type CaddyHeaderOps struct {
 // (already TLS-terminated, reassembled) HTTP request, evaluates the OWASP CRS +
 // any virtual-patch rules carried in Directives, and either blocks (returns the
 // configured deny status) or passes through to the upstream. The Caddy binary
-// must be built with `--with github.com/corazawaf/coraza-caddy/v2` (see
-// internal/hosting/caddy.go); JSON module id is `waf` under http.handlers.
+// must be built with CorazaCaddyModule (the release asset is); JSON module id is
+// `waf` under http.handlers.
 type CaddyWAFHandler struct {
 	Handler string `json:"handler"` // Always "waf"
 	// Directives is the SecLang config the engine loads — the recommended Coraza
 	// conf + CRS setup + the rule set, plus SecRuleEngine On/DetectionOnly.
 	Directives string `json:"directives,omitempty"`
+	// LoadOWASPCRS mounts the rule files coraza-caddy embeds. Without it the
+	// "@..." Include paths in Directives do not resolve and Caddy rejects the
+	// config.
+	LoadOWASPCRS bool `json:"load_owasp_crs,omitempty"`
 }
 
 // HandlerName implements CaddyHandler
@@ -131,7 +135,7 @@ func (h CaddyWAFHandler) HandlerName() string {
 
 // newCaddyWAFHandler is the WAF handler loading directives.
 func newCaddyWAFHandler(directives string) CaddyWAFHandler {
-	return CaddyWAFHandler{Handler: "waf", Directives: directives}
+	return CaddyWAFHandler{Handler: "waf", Directives: directives, LoadOWASPCRS: true}
 }
 
 // fingerprint identifies this handler's config, so the route sync can tell a
@@ -507,6 +511,19 @@ func EnvPlaceholdersInDNSProvider(dns *CaddyACMEChallenges) []string {
 // just moved to CI cadence instead of removed. Bump it deliberately, in its
 // own reviewable commit, keeping the Makefile's CADDY_VERSION in sync.
 const CaddyVersion = "v2.11.4"
+
+// Plugin and tool pins for the Caddy builds this repo's Go code runs. They match
+// the Makefile (CADDY_L4_VERSION, CORAZA_CADDY_VERSION) and
+// scripts/xcaddy-version.env; TestCaddyModulesInSyncWithMakefile checks it.
+// coraza-caddy v2.6.2 requires Caddy v2.11.4, so bump it with CaddyVersion in
+// mind.
+const (
+	CaddyL4Module      = "github.com/mholt/caddy-l4"
+	CaddyL4Version     = "v0.1.2"
+	CorazaCaddyModule  = "github.com/corazawaf/coraza-caddy/v2"
+	CorazaCaddyVersion = "v2.6.2"
+	XcaddyVersion      = "v0.4.7"
+)
 
 // dnsProviderModules maps a caddy-dns provider name to its Go module path,
 // for the xcaddy build of Caddy. This is the single source of truth shared by

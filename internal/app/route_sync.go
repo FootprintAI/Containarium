@@ -189,6 +189,10 @@ func (j *RouteSyncJob) sync(ctx context.Context) error {
 		}
 	}
 
+	// The edge binary can change under a running daemon; ask again each tick
+	// whether it has the WAF module. No-op unless the WAF is requested.
+	j.proxyManager.refreshWAFModule()
+
 	// Get routes from PostgreSQL (source of truth)
 	dbRoutes, err := j.routeStore.List(ctx, true) // activeOnly = true
 	if err != nil {
@@ -517,7 +521,8 @@ func (j *RouteSyncJob) needsUpdate(dbRoute *RouteRecord, caddyRoute Route) bool 
 	}
 	// The WAF was turned on or off, or its config changed, since the route was
 	// programmed (#4052).
-	return caddyRoute.WAFFingerprint != j.proxyManager.wafFingerprint()
+	fingerprint, known := j.proxyManager.wafFingerprint()
+	return known && caddyRoute.WAFFingerprint != fingerprint
 }
 
 // addRouteToCaddy adds a route to Caddy based on the database record

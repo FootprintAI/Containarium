@@ -4260,8 +4260,9 @@ func stripHostFromURL(rawURL string) string {
 // CONTAINARIUM_WAF_INGRESS is set, loading the OWASP CRS. The engine runs in
 // DetectionOnly (observe + log, no block) unless CONTAINARIUM_NETWORK_POLICY_ENFORCE
 // is also armed — the same observe-then-arm gate as the kernel tiers. Off by
-// default: ingress routes are unchanged unless an operator opts in (and the
-// Caddy binary must be built with the coraza module — CaddyConfig.WAF).
+// default: ingress routes are unchanged unless an operator opts in. The edge
+// Caddy needs the coraza module (the caddy release asset has it); without it
+// routes are programmed unprotected and the proxy manager says so.
 func wafIngressFromEnv(pm *app.ProxyManager) *app.ProxyManager {
 	if !envTruthy(os.Getenv(appconfig.EnvWAFIngress)) {
 		return pm
@@ -4271,7 +4272,7 @@ func wafIngressFromEnv(pm *app.ProxyManager) *app.ProxyManager {
 	if enforce {
 		mode = "On (blocking)"
 	}
-	log.Printf("Ingress WAF (coraza-caddy) enabled: SecRuleEngine %s — requires a Caddy build with the coraza module", mode)
+	log.Printf("Ingress WAF (coraza-caddy) requested: SecRuleEngine %s", mode)
 	return pm.WithWAF(app.DefaultWAFDirectives(enforce))
 }
 
