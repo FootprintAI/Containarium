@@ -56,10 +56,12 @@ var catalog = map[string]Entry{
 		// A nested lookup is refused even when it is not an exploit
 		// (${PATH:-${HOME}/bin}), as CRS 944150 does; the scope text says so.
 		// Decoded the way the application would before Log4j sees the string:
-		// URL decoding twice (double encoding), then JSON/JavaScript escapes
-		// ($), then HTML/XML character references (&#36;), in that order
-		// so an escaped reference (&#36;) is decoded too.
-		Rules: `SecRule REQUEST_LINE|ARGS|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY "@rx \$\{[^}]{0,15}(?:\$\{|jndi\s*:)" "id:41001,phase:2,deny,status:403,log,t:none,t:urlDecodeUni,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,t:lowercase,msg:'virtual patch CVE-2021-44228 (Log4Shell)',tag:'containarium-virtual-patch'"`,
+		// NUL bytes removed first (a UTF-16 or UTF-32 body, which JSON and
+		// XML parsers decode on their own), then URL decoding twice (double
+		// encoding), then JSON/JavaScript escapes (\u0024 for a dollar
+		// sign), then HTML/XML character references (&#36;), in that order so
+		// an escaped reference (\u0026#36;) is decoded too.
+		Rules: `SecRule REQUEST_LINE|ARGS|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY "@rx \$\{[^}]{0,15}(?:\$\{|jndi\s*:)" "id:41001,phase:2,deny,status:403,log,t:none,t:removeNulls,t:urlDecodeUni,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,t:lowercase,msg:'virtual patch CVE-2021-44228 (Log4Shell)',tag:'containarium-virtual-patch'"`,
 	},
 }
 
