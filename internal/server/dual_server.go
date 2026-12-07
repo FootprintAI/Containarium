@@ -3457,12 +3457,14 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		ds.agentSkillServer.StartRunJournalReaper(ctx)
 	}
 	// #662: the ingress WAF's matches reach the audit log.
-	if ds.routeHosting != nil && ds.auditStore != nil && ds.routeHosting.proxyManager().WAFOffered() {
-		if incusClient, err := incus.New(); err != nil {
-			log.Printf("[waf] WARNING: ingress WAF matches are not being recorded in the audit log: %v", err)
-		} else {
-			startWafMatchCollector(ctx, ds.routeHosting.proxyManager(), incusClient, ds.auditStore, ds.daemonConfigStore)
-		}
+	if ds.routeHosting != nil {
+		startWafMatchCollector(ctx, ds.routeHosting.proxyManager(), func() (incus.Backend, error) {
+			client, err := incus.New()
+			if err != nil {
+				return nil, err
+			}
+			return client, nil
+		}, ds.auditStore, ds.daemonConfigStore)
 	}
 	if ds.containerServer != nil {
 		ds.containerServer.StartRunCheckoutSweeper(ctx)

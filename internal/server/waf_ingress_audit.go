@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/footprintai/containarium/internal/app"
@@ -102,13 +103,14 @@ func (c *wafMatchCollector) poll(ctx context.Context) {
 		return
 	}
 	groups := newWafMatchGroups(hosts)
+	progressed := false
 	for range wafLogReadsPerPoll {
 		batch, err := c.read(c.cursor, c.since)
 		if err != nil {
 			c.readFailed(err)
 			break
 		}
-		c.failures = 0
+		c.failures, progressed = 0, true
 		c.cursor = batch.Cursor
 		for _, line := range batch.Messages {
 			if m, ok := c.assembler.Add(line); ok {
@@ -119,7 +121,10 @@ func (c *wafMatchCollector) poll(ctx context.Context) {
 			break
 		}
 	}
-	c.assembler.Expire()
+	// A poll that could not read says nothing about what is still to come.
+	if progressed {
+		c.assembler.Expire()
+	}
 	c.unsent = groups.entries()
 	c.flush(ctx)
 }
@@ -144,14 +149,15 @@ func (c *wafMatchCollector) readFailed(err error) {
 	if c.failures == 1 {
 		log.Printf("[waf] WARNING: ingress WAF matches are not being recorded in the audit log: %v", err)
 	}
-	if c.failures >= wafReadFailuresBeforeReset && c.cursor != "" {
+	if c.failures >= wafReadFailuresBeforeReset && c.cursor != "" && errors.Is(err, waflog.ErrJournalRefused) {
 		log.Printf("[waf] dropping the ingress log position; matches before now are not recorded")
 		c.cursor, c.since = "", time.Now()
 	}
 }
 
 // flush records the unsent entries, then stores the position they were read up
-// to. It reports whether everything was recorded.
+// to, unless that is past a request still being read: after a restart its first
+// lines are read again. It reports whether everything was recorded.
 func (c *wafMatchCollector) flush(ctx context.Context) bool {
 	for len(c.unsent) > 0 {
 		if err := c.record(ctx, c.unsent[0]); err != nil {
@@ -160,7 +166,7 @@ func (c *wafMatchCollector) flush(ctx context.Context) bool {
 		}
 		c.unsent = c.unsent[1:]
 	}
-	if c.cursors != nil && c.cursor != "" {
+	if c.cursors != nil && c.cursor != "" && c.assembler.Pending() == 0 {
 		if err := c.cursors.Set(ctx, wafLogCursorKey, c.cursor); err != nil {
 			log.Printf("[waf] storing the ingress log position: %v", err)
 		}
@@ -253,12 +259,26 @@ func ingressCaddyExec(
 
 // startWafMatchCollector records the ingress WAF's matches while ctx lasts. It
 // does nothing on a host that does not offer the ingress WAF.
-func startWafMatchCollector(ctx context.Context, proxy *app.ProxyManager, backend incus.Backend, auditStore *audit.Store, config *app.DaemonConfigStore) {
+func startWafMatchCollector(ctx context.Context, proxy *app.ProxyManager, connect func() (incus.Backend, error), auditStore *audit.Store, config *app.DaemonConfigStore) {
 	if proxy == nil || !proxy.WAFOffered() || auditStore == nil {
 		return
 	}
+	// Connected on use, so that a failure is retried at the next poll. Only the
+	// collector's goroutine touches it.
+	var backend incus.Backend
+	get := func(name string) (*incus.ContainerInfo, error) {
+		if backend == nil {
+			b, err := connect()
+			if err != nil {
+				return nil, fmt.Errorf("connect to incus: %w", err)
+			}
+			backend = b
+		}
+		return backend.GetContainer(name)
+	}
 	journal := waflog.Journal{
-		Exec: ingressCaddyExec(proxy.AdminURL(), backend.GetContainer, func(cmd []string) (string, string, int, error) {
+		// run follows a successful get, so backend is set.
+		Exec: ingressCaddyExec(proxy.AdminURL(), get, func(cmd []string) (string, string, int, error) {
 			return backend.ExecWithExitCode(CoreCaddyContainer, cmd)
 		}),
 		Unit:  wafCaddyJournalUnit,
@@ -279,10 +299,15 @@ func wafRouteTenants(proxy *app.ProxyManager) func() (map[string]string, bool) {
 		if !ok {
 			return nil, false
 		}
-		hosts := make(map[string]string, len(report.Routes))
-		for _, r := range report.Routes {
-			hosts[r.Host] = r.Tenant
-		}
-		return hosts, true
+		return wafTenantsByHost(report.Routes), true
 	}
+}
+
+// wafTenantsByHost keys the routes' tenants as a Match names its host.
+func wafTenantsByHost(routes []app.WAFRouteOutcome) map[string]string {
+	hosts := make(map[string]string, len(routes))
+	for _, r := range routes {
+		hosts[strings.ToLower(r.Host)] = r.Tenant
+	}
+	return hosts
 }

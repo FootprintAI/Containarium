@@ -136,6 +136,10 @@ func TestAssemblerNothingForAHarmlessOrLowScoreRequest(t *testing.T) {
 		if got := collect(a, lines); len(got) != 0 {
 			t.Errorf("block=%v, below the threshold: %+v", block, got)
 		}
+		// Nor does it stay held: enough of them would crowd out real matches.
+		if n := a.Pending(); n != 0 {
+			t.Errorf("block=%v: %d requests still pending", block, n)
+		}
 	}
 }
 

@@ -161,14 +161,53 @@ func TestWafMatchCollectorKeepsWhatItCouldNotRecord(t *testing.T) {
 }
 
 // A cursor the journal no longer takes is dropped rather than retried forever.
-func TestWafMatchCollectorDropsABadCursor(t *testing.T) {
-	f := &collectorFixture{synced: true, readErr: errors.New("bad cursor"), cursors: memCursors{wafLogCursorKey: "stale"}}
-	c := f.collector()
-	for range wafReadFailuresBeforeReset + 1 {
-		c.poll(context.Background())
+// One that merely could not be asked about is kept.
+func TestWafMatchCollectorDropsOnlyARefusedCursor(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("read: %w", waflog.ErrJournalRefused), ""},
+		{errors.New("incus is not answering"), "saved"},
+	} {
+		f := &collectorFixture{synced: true, readErr: tc.err, cursors: memCursors{wafLogCursorKey: "saved"}}
+		c := f.collector()
+		for range wafReadFailuresBeforeReset + 1 {
+			c.poll(context.Background())
+		}
+		if got := f.asked[len(f.asked)-1]; got != tc.want {
+			t.Errorf("%v: last read from %q, want %q", tc.err, got, tc.want)
+		}
 	}
-	if got := f.asked[len(f.asked)-1]; got != "" {
-		t.Errorf("last read from %q, want a fresh position", got)
+}
+
+// A poll that read nothing does not age out a request that is half read, and the
+// stored position stays behind it.
+func TestWafMatchCollectorKeepsAHalfReadRequest(t *testing.T) {
+	lines := blockedLines("a0", "a.example.com")
+	f := &collectorFixture{synced: true, cursors: memCursors{}, batches: []waflog.Batch{{Messages: lines[:1], Cursor: "c1"}}}
+	c := f.collector()
+	c.poll(context.Background())
+	if got := f.cursors[wafLogCursorKey]; got != "" {
+		t.Errorf("stored cursor %q is past a request that is not recorded", got)
+	}
+	f.readErr = errors.New("incus is not answering")
+	c.poll(context.Background())
+	c.poll(context.Background())
+	f.readErr, f.batches = nil, []waflog.Batch{{Messages: lines[1:], Cursor: "c2"}}
+	c.poll(context.Background())
+	if len(f.audited) != 1 || len(wafDetail(t, f.audited[0]).RuleIDs) != 1 {
+		t.Fatalf("entries = %+v, want the block with its rule", f.audited)
+	}
+	if got := f.cursors[wafLogCursorKey]; got != "c2" {
+		t.Errorf("stored cursor = %q", got)
+	}
+}
+
+func TestWafRouteTenantsMatchesAnyCase(t *testing.T) {
+	got := wafTenantsByHost([]app.WAFRouteOutcome{{Host: "App.Example.com", Tenant: "alice"}})
+	if got["app.example.com"] != "alice" {
+		t.Errorf("hosts = %v", got)
 	}
 }
 

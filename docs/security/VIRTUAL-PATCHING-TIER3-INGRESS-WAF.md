@@ -179,6 +179,9 @@ seconds. What that means:
   its own rate limit during a flood, are not recorded.
 - The read position survives a daemon restart where the daemon has its config
   store. A restart can record one batch twice.
+- The tenant is the one that owns the hostname when the entry is read, not when
+  the request was handled. They differ only if a hostname moved between tenants
+  in between.
 - Caddy's own log in the ingress container does carry request data (the URI,
   the client address and the matched fragment). Treat that journal accordingly.
 

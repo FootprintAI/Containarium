@@ -17,9 +17,10 @@ import (
 // MarkerRuleID is the rule MarkerDirective defines.
 const MarkerRuleID = 100010
 
-// MarkerDirective names the virtual host of a request that matched anything. A
-// detection-only engine interrupts nothing, and its rule lines carry no host. It
-// goes after the rules, so that it runs once phase 2 has scored the request.
+// MarkerDirective names the virtual host of a request that matched something and
+// was not interrupted: a detection, or a score under the threshold. Rule lines
+// carry no host and say nothing about being the last. It goes after the rules,
+// so that it runs once phase 2 has scored the request.
 const MarkerDirective = `SecRule HIGHEST_SEVERITY "@le 7" "id:100010,phase:2,pass,t:none,log,noauditlog,msg:'containarium-waf-match',logdata:'%{request_headers.host}'"`
 
 // Match is one request the rules rejected, or would have.
@@ -107,6 +108,9 @@ func (a *Assembler) Add(line string) (Match, bool) {
 	}
 	return Match{}, false
 }
+
+// Pending is how many requests are waiting for their last line.
+func (a *Assembler) Pending() int { return len(a.pending) }
 
 // Expire forgets the requests that were already pending at the previous call.
 func (a *Assembler) Expire() {

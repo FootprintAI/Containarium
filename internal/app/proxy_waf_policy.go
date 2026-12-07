@@ -108,11 +108,9 @@ func IngressWAFDirectives(p IngressWAFPolicy) string {
 			fmt.Fprintf(&b, " %d", id)
 		}
 	}
-	// So that a detection can be attributed in the audit log. Last, after every
-	// rule that can reject.
-	if !p.Block {
-		b.WriteString("\n" + waflog.MarkerDirective)
-	}
+	// For the audit log: names the host of a match that nothing interrupted.
+	// Last, after every rule that can reject.
+	b.WriteString("\n" + waflog.MarkerDirective)
 	return b.String()
 }
 
