@@ -37,7 +37,7 @@ concurrency:
 jobs:
   zfs-integration:
     name: ZFS encryption integration (${{ matrix.runner }})
-    # Two images because they ship different ZFS releases, and the releases
+    # Two images because they ship different ZFS userland releases, and those
     # have already disagreed about observable behaviour (#4046): 24.04 has the
     # 2.2 series, ubuntu-latest has moved past it.
     strategy:

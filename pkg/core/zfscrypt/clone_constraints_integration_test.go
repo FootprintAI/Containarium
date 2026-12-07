@@ -183,9 +183,10 @@ func TestIntegrationClone_WithinTheSameEncryptionrootWorks(t *testing.T) {
 
 // Question 3: what does a clone made with the origin's key unloaded give you?
 //
-// ZFS versions disagree about the COMMAND (#4046): on 2.2.2 `zfs clone` created
-// the dataset and then exited non-zero because it could not mount it, while
-// 2.4.1 exits zero. So the exit status is logged, not asserted, and nothing may
+// ZFS versions disagree about the COMMAND (#4046): the 2.2.2 tool creates the
+// dataset, cannot mount it, and exits non-zero; the 2.4.1 tool prints the same
+// "cannot mount" message and exits zero (both measured against a 2.4.1 kernel
+// module). So the exit status is logged, not asserted, and nothing may
 // use it as a key check: the daemon has to ask KeyStatus itself.
 //
 // What is asserted is the part that has to hold on every version: the clone
