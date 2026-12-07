@@ -55,6 +55,7 @@ type ThreatDetectionServer struct {
 	// threatdetect_policy_server.go. Either may be nil.
 	policies *threatdetect.ProcessPolicyStore
 	// filePolicies backs the file-policy RPCs (#4005, design #4002).
+	execPinner   execAllowPinner
 	filePolicies *threatdetect.FilePolicyStore
 	// filePolicyEvents is the kernel decision stream behind
 	// StreamFilePolicyEvents (#4014); nil until wired.

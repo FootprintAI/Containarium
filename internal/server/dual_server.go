@@ -2387,6 +2387,10 @@ skipAppHosting:
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
 	threatDetectServer.SetFilePolicyStore(filePolicyStore)
+	if networkIncusClient != nil {
+		// Reads and pins box files for an exec allow list (#4009).
+		threatDetectServer.SetExecAllowPinner(newBoxExecPinner(fullListInspector{networkIncusClient}, execProcRoot))
+	}
 	if filePolicyEvents != nil {
 		threatDetectServer.SetFilePolicyEvents(filePolicyEvents)
 	}

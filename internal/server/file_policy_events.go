@@ -42,6 +42,8 @@ type FilePolicyRecord struct {
 	PolicyPath string
 	PID        uint32
 	Comm       string
+	// Inode is set when PolicyPath is empty (#4009).
+	Inode uint64
 }
 
 // filePolicyAttributor maps a kernel decision to its box and the policy entry
@@ -207,8 +209,16 @@ func (h *FilePolicyEvents) OnDecision(d netbpf.FileDecision) {
 		Op:       pb.FilePolicyOp_FILE_POLICY_OP_OPEN,
 		Decision: pb.FilePolicyDecision_FILE_POLICY_DECISION_LOGGED,
 	}
-	if d.Hook == netbpf.FileHookExec {
+	switch d.Hook {
+	case netbpf.FileHookExec:
 		rec.Op = pb.FilePolicyOp_FILE_POLICY_OP_EXEC
+	case netbpf.FileHookWrite:
+		rec.Op = pb.FilePolicyOp_FILE_POLICY_OP_WRITE
+	case netbpf.FileHookMmap:
+		rec.Op = pb.FilePolicyOp_FILE_POLICY_OP_MMAP
+	}
+	if path == "" {
+		rec.Inode = d.Ino
 	}
 	if d.Denied {
 		rec.Decision = pb.FilePolicyDecision_FILE_POLICY_DECISION_DENIED
@@ -325,8 +335,13 @@ func (h *FilePolicyEvents) Subscribe(container string, since time.Time, buffer i
 }
 
 func filePolicyOpName(o pb.FilePolicyOp) string {
-	if o == pb.FilePolicyOp_FILE_POLICY_OP_EXEC {
+	switch o {
+	case pb.FilePolicyOp_FILE_POLICY_OP_EXEC:
 		return "exec"
+	case pb.FilePolicyOp_FILE_POLICY_OP_WRITE:
+		return "write"
+	case pb.FilePolicyOp_FILE_POLICY_OP_MMAP:
+		return "mmap"
 	}
 	return "open"
 }

@@ -153,3 +153,34 @@ func TestRenderEventEscapesTenantControlledText(t *testing.T) {
 		t.Fatalf("the escape was dropped rather than shown escaped: %q", line)
 	}
 }
+
+func TestBuildSetRequest_ExecAllow(t *testing.T) {
+	req, err := BuildSetRequest(SetInput{Container: "box-1", ExecAllow: []string{"/usr/bin/python3", "/opt/x=ABCD"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &pb.FilePolicy{
+		ExecMode:  pb.FilePolicyExecMode_FILE_POLICY_EXEC_MODE_ALLOW_LIST,
+		ExecAllow: []*pb.FilePolicyExecAdmit{{Path: "/usr/bin/python3"}, {Path: "/opt/x", Sha256: "abcd"}},
+	}
+	if !proto.Equal(req.GetPolicy(), want) {
+		t.Fatalf("policy = %v", req.GetPolicy())
+	}
+	for name, in := range map[string]SetInput{
+		"no container": {ExecAllow: []string{"/usr/bin/true"}},
+		"empty digest": {Container: "b", ExecAllow: []string{"/usr/bin/true="}},
+		"with clear":   {Container: "b", ClearOverride: true, ExecAllow: []string{"/usr/bin/true"}},
+		"empty path":   {Container: "b", ExecAllow: []string{""}},
+	} {
+		if _, err := BuildSetRequest(in); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestRenderEvent_UnlistedFileShowsTheInode(t *testing.T) {
+	got := RenderEvent(&pb.FilePolicyEvent{Container: "b", Op: pb.FilePolicyOp_FILE_POLICY_OP_MMAP, Inode: 42})
+	if !strings.Contains(got, "mmap (unlisted file, inode 42)") {
+		t.Fatalf("event = %q", got)
+	}
+}

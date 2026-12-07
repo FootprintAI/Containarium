@@ -74,6 +74,9 @@ type SetInput struct {
 	Entries       []string
 	Container     string
 	ClearOverride bool
+	// ExecAllow is PATH or PATH=SHA256 per admitted program; giving any makes
+	// the box an exec allow-list box (#4009).
+	ExecAllow []string
 }
 
 // BuildSetRequest validates in and builds the request. A policy replaces the
@@ -84,13 +87,16 @@ func BuildSetRequest(in SetInput) (*pb.SetFilePolicyRequest, error) {
 		if in.Container == "" {
 			return nil, fmt.Errorf("clear requires a container (only overrides can be cleared)")
 		}
-		if in.Mode != "" || len(in.Entries) > 0 {
+		if in.Mode != "" || len(in.Entries) > 0 || len(in.ExecAllow) > 0 {
 			return nil, fmt.Errorf("clear cannot be combined with a mode or entries")
 		}
 		req.ClearOverride = true
 		return req, nil
 	}
-	if in.Mode == "" && len(in.Entries) == 0 {
+	if len(in.ExecAllow) > 0 && in.Container == "" {
+		return nil, fmt.Errorf("an exec allow list is set per container: give --container")
+	}
+	if in.Mode == "" && len(in.Entries) == 0 && len(in.ExecAllow) == 0 {
 		return nil, fmt.Errorf("nothing to set: give a mode, entries, or clear an override")
 	}
 	pol := &pb.FilePolicy{}
@@ -114,6 +120,14 @@ func BuildSetRequest(in SetInput) (*pb.SetFilePolicyRequest, error) {
 		seen[key] = true
 		pol.Entries = append(pol.Entries, e)
 	}
+	for _, spec := range in.ExecAllow {
+		path, digest, hasDigest := strings.Cut(spec, "=")
+		if strings.TrimSpace(path) == "" || (hasDigest && digest == "") {
+			return nil, fmt.Errorf("invalid exec-allow %q: want PATH or PATH=SHA256", spec)
+		}
+		pol.ExecMode = pb.FilePolicyExecMode_FILE_POLICY_EXEC_MODE_ALLOW_LIST
+		pol.ExecAllow = append(pol.ExecAllow, &pb.FilePolicyExecAdmit{Path: path, Sha256: strings.ToLower(digest)})
+	}
 	req.Policy = pol
 	return req, nil
 }
@@ -128,6 +142,12 @@ func opLabel(o pb.FilePolicyOp) string {
 
 func writePolicyBlock(w io.Writer, p *pb.FilePolicy) {
 	fmt.Fprintf(w, "  Mode:  %s\n", modeLabel(p.GetMode()))
+	if p.GetExecMode() == pb.FilePolicyExecMode_FILE_POLICY_EXEC_MODE_ALLOW_LIST {
+		fmt.Fprintf(w, "  Exec allow list: %d file(s); nothing else runs\n", len(p.GetExecAllow()))
+		for _, a := range p.GetExecAllow() {
+			fmt.Fprintf(w, "    %s  sha256:%s\n", EscapeControl(a.GetPath()), EscapeControl(a.GetSha256()))
+		}
+	}
 	if len(p.GetEntries()) == 0 {
 		fmt.Fprintln(w, "  (no entries)")
 		return
@@ -180,8 +200,12 @@ func RenderEvent(ev *pb.FilePolicyEvent) string {
 	if ev.GetAt() != nil {
 		at = ev.GetAt().AsTime().UTC().Format("15:04:05") + " "
 	}
+	path := EscapeControl(ev.GetPolicyPath())
+	if path == "" {
+		path = fmt.Sprintf("(unlisted file, inode %d)", ev.GetInode())
+	}
 	return fmt.Sprintf("%s%s %s %s %s pid=%d comm=%s", at, EscapeControl(ev.GetContainer()), decision, opLabel(ev.GetOp()),
-		EscapeControl(ev.GetPolicyPath()), ev.GetPid(), EscapeControl(ev.GetComm()))
+		path, ev.GetPid(), EscapeControl(ev.GetComm()))
 }
 
 // EscapeControl shows non-printable and invalid-UTF-8 text as \x / \u escapes.
