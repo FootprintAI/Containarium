@@ -1,7 +1,7 @@
 # Design: a virtual patch from a scan finding, with an expiry
 
 **Date:** 2026-12-07
-**Status:** proposed (issue #4105; split from #659, deferred by #662 D11)
+**Status:** accepted 2026-12-07, defaults V1–V7 (issue #4105; split from #659, deferred by #662 D11)
 **Stack:** Go, protobuf/gRPC with grpc-gateway. No new language or dependency.
 
 ## Problem
