@@ -132,7 +132,7 @@ var catalog = map[string]Entry{
 func encodedAs(s, esc string) string {
 	var b strings.Builder
 	for _, c := range []byte(s) {
-		_, _ = fmt.Fprintf(&b,`(?:%s|%s%02x)`, regexp.QuoteMeta(string(c)), esc, c)
+		_, _ = fmt.Fprintf(&b, `(?:%s|%s%02x)`, regexp.QuoteMeta(string(c)), esc, c)
 	}
 	return b.String()
 }
