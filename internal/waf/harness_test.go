@@ -252,7 +252,7 @@ func (c *client) closedByPeer() bool {
 	_ = c.c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	n, err := c.br.Read(make([]byte, 1))
 	var ne net.Error
-	return n == 0 && err != nil && !(asNetError(err, &ne) && ne.Timeout())
+	return n == 0 && err != nil && (!asNetError(err, &ne) || !ne.Timeout())
 }
 
 func eventually(t *testing.T, what string, cond func() bool) {
