@@ -88,8 +88,8 @@ const (
 	// The steer bit together with netpolicy's SEEN and VALIDATED.
 	wafAllMarksHex = "0xe0000000"
 	wafRouteTable  = "662"
-	wafNftTable   = "wafsteer_test"
-	wafTenant     = uint32(7)
+	wafNftTable    = "wafsteer_test"
+	wafTenant      = uint32(7)
 
 	wafPayloadLen = 1 << 20 // many segments each way, not just a handshake
 
