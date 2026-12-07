@@ -12,6 +12,7 @@ on:
       - Makefile
       - go.mod
       - internal/app/**
+      - internal/waf/crs/**
       - scripts/install-xcaddy.sh
       - scripts/xcaddy-version.env
       - .github/workflows/waf-caddy-e2e.yml
@@ -21,6 +22,7 @@ on:
       - Makefile
       - go.mod
       - internal/app/**
+      - internal/waf/crs/**
       - scripts/install-xcaddy.sh
       - scripts/xcaddy-version.env
       - .github/workflows/waf-caddy-e2e.yml
