@@ -37,18 +37,50 @@ func libsOf(t *testing.T, bin string) (libs []string, loader string) {
 	return libs, loader
 }
 
-// admitting lists each binary and its libraries.
-func admitting(t *testing.T, mode uint32, bins ...string) FilePolicyState {
+// sandbox holds copies of the loader, each binary and their libraries in one
+// directory on the temp filesystem. Everything runs through the copied loader,
+// so no admitted file sits on the host's root filesystem: in the CI VM that is
+// an overlay across filesystems, where stat reports a device the kernel does
+// not use and no key would match.
+type sandbox struct{ dir, loader string }
+
+func newSandbox(t *testing.T, bins ...string) sandbox {
 	t.Helper()
-	st := FilePolicyState{Mode: mode, ExecAllowList: true}
+	box := sandbox{dir: t.TempDir()}
 	for _, bin := range bins {
-		libs, _ := libsOf(t, bin)
+		libs, loader := libsOf(t, bin)
+		box.loader = filepath.Join(box.dir, filepath.Base(loader))
 		for _, p := range append(libs, bin) {
-			dev, ino := fpFileKey(t, p)
-			mnt, _ := runIn(nil, "findmnt", "-n", "-o", "TARGET,FSTYPE,MAJ:MIN", "-T", p)
-			t.Logf("admit %s dev=%d:%d ino=%d mount=%s", p, dev>>20, dev&0xfffff, ino, strings.TrimSpace(mnt))
-			st.Admit = append(st.Admit, FileAdmitEntry{Dev: dev, Ino: ino})
+			b, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(box.path(p), b, 0o755); err != nil {
+				t.Fatal(err)
+			}
 		}
+	}
+	return box
+}
+
+func (s sandbox) path(p string) string { return filepath.Join(s.dir, filepath.Base(p)) }
+
+// run is the argv that executes a sandboxed binary through the sandboxed loader.
+func (s sandbox) run(bin string, args ...string) []string {
+	return append([]string{s.loader, "--library-path", s.dir, s.path(bin)}, args...)
+}
+
+// admitting lists every file now in the sandbox.
+func (s sandbox) admitting(t *testing.T, mode uint32) FilePolicyState {
+	t.Helper()
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := FilePolicyState{Mode: mode, ExecAllowList: true}
+	for _, e := range entries {
+		dev, ino := fpFileKey(t, filepath.Join(s.dir, e.Name()))
+		st.Admit = append(st.Admit, FileAdmitEntry{Dev: dev, Ino: ino})
 	}
 	return st
 }
@@ -66,54 +98,57 @@ func copyOf(t *testing.T, src string) string {
 	return p
 }
 
+// The loader is itself an executable that needs nothing else, so it stands in
+// for "a listed binary" run directly.
 func TestFilePolicy_AllowListRefusesACopyOfAListedBinary(t *testing.T) {
 	fp := loadFilePolicy(t)
 	cg := newTestCgroup(t, "fpalexec")
-	tool, copied := "/usr/bin/true", copyOf(t, "/usr/bin/true")
-	wantAllowed(t, cg, copied) // negative control: nothing armed
+	box := newSandbox(t, "/usr/bin/true")
+	copied := copyOf(t, box.loader)
+	wantAllowed(t, cg, copied, "--version") // negative control: nothing armed
 
-	if err := fp.Apply(cg.id, fpTestLevel, admitting(t, fpModeDeny, tool)); err != nil {
+	if err := fp.Apply(cg.id, fpTestLevel, box.admitting(t, fpModeDeny)); err != nil {
 		t.Fatal(err)
 	}
-	wantAllowed(t, cg, tool)
-	wantRefused(t, cg, copied)
-	wantAllowed(t, nil, copied) // outside the box: untouched
+	wantAllowed(t, cg, box.loader, "--version")
+	wantRefused(t, cg, copied, "--version")
+	wantAllowed(t, nil, copied, "--version") // outside the box: untouched
 
 	if err := fp.Remove(cg.id); err != nil {
 		t.Fatal(err)
 	}
-	wantAllowed(t, cg, copied)
+	wantAllowed(t, cg, copied, "--version")
 }
 
 // "ld.so ./copy" executes only the admitted loader, which then maps the copy.
 func TestFilePolicy_AllowListRefusesLoadingACopyThroughTheLoader(t *testing.T) {
 	fp := loadFilePolicy(t)
 	cg := newTestCgroup(t, "fpalmmap")
-	tool, copied := "/usr/bin/true", copyOf(t, "/usr/bin/true")
-	_, loader := libsOf(t, tool)
-	if err := fp.Apply(cg.id, fpTestLevel, admitting(t, fpModeDeny, tool)); err != nil {
+	box := newSandbox(t, "/usr/bin/true")
+	copied := copyOf(t, "/usr/bin/true")
+	st := box.admitting(t, fpModeDeny)
+	if err := fp.Apply(cg.id, fpTestLevel, st); err != nil {
 		t.Fatal(err)
 	}
-	wantAllowed(t, cg, loader, tool) // the loader works for an admitted file
-	if out, err := runIn(cg, loader, copied); err == nil {
+	wantAllowed(t, cg, box.run("/usr/bin/true")...) // an admitted file loads
+	through := []string{box.loader, "--library-path", box.dir, copied}
+	if out, err := runIn(cg, through...); err == nil {
 		t.Fatalf("the loader ran a copy that is not admitted: %q", out)
 	}
-	wantAllowed(t, nil, loader, copied)
+	wantAllowed(t, nil, through...)
 }
 
 func TestFilePolicy_AllowListRefusesWritingAnAdmittedFile(t *testing.T) {
 	fp := loadFilePolicy(t)
 	cg := newTestCgroup(t, "fpalwrite")
-	listed := copyOf(t, "/usr/bin/true")
+	box := newSandbox(t, "/usr/bin/true", "/usr/bin/dd", "/usr/bin/cat")
 	other := secretFile(t)
-	st := admitting(t, fpModeDeny, "/usr/bin/dd", "/usr/bin/cat")
-	dev, ino := fpFileKey(t, listed)
-	st.Admit = append(st.Admit, FileAdmitEntry{Dev: dev, Ino: ino})
-	if err := fp.Apply(cg.id, fpTestLevel, st); err != nil {
+	listed := box.path("/usr/bin/true")
+	if err := fp.Apply(cg.id, fpTestLevel, box.admitting(t, fpModeDeny)); err != nil {
 		t.Fatal(err)
 	}
 	overwrite := func(p string) []string {
-		return []string{"/usr/bin/dd", "if=/dev/zero", "of=" + p, "bs=1", "count=1", "conv=notrunc"}
+		return box.run("/usr/bin/dd", "if=/dev/zero", "of="+p, "bs=1", "count=1", "conv=notrunc")
 	}
 	wantAllowed(t, cg, overwrite(other)...) // positive control: dd can write
 	// Judged by the file, not only the message: newer coreutils report EPERM as
@@ -128,15 +163,16 @@ func TestFilePolicy_AllowListRefusesWritingAnAdmittedFile(t *testing.T) {
 	if after, err := os.ReadFile(listed); err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("the admitted file changed: %v", err)
 	}
-	wantAllowed(t, cg, "/usr/bin/cat", listed) // reading it is fine
+	wantAllowed(t, cg, box.run("/usr/bin/cat", listed)...) // reading it is fine
 }
 
 func TestFilePolicy_AllowListInLogModeRefusesNothing(t *testing.T) {
 	fp := loadFilePolicy(t)
 	cg := newTestCgroup(t, "fpallog")
-	copied := copyOf(t, "/usr/bin/true")
-	if err := fp.Apply(cg.id, fpTestLevel, admitting(t, fpModeLog, "/usr/bin/true")); err != nil {
+	box := newSandbox(t, "/usr/bin/true")
+	copied := copyOf(t, box.loader)
+	if err := fp.Apply(cg.id, fpTestLevel, box.admitting(t, fpModeLog)); err != nil {
 		t.Fatal(err)
 	}
-	wantAllowed(t, cg, copied)
+	wantAllowed(t, cg, copied, "--version")
 }
