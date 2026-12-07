@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -43,7 +44,7 @@ type VirtualPatchFilter struct {
 // A stored patch is active while its state is UNSPECIFIED. What an active
 // patch is doing (BLOCKING, DETECTING, NOT_APPLIED, or EXPIRED by the clock) is
 // decided when it is read and never stored. Ended patches carry their final
-// state: EXPIRED, RELEASED, REMOVED or ROUTE_REMOVED.
+// state: EXPIRED, RELEASED or REMOVED.
 type VirtualPatchStore interface {
 	// Create stores p, which must be active. An active patch for the same host
 	// and CVE is ended as REMOVED in the same write and returned.
@@ -81,16 +82,21 @@ const (
 type SweptPatch struct {
 	Patch   *pb.VirtualPatch
 	Audited []PatchAuditEvent
+	// EndedAt is when the store ended the patch; zero while it is active, and
+	// for a row ended before the time was kept.
+	EndedAt time.Time
 }
 
 // audited reports whether ev is written.
 func (p SweptPatch) audited(ev PatchAuditEvent) bool { return slices.Contains(p.Audited, ev) }
 
 // finalPatchState reports whether s is a state a patch can end in.
+// ROUTE_REMOVED is not one: a patch outlives its route (decision of
+// 2026-12-08, #4113).
 func finalPatchState(s pb.VirtualPatchState) bool {
 	switch s {
 	case pb.VirtualPatchState_VIRTUAL_PATCH_STATE_EXPIRED, pb.VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED,
-		pb.VirtualPatchState_VIRTUAL_PATCH_STATE_REMOVED, pb.VirtualPatchState_VIRTUAL_PATCH_STATE_ROUTE_REMOVED:
+		pb.VirtualPatchState_VIRTUAL_PATCH_STATE_REMOVED:
 		return true
 	}
 	return false
@@ -113,6 +119,17 @@ func replacedReason(by string) string { return replacedReasonPrefix + by }
 func replacedBy(reason string) (string, bool) {
 	by, ok := strings.CutPrefix(reason, replacedReasonPrefix)
 	return by, ok && by != ""
+}
+
+const removedReasonPrefix = "removed by "
+
+// removedReason is the reason of a patch an admin removed.
+func removedReason(who string) string { return removedReasonPrefix + who }
+
+// removedBy is the subject removedReason named, false for any other reason.
+func removedBy(reason string) (string, bool) {
+	who, ok := strings.CutPrefix(reason, removedReasonPrefix)
+	return who, ok && who != ""
 }
 
 func checkCreate(p *pb.VirtualPatch) error {
@@ -138,10 +155,14 @@ type MemVirtualPatchStore struct {
 	m       map[string]*pb.VirtualPatch
 	audited map[string][]PatchAuditEvent
 	settled map[string]bool
+	endedAt map[string]time.Time
 }
 
 func NewMemVirtualPatchStore() *MemVirtualPatchStore {
-	return &MemVirtualPatchStore{m: map[string]*pb.VirtualPatch{}, audited: map[string][]PatchAuditEvent{}, settled: map[string]bool{}}
+	return &MemVirtualPatchStore{
+		m: map[string]*pb.VirtualPatch{}, audited: map[string][]PatchAuditEvent{},
+		settled: map[string]bool{}, endedAt: map[string]time.Time{},
+	}
 }
 
 func (s *MemVirtualPatchStore) Unsettled(_ context.Context) ([]SweptPatch, error) {
@@ -150,7 +171,7 @@ func (s *MemVirtualPatchStore) Unsettled(_ context.Context) ([]SweptPatch, error
 	var out []SweptPatch
 	for id, p := range s.m {
 		if patchActive(p) || !s.settled[id] {
-			out = append(out, SweptPatch{Patch: clonePatch(p), Audited: slices.Clone(s.audited[id])})
+			out = append(out, SweptPatch{Patch: clonePatch(p), Audited: slices.Clone(s.audited[id]), EndedAt: s.endedAt[id]})
 		}
 	}
 	slices.SortFunc(out, func(a, b SweptPatch) int { return newestFirst(b.Patch, a.Patch) })
@@ -188,6 +209,7 @@ func (s *MemVirtualPatchStore) Create(_ context.Context, p *pb.VirtualPatch) (*p
 	for _, old := range s.m {
 		if patchActive(old) && samePatchTarget(old, p) {
 			old.State, old.StateReason = pb.VirtualPatchState_VIRTUAL_PATCH_STATE_REMOVED, replacedReason(p.GetId())
+			s.endedAt[old.GetId()] = time.Now()
 			replaced = clonePatch(old)
 		}
 	}
@@ -232,6 +254,7 @@ func (s *MemVirtualPatchStore) End(_ context.Context, id string, state pb.Virtua
 		return nil, fmt.Errorf("%w: %q", ErrVirtualPatchNotActive, p.GetState())
 	}
 	p.State, p.StateReason = state, reason
+	s.endedAt[id] = time.Now()
 	return clonePatch(p), nil
 }
 
@@ -262,6 +285,8 @@ func NewPostgresVirtualPatchStore(ctx context.Context, pool *pgxpool.Pool) (*Pos
 		-- restarts.
 		ALTER TABLE virtual_patches ADD COLUMN IF NOT EXISTS audited TEXT[] NOT NULL DEFAULT '{}';
 		ALTER TABLE virtual_patches ADD COLUMN IF NOT EXISTS audit_settled BOOLEAN NOT NULL DEFAULT FALSE;
+		-- When the patch was ended, for its audit entry; NULL while active.
+		ALTER TABLE virtual_patches ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ NULL;
 		CREATE INDEX IF NOT EXISTS virtual_patches_unsettled
 			ON virtual_patches (created_at) WHERE active OR NOT audit_settled;`
 	if _, err := pool.Exec(ctx, schema); err != nil {
@@ -295,7 +320,7 @@ func endInTx(ctx context.Context, tx pgx.Tx, p *pb.VirtualPatch, state pb.Virtua
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE virtual_patches SET active = FALSE, patch = $2::jsonb WHERE id = $1`, p.GetId(), b); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE virtual_patches SET active = FALSE, patch = $2::jsonb, ended_at = now() WHERE id = $1`, p.GetId(), b); err != nil {
 		return fmt.Errorf("end virtual patch: %w", err)
 	}
 	return nil
@@ -392,7 +417,7 @@ func (s *PostgresVirtualPatchStore) List(ctx context.Context, f VirtualPatchFilt
 }
 
 func (s *PostgresVirtualPatchStore) Unsettled(ctx context.Context) ([]SweptPatch, error) {
-	rows, err := s.pool.Query(ctx, `SELECT patch, audited FROM virtual_patches
+	rows, err := s.pool.Query(ctx, `SELECT patch, audited, ended_at FROM virtual_patches
 		WHERE active OR NOT audit_settled ORDER BY created_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list unsettled virtual patches: %w", err)
@@ -403,8 +428,9 @@ func (s *PostgresVirtualPatchStore) Unsettled(ctx context.Context) ([]SweptPatch
 		var (
 			b       []byte
 			audited []string
+			endedAt *time.Time
 		)
-		if err := rows.Scan(&b, &audited); err != nil {
+		if err := rows.Scan(&b, &audited, &endedAt); err != nil {
 			return nil, fmt.Errorf("scan virtual patch: %w", err)
 		}
 		p, err := decodePatch(b)
@@ -412,6 +438,9 @@ func (s *PostgresVirtualPatchStore) Unsettled(ctx context.Context) ([]SweptPatch
 			return nil, err
 		}
 		sp := SweptPatch{Patch: p}
+		if endedAt != nil {
+			sp.EndedAt = *endedAt
+		}
 		for _, ev := range audited {
 			sp.Audited = append(sp.Audited, PatchAuditEvent(ev))
 		}

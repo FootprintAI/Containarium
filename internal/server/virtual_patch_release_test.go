@@ -215,8 +215,8 @@ func (h *fakeScanHistory) scan(n int, edit func(*pentest.PentestScanJob)) {
 }
 
 func (f *vpFixture) releaseSweeper(h *fakeScanHistory, log *fakeAuditLog) *virtualPatchSweeper {
-	f.srv.setFixEvidence(h.read)
-	return f.sweeper(&fakeRouteList{records: []*app.RouteRecord{vpRoute()}}, log)
+	f.srv.setFixEvidence(h.read, &fakeRouteList{records: []*app.RouteRecord{vpRoute()}})
+	return f.sweeper(log)
 }
 
 func (f *vpFixture) state(t *testing.T, id string) pb.VirtualPatchState {
@@ -338,7 +338,8 @@ func TestVirtualPatchSweeper_ReleaseNeedsEvidence(t *testing.T) {
 		f.now = vpCreated
 		p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
 		f.now = vpCreated.Add(72 * time.Hour)
-		sweepPatches(t, f.sweeper(&fakeRouteList{records: []*app.RouteRecord{vpRoute()}}, &fakeAuditLog{}))
+		f.srv.setFixEvidence(nil, &fakeRouteList{records: []*app.RouteRecord{vpRoute()}})
+		sweepPatches(t, f.sweeper(&fakeAuditLog{}))
 		if got := f.state(t, p.GetId()); got != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED {
 			t.Errorf("state = %s", got)
 		}
@@ -363,13 +364,13 @@ func TestVirtualPatchSweeper_ReleaseNeedsEvidence(t *testing.T) {
 			h := newScanHistory()
 			clean(h)
 			p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
-			f.srv.setFixEvidence(h.read)
 			var lister app.RouteLister
 			if routes != nil {
 				lister = routes
 			}
+			f.srv.setFixEvidence(h.read, lister)
 			f.now = vpCreated.Add(72 * time.Hour)
-			sweepPatches(t, f.sweeper(lister, &fakeAuditLog{}))
+			sweepPatches(t, f.sweeper(&fakeAuditLog{}))
 			if got := f.state(t, p.GetId()); got != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED {
 				t.Errorf("state = %s", got)
 			}
@@ -398,8 +399,8 @@ func TestVirtualPatchSweeper_ExpiredIsNotReleased(t *testing.T) {
 }
 
 // A route that is absent or points elsewhere never lets clean scans release
-// the patch, however many sweeps run. (Whether an absent route ends the patch
-// otherwise is the route-removal rule's business, not release's.)
+// the patch, however many sweeps run; an absent route never ends a patch
+// either (#4113), so it stays active.
 func TestVirtualPatchSweeper_NoReleaseOffTheRoute(t *testing.T) {
 	elsewhere := func(edit func(*app.RouteRecord)) *fakeRouteList {
 		r := vpRoute()
@@ -420,21 +421,48 @@ func TestVirtualPatchSweeper_NoReleaseOffTheRoute(t *testing.T) {
 			h.scan(1, nil)
 			h.scan(2, nil)
 			p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
-			f.srv.setFixEvidence(h.read)
+			f.srv.setFixEvidence(h.read, routes)
 			log := &fakeAuditLog{}
-			w := f.sweeper(routes, log)
+			w := f.sweeper(log)
 			for i := range 5 {
 				f.now = vpCreated.Add(72*time.Hour + time.Duration(i)*time.Minute)
 				sweepPatches(t, w)
 			}
-			if got := f.state(t, p.GetId()); got == pb.VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED {
-				t.Errorf("released off its route")
+			if got := f.state(t, p.GetId()); got != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED {
+				t.Errorf("state = %s, want still active", got)
 			}
 			if slices.Contains(log.actions(p.GetId()), actRelease) {
 				t.Error("released audited")
 			}
 		})
 	}
+}
+
+// fakeRouteList is the route store as early release reads it.
+type fakeRouteList struct {
+	records []*app.RouteRecord
+	err     error
+}
+
+func (r *fakeRouteList) List(_ context.Context, activeOnly bool) ([]*app.RouteRecord, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	var out []*app.RouteRecord
+	for _, rec := range r.records {
+		if rec.Active || !activeOnly {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
+func routesWith(hosts ...string) *fakeRouteList {
+	l := &fakeRouteList{}
+	for _, h := range hosts {
+		l.records = append(l.records, &app.RouteRecord{FullDomain: h, Active: true})
+	}
+	return l
 }
 
 // Before the pentest store installs, the evidence read fails, which keeps

@@ -1,7 +1,7 @@
 # Design: a virtual patch from a scan finding, with an expiry
 
 **Date:** 2026-12-07
-**Status:** accepted 2026-12-07, defaults V1–V7 (issue #4105; split from #659, deferred by #662 D11)
+**Status:** accepted 2026-12-07, defaults V1–V7 (issue #4105; split from #659, deferred by #662 D11); amended 2026-12-08: a deleted route no longer ends a patch (#4113)
 **Stack:** Go, protobuf/gRPC with grpc-gateway. No new language or dependency.
 
 ## Problem
@@ -123,8 +123,15 @@ print this scope; the feature is a stopgap, not a fix.
   patch, the patch reports `NOT_APPLIED` with the reason, and an audit entry
   is written. A bad catalog rule must not take a route down. A tenant WAF
   policy on the same route keeps its own failure handling.
-- A box recreated or a route repointed keeps the patch: it is bound to the
-  hostname. Deleting the route removes the patch (state `ROUTE_REMOVED`).
+- A patch is bound to the hostname, not to the route. A box recreated, a
+  route repointed, or a route deleted and added again keeps the patch. While
+  the hostname has no route nothing is inspected, the patch reads
+  `NOT_APPLIED` with that reason, and it is applied again when the hostname
+  is routed again. Deleting the route does not end the patch; it ends at its
+  expiry or by `rm`. (Decided 2026-12-08 on #4113, replacing "deleting the
+  route removes the patch": deleting a box deletes its routes, so a box move
+  or recreate would otherwise leave it unpatched. `ROUTE_REMOVED` is kept in
+  the enum, unused.)
 
 ### Expiry is visible
 
@@ -146,7 +153,7 @@ enum VirtualPatchState {
   VIRTUAL_PATCH_STATE_EXPIRED = 4;
   VIRTUAL_PATCH_STATE_RELEASED = 5;      // fix confirmed by scans
   VIRTUAL_PATCH_STATE_REMOVED = 6;       // by an admin
-  VIRTUAL_PATCH_STATE_ROUTE_REMOVED = 7;
+  VIRTUAL_PATCH_STATE_ROUTE_REMOVED = 7; // unused since 2026-12-08: a patch outlives its route
 }
 
 message VirtualPatch {

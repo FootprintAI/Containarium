@@ -55,6 +55,9 @@ type VirtualPatchServer struct {
 	// fixEvidence is nil when this daemon has no pentest store: then no patch
 	// is released early (#4115).
 	fixEvidence fixEvidenceFunc
+	// releaseRoutes is the route store early release reads; nil without route
+	// persistence, and then no patch is released early.
+	releaseRoutes app.RouteLister
 	// routes and edge are nil without an ingress proxy.
 	routes   patchRouteLookup
 	edge     func() wafEdge
@@ -316,7 +319,7 @@ func (s *VirtualPatchServer) DeleteVirtualPatch(ctx context.Context, req *pb.Del
 		return nil, err
 	}
 	who, _, _ := auth.SubjectFromGRPCContext(ctx)
-	p, err := store.End(ctx, req.GetId(), pb.VirtualPatchState_VIRTUAL_PATCH_STATE_REMOVED, "removed by "+who)
+	p, err := store.End(ctx, req.GetId(), pb.VirtualPatchState_VIRTUAL_PATCH_STATE_REMOVED, removedReason(who))
 	switch {
 	case errors.Is(err, ErrVirtualPatchNotFound):
 		return nil, status.Errorf(codes.NotFound, "virtual patch %q not found", req.GetId())
@@ -345,6 +348,11 @@ func (s *VirtualPatchServer) present(stored *pb.VirtualPatch) *pb.VirtualPatch {
 	// handler on the route, armed host or not.
 	o, seen := s.outcome(p.GetId())
 	switch {
+	case !seen && s.syncedSince(p.GetCreatedAt().AsTime()):
+		// A route sync that ran after the patch was stored did not plan it:
+		// its host has no route the sync could program. The patch is kept
+		// and goes back on when the host is routed again.
+		p.State, p.StateReason = pb.VirtualPatchState_VIRTUAL_PATCH_STATE_NOT_APPLIED, notAppliedNoRoute
 	case !seen:
 		p.State, p.StateReason = pb.VirtualPatchState_VIRTUAL_PATCH_STATE_NOT_APPLIED, "waiting for the next route sync (every few seconds)"
 	case !o.Applied:
@@ -358,6 +366,19 @@ func (s *VirtualPatchServer) present(stored *pb.VirtualPatch) *pb.VirtualPatch {
 		p.State, p.StateReason = pb.VirtualPatchState_VIRTUAL_PATCH_STATE_DETECTING, "matches are recorded, not refused"
 	}
 	return p
+}
+
+// notAppliedNoRoute is the reason of a patch whose host has no route.
+const notAppliedNoRoute = "the host has no route now (deleted, or not programmable): nothing is inspected; " +
+	"the patch stays until it expires and is applied again when the host is routed"
+
+// syncedSince reports whether the last route sync ran at or after t.
+func (s *VirtualPatchServer) syncedSince(t time.Time) bool {
+	if s.edge == nil {
+		return false
+	}
+	edge := s.edge()
+	return edge.reconciled && !edge.report.At.Before(t)
 }
 
 // outcome is what the last route sync did with patch id; seen is false when

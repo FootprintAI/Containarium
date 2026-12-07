@@ -11,6 +11,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -29,40 +30,81 @@ const fixScansToRelease = 2
 // fixEvidenceFunc reads the scan evidence of one CVE on one container.
 type fixEvidenceFunc func(ctx context.Context, q pentest.FixEvidenceQuery) (*pentest.FixEvidence, error)
 
-// setFixEvidence wires the pentest store's evidence; without it no patch is
-// released early. Startup only.
-func (s *VirtualPatchServer) setFixEvidence(f fixEvidenceFunc) { s.fixEvidence = f }
+// setFixEvidence wires what early release reads: the pentest store's
+// evidence and the route store. Without either no patch is released early.
+// Startup only.
+func (s *VirtualPatchServer) setFixEvidence(f fixEvidenceFunc, routes app.RouteLister) {
+	s.fixEvidence, s.releaseRoutes = f, routes
+}
+
+// releasable reports whether p is a patch early release may look at at all.
+func (w *virtualPatchSweeper) releasable(p *pb.VirtualPatch, now time.Time) bool {
+	return w.evidence != nil && w.routes != nil && patchActive(p) && now.Before(p.GetExpiresAt().AsTime()) &&
+		p.GetReleaseOnFix() && p.GetContainerName() != ""
+}
+
+// releaseRoutes is the route store's records by lower-cased hostname, read
+// once per sweep and only when some patch may be released; nil when the read
+// gives no evidence (a failed or empty read), which keeps every patch.
+func (w *virtualPatchSweeper) releaseRoutes(ctx context.Context, rows []SweptPatch, now time.Time) map[string]*app.RouteRecord {
+	need := false
+	for _, r := range rows {
+		need = need || w.releasable(r.Patch, now)
+	}
+	if !need {
+		return nil
+	}
+	records, err := w.routes.List(ctx, false)
+	if err != nil {
+		log.Printf("[virtual-patch] sweep: reading routes, no patch is released this time: %v", err)
+		return nil
+	}
+	if len(records) == 0 {
+		return nil
+	}
+	out := make(map[string]*app.RouteRecord, len(records))
+	for _, r := range records {
+		out[strings.ToLower(r.FullDomain)] = r
+	}
+	return out
+}
 
 // release moves an active, unexpired patch to RELEASED when releaseVerdict
-// says its fix is confirmed; it returns the patch as stored.
-func (w *virtualPatchSweeper) release(ctx context.Context, store VirtualPatchStore, p *pb.VirtualPatch, now time.Time, routes map[string]*app.RouteRecord) *pb.VirtualPatch {
-	if !patchActive(p) || !now.Before(p.GetExpiresAt().AsTime()) || w.evidence == nil ||
-		!p.GetReleaseOnFix() || p.GetContainerName() == "" {
-		return p
+// says its fix is confirmed; it returns the row as stored. Several daemons
+// may try at once: End lets one of them, and the audit entry is written once
+// under its dedupe key.
+func (w *virtualPatchSweeper) release(ctx context.Context, store VirtualPatchStore, row SweptPatch, now time.Time, routes map[string]*app.RouteRecord) SweptPatch {
+	p := row.Patch
+	if !w.releasable(p, now) {
+		return row
 	}
 	route := routes[strings.ToLower(p.GetHost())]
 	if route == nil {
-		return p
+		return row
 	}
 	ev, err := w.evidence(ctx, pentest.FixEvidenceQuery{
 		FindingID: p.GetFindingId(), ContainerName: p.GetContainerName(), CVE: p.GetCveId(), Jobs: fixScansToRelease,
 	})
 	if err != nil {
 		log.Printf("[virtual-patch] sweep: reading scan evidence for %s, kept: %v", p.GetId(), err)
-		return p
+		return row
 	}
 	ok, why := releaseVerdict(p, route, ev)
 	if !ok {
-		return p
+		return row
 	}
 	released, err := store.End(ctx, p.GetId(), pb.VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED, why)
-	if err != nil {
-		// Ended meanwhile, or the write failed: the next sweep looks again.
+	switch {
+	case err == nil:
+		log.Printf("[virtual-patch] %s on %q released: %s", p.GetCveId(), p.GetHost(), why)
+		row.Patch, row.EndedAt = released, now
+	case errors.Is(err, ErrVirtualPatchNotActive):
+		// Ended meanwhile (by another daemon, rm or a replace): the next sweep
+		// audits it as stored.
+	default:
 		log.Printf("[virtual-patch] sweep: releasing %s: %v", p.GetId(), err)
-		return p
 	}
-	log.Printf("[virtual-patch] %s on %q released: %s", p.GetCveId(), p.GetHost(), why)
-	return released
+	return row
 }
 
 // releaseVerdict says whether p's fix is confirmed, with the reason either
