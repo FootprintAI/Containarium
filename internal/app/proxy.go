@@ -69,10 +69,12 @@ type ProxyManager struct {
 	// not Caddy's http_port (80), automatic-HTTPS redirects don't apply — the
 	// listener serves the reverse_proxy routes directly as plaintext HTTP.
 	byocIngressAddr string
-	// routeMu serializes removals and replacements. Both can address a route by
-	// its position, which a concurrent removal shifts (#4052).
-	routeMu sync.Mutex
 }
+
+// routeMu serializes route removals and replacements. Both can address a route
+// by its position, which a concurrent removal shifts (#4052). It is shared by
+// every ProxyManager because the daemon holds more than one over the same Caddy.
+var routeMu sync.Mutex
 
 // RouteProtocol represents the protocol type for a route
 type RouteProtocol string
@@ -963,8 +965,8 @@ func (p *ProxyManager) ProvisionWildcardTLS() error {
 
 // RemoveRoute removes a route from Caddy by subdomain or full domain
 func (p *ProxyManager) RemoveRoute(domain string) error {
-	p.routeMu.Lock()
-	defer p.routeMu.Unlock()
+	routeMu.Lock()
+	defer routeMu.Unlock()
 
 	// Extract route ID from domain (same logic as AddRoute)
 	routeID := domain
@@ -1196,8 +1198,8 @@ func (p *ProxyManager) UpdateRouteWithProtocol(subdomain, containerIP string, po
 // matches fullDomain (a Caddyfile-created route has no @id). It reports false
 // when there is no such route.
 func (p *ProxyManager) replaceRoute(route caddyRouteJSON, fullDomain string) (bool, error) {
-	p.routeMu.Lock()
-	defer p.routeMu.Unlock()
+	routeMu.Lock()
+	defer routeMu.Unlock()
 
 	body, err := json.Marshal(route)
 	if err != nil {
