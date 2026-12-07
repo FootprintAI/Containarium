@@ -59,7 +59,7 @@ func loopbackPort(t *testing.T) int {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	return l.Addr().(*net.TCPAddr).Port
 }
 
@@ -147,7 +147,7 @@ func (c *Caddy) Send(t *testing.T, host string, chunks []string) int {
 			t.Fatalf("TLS to %s never succeeded: %v", host, err)
 		}
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 
 	var writeErr error
