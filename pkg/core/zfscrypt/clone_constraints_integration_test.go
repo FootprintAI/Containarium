@@ -26,7 +26,9 @@
 // operations act on it. A cross-tenant clone must therefore be refused by the
 // DAEMON; ZFS will not refuse it.
 //
-// Also established: cloning requires the origin's key loaded, and a clone
+// Also established: a clone made with the origin's key unloaded is unreadable
+// until the key is loaded (whether `zfs clone` itself reports an error depends
+// on the ZFS version, #4046), and a clone
 // pins its origin snapshot ("snapshot has dependent clones") — which is the
 // error #1160a's delete path already reports.
 //
@@ -41,6 +43,8 @@ package zfscrypt
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -177,25 +181,33 @@ func TestIntegrationClone_WithinTheSameEncryptionrootWorks(t *testing.T) {
 	t.Logf("confirmed: a clone within one encryptionroot works and inherits it (%s)", root)
 }
 
-// Question 3: does a clone need the origin's key loaded?
+// Question 3: what does a clone made with the origin's key unloaded give you?
 //
-// Matters because the lifecycle slice deliberately requires no key (#1160a),
-// and an API where two of four verbs silently need key custody up and the
-// others do not is one an operator cannot reason about. Whatever the answer,
-// #1160c's contract has to state it.
-func TestIntegrationClone_KeyRequirement(t *testing.T) {
+// ZFS versions disagree about the COMMAND (#4046): on 2.2.2 `zfs clone` created
+// the dataset and then exited non-zero because it could not mount it, while
+// 2.4.1 exits zero. So the exit status is logged, not asserted, and nothing may
+// use it as a key check: the daemon has to ask KeyStatus itself.
+//
+// What is asserted is the part that has to hold on every version: the clone
+// exists, it inherits the origin's encryptionroot, and none of its contents can
+// be read until that key is loaded.
+func TestIntegrationClone_WithTheKeyUnloadedExposesNothing(t *testing.T) {
 	zfspool.Require(t)
 	ctx := context.Background()
 	p := zfspool.New(t)
 	m := NewManager(nil)
 
-	tenant := p.Dataset("tenant-a")
-	if err := m.CreateEncrypted(ctx, tenant, testKey(t, 0xAA)); err != nil {
+	tenant, key := p.Dataset("tenant-a"), testKey(t, 0xAA)
+	if err := m.CreateEncrypted(ctx, tenant, key); err != nil {
 		t.Fatalf("CreateEncrypted: %v", err)
 	}
 	src := tenant + "/src"
 	if _, _, err := m.run.Run(ctx, nil, "create", src); err != nil {
 		t.Fatalf("create source dataset: %v", err)
+	}
+	const canary = "tenant-a-canary-4046"
+	if err := os.WriteFile(filepath.Join(mountpointOf(t, src), "canary"), []byte(canary), 0o600); err != nil {
+		t.Fatalf("write canary: %v", err)
 	}
 	snap, err := m.Snapshot(ctx, src, "base")
 	if err != nil {
@@ -212,24 +224,44 @@ func TestIntegrationClone_KeyRequirement(t *testing.T) {
 		t.Fatalf("precondition: keystatus = %q (err %v), want %q", status, err, KeyUnavailable)
 	}
 
-	_, stderr, err := m.run.Run(ctx, nil, "clone", snap, tenant+"/clone")
+	clone := tenant + "/clone"
+	_, stderr, cloneErr := m.run.Run(ctx, nil, "clone", snap, clone)
+	t.Logf("%s\n`zfs clone` with the key unloaded: err=%v stderr=%q",
+		strings.TrimSpace(zfspool.Run(t, "zfs", "version")), cloneErr, strings.TrimSpace(stderr))
 
-	// CONFIRMED on the lane: cloning needs the key. ZFS creates the clone but
-	// cannot mount it ("encryption key not loaded"), so the command fails.
-	//
-	// Kept as an assertion rather than a log: a test that reports whichever
-	// answer it gets cannot fail, so it pins nothing and rots silently. If a
-	// future ZFS changes this, CI says so instead of the API quietly being
-	// documented wrong.
-	if err == nil {
-		t.Fatalf("`zfs clone` SUCCEEDED with the key unloaded, which is NOT what the lane " +
-			"established.\n\nThat is the same rule as snapshot create/delete (#1160a), so the clone " +
-			"RPC needs no key precondition — but the clone is then unreadable too, and its " +
-			"response has to say so. Rewrite this assertion to pin the real behaviour.")
+	if status, err := m.KeyStatus(ctx, clone); err != nil || status != KeyUnavailable {
+		t.Fatalf("clone keystatus = %q (err %v), want %q", status, err, KeyUnavailable)
 	}
-	t.Logf("confirmed: cloning REQUIRES the key loaded — %s. The clone RPC must therefore refuse "+
-		"with a key-custody error (as rollback does, #1160b) rather than following the lifecycle "+
-		"slice's no-key rule", strings.TrimSpace(stderr))
+	if root, err := m.EncryptionRoot(ctx, clone); err != nil || root != tenant {
+		t.Fatalf("clone encryptionroot = %q (err %v), want the origin's %q", root, err, tenant)
+	}
+	if zfspool.IsMounted(t, clone) {
+		t.Fatalf("clone %s is mounted with its key unloaded", clone)
+	}
+	if _, _, err := m.run.Run(ctx, nil, "mount", clone); err == nil {
+		t.Fatalf("`zfs mount %s` succeeded with the key unloaded", clone)
+	}
+	file := filepath.Join(mountpointOf(t, clone), "canary")
+	if got, err := os.ReadFile(file); err == nil {
+		t.Fatalf("read %q from the clone with the key unloaded", got)
+	}
+
+	// Positive control: with the key back, the same path yields the canary, so
+	// the refusals above were about the key and not about a wrong path.
+	if err := m.LoadKey(ctx, tenant, key); err != nil {
+		t.Fatalf("LoadKey: %v", err)
+	}
+	zfspool.Run(t, "zfs", "mount", clone)
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != canary {
+		t.Fatalf("with the key loaded, read %q (err %v), want %q", got, err, canary)
+	}
+}
+
+// mountpointOf returns where a dataset mounts, whether or not it is mounted.
+func mountpointOf(t *testing.T, dataset string) string {
+	t.Helper()
+	return strings.TrimSpace(zfspool.Run(t, "zfs", "get", "-H", "-o", "value", "mountpoint", dataset))
 }
 
 // Question 4, and the one with a consequence that is already shipping: a
@@ -261,7 +293,7 @@ func TestIntegrationClone_PinsItsOriginSnapshot(t *testing.T) {
 	if _, stderr, err := m.run.Run(ctx, nil, "clone", snap, tenant+"/clone"); err != nil {
 		// Not t.Skip: the lane asserts that nothing skipped, and a question
 		// that quietly answers itself with "could not ask" is worse than one
-		// that fails. Question 3 establishes whether a key is needed; if
+		// that fails. Question 3 covers what happens without the key; if
 		// cloning fails HERE, where the key is loaded, something else is
 		// wrong and it should be visible.
 		t.Fatalf("cloning failed with the key loaded: %v: %s — question 3 covers the unkeyed "+
