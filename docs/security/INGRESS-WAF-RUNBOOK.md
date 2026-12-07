@@ -131,8 +131,8 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
    | CVE | Where the rule looks |
    | --- | --- |
    | CVE-2021-44228 (Log4Shell) | A JNDI lookup in any request field. It decodes URL encoding (twice), JSON escapes (`\u0024`), HTML/XML character references (`&#36;`) and UTF-16 or UTF-32 bodies, and reads multipart file names and contents. |
-   | CVE-2014-6271 (Shellshock) | A value that starts with `() {` in a request header, cookie, query or form parameter, or a body value (at a line start, or after a quote, `=`, `&` or `>`). URL encoding is decoded twice in headers and parameters; bodies are decoded as for Log4Shell. |
-   | CVE-2022-22965 (Spring4Shell) | A parameter name (query, URL-encoded form, multipart field) whose path goes through `class.`, in any letter case, also with Spring's `_` or `!` field prefix. Multipart names are read quoted or not, as `name*=` (RFC 2231) and as a plain Q-encoded word. Parameter values and JSON bodies are not inspected: Spring's data binder does not bind them. |
+   | CVE-2014-6271 (Shellshock) | A value that starts with `() {`: a request header, cookie or parameter value, a cookie or parameter name, a query-string parameter (also after `;`, and past the engine's limit of 1000 parsed parameters), and in a body a value at the start of any line, right after `=`, `&` or `>`, or opening a quoted string. URL encoding is decoded twice in headers and the query string, and once in bodies (with NUL bytes of UTF-16/32, JSON escapes and character references). |
+   | CVE-2022-22965 (Spring4Shell) | A parameter name (query, URL-encoded form, multipart field) whose path goes through `class.`, in any letter case, also with Spring's `_` or `!` field prefix. Names are read in the parsed parameters and in the raw query string and form body, so a parameter past the engine's limit of 1000 is still seen. Multipart names are read only in a multipart request: quoted or not, on a folded header line, as `name*=` (RFC 2231) and as a Q-encoded word. Parameter values and other bodies (JSON, text) are not inspected: Spring's data binder does not bind them. |
 
    Request bodies past 128 KiB are passed uninspected. Known gaps every patch
    shares, for example (not a complete list):
@@ -149,20 +149,26 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
 
    Known gaps of one entry:
    - Shellshock: a value that reaches Bash's environment in an encoding the
-     rule does not decode (base64, or a body format other than a form,
-     multipart, JSON, XML or plain lines, such as a YAML scalar after a key);
-     a function definition that does not start the value the rule sees.
+     rule does not decode (base64, a body value URL-encoded twice, or a body
+     format other than a form, multipart, JSON, XML or plain lines, such as a
+     YAML scalar after a key); a value with blanks before the function; a
+     function definition that does not start the value the rule sees.
    - Spring4Shell: a form body in a charset that is not ASCII-compatible
-     (EBCDIC); a multipart field name in an RFC 2047 encoded word other than
-     a plain Q-encoded one (`=?UTF-8?B?...?=`); binding paths other than the
-     `class` property, which the Spring advisory says may exist.
+     (EBCDIC); a multipart field name in a base64 RFC 2047 encoded word
+     (`=?UTF-8?B?...?=`); binding paths other than the `class` property,
+     which the Spring advisory says may exist.
 
    `get` prints this, and what each rule refuses on purpose:
    - Log4Shell: any lookup nested in another, such as `${PATH:-${HOME}/bin}`.
-   - Shellshock: any header, cookie, parameter or body value that begins with
-     `() {`, even an anonymous function with nothing after it.
+   - Shellshock: any value that begins with `() {` where the rule looks, even
+     an anonymous function with nothing after it: in a body that includes a
+     later line of a form value, and source code with such a function at the
+     very start of a line. Code like `f = () {`, an indented closure and a
+     method with a quoted name (`"a.b"(){`) pass.
    - Spring4Shell: any parameter path through `class`, such as `class.name`
-     or `user.class.x`. Spring only resolves it to `getClass()`.
+     or `user.class.x`. Spring only resolves it to `getClass()`. In a
+     multipart request, also body text that reads like a part header naming
+     such a parameter, inside an uploaded file too.
 6. On a daemon without Postgres, patches live in memory: a restart drops them,
    with no record, and the next route sync takes the handler off the route.
    Run `waf patch list` after a restart and add them again.
