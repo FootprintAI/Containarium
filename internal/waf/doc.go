@@ -22,6 +22,7 @@
 // connects onwards from the host, which tenant isolation admits.
 //
 // Installing the steering itself (the eBPF redirect, the nft rule and routes) and
-// writing the steer set are the daemon's job and are not part of this package.
+// writing the steer set are the daemon's job (the network-policy enforcer) and
+// are not part of this package.
 // See docs/security/VIRTUAL-PATCHING-TIER3.md.
 package waf

@@ -162,7 +162,8 @@ Individual rule matches are in Caddy's log, not in the daemon's audit log.
 - TLS-passthrough routes and TCP/UDP port forwards: Caddy does not terminate
   them. `waf status` lists them when the tenant has any.
 - Traffic between boxes. It never passes through Caddy; the policy's intra-tenant
-  port selection is not applied yet.
+  port selection is applied by the in-host steering
+  ([`VIRTUAL-PATCHING-TIER3.md`](./VIRTUAL-PATCHING-TIER3.md)).
 - A route whose box cannot be resolved to a tenant gets no policy.
 
 ## Validation

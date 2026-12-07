@@ -12,13 +12,12 @@
 
 The east-west half is its own process (unit
 [`scripts/containarium-waf.service`](../../scripts/containarium-waf.service)),
-with Coraza and the OWASP CRS. **Nothing steers traffic to it yet**, and the
-daemon does not write its steer set yet, so installing it protects nothing on its
-own.
+with Coraza and the OWASP CRS. The daemon steers to it (below); no installer
+enables the unit.
 
 **Input.** A protojson `WafSteerSet` file (`--steer-set`, default
-`/run/containarium/waf/steer-set.json`), reread when it changes. Write it by
-rename. A connection is accepted only if its original destination is a flagged
+`/var/lib/containarium/waf/steer-set.json`), which the daemon writes by rename
+and the process rereads when it changes. A connection is accepted only if its original destination is a flagged
 port of a listed box and its source is a box of the same tenant. Until the first
 valid file, everything is refused.
 
@@ -51,6 +50,58 @@ The one difference: a gRPC content type is not held against a request (rule
 (`network_policy.waf_block` / `waf_detect`: tenant, destination, rule ids;
 nothing from the request) and counters once a minute, on stdout. They do not
 reach the daemon's audit log yet.
+
+## In-host steering
+
+What turns it on: the host runs the network-policy enforcer
+(`CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT`), `containarium-waf.service` is
+running, and a tenant's WAF policy lists intra-tenant ports
+(`containarium waf set <tenant> --mode detect --intra-port 8080`). Blocking also
+needs `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1`. The host needs `nft`, `ip` and
+`bridge`.
+
+**What is steered.** A TCP connection a box opens, from its own address, to a
+listed port of another box of the same tenant on the same Linux bridge, if the
+network policy lets it through. `netpolicy_ingress` marks the frame, rewrites
+its destination MAC to the bridge's and redirects it to the bridge's ingress,
+where one nft rule TPROXYs it to port 15001. Only a connection whose SYN was
+steered stays steered, so switching the WAF on or off resets nothing.
+
+**What the daemon keeps in step**, on every enforcer reconcile (10 s):
+
+- the steer-set file;
+- the nft table `ip containarium_waf`, the `fwmark 0x20000000` rule and the
+  local route in table 662 (none of them names a tenant);
+- a static bridge FDB entry for each steered box. A redirected frame never
+  enters the bridge port, so the bridge would forget the box's MAC and flood the
+  replies to every port;
+- the kernel maps. A destination is unflagged before it leaves the steer set. A
+  destination that fails open is flagged only once the process has had time to
+  read the set.
+
+**When it cannot inspect** (no fresh heartbeat for 5 s, missing plumbing, a box
+whose address, MAC or bridge the host does not know): failure mode `open` lets
+new connections go direct; `closed`, which applies only while the effective mode
+is block, drops them. `waf status` reads `degraded` and an audit row
+`network_policy.waf_degraded` is written.
+
+**A box dodging the WAF** (another source address or MAC, IP options or
+fragments that hide the port) is dropped by a blocking tenant whatever its
+failure mode, and passes under detect.
+
+**Not covered:** cross-tenant, outbound, IPv6, the k8s box backend. Also:
+
+- connections already open when the WAF is switched on stay direct;
+- a daemon stop or restart detaches the programs: steered connections are reset
+  and new ones go direct until the next reconcile, **also for tenants failing
+  closed**;
+- the proxy connects from the host, so a NIC ACL that limits which boxes of a
+  tenant may reach each other, and the sender's bridge-level egress filtering,
+  do not apply to a steered connection;
+- a host firewall that drops inbound traffic on the bridge by default also drops
+  steered connections;
+- in-host `waf_block` / `waf_detect` events are on the process's stdout, not in
+  the audit log.
 
 ## Why a third tier
 

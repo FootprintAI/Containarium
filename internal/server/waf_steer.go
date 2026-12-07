@@ -1,0 +1,545 @@
+//go:build !containarium_client
+
+package server
+
+// The daemon's half of the in-host (box-to-box) WAF (#4084, Tier 3 of #662).
+// It is part of the network-policy enforcer's reconcile pass and converges:
+//
+//   - the steer-set file `containarium waf serve` reads,
+//   - the host plumbing a diverted frame needs (nft TPROXY rule, fwmark rule,
+//     local route), and a static bridge FDB entry per steered box,
+//   - the kernel maps netpolicy_ingress steers by.
+//
+// A destination is unflagged before it leaves the steer set, and flagged only
+// once the process has had time to read it. Without the plumbing no veth is
+// given to the program, so the tenant's failure mode decides.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"maps"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/footprintai/containarium/internal/audit"
+	"github.com/footprintai/containarium/internal/netbpf"
+	"github.com/footprintai/containarium/internal/wafpolicy"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// wafSteerSettle is how long a steer set has to have been in place before a
+// destination that fails open is flagged. The process rereads it every second.
+const wafSteerSettle = 2 * time.Second
+
+// wafSteerHost is the host networking the steered frames need.
+type wafSteerHost interface {
+	// Ensure installs the nft rule, fwmark rule and route; Remove takes them
+	// away. Neither names a tenant.
+	Ensure(ctx context.Context) error
+	Remove(ctx context.Context) error
+	// Bridge is the bridge a veth is a port of.
+	Bridge(veth string) (ifindex int, mac [6]byte, err error)
+	// PinMAC makes the bridge keep mac on veth: redirected frames skip the
+	// port, so the bridge would otherwise forget it and flood the replies.
+	PinMAC(ctx context.Context, veth string, mac net.HardwareAddr) error
+}
+
+var _ wafSteering = (*wafSteerer)(nil)
+
+type wafSteererConfig struct {
+	// Policies returns nil while the policy store is not installed.
+	Policies  func() WafPolicyStore
+	HostArmed bool
+	SetPath   string
+	Host      wafSteerHost
+	// Record writes an audit row; nil without an audit store.
+	Record func(context.Context, *audit.AuditEntry) error
+	Now    func() time.Time
+	// Monotonic is CLOCK_MONOTONIC in nanoseconds, the heartbeat's clock.
+	Monotonic func() uint64
+}
+
+type wafSteerer struct {
+	cfg wafSteererConfig
+
+	// Only touched by Reconcile and close, which run on one goroutine.
+	policies  map[string]*pb.TenantWafPolicy // last good read; nil = never read
+	installed map[netbpf.WAFSteerKey]netbpf.WAFSteerEntry
+	listed    map[netbpf.WAFSteerKey]time.Time // since when the steer set has had it
+	senders   map[int]netbpf.WAFSender
+	written   *pb.WafSteerSet
+	writtenAt time.Time // first write of this run
+	// active: this process installed steering, so connections may be on it.
+	active  bool
+	cleaned bool
+	logged  string
+	audited map[string]string // tenant -> reason last audited
+
+	// mu guards what State reads, and the kernel handle against detach.
+	mu     sync.Mutex
+	kernel wafSteerKernel
+	last   *wafSteerSnapshot
+}
+
+// wafSteerSnapshot is what the last pass did.
+type wafSteerSnapshot struct {
+	policies map[string]*pb.TenantWafPolicy
+	problems map[string]string // tenant -> why it is degraded
+	pending  map[string]bool   // tenant -> destinations not flagged yet
+}
+
+func newWafSteerer(cfg wafSteererConfig) *wafSteerer {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Monotonic == nil {
+		cfg.Monotonic = monotonicNowNs
+	}
+	return &wafSteerer{
+		cfg:       cfg,
+		installed: map[netbpf.WAFSteerKey]netbpf.WAFSteerEntry{},
+		listed:    map[netbpf.WAFSteerKey]time.Time{},
+		senders:   map[int]netbpf.WAFSender{},
+		audited:   map[string]string{},
+	}
+}
+
+// attach hands the steerer the loaded BPF object.
+func (s *wafSteerer) attach(k wafSteerKernel) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.kernel = k
+}
+
+// detach forgets the object, before it is closed.
+func (s *wafSteerer) detach() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.kernel, s.last = nil, nil
+}
+
+func (s *wafSteerer) loadedKernel() wafSteerKernel {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.kernel
+}
+
+// State is the intra-tenant plane's state for a tenant whose stored policy is p.
+func (s *wafSteerer) State(tenant string, p *pb.TenantWafPolicy) pb.WafPlaneState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.kernel == nil || !s.kernel.SupportsWAFSteering():
+		return pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE
+	case s.last == nil || !proto.Equal(s.last.policies[tenant], p):
+		return pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED
+	case s.last.problems[tenant] != "" || !s.alive(s.kernel):
+		return pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED
+	case s.last.pending[tenant]:
+		return pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED
+	}
+	return pb.WafPlaneState_WAF_PLANE_STATE_APPLIED
+}
+
+// alive reads the heartbeat the way the program does.
+func (s *wafSteerer) alive(k wafSteerKernel) bool {
+	last, err := k.LastWAFHeartbeat()
+	if err != nil || last == 0 {
+		return false
+	}
+	now := s.cfg.Monotonic()
+	return now < last || now-last <= uint64(netbpf.WAFHeartbeatStale) // #nosec G115 -- a positive constant
+}
+
+// wafInHostTenants are the policies that ask for box-to-box inspection.
+func (s *wafSteerer) wafInHostTenants() []*pb.TenantWafPolicy {
+	var out []*pb.TenantWafPolicy
+	for _, tenant := range slices.Sorted(maps.Keys(s.policies)) {
+		p := s.policies[tenant]
+		if len(p.GetIntraTenantPorts()) > 0 &&
+			wafpolicy.EffectiveMode(p.GetMode(), s.cfg.HostArmed) != pb.WafMode_WAF_MODE_OFF {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (s *wafSteerer) readPolicies(ctx context.Context) error {
+	store := s.cfg.Policies()
+	if store == nil {
+		return errors.New("WAF policy store is not installed")
+	}
+	list, err := store.List(ctx)
+	if err != nil {
+		return fmt.Errorf("list waf policies: %w", err)
+	}
+	policies := make(map[string]*pb.TenantWafPolicy, len(list))
+	for _, p := range list {
+		policies[p.GetTenant()] = p
+	}
+	s.policies = policies
+	return nil
+}
+
+// logOnce logs a line when it differs from the last one.
+func (s *wafSteerer) logOnce(msg string) {
+	if msg != s.logged {
+		s.logged = msg
+		if msg != "" {
+			log.Printf("[waf] in-host: %s", msg)
+		}
+	}
+}
+
+// Reconcile converges the host with the stored policies and the tenant boxes.
+func (s *wafSteerer) Reconcile(ctx context.Context, boxes []wafBox) {
+	k := s.loadedKernel()
+	if k == nil {
+		return
+	}
+	readErr := s.readPolicies(ctx)
+	if s.policies == nil {
+		// Nothing was ever read: leave things as they are rather than guess.
+		s.logOnce(fmt.Sprintf("not reconciling: %v", readErr))
+		return
+	}
+	want := s.wafInHostTenants()
+	if !k.SupportsWAFSteering() {
+		if len(want) > 0 {
+			s.logOnce("the loaded BPF object cannot steer to the WAF (rebuild netpolicy.bpf.o); no box-to-box traffic is inspected, including for tenants failing closed")
+		}
+		return
+	}
+	if len(want) == 0 && !s.active {
+		s.cleanUpPreviousRun(ctx)
+		s.publish(want, map[string]string{}, map[string]bool{})
+		return
+	}
+
+	desired, owner := wafSteerEntries(want, boxes, s.cfg.HostArmed)
+	problems := map[string]string{}
+	var general []string
+
+	// Unflag first: removing a policy removes steering even if the rest fails.
+	for key := range s.installed {
+		if _, keep := desired[key]; keep {
+			continue
+		}
+		if err := k.DeleteWAFSteer(key); err != nil {
+			general = append(general, err.Error())
+			continue
+		}
+		delete(s.installed, key)
+	}
+	for key := range s.listed {
+		if _, keep := desired[key]; !keep {
+			delete(s.listed, key)
+		}
+	}
+
+	s.active = true // from here there is host state to remove
+	plumbingErr := s.cfg.Host.Ensure(ctx)
+	if plumbingErr != nil {
+		general = append(general, "host plumbing: "+plumbingErr.Error())
+	}
+	s.convergeSenders(ctx, k, want, boxes, plumbingErr == nil, problems)
+
+	fileErr := s.writeSteerSet(wafSteerSetMessage(want, boxes, s.cfg.HostArmed))
+	if fileErr != nil {
+		general = append(general, "steer set: "+fileErr.Error())
+	}
+
+	now := s.cfg.Now()
+	pending := map[string]bool{}
+	for key, e := range desired {
+		if _, ok := s.listed[key]; !ok && fileErr == nil {
+			s.listed[key] = now
+		}
+		_, have := s.installed[key]
+		since, listed := s.listed[key]
+		// Refusing what the process does not know yet is failing closed, so
+		// those are flagged at once.
+		if !have && !e.FailClosed && (!listed || now.Sub(since) < wafSteerSettle) {
+			pending[owner[key]] = true
+			continue
+		}
+		if have && s.installed[key] == e {
+			continue
+		}
+		if err := k.SetWAFSteer(e); err != nil {
+			general = append(general, err.Error())
+			continue
+		}
+		s.installed[key] = e
+	}
+	if len(s.installed) > 0 {
+		if err := k.EnableWAFSteering(); err != nil {
+			general = append(general, err.Error())
+		}
+	}
+
+	if err := k.WAFHeartbeatError(); err != nil {
+		general = append(general, "the program cannot see the WAF process: "+err.Error())
+	} else if len(want) > 0 && !s.writtenAt.IsZero() && now.Sub(s.writtenAt) >= netbpf.WAFHeartbeatStale && !s.alive(k) {
+		// The process waits for the first steer set before it beats.
+		general = append(general, "no heartbeat from the WAF process (`containarium waf serve`)")
+	}
+	slices.Sort(general)
+	general = slices.Compact(general)
+	for _, p := range want {
+		reasons := general
+		if own := problems[p.GetTenant()]; own != "" {
+			reasons = append(slices.Clone(general), own)
+		}
+		if len(reasons) > 0 {
+			problems[p.GetTenant()] = strings.Join(reasons, "; ")
+		}
+	}
+	if readErr != nil {
+		s.logOnce(fmt.Sprintf("using the last good read of the policies: %v", readErr))
+	}
+	s.report(ctx, want, problems)
+	s.publish(want, problems, pending)
+}
+
+// wafSteerEntries is what should be flagged: every box of an opted-in tenant on
+// each of its ports, and the port-0 entry that covers packets whose port cannot
+// be read. owner names each entry's tenant.
+func wafSteerEntries(want []*pb.TenantWafPolicy, boxes []wafBox, armed bool) (map[netbpf.WAFSteerKey]netbpf.WAFSteerEntry, map[netbpf.WAFSteerKey]string) {
+	entries := map[netbpf.WAFSteerKey]netbpf.WAFSteerEntry{}
+	owner := map[netbpf.WAFSteerKey]string{}
+	for _, p := range want {
+		block := wafpolicy.EffectiveMode(p.GetMode(), armed) == pb.WafMode_WAF_MODE_BLOCK
+		closed := block && p.GetFailureMode() == pb.WafFailureMode_WAF_FAILURE_MODE_CLOSED
+		for _, b := range boxes {
+			if b.Tenant != p.GetTenant() || !b.HasAddr {
+				continue
+			}
+			for _, port := range append([]uint32{0}, p.GetIntraTenantPorts()...) {
+				e := netbpf.WAFSteerEntry{
+					Addr: b.Addr, Port: uint16(port), TenantID: b.TenantID, // #nosec G115 -- stored ports are 0-65535
+					Block: block, FailClosed: closed,
+				}
+				entries[e.Key()] = e
+				owner[e.Key()] = b.Tenant
+			}
+		}
+	}
+	return entries, owner
+}
+
+// convergeSenders gives the program the veths it may steer from, pinning each
+// box's MAC on its port first. A running box that cannot be steered, or whose
+// own address the host does not know, is a problem of its tenant.
+func (s *wafSteerer) convergeSenders(ctx context.Context, k wafSteerKernel, want []*pb.TenantWafPolicy, boxes []wafBox, plumbed bool, problems map[string]string) {
+	opted := map[string]bool{}
+	for _, p := range want {
+		opted[p.GetTenant()] = true
+	}
+	macUses := map[string]int{}
+	for _, b := range boxes {
+		if b.Running && b.MAC != "" {
+			macUses[strings.ToLower(b.MAC)]++
+		}
+	}
+	cannot := map[string][]string{}
+	desired := map[int]bool{}
+	for _, b := range boxes {
+		if !opted[b.Tenant] || !b.Running {
+			continue
+		}
+		fail := func(why string) { cannot[b.Tenant] = append(cannot[b.Tenant], b.Name+": "+why) }
+		if !b.HasAddr {
+			fail("the host knows no address for it")
+			continue
+		}
+		if !plumbed {
+			continue
+		}
+		mac, err := net.ParseMAC(b.MAC)
+		switch {
+		case b.Ifindex == 0 || b.Veth == "":
+			fail("no host veth")
+			continue
+		case err != nil || len(mac) != 6:
+			fail("no configured MAC")
+			continue
+		case macUses[strings.ToLower(b.MAC)] > 1:
+			fail("its MAC is configured on another box")
+			continue
+		}
+		bridge, bridgeMAC, err := s.cfg.Host.Bridge(b.Veth)
+		if err != nil {
+			fail(err.Error())
+			continue
+		}
+		sender := netbpf.WAFSender{BridgeIfindex: bridge, BridgeMAC: bridgeMAC, BoxMAC: [6]byte(mac)}
+		if have, ok := s.senders[b.Ifindex]; !ok || have != sender {
+			if err := s.cfg.Host.PinMAC(ctx, b.Veth, mac); err != nil {
+				fail(err.Error())
+				continue
+			}
+			if err := k.SetWAFSender(b.Ifindex, sender); err != nil {
+				fail(err.Error())
+				continue
+			}
+			s.senders[b.Ifindex] = sender
+		}
+		desired[b.Ifindex] = true
+	}
+	for ifindex := range s.senders {
+		if desired[ifindex] {
+			continue
+		}
+		if err := k.DeleteWAFSender(ifindex); err != nil {
+			log.Printf("[waf] in-host: %v", err)
+			continue
+		}
+		delete(s.senders, ifindex)
+	}
+	for tenant, boxes := range cannot {
+		slices.Sort(boxes)
+		problems[tenant] = "cannot steer " + strings.Join(boxes, ", ")
+	}
+}
+
+// wafSteerSetMessage lists every box of the opted-in tenants, sorted.
+func wafSteerSetMessage(want []*pb.TenantWafPolicy, boxes []wafBox, armed bool) *pb.WafSteerSet {
+	msg := &pb.WafSteerSet{HostArmed: armed}
+	for _, p := range want {
+		t := &pb.WafSteerTenant{Policy: p}
+		for _, b := range boxes {
+			if b.Tenant == p.GetTenant() && b.HasAddr {
+				t.Addresses = append(t.Addresses, netip.AddrFrom4(b.Addr).String())
+			}
+		}
+		slices.Sort(t.Addresses)
+		t.Addresses = slices.Compact(t.Addresses)
+		msg.Tenants = append(msg.Tenants, t)
+	}
+	return msg
+}
+
+// writeSteerSet replaces the file by rename when its content changes or it is
+// gone.
+func (s *wafSteerer) writeSteerSet(msg *pb.WafSteerSet) error {
+	if s.written != nil && proto.Equal(s.written, msg) {
+		if _, err := os.Stat(s.cfg.SetPath); err == nil {
+			return nil
+		}
+	}
+	data, err := protojson.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(s.cfg.SetPath)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".steer-set-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // gone already after the rename
+	_, werr := tmp.Write(data)
+	if err := errors.Join(werr, tmp.Chmod(0o640), tmp.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), s.cfg.SetPath); err != nil {
+		return err
+	}
+	s.written = proto.Clone(msg).(*pb.WafSteerSet)
+	if s.writtenAt.IsZero() {
+		s.writtenAt = s.cfg.Now()
+	}
+	return nil
+}
+
+// cleanUpPreviousRun removes what an earlier daemon left, told by its steer set.
+// The program that steered went with that process.
+func (s *wafSteerer) cleanUpPreviousRun(ctx context.Context) {
+	if s.cleaned {
+		return
+	}
+	if _, err := os.Stat(s.cfg.SetPath); errors.Is(err, fs.ErrNotExist) {
+		s.cleaned = true
+		return
+	}
+	if err := errors.Join(s.writeSteerSet(&pb.WafSteerSet{HostArmed: s.cfg.HostArmed}), s.cfg.Host.Remove(ctx)); err != nil {
+		s.logOnce("cleaning up after a previous run: " + err.Error())
+		return
+	}
+	s.cleaned = true
+}
+
+// wafInTenantDegradedDetail is the audit detail of a degraded tenant.
+type wafInTenantDegradedDetail struct {
+	Plane  string `json:"plane"`
+	Reason string `json:"reason"`
+}
+
+// report logs and audits each tenant's problem when it changes.
+func (s *wafSteerer) report(ctx context.Context, want []*pb.TenantWafPolicy, problems map[string]string) {
+	for _, p := range want {
+		tenant := p.GetTenant()
+		reason := problems[tenant]
+		if reason == s.audited[tenant] {
+			continue
+		}
+		s.audited[tenant] = reason
+		if reason == "" {
+			log.Printf("[waf] in-host: tenant %q recovered", tenant)
+			continue
+		}
+		log.Printf("[waf] in-host: tenant %q is degraded: %s", tenant, reason)
+		if s.cfg.Record == nil {
+			continue
+		}
+		detail, err := json.Marshal(wafInTenantDegradedDetail{Plane: "intra_tenant", Reason: reason})
+		if err != nil {
+			log.Printf("[waf] audit degraded: %v", err)
+			continue
+		}
+		actx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err = s.cfg.Record(actx, &audit.AuditEntry{
+			Username: "_system", Action: auditActionWafDegraded, ResourceType: "waf_policy",
+			ResourceID: tenant, Detail: string(detail),
+		})
+		cancel()
+		if err != nil {
+			log.Printf("[waf] audit degraded: %v", err)
+		}
+	}
+}
+
+func (s *wafSteerer) publish(want []*pb.TenantWafPolicy, problems map[string]string, pending map[string]bool) {
+	snap := &wafSteerSnapshot{policies: maps.Clone(s.policies), problems: problems, pending: pending}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.kernel != nil {
+		s.last = snap
+	}
+}
+
+// close removes the plumbing, after the programs that used it are detached.
+func (s *wafSteerer) close(ctx context.Context) {
+	if !s.active {
+		return
+	}
+	if err := errors.Join(s.writeSteerSet(&pb.WafSteerSet{HostArmed: s.cfg.HostArmed}), s.cfg.Host.Remove(ctx)); err != nil {
+		log.Printf("[waf] in-host: removing steering: %v", err)
+	}
+}

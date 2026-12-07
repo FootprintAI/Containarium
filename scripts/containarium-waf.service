@@ -5,9 +5,9 @@ After=network.target
 StartLimitIntervalSec=0
 
 # Its own unit, not part of the daemon: it parses traffic from tenant boxes, and
-# a crash or compromise here must not take the control plane with it. Nothing
-# steers traffic to it yet (see docs/security/VIRTUAL-PATCHING-TIER3.md), so no
-# installer enables it.
+# a crash or compromise here must not take the control plane with it. No
+# installer enables it: a host that uses intra-tenant WAF ports does (see
+# docs/security/VIRTUAL-PATCHING-TIER3.md).
 
 [Service]
 Type=simple
@@ -41,10 +41,7 @@ LockPersonality=true
 MemoryDenyWriteExecute=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/sys/fs/bpf
-# /run/containarium/waf holds the steer set the daemon writes.
-RuntimeDirectory=containarium/waf
-RuntimeDirectoryMode=0750
-RuntimeDirectoryPreserve=yes
+# It reads the steer set the daemon writes under /var/lib/containarium/waf.
 
 MemoryAccounting=yes
 CPUAccounting=yes

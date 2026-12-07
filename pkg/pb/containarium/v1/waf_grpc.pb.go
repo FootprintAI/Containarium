@@ -38,8 +38,9 @@ const (
 // must not create one.
 //
 // The ingress proxy applies a stored policy to the tenant's HTTP routes on the
-// next route sync. Intra-tenant (box-to-box) inspection is not applied yet.
-// GetTenantWafStatus says what is in effect.
+// next route sync. The network-policy enforcer applies its intra-tenant
+// (box-to-box) ports on its next reconcile, with `containarium waf serve`
+// running on the host. GetTenantWafStatus says what is in effect.
 type WafServiceClient interface {
 	// SetTenantWafPolicy creates or replaces a tenant's policy (upsert by
 	// tenant). The stored, normalized form is echoed back. On the REST route the
@@ -126,8 +127,9 @@ func (c *wafServiceClient) GetTenantWafStatus(ctx context.Context, in *GetTenant
 // must not create one.
 //
 // The ingress proxy applies a stored policy to the tenant's HTTP routes on the
-// next route sync. Intra-tenant (box-to-box) inspection is not applied yet.
-// GetTenantWafStatus says what is in effect.
+// next route sync. The network-policy enforcer applies its intra-tenant
+// (box-to-box) ports on its next reconcile, with `containarium waf serve`
+// running on the host. GetTenantWafStatus says what is in effect.
 type WafServiceServer interface {
 	// SetTenantWafPolicy creates or replaces a tenant's policy (upsert by
 	// tenant). The stored, normalized form is echoed back. On the REST route the

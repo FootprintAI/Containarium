@@ -15,11 +15,14 @@ import (
 // tools so both build and print through the same functions.
 
 // StoredNotice is printed wherever a policy is written.
-const StoredNotice = "the ingress proxy applies it on the next route sync; intra-tenant ports are not applied yet"
+const StoredNotice = "the ingress proxy applies it on the next route sync; intra-tenant ports are applied on the network-policy enforcer's next reconcile"
 
-// intraNotAppliedNotice is printed with a status that asks for intra-tenant
-// inspection, until a data plane does it.
-const intraNotAppliedNotice = "intra-tenant: not applied: no box-to-box traffic is inspected yet"
+// Printed with a status whose intra-tenant inspection is not fully in effect.
+const (
+	intraNotAppliedNotice  = "intra-tenant: not applied: no box-to-box traffic is inspected yet"
+	intraDegradedNotice    = "intra-tenant: degraded: some box-to-box traffic is not inspected, or is refused under failure mode closed (is `containarium waf serve` running? the daemon log says why)"
+	intraUnavailableNotice = "intra-tenant: this host cannot inspect box-to-box traffic (the network-policy enforcer is not running, or its BPF object predates WAF steering)"
+)
 
 // ListPath is the REST path of the policy collection, per waf.proto.
 const ListPath = "/v1/waf-policies"
@@ -206,8 +209,13 @@ func WriteStatus(w io.Writer, s *pb.TenantWafStatus) error {
 	case pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE:
 		fmt.Fprintln(&b, "ingress: this host cannot inspect (the ingress WAF is not enabled, there is no ingress proxy, or its Caddy lacks the module)")
 	}
-	if s.GetIntraTenantState() == pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED {
+	switch s.GetIntraTenantState() {
+	case pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED:
 		fmt.Fprintln(&b, intraNotAppliedNotice)
+	case pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED:
+		fmt.Fprintln(&b, intraDegradedNotice)
+	case pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE:
+		fmt.Fprintln(&b, intraUnavailableNotice)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err

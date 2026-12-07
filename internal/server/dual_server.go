@@ -62,6 +62,7 @@ import (
 	trackerstore "github.com/footprintai/containarium/internal/tracker"
 	"github.com/footprintai/containarium/internal/traffic"
 	"github.com/footprintai/containarium/internal/ttlsweeper"
+	"github.com/footprintai/containarium/internal/wafpolicy"
 	"github.com/footprintai/containarium/internal/wake"
 	zapscanner "github.com/footprintai/containarium/internal/zap"
 	"github.com/footprintai/containarium/pkg/core/box"
@@ -2012,6 +2013,20 @@ skipAppHosting:
 		configureDefaultEgress(networkPolicyEnforcer, netCfg.DefaultEgress, netCfg.DefaultEgressDomains, netCfg.DefaultEgressCIDRs)
 		networkPolicyEnforcer.SetSignaturesEnabled(sigArmed)
 		networkPolicyEnforcer.SetSignatureStore(npServer.SignatureStore()) // #661 PR-B: merge operator signatures
+		// In-host WAF (#4084): idle until a tenant WAF policy lists intra-tenant
+		// ports. Blocking needs the same host switch as the policies above.
+		wafSteerCfg := wafSteererConfig{
+			Policies:  wafServer.store.Load,
+			HostArmed: enforceArmed,
+			SetPath:   wafpolicy.DefaultSteerSetPath,
+			Host:      newWafHostPlumbing(),
+		}
+		if auditStore != nil {
+			wafSteerCfg.Record = auditStore.Log
+		}
+		steerer := newWafSteerer(wafSteerCfg)
+		networkPolicyEnforcer.SetWAFSteerer(steerer)
+		wafServer.setIntraTenantReporter(steerer.State)
 		if enforceArmed {
 			log.Printf("NetworkPolicy enforcer configured (obj=%s); ENFORCE ARMED — enforce-mode policies will drop packets", bpfObj)
 		} else {
@@ -2020,6 +2035,12 @@ skipAppHosting:
 		if sigArmed {
 			log.Printf("NetworkPolicy Tier 2 signature scanning enabled (CONTAINARIUM_NETWORK_POLICY_SIGNATURES=1)")
 		}
+	}
+
+	if networkPolicyEnforcer == nil {
+		wafServer.setIntraTenantReporter(func(string, *pb.TenantWafPolicy) pb.WafPlaneState {
+			return pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE
+		})
 	}
 
 	// Core-infra network guard (#2084, docs/architecture/core-infra-network-guard.md):

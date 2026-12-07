@@ -22,6 +22,18 @@ const (
 	maxPort              = 65535
 )
 
+// What the daemon and `containarium waf serve` have to agree on for the
+// in-host (box-to-box) plane.
+const (
+	// DefaultListenPort is the port of the WAF process's transparent
+	// listener; the daemon's TPROXY rule sends steered connections to it.
+	DefaultListenPort = 15001
+	// DefaultSteerSetPath is the WafSteerSet file the daemon writes and the
+	// process reads. It is under the daemon's state directory, which its unit
+	// already lets it write.
+	DefaultSteerSetPath = "/var/lib/containarium/waf/steer-set.json"
+)
+
 // Normalize validates a policy and returns its stored form: trimmed tenant,
 // failure mode and paranoia level defaulted, exempt hosts lower-cased, and
 // ports, rule ids and hosts sorted and deduplicated. The mode has no default, so a caller who forgets it cannot
@@ -165,9 +177,30 @@ var uncoveredBy = map[pb.WafRouteReason]pb.WafUncoveredPath{
 	pb.WafRouteReason_WAF_ROUTE_REASON_TLS_PASSTHROUGH: pb.WafUncoveredPath_WAF_UNCOVERED_PATH_TLS_PASSTHROUGH,
 }
 
+// intraTenantUncovered is what box-to-box inspection never covers.
+var intraTenantUncovered = []pb.WafUncoveredPath{
+	pb.WafUncoveredPath_WAF_UNCOVERED_PATH_IPV6,
+	pb.WafUncoveredPath_WAF_UNCOVERED_PATH_CROSS_TENANT,
+}
+
+// ApplyIntraTenant records what the host does with a policy's intra-tenant
+// ports. A status that does not ask for them is left alone.
+func ApplyIntraTenant(st *pb.TenantWafStatus, state pb.WafPlaneState) {
+	if st.GetIntraTenantState() == pb.WafPlaneState_WAF_PLANE_STATE_OFF {
+		return
+	}
+	st.IntraTenantState = state
+	if state != pb.WafPlaneState_WAF_PLANE_STATE_APPLIED && state != pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED {
+		return
+	}
+	paths := append(st.UncoveredPaths, intraTenantUncovered...)
+	slices.Sort(paths)
+	st.UncoveredPaths = slices.Compact(paths)
+}
+
 // Status is what the daemon does with p (nil = no policy). in is nil when
-// nothing reports on the ingress plane. No data plane applies intra-tenant
-// ports yet, so that plane is NOT_APPLIED when asked for.
+// nothing reports on the ingress plane. The intra-tenant plane reads
+// NOT_APPLIED when asked for, until ApplyIntraTenant says what the host did.
 func Status(tenant string, p *pb.TenantWafPolicy, hostArmed bool, in *Ingress) *pb.TenantWafStatus {
 	mode := EffectiveMode(p.GetMode(), hostArmed)
 	asked := func(selected bool) bool { return selected && mode != pb.WafMode_WAF_MODE_OFF }

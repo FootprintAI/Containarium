@@ -52,6 +52,10 @@ type Loader struct {
 	// policy_cfg.box_ip and recognises replies to inbound flows (#2618).
 	inboundReplies bool
 	connCap        bool // the object applies the outbound connection-rate cap (#3709)
+	// wafSteering: the object steers to the in-host WAF (#4084).
+	// wafHeartbeatErr: why it cannot see the WAF process's heartbeat.
+	wafSteering     bool
+	wafHeartbeatErr error
 }
 
 // Resolve loads the netpolicy BPF object from the operator-supplied source. The
@@ -123,7 +127,7 @@ func newLoaderFromSpec(spec *ebpf.CollectionSpec) (*Loader, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("netbpf: RemoveMemlock: %w", err)
 	}
-	coll, err := ebpf.NewCollection(spec)
+	coll, hbErr, err := newCollection(spec)
 	if err != nil {
 		return nil, fmt.Errorf("netbpf: load collection: %w", err)
 	}
@@ -147,6 +151,9 @@ func newLoaderFromSpec(spec *ebpf.CollectionSpec) (*Loader, error) {
 		egressMode:     specSupportsEgressMode(spec),
 		inboundReplies: specSupportsInboundReplies(spec),
 		connCap:        specSupportsConnCap(spec),
+
+		wafSteering:     specSupportsWAFSteering(spec),
+		wafHeartbeatErr: hbErr,
 	}, nil
 }
 
