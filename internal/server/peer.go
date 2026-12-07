@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/footprintai/containarium/internal/auth"
@@ -116,6 +117,9 @@ type PeerPool struct {
 	// 0.5 HTTPS peer-to-peer. Nil when no CA is configured —
 	// peer.go then falls back to plain HTTP (pre-0.5 behavior).
 	pki *peerPKI
+
+	// insecurePeerHTTP is --insecure-peer-http (#4051).
+	insecurePeerHTTP atomic.Bool
 
 	// plainHTTPLogOnce makes the "peer mTLS not enabled" notice a
 	// one-time line (#3079).
@@ -314,23 +318,52 @@ func (p *PeerPool) BootstrapPKI(ctx context.Context) error {
 		return fmt.Errorf("local backend ID is empty; cannot request peer cert")
 	}
 
-	pki, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret)
+	caPEM, err := loadSentinelCAPEM()
+	if err != nil {
+		return fmt.Errorf("fetch peer PKI from sentinel: %w", err)
+	}
+	pki, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret, caPEM)
 	if err != nil {
 		return fmt.Errorf("fetch peer PKI from sentinel: %w", err)
 	}
 
 	p.mu.Lock()
 	p.pki = pki
-	// Rebuild every existing peer client with the TLS-aware HTTP
-	// client so subsequent calls use HTTPS pinning.
-	for _, pc := range p.peers {
-		pc.client = buildPeerHTTPClient(pki)
-		pc.scheme = "https"
+	// Replace every static peer entry with one using the TLS-aware HTTP
+	// client so subsequent calls use HTTPS pinning. Replaced, not mutated:
+	// a retried bootstrap runs while requests hold the old entries.
+	// Discovered peers are addressed through the sentinel and follow the
+	// sentinel URL instead (newDiscoveredPeer).
+	upgraded := 0
+	for id, pc := range p.peers {
+		if !pc.static {
+			continue
+		}
+		p.peers[id] = pc.withPKI(pki)
+		upgraded++
 	}
 	p.mu.Unlock()
 
-	log.Printf("[peer-pki] bootstrap complete; %d peer client(s) upgraded to HTTPS", len(p.peers))
+	log.Printf("[peer-pki] bootstrap complete; %d static peer client(s) upgraded to HTTPS", upgraded)
 	return nil
+}
+
+// withPKI returns a copy of the entry that calls the peer over mTLS. The
+// caller holds the owning PeerPool's lock.
+func (pc *PeerClient) withPKI(pki *peerPKI) *PeerClient {
+	pc.cachedMu.Lock()
+	defer pc.cachedMu.Unlock()
+	return &PeerClient{
+		ID: pc.ID, Addr: pc.Addr, Pool: pc.Pool, Healthy: pc.Healthy,
+		Cordoned: pc.Cordoned, CordonReason: pc.CordonReason, LastSeenAt: pc.LastSeenAt,
+		static: pc.static, shadowWarned: pc.shadowWarned,
+		CachedHostname: pc.CachedHostname, CachedOS: pc.CachedOS,
+		CachedVersion: pc.CachedVersion, CachedContainerCount: pc.CachedContainerCount,
+		CachedPhysicalCores: pc.CachedPhysicalCores, CachedCommittedCores: pc.CachedCommittedCores,
+		CapacityKnown: pc.CapacityKnown,
+		client:        buildPeerHTTPClient(pki),
+		scheme:        "https",
+	}
 }
 
 // PeerMTLSEnabled reports whether this daemon's peer calls use the
@@ -403,6 +436,10 @@ func (p *PeerPool) LogPlainHTTPOnce(reason error) {
 		return
 	}
 	p.plainHTTPLogOnce.Do(func() {
+		if errors.Is(reason, ErrSentinelNoPeerCA) {
+			log.Printf("[peer-pki] peer HTTPS PKI not enabled: sentinel has no peer CA; peer-to-peer calls use plain HTTP. Visible as peer_transport in system info and containarium.peer.mtls.enabled")
+			return
+		}
 		if reason != nil {
 			log.Printf("[peer-pki] peer mTLS not enabled: peer-to-peer calls use plain HTTP (%v). Visible as peer_transport in system info and containarium.peer.mtls.enabled", reason)
 			return
@@ -531,7 +568,11 @@ func (p *PeerPool) maybeRenewCert(ctx context.Context) error {
 	if len(secret) < auth.SentinelMinSecretLen {
 		return fmt.Errorf("HMAC secret unavailable")
 	}
-	fresh, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret)
+	caPEM, err := loadSentinelCAPEM()
+	if err != nil {
+		return err
+	}
+	fresh, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret, caPEM)
 	if err != nil {
 		return err
 	}
@@ -625,16 +666,7 @@ func (p *PeerPool) discover() {
 	if p.pool != "" {
 		url += "?pool=" + neturl.QueryEscape(p.pool)
 	}
-	// Use the PKI-aware client when the daemon has a CA pinned —
-	// otherwise the bare client can't verify the sentinel's
-	// self-signed server cert on the HTTPS port.
-	var client *http.Client
-	if p.pki != nil {
-		client = buildPeerHTTPClient(p.pki)
-		client.Timeout = 5 * time.Second
-	} else {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
+	client := sentinelHTTPClient(p.sentinelURL, 5*time.Second)
 
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -736,19 +768,9 @@ func (p *PeerPool) discover() {
 				existing.LastSeenAt = time.Now()
 			}
 		} else {
-			pc := &PeerClient{
-				ID:      peer.ID,
-				Addr:    peerAddr,
-				Pool:    peer.Pool,
-				Healthy: peer.Healthy,
-				client:  buildPeerHTTPClient(p.pki),
-
-				Cordoned:     peer.Cordoned,
-				CordonReason: peer.CordonReason,
-			}
-			if p.pki != nil {
-				pc.scheme = "https"
-			}
+			pc := p.newDiscoveredPeer(peer.ID, peerAddr)
+			pc.Pool, pc.Healthy = peer.Pool, peer.Healthy
+			pc.Cordoned, pc.CordonReason = peer.Cordoned, peer.CordonReason
 			if peer.Healthy {
 				pc.LastSeenAt = time.Now()
 			}
@@ -1160,7 +1182,7 @@ func (pc *PeerClient) ForwardCreateContainer(authToken string, pbReq *pb.CreateC
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("peer returned status %d: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("peer returned status %d: %q", resp.StatusCode, string(respBody))
 	}
 
 	// Decode the RESPONSE into its proto type for the same reason (#1001).

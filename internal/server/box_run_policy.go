@@ -171,7 +171,25 @@ var boxRunBuildToolRules = bashRules(
 	"pnpm install", "pnpm run", "pnpm test",
 	"buf lint", "buf build", "buf generate", "buf format",
 	"protoc", "staticcheck",
+	// Python's test runner, in exactly these two spellings (#3788). python3 itself
+	// stays closed: `python3 -c`, `python3 script.py`, `python3 -m pip` and bare
+	// `python3` are not allowed. This names the command for the audit trail; the
+	// level already lets a run execute repository code (make, npm run, go test).
+	"pytest", "python3 -m pytest",
+	// Java builds (#4035), on the managed Maven and Gradle. Bare `java`, other
+	// goals and tasks, and the repository's own `./mvnw` and `./gradlew` stay
+	// closed: a wrapper downloads and runs a build tool the repository chose.
+	"mvn test", "mvn verify", "mvn -B test", "mvn -B verify",
+	"gradle test", "gradle build",
 )
+
+// boxRunMavenExecDenied refuses Maven's exec plugin named after an allowed
+// goal (`mvn test exec:java`), which the allow rules' trailing `*` would
+// otherwise carry. A deny rule at every level, like the other denies here, so
+// no higher level loses a refusal a lower one has. It keeps the audit trail
+// honest and is not a security boundary: a pom.xml can bind any plugin to the
+// test phase.
+var boxRunMavenExecDenied = bashRules("mvn * exec:*", "mvn * org.codehaus.mojo:exec-maven-plugin:*")
 
 // boxRunAgentPythonRules is the Python dependency helper (#3788 slice 2), the
 // only way a run installs a repository's Python dependencies: `agent-python
@@ -197,6 +215,17 @@ var boxRunAgentPythonDenied = bashRules("agent-python * --", "agent-python -- *"
 // passwordless sudoers rule, so it can step around any rule written here.
 var boxRunSudoRules = bashRules("sudo")
 
+// SHELL (#3801) adds every shell command, with sudo still refused. The wildcard
+// is what the engine's own rules read; the hook that audits every run applies
+// the hard denies and the effect guards first, and the deny rules below keep
+// sudo (and everything the lower levels deny) refused whatever the wildcard
+// allows, because deny wins over allow.
+var boxRunShellRules = []string{"Bash(*)"}
+
+// boxRunShellDenied refuses sudo at SHELL: the run user has no sudo grant
+// there, and the hook's privilege guard refuses it as well.
+var boxRunShellDenied = bashRules("sudo")
+
 var boxRunTools = []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}
 
 // boxRunPolicyFor maps a recorded level (the stored string) to its policy. An
@@ -204,17 +233,22 @@ var boxRunTools = []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}
 // a policy nobody chose.
 func boxRunPolicyFor(level string) (boxRunPolicy, error) {
 	allowed := append([]string(nil), boxRunBaseAllowed...)
+	denied := append(append(append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...), boxRunAgentPythonDenied...), boxRunGoEnvDenied...)
+	denied = append(denied, boxRunMavenExecDenied...)
 	access := toolaccess.FromConfig(level)
 	switch access {
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_NONE:
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS:
 		allowed = append(append(allowed, boxRunBuildToolRules...), boxRunAgentPythonRules...)
+	case pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL:
+		allowed = append(append(append(allowed, boxRunBuildToolRules...), boxRunAgentPythonRules...), boxRunShellRules...)
+		denied = append(denied, boxRunShellDenied...)
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
 		allowed = append(append(append(allowed, boxRunBuildToolRules...), boxRunAgentPythonRules...), boxRunSudoRules...)
 	default:
 		return boxRunPolicy{}, fmt.Errorf("no policy for tool-access level %q", level)
 	}
-	return boxRunPolicy{Access: access, Tools: append([]string(nil), boxRunTools...), Allowed: allowed, Denied: append(append(append(boxRunGitDenyRules(), boxRunGitTransportDenyRules()...), boxRunAgentPythonDenied...), boxRunGoEnvDenied...)}, nil
+	return boxRunPolicy{Access: access, Tools: append([]string(nil), boxRunTools...), Allowed: allowed, Denied: denied}, nil
 }
 
 // commandFlags renders the policy as flags to append to the run command. Every
@@ -259,4 +293,15 @@ chmod 0440 "$tmp"
 visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; echo "refusing to install an invalid sudoers rule" >&2; exit 1; }
 mv -f "$tmp" '` + file + `'
 `
+}
+
+// boxRunLevelNeedsToolchain reports whether a run at the recorded level needs
+// the managed build toolchains attached: BUILD_TOOLS, and SHELL, which allows
+// everything BUILD_TOOLS does.
+func boxRunLevelNeedsToolchain(level string) bool {
+	switch toolaccess.FromConfig(level) {
+	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS, pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL:
+		return true
+	}
+	return false
 }

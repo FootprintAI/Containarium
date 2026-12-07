@@ -166,7 +166,7 @@ func removePassthroughRoutes(ctx context.Context, pt network.PassthroughStore, c
 	var errs []error
 	for _, r := range routes {
 		if err := pt.Delete(ctx, r.ExternalPort, r.Protocol); err != nil {
-			errs = append(errs, fmt.Errorf("delete passthrough route %d/%s: %w", r.ExternalPort, r.Protocol, err))
+			errs = append(errs, fmt.Errorf("delete passthrough route %d/%q: %w", r.ExternalPort, r.Protocol, err))
 			continue
 		}
 		log.Printf("[delete-cascade] removed passthrough route %d/%s (sync job will reap the iptables rule)",

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/auth"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -263,5 +264,26 @@ func TestGRPCInterceptor_Unary_SkipsGatewayForwarded(t *testing.T) {
 func TestGatewayForwardMDKeyIsReservedByAuth(t *testing.T) {
 	if !auth.IsReservedIdentityMetadataKey(GatewayForwardMDKey) {
 		t.Fatalf("%q must be in auth.ReservedIdentityMetadataKeys", GatewayForwardMDKey)
+	}
+}
+
+// The interceptor audits every unary RPC by its full method name, so a mutating
+// file-policy call needs no per-method registration (#4014, design #4002). This
+// pins it for the real generated method name: if the RPC is renamed or the
+// interceptor starts filtering by method, the file policy must not silently drop
+// out of the audit chain.
+func TestGRPCInterceptor_AuditsSetFilePolicy(t *testing.T) {
+	g := NewGRPCInterceptor()
+	fake := &fakeAuditLogger{}
+	g.setLogger(fake)
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(auth.MDKeyUsername, "ops"))
+	handler := func(context.Context, interface{}) (interface{}, error) { return "ok", nil }
+	if _, err := g.Unary()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: pb.ThreatDetectionService_SetFilePolicy_FullMethodName}, handler); err != nil {
+		t.Fatal(err)
+	}
+	waitForCount(t, fake, 1)
+	e := fake.first()
+	if e.Username != "ops" || e.ResourceID != "/containarium.v1.ThreatDetectionService/SetFilePolicy" {
+		t.Fatalf("entry = %+v", e)
 	}
 }

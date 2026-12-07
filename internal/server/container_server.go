@@ -19,6 +19,7 @@ import (
 	"github.com/footprintai/containarium/internal/app"
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/capabilities"
 	"github.com/footprintai/containarium/internal/capacity"
 	appconfig "github.com/footprintai/containarium/internal/config"
@@ -1046,7 +1047,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	// platformStats once the operator exposes it.
 	if s.boxWriter != nil {
 		if err := s.boxWriter.Upsert(ctx, spec); err != nil {
-			return nil, fmt.Errorf("create Box CR for %s: %w", req.Username, err)
+			return nil, fmt.Errorf("create Box CR for %q: %w", req.Username, err)
 		}
 		return &pb.CreateContainerResponse{
 			Container: &pb.Container{
@@ -1072,7 +1073,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		s.pendingMu.Lock()
 		if pending, exists := s.pendingCreations[req.Username]; exists && !pending.Done {
 			s.pendingMu.Unlock()
-			return nil, fmt.Errorf("container creation already in progress for user %s", req.Username)
+			return nil, fmt.Errorf("container creation already in progress for user %q", req.Username)
 		}
 
 		// Track pending creation
@@ -1795,7 +1796,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 			// on a real container.
 			if len(unreachablePeers) > 0 {
 				s.uncancelPendingCreation(req.Username, cancelledCreate)
-				return nil, fmt.Errorf("cannot confirm delete for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 		}
@@ -2070,6 +2071,11 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 		if err := s.manager.UnsetConfig(req.Username+"-container", incus.StoppedAtKey); err != nil {
 			log.Printf("[ttl] failed to clear %s on %q: %v (continuing)", incus.StoppedAtKey, req.Username, err)
 		}
+		// The stop reason goes with stopped_at (#3977): a running box has no
+		// stop to explain.
+		if err := s.manager.UnsetConfig(req.Username+"-container", incus.StopReasonKey); err != nil {
+			log.Printf("[stop] failed to clear %s on %q: %v (continuing)", incus.StopReasonKey, req.Username, err)
+		}
 
 		// Guardrail hook drop-in (#3762): a box started while its switch is
 		// on gets the drop-in now, not at the next periodic check. Off the
@@ -2186,6 +2192,18 @@ func (s *ContainerServer) waitForContainerReady(ctx context.Context, username, c
 
 // StopContainer stops a running container
 func (s *ContainerServer) StopContainer(ctx context.Context, req *pb.StopContainerRequest) (*pb.StopContainerResponse, error) {
+	// #3977: the call does not say who sent it, so a user's stop and a
+	// control plane's policy stop are both API_REQUEST.
+	reason := pb.StopReason_STOP_REASON_API_REQUEST
+	if req.Hold {
+		reason = pb.StopReason_STOP_REASON_HOLD
+	}
+	return s.stopContainer(ctx, req, reason)
+}
+
+// stopContainer is StopContainer with the reason it records next to
+// stopped_at (#3977). StopForAutoSleep passes AUTO_SLEEP.
+func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContainerRequest, reason pb.StopReason) (*pb.StopContainerResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeContainersWrite); err != nil {
 		return nil, err
 	}
@@ -2294,6 +2312,13 @@ func (s *ContainerServer) StopContainer(ctx context.Context, req *pb.StopContain
 		if serr := s.manager.SetConfig(info.Ref.Name, incus.StoppedAtKey, time.Now().UTC().Format(time.RFC3339)); serr != nil {
 			log.Printf("[ttl] failed to stamp %s on %q: %v (stopped→delete timer not started)", incus.StoppedAtKey, info.Ref.Name, serr)
 		}
+		// Why it stopped (#3977), next to when. Best-effort like stopped_at: a
+		// failed write leaves the box reporting UNKNOWN, never a wrong reason.
+		if v, ok := boxlifecycle.ConfigValue(reason); ok {
+			if serr := s.manager.SetConfig(info.Ref.Name, incus.StopReasonKey, v); serr != nil {
+				log.Printf("[stop] failed to stamp %s on %q: %v (reports UNKNOWN)", incus.StopReasonKey, info.Ref.Name, serr)
+			}
+		}
 	}
 
 	s.emitter.EmitContainerStopped(toProtoContainer(info))
@@ -2340,7 +2365,7 @@ func (s *ContainerServer) StopForAutoSleep(ctx context.Context, username, reason
 		}
 	}
 
-	if _, err := s.StopContainer(ctx, &pb.StopContainerRequest{Username: username, Force: false}); err != nil {
+	if _, err := s.stopContainer(ctx, &pb.StopContainerRequest{Username: username, Force: false}, pb.StopReason_STOP_REASON_AUTO_SLEEP); err != nil {
 		return err
 	}
 	return nil
@@ -2434,7 +2459,7 @@ func (s *ContainerServer) ResizeContainer(ctx context.Context, req *pb.ResizeCon
 				// #1905: don't report "failed to resize" as if the
 				// container didn't exist when its backend was merely
 				// unreachable.
-				return nil, fmt.Errorf("cannot resize %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot resize %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -2451,7 +2476,7 @@ func (s *ContainerServer) ResizeContainer(ctx context.Context, req *pb.ResizeCon
 					return nil, fmt.Errorf("failed to resize container on peer %s: %w", peer.ID, fwdErr)
 				}
 				if statusCode >= 400 {
-					return nil, fmt.Errorf("peer %s returned status %d for resize: %s", peer.ID, statusCode, string(respBody))
+					return nil, fmt.Errorf("peer %s returned status %d for resize: %q", peer.ID, statusCode, string(respBody))
 				}
 				return &pb.ResizeContainerResponse{
 					Message: fmt.Sprintf("Container %s resized on backend %s", containerName, peer.ID),
@@ -2501,7 +2526,7 @@ func (s *ContainerServer) CleanupDisk(ctx context.Context, req *pb.CleanupDiskRe
 				// #1905: don't report "failed to cleanup" as if the
 				// container didn't exist when its backend was merely
 				// unreachable.
-				return nil, fmt.Errorf("cannot cleanup disk for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot cleanup disk for %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -2510,7 +2535,7 @@ func (s *ContainerServer) CleanupDisk(ctx context.Context, req *pb.CleanupDiskRe
 					return nil, fmt.Errorf("failed to cleanup disk on peer %s: %w", peer.ID, fwdErr)
 				}
 				if statusCode >= 400 {
-					return nil, fmt.Errorf("peer %s returned status %d for cleanup: %s", peer.ID, statusCode, string(respBody))
+					return nil, fmt.Errorf("peer %s returned status %d for cleanup: %q", peer.ID, statusCode, string(respBody))
 				}
 				// Parse peer response
 				var peerResp struct {
@@ -4964,6 +4989,7 @@ func toProtoContainer(st *box.BoxStatus) *pb.Container {
 	// key shouldn't 5xx the list endpoint).
 	if !st.TTLExpiresAt.IsZero() {
 		pc.TtlExpiresAt = timestamppb.New(st.TTLExpiresAt)
+		pc.TtlRemainingSeconds = int64(boxlifecycle.TTLRemaining(st.TTLExpiresAt, time.Now()) / time.Second)
 	}
 	// Two-phase reaping status (#525): stopped_at (cleared on start, so unset
 	// while running) + the stopped→delete window, so a reader sees the full
@@ -4971,6 +4997,9 @@ func toProtoContainer(st *box.BoxStatus) *pb.Container {
 	if !st.StoppedAt.IsZero() {
 		pc.StoppedAt = timestamppb.New(st.StoppedAt)
 	}
+	// Why it last stopped (#3977): UNSPECIFIED unless stopped, UNKNOWN for a
+	// stopped box the daemon did not stamp.
+	pc.LastStopReason = boxlifecycle.Reported(st.State == pb.ContainerState_CONTAINER_STATE_STOPPED, st.StopReason)
 	pc.DeleteAfterStoppedSeconds = st.DeleteAfterStoppedSeconds
 	// Delete policy (#284): protected boxes are skipped by the ttlsweeper
 	// auto-reap and `containarium prune`. Absent / any non-"protected" value
@@ -5437,7 +5466,7 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 			if peer == nil && len(unreachablePeers) > 0 {
 				// #1905: "collaborator management not enabled" would be a
 				// false diagnosis when the real cause is an unreachable backend.
-				return nil, fmt.Errorf("cannot add collaborator for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot add collaborator for %q: %d backend(s) unreachable (%q)",
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -5455,7 +5484,7 @@ func (s *ContainerServer) AddCollaborator(ctx context.Context, req *pb.AddCollab
 					return nil, fmt.Errorf("failed to add collaborator on peer %s: %w", peer.ID, fwdErr)
 				}
 				if statusCode >= 400 {
-					return nil, fmt.Errorf("peer %s returned status %d: %s", peer.ID, statusCode, string(respBody))
+					return nil, fmt.Errorf("peer %s returned status %d: %q", peer.ID, statusCode, string(respBody))
 				}
 				var peerResp struct {
 					Collaborator *pb.Collaborator `json:"collaborator"`
@@ -5514,7 +5543,7 @@ func (s *ContainerServer) RemoveCollaborator(ctx context.Context, req *pb.Remove
 			if peer == nil && len(unreachablePeers) > 0 {
 				// #1905: "collaborator management not enabled" would be a
 				// false diagnosis when the real cause is an unreachable backend.
-				return nil, fmt.Errorf("cannot remove collaborator for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot remove collaborator for %q: %d backend(s) unreachable (%q)",
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {
@@ -5563,7 +5592,7 @@ func (s *ContainerServer) ListCollaborators(ctx context.Context, req *pb.ListCol
 			if peer == nil && len(unreachablePeers) > 0 {
 				// #1905: "collaborator management not enabled" would be a
 				// false diagnosis when the real cause is an unreachable backend.
-				return nil, fmt.Errorf("cannot list collaborators for %s: %d backend(s) unreachable (%s)",
+				return nil, fmt.Errorf("cannot list collaborators for %q: %d backend(s) unreachable (%q)",
 					req.OwnerUsername, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
 			if peer != nil {

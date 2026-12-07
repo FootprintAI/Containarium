@@ -15,3 +15,7 @@ func EmbeddedExecObject() []byte { return nil }
 // EmbeddedOpenObject returns nil in builds that did not embed the openwatch
 // object (#3914); same stub rule as EmbeddedObject.
 func EmbeddedOpenObject() []byte { return nil }
+
+// EmbeddedFilePolicyObject returns nil in builds that did not embed the
+// fmod_ret file-policy object (#4013); same stub rule as EmbeddedObject.
+func EmbeddedFilePolicyObject() []byte { return nil }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/agentengine"
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/boxlogs"
 	"github.com/footprintai/containarium/internal/releasecheck"
 	"github.com/footprintai/containarium/internal/runlog"
@@ -1998,6 +1999,10 @@ func (s *Server) registerTools() {
 	// thin wrappers over the routes `containarium security process-policy`
 	// also calls.
 	s.tools = append(s.tools, processPolicyTools()...)
+	// File policy get/set (#4006, file_policy_tools.go) — thin wrappers over the
+	// routes `containarium security file-policy` also calls, through the same
+	// internal/filepolicy builders.
+	s.tools = append(s.tools, filePolicyTools()...)
 	s.tools = append(s.tools, minerSignatureTools()...)
 
 	// Tracker broker agent-facing verbs (#1922 step 7, tracker_tools.go)
@@ -2176,6 +2181,10 @@ func toolScopeAssignments() map[string]string {
 		"security_process_policy_get":     auth.ScopeSecurityRead,
 		"security_process_policy_set":     auth.ScopeSecurityWrite,
 		"security_process_policy_release": auth.ScopeSecurityWrite,
+		// file policy (#4006): get is a read; set writes what a box may open or
+		// run (the daemon also requires the admin role).
+		"security_file_policy_get": auth.ScopeSecurityRead,
+		"security_file_policy_set": auth.ScopeSecurityWrite,
 		// miner-signature list (#2763): list is a read; add/remove change what
 		// the miner rule matches.
 		"list_miner_signatures":  auth.ScopeSecurityRead,
@@ -2391,6 +2400,10 @@ func handleCreateContainer(client API, args map[string]interface{}) (string, err
 		result += fmt.Sprintf("Memory: %s\n", resp.Container.Resources.Memory)
 		result += fmt.Sprintf("Disk: %s\n", resp.Container.Resources.Disk)
 	}
+	// TTL and auto-sleep, stated even when none/off (#3977).
+	lc := resp.Container.Lifecycle(time.Now())
+	result += fmt.Sprintf("TTL: %s\n", lc.TTL)
+	result += fmt.Sprintf("Auto-sleep: %s\n", lc.AutoSleep)
 	result += fmt.Sprintf("\n%s", resp.Message)
 
 	// Always tell the caller how to reach the box and which tool to use —
@@ -2537,8 +2550,13 @@ func handleGetContainer(client API, args map[string]interface{}) (string, error)
 		return "", fmt.Errorf("failed to get container: %w", err)
 	}
 
-	// Pretty print as JSON
-	jsonData, err := json.MarshalIndent(resp, "", "  ")
+	// Pretty print as JSON, with the lifecycle lines `containarium get`
+	// prints (#3977) next to the typed fields.
+	out := struct {
+		*GetContainerResponse
+		Lifecycle boxlifecycle.Summary `json:"lifecycle"`
+	}{resp, resp.Container.Lifecycle(time.Now())}
+	jsonData, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal response: %w", err)
 	}

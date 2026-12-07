@@ -30,13 +30,16 @@ type guardrailHookManager interface {
 	SetEnabled(username string, enabled bool) (guardraildropin.BoxCoverage, error)
 	Coverage(username string) (guardraildropin.BoxCoverage, error)
 	List() ([]guardraildropin.BoxCoverage, error)
+	Redact(ctx context.Context, req *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error)
 }
 
 // GuardrailHookServer serves the per-box switch of the managed guardrail
-// hook drop-in and its coverage (#3762). Set and List are admin-only: the
+// hook drop-in and its coverage (#3762), and redaction with a box's engine
+// (#3969, guardrail_redact_server.go). Set and List are admin-only: the
 // switch is the operator's, and a box's own tenant must not be able to turn
-// it off. Get is open to the box's tenant. A scoped token also needs
-// security:write (Set) or security:read (Get, List).
+// it off. Get and RedactBoxText are open to the box's tenant. A scoped token
+// also needs security:write (Set) or security:read (Get, List,
+// RedactBoxText).
 type GuardrailHookServer struct {
 	pb.UnimplementedGuardrailHookServiceServer
 	// mgr is set once the daemon has an Incus client; nil on a runtime with

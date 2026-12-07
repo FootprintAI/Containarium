@@ -72,7 +72,7 @@ not `fips140=only`. No dependency was changed.
 | PQ negotiation, OpenSSH loopback | non-root `sshd -d` on `127.0.0.1:<port>`, then `ssh -vv` using the generated `KexAlgorithms` line | client and server both log `kex: algorithm: sntrup761x25519-sha512@openssh.com` |
 | Classical fallback | same, with server `-o KexAlgorithms=curve25519-sha256` | `kex: algorithm: curve25519-sha256` |
 | SHA-1 refused | same, with server `-o KexAlgorithms=diffie-hellman-group14-sha1` | `no matching key exchange method found` |
-| Dropbear (the agent-box server) | `ssh -vv` against dropbear 2022.83 on loopback | `kex: algorithm: curve25519-sha256`. Dropbear 2022.83 has no hybrid KEX |
+| Dropbear (the agent-box server) | `scripts/ci/agent-box-kex-check.sh <image>` (`ssh -vv` against the built image) | Offers `sntrup761x25519-sha512` and `mlkem768x25519-sha256`, no SHA-1 exchange. See §6.1 |
 | Go clients | `go test ./pkg/core/sshcrypto/ ./internal/mcp/ ./internal/runner/` | ML-KEM-only server: handshake succeeds. curve25519-only: succeeds. group14-sha1-only: refused. Each test was seen failing once with the policy removed |
 | Go TLS default | loopback `crypto/tls` with the repo's config shape (`MinVersion` set, `CurvePreferences` unset), module `go 1.26` | negotiated group `X25519MLKEM768` |
 
@@ -105,7 +105,7 @@ the backend host sshd).
 | Sentinel management sshd (`Port 2222`) | same OS image | same | Accessed via IAP / operator path |
 | Box sshd, `OS_TYPE_UBUNTU_2404` | OpenSSH 9.6p1 (Ubuntu 24.04 package series; matches the version on the host this was checked on) | sntrup761 by default | Managed drop-in `pkg/core/sshdpolicy` sets password policy only, see §6 |
 | Box sshd, `OS_TYPE_ROCKY_9` / `OS_TYPE_RHEL_9` | expected OpenSSH 8.7p1 plus system-wide crypto-policies (not checked here) | **Unverified.** Needs checking on a real image | Do not write a static KEX list into these. The RHEL family controls KEX through crypto-policies |
-| Agent-box image (`images/agent-box`, reached through sshpiper on the Kubernetes backend) | dropbear from Debian bookworm (`dropbear-bin`, 2022.83 upstream; checked against the same upstream version on Ubuntu, not the image itself) | **No.** Offers curve25519 and also `diffie-hellman-group14-sha1` | Treat as a legacy endpoint: segment it, or move to a dropbear with ML-KEM or to OpenSSH |
+| Agent-box image (`images/agent-box`, reached through sshpiper on the Kubernetes backend) | dropbear 2025.89 from Debian trixie (`dropbear-bin`) | **Yes**: sntrup761 and ML-KEM. No SHA-1 exchange | Checked in CI against the built image, see §6.1. Boxes on an older image keep the old server until re-created from a newer one |
 | MCP ssh exec, runner installer | Go x/crypto v0.59.0 | Yes: ML-KEM when the server supports it | `pkg/core/sshcrypto` |
 | `containarium connect` / `code attach` | shells out to the local `ssh` | client default | Uses `-o IdentitiesOnly=yes` and no KEX override. It reads `~/.containarium/ssh_config` only through the user's Include |
 
@@ -173,6 +173,37 @@ hybrid TLS off without any error.
   `umac-64` variants. That isn't a quantum issue. Tighten it in the same
   per-OS rendering as the KEX list.
 
+### 6.1 Agent-box dropbear: legacy exception closed (#3961)
+
+The image was briefly recorded here as an accepted legacy exception
+(dropbear 2022.83: no hybrid post-quantum KEX, and
+`diffie-hellman-group14-sha1` offered). That decision was overridden and
+the image changed: its runtime base moved from Debian bookworm to Debian
+trixie, whose packaged dropbear is 2025.89. Upstream added the hybrid
+exchanges and disabled SHA-1 algorithms by default in 2025.87. No
+exception remains for images built from this change on.
+
+| Property | State |
+| --- | --- |
+| Server | dropbear 2025.89 (Debian trixie `dropbear-bin`) |
+| Hybrid post-quantum KEX offered | `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`, `mlkem768x25519-sha256` |
+| SHA-1 KEX | None offered |
+| Negotiated, OpenSSH 9.6 client | `sntrup761x25519-sha512@openssh.com` |
+| Negotiated, OpenSSH 10.0 client | `mlkem768x25519-sha256` |
+| Negotiated, `sshpiperd` v1.6.1 gateway to the box | `mlkem768x25519-sha256` (local containers, `workingdir` plugin) |
+
+CI guard: `.github/workflows/agent-box-image.yml` runs
+`scripts/ci/agent-box-kex-check.sh` against the built image. It reads the
+server's own KEX offer from `ssh -vv` and fails if no hybrid exchange is
+offered, if any SHA-1 exchange is offered, or if the offer cannot be
+captured. It runs on changes to the image and weekly. The same script run
+against the previous bookworm image fails on both counts.
+
+Rollout: the fix reaches a deployment with the next published
+`containarium-agent-box` image. Boxes already running an older image keep
+the old server until they are re-created from the new one; until then,
+keep their SSH port off public ingress.
+
 ## 7. Migration plan
 
 1. **Verify the public ingress.** First confirm the client lists the
@@ -186,10 +217,8 @@ hybrid TLS off without any error.
    `images/sshpiper/Dockerfile`. Until it is tested, the public hop's
    protection is **unknown**: it may already negotiate a hybrid
    exchange, and it may still be classical whatever the client does.
-2. **Agent-box dropbear.** Upgrade to a dropbear release with
-   `mlkem768x25519-sha256`, or move to OpenSSH, and drop
-   `diffie-hellman-group14-sha1`. Until then, keep it reachable only
-   through the sentinel / private network and monitor it.
+2. **Agent-box dropbear.** Done in the image (§6.1). What remains is
+   operational: re-create boxes still running an older image.
 3. **Box sshd per-OS KEX.** Extend `sshdpolicy` to render KEX from the
    box's own `ssh -Q kex`, using `sshcrypto.OpenSSHKex`. On the RHEL
    family, set the crypto-policy (for example, a subpolicy that removes

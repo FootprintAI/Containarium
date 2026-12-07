@@ -345,6 +345,25 @@ variable "enable_peer_mtls" {
   default     = false
 }
 
+# The sentinel calls the backend's /certs and /authorized-keys over TLS by
+# default. The backend can serve that only once it has a certificate from the
+# sentinel's CA, which needs enable_peer_mtls AND the CA certificate below. The
+# CA key is generated on the sentinel VM, so the module cannot deliver the
+# certificate on a first apply: print it there with
+# `containarium pki ca-cert --key /etc/containarium/ca.key`, set it here and
+# apply again.
+variable "sentinel_ca_cert_pem" {
+  description = "The sentinel's peer-CA certificate (PEM, public), written to the spot VM as CONTAINARIUM_SENTINEL_CA_FILE. Used with enable_peer_mtls."
+  type        = string
+  default     = ""
+}
+
+variable "sentinel_backend_insecure_http" {
+  description = "INSECURE: let the sentinel call the backend over plain http, which carries TLS private keys. null (default) means true until both enable_peer_mtls and sentinel_ca_cert_pem are set, false after."
+  type        = bool
+  default     = null
+}
+
 # -----------------------------------------------------------------------------
 # Conditional Features (production vs dev)
 # -----------------------------------------------------------------------------

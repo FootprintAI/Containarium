@@ -10,6 +10,7 @@ func TestRoundTrip(t *testing.T) {
 	for _, a := range []pb.BoxToolAccess{
 		pb.BoxToolAccess_BOX_TOOL_ACCESS_NONE,
 		pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS,
+		pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL,
 		pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO,
 	} {
 		v, ok := ConfigValue(a)

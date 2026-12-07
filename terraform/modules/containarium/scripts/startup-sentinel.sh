@@ -561,6 +561,14 @@ EOF
 Environment=CONTAINARIUM_CA_KEY_FILE=/etc/containarium/ca.key
 EOF
 %{ endif ~}
+%{ if backend_insecure_http ~}
+    # Plaintext opt-out (var.sentinel_backend_insecure_http): the backend has
+    # no certificate to serve yet. Without this, cert and key sync fail.
+    cat >> /etc/systemd/system/containarium-sentinel.service.d/secrets.conf <<'EOF'
+Environment=CONTAINARIUM_BACKEND_INSECURE_HTTP=1
+EOF
+    echo "WARNING: sentinel to backend calls use plain http (sentinel_backend_insecure_http)"
+%{ endif ~}
     chmod 0644 /etc/systemd/system/containarium-sentinel.service.d/secrets.conf
     systemctl daemon-reload
     systemctl restart containarium-sentinel.service

@@ -180,6 +180,46 @@ else
     echo "  OK: secret present on sentinel and primary"
 fi
 
+# 1c. Preflight: sentinel to primary calls are TLS by default (#4051). Without
+# either the plaintext opt-out, or a CA on the sentinel and a sentinel URL on
+# the primary, the new sentinel binary cannot sync certificates or SSH keys.
+# Set ALLOW_MISSING_BACKEND_TLS=1 to bypass.
+TLS_CONFIG_PATHS="/etc/containarium/env.secrets /etc/systemd/system/containarium*.service /etc/systemd/system/containarium*.service.d/*.conf"
+tls_check_cmd() {
+    echo "sudo grep -qsE -- '$1' $TLS_CONFIG_PATHS && echo TLS_OK || echo TLS_MISSING"
+}
+sentinel_has() {
+    [[ "$(gcloud compute ssh "$SENTINEL_VM" --zone="$ZONE" --project="$PROJECT" \
+        --tunnel-through-iap --ssh-flag="-p 2222" --command="$(tls_check_cmd "$1")" 2>/dev/null)" == *TLS_OK* ]]
+}
+primary_has() {
+    [[ "$(gcloud compute ssh "$PRIMARY_VM" --zone="$ZONE" --project="$PROJECT" \
+        --tunnel-through-iap --command="$(tls_check_cmd "$1")" 2>/dev/null)" == *TLS_OK* ]]
+}
+
+if [[ "${ALLOW_MISSING_BACKEND_TLS:-0}" == "1" ]]; then
+    echo "==> ALLOW_MISSING_BACKEND_TLS=1 — skipping backend TLS preflight (#4051)"
+else
+    echo "==> Preflight: checking sentinel to primary transport (#4051)..."
+    if sentinel_has 'CONTAINARIUM_BACKEND_INSECURE_HTTP=(1|true)|--backend-insecure-http'; then
+        echo "  OK: sentinel opted into plain http to backends (INSECURE)"
+    elif sentinel_has 'CONTAINARIUM_CA_KEY_FILE=' && primary_has 'CONTAINARIUM_SENTINEL_URL=|--sentinel-url'; then
+        echo "  OK: sentinel has a peer CA and the primary has a sentinel URL"
+    else
+        echo ""
+        echo "ERROR: this release calls the primary over TLS by default and the"
+        echo "  cluster is not set up for it, so certificate and SSH key sync would fail."
+        echo "  Either provision certificates:"
+        echo "    sentinel: CONTAINARIUM_CA_KEY_FILE (containarium pki generate-ca)"
+        echo "    primary:  CONTAINARIUM_SENTINEL_URL and CONTAINARIUM_SENTINEL_CA_FILE"
+        echo "  or accept plain http on the sentinel:"
+        echo "    CONTAINARIUM_BACKEND_INSECURE_HTTP=1"
+        echo "  See docs/SENTINEL-DESIGN.md. To bypass this check:"
+        echo "    ALLOW_MISSING_BACKEND_TLS=1 $0 $*"
+        exit 1
+    fi
+fi
+
 # Compute the expected checksum once, after any --build has produced the binary.
 if [ ! -f "$BINARY" ]; then
     echo "ERROR: $BINARY not found (use --build, or build it first)" >&2

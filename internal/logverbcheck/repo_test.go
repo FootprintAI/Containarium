@@ -41,3 +41,18 @@ func TestRepo_TenantValuesAreEscaped(t *testing.T) {
 		t.Errorf("allowlist entry %q matches nothing; remove it", k)
 	}
 }
+
+// TestRepo_ErrorfValuesAreQuoted is the CI gate for #3988: no new bare %s in a
+// fmt.Errorf under internal/server or internal/gateway.
+func TestRepo_ErrorfValuesAreQuoted(t *testing.T) {
+	problems, scanned, err := CheckErrorfTree("../..", errorfAllowlist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scanned < 200 {
+		t.Fatalf("scanned only %d Go files; is the repo root right?", scanned)
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+}

@@ -40,7 +40,9 @@ on:
     branches: [main]
     paths:
       - 'internal/netbpf/**'
+      - 'scripts/file-policy-lsm-guest.sh'
       - 'experimental/ebpf-phaseA/**'
+      - 'experimental/ebpf-fmodret/fmodret.bpf.c'
       - 'internal/server/exec_watcher.go'
       - 'internal/server/exec_stamp*.go'
       - 'internal/server/process_kill*.go'
@@ -51,7 +53,9 @@ on:
   pull_request:
     paths:
       - 'internal/netbpf/**'
+      - 'scripts/file-policy-lsm-guest.sh'
       - 'experimental/ebpf-phaseA/**'
+      - 'experimental/ebpf-fmodret/fmodret.bpf.c'
       - 'internal/server/exec_watcher.go'
       - 'internal/server/exec_stamp*.go'
       - 'internal/server/process_kill*.go'
@@ -124,6 +128,10 @@ jobs:
             echo "::error::make build-bpf reported success but openwatch.bpf.o is missing or empty"
             exit 1
           }
+          test -s internal/netbpf/fmodret.bpf.o || {
+            echo "::error::make build-bpf reported success but fmodret.bpf.o is missing or empty"
+            exit 1
+          }
           test -s internal/netbpf/vmlinux.h || {
             echo "::error::make build-bpf did not generate vmlinux.h"
             exit 1
@@ -190,6 +198,32 @@ jobs:
           fi
           echo "No skips — the load/attach/evaluate path actually ran."
 
+      # The file-policy binding (#4013) proves itself by refusals, so a test that
+      # silently stopped running would leave the lane green while proving less.
+      # Count the TOP-LEVEL passes by name and require the exact number: adding
+      # or removing a TestFilePolicy_* test changes FILEPOLICY_LOAD_TESTS here.
+      - name: Assert every file-policy load test passed (exact count)
+        if: always()
+        env:
+          FILEPOLICY_LOAD_TESTS: "16"
+        run: |
+          set -euo pipefail
+          test -f internal/netbpf/ebpf-load-test.log || {
+            echo "::error::no test log"
+            exit 1
+          }
+          got=$(grep -c '^--- PASS: TestFilePolicy_' internal/netbpf/ebpf-load-test.log || true)
+          if grep -q '^--- FAIL: TestFilePolicy_' internal/netbpf/ebpf-load-test.log; then
+            echo "::error::a file-policy load test failed"
+            grep '^--- FAIL: TestFilePolicy_' internal/netbpf/ebpf-load-test.log
+            exit 1
+          fi
+          if [ "$got" != "$FILEPOLICY_LOAD_TESTS" ]; then
+            echo "::error::$got file-policy load tests passed, expected $FILEPOLICY_LOAD_TESTS"
+            exit 1
+          fi
+          echo "All $got file-policy load tests passed."
+
       # Per-exec capture cost on the exec ring consumer (#2765 follow-up):
       # the boot-clock stamp the watcher takes on every exec against the
       # /proc/<pid>/stat read it replaced, which now runs once per kill.
@@ -215,3 +249,86 @@ jobs:
           sudo dmesg | tail -80 || true
           echo "--- bpftool prog list (if available) ---"
           sudo bpftool prog list 2>/dev/null || echo "bpftool not installed"
+
+  # #4008: on a kernel booted with "bpf" in its LSM list both file-policy entry
+  # points attach, so the same suites run once through each. The hosted runners
+  # do not boot that way, hence a throwaway VM running Ubuntu's generic kernel
+  # (which is also a different kernel line from the runner's).
+  file-policy-lsm:
+    name: File policy through BPF-LSM and fmod_ret (VM with bpf in the LSM list)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FILEPOLICY_LOAD_TESTS: "16"
+      PROTOTYPE_CHECKS: "23"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version-file: go.mod
+          cache-name: shared
+
+      - name: Install the toolchain, a generic kernel and virtme-ng
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev
+          # bpftool for vmlinux.h (#2637): a pinned static release from
+          # github.com/libbpf/bpftool, checksum-verified. Not Ubuntu's
+          # linux-tools: on the Azure runner kernels the only thing those
+          # packages leave on disk is the linux-tools-common wrapper, which
+          # cannot run (proved by runs 39210535656 / 39212425801). Dumping
+          # /sys/kernel/btf/vmlinux does not need a kernel-matched binary.
+          BPFTOOL_VERSION=v7.6.0
+          BPFTOOL_SHA256=51ffd3dd4f46fdc46736433a971e828dc70835c6b18ad20cabffd10abcf00358
+          curl -sSfL -o /tmp/bpftool.tar.gz "https://github.com/libbpf/bpftool/releases/download/${BPFTOOL_VERSION}/bpftool-${BPFTOOL_VERSION}-amd64.tar.gz"
+          echo "${BPFTOOL_SHA256}  /tmp/bpftool.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/bpftool.tar.gz -C /usr/local/bin bpftool
+          sudo chmod 0755 /usr/local/bin/bpftool
+          BPFTOOL=/usr/local/bin/bpftool
+          echo "bpftool: $BPFTOOL ($("$BPFTOOL" version | head -n1))"
+          echo "BPFTOOL=$BPFTOOL" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends linux-image-generic qemu-system-x86 virtme-ng busybox-static
+          test -e /dev/kvm || { echo "::error::no /dev/kvm on this runner"; exit 1; }
+          sudo chmod 666 /dev/kvm
+          sudo chmod 644 /boot/vmlinuz-*
+
+      - name: Build the object, the test binary, the loader and the io_uring helper
+        run: |
+          set -euo pipefail
+          # The test package's setup needs every object, not only the file policy's.
+          make build-bpf BPFTOOL="$BPFTOOL"
+          CGO_ENABLED=0 go test -c -tags=ebpf_load -o netbpf.test ./internal/netbpf
+          CGO_ENABLED=0 go build -o fmodret-loader ./experimental/ebpf-fmodret/loader
+          cc -O2 -Wall -Wextra -static -o uringopen experimental/ebpf-fmodret/uringopen.c
+
+      - name: Run both suites through both entry points inside the VM
+        run: |
+          set -euo pipefail
+          kernel=$(printf '%s\n' /boot/vmlinuz-*-generic | sort -V | tail -1)
+          echo "booting $kernel"
+          vng --run "$kernel" --memory 4G --cpus 2 --user root --rwdir "$PWD" \
+            --append "lsm=lockdown,capability,landlock,yama,apparmor,bpf" \
+            --exec "$PWD/scripts/file-policy-lsm-guest.sh $PWD $FILEPOLICY_LOAD_TESTS $PROTOTYPE_CHECKS"
+
+      - name: Boot without bpf in the LSM list; the default must be fmod_ret
+        run: |
+          set -euo pipefail
+          kernel=$(printf '%s\n' /boot/vmlinuz-*-generic | sort -V | tail -1)
+          vng --run "$kernel" --memory 4G --cpus 2 --user root --rwdir "$PWD" \
+            --append "lsm=lockdown,capability,landlock,yama,apparmor" \
+            --exec "$PWD/scripts/file-policy-lsm-guest.sh $PWD $FILEPOLICY_LOAD_TESTS $PROTOTYPE_CHECKS no-bpf"
+
+      # The VM's exit status is not trusted on its own: the guest writes this
+      # file only after every suite passed through both paths.
+      - name: Assert the guest ran everything
+        run: |
+          set -euo pipefail
+          grep -h "^SUMMARY" sh-*.log || true
+          test -f lsm-vm.ok || { echo "::error::the guest did not finish both suites"; exit 1; }
+          test -f nobpf-vm.ok || { echo "::error::the no-bpf boot did not finish"; exit 1; }
+          grep -h "attached through" go-bpf-lsm.log | head -1
+

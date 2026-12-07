@@ -53,9 +53,15 @@ type ThreatDetectionServer struct {
 
 	// policies and responder back the process-policy RPCs (#2636); see
 	// threatdetect_policy_server.go. Either may be nil.
-	policies  *threatdetect.ProcessPolicyStore
-	miningCfg *threatdetect.MiningThresholdsConfig
-	responder *ProcessResponder
+	policies *threatdetect.ProcessPolicyStore
+	// filePolicies backs the file-policy RPCs (#4005, design #4002).
+	execPinner   execAllowPinner
+	filePolicies *threatdetect.FilePolicyStore
+	// filePolicyEvents is the kernel decision stream behind
+	// StreamFilePolicyEvents (#4014); nil until wired.
+	filePolicyEvents filePolicyEventSource
+	miningCfg        *threatdetect.MiningThresholdsConfig
+	responder        *ProcessResponder
 
 	// minerSigRule backs the miner-signature RPCs (#2638); like badDestRule
 	// it exists whether or not the sentry is armed. See
@@ -567,6 +573,7 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 	cpuSampler := s.cpuSamplerStatus
 	execSrc := s.execTelemetry
 	fileOpenSrc := s.fileOpenTelemetry
+	filePolicySrc := s.filePolicyEvents
 	hashSrc := s.execHash
 	responderReason := s.responderDegradedReason
 	s.mu.Unlock()
@@ -584,6 +591,22 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 	fileOpenStatus, fileOpenLost := fileOpenTelemetryNotStartedStatus, int64(0)
 	if fileOpenSrc != nil {
 		fileOpenStatus, fileOpenLost = fileOpenSrc.Status(), fileOpenSrc.Lost()
+	}
+
+	filePolicyStatus := "unavailable (not started)"
+	var filePolicyCounters *pb.FilePolicyCounters
+	var filePolicyHook pb.FilePolicyHookPath
+	if filePolicySrc != nil {
+		filePolicyStatus = filePolicySrc.Status()
+		if filePolicyStatus == "ok" {
+			filePolicyHook = filePolicySrc.HookPath()
+		}
+		if c, ok := filePolicySrc.Counters(); ok && filePolicyStatus == "ok" {
+			filePolicyCounters = &pb.FilePolicyCounters{
+				Decisions: int64(c.Decisions), Emitted: int64(c.Emitted), Suppressed: int64(c.Suppressed), // #nosec G115 -- counters stay far below 2^63
+				RingFull: int64(c.RingFull), Allowed: int64(c.Allowed), // #nosec G115 -- same
+			}
+		}
 	}
 
 	degraded, ruleStatus := s.engine.Status()
@@ -630,6 +653,9 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 		ExecHashesDropped:  hashesDropped,
 		FileOpenTelemetry:  fileOpenStatus,
 		FileOpenEventsLost: fileOpenLost,
+		FilePolicy:         filePolicyStatus,
+		FilePolicyCounters: filePolicyCounters,
+		FilePolicyHookPath: filePolicyHook,
 	}
 }
 

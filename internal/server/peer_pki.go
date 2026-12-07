@@ -8,15 +8,19 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/config"
 	"github.com/footprintai/containarium/internal/limitio"
 	"github.com/footprintai/containarium/internal/sentinel"
 )
@@ -33,8 +37,9 @@ import (
 //     leaf cert, ready for peer-to-peer HTTPS calls.
 //
 // The peer client in peer.go uses the daemon's HTTPS client when
-// `CONTAINARIUM_SENTINEL_URL` starts with `https://`. Plain HTTP
-// remains the default for backwards compatibility during rollout.
+// `CONTAINARIUM_SENTINEL_URL` starts with `https://`. Plain HTTP to a
+// discovered peer off this host is refused unless --insecure-peer-http is
+// set (see peer_plaintext.go).
 // See docs/security/ZERO-TRUST-AUDIT.md C-CRIT-1.
 
 // peerPKI holds the daemon-side cert material — refreshable.
@@ -124,23 +129,146 @@ func (p *peerPKI) replace(cert tls.Certificate, caPool *x509.CertPool, caPEM []b
 	p.mu.Unlock()
 }
 
+// sentinelServerName is the DNS SAN every sentinel server certificate carries
+// (pkg/core/pki IssueSentinelServerCert), and its Common Name. The bootstrap
+// verifies the sentinel against it rather than against the URL host, because
+// the URL is usually a bare IP the certificate does not list.
+const sentinelServerName = "containarium-sentinel"
+
+// ErrPeerBootstrapUnpinned is returned when the peer-PKI bootstrap is asked to
+// run over https:// with no trusted CA configured. The bootstrap response
+// carries the daemon's leaf private key and the CA the daemon will trust from
+// then on, so it never runs over a transport it cannot authenticate (#3963).
+var ErrPeerBootstrapUnpinned = fmt.Errorf("peer PKI bootstrap over https:// needs the sentinel's CA certificate, delivered out of band: set %s to its PEM file (print it with `containarium pki ca-cert --key <ca.key>`)", config.EnvSentinelCAFile)
+
+// loadSentinelCAPEM reads the out-of-band sentinel CA certificate named by
+// CONTAINARIUM_SENTINEL_CA_FILE. It is read on every bootstrap and renewal, so
+// a rotated file takes effect without a restart. Returns (nil, nil) when the
+// variable is unset; an unreadable file is an error, never a silent downgrade.
+func loadSentinelCAPEM() ([]byte, error) {
+	path := config.LoadSentinel().CAFile
+	if path == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(path) // #nosec G304 -- operator config path
+	if err != nil {
+		return nil, fmt.Errorf("read %s %s: %w", config.EnvSentinelCAFile, path, err)
+	}
+	return b, nil
+}
+
+// parseCertBundle returns every CERTIFICATE block in pemBytes.
+func parseCertBundle(pemBytes []byte) ([]*x509.Certificate, error) {
+	var certs []*x509.Certificate
+	for rest := pemBytes; ; {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		c, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("parse certificate: %w", err)
+		}
+		certs = append(certs, c)
+	}
+	if len(certs) == 0 {
+		return nil, errors.New("no CERTIFICATE block found")
+	}
+	return certs, nil
+}
+
+// bootstrapTransport builds the transport for the peer-cert request. Over
+// https:// the sentinel is verified against trustedCAPEM with ordinary chain
+// verification (no InsecureSkipVerify), as the server named sentinelServerName,
+// and its certificate must be the sentinel's server-only certificate: a peer
+// leaf carries clientAuth too, and the sentinel issues peer leaves for any
+// peer ID, so a peer-issued certificate must not pass as the sentinel. Over
+// plain http:// there is no transport to authenticate; that rollout mode is
+// unchanged and documented in docs/security/PEER-BOOTSTRAP-THREAT-MODEL.md.
+func bootstrapTransport(sentinelBaseURL string, trusted []*x509.Certificate) (*http.Transport, error) {
+	u, err := url.Parse(sentinelBaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("sentinel URL: %w", err)
+	}
+	switch u.Scheme {
+	case "http":
+		return &http.Transport{}, nil
+	case "https":
+	default:
+		return nil, fmt.Errorf("sentinel URL %q: scheme must be http or https", sentinelBaseURL)
+	}
+	if len(trusted) == 0 {
+		return nil, ErrPeerBootstrapUnpinned
+	}
+	pool := x509.NewCertPool()
+	for _, c := range trusted {
+		pool.AddCert(c)
+	}
+	return &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    pool,
+		ServerName: sentinelServerName,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			leaf := cs.PeerCertificates[0]
+			if leaf.Subject.CommonName != sentinelServerName {
+				return fmt.Errorf("peer PKI bootstrap: server certificate is %q, not the sentinel's", leaf.Subject.CommonName)
+			}
+			for _, eku := range leaf.ExtKeyUsage {
+				if eku == x509.ExtKeyUsageClientAuth {
+					return errors.New("peer PKI bootstrap: server certificate allows clientAuth, so it is a peer leaf, not the sentinel's server certificate")
+				}
+			}
+			return nil
+		},
+	}}, nil
+}
+
+// sentinelNoPeerCAMessage is the text the sentinel's peer-cert endpoint
+// answers 503 with when it has no peer CA (internal/sentinel/ca_handler.go).
+const sentinelNoPeerCAMessage = "peer CA not configured"
+
+// ErrSentinelNoPeerCA reports that the sentinel has no peer CA, so it issues
+// no peer certificate. It is a supported configuration (#3971): peer calls
+// stay on plain HTTP, and the caller logs that once instead of a bootstrap error.
+var ErrSentinelNoPeerCA = errors.New("sentinel has no peer CA")
+
 // FetchPeerPKI asks the sentinel to mint a leaf cert for `peerID`
 // and returns a populated peerPKI ready for use. Authenticates the
 // request with the sentinel HMAC secret. `sentinelBaseURL` is the
 // sentinel's HTTP[S] base URL (e.g. https://sentinel:8889).
 //
-// The request is signed even if the URL is plain http://, so
-// rollout deployments can use HTTP for the bootstrap fetch and
-// HTTPS for steady-state peer traffic — the bootstrap is HMAC-
-// authenticated regardless. (We still recommend HTTPS for the
-// bootstrap call too, since the leaf private key travels in the
-// body.)
-func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecret []byte) (*peerPKI, error) {
+// Over https:// the sentinel is authenticated by trustedCAPEM, the sentinel's
+// CA certificate delivered out of band (#3963): the response carries the leaf
+// private key and the CA the daemon trusts from then on, so it is only read
+// from a server that chains to that CA, and the CA in the response must be the
+// one already trusted. Without it the call fails with ErrPeerBootstrapUnpinned.
+//
+// Over plain http:// the request is still HMAC-signed, but the transport is
+// unauthenticated and the leaf private key travels in clear; use https://.
+//
+// A sentinel with no peer CA yields ErrSentinelNoPeerCA.
+func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecret, trustedCAPEM []byte) (*peerPKI, error) {
 	if len(hmacSecret) < auth.SentinelMinSecretLen {
 		return nil, fmt.Errorf("sentinel HMAC secret is missing or too short — Phase 0.5 bootstrap requires CONTAINARIUM_SENTINEL_AUTH_SECRET")
 	}
 	if peerID == "" {
 		return nil, fmt.Errorf("peerID is required")
+	}
+
+	var trusted []*x509.Certificate
+	if len(trustedCAPEM) > 0 {
+		var err error
+		if trusted, err = parseCertBundle(trustedCAPEM); err != nil {
+			return nil, fmt.Errorf("%s: %w", config.EnvSentinelCAFile, err)
+		}
+	}
+	transport, err := bootstrapTransport(sentinelBaseURL, trusted)
+	if err != nil {
+		return nil, err
 	}
 
 	body, err := json.Marshal(sentinel.PeerCertRequest{PeerID: peerID})
@@ -155,29 +283,7 @@ func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecre
 	req.Header.Set("Content-Type", "application/json")
 	auth.SignSentinelRequest(req, hmacSecret)
 
-	// Bootstrap client: lenient TLS verification because we don't
-	// have the CA yet. The HMAC signature on the request body
-	// authenticates the caller (only holders of the shared secret
-	// can ask for a cert), and the response is JSON containing the
-	// CA, which we pin for every subsequent call. This bootstrap
-	// hop is the only place InsecureSkipVerify appears in the
-	// peer-to-peer path — it cannot be used once the CA is loaded.
-	bootstrap := &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			// #nosec G402 -- this is the one-shot bootstrap to fetch
-			// the CA bundle itself; we have nothing to verify
-			// against yet. The HMAC signature on the outbound
-			// request authenticates the caller end of the trust
-			// boundary, and the daemon discards this transport
-			// after the response. Every subsequent peer-to-peer
-			// call uses the pinned CA from the response body.
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: true,
-				MinVersion:         tls.VersionTLS12,
-			},
-		},
-	}
+	bootstrap := &http.Client{Timeout: 15 * time.Second, Transport: transport}
 	resp, err := bootstrap.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("POST /sentinel/peer-cert: %w", err)
@@ -187,6 +293,9 @@ func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecre
 	respBody, err := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read peer-cert response: %w", err)
+	}
+	if resp.StatusCode == http.StatusServiceUnavailable && strings.Contains(string(respBody), sentinelNoPeerCAMessage) {
+		return nil, ErrSentinelNoPeerCA
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("peer-cert request failed: status=%d body=%s", resp.StatusCode, truncate(string(respBody), 200))
@@ -208,6 +317,11 @@ func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecre
 	if !caPool.AppendCertsFromPEM([]byte(parsed.CAPEM)) {
 		return nil, fmt.Errorf("CA bundle in response is not parseable")
 	}
+	if len(trusted) > 0 {
+		if err := requireTrustedCA(parsed.CAPEM, trusted); err != nil {
+			return nil, err
+		}
+	}
 
 	// Determine leaf expiry so the renewal loop knows when to swap.
 	leaf, err := x509.ParseCertificate(tlsCert.Certificate[0])
@@ -221,6 +335,29 @@ func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecre
 	log.Printf("[peer-pki] received leaf cert for %q, expires %s (in %s)",
 		peerID, leaf.NotAfter.Format(time.RFC3339), time.Until(leaf.NotAfter).Round(time.Second))
 	return pki, nil
+}
+
+// requireTrustedCA rejects a response whose CA bundle holds any key that was
+// not delivered out of band, so a sentinel (or anything answering as one)
+// cannot swap in a CA of its own.
+func requireTrustedCA(respCAPEM string, trusted []*x509.Certificate) error {
+	got, err := parseCertBundle([]byte(respCAPEM))
+	if err != nil {
+		return fmt.Errorf("CA bundle in response: %w", err)
+	}
+	for _, c := range got {
+		known := false
+		for _, t := range trusted {
+			if bytes.Equal(c.RawSubjectPublicKeyInfo, t.RawSubjectPublicKeyInfo) {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return fmt.Errorf("peer-cert response carries CA %q that is not the CA configured in %s; refusing it", c.Subject.CommonName, config.EnvSentinelCAFile)
+		}
+	}
+	return nil
 }
 
 // PersistPeerPKI writes the cert/key/CA to disk under `dir` with

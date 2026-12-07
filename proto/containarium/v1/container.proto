@@ -110,12 +110,21 @@ enum BoxToolAccess {
   // Nothing that needs approval.
   BOX_TOOL_ACCESS_NONE = 1;
 
-  // The platform-managed build and test toolchains.
+  // The platform-managed build and test toolchains, and the Python test runner
+  // (`pytest` or `python3 -m pytest`; python3 itself is not opened up).
   BOX_TOOL_ACCESS_BUILD_TOOLS = 2;
 
   // Passwordless sudo for the unprivileged run user. An explicit, per-box
   // choice; software installed this way is the owner's to maintain.
   BOX_TOOL_ACCESS_FULL_SUDO = 3;
+
+  // General shell commands (#3801): everything BUILD_TOOLS allows, plus any
+  // other shell command, with no sudo. In what it permits it sits between
+  // BUILD_TOOLS and FULL_SUDO. The hard denies (network clients, git push and
+  // remote, git transport options), the effect guards (privilege change,
+  // credential paths, writes outside the work directory) and the audit are
+  // unchanged. An explicit, per-box opt-in; BUILD_TOOLS stays the default.
+  BOX_TOOL_ACCESS_SHELL = 4;
 }
 
 // ResourceLimits defines resource constraints for a container
@@ -372,6 +381,42 @@ message Container {
   // user.containarium.hold Incus
   // config key, so it survives a daemon restart.
   bool held = 33;
+
+  // Why the box last became STOPPED (#3977), as the daemon observed it. Its
+  // time is stopped_at. Backed by the user.containarium.stop_reason Incus
+  // config key, written next to stopped_at and cleared on start.
+  // UNSPECIFIED while the box is not stopped; UNKNOWN for a stopped box the
+  // daemon did not stamp (a guest shutdown, `incus stop`, a host restart, or a
+  // box stopped before this field existed).
+  StopReason last_stop_reason = 34;
+
+  // Seconds until the TTL sweeper deletes the box (ttl_expires_at - now),
+  // derived when the message is built. 0 when no TTL is set or it has
+  // already elapsed; ttl_expires_at tells the two apart.
+  int64 ttl_remaining_seconds = 35;
+}
+
+// StopReason says why a box last stopped (#3977). The daemon names a reason
+// only by what it observes: a StopContainer call cannot say who sent it, so
+// a user's stop and a hosted control plane's policy stop are both
+// API_REQUEST. A TTL here deletes a box, it never stops one, so there is no
+// TTL value.
+enum StopReason {
+  // Not stopped, so there is no stop to explain.
+  STOP_REASON_UNSPECIFIED = 0;
+
+  // Stopped, but the daemon recorded no reason: the box stopped outside the
+  // daemon's stop paths, or before reasons were recorded.
+  STOP_REASON_UNKNOWN = 1;
+
+  // A StopContainer call without hold (a user, a script, or a control plane).
+  STOP_REASON_API_REQUEST = 2;
+
+  // The daemon's auto-sleep ticker stopped the idle box.
+  STOP_REASON_AUTO_SLEEP = 3;
+
+  // A StopContainer call with hold = true: an operator hold keeps it stopped.
+  STOP_REASON_HOLD = 4;
 }
 
 // ContainerMetrics contains runtime metrics for a container

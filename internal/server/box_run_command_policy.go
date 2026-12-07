@@ -59,6 +59,17 @@ func validateBoxRunCommandPolicy(req *pb.StartBoxRunRequest) error {
 	if _, err := runhook.NewRedactor(pol.GetRedactPatterns()); err != nil {
 		return status.Errorf(codes.InvalidArgument, "command_policy.redact_patterns: %v", err)
 	}
+	if pin := pol.GetPinnedCommandSha256(); pin != "" {
+		if req.GetCommand() == "" {
+			return status.Error(codes.InvalidArgument, "command_policy.pinned_command_sha256 needs a command-mode run (command)")
+		}
+		if !runhook.ValidScriptSHA256(pin) {
+			return status.Error(codes.InvalidArgument, "command_policy.pinned_command_sha256 must be 64 lowercase hex characters (SHA-256)")
+		}
+	}
+	if err := validateExactAllow(pol.GetExactAllow(), req.GetCommand() != ""); err != nil {
+		return err
+	}
 	switch pol.GetUnlistedAction() {
 	case pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_UNSPECIFIED,
 		pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN,
@@ -73,6 +84,52 @@ func validateBoxRunCommandPolicy(req *pb.StartBoxRunRequest) error {
 	return nil
 }
 
+// Bounds of command_policy.exact_allow (#3708).
+const (
+	maxExactAllowEntries      = 64
+	maxExactAllowElements     = 256
+	maxExactAllowElementBytes = 4096
+	maxExactAllowTotalBytes   = 65536
+)
+
+// validateExactAllow checks command_policy.exact_allow. An entry is single-use,
+// which only a command-mode run (one command) can guarantee, so an engine run
+// that sends one is refused rather than given an allowance it could spend twice.
+func validateExactAllow(entries []*pb.AgentExactArgv, commandMode bool) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	if !commandMode {
+		return status.Error(codes.InvalidArgument, "command_policy.exact_allow is single-use and needs a command-mode run (command)")
+	}
+	if len(entries) > maxExactAllowEntries {
+		return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow has %d entries, at most %d are allowed", len(entries), maxExactAllowEntries)
+	}
+	total := 0
+	for i, e := range entries {
+		argv := e.GetArgv()
+		if len(argv) == 0 || len(argv) > maxExactAllowElements {
+			return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow[%d] must have 1 to %d elements", i, maxExactAllowElements)
+		}
+		if argv[0] == "" {
+			return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow[%d]: the executable (first element) is empty", i)
+		}
+		for j, el := range argv {
+			if len(el) > maxExactAllowElementBytes {
+				return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow[%d][%d] is over %d bytes", i, j, maxExactAllowElementBytes)
+			}
+			if strings.ContainsRune(el, 0) {
+				return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow[%d][%d] holds a NUL byte", i, j)
+			}
+			total += len(el)
+		}
+	}
+	if total > maxExactAllowTotalBytes {
+		return status.Errorf(codes.InvalidArgument, "command_policy.exact_allow is over %d bytes in all", maxExactAllowTotalBytes)
+	}
+	return nil
+}
+
 // requireUnlistedAllowLevel refuses ALLOW_RECORDED (#3903) unless the box's
 // tool-access level, which is only known once the box is read, is build_tools or
 // above: below that the action would widen what a run can execute, so it is not
@@ -82,7 +139,7 @@ func requireUnlistedAllowLevel(req *pb.StartBoxRunRequest, level boxRunPolicy) e
 		return nil
 	}
 	switch level.Access {
-	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS, pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
+	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS, pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL, pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
 		return nil
 	}
 	return status.Error(codes.InvalidArgument,
@@ -118,8 +175,12 @@ func boxRunAuditConfig(name, runID string, level boxRunPolicy, req *pb.StartBoxR
 		UnlistedAction:       req.GetCommandPolicy().GetUnlistedAction(),
 		MaxContinuedRefusals: int(req.GetCommandPolicy().GetMaxContinuedRefusals()),
 	}
+	for _, e := range req.GetCommandPolicy().GetExactAllow() {
+		cfg.ExactAllow = append(cfg.ExactAllow, append([]string(nil), e.GetArgv()...))
+	}
 	if req.GetCommand() != "" {
 		cfg.Command = req.GetCommand()
+		cfg.PinnedCommandSHA256 = req.GetCommandPolicy().GetPinnedCommandSha256()
 		// A command-mode run has no next call to continue to: REFUSE_CONTINUE is END_RUN there.
 		if cfg.UnlistedAction == pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_REFUSE_CONTINUE {
 			cfg.UnlistedAction = pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN

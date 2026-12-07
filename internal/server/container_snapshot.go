@@ -140,7 +140,7 @@ func (o *snapshotOps) poolOf(containerName string) (string, error) {
 			// dataset of the same name is another tenant's storage — reading
 			// or destroying it would be both wrong and a tenancy violation.
 			return "", fmt.Errorf(
-				"cannot determine which storage pool %s is on, so its dataset cannot be named "+
+				"cannot determine which storage pool %q is on, so its dataset cannot be named "+
 					"safely: %w", containerName, err)
 		}
 	}

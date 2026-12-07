@@ -100,6 +100,14 @@ enum ThreatRuleId {
   // packet earlier; when the other side's record is not in the same poll the
   // record counts as an initiator.
   THREAT_RULE_ID_CROSS_TENANT_FLOW_INBOUND = 13;
+  // A process in a box touched a path the box's file policy lists (#4014,
+  // design #4002): an open or an exec the operator named. MEDIUM and
+  // record-only: in LOG_ONLY it is the dry run that shows what ENFORCE would
+  // refuse, and a refused match is the policy working, so neither is a verdict.
+  // Subject is "container:<box>:<policy path>:<op>:<decision>"; a repeat of the
+  // same match inside a few minutes is not reported again. Evidence is the
+  // FilePolicyMatchEvidence of the match.
+  THREAT_RULE_ID_FILE_POLICY_MATCH = 14;
 }
 
 // FindingState is the lifecycle state of a security finding.
@@ -230,6 +238,21 @@ message Evidence {
   // Sensitive-file opens that triggered the finding (#3914); same message the
   // live StreamFileOpenEvents stream carries.
   repeated FileOpenEvidence file_opens = 7;
+  // File-policy matches that triggered the finding (#4014).
+  repeated FilePolicyMatchEvidence file_policy_matches = 8;
+}
+
+// FilePolicyMatchEvidence is one operation that matched a box's file policy
+// (#4014): the entry's own path (what the operator listed, never a path the
+// tenant supplied), what was done, and whether it was refused or only recorded.
+message FilePolicyMatchEvidence {
+  FilePolicyOp op = 1;
+  FilePolicyDecision decision = 2;
+  string policy_path = 3;
+  // Process id in the HOST pid namespace.
+  uint32 pid = 4;
+  // Task comm of the caller (16 bytes max). Informational only.
+  string comm = 5;
 }
 
 // MiningBehaviorThresholds tunes the mining-behavior rule (#2635). Persisted
@@ -433,6 +456,169 @@ message SetProcessPolicyResponse {
   ProcessPolicy effective = 1;
 }
 
+// FilePolicyMode is whether a box's file policy is only observed or enforced
+// (#4002). It mirrors NetworkPolicyMode. The kernel refuses an open or exec
+// only when the box policy is ENFORCE AND the daemon-wide enforce switch
+// (CONTAINARIUM_FILE_POLICY_ENFORCE=1) is set: two opt-ins, like the network
+// layer.
+enum FilePolicyMode {
+  // Treated as LOG_ONLY: an unset field never enforces.
+  FILE_POLICY_MODE_UNSPECIFIED = 0;
+  // Decisions are recorded as findings; nothing is refused.
+  FILE_POLICY_MODE_LOG_ONLY = 1;
+  // A listed path is refused to every program that is not allowed for it.
+  FILE_POLICY_MODE_ENFORCE = 2;
+}
+
+// FilePolicyOp is the operation a policy entry governs.
+enum FilePolicyOp {
+  FILE_POLICY_OP_UNSPECIFIED = 0;
+  // Opening the file (security_file_open).
+  FILE_POLICY_OP_OPEN = 1;
+  // Executing the file (security_bprm_check).
+  FILE_POLICY_OP_EXEC = 2;
+  // Events only, in an exec allow-list box: an admitted file was opened for
+  // writing. Not a value a policy entry may carry.
+  FILE_POLICY_OP_WRITE = 3;
+  // Events only, in an exec allow-list box: a file that is not admitted was
+  // mapped executable (for example through the dynamic loader).
+  FILE_POLICY_OP_MMAP = 4;
+}
+
+// FilePolicyExecMode says which files a box may execute (#4009).
+enum FilePolicyExecMode {
+  // No allow list: only the entries restrict anything.
+  FILE_POLICY_EXEC_MODE_UNSPECIFIED = 0;
+  // The box may execute, or map executable, only the files in exec_allow, and
+  // may not open any of them for writing. Per container only.
+  FILE_POLICY_EXEC_MODE_ALLOW_LIST = 1;
+}
+
+// FilePolicyExecAdmit is one admitted file, pinned by content.
+message FilePolicyExecAdmit {
+  // Absolute path as seen inside the box.
+  string path = 1;
+  // Hex SHA-256 of the file's content. The file is admitted only while it has
+  // this digest. Empty on a write means "pin what is there now"; a stored
+  // policy always has it.
+  string sha256 = 2;
+}
+
+// FilePolicyDecision is what the kernel did for one matched operation.
+enum FilePolicyDecision {
+  FILE_POLICY_DECISION_UNSPECIFIED = 0;
+  // Recorded, allowed (LOG_ONLY, or ENFORCE without the daemon switch).
+  FILE_POLICY_DECISION_LOGGED = 1;
+  // Refused with EPERM.
+  FILE_POLICY_DECISION_DENIED = 2;
+}
+
+// FilePolicyError names the typed reasons a file-policy write can be refused;
+// carried in a FilePolicyErrorDetail status detail so a client never parses
+// an error string.
+enum FilePolicyError {
+  FILE_POLICY_ERROR_UNSPECIFIED = 0;
+  // The kernel key map has no room for the entries: the write is rejected
+  // whole, not truncated.
+  FILE_POLICY_ERROR_KEY_MAP_FULL = 1;
+}
+
+message FilePolicyErrorDetail {
+  FilePolicyError reason = 1;
+  // Human text for the operator; never matched on.
+  string message = 2;
+}
+
+// FilePolicyEntry lists one path. The kernel key is the file's
+// (cgroup, device, inode), so a hardlink or rename of a listed file is still
+// matched; the path is how the operator names it.
+message FilePolicyEntry {
+  // Absolute path as seen inside the box.
+  string path = 1;
+  FilePolicyOp op = 2;
+  // Executables allowed to touch the path despite the listing, absolute paths
+  // inside the box (keyed in the kernel by the executable's inode, never by
+  // comm, which a tenant can set). Empty means nobody is allowed.
+  repeated string allowed_exes = 3;
+}
+
+// FilePolicy is a box's file policy (#4002). Stored per backend (the
+// default) and optionally per container (an override written by
+// SetFilePolicy with `container` set), like ProcessPolicy: effective policy
+// is override -> backend default -> built-in {LOG_ONLY, no entries}.
+message FilePolicy {
+  FilePolicyMode mode = 1;
+  repeated FilePolicyEntry entries = 2;
+  FilePolicyExecMode exec_mode = 3;
+  // The admitted files when exec_mode is ALLOW_LIST. On a write the daemon
+  // adds each listed program's ELF loader and shared libraries, pinned too.
+  // Libraries a program loads at run time (dlopen) must be listed.
+  repeated FilePolicyExecAdmit exec_allow = 4;
+}
+
+message GetFilePolicyRequest {
+  // Empty reads the backend default; a container name reads that
+  // container's override (policy is unset when none is stored).
+  string container = 1;
+}
+
+message GetFilePolicyResponse {
+  // The policy stored at the requested level, unset if none is stored.
+  FilePolicy policy = 1;
+  // True when `container` was given and an override is stored for it.
+  bool is_override = 2;
+  // The fully-resolved policy the responder would apply at that level.
+  FilePolicy effective = 3;
+}
+
+message SetFilePolicyRequest {
+  // Empty sets the backend default; a container name sets that container's
+  // override.
+  string container = 1;
+  FilePolicy policy = 2;
+  // With `container` set, removes the override instead of writing one.
+  bool clear_override = 3;
+}
+
+message SetFilePolicyResponse {
+  FilePolicy effective = 1;
+}
+
+message StreamFilePolicyEventsRequest {
+  // Restrict to one container; empty streams every container.
+  string container = 1;
+  // Replay events since this time from the daemon's short in-memory buffer.
+  google.protobuf.Timestamp since = 2;
+  // Keep the stream open after the replay.
+  bool follow = 3;
+}
+
+// FilePolicyEvent is one matched operation. The kernel emits at most one
+// per (cgroup, inode, hook) per 100 ms; the verdict itself is never rate
+// limited.
+message FilePolicyEvent {
+  string container = 1;
+  string tenant_id = 2;
+  // When the daemon decoded the event (host wall clock).
+  google.protobuf.Timestamp at = 3;
+  FilePolicyOp op = 4;
+  FilePolicyDecision decision = 5;
+  // The policy entry's own path (what the operator listed), never a path the
+  // tenant supplied.
+  string policy_path = 6;
+  // Process id in the HOST pid namespace.
+  uint32 pid = 7;
+  // Task comm of the caller (16 bytes max). Informational only.
+  string comm = 8;
+  // Inode of the file when policy_path is empty: an allow-list refusal of a
+  // file the policy does not name.
+  uint64 inode = 9;
+}
+
+message StreamFilePolicyEventsResponse {
+  FilePolicyEvent event = 1;
+}
+
 message ReleaseProcessActionRequest {
   string container = 1;
 }
@@ -526,6 +712,42 @@ message GetSentryStatusResponse {
   // Sensitive-open events the kernel could not hand over because the ring
   // buffer was full, cumulative since the object loaded.
   int64 file_open_events_lost = 9;
+  // Host-side file policy (#4014, design #4002): "ok" while the fmod_ret
+  // programs are attached and their decisions are flowing, or "unavailable
+  // (<reason>)" when they could not be loaded or attached, or the decision
+  // consumer died. Nothing is refused while unavailable; the flow rules and
+  // the exec and file-open telemetry keep running either way.
+  string file_policy = 10;
+  // The kernel's cumulative counters for the file policy since the object
+  // loaded; unset while it is unavailable.
+  FilePolicyCounters file_policy_counters = 11;
+  // Which entry point is attached; UNSPECIFIED unless file_policy is "ok".
+  FilePolicyHookPath file_policy_hook_path = 12;
+}
+
+// FilePolicyHookPath is which kernel entry point enforces the file policy
+// (#4008). Both call the same decision function.
+enum FilePolicyHookPath {
+  FILE_POLICY_HOOK_PATH_UNSPECIFIED = 0;
+  // fmod_ret on security_file_open and security_bprm_check.
+  FILE_POLICY_HOOK_PATH_FMOD_RET = 1;
+  // BPF-LSM, used when "bpf" is in the kernel's active LSM list.
+  FILE_POLICY_HOOK_PATH_BPF_LSM = 2;
+}
+
+// FilePolicyCounters are the fmod_ret object's counters, summed over CPUs.
+message FilePolicyCounters {
+  // Verdicts reached (an operation matched a listed file and was not excepted).
+  int64 decisions = 1;
+  // Decision records written to the ring.
+  int64 emitted = 2;
+  // Decision records skipped by the per-file 100 ms rate limit. The verdict
+  // itself is never rate limited.
+  int64 suppressed = 3;
+  // Decision records dropped because the ring was full.
+  int64 ring_full = 4;
+  // Matches excepted by an allowed executable.
+  int64 allowed = 5;
 }
 
 // ExecEvent is one live exec in a tenant container, as streamed by
@@ -1020,6 +1242,50 @@ service ThreatDetectionService {
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Stream sensitive file-open events";
       description: "Streams successful opens of sensitive file names in tenant containers (basename and parent directory name only, never contents), attributed to the container, as newline-delimited JSON (each chunk wraps one event under `result.event`). `since` replays the daemon's bounded in-memory buffer; `follow` keeps the stream open. Detection only, not enforcement; events are not written to the audit log.";
+      tags: "Security";
+    };
+  }
+
+  // GetFilePolicy returns the file policy stored at one level (backend
+  // default, or one container's override) and the effective policy the
+  // responder applies there (#4002). security:read, like GetProcessPolicy.
+  rpc GetFilePolicy(GetFilePolicyRequest) returns (GetFilePolicyResponse) {
+    option (google.api.http) = {
+      get: "/v1/security/file-policy"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get the file policy";
+      description: "Returns the stored file policy (backend default, or a container's override when ?container= is given) and the effective policy after override -> default -> built-in LOG_ONLY resolution.";
+      tags: "Security";
+    };
+  }
+
+  // SetFilePolicy writes the backend default, or one container's override
+  // (clear_override removes it). Admin + security:write: the policy decides
+  // what a tenant's box may open or run. Fails with a FilePolicyErrorDetail
+  // (KEY_MAP_FULL) when the entries do not fit the kernel map.
+  rpc SetFilePolicy(SetFilePolicyRequest) returns (SetFilePolicyResponse) {
+    option (google.api.http) = {
+      put: "/v1/security/file-policy"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Set the file policy";
+      description: "Sets which paths a box may not open or execute (LOG_ONLY or ENFORCE, with per-path allowed executables). Refusal happens only in ENFORCE and only when the daemon's enforce switch is set. With container set it writes a per-container override; clear_override removes one.";
+      tags: "Security";
+    };
+  }
+
+  // StreamFilePolicyEvents streams matched operations (logged or denied),
+  // optionally replaying the daemon's short in-memory buffer first.
+  // Admin + security:read.
+  rpc StreamFilePolicyEvents(StreamFilePolicyEventsRequest) returns (stream StreamFilePolicyEventsResponse) {
+    option (google.api.http) = {
+      get: "/v1/security/file-policy/events"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Stream file-policy events";
+      description: "Streams operations that matched a box's file policy, as newline-delimited JSON (each chunk wraps one event under `result.event`). `since` replays the daemon's bounded in-memory buffer; `follow` keeps the stream open. Events are not written to the audit log.";
       tags: "Security";
     };
   }

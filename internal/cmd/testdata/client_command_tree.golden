@@ -101,10 +101,12 @@ guardrail hook
 guardrail dropin coverage
 guardrail dropin disable
 guardrail dropin enable
+guardrail dropin redact
 guardrail engine serve
 guardrail keygen
 guardrail policy get
 guardrail policy set
+guardrail redact
 guardrail scan
 guardrail signer bundle
 guardrail signer revoke
@@ -173,6 +175,7 @@ org set-default-region
 passthrough-route add
 passthrough-route list
 passthrough-route remove
+pki ca-cert
 pki generate-ca
 pool list
 protect
@@ -223,6 +226,10 @@ security bad-destinations remove
 security clamav install
 security exec-events
 security file-events
+security file-policy clear
+security file-policy events
+security file-policy get
+security file-policy set
 security findings
 security findings list
 security findings resolve

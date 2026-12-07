@@ -230,6 +230,9 @@ type DualServerConfig struct {
 	// when peer calls exist but the peer-PKI bootstrap did not succeed (#3517).
 	// Off by default.
 	RequirePeerMTLS bool
+	// InsecurePeerHTTP (--insecure-peer-http) accepts plain http to
+	// sentinel-discovered peers off this host; refused otherwise (#4051).
+	InsecurePeerHTTP bool
 
 	// Sentinel primary registration (multi-pool routing). Empty PublicHostname
 	// disables registration; the daemon still works as a single-pool primary.
@@ -2121,8 +2124,9 @@ skipAppHosting:
 	// so no audit store means no sentry, not a degraded one.
 	threatCfg := appconfig.LoadThreatDetect()
 	var threatDetectEngine *threatdetect.Engine
-	var execWatcher *ExecWatcher         // exec telemetry (#2637); nil unless the engine is constructed
-	var fileOpenWatcher *FileOpenWatcher // file-open telemetry (#3916); same gate as execWatcher
+	var execWatcher *ExecWatcher           // exec telemetry (#2637); nil unless the engine is constructed
+	var fileOpenWatcher *FileOpenWatcher   // file-open telemetry (#3916); same gate as execWatcher
+	var filePolicyEvents *FilePolicyEvents // file-policy decision stream (#4014); same gate
 	var threatDetectStore threatdetect.FindingReader
 	// Process policy (#2636) is settable before the sentry is armed, like
 	// the bad-destination list; the responder that acts on it exists only
@@ -2131,6 +2135,14 @@ skipAppHosting:
 	processPolicyStore := threatdetect.NewProcessPolicyStore(nil)
 	if config.DaemonConfigStore != nil {
 		processPolicyStore = threatdetect.NewProcessPolicyStore(config.DaemonConfigStore)
+	}
+	// File policy (#4005): settable before the sentry is armed, like the process
+	// policy. The watcher that applies it to the kernel exists only with a
+	// running enforcer; until the kernel binding lands it reports
+	// "unavailable (...)" and refuses nothing.
+	filePolicyStore := threatdetect.NewFilePolicyStore(nil)
+	if config.DaemonConfigStore != nil {
+		filePolicyStore = threatdetect.NewFilePolicyStore(config.DaemonConfigStore)
 	}
 	var threatDetectNotifier *threatdetect.WebhookNotifier
 	sentryAvailable := networkPolicyEnforcer != nil && auditStore != nil
@@ -2285,6 +2297,38 @@ skipAppHosting:
 			// The engine's file-open rule (#3914) judges each attributed open.
 			fileOpenWatcher.SetEngineHook(threatDetectEngine.OnFileOpen)
 			networkPolicyEnforcer.SetFileOpenWatcher(fileOpenWatcher)
+			// File policy (#4005): reconciled on the same pass. The kernel side
+			// is the embedded fmod_ret object (#4013); a build without it, or a
+			// kernel that refuses it, reports unavailable and nothing is
+			// refused (fail open).
+			filePolicyKernel := LoadFilePolicyKernel(netbpf.EmbeddedFilePolicyObject())
+			filePolicyWatcher := NewFilePolicyWatcher(filePolicyStore, filePolicyKernel, FilePolicyEnforceFromEnv())
+			networkPolicyEnforcer.SetFilePolicyWatcher(filePolicyWatcher)
+			// The kernel's decision stream (#4014): attributed to its box and
+			// policy entry, buffered for StreamFilePolicyEvents, and audited
+			// (rate limited). The consumer lives as long as the daemon.
+			var filePolicyAudit filePolicyAuditSink
+			if auditStore != nil {
+				filePolicyAudit = auditStore
+			}
+			filePolicyEvents = NewFilePolicyEvents(filePolicyWatcher.Attribute, filePolicyAudit)
+			// Findings: a listed operation raises one MEDIUM, record-only
+			// finding per quiet period (the rule is registered with the others).
+			filePolicyEvents.SetEngineHook(threatDetectEngine.OnFilePolicy)
+			if src, ok := filePolicyKernel.(filePolicyDecisionSource); ok {
+				filePolicyEvents.SetStatsSource(src.Stats)
+				filePolicyEvents.SetHookPath(src.HookPath())
+				log.Printf("[file-policy] attached through %s", src.HookPath())
+				if err := src.StartDecisions(context.Background(), filePolicyEvents.OnDecision, func(err error) {
+					filePolicyEvents.SetStatus("unavailable (" + err.Error() + ")")
+				}); err != nil {
+					filePolicyEvents.SetStatus("unavailable (" + err.Error() + ")")
+				} else {
+					filePolicyEvents.SetStatus("ok")
+				}
+			} else if ok, reason := filePolicyKernel.Available(); !ok {
+				filePolicyEvents.SetStatus("unavailable (" + reason + ")")
+			}
 			if degraded {
 				log.Printf("Threat-detection sentry enabled (CONTAINARIUM_THREAT_SENTRY=1) — DEGRADED (no Postgres persistence for findings)")
 			} else {
@@ -2345,6 +2389,14 @@ skipAppHosting:
 		}
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
+	threatDetectServer.SetFilePolicyStore(filePolicyStore)
+	if networkIncusClient != nil {
+		// Reads and pins box files for an exec allow list (#4009).
+		threatDetectServer.SetExecAllowPinner(newBoxExecPinner(fullListInspector{networkIncusClient}, execProcRoot))
+	}
+	if filePolicyEvents != nil {
+		threatDetectServer.SetFilePolicyEvents(filePolicyEvents)
+	}
 	threatDetectServer.SetProcessResponder(processResponder)
 	threatDetectServer.SetResponderDegraded(responderStatusReason)
 	if threatCfg.SentryEnabled && healthStore == nil {
@@ -2416,6 +2468,7 @@ skipAppHosting:
 		// it needs the file-open telemetry (the third eBPF object) and stays idle
 		// when that is unavailable.
 		threatDetectEngine.Register(threatdetect.NewSensitiveFileOpenRule())
+		threatDetectEngine.Register(threatdetect.NewFilePolicyMatchRule()) // #4014
 		// Outbound fan-out rule: many distinct external addresses in a short
 		// window, on open-proxy ports (a DDoS or scraping tool rotating a public
 		// proxy list) or spread across non-web ports (a scanner). MEDIUM and
@@ -3164,12 +3217,14 @@ func (ds *DualServer) startIntegrityHeartbeat(ctx context.Context) {
 	}
 	log.Printf("[integrity] self-measurement heartbeat interval=%s", decision.interval)
 
+	var failures integrityFailureLogger
 	emit := func() {
 		m, err := ds.containerServer.computeSelfMeasurement()
 		if err != nil {
-			log.Printf("[integrity] self-measurement failed: %v", err)
+			failures.failed(err)
 			return
 		}
+		failures.succeeded()
 		signed := "UNSIGNED (no peer identity key)"
 		if m.Signed {
 			signed = fmt.Sprintf("signed %s tpm=%v", m.SignatureAlgorithm, m.TPMBacked)
@@ -3450,16 +3505,22 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		// HTTPS pinned to the sentinel-issued CA. Failure here is
 		// not fatal — the daemon stays on plain HTTP (pre-0.5
 		// behavior) and logs the reason.
+		ds.peerPool.SetInsecurePeerHTTP(ds.config.InsecurePeerHTTP)
+		ds.peerPool.LogDiscoveredPeerPolicy()
+		// #3515: serve the peer leaf on the gateway port too, so the
+		// sentinel can verify this backend.
+		servePeerLeaf := func() {
+			ds.peerPool.StartCertRenewal(ctx)
+			gateway.SetPeerTLSCertificate(ds.peerPool.PeerTLSCertificate)
+		}
 		if err := ds.peerPool.BootstrapPKI(ctx); err != nil {
 			if serr := ds.peerPool.EnforceStrictPeerTLS(ds.config.RequirePeerMTLS, err); serr != nil {
 				return serr
 			}
 			ds.peerPool.LogPlainHTTPOnce(err)
+			go ds.peerPool.RetryBootstrapPKI(ctx, 30*time.Second, servePeerLeaf)
 		} else if ds.peerPool.PeerMTLSEnabled() {
-			ds.peerPool.StartCertRenewal(ctx)
-			// #3515: serve the peer leaf on the gateway port too, so a
-			// sentinel with --backend-tls can verify this backend.
-			gateway.SetPeerTLSCertificate(ds.peerPool.PeerTLSCertificate)
+			servePeerLeaf()
 		} else {
 			// Bootstrap skipped (no sentinel URL or HMAC secret): same
 			// plain-HTTP state, made visible instead of silent.

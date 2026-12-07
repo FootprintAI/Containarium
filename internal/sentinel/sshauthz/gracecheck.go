@@ -59,7 +59,7 @@ func CheckParentLoginGrace(read func() ([]byte, error), logf func(string, ...any
 			break
 		}
 	}
-	const fix = "re-render the sshpiper unit (sshpiper.service.tmpl) or re-apply the sentinel startup script, then restart sshpiper; see docs/UPGRADE-AND-ROLLBACK.md"
+	const fix = "run `containarium sentinel sshpiper-unit-repair --restart` (or re-render the sshpiper unit and restart sshpiper); see docs/UPGRADE-AND-ROLLBACK.md"
 	if !found {
 		logf("WARN ssh-authz: parent sshpiperd has no --login-grace-time, so it uses the 30s default and drops a login while a device is being approved (approval cap %s, need at least %s); %s", MaxApprovalWait, MinLoginGrace, fix)
 		return

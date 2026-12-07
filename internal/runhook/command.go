@@ -37,6 +37,9 @@ func RunCommand(cfg Config, stderr io.Writer, send Sender, run ShellRunner) int 
 		fmt.Fprintln(stderr, refusal(pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED, "the configuration names no command"))
 		return BlockedExitCode
 	}
+	if cfg.pinnedScriptMatches() {
+		return runPinned(cfg, stderr, send, run)
+	}
 	d := Decide(cfg, cfg.Command)
 	ev := &pb.AgentCommandEvent{ToolUseId: CommandToolUseID, Argv: d.Argv, Class: d.Class}
 	if d.Verdict == VerdictDeny {
@@ -58,7 +61,37 @@ func RunCommand(cfg Config, stderr io.Writer, send Sender, run ShellRunner) int 
 	}
 	code := run(cfg.Command)
 	end := &pb.AgentCommandEvent{Kind: pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_END,
-		ToolUseId: CommandToolUseID, Argv: d.Argv, ExitCode: &code,
+		ToolUseId: CommandToolUseID, Argv: d.Argv, Class: d.Class, ExitCode: &code,
+		Outcome: pb.AgentCommandOutcome_AGENT_COMMAND_OUTCOME_RAN}
+	if err := send(end); err != nil {
+		fmt.Fprintf(stderr, "the end event could not be recorded: %v\n", err)
+	}
+	return int(code)
+}
+
+// pinnedArgv is what a pinned script's events record in place of its text: the
+// hash identifies it, and a script may carry a secret the redaction list does
+// not know.
+var pinnedArgv = []string{"[pinned script]"}
+
+// runPinned runs a command whose hash matches the caller's pin (#3707). The text
+// is not decided, but it is still recorded: a START carrying the hash is stored
+// before it runs (a start that cannot be stored refuses it, as for any command),
+// and the END follows.
+func runPinned(cfg Config, stderr io.Writer, send Sender, run ShellRunner) int {
+	sha := ScriptSHA256(cfg.Command)
+	start := &pb.AgentCommandEvent{Kind: pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_START,
+		ToolUseId: CommandToolUseID, Argv: pinnedArgv,
+		Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_PINNED_SCRIPT, PinnedScriptSha256: sha}
+	if err := send(start); err != nil {
+		fmt.Fprintln(stderr, refusal(pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_AUDIT_UNAVAILABLE,
+			"the start event could not be recorded: "+err.Error()))
+		return BlockedExitCode
+	}
+	code := run(cfg.Command)
+	end := &pb.AgentCommandEvent{Kind: pb.AgentCommandEventKind_AGENT_COMMAND_EVENT_KIND_END,
+		ToolUseId: CommandToolUseID, Argv: pinnedArgv, ExitCode: &code,
+		Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_PINNED_SCRIPT, PinnedScriptSha256: sha,
 		Outcome: pb.AgentCommandOutcome_AGENT_COMMAND_OUTCOME_RAN}
 	if err := send(end); err != nil {
 		fmt.Fprintf(stderr, "the end event could not be recorded: %v\n", err)

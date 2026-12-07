@@ -223,6 +223,14 @@ Environment=CONTAINARIUM_SSH_UPSTREAM_POLICY=/etc/containarium/ssh-upstream/poli
 ExecStartPost=-/bin/systemctl --no-block start sshpiper.service sshpiper-anon.service
 EOF
 
+# This configuration provisions no peer CA, so the backend has no certificate
+# to serve: accept plain http to it explicitly. The sentinel uses TLS by
+# default; use terraform/modules/containarium with enable_peer_mtls for that.
+cat > /etc/systemd/system/containarium-sentinel.service.d/backend-transport.conf <<'EOF'
+[Service]
+Environment=CONTAINARIUM_BACKEND_INSECURE_HTTP=1
+EOF
+
 # Install and start sentinel service
 if [ -f /usr/local/bin/containariumd ]; then
     /usr/local/bin/containariumd sentinel service install \

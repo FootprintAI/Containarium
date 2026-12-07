@@ -1,6 +1,9 @@
 package runhook
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"strings"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -93,6 +96,15 @@ type Config struct {
 	// Deny is the caller's deny list (AgentCommandPolicy.deny): a command whose
 	// leading elements match an entry is refused, whatever the allowlist says.
 	Deny []string `json:"deny,omitempty"`
+	// PinnedCommandSHA256 is AgentCommandPolicy.pinned_command_sha256 (#3707):
+	// when the SHA-256 of Command equals it, a command-mode run does not decide
+	// Command (see pinnedScriptMatches). Never consulted by Decide.
+	PinnedCommandSHA256 string `json:"pinned_command_sha256,omitempty"`
+	// ExactAllow is the run's exact-argv allowances (AgentCommandPolicy.exact_allow,
+	// #3708): each is one argv, every element a literal string. Honoured only
+	// when Command is set (a command-mode run has one command, so an entry is
+	// single-use), and only for exactly that text.
+	ExactAllow [][]string `json:"exact_allow,omitempty"`
 	// Home is the run user's home and Workdir the directory the run starts in:
 	// what the effect guards resolve `~`, `$HOME` and relative paths against. An
 	// empty Home reads as the platform run user's home, an empty Workdir as Home.
@@ -180,6 +192,11 @@ func Decide(cfg Config, command string) Decision {
 			CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_UNRESOLVABLE,
 			Reason:      "unresolvable command: " + why, Argv: argv}
 	}
+	// An exact-argv allowance (#3708), after every refusal above: the hard denies,
+	// guards and deny entries still win over an entry that matches.
+	if cfg.exactAllows(command, c) {
+		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_EXACT_ALLOWED, Verdict: VerdictAllow, Argv: argv}
+	}
 	if allow, err := ParseAllowlist(cfg.Allow); err == nil && allow.Match(c) {
 		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_ALLOWLISTED, Verdict: VerdictAllow, Argv: argv}
 	}
@@ -196,6 +213,71 @@ func Decide(cfg Config, command string) Decision {
 	return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_NOT_ALLOWED, Verdict: VerdictDeny,
 		CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_NOT_ALLOWED,
 		Reason:      "not within the run's tool-access level and no allowlist entry matches", Argv: argv}
+}
+
+// pinnedScriptMatches reports whether this is a command-mode run whose command
+// hashes to the pinned value. Fail closed: no command, no pin, a pin that is not
+// exactly 64 lowercase hex characters, or any difference means false, and the
+// command is decided like any other.
+func (c Config) pinnedScriptMatches() bool {
+	if c.Command == "" || !ValidScriptSHA256(c.PinnedCommandSHA256) {
+		return false
+	}
+	sum := sha256.Sum256([]byte(c.Command))
+	got := hex.EncodeToString(sum[:])
+	return subtle.ConstantTimeCompare([]byte(got), []byte(c.PinnedCommandSHA256)) == 1
+}
+
+// ScriptSHA256 is the lowercase hex SHA-256 of text, the form a pin takes.
+func ScriptSHA256(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// ValidScriptSHA256 reports whether s is exactly 64 lowercase hex characters.
+func ValidScriptSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// exactAllows reports whether command is the run's one command and its argv
+// equals an ExactAllow entry element for element. Elements are compared as
+// literal strings: no glob and no splitting. Fail closed: a run with no
+// Command (an engine run, where an entry could be spent more than once), a text
+// other than Command, a line that is not one plain command (operator,
+// redirection, expansion, leading assignment), and an entry with no element or
+// an empty executable never match.
+func (c Config) exactAllows(command string, parsed Command) bool {
+	if len(c.ExactAllow) == 0 || c.Command == "" || command != c.Command {
+		return false
+	}
+	if !parsed.Simple || parsed.Assignments > 0 || len(parsed.Segments) != 1 || len(parsed.Argv) == 0 {
+		return false
+	}
+	for _, entry := range c.ExactAllow {
+		if len(entry) == 0 || entry[0] == "" || len(entry) != len(parsed.Argv) {
+			continue
+		}
+		match := true
+		for i := range entry {
+			if entry[i] != parsed.Argv[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // allowRecorded reports whether the run chose ALLOW_RECORDED. Any other value,

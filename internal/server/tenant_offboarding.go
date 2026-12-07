@@ -96,12 +96,12 @@ func (h *encryptionHooks) DestroyTenantStorage(ctx context.Context, tenant strin
 	// data would be destroyed with the pool.
 	occupied, err := h.zfs.HasChildren(ctx, dataset)
 	if err != nil {
-		return fmt.Errorf("cannot determine whether tenant %s still has container storage, so "+
+		return fmt.Errorf("cannot determine whether tenant %q still has container storage, so "+
 			"refusing to destroy theirs: %w", tenant, err)
 	}
 	if occupied {
 		return fmt.Errorf(
-			"tenant %s still has container datasets under %s; delete their containers first. "+
+			"tenant %q still has container datasets under %q; delete their containers first. "+
 				"Removing the pool underneath a live container destroys its storage",
 			tenant, dataset)
 	}
@@ -110,14 +110,14 @@ func (h *encryptionHooks) DestroyTenantStorage(ctx context.Context, tenant strin
 	// first leaves the pool dangling, and the daemon reads every pool at
 	// startup — which would break startup for every tenant on this host.
 	if err := h.pools.DeleteStoragePool(pool); err != nil {
-		return fmt.Errorf("could not delete storage pool %s, so tenant %s's dataset was left "+
+		return fmt.Errorf("could not delete storage pool %q, so tenant %q's dataset was left "+
 			"untouched: %w", pool, tenant, err)
 	}
 
 	if err := h.zfs.Destroy(ctx, dataset); err != nil {
 		return fmt.Errorf(
-			"storage pool %s was deleted but its dataset %s could not be destroyed (%w). Nothing "+
-				"references that dataset now and it still holds tenant %s's encrypted data — it "+
+			"storage pool %q was deleted but its dataset %q could not be destroyed (%w). Nothing "+
+				"references that dataset now and it still holds tenant %q's encrypted data — it "+
 				"needs manual removal", pool, dataset, err, tenant)
 	}
 

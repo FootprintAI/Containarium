@@ -35,6 +35,7 @@ var boxRunToolAllowlist = []boxRunToolSpec{
 	{"tsc", []string{"--version"}},
 	{"python3", []string{"--version"}},
 	{"pip3", []string{"--version"}},
+	{"pytest", []string{"--version"}},
 	{"buf", []string{"--version"}},
 	{"protoc", []string{"--version"}},
 	{"staticcheck", []string{"-version"}},
@@ -44,6 +45,8 @@ var boxRunToolAllowlist = []boxRunToolSpec{
 	{"rustc", []string{"--version"}},
 	{"cargo", []string{"--version"}},
 	{"java", []string{"-version"}},
+	{"mvn", []string{"--version"}},
+	{"gradle", []string{"--version"}},
 	{"jq", []string{"--version"}},
 	{"curl", []string{"--version"}},
 }

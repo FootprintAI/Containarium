@@ -23,8 +23,8 @@
 // constant is never matched, and neither is a value wrapped in a call
 // (escapeControl(name), len(name), strconv.Quote(name)).
 //
-// fmt.Errorf / status.Errorf are out of scope: whether a wrapped error should
-// quote what it carries is a separate decision (#3472).
+// These two rules do not look at fmt.Errorf; errorf.go does, for the server and
+// gateway trees (#3988). status.Errorf is out of scope.
 package logverbcheck
 
 import (

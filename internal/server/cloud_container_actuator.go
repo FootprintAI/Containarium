@@ -69,9 +69,9 @@ func (a *cloudContainerActuator) EnsureRunning(ctx context.Context, spec cloud.C
 		if terr := a.ensureTenantLabel(spec.LocalName, spec.OrgID, info.Tenant); terr != nil {
 			log.Printf("[cloud] stamp tenant label on %q: %v", spec.LocalName, terr)
 			if isRunning(info.State) {
-				return fmt.Errorf("stamp tenant label on %s: %w: %w", spec.LocalName, cloud.ErrContainerDegraded, terr)
+				return fmt.Errorf("stamp tenant label on %q: %w: %w", spec.LocalName, cloud.ErrContainerDegraded, terr)
 			}
-			return fmt.Errorf("stamp tenant label on %s: %w", spec.LocalName, terr)
+			return fmt.Errorf("stamp tenant label on %q: %w", spec.LocalName, terr)
 		}
 		if isRunning(info.State) {
 			a.applyRoutes(ctx, spec) // already running — still converge routes
@@ -79,7 +79,7 @@ func (a *cloudContainerActuator) EnsureRunning(ctx context.Context, spec cloud.C
 		}
 	}
 	if err := a.incus.StartContainer(spec.LocalName); err != nil {
-		return fmt.Errorf("start %s: %w", spec.LocalName, err)
+		return fmt.Errorf("start %q: %w", spec.LocalName, err)
 	}
 	a.applyRoutes(ctx, spec)
 	return nil
@@ -111,7 +111,7 @@ func (a *cloudContainerActuator) EnsureStopped(_ context.Context, localName stri
 		return nil
 	}
 	if err := a.incus.StopContainer(localName, false); err != nil {
-		return fmt.Errorf("stop %s: %w", localName, err)
+		return fmt.Errorf("stop %q: %w", localName, err)
 	}
 	return nil
 }
@@ -123,7 +123,7 @@ func (a *cloudContainerActuator) EnsureDeleted(ctx context.Context, localName st
 		return nil // already gone
 	}
 	if err := a.incus.DeleteContainer(localName); err != nil {
-		return fmt.Errorf("delete %s: %w", localName, err)
+		return fmt.Errorf("delete %q: %w", localName, err)
 	}
 	return nil
 }
@@ -131,13 +131,13 @@ func (a *cloudContainerActuator) EnsureDeleted(ctx context.Context, localName st
 // create makes the instance (stopped) and stamps the tenant label before start.
 func (a *cloudContainerActuator) create(spec cloud.ContainerSpec) error {
 	if err := a.incus.CreateContainer(buildContainerConfig(spec, a.incus.StoragePool())); err != nil {
-		return fmt.Errorf("create %s: %w", spec.LocalName, err)
+		return fmt.Errorf("create %q: %w", spec.LocalName, err)
 	}
 	// Stamp the owning org as the tenant label so the network-policy enforcer
 	// identifies this cloud container (it isn't named <tenant>-container).
 	if spec.OrgID != "" {
 		if err := a.incus.SetConfig(spec.LocalName, incus.TenantLabelKey, spec.OrgID); err != nil {
-			return fmt.Errorf("stamp tenant label on %s: %w", spec.LocalName, err)
+			return fmt.Errorf("stamp tenant label on %q: %w", spec.LocalName, err)
 		}
 	}
 	return nil

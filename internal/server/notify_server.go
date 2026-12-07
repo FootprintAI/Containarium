@@ -194,7 +194,7 @@ func (s *NotifyServer) removeTokenSecret(ctx context.Context, username, name str
 		return nil
 	}
 	if err := secretStore.Delete(ctx, username, name); err != nil && !errors.Is(err, secrets.ErrNotFound) {
-		return fmt.Errorf("delete %s: %w", name, err)
+		return fmt.Errorf("delete %q: %w", name, err)
 	}
 	return nil
 }

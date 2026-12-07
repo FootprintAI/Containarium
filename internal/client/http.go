@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/internal/boxlifecycle"
 	"github.com/footprintai/containarium/internal/boxlogs"
 	"github.com/footprintai/containarium/internal/hostport"
 	"github.com/footprintai/containarium/internal/runlog"
@@ -36,6 +37,9 @@ type HTTPClient struct {
 	baseURL    string
 	token      string
 	httpClient *http.Client
+	// schemelessServer is the endpoint as given, set when https:// was chosen
+	// for it, so a failure can name the opt-out.
+	schemelessServer string
 }
 
 // HTTPClientOption configures the HTTP transport used by the typed client.
@@ -51,14 +55,10 @@ func WithHTTPClient(httpClient *http.Client) HTTPClientOption {
 	}
 }
 
-// EnvAllowPlaintextFallback acknowledges that a scheme-less, non-loopback
-// server endpoint is deliberately reached over plain http://. When set to a
-// truthy value (1, true, yes, on) the fallback warning is not printed (#3517).
+// EnvAllowPlaintextFallback is the insecure opt-out for a scheme-less server
+// endpoint: when set to a truthy value (1, true, yes, on), a non-loopback
+// "host:port" means http:// rather than https:// (#3517, #4051).
 const EnvAllowPlaintextFallback = "CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK"
-
-// plaintextWarnWriter receives the plaintext-fallback warning. A variable so
-// tests can capture it.
-var plaintextWarnWriter io.Writer = os.Stderr
 
 func plaintextFallbackAllowed() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvAllowPlaintextFallback))) {
@@ -68,6 +68,27 @@ func plaintextFallbackAllowed() bool {
 	return false
 }
 
+// ServerURL gives a server endpoint its scheme. An endpoint that already has
+// one is returned unchanged. A scheme-less one is http:// on loopback or with
+// the opt-out, else https://, so a token never crosses the network in clear by
+// default; defaultedTLS reports that https:// was chosen here.
+func ServerURL(server string) (url string, defaultedTLS bool) {
+	if strings.HasPrefix(server, "http://") || strings.HasPrefix(server, "https://") {
+		return server, false
+	}
+	if hostport.IsLoopback(server) || plaintextFallbackAllowed() {
+		return "http://" + server, false
+	}
+	return "https://" + server, true
+}
+
+// SchemeDefaultError adds, to a failure on an https:// URL that ServerURL
+// chose for server, what to set to reach a plaintext server.
+func SchemeDefaultError(server string, err error) error {
+	return fmt.Errorf("%w (server %q has no scheme, so https:// was used; for a plaintext server use http://%s or set %s=1)",
+		err, server, server, EnvAllowPlaintextFallback)
+}
+
 // NewHTTPClient creates a new HTTP client
 func NewHTTPClient(baseURL string, token string, options ...HTTPClientOption) (*HTTPClient, error) {
 	if baseURL == "" {
@@ -75,14 +96,8 @@ func NewHTTPClient(baseURL string, token string, options ...HTTPClientOption) (*
 	}
 
 	// Ensure baseURL has proper format
-	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-		// Scheme-less endpoints still default to http:// (unchanged), but a
-		// non-loopback one sends the token in the clear: say so (#3517).
-		if !hostport.IsLoopback(baseURL) && !plaintextFallbackAllowed() {
-			fmt.Fprintf(plaintextWarnWriter, "warning: server endpoint %q has no scheme; falling back to plaintext http://, so the token is sent unencrypted. Use an https:// endpoint, or set %s=1 to acknowledge.\n", baseURL, EnvAllowPlaintextFallback)
-		}
-		baseURL = "http://" + baseURL
-	}
+	server := baseURL
+	baseURL, defaultedTLS := ServerURL(baseURL)
 	// Remove trailing slash
 	baseURL = strings.TrimSuffix(baseURL, "/")
 
@@ -120,6 +135,9 @@ func NewHTTPClient(baseURL string, token string, options ...HTTPClientOption) (*
 			Timeout:   15 * time.Minute, // Match gRPC client timeout for container creation
 			Transport: transport,
 		},
+	}
+	if defaultedTLS {
+		client.schemelessServer = server
 	}
 	for _, option := range options {
 		option(client)
@@ -169,7 +187,11 @@ func (c *HTTPClient) doRequestBody(ctx context.Context, method, path string, bod
 	req.Header.Set("User-Agent", version.UserAgent())
 	req.Header.Set(version.ClientVersionHeader, version.GetVersion())
 
-	return c.httpClient.Do(req)
+	resp, err := c.httpClient.Do(req)
+	if err != nil && c.schemelessServer != "" {
+		return nil, SchemeDefaultError(c.schemelessServer, err)
+	}
+	return resp, err
 }
 
 // drainClose fully drains then closes an HTTP response body. Draining
@@ -240,6 +262,11 @@ type containerResponse struct {
 	MonitoringEnabled    bool                      `json:"monitoringEnabled"`
 	AutoSleepEnabled     bool                      `json:"autoSleepEnabled"`
 	IdleThresholdMinutes int32                     `json:"idleThresholdMinutes"`
+	// TTL and the last stop (#3977). The gateway emits unset timestamps as
+	// null.
+	TtlExpiresAt   *time.Time                  `json:"ttlExpiresAt"`
+	StoppedAt      *time.Time                  `json:"stoppedAt"`
+	LastStopReason boxlifecycle.JSONStopReason `json:"lastStopReason"`
 }
 
 type resourceLimits struct {
@@ -303,6 +330,16 @@ func containerToIncusInfo(c *containerResponse) incus.ContainerInfo {
 	}
 
 	info.CreatedAt = parseCreatedAt(c.CreatedAt)
+
+	if c.TtlExpiresAt != nil {
+		info.TTLExpiresAt = *c.TtlExpiresAt
+	}
+	if c.StoppedAt != nil {
+		info.StoppedAt = *c.StoppedAt
+	}
+	if v, ok := boxlifecycle.ConfigValue(pb.StopReason(c.LastStopReason)); ok {
+		info.StopReason = v
+	}
 
 	return info
 }
@@ -2815,6 +2852,21 @@ func (c *HTTPClient) ListGuardrailHookCoverage() ([]*pb.GuardrailHookBoxCoverage
 		return nil, err
 	}
 	return out.GetBoxes(), nil
+}
+
+// RedactBoxText redacts text with one box's guardrail engine via HTTP
+// (#3969). A refusal is a response, not an error; an error means no text.
+func (c *HTTPClient) RedactBoxText(req *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error) {
+	// The box is in the path; the body is the rest of the request.
+	body, err := protojson.Marshal(&pb.RedactBoxTextRequest{Text: req.GetText(), RedactKinds: req.GetRedactKinds(), BlockKinds: req.GetBlockKinds()})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	out := &pb.RedactBoxTextResponse{}
+	if err := c.guardrailPolicyCall(http.MethodPost, "/v1/containers/"+url.PathEscape(req.GetUsername())+"/guardrail-redact", body, out, "redact text"); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // SetGuardrailPolicy replaces the server-side guardrail policy via HTTP

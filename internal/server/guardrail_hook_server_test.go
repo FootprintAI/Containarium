@@ -43,6 +43,11 @@ func (f *fakeGuardrailHookManager) Coverage(username string) (guardraildropin.Bo
 
 func (f *fakeGuardrailHookManager) List() ([]guardraildropin.BoxCoverage, error) { return f.rows, nil }
 
+// Redact is scripted by fakeRedactManager (guardrail_redact_server_test.go).
+func (f *fakeGuardrailHookManager) Redact(context.Context, *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error) {
+	return nil, errors.New("not scripted")
+}
+
 func TestGuardrailHookServerAuthz(t *testing.T) {
 	mgr := &fakeGuardrailHookManager{rows: []guardraildropin.BoxCoverage{{Username: "alice"}}}
 	srv := NewGuardrailHookServer()

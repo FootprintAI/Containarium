@@ -28,12 +28,15 @@ var toolAccessCmd = &cobra.Command{
 }
 
 var toolAccessSetCmd = &cobra.Command{
-	Use:   "set <username> <none|build-tools|full-sudo>",
+	Use:   "set <username> <none|build-tools|shell|full-sudo>",
 	Short: "Record a box's tool-access level",
 	Long: `Record what a platform-started (unattended) agent run on this box may do (#2944):
 
   none         nothing that needs approval
-  build-tools  the platform-managed build and test toolchains
+  build-tools  the platform-managed build and test toolchains, and pytest
+               (pytest or python3 -m pytest; python3 itself is not opened up)
+  shell        any shell command, no sudo (an explicit, per-box opt-in; the hard
+               denies, effect guards and audit stay in force)
   full-sudo    passwordless sudo for the unprivileged run user (an explicit,
                per-box choice; software installed this way is the owner's to maintain)
 
@@ -93,10 +96,12 @@ func parseToolAccess(s string) (pb.BoxToolAccess, error) {
 		return pb.BoxToolAccess_BOX_TOOL_ACCESS_NONE, nil
 	case "build-tools":
 		return pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS, nil
+	case "shell":
+		return pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL, nil
 	case "full-sudo":
 		return pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO, nil
 	}
-	return pb.BoxToolAccess_BOX_TOOL_ACCESS_UNSPECIFIED, fmt.Errorf("unknown level %q (want none, build-tools or full-sudo)", s)
+	return pb.BoxToolAccess_BOX_TOOL_ACCESS_UNSPECIFIED, fmt.Errorf("unknown level %q (want none, build-tools, shell or full-sudo)", s)
 }
 
 // toolAccessName is the CLI spelling of a level, "(none recorded)" for UNSPECIFIED.
@@ -106,6 +111,8 @@ func toolAccessName(a pb.BoxToolAccess) string {
 		return "none"
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS:
 		return "build-tools"
+	case pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL:
+		return "shell"
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
 		return "full-sudo"
 	}

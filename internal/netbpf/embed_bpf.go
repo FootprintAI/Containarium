@@ -29,6 +29,17 @@ var execObject []byte
 //go:embed openwatch.bpf.o
 var openObject []byte
 
+// filePolicyObject is the compiled fmod_ret file-policy object (#4013): the
+// fourth object, embedded under the same tag and kept separate so a verifier
+// rejection or missing BTF for it cannot take the others down.
+//
+//go:embed fmodret.bpf.o
+var filePolicyObject []byte
+
+// EmbeddedFilePolicyObject returns the fmod_ret file-policy object compiled
+// into this binary, or nil if this build did not embed one.
+func EmbeddedFilePolicyObject() []byte { return filePolicyObject }
+
 // EmbeddedObject returns the BPF object compiled into this binary, or nil if
 // this build did not embed one.
 func EmbeddedObject() []byte { return bpfObject }

@@ -72,10 +72,10 @@ func produceProofPack(ctx context.Context, ops packBoxOps, box, repoDir, artifac
 	for _, f := range files {
 		dst := path.Join(repoDir, f.Path)
 		if err := ops.Exec(box, []string{"mkdir", "-p", "--", path.Dir(dst)}); err != nil {
-			return nil, fmt.Errorf("create %s in %s: %w", path.Dir(dst), box, err)
+			return nil, fmt.Errorf("create %q in %q: %w", path.Dir(dst), box, err)
 		}
 		if err := ops.WriteFile(box, dst, []byte(f.Content), "0644"); err != nil {
-			return nil, fmt.Errorf("write %s in %s: %w", f.Path, box, err)
+			return nil, fmt.Errorf("write %q in %q: %w", f.Path, box, err)
 		}
 	}
 	return proofpack.Generate(ctx, ops, box, proofpack.Options{RepoDir: repoDir})

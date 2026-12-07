@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,6 +33,8 @@ var (
 	sentinelHealthPort             int
 	sentinelBackendTLS             bool
 	sentinelBackendInsecureHTTP    bool
+	sentinelBackendTLSName         string
+	sentinelConsoleRouterInsecure  bool
 	sentinelCheckInterval          time.Duration
 	sentinelHTTPPort               int
 	sentinelHTTPSPort              int
@@ -116,8 +119,9 @@ func init() {
 	sentinelCmd.Flags().StringVar(&sentinelTunnelAPIBindAddr, "tunnel-api-bind-addr", sentinel.DefaultTunnelAPIBindAddr, "IP the per-backend API port of each tunnel backend binds to on the sentinel. Loopback by default; set an internal address only if a daemon on another host lists that port in --peers.")
 	_ = sentinelCmd.Flags().MarkDeprecated("tunnel-allow-cleartext", "tunnel sessions always require TLS; remove the flag")
 	sentinelCmd.Flags().StringVar(&sentinelConsoleRouterAddr, "console-router-addr", "", "If set (host:port), run the console router — makes any connected tunnel spot's advertised port publicly reachable, gated by --console-router-token. Opt-in: unset means no console router runs. See FootprintAI/Containarium#1756.")
-	sentinelCmd.Flags().StringVar(&sentinelConsoleRouterTLSCert, "console-router-tls-cert", "", "PEM certificate for the console router listener. With --console-router-tls-key the router accepts TLS only; without them it listens in plaintext and logs a startup warning (#3523).")
+	sentinelCmd.Flags().StringVar(&sentinelConsoleRouterTLSCert, "console-router-tls-cert", "", "PEM certificate for the console router listener. With --console-router-tls-key the router accepts TLS only. Required unless --console-router-addr is loopback (#3523, #4051).")
 	sentinelCmd.Flags().StringVar(&sentinelConsoleRouterTLSKey, "console-router-tls-key", "", "PEM private key for --console-router-tls-cert.")
+	sentinelCmd.Flags().BoolVar(&sentinelConsoleRouterInsecure, "console-router-insecure-plaintext", envBool("CONTAINARIUM_CONSOLE_ROUTER_INSECURE_PLAINTEXT", false), "INSECURE: let the console router serve plaintext off this host; the router token and console stream cross the network unencrypted. Env: CONTAINARIUM_CONSOLE_ROUTER_INSECURE_PLAINTEXT (#4051).")
 	sentinelCmd.Flags().StringVar(&sentinelConsoleRouterToken, "console-router-token", "", "Pre-shared token authorizing console-router requests (or CONTAINARIUM_CONSOLE_ROUTER_TOKEN env). A separate, coarser credential from --tunnel-token — the real per-guest check happens downstream at the hypervisor-agent.")
 	sentinelCmd.Flags().StringVar(&sentinelSpotVM, "spot-vm", "", "Name of the backend VM instance (required for gcp provider)")
 	sentinelCmd.Flags().StringVar(&sentinelZone, "zone", "", "Cloud zone (required for gcp provider)")
@@ -125,9 +129,11 @@ func init() {
 	sentinelCmd.Flags().StringVar(&sentinelBackendAddr, "backend-addr", "", "Direct backend IP/host (for local testing with provider=none)")
 	sentinelCmd.Flags().IntVar(&sentinelHealthPort, "health-port", 8080, "TCP port to health-check on backend")
 	sentinelCmd.Flags().BoolVar(&sentinelBackendTLS, "backend-tls", false,
-		"Call backends' /certs, /authorized-keys, SSH authz and session ingest over TLS verified against the pool's peer CA (#3515)")
-	sentinelCmd.Flags().BoolVar(&sentinelBackendInsecureHTTP, "backend-insecure-http", false,
-		"Explicitly accept plain http to backends; required once TLS becomes the default. Every plaintext call logs a warning (#3515)")
+		"Also use TLS to loopback and tunnel backends. Backends off this host already use TLS verified against the pool's peer CA (#3515)")
+	sentinelCmd.Flags().BoolVar(&sentinelBackendInsecureHTTP, "backend-insecure-http", envBool("CONTAINARIUM_BACKEND_INSECURE_HTTP", false),
+		"INSECURE: call backends' /certs (private keys), /authorized-keys, SSH authz and session ingest over plain http instead of verified TLS. Every plaintext call off this host logs a warning. Env: CONTAINARIUM_BACKEND_INSECURE_HTTP (#4051)")
+	sentinelCmd.Flags().StringVar(&sentinelBackendTLSName, "backend-tls-name", os.Getenv("CONTAINARIUM_BACKEND_TLS_NAME"),
+		"Certificate name expected from the in-fleet backend: that daemon's --backend-id. Defaults to --spot-vm. Env: CONTAINARIUM_BACKEND_TLS_NAME")
 	sentinelCmd.Flags().DurationVar(&sentinelCheckInterval, "check-interval", 15*time.Second, "Health check interval")
 	sentinelCmd.Flags().IntVar(&sentinelHTTPPort, "http-port", 80, "Maintenance page HTTP port")
 	sentinelCmd.Flags().IntVar(&sentinelHTTPSPort, "https-port", 443, "Maintenance page HTTPS port")
@@ -345,7 +351,7 @@ func runSentinel(cmd *cobra.Command, args []string) error {
 
 			config := sentinel.Config{
 				SSHUpstreamPolicy: sentinelUpstreamPolicy, SSHUpstreamState: sentinelUpstreamState, SSHUpstreamSocket: sentinelUpstreamSocket,
-				HealthPort: sentinelHealthPort, BackendTLS: sentinelBackendTLS, BackendInsecureHTTP: sentinelBackendInsecureHTTP,
+				HealthPort: sentinelHealthPort, BackendTLS: sentinelBackendTLS, BackendInsecureHTTP: sentinelBackendInsecureHTTP, BackendTLSName: cmp.Or(sentinelBackendTLSName, sentinelSpotVM),
 				CheckInterval:             sentinelCheckInterval,
 				HTTPPort:                  sentinelHTTPPort,
 				HTTPSPort:                 sentinelHTTPSPort,
@@ -459,7 +465,7 @@ func runSentinel(cmd *cobra.Command, args []string) error {
 
 		config := sentinel.Config{
 			SSHUpstreamPolicy: sentinelUpstreamPolicy, SSHUpstreamState: sentinelUpstreamState, SSHUpstreamSocket: sentinelUpstreamSocket,
-			HealthPort: sentinelHealthPort, BackendTLS: sentinelBackendTLS, BackendInsecureHTTP: sentinelBackendInsecureHTTP,
+			HealthPort: sentinelHealthPort, BackendTLS: sentinelBackendTLS, BackendInsecureHTTP: sentinelBackendInsecureHTTP, BackendTLSName: cmp.Or(sentinelBackendTLSName, sentinelSpotVM),
 			CheckInterval:             sentinelCheckInterval,
 			HTTPPort:                  sentinelHTTPPort,
 			HTTPSPort:                 sentinelHTTPSPort,
@@ -549,7 +555,7 @@ func runSentinel(cmd *cobra.Command, args []string) error {
 
 	config := sentinel.Config{
 		SSHUpstreamPolicy: sentinelUpstreamPolicy, SSHUpstreamState: sentinelUpstreamState, SSHUpstreamSocket: sentinelUpstreamSocket,
-		HealthPort: sentinelHealthPort, BackendTLS: sentinelBackendTLS, BackendInsecureHTTP: sentinelBackendInsecureHTTP,
+		HealthPort: sentinelHealthPort, BackendTLS: sentinelBackendTLS, BackendInsecureHTTP: sentinelBackendInsecureHTTP, BackendTLSName: cmp.Or(sentinelBackendTLSName, sentinelSpotVM),
 		CheckInterval:             sentinelCheckInterval,
 		HTTPPort:                  sentinelHTTPPort,
 		HTTPSPort:                 sentinelHTTPSPort,
@@ -659,6 +665,11 @@ func maybeStartConsoleRouter(ctx context.Context, registry *sentinel.TunnelRegis
 			return err
 		}
 		router.SetTLSConfig(tlsCfg)
+	}
+	router.SetInsecurePlaintext(sentinelConsoleRouterInsecure)
+	// Checked here so a refusal fails sentinel startup, not just the goroutine.
+	if err := router.CheckTransport(); err != nil {
+		return err
 	}
 	go func() {
 		if err := router.Run(ctx); err != nil {

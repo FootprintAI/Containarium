@@ -23,6 +23,8 @@ func ConfigValue(a pb.BoxToolAccess) (value string, ok bool) {
 		return incus.ToolAccessNone, true
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS:
 		return incus.ToolAccessBuildTools, true
+	case pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL:
+		return incus.ToolAccessShell, true
 	case pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO:
 		return incus.ToolAccessFullSudo, true
 	}
@@ -38,6 +40,8 @@ func FromConfig(v string) pb.BoxToolAccess {
 		return pb.BoxToolAccess_BOX_TOOL_ACCESS_NONE
 	case incus.ToolAccessBuildTools:
 		return pb.BoxToolAccess_BOX_TOOL_ACCESS_BUILD_TOOLS
+	case incus.ToolAccessShell:
+		return pb.BoxToolAccess_BOX_TOOL_ACCESS_SHELL
 	case incus.ToolAccessFullSudo:
 		return pb.BoxToolAccess_BOX_TOOL_ACCESS_FULL_SUDO
 	}

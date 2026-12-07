@@ -30,9 +30,12 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/agent-box ./cmd/agent-box
 
 # --- runtime: rootless dropbear + agent-box --------------------------------
-FROM debian:bookworm-slim
+# trixie, not bookworm: its dropbear (2025.89) offers hybrid post-quantum key
+# exchange and no SHA-1 exchange; bookworm's 2022.83 did neither (#3961).
+# .github/workflows/agent-box-image.yml checks both on the built image.
+FROM debian:trixie-slim
 # apt-get upgrade: picks up security patches (e.g. DLA-4792-1/tzdata) that
-# have shipped since debian:bookworm-slim's last rebuild but aren't pulled in
+# have shipped since the base image's last rebuild but aren't pulled in
 # by installing dropbear-bin/ca-certificates alone — caught by the
 # agent-box-image.yml Trivy scan (ignore-unfixed still failed on this one
 # because a fix was actually available).

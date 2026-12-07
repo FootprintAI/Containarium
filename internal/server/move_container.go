@@ -145,7 +145,7 @@ func (s *ContainerServer) MoveContainer(ctx context.Context, req *pb.MoveContain
 	var encStoragePool, encRefJSON string
 	ref, srcPool, encrypted, err := s.encryption.migrationRef(containerName)
 	if err != nil {
-		return nil, fmt.Errorf("resolve encryption state for %s: %w", containerName, err)
+		return nil, fmt.Errorf("resolve encryption state for %q: %w", containerName, err)
 	}
 	// Pool headroom floor (#3128): every sync point below is a snapshot on
 	// the source pool. srcPool is "" (the default pool) when unencrypted.
@@ -155,7 +155,7 @@ func (s *ContainerServer) MoveContainer(ctx context.Context, req *pb.MoveContain
 	if encrypted {
 		refJSON, merr := json.Marshal(ref)
 		if merr != nil {
-			return nil, fmt.Errorf("encode the key ref for %s: %w", containerName, merr)
+			return nil, fmt.Errorf("encode the key ref for %q: %w", containerName, merr)
 		}
 		encRefJSON = string(refJSON)
 		tenant := tenantFromRef(ref, containerName)
@@ -460,7 +460,7 @@ func forwardPrepareEncryptedMigration(peer *PeerClient, authToken string, req *p
 		return nil, fmt.Errorf("peer pre-flight RPC: %w", err)
 	}
 	if code >= 400 {
-		return nil, fmt.Errorf("peer pre-flight RPC returned %d: %s", code, string(respBody))
+		return nil, fmt.Errorf("peer pre-flight RPC returned %d: %q", code, string(respBody))
 	}
 	var resp pb.PrepareEncryptedMigrationResponse
 	if err := peerReplyJSON.Unmarshal(respBody, &resp); err != nil {
@@ -489,7 +489,7 @@ func forwardAdoptMigratedContainer(peer *PeerClient, authToken string, req *pb.A
 		return nil, fmt.Errorf("peer adopt RPC: %w", err)
 	}
 	if status >= 400 {
-		return nil, fmt.Errorf("peer adopt RPC returned %d: %s", status, string(respBody))
+		return nil, fmt.Errorf("peer adopt RPC returned %d: %q", status, string(respBody))
 	}
 	var resp pb.AdoptMigratedContainerResponse
 	if err := peerReplyJSON.Unmarshal(respBody, &resp); err != nil {

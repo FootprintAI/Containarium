@@ -1,0 +1,34 @@
+name: restart pre-flight
+
+# #3045: the periodic daemon restart skips (loud log + metric) when Incus does
+# not answer or a storage pool is below the free-space floor.
+on:
+  pull_request:
+    paths:
+      - 'scripts/containarium-restart*'
+      - 'scripts/test-containarium-restart-preflight.sh'
+      - '.github/workflows/restart-preflight.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/containarium-restart*'
+      - 'scripts/test-containarium-restart-preflight.sh'
+      - '.github/workflows/restart-preflight.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preflight:
+    name: pre-flight decision test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: shellcheck
+        run: shellcheck -x scripts/containarium-restart-preflight.sh scripts/test-containarium-restart-preflight.sh
+      - name: Decision test (fake incus and systemctl)
+        run: bash scripts/test-containarium-restart-preflight.sh

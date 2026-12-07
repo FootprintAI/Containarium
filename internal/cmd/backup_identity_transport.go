@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/footprintai/containarium/internal/client"
 )
 
 // requireSecureTransportForIdentity refuses to send an age identity — a
@@ -16,15 +18,15 @@ import (
 // is left to the client constructor, which reports "--server is required".
 //
 // Cleartext means: gRPC with --insecure, or --http with an http:// URL. A
-// scheme-less --http server counts too, because NewHTTPClient prepends
-// "http://" to it.
+// scheme-less --http server is judged by the scheme client.ServerURL gives it.
 func requireSecureTransportForIdentity(server string, httpMode, insecureConn bool) error {
 	if server == "" {
 		return nil
 	}
 	cleartext := insecureConn
 	if httpMode {
-		cleartext = !strings.HasPrefix(server, "https://")
+		resolved, _ := client.ServerURL(server)
+		cleartext = !strings.HasPrefix(resolved, "https://")
 	}
 	if !cleartext || isLoopbackServer(server) {
 		return nil

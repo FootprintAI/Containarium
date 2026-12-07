@@ -12,6 +12,8 @@ import (
 	"net"
 	"os"
 	"time"
+
+	"github.com/footprintai/containarium/internal/hostport"
 )
 
 // ConsoleRouterPolicy authorizes a caller to route through the console
@@ -77,6 +79,8 @@ type ConsoleRouter struct {
 	policy     *ConsoleRouterPolicy
 	registry   *TunnelRegistry
 	tlsConfig  *tls.Config
+	// insecurePlaintext is --console-router-insecure-plaintext.
+	insecurePlaintext bool
 }
 
 // NewConsoleRouter returns a ConsoleRouter. registry is the same
@@ -87,9 +91,22 @@ func NewConsoleRouter(listenAddr string, policy *ConsoleRouterPolicy, registry *
 }
 
 // SetTLSConfig makes Run serve TLS only; a plaintext client's handshake
-// fails before any router data is read or written. Unset (the default),
-// Run listens in plaintext and logs a startup warning.
+// fails before any router data is read or written. Unset, Run refuses to
+// listen off this host unless SetInsecurePlaintext allows it.
 func (cr *ConsoleRouter) SetTLSConfig(cfg *tls.Config) { cr.tlsConfig = cfg }
+
+// SetInsecurePlaintext allows a plaintext listener off this host.
+func (cr *ConsoleRouter) SetInsecurePlaintext(allow bool) { cr.insecurePlaintext = allow }
+
+// CheckTransport refuses a plaintext listener reachable from off this host
+// (#4051): the router token and the console stream would cross the network
+// unencrypted. A loopback bind needs no certificate.
+func (cr *ConsoleRouter) CheckTransport() error {
+	if cr.tlsConfig != nil || cr.insecurePlaintext || hostport.IsLoopback(cr.listenAddr) {
+		return nil
+	}
+	return fmt.Errorf("console router on %q would serve plaintext off this host: set --console-router-tls-cert and --console-router-tls-key, bind it to loopback, or set --console-router-insecure-plaintext (CONTAINARIUM_CONSOLE_ROUTER_INSECURE_PLAINTEXT=1) to accept plaintext", cr.listenAddr)
+}
 
 // ConsoleRouterServerTLSConfig loads the router's certificate and key
 // (--console-router-tls-cert / --console-router-tls-key).
@@ -119,6 +136,9 @@ func ConsoleRouterClientTLSConfig(caFile string) (*tls.Config, error) {
 // Run starts the console router on its own port. Blocks until ctx is
 // cancelled.
 func (cr *ConsoleRouter) Run(ctx context.Context) error {
+	if err := cr.CheckTransport(); err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", cr.listenAddr)
 	if err != nil {
 		return fmt.Errorf("console router listen on %s: %w", cr.listenAddr, err)
@@ -128,6 +148,8 @@ func (cr *ConsoleRouter) Run(ctx context.Context) error {
 	if cr.tlsConfig != nil {
 		ln = tls.NewListener(ln, cr.tlsConfig)
 		log.Printf("[console-router] listening on %s (TLS)", cr.listenAddr)
+	} else if hostport.IsLoopback(cr.listenAddr) {
+		log.Printf("[console-router] listening on %s (plaintext, loopback only)", cr.listenAddr)
 	} else {
 		log.Printf("[console-router] WARNING: listening on %s in plaintext — the router token and console stream cross the network unencrypted; configure --console-router-tls-cert and --console-router-tls-key", cr.listenAddr)
 	}

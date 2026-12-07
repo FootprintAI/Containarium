@@ -161,6 +161,7 @@ func TestBackupRestoreBox_Refusals(t *testing.T) {
 func TestBackupRestoreBox_RefusesIdentityOverCleartext(t *testing.T) {
 	f := withBoxRestoreClient(t)
 	resetBackupRestoreBoxFlags(t)
+	t.Setenv(client.EnvAllowPlaintextFallback, "1")
 	setTransportGlobals(t, "host.example.com:8080", true, false)
 	backupRestoreBox, backupRestoreBackup = "alice", "alice-box-20261101T000000Z"
 	backupRestoreAgeIdentityFile = writeIdentityFile(t)

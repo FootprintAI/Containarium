@@ -436,7 +436,7 @@ func setUpBoxRunAuditOrRestore(listExec boxScriptFunc, startExec boxRunStartFunc
 		out, _ = startExec(box, username, undo)
 	}
 	if out = strings.TrimSpace(out); out != "" {
-		return fmt.Errorf("%w; %s", err, strings.ReplaceAll(out, "\n", "; "))
+		return fmt.Errorf("%w; %q", err, strings.ReplaceAll(out, "\n", "; "))
 	}
 	return err
 }
@@ -775,13 +775,13 @@ func (s *ContainerServer) StartBoxRun(ctx context.Context, req *pb.StartBoxRunRe
 	}
 
 	// Lazily attach the release to old boxes before rotating any previous run.
-	// Only BUILD_TOOLS requires it; the other levels keep working on hosts
+	// Only BUILD_TOOLS and SHELL require it; the other levels keep working on hosts
 	// that have not installed a managed toolchain release.
 	ensureTools := s.boxRunEnsureToolchain
 	if ensureTools == nil && s.manager != nil {
 		ensureTools = s.manager.EnsureManagedToolchains
 	}
-	if level == "build_tools" {
+	if boxRunLevelNeedsToolchain(level) {
 		if ensureTools == nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "missing managed toolchain mount %s", toolchain.HostRoot)
 		}
@@ -976,7 +976,7 @@ func (s *ContainerServer) startBoxRunCommand(ctx context.Context, req *pb.StartB
 	if ensureTools == nil && s.manager != nil {
 		ensureTools = s.manager.EnsureManagedToolchains
 	}
-	if level == "build_tools" {
+	if boxRunLevelNeedsToolchain(level) {
 		if ensureTools == nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "missing managed toolchain mount %s", toolchain.HostRoot)
 		}
@@ -1105,6 +1105,12 @@ const (
 	// DaemonCapBoxRunUnlistedAllow: command_policy.unlisted_action ALLOW_RECORDED
 	// is honoured (#3903), and audit class UNLISTED_ALLOWED is written.
 	DaemonCapBoxRunUnlistedAllow = "box_run_unlisted_allow"
+	// DaemonCapBoxRunPinnedScript: command_policy.pinned_command_sha256 is honoured
+	// (#3707), and audit class PINNED_SCRIPT is written.
+	DaemonCapBoxRunPinnedScript = "box_run_pinned_script"
+	// DaemonCapBoxRunExactAllow: command_policy.exact_allow is honoured (#3708),
+	// and audit class EXACT_ALLOWED is written.
+	DaemonCapBoxRunExactAllow = "box_run_exact_allow"
 	// DaemonCapBoxFiles (the WriteBoxFile RPC, #3548) is declared in box_file_write.go,
 	// DaemonCapBoxFilesStream (WriteBoxFileStream) in box_file_stream.go,
 	// DaemonCapBoxFilesRunUser (#3678) in box_file_write.go,
@@ -1113,7 +1119,7 @@ const (
 
 // daemonCapabilities is the list GetSystemInfo reports.
 func daemonCapabilities() []string {
-	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap, DaemonCapBoxRunRefuseContinue, DaemonCapBoxRunCommandDeny, DaemonCapBoxRunUnlistedAllow}
+	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap, DaemonCapBoxRunRefuseContinue, DaemonCapBoxRunCommandDeny, DaemonCapBoxRunUnlistedAllow, DaemonCapBoxRunPinnedScript, DaemonCapBoxRunExactAllow}
 }
 
 // boxRunNameCollidesWithDerivedFile reports whether name would alias a file or

@@ -1,6 +1,7 @@
 package sentinel
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -16,8 +17,7 @@ import (
 
 // #3515: the sentinel's calls to a backend daemon (/certs, /authorized-keys,
 // SSH authz and the session shipper) go over TLS verified against the pool's
-// peer CA when backend TLS is on, and over plain http with a warning on every
-// call otherwise.
+// peer CA. Since #4051 that is the default for every backend off this host.
 
 func newTestPeerCA(t *testing.T) *pki.Provisioner {
 	t.Helper()
@@ -141,12 +141,90 @@ func TestBackendTransport_TLS(t *testing.T) {
 	}
 }
 
-func TestBackendTransport_PlainHTTPWarnsOnEveryCall(t *testing.T) {
+// remoteIP stands for a backend on another host (TEST-NET-1). dialTo sends the
+// connection to the local test server, so the transport sees a non-loopback
+// address without one existing.
+const remoteIP = "192.0.2.10"
+
+func dialTo(host string, port int) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+}
+
+// #4051: with no flags at all, a backend on another host is reached over TLS
+// verified against the peer CA, never over plain http.
+func TestBackendTransport_DefaultIsVerifiedTLSOffHost(t *testing.T) {
+	ca := newTestPeerCA(t)
+	host, port := startBackend(t, ca, "be-1", `{}`)
+	logs := &logCapture{}
+	tr := &BackendTransport{CAPEM: ca.CACertPEM, Logf: logs.logf, dial: dialTo(host, port)}
+
+	base, err := tr.BaseURL("be-1", remoteIP, port)
+	if err != nil || !strings.HasPrefix(base, "https://") {
+		t.Fatalf("BaseURL = %q, %v, want https", base, err)
+	}
+	if err := getVia(tr, "be-1", remoteIP, port); err != nil {
+		t.Fatalf("default verified TLS call: %v", err)
+	}
+	// A hand-built plain http URL does not get through either.
+	resp, err := tr.Client(0).Get("http://" + net.JoinHostPort(remoteIP, strconv.Itoa(port)) + "/certs")
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("plain http off-host succeeded without the opt-out")
+	}
+	if !strings.Contains(err.Error(), "--backend-insecure-http") {
+		t.Fatalf("refusal = %v, want it to name --backend-insecure-http", err)
+	}
+	if n := logs.count(plaintextWarning); n != 0 {
+		t.Fatalf("plaintext warnings = %d, want 0", n)
+	}
+}
+
+// A failure on the default path says exactly what to set.
+func TestBackendTransport_DefaultFailureNamesTheFix(t *testing.T) {
+	t.Run("sentinel without a peer CA", func(t *testing.T) {
+		tr := &BackendTransport{CAPEM: func() []byte { return nil }}
+		err := getVia(tr, "be-1", remoteIP, 8080)
+		for _, want := range []string{"CONTAINARIUM_CA_KEY_FILE", "--backend-insecure-http", "CONTAINARIUM_BACKEND_INSECURE_HTTP"} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want it to name %s", err, want)
+			}
+		}
+	})
+	t.Run("backend without a peer certificate", func(t *testing.T) {
+		host, port := startBackend(t, nil, "", `{}`)
+		tr := &BackendTransport{CAPEM: newTestPeerCA(t).CACertPEM, dial: dialTo(host, port)}
+		err := getVia(tr, "be-1", remoteIP, port)
+		for _, want := range []string{"CONTAINARIUM_SENTINEL_URL", "CONTAINARIUM_SENTINEL_AUTH_SECRET", "--backend-insecure-http"} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want it to name %s", err, want)
+			}
+		}
+	})
+}
+
+// A loopback backend (a tunnel backend's alias, or a daemon on the sentinel
+// host) never leaves this host in clear: plain http, no opt-out, no warning.
+func TestBackendTransport_LoopbackStaysPlainHTTP(t *testing.T) {
 	ip, port := startBackend(t, nil, "", `{}`)
 	logs := &logCapture{}
 	tr := &BackendTransport{Logf: logs.logf}
+	if err := getVia(tr, "tunnel-a", ip, port); err != nil {
+		t.Fatalf("loopback backend: %v", err)
+	}
+	if n := logs.count(plaintextWarning); n != 0 {
+		t.Fatalf("loopback logged %d plaintext warnings", n)
+	}
+}
+
+func TestBackendTransport_InsecureOptOutWarnsOnEveryCall(t *testing.T) {
+	host, port := startBackend(t, nil, "", `{}`)
+	logs := &logCapture{}
+	tr := &BackendTransport{InsecureHTTP: true, Logf: logs.logf, dial: dialTo(host, port)}
 	for i := 0; i < 2; i++ {
-		if err := getVia(tr, "be-1", ip, port); err != nil {
+		if err := getVia(tr, "be-1", remoteIP, port); err != nil {
 			t.Fatalf("plain http call %d: %v", i, err)
 		}
 	}
@@ -155,23 +233,18 @@ func TestBackendTransport_PlainHTTPWarnsOnEveryCall(t *testing.T) {
 	}
 }
 
-// Once the default flips (a later release), plaintext needs the explicit
-// insecure opt-in, and still warns on every call.
-func TestBackendTransport_InsecureOptInOnceDefaultFlips(t *testing.T) {
-	prev := requireBackendTLSByDefault
-	requireBackendTLSByDefault = true
-	t.Cleanup(func() { requireBackendTLSByDefault = prev })
-
-	ip, port := startBackend(t, nil, "", `{}`)
-	logs := &logCapture{}
-	if err := getVia(&BackendTransport{Logf: logs.logf}, "be-1", ip, port); err == nil || !strings.Contains(err.Error(), "--backend-insecure-http") {
-		t.Fatalf("plaintext without opt-in: err = %v, want a refusal naming --backend-insecure-http", err)
+// The in-fleet backend is "gcp" to the sentinel but holds a leaf for its own
+// --backend-id, so the expected certificate name is configurable.
+func TestBackendTransport_InFleetCertificateName(t *testing.T) {
+	ca := newTestPeerCA(t)
+	host, port := startBackend(t, ca, "spot-host", `{}`)
+	tr := &BackendTransport{CAPEM: ca.CACertPEM, InFleetName: "spot-host", dial: dialTo(host, port)}
+	if err := getVia(tr, inFleetBackendID, remoteIP, port); err != nil {
+		t.Fatalf("with InFleetName: %v", err)
 	}
-	if err := getVia(&BackendTransport{InsecureHTTP: true, Logf: logs.logf}, "be-1", ip, port); err != nil {
-		t.Fatalf("plaintext with opt-in: %v", err)
-	}
-	if n := logs.count(plaintextWarning); n != 1 {
-		t.Fatalf("plaintext warnings with opt-in = %d, want 1", n)
+	err := getVia(&BackendTransport{CAPEM: ca.CACertPEM, dial: dialTo(host, port)}, inFleetBackendID, remoteIP, port)
+	if err == nil || !strings.Contains(err.Error(), "--backend-tls-name") {
+		t.Fatalf("name mismatch: err = %v, want it to name --backend-tls-name", err)
 	}
 }
 

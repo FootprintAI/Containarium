@@ -87,17 +87,23 @@ func TestRunPre_RefuseContinueKeepsTheEquivalentToolHint(t *testing.T) {
 	}
 }
 
-func TestRunPre_UnlistedUnderEndRunOrUnsetEndsTheRun_ExceptEquivalents(t *testing.T) {
+func TestRunPre_UnlistedUnderEndRunOrUnsetEndsTheRunOnceTheRetryIsSpent(t *testing.T) {
+	spent := func(e *pb.AgentCommandEvent) error {
+		if e.GetKind() == evContinued && e.GetCloseReason() != pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_UNSPECIFIED {
+			return errCapReached // the sink's answer to a run's second first-retry event (#3801)
+		}
+		return nil
+	}
 	for _, act := range []pb.AgentUnlistedAction{actUnset, actEndRun, pb.AgentUnlistedAction(99)} {
 		cfg := cfgWithAction(act, "Read", "Grep", "Glob")
 		for _, cmd := range []string{"python3 script.py", "which go", "pg_isready"} {
-			r := runPre(t, cfg, cmd, nil)
-			if !r.ended || len(r.events) != 1 || r.events[0].GetKind() != evBlocked {
-				t.Errorf("action %v, %q: ended=%v events=%v, want the run to end with one BLOCKED", act, cmd, r.ended, r.events)
+			r := runPre(t, cfg, cmd, spent)
+			if !r.ended || len(r.events) != 2 || r.events[1].GetKind() != evBlocked {
+				t.Errorf("action %v, %q: ended=%v events=%v, want the run to end with a BLOCKED", act, cmd, r.ended, r.events)
 			}
 		}
-		// Unchanged since #3873.
-		if r := runPre(t, cfg, "grep x .", nil); r.ended || len(r.events) != 1 || r.events[0].GetKind() != evContinued {
+		// Unchanged since #3873, and not counted against the first retry.
+		if r := runPre(t, cfg, "grep x .", spent); r.ended || len(r.events) != 1 || r.events[0].GetKind() != evContinued {
 			t.Errorf("action %v: grep with the Grep tool allowed must still be refused and continued, got ended=%v events=%v", act, r.ended, r.events)
 		}
 	}
@@ -111,9 +117,15 @@ func TestRunPre_UnparseableAndUnresolvableUnderRefuseContinueContinue(t *testing
 		if cont.ended || !cont.denied || len(cont.events) != 1 || cont.events[0].GetKind() != evContinued {
 			t.Errorf("%q under REFUSE_CONTINUE: ended=%v denied=%v events=%v, want a continued refusal", cmd, cont.ended, cont.denied, cont.events)
 		}
-		end := runPre(t, cfgWithAction(actEndRun, "Read", "Grep", "Glob"), cmd, nil)
-		if !end.ended || len(end.events) != 1 || end.events[0].GetKind() != evBlocked {
-			t.Errorf("%q under END_RUN: ended=%v events=%v, want the run to end with a BLOCKED", cmd, end.ended, end.events)
+		// Under END_RUN the first such line is the run's one retry (#3801) and the second ends it.
+		end := runPre(t, cfgWithAction(actEndRun, "Read", "Grep", "Glob"), cmd, func(e *pb.AgentCommandEvent) error {
+			if e.GetKind() == evContinued {
+				return errCapReached
+			}
+			return nil
+		})
+		if !end.ended || len(end.events) != 2 || end.events[1].GetKind() != evBlocked {
+			t.Errorf("%q under END_RUN with the retry spent: ended=%v events=%v, want the run to end with a BLOCKED", cmd, end.ended, end.events)
 		}
 	}
 }
