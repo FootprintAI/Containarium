@@ -44,9 +44,10 @@ resolved the same way as for network policies.
 
 ## Failure modes
 
-A route can be impossible to inspect: it is declared gRPC, the host does not
-offer the WAF, the edge Caddy has no module (or did not answer when asked), or
-Caddy rejected the config. The tenant's `--failure-mode` decides:
+A route can be impossible to inspect: the host does not offer the WAF, the edge
+Caddy has no module (or did not answer when asked), or Caddy rejected the
+config. The tenant's `--failure-mode` decides (gRPC routes are the exception,
+[below](#grpc-routes-and-exemptions)):
 
 | Failure mode | A route that cannot be inspected |
 |---|---|
@@ -70,9 +71,10 @@ its end before forwarding it, which leaves a bidirectional stream unanswered,
 and the CRS reads a protobuf body as form data and rejects it.
 
 Declaring a route gRPC covers every request sent to its hostname, including
-ordinary HTTP/1.1. It therefore does **not** by itself exempt the route: the
-tenant's failure mode applies. Under `closed` the route answers 503; under
-`open` it is served uninspected and reported as uncovered.
+ordinary HTTP/1.1. It therefore does **not** by itself exempt the route: while
+the effective mode is `block`, the route answers 503 whatever the failure mode.
+A tenant that is only detecting is served uninspected, and the route is reported
+as uncovered.
 
 Whether a route goes without the WAF is the admin's decision, recorded in the
 policy per hostname:

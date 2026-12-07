@@ -119,18 +119,9 @@ func TestWAFRealCaddy(t *testing.T) {
 	// Ordinary REST traffic passes; the rules still apply.
 	armedTraffic(t, c, hits)
 
-	// gRPC cannot be inspected. OPEN: served uninspected and reported as such.
+	// gRPC cannot be inspected, so a blocking tenant's gRPC route is refused,
+	// whatever is sent to it and whatever the failure mode: here OPEN.
 	allOK := grpcResult{codes.OK, codes.OK, codes.OK}
-	if got := realGRPC(t, c, "block, open"); got != allOK {
-		t.Errorf("open, real gRPC = %+v, want all OK", got)
-	}
-	got := c.Send(t, wafRPCHost, caddytest.Log4Shell(t, wafRPCHost))
-	t.Logf("open, Log4Shell as plain HTTP to the gRPC route: status %d (not inspected)", got)
-	if got == http.StatusForbidden || got == http.StatusBadGateway {
-		t.Errorf("open, plain HTTP to the gRPC route: status %d, want the upstream's own answer", got)
-	}
-	wantOutcome(t, p, wafRPCHost, pb.WafRouteState_WAF_ROUTE_STATE_UNINSPECTED, pb.WafRouteReason_WAF_ROUTE_REASON_GRPC)
-
 	listedRoutes := func() []*pb.ProxyRoute {
 		return []*pb.ProxyRoute{
 			listed(wafWebHost, pb.RouteProtocol_ROUTE_PROTOCOL_HTTP, true),
@@ -138,27 +129,27 @@ func TestWAFRealCaddy(t *testing.T) {
 			listed(wafOtherHost, pb.RouteProtocol_ROUTE_PROTOCOL_HTTP, true),
 		}
 	}
-	wantWAFStatus(t, p, listedRoutes(),
-		pb.IngressWafStatus_INGRESS_WAF_STATUS_ATTACHED,
-		pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_GRPC,
-		pb.IngressWafStatus_INGRESS_WAF_STATUS_NOT_REQUESTED)
+	refused := func(stage string) {
+		t.Helper()
+		if got := realGRPC(t, c, stage); got.unary != codes.Unavailable || got.bidi != codes.Unavailable {
+			t.Errorf("%s, real gRPC = %+v, want Unavailable", stage, got)
+		}
+		if got := c.Send(t, wafRPCHost, caddytest.Log4Shell(t, wafRPCHost)); got != http.StatusServiceUnavailable {
+			t.Errorf("%s, plain HTTP to the gRPC route: status %d, want 503", stage, got)
+		}
+		wantOutcome(t, p, wafRPCHost, pb.WafRouteState_WAF_ROUTE_STATE_REFUSED, pb.WafRouteReason_WAF_ROUTE_REASON_GRPC)
+		wantWAFStatus(t, p, listedRoutes(),
+			pb.IngressWafStatus_INGRESS_WAF_STATUS_ATTACHED,
+			pb.IngressWafStatus_INGRESS_WAF_STATUS_REFUSED,
+			pb.IngressWafStatus_INGRESS_WAF_STATUS_NOT_REQUESTED)
+	}
+	refused("block, open")
 
-	// CLOSED: the gRPC route is refused, whatever is sent to it.
 	closed := &IngressWAFPolicy{Block: true, FailClosed: true}
 	acme(closed, closed)
 	syncAndCheck("closed")
-	if got := realGRPC(t, c, "closed"); got.unary != codes.Unavailable || got.bidi != codes.Unavailable {
-		t.Errorf("closed, real gRPC = %+v, want Unavailable", got)
-	}
-	if got := c.Send(t, wafRPCHost, caddytest.Log4Shell(t, wafRPCHost)); got != http.StatusServiceUnavailable {
-		t.Errorf("closed, plain HTTP to the gRPC route: status %d, want 503", got)
-	}
+	refused("closed")
 	web("closed, Log4Shell on the REST route", probe, http.StatusForbidden, false)
-	wantOutcome(t, p, wafRPCHost, pb.WafRouteState_WAF_ROUTE_STATE_REFUSED, pb.WafRouteReason_WAF_ROUTE_REASON_GRPC)
-	wantWAFStatus(t, p, listedRoutes(),
-		pb.IngressWafStatus_INGRESS_WAF_STATUS_ATTACHED,
-		pb.IngressWafStatus_INGRESS_WAF_STATUS_REFUSED,
-		pb.IngressWafStatus_INGRESS_WAF_STATUS_NOT_REQUESTED)
 
 	// The admin's exemption is what lets the gRPC route through.
 	acme(closed, &IngressWAFPolicy{Block: true, FailClosed: true, Exempt: true})

@@ -270,7 +270,8 @@ func TestRouteSync_WAFRoutesDoNotChurn(t *testing.T) {
 		t.Fatalf("first sync: %v", err)
 	}
 	wantRoute(t, p, "web.example.com", "10.0.0.5", 8080, RouteProtocolHTTP)
-	wantRoute(t, p, "rpc.example.com", "10.0.0.6", 50051, RouteProtocolGRPC)
+	// The gRPC route of a blocking tenant is a refusal, which must settle too.
+	wantHandlers(t, f, "first sync", protectedChain, refusedChain)
 	f.takeWrites()
 
 	if err := job.syncHTTPRoutes(want); err != nil {

@@ -274,7 +274,8 @@ const (
 	WafRouteState_WAF_ROUTE_STATE_INSPECTED WafRouteState = 1
 	// UNINSPECTED: requests are served without inspection.
 	WafRouteState_WAF_ROUTE_STATE_UNINSPECTED WafRouteState = 2
-	// REFUSED: requests are answered 503 (failure mode CLOSED).
+	// REFUSED: requests are answered 503 (the tenant is blocking, and either the
+	// failure mode is CLOSED or the route is gRPC).
 	WafRouteState_WAF_ROUTE_STATE_REFUSED WafRouteState = 3
 )
 
@@ -414,7 +415,8 @@ type TenantWafPolicy struct {
 	// ingress_exempt_hosts are route hostnames of this tenant that are served
 	// without inspection. This list is the only way a route goes without the
 	// WAF by choice: a route's protocol does not. A route that cannot be
-	// inspected and is not listed here follows failure_mode.
+	// inspected and is not listed here follows failure_mode, except a gRPC
+	// route, which is refused whenever the tenant is blocking.
 	IngressExemptHosts []string `protobuf:"bytes,8,rep,name=ingress_exempt_hosts,json=ingressExemptHosts,proto3" json:"ingress_exempt_hosts,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache

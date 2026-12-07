@@ -55,7 +55,7 @@ func TestAnnotateIngressWAF(t *testing.T) {
 	}
 	wantWAFStatus(t, p, routes(),
 		pb.IngressWafStatus_INGRESS_WAF_STATUS_ATTACHED,
-		pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_GRPC,
+		pb.IngressWafStatus_INGRESS_WAF_STATUS_REFUSED,
 		pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH,
 		pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED,
 		pb.IngressWafStatus_INGRESS_WAF_STATUS_UNSPECIFIED,

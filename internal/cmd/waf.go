@@ -81,10 +81,12 @@ BLOCK blocks only on a host whose enforce switch is armed
 (CONTAINARIUM_NETWORK_POLICY_ENFORCE=1) and otherwise behaves as detect; start
 with --mode detect.
 
-A route that cannot be inspected (a gRPC route, a Caddy without the WAF module,
-a host that does not enable the WAF) follows --failure-mode: open serves it
-uninspected, closed answers 503 when the tenant is blocking. --exempt-host is
-the only way to leave a route uninspected on purpose; its protocol is not.`,
+A gRPC route cannot be inspected, so it answers 503 when the tenant is blocking,
+whatever --failure-mode is. Another route that cannot be inspected (a Caddy
+without the WAF module, a host that does not enable the WAF) follows
+--failure-mode: open serves it uninspected, closed answers 503 when the tenant
+is blocking. --exempt-host is the only way to leave a route uninspected on
+purpose; its protocol is not.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			m, err := wafpolicy.ParseMode(mode)

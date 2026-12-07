@@ -11184,7 +11184,7 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "ingress_exempt_hosts are route hostnames of this tenant that are served\nwithout inspection. This list is the only way a route goes without the\nWAF by choice: a route's protocol does not. A route that cannot be\ninspected and is not listed here follows failure_mode."
+                  "description": "ingress_exempt_hosts are route hostnames of this tenant that are served\nwithout inspection. This list is the only way a route goes without the\nWAF by choice: a route's protocol does not. A route that cannot be\ninspected and is not listed here follows failure_mode, except a gRPC\nroute, which is refused whenever the tenant is blocking."
                 }
               },
               "description": "TenantWafPolicy is one tenant's WAF opt-in."
@@ -25367,7 +25367,7 @@
           "items": {
             "type": "string"
           },
-          "description": "ingress_exempt_hosts are route hostnames of this tenant that are served\nwithout inspection. This list is the only way a route goes without the\nWAF by choice: a route's protocol does not. A route that cannot be\ninspected and is not listed here follows failure_mode."
+          "description": "ingress_exempt_hosts are route hostnames of this tenant that are served\nwithout inspection. This list is the only way a route goes without the\nWAF by choice: a route's protocol does not. A route that cannot be\ninspected and is not listed here follows failure_mode, except a gRPC\nroute, which is refused whenever the tenant is blocking."
         }
       },
       "description": "TenantWafPolicy is one tenant's WAF opt-in."
@@ -26673,7 +26673,7 @@
         "WAF_ROUTE_STATE_REFUSED"
       ],
       "default": "WAF_ROUTE_STATE_UNSPECIFIED",
-      "description": "WafRouteState is what the ingress proxy does with one route.\n\n - WAF_ROUTE_STATE_INSPECTED: INSPECTED: requests go through the WAF.\n - WAF_ROUTE_STATE_UNINSPECTED: UNINSPECTED: requests are served without inspection.\n - WAF_ROUTE_STATE_REFUSED: REFUSED: requests are answered 503 (failure mode CLOSED)."
+      "description": "WafRouteState is what the ingress proxy does with one route.\n\n - WAF_ROUTE_STATE_INSPECTED: INSPECTED: requests go through the WAF.\n - WAF_ROUTE_STATE_UNINSPECTED: UNINSPECTED: requests are served without inspection.\n - WAF_ROUTE_STATE_REFUSED: REFUSED: requests are answered 503 (the tenant is blocking, and either the\nfailure mode is CLOSED or the route is gRPC)."
     },
     "WafRouteStatus": {
       "type": "object",

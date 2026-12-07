@@ -21,7 +21,8 @@ type IngressWAFPolicy struct {
 	// switch is armed. Otherwise the engine only detects.
 	Block bool
 	// FailClosed refuses what cannot be inspected. It applies only with Block:
-	// a tenant that is only detecting never has traffic refused.
+	// a tenant that is only detecting never has traffic refused. A gRPC route
+	// is refused with Block even without it.
 	FailClosed      bool
 	ParanoiaLevel   uint32
 	ExcludedRuleIDs []uint32
@@ -288,6 +289,9 @@ func (p *ProxyManager) planRoute(snap IngressWAFSnapshot, snapErr error, subdoma
 	}
 
 	closed := pol.Block && pol.FailClosed
+	// A protocol is something a route declares, not an admin decision, so for
+	// gRPC a blocking tenant is refused whatever its failure mode.
+	refuse := closed || (pol.Block && reason == pb.WafRouteReason_WAF_ROUTE_REASON_GRPC)
 	// A route that is already inspected, to the same upstream, stays as it is
 	// when the new config cannot be put on it. A host that stopped offering the
 	// WAF removes it, unless the tenant is CLOSED.
@@ -298,7 +302,7 @@ func (p *ProxyManager) planRoute(snap IngressWAFSnapshot, snapErr error, subdoma
 		(closed || reason != pb.WafRouteReason_WAF_ROUTE_REASON_HOST_NOT_ENABLED):
 		plan.keep = true
 		report(pb.WafRouteState_WAF_ROUTE_STATE_INSPECTED, reason)
-	case closed:
+	case refuse:
 		plan.refuse = true
 		plan.route.Handle = []CaddyHandler{CaddyStaticResponseHandler{
 			Handler: "static_response", StatusCode: 503, Body: refusalBody,

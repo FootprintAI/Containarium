@@ -155,7 +155,9 @@ func TestTenantWAF_Exemption(t *testing.T) {
 	}
 }
 
-func TestTenantWAF_GRPCFollowsFailureMode(t *testing.T) {
+// gRPC cannot be inspected, so a blocking tenant's gRPC route is refused
+// whatever its failure mode: only the admin's exemption lets it through.
+func TestTenantWAF_GRPCRefusedWhenBlocking(t *testing.T) {
 	grpcRoute := dbRoute("rpc.example.com", "10.0.0.6", 50051, RouteProtocolGRPC)
 	for _, c := range []struct {
 		name  string
@@ -163,7 +165,7 @@ func TestTenantWAF_GRPCFollowsFailureMode(t *testing.T) {
 		chain []string
 		state pb.WafRouteState
 	}{
-		{"block, open", IngressWAFPolicy{Block: true}, proxyOnly, pb.WafRouteState_WAF_ROUTE_STATE_UNINSPECTED},
+		{"block, open", IngressWAFPolicy{Block: true}, refusedChain, pb.WafRouteState_WAF_ROUTE_STATE_REFUSED},
 		{"block, closed", IngressWAFPolicy{Block: true, FailClosed: true}, refusedChain, pb.WafRouteState_WAF_ROUTE_STATE_REFUSED},
 		// DETECT never refuses traffic, whatever the failure mode.
 		{"detect, closed", IngressWAFPolicy{FailClosed: true}, proxyOnly, pb.WafRouteState_WAF_ROUTE_STATE_UNINSPECTED},
@@ -183,12 +185,12 @@ func TestTenantWAF_GRPCFollowsFailureMode(t *testing.T) {
 	}
 }
 
-// Declaring a protected HTTP route gRPC does not switch a CLOSED tenant's
-// inspection off: the route is refused.
-func TestTenantWAF_SwitchingToGRPCDoesNotBypassClosed(t *testing.T) {
+// Declaring a protected HTTP route gRPC does not switch a blocking tenant's
+// inspection off, even under OPEN: the route is refused.
+func TestTenantWAF_SwitchingToGRPCDoesNotBypassBlock(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
 	p.OfferWAF()
-	p.SetIngressWAFSource(&staticWAF{def: optedIn("acme", IngressWAFPolicy{Block: true, FailClosed: true})})
+	p.SetIngressWAFSource(&staticWAF{def: optedIn("acme", IngressWAFPolicy{Block: true})})
 	job := NewRouteSyncJob(nil, p, 0)
 	syncRoutes(t, job, f, dbRoute("svc.example.com", "10.0.0.6", 80, RouteProtocolHTTP))
 	wantHandlers(t, f, "http", protectedChain)

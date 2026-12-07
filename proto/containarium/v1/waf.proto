@@ -116,7 +116,8 @@ message TenantWafPolicy {
   // ingress_exempt_hosts are route hostnames of this tenant that are served
   // without inspection. This list is the only way a route goes without the
   // WAF by choice: a route's protocol does not. A route that cannot be
-  // inspected and is not listed here follows failure_mode.
+  // inspected and is not listed here follows failure_mode, except a gRPC
+  // route, which is refused whenever the tenant is blocking.
   repeated string ingress_exempt_hosts = 8;
 }
 
@@ -157,7 +158,8 @@ enum WafRouteState {
   WAF_ROUTE_STATE_INSPECTED = 1;
   // UNINSPECTED: requests are served without inspection.
   WAF_ROUTE_STATE_UNINSPECTED = 2;
-  // REFUSED: requests are answered 503 (failure mode CLOSED).
+  // REFUSED: requests are answered 503 (the tenant is blocking, and either the
+  // failure mode is CLOSED or the route is gRPC).
   WAF_ROUTE_STATE_REFUSED = 3;
 }
 
