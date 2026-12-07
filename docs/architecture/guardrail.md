@@ -117,11 +117,96 @@ caller's identity from the transport:
 - key any state it keeps while serving (a cache, a rate limit, a model
   session) by `tenant_id`, so one tenant's request never uses another's.
 
-Nothing in the tree serves a shared engine yet: `guardrail engine serve`
-listens on a unix socket only, and no engine caches. The test that an
-unauthenticated caller on a shared listener is refused lands with the first
-shared listener, and the cross-tenant cache test with the first engine that
-caches.
+Nothing in the tree serves a shared engine **across hosts** yet: `guardrail
+engine serve` listens on a unix socket only, and no engine caches. The test
+that an unauthenticated caller on a shared listener is refused lands with the
+first shared listener, and the cross-tenant cache test with the first engine
+that caches.
+
+#### One engine per tenant per host (#4065)
+
+An engine inside every box costs a process per box. An external engine such
+as palimpsest's detect service on JDK 21 measured, in `rules_only` mode on a
+developer workstation, about **125 MB resident idle and 175 MB after a few
+calls**, and capping the heap barely changes it (most of it is the JVM); the
+full jar is 257 MB on disk. Per box that is about 170 MB of memory for every
+running box (a host with 36 running boxes: about 6 GB), plus an install, a
+licence and a unit to keep running in each. For an engine that is stateless
+(it keeps nothing between requests), the daemon can instead run it **once per
+tenant on the host** (about the same 170 MB per tenant per host) and give each
+of the tenant's boxes its own socket to it. Nothing about the hook changes: it
+still opens a unix socket inside its own box.
+
+```bash
+containarium daemon ... --guardrail-hook-engine-host-socket '/run/containarium-engines/{tenant}.sock'
+```
+
+- The operator runs one engine per tenant, listening on that tenant's socket.
+- **Who names the tenant (a decision, recorded here).** `{tenant}` is the
+  value of the box's `user.containarium.tenant` label, read raw. That key is
+  written from outside the box only: a box cannot set its own config, and the
+  create API refuses it as a generic label. But it has several writers in one
+  namespace (an administrator's network tenant, the cloud control plane's
+  organisation id, the sandbox server's authenticated subject), so **an
+  operator who uses this mode owns the namespace**: a subject that equals
+  another tenant's name would select that tenant's engine. The daemon does
+  not fall back to `incus.ResolveTenant` (the cloud org label or the name
+  convention): a box with no explicit label is not covered, never guessed.
+  The allowed names are narrower than `incus.ValidateNetworkTenant`: 1 to 64
+  letters, digits, `.`, `-`, `_`, not starting with a dot. A tenant like
+  `account:<user>`, or one with a colon or more than 64 bytes, cannot be
+  covered in this mode; that fails closed.
+- **The host socket path is a trust boundary.** Incus dials the socket by path
+  for every connection, so whoever can write a directory on that path can swap
+  the engine a tenant's boxes talk to. The daemon therefore requires, every
+  pass: every directory from `/` down is a real directory (not a link), owned
+  by root and **not writable by its group or others** (so `/tmp` and any
+  sticky world-writable directory are refused; `/run/containarium-engines`
+  is the natural place); the socket itself is a socket (not a link) owned by
+  root, which means the engine, or a socket unit that creates the socket for
+  it, runs as root; and a **connection to it succeeds**. A socket file alone
+  proves nothing about a process: an engine that is killed leaves its file, so
+  the box would read as covered with nothing listening. A platform that cannot
+  say who owns a file fails closed.
+- For every box whose hook is on, each check pass attaches an Incus **proxy
+  device** (`guardrail-engine`) that listens at
+  `/usr/local/lib/containarium-guardrail-engine/engine.sock` inside the box
+  and forwards to the tenant's host socket, and the drop-in's `--engine` is
+  that box path. The socket is on the box's disk, not under `/run`, which
+  the box's init mounts over at boot. The proxy dials the host socket for
+  every connection, so an engine restart needs no re-attach; a box restart
+  recreates the socket by itself; the device is re-asserted every pass and
+  is not re-plugged when nothing changed.
+- **What names the caller is the box.** The daemon, from outside, chooses
+  the host socket from the box's tenant label, so a box can reach its own
+  tenant's engine and no other: the other tenants' sockets are not in its
+  filesystem. `tenant_id` stays empty on in-box scans.
+- **The hook is installed whether or not the engine is up.** With no engine
+  reachable the hook denies every call (#3952), which is the safe state; a
+  box with no hook at all would run unguarded. The attach decides only the
+  engine step of the result: the box reports `NOT_COVERED_ENGINE_NOT_RUNNING`
+  with the reason when the box has no usable tenant label, the tenant's host
+  socket fails the checks above, or the device could not be attached. A box
+  whose hook is missing or tampered with keeps that finding.
+- **A box that cannot be attached is detached.** When the label changes, is
+  removed or becomes invalid, or the engine goes away, the daemon removes the
+  device and the box socket before it reports, so a box never keeps reaching
+  the engine it was attached to before. If the removal itself fails, the
+  result says so.
+- Switching the hook off removes the device and the socket file in the box,
+  also when the daemon runs without the flag (a device an earlier run left).
+  A box whose hook is already off keeps a device it was left with until the
+  hook is switched off again.
+- The box socket is mode 0666 and root-owned: it exposes one detection
+  service to that box alone, and the box user and the agent's run user both
+  open it.
+- Not combined with `--guardrail-hook-engine-unit` or `--guardrail-hook-engine`:
+  the daemon **refuses to start** with a message naming the conflict. Empty (the
+  default) keeps an engine inside each box.
+
+An engine shared by several tenants must still hold no state keyed by anything
+but the request (the bullets above); this mode puts one process per tenant, so
+a tenant's requests never reach another tenant's process.
 
 ## CLI
 
@@ -739,6 +824,7 @@ unit:
 | --- | --- | --- |
 | empty or `none` (default) | installs no engine and checks no unit | `--guardrail-hook-engine` if set; otherwise none, and the box reports `NOT_COVERED_ENGINE_NOT_CONFIGURED` |
 | a unit name | installs nothing; checks that the unit is active and the socket opens for each hook user | `--guardrail-hook-engine` (default `unix:///run/containarium-engine/engine.sock`) |
+| `--guardrail-hook-engine-host-socket` (#4065) | attaches a proxy socket from each hook-on box to its tenant's engine on the host and checks that engine's socket on the host; installs no engine and checks no unit in the box | the box socket `unix:///usr/local/lib/containarium-guardrail-engine/engine.sock`; do not combine with the two flags above |
 | `builtin` (retired) | read as empty, with a warning at start | as for empty |
 
 **Upgrading from the built-in engine** (#3767 up to #3952). Those daemons
@@ -806,7 +892,7 @@ on, as root from outside the box user's control. It reports one
 | `NOT_COVERED_NOT_INSTALLED` | The drop-in, the hook binary or one of their directories is missing, or the daemon could not install them (a directory it refuses to write into; a binary that does not run in the box). |
 | `NOT_COVERED_TAMPERED` | A change the daemon did not make: the drop-in or the binary differs in content, is not a regular file, is not owned by root, or is writable by group or others; one of the directories is; another file in `/etc/claude-code/` or `managed-settings.d/` sets `disableAllHooks` (a second managed file does turn the hooks off, whichever sorts first), or cannot be checked because it is a link, a FIFO or over 1 MiB. |
 | `NOT_COVERED_CLIENT_TOO_OLD` | Claude Code is older than `--guardrail-hook-min-client-version` (default 2.1.326, the only version this was tested on; the documented floors of the settings used put the true minimum at 2.1.299 or later). The client is looked for in the installers' usual places and on a default `PATH` for the box user, then among running `claude` processes. Its version is read as the box user, with a clean environment and no login shell, and only when the binary changed. |
-| `NOT_COVERED_ENGINE_NOT_RUNNING` | The unit `--guardrail-hook-engine-unit` names is not active, or the engine's socket is missing or cannot be opened by the box user or the agent's run user (for example, the user is not in the socket's group). The detail says which. The engine is the operator's; the daemon does not touch it. |
+| `NOT_COVERED_ENGINE_NOT_RUNNING` | The unit `--guardrail-hook-engine-unit` names is not active, or the engine's socket is missing or cannot be opened by the box user or the agent's run user (for example, the user is not in the socket's group). The detail says which. The engine is the operator's; the daemon does not touch it. With `--guardrail-hook-engine-host-socket`: the box has no usable tenant label, its tenant's host socket is missing, linked, not root-owned, under a directory others can write, or has nothing accepting connections, or the proxy device could not be attached (the detail says which; #4065). |
 | `NOT_COVERED_ENGINE_NOT_CONFIGURED` | The daemon names no engine address (#3952): guardrails are not configured. For a checked box: the drop-in and binary are in place, nothing has been changed, the client meets the minimum version (a client below it reports `NOT_COVERED_CLIENT_TOO_OLD` instead), and no long-running client process is without a hook stamp (that reports `NOT_COVERED_HOOKS_NOT_FIRING`, as with an engine; the hooks write stamps with no engine too). The firing check runs even when the client lookup finds no client, since it can miss one the process list still shows. The client fields are filled. The detail says only what is known, in this order: hooks seen firing (each one that runs denies the tool call or refuses the prompt); else no client found and none running long enough to tell; else no client session long enough yet to show they fire. For a box that is stopped or not checked yet, the daemon reports this value without looking into the box: no check time, client not known (the coverage table's CLIENT column says `not checked`). The default, and the state of a box upgraded from the built-in engine. Not repaired: configure an engine. Separately from this value, every box the daemon reports carries `engine_not_configured` while no engine is configured, whatever its coverage; `guardrail dropin enable` warns from it. |
 | `NOT_COVERED_HOOKS_NOT_FIRING` | A `claude` process has run for more than a few minutes with no hook stamp since it started. Every hook invocation touches a stamp for its client process under the box user's `$XDG_STATE_HOME/containarium-guardrail/stamps/`; the daemon compares them with process start times from `ps`. This catches what the file checks cannot, such as a higher-ranked managed settings source that makes the client skip the drop-in. |
 | `UNKNOWN` | With an engine configured: not checked yet, or the box is stopped. Either way: the check could not run. A failure after the client step keeps the client fields it found. With no engine configured, also the once-per-run re-check of the hook binary when its run could not complete: the drop-in stays in place, the retired unit is still removed, and the re-check is retried with backoff (one interval, then doubling up to an hour or the interval if longer); after 3 such checks the detail starts "could not verify for N checks". |

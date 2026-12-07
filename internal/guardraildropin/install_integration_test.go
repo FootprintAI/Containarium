@@ -141,13 +141,21 @@ b.json" && mkfifo ` + DropInDir + `/pipe.json`)
 // answer with a deny decision.
 func buildStaticClient(t *testing.T) openBinary {
 	t.Helper()
+	out := buildStaticClientPath(t)
+	return func() (io.ReadSeekCloser, error) { return openHookBinary(out) }
+}
+
+// buildStaticClientPath is buildStaticClient's file: the same binary also runs
+// on the host, as the mock engine (`guardrail engine serve --mock`).
+func buildStaticClientPath(t *testing.T) string {
+	t.Helper()
 	out := filepath.Join(t.TempDir(), "containarium")
 	build := exec.Command("go", "build", "-tags", "containarium_client", "-o", out, "github.com/footprintai/containarium/cmd/containarium")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if b, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the client binary: %v\n%s", err, b)
 	}
-	return func() (io.ReadSeekCloser, error) { return openHookBinary(out) }
+	return out
 }
 
 // Acceptance for #3952 on a real box with real systemd. A box that a
