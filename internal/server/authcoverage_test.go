@@ -89,6 +89,7 @@ var registeredServices = []rpcSurface{
 	{pb.NetworkPolicyService_ServiceDesc, "NetworkPolicyServer"},
 	// #662 — every RPC is RequireScope(network-policy:read|write) then RequireRole(admin).
 	{pb.WafService_ServiceDesc, "WafServer"},
+	{pb.VirtualPatchService_ServiceDesc, "VirtualPatchServer"},
 	{pb.AgentSkillService_ServiceDesc, "AgentSkillServer"},
 	{pb.CrewService_ServiceDesc, "CrewServer"},
 	{pb.BackupService_ServiceDesc, "BackupServer"},

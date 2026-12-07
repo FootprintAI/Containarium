@@ -588,6 +588,10 @@ func (gs *GatewayServer) Start(ctx context.Context) error {
 	if err := pb.RegisterWafServiceHandlerFromEndpoint(ctx, mux, grpcTarget, opts); err != nil {
 		return fmt.Errorf("failed to register waf service gateway: %w", err)
 	}
+	// VirtualPatchService (#4105)
+	if err := pb.RegisterVirtualPatchServiceHandlerFromEndpoint(ctx, mux, grpcTarget, opts); err != nil {
+		return fmt.Errorf("failed to register virtual patch service gateway: %w", err)
+	}
 	// CodingToolEgressPolicyService (#2378)
 	if err := pb.RegisterCodingToolEgressPolicyServiceHandlerFromEndpoint(ctx, mux, grpcTarget, opts); err != nil {
 		return fmt.Errorf("failed to register coding-tool egress policy service gateway: %w", err)

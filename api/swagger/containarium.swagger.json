@@ -153,6 +153,10 @@
       "description": "TrackerService manages tracker connections — the daemon-custody seam\nthe tracker broker's issue/change-request verbs (#1922, #1923) build\non. Connection CRUD is gated by tracker:admin, deliberately separate\nfrom the tracker:read / tracker:write scopes an agent's run-scoped JWT\ncarries for the verbs themselves: naming where the tracker is and\nwhich credential to trust is an operator decision, not something a\nskill run should be able to change."
     },
     {
+      "name": "VirtualPatchService",
+      "description": "VirtualPatchService manages virtual patches: temporary ingress WAF rules that\nblock one CVE on one route hostname, created from a scan finding (#4105).\nAdmin-only. Design: docs/architecture/virtual-patch-from-finding.md.\n\nContract only for now: every RPC answers UNIMPLEMENTED."
+    },
+    {
       "name": "VolumeService",
       "description": "VolumeService manages shared, multi-writer data volumes (#384).\n\nThe only storage mechanism that lets N containers mount the SAME volume\nread-write without corruption is a CephFS custom (filesystem) volume:\nCephFS's MDS + capability/lease protocol coordinates concurrent POSIX\nwriters, which a block device on a non-cluster filesystem (ext4/xfs/zfs)\ncannot. So this service is capability-gated: it only works on hosts\nbacked by a `cephfs` Incus storage pool, and rejects create/attach on\nsingle-node ZFS hosts (today's default) with a clear error. Callers\ncheck support via ListVolumes.shared_volumes_supported.\n\nNOTE: this is a single-writer-safe DATA volume, not an instance rootfs\n(Incus restricts the cephfs driver to custom volumes)."
     },
@@ -10865,6 +10869,140 @@
         ]
       }
     },
+    "/v1/virtual-patches": {
+      "get": {
+        "summary": "List virtual patches",
+        "description": "List virtual patches. Requires the admin role and network-policy:read. Not implemented yet.",
+        "operationId": "VirtualPatchService_ListVirtualPatches",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ListVirtualPatchesResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "description": "Empty means every tenant.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "includeInactive",
+            "description": "Also return expired, released and removed patches.",
+            "in": "query",
+            "required": false,
+            "type": "boolean"
+          }
+        ],
+        "tags": [
+          "Virtual Patches"
+        ]
+      },
+      "post": {
+        "summary": "Create a virtual patch",
+        "description": "Create a temporary ingress WAF rule for the CVE of a scan finding on one route hostname. Requires the admin role and network-policy:write. Not implemented yet.",
+        "operationId": "VirtualPatchService_CreateVirtualPatch",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/CreateVirtualPatchResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/CreateVirtualPatchRequest"
+            }
+          }
+        ],
+        "tags": [
+          "Virtual Patches"
+        ]
+      }
+    },
+    "/v1/virtual-patches/{id}": {
+      "get": {
+        "summary": "Get a virtual patch",
+        "description": "Return one virtual patch. Requires the admin role and network-policy:read. Not implemented yet.",
+        "operationId": "VirtualPatchService_GetVirtualPatch",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetVirtualPatchResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Virtual Patches"
+        ]
+      },
+      "delete": {
+        "summary": "Remove a virtual patch",
+        "description": "Stop enforcing a virtual patch. Requires the admin role and network-policy:write. Not implemented yet.",
+        "operationId": "VirtualPatchService_DeleteVirtualPatch",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/DeleteVirtualPatchResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Virtual Patches"
+        ]
+      }
+    },
     "/v1/volumes": {
       "get": {
         "summary": "List shared volumes",
@@ -15106,6 +15244,34 @@
         }
       }
     },
+    "CreateVirtualPatchRequest": {
+      "type": "object",
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "format": "int64"
+        },
+        "host": {
+          "type": "string"
+        },
+        "ttl": {
+          "type": "string",
+          "description": "Lifetime. Unset means 14 days; at most 90."
+        },
+        "keepUntilExpiry": {
+          "type": "boolean",
+          "description": "Do not release the patch early when scans confirm the fix."
+        }
+      }
+    },
+    "CreateVirtualPatchResponse": {
+      "type": "object",
+      "properties": {
+        "patch": {
+          "$ref": "#/definitions/VirtualPatch"
+        }
+      }
+    },
     "CreateVolumeRequest": {
       "type": "object",
       "properties": {
@@ -15551,6 +15717,14 @@
       "properties": {
         "message": {
           "type": "string"
+        }
+      }
+    },
+    "DeleteVirtualPatchResponse": {
+      "type": "object",
+      "properties": {
+        "patch": {
+          "$ref": "#/definitions/VirtualPatch"
         }
       }
     },
@@ -18189,6 +18363,14 @@
       },
       "description": "GetUpgradeStatusResponse reports an upgrade's progress. Note: a local\nself-upgrade restarts the daemon, dropping in-memory job state — after a\nrestart this returns status \"unknown\" and callers should compare the\nbackend's version in ListBackends instead. See #354."
     },
+    "GetVirtualPatchResponse": {
+      "type": "object",
+      "properties": {
+        "patch": {
+          "$ref": "#/definitions/VirtualPatch"
+        }
+      }
+    },
     "GetVolumeResponse": {
       "type": "object",
       "properties": {
@@ -19732,6 +19914,18 @@
           "items": {
             "type": "object",
             "$ref": "#/definitions/TrackerRoute"
+          }
+        }
+      }
+    },
+    "ListVirtualPatchesResponse": {
+      "type": "object",
+      "properties": {
+        "patches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/VirtualPatch"
           }
         }
       }
@@ -26565,6 +26759,68 @@
           "type": "string"
         }
       }
+    },
+    "VirtualPatch": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "cveId": {
+          "type": "string"
+        },
+        "findingId": {
+          "type": "string",
+          "format": "int64",
+          "description": "The pentest finding it was created from."
+        },
+        "containerName": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/VirtualPatchState"
+        },
+        "stateReason": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdBy": {
+          "type": "string"
+        },
+        "releaseOnFix": {
+          "type": "boolean",
+          "description": "Whether confirmed-fixed scans may end the patch before expires_at."
+        }
+      },
+      "description": "VirtualPatch is one temporary rule. It covers HTTP requests arriving through\nthe ingress proxy for host, and nothing else."
+    },
+    "VirtualPatchState": {
+      "type": "string",
+      "enum": [
+        "VIRTUAL_PATCH_STATE_UNSPECIFIED",
+        "VIRTUAL_PATCH_STATE_BLOCKING",
+        "VIRTUAL_PATCH_STATE_DETECTING",
+        "VIRTUAL_PATCH_STATE_NOT_APPLIED",
+        "VIRTUAL_PATCH_STATE_EXPIRED",
+        "VIRTUAL_PATCH_STATE_RELEASED",
+        "VIRTUAL_PATCH_STATE_REMOVED",
+        "VIRTUAL_PATCH_STATE_ROUTE_REMOVED"
+      ],
+      "default": "VIRTUAL_PATCH_STATE_UNSPECIFIED",
+      "description": "VirtualPatchState is where a patch is in its life, and whether it blocks.\n\n - VIRTUAL_PATCH_STATE_BLOCKING: Enforced: matching requests are refused.\n - VIRTUAL_PATCH_STATE_DETECTING: Applied, but the host's enforce switch is off: matches are only recorded.\n - VIRTUAL_PATCH_STATE_NOT_APPLIED: Not in effect; state_reason says why.\n - VIRTUAL_PATCH_STATE_RELEASED: Removed early because package scans confirmed the fix.\n - VIRTUAL_PATCH_STATE_REMOVED: Removed by an admin, or replaced by a newer patch."
     },
     "Volume": {
       "type": "object",

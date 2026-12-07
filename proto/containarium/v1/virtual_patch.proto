@@ -1,0 +1,138 @@
+syntax = "proto3";
+
+package containarium.v1;
+
+option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1";
+
+import "google/api/annotations.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// VirtualPatchService manages virtual patches: temporary ingress WAF rules that
+// block one CVE on one route hostname, created from a scan finding (#4105).
+// Admin-only. Design: docs/architecture/virtual-patch-from-finding.md.
+//
+// Contract only for now: every RPC answers UNIMPLEMENTED.
+service VirtualPatchService {
+  // CreateVirtualPatch creates a patch from a finding. A patch for the same
+  // host and CVE replaces the earlier one, which is how a patch is extended.
+  rpc CreateVirtualPatch(CreateVirtualPatchRequest) returns (CreateVirtualPatchResponse) {
+    option (google.api.http) = {
+      post: "/v1/virtual-patches"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Create a virtual patch";
+      description: "Create a temporary ingress WAF rule for the CVE of a scan finding on one route hostname. Requires the admin role and network-policy:write. Not implemented yet.";
+      tags: "Virtual Patches";
+    };
+  }
+
+  // ListVirtualPatches returns patches, newest first.
+  rpc ListVirtualPatches(ListVirtualPatchesRequest) returns (ListVirtualPatchesResponse) {
+    option (google.api.http) = {get: "/v1/virtual-patches"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List virtual patches";
+      description: "List virtual patches. Requires the admin role and network-policy:read. Not implemented yet.";
+      tags: "Virtual Patches";
+    };
+  }
+
+  // GetVirtualPatch returns one patch.
+  rpc GetVirtualPatch(GetVirtualPatchRequest) returns (GetVirtualPatchResponse) {
+    option (google.api.http) = {get: "/v1/virtual-patches/{id}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a virtual patch";
+      description: "Return one virtual patch. Requires the admin role and network-policy:read. Not implemented yet.";
+      tags: "Virtual Patches";
+    };
+  }
+
+  // DeleteVirtualPatch stops enforcing a patch. The record is kept in state
+  // REMOVED.
+  rpc DeleteVirtualPatch(DeleteVirtualPatchRequest) returns (DeleteVirtualPatchResponse) {
+    option (google.api.http) = {delete: "/v1/virtual-patches/{id}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Remove a virtual patch";
+      description: "Stop enforcing a virtual patch. Requires the admin role and network-policy:write. Not implemented yet.";
+      tags: "Virtual Patches";
+    };
+  }
+}
+
+// VirtualPatchState is where a patch is in its life, and whether it blocks.
+enum VirtualPatchState {
+  VIRTUAL_PATCH_STATE_UNSPECIFIED = 0;
+  // Enforced: matching requests are refused.
+  VIRTUAL_PATCH_STATE_BLOCKING = 1;
+  // Applied, but the host's enforce switch is off: matches are only recorded.
+  VIRTUAL_PATCH_STATE_DETECTING = 2;
+  // Not in effect; state_reason says why.
+  VIRTUAL_PATCH_STATE_NOT_APPLIED = 3;
+  VIRTUAL_PATCH_STATE_EXPIRED = 4;
+  // Removed early because package scans confirmed the fix.
+  VIRTUAL_PATCH_STATE_RELEASED = 5;
+  // Removed by an admin, or replaced by a newer patch.
+  VIRTUAL_PATCH_STATE_REMOVED = 6;
+  VIRTUAL_PATCH_STATE_ROUTE_REMOVED = 7;
+}
+
+// VirtualPatch is one temporary rule. It covers HTTP requests arriving through
+// the ingress proxy for host, and nothing else.
+message VirtualPatch {
+  string id = 1;
+  string tenant = 2;
+  string host = 3;
+  string cve_id = 4;
+  // The pentest finding it was created from.
+  int64 finding_id = 5;
+  string container_name = 6;
+  VirtualPatchState state = 7;
+  string state_reason = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp expires_at = 10;
+  string created_by = 11;
+  // Whether confirmed-fixed scans may end the patch before expires_at.
+  bool release_on_fix = 12;
+}
+
+message CreateVirtualPatchRequest {
+  int64 finding_id = 1;
+  string host = 2;
+  // Lifetime. Unset means 14 days; at most 90.
+  google.protobuf.Duration ttl = 3;
+  // Do not release the patch early when scans confirm the fix.
+  bool keep_until_expiry = 4;
+}
+
+message CreateVirtualPatchResponse {
+  VirtualPatch patch = 1;
+}
+
+message ListVirtualPatchesRequest {
+  // Empty means every tenant.
+  string tenant = 1;
+  // Also return expired, released and removed patches.
+  bool include_inactive = 2;
+}
+
+message ListVirtualPatchesResponse {
+  repeated VirtualPatch patches = 1;
+}
+
+message GetVirtualPatchRequest {
+  string id = 1;
+}
+
+message GetVirtualPatchResponse {
+  VirtualPatch patch = 1;
+}
+
+message DeleteVirtualPatchRequest {
+  string id = 1;
+}
+
+message DeleteVirtualPatchResponse {
+  VirtualPatch patch = 1;
+}

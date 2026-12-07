@@ -653,6 +653,9 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 	wafServer.setIngressReporter(&wafIngressReporter{})
 	pb.RegisterWafServiceServer(grpcServer, wafServer)
 
+	// VirtualPatchService (#4105): admin-only; a stub until #4112.
+	pb.RegisterVirtualPatchServiceServer(grpcServer, NewVirtualPatchServer())
+
 	// CodingToolEgressPolicyService (#2378): the coding tool's egress
 	// allowlist. In-memory until the Postgres pool exists; store only, no
 	// enforcement yet.
