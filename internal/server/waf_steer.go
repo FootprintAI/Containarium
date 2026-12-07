@@ -11,8 +11,9 @@ package server
 //   - the kernel maps netpolicy_ingress steers by.
 //
 // A destination is unflagged before it leaves the steer set, and flagged only
-// once the process has had time to read it. Without the plumbing no veth is
-// given to the program, so the tenant's failure mode decides.
+// once the process has had time to read it. A box is in the set before its veth
+// is steered. Without the plumbing no veth is given to the program, so the
+// tenant's failure mode decides.
 
 import (
 	"context"
@@ -80,6 +81,8 @@ type wafSteerer struct {
 	installed map[netbpf.WAFSteerKey]netbpf.WAFSteerEntry
 	listed    map[netbpf.WAFSteerKey]time.Time // since when the steer set has had it
 	senders   map[int]netbpf.WAFSender
+	boxes     []wafBox           // of the last pass
+	lastAddr  map[string][4]byte // running box -> the last address the host knew
 	written   *pb.WafSteerSet
 	writtenAt time.Time // first write of this run
 	// active: this process installed steering, so connections may be on it.
@@ -113,6 +116,7 @@ func newWafSteerer(cfg wafSteererConfig) *wafSteerer {
 		installed: map[netbpf.WAFSteerKey]netbpf.WAFSteerEntry{},
 		listed:    map[netbpf.WAFSteerKey]time.Time{},
 		senders:   map[int]netbpf.WAFSender{},
+		lastAddr:  map[string][4]byte{},
 		audited:   map[string]string{},
 	}
 }
@@ -206,6 +210,52 @@ func (s *wafSteerer) logOnce(msg string) {
 
 // Reconcile converges the host with the stored policies and the tenant boxes.
 func (s *wafSteerer) Reconcile(ctx context.Context, boxes []wafBox) {
+	s.boxes = boxes
+	s.converge(ctx, boxes, "")
+}
+
+// Withdraw is for a pass that could not list the boxes: an installed address
+// may be another tenant's box by now. It converges as if the host knew no
+// address: nothing is left for the process to dial and no veth is steered, so
+// new connections go direct, except to a closed tenant's last known
+// destinations, which stay flagged and are refused.
+func (s *wafSteerer) Withdraw(ctx context.Context, cause error) {
+	if !s.active {
+		return
+	}
+	blind := slices.Clone(s.boxes)
+	for i := range blind {
+		blind[i].Addr, blind[i].HasAddr = [4]byte{}, false
+	}
+	s.converge(ctx, blind, "steering withdrawn, the enforcer cannot list the boxes: "+cause.Error())
+}
+
+// lostDestinations remembers each box's address and returns the running boxes
+// the host has stopped knowing one for, under the last it knew, unless another
+// box has that address now.
+func (s *wafSteerer) lostDestinations(boxes []wafBox) []wafBox {
+	held := map[[4]byte]bool{}
+	running := map[string]bool{}
+	for _, b := range boxes {
+		if b.HasAddr {
+			held[b.Addr] = true
+			s.lastAddr[b.Name] = b.Addr
+		}
+		running[b.Name] = b.Running
+	}
+	maps.DeleteFunc(s.lastAddr, func(name string, _ [4]byte) bool { return !running[name] })
+	var lost []wafBox
+	for _, b := range boxes {
+		if a, ok := s.lastAddr[b.Name]; ok && !b.HasAddr && !held[a] {
+			b.Addr, b.HasAddr = a, true
+			lost = append(lost, b)
+		}
+	}
+	return lost
+}
+
+// converge is one pass; withdrawn says why the boxes' addresses were dropped.
+func (s *wafSteerer) converge(ctx context.Context, boxes []wafBox, withdrawn string) {
 	k := s.loadedKernel()
 	if k == nil {
 		return
@@ -217,6 +267,7 @@ func (s *wafSteerer) Reconcile(ctx context.Context, boxes []wafBox) {
 		return
 	}
 	want := s.wafInHostTenants()
+	lost := s.lostDestinations(boxes)
 	if !k.SupportsWAFSteering() {
 		if len(want) > 0 {
 			s.logOnce("the loaded BPF object cannot steer to the WAF (rebuild netpolicy.bpf.o); no box-to-box traffic is inspected, including for tenants failing closed")
@@ -230,8 +281,20 @@ func (s *wafSteerer) Reconcile(ctx context.Context, boxes []wafBox) {
 	}
 
 	desired, owner := wafSteerEntries(want, boxes, s.cfg.HostArmed)
+	// A closed tenant goes on refusing what it can no longer have inspected.
+	// The address is not given to the process, and without its ip_tenant tag
+	// the program drops rather than steers.
+	lostEntries, lostOwner := wafSteerEntries(want, lost, s.cfg.HostArmed)
+	for key, e := range lostEntries {
+		if e.FailClosed {
+			desired[key], owner[key] = e, lostOwner[key]
+		}
+	}
 	problems := map[string]string{}
 	var general []string
+	if withdrawn != "" {
+		general = append(general, withdrawn)
+	}
 
 	// Unflag first: removing a policy removes steering even if the rest fails.
 	for key := range s.installed {
@@ -255,12 +318,12 @@ func (s *wafSteerer) Reconcile(ctx context.Context, boxes []wafBox) {
 	if plumbingErr != nil {
 		general = append(general, "host plumbing: "+plumbingErr.Error())
 	}
-	s.convergeSenders(ctx, k, want, boxes, plumbingErr == nil, problems)
-
+	// The set first: the process has to know a box before its veth is steered.
 	fileErr := s.writeSteerSet(wafSteerSetMessage(want, boxes, s.cfg.HostArmed))
 	if fileErr != nil {
 		general = append(general, "steer set: "+fileErr.Error())
 	}
+	s.convergeSenders(ctx, k, want, boxes, plumbingErr == nil, problems)
 
 	now := s.cfg.Now()
 	pending := map[string]bool{}

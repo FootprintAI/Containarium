@@ -303,3 +303,66 @@ func TestReconcile_ExecWatcherRunsDuringPolicyStoreOutage(t *testing.T) {
 		t.Fatalf("watched_cgroups = %v during a policy-store outage, want box-a's id %d", ids, ino["lxc.payload.box-a"])
 	}
 }
+
+// recordingWafSteering records which of the two ways a pass reached the WAF
+// steering.
+type recordingWafSteering struct {
+	reconciled [][]wafBox
+	withdrawn  []error
+}
+
+func (*recordingWafSteering) attach(wafSteerKernel) {}
+func (r *recordingWafSteering) Reconcile(_ context.Context, boxes []wafBox) {
+	r.reconciled = append(r.reconciled, boxes)
+}
+func (r *recordingWafSteering) Withdraw(_ context.Context, why error) {
+	r.withdrawn = append(r.withdrawn, why)
+}
+func (*recordingWafSteering) detach()               {}
+func (*recordingWafSteering) close(context.Context) {}
+
+type listFailingInspector struct{ *fakeInspector }
+
+func (listFailingInspector) ListContainers() ([]incus.ContainerInfo, error) {
+	return nil, errors.New("incus is down")
+}
+
+// A pass that fails before the steerer runs must not leave stale steering
+// behind (#4093): with no box list it withdraws, and with one it still lets the
+// steerer drop what is no longer true.
+func TestReconcile_FailedPassStillReachesTheWAFSteering(t *testing.T) {
+	newEnforcer := func(store NetworkPolicyStore, insp containerInspector) (*NetworkPolicyEnforcer, *recordingWafSteering) {
+		e := NewNetworkPolicyEnforcer("", store, NewMemTenantRegistry(), insp, nil, nil, false)
+		e.ctx = context.Background()
+		e.loader = &netbpf.Loader{} // gets reconcile past its "not started" guard
+		rec := &recordingWafSteering{}
+		e.SetWAFSteerer(rec)
+		return e, rec
+	}
+	inventory := &fakeInspector{
+		containers: []incus.ContainerInfo{{Name: "box-a", Tenant: "alice", State: "Stopped"}},
+		rawCalls:   map[string]int{},
+	}
+
+	t.Run("no box list", func(t *testing.T) {
+		e, rec := newEnforcer(NewMemNetworkPolicyStore(), listFailingInspector{inventory})
+		if err := e.reconcile(context.Background()); err == nil {
+			t.Fatal("reconcile succeeded with Incus down")
+		}
+		if len(rec.withdrawn) != 1 || len(rec.reconciled) != 0 {
+			t.Fatalf("withdrawn %v, reconciled %v; want one withdrawal", rec.withdrawn, rec.reconciled)
+		}
+	})
+	t.Run("no policies", func(t *testing.T) {
+		e, rec := newEnforcer(&listFailingStore{NetworkPolicyStore: NewMemNetworkPolicyStore(), fail: true}, inventory)
+		if err := e.reconcile(context.Background()); err == nil {
+			t.Fatal("reconcile succeeded with the policy store down")
+		}
+		if len(rec.reconciled) != 1 || len(rec.withdrawn) != 0 {
+			t.Fatalf("reconciled %v, withdrawn %v; want one reconcile", rec.reconciled, rec.withdrawn)
+		}
+		if boxes := rec.reconciled[0]; len(boxes) != 1 || boxes[0].Name != "box-a" {
+			t.Errorf("boxes = %+v, want this pass's list", boxes)
+		}
+	})
+}

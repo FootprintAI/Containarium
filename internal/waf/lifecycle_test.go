@@ -3,12 +3,16 @@ package waf
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 type fakeBeat struct {
@@ -145,4 +149,40 @@ func TestWatchSteerFileKeepsTheLastGoodSet(t *testing.T) {
 	}
 	write(`{}`)
 	eventually(t, "empty set loaded", func() bool { return p.steer.Load() != good })
+}
+
+// The daemon writes the steer set before it starts steering a new box, so a
+// connection the set in memory does not know is worth one reread of the file
+// rather than a refusal until the next tick (#4093).
+func TestANewBoxIsNotRefusedBetweenTwoReadsOfTheFile(t *testing.T) {
+	rec := &recorder{}
+	dst := serveHTTP(t, &http.Server{Handler: rec, ReadHeaderTimeout: time.Second})
+	h := startProxy(t, dst, func(s *pb.WafSteerSet) { s.Tenants[0].Addresses = []string{"192.0.2.1"} })
+
+	path := filepath.Join(t.TempDir(), "steer-set.json")
+	write := func(address string) {
+		t.Helper()
+		data := fmt.Sprintf(`{"hostArmed":true,"tenants":[{"policy":{"tenant":"tenant-a","mode":"WAF_MODE_BLOCK","intraTenantPorts":[%d]},"addresses":[%q]}]}`, dst.Port(), address)
+		if err := os.WriteFile(path+".tmp", []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("192.0.2.1")
+	before := h.proxy.steer.Load()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.proxy.WatchSteerFile(ctx, path, time.Hour)
+	}()
+	defer func() { cancel(); <-done }()
+	eventually(t, "first read", func() bool { return h.proxy.steer.Load() != before })
+
+	write(dst.Addr().String()) // the next tick is an hour away
+	if got, _ := h.dial().do("GET", "/", "", ""); got != 200 {
+		t.Fatalf("status %d, want 200", got)
+	}
 }

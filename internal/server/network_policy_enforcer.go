@@ -1038,6 +1038,10 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 	}
 	views, idName, err := e.gather(ctx)
 	if err != nil {
+		// Installed steering cannot be checked against the boxes (#4093).
+		if e.wafSteer != nil {
+			e.wafSteer.Withdraw(ctx, err)
+		}
 		return err
 	}
 	// Exec telemetry (#2637): converge watched_cgroups with the same container
@@ -1047,6 +1051,11 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 	e.reconcileExec()
 	policies, err := e.planPolicies(ctx, views)
 	if err != nil {
+		// The WAF steering needs no network policy: let it drop what this
+		// pass's box list no longer bears out (#4093).
+		if e.wafSteer != nil {
+			e.wafSteer.Reconcile(ctx, e.wafBoxes(views))
+		}
 		return err
 	}
 	plan := planReconcile(views, policies, e.enforceEnabled)
