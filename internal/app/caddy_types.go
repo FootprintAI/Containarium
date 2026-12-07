@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/footprintai/containarium/internal/waf/crs"
 )
 
 // Caddy API Types
@@ -147,32 +149,12 @@ func (h CaddyWAFHandler) fingerprint() string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// crsAllowedMethods is the CRS allowed-methods value the ingress WAF sets
-// (crs-setup.conf rule 900200). The CRS default rejects PUT, PATCH and DELETE,
-// which would break ordinary REST apps as soon as blocking is on. No rule is
-// removed, and rule 911100 still rejects any other method. Request content types
-// stay at the CRS default: gRPC routes get no handler, and an HTTP route cannot
-// carry native gRPC, so listing gRPC types would only admit bodies the rules
-// cannot read.
-const crsAllowedMethods = "GET HEAD POST OPTIONS PUT PATCH DELETE"
-
-// DefaultWAFDirectives returns the SecLang the WAF handler loads: the
-// recommended Coraza baseline, the CRS setup, and the full OWASP CRS, all from
-// the rule files coraza-caddy embeds (the @-prefixed paths). The allowed methods
-// are set before the rules are included, because the CRS applies its own default
-// only to what is still unset. enforce selects
-// SecRuleEngine On (block) vs DetectionOnly (observe + log only) — mirroring the
-// rest of the stack's observe-then-arm gating.
+// DefaultWAFDirectives returns the SecLang the WAF handler loads: the shared CRS
+// configuration (internal/waf/crs, which the in-host proxy loads too). enforce
+// selects SecRuleEngine On (block) vs DetectionOnly (observe + log only) —
+// mirroring the rest of the stack's observe-then-arm gating.
 func DefaultWAFDirectives(enforce bool) string {
-	engine := "DetectionOnly"
-	if enforce {
-		engine = "On"
-	}
-	return "Include @coraza.conf-recommended\n" +
-		"Include @crs-setup.conf.example\n" +
-		"SecAction \"id:900200,phase:1,pass,t:none,nolog,setvar:'tx.allowed_methods=" + crsAllowedMethods + "'\"\n" +
-		"Include @owasp_crs/*.conf\n" +
-		"SecRuleEngine " + engine
+	return crs.Directives(crs.Options{Enforce: enforce})
 }
 
 // PrependWAF returns handlers with a CaddyWAFHandler inserted at the front (so it

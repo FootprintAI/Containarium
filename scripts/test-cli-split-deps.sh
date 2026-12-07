@@ -21,6 +21,9 @@ FORBIDDEN=(
   "github.com/footprintai/containarium/internal/hosting"
   "github.com/footprintai/containarium/internal/hypervisor"
   "github.com/jackc/pgx"
+  # The WAF rule engine and rule set belong to `waf serve`, a host process
+  # (#4067); internal/waf/crs, the text-only config, imports neither.
+  "github.com/corazawaf/coraza"
 )
 
 deps="$(go list -deps -tags containarium_client ./cmd/containarium)"
