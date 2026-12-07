@@ -161,6 +161,44 @@ for prog in "$open_prog" "$exec_prog"; do
 done
 pass "bpf_stats: the $hook open program ran for every open of the listed file"
 
+# ---- exec allow list: a copy of a listed program is refused (#4009) --------
+# The daemon pins the named programs plus their loader and libraries from the
+# running box, so the box keeps working with only these admitted.
+in_box bob-container cp /usr/bin/true /root/true.copy >/dev/null
+in_box bob-container /root/true.copy >/dev/null || fail "the copy does not run before the list is set"
+"${CLI[@]}" security file-policy set --mode enforce --container bob-container \
+  --exec-allow /usr/bin/sh --exec-allow /usr/bin/true >/tmp/exec-allow.txt || fail "setting the allow list: $(cat /tmp/exec-allow.txt)"
+cat /tmp/exec-allow.txt
+grep -q 'libc.so' /tmp/exec-allow.txt || fail "the C library was not derived and pinned"
+copy_refused() {
+  local out
+  out=$(in_box bob-container sh -c '/root/true.copy') && return 1
+  echo "$out" | grep -qiE 'operation not permitted|permission denied'
+}
+eventually 120 "the copied program to be refused" copy_refused
+pass "allow list: a copy of a listed program is refused"
+
+out=$(in_box bob-container sh -c '/usr/bin/true') || fail "a listed program was refused: $out"
+pass "allow list: a listed program still runs"
+
+# shellcheck disable=SC2016 # the loop must expand inside the box, not here
+out=$(in_box bob-container sh -c 'for l in /lib64/ld-linux*.so.* /lib/ld-linux*.so.*; do [ -x "$l" ] && exec "$l" /root/true.copy; done; echo no-loader') \
+  && fail "the loader ran the copy: $out"
+case "$out" in *no-loader*) fail "no loader found in the box" ;; esac
+pass "allow list: the loader cannot run the copy either"
+
+in_box bob-container sh -c 'echo x >> /usr/bin/true' >/dev/null && fail "a listed program could be written"
+pass "allow list: a listed program cannot be written"
+
+unlisted_event() { "${CLI[@]}" security file-policy events --since 10m --container bob-container | grep -q 'DENIED exec (unlisted file, inode'; }
+eventually 60 "the refused copy on the event stream" unlisted_event
+pass "allow list: the refusal is reported with the file's inode"
+
+"${CLI[@]}" security file-policy clear bob-container >/dev/null
+copy_runs() { in_box bob-container sh -c '/root/true.copy' >/dev/null; }
+eventually 120 "the copy to run after the list is cleared" copy_runs
+pass "allow list: clearing it restores the box"
+
 # ---- the kernel decides, not the daemon: kill it and the hooks go ----------
 daemon_kill
 out=$(in_box alice-container cat /root/secret) || fail "still refused after the daemon was killed: $out"

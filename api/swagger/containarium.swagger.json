@@ -16294,6 +16294,17 @@
             "type": "object",
             "$ref": "#/definitions/FilePolicyEntry"
           }
+        },
+        "execMode": {
+          "$ref": "#/definitions/FilePolicyExecMode"
+        },
+        "execAllow": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/FilePolicyExecAdmit"
+          },
+          "description": "The admitted files when exec_mode is ALLOW_LIST. On a write the daemon\nadds each listed program's ELF loader and shared libraries, pinned too.\nLibraries a program loads at run time (dlopen) must be listed."
         }
       },
       "description": "FilePolicy is a box's file policy (#4002). Stored per backend (the\ndefault) and optionally per container (an override written by\nSetFilePolicy with `container` set), like ProcessPolicy: effective policy\nis override -\u003e backend default -\u003e built-in {LOG_ONLY, no entries}."
@@ -16391,9 +16402,37 @@
         "comm": {
           "type": "string",
           "description": "Task comm of the caller (16 bytes max). Informational only."
+        },
+        "inode": {
+          "type": "string",
+          "format": "uint64",
+          "description": "Inode of the file when policy_path is empty: an allow-list refusal of a\nfile the policy does not name."
         }
       },
       "description": "FilePolicyEvent is one matched operation. The kernel emits at most one\nper (cgroup, inode, hook) per 100 ms; the verdict itself is never rate\nlimited."
+    },
+    "FilePolicyExecAdmit": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute path as seen inside the box."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Hex SHA-256 of the file's content. The file is admitted only while it has\nthis digest. Empty on a write means \"pin what is there now\"; a stored\npolicy always has it."
+        }
+      },
+      "description": "FilePolicyExecAdmit is one admitted file, pinned by content."
+    },
+    "FilePolicyExecMode": {
+      "type": "string",
+      "enum": [
+        "FILE_POLICY_EXEC_MODE_UNSPECIFIED",
+        "FILE_POLICY_EXEC_MODE_ALLOW_LIST"
+      ],
+      "default": "FILE_POLICY_EXEC_MODE_UNSPECIFIED",
+      "description": "FilePolicyExecMode says which files a box may execute (#4009).\n\n - FILE_POLICY_EXEC_MODE_UNSPECIFIED: No allow list: only the entries restrict anything.\n - FILE_POLICY_EXEC_MODE_ALLOW_LIST: The box may execute, or map executable, only the files in exec_allow, and\nmay not open any of them for writing. Per container only."
     },
     "FilePolicyHookPath": {
       "type": "string",
@@ -16444,10 +16483,12 @@
       "enum": [
         "FILE_POLICY_OP_UNSPECIFIED",
         "FILE_POLICY_OP_OPEN",
-        "FILE_POLICY_OP_EXEC"
+        "FILE_POLICY_OP_EXEC",
+        "FILE_POLICY_OP_WRITE",
+        "FILE_POLICY_OP_MMAP"
       ],
       "default": "FILE_POLICY_OP_UNSPECIFIED",
-      "description": "FilePolicyOp is the operation a policy entry governs.\n\n - FILE_POLICY_OP_OPEN: Opening the file (security_file_open).\n - FILE_POLICY_OP_EXEC: Executing the file (security_bprm_check)."
+      "description": "FilePolicyOp is the operation a policy entry governs.\n\n - FILE_POLICY_OP_OPEN: Opening the file (security_file_open).\n - FILE_POLICY_OP_EXEC: Executing the file (security_bprm_check).\n - FILE_POLICY_OP_WRITE: Events only, in an exec allow-list box: an admitted file was opened for\nwriting. Not a value a policy entry may carry.\n - FILE_POLICY_OP_MMAP: Events only, in an exec allow-list box: a file that is not admitted was\nmapped executable (for example through the dynamic loader)."
     },
     "Finding": {
       "type": "object",

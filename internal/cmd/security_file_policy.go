@@ -96,7 +96,18 @@ An entry is OP:PATH or OP:PATH=EXE[,EXE...]. OP is open or exec; the programs
 after = may touch the path despite the listing, matched by the program's own
 inode, never by name. A file listed for exec only stays readable. Paths are
 absolute and clean. Omitting --mode inherits the backend default's mode (an
-unset mode never enforces).`,
+unset mode never enforces).
+
+--exec-allow turns the box into an allow-list box: it can execute, or load as
+code, only the named files, their ELF loader and shared libraries, and cannot
+write to any of them. A copy of a listed program is refused. Each file is pinned
+by the SHA-256 it has in the running box now, unless you give one; after a
+package upgrade, set the policy again. Libraries a program loads at run time
+(dlopen) must be named. Try --mode log-only first and watch "events". It does
+not stop an allowed interpreter or shell from running a script.
+
+  containarium security file-policy set --mode log-only --container box-1 \
+      --exec-allow /usr/bin/python3 --exec-allow /usr/bin/dash`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if serverAddr == "" {
@@ -118,6 +129,7 @@ unset mode never enforces).`,
 	f.StringVar(&in.Mode, "mode", "", "log-only (record matches) or enforce (refuse them; also needs the daemon switch)")
 	f.StringArrayVar(&in.Entries, "entry", nil, "OP:PATH[=EXE,EXE] (repeatable): open or exec a path, with programs allowed to touch it")
 	f.StringVar(&in.Container, "container", "", "Write this container's override instead of the backend default")
+	f.StringArrayVar(&in.ExecAllow, "exec-allow", nil, "PATH[=SHA256] (repeatable, needs --container): the box may run only these programs and their libraries")
 	return c
 }
 
