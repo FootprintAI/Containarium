@@ -7,6 +7,191 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.148.0] - 2026-12-07
+
+
+### Added
+
+- Exec allow list for a box: `containarium security file-policy set --container
+  <box> --exec-allow PATH` lets it run only the named programs and their loader
+  and libraries, each pinned by SHA-256. A copy of a listed program is refused,
+  including through the dynamic loader, and listed files cannot be written. It
+  needs the same two opt-ins as the deny list to refuse anything, and does not
+  stop an allowed shell or interpreter running a script (#4009).
+- **Per-tenant WAF policy: API, CLI and MCP tools, not yet applied to any
+  traffic** (#4061, part of #662). `containarium waf set|get|list|status|delete`
+  (REST under `/v1/waf-policies`) stores a tenant's WAF opt-in: mode (off,
+  detect, block), failure mode, ingress and intra-tenant port selection,
+  paranoia level and excluded rule ids. All operations are admin-only and use
+  the `network-policy:read` and `network-policy:write` scopes. Nothing reads the
+  stored policy yet: no request is inspected or blocked, and `waf status`
+  reports a requested plane as not applied. The MCP server gains
+  `set_waf_policy`, `get_waf_policy`, `list_waf_policies`, `get_waf_status` and
+  `delete_waf_policy`.
+- **One guardrail engine per tenant per host** (#4065). `--guardrail-hook-engine-host-socket '/run/containarium-engines/{tenant}.sock'` lets the daemon attach an Incus proxy socket from each hook-on box to its own tenant's engine on the host, instead of one engine process inside every box. The box reaches only its own tenant's engine, a box with no usable tenant or whose tenant's engine is not on the host is reported not covered with the reason, and switching the hook off removes the device and the socket file. The hook is installed even while the engine is absent (it then denies every call); the engine's socket path must be root-owned, not writable by others, and accepting connections, or the box is reported not covered. A conflicting flag makes the daemon refuse to start. Off by default. New client methods `EnsureProxyDevice` and `RemoveDevice`.
+- **`containarium waf serve`, the in-host WAF process** (#4067). A separate
+  process with Coraza and the OWASP CRS that inspects every HTTP/1.x request on a
+  steered connection, request bodies up to 128 KiB. HTTP/2 (including cleartext
+  gRPC) passes through uninspected, and gRPC-Web bodies are not inspected.
+  Nothing steers traffic to it yet, so it protects nothing on its own. The server
+  binary now links the rule engine and rules and is larger.
+- **Ingress WAF matches are in the audit log** (#4082, part of #662). A request
+  the ingress WAF blocked is recorded as `network_policy.waf_block`, one it only
+  detected as `network_policy.waf_detect`, with the tenant, hostname, rule ids
+  and a request count. No URI, header or body is stored. The daemon reads them
+  from the managed ingress Caddy's journal every 15 seconds.
+- **The WAF now inspects box-to-box traffic within a tenant** (#4084, #662).
+  With the network-policy enforcer running, `containarium-waf.service` started
+  and a tenant policy listing `--intra-port` ports, new connections between that
+  tenant's boxes to those ports go through the in-host WAF. `--failure-mode`
+  says what happens when it cannot inspect. Other ports, other tenants and
+  cross-tenant traffic are untouched. See
+  `docs/security/VIRTUAL-PATCHING-TIER3.md` for what is not covered.
+
+### Changed
+
+- **Breaking: the guardrail hook stops the turn for a tool result the
+  engine could not scan** (#3993). `PostToolBatch` is the last hook before
+  tool results are sent and the only one that can stop them, so it now
+  decides, where it used to only record. A result the engine could not scan
+  goes out only as the hook's own replacement (the notice
+  `[guardrail: this text was not scanned, so it was withheld; ref ...]`,
+  alone or with text the engine scans clean at `PostToolBatch`); anything
+  else stops the turn. This includes the case with no engine configured,
+  where `guardrail hook` now stops the turn for a tool result that reaches
+  it. Content the scanner does not scan (see *What the hooks do not cover*
+  in `docs/architecture/guardrail.md`) is outside this guarantee.
+  `PostToolUse` requests the replacement, and only for tools whose result
+  shape the hook knows; `PostToolBatch` confirms it, and if confirmation is
+  not possible the turn is stopped. **An engine that fails or times out
+  while a tool runs can therefore stop the turn**, and an engine failure at
+  `PostToolBatch` alone can too. With the engine down at both hooks,
+  results the hook cannot confirm, including those of the tools a
+  replacement is requested for, stop the turn and hold the session; the
+  table under *When the engine cannot scan a tool result* in
+  `docs/architecture/guardrail.md` is the full list.
+- **Breaking, with a healthy engine too: a value the engine finds at
+  `PostToolBatch` in a result `PostToolUse` did not scan stops the turn
+  and holds the session**, without `--block-on-batch-finding` (#3993).
+  `PostToolUse` did not scan it when it could not, did not run, or left no
+  readable note for the call. A failed command's output can be such a
+  result: what a failed command produces depends on the agent and its
+  settings. Such a result is sent only if the engine finds nothing in it;
+  otherwise the user has to run `/clear` or start a new session to go on.
+  `--wrap-failed-commands`, where the wrapper is applied, has the output
+  redacted at `PostToolUse` instead, so the turn goes on.
+- **Breaking: a session whose turn the hook stopped is held without
+  `--block-on-batch-finding`** (#3993). It refuses every later prompt and,
+  new, every later tool call, until `/clear` or a new session. The flag now
+  only widens what stops a turn, to any value found at `PostToolBatch`. The
+  hold is per session id and is removed after 30 days unused; `/clear`
+  starts a new one.
+- `PostToolBatch` sends a tool result to the engine whatever its size;
+  `--full-scan-max-bytes` now limits `InstructionsLoaded` only. A batch the
+  engine cannot finish within `--batch-budget` stops the turn (#3993).
+- Hook records for a tool result the engine could not scan are written at
+  `PostToolBatch`, where the outcome is known (#3993). `PostToolUse` no
+  longer writes `NOT_SCANNED_WITHHELD`, `NOT_SCANNED_PARTLY_WITHHELD` or
+  `NOT_SCANNED_DELIVERED`; it writes the new `NOT_SCANNED_PENDING`, which
+  says what was asked for. `PostToolBatch` then writes
+  `NOT_SCANNED_WITHHELD` (the replacement was sent in the result's place),
+  `NOT_SCANNED_PARTLY_WITHHELD` (it was, with numbers, type tokens or the
+  agent's own framing around it, which the engine scanned on their own at
+  `PostToolBatch` before they were sent) or the new
+  `NOT_SCANNED_TURN_STOPPED` (the turn was stopped before the result was
+  sent). When a batch stops the turn, no call of it is recorded as
+  withheld. `NOT_SCANNED_DELIVERED` is now written only for an instruction
+  file, which cannot be stopped. `GuardrailHookRecord` has a new
+  `tool_use_id` field that ties the rows of one tool call together. The
+  state directory has a new `calls/` directory of per-call notes, which
+  hold no text.
+- **The ingress WAF is now applied per tenant** (#4069, part of #662). A tenant
+  whose WAF policy selects ingress gets the OWASP CRS on its HTTP routes, in
+  detect or block mode; other tenants' routes are unchanged. A blocking
+  tenant's gRPC route, which cannot be inspected, answers 503 until an admin
+  exempts it. Where a route cannot be inspected for another reason (no WAF
+  module, a rejected config) the
+  policy's failure mode applies: `open` serves it uninspected, `closed` with
+  `block` answers 503. Only an admin can take a route out of inspection, with the
+  new `ingress_exempt_hosts` policy field (`waf set --exempt-host`). The first
+  128 KiB of a request body are inspected; past that `closed` rejects with 413,
+  and `open` passes the rest, without inspecting large JSON or XML bodies at all.
+  `waf status` lists each route's state and the uncovered paths, `ingress_waf`
+  gains `UNPROTECTED_EXEMPT` and `REFUSED`, and a route that stops being
+  inspected is logged and audited as `network_policy.waf_degraded`.
+
+### Removed
+
+- **The daemon's built-in steering proxy is gone** (#4067), with
+  `CONTAINARIUM_WAF_TPROXY_ADDR` and `CONTAINARIUM_WAF_INSPECT`, which are now
+  ignored. It inspected only the first request head of a connection. A host where
+  you added your own TPROXY rule pointing at that port needs the rule removed
+  before upgrading, or the steered connections will fail.
+
+### Fixed
+
+- **Route updates replace the Caddy route in place** (#4052). An update no
+  longer removes the route before adding it again, so a change Caddy rejects
+  leaves the old route serving. Routes with the ingress WAF handler are now
+  read back correctly (no rewrite on every sync, gRPC still recognised), and
+  turning the ingress WAF on or off now reaches routes that already exist.
+- **The ingress WAF can now actually be switched on** (#4053). The Caddy
+  release asset and the source-build fallback include `coraza-caddy` (with the
+  OWASP CRS), and the WAF handler loads its embedded rules. On a Caddy without
+  the module, routes are served without the WAF and the daemon logs a warning
+  instead of failing to program them. An already-installed Caddy is not
+  replaced automatically. **Routes declared gRPC get no WAF handler and are not
+  protected**, including other HTTP requests sent to the same hostname; the
+  daemon logs it, and `containarium route list`, the route API and the
+  `list_routes` MCP tool report each route's `ingress_waf` status. On HTTP
+  routes the WAF allows `PUT`, `PATCH` and `DELETE` on top of the OWASP CRS
+  defaults. Request content types outside the CRS defaults (for example
+  `text/plain`, `application/octet-stream` or gRPC-Web) are rejected when
+  blocking.
+- A tenant's guardrail engine that is merely down (a restart, a crash) no longer detaches its boxes from it (#4066 follow-up): the box keeps its device and is served as soon as the engine is back; only a label change or a socket path that cannot be trusted detaches. Switching the hook off for a box whose hook is already off removes a leftover engine device, and the shared-engine integration test fails instead of skipping.
+
+### Security
+
+- Dataset, tenant and box names in `zfscrypt` errors, and in the key-rotation and
+  encrypted-migration refusals, are now quoted, so a control character in a name
+  cannot forge a log line. The `zfs` command's own error text is still shown as
+  it was (#4044).
+- **Control-plane connections that leave a host are now encrypted by default** (#4051, part of #3340). The sentinel calls backends over TLS verified against the pool's peer CA; a daemon refuses plain http to sentinel-discovered peers (including the peer terminal); the console router refuses to start in plaintext on a non-loopback address; a `--server` or web UI endpoint without a scheme means `https://`; and the cloud actuation client refuses an `http://` control plane. Loopback and tunnel hops are unchanged. Static `--peers` and the daemon's REST listener are not changed.
+  **Upgrade note, before you upgrade:**
+  - Sentinel and backends: set `CONTAINARIUM_CA_KEY_FILE` on the sentinel, and `CONTAINARIUM_SENTINEL_URL`, `CONTAINARIUM_SENTINEL_AUTH_SECRET` and (for `https://`) `CONTAINARIUM_SENTINEL_CA_FILE` on each daemon; upgrade the daemons first, then the sentinel. If the in-fleet daemon's `--backend-id` differs from `--spot-vm`, set `--backend-tls-name`. Without certificates, set `CONTAINARIUM_BACKEND_INSECURE_HTTP=1` on the sentinel, or certificate and SSH key sync stop.
+  - Daemons with sentinel-discovered peers and no peer certificates: set `CONTAINARIUM_INSECURE_PEER_HTTP=1`.
+  - Console router without a certificate: set `--console-router-tls-cert` and `--console-router-tls-key`, or `CONTAINARIUM_CONSOLE_ROUTER_INSECURE_PLAINTEXT=1`; otherwise the sentinel does not start.
+  - CLI, scripts and web UI that name a plaintext server without a scheme: write `http://`, or set `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1` (web UI: `localStorage` key `containarium.allowPlaintextFallback`).
+  - An `http://` cloud control plane off this host: add `insecure: true` to `cloud.yaml`.
+  - Terraform module: the plaintext opt-out is written for you until both `enable_peer_mtls` and `sentinel_ca_cert_pem` are set (override with `sentinel_backend_insecure_http`). A module pinned to an older release than your binary writes no opt-out.
+
+### Upgrading
+
+- **`CONTAINARIUM_WAF_INGRESS=1` no longer protects every route** (#4069). It now
+  only makes the ingress WAF available on the host. A host that relied on it
+  loses WAF inspection on every route at upgrade until each tenant opts in:
+  `containarium waf set <tenant> --mode detect --ingress` (or `--mode block`,
+  which also needs `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1`). WAF policies stored
+  before this release take effect at upgrade; check `containarium waf list`
+  first. On an armed host, a `block` policy now answers 503 on that tenant's
+  gRPC routes until they are exempted (`waf set --exempt-host`), and with failure
+  mode `closed` on any other route that cannot be inspected.
+- **Stored `intra_tenant_ports` take effect on upgrade** (#4084). They were
+  stored and ignored before. Start `containarium-waf.service` first: without it
+  a tenant with `--mode block --failure-mode closed`, on a host with
+  `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1`, has new box-to-box connections to
+  those ports refused. `containarium waf serve` now rejects a
+  `--heartbeat-interval` above 2.5s.
+
+### Documentation
+
+- **Ingress WAF: measured overhead and a runbook** (#4083, part of #662).
+  Routes that did not opt in cost the same as on a stock Caddy while flagged
+  traffic is light, but an inspected request body costs several milliseconds of
+  CPU per KiB, and a few concurrent large uploads to an opted-in tenant slow
+  every route on the same ingress. Read
+  `docs/security/INGRESS-WAF-OVERHEAD.md` before enabling it.
+
 ## [0.147.0] - 2026-12-07
 
 
