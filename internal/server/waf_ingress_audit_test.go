@@ -242,3 +242,42 @@ func TestIngressCaddyExecOnlyForTheManagedContainer(t *testing.T) {
 		t.Error("a Caddy elsewhere: read the core container's journal anyway")
 	}
 }
+
+// A request that never finishes must not hold the stored position back: a
+// restart would record everything since again.
+func TestWafMatchCollectorStoresThePositionWhileRequestsArePending(t *testing.T) {
+	const polls = 20
+	f := &collectorFixture{synced: true, cursors: memCursors{wafLogCursorKey: "c0"}}
+	for i := range polls {
+		msgs := append(blockedLines(fmt.Sprint("ok", i), "a.example.com"), blockedLines(fmt.Sprint("dangling", i), "a.example.com")[0])
+		f.batches = append(f.batches, waflog.Batch{Messages: msgs, Cursor: fmt.Sprint("c", i+1)})
+	}
+	c := f.collector()
+	for range polls {
+		c.poll(context.Background())
+	}
+	// Behind only by what is still waiting: the request from the last read.
+	if got, want := f.cursors[wafLogCursorKey], fmt.Sprint("c", polls-1); got != want {
+		t.Errorf("stored cursor = %q, want %q", got, want)
+	}
+}
+
+// One host's flood must not take the attribution away from another tenant.
+func TestWafMatchCollectorFloodKeepsOtherTenants(t *testing.T) {
+	var lines []string
+	for i := range wafMaxEntriesPerPoll {
+		lines = append(lines, blockedLines(fmt.Sprint("n", i), fmt.Sprintf("noise%d.example.com", i))...)
+	}
+	lines = append(lines, blockedLines("v0", "b.example.com")...)
+	lines = append(lines, blockedLines("v1", "b.example.com")...)
+	f := &collectorFixture{synced: true, cursors: memCursors{}, batches: []waflog.Batch{{Messages: lines, Cursor: "c1"}}}
+	f.collector().poll(context.Background())
+
+	if len(f.audited) != wafMaxEntriesPerPoll+1 {
+		t.Fatalf("entries = %d, want %d plus one for bob", len(f.audited), wafMaxEntriesPerPoll)
+	}
+	last := f.audited[len(f.audited)-1]
+	if got, want := wafDetail(t, last), (wafMatchDetail{Host: "b.example.com", Requests: 2, Overflow: true}); last.ResourceID != "bob" || !reflect.DeepEqual(got, want) {
+		t.Errorf("entry for tenant %q = %+v, want bob with %+v", last.ResourceID, got, want)
+	}
+}
