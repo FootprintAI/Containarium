@@ -7,6 +7,7 @@ import (
 	"github.com/footprintai/containarium/internal/limitio"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -84,6 +85,10 @@ type Route struct {
 	UpstreamIP   string        `json:"upstream_ip"`
 	UpstreamPort int           `json:"upstream_port"`
 	Protocol     RouteProtocol `json:"protocol,omitempty"` // "http" or "grpc", defaults to "http"
+	// WAFFingerprint identifies the WAF handler config in the route's chain;
+	// empty when the route has none. The route sync compares it with the
+	// manager's own (see wafFingerprint).
+	WAFFingerprint string `json:"waf_fingerprint,omitempty"`
 }
 
 // caddyRouteJSON is used for JSON marshaling routes to Caddy API. Handle is the
@@ -155,6 +160,15 @@ func (p *ProxyManager) WithWAF(directives string) *ProxyManager {
 
 // WAFEnabled reports whether ingress WAF inspection is on.
 func (p *ProxyManager) WAFEnabled() bool { return p.wafEnabled }
+
+// wafFingerprint is the fingerprint of the WAF handler this manager puts on the
+// routes it programs; empty when it puts none.
+func (p *ProxyManager) wafFingerprint() string {
+	if p == nil || !p.wafEnabled {
+		return ""
+	}
+	return newCaddyWAFHandler(p.wafDirectives).fingerprint()
+}
 
 // WithBYOCIngress adds a loopback-scoped plaintext ingress listener to the edge
 // server for the sentinel-terminate BYOC public-HTTP-ingress path (#733). addr
@@ -234,8 +248,8 @@ func (p *ProxyManager) AddGRPCRoute(subdomain, containerIP string, port int) err
 	return p.addRouteWithProtocol(subdomain, containerIP, port, RouteProtocolGRPC)
 }
 
-// addRouteWithProtocol adds a route with the specified protocol type
-func (p *ProxyManager) addRouteWithProtocol(subdomain, containerIP string, port int, protocol RouteProtocol) error {
+// buildRoute returns the Caddy route for subdomain and the host it matches.
+func (p *ProxyManager) buildRoute(subdomain, containerIP string, port int, protocol RouteProtocol) (caddyRouteJSON, string) {
 	fullDomain := subdomain
 	routeID := subdomain
 
@@ -270,7 +284,7 @@ func (p *ProxyManager) addRouteWithProtocol(subdomain, containerIP string, port 
 		handler.Transport = NewGRPCTransport()
 	}
 
-	route := caddyRouteJSON{
+	return caddyRouteJSON{
 		ID: routeID, // Use subdomain as route ID for easy removal
 		Match: []CaddyMatchTyped{
 			{Host: []string{fullDomain}},
@@ -278,7 +292,12 @@ func (p *ProxyManager) addRouteWithProtocol(subdomain, containerIP string, port 
 		// Prepend the coraza WAF handler when enabled, so it inspects before
 		// reverse_proxy; a no-op (unchanged chain) when disabled (#662 PR-3).
 		Handle: PrependWAF([]CaddyHandler{handler}, p.wafEnabled, p.wafDirectives),
-	}
+	}, fullDomain
+}
+
+// addRouteWithProtocol adds a route with the specified protocol type
+func (p *ProxyManager) addRouteWithProtocol(subdomain, containerIP string, port int, protocol RouteProtocol) error {
+	route, fullDomain := p.buildRoute(subdomain, containerIP, port, protocol)
 
 	// Serialize route to JSON
 	routeJSON, err := json.Marshal(route)
@@ -305,28 +324,31 @@ func (p *ProxyManager) addRouteWithProtocol(subdomain, containerIP string, port 
 		return fmt.Errorf("caddy returned error (status %d): %s", resp.StatusCode, string(body))
 	}
 
-	// Provision TLS certificate for the domain.
-	//
-	// The route itself is already live at this point, so a TLS failure isn't
-	// returned as an error — doing so would tell the caller the route wasn't
-	// added, which is false, and invite a rollback of a working route.
-	//
-	// But it must not vanish either (#1585). This used to be a bare
-	// fmt.Printf to stdout: no timestamp, no prefix, invisible to the log
-	// scraping every other line in this file supports, and the caller
-	// (expose_port) reported unqualified success while HTTPS for the
-	// hostname was permanently dead.
-	//
-	// Two things make that safe now: this logs like everything else, and
-	// RouteSyncJob re-checks TLS subjects on every tick (#1584), so a failure
-	// here is repaired on the next sync rather than persisting forever.
+	p.provisionRouteTLS(fullDomain)
+	return nil
+}
+
+// provisionRouteTLS provisions the TLS certificate for a route that is already
+// live.
+//
+// A TLS failure isn't returned as an error — doing so would tell the caller the
+// route wasn't programmed, which is false, and invite a rollback of a working
+// route.
+//
+// But it must not vanish either (#1585). This used to be a bare fmt.Printf to
+// stdout: no timestamp, no prefix, invisible to the log scraping every other
+// line in this file supports, and the caller (expose_port) reported unqualified
+// success while HTTPS for the hostname was permanently dead.
+//
+// Two things make that safe now: this logs like everything else, and
+// RouteSyncJob re-checks TLS subjects on every tick (#1584), so a failure here
+// is repaired on the next sync rather than persisting forever.
+func (p *ProxyManager) provisionRouteTLS(fullDomain string) {
 	if err := p.ProvisionTLS(fullDomain); err != nil {
 		log.Printf("[ProxyManager] route for %q is live but TLS provisioning failed: %v — "+
 			"HTTPS will fail for this host until the next route-sync tick reconciles it (#1584/#1585)",
 			fullDomain, err)
 	}
-
-	return nil
 }
 
 // RemoveTLSSubject strips `domain` from every TLS automation policy's
@@ -956,59 +978,65 @@ func (p *ProxyManager) RemoveRoute(domain string) error {
 
 // removeRouteByDomain finds a route by its domain and deletes it by index
 func (p *ProxyManager) removeRouteByDomain(domain string) error {
+	index, err := p.routeIndexByHost(domain)
+	if err != nil {
+		return err
+	}
+	if index < 0 {
+		// Route not found - this is acceptable, might already be deleted
+		return nil
+	}
+
+	deleteURL := fmt.Sprintf("%s/config/apps/http/servers/%s/routes/%d", p.caddyAdminURL, p.serverName, index)
+	delReq, err := http.NewRequest("DELETE", deleteURL, nil)
+	if err != nil {
+		return fmt.Errorf("failed to create delete request: %w", err)
+	}
+
+	delResp, err := p.httpClient.Do(delReq)
+	if err != nil {
+		return fmt.Errorf("failed to delete route: %w", err)
+	}
+	delResp.Body.Close()
+
+	if delResp.StatusCode != http.StatusOK {
+		return fmt.Errorf("failed to delete route (status %d)", delResp.StatusCode)
+	}
+	return nil
+}
+
+// routeIndexByHost returns the position of the first route matching host, or -1.
+func (p *ProxyManager) routeIndexByHost(host string) (int, error) {
 	// Get all routes
 	routesURL := fmt.Sprintf("%s/config/apps/http/servers/%s/routes", p.caddyAdminURL, p.serverName)
 	req, err := http.NewRequest("GET", routesURL, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return -1, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to list routes: %w", err)
+		return -1, fmt.Errorf("failed to list routes: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
-		return fmt.Errorf("failed to list routes (status %d): %s", resp.StatusCode, string(body))
+		return -1, fmt.Errorf("failed to list routes (status %d): %s", resp.StatusCode, string(body))
 	}
 
 	// Parse routes to find the index of the one matching our domain
 	var routes []caddyRouteRaw
 	if err := json.NewDecoder(resp.Body).Decode(&routes); err != nil {
-		return fmt.Errorf("failed to decode routes: %w", err)
+		return -1, fmt.Errorf("failed to decode routes: %w", err)
 	}
 
-	// Find the route with matching host
 	for i, route := range routes {
-		if len(route.Match) > 0 {
-			for _, host := range route.Match[0].Host {
-				if host == domain {
-					// Found the route, delete by index
-					deleteURL := fmt.Sprintf("%s/config/apps/http/servers/%s/routes/%d", p.caddyAdminURL, p.serverName, i)
-					delReq, err := http.NewRequest("DELETE", deleteURL, nil)
-					if err != nil {
-						return fmt.Errorf("failed to create delete request: %w", err)
-					}
-
-					delResp, err := p.httpClient.Do(delReq)
-					if err != nil {
-						return fmt.Errorf("failed to delete route: %w", err)
-					}
-					delResp.Body.Close()
-
-					if delResp.StatusCode != http.StatusOK {
-						return fmt.Errorf("failed to delete route (status %d)", delResp.StatusCode)
-					}
-					return nil
-				}
-			}
+		if len(route.Match) > 0 && slices.Contains(route.Match[0].Host, host) {
+			return i, nil
 		}
 	}
-
-	// Route not found - this is acceptable, might already be deleted
-	return nil
+	return -1, nil
 }
 
 // ListRoutes returns all configured routes
@@ -1050,40 +1078,64 @@ func (p *ProxyManager) ListRoutes() ([]Route, error) {
 				Protocol:   RouteProtocolHTTP, // Default to HTTP
 			}
 
-			// Extract upstream info from handler if available
-			if len(cr.Handle) > 0 {
-				var handler CaddyReverseProxyHandler
-				if err := json.Unmarshal(cr.Handle[0], &handler); err == nil {
-					if len(handler.Upstreams) > 0 {
-						dial := handler.Upstreams[0].Dial
-						// Parse ip:port from Dial field
-						if lastColon := strings.LastIndex(dial, ":"); lastColon != -1 {
-							route.UpstreamIP = dial[:lastColon]
-							if port, err := strconv.Atoi(dial[lastColon+1:]); err == nil {
-								route.UpstreamPort = port
-							}
-						} else {
-							route.UpstreamIP = dial
-						}
-					}
-
-					// Detect gRPC routes by checking for HTTP/2 transport
-					if handler.Transport != nil && handler.Transport.Protocol == "http" {
-						for _, v := range handler.Transport.Versions {
-							if v == "h2c" || v == "2" {
-								route.Protocol = RouteProtocolGRPC
-								break
-							}
-						}
-					}
-				}
-			}
+			readHandlers(cr.Handle, &route)
 
 			routes = append(routes, route)
 		}
 	}
 
 	return routes, nil
+}
+
+// readHandlers fills route from its handler chain. Handlers are found by name:
+// the chain can carry others (the WAF) ahead of reverse_proxy.
+func readHandlers(chain []json.RawMessage, route *Route) {
+	for _, raw := range chain {
+		var named struct {
+			Handler string `json:"handler"`
+		}
+		if err := json.Unmarshal(raw, &named); err != nil {
+			continue
+		}
+		switch named.Handler {
+		case CaddyWAFHandler{}.HandlerName():
+			var waf CaddyWAFHandler
+			if err := json.Unmarshal(raw, &waf); err == nil {
+				route.WAFFingerprint = waf.fingerprint()
+			}
+		case CaddyReverseProxyHandler{}.HandlerName():
+			var handler CaddyReverseProxyHandler
+			if err := json.Unmarshal(raw, &handler); err == nil {
+				readReverseProxy(handler, route)
+			}
+		}
+	}
+}
+
+// readReverseProxy fills route's upstream and protocol from handler.
+func readReverseProxy(handler CaddyReverseProxyHandler, route *Route) {
+	if len(handler.Upstreams) > 0 {
+		dial := handler.Upstreams[0].Dial
+		// Parse ip:port from Dial field
+		if lastColon := strings.LastIndex(dial, ":"); lastColon != -1 {
+			route.UpstreamIP = dial[:lastColon]
+			if port, err := strconv.Atoi(dial[lastColon+1:]); err == nil {
+				route.UpstreamPort = port
+			}
+		} else {
+			route.UpstreamIP = dial
+		}
+	}
+
+	// Detect gRPC routes by checking for HTTP/2 transport
+	if handler.Transport != nil && handler.Transport.Protocol == "http" {
+		for _, v := range handler.Transport.Versions {
+			if v == "h2c" || v == "2" {
+				route.Protocol = RouteProtocolGRPC
+				break
+			}
+		}
+	}
 }
 
 // UpdateRoute updates an existing HTTP route
@@ -1096,15 +1148,72 @@ func (p *ProxyManager) UpdateGRPCRoute(subdomain, containerIP string, port int) 
 	return p.UpdateRouteWithProtocol(subdomain, containerIP, port, RouteProtocolGRPC)
 }
 
-// UpdateRouteWithProtocol updates an existing route with the specified protocol
+// UpdateRouteWithProtocol replaces an existing route in place, and adds it if
+// there is none.
+//
+// It never removes the route first. Caddy keeps its running config when it
+// rejects a change, so a replacement it cannot load leaves the old route
+// serving; remove-then-add would leave the host with no route at all (#4052).
 func (p *ProxyManager) UpdateRouteWithProtocol(subdomain, containerIP string, port int, protocol RouteProtocol) error {
-	// Remove existing route first (idempotent; route may not exist yet)
-	if err := p.RemoveRoute(subdomain); err != nil {
-		log.Printf("[ProxyManager] RemoveRoute(%q) before update: %v", subdomain, err)
+	route, fullDomain := p.buildRoute(subdomain, containerIP, port, protocol)
+	replaced, err := p.replaceRoute(route, fullDomain)
+	if err != nil {
+		log.Printf("[ProxyManager] replacing route %q failed, existing route left as is: %q", fullDomain, err.Error())
+		return err
+	}
+	if !replaced {
+		return p.addRouteWithProtocol(subdomain, containerIP, port, protocol)
+	}
+	p.provisionRouteTLS(fullDomain)
+	return nil
+}
+
+// replaceRoute overwrites the live route that has route's @id or, failing that,
+// matches fullDomain (a Caddyfile-created route has no @id). It reports false
+// when there is no such route.
+func (p *ProxyManager) replaceRoute(route caddyRouteJSON, fullDomain string) (bool, error) {
+	body, err := json.Marshal(route)
+	if err != nil {
+		return false, fmt.Errorf("failed to marshal route: %w", err)
 	}
 
-	// Add new route with protocol
-	return p.addRouteWithProtocol(subdomain, containerIP, port, protocol)
+	if route.ID != "" {
+		found, err := p.patchConfig(fmt.Sprintf("%s/id/%s", p.caddyAdminURL, route.ID), body)
+		if err != nil || found {
+			return found, err
+		}
+	}
+
+	index, err := p.routeIndexByHost(fullDomain)
+	if err != nil || index < 0 {
+		return false, err
+	}
+	return p.patchConfig(fmt.Sprintf("%s/config/apps/http/servers/%s/routes/%d", p.caddyAdminURL, p.serverName, index), body)
+}
+
+// patchConfig replaces the object at url. It reports false when there is none.
+func (p *ProxyManager) patchConfig(url string, body []byte) (bool, error) {
+	req, err := http.NewRequest(http.MethodPatch, url, bytes.NewReader(body))
+	if err != nil {
+		return false, fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("failed to replace route: %w", err)
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	default:
+		respBody, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
+		return false, fmt.Errorf("caddy returned error (status %d): %s", resp.StatusCode, string(respBody))
+	}
 }
 
 // EnsureServerConfig ensures the Caddy server has basic configuration
