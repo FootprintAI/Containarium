@@ -195,6 +195,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CPU per KiB, and a few concurrent large uploads to an opted-in tenant slow
   every route on the same ingress. Read
   `docs/security/INGRESS-WAF-OVERHEAD.md` before enabling it.
+- **In-host WAF: measured overhead and a runbook** (#4091, part of #662).
+  `docs/security/INHOST-WAF-RUNBOOK.md` says how to enable
+  `containarium-waf.service`, which no installer does;
+  `docs/security/INHOST-WAF-OVERHEAD.md` has what steering costs flagged and
+  unflagged box-to-box traffic. The Tier 3 design pages now describe what was
+  built and its known limits.
 
 ## [0.147.0] - 2026-12-07
 
