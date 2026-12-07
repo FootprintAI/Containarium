@@ -19,6 +19,14 @@ import (
 // socket file proves nothing about a process: an engine that was killed
 // leaves its file behind.
 
+// errUntrustedSocket marks a socket path the daemon must not send a box to:
+// a link, a directory or socket someone else could swap, an unknown owner. It
+// is the opposite of a socket that is merely missing or silent: that is the
+// same tenant's engine being down, and its boxes keep their device and recover
+// the moment the engine is back (#4066 N1). A box is detached only for the
+// first kind.
+var errUntrustedSocket = errors.New("untrusted engine socket")
+
 // hostFS is the host the check reads, so tests can supply one.
 type hostFS struct {
 	lstat func(string) (fs.FileInfo, error)
@@ -55,14 +63,14 @@ func (h hostFS) check(p string) error {
 	}
 	switch {
 	case fi.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("%s is a link", p)
+		return fmt.Errorf("%w: %s is a link", errUntrustedSocket, p)
 	case fi.Mode()&fs.ModeSocket == 0:
-		return fmt.Errorf("%s is not a unix socket", p)
+		return fmt.Errorf("%w: %s is not a unix socket", errUntrustedSocket, p)
 	}
 	if uid, ok := h.owner(fi); !ok {
-		return fmt.Errorf("cannot tell who owns %s", p)
+		return fmt.Errorf("%w: cannot tell who owns %s", errUntrustedSocket, p)
 	} else if uid != 0 {
-		return fmt.Errorf("%s is not owned by root", p)
+		return fmt.Errorf("%w: %s is not owned by root", errUntrustedSocket, p)
 	}
 	if err := h.dial(p); err != nil {
 		return fmt.Errorf("nothing accepts connections on %s: %w", p, err)
@@ -78,16 +86,16 @@ func (h hostFS) trustedDir(d string) error {
 	}
 	switch {
 	case fi.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("%s is a link", d)
+		return fmt.Errorf("%w: %s is a link", errUntrustedSocket, d)
 	case !fi.IsDir():
-		return fmt.Errorf("%s is not a directory", d)
+		return fmt.Errorf("%w: %s is not a directory", errUntrustedSocket, d)
 	case fi.Mode().Perm()&0o022 != 0:
-		return fmt.Errorf("%s is writable by its group or others, so the socket under it could be swapped", d)
+		return fmt.Errorf("%w: %s is writable by its group or others, so the socket under it could be swapped", errUntrustedSocket, d)
 	}
 	if uid, ok := h.owner(fi); !ok {
-		return fmt.Errorf("cannot tell who owns %s", d)
+		return fmt.Errorf("%w: cannot tell who owns %s", errUntrustedSocket, d)
 	} else if uid != 0 {
-		return fmt.Errorf("%s is not owned by root, so the socket under it could be swapped", d)
+		return fmt.Errorf("%w: %s is not owned by root, so the socket under it could be swapped", errUntrustedSocket, d)
 	}
 	return nil
 }

@@ -125,13 +125,12 @@ that caches.
 
 #### One engine per tenant per host (#4065)
 
-An engine inside every box costs a process per box. An external engine such
-as palimpsest's detect service on JDK 21 measured, in `rules_only` mode on a
-developer workstation, about **125 MB resident idle and 175 MB after a few
-calls**, and capping the heap barely changes it (most of it is the JVM); the
-full jar is 257 MB on disk. Per box that is about 170 MB of memory for every
-running box (a host with 36 running boxes: about 6 GB), plus an install, a
-licence and a unit to keep running in each. For an engine that is stateless
+An engine inside every box costs a process per box. A detection engine that
+runs on a JVM measured, on a developer workstation, about **125 MB resident
+idle and 175 MB after a few calls**, and capping the heap barely changes it
+(most of it is the JVM); its jar was 257 MB on disk. Per box that is roughly
+170 MB of memory for every running box (a host with a few dozen running boxes:
+several GB), plus an install, a licence and a unit to keep running in each. For an engine that is stateless
 (it keeps nothing between requests), the daemon can instead run it **once per
 tenant on the host** (about the same 170 MB per tenant per host) and give each
 of the tenant's boxes its own socket to it. Nothing about the hook changes: it
@@ -188,15 +187,22 @@ containarium daemon ... --guardrail-hook-engine-host-socket '/run/containarium-e
   with the reason when the box has no usable tenant label, the tenant's host
   socket fails the checks above, or the device could not be attached. A box
   whose hook is missing or tampered with keeps that finding.
-- **A box that cannot be attached is detached.** When the label changes, is
-  removed or becomes invalid, or the engine goes away, the daemon removes the
-  device and the box socket before it reports, so a box never keeps reaching
-  the engine it was attached to before. If the removal itself fails, the
-  result says so.
+- **A box is detached when it must not reach the old target, and only then.**
+  When the label changes, is removed or becomes invalid, or the socket path
+  cannot be trusted (a link, a directory or socket someone else could swap, an
+  unknown owner), the daemon removes the device and the box socket before it
+  reports, so a box never keeps reaching an engine it should not. If the
+  removal itself fails, the result says so. A tenant's engine that is merely
+  **missing or not answering** is different: the box keeps its device, which
+  forwards to that tenant's own socket, and is reported not covered with the
+  reason. The hook fails closed meanwhile, and when the engine is back (a
+  restart, a crash and a supervisor's retry) the box is served on the next
+  connection and covered on the next pass, with no re-attach.
 - Switching the hook off removes the device and the socket file in the box,
-  also when the daemon runs without the flag (a device an earlier run left).
-  A box whose hook is already off keeps a device it was left with until the
-  hook is switched off again.
+  also when the daemon runs without the flag (a device an earlier run left),
+  and also for a box whose hook is already off. One case remains: with the
+  flag removed while a box's hook stays on, the device stays until that hook
+  is switched off, since no pass looks for it.
 - The box socket is mode 0666 and root-owned: it exposes one detection
   service to that box alone, and the box user and the agent's run user both
   open it.
