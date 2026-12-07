@@ -4,10 +4,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"google.golang.org/grpc"
@@ -406,6 +408,20 @@ func (s *scanStores) securityStore() *security.Store {
 		return srv.store
 	}
 	return nil
+}
+
+// pentestFinding reads one pentest finding for a virtual patch (#4105): from
+// the pentest store once it is installed, UNAVAILABLE before.
+func (s *scanStores) pentestFinding(ctx context.Context, id int64) (*pentest.FindingRecord, error) {
+	srv := s.pentest.current()
+	if srv == nil || srv.store == nil {
+		return nil, status.Error(codes.Unavailable, "the pentest store is not installed")
+	}
+	r, err := srv.store.GetFindingByID(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errFindingNotFound
+	}
+	return r, err
 }
 
 // setAuditStore arms the pentest server with the audit store, as boot does

@@ -34,9 +34,44 @@ type wafIngressSource struct {
 	routes     app.RouteLister
 	containers func() ([]incus.ContainerInfo, error)
 	hostArmed  bool
+	// patches returns the virtual patch store, nil while it is not installed.
+	// A source without it plans no patch. Startup only.
+	patches func() VirtualPatchStore
 
 	mu   sync.Mutex
 	last *wafSnapshot
+}
+
+// setPatches makes the snapshots carry the active virtual patches. Startup only.
+func (s *wafIngressSource) setPatches(store func() VirtualPatchStore) { s.patches = store }
+
+// routeOwner returns host's active route and the tenant of the box behind it;
+// a nil record when host has no route.
+func (s *wafIngressSource) routeOwner(ctx context.Context, host string) (*app.RouteRecord, string, error) {
+	if s.routes == nil {
+		return nil, "", nil
+	}
+	records, err := s.routes.List(ctx, true)
+	if err != nil {
+		return nil, "", fmt.Errorf("list routes: %w", err)
+	}
+	for _, r := range records {
+		if !strings.EqualFold(r.FullDomain, host) {
+			continue
+		}
+		containers, err := s.containers()
+		if err != nil {
+			return nil, "", fmt.Errorf("list containers: %w", err)
+		}
+		name := r.ContainerName
+		for _, c := range containers {
+			if (name != "" && c.Name == name) || (name == "" && c.IPAddress != "" && c.IPAddress == r.TargetIP) {
+				return r, resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name), nil
+			}
+		}
+		return r, resolveTenant("", "", name), nil
+	}
+	return nil, "", nil
 }
 
 var _ app.IngressWAFSource = (*wafIngressSource)(nil)
@@ -82,6 +117,25 @@ func (s *wafIngressSource) read(ctx context.Context) (*wafSnapshot, error) {
 		snap.policies[p.GetTenant()] = p
 		snap.selects = snap.selects || wafSelectsIngress(p)
 	}
+	if s.patches != nil {
+		// Read beside the policies, once per pass; a failure falls back to the
+		// last good snapshot like theirs.
+		ps := s.patches()
+		if ps == nil {
+			return nil, errors.New("virtual patch store is not installed")
+		}
+		active, err := ps.List(ctx, VirtualPatchFilter{ActiveOnly: true})
+		if err != nil {
+			return nil, fmt.Errorf("list virtual patches: %w", err)
+		}
+		snap.patches = map[string][]app.IngressPatch{}
+		for _, p := range active {
+			host := strings.ToLower(p.GetHost())
+			snap.patches[host] = append(snap.patches[host], app.IngressPatch{
+				ID: p.GetId(), CVE: p.GetCveId(), ExpiresAt: p.GetExpiresAt().AsTime(),
+			})
+		}
+	}
 	// With no tenant opted in there is nothing to resolve.
 	if !snap.selects {
 		return snap, nil
@@ -118,12 +172,21 @@ type wafSnapshot struct {
 	hostArmed bool
 	selects   bool
 	policies  map[string]*pb.TenantWafPolicy
-	records   map[string]*app.RouteRecord // by lower-cased hostname
-	tenants   map[string]string           // box name -> tenant ("" = none)
-	byIP      map[string]string           // address -> box name
+	records   map[string]*app.RouteRecord   // by lower-cased hostname
+	tenants   map[string]string             // box name -> tenant ("" = none)
+	byIP      map[string]string             // address -> box name
+	patches   map[string][]app.IngressPatch // active virtual patches, by lower-cased hostname
 }
 
+var _ app.IngressPatchSnapshot = (*wafSnapshot)(nil)
+
 func (s *wafSnapshot) Selects() bool { return s.selects }
+
+// VirtualPatches returns host's active patches; the route sync drops the
+// expired ones. A patch blocks only when the host's enforce switch is armed.
+func (s *wafSnapshot) VirtualPatches(host string) ([]app.IngressPatch, bool) {
+	return s.patches[strings.ToLower(host)], s.hostArmed
+}
 
 // tenant resolves a box, named or only addressed, to its tenant. A name with no
 // local box (one on a peer backend) goes by the naming convention.

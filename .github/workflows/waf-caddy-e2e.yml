@@ -15,6 +15,7 @@ on:
       - internal/app/**
       - internal/caddytest/**
       - internal/server/waf_*
+      - internal/server/virtual_patch*
       - internal/wafpolicy/**
       - internal/waf/crs/**
       - internal/waf/vpatch/**
@@ -30,6 +31,7 @@ on:
       - internal/app/**
       - internal/caddytest/**
       - internal/server/waf_*
+      - internal/server/virtual_patch*
       - internal/wafpolicy/**
       - internal/waf/crs/**
       - internal/waf/vpatch/**
@@ -98,7 +100,7 @@ jobs:
             go test -v -count=1 -timeout 10m -tags=waf_real_caddy \
               -run '^TestWAFRealCaddy' ./internal/app/ ./internal/server/ | tee "$RUNNER_TEMP/waf-e2e.log"
           for t in TestWAFRealCaddy TestWAFRealCaddy_StockCaddy TestWAFRealCaddy_EngineMemory TestWAFRealCaddy_TenantPolicy \
-              TestWAFRealCaddy_Audit TestWAFRealCaddy_Audit/systemd_journal TestWAFRealCaddy_VirtualPatch; do
+              TestWAFRealCaddy_Audit TestWAFRealCaddy_Audit/systemd_journal TestWAFRealCaddy_VirtualPatch TestWAFRealCaddy_VirtualPatchService; do
             grep -q -- "--- PASS: ${t} (" "$RUNNER_TEMP/waf-e2e.log" \
               || { echo "::error::${t} did not run and pass"; exit 1; }
           done

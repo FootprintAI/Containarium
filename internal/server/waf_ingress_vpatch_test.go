@@ -1,0 +1,99 @@
+//go:build !containarium_client
+
+package server
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/footprintai/containarium/internal/app"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// failingPatchList is a patch store whose List fails while failing is set.
+type failingPatchList struct {
+	VirtualPatchStore
+	failing bool
+}
+
+func (s *failingPatchList) List(ctx context.Context, f VirtualPatchFilter) ([]*pb.VirtualPatch, error) {
+	if s.failing {
+		return nil, errors.New("connection reset")
+	}
+	return s.VirtualPatchStore.List(ctx, f)
+}
+
+func ingressPatches(t *testing.T, src *wafIngressSource, host string) ([]app.IngressPatch, bool) {
+	t.Helper()
+	snap, err := src.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	ps, ok := snap.(app.IngressPatchSnapshot)
+	if !ok {
+		t.Fatal("the snapshot carries no virtual patches")
+	}
+	return ps.VirtualPatches(host)
+}
+
+// The route sync's view of the patches: active ones only, keyed by lower-cased
+// host, blocking only on an armed host; a failed read reuses the last good
+// snapshot, and with none it is an error.
+func TestWafIngressSource_VirtualPatches(t *testing.T) {
+	expires := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	newPatch := func(id, host string) *pb.VirtualPatch {
+		return &pb.VirtualPatch{Id: id, Tenant: "alice", Host: host, CveId: "CVE-2021-44228",
+			CreatedAt: timestamppb.New(expires.Add(-time.Hour)), ExpiresAt: timestamppb.New(expires)}
+	}
+
+	for _, armed := range []bool{true, false} {
+		f := newWafIngressFixture(armed)
+		mem := NewMemVirtualPatchStore()
+		store := &failingPatchList{VirtualPatchStore: mem}
+		var installed VirtualPatchStore = store
+		f.source.setPatches(func() VirtualPatchStore { return installed })
+		ctx := context.Background()
+		for _, p := range []*pb.VirtualPatch{newPatch("p1", "Shop.Example.com"), newPatch("p2", "other.example.com"), newPatch("p3", "gone.example.com")} {
+			if _, err := mem.Create(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := mem.End(ctx, "p3", pb.VirtualPatchState_VIRTUAL_PATCH_STATE_REMOVED, "removed"); err != nil {
+			t.Fatal(err)
+		}
+
+		got, block := ingressPatches(t, f.source, "SHOP.example.COM")
+		want := []app.IngressPatch{{ID: "p1", CVE: "CVE-2021-44228", ExpiresAt: expires}}
+		if !slices.Equal(got, want) || block != armed {
+			t.Errorf("armed=%v: patches %v block %v, want %v block %v", armed, got, block, want, armed)
+		}
+		if got, _ := ingressPatches(t, f.source, "gone.example.com"); len(got) != 0 {
+			t.Errorf("armed=%v: an ended patch is planned: %v", armed, got)
+		}
+
+		// A failing read reuses the last good snapshot, patches included.
+		store.failing = true
+		if got, _ := ingressPatches(t, f.source, "shop.example.com"); !slices.Equal(got, want) {
+			t.Errorf("armed=%v: after a failed read: %v, want the last good %v", armed, got, want)
+		}
+		if _, err := f.source.read(ctx); err == nil {
+			t.Errorf("armed=%v: a failed patch read is not an error", armed)
+		}
+	}
+
+	// No good read yet: a failing or missing store is an error, not "no patches".
+	for name, installed := range map[string]VirtualPatchStore{
+		"failing":       &failingPatchList{VirtualPatchStore: NewMemVirtualPatchStore(), failing: true},
+		"not installed": nil,
+	} {
+		f := newWafIngressFixture(true)
+		f.source.setPatches(func() VirtualPatchStore { return installed })
+		if _, err := f.source.Snapshot(context.Background()); err == nil {
+			t.Errorf("%s: a snapshot without its patches was returned", name)
+		}
+	}
+}

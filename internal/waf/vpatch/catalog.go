@@ -40,6 +40,10 @@ var ErrNoPatch = errors.New("no virtual patch available")
 type Entry struct {
 	CVE     string
 	Summary string
+	// AlsoRefuses names requests that are not exploits but that the rules
+	// refuse on purpose; printed with the patch. Each has a case in
+	// catalog_test.go.
+	AlsoRefuses string
 	// Rules is the SecLang, deny actions included. Ids are in the reserved
 	// range.
 	Rules string
@@ -49,8 +53,9 @@ type Entry struct {
 // requests in catalog_test.go.
 var catalog = map[string]Entry{
 	"CVE-2021-44228": {
-		CVE:     "CVE-2021-44228",
-		Summary: "Log4Shell: a JNDI lookup in any request field",
+		CVE:         "CVE-2021-44228",
+		Summary:     "Log4Shell: a JNDI lookup in any request field",
+		AlsoRefuses: "any lookup nested in another, such as ${a${b}} or ${PATH:-${HOME}/bin}, in any request field",
 		// A lookup that opens with jndi, or a lookup nested in another, which is
 		// how the obfuscated forms (${${lower:j}ndi:...}, ${${::-j}...) spell it.
 		// A nested lookup is refused even when it is not an exploit

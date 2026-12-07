@@ -12,8 +12,6 @@ import "protoc-gen-openapiv2/options/annotations.proto";
 // VirtualPatchService manages virtual patches: temporary ingress WAF rules that
 // block one CVE on one route hostname, created from a scan finding (#4105).
 // Admin-only. Design: docs/architecture/virtual-patch-from-finding.md.
-//
-// Contract only for now: every RPC answers UNIMPLEMENTED.
 service VirtualPatchService {
   // CreateVirtualPatch creates a patch from a finding. A patch for the same
   // host and CVE replaces the earlier one, which is how a patch is extended.
@@ -24,7 +22,7 @@ service VirtualPatchService {
     };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Create a virtual patch";
-      description: "Create a temporary ingress WAF rule for the CVE of a scan finding on one route hostname. Requires the admin role and network-policy:write. Not implemented yet.";
+      description: "Create a temporary ingress WAF rule for the CVE of a scan finding on one route hostname. Requires the admin role and network-policy:write.";
       tags: "Virtual Patches";
     };
   }
@@ -34,7 +32,7 @@ service VirtualPatchService {
     option (google.api.http) = {get: "/v1/virtual-patches"};
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "List virtual patches";
-      description: "List virtual patches. Requires the admin role and network-policy:read. Not implemented yet.";
+      description: "List virtual patches. Requires the admin role and network-policy:read.";
       tags: "Virtual Patches";
     };
   }
@@ -44,7 +42,7 @@ service VirtualPatchService {
     option (google.api.http) = {get: "/v1/virtual-patches/{id}"};
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Get a virtual patch";
-      description: "Return one virtual patch. Requires the admin role and network-policy:read. Not implemented yet.";
+      description: "Return one virtual patch. Requires the admin role and network-policy:read.";
       tags: "Virtual Patches";
     };
   }
@@ -55,7 +53,7 @@ service VirtualPatchService {
     option (google.api.http) = {delete: "/v1/virtual-patches/{id}"};
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Remove a virtual patch";
-      description: "Stop enforcing a virtual patch. Requires the admin role and network-policy:write. Not implemented yet.";
+      description: "Stop enforcing a virtual patch. Requires the admin role and network-policy:write.";
       tags: "Virtual Patches";
     };
   }

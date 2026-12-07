@@ -671,16 +671,16 @@ const file_containarium_v1_virtual_patch_proto_rawDesc = "" +
 	"\x1bVIRTUAL_PATCH_STATE_EXPIRED\x10\x04\x12 \n" +
 	"\x1cVIRTUAL_PATCH_STATE_RELEASED\x10\x05\x12\x1f\n" +
 	"\x1bVIRTUAL_PATCH_STATE_REMOVED\x10\x06\x12%\n" +
-	"!VIRTUAL_PATCH_STATE_ROUTE_REMOVED\x10\a2\xc8\t\n" +
-	"\x13VirtualPatchService\x12\xdd\x02\n" +
-	"\x12CreateVirtualPatch\x12*.containarium.v1.CreateVirtualPatchRequest\x1a+.containarium.v1.CreateVirtualPatchResponse\"\xed\x01\x92A\xcb\x01\n" +
-	"\x0fVirtual Patches\x12\x16Create a virtual patch\x1a\x9f\x01Create a temporary ingress WAF rule for the CVE of a scan finding on one route hostname. Requires the admin role and network-policy:write. Not implemented yet.\x82\xd3\xe4\x93\x02\x18:\x01*\"\x13/v1/virtual-patches\x12\x93\x02\n" +
-	"\x12ListVirtualPatches\x12*.containarium.v1.ListVirtualPatchesRequest\x1a+.containarium.v1.ListVirtualPatchesResponse\"\xa3\x01\x92A\x84\x01\n" +
-	"\x0fVirtual Patches\x12\x14List virtual patches\x1a[List virtual patches. Requires the admin role and network-policy:read. Not implemented yet.\x82\xd3\xe4\x93\x02\x15\x12\x13/v1/virtual-patches\x12\x92\x02\n" +
-	"\x0fGetVirtualPatch\x12'.containarium.v1.GetVirtualPatchRequest\x1a(.containarium.v1.GetVirtualPatchResponse\"\xab\x01\x92A\x87\x01\n" +
-	"\x0fVirtual Patches\x12\x13Get a virtual patch\x1a_Return one virtual patch. Requires the admin role and network-policy:read. Not implemented yet.\x82\xd3\xe4\x93\x02\x1a\x12\x18/v1/virtual-patches/{id}\x12\xa5\x02\n" +
-	"\x12DeleteVirtualPatch\x12*.containarium.v1.DeleteVirtualPatchRequest\x1a+.containarium.v1.DeleteVirtualPatchResponse\"\xb5\x01\x92A\x91\x01\n" +
-	"\x0fVirtual Patches\x12\x16Remove a virtual patch\x1afStop enforcing a virtual patch. Requires the admin role and network-policy:write. Not implemented yet.\x82\xd3\xe4\x93\x02\x1a*\x18/v1/virtual-patches/{id}BKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
+	"!VIRTUAL_PATCH_STATE_ROUTE_REMOVED\x10\a2\xf1\b\n" +
+	"\x13VirtualPatchService\x12\xc8\x02\n" +
+	"\x12CreateVirtualPatch\x12*.containarium.v1.CreateVirtualPatchRequest\x1a+.containarium.v1.CreateVirtualPatchResponse\"\xd8\x01\x92A\xb6\x01\n" +
+	"\x0fVirtual Patches\x12\x16Create a virtual patch\x1a\x8a\x01Create a temporary ingress WAF rule for the CVE of a scan finding on one route hostname. Requires the admin role and network-policy:write.\x82\xd3\xe4\x93\x02\x18:\x01*\"\x13/v1/virtual-patches\x12\xfd\x01\n" +
+	"\x12ListVirtualPatches\x12*.containarium.v1.ListVirtualPatchesRequest\x1a+.containarium.v1.ListVirtualPatchesResponse\"\x8d\x01\x92Ao\n" +
+	"\x0fVirtual Patches\x12\x14List virtual patches\x1aFList virtual patches. Requires the admin role and network-policy:read.\x82\xd3\xe4\x93\x02\x15\x12\x13/v1/virtual-patches\x12\xfc\x01\n" +
+	"\x0fGetVirtualPatch\x12'.containarium.v1.GetVirtualPatchRequest\x1a(.containarium.v1.GetVirtualPatchResponse\"\x95\x01\x92Ar\n" +
+	"\x0fVirtual Patches\x12\x13Get a virtual patch\x1aJReturn one virtual patch. Requires the admin role and network-policy:read.\x82\xd3\xe4\x93\x02\x1a\x12\x18/v1/virtual-patches/{id}\x12\x8f\x02\n" +
+	"\x12DeleteVirtualPatch\x12*.containarium.v1.DeleteVirtualPatchRequest\x1a+.containarium.v1.DeleteVirtualPatchResponse\"\x9f\x01\x92A|\n" +
+	"\x0fVirtual Patches\x12\x16Remove a virtual patch\x1aQStop enforcing a virtual patch. Requires the admin role and network-policy:write.\x82\xd3\xe4\x93\x02\x1a*\x18/v1/virtual-patches/{id}BKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
 
 var (
 	file_containarium_v1_virtual_patch_proto_rawDescOnce sync.Once
