@@ -10,6 +10,7 @@ package app
 import (
 	"encoding/binary"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -86,6 +87,8 @@ func TestWAFRealCaddy_VirtualPatchCatalog(t *testing.T) {
 	const shellshock = "() { :;}; /bin/bash -c 'id'"
 	const springPattern = "class.module.classLoader.resources.context.parent.pipeline.first.pattern"
 	multipart := strings.ReplaceAll("--XX\nContent-Disposition: form-data; name=\""+springPattern+"\"\n\nx\n--XX--\n", "\n", "\r\n")
+	// What the engine parses before it stops: its default argument limit.
+	filler := strings.Repeat("a=1&", 1000)
 	for _, e := range []struct {
 		name  string
 		req   []string
@@ -103,6 +106,22 @@ func TestWAFRealCaddy_VirtualPatchCatalog(t *testing.T) {
 		{"JavaScript in a JSON body", rawRequest(host, "POST", "/api", nil, "application/json", `{"code":"const f = () => { return 1; }"}`), false},
 		{"parameters named class", rawRequest(host, "GET", "/app?class=premium&className=Foo&user.address.city=x", nil, "", ""), false},
 		{"exploit text as a value", rawRequest(host, "GET", "/search?q="+springPattern, nil, "", ""), false},
+		// #4131: past the engine's limit of 1000 parsed parameters, split on
+		// ";", a folded or encoded-line-break multipart name; and code and
+		// text the rules no longer refuse.
+		{"Spring4Shell in the query past the argument limit", rawRequest(host, "GET", "/app?"+filler+springPattern+"=x", nil, "", ""), true},
+		{"Spring4Shell in a form past the argument limit", rawRequest(host, "POST", "/app", nil, "application/x-www-form-urlencoded", filler+springPattern+"=x"), true},
+		{"Shellshock in the query past the argument limit", rawRequest(host, "GET", "/cgi-bin/status?"+filler+"x="+url.QueryEscape(shellshock), nil, "", ""), true},
+		{"Shellshock after a semicolon", rawRequest(host, "GET", "/cgi-bin/status?a=1;x="+url.QueryEscape(shellshock), nil, "", ""), true},
+		{"Spring4Shell on a folded multipart line", rawRequest(host, "POST", "/app", nil, "multipart/form-data; boundary=XX",
+			strings.Replace(multipart, "form-data; name=", "form-data;\r\n\tname=", 1)), true},
+		{"Spring4Shell after an encoded line break", rawRequest(host, "POST", "/app", nil, "multipart/form-data; boundary=XX",
+			strings.Replace(multipart, "form-data; name=", `form-data; filename="a%0d%0a.txt"; name=`, 1)), true},
+		{"many ordinary parameters", rawRequest(host, "GET", "/app?"+filler+"class=premium", nil, "", ""), false},
+		{"Dart and JavaScript code", rawRequest(host, "POST", "/scripts", nil, "text/plain",
+			"final f = () {\n  return 1;\n};\nexport default{watch:{\"form.name\"(){return 1}}};\n"), false},
+		{"text quoting a part header", rawRequest(host, "POST", "/notes", nil, "text/plain",
+			"Content-Disposition: form-data; name=\""+springPattern+"\""), false},
 	} {
 		if e.block {
 			c.Expect(t, hits, e.name, host, e.req, http.StatusForbidden, false)
