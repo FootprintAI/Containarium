@@ -179,8 +179,7 @@ func runGuardrailHook(cmd *cobra.Command, args []string) (code int) {
 		// WaitForReady: a scan waits out its own deadline for an engine that
 		// is still starting, instead of failing on the first refused connect.
 		conn, err := grpc.NewClient(target,
-			grpc.WithTransportCredentials(grpcinsecure.NewCredentials()),
-			grpc.WithDefaultCallOptions(grpc.WaitForReady(true)))
+			append(localEngineDialOptions(), grpc.WithDefaultCallOptions(grpc.WaitForReady(true)))...)
 		if err != nil {
 			return fail(fmt.Errorf("engine %s: %w", guardrailHookEngineAddr, err))
 		}
@@ -203,6 +202,17 @@ func runGuardrailHook(cmd *cobra.Command, args []string) (code int) {
 		return fail(fmt.Errorf("write hook output: %w", err))
 	}
 	return 0
+}
+
+// localEngineDialOptions are the options for every dial to a detection
+// engine. No proxy: the engine is on this machine, and gRPC would otherwise
+// hand some targets localEngineTarget accepts (a port that is not a number)
+// to HTTPS_PROXY.
+func localEngineDialOptions() []grpc.DialOption {
+	return []grpc.DialOption{
+		grpc.WithTransportCredentials(grpcinsecure.NewCredentials()),
+		grpc.WithNoProxy(),
+	}
 }
 
 // localEngineTarget turns --engine into a gRPC target and refuses anything

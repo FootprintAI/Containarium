@@ -16,7 +16,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
-	grpcinsecure "google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -198,7 +197,7 @@ func guardrailEngine() (guardrail.Engine, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(grpcinsecure.NewCredentials()))
+	conn, err := grpc.NewClient(target, localEngineDialOptions()...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("engine %s: %w", guardrailEngineAddr, err)
 	}
