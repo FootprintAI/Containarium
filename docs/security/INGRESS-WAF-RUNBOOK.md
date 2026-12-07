@@ -148,6 +148,32 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
 6. On a daemon without Postgres, patches live in memory: a restart drops them,
    with no record, and the next route sync takes the handler off the route.
    Run `waf patch list` after a restart and add them again.
+7. Watch the expiry. A patch that expires while the CVE is still in the box
+   opens the hole again. Once a minute the daemon records each patch's life in
+   the audit log, resource type `virtual_patch`, resource id the patch id, one
+   entry per event:
+
+   | Action | When |
+   | --- | --- |
+   | `virtual_patch.created` | the patch was added (written as its creator) |
+   | `virtual_patch.expiring` | 72 hours or less before it expires; at once for a patch added for less than that |
+   | `virtual_patch.expired` | it expired; its state is `EXPIRED` |
+   | `virtual_patch.removed` | `rm` ended it, a new `add` for the same host and CVE replaced it (`replaced_by` in the detail), or its route was deleted (state `ROUTE_REMOVED`) |
+   | `virtual_patch.not_applied` | a route sync could not put it on the route; the detail has the reason |
+
+   Each is written once per patch, also across daemon restarts. An entry the
+   audit store refuses is written on a later pass. The expiry itself does not
+   wait for this: the route sync stops applying a patch the moment it expires.
+
+   A patch is `ROUTE_REMOVED` only when two passes in a row read the route
+   store successfully, find routes in it, and do not find the patch's host
+   (in any letter case, active or not). A failed or empty read never removes a
+   patch.
+
+   With the metrics exporter on, `containarium_virtual_patch_expiry_seconds`
+   (labels `patch_id`, `tenant`, `host`, `cve`, `backend_id`) gives the
+   seconds left for each active patch. For example, alert on
+   `containarium_virtual_patch_expiry_seconds < 3 * 86400`.
 
 ## Turn it off
 

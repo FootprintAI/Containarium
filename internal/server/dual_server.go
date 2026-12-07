@@ -329,8 +329,9 @@ type DualServer struct {
 	gatewayServer            *gateway.GatewayServer
 	tokenManager             *auth.TokenManager
 	authMiddleware           *auth.AuthMiddleware
-	routeHosting             *routeHosting    // route store + Caddy sync (#3331); nil without route persistence
-	passthroughSync          *passthroughSync // nil without a NetworkServer and Postgres; built and started once the store installs (#3333)
+	routeHosting             *routeHosting        // route store + Caddy sync (#3331); nil without route persistence
+	virtualPatchSweeper      *virtualPatchSweeper // virtual patch lifecycle (#4113)
+	passthroughSync          *passthroughSync     // nil without a NetworkServer and Postgres; built and started once the store installs (#3333)
 	collaboratorStore        *collaborator.Store
 	daemonConfigStore        *app.DaemonConfigStore
 	metricsCollector         *metrics.Collector
@@ -2470,6 +2471,24 @@ skipAppHosting:
 		// Like the exec object: attested while loaded, read live (#3923).
 		wireFileOpenWatcherIntegrity(containerServer, fileOpenWatcher)
 	}
+	// Virtual patch lifecycle (#4113): ends expired patches and those whose
+	// route was deleted, writes their audit entries, feeds the expiry gauge.
+	// Without an audit store the entries stay owed; without route persistence
+	// no patch is ended for a missing route.
+	var patchRoutes app.RouteLister
+	if routeHostingFamily != nil {
+		patchRoutes = routeHostingFamily.store()
+	}
+	var patchAudit func(context.Context, *audit.AuditEntry) error
+	if auditStore != nil {
+		patchAudit = auditStore.Log
+	}
+	virtualPatchSweeper := virtualPatchServer.newSweeper(patchRoutes, patchAudit)
+	if metricsCollector != nil {
+		if err := registerVirtualPatchMetrics(metricsCollector.MeterProvider(), config.LocalBackendID, virtualPatchSweeper); err != nil {
+			log.Printf("Warning: virtual patch expiry metric disabled: %v", err)
+		}
+	}
 	if metricsCollector != nil {
 		// Running, not "constructed": a named object that fails to load only
 		// shows at Start, which runs later.
@@ -3146,6 +3165,7 @@ skipAppHosting:
 		tokenManager:           tokenManager,
 		authMiddleware:         authMiddleware,
 		routeHosting:           routeHostingFamily,
+		virtualPatchSweeper:    virtualPatchSweeper,
 		passthroughSync:        passthroughSyncLoop,
 		collaboratorStore:      collabStore,
 		daemonConfigStore:      config.DaemonConfigStore,
@@ -3517,6 +3537,9 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 	}
 	if ds.containerServer != nil {
 		ds.containerServer.StartRunCheckoutSweeper(ctx)
+	}
+	if ds.virtualPatchSweeper != nil {
+		go ds.virtualPatchSweeper.Run(ctx)
 	}
 	if ds.retentionReporter != nil {
 		go ds.retentionReporter.Run(ctx, retentionSweepInterval)

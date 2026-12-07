@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -109,4 +110,95 @@ func testVirtualPatchStore(t *testing.T, st VirtualPatchStore) {
 
 func TestVirtualPatchStore_Memory(t *testing.T) {
 	testVirtualPatchStore(t, NewMemVirtualPatchStore())
+}
+
+func unsettledAudits(t *testing.T, st VirtualPatchStore) map[string][]PatchAuditEvent {
+	t.Helper()
+	rows, err := st.Unsettled(context.Background())
+	if err != nil {
+		t.Fatalf("unsettled: %v", err)
+	}
+	out := map[string][]PatchAuditEvent{}
+	for _, r := range rows {
+		out[r.Patch.GetId()] = r.Audited
+	}
+	return out
+}
+
+// testVirtualPatchStoreAudit is the contract of the lifecycle bookkeeping
+// (#4113): which audit entries of a patch are written is kept with the patch,
+// and an ended patch leaves the sweep only once its last entry is written.
+func testVirtualPatchStoreAudit(t *testing.T, st VirtualPatchStore) {
+	t.Helper()
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	for _, p := range []*pb.VirtualPatch{
+		storedPatch("a1", "alice", "a.example.com", "CVE-2021-44228", t0),
+		storedPatch("a2", "bob", "b.example.com", "CVE-2021-44228", t0),
+	} {
+		if _, err := st.Create(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := unsettledAudits(t, st); len(got) != 2 || len(got["a1"]) != 0 || len(got["a2"]) != 0 {
+		t.Fatalf("new patches: unsettled = %v, want a1 and a2 with nothing audited", got)
+	}
+
+	// Marking is idempotent and per patch.
+	for range 2 {
+		if err := st.MarkAudited(ctx, "a1", PatchAuditCreated, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.MarkAudited(ctx, "a1", PatchAuditExpiring, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := unsettledAudits(t, st)["a1"]; !slices.Equal(got, []PatchAuditEvent{PatchAuditCreated, PatchAuditExpiring}) {
+		t.Errorf("a1 audited = %v, want [created expiring]", got)
+	}
+	if got := unsettledAudits(t, st)["a2"]; len(got) != 0 {
+		t.Errorf("marking a1 marked a2: %v", got)
+	}
+
+	// settle does nothing to an active patch: it still has entries to come.
+	if err := st.MarkAudited(ctx, "a2", PatchAuditCreated, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := unsettledAudits(t, st)["a2"]; !ok {
+		t.Error("an active patch was settled")
+	}
+	// ... nor once it ends: its final entry is still to come.
+	if _, err := st.End(ctx, "a2", pb.VirtualPatchState_VIRTUAL_PATCH_STATE_REMOVED, "removed by root-admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := unsettledAudits(t, st)["a2"]; !ok {
+		t.Error("a patch settled while active left the sweep when it ended")
+	}
+
+	// An ended patch stays until its last entry is marked with settle.
+	if _, err := st.End(ctx, "a1", pb.VirtualPatchState_VIRTUAL_PATCH_STATE_EXPIRED, "expired"); err != nil {
+		t.Fatal(err)
+	}
+	got := unsettledAudits(t, st)
+	if _, ok := got["a1"]; !ok {
+		t.Fatalf("an ended patch with its final entry unwritten left the sweep: %v", got)
+	}
+	if err := st.MarkAudited(ctx, "a1", PatchAuditExpired, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := unsettledAudits(t, st)["a1"]; ok {
+		t.Error("a settled patch is still unsettled")
+	}
+	// The row and its state stay.
+	if p, err := st.Get(ctx, "a1"); err != nil || p.GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_EXPIRED {
+		t.Errorf("settled patch: %v, %v", p, err)
+	}
+
+	if err := st.MarkAudited(ctx, "missing", PatchAuditCreated, false); !errors.Is(err, ErrVirtualPatchNotFound) {
+		t.Errorf("mark a missing patch: %v", err)
+	}
+}
+
+func TestVirtualPatchStoreAudit_Memory(t *testing.T) {
+	testVirtualPatchStoreAudit(t, NewMemVirtualPatchStore())
 }
