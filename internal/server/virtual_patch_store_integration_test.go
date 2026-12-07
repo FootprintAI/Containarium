@@ -179,3 +179,40 @@ func TestVirtualPatchSweeper_PostgresRestart(t *testing.T) {
 		t.Errorf("unsettled after a restart = %d, %v", len(rows), err)
 	}
 }
+
+// A release against a real database (#4115): RELEASED is stored, the patch
+// leaves the active list the route sync reads, and virtual_patch.released is
+// written once across a restart.
+func TestVirtualPatchSweeper_PostgresRelease(t *testing.T) {
+	st, pool := freshVirtualPatchStore(t)
+	f := newVPFixture(t)
+	f.srv.store.Store(st)
+	f.now = vpCreated
+	log := &fakeAuditLog{}
+	h := newScanHistory()
+	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
+	h.scan(1, nil)
+	h.scan(2, nil)
+	f.now = vpCreated.Add(72 * time.Hour)
+	sweepPatches(t, f.releaseSweeper(h, log))
+
+	again, err := NewPostgresVirtualPatchStore(context.Background(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.store.Store(again)
+	got, err := again.Get(context.Background(), p.GetId())
+	if err != nil || got.GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED {
+		t.Fatalf("after a restart: %v, %v", got.GetState(), err)
+	}
+	if active, err := again.List(context.Background(), VirtualPatchFilter{ActiveOnly: true}); err != nil || len(active) != 0 {
+		t.Errorf("active after release = %d, %v", len(active), err)
+	}
+	sweepPatches(t, f.releaseSweeper(h, log))
+	if a := log.actions(p.GetId()); !slices.Equal(a, []string{actCreated, actRelease}) {
+		t.Errorf("actions = %v, want [created released]", a)
+	}
+	if rows, err := again.Unsettled(context.Background()); err != nil || len(rows) != 0 {
+		t.Errorf("unsettled = %d, %v", len(rows), err)
+	}
+}

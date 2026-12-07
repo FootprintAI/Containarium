@@ -1832,6 +1832,9 @@ skipAppHosting:
 	// A virtual patch is created from a pentest finding (#4105); UNAVAILABLE
 	// while the pentest store is not installed or the scanner is disabled.
 	virtualPatchServer.setFindings(scanFamilies.pentestFinding)
+	// Early release reads package scans (#4115); before the pentest store
+	// installs every read fails and every patch is kept.
+	virtualPatchServer.setFixEvidence(scanFamilies.pentestFixEvidence)
 
 	// TokensService is registered whether or not the JWT revocation list
 	// installs: it answers UNAVAILABLE until it does, and after a degraded

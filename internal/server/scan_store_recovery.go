@@ -424,6 +424,17 @@ func (s *scanStores) pentestFinding(ctx context.Context, id int64) (*pentest.Fin
 	return r, err
 }
 
+// pentestFixEvidence reads the scan evidence a virtual patch is released on
+// (#4115): from the pentest store once it is installed, UNAVAILABLE before,
+// which keeps every patch.
+func (s *scanStores) pentestFixEvidence(ctx context.Context, q pentest.FixEvidenceQuery) (*pentest.FixEvidence, error) {
+	srv := s.pentest.current()
+	if srv == nil || srv.store == nil {
+		return nil, status.Error(codes.Unavailable, "the pentest store is not installed")
+	}
+	return srv.store.FixEvidence(ctx, q)
+}
+
 // setAuditStore arms the pentest server with the audit store, as boot does
 // once the store exists: now if the server is installed, at install otherwise.
 func (s *scanStores) setAuditStore(st *audit.Store) {

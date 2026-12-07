@@ -3,7 +3,7 @@
 package server
 
 // The virtual patch lifecycle sweeper (#4113): it moves patches to EXPIRED or
-// ROUTE_REMOVED, writes their audit entries, and feeds the expiry gauge.
+// ROUTE_REMOVED, or RELEASED once package scans confirm the fix (#4115), writes their audit entries, and feeds the expiry gauge.
 // Design: docs/architecture/virtual-patch-from-finding.md ("Expiry is
 // visible").
 //
@@ -69,6 +69,8 @@ type virtualPatchSweeper struct {
 	routes app.RouteLister
 	// record is nil without an audit store: entries stay owed.
 	record func(context.Context, *audit.AuditEntry) error
+	// evidence is nil without a pentest store: then no patch is released.
+	evidence fixEvidenceFunc
 
 	mu     sync.Mutex
 	misses map[string]int     // patch id -> sweeps in a row its host was missing
@@ -79,7 +81,7 @@ type virtualPatchSweeper struct {
 func (s *VirtualPatchServer) newSweeper(routes app.RouteLister, record func(context.Context, *audit.AuditEntry) error) *virtualPatchSweeper {
 	return &virtualPatchSweeper{
 		store: s.store.Load, now: func() time.Time { return s.now() }, outcome: s.outcome,
-		routes: routes, record: record, misses: map[string]int{},
+		routes: routes, record: record, evidence: s.fixEvidence, misses: map[string]int{},
 	}
 }
 
@@ -113,6 +115,7 @@ func (w *virtualPatchSweeper) sweep(ctx context.Context) {
 	var active []*pb.VirtualPatch
 	for _, row := range rows {
 		row.Patch = w.end(ctx, store, row.Patch, now, present)
+		row.Patch = w.release(ctx, store, row.Patch, now, present)
 		if patchActive(row.Patch) {
 			active = append(active, row.Patch)
 		}
@@ -123,11 +126,11 @@ func (w *virtualPatchSweeper) sweep(ctx context.Context) {
 	w.mu.Unlock()
 }
 
-// routeHosts is the set of hostnames in the route store, lower-cased; nil when
+// routeHosts is the route store's records by lower-cased hostname; nil when
 // the read gives no evidence either way: no route store, a failed read, or an
 // empty one (which is what a store that is not ready can look like, and
 // ending a patch on it would re-expose a box).
-func (w *virtualPatchSweeper) routeHosts(ctx context.Context, rows []SweptPatch, now time.Time) map[string]bool {
+func (w *virtualPatchSweeper) routeHosts(ctx context.Context, rows []SweptPatch, now time.Time) map[string]*app.RouteRecord {
 	if w.routes == nil {
 		return nil
 	}
@@ -147,16 +150,16 @@ func (w *virtualPatchSweeper) routeHosts(ctx context.Context, rows []SweptPatch,
 	if len(records) == 0 {
 		return nil
 	}
-	out := make(map[string]bool, len(records))
+	out := make(map[string]*app.RouteRecord, len(records))
 	for _, r := range records {
-		out[strings.ToLower(r.FullDomain)] = true
+		out[strings.ToLower(r.FullDomain)] = r
 	}
 	return out
 }
 
 // end moves an active patch to EXPIRED once its time is up, or to
 // ROUTE_REMOVED once its route is seen gone; it returns the patch as stored.
-func (w *virtualPatchSweeper) end(ctx context.Context, store VirtualPatchStore, p *pb.VirtualPatch, now time.Time, routes map[string]bool) *pb.VirtualPatch {
+func (w *virtualPatchSweeper) end(ctx context.Context, store VirtualPatchStore, p *pb.VirtualPatch, now time.Time, routes map[string]*app.RouteRecord) *pb.VirtualPatch {
 	if !patchActive(p) {
 		w.forget(p.GetId())
 		return p
@@ -189,10 +192,10 @@ func (w *virtualPatchSweeper) end(ctx context.Context, store VirtualPatchStore, 
 // routeGone counts a miss of p's host in routes; true once there have been
 // routeMissesToRemove in a row. No evidence (nil routes) or a hit starts the
 // count over.
-func (w *virtualPatchSweeper) routeGone(p *pb.VirtualPatch, routes map[string]bool) bool {
+func (w *virtualPatchSweeper) routeGone(p *pb.VirtualPatch, routes map[string]*app.RouteRecord) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if routes == nil || routes[strings.ToLower(p.GetHost())] {
+	if routes == nil || routes[strings.ToLower(p.GetHost())] != nil {
 		delete(w.misses, p.GetId())
 		return false
 	}

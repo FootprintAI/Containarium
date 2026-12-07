@@ -174,6 +174,43 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
    (labels `patch_id`, `tenant`, `host`, `cve`, `backend_id`) gives the
    seconds left for each active patch. For example, alert on
    `containarium_virtual_patch_expiry_seconds < 3 * 86400`.
+8. Early release. Once the package is upgraded, the daemon ends a patch before
+   its expiry as `RELEASED` (audit entry `virtual_patch.released`, the reason
+   names the two scan runs) when **all** of these hold. Anything else keeps the
+   patch until it expires:
+   - it was added without `--keep-until-expiry`, and names a container;
+   - its finding still exists and is a **trivy** finding of that container
+     naming the CVE. Trivy reads the box's packages from its root filesystem;
+     only a scanner that once saw the vulnerable package can say it is gone.
+     A patch made from an OpenVAS, Nuclei or web finding is never released
+     early, and a web scan through the ingress never counts (the patch blocks
+     the scanner's probe too);
+   - the container's two newest pentest scan jobs, in two different runs, both
+     completed on their first attempt with trivy run, started after the patch
+     was added and after trivy last reported the CVE on that container, and
+     did not report it. A failed, queued, running, retried or skipped job
+     (trivy not installed, not enabled, or it errored) among the two newest
+     starts the count over;
+   - the patch's route is active, still points at that container, at the
+     address the scans looked at, which is also the address of the scan that
+     reported the CVE. A route repointed elsewhere, or a box recreated at a
+     new address, keeps the patch;
+   - the scan history is there: a finding, run or job removed by the 90-day
+     cleanup keeps the patch.
+
+   A finding's `resolved` status plays no part. Release takes the patch off
+   the route at the next route sync, like `rm`. To make release faster after
+   an upgrade, scan the box twice, letting the first scan finish before
+   starting the second: `containarium security-scan <username> --kind pentest`.
+   To keep a patch
+   regardless, add it with `--keep-until-expiry`.
+
+   What a clean trivy scan cannot see, and so what early release cannot rule
+   out: a vulnerable copy outside the box's root filesystem (an attached
+   storage volume), one trivy does not recognise, or a CVE whose severity in
+   trivy's database drops below HIGH (the scan reports CRITICAL and HIGH only).
+   If the component may live in such a place, add the patch with
+   `--keep-until-expiry`.
 
 ## Turn it off
 

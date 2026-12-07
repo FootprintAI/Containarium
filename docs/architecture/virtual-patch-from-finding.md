@@ -39,6 +39,36 @@ In `internal/pentest`:
 So `status = resolved` must not release anything, and these are defects in
 their own right (slice 0).
 
+### What counts as a package scan (slice 5, #4115)
+
+Narrowed when slice 5 was built, because a clean result from a scanner that
+could never have seen the vulnerable component is not evidence:
+
+- **Only trivy counts.** It reads the box's packages from its root filesystem
+  (`trivy rootfs`, CRITICAL and HIGH). OpenVAS and Nuclei look at the box over
+  the network, where a service that is down or moved looks fixed; they are
+  not "from inside the box".
+- **Only a CVE trivy itself reported on that container.** The patch's finding
+  must be a trivy finding whose `scan_target` is the patch's container and
+  which names the CVE. A patch made from any other finding runs to expiry.
+- **The two newest jobs** of the container (`scan_target`), in two runs, must
+  each be `completed` with `retry_count = 0`, no error, trivy in
+  `succeeded_modules` and not in `unscanned_modules`, started after the patch
+  and after the newest trivy report of the CVE on the container (any path,
+  any CVE list), and in a run that is not the last run of such a report. A
+  failed, queued, running, retried or skipped job among them starts the count
+  over. Missing history (finding, run or jobs pruned) keeps the patch.
+- **The hostname still leads to the scanned box.** The route must be active,
+  name the patch's container and target the address the clean jobs scanned,
+  which must be the address of the job that reported the CVE. A route
+  repointed elsewhere, or a box recreated at a new address, keeps the patch.
+
+Not covered, so release cannot rule them out: a vulnerable copy outside the
+root filesystem (an attached volume), a component trivy does not recognise, a
+trivy run that exits non-zero with output (parsed as a scan), a box recreated
+at the same address, and a CVE rescored below HIGH in trivy's database.
+`--keep-until-expiry` is the answer where these matter.
+
 ## Design
 
 ```mermaid
@@ -165,7 +195,7 @@ containarium waf patch rm <id>
 | Service | Table of every refusal above; non-admin refused; unarmed host reports `DETECTING`. Contract test through the generated client. |
 | Route planning | No patch: route config byte-identical to today. Patch only on its host. Order is patch, tenant WAF, upstream. Expired patch not planned (injected clock). Caddy rejection leaves the route serving. |
 | Scan results (slice 0) | A failed module marks the job not-successful; a failed target's findings stay open when another target reports findings. |
-| Release | One clean scan: no release. Two: released. A failed scan between them resets the count. A web scan never counts. `release_on_fix = false` never releases. |
+| Release | One clean scan: no release. Two: released. A failed scan between them resets the count. A web scan never counts. `release_on_fix = false` never releases. Each condition under "What counts as a package scan" has a keep case. |
 | End to end | In the existing ingress WAF CI lane: create a patch, see the exploit request get 403 and a normal request pass, let it expire, see the request pass. |
 
 Type gate: `go build`, `go vet`, golangci-lint, and the `proto` check.
