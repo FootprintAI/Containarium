@@ -126,11 +126,16 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
    ends it early. Upgrade the package: the patch is a stopgap.
 5. Know what it is. A virtual patch matches common forms of the exploit only:
    a determined attacker can get past it, and it is not a substitute for
-   upgrading the package. It decodes URL encoding (twice), JSON escapes
-   (`\u0024`), HTML/XML character references (`&#36;`) and UTF-16 or
-   UTF-32 bodies, and reads multipart file names and contents. Request bodies
-   past 128 KiB are passed uninspected. Known gaps, for example (not a
-   complete list):
+   upgrading the package. The catalog covers:
+
+   | CVE | Where the rule looks |
+   | --- | --- |
+   | CVE-2021-44228 (Log4Shell) | A JNDI lookup in any request field. It decodes URL encoding (twice), JSON escapes (`\u0024`), HTML/XML character references (`&#36;`) and UTF-16 or UTF-32 bodies, and reads multipart file names and contents. |
+   | CVE-2014-6271 (Shellshock) | A value that starts with `() {` in a request header, cookie, query or form parameter, or a body value (at a line start, or after a quote, `=`, `&` or `>`). URL encoding is decoded twice in headers and parameters; bodies are decoded as for Log4Shell. |
+   | CVE-2022-22965 (Spring4Shell) | A parameter name (query, URL-encoded form, multipart field) whose path goes through `class.`, in any letter case, also with Spring's `_` or `!` field prefix. Multipart names are read quoted or not, as `name*=` (RFC 2231) and as a plain Q-encoded word. Parameter values and JSON bodies are not inspected: Spring's data binder does not bind them. |
+
+   Request bodies past 128 KiB are passed uninspected. Known gaps every patch
+   shares, for example (not a complete list):
    - a compressed request body (`Content-Encoding`);
    - a multipart part sent as base64 or quoted-printable;
    - an XML entity the document declares itself, or CDATA, a comment or a
@@ -142,9 +147,22 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
    - YAML-only escapes and folded scalars;
    - request trailers.
 
-   `get` prints this, and what the rule refuses on purpose: the Log4Shell
-   patch also refuses any lookup nested in another, such as
-   `${PATH:-${HOME}/bin}`.
+   Known gaps of one entry:
+   - Shellshock: a value that reaches Bash's environment in an encoding the
+     rule does not decode (base64, or a body format other than a form,
+     multipart, JSON, XML or plain lines, such as a YAML scalar after a key);
+     a function definition that does not start the value the rule sees.
+   - Spring4Shell: a form body in a charset that is not ASCII-compatible
+     (EBCDIC); a multipart field name in an RFC 2047 encoded word other than
+     a plain Q-encoded one (`=?UTF-8?B?...?=`); binding paths other than the
+     `class` property, which the Spring advisory says may exist.
+
+   `get` prints this, and what each rule refuses on purpose:
+   - Log4Shell: any lookup nested in another, such as `${PATH:-${HOME}/bin}`.
+   - Shellshock: any header, cookie, parameter or body value that begins with
+     `() {`, even an anonymous function with nothing after it.
+   - Spring4Shell: any parameter path through `class`, such as `class.name`
+     or `user.class.x`. Spring only resolves it to `getClass()`.
 6. On a daemon without Postgres, patches live in memory: a restart drops them,
    with no record, and the next route sync takes the handler off the route.
    Run `waf patch list` after a restart and add them again.

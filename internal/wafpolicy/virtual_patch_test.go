@@ -7,6 +7,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/footprintai/containarium/internal/waf/vpatch"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -58,6 +59,29 @@ func TestPrintPatch_ScopeAndState(t *testing.T) {
 			t.Errorf("get output lacks %q:\n%s", want, out)
 		}
 	}
+
+	// Every catalog entry prints what it refuses on purpose and its own known
+	// gaps, next to the gaps every patch shares (#4116).
+	for _, cve := range vpatch.CVEs() {
+		e, _ := vpatch.Lookup(cve)
+		b.Reset()
+		p.CveId = cve
+		if err := PrintPatch(&b, p); err != nil {
+			t.Fatal(err)
+		}
+		if e.AlsoRefuses != "" && !strings.Contains(b.String(), "Also refuses: "+e.AlsoRefuses) {
+			t.Errorf("%s: get output lacks what the rule refuses on purpose:\n%s", cve, b.String())
+		}
+		if e.KnownGaps != "" && !strings.Contains(b.String(), "Known gaps for "+cve+": "+e.KnownGaps) {
+			t.Errorf("%s: get output lacks the entry's known gaps:\n%s", cve, b.String())
+		}
+	}
+	for _, cve := range []string{"CVE-2014-6271", "CVE-2022-22965"} {
+		if e, err := vpatch.Lookup(cve); err != nil || e.AlsoRefuses == "" || e.KnownGaps == "" {
+			t.Errorf("%s: entry %+v (%v), want what it refuses on purpose and its known gaps", cve, e, err)
+		}
+	}
+	p.CveId = "CVE-2021-44228"
 
 	b.Reset()
 	if err := PrintPatches(&b, []*pb.VirtualPatch{p}); err != nil {
