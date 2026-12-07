@@ -261,11 +261,12 @@ jobs:
 
       # The in-host WAF datapath (#4084, slice S9 of #662): the real enforcer
       # steering two tenants' box-to-box traffic through the real proxy, the
-      # failure modes, boxes dodging it, and the bridge MAC table ageing out.
+      # failure modes, boxes dodging it or losing their address, failed enforcer
+      # passes, broken policy routing, and the bridge MAC table ageing out.
       - name: Run the in-host WAF datapath tests (exact count)
         if: ${{ !cancelled() }}
         env:
-          WAF_DATAPATH_TESTS: "6"
+          WAF_DATAPATH_TESTS: "9"
         run: |
           set -euo pipefail
           sudo -E env "PATH=$PATH" go test -tags=ebpf_load -v -count=1 -timeout 12m -run '^TestWAFDatapath_' ./internal/server/ | tee waf-datapath.log
@@ -379,7 +380,7 @@ jobs:
       FILEPOLICY_LOAD_TESTS: "16"
       PROTOTYPE_CHECKS: "23"
       WAF_STEER_TESTS: "6"
-      WAF_DATAPATH_TESTS: "6"
+      WAF_DATAPATH_TESTS: "9"
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

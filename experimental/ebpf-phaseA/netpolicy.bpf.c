@@ -881,7 +881,9 @@ struct {
 } waf_sender SEC(".maps");
 
 // Connections whose SYN was steered. Only they stay steered, so switching the
-// WAF on or off resets nothing already established. LRU.
+// WAF on or off resets nothing already established. One LRU for the whole host:
+// a box opening many connections can push out other tenants' entries, whose
+// packets then go to the destination directly, which resets them.
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __type(key, struct waf_flow_key);
@@ -975,18 +977,30 @@ static __always_inline int waf_classify(struct __sk_buff *skb, struct ethhdr *et
     if (!v || v->tenant_id != cfg->tenant_id)
         return TC_ACT_OK;
     // Same tenant only: the WAF connects onwards from the host, which tenant
-    // isolation admits, so steering anyone else would walk them past it.
+    // isolation admits, so steering anyone else would walk them past it. An
+    // untagged destination is one the host no longer knows the address of
+    // (#4093): never steered, and refused if the tenant fails closed.
     __u32 *dst_tenant = bpf_map_lookup_elem(&ip_tenant, &daddr);
-    if (!dst_tenant || *dst_tenant != cfg->tenant_id)
+    if (!dst_tenant) {
+        if (v->flags & WAF_FLAG_FAIL_CLOSED) {
+            waf_bump(WAF_STAT_DROPPED);
+            return TC_ACT_SHOT;
+        }
+        return TC_ACT_OK;
+    }
+    if (*dst_tenant != cfg->tenant_id)
         return TC_ACT_OK;
 
     // A packet the WAF could not be handed because of what the box itself did
     // (IP options or fragments hiding the port, a source address or MAC that
     // is not its own) is refused by a blocking tenant, whatever its failure
     // mode: failure modes are for the WAF failing, not for a client dodging it.
+    // "Not its own" includes a box whose address the host does not know
+    // (#4093): root in a box can bring that about, by releasing its lease and
+    // keeping the address.
     struct waf_via *via = bpf_map_lookup_elem(&waf_sender, &ifindex);
     int dodging = !l4->ok ||
-                  (cfg->box_ip && ip->saddr != cfg->box_ip) ||
+                  !(skb->mark & NETPOLICY_MARK_VALIDATED) ||
                   (via && !waf_same_mac(eth->h_source, via->box_mac));
     if (dodging) {
         if (v->flags & WAF_FLAG_BLOCK) {
@@ -997,7 +1011,7 @@ static __always_inline int waf_classify(struct __sk_buff *skb, struct ethhdr *et
         return TC_ACT_OK;
     }
 
-    if (via && (skb->mark & NETPOLICY_MARK_VALIDATED) && waf_alive()) {
+    if (via && waf_alive()) {
         // Copied: via points into waf_sender, which the daemon rewrites.
         struct waf_via use = *via;
         bpf_map_update_elem(&waf_flows, &fk, &use, BPF_ANY);

@@ -27,8 +27,10 @@ type fakeWafKernel struct {
 	enabled     bool
 	steer       map[netbpf.WAFSteerKey]netbpf.WAFSteerEntry
 	senders     map[int]netbpf.WAFSender
-	// onDelete observes the moment a destination is unflagged.
-	onDelete func()
+	// onDelete observes the moment a destination is unflagged, onSetSender the
+	// moment a veth starts being steered.
+	onDelete    func()
+	onSetSender func(ifindex int)
 }
 
 func newFakeWafKernel() *fakeWafKernel {
@@ -50,6 +52,9 @@ func (k *fakeWafKernel) DeleteWAFSteer(key netbpf.WAFSteerKey) error {
 	return nil
 }
 func (k *fakeWafKernel) SetWAFSender(ifindex int, s netbpf.WAFSender) error {
+	if k.onSetSender != nil {
+		k.onSetSender(ifindex)
+	}
 	k.senders[ifindex] = s
 	return nil
 }
@@ -611,5 +616,162 @@ func TestWafBoxesFromViews(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("boxes = %+v\nwant    %+v", got, want)
+	}
+}
+
+// A box whose address the host stops knowing sends unvalidated frames. Under
+// block the program refuses those by the destinations' block flag, which
+// therefore has to stay, whatever the failure mode (#4093).
+func TestWafSteer_UnknownSenderLeavesTheBlockFlagInPlace(t *testing.T) {
+	h := newWafSteerHarness(t, true)
+	h.set(wafInHostPolicy("alice", wafBlock, wafOpen, 8080))
+	h.pass()
+	h.pass()
+	h.boxes[0].HasAddr, h.boxes[0].Addr = false, [4]byte{}
+	h.pass()
+	if want := []string{"3:0/t7+block", "3:8080/t7+block"}; !slices.Equal(h.flagged(), want) {
+		t.Errorf("flagged = %v, want %v", h.flagged(), want)
+	}
+	if got := h.senders(); !slices.Equal(got, []int{3}) {
+		t.Errorf("senders = %v, want only the box whose address is known", got)
+	}
+}
+
+// A destination whose address the host stops knowing keeps refusing what a
+// closed tenant must refuse: its entries stay under the last known address,
+// which is not given to the proxy (#4093).
+func TestWafSteer_DestinationWhoseAddressIsLost(t *testing.T) {
+	lose := func(h *wafSteerHarness) { h.boxes[1].HasAddr, h.boxes[1].Addr = false, [4]byte{} }
+	start := func(t *testing.T, failure pb.WafFailureMode) *wafSteerHarness {
+		t.Helper()
+		h := newWafSteerHarness(t, true)
+		h.set(wafInHostPolicy("alice", wafBlock, failure, 8080))
+		h.pass()
+		h.pass()
+		return h
+	}
+	closedBoth := []string{"2:0/t7+block+closed", "2:8080/t7+block+closed", "3:0/t7+block+closed", "3:8080/t7+block+closed"}
+	closedClient := closedBoth[:2]
+
+	t.Run("closed keeps it flagged", func(t *testing.T) {
+		h := start(t, wafClosed)
+		lose(h)
+		h.pass()
+		h.pass()
+		if got := h.flagged(); !slices.Equal(got, closedBoth) {
+			t.Errorf("flagged = %v, want %v", got, closedBoth)
+		}
+		if want := []string{"10.0.0.2"}; !slices.Equal(h.steerSet().GetTenants()[0].GetAddresses(), want) {
+			t.Errorf("the proxy is given %v, want %v", h.steerSet().GetTenants()[0].GetAddresses(), want)
+		}
+		if got := h.state("alice"); got != pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED {
+			t.Errorf("state = %v, want DEGRADED", got)
+		}
+	})
+	t.Run("open lets it go", func(t *testing.T) {
+		h := start(t, wafOpen)
+		lose(h)
+		h.pass()
+		if want := []string{"2:0/t7+block", "2:8080/t7+block"}; !slices.Equal(h.flagged(), want) {
+			t.Errorf("flagged = %v, want %v", h.flagged(), want)
+		}
+	})
+	for name, gone := range map[string]func(*wafSteerHarness){
+		"stopped": func(h *wafSteerHarness) { lose(h); h.boxes[1].Running = false },
+		"deleted": func(h *wafSteerHarness) { h.boxes = []wafBox{h.boxes[0], h.boxes[2]} },
+		"address now another box's": func(h *wafSteerHarness) {
+			lose(h)
+			h.boxes[2].Addr = [4]byte{10, 0, 0, 3}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := start(t, wafClosed)
+			gone(h)
+			h.pass()
+			if got := h.flagged(); !slices.Equal(got, closedClient) {
+				t.Errorf("flagged = %v, want %v", got, closedClient)
+			}
+		})
+	}
+}
+
+// When a pass cannot look at the boxes, what was installed may name an address
+// another tenant's box now has. Nothing is left for the proxy to dial; closed
+// destinations stay flagged with no sender, so they are refused (#4093).
+func TestWafSteer_Withdraw(t *testing.T) {
+	h := newWafSteerHarness(t, true)
+	h.set(wafInHostPolicy("alice", wafBlock, wafClosed, 8080))
+	h.set(wafInHostPolicy("bob", wafBlock, wafOpen, 8080))
+	h.pass()
+	h.pass()
+	closed := []string{"2:0/t7+block+closed", "2:8080/t7+block+closed", "3:0/t7+block+closed", "3:8080/t7+block+closed"}
+	all := append(slices.Clone(closed), "4:0/t8+block", "4:8080/t8+block")
+	if got := h.flagged(); !slices.Equal(got, all) {
+		t.Fatalf("setup: flagged = %v, want %v", got, all)
+	}
+
+	for range 2 {
+		h.s.Withdraw(context.Background(), errors.New("list containers: boom"))
+	}
+	if got := h.flagged(); !slices.Equal(got, closed) {
+		t.Errorf("flagged = %v, want only the closed destinations %v", got, closed)
+	}
+	if got := h.senders(); len(got) != 0 {
+		t.Errorf("senders = %v, want none", got)
+	}
+	// Both tenants stay listed, with no address, so the proxy refuses the next
+	// request on an open connection instead of forwarding it.
+	set := h.steerSet()
+	if len(set.GetTenants()) != 2 {
+		t.Fatalf("steer set = %v", set)
+	}
+	for _, st := range set.GetTenants() {
+		if len(st.GetAddresses()) != 0 {
+			t.Errorf("the proxy may still dial %v", st.GetAddresses())
+		}
+	}
+	for _, tenant := range []string{"alice", "bob"} {
+		if got := h.state(tenant); got != pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED {
+			t.Errorf("%s state = %v, want DEGRADED", tenant, got)
+		}
+	}
+	if len(h.audits) != 2 || !strings.Contains(h.audits[0].Detail, "boom") {
+		t.Errorf("audits = %+v, want one per tenant naming the failure", h.audits)
+	}
+
+	h.pass()
+	h.pass()
+	if got := h.flagged(); !slices.Equal(got, all) {
+		t.Errorf("recovered: flagged = %v, want %v", got, all)
+	}
+	if got := h.senders(); !slices.Equal(got, []int{2, 3, 4}) {
+		t.Errorf("recovered: senders = %v", got)
+	}
+
+	idle := newWafSteerHarness(t, true)
+	idle.s.Withdraw(context.Background(), errors.New("boom"))
+	if idle.host.installed || idle.host.removes != 0 {
+		t.Error("touched a host that never steered")
+	}
+}
+
+// A box's sender entry is what gets its connections to the proxy, which
+// accepts only boxes in the steer set: the file comes first (#4093).
+func TestWafSteer_SteerSetIsWrittenBeforeTheSender(t *testing.T) {
+	h := newWafSteerHarness(t, true)
+	h.set(wafInHostPolicy("alice", wafDetect, wafOpen, 8080))
+	checked := 0
+	h.kernel.onSetSender = func(ifindex int) {
+		checked++
+		want := "10.0.0." + itoa(ifindex) // testWafBox uses one number for both
+		if !slices.Contains(h.steerSet().GetTenants()[0].GetAddresses(), want) {
+			t.Errorf("sender %d set while the steer set lacks %s", ifindex, want)
+		}
+	}
+	h.pass()
+	h.boxes = append(h.boxes, testWafBox("a-new", "alice", 7, 5))
+	h.pass()
+	if checked != 3 {
+		t.Errorf("%d sender writes, want 3", checked)
 	}
 }

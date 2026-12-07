@@ -39,7 +39,9 @@ type Server struct {
 	HeaderTimeout time.Duration
 	IdleTimeout   time.Duration
 
-	steer   atomic.Pointer[SteerSet]
+	steer atomic.Pointer[SteerSet]
+	// reread loads the steer set file now; set while WatchSteerFile runs.
+	reread  atomic.Pointer[func()]
 	engines engineCache
 	stats   counters
 	// listenPort tells a health probe from a refused connection.
@@ -216,10 +218,17 @@ func (s *Server) handle(ctx context.Context, c net.Conn, hl *handoff) {
 	if s.OrigDst != nil {
 		dst = s.OrigDst(c)
 	}
-	set := s.steer.Load()
-	t, ok := set.lookup(dst)
-	if !ok || set.owner(src.Addr()) != t.name {
-		probe := dst.Addr().IsLoopback() && uint32(dst.Port()) == s.listenPort.Load()
+	probe := dst.Addr().IsLoopback() && uint32(dst.Port()) == s.listenPort.Load()
+	t, ok := s.steer.Load().accepts(src.Addr(), dst)
+	if !ok && !probe {
+		// The daemon writes the file before it steers a new box, which can be
+		// before the next tick reads it.
+		if load := s.reread.Load(); load != nil {
+			(*load)()
+			t, ok = s.steer.Load().accepts(src.Addr(), dst)
+		}
+	}
+	if !ok {
 		s.stats.add(func(st *Stats) {
 			if probe {
 				st.Probes++

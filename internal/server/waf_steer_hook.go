@@ -44,6 +44,8 @@ var _ wafSteerKernel = (*netbpf.Loader)(nil)
 type wafSteering interface {
 	attach(wafSteerKernel)
 	Reconcile(ctx context.Context, boxes []wafBox)
+	// Withdraw is the pass that has no box list.
+	Withdraw(ctx context.Context, cause error)
 	detach()
 	close(ctx context.Context)
 }

@@ -16,12 +16,14 @@ package server
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -143,9 +145,18 @@ func wafdTopology(t *testing.T, bridgeNetfilter bool) {
 }
 
 // wafdInventory is the only fake: the boxes as Incus would report them.
-type wafdInventory struct{}
+type wafdInventory struct {
+	// dhcp: the NIC has no ipv4.address, so the host knows a box's address only
+	// while the bridge's lease file lists it.
+	dhcp bool
+	// down makes listing the boxes fail.
+	down *atomic.Bool
+}
 
-func (wafdInventory) ListContainers() ([]incus.ContainerInfo, error) {
+func (i wafdInventory) ListContainers() ([]incus.ContainerInfo, error) {
+	if i.down.Load() {
+		return nil, errors.New("incus is not answering")
+	}
 	var out []incus.ContainerInfo
 	for _, b := range wafdBoxes {
 		out = append(out, incus.ContainerInfo{Name: b.name, Tenant: b.tenant, State: "Running", IPAddress: b.ip})
@@ -160,8 +171,12 @@ func (wafdInventory) GetRawInstance(name string) (map[string]string, string, err
 	}, "", nil
 }
 
-func (wafdInventory) GetRawInstanceDevices(name string) (map[string]map[string]string, error) {
-	return map[string]map[string]string{"eth0": {"type": "nic", "network": wafdBridge, "ipv4.address": wafdSpec(name).ip}}, nil
+func (i wafdInventory) GetRawInstanceDevices(name string) (map[string]map[string]string, error) {
+	nic := map[string]string{"type": "nic", "network": wafdBridge}
+	if !i.dhcp {
+		nic["ipv4.address"] = wafdSpec(name).ip
+	}
+	return map[string]map[string]string{"eth0": nic}, nil
 }
 
 type wafdEnv struct {
@@ -175,6 +190,32 @@ type wafdEnv struct {
 	// frozen makes the running WAF process stop beating, as a hung one would.
 	frozen    atomic.Bool
 	stopProxy func()
+	// inventoryDown makes the enforcer's passes fail at their first step.
+	inventoryDown atomic.Bool
+	leaseDir      string
+}
+
+// leases writes the bridge's DHCP lease file for every box but the released
+// ones, which keep using their address.
+func (e *wafdEnv) leases(released ...string) {
+	e.t.Helper()
+	var b strings.Builder
+	for _, box := range wafdBoxes {
+		if !slices.Contains(released, box.name) {
+			fmt.Fprintf(&b, "0 %s %s %s *\n", box.mac, box.ip, box.name)
+		}
+	}
+	dir := filepath.Join(e.leaseDir, wafdBridge)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		e.t.Fatal(err)
+	}
+	tmp := filepath.Join(dir, "leases.tmp")
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "dnsmasq.leases")); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 type wafdOptions struct {
@@ -182,6 +223,8 @@ type wafdOptions struct {
 	bridgeNetfilter bool
 	// host replaces the real host plumbing (to leave something out of it).
 	host wafSteerHost
+	// dhcp gives the boxes leases rather than static addresses.
+	dhcp bool
 }
 
 // wafdStart builds the boxes, their HTTP servers and a running enforcer with no
@@ -209,7 +252,13 @@ func wafdStart(t *testing.T, o wafdOptions) *wafdEnv {
 		SetPath:   env.setPath,
 		Host:      o.host,
 	})
-	env.enforcer = NewNetworkPolicyEnforcer(wafdObject, env.network, NewMemTenantRegistry(), wafdInventory{}, nil, events.GetBus(), o.hostArmed)
+	inventory := wafdInventory{dhcp: o.dhcp, down: &env.inventoryDown}
+	env.enforcer = NewNetworkPolicyEnforcer(wafdObject, env.network, NewMemTenantRegistry(), inventory, nil, events.GetBus(), o.hostArmed)
+	if o.dhcp {
+		env.leaseDir = t.TempDir()
+		env.leases()
+		env.enforcer.leaseDir = env.leaseDir
+	}
 	env.enforcer.interval = 500 * time.Millisecond
 	env.enforcer.SetWAFSteerer(env.steerer)
 	if err := env.enforcer.Start(context.Background()); err != nil {
@@ -740,6 +789,128 @@ func TestWAFDatapath_Dodging(t *testing.T) {
 	env.setWAF("alice", pb.WafMode_WAF_MODE_DETECT, pb.WafFailureMode_WAF_FAILURE_MODE_OPEN)
 	env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
 	run("detect", false)
+}
+
+// Root in a box can make the host forget its address, here by releasing the
+// DHCP lease and going on using it. That must not take a box out of a blocking
+// WAF, and a closed tenant goes on refusing a destination it happens to (#4093).
+func TestWAFDatapath_AddressUnknown(t *testing.T) {
+	env := wafdStart(t, wafdOptions{hostArmed: true, bridgeNetfilter: true, dhcp: true})
+	env.startProxy()
+	const (
+		applied  = pb.WafPlaneState_WAF_PLANE_STATE_APPLIED
+		degraded = pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED
+		block    = pb.WafMode_WAF_MODE_BLOCK
+		open     = pb.WafFailureMode_WAF_FAILURE_MODE_OPEN
+	)
+	env.setWAF("alice", block, open)
+	env.setWAF("bob", block, pb.WafFailureMode_WAF_FAILURE_MODE_CLOSED)
+	healthy := func(phase string) {
+		t.Helper()
+		env.leases()
+		env.waitState("alice", applied)
+		env.waitState("bob", applied)
+		wafdExpectAttack(t, phase+": alice", wafdAlice, "403")
+		wafdExpectAttack(t, phase+": bob", wafdBob, "403")
+	}
+	healthy("leased")
+
+	// The sender: unvalidated, so refused on the flagged port though alice
+	// fails open.
+	env.leases("a1")
+	env.waitState("alice", degraded)
+	dropped := env.stats().Dropped
+	wafdExpectAttack(t, "sender unknown, unflagged port", wafdWithPort(wafdAlice, wafdOther), wafdDirect("a1"))
+	wafdExpectAttack(t, "sender unknown", wafdAlice, "refused")
+	if got := env.stats().Dropped; got <= dropped {
+		t.Fatalf("nothing counted as dropped (%d -> %d)", dropped, got)
+	}
+	// Under detect nothing is ever refused.
+	env.setWAF("alice", pb.WafMode_WAF_MODE_DETECT, open)
+	env.waitState("alice", degraded)
+	wafdExpectAttack(t, "sender unknown, detect", wafdAlice, wafdDirect("a1"))
+	env.setWAF("alice", block, open)
+	healthy("sender leased again")
+
+	// The destination: closed keeps refusing, open goes direct.
+	env.leases("a2", "b2")
+	env.waitState("alice", degraded)
+	env.waitState("bob", degraded)
+	wafdExpectAttack(t, "destination unknown, closed", wafdBob, "refused")
+	wafdExpectAttack(t, "destination unknown, closed, unflagged port", wafdWithPort(wafdBob, wafdOther), wafdDirect("b1"))
+	wafdExpectAttack(t, "destination unknown, open", wafdAlice, wafdDirect("a1"))
+	healthy("destinations leased again")
+}
+
+// A pass that cannot list the boxes cannot vouch for any installed address, so
+// the steering is withdrawn: nothing stays for the proxy to dial (#4093).
+func TestWAFDatapath_EnforcerCannotListBoxes(t *testing.T) {
+	env := wafdStart(t, wafdOptions{hostArmed: true, bridgeNetfilter: true})
+	env.startProxy()
+	env.setWAF("alice", pb.WafMode_WAF_MODE_BLOCK, pb.WafFailureMode_WAF_FAILURE_MODE_OPEN)
+	env.setWAF("bob", pb.WafMode_WAF_MODE_BLOCK, pb.WafFailureMode_WAF_FAILURE_MODE_CLOSED)
+	env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+	env.waitState("bob", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+	kept, ok := wafdOpen(t, wafdAlice)
+	if !ok || kept.do("benign") != wafdViaProxy {
+		t.Fatal("no steered connection to hold open")
+	}
+
+	env.inventoryDown.Store(true)
+	env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED)
+	env.waitState("bob", pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED)
+	wafdExpectAttack(t, "withdrawn, open", wafdAlice, wafdDirect("a1"))
+	wafdExpectAttack(t, "withdrawn, closed", wafdBob, "refused")
+	time.Sleep(time.Second) // the proxy rereads the set every 200ms here
+	if got := kept.do("benign"); !strings.HasPrefix(got, "403") {
+		t.Fatalf("a request on a held connection after the withdrawal: %q, want 403", got)
+	}
+
+	env.inventoryDown.Store(false)
+	env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+	env.waitState("bob", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+	wafdExpectAttack(t, "recovered, alice", wafdAlice, "403")
+	wafdExpectAttack(t, "recovered, bob", wafdBob, "403")
+}
+
+// wafdHandsOff stops repairing the plumbing, so a test can break it.
+type wafdHandsOff struct {
+	wafSteerHost
+	off atomic.Bool
+}
+
+func (h *wafdHandsOff) Ensure(ctx context.Context) error {
+	if h.off.Load() {
+		return nil
+	}
+	return h.wafSteerHost.Ensure(ctx)
+}
+
+// With the fwmark rule and its table gone a diverted SYN is routed toward the
+// box it was for. The nft table still keeps it from getting there: the tproxy
+// statement gives it a socket, and the kernel forwards no such packet.
+func TestWAFDatapath_PolicyRoutingRemoved(t *testing.T) {
+	host := &wafdHandsOff{wafSteerHost: newWafHostPlumbing()}
+	env := wafdStart(t, wafdOptions{hostArmed: true, bridgeNetfilter: true, host: host})
+	wafdSysctl(t, "/proc/sys/net/ipv4/ip_forward", "1")
+	env.startProxy()
+	env.setWAF("alice", pb.WafMode_WAF_MODE_BLOCK, pb.WafFailureMode_WAF_FAILURE_MODE_CLOSED)
+	env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+	wafdExpectAttack(t, "intact", wafdAlice, "403")
+
+	host.off.Store(true)
+	time.Sleep(2 * env.enforcer.interval) // past a pass that was already repairing
+	wafdRun(t, "ip", "rule", "del", "fwmark", wafMark+"/"+wafMark, "lookup", wafRouteTableID)
+	wafdRun(t, "ip", "route", "flush", "table", wafRouteTableID)
+	steered := env.stats().Steered
+	wafdExpectAttack(t, "no fwmark rule", wafdAlice, "refused")
+	if got := env.stats().Steered; got <= steered {
+		t.Fatalf("the refused SYN was not a diverted one (%d -> %d)", steered, got)
+	}
+
+	// Control: this host does forward a diverted frame once nothing stops it.
+	wafdRun(t, "nft", "delete", "table", "ip", wafNftTableName)
+	wafdExpectAttack(t, "no nft table either", wafdAlice, wafdDirect("a1"))
 }
 
 // wafdSniffer counts, in the bystander box, the frames carrying the replies of
