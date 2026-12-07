@@ -186,3 +186,44 @@ func TestANewBoxIsNotRefusedBetweenTwoReadsOfTheFile(t *testing.T) {
 		t.Fatalf("status %d, want 200", got)
 	}
 }
+
+// Any box can make the proxy refuse connections, so a refusal must not read the
+// whole file unless it was replaced (#4093). Rewritten here in place, with its
+// size and time kept, only a read could tell.
+func TestARefusalDoesNotReadAnUnchangedFile(t *testing.T) {
+	dst := serveHTTP(t, &http.Server{Handler: &recorder{}, ReadHeaderTimeout: time.Second})
+	h := startProxy(t, dst)
+	path := filepath.Join(t.TempDir(), "steer-set.json")
+	data := func(address string) []byte {
+		return fmt.Appendf(nil, `{"hostArmed":true,"tenants":[{"policy":{"tenant":"tenant-a","mode":"WAF_MODE_BLOCK","intraTenantPorts":[%d]},"addresses":[%q]}]}`, dst.Port(), address)
+	}
+	if err := os.WriteFile(path, data("192.0.2.1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := h.proxy.steer.Load()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.proxy.WatchSteerFile(ctx, path, time.Hour)
+	}()
+	defer func() { cancel(); <-done }()
+	eventually(t, "first read", func() bool { return h.proxy.steer.Load() != before })
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data(dst.Addr().String())) != int(info.Size()) {
+		t.Fatal("the two contents differ in size")
+	}
+	if err := os.WriteFile(path, data(dst.Addr().String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if !h.dial().closedByPeer() {
+		t.Fatal("the refusal read a file that had not been replaced")
+	}
+}

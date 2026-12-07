@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/corazawaf/coraza/v3"
@@ -134,6 +135,16 @@ func (s *SteerSet) accepts(src netip.Addr, dst netip.AddrPort) (*tenant, bool) {
 // good set in place; before the first good one every connection is refused.
 func (s *Server) WatchSteerFile(ctx context.Context, path string, interval time.Duration) {
 	var mu sync.Mutex // the ticker and a refused connection both read the file
+	// seen is the file as of the last read, stored once its set is installed.
+	var seen atomic.Pointer[fs.FileInfo]
+	replaced := func() bool {
+		now, err := os.Stat(path)
+		if err != nil {
+			return false
+		}
+		old := seen.Load()
+		return old == nil || !os.SameFile(*old, now) || !now.ModTime().Equal((*old).ModTime()) || now.Size() != (*old).Size()
+	}
 	var last []byte
 	lastProblem := ""
 	problem := func(msg string) {
@@ -142,9 +153,11 @@ func (s *Server) WatchSteerFile(ctx context.Context, path string, interval time.
 			lastProblem = msg
 		}
 	}
-	load := func() {
-		mu.Lock()
-		defer mu.Unlock()
+	load := func() { // mu held
+		// Taken before the read, so a rename in between reads as replaced.
+		if info, err := os.Stat(path); err == nil {
+			defer seen.Store(&info)
+		}
 		data, err := readSteerFile(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -165,12 +178,26 @@ func (s *Server) WatchSteerFile(ctx context.Context, path string, interval time.
 			log.Printf("[waf] steer set %q loaded: %d box addresses", path, len(set.byAddr))
 		}
 	}
-	s.reread.Store(&load)
+	// Any box can cause refusals, so they only stat the file: no read, and no
+	// queue on mu, unless it was replaced.
+	onRefusal := func() {
+		if !replaced() {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if replaced() {
+			load()
+		}
+	}
+	s.reread.Store(&onRefusal)
 	defer s.reread.Store(nil)
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
+		mu.Lock()
 		load()
+		mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return

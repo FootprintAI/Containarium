@@ -192,7 +192,21 @@ type wafdEnv struct {
 	stopProxy func()
 	// inventoryDown makes the enforcer's passes fail at their first step.
 	inventoryDown atomic.Bool
-	leaseDir      string
+	// networkDown makes them fail at reading the network policies.
+	networkDown atomic.Bool
+	leaseDir    string
+}
+
+type wafdNetworkStore struct {
+	NetworkPolicyStore
+	down *atomic.Bool
+}
+
+func (s wafdNetworkStore) List(ctx context.Context) ([]*pb.NetworkPolicy, error) {
+	if s.down.Load() {
+		return nil, errors.New("store is not answering")
+	}
+	return s.NetworkPolicyStore.List(ctx)
 }
 
 // leases writes the bridge's DHCP lease file for every box but the released
@@ -237,9 +251,10 @@ func wafdStart(t *testing.T, o wafdOptions) *wafdEnv {
 	}
 
 	env := &wafdEnv{
-		t: t, policies: NewMemWafPolicyStore(), network: NewMemNetworkPolicyStore(),
+		t: t, policies: NewMemWafPolicyStore(),
 		setPath: filepath.Join(t.TempDir(), "steer-set.json"),
 	}
+	env.network = wafdNetworkStore{NewMemNetworkPolicyStore(), &env.networkDown}
 	for _, tenant := range []string{"alice", "bob", "eve"} {
 		env.setNetworkPolicy(tenant, pb.NetworkPolicyMode_NETWORK_POLICY_MODE_LOG_ONLY, true)
 	}
@@ -831,6 +846,16 @@ func TestWAFDatapath_AddressUnknown(t *testing.T) {
 	wafdExpectAttack(t, "sender unknown, detect", wafdAlice, wafdDirect("a1"))
 	env.setWAF("alice", block, open)
 	healthy("sender leased again")
+
+	// The same while the network policies cannot be read: that pass stops
+	// before it writes veth_policy, and a stale address there would still
+	// validate the box.
+	env.networkDown.Store(true)
+	env.leases("a1")
+	env.waitState("alice", degraded)
+	wafdExpectAttack(t, "sender unknown, policies unreadable", wafdAlice, "refused")
+	env.networkDown.Store(false)
+	healthy("policies readable again")
 
 	// The destination: closed keeps refusing, open goes direct.
 	env.leases("a2", "b2")
