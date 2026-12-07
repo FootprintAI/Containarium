@@ -2,9 +2,12 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -209,20 +212,29 @@ func TestVirtualPatchTools_RejectBadArguments(t *testing.T) {
 		tool string
 		args map[string]interface{}
 	}{
-		"no finding":           {"create_virtual_patch", add(map[string]interface{}{"finding_id": nil})},
-		"fractional finding":   {"create_virtual_patch", add(map[string]interface{}{"finding_id": 7.5})},
-		"zero finding":         {"create_virtual_patch", add(map[string]interface{}{"finding_id": float64(0)})},
-		"negative finding":     {"create_virtual_patch", add(map[string]interface{}{"finding_id": float64(-7)})},
-		"huge finding":         {"create_virtual_patch", add(map[string]interface{}{"finding_id": 1e300})},
-		"string finding":       {"create_virtual_patch", add(map[string]interface{}{"finding_id": "7abc"})},
-		"no host":              {"create_virtual_patch", add(map[string]interface{}{"host": nil})},
-		"empty host":           {"create_virtual_patch", add(map[string]interface{}{"host": ""})},
-		"expiry too long":      {"create_virtual_patch", add(map[string]interface{}{"expires": "91d"})},
-		"expiry not a day":     {"create_virtual_patch", add(map[string]interface{}{"expires": "soon"})},
-		"expiry a number":      {"create_virtual_patch", add(map[string]interface{}{"expires": float64(1)})},
-		"keep a string":        {"create_virtual_patch", add(map[string]interface{}{"keep_until_expiry": "true"})},
-		"tenant a number":      {"list_virtual_patches", map[string]interface{}{"tenant": float64(1)}},
-		"inactive a string":    {"list_virtual_patches", map[string]interface{}{"include_inactive": "true"}},
+		"no finding":         {"create_virtual_patch", add(map[string]interface{}{"finding_id": nil})},
+		"fractional finding": {"create_virtual_patch", add(map[string]interface{}{"finding_id": 7.5})},
+		"zero finding":       {"create_virtual_patch", add(map[string]interface{}{"finding_id": float64(0)})},
+		"negative finding":   {"create_virtual_patch", add(map[string]interface{}{"finding_id": float64(-7)})},
+		"huge finding":       {"create_virtual_patch", add(map[string]interface{}{"finding_id": 1e300})},
+		"string finding":     {"create_virtual_patch", add(map[string]interface{}{"finding_id": "7abc"})},
+		"no host":            {"create_virtual_patch", add(map[string]interface{}{"host": nil})},
+		"empty host":         {"create_virtual_patch", add(map[string]interface{}{"host": ""})},
+		"expiry too long":    {"create_virtual_patch", add(map[string]interface{}{"expires": "91d"})},
+		"expiry not a day":   {"create_virtual_patch", add(map[string]interface{}{"expires": "soon"})},
+		"expiry a number":    {"create_virtual_patch", add(map[string]interface{}{"expires": float64(1)})},
+		"keep a string":      {"create_virtual_patch", add(map[string]interface{}{"keep_until_expiry": "true"})},
+		"tenant a number":    {"list_virtual_patches", map[string]interface{}{"tenant": float64(1)}},
+		"inactive a string":  {"list_virtual_patches", map[string]interface{}{"include_inactive": "true"}},
+		// 2^53 is also what 2^53+1 decodes to, so it names no one finding.
+		"finding at 2^53": {"create_virtual_patch", add(map[string]interface{}{"finding_id": float64(1 << 53)})},
+		// A misspelled name must not read as omitted, which takes the default.
+		"expire for expires":   {"create_virtual_patch", add(map[string]interface{}{"expire": "1d"})},
+		"ttl for expires":      {"create_virtual_patch", add(map[string]interface{}{"ttl": "1h"})},
+		"keep, misspelled":     {"create_virtual_patch", add(map[string]interface{}{"keep": true})},
+		"the CLI's flag name":  {"list_virtual_patches", map[string]interface{}{"all": true}},
+		"get with extra":       {"get_virtual_patch", map[string]interface{}{"id": "p1", "tenant": "alice"}},
+		"remove with extra":    {"remove_virtual_patch", map[string]interface{}{"id": "p1", "force": true}},
 		"get without id":       {"get_virtual_patch", map[string]interface{}{}},
 		"remove without id":    {"remove_virtual_patch", map[string]interface{}{}},
 		"remove numeric id":    {"remove_virtual_patch", map[string]interface{}{"id": float64(1)}},
@@ -273,6 +285,99 @@ func TestVirtualPatchTools_Scopes(t *testing.T) {
 	} {
 		if tool := patchTool(t, name); tool.RequiredScope != want {
 			t.Errorf("%s scope %q, want %q", name, tool.RequiredScope, want)
+		}
+	}
+}
+
+// Every schema says what the handlers enforce: no other argument names.
+func TestVirtualPatchTools_SchemasAreClosed(t *testing.T) {
+	for _, tool := range virtualPatchTools() {
+		if open, ok := tool.InputSchema["additionalProperties"].(bool); !ok || open {
+			t.Errorf("%s: additionalProperties is not false", tool.Name)
+		}
+	}
+	if id, err := findingIDArg(map[string]interface{}{"finding_id": float64(1<<53 - 1)}); err != nil || id != 1<<53-1 {
+		t.Errorf("largest exact finding id: %d, %v", id, err)
+	}
+}
+
+type countingTransport struct{ requests int }
+
+func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	c.requests++
+	return nil, errors.New("must not be reached")
+}
+
+// The tools hold an admin token and change a security control: they send the
+// current token, and send nothing over a transport the MCP client refused.
+func TestVirtualPatchTools_TransportAndTokenRotation(t *testing.T) {
+	var tokens []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokens = append(tokens, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv(mcpAllowInsecureEnv, "true") // the loopback test server
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	c := NewClient(srv.URL, "stale")
+	c.SetTokenFile(tokenFile)
+	for _, token := range []string{"first", "rotated"} {
+		if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := patchTool(t, "list_virtual_patches").Handler(c, map[string]interface{}{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Join(tokens, ","); got != "Bearer first,Bearer rotated" {
+		t.Errorf("Authorization headers = %q", got)
+	}
+
+	t.Setenv(mcpAllowInsecureEnv, "false")
+	refused := NewClient("http://daemon.example.com:8080", "tok")
+	wire := &countingTransport{}
+	refused.httpClient.Transport = wire
+	for name, args := range map[string]map[string]interface{}{
+		"create_virtual_patch": {"finding_id": float64(7), "host": "shop.example.com"},
+		"list_virtual_patches": {},
+		"get_virtual_patch":    {"id": "p1"},
+		"remove_virtual_patch": {"id": "p1"},
+	} {
+		_, err := patchTool(t, name).Handler(refused, args)
+		if err == nil || !strings.Contains(err.Error(), "refuses to send request") {
+			t.Errorf("%s over plaintext: %v", name, err)
+		}
+	}
+	if wire.requests != 0 {
+		t.Errorf("%d request(s) sent over a refused transport", wire.requests)
+	}
+}
+
+// A 401 names the token source, as it does for the other tools (#3975).
+func TestVirtualPatchTools_UnauthorizedNamesTheTokenSource(t *testing.T) {
+	daemon, _ := daemon401(t)
+	t.Setenv(mcpAllowInsecureEnv, "true")
+	s, err := NewServer(&Config{ServerURL: daemon.URL, JWTToken: "ctnr_abc.secretvalue",
+		TokenSource: TokenSource{Kind: TokenSourceEnv}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, args := range map[string]map[string]any{
+		"create_virtual_patch": {"finding_id": float64(7), "host": "shop.example.com"},
+		"list_virtual_patches": {},
+		"get_virtual_patch":    {"id": "p1"},
+		"remove_virtual_patch": {"id": "p1"},
+	} {
+		resp := s.handleToolsCall(&MCPRequest{JSONRPC: "2.0", ID: 1,
+			Params: map[string]any{"name": name, "arguments": args}})
+		if resp.Error == nil {
+			t.Errorf("%s: no error from a 401 daemon", name)
+			continue
+		}
+		for _, want := range []string{"status 401", "no expiry claim", DoctorCommand} {
+			if !strings.Contains(resp.Error.Message, want) {
+				t.Errorf("%s: %q lacks %q", name, resp.Error.Message, want)
+			}
 		}
 	}
 }

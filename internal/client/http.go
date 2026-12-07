@@ -3535,13 +3535,27 @@ func (c *HTTPClient) trackerDoTimeout(timeout time.Duration, method, path, label
 	defer drainClose(resp)
 	bodyBytes, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if resp.StatusCode >= 400 {
-		return httpError(bodyBytes, resp.StatusCode, label)
+		err := httpError(bodyBytes, resp.StatusCode, label)
+		if resp.StatusCode == http.StatusUnauthorized {
+			return &unauthorizedError{error: err, status: &HTTPStatusError{Status: resp.StatusCode, Body: string(bodyBytes)}}
+		}
+		return err
 	}
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(bodyBytes, out); err != nil {
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
 }
+
+// unauthorizedError is a 401 that reads as httpError wrote it and still carries
+// the status, so the MCP tools wrapping this client can name the token source
+// (#3975).
+type unauthorizedError struct {
+	error
+	status *HTTPStatusError
+}
+
+func (e *unauthorizedError) Unwrap() error { return e.status }
 
 // SetTrackerConnection creates or updates a tenant's tracker connection
 // via REST. Requires tracker:admin.
