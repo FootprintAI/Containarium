@@ -28,6 +28,9 @@ func TestUpdateRoute_ByPositionNotRacedByRemove(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	p := NewProxyManager(srv.URL, "example.com")
+	// The daemon holds more than one manager over the same Caddy (the app
+	// manager has its own), so the removal comes from a second one.
+	other := NewProxyManager(srv.URL, "example.com")
 
 	if err := p.AddRoute("a.example.com", "10.0.0.1", 80); err != nil {
 		t.Fatalf("add a: %v", err)
@@ -40,7 +43,7 @@ func TestUpdateRoute_ByPositionNotRacedByRemove(t *testing.T) {
 
 	removed := make(chan error, 1)
 	afterList = func() {
-		go func() { removed <- p.RemoveRoute("a.example.com") }()
+		go func() { removed <- other.RemoveRoute("a.example.com") }()
 		// Give the removal the chance to land before the write.
 		select {
 		case err := <-removed:
