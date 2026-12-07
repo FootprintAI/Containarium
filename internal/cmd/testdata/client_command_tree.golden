@@ -309,6 +309,11 @@ volume create
 volume delete
 volume detach
 volume list
+waf delete
+waf get
+waf list
+waf set
+waf status
 wake
 whoami
 zap-install
