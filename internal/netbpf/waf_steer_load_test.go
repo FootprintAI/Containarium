@@ -218,12 +218,12 @@ func setupWAFTopology(t *testing.T, bridgeNetfilter bool) {
 	wafCmd(t, "ip", "rule", "add", "fwmark", wafMarkHex+"/"+wafMarkHex, "lookup", wafRouteTable)
 	wafCmd(t, "ip", "route", "add", "local", "0.0.0.0/0", "dev", "lo", "table", wafRouteTable)
 
-	// tproxy: the one static diversion rule, matching only the mark bit.
+	// divert: the one static tproxy rule, matching only the mark bit.
 	// seen_unflagged: counts the box-to-box packets of the unflagged port that
 	// reach the IP prerouting hook, which proves the bridge netfilter setting
 	// took effect.
 	wafNft(t, fmt.Sprintf(`table ip %[1]s {
-  chain tproxy {
+  chain divert {
     type filter hook prerouting priority mangle; policy accept;
     meta mark & %[2]s == %[2]s meta l4proto tcp counter tproxy to :%[3]d accept
   }
@@ -573,7 +573,7 @@ func runWAFSteer(t *testing.T, mech wafMechanism, bridgeNetfilter bool) {
 	if n := steer.diverted(); n != 0 {
 		t.Fatalf("nothing flagged: %d packets diverted", n)
 	}
-	if n := wafNftPackets(t, "ip", wafNftTable, "tproxy"); n != 0 {
+	if n := wafNftPackets(t, "ip", wafNftTable, "divert"); n != 0 {
 		t.Fatalf("nothing flagged: %d packets hit the tproxy rule", n)
 	}
 	viaIPHook := wafNftPackets(t, "ip", wafNftTable, "seen_unflagged")
@@ -584,7 +584,7 @@ func runWAFSteer(t *testing.T, mech wafMechanism, bridgeNetfilter bool) {
 	// Flag one port.
 	steer.enable()
 	got, err := wafExchange(wafFlaggedPort)
-	tproxied := wafNftPackets(t, "ip", wafNftTable, "tproxy")
+	tproxied := wafNftPackets(t, "ip", wafNftTable, "divert")
 	diverted := steer.diverted()
 	t.Logf("flagged: diverted=%d tproxy_rule_packets=%d proxy_accepts=%+v reply=%q err=%v",
 		diverted, tproxied, proxy.seen(), got, err)
