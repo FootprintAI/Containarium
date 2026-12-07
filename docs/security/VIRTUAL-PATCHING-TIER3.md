@@ -71,7 +71,8 @@ enables the unit.
 
 **Input.** A protojson `WafSteerSet` file (`--steer-set`, default
 `/var/lib/containarium/waf/steer-set.json`), which the daemon writes by rename
-and the process rereads when it changes, and before it refuses a connection. A
+and the process rereads when it changes, including before it refuses a
+connection. A
 connection is accepted only if its original destination is a flagged port of a
 listed box and its source is a box of the same tenant. Until the first valid
 file, everything is refused. A request on an open connection is refused (403)
@@ -178,7 +179,8 @@ bring this about, so:
 withdrawn until a pass succeeds: the steer set lists no address and no box is
 steered, so `open` tenants go direct, `closed` tenants are refused, and the next
 request on a held connection gets 403. If only the network policies cannot be
-read, the WAF steering is reconciled as usual from the box list.
+read, the WAF steering is reconciled as usual from the box list, after any box
+whose address that list no longer bears out has stopped being validated.
 
 **Lost plumbing.** If the fwmark rule or table 662 is removed while the nft
 table is there, diverted packets are dropped, not forwarded: the TPROXY

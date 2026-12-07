@@ -361,6 +361,38 @@ func revokeStaleValidation(plan *reconcilePlan, validated map[int][4]byte, a vet
 	}
 }
 
+// vethPolicySetter is the slice of the loader revokeUnobservedSources needs.
+type vethPolicySetter interface {
+	SetVethPolicy(ifindex int, cfg netbpf.PolicyConfig) error
+}
+
+// revokeUnobservedSources is for a pass that stops before it writes
+// veth_policy but still reconciles the WAF steering (#4093): a tenant veth
+// whose address views no longer bears out stops validating it, so the box
+// counts as dodging once its sender entry is gone. installed is what each veth
+// was last given; everything but the address is kept.
+func revokeUnobservedSources(installed map[int]netbpf.PolicyConfig, views []containerView, a vethPolicySetter) error {
+	observed := make(map[int][4]byte, len(views))
+	for _, v := range views {
+		if v.HasVeth && v.HasHostIP {
+			observed[v.Ifindex] = v.HostIP
+		}
+	}
+	var errs []error
+	for ifindex, cfg := range installed {
+		if cfg.Flags&netbpf.PolicyFlagValidateOnly != 0 || cfg.BoxIP == ([4]byte{}) || cfg.BoxIP == observed[ifindex] {
+			continue
+		}
+		cfg.BoxIP = [4]byte{}
+		if err := a.SetVethPolicy(ifindex, cfg); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		installed[ifindex] = cfg
+	}
+	return errors.Join(errs...)
+}
+
 // noteValidation records what a veth validates after cfg was written to it.
 func noteValidation(validated map[int][4]byte, ifindex int, cfg netbpf.PolicyConfig) {
 	if cfg.Flags&netbpf.PolicyFlagValidateOnly == 0 || cfg.BoxIP == ([4]byte{}) {

@@ -366,3 +366,61 @@ func TestReconcile_FailedPassStillReachesTheWAFSteering(t *testing.T) {
 		}
 	})
 }
+
+type fakeVethSetter struct {
+	set  map[int]netbpf.PolicyConfig
+	fail bool
+}
+
+func (f *fakeVethSetter) SetVethPolicy(ifindex int, cfg netbpf.PolicyConfig) error {
+	if f.fail {
+		return errors.New("map update refused")
+	}
+	f.set[ifindex] = cfg
+	return nil
+}
+
+// A pass that stops before writing veth_policy must still stop validating an
+// address the box list no longer bears out, or the box keeps looking like
+// itself while the WAF steering takes its sender entry away (#4093).
+func TestRevokeUnobservedSources(t *testing.T) {
+	addr := func(last byte) [4]byte { return [4]byte{10, 0, 0, last} }
+	tenant := func(ip [4]byte) netbpf.PolicyConfig {
+		return netbpf.PolicyConfig{TenantID: 7, Mode: netbpf.ModeEnforce, AllowIntra: 1, BoxIP: ip}
+	}
+	installed := map[int]netbpf.PolicyConfig{
+		1: tenant(addr(1)),                    // still observed
+		2: tenant(addr(2)),                    // address no longer known
+		3: tenant(addr(3)),                    // reports another one
+		4: tenant(addr(4)),                    // not in this list
+		5: netbpf.ValidateOnlyConfig(addr(5)), // a core service: not the WAF's
+		6: tenant([4]byte{}),                  // validates nothing already
+	}
+	views := []containerView{
+		{Ifindex: 1, HasVeth: true, HostIP: addr(1), HasHostIP: true},
+		{Ifindex: 2, HasVeth: true},
+		{Ifindex: 3, HasVeth: true, HostIP: addr(30), HasHostIP: true},
+		{Ifindex: 5, HasVeth: true, ValidateOnly: true},
+	}
+
+	failing := &fakeVethSetter{set: map[int]netbpf.PolicyConfig{}, fail: true}
+	if err := revokeUnobservedSources(installed, views, failing); err == nil {
+		t.Fatal("a failed write was not reported")
+	}
+	if installed[2] != tenant(addr(2)) {
+		t.Fatalf("a failed write was recorded: %+v", installed[2])
+	}
+
+	a := &fakeVethSetter{set: map[int]netbpf.PolicyConfig{}}
+	if err := revokeUnobservedSources(installed, views, a); err != nil {
+		t.Fatal(err)
+	}
+	// Only the address goes; the policy decisions stay as last written.
+	want := tenant([4]byte{})
+	if len(a.set) != 3 || a.set[2] != want || a.set[3] != want || a.set[4] != want {
+		t.Errorf("written = %+v, want veths 2, 3 and 4 without an address", a.set)
+	}
+	if installed[2] != want || installed[1] != tenant(addr(1)) {
+		t.Errorf("recorded = %+v", installed)
+	}
+}

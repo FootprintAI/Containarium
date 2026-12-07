@@ -40,7 +40,8 @@ type Server struct {
 	IdleTimeout   time.Duration
 
 	steer atomic.Pointer[SteerSet]
-	// reread loads the steer set file now; set while WatchSteerFile runs.
+	// reread loads the steer set file now if it was replaced; set while
+	// WatchSteerFile runs.
 	reread  atomic.Pointer[func()]
 	engines engineCache
 	stats   counters
