@@ -27,7 +27,7 @@ func wantHandlers(t *testing.T, f *fakeCaddyAdmin, step string, want ...[]string
 func TestGRPCRoute_NeverGetsWAFHandler(t *testing.T) {
 	for _, enforce := range []bool{false, true} {
 		f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
-		p.WithWAF(DefaultWAFDirectives(enforce))
+		wafEveryRoute(p, enforce)
 
 		if err := p.AddGRPCRoute("rpc.example.com", "10.0.0.6", 50051); err != nil {
 			t.Fatalf("add: %v", err)
@@ -49,7 +49,7 @@ func TestGRPCRoute_NeverGetsWAFHandler(t *testing.T) {
 
 func TestRouteSync_ProtocolChangeAndToggle(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	job := NewRouteSyncJob(nil, p, 0)
 	sync := func(step string, routes ...*RouteRecord) []string {
 		t.Helper()
@@ -84,8 +84,8 @@ func TestRouteSync_ProtocolChangeAndToggle(t *testing.T) {
 // An earlier build put the handler on gRPC routes; the sync takes it off.
 func TestRouteSync_RemovesHandlerFromLiveGRPCRoute(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
-	p.WithWAF(DefaultWAFDirectives(true))
-	waf, err := json.Marshal(newCaddyWAFHandler(p.wafDirectives))
+	wafEveryRoute(p, true)
+	waf, err := json.Marshal(newCaddyWAFHandler(DefaultWAFDirectives(true)))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -104,7 +104,9 @@ func TestGRPCRoute_ReportedUnprotectedOnce(t *testing.T) {
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	lines := func() int { return strings.Count(logs.String(), `"rpc.example.com" is declared gRPC`) }
+	lines := func() int {
+		return strings.Count(logs.String(), `degraded for route "rpc.example.com" of tenant "acme"`)
+	}
 
 	_, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
 	job := NewRouteSyncJob(nil, p, 0)
@@ -124,7 +126,7 @@ func TestGRPCRoute_ReportedUnprotectedOnce(t *testing.T) {
 
 	// Turning the WAF on leaves the live route as it is, so nothing is written;
 	// it must still be reported.
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	sync(asGRPC)
 	sync(asGRPC)
 	sync(asGRPC)

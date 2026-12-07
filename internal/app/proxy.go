@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/footprintai/containarium/internal/limitio"
 	"log"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 // DefaultCaddyServerName is the default Caddy server name used in Caddyfile configs
@@ -45,13 +48,16 @@ type ProxyManager struct {
 	// them after a stub revert, exactly like proxyProtocolTrusted.
 	clientIPHeaders   []string
 	trustedProxyCIDRs []string
-	// wafEnabled prepends the coraza-caddy WAF handler to every HTTP route's
-	// handler chain (Tier 3 PR-3, #662). Off by default — when false, routes are
-	// byte-identical to before. The handler is emitted only when the edge Caddy
-	// has the module (see proxy_waf_probe.go). wafDirectives is the SecLang the
-	// engine loads (CRS + engine mode).
-	wafEnabled    bool
-	wafDirectives string
+	// The per-tenant ingress WAF (see proxy_waf_policy.go). wafOffered says
+	// this host runs it, wafSource says which routes get it. Both are set at
+	// startup; with no source, routes are programmed with reverse_proxy alone.
+	wafOffered bool
+	wafSource  IngressWAFSource
+	// wafReport and wafOnDegraded are guarded by wafMu.
+	wafReport     *IngressWAFReport
+	wafOnDegraded func(WAFRouteOutcome)
+	// wafRejected is the last wafRejection per host.
+	wafRejected sync.Map
 	// wafModuleSeen is the last answer of the module probe and wafProbeFailedAt
 	// when it last failed, both guarded by wafMu. wafProbeMu is held for the
 	// length of a probe.
@@ -59,9 +65,6 @@ type ProxyManager struct {
 	wafMu            sync.Mutex
 	wafModuleSeen    wafModuleState
 	wafProbeFailedAt time.Time
-	// wafGRPCReported holds the gRPC route domains already logged as
-	// unprotected.
-	wafGRPCReported sync.Map
 	// byocIngressAddr, when non-empty, adds one extra plaintext listener to the
 	// edge server (e.g. "127.0.0.1:8081") that serves the SAME Host-matched
 	// routes as :443 but WITHOUT TLS — the sentinel-terminate BYOC public HTTP
@@ -103,9 +106,12 @@ type Route struct {
 	UpstreamPort int           `json:"upstream_port"`
 	Protocol     RouteProtocol `json:"protocol,omitempty"` // "http" or "grpc", defaults to "http"
 	// WAFFingerprint identifies the WAF handler config in the route's chain;
-	// empty when the route has none. The route sync compares it with the
-	// manager's own (see wafFingerprint).
+	// empty when the route has none. The route sync compares it with the one
+	// the route's tenant policy asks for.
 	WAFFingerprint string `json:"waf_fingerprint,omitempty"`
+	// Refused marks the 503 a CLOSED tenant's route gets when it cannot be
+	// inspected. Such a route has no upstream.
+	Refused bool `json:"refused,omitempty"`
 }
 
 // caddyRouteJSON is used for JSON marshaling routes to Caddy API. Handle is the
@@ -161,41 +167,6 @@ func (p *ProxyManager) WithoutWildcardTLS() *ProxyManager {
 // `*.<base-domain>` wildcard for per-region/subdomain endpoints. See #389.
 func (p *ProxyManager) HasDNSChallenge() bool {
 	return p.dnsChallenge != nil
-}
-
-// WithWAF enables the coraza-caddy WAF on every HTTP route this manager programs
-// (#662 PR-3): the WAF handler is prepended to the handler chain so Coraza
-// evaluates the request (CRS + virtual-patch rules in directives) before it
-// reaches the upstream. On a Caddy without the coraza module the routes are
-// programmed without it, and that is logged. gRPC routes never get it.
-// directives is the SecLang to load (see DefaultWAFDirectives — enforce vs
-// detection-only). Off by default; returns the manager for chaining.
-func (p *ProxyManager) WithWAF(directives string) *ProxyManager {
-	p.wafEnabled = true
-	p.wafDirectives = directives
-	return p
-}
-
-// WAFEnabled reports whether ingress WAF inspection is on.
-func (p *ProxyManager) WAFEnabled() bool { return p.wafEnabled }
-
-// wafFingerprint is the fingerprint of the WAF handler this manager puts on the
-// routes it programs; empty when it puts none. known is false while the WAF is
-// requested and no module probe has answered, so there is nothing to compare a
-// live route against. It never probes: it runs once per route in a sync, which
-// refreshes the answer once beforehand.
-func (p *ProxyManager) wafFingerprint() (fingerprint string, known bool) {
-	if p == nil || !p.wafEnabled {
-		return "", true
-	}
-	switch p.cachedWAFModule() {
-	case wafModulePresent:
-		return newCaddyWAFHandler(p.wafDirectives).fingerprint(), true
-	case wafModuleAbsent:
-		return "", true
-	default:
-		return "", false
-	}
 }
 
 // WithBYOCIngress adds a loopback-scoped plaintext ingress listener to the edge
@@ -276,19 +247,8 @@ func (p *ProxyManager) AddGRPCRoute(subdomain, containerIP string, port int) err
 	return p.addRouteWithProtocol(subdomain, containerIP, port, RouteProtocolGRPC)
 }
 
-// reportUnprotectedGRPC logs, once per domain, that a gRPC route is served
-// without the ingress WAF this host asked for.
-func (p *ProxyManager) reportUnprotectedGRPC(domain string) {
-	if !p.wafEnabled {
-		return
-	}
-	if _, seen := p.wafGRPCReported.LoadOrStore(domain, struct{}{}); !seen {
-		log.Printf("[ProxyManager] WARNING: route %q is declared gRPC: it is served WITHOUT the ingress WAF "+
-			"and NOT protected, including any other HTTP request sent to that host", domain)
-	}
-}
-
-// buildRoute returns the Caddy route for subdomain and the host it matches.
+// buildRoute returns the Caddy route for subdomain, without the WAF, and the
+// host it matches.
 func (p *ProxyManager) buildRoute(subdomain, containerIP string, port int, protocol RouteProtocol) (caddyRouteJSON, string) {
 	fullDomain := subdomain
 	routeID := subdomain
@@ -324,43 +284,124 @@ func (p *ProxyManager) buildRoute(subdomain, containerIP string, port int, proto
 		handler.Transport = NewGRPCTransport()
 	}
 
-	// Never emit a handler the edge cannot load: that would cost the route.
-	// A gRPC route gets no handler in either mode: the handler reads a request
-	// body to its end before forwarding, which hangs a bidirectional stream,
-	// and applies HTTP body rules to protobuf.
-	waf := false
-	switch {
-	case !p.wafEnabled:
-	case protocol == RouteProtocolGRPC:
-		p.reportUnprotectedGRPC(fullDomain)
-	default:
-		p.wafGRPCReported.Delete(fullDomain)
-		switch p.wafModule() {
-		case wafModulePresent:
-			waf = true
-		case wafModuleUnknown:
-			// Fail open, but not quietly. The next sync that gets an answer
-			// puts the handler on.
-			log.Printf("[ProxyManager] WARNING: programming route %q WITHOUT the ingress WAF: "+
-				"the module probe has not been answered", fullDomain)
-		}
-	}
-
 	return caddyRouteJSON{
 		ID: routeID, // Use subdomain as route ID for easy removal
 		Match: []CaddyMatchTyped{
 			{Host: []string{fullDomain}},
 		},
-		// Prepend the coraza WAF handler when enabled, so it inspects before
-		// reverse_proxy; a no-op (unchanged chain) when disabled (#662 PR-3).
-		Handle: PrependWAF([]CaddyHandler{handler}, waf, p.wafDirectives),
+		Handle: []CaddyHandler{handler},
 	}, fullDomain
 }
 
 // addRouteWithProtocol adds a route with the specified protocol type
 func (p *ProxyManager) addRouteWithProtocol(subdomain, containerIP string, port int, protocol RouteProtocol) error {
-	route, fullDomain := p.buildRoute(subdomain, containerIP, port, protocol)
+	return p.programRoute(subdomain, containerIP, port, protocol, false)
+}
 
+// programRoute plans and writes one route for a caller outside the route sync
+// (an app deploy, a wake swap, a daemon with no route store), so that it gets
+// the same WAF handling.
+func (p *ProxyManager) programRoute(subdomain, containerIP string, port int, protocol RouteProtocol, update bool) error {
+	snap, snapErr := p.wafSnapshot()
+	var live *Route
+	if p.wafSource != nil && update {
+		_, host := p.buildRoute(subdomain, containerIP, port, protocol)
+		live = p.liveRoute(host)
+	}
+	outcome, err := p.applyRoute(snap, snapErr, subdomain, containerIP, port, protocol, live, update)
+	if err == nil && outcome != nil && outcome.Tenant != "" && outcome.Reason != pb.WafRouteReason_WAF_ROUTE_REASON_UNSPECIFIED &&
+		outcome.Reason != pb.WafRouteReason_WAF_ROUTE_REASON_EXEMPT && outcome.State == pb.WafRouteState_WAF_ROUTE_STATE_UNINSPECTED {
+		log.Printf("[ProxyManager] WARNING: programmed route %q WITHOUT the ingress WAF: %s", outcome.Host, outcome.Reason)
+	}
+	return err
+}
+
+// liveRoute is the route being served for host, nil if there is none or the
+// edge cannot be read.
+func (p *ProxyManager) liveRoute(host string) *Route {
+	routes, err := p.ListRoutes()
+	if err != nil {
+		return nil
+	}
+	for i := range routes {
+		if routes[i].FullDomain == host {
+			return &routes[i]
+		}
+	}
+	return nil
+}
+
+// applyRoute writes the planned route: replacing the live one when update,
+// appending otherwise. A WAF config Caddy rejects leaves its running config as
+// it was, and the route then follows the tenant's failure mode.
+func (p *ProxyManager) applyRoute(snap IngressWAFSnapshot, snapErr error, subdomain, containerIP string, port int, protocol RouteProtocol, live *Route, update bool) (*WAFRouteOutcome, error) {
+	plan, err := p.planRoute(snap, snapErr, subdomain, containerIP, port, protocol, live)
+	if err != nil {
+		return nil, err
+	}
+	if plan.keep {
+		return plan.outcome, nil
+	}
+	err = p.writeRoute(plan, update)
+	if err == nil {
+		if plan.waf != "" {
+			p.wafRejected.Delete(plan.host)
+		}
+		return plan.outcome, nil
+	}
+	var rejected *caddyRejection
+	if plan.waf == "" || !errors.As(err, &rejected) {
+		return nil, err
+	}
+	log.Printf("[ProxyManager] Caddy rejected the WAF config for route %q: %q", plan.host, err.Error())
+	p.wafRejected.Store(plan.host, wafRejection{fingerprint: plan.waf, at: time.Now()})
+	fallback, ferr := p.planRoute(snap, snapErr, subdomain, containerIP, port, protocol, live)
+	if ferr != nil {
+		return nil, ferr
+	}
+	if fallback.keep {
+		return fallback.outcome, nil
+	}
+	if ferr := p.writeRoute(fallback, update); ferr != nil {
+		// Not the WAF after all: the route fails without it too.
+		p.wafRejected.Delete(plan.host)
+		return nil, ferr
+	}
+	return fallback.outcome, nil
+}
+
+// writeRoute sends the planned route to Caddy and provisions its certificate.
+func (p *ProxyManager) writeRoute(plan routePlan, update bool) error {
+	if update {
+		replaced, err := p.replaceRoute(plan.route, plan.host)
+		if err != nil {
+			return err
+		}
+		if replaced {
+			p.provisionRouteTLS(plan.host)
+			return nil
+		}
+	}
+	if err := p.appendRoute(plan.route); err != nil {
+		return err
+	}
+	p.provisionRouteTLS(plan.host)
+	return nil
+}
+
+// caddyRejection is Caddy answering a config change with an error, as opposed
+// to not being reached.
+type caddyRejection struct {
+	status int
+	body   string
+}
+
+func (e *caddyRejection) Error() string {
+	return fmt.Sprintf("caddy returned error (status %d): %s", e.status, e.body)
+}
+
+// appendRoute adds route at the end of the server's routes.
+func (p *ProxyManager) appendRoute(route caddyRouteJSON) error {
 	// Serialize route to JSON
 	routeJSON, err := json.Marshal(route)
 	if err != nil {
@@ -383,10 +424,8 @@ func (p *ProxyManager) addRouteWithProtocol(subdomain, containerIP string, port 
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		body, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
-		return fmt.Errorf("caddy returned error (status %d): %s", resp.StatusCode, string(body))
+		return &caddyRejection{status: resp.StatusCode, body: string(body)}
 	}
-
-	p.provisionRouteTLS(fullDomain)
 	return nil
 }
 
@@ -1168,6 +1207,11 @@ func readHandlers(chain []json.RawMessage, route *Route) {
 			if err := json.Unmarshal(raw, &waf); err == nil {
 				route.WAFFingerprint = waf.fingerprint()
 			}
+		case CaddyStaticResponseHandler{}.HandlerName():
+			var static CaddyStaticResponseHandler
+			if err := json.Unmarshal(raw, &static); err == nil && static.Body == refusalBody {
+				route.Refused = true
+			}
 		case CaddyReverseProxyHandler{}.HandlerName():
 			var handler CaddyReverseProxyHandler
 			if err := json.Unmarshal(raw, &handler); err == nil {
@@ -1220,16 +1264,10 @@ func (p *ProxyManager) UpdateGRPCRoute(subdomain, containerIP string, port int) 
 // rejects a change, so a replacement it cannot load leaves the old route
 // serving; remove-then-add would leave the host with no route at all (#4052).
 func (p *ProxyManager) UpdateRouteWithProtocol(subdomain, containerIP string, port int, protocol RouteProtocol) error {
-	route, fullDomain := p.buildRoute(subdomain, containerIP, port, protocol)
-	replaced, err := p.replaceRoute(route, fullDomain)
-	if err != nil {
-		log.Printf("[ProxyManager] replacing route %q failed, existing route left as is: %q", fullDomain, err.Error())
+	if err := p.programRoute(subdomain, containerIP, port, protocol, true); err != nil {
+		log.Printf("[ProxyManager] updating route %q failed, existing route left as is: %q", subdomain, err.Error())
 		return err
 	}
-	if !replaced {
-		return p.addRouteWithProtocol(subdomain, containerIP, port, protocol)
-	}
-	p.provisionRouteTLS(fullDomain)
 	return nil
 }
 
@@ -1280,7 +1318,7 @@ func (p *ProxyManager) patchConfig(url string, body []byte) (bool, error) {
 		return false, nil
 	default:
 		respBody, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
-		return false, fmt.Errorf("caddy returned error (status %d): %s", resp.StatusCode, string(respBody))
+		return false, &caddyRejection{status: resp.StatusCode, body: string(respBody)}
 	}
 }
 

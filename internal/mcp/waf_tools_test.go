@@ -73,7 +73,7 @@ func TestWafTools_CallTheRESTRoutes(t *testing.T) {
 	}
 	run("get_waf_policy", map[string]interface{}{"tenant": "alice"})
 	run("list_waf_policies", map[string]interface{}{})
-	if out := run("get_waf_status", map[string]interface{}{"tenant": "alice"}); !strings.Contains(out, "not applied: no traffic is inspected") {
+	if out := run("get_waf_status", map[string]interface{}{"tenant": "alice"}); !strings.Contains(out, "ingress: not applied yet") {
 		t.Errorf("get_waf_status: %s", out)
 	}
 	run("delete_waf_policy", map[string]interface{}{"tenant": "alice"})

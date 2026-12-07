@@ -51,6 +51,10 @@ func (f *fakeCaddyAdmin) loads(raw []byte) bool {
 		return false
 	}
 	for _, h := range r.Handle {
+		// Part of every Caddy build.
+		if h.Handler == "static_response" {
+			continue
+		}
 		if !slices.Contains(f.modules, h.Handler) || slices.Contains(f.broken, h.Handler) {
 			return false
 		}
@@ -187,7 +191,8 @@ func dbRoute(domain, ip string, port int, protocol RouteProtocol) *RouteRecord {
 }
 
 // A WAF config Caddy cannot load is rejected. That rejection must not take the
-// already-serving route down with it.
+// already-serving route down with it: with failure mode OPEN it stays served,
+// without the WAF.
 func TestUpdateRoute_RejectedConfigKeepsExistingRoute(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
 	f.broken = []string{"waf"}
@@ -195,10 +200,11 @@ func TestUpdateRoute_RejectedConfigKeepsExistingRoute(t *testing.T) {
 		t.Fatalf("add: %v", err)
 	}
 
-	p.WithWAF(DefaultWAFDirectives(true))
-	if err := p.UpdateRoute("app.example.com", "10.0.0.5", 8080); err == nil {
-		t.Error("update with a handler Caddy cannot load reported success")
+	wafEveryRoute(p, true)
+	if err := p.UpdateRoute("app.example.com", "10.0.0.5", 8080); err != nil {
+		t.Errorf("update: %v", err)
 	}
+	wantHandlers(t, f, "rejected", proxyOnly)
 	wantRoute(t, p, "app.example.com", "10.0.0.5", 8080, RouteProtocolHTTP)
 }
 
@@ -254,7 +260,7 @@ func TestUpdateRoute_WithoutID(t *testing.T) {
 // be read back, or every sync tick rewrites the route.
 func TestRouteSync_WAFRoutesDoNotChurn(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	job := NewRouteSyncJob(nil, p, 0)
 	want := []*RouteRecord{
 		dbRoute("web.example.com", "10.0.0.5", 8080, RouteProtocolHTTP),
@@ -292,19 +298,19 @@ func TestRouteSync_WAFChangeReprogramsExistingRoutes(t *testing.T) {
 	liveDirectives := func() string { return string(f.routes[0]) }
 	sync("initial")
 
-	p.WithWAF(DefaultWAFDirectives(false))
+	wafEveryRoute(p, false)
 	sync("enable")
 	if got := f.handlers(t); len(got) != 1 || !slices.Equal(got[0], []string{"waf", "reverse_proxy"}) {
 		t.Fatalf("after enable, handlers = %v, want [waf reverse_proxy]", got)
 	}
 
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	sync("arm")
 	if got := liveDirectives(); !strings.Contains(got, "SecRuleEngine On") {
 		t.Errorf("after arming, route still not blocking: %s", got)
 	}
 
-	p.wafEnabled, p.wafDirectives = false, ""
+	p.SetIngressWAFSource(&staticWAF{def: RouteWAF{Tenant: "acme"}}) // opted out
 	sync("disable")
 	if got := f.handlers(t); len(got) != 1 || !slices.Equal(got[0], []string{"reverse_proxy"}) {
 		t.Errorf("after disable, handlers = %v, want [reverse_proxy]", got)

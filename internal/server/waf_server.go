@@ -16,8 +16,8 @@ import (
 )
 
 // WafServer serves the per-tenant WAF policy (Tier 3, #662). Admin-only.
-// Store only: nothing here programs a proxy or the kernel, and the status RPC
-// reports that.
+// Nothing here programs a proxy: the route sync reads the store (see
+// waf_ingress.go), and the status RPC reports what it did.
 type WafServer struct {
 	pb.UnimplementedWafServiceServer
 	// store holds nil while Postgres is configured but its store is not
@@ -27,6 +27,8 @@ type WafServer struct {
 	// hostArmed is the host's enforce switch
 	// (CONTAINARIUM_NETWORK_POLICY_ENFORCE). Startup only.
 	hostArmed bool
+	// ingress reports the ingress plane. Startup only.
+	ingress *wafIngressReporter
 }
 
 // NewWafServer serves from store; nil makes every RPC answer UNAVAILABLE until
@@ -34,6 +36,9 @@ type WafServer struct {
 func NewWafServer(store WafPolicyStore) *WafServer {
 	return &WafServer{store: newStoreSlot(store)}
 }
+
+// setIngressReporter wires the status of the ingress plane. Startup only.
+func (s *WafServer) setIngressReporter(r *wafIngressReporter) { s.ingress = r }
 
 // SetHostArmed records the host's enforce switch. Startup only.
 func (s *WafServer) SetHostArmed(armed bool) { s.hostArmed = armed }
@@ -180,5 +185,9 @@ func (s *WafServer) GetTenantWafStatus(ctx context.Context, req *pb.GetTenantWaf
 		return nil, status.Errorf(codes.Internal, "get waf policy: %v", err)
 	}
 	// p is nil for a tenant with no policy, which reads as OFF.
-	return &pb.GetTenantWafStatusResponse{Status: wafpolicy.Status(tenant, p, s.hostArmed)}, nil
+	var ingress *wafpolicy.Ingress
+	if s.ingress != nil {
+		ingress = s.ingress.Ingress(ctx, tenant, p)
+	}
+	return &pb.GetTenantWafStatusResponse{Status: wafpolicy.Status(tenant, p, s.hostArmed, ingress)}, nil
 }

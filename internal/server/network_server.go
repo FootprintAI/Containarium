@@ -383,6 +383,16 @@ func (s *NetworkServer) AddRoute(ctx context.Context, req *pb.AddRouteRequest) (
 	}, nil
 }
 
+// wafPortForwards lists the TCP/UDP port forwards, which the ingress WAF does
+// not see, for the WAF status. None without a passthrough store.
+func (s *NetworkServer) wafPortForwards(ctx context.Context) ([]*network.PassthroughRecord, error) {
+	store, err := s.currentPassthroughStore()
+	if err != nil || store == nil {
+		return nil, err
+	}
+	return store.List(ctx, true)
+}
+
 // UpdateRoute updates an existing proxy route (updates PostgreSQL, sync job updates Caddy).
 // Admin-only — same blast radius as AddRoute.
 func (s *NetworkServer) UpdateRoute(ctx context.Context, req *pb.UpdateRouteRequest) (*pb.UpdateRouteResponse, error) {

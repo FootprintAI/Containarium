@@ -2,7 +2,8 @@ name: Ingress WAF (real Caddy)
 
 # The ingress WAF against the Caddy release asset itself (#662): builds the
 # asset with `make build-caddy`, sends a split Log4Shell request over TLS and
-# expects a CRS 403, with a control where the same bytes reach the server.
+# expects a CRS 403 for the tenant that opted in through the policy API, with a
+# control where the same bytes reach the server.
 # Path-triggered, because building two Caddy binaries takes minutes.
 
 on:
@@ -12,6 +13,9 @@ on:
       - Makefile
       - go.mod
       - internal/app/**
+      - internal/caddytest/**
+      - internal/server/waf_*
+      - internal/wafpolicy/**
       - scripts/install-xcaddy.sh
       - scripts/xcaddy-version.env
       - .github/workflows/waf-caddy-e2e.yml
@@ -21,6 +25,9 @@ on:
       - Makefile
       - go.mod
       - internal/app/**
+      - internal/caddytest/**
+      - internal/server/waf_*
+      - internal/wafpolicy/**
       - scripts/install-xcaddy.sh
       - scripts/xcaddy-version.env
       - .github/workflows/waf-caddy-e2e.yml
@@ -79,9 +86,9 @@ jobs:
           set -euo pipefail
           WAF_CADDY_BIN="$RUNNER_TEMP/asset/caddy-linux-amd64" \
           STOCK_CADDY_BIN="$RUNNER_TEMP/stock/caddy" \
-            go test -v -count=1 -timeout 5m -tags=waf_real_caddy \
-              -run '^TestWAFRealCaddy' ./internal/app/ | tee "$RUNNER_TEMP/waf-e2e.log"
-          for t in TestWAFRealCaddy TestWAFRealCaddy_StockCaddy; do
+            go test -v -count=1 -timeout 10m -tags=waf_real_caddy \
+              -run '^TestWAFRealCaddy' ./internal/app/ ./internal/server/ | tee "$RUNNER_TEMP/waf-e2e.log"
+          for t in TestWAFRealCaddy TestWAFRealCaddy_StockCaddy TestWAFRealCaddy_EngineMemory TestWAFRealCaddy_TenantPolicy; do
             grep -q -- "--- PASS: ${t} (" "$RUNNER_TEMP/waf-e2e.log" \
               || { echo "::error::${t} did not run and pass"; exit 1; }
           done

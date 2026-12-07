@@ -15,8 +15,9 @@ import "protoc-gen-openapiv2/options/annotations.proto";
 // replaces the host's default egress posture, so opting a tenant into the WAF
 // must not create one.
 //
-// This service is the policy store only. Nothing reads a stored policy to
-// inspect traffic yet; GetTenantWafStatus says so.
+// The ingress proxy applies a stored policy to the tenant's HTTP routes on the
+// next route sync. Intra-tenant (box-to-box) inspection is not applied yet.
+// GetTenantWafStatus says what is in effect.
 service WafService {
   // SetTenantWafPolicy creates or replaces a tenant's policy (upsert by
   // tenant). The stored, normalized form is echoed back. On the REST route the
@@ -28,7 +29,7 @@ service WafService {
     };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Set a tenant's WAF policy";
-      description: "Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. The policy is stored only: no traffic is inspected yet.";
+      description: "Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. With ingress set, the ingress proxy applies the policy to the tenant's HTTP routes on the next route sync; intra_tenant_ports are stored and not applied yet.";
       tags: "WAF";
     };
   }
@@ -69,7 +70,7 @@ service WafService {
     option (google.api.http) = {get: "/v1/waf-policies/{tenant}/status"};
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Get a tenant's WAF status";
-      description: "Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. A plane the policy asks for reads NOT_APPLIED: no data plane applies WAF policies yet. Requires the admin role and network-policy:read.";
+      description: "Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. Ingress reports what the last route sync programmed, route by route; the intra-tenant plane reads NOT_APPLIED because nothing applies it yet. Requires the admin role and network-policy:read.";
       tags: "WAF";
     };
   }
@@ -112,6 +113,11 @@ message TenantWafPolicy {
   uint32 paranoia_level = 6;
   // excluded_rule_ids are rule ids that are not evaluated for this tenant.
   repeated uint32 excluded_rule_ids = 7;
+  // ingress_exempt_hosts are route hostnames of this tenant that are served
+  // without inspection. This list is the only way a route goes without the
+  // WAF by choice: a route's protocol does not. A route that cannot be
+  // inspected and is not listed here follows failure_mode.
+  repeated string ingress_exempt_hosts = 8;
 }
 
 // WafPlaneState is the state of one data plane for one tenant.
@@ -138,6 +144,48 @@ enum WafUncoveredPath {
   WAF_UNCOVERED_PATH_IPV6 = 3;
   WAF_UNCOVERED_PATH_UNRESOLVED_ROUTE = 4;
   WAF_UNCOVERED_PATH_CROSS_TENANT = 5;
+  // GRPC: a gRPC route is served without inspection.
+  WAF_UNCOVERED_PATH_GRPC = 6;
+  // EXEMPT_ROUTE: a route listed in ingress_exempt_hosts.
+  WAF_UNCOVERED_PATH_EXEMPT_ROUTE = 7;
+}
+
+// WafRouteState is what the ingress proxy does with one route.
+enum WafRouteState {
+  WAF_ROUTE_STATE_UNSPECIFIED = 0;
+  // INSPECTED: requests go through the WAF.
+  WAF_ROUTE_STATE_INSPECTED = 1;
+  // UNINSPECTED: requests are served without inspection.
+  WAF_ROUTE_STATE_UNINSPECTED = 2;
+  // REFUSED: requests are answered 503 (failure mode CLOSED).
+  WAF_ROUTE_STATE_REFUSED = 3;
+}
+
+// WafRouteReason is why a route is not inspected as the policy says. It is
+// UNSPECIFIED on a route that is.
+enum WafRouteReason {
+  WAF_ROUTE_REASON_UNSPECIFIED = 0;
+  // EXEMPT: listed in ingress_exempt_hosts.
+  WAF_ROUTE_REASON_EXEMPT = 1;
+  // GRPC: the route is declared gRPC, which the WAF cannot inspect.
+  WAF_ROUTE_REASON_GRPC = 2;
+  // TLS_PASSTHROUGH: the proxy does not terminate TLS for the route.
+  WAF_ROUTE_REASON_TLS_PASSTHROUGH = 3;
+  // HOST_NOT_ENABLED: the host does not offer the ingress WAF.
+  WAF_ROUTE_REASON_HOST_NOT_ENABLED = 4;
+  // MODULE_ABSENT: the ingress proxy was built without the WAF module.
+  WAF_ROUTE_REASON_MODULE_ABSENT = 5;
+  // MODULE_UNKNOWN: the ingress proxy has not said whether it has the module.
+  WAF_ROUTE_REASON_MODULE_UNKNOWN = 6;
+  // CONFIG_REJECTED: the ingress proxy rejected the WAF config.
+  WAF_ROUTE_REASON_CONFIG_REJECTED = 7;
+}
+
+// WafRouteStatus is one of the tenant's routes at the ingress proxy.
+message WafRouteStatus {
+  string host = 1;
+  WafRouteState state = 2;
+  WafRouteReason reason = 3;
 }
 
 // TenantWafStatus is what the daemon does with a tenant's policy right now.
@@ -151,12 +199,17 @@ message TenantWafStatus {
   bool host_armed = 3;
   WafPlaneState ingress_state = 4;
   WafPlaneState intra_tenant_state = 5;
+  // protected_route_count is the number of routes in state INSPECTED.
   uint32 protected_route_count = 6;
   // uncovered_paths is empty while no data plane applies the policy; empty is
-  // then not a claim of full coverage.
+  // then not a claim of full coverage. UNRESOLVED_ROUTE means the host has
+  // routes with no known tenant, which may or may not be this one's.
   repeated WafUncoveredPath uncovered_paths = 7;
   // last_reconcile_time is unset when no data plane has reconciled the policy.
   google.protobuf.Timestamp last_reconcile_time = 8;
+  // routes are the tenant's routes at the ingress proxy as of
+  // last_reconcile_time.
+  repeated WafRouteStatus routes = 9;
 }
 
 message SetTenantWafPolicyRequest {

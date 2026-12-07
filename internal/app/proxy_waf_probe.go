@@ -49,11 +49,11 @@ func (p *ProxyManager) probeWAFModule() (wafModuleState, error) {
 	return wafModuleUnknown, fmt.Errorf("caddy returned %d adapting the probe: %q", resp.StatusCode, body)
 }
 
-// refreshWAFModule re-probes the edge Caddy; a no-op unless the WAF is
-// requested. A probe that fails keeps the last answer: an unreachable admin API
+// refreshWAFModule re-probes the edge Caddy; a no-op unless this host offers
+// the WAF. A probe that fails keeps the last answer: an unreachable admin API
 // is not evidence that the module went away.
 func (p *ProxyManager) refreshWAFModule() {
-	if !p.wafEnabled {
+	if !p.wafOffered {
 		return
 	}
 	// One probe at a time, so an answer asked for earlier cannot arrive late
@@ -75,8 +75,9 @@ func (p *ProxyManager) refreshWAFModule() {
 	}
 	p.wafModuleSeen = state
 	if state == wafModuleAbsent {
-		log.Printf("[ProxyManager] WARNING: ingress WAF is requested but this Caddy has no http.handlers.waf module; " +
-			"routes are served WITHOUT it. Install a Caddy built with coraza-caddy (the caddy release asset has it)")
+		log.Printf("[ProxyManager] WARNING: this host offers the ingress WAF but its Caddy has no http.handlers.waf module; " +
+			"routes of tenants that opted in are served WITHOUT it, or refused (failure mode CLOSED). " +
+			"Install a Caddy built with coraza-caddy (the caddy release asset has it)")
 		return
 	}
 	log.Printf("[ProxyManager] ingress WAF module present")
@@ -105,7 +106,7 @@ func (p *ProxyManager) wafModule() wafModuleState {
 // noteLiveWAF takes a WAF handler in the running config as the answer when no
 // probe has given one: Caddy only runs a handler it could load.
 func (p *ProxyManager) noteLiveWAF(routes []Route) {
-	if !p.wafEnabled || !slices.ContainsFunc(routes, func(r Route) bool { return r.WAFFingerprint != "" }) {
+	if !p.wafOffered || !slices.ContainsFunc(routes, func(r Route) bool { return r.WAFFingerprint != "" }) {
 		return
 	}
 	p.wafMu.Lock()

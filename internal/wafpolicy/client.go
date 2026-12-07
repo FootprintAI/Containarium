@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -13,9 +14,12 @@ import (
 // Client side of WafService, shared by `containarium waf` and the MCP waf
 // tools so both build and print through the same functions.
 
-// NotAppliedNotice is printed wherever a policy is written or its status read,
-// until a data plane applies WAF policies.
-const NotAppliedNotice = "not applied: no traffic is inspected yet; the daemon only stores WAF policies"
+// StoredNotice is printed wherever a policy is written.
+const StoredNotice = "the ingress proxy applies it on the next route sync; intra-tenant ports are not applied yet"
+
+// intraNotAppliedNotice is printed with a status that asks for intra-tenant
+// inspection, until a data plane does it.
+const intraNotAppliedNotice = "intra-tenant: not applied: no box-to-box traffic is inspected yet"
 
 // ListPath is the REST path of the policy collection, per waf.proto.
 const ListPath = "/v1/waf-policies"
@@ -147,9 +151,10 @@ func joinUints(in []uint32) string {
 // WritePolicy prints one stored policy.
 func WritePolicy(w io.Writer, p *pb.TenantWafPolicy) error {
 	_, err := fmt.Fprintf(w, "tenant:             %s\nmode:               %s\nfailure mode:       %s\ningress:            %t\n"+
-		"intra-tenant ports: %s\nparanoia level:     %d\nexcluded rules:     %s\n",
+		"intra-tenant ports: %s\nparanoia level:     %d\nexcluded rules:     %s\nexempt hosts:       %s\n",
 		p.GetTenant(), ModeName(p.GetMode()), FailureModeName(p.GetFailureMode()), p.GetIngress(),
-		joinUints(p.GetIntraTenantPorts()), p.GetParanoiaLevel(), joinUints(p.GetExcludedRuleIds()))
+		joinUints(p.GetIntraTenantPorts()), p.GetParanoiaLevel(), joinUints(p.GetExcludedRuleIds()),
+		joinStrings(p.GetIngressExemptHosts()))
 	return err
 }
 
@@ -169,8 +174,7 @@ func WriteList(w io.Writer, policies []*pb.TenantWafPolicy) error {
 	return err
 }
 
-// WriteStatus prints a tenant's status. While no plane is APPLIED it says so
-// in words.
+// WriteStatus prints a tenant's status, and says in words what is not applied.
 func WriteStatus(w io.Writer, s *pb.TenantWafStatus) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "tenant:             %s\n", s.GetTenant())
@@ -178,10 +182,40 @@ func WriteStatus(w io.Writer, s *pb.TenantWafStatus) error {
 	fmt.Fprintf(&b, "ingress:            %s\n", PlaneStateName(s.GetIngressState()))
 	fmt.Fprintf(&b, "intra-tenant:       %s\n", PlaneStateName(s.GetIntraTenantState()))
 	fmt.Fprintf(&b, "protected routes:   %d\n", s.GetProtectedRouteCount())
-	if s.GetIngressState() != pb.WafPlaneState_WAF_PLANE_STATE_APPLIED &&
-		s.GetIntraTenantState() != pb.WafPlaneState_WAF_PLANE_STATE_APPLIED {
-		fmt.Fprintln(&b, NotAppliedNotice)
+	var uncovered []string
+	for _, p := range s.GetUncoveredPaths() {
+		uncovered = append(uncovered, enumName(p.String(), "WAF_UNCOVERED_PATH_"))
+	}
+	fmt.Fprintf(&b, "uncovered:          %s\n", joinStrings(uncovered))
+	if t := s.GetLastReconcileTime(); t != nil {
+		fmt.Fprintf(&b, "last reconcile:     %s\n", t.AsTime().UTC().Format(time.RFC3339))
+	}
+	if len(s.GetRoutes()) > 0 {
+		fmt.Fprintf(&b, "\n%-48s %-12s %s\n", "ROUTE", "STATE", "REASON")
+		for _, r := range s.GetRoutes() {
+			reason := "-"
+			if r.GetReason() != pb.WafRouteReason_WAF_ROUTE_REASON_UNSPECIFIED {
+				reason = enumName(r.GetReason().String(), "WAF_ROUTE_REASON_")
+			}
+			fmt.Fprintf(&b, "%-48s %-12s %s\n", r.GetHost(), enumName(r.GetState().String(), "WAF_ROUTE_STATE_"), reason)
+		}
+	}
+	switch s.GetIngressState() {
+	case pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED:
+		fmt.Fprintln(&b, "ingress: not applied yet; waiting for a route sync with this policy")
+	case pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE:
+		fmt.Fprintln(&b, "ingress: this host cannot inspect (the ingress WAF is not enabled, there is no ingress proxy, or its Caddy lacks the module)")
+	}
+	if s.GetIntraTenantState() == pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED {
+		fmt.Fprintln(&b, intraNotAppliedNotice)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func joinStrings(in []string) string {
+	if len(in) == 0 {
+		return "none"
+	}
+	return strings.Join(in, ",")
 }

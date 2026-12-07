@@ -91,14 +91,13 @@ func TestAddRoute_WAFDisabledByteIdentical(t *testing.T) {
 	}
 }
 
-func TestProxyManager_WithWAF(t *testing.T) {
+func TestProxyManager_OfferWAF(t *testing.T) {
 	pm := NewProxyManager("http://127.0.0.1:2019", "example.com")
-	if pm.WAFEnabled() {
-		t.Fatal("WAF should be off by default")
+	if pm.WAFOffered() {
+		t.Fatal("WAF should not be offered by default")
 	}
-	pm.WithWAF(DefaultWAFDirectives(false))
-	if !pm.WAFEnabled() {
-		t.Fatal("WithWAF should enable it")
+	if !pm.OfferWAF().WAFOffered() {
+		t.Fatal("OfferWAF should offer it")
 	}
 }
 
@@ -128,7 +127,12 @@ func TestDefaultWAFDirectives_AllowsRESTMethodsOnly(t *testing.T) {
 				t.Errorf("enforce=%v: %q is not set before the CRS rules", enforce, want)
 			}
 		}
-		for _, unwanted := range []string{"allowed_request_content_type", "grpc", "SecRuleRemove", "SecRuleUpdate", "ctl:ruleRemove"} {
+		// The one rule replaced is 200002, which would otherwise reject every
+		// JSON body cut at the inspection limit (TestIngressWAFDirectives).
+		if n := strings.Count(d, "SecRuleRemove"); n != 1 || !strings.Contains(d, "SecRuleRemoveById 200002\n") {
+			t.Errorf("enforce=%v: rules removed besides 200002", enforce)
+		}
+		for _, unwanted := range []string{"allowed_request_content_type", "grpc", "SecRuleUpdate", "ctl:ruleRemove"} {
 			if strings.Contains(d, unwanted) {
 				t.Errorf("enforce=%v: directives contain %q", enforce, unwanted)
 			}

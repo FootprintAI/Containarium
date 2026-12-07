@@ -156,30 +156,17 @@ func (h CaddyWAFHandler) fingerprint() string {
 // cannot read.
 const crsAllowedMethods = "GET HEAD POST OPTIONS PUT PATCH DELETE"
 
-// DefaultWAFDirectives returns the SecLang the WAF handler loads: the
-// recommended Coraza baseline, the CRS setup, and the full OWASP CRS, all from
-// the rule files coraza-caddy embeds (the @-prefixed paths). The allowed methods
-// are set before the rules are included, because the CRS applies its own default
-// only to what is still unset. enforce selects
-// SecRuleEngine On (block) vs DetectionOnly (observe + log only) — mirroring the
-// rest of the stack's observe-then-arm gating.
+// DefaultWAFDirectives is IngressWAFDirectives for the default settings:
+// blocking when enforce, detection only otherwise.
 func DefaultWAFDirectives(enforce bool) string {
-	engine := "DetectionOnly"
-	if enforce {
-		engine = "On"
-	}
-	return "Include @coraza.conf-recommended\n" +
-		"Include @crs-setup.conf.example\n" +
-		"SecAction \"id:900200,phase:1,pass,t:none,nolog,setvar:'tx.allowed_methods=" + crsAllowedMethods + "'\"\n" +
-		"Include @owasp_crs/*.conf\n" +
-		"SecRuleEngine " + engine
+	return IngressWAFDirectives(IngressWAFPolicy{Block: enforce})
 }
 
 // PrependWAF returns handlers with a CaddyWAFHandler inserted at the front (so it
 // inspects before reverse_proxy), when enabled. When disabled it returns the
-// handlers unchanged — so ingress routes are byte-identical to today unless an
-// operator opts into the WAF. directives is the SecLang to load (see
-// DefaultWAFDirectives).
+// handlers unchanged, so a route no tenant policy asks about is byte-identical
+// to one on a host without a WAF. directives is the SecLang to load (see
+// IngressWAFDirectives).
 func PrependWAF(handlers []CaddyHandler, enabled bool, directives string) []CaddyHandler {
 	if !enabled {
 		return handlers

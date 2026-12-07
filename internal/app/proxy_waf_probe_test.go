@@ -12,7 +12,7 @@ import (
 
 func TestAddRoute_NoWAFModuleStillAddsRoute(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy")
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	buf := captureLog(t)
 
 	if err := p.AddRoute("app.example.com", "10.0.0.5", 8080); err != nil {
@@ -40,7 +40,7 @@ func TestAddRoute_NoWAFModuleStillAddsRoute(t *testing.T) {
 // A Caddy binary swapped for one with the module (or without it) is noticed.
 func TestRefreshWAFModule_FollowsTheBinary(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy")
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	job := NewRouteSyncJob(nil, p, 0)
 	want := []*RouteRecord{dbRoute("app.example.com", "10.0.0.5", 8080, RouteProtocolHTTP)}
 	syncAfterRefresh := func() {
@@ -70,12 +70,12 @@ func TestRefreshWAFModule_FollowsTheBinary(t *testing.T) {
 // With no answer yet, the sync must not strip a WAF handler that is serving.
 func TestRouteSync_UnknownWAFModuleKeepsLiveHandler(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	if err := p.AddRoute("app.example.com", "10.0.0.5", 8080); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 
-	restarted := NewProxyManager(p.caddyAdminURL, "example.com").WithWAF(DefaultWAFDirectives(true))
+	restarted := wafEveryRoute(NewProxyManager(p.caddyAdminURL, "example.com"), true)
 	f.adapt = http.StatusInternalServerError
 	f.takeWrites()
 	job := NewRouteSyncJob(nil, restarted, 0)

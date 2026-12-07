@@ -259,8 +259,9 @@ func (ACLPreset) EnumDescriptor() ([]byte, []int) {
 	return file_containarium_v1_network_proto_rawDescGZIP(), []int{3}
 }
 
-// IngressWafStatus says whether the host's ingress WAF inspects a proxy route's
-// requests. It does not say whether the WAF blocks: that is a host setting.
+// IngressWafStatus says whether the ingress WAF inspects a proxy route's
+// requests. It does not say whether the WAF blocks: that follows the tenant's
+// WAF policy and the host's enforce switch.
 type IngressWafStatus int32
 
 const (
@@ -269,15 +270,21 @@ const (
 	IngressWafStatus_INGRESS_WAF_STATUS_UNSPECIFIED IngressWafStatus = 0
 	// The live route carries the WAF handler.
 	IngressWafStatus_INGRESS_WAF_STATUS_ATTACHED IngressWafStatus = 1
-	// This host does not ask for the ingress WAF.
+	// No tenant WAF policy asks for the ingress WAF on this route.
 	IngressWafStatus_INGRESS_WAF_STATUS_NOT_REQUESTED IngressWafStatus = 2
-	// NOT protected: the route is declared gRPC, which gets no WAF handler.
+	// NOT protected: the route is declared gRPC, which the WAF cannot inspect,
+	// and the tenant's failure mode is OPEN.
 	IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_GRPC IngressWafStatus = 3
 	// NOT protected: TLS passes through the edge, which cannot read the request.
 	IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH IngressWafStatus = 4
 	// NOT protected: the WAF is requested but the live route has no handler (for
 	// example, the edge binary lacks the module).
 	IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED IngressWafStatus = 5
+	// UNPROTECTED_EXEMPT: the tenant's WAF policy lists the route as exempt.
+	IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_EXEMPT IngressWafStatus = 6
+	// REFUSED: the route cannot be inspected and its tenant's failure mode is
+	// CLOSED, so it answers 503.
+	IngressWafStatus_INGRESS_WAF_STATUS_REFUSED IngressWafStatus = 7
 )
 
 // Enum value maps for IngressWafStatus.
@@ -289,6 +296,8 @@ var (
 		3: "INGRESS_WAF_STATUS_UNPROTECTED_GRPC",
 		4: "INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH",
 		5: "INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED",
+		6: "INGRESS_WAF_STATUS_UNPROTECTED_EXEMPT",
+		7: "INGRESS_WAF_STATUS_REFUSED",
 	}
 	IngressWafStatus_value = map[string]int32{
 		"INGRESS_WAF_STATUS_UNSPECIFIED":                 0,
@@ -297,6 +306,8 @@ var (
 		"INGRESS_WAF_STATUS_UNPROTECTED_GRPC":            3,
 		"INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH": 4,
 		"INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED":    5,
+		"INGRESS_WAF_STATUS_UNPROTECTED_EXEMPT":          6,
+		"INGRESS_WAF_STATUS_REFUSED":                     7,
 	}
 )
 
@@ -3640,14 +3651,16 @@ const file_containarium_v1_network_proto_rawDesc = "" +
 	"\x19ACL_PRESET_FULL_ISOLATION\x10\x01\x12\x18\n" +
 	"\x14ACL_PRESET_HTTP_ONLY\x10\x02\x12\x19\n" +
 	"\x15ACL_PRESET_PERMISSIVE\x10\x03\x12\x15\n" +
-	"\x11ACL_PRESET_CUSTOM\x10\x04*\x8b\x02\n" +
+	"\x11ACL_PRESET_CUSTOM\x10\x04*\xd6\x02\n" +
 	"\x10IngressWafStatus\x12\"\n" +
 	"\x1eINGRESS_WAF_STATUS_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bINGRESS_WAF_STATUS_ATTACHED\x10\x01\x12$\n" +
 	" INGRESS_WAF_STATUS_NOT_REQUESTED\x10\x02\x12'\n" +
 	"#INGRESS_WAF_STATUS_UNPROTECTED_GRPC\x10\x03\x122\n" +
 	".INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH\x10\x04\x12/\n" +
-	"+INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED\x10\x05*S\n" +
+	"+INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED\x10\x05\x12)\n" +
+	"%INGRESS_WAF_STATUS_UNPROTECTED_EXEMPT\x10\x06\x12\x1e\n" +
+	"\x1aINGRESS_WAF_STATUS_REFUSED\x10\a*S\n" +
 	"\tGuardMode\x12\x1a\n" +
 	"\x16GUARD_MODE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eGUARD_MODE_OFF\x10\x01\x12\x16\n" +

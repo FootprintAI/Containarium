@@ -46,7 +46,7 @@ func TestAnnotateIngressWAF(t *testing.T) {
 	notRequested := pb.IngressWafStatus_INGRESS_WAF_STATUS_NOT_REQUESTED
 	wantWAFStatus(t, p, routes(), notRequested, notRequested, notRequested, notRequested, notRequested, notRequested)
 
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	if err := p.AddRoute("web.example.com", "10.0.0.5", 8080); err != nil {
 		t.Fatalf("add: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestAnnotateIngressWAF(t *testing.T) {
 // With the edge unreadable nothing is claimed for an HTTP route; what follows
 // from the declaration alone is still reported.
 func TestAnnotateIngressWAF_EdgeUnreadable(t *testing.T) {
-	p := NewProxyManager("http://127.0.0.1:1", "example.com").WithWAF(DefaultWAFDirectives(true))
+	p := wafEveryRoute(NewProxyManager("http://127.0.0.1:1", "example.com"), true)
 	wantWAFStatus(t, p, []*pb.ProxyRoute{
 		listed("web.example.com", pb.RouteProtocol_ROUTE_PROTOCOL_HTTP, true),
 		listed("rpc.example.com", pb.RouteProtocol_ROUTE_PROTOCOL_GRPC, true),

@@ -646,10 +646,11 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 	pb.RegisterNetworkPolicyServiceServer(grpcServer, npServer)
 	log.Printf("NetworkPolicy service enabled (in-memory store; Phase A)")
 
-	// WafService (#662): the per-tenant WAF policy. Admin-only; store only, no
-	// data plane applies it yet.
+	// WafService (#662): the per-tenant WAF policy. Admin-only. The ingress
+	// proxy applies it (wired below, once there is one).
 	wafServer := NewWafServer(NewMemWafPolicyStore())
 	wafServer.SetHostArmed(appconfig.LoadNetwork().PolicyEnforce)
+	wafServer.setIngressReporter(&wafIngressReporter{})
 	pb.RegisterWafServiceServer(grpcServer, wafServer)
 
 	// CodingToolEgressPolicyService (#2378): the coding tool's egress
@@ -1169,10 +1170,28 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 			// stand-in that answers UNAVAILABLE until the store installs, at
 			// boot here or in-process once Postgres answers. The route family
 			// follows, over the app store's pool when that opened.
+			// The one proxy manager for routes, built before anything that
+			// programs a route so that every caller applies the tenant WAF
+			// policies (#662).
+			var routeProxy *app.ProxyManager
+			if caddyAdminURL != "" {
+				routeHostingFamily = newRouteHosting(routeHostingConfigFrom(config, caddyAdminURL))
+				routeProxy = routeHostingFamily.proxyManager()
+				source := newWafIngressSource(wafServer.store.Load, routeHostingFamily.store(),
+					incusClient.ListContainers, appconfig.LoadNetwork().PolicyEnforce)
+				routeProxy.SetIngressWAFSource(source)
+				reporter := &wafIngressReporter{edge: wafEdgeOf(routeProxy), source: source}
+				if networkServer != nil {
+					reporter.forwards = networkServer.wafPortForwards
+				}
+				wafServer.setIngressReporter(reporter)
+			}
+
 			appHostingFamily = newAppHosting(func(st *app.Store) *AppServer {
 				return NewAppServer(app.NewManager(st, incusClient, app.ManagerConfig{
 					BaseDomain:    config.BaseDomain,
 					CaddyAdminURL: caddyAdminURL,
+					Proxy:         routeProxy,
 				}), st)
 			})
 			pb.RegisterAppServiceServer(grpcServer, appHostingFamily.service)
@@ -1195,8 +1214,7 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 				networkServer.baseDomain = config.BaseDomain
 				log.Printf("Network service updated with app hosting features")
 			}
-			if caddyAdminURL != "" {
-				routeHostingFamily = newRouteHosting(routeHostingConfigFrom(config, caddyAdminURL))
+			if routeHostingFamily != nil {
 				routeHostingFamily.registerAtBoot(storeRecovery, appPool, func() (*pgxpool.Pool, error) {
 					return pgGate.connect(postgresConnString, 5, 3*time.Second)
 				}, app.NewRouteStore)
@@ -1830,6 +1848,10 @@ skipAppHosting:
 				auditGRPCInterceptor.SetStore(auditStore)
 				codeEgressServer.SetAuditStore(auditStore)
 				scanFamilies.setAuditStore(auditStore)
+				// #662: a route that stops being inspected is recorded.
+				if routeHostingFamily != nil {
+					routeHostingFamily.proxyManager().OnWAFDegraded(wafDegradedAudit(auditStore.Log))
+				}
 				// #2415 — the sentinel ships its SSH session records here.
 				// Registered only when the store exists; without Postgres the
 				// RPC is simply absent (Unimplemented) rather than a stub.
@@ -4296,24 +4318,17 @@ func stripHostFromURL(rawURL string) string {
 	return host
 }
 
-// wafIngressFromEnv applies the coraza-caddy ingress WAF (#662 PR-3) to pm when
-// CONTAINARIUM_WAF_INGRESS is set, loading the OWASP CRS. The engine runs in
-// DetectionOnly (observe + log, no block) unless CONTAINARIUM_NETWORK_POLICY_ENFORCE
-// is also armed — the same observe-then-arm gate as the kernel tiers. Off by
-// default: ingress routes are unchanged unless an operator opts in. The edge
-// Caddy needs the coraza module (the caddy release asset has it); without it
-// routes are programmed unprotected and the proxy manager says so.
+// wafIngressFromEnv offers the coraza-caddy ingress WAF on this host when
+// CONTAINARIUM_WAF_INGRESS is set (#662). It protects no route by itself: each
+// tenant opts its routes in through its WAF policy, and blocking additionally
+// needs CONTAINARIUM_NETWORK_POLICY_ENFORCE. The edge Caddy needs the coraza
+// module (the caddy release asset has it).
 func wafIngressFromEnv(pm *app.ProxyManager) *app.ProxyManager {
 	if !envTruthy(os.Getenv(appconfig.EnvWAFIngress)) {
 		return pm
 	}
-	enforce := envTruthy(os.Getenv(appconfig.EnvNetworkPolicyEnforce))
-	mode := "DetectionOnly (observe)"
-	if enforce {
-		mode = "On (blocking)"
-	}
-	log.Printf("Ingress WAF (coraza-caddy) requested: SecRuleEngine %s", mode)
-	return pm.WithWAF(app.DefaultWAFDirectives(enforce))
+	log.Printf("Ingress WAF (coraza-caddy) available: routes of tenants whose WAF policy selects ingress are inspected")
+	return pm.OfferWAF()
 }
 
 // byocIngressFromEnv enables the sentinel-terminate BYOC public-HTTP-ingress

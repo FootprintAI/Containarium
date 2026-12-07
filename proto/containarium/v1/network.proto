@@ -124,23 +124,30 @@ message NetworkACL {
   string container_name = 8;
 }
 
-// IngressWafStatus says whether the host's ingress WAF inspects a proxy route's
-// requests. It does not say whether the WAF blocks: that is a host setting.
+// IngressWafStatus says whether the ingress WAF inspects a proxy route's
+// requests. It does not say whether the WAF blocks: that follows the tenant's
+// WAF policy and the host's enforce switch.
 enum IngressWafStatus {
   // Not determined: the edge could not be read, or the route is not being
   // served.
   INGRESS_WAF_STATUS_UNSPECIFIED = 0;
   // The live route carries the WAF handler.
   INGRESS_WAF_STATUS_ATTACHED = 1;
-  // This host does not ask for the ingress WAF.
+  // No tenant WAF policy asks for the ingress WAF on this route.
   INGRESS_WAF_STATUS_NOT_REQUESTED = 2;
-  // NOT protected: the route is declared gRPC, which gets no WAF handler.
+  // NOT protected: the route is declared gRPC, which the WAF cannot inspect,
+  // and the tenant's failure mode is OPEN.
   INGRESS_WAF_STATUS_UNPROTECTED_GRPC = 3;
   // NOT protected: TLS passes through the edge, which cannot read the request.
   INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH = 4;
   // NOT protected: the WAF is requested but the live route has no handler (for
   // example, the edge binary lacks the module).
   INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED = 5;
+  // UNPROTECTED_EXEMPT: the tenant's WAF policy lists the route as exempt.
+  INGRESS_WAF_STATUS_UNPROTECTED_EXEMPT = 6;
+  // REFUSED: the route cannot be inspected and its tenant's failure mode is
+  // CLOSED, so it answers 503.
+  INGRESS_WAF_STATUS_REFUSED = 7;
 }
 
 // ProxyRoute represents a DNS/domain to container mapping

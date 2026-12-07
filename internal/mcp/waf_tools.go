@@ -32,7 +32,7 @@ func wafTools() []Tool {
 		{
 			Name: "set_waf_policy",
 			Description: "Create or replace a tenant's WAF policy (the whole policy; omitted fields take " +
-				"their defaults). It is stored only: " + wafpolicy.NotAppliedNotice + ". Admin-only. " +
+				"their defaults). With ingress, " + wafpolicy.StoredNotice + ". Admin-only. " +
 				"Mirrors `containarium waf set`.",
 			InputSchema: object([]string{"tenant", "mode"}, map[string]interface{}{
 				"tenant": tenant,
@@ -48,6 +48,10 @@ func wafTools() []Tool {
 				"intra_tenant_ports": integers("Cleartext HTTP ports for box-to-box traffic within the tenant."),
 				"paranoia_level":     map[string]interface{}{"type": "integer", "description": "Rule set paranoia level 1-4 (default 1)."},
 				"excluded_rule_ids":  integers("Rule ids not to evaluate for this tenant."),
+				"ingress_exempt_hosts": map[string]interface{}{
+					"type": "array", "items": map[string]interface{}{"type": "string"},
+					"description": "Route hostnames of this tenant to serve WITHOUT inspection. The only way to leave a route uninspected on purpose.",
+				},
 			}),
 			Handler: handleSetWafPolicy,
 		},
@@ -153,6 +157,20 @@ func wafPolicyFromArgs(args map[string]interface{}) (*pb.TenantWafPolicy, error)
 	if p.ExcludedRuleIds, err = uint32ListArg(args, "excluded_rule_ids"); err != nil {
 		return nil, err
 	}
+	// A malformed list must not read as "no exemptions" or as part of one.
+	if v, ok := args["ingress_exempt_hosts"]; ok && v != nil {
+		list, ok := v.([]interface{})
+		if !ok {
+			return nil, fmt.Errorf("ingress_exempt_hosts must be an array of hostnames")
+		}
+		for _, item := range list {
+			host, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("ingress_exempt_hosts: %v is not a hostname", item)
+			}
+			p.IngressExemptHosts = append(p.IngressExemptHosts, host)
+		}
+	}
 	return p, nil
 }
 
@@ -173,7 +191,7 @@ func handleSetWafPolicy(client API, args map[string]interface{}) (string, error)
 	if err := wafpolicy.WritePolicy(&b, stored); err != nil {
 		return "", err
 	}
-	b.WriteString("stored, " + wafpolicy.NotAppliedNotice + "\n")
+	b.WriteString("stored; " + wafpolicy.StoredNotice + "\n")
 	return b.String(), nil
 }
 
