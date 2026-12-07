@@ -62,11 +62,11 @@ func (s *ContainerServer) RewrapContainer(ctx context.Context, req *pb.RewrapCon
 	containerName := fmt.Sprintf("%s-container", req.GetUsername())
 	root, _, encrypted, err := s.encryption.encryptionRootFor(containerName)
 	if err != nil {
-		return nil, status.Errorf(codes.FailedPrecondition, "resolve encryption state for %s: %v", containerName, err)
+		return nil, status.Errorf(codes.FailedPrecondition, "resolve encryption state for %q: %v", containerName, err)
 	}
 	if !encrypted {
 		return nil, status.Errorf(codes.FailedPrecondition,
-			"%s is not encrypted, so it has no key to rotate", containerName)
+			"%q is not encrypted, so it has no key to rotate", containerName)
 	}
 
 	// Resolve the NEW key before touching anything. Rewrapping onto a key
@@ -75,7 +75,7 @@ func (s *ContainerServer) RewrapContainer(ctx context.Context, req *pb.RewrapCon
 	newKey, err := s.encryption.provider.Load(ctx, newRef)
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition,
-			"cannot resolve the new key for %s, so nothing was rotated: %v", containerName, err)
+			"cannot resolve the new key for %q, so nothing was rotated: %v", containerName, err)
 	}
 
 	// ORDER IS THE WHOLE OF #1204 AC2. The rewrap happens first and the refs
@@ -88,7 +88,7 @@ func (s *ContainerServer) RewrapContainer(ctx context.Context, req *pb.RewrapCon
 	// working key, which is the guarantee.
 	if err := s.encryption.zfs.ChangeKey(ctx, root, newKey); err != nil {
 		return nil, status.Errorf(codes.Internal,
-			"rotating the key for %s failed and nothing was changed; the previous key is still the "+
+			"rotating the key for %q failed and nothing was changed; the previous key is still the "+
 				"one that works: %v", root, err)
 	}
 
@@ -98,7 +98,7 @@ func (s *ContainerServer) RewrapContainer(ctx context.Context, req *pb.RewrapCon
 	rewrapped, err := s.encryption.recordRotation(root, newRef)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal,
-			"the encryptionroot %s was rewrapped onto the new key, but recording it against every "+
+			"the encryptionroot %q was rewrapped onto the new key, but recording it against every "+
 				"container failed (%v). Those containers still name the retired key and will not "+
 				"start until the ref is corrected", root, err)
 	}

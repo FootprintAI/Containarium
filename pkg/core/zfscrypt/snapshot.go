@@ -59,7 +59,7 @@ func (m *Manager) Snapshot(ctx context.Context, dataset, name string) (string, e
 	full := dataset + "@" + name
 	_, stderr, err := m.run.Run(ctx, nil, "snapshot", full)
 	if err != nil {
-		return "", fmt.Errorf("create snapshot %s: %w: %s", full, err, strings.TrimSpace(stderr))
+		return "", fmt.Errorf("create snapshot %q: %w: %s", full, err, strings.TrimSpace(stderr))
 	}
 	return full, nil
 }
@@ -74,7 +74,7 @@ func (m *Manager) ListSnapshots(ctx context.Context, dataset string) ([]string, 
 	stdout, stderr, err := m.run.Run(ctx, nil,
 		"list", "-H", "-t", "snapshot", "-o", "name", "-s", "creation", "-r", dataset)
 	if err != nil {
-		return nil, fmt.Errorf("list snapshots of %s: %w: %s", dataset, err, strings.TrimSpace(stderr))
+		return nil, fmt.Errorf("list snapshots of %q: %w: %s", dataset, err, strings.TrimSpace(stderr))
 	}
 
 	var out []string
@@ -98,7 +98,7 @@ func (m *Manager) DestroySnapshot(ctx context.Context, snapshot string) error {
 		return err
 	}
 	if _, stderr, err := m.run.Run(ctx, nil, "destroy", snapshot); err != nil {
-		return fmt.Errorf("destroy snapshot %s: %w: %s", snapshot, err, strings.TrimSpace(stderr))
+		return fmt.Errorf("destroy snapshot %q: %w: %s", snapshot, err, strings.TrimSpace(stderr))
 	}
 	return nil
 }
@@ -129,7 +129,7 @@ func (m *Manager) EnsureInspectable(ctx context.Context, snapshot string) error 
 		return err
 	}
 	if status != KeyAvailable {
-		return fmt.Errorf("%s: %w (dataset %s, keystatus %q)",
+		return fmt.Errorf("%q: %w (dataset %q, keystatus %q)",
 			snapshot, ErrKeyUnavailableForInspection, dataset, status)
 	}
 	return nil
@@ -175,9 +175,9 @@ func (m *Manager) RollbackToSnapshot(ctx context.Context, snapshot string, destr
 	_, stderr, err := m.run.Run(ctx, nil, args...)
 	if err != nil {
 		if isNewerSnapshotsErr(stderr) {
-			return fmt.Errorf("%s: %w: %s", snapshot, ErrNewerSnapshotsExist, strings.TrimSpace(stderr))
+			return fmt.Errorf("%q: %w: %s", snapshot, ErrNewerSnapshotsExist, strings.TrimSpace(stderr))
 		}
-		return fmt.Errorf("rollback %s: %w: %s", snapshot, err, strings.TrimSpace(stderr))
+		return fmt.Errorf("rollback %q: %w: %s", snapshot, err, strings.TrimSpace(stderr))
 	}
 	return nil
 }
@@ -208,18 +208,18 @@ func (m *Manager) SnapshotUsage(ctx context.Context, snapshot string) (used, ref
 	stdout, stderr, err := m.run.Run(ctx, nil,
 		"get", "-Hp", "-o", "value", "used,referenced", snapshot)
 	if err != nil {
-		return 0, 0, fmt.Errorf("read usage for %s: %w: %s", snapshot, err, strings.TrimSpace(stderr))
+		return 0, 0, fmt.Errorf("read usage for %q: %w: %s", snapshot, err, strings.TrimSpace(stderr))
 	}
 
 	fields := strings.Fields(strings.TrimSpace(stdout))
 	if len(fields) != 2 {
-		return 0, 0, fmt.Errorf("unexpected usage output for %s: %q", snapshot, strings.TrimSpace(stdout))
+		return 0, 0, fmt.Errorf("unexpected usage output for %q: %q", snapshot, strings.TrimSpace(stdout))
 	}
 	if used, err = strconv.ParseInt(fields[0], 10, 64); err != nil {
-		return 0, 0, fmt.Errorf("parse used for %s: %w", snapshot, err)
+		return 0, 0, fmt.Errorf("parse used for %q: %w", snapshot, err)
 	}
 	if referenced, err = strconv.ParseInt(fields[1], 10, 64); err != nil {
-		return 0, 0, fmt.Errorf("parse referenced for %s: %w", snapshot, err)
+		return 0, 0, fmt.Errorf("parse referenced for %q: %w", snapshot, err)
 	}
 	return used, referenced, nil
 }
