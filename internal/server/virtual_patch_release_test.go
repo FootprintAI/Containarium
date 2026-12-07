@@ -397,6 +397,46 @@ func TestVirtualPatchSweeper_ExpiredIsNotReleased(t *testing.T) {
 	}
 }
 
+// A route that is absent or points elsewhere never lets clean scans release
+// the patch, however many sweeps run. (Whether an absent route ends the patch
+// otherwise is the route-removal rule's business, not release's.)
+func TestVirtualPatchSweeper_NoReleaseOffTheRoute(t *testing.T) {
+	elsewhere := func(edit func(*app.RouteRecord)) *fakeRouteList {
+		r := vpRoute()
+		edit(r)
+		return &fakeRouteList{records: []*app.RouteRecord{r}}
+	}
+	cases := map[string]*fakeRouteList{
+		"route absent":             routesWith("other.example.com"),
+		"route to another box":     elsewhere(func(r *app.RouteRecord) { r.ContainerName = "bob-container" }),
+		"route to another address": elsewhere(func(r *app.RouteRecord) { r.TargetIP = "10.0.0.9" }),
+		"route inactive":           elsewhere(func(r *app.RouteRecord) { r.Active = false }),
+	}
+	for name, routes := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newVPFixture(t)
+			f.now = vpCreated
+			h := newScanHistory()
+			h.scan(1, nil)
+			h.scan(2, nil)
+			p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
+			f.srv.setFixEvidence(h.read)
+			log := &fakeAuditLog{}
+			w := f.sweeper(routes, log)
+			for i := range 5 {
+				f.now = vpCreated.Add(72*time.Hour + time.Duration(i)*time.Minute)
+				sweepPatches(t, w)
+			}
+			if got := f.state(t, p.GetId()); got == pb.VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED {
+				t.Errorf("released off its route")
+			}
+			if slices.Contains(log.actions(p.GetId()), actRelease) {
+				t.Error("released audited")
+			}
+		})
+	}
+}
+
 // Before the pentest store installs, the evidence read fails, which keeps
 // every patch.
 func TestScanStores_PentestFixEvidenceUnavailable(t *testing.T) {

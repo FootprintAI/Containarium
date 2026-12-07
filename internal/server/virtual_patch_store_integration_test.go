@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	"github.com/footprintai/containarium/internal/app"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -177,6 +178,55 @@ func TestVirtualPatchSweeper_PostgresRestart(t *testing.T) {
 	}
 	if rows, err := again.Unsettled(context.Background()); err != nil || len(rows) != 0 {
 		t.Errorf("unsettled after a restart = %d, %v", len(rows), err)
+	}
+}
+
+// Several daemons on one database (#4115): two sweepers releasing the same
+// patch at once end it once; the other keeps the patch as it read it, and the
+// next sweep sees it ended.
+func TestVirtualPatchSweeper_PostgresConcurrentRelease(t *testing.T) {
+	st, _ := freshVirtualPatchStore(t)
+	f := newVPFixture(t)
+	f.srv.store.Store(st)
+	f.now = vpCreated
+	// As stored, which is what a sweep reads (a read presents a state).
+	p, err := st.Get(context.Background(), f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost}).GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := vpCreated.Add(72 * time.Hour)
+	routes := map[string]*app.RouteRecord{vpHost: vpRoute()}
+
+	var ws []*virtualPatchSweeper
+	for range 2 {
+		h := newScanHistory()
+		h.scan(1, nil)
+		h.scan(2, nil)
+		w := f.srv.newSweeper(nil, nil)
+		w.evidence = h.read
+		ws = append(ws, w)
+	}
+	var wg sync.WaitGroup
+	results := make([]*pb.VirtualPatch, len(ws))
+	for i, w := range ws {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = w.release(context.Background(), st, p, now, routes)
+		}()
+	}
+	wg.Wait()
+	won := 0
+	for _, r := range results {
+		if r.GetState() == pb.VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED {
+			won++
+		}
+	}
+	if won != 1 {
+		t.Errorf("%d daemons released the patch, want exactly 1", won)
+	}
+	if got, err := st.Get(context.Background(), p.GetId()); err != nil || got.GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED {
+		t.Errorf("stored state = %v, %v", got.GetState(), err)
 	}
 }
 
