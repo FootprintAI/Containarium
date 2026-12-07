@@ -37,13 +37,15 @@ import (
 //     InstructionsLoaded make exactly one.
 //   - BatchBudget (10 s) bounds all the engine scans of one PostToolBatch,
 //     which makes one per tool call. Each is still cut at ScanTimeout; once
-//     the budget is spent the remaining calls are not scanned and are
-//     recorded as NOT_SCANNED_DELIVERED.
+//     the budget is spent the remaining calls are not scanned, so the turn
+//     is stopped (NOT_SCANNED_TURN_STOPPED) unless what they carry is the
+//     handler's own replacement.
 //
 // So the longest a hook waits on the engine is 3 s (PreToolUse), 2 s (the
 // single-scan events) or 10 s (PostToolBatch). There is no in-process
 // fallback: Containarium carries no detector (#3952), so text the engine
-// did not scan is recorded as not scanned, or refused where it still can be.
+// did not scan is refused, withheld or stopped wherever it still can be,
+// and recorded as not scanned where it cannot.
 const (
 	DefaultEngineWait       = 3 * time.Second
 	DefaultScanTimeout      = 2 * time.Second
@@ -64,13 +66,13 @@ type Config struct {
 	// findings spool. Created 0700 on first use.
 	StateDir string
 	// Engine does every scan. nil means guardrails are not configured:
-	// PreToolUse denies every call, a prompt is refused, a tool result is
-	// withheld (NOT_SCANNED_WITHHELD, or NOT_SCANNED_PARTLY_WITHHELD when
-	// numbers, object keys or type tokens were kept), and text the hook
-	// cannot change is
-	// recorded as NOT_SCANNED_DELIVERED. There is no built-in engine. An
-	// answer from the mock engine (guardrail.MockEngineID) is refused like
-	// a failed scan.
+	// PreToolUse denies every call, a prompt is refused, PostToolUse asks
+	// for a tool result to be withheld where its shape is known
+	// (NOT_SCANNED_PENDING), PostToolBatch stops the turn for a result that
+	// is about to be sent unscanned (NOT_SCANNED_TURN_STOPPED), and an
+	// instruction file, which cannot be stopped, is recorded as
+	// NOT_SCANNED_DELIVERED. There is no built-in engine. An answer from the
+	// mock engine (guardrail.MockEngineID) is refused like a failed scan.
 	Engine guardrail.Engine
 	// EngineWait is how long PreToolUse waits for the engine before it
 	// denies the call.
@@ -80,24 +82,25 @@ type Config struct {
 	// BatchBudget bounds the engine scans of one PostToolBatch, all tool
 	// calls together.
 	BatchBudget time.Duration
-	// FullScanMaxBytes is the largest text a record-only scan
-	// (PostToolBatch, InstructionsLoaded) sends to the engine. A larger one
-	// is not scanned and is recorded as NOT_SCANNED_DELIVERED. A tool result
-	// (PostToolUse) and a prompt go to the engine whatever their size,
-	// because they can still be withheld or refused.
+	// FullScanMaxBytes is the largest text the record-only scan
+	// (InstructionsLoaded) sends to the engine. A larger file is not scanned
+	// and is recorded as NOT_SCANNED_DELIVERED. A tool result (PostToolUse
+	// and PostToolBatch) and a prompt go to the engine whatever their size,
+	// because they can still be withheld, stopped or refused.
 	FullScanMaxBytes int
 	// SpoolMaxBytes bounds the findings spool. A row that would not fit is
 	// dropped.
 	SpoolMaxBytes int64
-	// BlockOnBatchFinding makes a PostToolBatch finding stop the turn and
-	// refuse later prompts in that session until it is cleared. Off by
-	// default.
+	// BlockOnBatchFinding makes a PostToolBatch finding (a value the engine
+	// found in what is about to be sent) stop the turn and hold the session
+	// until it is cleared. Off by default. It does not govern a result the
+	// engine could not scan, or a finding in a result PostToolUse did not
+	// scan: those always stop the turn.
 	BlockOnBatchFinding bool
 	// DisableCommandWrapper leaves Bash commands as they are. By default
 	// PreToolUse prefixes each one with an EXIT trap that reports a non-zero
 	// exit status and exits 0, so a failed command's output takes the
-	// redacted PostToolUse path instead of reaching the model as an error
-	// result no hook rewrites (#3765). On unless this is set.
+	// redacted PostToolUse path (#3765). On unless this is set.
 	DisableCommandWrapper bool
 	// SettingsFiles lists the Claude Code settings files whose permission
 	// rules decide whether a Bash command may be wrapped, given the project
@@ -168,6 +171,7 @@ type hookInput struct {
 	PermissionMode string `json:"permission_mode"`
 
 	ToolName     string          `json:"tool_name"`
+	ToolUseID    string          `json:"tool_use_id"`
 	ToolInput    json.RawMessage `json:"tool_input"`
 	ToolResponse json.RawMessage `json:"tool_response"`
 	// PostToolBatch.
@@ -180,8 +184,12 @@ type hookInput struct {
 	FilePath string `json:"file_path"`
 }
 
+// toolCall is one call of a PostToolBatch. tool_response is not the tool's
+// structured result (PostToolUse gets that): it is the content about to be
+// sent to the model for the call, which PostToolBatch confirms.
 type toolCall struct {
 	ToolName     string          `json:"tool_name"`
+	ToolUseID    string          `json:"tool_use_id"`
 	ToolInput    json.RawMessage `json:"tool_input"`
 	ToolResponse json.RawMessage `json:"tool_response"`
 }
@@ -316,6 +324,9 @@ func (c *call) record(r *pb.GuardrailHookRecord) {
 	r.Event = c.ev
 	if r.ToolName == "" {
 		r.ToolName = c.in.ToolName
+	}
+	if r.ToolUseId == "" {
+		r.ToolUseId = c.in.ToolUseID
 	}
 	c.state.appendRecord(r)
 }

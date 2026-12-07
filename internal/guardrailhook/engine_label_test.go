@@ -113,9 +113,9 @@ func TestRecords_AMockEngineRefusalNamesTheMock(t *testing.T) {
 	h, dir := newHandler(t, func(c *Config) { c.Engine = guardrail.MockEngine{} })
 	fire(t, h, evPost, readResult("/w/a.txt", "k="+synthKey))
 	rows := spoolRows(t, dir)
-	if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD ||
+	if len(rows) != 1 || rows[0].GetOutcome() != pending ||
 		rows[0].GetEngineId() != guardrail.MockEngineID || rows[0].GetEngineVersion() != guardrail.MockEngineVersion {
-		t.Fatalf("want one partly-withheld row naming the mock engine, got %v", rows)
+		t.Fatalf("want one NOT_SCANNED_PENDING row naming the mock engine, got %v", rows)
 	}
 }
 
@@ -182,7 +182,7 @@ func TestRecords_ALaterScanThatNoEngineAnsweredDoesNotBorrowTheLabel(t *testing.
 			if r.GetEngineId() != "ext" || r.GetEngineVersion() != "v2" {
 				t.Errorf("the finding from the first scan: engine %q %q, want ext v2", r.GetEngineId(), r.GetEngineVersion())
 			}
-		case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED:
+		case turnStopped:
 			notScanned++
 			if r.GetEngineId() != "" || r.GetEngineVersion() != "" {
 				t.Errorf("the second scan no engine answered: engine %q %q, want none", r.GetEngineId(), r.GetEngineVersion())
@@ -190,19 +190,22 @@ func TestRecords_ALaterScanThatNoEngineAnsweredDoesNotBorrowTheLabel(t *testing.
 		}
 	}
 	if found != 1 || notScanned != 1 {
-		t.Fatalf("want one finding row and one NOT_SCANNED_DELIVERED row, got %d and %d", found, notScanned)
+		t.Fatalf("want one finding row and one NOT_SCANNED_TURN_STOPPED row, got %d and %d", found, notScanned)
 	}
 }
 
-// A scan skipped without asking any engine (here: the full-scan size limit) names none, even after one that did.
+// A scan skipped without asking any engine (here: an instruction file over the full-scan size limit) names none,
+// even after one that did.
 func TestRecords_ASkippedScanNamesNoEngine(t *testing.T) {
 	first := testEngine()
 	first.ID, first.Version = "ext", "v2"
 	h, dir := newHandler(t, func(c *Config) {
-		c.Engine = &byCall{engines: []guardrail.Engine{first}}
-		c.FullScanMaxBytes = len("1\tAWS=" + synthKey) // the first result fits, the longer second one does not
+		c.Engine = first
+		c.FullScanMaxBytes = 16
+		c.ReadFile = func(string) ([]byte, error) { return []byte("a file longer than the limit, AWS=" + synthKey), nil }
 	})
-	fire(t, h, evBatch, batchOf("1\tAWS="+synthKey, "1\tAWS="+synthKey+" and a longer line"))
+	fire(t, h, evBatch, batchOf("1\tAWS="+synthKey))
+	fire(t, h, evInstr, `{"session_id":"s1","file_path":"/w/CLAUDE.md"}`)
 	skipped := 0
 	for _, r := range spoolRows(t, dir) {
 		if r.GetOutcome() == pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED {
@@ -255,10 +258,10 @@ func TestRecords_AnAnswerTheHookCannotUseStillNamesItsEngine(t *testing.T) {
 			h, dir := newHandler(t, func(c *Config) { c.Engine = eng })
 			fire(t, h, evPost, readResult("/w/.env", "k="+synthKey))
 			rows := spoolRows(t, dir)
-			if len(rows) != 1 || rows[0].GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PARTLY_WITHHELD ||
+			if len(rows) != 1 || rows[0].GetOutcome() != pending ||
 				!strings.Contains(rows[0].GetDetail(), "do not fit") ||
 				rows[0].GetEngineId() != "ext" || rows[0].GetEngineVersion() != "v2" {
-				t.Fatalf("want one partly-withheld row for unusable findings, naming ext v2, got %v", rows)
+				t.Fatalf("want one NOT_SCANNED_PENDING row for unusable findings, naming ext v2, got %v", rows)
 			}
 		})
 	}
