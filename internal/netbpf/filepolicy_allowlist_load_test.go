@@ -141,29 +141,26 @@ func TestFilePolicy_AllowListRefusesLoadingACopyThroughTheLoader(t *testing.T) {
 func TestFilePolicy_AllowListRefusesWritingAnAdmittedFile(t *testing.T) {
 	fp := loadFilePolicy(t)
 	cg := newTestCgroup(t, "fpalwrite")
-	box := newSandbox(t, "/usr/bin/true", "/usr/bin/dd", "/usr/bin/cat")
+	// bash builtins do the reading and writing. dd and cat are multi-call
+	// binaries on newer distributions and will not start through a loader.
+	box := newSandbox(t, "/usr/bin/true", "/usr/bin/bash")
 	other := secretFile(t)
 	listed := box.path("/usr/bin/true")
 	if err := fp.Apply(cg.id, fpTestLevel, box.admitting(t, fpModeDeny)); err != nil {
 		t.Fatal(err)
 	}
-	overwrite := func(p string) []string {
-		return box.run("/usr/bin/dd", "if=/dev/zero", "of="+p, "bs=1", "count=1", "conv=notrunc")
-	}
-	wantAllowed(t, cg, overwrite(other)...) // positive control: dd can write
-	// Judged by the file, not only the message: newer coreutils report EPERM as
-	// "Permission denied". Root has no other reason to be refused here.
+	appendTo := func(p string) []string { return box.run("/usr/bin/bash", "-c", `echo x >> "$1"`, "bash", p) }
+	wantAllowed(t, cg, appendTo(other)...) // positive control: it can write
 	before, err := os.ReadFile(listed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := runIn(cg, overwrite(listed)...); err == nil {
-		t.Fatalf("an admitted file was opened for writing: %q", out)
-	}
+	wantRefused(t, cg, appendTo(listed)...)
 	if after, err := os.ReadFile(listed); err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("the admitted file changed: %v", err)
 	}
-	wantAllowed(t, cg, box.run("/usr/bin/cat", listed)...) // reading it is fine
+	// Reading it is fine.
+	wantAllowed(t, cg, box.run("/usr/bin/bash", "-c", `exec 3< "$1"`, "bash", listed)...)
 }
 
 func TestFilePolicy_AllowListInLogModeRefusesNothing(t *testing.T) {
