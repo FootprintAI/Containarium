@@ -117,11 +117,55 @@ caller's identity from the transport:
 - key any state it keeps while serving (a cache, a rate limit, a model
   session) by `tenant_id`, so one tenant's request never uses another's.
 
-Nothing in the tree serves a shared engine yet: `guardrail engine serve`
-listens on a unix socket only, and no engine caches. The test that an
-unauthenticated caller on a shared listener is refused lands with the first
-shared listener, and the cross-tenant cache test with the first engine that
-caches.
+Nothing in the tree serves a shared engine **across hosts** yet: `guardrail
+engine serve` listens on a unix socket only, and no engine caches. The test
+that an unauthenticated caller on a shared listener is refused lands with the
+first shared listener, and the cross-tenant cache test with the first engine
+that caches.
+
+#### One engine per tenant per host (#4065)
+
+An engine inside every box costs a process per box. For an engine that is
+stateless (it keeps nothing between requests), the daemon can instead run it
+**once per tenant on the host** and give each of the tenant's boxes its own
+socket to it. Nothing about the hook changes: it still opens a unix socket
+inside its own box.
+
+```bash
+containarium daemon ... --guardrail-hook-engine-host-socket '/run/containarium-engines/{tenant}.sock'
+```
+
+- The operator runs one engine per tenant, listening on that tenant's socket
+  (the template's `{tenant}` is the box's `user.containarium.tenant` label).
+  It is owned by root; a link is refused.
+- For every box whose hook is on, each check pass attaches an Incus **proxy
+  device** (`guardrail-engine`) that listens at
+  `/usr/local/lib/containarium-guardrail-engine/engine.sock` inside the box
+  and forwards to the tenant's host socket, and the drop-in's `--engine` is
+  that box path. The socket is on the box's disk, not under `/run`, which
+  the box's init mounts over at boot. The proxy dials the host socket for
+  every connection, so an engine restart needs no re-attach; a box restart
+  recreates the socket by itself; the device is re-asserted every pass.
+- **What names the caller is the box.** The daemon, from outside, chooses
+  the host socket from the box's tenant label, so a box can reach its own
+  tenant's engine and no other: the other tenants' sockets are not in its
+  filesystem. `tenant_id` stays empty on in-box scans.
+- **Not covered, with the reason** (`NOT_COVERED_ENGINE_NOT_RUNNING`): the box
+  has no tenant label or one that is not safe in a path (letters, digits,
+  `.`, `-`, `_`, not starting with a dot, 64 bytes at most); the tenant's host
+  socket is missing, is a link, or is not owned by root; or the device could
+  not be attached. No device is attached in the first three cases.
+- Switching the hook off removes the device and the socket file in the box.
+- The box socket is mode 0666 and root-owned: it exposes one detection
+  service to that box alone, and the box user and the agent's run user both
+  open it.
+- Not combined with `--guardrail-hook-engine-unit` or `--guardrail-hook-engine`
+  (the daemon refuses to start). Empty (the default) keeps an engine inside
+  each box.
+
+An engine shared by several tenants must still hold no state keyed by anything
+but the request (the bullets above); this mode puts one process per tenant, so
+a tenant's requests never reach another tenant's process.
 
 ## CLI
 

@@ -96,3 +96,23 @@ func TestGuardrailHookWrapFailedCommandsFlag(t *testing.T) {
 		t.Fatal("the flag did not reach daemonGuardrailHook.WrapFailedCommands")
 	}
 }
+
+// The shared-engine mode (#4065) is off by default and reaches the options.
+func TestGuardrailHookEngineHostSocketFlag(t *testing.T) {
+	f := daemonCmd.Flags().Lookup("guardrail-hook-engine-host-socket")
+	if f == nil {
+		t.Fatal("flag --guardrail-hook-engine-host-socket is not registered")
+	}
+	if f.DefValue != "" || daemonGuardrailHook.EngineHostSocket != "" {
+		t.Fatalf("default = %q, field = %q; an engine in each box must stay the default", f.DefValue, daemonGuardrailHook.EngineHostSocket)
+	}
+	t.Cleanup(func() { daemonGuardrailHook.EngineHostSocket = "" })
+	fs := pflag.NewFlagSet("t", pflag.ContinueOnError)
+	fs.AddFlag(f)
+	if err := fs.Parse([]string{"--guardrail-hook-engine-host-socket=/run/containarium-engines/{tenant}.sock"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := daemonGuardrailHook.EngineHostSocket; got != "/run/containarium-engines/{tenant}.sock" {
+		t.Fatalf("the flag did not reach the options: %q", got)
+	}
+}

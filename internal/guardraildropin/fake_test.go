@@ -156,6 +156,10 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 		}
 		sum := sha256.Sum256(b)
 		return hex.EncodeToString(sum[:]) + "  " + last + "\n", "", 0, nil
+	case "mkdir":
+		// The shared-engine mode creates the box-side socket directory.
+		f.log = append(f.log, "mkdir "+last)
+		return "", "", 0, nil
 	case "systemctl":
 		f.log = append(f.log, "systemctl "+c[1])
 		switch c[1] {
@@ -382,6 +386,33 @@ type fakeInstances struct {
 	boxes  map[string]*incus.ContainerInfo
 	config map[string]string // container -> installed marker
 	writes []string          // every config write, "set <name> <key>=<v>" / "unset <name> <key>"
+	// proxies is the engine proxy device each container has (EnsureProxyDevice);
+	// devOps logs every device call, "ensure <name> <dev>" / "remove <name> <dev>".
+	proxies map[string]incus.ProxyDevice
+	devOps  []string
+	devErr  error // when set, EnsureProxyDevice fails
+}
+
+func (f *fakeInstances) EnsureProxyDevice(name, dev string, want incus.ProxyDevice) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.devOps = append(f.devOps, "ensure "+name+" "+dev)
+	if f.devErr != nil {
+		return f.devErr
+	}
+	if f.proxies == nil {
+		f.proxies = map[string]incus.ProxyDevice{}
+	}
+	f.proxies[name] = want
+	return nil
+}
+
+func (f *fakeInstances) RemoveDevice(name, dev string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.devOps = append(f.devOps, "remove "+name+" "+dev)
+	delete(f.proxies, name)
+	return nil
 }
 
 func (f *fakeInstances) ListContainers() ([]incus.ContainerInfo, error) {
@@ -401,7 +432,7 @@ func (f *fakeInstances) GetRawInstance(name string) (map[string]string, string, 
 	if !ok {
 		return nil, "", errors.New("not found")
 	}
-	return map[string]string{incus.GuardrailHookKey: string(b.GuardrailHook), incus.GuardrailHookInstalledKey: f.config[name]}, "", nil
+	return map[string]string{incus.GuardrailHookKey: string(b.GuardrailHook), incus.GuardrailHookInstalledKey: f.config[name], incus.TenantLabelKey: b.Tenant}, "", nil
 }
 
 func (f *fakeInstances) SetConfig(name, key, value string) error {

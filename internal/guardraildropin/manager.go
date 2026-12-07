@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -52,6 +53,14 @@ type Options struct {
 	// are not configured: the hook denies every tool call and the box
 	// reports NOT_COVERED_ENGINE_NOT_CONFIGURED.
 	EngineAddr string
+	// EngineHostSocket switches to a shared engine per tenant per host (#4065):
+	// an absolute path with one "{tenant}" naming the host socket of that
+	// tenant's engine, for example /run/containarium-engines/{tenant}.sock.
+	// Each box of the tenant gets a proxy socket to it at HostEngineBoxSocket,
+	// and the hook is pointed there. EngineUnit must be empty and EngineAddr
+	// empty or that box socket. A box with no usable tenant label, or whose
+	// tenant's socket is not on the host, is reported not covered.
+	EngineHostSocket string
 	// HookBinary is the host path of the CLI binary copied into boxes.
 	// Empty means the daemon's own executable, which carries the same
 	// command tree and is by construction the daemon's version. Either way
@@ -91,7 +100,9 @@ func (o Options) withDefaults() Options {
 	}
 	switch o.EngineAddr {
 	case "":
-		if o.EngineUnit != "" {
+		if o.EngineHostSocket != "" {
+			o.EngineAddr = "unix://" + HostEngineBoxSocket
+		} else if o.EngineUnit != "" {
 			o.EngineAddr = DefaultEngineAddr
 		}
 	case EngineNone:
@@ -132,6 +143,13 @@ type Manager struct {
 	inst     Instances
 	checker  *checker
 	interval time.Duration
+
+	// devices and hostSocket are set in shared-engine mode (Options.EngineHostSocket):
+	// the Incus client that attaches a tenant's engine to a box, and the host socket
+	// template. hostSocketOK is the host-side test of a tenant's socket; tests replace it.
+	devices      engineDevices
+	hostSocket   string
+	hostSocketOK func(path string) error
 
 	// boxMu holds one lock per box: enable, start and the periodic check
 	// of one box run one at a time, and a slow box holds up no other.
@@ -216,6 +234,23 @@ func newManager(inst Instances, box Box, opts Options, open openBinary) (*Manage
 		log.Printf("[guardrail-hook] WARNING: --guardrail-hook-engine-unit=%s is retired (#3952): the daemon no longer installs an engine and removes the old unit from boxes; guardrails are not configured until an engine is named", legacyEngineBuiltin)
 	}
 	opts = opts.withDefaults()
+	var devices engineDevices
+	if opts.EngineHostSocket != "" {
+		if err := checkHostSocketTemplate(opts.EngineHostSocket); err != nil {
+			return nil, err
+		}
+		if opts.EngineUnit != "" {
+			return nil, fmt.Errorf("an engine unit (%q) and a host engine socket cannot both be set: the engine runs on the host, not in the box", opts.EngineUnit)
+		}
+		if want := "unix://" + HostEngineBoxSocket; opts.EngineAddr != want {
+			return nil, fmt.Errorf("with a host engine socket the hook's engine address is the box socket %s, not %q", want, opts.EngineAddr)
+		}
+		d, ok := inst.(engineDevices)
+		if !ok {
+			return nil, fmt.Errorf("a host engine socket needs an Incus client that can attach devices")
+		}
+		devices = d
+	}
 	if opts.EngineAddr == "" {
 		log.Printf("[guardrail-hook] guardrails not configured: no engine address, so in boxes that have the hook switched on it denies every tool call once it runs; a box whose client is too old or whose hooks are not firing may be unguarded instead (see coverage)")
 	}
@@ -224,6 +259,7 @@ func newManager(inst Instances, box Box, opts Options, open openBinary) (*Manage
 		return nil, err
 	}
 	return &Manager{inst: inst, checker: c, interval: opts.CheckInterval, results: map[string]Result{}, retiring: map[string]*retireState{},
+		devices: devices, hostSocket: opts.EngineHostSocket, hostSocketOK: hostSocketOK,
 		stopCh: make(chan struct{}), done: make(chan struct{})}, nil
 }
 
@@ -336,6 +372,9 @@ func (m *Manager) reconcile(container string, installFirst bool) {
 	user := usernameOf(container)
 	switch sw {
 	case incus.GuardrailHookOn:
+		if !m.attachEngine(container) {
+			return
+		}
 		if installFirst {
 			if !m.install(container, user, prev) {
 				return
@@ -471,6 +510,17 @@ func (m *Manager) finishRemoval(container string) error {
 	if err := m.checker.remove(container); err != nil {
 		return err
 	}
+	if m.devices != nil {
+		if err := m.devices.RemoveDevice(container, EngineDeviceName); err != nil {
+			return fmt.Errorf("remove the engine device from %q: %w", container, err)
+		}
+		// Incus leaves the listening socket file behind when the device goes.
+		// A dead socket is harmless without the hook, but it would read as a
+		// live engine to anyone looking, so it goes too.
+		if err := m.checker.run.mustRun(container, "rm", "-f", "--", HostEngineBoxSocket); err != nil {
+			log.Printf("[guardrail-hook] remove the stale engine socket from %q: %v", container, err)
+		}
+	}
 	m.mu.Lock()
 	delete(m.results, container)
 	delete(m.retiring, container)
@@ -590,4 +640,42 @@ func (m *Manager) List() ([]BoxCoverage, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
 	return out, nil
+}
+
+// attachEngine makes sure a box whose hook is on can reach its tenant's
+// engine, in shared-engine mode (#4065): the socket directory in the box, then
+// the proxy device from the box to the tenant's host socket. It runs on every
+// pass, so a device that was removed or changed comes back. It reports false,
+// with the box recorded as not covered and why, when it cannot: the box has no
+// usable tenant, the tenant's engine is not on the host, or the device could
+// not be attached. In per-box mode it does nothing.
+func (m *Manager) attachEngine(container string) bool {
+	if m.devices == nil {
+		return true
+	}
+	notCovered := func(format string, a ...any) bool {
+		detail := fmt.Sprintf(format, a...)
+		log.Printf("[guardrail-hook] %q: %s", container, detail)
+		m.setResult(container, Result{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_RUNNING,
+			Detail: detail, CheckedAt: m.checker.clock()})
+		return false
+	}
+	cfg, _, err := m.inst.GetRawInstance(container)
+	if err != nil {
+		return notCovered("read the box's tenant: %v", err)
+	}
+	host, err := tenantEngineSocket(m.hostSocket, cfg[incus.TenantLabelKey])
+	if err != nil {
+		return notCovered("the box has no usable tenant, so its engine cannot be chosen: %v", err)
+	}
+	if err := m.hostSocketOK(host); err != nil {
+		return notCovered("the tenant's engine socket %s is not usable on the host: %v", host, err)
+	}
+	if err := m.checker.run.mustRun(container, "mkdir", "-p", "-m", "0755", path.Dir(HostEngineBoxSocket)); err != nil {
+		return notCovered("create the engine socket directory in the box: %v", err)
+	}
+	if err := m.devices.EnsureProxyDevice(container, EngineDeviceName, incus.ProxyDevice{Listen: HostEngineBoxSocket, Connect: host}); err != nil {
+		return notCovered("attach the tenant's engine to the box: %v", err)
+	}
+	return true
 }
