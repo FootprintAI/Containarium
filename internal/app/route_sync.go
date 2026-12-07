@@ -515,7 +515,9 @@ func (j *RouteSyncJob) needsUpdate(dbRoute *RouteRecord, caddyRoute Route) bool 
 	if dbRoute.Protocol == "http" && caddyRoute.Protocol != RouteProtocolHTTP {
 		return true
 	}
-	return false
+	// The WAF was turned on or off, or its config changed, since the route was
+	// programmed (#4052).
+	return caddyRoute.WAFFingerprint != j.proxyManager.wafFingerprint()
 }
 
 // addRouteToCaddy adds a route to Caddy based on the database record

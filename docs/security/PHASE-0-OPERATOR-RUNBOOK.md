@@ -129,28 +129,32 @@ at a time so a single bad config doesn't blackhole the fleet.
 3. Daemon logs show `[peer-pki] bootstrap complete` after the
    sentinel is up and reachable on `:8889`.
 
-### Refusing the plain-HTTP fallback (`--require-peer-mtls`)
+### Plaintext is refused by default (#4051)
 
-By default a daemon whose peer-PKI bootstrap fails (or is skipped) keeps
-running and carries peer calls over plain HTTP, logging one
-`[peer-pki] peer mTLS not enabled` notice. To make that an error instead,
-start the daemon with `--require-peer-mtls` (or
-`CONTAINARIUM_REQUIRE_PEER_MTLS=1`): `Start` then fails when peer calls
-exist but mTLS is not active. A standalone daemon (no sentinel, no peers)
-is unaffected. Off by default.
+Control-plane hops that leave a host use TLS unless an explicit opt-out is
+set. Loopback hops (`localhost`, `127.0.0.0/8`, `::1`) stay plain.
 
-### Other plaintext fallbacks (warn-only, #3517)
+| Hop | Insecure opt-out |
+|---|---|
+| Sentinel to backend (certificates, SSH keys, authz, session shipper) | `--backend-insecure-http` / `CONTAINARIUM_BACKEND_INSECURE_HTTP=1` |
+| Daemon to sentinel-discovered peers, including the peer terminal | `--insecure-peer-http` / `CONTAINARIUM_INSECURE_PEER_HTTP=1` |
+| Sentinel console router listener without a certificate | `--console-router-insecure-plaintext` / `CONTAINARIUM_CONSOLE_ROUTER_INSECURE_PLAINTEXT=1` |
+| CLI `--server` without a scheme (now `https://`) | `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1`, or write `http://` |
+| Web UI endpoint without a scheme (now `https://`) | `localStorage.setItem('containarium.allowPlaintextFallback', '1')`, or write `http://` |
+| Cloud actuation client with an `http://` control plane | `cloud enroll --insecure`, `pool join --cloud-insecure`, or `insecure: true` in `cloud.yaml` |
 
-- **CLI / REST client:** a `--server` value with no scheme still defaults to
-  `http://`; when the host is not loopback a warning is printed to stderr.
-  Set `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1` to acknowledge and silence it.
-- **Web UI:** the same fallback logs a browser-console warning once per
-  endpoint. Acknowledge with
-  `localStorage.setItem('containarium.allowPlaintextFallback', '1')`.
-- **Cloud actuation client:** a non-loopback `http://` control plane logs a
-  `[cloud] WARNING` line at start and enroll; use `https://`.
+Two hops are not covered and still run in plaintext unless you configure TLS:
 
-Loopback endpoints (`localhost`, `127.0.0.0/8`, `::1`) never warn.
+- **Static `--peers`**: such a pool may have no certificate source, and a
+  peer certificate names the backend ID, not the dialed address.
+- **Daemon REST listener**: the daemon terminates no TLS for general
+  clients. Put a TLS terminator in front of it and set
+  `--rest-tls-terminator`.
+
+`--require-peer-mtls` (`CONTAINARIUM_REQUIRE_PEER_MTLS=1`) is stricter than
+the default and covers static peers too: `Start` fails when peer calls exist
+but mTLS is not active. A standalone daemon (no sentinel, no peers) is
+unaffected.
 
 ### Step C: Retire the rollout fallbacks
 
@@ -427,7 +431,9 @@ If you suspect `ca.key` has leaked:
 | Variable | On | Purpose | Default |
 |---|---|---|---|
 | `CONTAINARIUM_SENTINEL_AUTH_SECRET` | sentinel + daemon | HMAC secret (Phase 0.4/0.6) | unset → audit-vulnerable |
-| `CONTAINARIUM_CA_KEY_FILE` | sentinel | Path to peer-CA private key | unset → HTTPS off |
+| `CONTAINARIUM_CA_KEY_FILE` | sentinel | Path to peer-CA private key | unset → HTTPS off, and TLS calls to backends fail |
+| `CONTAINARIUM_BACKEND_INSECURE_HTTP` | sentinel | Insecure opt-out: plain http to backends | unset → TLS |
+| `CONTAINARIUM_INSECURE_PEER_HTTP` | daemon | Insecure opt-out: plain http to discovered peers | unset → refused |
 | `CONTAINARIUM_SENTINEL_URL` | daemon | Where the daemon reaches the sentinel | `http://<sentinel>:8888` |
 | `CONTAINARIUM_SENTINEL_CA_FILE` | daemon | The sentinel's CA certificate (PEM), delivered out of band (`containarium pki ca-cert --key <ca.key>`); required to bootstrap over `https://` | unset → bootstrap refused |
 | `CONTAINARIUM_SENTINEL_HTTPS_PORT` | sentinel | Override HTTPS listener port | port+1 (=8889) |

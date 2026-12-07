@@ -94,7 +94,10 @@ func (k *boundFileKernel) Stats() (netbpf.FileStats, error) { return k.be.Stats(
 func (k *boundFileKernel) Available() (bool, string) { return true, "" }
 
 func (k *boundFileKernel) Apply(cgroup uint64, st FileBoxState) error {
-	out := netbpf.FilePolicyState{Mode: st.Mode}
+	out := netbpf.FilePolicyState{Mode: st.Mode, ExecAllowList: st.ExecAllowList}
+	for _, f := range st.Admit {
+		out.Admit = append(out.Admit, netbpf.FileAdmitEntry{Dev: f.Dev, Ino: f.Ino})
+	}
 	for _, d := range st.Deny {
 		out.Deny = append(out.Deny, netbpf.FileDenyEntry{Dev: d.File.Dev, Ino: d.File.Ino, Ops: d.Ops})
 	}

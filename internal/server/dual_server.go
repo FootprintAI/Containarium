@@ -230,6 +230,9 @@ type DualServerConfig struct {
 	// when peer calls exist but the peer-PKI bootstrap did not succeed (#3517).
 	// Off by default.
 	RequirePeerMTLS bool
+	// InsecurePeerHTTP (--insecure-peer-http) accepts plain http to
+	// sentinel-discovered peers off this host; refused otherwise (#4051).
+	InsecurePeerHTTP bool
 
 	// Sentinel primary registration (multi-pool routing). Empty PublicHostname
 	// disables registration; the daemon still works as a single-pool primary.
@@ -2387,6 +2390,10 @@ skipAppHosting:
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
 	threatDetectServer.SetFilePolicyStore(filePolicyStore)
+	if networkIncusClient != nil {
+		// Reads and pins box files for an exec allow list (#4009).
+		threatDetectServer.SetExecAllowPinner(newBoxExecPinner(fullListInspector{networkIncusClient}, execProcRoot))
+	}
 	if filePolicyEvents != nil {
 		threatDetectServer.SetFilePolicyEvents(filePolicyEvents)
 	}
@@ -3498,16 +3505,22 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		// HTTPS pinned to the sentinel-issued CA. Failure here is
 		// not fatal — the daemon stays on plain HTTP (pre-0.5
 		// behavior) and logs the reason.
+		ds.peerPool.SetInsecurePeerHTTP(ds.config.InsecurePeerHTTP)
+		ds.peerPool.LogDiscoveredPeerPolicy()
+		// #3515: serve the peer leaf on the gateway port too, so the
+		// sentinel can verify this backend.
+		servePeerLeaf := func() {
+			ds.peerPool.StartCertRenewal(ctx)
+			gateway.SetPeerTLSCertificate(ds.peerPool.PeerTLSCertificate)
+		}
 		if err := ds.peerPool.BootstrapPKI(ctx); err != nil {
 			if serr := ds.peerPool.EnforceStrictPeerTLS(ds.config.RequirePeerMTLS, err); serr != nil {
 				return serr
 			}
 			ds.peerPool.LogPlainHTTPOnce(err)
+			go ds.peerPool.RetryBootstrapPKI(ctx, 30*time.Second, servePeerLeaf)
 		} else if ds.peerPool.PeerMTLSEnabled() {
-			ds.peerPool.StartCertRenewal(ctx)
-			// #3515: serve the peer leaf on the gateway port too, so a
-			// sentinel with --backend-tls can verify this backend.
-			gateway.SetPeerTLSCertificate(ds.peerPool.PeerTLSCertificate)
+			servePeerLeaf()
 		} else {
 			// Bootstrap skipped (no sentinel URL or HMAC secret): same
 			// plain-HTTP state, made visible instead of silent.

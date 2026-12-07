@@ -7,6 +7,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/auth"
@@ -90,11 +91,19 @@ func (s *ThreatDetectionServer) SetFilePolicy(ctx context.Context, req *pb.SetFi
 			}
 			return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 		}
+		policy := req.GetPolicy()
+		if policy.GetExecMode() == pb.FilePolicyExecMode_FILE_POLICY_EXEC_MODE_ALLOW_LIST {
+			pinned, err := s.pinExecAllow(ctx, container, policy)
+			if err != nil {
+				return nil, err
+			}
+			policy = pinned
+		}
 		var err error
 		if container == "" {
-			err = s.filePolicies.SetDefault(ctx, req.GetPolicy())
+			err = s.filePolicies.SetDefault(ctx, policy)
 		} else {
-			err = s.filePolicies.SetOverride(ctx, container, req.GetPolicy())
+			err = s.filePolicies.SetOverride(ctx, container, policy)
 		}
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "set file policy: %v", err)
@@ -105,6 +114,37 @@ func (s *ThreatDetectionServer) SetFilePolicy(ctx context.Context, req *pb.SetFi
 		return nil, status.Errorf(codes.Internal, "resolve file policy: %v", err)
 	}
 	return &pb.SetFilePolicyResponse{Effective: effective}, nil
+}
+
+// execAllowPinner turns the programs an operator names into pinned files, as
+// the box holds them now (#4009).
+type execAllowPinner interface {
+	Pin(ctx context.Context, container string, admit []*pb.FilePolicyExecAdmit) ([]*pb.FilePolicyExecAdmit, error)
+}
+
+// SetExecAllowPinner wires the pinner; without one an allow list is refused.
+func (s *ThreatDetectionServer) SetExecAllowPinner(p execAllowPinner) { s.execPinner = p }
+
+func (s *ThreatDetectionServer) pinExecAllow(ctx context.Context, container string, policy *pb.FilePolicy) (*pb.FilePolicy, error) {
+	if container == "" {
+		return nil, status.Error(codes.InvalidArgument, "an exec allow list is set per container, not as the backend default")
+	}
+	if s.execPinner == nil {
+		return nil, status.Error(codes.Unavailable, "this daemon cannot read box files, so it cannot pin an exec allow list")
+	}
+	admit, err := s.execPinner.Pin(ctx, container, policy.GetExecAllow())
+	if err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "pin the exec allow list of %q: %v", container, err)
+	}
+	out := proto.Clone(policy).(*pb.FilePolicy)
+	out.ExecAllow = admit
+	if err := threatdetect.ValidateFilePolicy(out); err != nil {
+		if errors.Is(err, threatdetect.ErrFilePolicyTooLarge) {
+			return nil, keyMapFullStatus(err)
+		}
+		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+	return out, nil
 }
 
 // keyMapFullStatus is the typed refusal for a policy that does not fit.
@@ -194,6 +234,6 @@ func (s *ThreatDetectionServer) StreamFilePolicyEvents(req *pb.StreamFilePolicyE
 func filePolicyEventProto(r FilePolicyRecord) *pb.FilePolicyEvent {
 	return &pb.FilePolicyEvent{
 		Container: r.Container, TenantId: r.TenantID, At: timestamppb.New(r.At), Op: r.Op,
-		Decision: r.Decision, PolicyPath: r.PolicyPath, Pid: r.PID, Comm: r.Comm,
+		Decision: r.Decision, PolicyPath: r.PolicyPath, Pid: r.PID, Comm: r.Comm, Inode: r.Inode,
 	}
 }

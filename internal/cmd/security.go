@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/internal/client"
 	"github.com/footprintai/containarium/internal/config"
 	"github.com/footprintai/containarium/internal/mcp"
 	"github.com/spf13/cobra"
@@ -222,10 +223,7 @@ func newSecurityClient() (*mcp.Client, error) {
 	serverURL := os.Getenv("CONTAINARIUM_SERVER_URL")
 	if serverURL == "" && serverAddr != "" {
 		// Fall back to the global --server flag.
-		serverURL = serverAddr
-		if !strings.HasPrefix(serverURL, "http") {
-			serverURL = "http://" + serverURL
-		}
+		serverURL, _ = client.ServerURL(serverAddr)
 	}
 	if serverURL == "" {
 		return nil, fmt.Errorf("set CONTAINARIUM_SERVER_URL or use --server")

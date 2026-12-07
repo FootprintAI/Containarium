@@ -477,6 +477,31 @@ enum FilePolicyOp {
   FILE_POLICY_OP_OPEN = 1;
   // Executing the file (security_bprm_check).
   FILE_POLICY_OP_EXEC = 2;
+  // Events only, in an exec allow-list box: an admitted file was opened for
+  // writing. Not a value a policy entry may carry.
+  FILE_POLICY_OP_WRITE = 3;
+  // Events only, in an exec allow-list box: a file that is not admitted was
+  // mapped executable (for example through the dynamic loader).
+  FILE_POLICY_OP_MMAP = 4;
+}
+
+// FilePolicyExecMode says which files a box may execute (#4009).
+enum FilePolicyExecMode {
+  // No allow list: only the entries restrict anything.
+  FILE_POLICY_EXEC_MODE_UNSPECIFIED = 0;
+  // The box may execute, or map executable, only the files in exec_allow, and
+  // may not open any of them for writing. Per container only.
+  FILE_POLICY_EXEC_MODE_ALLOW_LIST = 1;
+}
+
+// FilePolicyExecAdmit is one admitted file, pinned by content.
+message FilePolicyExecAdmit {
+  // Absolute path as seen inside the box.
+  string path = 1;
+  // Hex SHA-256 of the file's content. The file is admitted only while it has
+  // this digest. Empty on a write means "pin what is there now"; a stored
+  // policy always has it.
+  string sha256 = 2;
 }
 
 // FilePolicyDecision is what the kernel did for one matched operation.
@@ -524,6 +549,11 @@ message FilePolicyEntry {
 message FilePolicy {
   FilePolicyMode mode = 1;
   repeated FilePolicyEntry entries = 2;
+  FilePolicyExecMode exec_mode = 3;
+  // The admitted files when exec_mode is ALLOW_LIST. On a write the daemon
+  // adds each listed program's ELF loader and shared libraries, pinned too.
+  // Libraries a program loads at run time (dlopen) must be listed.
+  repeated FilePolicyExecAdmit exec_allow = 4;
 }
 
 message GetFilePolicyRequest {
@@ -580,6 +610,9 @@ message FilePolicyEvent {
   uint32 pid = 7;
   // Task comm of the caller (16 bytes max). Informational only.
   string comm = 8;
+  // Inode of the file when policy_path is empty: an allow-list refusal of a
+  // file the policy does not name.
+  uint64 inode = 9;
 }
 
 message StreamFilePolicyEventsResponse {

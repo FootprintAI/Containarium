@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -78,6 +79,9 @@ type FileBoxState struct {
 	Mode  uint32
 	Deny  []FileDeny
 	Allow []FileAllow
+	// ExecAllowList restricts the box to executing Admit (#4009).
+	ExecAllowList bool
+	Admit         []FileKey
 }
 
 // FilePolicyKernel is the daemon's view of the kernel maps. The real binding to
@@ -113,6 +117,7 @@ type FilePolicyWatcher struct {
 	resolveCgroup func(pid int64) (uint64, error)
 	resolveLevel  func(pid int64) (uint32, error)
 	statInBox     func(pid int64, path string) (FileKey, error)
+	digests       *digestCache
 
 	mu      sync.Mutex
 	applied map[string]appliedBox // by container name
@@ -130,6 +135,7 @@ func NewFilePolicyWatcher(store *threatdetect.FilePolicyStore, kernel FilePolicy
 		resolveCgroup: func(pid int64) (uint64, error) { return cgroupIDForPID(execProcRoot, execCgroupRoot, pid) },
 		resolveLevel:  func(pid int64) (uint32, error) { return cgroupLevelForPID(execProcRoot, pid) },
 		statInBox:     func(pid int64, path string) (FileKey, error) { return statInBox(execProcRoot, pid, path) },
+		digests:       newDigestCache(execProcRoot),
 		applied:       map[string]appliedBox{},
 		noted:         map[string]string{},
 		status:        "unavailable (not started)",
@@ -231,7 +237,8 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 		w.note(c.Name, fmt.Sprintf("read policy: %v (previous state kept)", err))
 		return
 	}
-	if len(eff.GetEntries()) == 0 {
+	allowList := eff.GetExecMode() == pb.FilePolicyExecMode_FILE_POLICY_EXEC_MODE_ALLOW_LIST
+	if len(eff.GetEntries()) == 0 && !allowList {
 		w.mu.Lock()
 		_, had := w.applied[c.Name]
 		w.mu.Unlock()
@@ -274,6 +281,25 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 			desired.Allow = append(desired.Allow, FileAllow{File: file, Exe: exe})
 		}
 	}
+	var unpinned []string
+	if allowList {
+		for _, a := range eff.GetExecAllow() {
+			// Admitted only while the file there still has the pinned digest:
+			// a replaced file is simply not in the list.
+			file, sum, err := w.digests.digest(c.Pid, a.GetPath())
+			if err != nil || sum != a.GetSha256() {
+				unpinned = append(unpinned, a.GetPath())
+				continue
+			}
+			desired.Admit = append(desired.Admit, file)
+			if _, seen := paths[file]; !seen {
+				paths[file] = a.GetPath()
+			}
+		}
+		// With nothing to admit the list is not armed: it would stop the box
+		// running anything at all.
+		desired.ExecAllowList = len(desired.Admit) > 0
+	}
 	canonicalize(&desired)
 
 	w.mu.Lock()
@@ -290,7 +316,7 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 		cur.tenant, cur.paths = resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name), paths
 		w.applied[c.Name] = cur
 		w.mu.Unlock()
-		w.clearNote(c.Name)
+		w.noteUnpinned(c.Name, allowList, desired.ExecAllowList, unpinned)
 		return
 	}
 	if err := w.kernel.Apply(cg, desired); err != nil {
@@ -300,7 +326,20 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 	w.mu.Lock()
 	w.applied[c.Name] = appliedBox{cgroup: cg, state: desired, tenant: resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name), paths: paths}
 	w.mu.Unlock()
-	w.clearNote(c.Name)
+	w.noteUnpinned(c.Name, allowList, desired.ExecAllowList, unpinned)
+}
+
+// noteUnpinned says which admitted files are currently not admitted, or clears
+// the box's note when there is nothing to say.
+func (w *FilePolicyWatcher) noteUnpinned(name string, allowList, armed bool, unpinned []string) {
+	switch {
+	case allowList && !armed:
+		w.note(name, fmt.Sprintf("exec allow list NOT armed: none of its %d files is present with its pinned digest", len(unpinned)))
+	case len(unpinned) > 0:
+		w.note(name, fmt.Sprintf("exec allow list: not admitted (missing or content changed; set the policy again to re-pin): %q", unpinned))
+	default:
+		w.clearNote(name)
+	}
 }
 
 func opsFor(op pb.FilePolicyOp) uint32 {
@@ -349,6 +388,16 @@ func canonicalize(st *FileBoxState) {
 		return a.Exe.Ino < b.Exe.Ino
 	})
 	st.Allow = allow
+	sort.Slice(st.Admit, func(i, j int) bool {
+		if st.Admit[i].Dev != st.Admit[j].Dev {
+			return st.Admit[i].Dev < st.Admit[j].Dev
+		}
+		return st.Admit[i].Ino < st.Admit[j].Ino
+	})
+	st.Admit = slices.Compact(st.Admit)
+	if len(st.Admit) == 0 {
+		st.Admit = nil
+	}
 	if len(st.Deny) == 0 {
 		st.Deny = nil
 	}
@@ -402,7 +451,9 @@ func (w *FilePolicyWatcher) Attribute(cgroup uint64, dev uint32, ino uint64) (co
 			continue
 		}
 		p, found := b.paths[FileKey{Dev: dev, Ino: ino}]
-		if !found {
+		// An allow-list box refuses files its policy does not name: report
+		// them with no path.
+		if !found && !b.state.ExecAllowList {
 			return "", "", "", false
 		}
 		return name, b.tenant, p, true

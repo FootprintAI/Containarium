@@ -73,7 +73,7 @@ jobs:
     env:
       CONTAINARIUM_LANE_IMAGE: lane-box
       POSTGRES_DSN: postgres://containarium:test@127.0.0.1:5432/containarium?sslmode=disable
-      FILE_POLICY_E2E_CHECKS: "16"
+      FILE_POLICY_E2E_CHECKS: "22"
 
     steps:
       - name: Checkout code

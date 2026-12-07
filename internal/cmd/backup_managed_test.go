@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/footprintai/containarium/internal/client"
 	"github.com/footprintai/containarium/pkg/core/secrets"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -172,11 +173,13 @@ func TestRestoreManaged_UnwrapsThenSendsIdentityOverTLSOnly(t *testing.T) {
 		insecure bool
 	}{
 		{"cleartext http endpoint", "http://host.example.com", true, false},
-		{"scheme-less http endpoint", "host.example.com:8080", true, false},
+		{"scheme-less endpoint with the plaintext opt-out", "host.example.com:8080", true, false},
 		{"gRPC --insecure", "host.example.com:50051", false, true},
 	} {
 		t.Run(tc.name+" is refused before the unwrap and before dialing", func(t *testing.T) {
 			h := newManagedHarness(t)
+			// Makes the scheme-less case http:// (#4051); no effect on the others.
+			t.Setenv(client.EnvAllowPlaintextFallback, "1")
 			setTransportGlobals(t, tc.server, tc.http, tc.insecure)
 			backupRestoreManaged = true
 

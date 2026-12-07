@@ -23,10 +23,10 @@ func TestChooseFileHookPath(t *testing.T) {
 }
 
 func TestFileHookPrograms(t *testing.T) {
-	if got := fileHookPrograms(FileHookPathFmodRet); !slices.Equal(got, []string{"deny_open", "deny_exec"}) {
+	if got := fileHookPrograms(FileHookPathFmodRet); !slices.Equal(got, []string{"deny_open", "deny_exec", "deny_mmap"}) {
 		t.Errorf("fmod_ret programs = %v", got)
 	}
-	if got := fileHookPrograms(FileHookPathBPFLSM); !slices.Equal(got, []string{"lsm_deny_open", "lsm_deny_exec"}) {
+	if got := fileHookPrograms(FileHookPathBPFLSM); !slices.Equal(got, []string{"lsm_deny_open", "lsm_deny_exec", "lsm_deny_mmap"}) {
 		t.Errorf("bpf-lsm programs = %v", got)
 	}
 	if FileHookPathFmodRet.String() != "fmod_ret" || FileHookPathBPFLSM.String() != "bpf-lsm" {

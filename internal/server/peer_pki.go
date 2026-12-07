@@ -37,8 +37,9 @@ import (
 //     leaf cert, ready for peer-to-peer HTTPS calls.
 //
 // The peer client in peer.go uses the daemon's HTTPS client when
-// `CONTAINARIUM_SENTINEL_URL` starts with `https://`. Plain HTTP
-// remains the default for backwards compatibility during rollout.
+// `CONTAINARIUM_SENTINEL_URL` starts with `https://`. Plain HTTP to a
+// discovered peer off this host is refused unless --insecure-peer-http is
+// set (see peer_plaintext.go).
 // See docs/security/ZERO-TRUST-AUDIT.md C-CRIT-1.
 
 // peerPKI holds the daemon-side cert material — refreshable.

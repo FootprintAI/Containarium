@@ -46,7 +46,7 @@ func failingCaddy(t *testing.T) string {
 	return srv.URL
 }
 
-func TestLogQuote_UpdateRouteRemoveFailure(t *testing.T) {
+func TestLogQuote_UpdateRouteReplaceFailure(t *testing.T) {
 	buf := captureLog(t)
 	p := NewProxyManager(failingCaddy(t), "example.com")
 	_ = p.UpdateRoute(logQuoteHostile+".example.com", "10.0.3.9", 8080)
