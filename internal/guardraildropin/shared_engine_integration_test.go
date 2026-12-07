@@ -176,8 +176,16 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 	if _, code := try(b, "test -e "+DropInPath+" && test -e "+HookBinaryPath); code != 0 {
 		t.Fatal("the hook was not installed in tenant-b's box while its engine is absent")
 	}
-	if devs, err := client.GetRawInstanceDevices(b.name); err != nil || devs[EngineDeviceName] != nil {
-		t.Fatalf("a device was attached for a tenant with no engine: %v, %v", devs[EngineDeviceName], err)
+	// Its engine being absent (#4066 N1) is not a reason to leave the box
+	// unattached: the device forwards to the tenant's OWN socket, so the box is
+	// served as soon as that engine is up. What must never happen is a box
+	// attached to another tenant's socket.
+	devs, err := client.GetRawInstanceDevices(b.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev := devs[EngineDeviceName]; dev != nil && dev["connect"] != "unix:"+dir+"/"+b.tenant+".sock" {
+		t.Fatalf("tenant-b's box is attached to %q, not to its own tenant's socket", dev["connect"])
 	}
 
 	// The real hook, as the box user, the way the drop-in runs it. The mock
