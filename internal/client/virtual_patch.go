@@ -13,6 +13,18 @@ import (
 
 // VirtualPatchService client, both transports (#4105).
 
+// VirtualPatchClient is what `containarium waf patch` dials.
+type VirtualPatchClient interface {
+	wafpolicy.VirtualPatchAPI
+	Close() error
+}
+
+// Both transports offer the four methods.
+var (
+	_ VirtualPatchClient = (*GRPCClient)(nil)
+	_ VirtualPatchClient = (*HTTPClient)(nil)
+)
+
 // ---------- gRPC ----------
 
 func (c *GRPCClient) virtualPatches() pb.VirtualPatchServiceClient {

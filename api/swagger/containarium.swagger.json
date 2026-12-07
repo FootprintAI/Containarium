@@ -154,7 +154,7 @@
     },
     {
       "name": "VirtualPatchService",
-      "description": "VirtualPatchService manages virtual patches: temporary ingress WAF rules that\nblock one CVE on one route hostname, created from a scan finding (#4105).\nAdmin-only. Design: docs/architecture/virtual-patch-from-finding.md.\n\nContract only for now: every RPC answers UNIMPLEMENTED."
+      "description": "VirtualPatchService manages virtual patches: temporary ingress WAF rules that\nblock one CVE on one route hostname, created from a scan finding (#4105).\nAdmin-only. Design: docs/architecture/virtual-patch-from-finding.md."
     },
     {
       "name": "VolumeService",
@@ -10872,7 +10872,7 @@
     "/v1/virtual-patches": {
       "get": {
         "summary": "List virtual patches",
-        "description": "List virtual patches. Requires the admin role and network-policy:read. Not implemented yet.",
+        "description": "List virtual patches. Requires the admin role and network-policy:read.",
         "operationId": "VirtualPatchService_ListVirtualPatches",
         "responses": {
           "200": {
@@ -10910,7 +10910,7 @@
       },
       "post": {
         "summary": "Create a virtual patch",
-        "description": "Create a temporary ingress WAF rule for the CVE of a scan finding on one route hostname. Requires the admin role and network-policy:write. Not implemented yet.",
+        "description": "Create a temporary ingress WAF rule for the CVE of a scan finding on one route hostname. Requires the admin role and network-policy:write.",
         "operationId": "VirtualPatchService_CreateVirtualPatch",
         "responses": {
           "200": {
@@ -10944,7 +10944,7 @@
     "/v1/virtual-patches/{id}": {
       "get": {
         "summary": "Get a virtual patch",
-        "description": "Return one virtual patch. Requires the admin role and network-policy:read. Not implemented yet.",
+        "description": "Return one virtual patch. Requires the admin role and network-policy:read.",
         "operationId": "VirtualPatchService_GetVirtualPatch",
         "responses": {
           "200": {
@@ -10974,7 +10974,7 @@
       },
       "delete": {
         "summary": "Remove a virtual patch",
-        "description": "Stop enforcing a virtual patch. Requires the admin role and network-policy:write. Not implemented yet.",
+        "description": "Stop enforcing a virtual patch. Requires the admin role and network-policy:write.",
         "operationId": "VirtualPatchService_DeleteVirtualPatch",
         "responses": {
           "200": {

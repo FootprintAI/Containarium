@@ -653,8 +653,11 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 	wafServer.setIngressReporter(&wafIngressReporter{})
 	pb.RegisterWafServiceServer(grpcServer, wafServer)
 
-	// VirtualPatchService (#4105): admin-only; a stub until #4112.
-	pb.RegisterVirtualPatchServiceServer(grpcServer, NewVirtualPatchServer())
+	// VirtualPatchService (#4105): admin-only. The ingress proxy and the
+	// pentest findings are wired below, once they exist.
+	virtualPatchServer := NewVirtualPatchServer(NewMemVirtualPatchStore())
+	virtualPatchServer.SetHostArmed(appconfig.LoadNetwork().PolicyEnforce)
+	pb.RegisterVirtualPatchServiceServer(grpcServer, virtualPatchServer)
 
 	// CodingToolEgressPolicyService (#2378): the coding tool's egress
 	// allowlist. In-memory until the Postgres pool exists; store only, no
@@ -1182,7 +1185,9 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 				routeProxy = routeHostingFamily.proxyManager()
 				source := newWafIngressSource(wafServer.store.Load, routeHostingFamily.store(),
 					incusClient.ListContainers, appconfig.LoadNetwork().PolicyEnforce)
+				source.setPatches(virtualPatchServer.store.Load)
 				routeProxy.SetIngressWAFSource(source)
+				virtualPatchServer.setIngress(source.routeOwner, wafEdgeOf(routeProxy), wafServer.store.Load)
 				reporter := &wafIngressReporter{edge: wafEdgeOf(routeProxy), source: source}
 				if networkServer != nil {
 					reporter.forwards = networkServer.wafPortForwards
@@ -1490,9 +1495,14 @@ skipAppHosting:
 	// configured its RPCs answer UNAVAILABLE until the Postgres store is in.
 	var wafFamily storeFamily
 	wafInstalled := false
+	// The virtual patch store (#4105) follows the same rule.
+	var vpatchFamily storeFamily
+	vpatchInstalled := false
 	if postgresConnString != "" {
 		wafServer.store.Store(nil)
 		wafFamily = wafPolicyStoreFamily(wafServer, openPostgresWafPolicyStore)
+		virtualPatchServer.store.Store(nil)
+		vpatchFamily = virtualPatchStoreFamily(virtualPatchServer)
 	}
 
 	// The Postgres guardrail policy store (#2368), or nil if it is not
@@ -1517,6 +1527,12 @@ skipAppHosting:
 			} else {
 				wafInstalled = true
 				log.Printf("WAF policy persistence enabled (Postgres store)")
+			}
+			if vErr := vpatchFamily.Install(context.Background(), pool); vErr != nil {
+				log.Printf("Warning: Failed to create Postgres virtual patch store (its RPCs fail UNAVAILABLE until it installs): %v", vErr)
+			} else {
+				vpatchInstalled = true
+				log.Printf("Virtual patch persistence enabled (Postgres store)")
 			}
 			// Wired independently of the network-policy store below, so a
 			// failure there does not leave this one on the stand-in.
@@ -1604,6 +1620,12 @@ skipAppHosting:
 		storeRecovery.RegisterInstalled(wafFamily)
 	case postgresConnString != "":
 		storeRecovery.Register(wafFamily)
+	}
+	switch {
+	case vpatchInstalled:
+		storeRecovery.RegisterInstalled(vpatchFamily)
+	case postgresConnString != "":
+		storeRecovery.Register(vpatchFamily)
 	}
 	guardrailPolicyServer.SetStore(guardrailPolicyStartupStore(postgresConnString != "", guardrailPGStore))
 	retentionStore := retentionStartupStore(postgresConnString != "", retentionPGStore)
@@ -1806,6 +1828,9 @@ skipAppHosting:
 		OpenPentest: openPentestScan(pentestScanDeps{NewIncus: incus.New, Routes: scanRoutes, MeterProvider: pentestMeterProvider}),
 		OpenZap:     openZapScan(scanRoutes),
 	})
+	// A virtual patch is created from a pentest finding (#4105); UNAVAILABLE
+	// while the pentest store is not installed or the scanner is disabled.
+	virtualPatchServer.setFindings(scanFamilies.pentestFinding)
 
 	// TokensService is registered whether or not the JWT revocation list
 	// installs: it answers UNAVAILABLE until it does, and after a degraded

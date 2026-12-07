@@ -124,7 +124,7 @@ message VirtualPatch {
   string tenant = 2;
   string host = 3;
   string cve_id = 4;
-  string finding_id = 5;
+  int64 finding_id = 5;      // pentest_findings.id
   string container_name = 6;
   VirtualPatchState state = 7;
   string state_reason = 8;

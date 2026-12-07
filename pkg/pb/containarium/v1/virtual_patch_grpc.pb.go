@@ -32,8 +32,6 @@ const (
 // VirtualPatchService manages virtual patches: temporary ingress WAF rules that
 // block one CVE on one route hostname, created from a scan finding (#4105).
 // Admin-only. Design: docs/architecture/virtual-patch-from-finding.md.
-//
-// Contract only for now: every RPC answers UNIMPLEMENTED.
 type VirtualPatchServiceClient interface {
 	// CreateVirtualPatch creates a patch from a finding. A patch for the same
 	// host and CVE replaces the earlier one, which is how a patch is extended.
@@ -102,8 +100,6 @@ func (c *virtualPatchServiceClient) DeleteVirtualPatch(ctx context.Context, in *
 // VirtualPatchService manages virtual patches: temporary ingress WAF rules that
 // block one CVE on one route hostname, created from a scan finding (#4105).
 // Admin-only. Design: docs/architecture/virtual-patch-from-finding.md.
-//
-// Contract only for now: every RPC answers UNIMPLEMENTED.
 type VirtualPatchServiceServer interface {
 	// CreateVirtualPatch creates a patch from a finding. A patch for the same
 	// host and CVE replaces the earlier one, which is how a patch is extended.

@@ -312,6 +312,10 @@ volume list
 waf delete
 waf get
 waf list
+waf patch add
+waf patch get
+waf patch list
+waf patch rm
 waf set
 waf status
 wake

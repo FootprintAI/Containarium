@@ -94,6 +94,61 @@ store, recorded as `network_policy.waf_degraded`.
    hostname, avoid paying for large bodies. An exempt host is not inspected at
    all.
 
+## Block one CVE on one host for a while (virtual patch)
+
+A scan reports a remotely exploitable CVE in a box, and the upgrade is not done
+yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-from-finding.md).
+
+1. Find the finding id (`GET /v1/pentest/findings`, or the web UI's security
+   page) and the route hostname the exploit arrives on.
+2. Create the patch:
+   ```sh
+   containarium waf patch add --finding <id> --host <host>            # 14 days
+   containarium waf patch add --finding <id> --host <host> --expires 30d
+   ```
+   It is refused, with the reason, when the host does not run the ingress WAF,
+   the route is TLS passthrough or gRPC, the host is in the tenant's
+   `--exempt-host` list, the CVE has no catalog entry, or the host routes to
+   another box than the finding names. Two creates for the same host and CVE
+   at the same moment can answer `Aborted`; run `add` again.
+3. Check that it is in effect:
+   ```sh
+   containarium waf patch get <patch-id>
+   ```
+   `BLOCKING` means the last route sync put the patch on the route and matching
+   requests are refused. `DETECTING` means it is on the route but only records
+   matches, because the host's enforce switch is off. `NOT_APPLIED` says why it
+   is not on the route: the first sync has not run yet, or for example a config
+   Caddy rejected; the route keeps serving without the patch.
+4. It blocks whatever the tenant's own WAF mode is, only on that hostname, and
+   only for HTTP through the ingress proxy. It ends at its expiry; to extend it,
+   run `add` again for the same host. `containarium waf patch rm <patch-id>`
+   ends it early. Upgrade the package: the patch is a stopgap.
+5. Know what it is. A virtual patch matches common forms of the exploit only:
+   a determined attacker can get past it, and it is not a substitute for
+   upgrading the package. It decodes URL encoding (twice), JSON escapes
+   (`\u0024`), HTML/XML character references (`&#36;`) and UTF-16 or
+   UTF-32 bodies, and reads multipart file names and contents. Request bodies
+   past 128 KiB are passed uninspected. Known gaps, for example (not a
+   complete list):
+   - a compressed request body (`Content-Encoding`);
+   - a multipart part sent as base64 or quoted-printable;
+   - an XML entity the document declares itself, or CDATA, a comment or a
+     processing instruction inside the token;
+   - a value encoded or escaped more times than the rule decodes it: JSON
+     inside a JSON string, an escape of an escape, a fourth URL encoding;
+   - base64 the application decodes: `Authorization: Basic`, encoded header
+     words (RFC 2047), base64 form or query values;
+   - YAML-only escapes and folded scalars;
+   - request trailers.
+
+   `get` prints this, and what the rule refuses on purpose: the Log4Shell
+   patch also refuses any lookup nested in another, such as
+   `${PATH:-${HOME}/bin}`.
+6. On a daemon without Postgres, patches live in memory: a restart drops them,
+   with no record, and the next route sync takes the handler off the route.
+   Run `waf patch list` after a restart and add them again.
+
 ## Turn it off
 
 One tenant:

@@ -35,7 +35,7 @@ This is separate from network-policy: it never changes a tenant's own
 NetworkPolicy. The policy subcommands are admin-only and require --server;
 serve is the process that runs on a host.`,
 	}
-	root.AddCommand(newWafSetCmd(), newWafGetCmd(), newWafListCmd(), newWafStatusCmd(), newWafDeleteCmd())
+	root.AddCommand(newWafSetCmd(), newWafGetCmd(), newWafListCmd(), newWafStatusCmd(), newWafDeleteCmd(), newWafPatchCmd())
 	addWafServeCmd(root)
 	return root
 }
