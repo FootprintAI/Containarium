@@ -2033,6 +2033,8 @@ func (s *Server) registerTools() {
 	// enforces this in CI.
 	s.tools = append(s.tools, networkTenantCapabilityTool())
 	s.tools = append(s.tools, tenantNetworkTools()...)
+	// Per-tenant WAF policy (#662, waf_tools.go): wraps `containarium waf`.
+	s.tools = append(s.tools, wafTools()...)
 	scopeByTool := toolScopeAssignments()
 	for i := range s.tools {
 		s.tools[i].RequiredScope = scopeByTool[s.tools[i].Name]
@@ -2133,8 +2135,14 @@ func toolScopeAssignments() map[string]string {
 		"list_network_policies":       auth.ScopeNetworkPolicyRead,
 		"get_network_policy":          auth.ScopeNetworkPolicyRead,
 		"patch_tenant_access":         auth.ScopeNetworkPolicyWrite,
-		"expose_port":                 auth.ScopeRoutesWrite,
-		"delete_route":                auth.ScopeRoutesWrite,
+		// WAF policy (#662): the daemon also requires the admin role.
+		"set_waf_policy":    auth.ScopeNetworkPolicyWrite,
+		"delete_waf_policy": auth.ScopeNetworkPolicyWrite,
+		"get_waf_policy":    auth.ScopeNetworkPolicyRead,
+		"list_waf_policies": auth.ScopeNetworkPolicyRead,
+		"get_waf_status":    auth.ScopeNetworkPolicyRead,
+		"expose_port":       auth.ScopeRoutesWrite,
+		"delete_route":      auth.ScopeRoutesWrite,
 		// collaborators (#1145) — container access control, scoped like any
 		// other container write/read (the RPCs themselves gate on
 		// AuthorizeTenant, same as create/delete container).

@@ -646,6 +646,12 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 	pb.RegisterNetworkPolicyServiceServer(grpcServer, npServer)
 	log.Printf("NetworkPolicy service enabled (in-memory store; Phase A)")
 
+	// WafService (#662): the per-tenant WAF policy. Admin-only; store only, no
+	// data plane applies it yet.
+	wafServer := NewWafServer(NewMemWafPolicyStore())
+	wafServer.SetHostArmed(appconfig.LoadNetwork().PolicyEnforce)
+	pb.RegisterWafServiceServer(grpcServer, wafServer)
+
 	// CodingToolEgressPolicyService (#2378): the coding tool's egress
 	// allowlist. In-memory until the Postgres pool exists; store only, no
 	// enforcement yet.
@@ -1459,6 +1465,15 @@ skipAppHosting:
 	// in-memory stand-in.
 	codeEgressServer.SetDurable(postgresConnString == "")
 
+	// The WAF policy store (#662) is a late-install family: with Postgres
+	// configured its RPCs answer UNAVAILABLE until the Postgres store is in.
+	var wafFamily storeFamily
+	wafInstalled := false
+	if postgresConnString != "" {
+		wafServer.store.Store(nil)
+		wafFamily = wafPolicyStoreFamily(wafServer, openPostgresWafPolicyStore)
+	}
+
 	// The Postgres guardrail policy store (#2368), or nil if it is not
 	// installed below; guardrailPolicyStartupStore turns nil into fail-closed.
 	var guardrailPGStore guardrailpolicy.Store
@@ -1476,6 +1491,12 @@ skipAppHosting:
 			log.Printf("Warning: Failed to connect to PostgreSQL for network policy store: %v", poolErr)
 		} else {
 			policyStorePool = pool
+			if wErr := wafFamily.Install(context.Background(), pool); wErr != nil {
+				log.Printf("Warning: Failed to create Postgres WAF policy store (its RPCs fail UNAVAILABLE until it installs): %v", wErr)
+			} else {
+				wafInstalled = true
+				log.Printf("WAF policy persistence enabled (Postgres store)")
+			}
 			// Wired independently of the network-policy store below, so a
 			// failure there does not leave this one on the stand-in.
 			if ceErr := codeEgressServer.InstallDurableStore(func() (CodingToolEgressPolicyStore, error) {
@@ -1556,6 +1577,12 @@ skipAppHosting:
 				}
 			}
 		}
+	}
+	switch {
+	case wafInstalled:
+		storeRecovery.RegisterInstalled(wafFamily)
+	case postgresConnString != "":
+		storeRecovery.Register(wafFamily)
 	}
 	guardrailPolicyServer.SetStore(guardrailPolicyStartupStore(postgresConnString != "", guardrailPGStore))
 	retentionStore := retentionStartupStore(postgresConnString != "", retentionPGStore)
