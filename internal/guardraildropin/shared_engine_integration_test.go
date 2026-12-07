@@ -43,7 +43,7 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 	// socket path being limited to 108 bytes.
 	dir, err := os.MkdirTemp("/run", "ge")
 	if err != nil {
-		t.Skipf("cannot create a root-owned directory under /run (%v); the lane runs as root", err)
+		t.Fatalf("cannot create a root-owned directory under /run (%v): the lane runs as root and this test must not be skipped", err)
 	}
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -149,11 +149,10 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 	if err := client.WriteFile(b.name, "/tmp/read-engine.py", []byte(readEngineScript), "0755"); err != nil {
 		t.Fatal(err)
 	}
-	canRead := true
 	if _, code := try(a, "command -v python3 >/dev/null"); code != 0 {
-		canRead = false
-		t.Log("python3 is not in the box image: the direct which-engine-answered reads are skipped")
+		t.Fatal("python3 is not in the box image: the which-engine-answered reads need it, and the isolation assertions must not be dropped silently")
 	}
+	const canRead = true
 	whoAnswers := func(x box) string {
 		t.Helper()
 		out, _ := try(x, "runuser -u "+x.user+" -- python3 /tmp/read-engine.py")
@@ -247,6 +246,28 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 		}
 	}
 	_ = named
+
+	// N1: the same tenant's engine coming back is covered on the very next
+	// pass and its box socket is the one it always had: the device was never
+	// detached for an engine that was merely down.
+	deviceKept := inode(a)
+	if deviceKept == "" {
+		t.Fatal("tenant-a's box lost its socket while its engine was down")
+	}
+	if err := os.Remove(dir + "/" + a.tenant + ".sock"); err != nil { // what a supervisor does before it restarts the engine
+		t.Fatal(err)
+	}
+	startMock(a.tenant)
+	m.tick()
+	if got, _ := m.Coverage(a.user); got.Coverage != covered {
+		t.Fatalf("tenant-a's box with its engine back: %+v", got)
+	}
+	if out := hook(a); !strings.Contains(out, mockAnswered) {
+		t.Fatalf("tenant-a's hook did not reach its restarted engine: %s", out)
+	}
+	if after := inode(a); after != deviceKept {
+		t.Fatalf("an engine restart re-created the box socket: %q -> %q", deviceKept, after)
+	}
 
 	// Switching off removes the device and the socket file.
 	for _, x := range boxes {

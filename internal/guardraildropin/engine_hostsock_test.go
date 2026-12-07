@@ -68,27 +68,32 @@ func TestHostSocketCheck(t *testing.T) {
 		name   string
 		mutate func(files map[string]fakeFile, h *hostFS)
 		want   string
+		// soft: the socket is merely missing or not answering. The box keeps its
+		// device (a restart of the same tenant's engine recovers at once); a
+		// trust failure is the opposite and detaches the box.
+		soft bool
 	}{
-		{"socket missing", func(f map[string]fakeFile, _ *hostFS) { delete(f, sockPath) }, "not exist"},
-		{"socket is a link", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{fs.ModeSymlink | 0o777, 0} }, "link"},
-		{"not a socket", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{0o644, 0} }, "not a unix socket"},
-		{"socket owned by someone else", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{fs.ModeSocket | 0o755, 1000} }, "not owned by root"},
-		{"owner unknown fails closed", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{fs.ModeSocket | 0o755, unknownOwner} }, "cannot tell who owns"},
+		{"socket missing", func(f map[string]fakeFile, _ *hostFS) { delete(f, sockPath) }, "not exist", true},
+		{"socket directory missing", func(f map[string]fakeFile, _ *hostFS) { delete(f, sockPath); delete(f, "/run/containarium-engines") }, "not exist", true},
+		{"socket is a link", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{fs.ModeSymlink | 0o777, 0} }, "link", false},
+		{"not a socket", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{0o644, 0} }, "not a unix socket", false},
+		{"socket owned by someone else", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{fs.ModeSocket | 0o755, 1000} }, "not owned by root", false},
+		{"owner unknown fails closed", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{fs.ModeSocket | 0o755, unknownOwner} }, "cannot tell who owns", false},
 		{"a parent is a link", func(f map[string]fakeFile, _ *hostFS) {
 			f["/run/containarium-engines"] = fakeFile{fs.ModeSymlink | 0o777, 0}
-		}, "link"},
-		{"a parent is writable by others", func(f map[string]fakeFile, _ *hostFS) { f["/run"] = fakeFile{fs.ModeDir | 0o777, 0} }, "writable"},
+		}, "link", false},
+		{"a parent is writable by others", func(f map[string]fakeFile, _ *hostFS) { f["/run"] = fakeFile{fs.ModeDir | 0o777, 0} }, "writable", false},
 		{"a parent is writable by its group", func(f map[string]fakeFile, _ *hostFS) {
 			f["/run/containarium-engines"] = fakeFile{fs.ModeDir | 0o775, 0}
-		}, "writable"},
-		{"a parent is a sticky world-writable directory", func(f map[string]fakeFile, _ *hostFS) { f["/run"] = fakeFile{fs.ModeDir | fs.ModeSticky | 0o777, 0} }, "writable"},
+		}, "writable", false},
+		{"a parent is a sticky world-writable directory", func(f map[string]fakeFile, _ *hostFS) { f["/run"] = fakeFile{fs.ModeDir | fs.ModeSticky | 0o777, 0} }, "writable", false},
 		{"a parent is owned by someone else", func(f map[string]fakeFile, _ *hostFS) {
 			f["/run/containarium-engines"] = fakeFile{fs.ModeDir | 0o755, 1000}
-		}, "not owned by root"},
-		{"a parent's owner unknown fails closed", func(f map[string]fakeFile, _ *hostFS) { f["/run"] = fakeFile{fs.ModeDir | 0o755, unknownOwner} }, "cannot tell who owns"},
+		}, "not owned by root", false},
+		{"a parent's owner unknown fails closed", func(f map[string]fakeFile, _ *hostFS) { f["/run"] = fakeFile{fs.ModeDir | 0o755, unknownOwner} }, "cannot tell who owns", false},
 		{"the engine is not accepting connections", func(_ map[string]fakeFile, h *hostFS) {
 			h.dial = func(string) error { return errors.New("connection refused") }
-		}, "nothing accepts connections"},
+		}, "nothing accepts connections", true},
 	}
 	for _, c := range cases {
 		files, h := goodHost()
@@ -96,6 +101,10 @@ func TestHostSocketCheck(t *testing.T) {
 		err := h.check(sockPath)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want one containing %q", c.name, err, c.want)
+			continue
+		}
+		if untrusted := errors.Is(err, errUntrustedSocket); untrusted == c.soft {
+			t.Errorf("%s: untrusted = %v, want %v (a trust failure detaches the box, a missing or silent engine must not)", c.name, untrusted, !c.soft)
 		}
 	}
 	for _, bad := range []string{"relative.sock", "/run//x.sock", "/run/../etc/x.sock"} {
