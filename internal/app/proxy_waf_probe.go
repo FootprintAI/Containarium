@@ -50,6 +50,10 @@ func (p *ProxyManager) refreshWAFModule() {
 	if !p.wafEnabled {
 		return
 	}
+	// One probe at a time, so an answer asked for earlier cannot arrive late
+	// and overwrite a newer one.
+	p.wafProbeMu.Lock()
+	defer p.wafProbeMu.Unlock()
 	state, err := p.probeWAFModule()
 
 	p.wafMu.Lock()
@@ -70,16 +74,18 @@ func (p *ProxyManager) refreshWAFModule() {
 	log.Printf("[ProxyManager] ingress WAF module present")
 }
 
-// wafModule returns the last probe answer, probing first if there is none.
-func (p *ProxyManager) wafModule() wafModuleState {
-	p.wafMu.Lock()
-	state := p.wafModuleSeen
-	p.wafMu.Unlock()
-	if state != wafModuleUnknown {
-		return state
-	}
-	p.refreshWAFModule()
+// cachedWAFModule returns the last probe answer without asking again.
+func (p *ProxyManager) cachedWAFModule() wafModuleState {
 	p.wafMu.Lock()
 	defer p.wafMu.Unlock()
 	return p.wafModuleSeen
+}
+
+// wafModule returns the last probe answer, probing first if there is none.
+func (p *ProxyManager) wafModule() wafModuleState {
+	if state := p.cachedWAFModule(); state != wafModuleUnknown {
+		return state
+	}
+	p.refreshWAFModule()
+	return p.cachedWAFModule()
 }

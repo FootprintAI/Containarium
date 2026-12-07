@@ -53,6 +53,8 @@ type ProxyManager struct {
 	wafEnabled    bool
 	wafDirectives string
 	// wafModuleSeen is the last answer of the module probe, guarded by wafMu.
+	// wafProbeMu is held for the length of a probe.
+	wafProbeMu    sync.Mutex
 	wafMu         sync.Mutex
 	wafModuleSeen wafModuleState
 	// byocIngressAddr, when non-empty, adds one extra plaintext listener to the
@@ -175,12 +177,13 @@ func (p *ProxyManager) WAFEnabled() bool { return p.wafEnabled }
 // wafFingerprint is the fingerprint of the WAF handler this manager puts on the
 // routes it programs; empty when it puts none. known is false while the WAF is
 // requested and no module probe has answered, so there is nothing to compare a
-// live route against.
+// live route against. It never probes: it runs once per route in a sync, which
+// refreshes the answer once beforehand.
 func (p *ProxyManager) wafFingerprint() (fingerprint string, known bool) {
 	if p == nil || !p.wafEnabled {
 		return "", true
 	}
-	switch p.wafModule() {
+	switch p.cachedWAFModule() {
 	case wafModulePresent:
 		return newCaddyWAFHandler(p.wafDirectives).fingerprint(), true
 	case wafModuleAbsent:
@@ -305,7 +308,18 @@ func (p *ProxyManager) buildRoute(subdomain, containerIP string, port int, proto
 	}
 
 	// Never emit a handler the edge cannot load: that would cost the route.
-	waf := p.wafEnabled && p.wafModule() == wafModulePresent
+	waf := false
+	if p.wafEnabled {
+		switch p.wafModule() {
+		case wafModulePresent:
+			waf = true
+		case wafModuleUnknown:
+			// Fail open, but not quietly. The next sync that gets an answer
+			// puts the handler on.
+			log.Printf("[ProxyManager] WARNING: programming route %q WITHOUT the ingress WAF: "+
+				"the module probe has not been answered", fullDomain)
+		}
+	}
 
 	return caddyRouteJSON{
 		ID: routeID, // Use subdomain as route ID for easy removal

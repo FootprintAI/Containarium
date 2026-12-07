@@ -189,10 +189,6 @@ func (j *RouteSyncJob) sync(ctx context.Context) error {
 		}
 	}
 
-	// The edge binary can change under a running daemon; ask again each tick
-	// whether it has the WAF module. No-op unless the WAF is requested.
-	j.proxyManager.refreshWAFModule()
-
 	// Get routes from PostgreSQL (source of truth)
 	dbRoutes, err := j.routeStore.List(ctx, true) // activeOnly = true
 	if err != nil {
@@ -301,6 +297,10 @@ func (j *RouteSyncJob) syncTLSSubjects(dbRoutes []*RouteRecord) error {
 
 // syncHTTPRoutes synchronizes HTTP/gRPC routes to the Caddy HTTP server
 func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord) error {
+	// The edge binary can change under a running daemon; ask once per sync
+	// whether it has the WAF module. No-op unless the WAF is requested.
+	j.proxyManager.refreshWAFModule()
+
 	// Get current routes from Caddy
 	caddyRoutes, err := j.proxyManager.ListRoutes()
 	if err != nil {
