@@ -9,6 +9,8 @@ package app
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -178,12 +180,15 @@ func realGRPC(t *testing.T, c *caddytest.Caddy, step string) grpcResult {
 	// A bidirectional stream waits for a reply while the request is still open.
 	stream, err := reflectionpb.NewServerReflectionClient(conn).ServerReflectionInfo(within(8 * time.Second))
 	if err == nil {
+		// Send returns a bare io.EOF when the stream has already been ended,
+		// as a refused route can do before the request goes out. The status
+		// is then Recv's to report.
 		err = stream.Send(&reflectionpb.ServerReflectionRequest{
 			MessageRequest: &reflectionpb.ServerReflectionRequest_ListServices{},
 		})
-	}
-	if err == nil {
-		_, err = stream.Recv()
+		if err == nil || errors.Is(err, io.EOF) {
+			_, err = stream.Recv()
+		}
 	}
 	out.bidi = status.Code(err)
 
