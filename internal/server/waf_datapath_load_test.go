@@ -149,12 +149,12 @@ type wafdInventory struct {
 	// dhcp: the NIC has no ipv4.address, so the host knows a box's address only
 	// while the bridge's lease file lists it.
 	dhcp bool
-	// down makes listing the boxes fail.
+	// down, when set, makes listing the boxes fail.
 	down *atomic.Bool
 }
 
 func (i wafdInventory) ListContainers() ([]incus.ContainerInfo, error) {
-	if i.down.Load() {
+	if i.down != nil && i.down.Load() {
 		return nil, errors.New("incus is not answering")
 	}
 	var out []incus.ContainerInfo
