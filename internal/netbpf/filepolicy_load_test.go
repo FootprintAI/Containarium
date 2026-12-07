@@ -109,8 +109,8 @@ func secretFile(t *testing.T) string {
 
 func TestFilePolicy_LoadsAndAttachesBothHooks(t *testing.T) {
 	fp := loadFilePolicy(t)
-	if len(fp.links) != 2 {
-		t.Fatalf("attached %d hooks, want 2 (security_file_open, security_bprm_check)", len(fp.links))
+	if len(fp.links) != 3 {
+		t.Fatalf("attached %d hooks, want 3 (security_file_open, security_bprm_check, security_mmap_file)", len(fp.links))
 	}
 }
 
