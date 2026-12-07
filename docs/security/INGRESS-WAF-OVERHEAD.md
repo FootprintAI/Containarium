@@ -1,7 +1,8 @@
 # Ingress WAF overhead
 
 > Part of #662 (design slice S6). Measured, not estimated. This covers the
-> ingress WAF only; the in-host path is measured separately.
+> ingress WAF only; the in-host path is measured in
+> [`INHOST-WAF-OVERHEAD.md`](./INHOST-WAF-OVERHEAD.md).
 
 ## Summary
 

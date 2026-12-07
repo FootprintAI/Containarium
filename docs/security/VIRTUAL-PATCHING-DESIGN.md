@@ -1,6 +1,9 @@
 # eBPF Virtual Patching — Design Note
 
-> Status: **Tier 1 implemented (this slice); Tiers 2–3 designed, not built.**
+> Status: **All three tiers implemented.** The Tier 2 and 3 sections below are the
+> original sketches; what was built is in
+> [`VIRTUAL-PATCHING-TIER2.md`](./VIRTUAL-PATCHING-TIER2.md) and
+> [`VIRTUAL-PATCHING-TIER3.md`](./VIRTUAL-PATCHING-TIER3.md).
 > Tracking: epic #659, Tier 1 #660, Tier 2 #661, Tier 3 #662.
 > Builds directly on the network-isolation substrate (see
 > [`NETWORK-ISOLATION-DESIGN.md`](./NETWORK-ISOLATION-DESIGN.md), #315).
@@ -152,7 +155,7 @@ property of the data, not a cron job.
 
 ---
 
-## Tier 2 — bounded cleartext signature matching (designed, #661)
+## Tier 2 — bounded cleartext signature matching (#661)
 
 Extend the program with `bpf_skb_load_bytes` over the first ~256 payload bytes
 and a `bpf_loop`-bounded scan against a small, operator/scanner-managed
@@ -162,7 +165,7 @@ signature table. On match → the existing would-deny path.
 reassembly → segment-split evasion), cleartext only (TLS is opaque),
 verifier-bounded pattern count/length. A best-effort pre-filter, not a WAF.
 
-## Tier 3 — userspace WAF behind eBPF steering (designed, #662)
+## Tier 3 — userspace WAF behind eBPF steering (#662)
 
 eBPF steers flagged flows (sockmap/TC redirect) into a host-side WAF (Coraza /
 ModSec CRS) that does reassembly, TLS termination, and full rule sets, then

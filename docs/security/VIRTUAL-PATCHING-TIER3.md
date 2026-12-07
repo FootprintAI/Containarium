@@ -1,16 +1,70 @@
-# eBPF Virtual Patching — Tier 3 (userspace WAF behind flow steering)
+# eBPF Virtual Patching — Tier 3 (a WAF for tenant traffic)
 
-> Status: **Accepted design, partly built.** The design that is being delivered
-> is the one on
-> [#662](https://github.com/FootprintAI/Containarium/issues/662#issuecomment-7468783774);
-> where the text below this section disagrees with it, #662 is current. Part of
+> Status: **Implemented, with known limits** ([below](#known-limits)). Off by
+> default, opted into per tenant. Both halves are built: the ingress WAF
+> (`internal/app`, `internal/server/waf_ingress.go`) and the in-host WAF
+> (`internal/waf`, `internal/server/waf_steer*.go`,
+> `experimental/ebpf-phaseA/netpolicy.bpf.c`). The design it was built from is
+> on [#662](https://github.com/FootprintAI/Containarium/issues/662#issuecomment-7468783774);
+> this page describes what was built, and
+> [where the two differ](#where-this-differs-from-the-accepted-design). Part of
 > the virtual-patching epic (#659). Builds on Tiers 1–2
 > ([`VIRTUAL-PATCHING-DESIGN.md`](./VIRTUAL-PATCHING-DESIGN.md),
 > [`VIRTUAL-PATCHING-TIER2.md`](./VIRTUAL-PATCHING-TIER2.md)).
 
+## Why a third tier
+
+Tiers 1–2 are in the kernel and therefore limited: Tier 1 blocks at L3/L4, Tier
+2 matches cleartext signatures within a single packet. Neither can read TLS,
+reassemble a signature split across segments, or run a rule set such as the
+OWASP Core Rule Set (CRS), which needs an HTTP parser and state. Tier 3 puts a
+userspace WAF (Coraza with the CRS) in front of the traffic that opted in.
+
+## The two halves
+
+| | Ingress (north-south) | In-host (box to box) |
+|---|---|---|
+| Traffic | HTTP routes of the tenant at the edge Caddy | new TCP connections between two boxes of the tenant on listed ports, same host and bridge |
+| TLS | terminated by Caddy, so inspected | not read: cleartext HTTP only |
+| Where the WAF runs | in Caddy (`coraza-caddy`) | `containarium waf serve`, its own process and unit |
+| Selected by | `--ingress` | `--intra-port N` |
+| Guide | [`...-TIER3-INGRESS-WAF.md`](./VIRTUAL-PATCHING-TIER3-INGRESS-WAF.md) | this page |
+| Runbook | [`INGRESS-WAF-RUNBOOK.md`](./INGRESS-WAF-RUNBOOK.md) | [`INHOST-WAF-RUNBOOK.md`](./INHOST-WAF-RUNBOOK.md) |
+| Overhead | [`INGRESS-WAF-OVERHEAD.md`](./INGRESS-WAF-OVERHEAD.md) | [`INHOST-WAF-OVERHEAD.md`](./INHOST-WAF-OVERHEAD.md) |
+
+Traffic that did not opt in is not sent to either WAF. It is not free of side
+effects: both WAFs share their machine's CPU with everything else, and once any
+tenant on a host uses in-host steering, the sender's TC program takes some tens
+of nanoseconds longer per TCP packet for every box
+([numbers](./INHOST-WAF-OVERHEAD.md#per-packet-sender-hook)).
+
+## Policy and switches
+
+One policy per tenant (`TenantWafPolicy`, admin only), separate from
+`NetworkPolicy` so that opting in never changes a tenant's egress posture:
+
+```sh
+containarium waf set <tenant> --mode off|detect|block [--failure-mode open|closed] \
+    [--ingress] [--intra-port N]... [--paranoia 1..4] [--exclude-rule ID]... [--exempt-host H]...
+containarium waf get|status|delete <tenant>
+containarium waf list
+```
+
+`set` replaces the whole policy.
+
+| Host setting | Needed for |
+|---|---|
+| `CONTAINARIUM_WAF_INGRESS=1` | the ingress half to be available |
+| `CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT` | the in-host half (the enforcer does the steering) |
+| `containarium-waf.service` running | the in-host half to inspect |
+| `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1` | `block` to block; without it a `block` policy only detects |
+
+The ingress half does not need the BPF object. The enforce switch is shared with
+network policies and Tiers 1–2.
+
 ## In-host process: `containarium waf serve`
 
-The east-west half is its own process (unit
+The in-host half is its own process (unit
 [`scripts/containarium-waf.service`](../../scripts/containarium-waf.service)),
 with Coraza and the OWASP CRS. The daemon steers to it (below); no installer
 enables the unit.
@@ -49,26 +103,38 @@ The allowed methods and content types are the ingress ones (`internal/waf/crs`).
 The one difference: a gRPC content type is not held against a request (rule
 920420), because there is no route declaration here to say which traffic is gRPC.
 
+The server box sees the host's bridge address as the client; the real one is in
+`X-Forwarded-For`.
+
 **Output.** One JSON line per blocked or detected request
 (`network_policy.waf_block` / `waf_detect`: tenant, destination, rule ids;
 nothing from the request) and counters once a minute, on stdout. They do not
-reach the daemon's audit log yet.
+reach the daemon's audit log.
 
 ## In-host steering
 
 What turns it on: the host runs the network-policy enforcer
 (`CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT`), `containarium-waf.service` is
-running, and a tenant's WAF policy lists intra-tenant ports
-(`containarium waf set <tenant> --mode detect --intra-port 8080`). Blocking also
-needs `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1`. The host needs `nft`, `ip` and
-`bridge`.
+running, and a tenant's WAF policy lists intra-tenant ports. Blocking also needs
+`CONTAINARIUM_NETWORK_POLICY_ENFORCE=1`. The host needs `nft`, `ip` and `bridge`.
 
 **What is steered.** A TCP connection a box opens, from its own address, to a
 listed port of another box of the same tenant on the same Linux bridge, if the
-network policy lets it through. `netpolicy_ingress` marks the frame, rewrites
-its destination MAC to the bridge's and redirects it to the bridge's ingress,
-where one nft rule TPROXYs it to port 15001. Only a connection whose SYN was
-steered stays steered, so switching the WAF on or off resets nothing.
+network policy lets it through.
+
+**How.** In the sender's TC program, `netpolicy_ingress`, after its verdict:
+
+1. set mark bit `0x20000000` on the frame;
+2. rewrite its destination MAC to the bridge's;
+3. `bpf_redirect` it to the bridge device's ingress.
+
+There one static nft rule TPROXYs marked TCP to port 15001. Only a connection
+whose SYN was steered stays steered, so switching the WAF on or off resets
+nothing.
+
+**Cross-tenant traffic is never steered.** The process connects onwards from the
+host, which tenant isolation admits, so steering it would walk it past that
+isolation.
 
 **What the daemon keeps in step**, on every enforcer reconcile (10 s):
 
@@ -119,178 +185,87 @@ table is there, diverted packets are dropped, not forwarded: the TPROXY
 statement gives them a socket, and the kernel forwards no such packet. The next
 reconcile restores the route.
 
-**Not covered:** cross-tenant, outbound, IPv6, the k8s box backend. Also:
+## Known limits
 
-- connections already open when the WAF is switched on stay direct;
-- a box that has just started or restarted is not steered, or refused, until a
-  reconcile has attached its veth, also for tenants failing closed;
-- a destination whose address the host had already stopped knowing when the
-  daemon started is not refused for a `closed` tenant;
-- the table of steered connections is one LRU of 65536 entries for the whole
-  host. A box that opens enough connections can push out other tenants'
-  entries; their connections are then reset (not left uninspected);
-- all of the nft table being removed lets diverted packets reach the box
-  directly until the next reconcile;
-- a daemon stop or restart detaches the programs: steered connections are reset
-  and new ones go direct until the next reconcile, **also for tenants failing
-  closed**;
-- the proxy connects from the host, so a NIC ACL that limits which boxes of a
-  tenant may reach each other, and the sender's bridge-level egress filtering,
-  do not apply to a steered connection;
-- a host firewall that drops inbound traffic on the bridge by default also drops
-  steered connections;
-- in-host `waf_block` / `waf_detect` events are on the process's stdout, not in
+In-host, tracked in #4090:
+
+- **A daemon stop or restart fails open.** The programs detach: steered
+  connections are reset and new ones go direct until the daemon has reconciled
+  again, **also for tenants failing closed**.
+- **The drop for dodging packets is wider than the listed ports.** For a blocking
+  tenant, packets with IP options and fragments are dropped even under `open`,
+  toward every port of the tenant's other boxes.
+- **No installer enables `containarium-waf.service`.** A `block` + `closed`
+  tenant that already lists ports, on an armed host, has them refused after an
+  upgrade until an operator starts it.
+- In-host `waf_block` / `waf_detect` events are on the process's stdout, not in
   the audit log.
+- IPv6 is not covered.
+- The process connects from the host, so a NIC ACL that limits which boxes of a
+  tenant may reach each other, and the sender's bridge-level egress filtering, do
+  not apply to a steered connection.
+- The daemon under its own systemd unit, with this feature, is untested.
 
-## Why a third tier
+In-host, from the review in #4093 (open):
 
-Tiers 1–2 are in-kernel and therefore structurally limited: Tier 1 blocks at
-L3/L4 (CIDR/port), Tier 2 matches cleartext signatures in a single packet's
-first window. Neither can handle the cases a real WAF is for:
+- A box that has just started or restarted is not steered, or refused, until a
+  reconcile has attached its veth, also for tenants failing closed.
+- A destination whose address the host does not know is reached directly under
+  `open`; one the host had already stopped knowing when the daemon started is not
+  refused under `closed` either.
+- The table of steered connections is one LRU of 65536 entries for the whole
+  host. A box that opens enough connections can push out other tenants' entries;
+  their connections are then reset (not left uninspected).
+- Removing the whole nft table lets diverted packets reach the box directly until
+  the next reconcile.
 
-- **TLS** — encrypted payloads are opaque to eBPF; Tier 2 sees nothing.
-- **Multi-segment** — a signature split across TCP segments evades Tier 2 (no
-  reassembly in the kernel).
-- **Vendor rule sets** — the OWASP Core Rule Set and CVE-specific virtual-patch
-  rules need a real HTTP parser and state, not a byte-substring scan.
+In-host, other:
 
-Tier 3 closes these by steering *flagged* flows into a userspace WAF that does
-reassembly, TLS termination, and full rule evaluation, then forwards or blocks.
-eBPF's role shrinks to a fast classifier; the fast path (everything not flagged)
-stays in-kernel and untouched.
+- Connections already open when the WAF is switched on stay direct.
+- A host firewall that drops inbound traffic on the bridge by default also drops
+  steered connections.
+- Not covered: outbound, cross-tenant, boxes on different hosts, the k8s box
+  backend.
+- HTTP/2 and gRPC-Web bodies, as in the table above.
+- One process inspects for every opted-in tenant on the host; what one tenant's
+  large bodies do to another's inspected requests is not measured.
 
-## Architecture decision
+Ingress:
 
-### WAF engine: **Coraza, embedded in the daemon** (recommended)
+- **Inspecting large bodies on one tenant's routes slows every route on the same
+  proxy** (#4089).
+  [Numbers](./INGRESS-WAF-OVERHEAD.md#one-tenants-uploads-and-everyone-else).
+- Not covered: TLS-passthrough routes, port forwards, routes with no resolvable
+  container, exempt hosts, gRPC routes (refused when blocking). See the
+  [ingress guide](./VIRTUAL-PATCHING-TIER3-INGRESS-WAF.md#not-covered).
 
-[Coraza](https://github.com/corazawaf/coraza) is a Go-native, ModSecurity-
-compatible WAF library that runs the OWASP CRS. Embedding it in the daemon (which
-is Go) beats an external ModSecurity/Envoy process for this codebase:
+## Where this differs from the accepted design
 
-| | Coraza embedded | External (ModSecurity/Envoy) |
+| Design | Built | Why |
 |---|---|---|
-| Process model | in the daemon — nothing else to deploy | a second per-host process to supervise |
-| Cert/TLS | reuses the daemon's existing Caddy-managed certs | its own cert ritual |
-| Config lifecycle | rules shipped + reconciled by the daemon | separate config + reload story |
-| CLI-first fit | the daemon already owns the policy surface | an agent-only side-channel |
-| Cost | a Go dependency (+ the CRS rule files) | a container/binary + IPC |
+| Section 4.3: rewrite the destination MAC and set the packet type to host, so the bridge passes the frame up the host stack; fallback, nft `bridge` rules | mark, MAC rewrite and `bpf_redirect` to the bridge's ingress | Tested on a real bridge (#4062): neither design mechanism delivered the frame with bridge netfilter on, which is usual with Docker |
+| (follows from the above) | steering lives inside `netpolicy_ingress`; the daemon adds static FDB entries | a redirect ends the TCX chain, and the frame skips the bridge port |
+| Steer set under `/run` | under `/var/lib/containarium/waf/` | the daemon unit leaves `/run` read-only |
+| Failure mode covers a WAF that is down | also: a box dodging the WAF, including a sender whose address the host does not know, is dropped by a blocking tenant even under `open` | failure modes are for the WAF failing, not for a client avoiding it |
+| Non-HTTP on a flagged port is closed under `closed` | HTTP/2 with prior knowledge passes, also under `closed` | inspecting it would stall streams |
+| `waf_block` / `waf_detect` audit rows for both halves | audit rows for ingress only | not built for in-host |
+| Overhead recorded in this page, throughput with iperf3 | two overhead pages; a Go load generator | |
 
-The cost of Coraza is a sizeable Go dependency and the embedded CRS rule files;
-the saving is the entire operational surface of a separate proxy. For a single
-Go daemon that already terminates TLS via Caddy and owns the network-policy
-surface, embedded Coraza is the clear fit. ModSecurity/Envoy stays the escape
-hatch if a customer needs a rule feature Coraza lacks.
+## Validation
 
-### Steering: **TPROXY redirect + eBPF classification** (recommended)
+Each blocking test has a control in which the attack reaches the server.
 
-Backend capability probe (kernel 6.8, the validation host) — **both** candidate
-mechanisms are available:
+| Where | What |
+|---|---|
+| `waf-caddy-e2e.yml` | `TestWAFRealCaddy*`: the release Caddy over TLS, a Log4Shell header split across two writes, per tenant, detect and block, audit rows; `TestWAFOverheadRealCaddy` records the cost |
+| `ebpf-load.yml` | `TestWAFSteer_*` (the mechanism, bridge netfilter on and off); `TestWAFDatapath_*` (the real enforcer, programs, proxy and heartbeat: two tenants, unflagged traffic not steered, process down or hung, host not armed, boxes dodging or losing their address, failed enforcer passes, lost policy routing, bridge MAC ageing), on two kernel lines; `TestWAFOverheadPerPacket` and `TestWAFOverheadInHost` record the cost |
+| `waf-inhost-e2e.yml` | `scripts/waf-inhost-e2e.sh`: a real daemon, Incus and the systemd unit, two tenants |
 
-- `nft_tproxy` loads; the daemon runs with `CAP_NET_ADMIN` (can bind
-  `IP_TRANSPARENT` sockets and program nft). → **TPROXY path works.**
-- `bpf_sk_assign` is present. → the pure-eBPF alternative is also possible.
+Not validated on a deployed host: either half. No test asserts that Tier 2 itself
+misses the split payload; over TLS it only sees ciphertext.
 
-Recommended split:
+## Not built
 
-1. **eBPF classifies.** The existing per-veth TC program decides whether a flow
-   is *steer-worthy* (per-tenant, per-port policy — e.g. "tenant T's container
-   port 8080 is HTTP-facing and opted into WAF") and marks it (a socket/packet
-   mark), OR simply the daemon derives the nft match from policy. eBPF's role
-   stays small, as #662 wants.
-2. **TPROXY redirects.** An nft `tproxy` rule (generated per-tenant/per-port from
-   policy) steers matching inbound connections to a local port where the daemon
-   listens with `IP_TRANSPARENT`. The listener recovers the original destination
-   (`IP_RECVORIGDSTADDR`) so it can forward upstream after the WAF passes.
-3. **Coraza evaluates.** The daemon's transparent proxy reads the connection,
-   (optionally) terminates TLS, runs Coraza+CRS over the reassembled HTTP, and
-   either forwards to the original container:port or returns a block (403) +
-   emits `network_policy.waf_block` to the audit.
-
-**Why TPROXY over a pure-eBPF `bpf_sk_assign` redirect:** TPROXY is a mature,
-well-understood transparent-proxy mechanism; the redirect is not where the risk
-or the value is (the WAF integration is). `bpf_sk_assign` keeps the redirect
-"eBPF-native" but adds verifier/socket-lookup complexity for no functional gain
-here. The design keeps `bpf_sk_assign` as a documented future swap if we want to
-drop the nft dependency.
-
-### TLS termination
-
-Reuse the daemon's existing Caddy-managed cert store (the BYOD custom-domains
-plumbing, cloud #228): where the daemon already holds a cert/key for the
-container's hostname, the WAF proxy terminates TLS, inspects, and re-originates
-(or passes through to a cleartext upstream). Where no cert is available, the WAF
-sees only the TLS handshake and **must fail open** (forward without inspection) —
-inspecting encrypted bytes is impossible. This limitation is documented and
-surfaced in the audit (a "waf: passthrough, no cert" note), so an operator never
-believes a TLS flow was inspected when it wasn't.
-
-## Policy & control plane
-
-- **Opt-in per tenant/port.** A new field on `NetworkPolicy` (or a sibling
-  `waf_ports`) marks which of a tenant's container ports are WAF-steered. Off by
-  default — only flagged flows pay the userspace round-trip; everything else
-  keeps the in-kernel fast path. This is the "keeps the fast path fast"
-  acceptance criterion.
-- **Rule sources.** (a) the bundled OWASP CRS, (b) CVE-specific virtual-patch
-  rules an operator adds (the natural evolution of Tier 2's signature CRUD into
-  full ModSecurity rules), (c) the scanner→virtual-patch hook (a CVE finding
-  emits a CRS rule with an expiry, mirroring Tier 1's deny-rule auto-expiry).
-- **Audit.** `network_policy.waf_block` / `network_policy.waf_pass` with the
-  matched rule id, naming the CRS/virtual-patch rule — consistent with Tier
-  1/2's `virtual_patch` / `signature_match` actions.
-
-## Phased PR breakdown (proposed)
-
-1. **PR-1 — transparent proxy skeleton (replaced).** The in-daemon proxy and its
-   environment variables are gone; see "In-host process" above.
-2. **PR-2 — inspection seam + reference inspector (replaced).** The substring
-   scan of the first request head is gone, replaced by Coraza on every request.
-3. **PR-3 — policy-driven nft generation.** Per-tenant/per-port `waf_ports`
-   reconciled into nft rules by the enforcer (no manual nft); eBPF classification
-   wired.
-4. **PR-4 — TLS termination** via the Caddy cert store; fail-open + audit when no
-   cert.
-5. **PR-5 — rule lifecycle**: operator virtual-patch rules + the scanner hook +
-   expiry.
-
-Each phase is independently shippable and off-by-default; only PR-3+ touches the
-hot path's policy. PR-1 is the de-risk (analogous to Tier 2's verifier
-prototype): if transparent steering + original-dst recovery doesn't work cleanly
-on the target kernels, the whole tier's approach is revisited before any WAF
-work.
-
-## Open questions (for sign-off)
-
-- **Dependency weight.** Coraza + the embedded CRS materially grow the binary and
-  the dependency surface. Acceptable for OSS, or should Tier 3 be a build-tagged
-  / Cloud-only feature? (Leaning: build-tag `waf` so OSS binaries don't carry it
-  unless built in.)
-- **Per-host proxy resource model.** One shared proxy listener for all steered
-  tenants vs. per-tenant — shared is simpler and fine if Coraza transactions are
-  per-connection; revisit if tenant rule isolation needs separate engines.
-- **Failure mode.** If the WAF proxy is down, do steered flows fail **open**
-  (reach the service unprotected) or **closed** (blocked)? Default open (avail-
-  ability over a best-effort protection layer), operator-overridable.
-- **Overlap with Caddy.** The daemon already fronts HTTP via Caddy for ingress;
-  is the WAF better as a Caddy plugin (coraza-caddy) than a standalone TPROXY
-  listener? **Evaluated** in
-  [`TIER3-WAF-ENGINE-DECISION.md`](./TIER3-WAF-ENGINE-DECISION.md): they're
-  complementary by traffic topology — recommendation is **coraza-caddy first**
-  for north-south ingress (TLS + HTTP parsing free, zero daemon dependency), the
-  standalone proxy (PR-1/PR-2) for east-west. Awaiting a go/no-go on the custom
-  Caddy build + whether east-west coverage is in scope now.
-
-## Acceptance (from #662)
-
-- [ ] A flagged flow is transparently routed through the WAF; a CRS rule blocks a
-      known exploit (multi-segment / TLS Log4Shell) that Tier 2 cannot.
-- [ ] Non-flagged flows keep the in-kernel fast path (measured overhead).
-- [ ] Off by default; opt-in per tenant.
-
-## Recommendation
-
-Build Tier 3 **only if** a concrete need lands that Tiers 1–2 can't meet (a TLS
-or multi-segment exploit, or a compliance requirement for CRS-grade rules). It is
-the highest-cost tier by far. When that need arrives, start with **PR-1** (the
-steering de-risk) behind a `waf` build tag, and re-evaluate the Caddy-plugin
-option before committing to the standalone TPROXY proxy.
+TLS termination in the in-host process, custom SecLang rules, a scanner finding
+that emits a WAF rule, response-body inspection, and the items under
+[known limits](#known-limits).

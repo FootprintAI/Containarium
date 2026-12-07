@@ -1,5 +1,7 @@
 # Tier 3 — per-tenant ingress WAF (coraza-caddy)
 
+> Status: **Implemented** (`internal/app`, `internal/server/waf_ingress.go`).
+>
 > Part of the virtual-patching epic (#659); #662. Engine choice:
 > [`TIER3-WAF-ENGINE-DECISION.md`](./TIER3-WAF-ENGINE-DECISION.md). This is the
 > north-south half: HTTP that already flows through Caddy, where TLS is
