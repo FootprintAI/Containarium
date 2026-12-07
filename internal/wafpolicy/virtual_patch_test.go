@@ -31,6 +31,45 @@ func TestParsePatchLifetime(t *testing.T) {
 	}
 }
 
+// A value too large to multiply or to sum must not wrap around to a short,
+// accepted lifetime (#4126).
+func TestParsePatchLifetime_NoWraparound(t *testing.T) {
+	// 2^63 ns twice sums to 0 inside time.ParseDuration, which then returns
+	// only what follows.
+	const wrap = "9223372036854775808ns9223372036854775808ns"
+	for _, in := range []string{
+		"213504d", // wrapped to 25m26s
+		"427008d", // wrapped to 50m52s
+		"106752d", // the first day count a Duration cannot hold
+		"9223372036854775807d",
+		"9223372036854775808d",
+		"99999999999999999999d",
+		"-213504d",
+		"-99999999999999999999d",
+		"2161h",
+		"2562048h",
+		"99999999999999999999h",
+		"2160h1ns",
+		wrap + "1h",
+		"+" + wrap + "36h",
+		"-" + wrap + "1h",
+		"1h" + wrap,
+	} {
+		got, err := ParsePatchLifetime(in)
+		if err == nil || got != 0 {
+			t.Errorf("%q = %v, %v; want it refused", in, got, err)
+		} else if !strings.Contains(err.Error(), "at most 90d") {
+			t.Errorf("%q: error does not name the limit: %v", in, err)
+		}
+	}
+	// The limit itself, in each form, is still accepted.
+	for _, in := range []string{"+90d", "2160h", "2159h60m", "7776000000000000ns", "89.5h30m"} {
+		if got, err := ParsePatchLifetime(in); err != nil || got <= 0 || got > MaxPatchLifetime {
+			t.Errorf("%q = %v, %v; want accepted", in, got, err)
+		}
+	}
+}
+
 func TestPrintPatch_ScopeAndState(t *testing.T) {
 	created := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	p := &pb.VirtualPatch{

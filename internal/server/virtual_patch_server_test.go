@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strings"
 	"testing"
@@ -162,6 +163,17 @@ func TestVirtualPatchService_Expiry(t *testing.T) {
 		_, err := f.srv.CreateVirtualPatch(vpAdmin(), &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost, Ttl: durationpb.New(ttl)})
 		if status.Code(err) != codes.InvalidArgument {
 			t.Errorf("%s: %v, want InvalidArgument", name, err)
+		}
+	}
+	// A client need not use our parser: seconds too large for a time.Duration
+	// saturate rather than wrap into range (#4126). 18446744074s would wrap to
+	// 0.29s.
+	for _, secs := range []int64{18446744074, 213504 * 86400, math.MaxInt64, math.MinInt64} {
+		_, err := f.srv.CreateVirtualPatch(vpAdmin(), &pb.CreateVirtualPatchRequest{
+			FindingId: 7, Host: vpHost, Ttl: &durationpb.Duration{Seconds: secs},
+		})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("%d seconds: %v, want InvalidArgument", secs, err)
 		}
 	}
 }
