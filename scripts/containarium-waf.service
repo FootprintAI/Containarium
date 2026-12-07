@@ -1,0 +1,58 @@
+[Unit]
+Description=Containarium in-host WAF process
+Documentation=https://github.com/footprintai/Containarium
+After=network.target
+StartLimitIntervalSec=0
+
+# Its own unit, not part of the daemon: it parses traffic from tenant boxes, and
+# a crash or compromise here must not take the control plane with it. Nothing
+# steers traffic to it yet (see docs/security/VIRTUAL-PATCHING-TIER3.md), so no
+# installer enables it.
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/containariumd waf serve
+Restart=on-failure
+RestartSec=2s
+RestartSteps=6
+RestartMaxDelaySec=1min
+
+# Root only for the bpffs directory the heartbeat map is pinned in; the
+# capability set is cut to the two it uses: NET_ADMIN for the IP_TRANSPARENT
+# listener, BPF for the map.
+User=root
+Group=root
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF
+AmbientCapabilities=CAP_NET_ADMIN CAP_BPF
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/sys/fs/bpf
+# /run/containarium/waf holds the steer set the daemon writes.
+RuntimeDirectory=containarium/waf
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+
+MemoryAccounting=yes
+CPUAccounting=yes
+LimitNOFILE=65536
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=containarium-waf
+
+[Install]
+WantedBy=multi-user.target
