@@ -71,6 +71,12 @@ func filePolicyTools() []Tool {
 						"type":        "boolean",
 						"description": "Remove the container's override (requires container; give no mode or entries).",
 					},
+					"exec_allow": map[string]interface{}{
+						"type":  "array",
+						"items": map[string]interface{}{"type": "string"},
+						"description": "PATH or PATH=SHA256 (requires container). The box may run only these programs, " +
+							"their ELF loader and libraries, each pinned by content; a copy of one is refused.",
+					},
 				},
 			},
 			Handler: handleSecurityFilePolicySet,
@@ -85,6 +91,7 @@ type filePolicySetInput struct {
 	Entries       []string `json:"entries"`
 	Container     string   `json:"container"`
 	ClearOverride bool     `json:"clear_override"`
+	ExecAllow     []string `json:"exec_allow"`
 }
 
 func handleSecurityFilePolicyGet(client API, args map[string]interface{}) (string, error) {

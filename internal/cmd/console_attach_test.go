@@ -88,7 +88,8 @@ func TestConsoleWebSocketURL(t *testing.T) {
 	}{
 		{"http scheme becomes ws", "http://daemon.example.com:8080", "alice", "ws://daemon.example.com:8080/v1/containers/alice/console-attach", false},
 		{"https scheme becomes wss", "https://daemon.example.com", "alice", "wss://daemon.example.com/v1/containers/alice/console-attach", false},
-		{"bare host defaults to http/ws", "daemon.example.com:8080", "alice", "ws://daemon.example.com:8080/v1/containers/alice/console-attach", false},
+		{"bare host defaults to https/wss", "daemon.example.com:8080", "alice", "wss://daemon.example.com:8080/v1/containers/alice/console-attach", false},
+		{"bare loopback stays http/ws", "127.0.0.1:8080", "alice", "ws://127.0.0.1:8080/v1/containers/alice/console-attach", false},
 		{"trailing slash stripped", "http://daemon.example.com/", "alice", "ws://daemon.example.com/v1/containers/alice/console-attach", false},
 		{"username is path-escaped", "http://daemon.example.com", "a/b", "ws://daemon.example.com/v1/containers/a%2Fb/console-attach", false},
 		{"unsupported scheme rejected", "ws://daemon.example.com", "alice", "", true},

@@ -114,8 +114,30 @@ func TestConsoleRouterTLSConfig_BadInput(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// TestConsoleRouterWarnsWithoutTLS: without a cert the router stays plaintext
-// but says so at startup (#3523).
+// TestConsoleRouterRefusesPlaintextByDefault: a router reachable off this
+// host needs a certificate, or the explicit plaintext opt-out (#4051).
+func TestConsoleRouterRefusesPlaintextByDefault(t *testing.T) {
+	newRouter := func(addr string) *ConsoleRouter {
+		return NewConsoleRouter(addr, NewConsoleRouterPolicy("tok"), NewTunnelRegistry())
+	}
+	for _, addr := range []string{":0", "0.0.0.0:0", "192.0.2.10:8443"} {
+		err := newRouter(addr).Run(context.Background())
+		require.Error(t, err, addr)
+		for _, want := range []string{"--console-router-tls-cert", "--console-router-tls-key", "--console-router-insecure-plaintext"} {
+			assert.Contains(t, err.Error(), want, addr)
+		}
+	}
+	// Loopback never leaves this host.
+	assert.NoError(t, newRouter("127.0.0.1:0").CheckTransport())
+	assert.NoError(t, newRouter("localhost:0").CheckTransport())
+
+	optedOut := newRouter(":0")
+	optedOut.SetInsecurePlaintext(true)
+	assert.NoError(t, optedOut.CheckTransport())
+}
+
+// TestConsoleRouterWarnsWithoutTLS: opted out of TLS, the router listens in
+// plaintext and says so at startup (#3523).
 func TestConsoleRouterWarnsWithoutTLS(t *testing.T) {
 	var buf syncBuffer
 	log.SetOutput(&buf)
@@ -123,7 +145,8 @@ func TestConsoleRouterWarnsWithoutTLS(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	router := NewConsoleRouter(fmt.Sprintf("127.0.0.1:%d", freePort(t)), NewConsoleRouterPolicy("tok"), NewTunnelRegistry())
+	router := NewConsoleRouter(fmt.Sprintf("0.0.0.0:%d", freePort(t)), NewConsoleRouterPolicy("tok"), NewTunnelRegistry())
+	router.SetInsecurePlaintext(true)
 	go func() { _ = router.Run(ctx) }()
 	require.Eventually(t, func() bool { return strings.Contains(buf.String(), "WARNING") }, 3*time.Second, 20*time.Millisecond)
 	assert.Contains(t, buf.String(), "plaintext")

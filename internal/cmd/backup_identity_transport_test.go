@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/footprintai/containarium/internal/client"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -25,13 +26,20 @@ func TestRequireSecureTransportForIdentity(t *testing.T) {
 		{name: "gRPC --insecure to loopback", server: "127.0.0.1:50051", insecure: true},
 		{name: "http mode, https URL", server: "https://host.example.com", httpMode: true},
 		{name: "http mode, explicit http URL", server: "http://host.example.com", httpMode: true, wantErr: true},
-		{name: "http mode, scheme-less (client prepends http://)", server: "host.example.com:8080", httpMode: true, wantErr: true},
+		{name: "http mode, scheme-less remote host (client uses https://)", server: "host.example.com:8080", httpMode: true},
 		{name: "http mode, http to localhost", server: "http://localhost:8080", httpMode: true},
 		{name: "http mode, scheme-less loopback", server: "127.0.0.1:8080", httpMode: true},
 		{name: "http mode, http to IPv6 loopback", server: "http://[::1]:8080", httpMode: true},
 		{name: "http mode, http to a private LAN IP is still cleartext", server: "http://10.0.0.5:8080", httpMode: true, wantErr: true},
 		{name: "http mode, lookalike host is not loopback", server: "http://localhost.evil.example:8080", httpMode: true, wantErr: true},
 	}
+	t.Setenv(client.EnvAllowPlaintextFallback, "")
+	t.Run("scheme-less with the plaintext opt-out is cleartext", func(t *testing.T) {
+		t.Setenv(client.EnvAllowPlaintextFallback, "1")
+		if err := requireSecureTransportForIdentity("host.example.com:8080", true, false); err == nil {
+			t.Fatal("the opt-out makes this http://, so the identity must be refused")
+		}
+	})
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			err := requireSecureTransportForIdentity(tc.server, tc.httpMode, tc.insecure)
@@ -82,7 +90,7 @@ func TestBackupVerify_RefusesIdentityOverCleartext(t *testing.T) {
 
 func TestBackupRestore_RefusesIdentityOverCleartext(t *testing.T) {
 	f := withRecordingBackupClient(t)
-	setTransportGlobals(t, "host.example.com:8080", true, false)
+	setTransportGlobals(t, "http://host.example.com:8080", true, false)
 	backupRestoreAgeIdentityFile = writeIdentityFile(t)
 	t.Cleanup(func() { backupRestoreAgeIdentityFile = "" })
 

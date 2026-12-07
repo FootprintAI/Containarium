@@ -130,11 +130,13 @@ During MAINTENANCE mode, the sentinel serves HTTPS on port 443. To avoid browser
 
 `/certs` returns certificates **and their private keys**, and the same hop carries `/authorized-keys`, `/authorized-keys/sentinel`, the SSH authorization requests and the SSH session shipper (which sends the audit-ingest bearer). Request signatures authenticate the sentinel but encrypt nothing.
 
-- **`--backend-tls`**: every one of these calls uses `https://<backend-ip>:<health-port>` and is verified against the pool's peer CA, with the backend ID as the expected certificate name. A daemon whose peer PKI bootstrap succeeded serves its peer leaf on the gateway port; plain http keeps working on the same port for other callers. A wrong or missing CA, or a backend without a peer leaf, fails the call.
-- **Without `--backend-tls`** (the default in this release): plain http, and **every call logs** `WARNING: plaintext http to backend ...`.
-- **`--backend-insecure-http`**: the explicit plaintext opt-in. A later release makes TLS the default; from then on plain http is refused unless this flag is set, and it still warns on every call.
+- **Default**: every one of these calls to a backend off this host uses `https://<backend-ip>:<health-port>` and is verified against the pool's peer CA, with the backend ID as the expected certificate name. A daemon whose peer PKI bootstrap succeeded serves its peer leaf on the gateway port; plain http keeps working on the same port for other callers. A wrong or missing CA, or a backend without a peer leaf, fails the call, and the error says what to set.
+- **In-fleet backend**: the sentinel calls it `gcp`, but its certificate names the daemon's `--backend-id`. `--backend-tls-name` (default: the value of `--spot-vm`) says which name to expect.
+- **Loopback** (tunnel backends are loopback aliases on the sentinel): plain http, no warning. The traffic does not leave the host in clear; the tunnel session itself requires TLS.
+- **`--backend-tls`**: TLS on loopback hops too. It takes precedence over `--backend-insecure-http`.
+- **`--backend-insecure-http`** (`CONTAINARIUM_BACKEND_INSECURE_HTTP=1`): the explicit plaintext opt-out. Every plaintext call off this host logs `WARNING: plaintext http to backend ...`.
 
-Rollout: upgrade the daemons first and confirm each logged a completed peer PKI bootstrap, then set `--backend-tls` on the sentinel.
+Backends need a certificate before the sentinel is upgraded: `CONTAINARIUM_CA_KEY_FILE` on the sentinel, and `CONTAINARIUM_SENTINEL_URL`, `CONTAINARIUM_SENTINEL_AUTH_SECRET` and (for an `https://` URL) `CONTAINARIUM_SENTINEL_CA_FILE` on each daemon. Upgrade the daemons first and confirm each logged a completed peer PKI bootstrap, then upgrade the sentinel. Until then, set `--backend-insecure-http`.
 
 ### Per-Backend Certificate Scoping
 
@@ -304,8 +306,9 @@ containariumd sentinel [flags]
 | `--binary-port` | `8888` | Port to serve binary (0 to disable) |
 | `--recovery-timeout` | `10m` | Warn if recovery exceeds this duration |
 | `--cert-sync-interval` | `6h` | TLS cert sync interval |
-| `--backend-tls` | `false` | Call backends over TLS verified against the pool's peer CA (see [Sentinel-to-Backend Transport](#sentinel-to-backend-transport)) |
-| `--backend-insecure-http` | `false` | Explicit opt-in to plain http to backends; required once TLS becomes the default. Every plaintext call logs a warning |
+| `--backend-tls` | `false` | Use TLS on loopback backend hops too; off this host TLS is already the default (see [Sentinel-to-Backend Transport](#sentinel-to-backend-transport)) |
+| `--backend-insecure-http` | `false` | Insecure opt-out: plain http to backends. Every plaintext call off this host logs a warning |
+| `--backend-tls-name` | value of `--spot-vm` | Certificate name expected from the in-fleet backend (its daemon's `--backend-id`) |
 | `--backend-hostname` / `--backend-alias` / `--backend-base-domain` | | Domains the in-fleet backend may supply certificates for (see [Per-Backend Certificate Scoping](#per-backend-certificate-scoping)) |
 
 ### Service Management

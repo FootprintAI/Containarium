@@ -7,9 +7,259 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.147.0] - 2026-12-07
+
+
 ### Security
 
 - **The daemon's peer-PKI bootstrap now authenticates the sentinel** (#3963). The bootstrap used to call the sentinel with certificate verification off, so on the wire the response (the daemon's leaf private key and the CA it trusts from then on) was protected by nothing but who answered. Over `https://` it now verifies the sentinel against its CA certificate, delivered out of band in `CONTAINARIUM_SENTINEL_CA_FILE`, accepts only the sentinel's server-only certificate, and refuses a response CA that is not that CA. **Upgrade step:** a daemon using an `https://` sentinel URL must be given the CA file first (`containarium pki ca-cert --key <ca.key>` prints it); without it the bootstrap is refused and the peer pool stays on plain HTTP, as with any bootstrap error. A plain `http://` sentinel URL is unchanged. See `docs/security/PEER-BOOTSTRAP-THREAT-MODEL.md`.
+- **The network-policy enforcer now isolates core services from boxes**
+  (#2082). On an armed host a box reaches the platform's core services only on
+  the ports they are meant to serve (the proxy's 80/443 and the telemetry
+  collector's 4317/4318); anything else is a cross-tenant deny, dropped when
+  the daemon is armed and the tenant's mode is `enforce`, logged otherwise. A
+  core address whose port rules cannot be written is left untagged (judged by
+  the egress allow-list) until they can. Those four ports are reachable even
+  when a tenant's egress allow-list does not list the address. Rebuild a
+  custom `netpolicy.bpf.o`: with an older object core services stay untagged.
+- **SSH clients now prefer hybrid post-quantum key exchange and no longer offer SHA-1 exchanges where the policy applies** (#3959). `containarium ssh-config` (and the matching MCP tool) writes a `KexAlgorithms` line into each generated `Host` block that lists `mlkem768x25519-sha256` and the sntrup761x25519-sha512 hybrid first, then classical fallbacks, and only names the local `ssh` reports (an unknown name would make OpenSSH reject the whole config). If `ssh -Q kex` fails or reports none of those algorithms, the `KexAlgorithms` line is left out and the client's own configuration decides the exchange. Generated blocks also set `ForwardAgent no`. The Go SSH clients used by the MCP exec tool and the runner installer try ML-KEM first and drop `diffie-hellman-group14-sha1`. A server that offers only SHA-1 key exchange is refused by those Go clients, and by OpenSSH clients that use the generated line. Server-side sshd configuration is unchanged; a box image whose SSH server lacks hybrid exchange (the agent-box image, #3961) still negotiates classical key exchange. See `docs/security/SSH-PQ-CRYPTO-INVENTORY.md`.
+- **The agent-box image's SSH server now offers hybrid post-quantum key exchange and no SHA-1 exchange** (#3961). The image's base moved to Debian trixie (dropbear 2025.89). SHA-1 `ssh-rsa` signatures are also no longer accepted by that server, so a client connecting to a box directly needs `rsa-sha2-*` or ed25519. Boxes running an older image keep the old server until re-created.
+- **Per-OS server-side sshd KEX policy is now captured and documented** (#3962). Ubuntu 24.04 (OpenSSH 9.6) is verified with `sshd -T` / `ssh -Q kex` output; Rocky/RHEL 9 is marked unverified with a capture procedure. No sshd configuration changed. See `docs/security/SSHD-KEX-POLICY-BY-OS.md`.
+- **`StartEgressProxy` only relays to the caller's own `ssh -R` listener**
+  (#3967). The daemon now checks that the named host-loopback port is held by
+  the box's host account, the account its SSH sessions run as, and refuses
+  any other port: another box's tunnel, a daemon port, or a port with nothing
+  on it. Every relayed connection is checked again after the dial, so once the
+  box's session drops its listener, whatever takes the port next is never
+  relayed to. `containarium egress-via-client` is unchanged.
+- **Agent and box-run errors no longer pass raw line breaks or terminal escapes into logs** (#3984, part of #3787). Errors from agent skill and crew runs (including the error text an in-box agent or a peer agent reports back), the crew run store, run checkout sweeps and restores, process kill and release actions, recipe port conflicts, notification secrets and ZAP report requests now quote the tenant-controlled value, so a name or reply holding a newline or an ANSI escape can no longer forge a log line or drive a terminal that tails the log. Multi-line command stderr and serve-log tails are unchanged.
+- **Encryption and storage errors now quote the names they print** (#3985, part of #3787). The errors raised while resolving, provisioning, unlocking and recording a box's encrypted storage, offboarding a tenant's storage, preparing and adopting an encrypted migration, rotating a key and naming a snapshot's pool now quote the box, tenant, pool and dataset names, so a name holding a newline or an ANSI escape can no longer forge a log line or drive a terminal through the text these errors add.
+- **Errors about boxes, peers, routes and DNS names no longer pass raw line breaks or terminal escapes into logs** (#3986, part of #3787). The container and cloud actuator errors (create, start, stop, delete, tenant-label stamp), the resize, disk cleanup and collaborator errors that name a user or echo a peer's reply, the migration pre-flight and adopt errors, the passthrough route delete error, the DNS lookup errors and the image digest verification errors now quote the tenant-controlled value, so a name or reply holding a newline or an ANSI escape can no longer forge a log line or drive a terminal that tails the log.
+- **Errors that name a box or echo a peer reply no longer pass raw line breaks or terminal escapes into logs** (#3987, part of #3787). The scan-trigger errors ("cannot trigger scan", "failed to enqueue scan") and the peer create-forward error ("peer returned status") now quote the box name, the peer's failure reason and the peer's response body, so a name or reply holding a newline or an ANSI escape can no longer forge a log line or drive a terminal that tails the log.
+- CI now fails on a new unquoted `%s` in a `fmt.Errorf` under `internal/server`
+  or `internal/gateway`, so a tenant-controlled value cannot reach a log line
+  unescaped again unnoticed. Each remaining use is listed with its reason (#3988).
+- Managed toolchains: a reviewed, expiring exception for CVE-2026-140229
+  (memory-exhaustion denial of service in the `tar` bundled inside the pinned
+  npm; no npm release carries a fix yet). It expires on 2027-01-01 with the
+  other bundled-`tar` entries (#3887).
+
+### Added
+
+- **`containarium sentinel sshpiper-unit-repair` fixes a sentinel left on the 30 s login grace by a binary-only rollout** (#3125). It adds `--login-grace-time 90s` to the existing sshpiper unit (or raises a value below 70 s), keeps every other flag, runs `systemctl daemon-reload`, and with `--restart` restarts sshpiper so the running command line shows the flag. Idempotent. The `ssh-authz-plugin` stale-unit warning now names this command.
+- **A command run can pin a caller-authored script so it is not refused as a whole** (#3707). `command_policy.pinned_command_sha256` takes the lowercase hex SHA-256 of the run's `command`. When the text the run is about to execute hashes to it, that top-level text is not decided (a script with a shell function, `${v%%.*}` or `git -c` is otherwise refused before any allowlist or level applies); its `START` and `END` events carry the new class `PINNED_SCRIPT` and `pinned_script_sha256`. A hash that does not match is decided as without the field, and a run with no hash is unchanged; only the outer text is exempt. A daemon advertises `box_run_pinned_script`.
+- **A one-off approved command can be allowed by its exact argv** (#3708). `command_policy.exact_allow` takes argv arrays whose elements are literal strings (no glob, no whitespace splitting), so `python3 -c "print(1)"`, `git commit -m "fix bug"` and an argument containing `*` are each allowed as exactly that command and nothing wider. It is single-use, so it applies to a command run (`command`) only and is `INVALID_ARGUMENT` for an engine run. It is checked after the hard denies, the effect guards and the `deny` entries, which still refuse a command an entry matches. The allowed command's events carry the new audit class `EXACT_ALLOWED`. A daemon advertises `box_run_exact_allow`; an older daemon ignores the field, so check `SystemInfo.capabilities` first.
+- **Guardrail scans name their tenant** (#3764). `GuardrailScanRequest`
+  carries a `tenant_id`: the model gateway sets the tenant its token was
+  minted for, and the in-box hook and `guardrail scan` / `guardrail apply`
+  leave it empty (single-tenant). Engines that ignore unknown fields need no
+  change. The guardrail design doc states what an engine shared by several
+  tenants must do: authenticate the caller with a mutual TLS client
+  certificate, refuse a `tenant_id` the caller may not use, and key any
+  state it keeps by `tenant_id`.
+- **`BUILD_TOOLS` runs can run Python tests** (#3788). `pytest` and
+  `python3 -m pytest`, bare or with arguments, are now allowed at `BUILD_TOOLS`
+  and `FULL_SUDO`; `python3 -c`, `python3 script.py`, `python3 -m pip` and bare
+  `python3` remain refused, and nothing changes at `NONE`. pytest must already
+  be on the box. The run wrapper's tool report now lists `pytest`.
+- **`SHELL` tool-access level, and one retry after a refused command** (#3801). `containarium tool-access set <box> shell` (enum `BOX_TOOL_ACCESS_SHELL`, stored as `shell`) lets a policed run use any shell command without sudo; the hard denies, effect guards and audit are unchanged, and `build_tools` stays the default. Separately, at every level the first command of an engine run that is only refused as "not allowed" or "cannot be checked" now returns the refusal to the model once and the run continues; the second such refusal ends it, as before. Hard denies, guards and `deny` entries still end the run at once; `REFUSE_CONTINUE` and command-mode runs are unchanged.
+- **`ListFindings` reads every finding, one page at a time** (#3937). `ListFindingsRequest.page_token` and `ListFindingsResponse.next_page_token` page through a tenant's findings past the 200-row maximum of one call. Findings are ordered by `last_seen`, then by id, both newest first, so the order is stable across pages even when findings were seen at the same instant, and an empty `next_page_token` means nothing matching the filters follows. The token holds only a position, so the tenant rule still applies on every page, and a malformed token is `INVALID_ARGUMENT`. A request without a token reads the same first page as before, and `limit` is unchanged (default 50, maximum 200). `containarium security findings` takes `--page-token` and prints the token for the next page; the MCP `list_security_sentry_findings` tool takes `page_token` and returns `nextPageToken`.
+- **The eBPF watchers are observable** (#3940). A daemon with
+  `CONTAINARIUM_THREAT_SENTRY=1` and no eBPF object configured now logs a
+  warning at startup naming `CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT`, and
+  `containarium doctor` reports the same. New metrics:
+  `threat_sentry_state`, `threat_sentry_watcher_available` and
+  `threat_sentry_watcher_events_lost_total`.
+- **`containarium guardrail redact`: text in, redacted text out** (#3948).
+  It reads stdin or a file and writes the text with every finding replaced
+  by a one-way placeholder such as `[PHONE_US#1]`. `--engine` names the
+  detection engine on this machine (a unix socket or a loopback address) and
+  is required: there is no default engine. `--json` returns typed per-kind
+  counts and the engine id and version. `--kind` chooses the kinds to strip.
+  `--block` names kinds that refuse the whole text: the exit status is 3 and
+  nothing is written to stdout. Redaction fails closed: if the engine cannot
+  be reached, returns an error, or still finds something after redaction,
+  the exit status is 1 and nothing is written. Text shaped like a
+  placeholder is not exempt from scanning. Text with no findings is written
+  back byte for byte, and redacting redacted text changes nothing.
+  `containarium guardrail engine serve` serves the same code as the new
+  `GuardrailRedactService.Redact` RPC on the engine's unix socket.
+- **A guardrail record names the engine that produced it** (#3951). Each row in the hook's findings spool now carries `engine_id` and `engine_version`, as the engine reported them in the scan that produced the row. The inbound decision and the `model_gateway.inbound_block` audit entry carry the engine version next to the id. A row from a scan no engine answered carries neither. Nothing else changes, and no existing field moved.
+- **`guardrail status` names the engine that last answered a response scan** (#3951). `GetGuardrailStatusResponse` gains `engine_id`, `engine_version` and `engine_seen_at` (additive; no existing field moved), and the command prints an `Engine:` line. The model gateway remembers the last engine that answered an inbound scan, so the value is empty until one has answered since the daemon started, and `engine_seen_at` says how stale it is. A failed scan, an answer that names no engine, and the gateway's own baseline scan are never recorded.
+- **Redact text with a box's guardrail engine through the daemon** (#3969).
+  `POST /v1/containers/{username}/guardrail-redact`
+  (`GuardrailHookService.RedactBoxText`) and `containarium guardrail dropin
+  redact <box> [file]` send text through the detection engine that box's
+  guardrail hook uses and return it with every finding replaced by a
+  one-way placeholder, with typed per-kind counts and the engine id and
+  version. It is for a caller outside the box that must strip text before
+  it stores or submits it. The box's tenant or an admin may call it; a
+  scoped token needs `security:read`. A finding of a `block_kinds` kind is
+  returned as a refusal with counts and no text (CLI exit status 3). The
+  route fails closed: a box that is stopped, has its guardrail hook
+  switched off, or whose engine cannot be reached or returns an error gets
+  an error status and no text, never the input. The daemon does not log or
+  store the text. With `--json`, a refused `containarium guardrail redact`
+  now writes its counts to stderr as one line of JSON.
+- **A box says why it last stopped, and states its TTL and auto-sleep** (#3977). `Container` gains `last_stop_reason`, a `StopReason` enum (`API_REQUEST`, `AUTO_SLEEP`, `HOLD`, or `UNKNOWN` for a stopped box the daemon did not stop itself), with its time in the existing `stopped_at`, and a derived `ttl_remaining_seconds`. The daemon records the reason in `user.containarium.stop_reason` when it stops a box and clears it on start; a box stopped before this change reports `UNKNOWN`. `containarium get` now prints `TTL: none` or `TTL: auto-delete at <time> (in <duration>)`, `Auto-sleep: off` or `Auto-sleep: on, <n>m idle`, and `Last stop: ...`. The MCP `get_container` returns the same fields (off and none included, never omitted) plus a `lifecycle` summary with the same lines, and `create_container` prints the TTL and auto-sleep lines. When a box stops does not change. A TTL still deletes a box and never stops it, so there is no TTL stop reason.
+- **ZAP install state is visible** (#3978). `containarium security zap status`
+  (with `--json`) and the new `zap_status` MCP tool (scope `security:read`)
+  report whether OWASP ZAP is installed on the host and which version, read
+  from the install so it is known while ZAP is not running. New metric
+  `containarium_zap_installed{backend_id}` (1 installed, 0 missing), refreshed
+  at most once a minute.
+- **File-policy API contract** (#4003, design in #4002). Adds `FilePolicy`,
+  `FilePolicyMode`, `FilePolicyOp` and the `GetFilePolicy`, `SetFilePolicy` and
+  `StreamFilePolicyEvents` RPCs under `/v1/security/file-policy`. The RPCs are
+  guarded (`security:read`; `security:write` plus admin) but answer
+  `Unavailable` until the daemon side lands (#4005); nothing is enforced yet.
+- **File-policy store and daemon-side watcher** (#4005, design in #4002).
+  `SetFilePolicy` and `GetFilePolicy` now store and resolve a per-box policy
+  (backend default plus per-container override; an unset mode never enforces),
+  and an oversize policy is refused with a typed `KEY_MAP_FULL` detail. The
+  watcher keeps the kernel keys in step on every reconcile pass and refuses only
+  when the box policy is ENFORCE and `CONTAINARIUM_FILE_POLICY_ENFORCE=1`. The
+  kernel binding is not built yet (#4013), so nothing is refused and the watcher
+  reports itself unavailable.
+- **File-policy CLI and MCP tools** (#4006, design in #4002). Adds
+  `containarium security file-policy get|set|clear|events` and the
+  `security_file_policy_get` and `security_file_policy_set` MCP tools, to read
+  and write which paths a box may not open or execute.
+- **File policy is proven on a real box** (#4007, design #4002). A new
+  `file-policy-e2e` CI lane runs the real daemon and the embedded fmod_ret
+  object on a real Incus/ZFS box and checks that a listed open, hardlink,
+  rename and exec are refused in ENFORCE with the switch set, an allowed
+  program still reads, a second box is unaffected, the hooks detach when the
+  daemon dies, and ENFORCE without the switch only records. It also records
+  `bpf_stats` per hook with the runner's kernel. `docs/security/CLAIMS.md` gains
+  the matching **Opt-in, scoped** row and its not-covered list.
+- **File policy can attach through BPF-LSM** (#4008, design #4002). On a kernel
+  with `bpf` in its LSM list the daemon uses BPF-LSM programs that call the same
+  decision function as the `fmod_ret` ones; otherwise it uses `fmod_ret` as
+  before. `containarium security sentry status` prints the active one as
+  `file-policy-hook:`.
+- **File policy is bound to the kernel** (#4013, design in #4002). The daemon
+  now loads the `fmod_ret` object embedded in the release build, attaches
+  `security_file_open` and `security_bprm_check`, and keeps each box's listed
+  files, allowed programs and cgroup depth in step with its policy. A box is
+  refused only when its policy is ENFORCE and `CONTAINARIUM_FILE_POLICY_ENFORCE=1`
+  is set; otherwise matches are only recorded. A kernel that cannot load or
+  attach the programs leaves the file policy unavailable with the kernel's
+  reason and refuses nothing; the other watchers keep running. The hooks detach
+  when the daemon exits.
+- **File-policy decision stream** (#4014, design in #4002).
+  `containarium security file-policy events` now streams matched operations,
+  logged or refused, with the box, the policy entry's path, and the caller's pid
+  and command. A refused or recorded match also writes an audit row
+  (`file_policy.deny_enforced`, `file_policy.deny_logged`), at most one per file
+  per minute with the number of suppressed events in its detail. Events are
+  buffered in memory only. If the kernel side is not running the stream answers
+  `Unavailable` with the reason.
+- **`BUILD_TOOLS` runs can build and test Java repositories** (#4035, #3972).
+  The managed toolchain release now carries the Temurin 21 JDK, Maven 3.10.2
+  and Gradle 9.9.3, and `mvn test`, `mvn verify`, `mvn -B test`,
+  `mvn -B verify`, `gradle test` and `gradle build` are allowed at
+  `BUILD_TOOLS` and above. Bare `java`, Maven's `exec:*` goals, `./mvnw` and
+  `./gradlew` remain refused, and nothing changes at `NONE`.
+  Host-side step: install the toolchain release matching this daemon on each
+  host; until then Java commands are absent and other languages keep working.
+  A deployer extra lock that provides a tool or executable named `temurin`,
+  `maven`, `gradle`, `java`, `javac` or `mvn` now fails the build with a
+  collision error: remove that entry.
+
+### Changed
+
+- A policed run at any tool-access level may now run `echo` (for example `echo done` after a chained command) instead of ending at it; redirects, pipes into writers and expansions are still refused (#3800).
+- **`CONTAINARIUM_THREAT_SENTRY=1` now uses the bundled eBPF objects when `CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT` is unset** (#3940), on a binary that bundles them, so the flag does what it says. An explicit setting wins, and network-policy enforcement stays opt-in through `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1`. The unauthenticated `/health` also reports the sentry state and whether the exec and file-open watchers are up (state only: no reason text, no findings), so a fleet tool can see a blind host without an admin token.
+- **Breaking: the gateway's no-policy baseline no longer carries detection rules** (#3955, completes #3952). With no admin guardrail policy, model responses used to be scanned against four built-in secret patterns by default. They are now scanned through the **configured inbound engine** under a fixed policy that treats a `SECRET` finding as the thing to flag (log mode) or block (block mode); what counts as a secret is the engine's call. **With no engine configured the baseline scans nothing**: `containarium guardrail status` says "Model responses are NOT scanned", the gateway counts every response under `baseline_unscanned`, and block mode refuses every response (`engine_error`) as an admin BLOCK rule does. **Configure an engine before upgrading** a daemon that relied on the default scan, and a box that relies on redaction. Detection audit entries now name the engine's id and version and are keyed by finding kind (`SECRET`) instead of `baseline.<rule>`; `GetGuardrailStatusResponse.baseline_rule_ids` is deprecated and always empty (kept so existing clients keep decoding), and `baseline_engine_configured` is added. The LOG/BLOCK switch (`guardrail baseline set`) is unchanged.
+- **Go toolchain 1.27.4** (#3960). `go.mod`, every CI workflow and the image builds moved from 1.26.11; needed by the sshpiper 1.6.2 dependency bump. The box toolchain bundle's Go moved to 1.27.4 with it, and the lint gate moved to golangci-lint v2.14.0, the first release that can read Go 1.27's standard library.
+- **A self-measurement that cannot be produced is logged once, not on every heartbeat** (#3970). The embedded network-policy object is already digested from the bytes the loader reads; when the measurement still fails, the heartbeat now logs one `[integrity] cannot measure: <reason>` line, logs again only if the reason changes, and logs `self-measurement recovered` once when it succeeds again.
+- **A sentinel with no peer CA logs one calm line at startup** (#3971). The sentinel's 503 "peer CA not configured" answer to the peer-cert request is now a typed `ErrSentinelNoPeerCA`, and the daemon logs `[peer-pki] peer HTTPS PKI not enabled: sentinel has no peer CA; peer-to-peer calls use plain HTTP` once, with no status code or error-level repeat. `--require-peer-mtls` still refuses to start in this state.
+- **File policy raises findings, shows its status and exports metrics** (#4014,
+  design in #4002). A listed open or exec now raises one MEDIUM, record-only
+  `THREAT_RULE_ID_FILE_POLICY_MATCH` finding per box, path, operation and
+  decision per five minutes (the dry run in LOG_ONLY, the policy working when
+  refused). `containarium security sentry status` prints `file-policy: ok` or
+  `file-policy: unavailable (<reason>)` and calls out ring-full drops, and the
+  sentry metrics gain a `file_policy` watcher series and the kernel counters
+  (`threat_sentry.file_policy_events`, by kind).
+
+### Removed
+
+- **Breaking: with no external detection engine configured, agent work in
+  boxes with the guardrail hook switched on is blocked until one is
+  configured** (#3952): once the hooks run, every tool call is denied and
+  every prompt refused. This includes every box that used the daemon's
+  `builtin` engine unit. A box whose client is too old or whose hooks are not
+  firing may instead be running unguarded; its coverage says which. The
+  daemon keeps the hook drop-in in such boxes (fail closed, per
+  #3951), stops and removes the retired
+  `containarium-guardrail-reference-engine.service`, and reports the box
+  `NOT_COVERED_ENGINE_NOT_CONFIGURED`, never `COVERED` (the client and hook
+  checks run first, so a box whose client is below the minimum reports
+  `NOT_COVERED_CLIENT_TOO_OLD`, and one whose long-running client has no hook
+  stamp reports `NOT_COVERED_HOOKS_NOT_FIRING`, even when the client lookup
+  found no client). Every reported box carries a
+  new `engine_not_configured` field while no engine is configured, whatever
+  its coverage. To recover, configure
+  an engine with `--guardrail-hook-engine-unit` / `--guardrail-hook-engine`,
+  or, as the break-glass, switch the hook off for a box with
+  `containarium guardrail dropin disable <box>`. `guardrail dropin enable`
+  with no engine configured installs the same deny-everything hooks and
+  prints a warning. The `builtin` value is retired and read as "no engine",
+  with a warning. Removal of the retired unit is retried with backoff (up to
+  an hour, or the check interval if longer) if it fails, and never fails `guardrail dropin disable`.
+  With no engine configured, the install's smoke test requires the hook's
+  `PreToolUse` answer to be a deny decision, and the check repeats it once
+  per box and daemon run: a hook binary pinned with
+  `--guardrail-hook-binary` that predates this change allows instead, so it
+  is refused, the box is left with no drop-in and reports
+  `NOT_COVERED_NOT_INSTALLED` ("the hook binary did not deny with no engine
+  configured ... refresh it"). A re-check run that cannot complete leaves
+  the drop-in in place and reports `UNKNOWN` until a later check completes
+  it, retried with backoff (one check interval, then doubling up to an
+  hour or the interval if longer; after 3 attempts the detail says "could
+  not verify for N checks"), and the retired unit is removed meanwhile. A
+  box whose client is below the minimum reports
+  `NOT_COVERED_CLIENT_TOO_OLD` before the re-check runs, so it can keep a
+  drop-in naming an allowing binary until its client is upgraded. Refresh a
+  pinned copy with this release.
+- **Breaking: the built-in guardrail detection rules are removed.** The CLI,
+  the hook and the gateway's inbound scan no longer detect anything
+  themselves: the reference rules engine (regular expressions for email,
+  phone, SSN, IPv4, card numbers, private keys, an access-key shape and the
+  inbound unsafe-code and prompt-injection signatures) is gone, and nothing
+  replaces it. One rule list remains: the gateway's no-policy baseline
+  (`internal/guardrail/baseline.go`), whose removal is tracked in #3955. Name
+  an engine that implements `GuardrailEngineService`. With none configured:
+  `guardrail scan` and `guardrail apply` stop with "guardrails not
+  configured" before reading or writing anything (`--engine` is now
+  required); `guardrail hook` denies every `PreToolUse` call, refuses every
+  prompt, and withholds tool results; the model gateway has no inbound
+  engine, so an inbound BLOCK rule blocks every response with
+  `engine_error`. **A daemon setting that names an external inbound engine
+  for the gateway does not exist yet and must land before the release that
+  carries this change.**
+- `guardrail engine serve` refuses to start unless `--mock` is passed, and
+  then serves a mock engine that flags only its documented
+  `CONTAINARIUM-GUARDRAIL-MOCK-<KIND>` markers. The hook, `guardrail apply`
+  and `guardrail verify` refuse the mock's engine id (`containarium-mock`),
+  so mock output never produces a PASS attestation.
+- The hook has no in-process pattern pass. A tool result the engine cannot
+  scan is withheld: its strings are replaced by a notice, keeping the
+  result's JSON shape (keys, numbers, booleans, and `type`/`mimeType`/`mode`
+  values that are a lowercase word or MIME type of at most 20 bytes), or the
+  whole result when nothing but such kept values would remain. Tool results and prompts go to the engine whatever
+  their size. New hook record outcomes say what was not scanned and why:
+  `NOT_SCANNED_WITHHELD` (replaced before the model saw it),
+  `NOT_SCANNED_PARTLY_WITHHELD` (strings replaced; numbers, object keys or
+  type tokens kept and delivered unscanned, with counts) and `NOT_SCANNED_DELIVERED` (reached the model as it
+  was). `guardrail verify`
+  is otherwise unchanged.
+
+### Fixed
+
+- **The macOS 11 client (`containarium-darwin-<arch>-macos11`) builds again on Go 1.27** (#3966). The release build's workaround for macOS 11 stopped working with the Go 1.27 toolchain, which would have failed the next release. It now sets the minimum macOS version through the linker's own flag, and changes only the one certificate-chain call macOS 11 lacks instead of replacing Go's Darwin verification code with Go 1.24's, so the `-macos11` client again rejects chains containing a distrusted key, as the regular clients do. The build checks that both binaries declare macOS 11.0 as their minimum. The binaries still cannot be run-tested on macOS 11 by the release.
 
 ## [0.146.0] - 2026-12-04
 

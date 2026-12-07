@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/client"
 	"github.com/gorilla/websocket"
 	"golang.org/x/term"
 )
@@ -70,6 +71,9 @@ func attachConsole(username string) error {
 			body, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 			_ = resp.Body.Close()
 			return fmt.Errorf("failed to attach console (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		if _, defaultedTLS := client.ServerURL(serverAddr); defaultedTLS {
+			err = client.SchemeDefaultError(serverAddr, err)
 		}
 		return fmt.Errorf("failed to attach console: %w", err)
 	}
@@ -135,7 +139,7 @@ func attachConsole(username string) error {
 func consoleWebSocketURL(serverAddr, username string) (string, error) {
 	base := serverAddr
 	if !strings.Contains(base, "://") {
-		base = "http://" + base
+		base, _ = client.ServerURL(base)
 	}
 	u, err := url.Parse(strings.TrimSuffix(base, "/"))
 	if err != nil {

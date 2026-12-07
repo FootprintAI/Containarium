@@ -783,6 +783,16 @@ cat >> /etc/containarium/env.secrets <<EOF
 CONTAINARIUM_SENTINEL_URL=https://${sentinel_internal_ip}:8889
 EOF
 echo "✓ daemon will use HTTPS sentinel URL (Phase 0.5 peer mTLS)"
+%{ if sentinel_ca_cert_pem != "" ~}
+cat > /etc/containarium/sentinel-ca.crt <<'CAEOF'
+${sentinel_ca_cert_pem}
+CAEOF
+chmod 0644 /etc/containarium/sentinel-ca.crt
+echo "CONTAINARIUM_SENTINEL_CA_FILE=/etc/containarium/sentinel-ca.crt" >> /etc/containarium/env.secrets
+echo "✓ sentinel CA certificate installed"
+%{ else ~}
+echo "⚠ sentinel_ca_cert_pem is empty: the daemon cannot fetch its peer certificate over https until CONTAINARIUM_SENTINEL_CA_FILE is set"
+%{ endif ~}
 %{ endif ~}
 
 # Install containarium-shell wrapper so sshd accepts logins for container

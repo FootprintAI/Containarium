@@ -2,6 +2,8 @@ package threatdetect
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path"
@@ -82,6 +84,36 @@ func ValidateFilePolicy(p *pb.FilePolicy) error {
 			}
 		}
 	}
+	return validateExecAllow(p)
+}
+
+func validateExecAllow(p *pb.FilePolicy) error {
+	switch p.GetExecMode() {
+	case pb.FilePolicyExecMode_FILE_POLICY_EXEC_MODE_UNSPECIFIED:
+		if len(p.GetExecAllow()) > 0 {
+			return errors.New("exec_allow needs exec_mode ALLOW_LIST")
+		}
+		return nil
+	case pb.FilePolicyExecMode_FILE_POLICY_EXEC_MODE_ALLOW_LIST:
+	default:
+		return fmt.Errorf("exec_mode %d is not a known FilePolicyExecMode", int32(p.GetExecMode()))
+	}
+	if len(p.GetExecAllow()) == 0 {
+		return errors.New("an exec allow list with nothing on it would stop the box running anything")
+	}
+	if len(p.GetExecAllow()) > MaxFilePolicyEntries {
+		return fmt.Errorf("%w: %d admitted files, at most %d", ErrFilePolicyTooLarge, len(p.GetExecAllow()), MaxFilePolicyEntries)
+	}
+	for i, a := range p.GetExecAllow() {
+		if err := validPolicyPath("admitted path", a.GetPath()); err != nil {
+			return fmt.Errorf("exec_allow %d: %w", i, err)
+		}
+		if d := a.GetSha256(); d != "" {
+			if raw, err := hex.DecodeString(d); err != nil || len(raw) != sha256.Size || d != strings.ToLower(d) {
+				return fmt.Errorf("exec_allow %d (%s): sha256 must be %d lower-case hex characters", i, a.GetPath(), 2*sha256.Size)
+			}
+		}
+	}
 	return nil
 }
 
@@ -103,6 +135,11 @@ func ResolveFilePolicy(override, backend *pb.FilePolicy) *pb.FilePolicy {
 	}
 	for _, e := range src {
 		out.Entries = append(out.Entries, proto.Clone(e).(*pb.FilePolicyEntry))
+	}
+	// The allow list is per box: only an override carries one.
+	out.ExecMode = override.GetExecMode()
+	for _, a := range override.GetExecAllow() {
+		out.ExecAllow = append(out.ExecAllow, proto.Clone(a).(*pb.FilePolicyExecAdmit))
 	}
 	return out
 }
@@ -137,6 +174,9 @@ func (s *FilePolicyStore) Override(ctx context.Context, container string) (*pb.F
 
 // SetDefault stores the backend default, replacing it wholesale.
 func (s *FilePolicyStore) SetDefault(ctx context.Context, p *pb.FilePolicy) error {
+	if p.GetExecMode() != pb.FilePolicyExecMode_FILE_POLICY_EXEC_MODE_UNSPECIFIED {
+		return errors.New("an exec allow list is set per container, not as the backend default")
+	}
 	return s.set(ctx, FilePolicyKey, p)
 }
 
