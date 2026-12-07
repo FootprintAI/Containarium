@@ -14,8 +14,11 @@ import (
 // fakeFile is a path on a fake host.
 type fakeFile struct {
 	mode  fs.FileMode // type bits and permissions, as os.Lstat reports them
-	owner int         // -1: the platform does not say
+	owner uint32      // unknownOwner: the platform does not say
 }
+
+// unknownOwner is what a fake file reports when its platform cannot say who owns it.
+const unknownOwner = ^uint32(0)
 
 type fakeInfo struct {
 	name string
@@ -43,7 +46,7 @@ func goodHost() (map[string]fakeFile, hostFS) {
 	h := hostFS{
 		owner: func(fi fs.FileInfo) (uint32, bool) {
 			o := fi.Sys().(fakeFile).owner
-			return uint32(o), o >= 0
+			return o, o != unknownOwner
 		},
 		dial: func(string) error { return nil },
 	}
@@ -70,7 +73,7 @@ func TestHostSocketCheck(t *testing.T) {
 		{"socket is a link", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{fs.ModeSymlink | 0o777, 0} }, "link"},
 		{"not a socket", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{0o644, 0} }, "not a unix socket"},
 		{"socket owned by someone else", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{fs.ModeSocket | 0o755, 1000} }, "not owned by root"},
-		{"owner unknown fails closed", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{fs.ModeSocket | 0o755, -1} }, "cannot tell who owns"},
+		{"owner unknown fails closed", func(f map[string]fakeFile, _ *hostFS) { f[sockPath] = fakeFile{fs.ModeSocket | 0o755, unknownOwner} }, "cannot tell who owns"},
 		{"a parent is a link", func(f map[string]fakeFile, _ *hostFS) {
 			f["/run/containarium-engines"] = fakeFile{fs.ModeSymlink | 0o777, 0}
 		}, "link"},
@@ -82,7 +85,7 @@ func TestHostSocketCheck(t *testing.T) {
 		{"a parent is owned by someone else", func(f map[string]fakeFile, _ *hostFS) {
 			f["/run/containarium-engines"] = fakeFile{fs.ModeDir | 0o755, 1000}
 		}, "not owned by root"},
-		{"a parent's owner unknown fails closed", func(f map[string]fakeFile, _ *hostFS) { f["/run"] = fakeFile{fs.ModeDir | 0o755, -1} }, "cannot tell who owns"},
+		{"a parent's owner unknown fails closed", func(f map[string]fakeFile, _ *hostFS) { f["/run"] = fakeFile{fs.ModeDir | 0o755, unknownOwner} }, "cannot tell who owns"},
 		{"the engine is not accepting connections", func(_ map[string]fakeFile, h *hostFS) {
 			h.dial = func(string) error { return errors.New("connection refused") }
 		}, "nothing accepts connections"},
@@ -109,7 +112,7 @@ func TestDialUnix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	sock := dir + "/e.sock"
 
 	if err := dialUnix(sock); err == nil {
@@ -124,7 +127,7 @@ func TestDialUnix(t *testing.T) {
 	}
 	// Close without unlinking: what a SIGKILLed engine leaves behind.
 	l.(*net.UnixListener).SetUnlinkOnClose(false)
-	l.Close()
+	_ = l.Close()
 	if _, err := os.Lstat(sock); err != nil {
 		t.Fatalf("setup: the socket file is gone: %v", err)
 	}
