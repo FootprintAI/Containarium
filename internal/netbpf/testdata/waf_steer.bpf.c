@@ -9,7 +9,9 @@
 // Two ways of getting it there are compiled in, picked by waf_steer_cfg.redirect:
 //   0: mark the packet type as host and let the bridge pass the frame up;
 //   1: redirect it to the bridge device's own ingress, so it never goes through
-//      the bridge port's receive handler.
+//      the bridge port's receive handler. A redirect ends the TCX chain, so this
+//      mode stamps netpolicy's mark bits itself: the product would steer from
+//      inside netpolicy_ingress, where they are already set.
 #include <linux/bpf.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
@@ -24,6 +26,8 @@
 // Next to NETPOLICY_MARK_SEEN / _VALIDATED (0x40000000 / 0x80000000) in
 // experimental/ebpf-phaseA/netpolicy.bpf.c.
 #define WAF_STEER_MARK 0x20000000u
+#define NETPOLICY_MARK_SEEN      0x40000000u
+#define NETPOLICY_MARK_VALIDATED 0x80000000u
 
 struct steer_key {
     __u32 daddr; // network byte order
@@ -93,8 +97,10 @@ int waf_steer_ingress(struct __sk_buff *skb) {
     if (n)
         __sync_fetch_and_add(n, 1);
 
-    if (cfg->redirect)
+    if (cfg->redirect) {
+        skb->mark |= NETPOLICY_MARK_SEEN | NETPOLICY_MARK_VALIDATED;
         return bpf_redirect(cfg->bridge_ifindex, BPF_F_INGRESS);
+    }
 
     if (bpf_skb_change_type(skb, PACKET_HOST))
         return TC_ACT_SHOT;

@@ -23,6 +23,22 @@
 // Every mechanism runs with bridge netfilter both off and on
 // (net.bridge.bridge-nf-call-iptables): a host running Docker has it on.
 //
+// RESULT, the same on the two kernel lines CI runs (6.8 and 7.0):
+//
+//	mechanism                                netfilter off / on
+//	TC rewrite + redirect to bridge ingress  delivered / delivered      (GO)
+//	TC rewrite, bridge passes the frame up   delivered / NOT delivered  (design's primary)
+//	nft bridge-family rewrite                delivered / NOT delivered  (design's fallback)
+//
+// The two "NOT delivered" cells are asserted as such, so the reason for not using
+// those mechanisms stays checked. If one of those tests starts failing, the
+// kernel's behaviour changed: revisit the choice.
+//
+// Not covered here: with a redirect the frame never enters the bridge port, so
+// the bridge does not learn the sender's address from it. And a redirect ends the
+// TCX chain, so the product has to steer from inside netpolicy_ingress (after its
+// verdict), not from a second program as this test does.
+//
 // Nothing here is product wiring.
 package netbpf
 
@@ -68,8 +84,10 @@ const (
 	wafUnflaggedPort = 8681
 	wafProxyPort     = 15001
 
-	wafMarkHex    = "0x20000000"
-	wafRouteTable = "662"
+	wafMarkHex = "0x20000000"
+	// The steer bit together with netpolicy's SEEN and VALIDATED.
+	wafAllMarksHex = "0xe0000000"
+	wafRouteTable  = "662"
 	wafNftTable   = "wafsteer_test"
 	wafTenant     = uint32(7)
 
@@ -92,28 +110,30 @@ const (
 	wafTCRedirect
 )
 
-func TestWAFSteer_PrimaryTCRewrite_BridgeNetfilterOff(t *testing.T) {
-	runWAFSteer(t, wafTCBridgePassUp, false)
+// The GO mechanism: delivered whatever the bridge netfilter setting.
+func TestWAFSteer_Redirect_BridgeNetfilterOff(t *testing.T) {
+	runWAFSteer(t, wafTCRedirect, false, true)
 }
 
-func TestWAFSteer_PrimaryTCRewrite_BridgeNetfilterOn(t *testing.T) {
-	runWAFSteer(t, wafTCBridgePassUp, true)
+func TestWAFSteer_Redirect_BridgeNetfilterOn(t *testing.T) {
+	runWAFSteer(t, wafTCRedirect, true, true)
 }
 
-func TestWAFSteer_FallbackNftBridge_BridgeNetfilterOff(t *testing.T) {
-	runWAFSteer(t, wafNftBridge, false)
+// The design's primary and fallback work only without bridge netfilter.
+func TestWAFSteer_BridgePassUp_BridgeNetfilterOff(t *testing.T) {
+	runWAFSteer(t, wafTCBridgePassUp, false, true)
 }
 
-func TestWAFSteer_FallbackNftBridge_BridgeNetfilterOn(t *testing.T) {
-	runWAFSteer(t, wafNftBridge, true)
+func TestWAFSteer_BridgePassUp_BridgeNetfilterOn_NotDelivered(t *testing.T) {
+	runWAFSteer(t, wafTCBridgePassUp, true, false)
 }
 
-func TestWAFSteer_TCRedirect_BridgeNetfilterOff(t *testing.T) {
-	runWAFSteer(t, wafTCRedirect, false)
+func TestWAFSteer_NftBridgeFallback_BridgeNetfilterOff(t *testing.T) {
+	runWAFSteer(t, wafNftBridge, false, true)
 }
 
-func TestWAFSteer_TCRedirect_BridgeNetfilterOn(t *testing.T) {
-	runWAFSteer(t, wafTCRedirect, true)
+func TestWAFSteer_NftBridgeFallback_BridgeNetfilterOn_NotDelivered(t *testing.T) {
+	runWAFSteer(t, wafNftBridge, true, false)
 }
 
 // wafCmd runs a command and fails the test if it does not succeed.
@@ -219,6 +239,8 @@ func setupWAFTopology(t *testing.T, bridgeNetfilter bool) {
 	wafCmd(t, "ip", "route", "add", "local", "0.0.0.0/0", "dev", "lo", "table", wafRouteTable)
 
 	// divert: the one static tproxy rule, matching only the mark bit.
+	// delivered: counts packets reaching IP input with the steer bit AND
+	// netpolicy's two bits.
 	// seen_unflagged: counts the box-to-box packets of the unflagged port that
 	// reach the IP prerouting hook, which proves the bridge netfilter setting
 	// took effect.
@@ -227,12 +249,16 @@ func setupWAFTopology(t *testing.T, bridgeNetfilter bool) {
     type filter hook prerouting priority mangle; policy accept;
     meta mark & %[2]s == %[2]s meta l4proto tcp counter tproxy to :%[3]d accept
   }
+  chain delivered {
+    type filter hook input priority filter; policy accept;
+    meta mark %[7]s counter
+  }
   chain seen_unflagged {
     type filter hook prerouting priority -149; policy accept;
     ip saddr %[4]s ip daddr %[5]s tcp dport %[6]d counter
   }
 }
-`, wafNftTable, wafMarkHex, wafProxyPort, wafClientIP, wafServerIP, wafUnflaggedPort))
+`, wafNftTable, wafMarkHex, wafProxyPort, wafClientIP, wafServerIP, wafUnflaggedPort, wafAllMarksHex))
 }
 
 // wafAttachNetpolicy puts the real netpolicy programs on both box veths, as the
@@ -529,7 +555,9 @@ func wafDiagnostics(t *testing.T) {
 	}
 }
 
-func runWAFSteer(t *testing.T, mech wafMechanism, bridgeNetfilter bool) {
+// runWAFSteer runs the negative control, then flags one port. wantDelivered says
+// whether the flagged connection is expected to reach the transparent listener.
+func runWAFSteer(t *testing.T, mech wafMechanism, bridgeNetfilter, wantDelivered bool) {
 	setupWAFTopology(t, bridgeNetfilter)
 	wafAttachNetpolicy(t)
 	br, err := net.InterfaceByName(wafBridge)
@@ -586,8 +614,23 @@ func runWAFSteer(t *testing.T, mech wafMechanism, bridgeNetfilter bool) {
 	got, err := wafExchange(wafFlaggedPort)
 	tproxied := wafNftPackets(t, "ip", wafNftTable, "divert")
 	diverted := steer.diverted()
-	t.Logf("flagged: diverted=%d tproxy_rule_packets=%d proxy_accepts=%+v reply=%q err=%v",
-		diverted, tproxied, proxy.seen(), got, err)
+	delivered := wafNftPackets(t, "ip", wafNftTable, "delivered")
+	t.Logf("flagged: diverted=%d tproxy_rule_packets=%d ip_input_packets=%d proxy_accepts=%+v reply=%q err=%v",
+		diverted, tproxied, delivered, proxy.seen(), got, err)
+	if !wantDelivered {
+		// The frame is diverted and matches the tproxy rule, yet the
+		// connection never reaches the listener.
+		if diverted == 0 || tproxied == 0 {
+			t.Fatalf("flagged: diverted=%d tproxy_rule_packets=%d, want both > 0: the failure has to be after the tproxy rule", diverted, tproxied)
+		}
+		if err == nil {
+			t.Fatalf("flagged: the connection succeeded (%q): this mechanism now works with bridge netfilter on, so revisit the choice", got)
+		}
+		if accepts := proxy.seen(); len(accepts) != 0 {
+			t.Fatalf("flagged: proxy accepts = %+v, want none", accepts)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("flagged: box -> box :%d failed: %v", wafFlaggedPort, err)
 	}
@@ -600,8 +643,8 @@ func runWAFSteer(t *testing.T, mech wafMechanism, bridgeNetfilter bool) {
 	if len(accepts) != 1 || accepts[0] != want {
 		t.Fatalf("flagged: proxy accepts = %+v, want exactly [%+v] (client address and original destination)", accepts, want)
 	}
-	if diverted == 0 || tproxied == 0 {
-		t.Fatalf("flagged: diverted=%d tproxy_rule_packets=%d, want both > 0", diverted, tproxied)
+	if diverted == 0 || tproxied == 0 || delivered == 0 {
+		t.Fatalf("flagged: diverted=%d tproxy_rule_packets=%d ip_input_packets=%d, want all > 0", diverted, tproxied, delivered)
 	}
 
 	// Another port of the same server, while one port is flagged.
