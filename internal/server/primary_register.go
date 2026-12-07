@@ -78,7 +78,7 @@ func runPrimaryRegistration(ctx context.Context, cfg PrimaryRegisterConfig) {
 		// IP intentionally omitted — sentinel infers from RemoteAddr.
 	}
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := sentinelHTTPClient(cfg.SentinelURL, 5*time.Second)
 
 	// Initial registration. Failures are non-fatal: heartbeat ticker will retry.
 	if err := postJSON(ctx, client, registerURL, body, cfg.Secret); err != nil {

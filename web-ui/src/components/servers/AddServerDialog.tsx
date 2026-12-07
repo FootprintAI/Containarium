@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { Loader2, CheckCircle, XCircle, Plug } from 'lucide-react';
 import { Modal, ModalBtn, FormField, Input, Textarea } from '@/src/components/ui/Modal';
-import { getClient } from '@/src/lib/api/client';
+import { getClient, normalizeEndpoint, schemeDefaultHint } from '@/src/lib/api/client';
 import { Server } from '@/src/types/server';
 
 interface AddServerDialogProps {
@@ -47,10 +47,10 @@ export default function AddServerDialog({ open, onClose, onAdd, onUpdate, editSe
       const client = getClient({ id: 'test', name: 'test', endpoint, token, addedAt: Date.now() });
       const ok = await client.testConnection();
       setTestResult(ok ? 'success' : 'error');
-      if (!ok) setError('Failed to connect to server');
+      if (!ok) setError(['Failed to connect to server.', schemeDefaultHint(endpoint)].join(' ').trim());
     } catch (err) {
       setTestResult('error');
-      setError('Connection failed: ' + String(err));
+      setError(['Connection failed: ' + String(err), schemeDefaultHint(endpoint)].join(' ').trim());
     } finally {
       setTesting(false);
     }
@@ -60,7 +60,7 @@ export default function AddServerDialog({ open, onClose, onAdd, onUpdate, editSe
     if (!endpoint || !token) { setError('Please enter endpoint and token'); return; }
     setSubmitting(true); setError(null);
     try {
-      const serverName = name || new URL(endpoint.startsWith('http') ? endpoint : 'http://' + endpoint).hostname;
+      const serverName = name || new URL(normalizeEndpoint(endpoint)).hostname;
       if (isEditMode && onUpdate && editServer) {
         await onUpdate(editServer.id, serverName, endpoint, token);
       } else {

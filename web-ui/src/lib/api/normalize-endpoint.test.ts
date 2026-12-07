@@ -1,45 +1,41 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import {
   normalizeEndpoint,
   isLoopbackEndpoint,
+  schemeDefaultHint,
   PLAINTEXT_OPT_IN_KEY,
-  resetPlaintextWarnings,
 } from './client';
 
-describe('normalizeEndpoint plaintext fallback (#3517)', () => {
-  let warn: ReturnType<typeof vi.spyOn>;
-  beforeEach(() => {
-    resetPlaintextWarnings();
-    localStorage.removeItem(PLAINTEXT_OPT_IN_KEY);
-    warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  });
-  afterEach(() => warn.mockRestore());
+describe('normalizeEndpoint secure default (#4051)', () => {
+  beforeEach(() => localStorage.removeItem(PLAINTEXT_OPT_IN_KEY));
 
-  it('still falls back to http:// and warns for a scheme-less non-loopback endpoint', () => {
-    expect(normalizeEndpoint('203.0.113.7:8080')).toBe('http://203.0.113.7:8080');
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toContain('plaintext');
+  it('uses https:// for a scheme-less non-loopback endpoint', () => {
+    expect(normalizeEndpoint('203.0.113.7:8080')).toBe('https://203.0.113.7:8080');
+    expect(normalizeEndpoint('localhost.example.com/')).toBe('https://localhost.example.com');
   });
 
-  it('warns once per endpoint, not once per request', () => {
-    normalizeEndpoint('203.0.113.7:8080');
-    normalizeEndpoint('203.0.113.7:8080');
-    expect(warn).toHaveBeenCalledTimes(1);
-  });
-
-  it('is silent when the operator opted in', () => {
+  it('uses http:// when the operator opted out', () => {
     localStorage.setItem(PLAINTEXT_OPT_IN_KEY, '1');
     expect(normalizeEndpoint('203.0.113.7:8080')).toBe('http://203.0.113.7:8080');
-    expect(warn).not.toHaveBeenCalled();
   });
 
-  it.each(['localhost:8080', '127.0.0.1:8080', '[::1]:8080', 'https://example.com', 'http://203.0.113.7:8080'])(
-    'does not warn for %s',
-    (ep) => {
-      normalizeEndpoint(ep);
-      expect(warn).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    ['localhost:8080', 'http://localhost:8080'],
+    ['127.0.0.1:8080', 'http://127.0.0.1:8080'],
+    ['[::1]:8080', 'http://[::1]:8080'],
+    ['https://example.com', 'https://example.com'],
+    ['http://203.0.113.7:8080', 'http://203.0.113.7:8080'],
+  ])('maps %s to %s', (input, want) => {
+    expect(normalizeEndpoint(input)).toBe(want);
+  });
+
+  it('names what to set only when https:// was chosen for the user', () => {
+    const hint = schemeDefaultHint('203.0.113.7:8080');
+    expect(hint).toContain('http://203.0.113.7:8080');
+    expect(hint).toContain(PLAINTEXT_OPT_IN_KEY);
+    expect(schemeDefaultHint('https://example.com')).toBe('');
+    expect(schemeDefaultHint('localhost:8080')).toBe('');
+  });
 
   it('isLoopbackEndpoint rejects lookalikes', () => {
     expect(isLoopbackEndpoint('localhost.example.com:80')).toBe(false);

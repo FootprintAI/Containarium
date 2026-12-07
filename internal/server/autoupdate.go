@@ -267,7 +267,7 @@ func (u *AutoUpdater) ServedVersion(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := sentinelHTTPClient(u.sentinelURL, 5*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -301,7 +301,8 @@ func (u *AutoUpdater) getRemoteChecksum(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+	client := sentinelHTTPClient(u.sentinelURL, 10*time.Second)
+	client.CheckRedirect = noRedirect
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -333,7 +334,7 @@ func (u *AutoUpdater) downloadBinary(ctx context.Context, destPath string) error
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := sentinelHTTPClient(u.sentinelURL, 5*time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

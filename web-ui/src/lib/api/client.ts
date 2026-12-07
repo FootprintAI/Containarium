@@ -27,17 +27,11 @@ export interface APIError {
 }
 
 /**
- * localStorage key that acknowledges a scheme-less, non-loopback endpoint is
- * deliberately reached over plain http:// (silences the warning, #3517).
+ * localStorage key that is the insecure opt-out for a scheme-less,
+ * non-loopback endpoint: set to "1", it means http:// instead of https://
+ * (#3517, #4051).
  */
 export const PLAINTEXT_OPT_IN_KEY = 'containarium.allowPlaintextFallback';
-
-const warnedPlaintext = new Set<string>();
-
-/** Test hook: forget which endpoints have already been warned about. */
-export function resetPlaintextWarnings(): void {
-  warnedPlaintext.clear();
-}
 
 /**
  * True for localhost, 127.0.0.0/8 and ::1 (host, host:port or URL). A
@@ -63,29 +57,38 @@ function plaintextOptedIn(): boolean {
   }
 }
 
+function hasHttpScheme(url: string): boolean {
+  return url.startsWith('http://') || url.startsWith('https://');
+}
+
 /**
- * Normalize endpoint URL to ensure it has a protocol
+ * Normalize endpoint URL to ensure it has a protocol. A scheme-less endpoint
+ * is http:// on loopback or with the opt-out, else https://, so the token does
+ * not cross the network in clear by default.
  */
 export function normalizeEndpoint(endpoint: string): string {
   let url = endpoint.trim();
-  // Add http:// if no protocol is specified. The default is unchanged, but a
-  // non-loopback endpoint sends the token in the clear, so warn (once) unless
-  // the operator opted in (#3517).
-  if (!url.startsWith('http://') && !url.startsWith('https://')) {
-    if (!isLoopbackEndpoint(url) && !plaintextOptedIn() && !warnedPlaintext.has(url)) {
-      warnedPlaintext.add(url);
-      console.warn(
-        `Server endpoint "${url}" has no scheme; falling back to plaintext http://, so the token is sent unencrypted. ` +
-          `Use an https:// endpoint, or set localStorage["${PLAINTEXT_OPT_IN_KEY}"]="1" to acknowledge.`,
-      );
-    }
-    url = 'http://' + url;
+  if (!hasHttpScheme(url)) {
+    url = (isLoopbackEndpoint(url) || plaintextOptedIn() ? 'http://' : 'https://') + url;
   }
   // Remove trailing slash
   if (url.endsWith('/')) {
     url = url.slice(0, -1);
   }
   return url;
+}
+
+/**
+ * What to tell the user when connecting fails and https:// was chosen for a
+ * scheme-less endpoint; empty otherwise.
+ */
+export function schemeDefaultHint(endpoint: string): string {
+  const url = endpoint.trim();
+  if (hasHttpScheme(url) || !normalizeEndpoint(url).startsWith('https://')) return '';
+  return (
+    `The endpoint has no scheme, so https:// was used. For a plaintext server enter http://${url}, ` +
+    `or set localStorage["${PLAINTEXT_OPT_IN_KEY}"]="1".`
+  );
 }
 
 /**
