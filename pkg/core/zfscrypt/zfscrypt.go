@@ -132,7 +132,7 @@ func (m *Manager) CreateEncrypted(ctx context.Context, dataset string, key zfske
 		return err
 	}
 	if key.IsZero() {
-		return fmt.Errorf("refusing to create %s with an empty key", dataset)
+		return fmt.Errorf("refusing to create %q with an empty key", dataset)
 	}
 
 	// VERIFIED on a real pool (#1200): passing the raw key on stdin with
@@ -147,7 +147,7 @@ func (m *Manager) CreateEncrypted(ctx context.Context, dataset string, key zfske
 		dataset,
 	)
 	if err != nil {
-		return fmt.Errorf("create encrypted dataset %s: %w: %s", dataset, err, strings.TrimSpace(stderr))
+		return fmt.Errorf("create encrypted dataset %q: %w: %s", dataset, err, strings.TrimSpace(stderr))
 	}
 	return nil
 }
@@ -171,7 +171,7 @@ func (m *Manager) ChangeKey(ctx context.Context, dataset string, key zfskey.Key)
 		return err
 	}
 	if key.IsZero() {
-		return fmt.Errorf("refusing to rewrap %s with an empty key", dataset)
+		return fmt.Errorf("refusing to rewrap %q with an empty key", dataset)
 	}
 
 	_, stderr, err := m.run.Run(ctx, key.Bytes(),
@@ -181,7 +181,7 @@ func (m *Manager) ChangeKey(ctx context.Context, dataset string, key zfskey.Key)
 		dataset,
 	)
 	if err != nil {
-		return fmt.Errorf("change key for %s: %w: %s", dataset, err, strings.TrimSpace(stderr))
+		return fmt.Errorf("change key for %q: %w: %s", dataset, err, strings.TrimSpace(stderr))
 	}
 	return nil
 }
@@ -194,7 +194,7 @@ func (m *Manager) LoadKey(ctx context.Context, dataset string, key zfskey.Key) e
 		return err
 	}
 	if key.IsZero() {
-		return fmt.Errorf("refusing to load an empty key for %s", dataset)
+		return fmt.Errorf("refusing to load an empty key for %q", dataset)
 	}
 
 	status, err := m.KeyStatus(ctx, dataset)
@@ -208,7 +208,7 @@ func (m *Manager) LoadKey(ctx context.Context, dataset string, key zfskey.Key) e
 	_, stderr, err := m.run.Run(ctx, key.Bytes(),
 		"load-key", "-L", "file:///dev/stdin", dataset)
 	if err != nil {
-		return fmt.Errorf("load key for %s: %w: %s", dataset, err, strings.TrimSpace(stderr))
+		return fmt.Errorf("load key for %q: %w: %s", dataset, err, strings.TrimSpace(stderr))
 	}
 	return nil
 }
@@ -244,7 +244,7 @@ func (m *Manager) UnloadKey(ctx context.Context, dataset string) error {
 		if isKeyInUse(stderr) {
 			return ErrKeyInUse
 		}
-		return fmt.Errorf("unload key for %s: %w: %s", dataset, err, strings.TrimSpace(stderr))
+		return fmt.Errorf("unload key for %q: %w: %s", dataset, err, strings.TrimSpace(stderr))
 	}
 	return nil
 }
@@ -275,7 +275,7 @@ func (m *Manager) KeyStatus(ctx context.Context, dataset string) (KeyStatus, err
 	}
 	stdout, stderr, err := m.run.Run(ctx, nil, "get", "-H", "-o", "value", "keystatus", dataset)
 	if err != nil {
-		return "", fmt.Errorf("read keystatus for %s: %w: %s", dataset, err, strings.TrimSpace(stderr))
+		return "", fmt.Errorf("read keystatus for %q: %w: %s", dataset, err, strings.TrimSpace(stderr))
 	}
 	switch v := strings.TrimSpace(stdout); v {
 	case string(KeyAvailable):
@@ -289,9 +289,9 @@ func (m *Manager) KeyStatus(ctx context.Context, dataset string) (KeyStatus, err
 		// DISTINGUISHABLE error: some callers (EnsureInspectable) have a
 		// correct answer for an unencrypted dataset, and must not confuse
 		// "there is no key to be missing" with "zfs did not answer".
-		return "", fmt.Errorf("dataset %s: %w (keystatus %q)", dataset, ErrNotEncrypted, v)
+		return "", fmt.Errorf("dataset %q: %w (keystatus %q)", dataset, ErrNotEncrypted, v)
 	default:
-		return "", fmt.Errorf("unexpected keystatus %q for %s", v, dataset)
+		return "", fmt.Errorf("unexpected keystatus %q for %q", v, dataset)
 	}
 }
 
@@ -304,11 +304,11 @@ func (m *Manager) EncryptionRoot(ctx context.Context, dataset string) (string, e
 	}
 	stdout, stderr, err := m.run.Run(ctx, nil, "get", "-H", "-o", "value", "encryptionroot", dataset)
 	if err != nil {
-		return "", fmt.Errorf("read encryptionroot for %s: %w: %s", dataset, err, strings.TrimSpace(stderr))
+		return "", fmt.Errorf("read encryptionroot for %q: %w: %s", dataset, err, strings.TrimSpace(stderr))
 	}
 	root := strings.TrimSpace(stdout)
 	if root == "" || root == "-" {
-		return "", fmt.Errorf("dataset %s has no encryptionroot: %w", dataset, ErrNotEncrypted)
+		return "", fmt.Errorf("dataset %q has no encryptionroot: %w", dataset, ErrNotEncrypted)
 	}
 	return root, nil
 }
@@ -323,7 +323,7 @@ func (m *Manager) Exists(ctx context.Context, dataset string) (bool, error) {
 		if strings.Contains(strings.ToLower(stderr), "does not exist") {
 			return false, nil
 		}
-		return false, fmt.Errorf("list dataset %s: %w: %s", dataset, err, strings.TrimSpace(stderr))
+		return false, fmt.Errorf("list dataset %q: %w: %s", dataset, err, strings.TrimSpace(stderr))
 	}
 	return true, nil
 }
@@ -355,7 +355,7 @@ func (m *Manager) EnsureParent(ctx context.Context, dataset string) error {
 
 	exists, err := m.Exists(ctx, parent)
 	if err != nil {
-		return fmt.Errorf("check parent dataset %s: %w", parent, err)
+		return fmt.Errorf("check parent dataset %q: %w", parent, err)
 	}
 	if exists {
 		return nil
@@ -363,7 +363,7 @@ func (m *Manager) EnsureParent(ctx context.Context, dataset string) error {
 
 	_, stderr, err := m.run.Run(ctx, nil, "create", "-p", parent)
 	if err != nil {
-		return fmt.Errorf("create parent dataset %s: %w: %s", parent, err, strings.TrimSpace(stderr))
+		return fmt.Errorf("create parent dataset %q: %w: %s", parent, err, strings.TrimSpace(stderr))
 	}
 	return nil
 }
@@ -384,7 +384,7 @@ func (m *Manager) HasChildren(ctx context.Context, dataset string) (bool, error)
 	}
 	stdout, stderr, err := m.run.Run(ctx, nil, "list", "-H", "-o", "name", "-r", dataset)
 	if err != nil {
-		return false, fmt.Errorf("list children of %s: %w: %s", dataset, err, strings.TrimSpace(stderr))
+		return false, fmt.Errorf("list children of %q: %w: %s", dataset, err, strings.TrimSpace(stderr))
 	}
 	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
 		name := strings.TrimSpace(line)
@@ -407,7 +407,7 @@ func (m *Manager) Destroy(ctx context.Context, dataset string) error {
 	}
 	_, stderr, err := m.run.Run(ctx, nil, "destroy", dataset)
 	if err != nil {
-		return fmt.Errorf("destroy dataset %s: %w: %s", dataset, err, strings.TrimSpace(stderr))
+		return fmt.Errorf("destroy dataset %q: %w: %s", dataset, err, strings.TrimSpace(stderr))
 	}
 	return nil
 }

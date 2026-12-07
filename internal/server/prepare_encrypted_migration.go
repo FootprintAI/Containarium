@@ -67,7 +67,7 @@ func (s *ContainerServer) PrepareEncryptedMigration(ctx context.Context, req *pb
 	}
 
 	if !s.encryption.enabled() {
-		return refused("this daemon has no key custody configured, so it cannot unlock %s's data "+
+		return refused("this daemon has no key custody configured, so it cannot unlock %q's data "+
 			"after a migration (see --zfs-keys-dir)", req.GetUsername()), nil
 	}
 
@@ -75,20 +75,20 @@ func (s *ContainerServer) PrepareEncryptedMigration(ctx context.Context, req *pb
 	// leave no storage behind — otherwise a refused pre-flight still litters
 	// the destination with pools for tenants that never arrive.
 	if _, err := s.encryption.provider.Load(ctx, ref); err != nil {
-		return refused("this daemon's key custody cannot resolve the key ref for tenant %s: %v",
+		return refused("this daemon's key custody cannot resolve the key ref for tenant %q: %v",
 			req.GetTenant(), err), nil
 	}
 
 	pool, _, err := s.encryption.EnsureTenantStorage(ctx, req.GetTenant())
 	if err != nil {
-		return refused("this daemon resolved the key for tenant %s but could not provision their "+
+		return refused("this daemon resolved the key for tenant %q but could not provision their "+
 			"encrypted storage: %v", req.GetTenant(), err), nil
 	}
 	if pool == "" {
 		// enabled() said yes and EnsureTenantStorage returned no pool: the
 		// hooks are half-wired. Refusing keeps the source from copying into
 		// the default pool, which would arrive unencrypted.
-		return refused("this daemon resolved the key for tenant %s but resolved no storage pool "+
+		return refused("this daemon resolved the key for tenant %q but resolved no storage pool "+
 			"for them", req.GetTenant()), nil
 	}
 
@@ -149,14 +149,14 @@ func (s *ContainerServer) recordAdoptedPlacement(req *pb.AdoptMigratedContainerR
 	// silently rather than loudly.
 	if refJSON == "" || pool == "" {
 		return status.Errorf(codes.InvalidArgument,
-			"encrypted adoption of %s is missing half its placement (key_ref set: %t, pool set: %t); "+
+			"encrypted adoption of %q is missing half its placement (key_ref set: %t, pool set: %t); "+
 				"refusing rather than recording a container that cannot be unlocked or, worse, one "+
 				"that reads as unencrypted", req.GetUsername(), refJSON != "", pool != "")
 	}
 
 	if !s.encryption.enabled() {
 		return status.Errorf(codes.FailedPrecondition,
-			"this daemon has no key custody configured but was handed encrypted container %s; the "+
+			"this daemon has no key custody configured but was handed encrypted container %q; the "+
 				"migration pre-flight should have prevented this. Refusing rather than adopting a "+
 				"container nobody here can unlock", req.GetUsername())
 	}
