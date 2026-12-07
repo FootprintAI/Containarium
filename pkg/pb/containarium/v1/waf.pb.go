@@ -138,7 +138,8 @@ type WafPlaneState int32
 
 const (
 	WafPlaneState_WAF_PLANE_STATE_UNSPECIFIED WafPlaneState = 0
-	// OFF: the policy does not ask for this plane.
+	// OFF: the policy does not ask for this plane: the plane is not selected,
+	// or the mode is OFF (or there is no policy), which overrides the selection.
 	WafPlaneState_WAF_PLANE_STATE_OFF WafPlaneState = 1
 	// APPLIED: traffic on this plane is inspected as the policy says.
 	WafPlaneState_WAF_PLANE_STATE_APPLIED WafPlaneState = 2

@@ -102,6 +102,7 @@ func TestWafTools_RejectBadArguments(t *testing.T) {
 		"string port":     {"tenant": "alice", "mode": "off", "intra_tenant_ports": []interface{}{"80"}},
 		"ports not array": {"tenant": "alice", "mode": "off", "intra_tenant_ports": float64(80)},
 		"ingress string":  {"tenant": "alice", "mode": "off", "ingress": "yes"},
+		"failure bool":    {"tenant": "alice", "mode": "off", "failure_mode": false},
 	} {
 		if _, err := wafTool(t, "set_waf_policy").Handler(c, args); err == nil {
 			t.Errorf("%s: accepted", name)

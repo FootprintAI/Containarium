@@ -36,7 +36,7 @@ type WafPolicyStore interface {
 // --- in-memory ------------------------------------------------------
 
 // MemWafPolicyStore is goroutine-safe and does not survive a restart; for
-// --standalone daemons and tests.
+// daemons with no Postgres connection string, and tests.
 type MemWafPolicyStore struct {
 	mu sync.RWMutex
 	m  map[string]*pb.TenantWafPolicy

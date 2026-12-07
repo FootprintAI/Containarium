@@ -26605,7 +26605,7 @@
         "WAF_PLANE_STATE_NOT_APPLIED"
       ],
       "default": "WAF_PLANE_STATE_UNSPECIFIED",
-      "description": "WafPlaneState is the state of one data plane for one tenant.\n\n - WAF_PLANE_STATE_OFF: OFF: the policy does not ask for this plane.\n - WAF_PLANE_STATE_APPLIED: APPLIED: traffic on this plane is inspected as the policy says.\n - WAF_PLANE_STATE_DEGRADED: DEGRADED: asked for, and only partly in effect.\n - WAF_PLANE_STATE_UNAVAILABLE: UNAVAILABLE: asked for, and this host cannot provide it.\n - WAF_PLANE_STATE_NOT_APPLIED: NOT_APPLIED: asked for and stored, but not applied to any traffic."
+      "description": "WafPlaneState is the state of one data plane for one tenant.\n\n - WAF_PLANE_STATE_OFF: OFF: the policy does not ask for this plane: the plane is not selected,\nor the mode is OFF (or there is no policy), which overrides the selection.\n - WAF_PLANE_STATE_APPLIED: APPLIED: traffic on this plane is inspected as the policy says.\n - WAF_PLANE_STATE_DEGRADED: DEGRADED: asked for, and only partly in effect.\n - WAF_PLANE_STATE_UNAVAILABLE: UNAVAILABLE: asked for, and this host cannot provide it.\n - WAF_PLANE_STATE_NOT_APPLIED: NOT_APPLIED: asked for and stored, but not applied to any traffic."
     },
     "WafUncoveredPath": {
       "type": "string",

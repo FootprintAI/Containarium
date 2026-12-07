@@ -39,6 +39,8 @@ func TestNormalize_Rejects(t *testing.T) {
 	cases := map[string]func(*pb.TenantWafPolicy){
 		"no tenant":            func(p *pb.TenantWafPolicy) { p.Tenant = " " },
 		"slash in tenant":      func(p *pb.TenantWafPolicy) { p.Tenant = "a/b" },
+		"dot tenant":           func(p *pb.TenantWafPolicy) { p.Tenant = "." },
+		"dot-dot tenant":       func(p *pb.TenantWafPolicy) { p.Tenant = ".." },
 		"no mode":              func(p *pb.TenantWafPolicy) { p.Mode = pb.WafMode_WAF_MODE_UNSPECIFIED },
 		"unknown mode":         func(p *pb.TenantWafPolicy) { p.Mode = 99 },
 		"unknown failure mode": func(p *pb.TenantWafPolicy) { p.FailureMode = 99 },

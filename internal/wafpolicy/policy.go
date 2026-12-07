@@ -80,6 +80,10 @@ func Tenant(s string) (string, error) {
 	if strings.Contains(s, "/") {
 		return "", fmt.Errorf("tenant %q must not contain %q", s, "/")
 	}
+	// HTTP path cleaning would route these somewhere else.
+	if s == "." || s == ".." {
+		return "", fmt.Errorf("tenant %q is not a name", s)
+	}
 	return s, nil
 }
 

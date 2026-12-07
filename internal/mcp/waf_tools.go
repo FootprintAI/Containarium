@@ -121,7 +121,16 @@ func wafPolicyFromArgs(args map[string]interface{}) (*pb.TenantWafPolicy, error)
 	if err != nil {
 		return nil, err
 	}
-	failure, err := wafpolicy.ParseFailureMode(getStringArg(args, "failure_mode", ""))
+	// A non-string here must not read as "omitted", which stores OPEN.
+	failureArg := ""
+	if v, ok := args["failure_mode"]; ok && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("failure_mode must be open or closed")
+		}
+		failureArg = s
+	}
+	failure, err := wafpolicy.ParseFailureMode(failureArg)
 	if err != nil {
 		return nil, err
 	}

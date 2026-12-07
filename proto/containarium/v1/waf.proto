@@ -117,7 +117,8 @@ message TenantWafPolicy {
 // WafPlaneState is the state of one data plane for one tenant.
 enum WafPlaneState {
   WAF_PLANE_STATE_UNSPECIFIED = 0;
-  // OFF: the policy does not ask for this plane.
+  // OFF: the policy does not ask for this plane: the plane is not selected,
+  // or the mode is OFF (or there is no policy), which overrides the selection.
   WAF_PLANE_STATE_OFF = 1;
   // APPLIED: traffic on this plane is inspected as the policy says.
   WAF_PLANE_STATE_APPLIED = 2;
