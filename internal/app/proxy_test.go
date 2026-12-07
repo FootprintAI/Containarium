@@ -504,17 +504,17 @@ func TestProxyManager_AddRoute_NoBaseDomain(t *testing.T) {
 }
 
 func TestProxyManager_UpdateRoute(t *testing.T) {
-	// Test UpdateRoute (removes then adds)
+	// UpdateRoute replaces the route in place (#4052), never removes it first.
 	deleteCalled := false
-	addCalled := false
+	patchCalled := false
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case "DELETE":
 			deleteCalled = true
 			w.WriteHeader(http.StatusOK)
-		case "POST":
-			addCalled = true
+		case "PATCH":
+			patchCalled = true
 			w.WriteHeader(http.StatusOK)
 		}
 	}))
@@ -527,12 +527,12 @@ func TestProxyManager_UpdateRoute(t *testing.T) {
 		t.Fatalf("UpdateRoute() error = %v", err)
 	}
 
-	if !deleteCalled {
-		t.Error("expected delete to be called")
+	if deleteCalled {
+		t.Error("update must not delete the route")
 	}
 
-	if !addCalled {
-		t.Error("expected add to be called")
+	if !patchCalled {
+		t.Error("expected the route to be patched")
 	}
 }
 

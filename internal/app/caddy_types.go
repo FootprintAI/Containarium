@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"regexp"
@@ -127,6 +129,20 @@ func (h CaddyWAFHandler) HandlerName() string {
 	return "waf"
 }
 
+// newCaddyWAFHandler is the WAF handler loading directives.
+func newCaddyWAFHandler(directives string) CaddyWAFHandler {
+	return CaddyWAFHandler{Handler: "waf", Directives: directives}
+}
+
+// fingerprint identifies this handler's config, so the route sync can tell a
+// live route carrying a different (or no) WAF config from an up-to-date one.
+func (h CaddyWAFHandler) fingerprint() string {
+	// A struct of strings and bools cannot fail to marshal.
+	b, _ := json.Marshal(h)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
 // DefaultWAFDirectives returns the SecLang the WAF handler loads: the
 // recommended Coraza baseline, the CRS setup, and the full OWASP CRS, all from
 // the rule files coraza-caddy embeds (the @-prefixed paths). enforce selects
@@ -153,7 +169,7 @@ func PrependWAF(handlers []CaddyHandler, enabled bool, directives string) []Cadd
 		return handlers
 	}
 	out := make([]CaddyHandler, 0, len(handlers)+1)
-	out = append(out, CaddyWAFHandler{Handler: "waf", Directives: directives})
+	out = append(out, newCaddyWAFHandler(directives))
 	return append(out, handlers...)
 }
 
