@@ -5,6 +5,7 @@
 package netbpf
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,8 @@ func admitting(t *testing.T, mode uint32, bins ...string) FilePolicyState {
 		libs, _ := libsOf(t, bin)
 		for _, p := range append(libs, bin) {
 			dev, ino := fpFileKey(t, p)
+			mnt, _ := runIn(nil, "findmnt", "-n", "-o", "TARGET,FSTYPE,MAJ:MIN", "-T", p)
+			t.Logf("admit %s dev=%d:%d ino=%d mount=%s", p, dev>>20, dev&0xfffff, ino, strings.TrimSpace(mnt))
 			st.Admit = append(st.Admit, FileAdmitEntry{Dev: dev, Ino: ino})
 		}
 	}
@@ -113,7 +116,18 @@ func TestFilePolicy_AllowListRefusesWritingAnAdmittedFile(t *testing.T) {
 		return []string{"/usr/bin/dd", "if=/dev/zero", "of=" + p, "bs=1", "count=1", "conv=notrunc"}
 	}
 	wantAllowed(t, cg, overwrite(other)...) // positive control: dd can write
-	wantRefused(t, cg, overwrite(listed)...)
+	// Judged by the file, not only the message: newer coreutils report EPERM as
+	// "Permission denied". Root has no other reason to be refused here.
+	before, err := os.ReadFile(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runIn(cg, overwrite(listed)...); err == nil {
+		t.Fatalf("an admitted file was opened for writing: %q", out)
+	}
+	if after, err := os.ReadFile(listed); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the admitted file changed: %v", err)
+	}
 	wantAllowed(t, cg, "/usr/bin/cat", listed) // reading it is fine
 }
 
