@@ -154,7 +154,35 @@ Soak with `--mode detect` first.
   daemon has an audit store, recorded as `network_policy.waf_degraded` with the
   tenant, hostname, state and reason. No request data is recorded.
 
-Individual rule matches are in Caddy's log, not in the daemon's audit log.
+### Rule matches in the audit log
+
+A request the rules rejected is recorded as `network_policy.waf_block`, and one
+they would have rejected as `network_policy.waf_detect`:
+
+```sh
+containarium audit query --action network_policy.waf_block
+```
+
+The entry's resource is the tenant. Its detail is the hostname, the rule ids and
+`requests`, how many requests with that hostname and those rules were read in one
+pass. No URI, header, body or client address is stored.
+
+The daemon reads these from the ingress Caddy's systemd journal every 15
+seconds. What that means:
+
+- It needs the daemon's audit store, and the ingress Caddy to be the container
+  the daemon manages. With a Caddy elsewhere nothing is recorded, and the daemon
+  logs a warning saying so.
+- One pass writes at most 100 entries, plus one per action with `overflow` set
+  that only counts the rest.
+- The journal is the only buffer. Matches it has rotated away, or dropped under
+  its own rate limit during a flood, are not recorded.
+- The read position survives a daemon restart where the daemon has its config
+  store. A restart can record one batch twice.
+- Caddy's own log in the ingress container does carry request data (the URI,
+  the client address and the matched fragment). Treat that journal accordingly.
+
+The in-host path does not write these entries yet.
 
 ## Not covered
 

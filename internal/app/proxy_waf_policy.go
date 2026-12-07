@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/waf/crs"
+	"github.com/footprintai/containarium/internal/waflog"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -107,6 +108,11 @@ func IngressWAFDirectives(p IngressWAFPolicy) string {
 			fmt.Fprintf(&b, " %d", id)
 		}
 	}
+	// So that a detection can be attributed in the audit log. Last, after every
+	// rule that can reject.
+	if !p.Block {
+		b.WriteString("\n" + waflog.MarkerDirective)
+	}
 	return b.String()
 }
 
@@ -129,6 +135,9 @@ func (p *ProxyManager) OfferWAF() *ProxyManager {
 	p.wafOffered = true
 	return p
 }
+
+// AdminURL is the admin API of the Caddy this manager programs.
+func (p *ProxyManager) AdminURL() string { return p.caddyAdminURL }
 
 // WAFOffered reports whether this host runs the ingress WAF.
 func (p *ProxyManager) WAFOffered() bool { return p.wafOffered }

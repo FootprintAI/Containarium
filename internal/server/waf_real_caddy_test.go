@@ -8,13 +8,23 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/internal/app"
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/caddytest"
+	"github.com/footprintai/containarium/internal/waflog"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -98,4 +108,147 @@ func TestWAFRealCaddy_TenantPolicy(t *testing.T) {
 	if got := status().GetIngressState(); got != pb.WafPlaneState_WAF_PLANE_STATE_OFF {
 		t.Errorf("after delete: ingress = %s", got)
 	}
+}
+
+// The release asset's own log lines become audit entries (#662 S5): a block and
+// a detection, with the tenant, host and rule ids and nothing of the request.
+// With WAF_JOURNAL_TEST set the same lines also go through a real systemd
+// journal, which is where the daemon reads them from.
+func TestWAFRealCaddy_Audit(t *testing.T) {
+	const aliceHost, bobHost = "alice.waf.test", "bob.waf.test"
+	c := caddytest.Start(t, "WAF_CADDY_BIN", aliceHost, bobHost)
+	ip, port, hits := caddytest.Backend(t)
+	ctx := wafAdminCtx()
+
+	records := &fakeRouteRecords{records: []*app.RouteRecord{
+		{FullDomain: aliceHost, ContainerName: "alice-container", TargetIP: ip, TargetPort: port, Protocol: "http", Active: true},
+		{FullDomain: bobHost, ContainerName: "bob-container", TargetIP: ip, TargetPort: port, Protocol: "http", Active: true},
+	}}
+	boxes := func() ([]incus.ContainerInfo, error) {
+		return []incus.ContainerInfo{{Name: "alice-container"}, {Name: "bob-container"}}, nil
+	}
+	waf := NewWafServer(NewMemWafPolicyStore())
+	waf.SetHostArmed(true)
+	proxy := app.NewProxyManager(c.AdminURL, "waf.test").OfferWAF()
+	proxy.SetIngressWAFSource(newWafIngressSource(waf.store.Load, records, boxes, true))
+	job := app.NewRouteSyncJob(nil, proxy, 0)
+	job.SetRouteLister(records)
+	for tenant, mode := range map[string]pb.WafMode{"alice": pb.WafMode_WAF_MODE_BLOCK, "bob": pb.WafMode_WAF_MODE_DETECT} {
+		if _, err := waf.SetTenantWafPolicy(ctx, &pb.SetTenantWafPolicyRequest{Policy: &pb.TenantWafPolicy{
+			Tenant: tenant, Mode: mode, Ingress: true,
+		}}); err != nil {
+			t.Fatalf("set %s: %v", tenant, err)
+		}
+	}
+	if err := job.SyncNow(context.Background()); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+
+	c.Expect(t, hits, "alice, BLOCK", aliceHost, caddytest.Log4Shell(t, aliceHost), http.StatusForbidden, false)
+	c.Expect(t, hits, "bob, DETECT", bobHost, caddytest.Log4Shell(t, bobHost), http.StatusOK, true)
+	c.Expect(t, hits, "bob, harmless", bobHost, caddytest.Request(bobHost, "GET", "", ""), http.StatusOK, true)
+
+	// check collects through read and expects exactly the block and the
+	// detection.
+	check := func(t *testing.T, read func(string, time.Time) (waflog.Batch, error)) {
+		t.Helper()
+		var audited []*audit.AuditEntry
+		collector := newWafMatchCollector(read, wafRouteTenants(proxy), func(_ context.Context, e *audit.AuditEntry) error {
+			audited = append(audited, e)
+			return nil
+		}, nil)
+		collector.since = time.Now().Add(-time.Minute)
+		for deadline := time.Now().Add(20 * time.Second); len(audited) < 2 && time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+			collector.poll(context.Background())
+		}
+		// Another poll finds nothing new.
+		collector.poll(context.Background())
+		got := map[string]wafMatchDetail{}
+		for _, e := range audited {
+			t.Logf("audit: %s tenant %q %s", e.Action, e.ResourceID, e.Detail)
+			if strings.Contains(e.Detail, "jndi") || strings.Contains(e.Detail, "attacker") {
+				t.Errorf("the entry carries request data: %s", e.Detail)
+			}
+			got[e.Action+" "+e.ResourceID] = wafDetail(t, e)
+		}
+		if len(audited) != 2 {
+			t.Fatalf("entries = %d, want one block and one detection", len(audited))
+		}
+		for key, host := range map[string]string{
+			"network_policy.waf_block alice": aliceHost,
+			"network_policy.waf_detect bob":  bobHost,
+		} {
+			d, ok := got[key]
+			if !ok || d.Host != host || d.Requests != 1 || !slices.Contains(d.RuleIDs, 944150) {
+				t.Errorf("%s = %+v (present %v), want host %s, 1 request, rule 944150", key, d, ok, host)
+			}
+		}
+	}
+
+	t.Run("caddy output", func(t *testing.T) {
+		read := 0
+		check(t, func(string, time.Time) (waflog.Batch, error) {
+			lines := strings.SplitAfter(c.Logs(), "\n")
+			// The last element is a line still being written, or empty.
+			complete := lines[:len(lines)-1]
+			batch := waflog.Batch{Messages: complete[read:]}
+			read = len(complete)
+			return batch, nil
+		})
+	})
+
+	t.Run("systemd journal", func(t *testing.T) {
+		if os.Getenv("WAF_JOURNAL_TEST") == "" {
+			t.Skip("WAF_JOURNAL_TEST is not set (needs systemd and passwordless sudo)")
+		}
+		unit := fmt.Sprintf("waf-journal-%d", os.Getpid())
+		logFile := filepath.Join(t.TempDir(), "caddy.log")
+		if err := os.WriteFile(logFile, []byte(c.Logs()), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		// #nosec G204 -- test-chosen unit name and temp file
+		if out, err := exec.Command("sudo", "-n", "systemd-run", "--quiet", "--wait", "--unit="+unit,
+			"/bin/sh", "-c", `cat "$1"; sleep 1`, "sh", logFile).CombinedOutput(); err != nil {
+			t.Fatalf("systemd-run: %v: %s", err, out)
+		}
+		run := func(cmd []string) (string, int, error) {
+			var stdout bytes.Buffer
+			command := exec.Command("sudo", append([]string{"-n"}, cmd...)...) // #nosec G204 -- the journal reader's own command
+			command.Stdout, command.Stderr = &stdout, os.Stderr
+			err := command.Run()
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				return stdout.String(), exit.ExitCode(), nil
+			}
+			return stdout.String(), 0, err
+		}
+		journal := waflog.Journal{Exec: run, Unit: unit, Limit: wafLogReadLimit}
+		check(t, journal.Read)
+
+		// Cut off at the limit, then resumed: nothing is lost or repeated.
+		since := time.Now().Add(-5 * time.Minute)
+		all, err := journal.Read("", since)
+		if err != nil || len(all.Messages) < 4 || all.More {
+			t.Fatalf("whole read = %d messages, more %v, %v", len(all.Messages), all.More, err)
+		}
+		small := waflog.Journal{Exec: run, Unit: unit, Limit: 2}
+		var paged []string
+		cursor := ""
+		for range 100 {
+			b, err := small.Read(cursor, since)
+			if err != nil {
+				t.Fatalf("paged read: %v", err)
+			}
+			paged, cursor = append(paged, b.Messages...), b.Cursor
+			if !b.More {
+				break
+			}
+		}
+		if !slices.Equal(paged, all.Messages) {
+			t.Errorf("paged read gave %d messages, whole read %d", len(paged), len(all.Messages))
+		}
+		if again, err := journal.Read(cursor, since); err != nil || len(again.Messages) != 0 {
+			t.Errorf("after the end: %d messages, %v", len(again.Messages), err)
+		}
+	})
 }

@@ -1,0 +1,288 @@
+//go:build !containarium_client
+
+package server
+
+// The ingress WAF's matches in the audit log (#662 S5). coraza-caddy only
+// writes to Caddy's log, so the daemon reads the ingress Caddy's journal.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/footprintai/containarium/internal/app"
+	"github.com/footprintai/containarium/internal/audit"
+	"github.com/footprintai/containarium/internal/waf"
+	"github.com/footprintai/containarium/internal/waflog"
+	"github.com/footprintai/containarium/pkg/core/incus"
+)
+
+const (
+	wafLogPollInterval = 15 * time.Second
+	// wafLogReadLimit is lines per read; a line is a few KiB at most, which
+	// keeps a read under the exec output cap.
+	wafLogReadLimit     = 3000
+	wafLogReadsPerPoll  = 10
+	wafLogCursorKey     = "waf_ingress_log_cursor"
+	wafCaddyJournalUnit = "caddy"
+	// wafMaxEntriesPerPoll bounds the audit rows one poll writes. Matches are
+	// grouped, and what does not fit is only counted.
+	wafMaxEntriesPerPoll       = 100
+	wafReadFailuresBeforeReset = 3
+)
+
+// wafCursorStore keeps the read position across restarts.
+type wafCursorStore interface {
+	Get(ctx context.Context, key string) (string, error)
+	Set(ctx context.Context, key, value string) error
+}
+
+// wafMatchDetail is the audit detail of ingress WAF matches. It never carries
+// anything taken from a request but the host it was sent to.
+type wafMatchDetail struct {
+	Host     string `json:"host,omitempty"`
+	RuleIDs  []int  `json:"rule_ids,omitempty"`
+	Requests int    `json:"requests"`
+	// Overflow marks the entry counting the requests that were not itemized.
+	Overflow bool `json:"overflow,omitempty"`
+}
+
+type wafMatchCollector struct {
+	read func(cursor string, since time.Time) (waflog.Batch, error)
+	// tenants maps route hosts to tenants; false before the first route sync.
+	tenants func() (map[string]string, bool)
+	record  func(context.Context, *audit.AuditEntry) error
+	cursors wafCursorStore // nil: the position is kept in memory only
+
+	assembler *waflog.Assembler
+	since     time.Time
+	cursor    string
+	loaded    bool
+	unsent    []*audit.AuditEntry
+	failures  int
+}
+
+func newWafMatchCollector(
+	read func(string, time.Time) (waflog.Batch, error),
+	tenants func() (map[string]string, bool),
+	record func(context.Context, *audit.AuditEntry) error,
+	cursors wafCursorStore,
+) *wafMatchCollector {
+	return &wafMatchCollector{read: read, tenants: tenants, record: record, cursors: cursors,
+		assembler: waflog.NewAssembler(), since: time.Now()}
+}
+
+// run polls until ctx is done.
+func (c *wafMatchCollector) run(ctx context.Context) {
+	ticker := time.NewTicker(wafLogPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			c.poll(ctx)
+		}
+	}
+}
+
+func (c *wafMatchCollector) poll(ctx context.Context) {
+	// What could not be recorded goes first; until it does, the journal holds
+	// the rest.
+	if len(c.unsent) > 0 && !c.flush(ctx) {
+		return
+	}
+	hosts, ok := c.tenants()
+	if !ok || !c.loadCursor(ctx) {
+		return
+	}
+	groups := newWafMatchGroups(hosts)
+	for range wafLogReadsPerPoll {
+		batch, err := c.read(c.cursor, c.since)
+		if err != nil {
+			c.readFailed(err)
+			break
+		}
+		c.failures = 0
+		c.cursor = batch.Cursor
+		for _, line := range batch.Messages {
+			if m, ok := c.assembler.Add(line); ok {
+				groups.add(m)
+			}
+		}
+		if !batch.More {
+			break
+		}
+	}
+	c.assembler.Expire()
+	c.unsent = groups.entries()
+	c.flush(ctx)
+}
+
+// loadCursor reads the stored position once; false to try again later.
+func (c *wafMatchCollector) loadCursor(ctx context.Context) bool {
+	if c.loaded || c.cursors == nil {
+		return true
+	}
+	cursor, err := c.cursors.Get(ctx, wafLogCursorKey)
+	if err != nil && !errors.Is(err, app.ErrDaemonConfigNotFound) {
+		log.Printf("[waf] reading the ingress log position: %v", err)
+		return false
+	}
+	c.cursor, c.loaded = cursor, true
+	return true
+}
+
+func (c *wafMatchCollector) readFailed(err error) {
+	c.failures++
+	// Once, not every few seconds.
+	if c.failures == 1 {
+		log.Printf("[waf] WARNING: ingress WAF matches are not being recorded in the audit log: %v", err)
+	}
+	if c.failures >= wafReadFailuresBeforeReset && c.cursor != "" {
+		log.Printf("[waf] dropping the ingress log position; matches before now are not recorded")
+		c.cursor, c.since = "", time.Now()
+	}
+}
+
+// flush records the unsent entries, then stores the position they were read up
+// to. It reports whether everything was recorded.
+func (c *wafMatchCollector) flush(ctx context.Context) bool {
+	for len(c.unsent) > 0 {
+		if err := c.record(ctx, c.unsent[0]); err != nil {
+			log.Printf("[waf] recording ingress matches: %v", err)
+			return false
+		}
+		c.unsent = c.unsent[1:]
+	}
+	if c.cursors != nil && c.cursor != "" {
+		if err := c.cursors.Set(ctx, wafLogCursorKey, c.cursor); err != nil {
+			log.Printf("[waf] storing the ingress log position: %v", err)
+		}
+	}
+	return true
+}
+
+// wafMatchGroups counts matches by action, tenant, host and rules.
+type wafMatchGroups struct {
+	hosts map[string]string
+	byKey map[string]*wafMatchGroup
+	order []*wafMatchGroup
+	// rest counts what did not fit, by action.
+	rest map[string]int
+}
+
+type wafMatchGroup struct {
+	action, tenant string
+	detail         wafMatchDetail
+}
+
+func newWafMatchGroups(hosts map[string]string) *wafMatchGroups {
+	return &wafMatchGroups{hosts: hosts, byKey: map[string]*wafMatchGroup{}, rest: map[string]int{}}
+}
+
+func (g *wafMatchGroups) add(m waflog.Match) {
+	action := waf.ActionDetect
+	if m.Blocked {
+		action = waf.ActionBlock
+	}
+	key := fmt.Sprintf("%s %q %v", action, m.Host, m.RuleIDs)
+	group := g.byKey[key]
+	if group == nil {
+		if len(g.order) >= wafMaxEntriesPerPoll {
+			g.rest[action]++
+			return
+		}
+		group = &wafMatchGroup{action: action, tenant: g.hosts[m.Host], detail: wafMatchDetail{Host: m.Host, RuleIDs: m.RuleIDs}}
+		g.byKey[key] = group
+		g.order = append(g.order, group)
+	}
+	group.detail.Requests++
+}
+
+func (g *wafMatchGroups) entries() []*audit.AuditEntry {
+	all := g.order
+	for _, action := range []string{waf.ActionBlock, waf.ActionDetect} {
+		if n := g.rest[action]; n > 0 {
+			all = append(slices.Clip(all), &wafMatchGroup{action: action, detail: wafMatchDetail{Requests: n, Overflow: true}})
+		}
+	}
+	var out []*audit.AuditEntry
+	for _, group := range all {
+		detail, err := json.Marshal(group.detail)
+		if err != nil {
+			log.Printf("[waf] audit match: %v", err)
+			continue
+		}
+		out = append(out, &audit.AuditEntry{
+			Username: "_system", Action: group.action, ResourceType: "waf_policy",
+			ResourceID: group.tenant, Detail: string(detail),
+		})
+	}
+	return out
+}
+
+// ingressCaddyExec runs a command in the managed ingress container, only while
+// it is the Caddy the daemon programs.
+func ingressCaddyExec(
+	adminURL string,
+	get func(name string) (*incus.ContainerInfo, error),
+	run func(cmd []string) (stdout, stderr string, exitCode int, err error),
+) func([]string) (string, int, error) {
+	return func(cmd []string) (string, int, error) {
+		u, err := url.Parse(adminURL)
+		if err != nil {
+			return "", 0, fmt.Errorf("parse the Caddy admin URL: %w", err)
+		}
+		info, err := get(CoreCaddyContainer)
+		if err != nil {
+			return "", 0, fmt.Errorf("find the ingress container: %w", err)
+		}
+		if info.IPAddress == "" || info.IPAddress != u.Hostname() {
+			return "", 0, errors.New("the ingress Caddy is not the container this daemon manages, so its log cannot be read")
+		}
+		stdout, _, code, err := run(cmd)
+		return stdout, code, err
+	}
+}
+
+// startWafMatchCollector records the ingress WAF's matches while ctx lasts. It
+// does nothing on a host that does not offer the ingress WAF.
+func startWafMatchCollector(ctx context.Context, proxy *app.ProxyManager, backend incus.Backend, auditStore *audit.Store, config *app.DaemonConfigStore) {
+	if proxy == nil || !proxy.WAFOffered() || auditStore == nil {
+		return
+	}
+	journal := waflog.Journal{
+		Exec: ingressCaddyExec(proxy.AdminURL(), backend.GetContainer, func(cmd []string) (string, string, int, error) {
+			return backend.ExecWithExitCode(CoreCaddyContainer, cmd)
+		}),
+		Unit:  wafCaddyJournalUnit,
+		Limit: wafLogReadLimit,
+	}
+	var cursors wafCursorStore
+	if config != nil {
+		cursors = config
+	}
+	c := newWafMatchCollector(journal.Read, wafRouteTenants(proxy), auditStore.Log, cursors)
+	go c.run(ctx)
+}
+
+// wafRouteTenants is the hosts the last route sync reported, with their tenants.
+func wafRouteTenants(proxy *app.ProxyManager) func() (map[string]string, bool) {
+	return func() (map[string]string, bool) {
+		report, ok := proxy.IngressWAFReport()
+		if !ok {
+			return nil, false
+		}
+		hosts := make(map[string]string, len(report.Routes))
+		for _, r := range report.Routes {
+			hosts[r.Host] = r.Tenant
+		}
+		return hosts, true
+	}
+}
