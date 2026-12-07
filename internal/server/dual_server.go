@@ -2471,21 +2471,17 @@ skipAppHosting:
 		// Like the exec object: attested while loaded, read live (#3923).
 		wireFileOpenWatcherIntegrity(containerServer, fileOpenWatcher)
 	}
-	// Virtual patch lifecycle (#4113): ends expired patches and those whose
-	// route was deleted, writes their audit entries, feeds the expiry gauge.
-	// Without an audit store the entries stay owed; without route persistence
-	// no patch is ended for a missing route.
-	var patchRoutes app.RouteLister
-	if routeHostingFamily != nil {
-		patchRoutes = routeHostingFamily.store()
-	}
-	var patchAudit func(context.Context, *audit.AuditEntry) error
+	// Virtual patch lifecycle (#4113): ends expired patches, writes their
+	// audit entries (deduplicated in the audit store, so daemons sharing the
+	// database write each once), feeds the expiry gauge. Without an audit
+	// store the entries stay owed.
+	var patchAudit patchAuditWriter
 	if auditStore != nil {
-		patchAudit = auditStore.Log
+		patchAudit = auditStoreWriter(auditStore)
 	}
-	virtualPatchSweeper := virtualPatchServer.newSweeper(patchRoutes, patchAudit)
+	virtualPatchSweeper := virtualPatchServer.newSweeper(patchAudit)
 	if metricsCollector != nil {
-		if err := registerVirtualPatchMetrics(metricsCollector.MeterProvider(), config.LocalBackendID, virtualPatchSweeper); err != nil {
+		if err := registerVirtualPatchMetrics(metricsCollector.MeterProvider(), virtualPatchSweeper); err != nil {
 			log.Printf("Warning: virtual patch expiry metric disabled: %v", err)
 		}
 	}

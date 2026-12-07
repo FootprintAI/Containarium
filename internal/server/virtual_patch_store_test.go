@@ -183,6 +183,16 @@ func testVirtualPatchStoreAudit(t *testing.T, st VirtualPatchStore) {
 	if _, ok := got["a1"]; !ok {
 		t.Fatalf("an ended patch with its final entry unwritten left the sweep: %v", got)
 	}
+	// The store keeps when it ended the patch, and nothing for an active one.
+	rows, err := st.Unsettled(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if ended := !patchActive(r.Patch); ended == r.EndedAt.IsZero() {
+			t.Errorf("%s: ended=%v but ended_at=%v", r.Patch.GetId(), ended, r.EndedAt)
+		}
+	}
 	if err := st.MarkAudited(ctx, "a1", PatchAuditExpired, true); err != nil {
 		t.Fatal(err)
 	}

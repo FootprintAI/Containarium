@@ -26820,7 +26820,7 @@
         "VIRTUAL_PATCH_STATE_ROUTE_REMOVED"
       ],
       "default": "VIRTUAL_PATCH_STATE_UNSPECIFIED",
-      "description": "VirtualPatchState is where a patch is in its life, and whether it blocks.\n\n - VIRTUAL_PATCH_STATE_BLOCKING: Enforced: matching requests are refused.\n - VIRTUAL_PATCH_STATE_DETECTING: Applied, but the host's enforce switch is off: matches are only recorded.\n - VIRTUAL_PATCH_STATE_NOT_APPLIED: Not in effect; state_reason says why.\n - VIRTUAL_PATCH_STATE_RELEASED: Removed early because package scans confirmed the fix.\n - VIRTUAL_PATCH_STATE_REMOVED: Removed by an admin, or replaced by a newer patch."
+      "description": "VirtualPatchState is where a patch is in its life, and whether it blocks.\n\n - VIRTUAL_PATCH_STATE_BLOCKING: Enforced: matching requests are refused.\n - VIRTUAL_PATCH_STATE_DETECTING: Applied, but the host's enforce switch is off: matches are only recorded.\n - VIRTUAL_PATCH_STATE_NOT_APPLIED: Not in effect; state_reason says why.\n - VIRTUAL_PATCH_STATE_RELEASED: Removed early because package scans confirmed the fix.\n - VIRTUAL_PATCH_STATE_REMOVED: Removed by an admin, or replaced by a newer patch.\n - VIRTUAL_PATCH_STATE_ROUTE_REMOVED: Unused, kept so the number is not reused. A patch is not ended when its\nroute is deleted: it stays until it expires and is applied again when the\nhostname is routed again (decision of 2026-12-08, #4113). While the host\nhas no route a read reports NOT_APPLIED."
     },
     "Volume": {
       "type": "object",

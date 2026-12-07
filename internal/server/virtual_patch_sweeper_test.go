@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,23 +21,43 @@ import (
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// fakeAuditLog is the audit store: it fails the next fail writes.
+// fakeAuditLog is the audit store as the sweeper writes it: a write whose
+// dedupe key is already there is a no-op, as LogBatch makes it. It fails the
+// next fail writes.
 type fakeAuditLog struct {
-	entries []*audit.AuditEntry
-	fail    int
+	mu       sync.Mutex
+	entries  []*audit.AuditEntry
+	keys     map[string]bool
+	attempts int
+	fail     int
 }
 
-func (a *fakeAuditLog) record(_ context.Context, e *audit.AuditEntry) error {
+func (a *fakeAuditLog) record(_ context.Context, e *audit.AuditEntry, key string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.attempts++
 	if a.fail > 0 {
 		a.fail--
 		return errors.New("audit store unavailable")
 	}
+	if key == "" {
+		return errors.New("no dedupe key")
+	}
+	if a.keys == nil {
+		a.keys = map[string]bool{}
+	}
+	if a.keys[key] {
+		return nil
+	}
+	a.keys[key] = true
 	a.entries = append(a.entries, e)
 	return nil
 }
 
 // actions lists the actions written for patch id, in order.
 func (a *fakeAuditLog) actions(id string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	var out []string
 	for _, e := range a.entries {
 		if e.ResourceID == id {
@@ -46,7 +67,7 @@ func (a *fakeAuditLog) actions(id string) []string {
 	return out
 }
 
-func (a *fakeAuditLog) detail(t *testing.T, id, action string) virtualPatchAuditDetail {
+func (a *fakeAuditLog) find(t *testing.T, id, action string) (*audit.AuditEntry, virtualPatchAuditDetail) {
 	t.Helper()
 	for _, e := range a.entries {
 		if e.ResourceID == id && e.Action == action {
@@ -57,34 +78,21 @@ func (a *fakeAuditLog) detail(t *testing.T, id, action string) virtualPatchAudit
 			if err := json.Unmarshal([]byte(e.Detail), &d); err != nil {
 				t.Fatalf("%s detail %q: %v", action, e.Detail, err)
 			}
-			return d
+			return e, d
 		}
 	}
 	t.Fatalf("no %s entry for %s in %v", action, id, a.actions(id))
-	return virtualPatchAuditDetail{}
+	return nil, virtualPatchAuditDetail{}
 }
 
-// fakeRouteList is the route store as the sweeper reads it.
-type fakeRouteList struct {
-	records []*app.RouteRecord
-	err     error
+func (a *fakeAuditLog) detail(t *testing.T, id, action string) virtualPatchAuditDetail {
+	t.Helper()
+	_, d := a.find(t, id, action)
+	return d
 }
 
-func (r *fakeRouteList) List(_ context.Context, activeOnly bool) ([]*app.RouteRecord, error) {
-	if r.err != nil {
-		return nil, r.err
-	}
-	var out []*app.RouteRecord
-	for _, rec := range r.records {
-		if rec.Active || !activeOnly {
-			out = append(out, rec)
-		}
-	}
-	return out, nil
-}
-
-func (f *vpFixture) sweeper(routes app.RouteLister, log *fakeAuditLog) *virtualPatchSweeper {
-	return f.srv.newSweeper(routes, log.record)
+func (f *vpFixture) sweeper(log *fakeAuditLog) *virtualPatchSweeper {
+	return f.srv.newSweeper(log.record)
 }
 
 func sweepPatches(t *testing.T, w *virtualPatchSweeper) {
@@ -101,15 +109,6 @@ func (f *vpFixture) stored(t *testing.T, id string) *pb.VirtualPatch {
 	return p
 }
 
-// routesWith is a route list holding the fixture's route and another.
-func routesWith(hosts ...string) *fakeRouteList {
-	l := &fakeRouteList{}
-	for _, h := range hosts {
-		l.records = append(l.records, &app.RouteRecord{FullDomain: h, Active: true})
-	}
-	return l
-}
-
 const (
 	actCreated    = "virtual_patch.created"
 	actExpiring   = "virtual_patch.expiring"
@@ -123,17 +122,17 @@ const (
 func TestVirtualPatchSweeper_ExpiryLifecycle(t *testing.T) {
 	f := newVPFixture(t)
 	log := &fakeAuditLog{}
-	routes := routesWith(vpHost)
 	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
 	expires := p.GetExpiresAt().AsTime()
 
-	w := f.sweeper(routes, log)
+	w := f.sweeper(log)
 	sweepPatches(t, w)
 	sweepPatches(t, w)
 	if got := log.actions(p.GetId()); !slices.Equal(got, []string{actCreated}) {
 		t.Fatalf("after create = %v, want [created]", got)
 	}
-	if d := log.detail(t, p.GetId(), actCreated); d.Host != vpHost || d.CVE != "CVE-2021-44228" || d.FindingID != 7 || d.CreatedBy != "root-admin" {
+	if d := log.detail(t, p.GetId(), actCreated); d.Host != vpHost || d.CVE != "CVE-2021-44228" || d.FindingID != 7 ||
+		d.CreatedBy != "root-admin" || d.CreatedAt != p.GetCreatedAt().AsTime().Format(time.RFC3339) {
 		t.Errorf("created detail = %+v", d)
 	}
 	if log.entries[0].Username != "root-admin" {
@@ -165,7 +164,7 @@ func TestVirtualPatchSweeper_ExpiryLifecycle(t *testing.T) {
 		t.Fatal("ended before its expiry")
 	}
 
-	// At expiry: EXPIRED, audited once.
+	// At expiry: EXPIRED, audited once, with the time it was ended.
 	f.now = expires
 	sweepPatches(t, w)
 	sweepPatches(t, w)
@@ -175,9 +174,12 @@ func TestVirtualPatchSweeper_ExpiryLifecycle(t *testing.T) {
 	if got := log.actions(p.GetId()); !slices.Equal(got, []string{actCreated, actExpiring, actExpired}) {
 		t.Fatalf("after expiry = %v", got)
 	}
+	if d := log.detail(t, p.GetId(), actExpired); d.EndedAt == "" || d.State != "EXPIRED" {
+		t.Errorf("expired detail = %+v", d)
+	}
 
 	// A restart: a new sweeper over the same store writes nothing again.
-	restarted := f.sweeper(routes, log)
+	restarted := f.sweeper(log)
 	sweepPatches(t, restarted)
 	if got := log.actions(p.GetId()); len(got) != 3 {
 		t.Errorf("after a restart = %v, want nothing new", got)
@@ -189,15 +191,17 @@ func TestVirtualPatchSweeper_ExpiryLifecycle(t *testing.T) {
 func TestVirtualPatchSweeper_RestartMidLife(t *testing.T) {
 	f := newVPFixture(t)
 	log := &fakeAuditLog{}
-	routes := routesWith(vpHost)
 	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
-	sweepPatches(t, f.sweeper(routes, log))
+	sweepPatches(t, f.sweeper(log))
 
 	f.now = p.GetExpiresAt().AsTime().Add(-time.Hour)
-	sweepPatches(t, f.sweeper(routes, log))
-	sweepPatches(t, f.sweeper(routes, log))
+	sweepPatches(t, f.sweeper(log))
+	sweepPatches(t, f.sweeper(log))
 	if got := log.actions(p.GetId()); !slices.Equal(got, []string{actCreated, actExpiring}) {
 		t.Errorf("over restarts = %v, want [created expiring]", got)
+	}
+	if log.attempts != 2 {
+		t.Errorf("writes attempted = %d, want 2: a marked entry is not offered again", log.attempts)
 	}
 }
 
@@ -206,9 +210,8 @@ func TestVirtualPatchSweeper_RestartMidLife(t *testing.T) {
 func TestVirtualPatchSweeper_FailedWriteRetried(t *testing.T) {
 	f := newVPFixture(t)
 	log := &fakeAuditLog{fail: 1}
-	routes := routesWith(vpHost)
 	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost, Ttl: durationpb.New(time.Hour)})
-	w := f.sweeper(routes, log)
+	w := f.sweeper(log)
 
 	sweepPatches(t, w)
 	if got := log.actions(p.GetId()); len(got) != 0 {
@@ -241,11 +244,82 @@ func TestVirtualPatchSweeper_FailedWriteRetried(t *testing.T) {
 	}
 }
 
+// markFailingStore loses the next fail marks, as a daemon stopped between an
+// audit write and its mark does.
+type markFailingStore struct {
+	VirtualPatchStore
+	mu   sync.Mutex
+	fail int
+}
+
+func (s *markFailingStore) MarkAudited(ctx context.Context, id string, ev PatchAuditEvent, settle bool) error {
+	s.mu.Lock()
+	if s.fail > 0 {
+		s.fail--
+		s.mu.Unlock()
+		return context.Canceled
+	}
+	s.mu.Unlock()
+	return s.VirtualPatchStore.MarkAudited(ctx, id, ev, settle)
+}
+
+// Blocking item of the #4125 review: a stop between the audit write and its
+// mark. The next sweep (here a new sweeper, as after a restart) offers the
+// entry again under the same dedupe key, and the audit log keeps one.
+func TestVirtualPatchSweeper_StopBetweenWriteAndMark(t *testing.T) {
+	f := newVPFixture(t)
+	store := &markFailingStore{VirtualPatchStore: f.srv.store.Load(), fail: 1}
+	f.srv.store.Store(store)
+	log := &fakeAuditLog{}
+	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
+
+	sweepPatches(t, f.sweeper(log))
+	sweepPatches(t, f.sweeper(log))
+	if log.attempts != 2 {
+		t.Fatalf("writes attempted = %d, want 2 (the unmarked one offered again)", log.attempts)
+	}
+	if got := log.actions(p.GetId()); !slices.Equal(got, []string{actCreated}) {
+		t.Errorf("actions = %v, want one created", got)
+	}
+	rows, _ := store.Unsettled(context.Background())
+	if len(rows) != 1 || !rows[0].audited(PatchAuditCreated) {
+		t.Errorf("created not marked after the retry: %+v", rows)
+	}
+}
+
+// Blocking item of the #4125 review: two daemons on one database, both
+// sweeping at once, write each entry once.
+func TestVirtualPatchSweeper_TwoSweepersOneStore(t *testing.T) {
+	f := newVPFixture(t)
+	log := &fakeAuditLog{}
+	var ids []string
+	for i := range 20 {
+		host := strings.Replace(vpHost, "shop", "shop"+string(rune('a'+i)), 1)
+		f.routes[host] = &app.RouteRecord{FullDomain: host, ContainerName: vpContainer, Protocol: "http", Active: true}
+		ids = append(ids, f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: host}).GetId())
+	}
+	a, b := f.sweeper(log), f.sweeper(log)
+	var wg sync.WaitGroup
+	for _, w := range []*virtualPatchSweeper{a, b, a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w.sweep(context.Background())
+		}()
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if got := log.actions(id); !slices.Equal(got, []string{actCreated}) {
+			t.Errorf("%s: actions = %v, want one created", id, got)
+		}
+	}
+}
+
 // With no audit store the sweeper still ends patches, and owes the entries.
 func TestVirtualPatchSweeper_NoAuditStore(t *testing.T) {
 	f := newVPFixture(t)
 	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost, Ttl: durationpb.New(time.Hour)})
-	w := f.srv.newSweeper(routesWith(vpHost), nil)
+	w := f.srv.newSweeper(nil)
 	f.now = p.GetExpiresAt().AsTime()
 	sweepPatches(t, w)
 	if got := f.stored(t, p.GetId()); got.GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_EXPIRED {
@@ -266,7 +340,7 @@ func TestVirtualPatchSweeper_NotWhatEnforcesExpiry(t *testing.T) {
 	f := newVPFixture(t)
 	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost, Ttl: durationpb.New(time.Hour)})
 	f.applied(p.GetId(), true, "")
-	w := f.sweeper(routesWith(vpHost), &fakeAuditLog{fail: 100})
+	w := f.sweeper(&fakeAuditLog{fail: 100})
 	for range 5 {
 		sweepPatches(t, w)
 	}
@@ -280,78 +354,62 @@ func TestVirtualPatchSweeper_NotWhatEnforcesExpiry(t *testing.T) {
 	}
 }
 
-// Criterion 1, ROUTE_REMOVED: only on positive evidence. A failed read, an
-// empty read, a host that is still there in another case or inactive, or one
-// miss alone, never ends the patch.
-func TestVirtualPatchSweeper_RouteRemoved(t *testing.T) {
-	other := "other.example.com"
-	cases := []struct {
-		name  string
-		reads []*fakeRouteList
-		want  pb.VirtualPatchState
-	}{
-		{"read fails", repeatRead(&fakeRouteList{err: errRouteStoreNotInstalled}, 5), pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED},
-		{"read empty", repeatRead(&fakeRouteList{}, 5), pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED},
-		{"route present", repeatRead(routesWith(vpHost, other), 5), pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED},
-		{"route present in another case", repeatRead(routesWith(strings.ToUpper(vpHost), other), 5), pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED},
-		{"route inactive", repeatRead(&fakeRouteList{records: []*app.RouteRecord{{FullDomain: vpHost}, {FullDomain: other, Active: true}}}, 5), pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED},
-		{"one miss", []*fakeRouteList{routesWith(other)}, pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED},
-		{"miss, failed read, miss", []*fakeRouteList{routesWith(other), {err: errors.New("db down")}, routesWith(other)}, pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED},
-		{"miss, empty read, miss", []*fakeRouteList{routesWith(other), {}, routesWith(other)}, pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED},
-		{"miss, back, miss", []*fakeRouteList{routesWith(other), routesWith(vpHost, other), routesWith(other)}, pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED},
-		{"two misses in a row", []*fakeRouteList{routesWith(other), routesWith(other)}, pb.VirtualPatchState_VIRTUAL_PATCH_STATE_ROUTE_REMOVED},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			f := newVPFixture(t)
-			log := &fakeAuditLog{}
-			p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
-			routes := &fakeRouteList{}
-			w := f.sweeper(routes, log)
-			for _, r := range c.reads {
-				*routes = *r
-				f.now = f.now.Add(time.Minute)
-				sweepPatches(t, w)
-			}
-			got := f.stored(t, p.GetId())
-			if got.GetState() != c.want {
-				t.Fatalf("state = %s, want %s", got.GetState(), c.want)
-			}
-			if c.want != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_ROUTE_REMOVED {
-				if slices.Contains(log.actions(p.GetId()), actRemoved) {
-					t.Error("removed audited for a patch that was not removed")
-				}
-				return
-			}
-			sweepPatches(t, w)
-			if a := log.actions(p.GetId()); !slices.Equal(a, []string{actCreated, actRemoved}) {
-				t.Errorf("actions = %v, want [created removed]", a)
-			}
-			if d := log.detail(t, p.GetId(), actRemoved); d.State != "ROUTE_REMOVED" || !strings.Contains(d.Reason, vpHost) {
-				t.Errorf("removed detail = %+v", d)
-			}
-		})
-	}
-}
-
-func repeatRead(r *fakeRouteList, n int) []*fakeRouteList {
-	out := make([]*fakeRouteList, n)
-	for i := range out {
-		out[i] = r
-	}
-	return out
-}
-
-// A restart forgets a first miss: the route must be seen missing twice by one
-// running sweeper.
-func TestVirtualPatchSweeper_RouteMissRestartsCount(t *testing.T) {
+// Decision of 2026-12-08 on #4113: a patch whose route is deleted is not
+// ended. It stays active until it expires, reads NOT_APPLIED (not BLOCKING)
+// with a reason saying the host has no route while it is absent, and is
+// applied again when the hostname is routed again.
+func TestVirtualPatchSweeper_RouteGoneKeepsPatch(t *testing.T) {
 	f := newVPFixture(t)
+	log := &fakeAuditLog{}
 	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
-	gone := routesWith("other.example.com")
-	sweepPatches(t, f.sweeper(gone, &fakeAuditLog{}))
-	sweepPatches(t, f.sweeper(gone, &fakeAuditLog{}))
+	f.applied(p.GetId(), true, "")
+	f.edge.report.At = f.now
+	if got := f.get(t, p.GetId()); got.GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_BLOCKING {
+		t.Fatalf("with its route: %s", got.GetState())
+	}
+
+	// The route is deleted: later syncs do not plan the patch.
+	w := f.sweeper(log)
+	for range 5 {
+		f.now = f.now.Add(time.Minute)
+		f.edge.report = app.IngressWAFReport{At: f.now}
+		sweepPatches(t, w)
+	}
 	if got := f.stored(t, p.GetId()); got.GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED {
-		t.Errorf("state = %s after one miss per process", got.GetState())
+		t.Fatalf("ended for a missing route: %s %q", got.GetState(), got.GetStateReason())
+	}
+	got := f.get(t, p.GetId())
+	if got.GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_NOT_APPLIED || got.GetStateReason() != notAppliedNoRoute {
+		t.Errorf("without its route reads %s %q, want NOT_APPLIED with the no-route reason", got.GetState(), got.GetStateReason())
+	}
+	list, _ := f.srv.ListVirtualPatches(vpAdmin(), &pb.ListVirtualPatchesRequest{})
+	if len(list.GetPatches()) != 1 || list.GetPatches()[0].GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_NOT_APPLIED {
+		t.Errorf("default list = %v", list.GetPatches())
+	}
+	for _, a := range log.actions(p.GetId()) {
+		if a == actRemoved || a == actNotApplied {
+			t.Errorf("a missing route was audited as %s", a)
+		}
+	}
+
+	// The hostname is routed again: the next sync applies the patch.
+	f.applied(p.GetId(), true, "")
+	if got := f.get(t, p.GetId()); got.GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_BLOCKING {
+		t.Errorf("route back: %s", got.GetState())
+	}
+	// No store path ends a patch as ROUTE_REMOVED.
+	if _, err := f.srv.store.Load().End(context.Background(), p.GetId(), pb.VirtualPatchState_VIRTUAL_PATCH_STATE_ROUTE_REMOVED, "x"); err == nil {
+		t.Error("the store ended a patch as ROUTE_REMOVED")
+	}
+}
+
+// A sync that ran before the patch was stored says nothing about its route.
+func TestVirtualPatchService_NotAppliedBeforeItsFirstSync(t *testing.T) {
+	f := newVPFixture(t)
+	f.edge.reconciled, f.edge.report.At = true, f.now.Add(-time.Second)
+	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
+	if got := f.get(t, p.GetId()); !strings.Contains(got.GetStateReason(), "route sync") {
+		t.Errorf("reason = %q, want the waiting-for-sync one", got.GetStateReason())
 	}
 }
 
@@ -361,7 +419,6 @@ func TestVirtualPatchSweeper_RouteMissRestartsCount(t *testing.T) {
 func TestVirtualPatchSweeper_RemovedAndReplaced(t *testing.T) {
 	f := newVPFixture(t)
 	log := &fakeAuditLog{}
-	routes := routesWith(vpHost)
 	first := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
 	f.now = f.now.Add(time.Minute)
 	second := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
@@ -371,7 +428,7 @@ func TestVirtualPatchSweeper_RemovedAndReplaced(t *testing.T) {
 	if len(log.entries) != 0 {
 		t.Fatalf("the service wrote entries itself: %v", log.entries)
 	}
-	w := f.sweeper(routes, log)
+	w := f.sweeper(log)
 	sweepPatches(t, w)
 	sweepPatches(t, w)
 	for _, id := range []string{first.GetId(), second.GetId()} {
@@ -379,11 +436,12 @@ func TestVirtualPatchSweeper_RemovedAndReplaced(t *testing.T) {
 			t.Errorf("%s: actions = %v, want [created removed]", id, got)
 		}
 	}
-	if d := log.detail(t, first.GetId(), actRemoved); d.ReplacedBy != second.GetId() || d.State != "REMOVED" {
-		t.Errorf("replaced patch detail = %+v, want replaced_by %s", d, second.GetId())
+	if e, d := log.find(t, first.GetId(), actRemoved); d.ReplacedBy != second.GetId() || d.State != "REMOVED" || d.RemovedBy != "" ||
+		d.EndedAt == "" || e.Username != "_system" {
+		t.Errorf("replaced patch: %s %+v, want replaced_by %s", e.Username, d, second.GetId())
 	}
-	if d := log.detail(t, second.GetId(), actRemoved); d.ReplacedBy != "" || !strings.Contains(d.Reason, "root-admin") {
-		t.Errorf("removed patch detail = %+v", d)
+	if e, d := log.find(t, second.GetId(), actRemoved); d.ReplacedBy != "" || d.RemovedBy != "root-admin" || e.Username != "root-admin" || d.EndedAt == "" {
+		t.Errorf("removed patch: %s %+v, want removed_by root-admin", e.Username, d)
 	}
 	// Both are settled: a later tick does not read them again.
 	rows, _ := f.srv.store.Load().Unsettled(context.Background())
@@ -392,45 +450,93 @@ func TestVirtualPatchSweeper_RemovedAndReplaced(t *testing.T) {
 	}
 }
 
-// not_applied: written once, when a route sync planned the patch and could not
-// put it on the route; not while no sync has planned it yet.
+// not_applied: written once, when this daemon's route syncs planned the patch
+// and could not put it on the route on sweeps at least an interval apart. Not
+// while no sync has planned it, not for a reason that clears by the next
+// sync, and not on a daemon that does not run the ingress WAF.
 func TestVirtualPatchSweeper_NotApplied(t *testing.T) {
-	f := newVPFixture(t)
-	log := &fakeAuditLog{}
-	routes := routesWith(vpHost)
-	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
-	w := f.sweeper(routes, log)
-
-	sweepPatches(t, w) // no sync yet: the read says NOT_APPLIED, but nothing failed
-	f.applied(p.GetId(), true, "")
-	sweepPatches(t, w)
-	if got := log.actions(p.GetId()); !slices.Equal(got, []string{actCreated}) {
-		t.Fatalf("before a failure = %v", got)
+	report := func(f *vpFixture, id string, applied bool, reason string) {
+		f.edge.report.Patches = nil
+		f.applied(id, applied, reason)
 	}
-
-	f.edge.report.Patches = nil
-	f.applied(p.GetId(), false, "Caddy rejected the patch config: boom")
-	sweepPatches(t, w)
-	sweepPatches(t, w)
-	f.edge.report.Patches = nil
-	f.applied(p.GetId(), true, "")
-	sweepPatches(t, w)
-	f.edge.report.Patches = nil
-	f.applied(p.GetId(), false, "Caddy rejected the patch config: again")
-	sweepPatches(t, w)
-	if got := log.actions(p.GetId()); !slices.Equal(got, []string{actCreated, actNotApplied}) {
-		t.Fatalf("actions = %v, want [created not_applied]", got)
-	}
-	if d := log.detail(t, p.GetId(), actNotApplied); d.Reason != "Caddy rejected the patch config: boom" {
-		t.Errorf("not_applied reason = %q", d.Reason)
-	}
+	t.Run("persistent", func(t *testing.T) {
+		f := newVPFixture(t)
+		log := &fakeAuditLog{}
+		p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
+		w := f.sweeper(log)
+		sweepPatches(t, w) // no sync yet
+		report(f, p.GetId(), false, "Caddy rejected the patch config: boom")
+		sweepPatches(t, w)
+		f.now = f.now.Add(30 * time.Second)
+		sweepPatches(t, w) // a sweep less than an interval later
+		if got := log.actions(p.GetId()); !slices.Equal(got, []string{actCreated}) {
+			t.Fatalf("within one interval = %v", got)
+		}
+		f.now = f.now.Add(30 * time.Second)
+		sweepPatches(t, w)
+		sweepPatches(t, w)
+		report(f, p.GetId(), true, "")
+		sweepPatches(t, w)
+		report(f, p.GetId(), false, "Caddy rejected the patch config: again")
+		for range 3 {
+			f.now = f.now.Add(time.Minute)
+			sweepPatches(t, w)
+		}
+		if got := log.actions(p.GetId()); !slices.Equal(got, []string{actCreated, actNotApplied}) {
+			t.Fatalf("actions = %v, want [created not_applied]", got)
+		}
+		if d := log.detail(t, p.GetId(), actNotApplied); d.Reason != "Caddy rejected the patch config: boom" {
+			t.Errorf("not_applied reason = %q", d.Reason)
+		}
+	})
+	t.Run("transient reason does not use up the entry", func(t *testing.T) {
+		f := newVPFixture(t)
+		log := &fakeAuditLog{}
+		p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
+		w := f.sweeper(log)
+		report(f, p.GetId(), false, "the edge Caddy's WAF module is not confirmed yet")
+		sweepPatches(t, w)
+		f.now = f.now.Add(time.Minute)
+		report(f, p.GetId(), true, "")
+		sweepPatches(t, w)
+		f.now = f.now.Add(time.Minute)
+		report(f, p.GetId(), false, "Caddy rejected the patch config: boom")
+		sweepPatches(t, w)
+		// The sweep in between saw it applied: the count starts over.
+		if got := log.actions(p.GetId()); slices.Contains(got, actNotApplied) {
+			t.Fatalf("not_applied counted across an applied sweep: %v", got)
+		}
+		f.now = f.now.Add(time.Minute)
+		sweepPatches(t, w)
+		if got := log.actions(p.GetId()); !slices.Equal(got, []string{actCreated, actNotApplied}) {
+			t.Fatalf("actions = %v", got)
+		}
+		if d := log.detail(t, p.GetId(), actNotApplied); d.Reason != "Caddy rejected the patch config: boom" {
+			t.Errorf("reason = %q, want the persistent one", d.Reason)
+		}
+	})
+	t.Run("daemon without the ingress WAF", func(t *testing.T) {
+		f := newVPFixture(t)
+		log := &fakeAuditLog{}
+		p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
+		f.edge.offered = false
+		report(f, p.GetId(), false, "this host does not run the ingress WAF")
+		w := f.sweeper(log)
+		for range 3 {
+			sweepPatches(t, w)
+			f.now = f.now.Add(time.Minute)
+		}
+		if got := log.actions(p.GetId()); slices.Contains(got, actNotApplied) {
+			t.Errorf("a daemon that cannot apply patches wrote not_applied: %v", got)
+		}
+	})
 }
 
 func collectPatchExpiry(t *testing.T, w *virtualPatchSweeper) map[string]int64 {
 	t.Helper()
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	if err := registerVirtualPatchMetrics(provider, "b1", w); err != nil {
+	if err := registerVirtualPatchMetrics(provider, w); err != nil {
 		t.Fatal(err)
 	}
 	var rm metricdata.ResourceMetrics
@@ -451,9 +557,11 @@ func collectPatchExpiry(t *testing.T, w *virtualPatchSweeper) map[string]int64 {
 				id, _ := dp.Attributes.Value("patch.id")
 				host, _ := dp.Attributes.Value("host")
 				cve, _ := dp.Attributes.Value("cve")
-				backend, _ := dp.Attributes.Value("backend.id")
-				if host.AsString() != vpHost || cve.AsString() != "CVE-2021-44228" || backend.AsString() != "b1" {
+				if host.AsString() != vpHost || cve.AsString() != "CVE-2021-44228" {
 					t.Errorf("attributes = %v", dp.Attributes.ToSlice())
+				}
+				if _, ok := dp.Attributes.Value("backend.id"); ok {
+					t.Errorf("a backend label on a per-database series: %v", dp.Attributes.ToSlice())
 				}
 				out[id.AsString()] = dp.Value
 			}
@@ -469,9 +577,8 @@ func TestVirtualPatchSweeper_ExpiryGauge(t *testing.T) {
 		t.Errorf("gauge name = %q", virtualPatchExpiryName)
 	}
 	f := newVPFixture(t)
-	routes := routesWith(vpHost)
 	long := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost, Ttl: durationpb.New(48 * time.Hour)})
-	w := f.sweeper(routes, &fakeAuditLog{})
+	w := f.sweeper(&fakeAuditLog{})
 	if got := collectPatchExpiry(t, w); len(got) != 0 {
 		t.Errorf("before the first sweep = %v", got)
 	}
@@ -503,8 +610,30 @@ func TestVirtualPatchSweeper_DownPastExpiry(t *testing.T) {
 	log := &fakeAuditLog{}
 	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
 	f.now = p.GetExpiresAt().AsTime().Add(24 * time.Hour)
-	sweepPatches(t, f.sweeper(routesWith(vpHost), log))
+	sweepPatches(t, f.sweeper(log))
 	if got := log.actions(p.GetId()); !slices.Equal(got, []string{actCreated, actExpired}) {
 		t.Errorf("actions = %v, want [created expired]", got)
+	}
+}
+
+// One sweep is bounded: Run gives it a deadline.
+func TestVirtualPatchSweeper_SweepHasDeadline(t *testing.T) {
+	f := newVPFixture(t)
+	f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
+	deadline := make(chan bool, 1)
+	w := f.srv.newSweeper(func(ctx context.Context, _ *audit.AuditEntry, _ string) error {
+		_, ok := ctx.Deadline()
+		deadline <- ok
+		return errors.New("stop")
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	go w.Run(ctx)
+	got := <-deadline
+	cancel()
+	if !got {
+		t.Error("the sweep's audit write ran without a deadline")
+	}
+	if virtualPatchSweepTimeout >= virtualPatchSweepInterval {
+		t.Errorf("sweep timeout %s is not below the interval %s", virtualPatchSweepTimeout, virtualPatchSweepInterval)
 	}
 }

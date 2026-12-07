@@ -40,7 +40,11 @@ const (
 	// Removed early because package scans confirmed the fix.
 	VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED VirtualPatchState = 5
 	// Removed by an admin, or replaced by a newer patch.
-	VirtualPatchState_VIRTUAL_PATCH_STATE_REMOVED       VirtualPatchState = 6
+	VirtualPatchState_VIRTUAL_PATCH_STATE_REMOVED VirtualPatchState = 6
+	// Unused, kept so the number is not reused. A patch is not ended when its
+	// route is deleted: it stays until it expires and is applied again when the
+	// hostname is routed again (decision of 2026-12-08, #4113). While the host
+	// has no route a read reports NOT_APPLIED.
 	VirtualPatchState_VIRTUAL_PATCH_STATE_ROUTE_REMOVED VirtualPatchState = 7
 )
 
