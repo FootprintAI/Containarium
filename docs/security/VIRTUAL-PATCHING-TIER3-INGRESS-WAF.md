@@ -52,6 +52,13 @@ lives in the Caddy build, not the daemon's `go.mod`):
 - A Caddy already installed without the module is **not** reinstalled by the
   daemon; see step 1.
 
+## Before arming blocking
+
+The CRS setup is loaded with its defaults, and they are strict. Against the
+release asset, an armed WAF answered **403** to a JSON `PUT`, to a `DELETE`, and
+to a `POST` with `Content-Type: application/grpc`. REST APIs and gRPC routes
+will break. Soak in DetectionOnly first; there is no per-tenant tuning yet.
+
 ## Enabling it (operator runbook)
 
 1. **Check the edge Caddy has the module:**
