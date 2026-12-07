@@ -197,7 +197,9 @@ func (h *harness) dial() *client {
 		h.t.Fatal(err)
 	}
 	h.t.Cleanup(func() { _ = c.Close() })
-	_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+	// Only a guard against a hang. Under -race on a busy runner, inspecting one
+	// body of BodyLimit takes well over ten seconds.
+	_ = c.SetDeadline(time.Now().Add(2 * time.Minute))
 	return &client{t: h.t, c: c, br: bufio.NewReader(c)}
 }
 

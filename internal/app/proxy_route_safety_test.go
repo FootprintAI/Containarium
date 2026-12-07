@@ -271,7 +271,12 @@ func TestRouteSync_WAFRoutesDoNotChurn(t *testing.T) {
 	}
 	wantRoute(t, p, "web.example.com", "10.0.0.5", 8080, RouteProtocolHTTP)
 	// The gRPC route of a blocking tenant is a refusal, which must settle too.
-	wantHandlers(t, f, "first sync", protectedChain, refusedChain)
+	// The sync writes new routes in no fixed order.
+	chains := f.handlers(t)
+	slices.SortFunc(chains, slices.Compare[[]string])
+	if want := [][]string{refusedChain, protectedChain}; !slices.EqualFunc(chains, want, slices.Equal[[]string]) {
+		t.Errorf("first sync: handlers = %v, want %v", chains, want)
+	}
 	f.takeWrites()
 
 	if err := job.syncHTTPRoutes(want); err != nil {
