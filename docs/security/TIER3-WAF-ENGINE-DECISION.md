@@ -1,5 +1,12 @@
 # Tier 3 WAF engine: coraza-caddy plugin vs standalone TPROXY proxy
 
+> Status: **Decided and built** (historical decision record). Both halves shipped:
+> coraza-caddy at the ingress, and a standalone Coraza process,
+> `containarium waf serve`, for box-to-box traffic. The text below is as written
+> before that work; "PR-1/PR-2" and the substring `Inspector` it describes were
+> replaced, and Coraza is in the daemon binary with no build tag. What exists:
+> [`VIRTUAL-PATCHING-TIER3.md`](./VIRTUAL-PATCHING-TIER3.md).
+>
 > Decision aid for the open question in
 > [`VIRTUAL-PATCHING-TIER3.md`](./VIRTUAL-PATCHING-TIER3.md) (#662): should the
 > userspace WAF run as a **coraza-caddy plugin** in the existing Caddy ingress,
