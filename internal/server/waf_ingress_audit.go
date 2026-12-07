@@ -31,8 +31,9 @@ const (
 	wafLogReadsPerPoll  = 10
 	wafLogCursorKey     = "waf_ingress_log_cursor"
 	wafCaddyJournalUnit = "caddy"
-	// wafMaxEntriesPerPoll bounds the audit rows one poll writes. Matches are
-	// grouped, and what does not fit is only counted.
+	// wafMaxEntriesPerPoll bounds the itemized audit rows one poll writes.
+	// What does not fit is counted per action, tenant and host, so the rows
+	// beyond it are bounded by the route table and keep their tenant.
 	wafMaxEntriesPerPoll       = 100
 	wafReadFailuresBeforeReset = 3
 )
@@ -49,7 +50,7 @@ type wafMatchDetail struct {
 	Host     string `json:"host,omitempty"`
 	RuleIDs  []int  `json:"rule_ids,omitempty"`
 	Requests int    `json:"requests"`
-	// Overflow marks the entry counting the requests that were not itemized.
+	// Overflow marks an entry counting requests that were not itemized.
 	Overflow bool `json:"overflow,omitempty"`
 }
 
@@ -111,6 +112,7 @@ func (c *wafMatchCollector) poll(ctx context.Context) {
 			break
 		}
 		c.failures, progressed = 0, true
+		c.assembler.From(c.cursor)
 		c.cursor = batch.Cursor
 		for _, line := range batch.Messages {
 			if m, ok := c.assembler.Add(line); ok {
@@ -124,6 +126,9 @@ func (c *wafMatchCollector) poll(ctx context.Context) {
 	// A poll that could not read says nothing about what is still to come.
 	if progressed {
 		c.assembler.Expire()
+	}
+	if n := c.assembler.TakeDropped(); n > 0 {
+		log.Printf("[waf] WARNING: too many unfinished requests in the ingress log; %d given up, their rule matches are not recorded", n)
 	}
 	c.unsent = groups.entries()
 	c.flush(ctx)
@@ -152,12 +157,14 @@ func (c *wafMatchCollector) readFailed(err error) {
 	if c.failures >= wafReadFailuresBeforeReset && c.cursor != "" && errors.Is(err, waflog.ErrJournalRefused) {
 		log.Printf("[waf] dropping the ingress log position; matches before now are not recorded")
 		c.cursor, c.since = "", time.Now()
+		// What was half read belongs to the position just dropped.
+		c.assembler = waflog.NewAssembler()
 	}
 }
 
 // flush records the unsent entries, then stores the position they were read up
-// to, unless that is past a request still being read: after a restart its first
-// lines are read again. It reports whether everything was recorded.
+// to, or the one before the oldest request still being read: after a restart
+// its first lines are read again. It reports whether everything was recorded.
 func (c *wafMatchCollector) flush(ctx context.Context) bool {
 	for len(c.unsent) > 0 {
 		if err := c.record(ctx, c.unsent[0]); err != nil {
@@ -166,8 +173,12 @@ func (c *wafMatchCollector) flush(ctx context.Context) bool {
 		}
 		c.unsent = c.unsent[1:]
 	}
-	if c.cursors != nil && c.cursor != "" && c.assembler.Pending() == 0 {
-		if err := c.cursors.Set(ctx, wafLogCursorKey, c.cursor); err != nil {
+	position := c.cursor
+	if from, waiting := c.assembler.Oldest(); waiting {
+		position = from
+	}
+	if c.cursors != nil && position != "" {
+		if err := c.cursors.Set(ctx, wafLogCursorKey, position); err != nil {
 			log.Printf("[waf] storing the ingress log position: %v", err)
 		}
 	}
@@ -179,8 +190,9 @@ type wafMatchGroups struct {
 	hosts map[string]string
 	byKey map[string]*wafMatchGroup
 	order []*wafMatchGroup
-	// rest counts what did not fit, by action.
-	rest map[string]int
+	// rest counts what did not fit, by action and route host.
+	rest      map[string]*wafMatchGroup
+	restOrder []*wafMatchGroup
 }
 
 type wafMatchGroup struct {
@@ -189,7 +201,7 @@ type wafMatchGroup struct {
 }
 
 func newWafMatchGroups(hosts map[string]string) *wafMatchGroups {
-	return &wafMatchGroups{hosts: hosts, byKey: map[string]*wafMatchGroup{}, rest: map[string]int{}}
+	return &wafMatchGroups{hosts: hosts, byKey: map[string]*wafMatchGroup{}, rest: map[string]*wafMatchGroup{}}
 }
 
 func (g *wafMatchGroups) add(m waflog.Match) {
@@ -201,7 +213,7 @@ func (g *wafMatchGroups) add(m waflog.Match) {
 	group := g.byKey[key]
 	if group == nil {
 		if len(g.order) >= wafMaxEntriesPerPoll {
-			g.rest[action]++
+			g.overflow(action, m.Host)
 			return
 		}
 		group = &wafMatchGroup{action: action, tenant: g.hosts[m.Host], detail: wafMatchDetail{Host: m.Host, RuleIDs: m.RuleIDs}}
@@ -211,15 +223,26 @@ func (g *wafMatchGroups) add(m waflog.Match) {
 	group.detail.Requests++
 }
 
-func (g *wafMatchGroups) entries() []*audit.AuditEntry {
-	all := g.order
-	for _, action := range []string{waf.ActionBlock, waf.ActionDetect} {
-		if n := g.rest[action]; n > 0 {
-			all = append(slices.Clip(all), &wafMatchGroup{action: action, detail: wafMatchDetail{Requests: n, Overflow: true}})
-		}
+// overflow counts a match that is not itemized. A host no route serves is not
+// named: only the route table bounds how many rows this can make.
+func (g *wafMatchGroups) overflow(action, host string) {
+	tenant, routed := g.hosts[host]
+	if !routed {
+		host = ""
 	}
+	key := fmt.Sprintf("%s %q", action, host)
+	group := g.rest[key]
+	if group == nil {
+		group = &wafMatchGroup{action: action, tenant: tenant, detail: wafMatchDetail{Host: host, Overflow: true}}
+		g.rest[key] = group
+		g.restOrder = append(g.restOrder, group)
+	}
+	group.detail.Requests++
+}
+
+func (g *wafMatchGroups) entries() []*audit.AuditEntry {
 	var out []*audit.AuditEntry
-	for _, group := range all {
+	for _, group := range slices.Concat(g.order, g.restOrder) {
 		detail, err := json.Marshal(group.detail)
 		if err != nil {
 			log.Printf("[waf] audit match: %v", err)
