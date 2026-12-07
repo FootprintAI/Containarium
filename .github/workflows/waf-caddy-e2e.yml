@@ -45,7 +45,7 @@ jobs:
   waf-caddy-e2e:
     name: CRS block through the Caddy release asset
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -94,6 +94,20 @@ jobs:
             grep -q -- "--- PASS: ${t} (" "$RUNNER_TEMP/waf-e2e.log" \
               || { echo "::error::${t} did not run and pass"; exit 1; }
           done
+
+      - name: Measure the ingress overhead
+        # Recorded, not gated: shared runners are too noisy to fail on timing
+        # (#662 D9). The report is the job summary.
+        run: |
+          set -euo pipefail
+          WAF_OVERHEAD_OUT="$RUNNER_TEMP/waf-overhead.md" \
+          WAF_CADDY_BIN="$RUNNER_TEMP/asset/caddy-linux-amd64" \
+          STOCK_CADDY_BIN="$RUNNER_TEMP/stock/caddy" \
+            go test -v -count=1 -timeout 15m -tags=waf_real_caddy \
+              -run '^TestWAFOverheadRealCaddy$' ./internal/app/ | tee "$RUNNER_TEMP/waf-overhead.log"
+          grep -q -- '--- PASS: TestWAFOverheadRealCaddy (' "$RUNNER_TEMP/waf-overhead.log" \
+            || { echo "::error::the overhead measurement did not run"; exit 1; }
+          cat "$RUNNER_TEMP/waf-overhead.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Copy the asset for the scan
         run: |
