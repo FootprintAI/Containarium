@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/footprintai/containarium/internal/limitio"
 )
@@ -22,6 +24,10 @@ const (
 // wafProbeCaddyfile uses the directive the coraza module registers. Adapting it
 // only translates it to JSON; nothing is loaded.
 const wafProbeCaddyfile = ":80 {\n\troute {\n\t\tcoraza_waf\n\t}\n}\n"
+
+// wafProbeRetryAfter is how long a failed probe stands in for the next one, so
+// that programming many routes does not wait on it once each.
+const wafProbeRetryAfter = 5 * time.Second
 
 // probeWAFModule asks Caddy whether it was built with coraza-caddy. The admin
 // API has no module list, but its Caddyfile adapter rejects a directive no
@@ -59,9 +65,11 @@ func (p *ProxyManager) refreshWAFModule() {
 	p.wafMu.Lock()
 	defer p.wafMu.Unlock()
 	if err != nil {
+		p.wafProbeFailedAt = time.Now()
 		log.Printf("[ProxyManager] ingress WAF module probe failed: %v", err)
 		return
 	}
+	p.wafProbeFailedAt = time.Time{}
 	if state == p.wafModuleSeen {
 		return
 	}
@@ -81,11 +89,28 @@ func (p *ProxyManager) cachedWAFModule() wafModuleState {
 	return p.wafModuleSeen
 }
 
-// wafModule returns the last probe answer, probing first if there is none.
+// wafModule returns the last probe answer, probing first if there is none and
+// no probe has just failed.
 func (p *ProxyManager) wafModule() wafModuleState {
-	if state := p.cachedWAFModule(); state != wafModuleUnknown {
+	p.wafMu.Lock()
+	state, failedAt := p.wafModuleSeen, p.wafProbeFailedAt
+	p.wafMu.Unlock()
+	if state != wafModuleUnknown || (!failedAt.IsZero() && time.Since(failedAt) < wafProbeRetryAfter) {
 		return state
 	}
 	p.refreshWAFModule()
 	return p.cachedWAFModule()
+}
+
+// noteLiveWAF takes a WAF handler in the running config as the answer when no
+// probe has given one: Caddy only runs a handler it could load.
+func (p *ProxyManager) noteLiveWAF(routes []Route) {
+	if !p.wafEnabled || !slices.ContainsFunc(routes, func(r Route) bool { return r.WAFFingerprint != "" }) {
+		return
+	}
+	p.wafMu.Lock()
+	defer p.wafMu.Unlock()
+	if p.wafModuleSeen == wafModuleUnknown {
+		p.wafModuleSeen = wafModulePresent
+	}
 }

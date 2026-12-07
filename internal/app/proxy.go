@@ -52,11 +52,13 @@ type ProxyManager struct {
 	// engine loads (CRS + engine mode).
 	wafEnabled    bool
 	wafDirectives string
-	// wafModuleSeen is the last answer of the module probe, guarded by wafMu.
-	// wafProbeMu is held for the length of a probe.
-	wafProbeMu    sync.Mutex
-	wafMu         sync.Mutex
-	wafModuleSeen wafModuleState
+	// wafModuleSeen is the last answer of the module probe and wafProbeFailedAt
+	// when it last failed, both guarded by wafMu. wafProbeMu is held for the
+	// length of a probe.
+	wafProbeMu       sync.Mutex
+	wafMu            sync.Mutex
+	wafModuleSeen    wafModuleState
+	wafProbeFailedAt time.Time
 	// byocIngressAddr, when non-empty, adds one extra plaintext listener to the
 	// edge server (e.g. "127.0.0.1:8081") that serves the SAME Host-matched
 	// routes as :443 but WITHOUT TLS — the sentinel-terminate BYOC public HTTP

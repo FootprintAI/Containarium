@@ -306,6 +306,7 @@ func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord) error {
 	if err != nil {
 		return err
 	}
+	j.proxyManager.noteLiveWAF(caddyRoutes)
 
 	// Build maps for efficient diffing
 	dbRouteMap := make(map[string]*RouteRecord)
