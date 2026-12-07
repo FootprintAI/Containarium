@@ -92,9 +92,16 @@ func PrintPatch(w io.Writer, p *pb.VirtualPatch) error {
 	if err != nil {
 		return err
 	}
-	if e, lerr := vpatch.Lookup(p.GetCveId()); lerr == nil && e.AlsoRefuses != "" {
-		if _, err := fmt.Fprintf(w, "  Also refuses: %s\n", e.AlsoRefuses); err != nil {
-			return err
+	if e, lerr := vpatch.Lookup(p.GetCveId()); lerr == nil {
+		if e.AlsoRefuses != "" {
+			if _, err := fmt.Fprintf(w, "  Also refuses: %s\n", e.AlsoRefuses); err != nil {
+				return err
+			}
+		}
+		if e.KnownGaps != "" {
+			if _, err := fmt.Fprintf(w, "  Known gaps for %s: %s\n", e.CVE, e.KnownGaps); err != nil {
+				return err
+			}
 		}
 	}
 	_, err = fmt.Fprintln(w, PatchScopeNotice)
