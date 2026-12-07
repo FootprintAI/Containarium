@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -18,7 +20,7 @@ import (
 // the admin role for every one of them.
 func virtualPatchTools() []Tool {
 	object := func(required []string, props map[string]interface{}) map[string]interface{} {
-		schema := map[string]interface{}{"type": "object", "properties": props}
+		schema := map[string]interface{}{"type": "object", "properties": props, "additionalProperties": false}
 		if len(required) > 0 {
 			schema["required"] = required
 		}
@@ -28,7 +30,7 @@ func virtualPatchTools() []Tool {
 		return map[string]interface{}{"type": kind, "description": description}
 	}
 	byID := object([]string{"id"}, map[string]interface{}{"id": typed("string", "Virtual patch id.")})
-	return []Tool{
+	tools := []Tool{
 		{
 			Name: "create_virtual_patch",
 			Description: "Create a virtual patch: a temporary ingress WAF rule blocking the exploit of the " +
@@ -74,6 +76,25 @@ func virtualPatchTools() []Tool {
 			Handler:     handleRemoveVirtualPatch,
 		},
 	}
+	for i := range tools {
+		tools[i].Handler = refuseUnknownArgs(tools[i].InputSchema, tools[i].Handler)
+	}
+	return tools
+}
+
+// refuseUnknownArgs refuses an argument name the schema does not declare, as
+// the CLI refuses an unknown flag: ignored, a misspelled "expires" would
+// silently take the default.
+func refuseUnknownArgs(schema map[string]interface{}, next ToolHandler) ToolHandler {
+	props, _ := schema["properties"].(map[string]interface{})
+	return func(c API, args map[string]interface{}) (string, error) {
+		for _, name := range slices.Sorted(maps.Keys(args)) {
+			if _, ok := props[name]; !ok {
+				return "", fmt.Errorf("unknown argument %q", name)
+			}
+		}
+		return next(c, args)
+	}
 }
 
 // optionalArg reads an argument that may be omitted. A wrongly typed value is an
@@ -99,12 +120,12 @@ func requiredStringArg(args map[string]interface{}, key string) (string, error) 
 	return v, err
 }
 
-// findingIDArg accepts only a whole positive number that a JSON number holds
-// exactly, so no rounded or truncated value names a different finding.
+// findingIDArg accepts only a whole positive number below 2^53, where a JSON
+// number is exact, so no rounded or truncated value names a different finding.
 func findingIDArg(args map[string]interface{}) (int64, error) {
 	const maxExact = 1 << 53
 	f, ok := args["finding_id"].(float64)
-	if !ok || f != math.Trunc(f) || f < 1 || f > maxExact {
+	if !ok || f != math.Trunc(f) || f < 1 || f >= maxExact {
 		return 0, fmt.Errorf("finding_id is required: the whole, positive id of a pentest finding")
 	}
 	return int64(f), nil
