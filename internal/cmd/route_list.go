@@ -114,6 +114,10 @@ func routeWAFColumn(s pb.IngressWafStatus) string {
 		return "NONE (passthrough)"
 	case pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED:
 		return "NONE (no handler)"
+	case pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_EXEMPT:
+		return "NONE (exempt)"
+	case pb.IngressWafStatus_INGRESS_WAF_STATUS_REFUSED:
+		return "REFUSED (503)"
 	default:
 		return "unknown"
 	}

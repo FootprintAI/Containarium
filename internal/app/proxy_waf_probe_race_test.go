@@ -32,7 +32,7 @@ func TestRouteSync_FailedProbeNotRetriedPerRoute(t *testing.T) {
 		want = append(want, dbRoute(d, "10.0.0.5", 8080, RouteProtocolHTTP))
 	}
 
-	p := NewProxyManager(srv.URL, "example.com").WithWAF(DefaultWAFDirectives(true))
+	p := wafEveryRoute(NewProxyManager(srv.URL, "example.com"), true)
 	if err := NewRouteSyncJob(nil, p, 0).syncHTTPRoutes(want); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestRefreshWAFModule_LateAnswerDoesNotWin(t *testing.T) {
 		_, _ = w.Write([]byte(`{"result":{}}`))
 	}))
 	t.Cleanup(srv.Close)
-	p := NewProxyManager(srv.URL, "example.com").WithWAF(DefaultWAFDirectives(true))
+	p := wafEveryRoute(NewProxyManager(srv.URL, "example.com"), true)
 
 	older, newer := make(chan struct{}), make(chan struct{})
 	go func() { p.refreshWAFModule(); close(older) }()
@@ -81,7 +81,7 @@ func TestRefreshWAFModule_LateAnswerDoesNotWin(t *testing.T) {
 func TestAddRoute_UnansweredProbeIsLogged(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
 	f.adapt = http.StatusInternalServerError
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	buf := captureLog(t)
 	if err := p.AddRoute("app.example.com", "10.0.0.5", 8080); err != nil {
 		t.Fatalf("add: %v", err)

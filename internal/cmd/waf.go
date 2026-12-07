@@ -23,7 +23,10 @@ func newWafCmd() *cobra.Command {
 		Short: "Manage per-tenant WAF policies (admin)",
 		Long: `Manage the per-tenant WAF policy (Tier 3 virtual patching, #662).
 
-The policy is stored only: ` + wafpolicy.NotAppliedNotice + `.
+With --ingress, the ingress proxy applies the policy to the tenant's HTTP
+routes on the next route sync, on a host started with CONTAINARIUM_WAF_INGRESS=1.
+Intra-tenant ports are stored and not applied yet. 'waf status' says what is in
+effect.
 
 This is separate from network-policy: it never changes a tenant's own
 NetworkPolicy. The policy subcommands are admin-only and require --server;
@@ -67,6 +70,7 @@ func newWafSetCmd() *cobra.Command {
 		mode, failureMode string
 		ingress, asJSON   bool
 		ports, excluded   []uint
+		exempt            []string
 		paranoia          uint32
 	)
 	cmd := &cobra.Command{
@@ -77,7 +81,14 @@ left out takes its default, not the previously stored value.
 
 BLOCK blocks only on a host whose enforce switch is armed
 (CONTAINARIUM_NETWORK_POLICY_ENFORCE=1) and otherwise behaves as detect; start
-with --mode detect. The policy is stored only: ` + wafpolicy.NotAppliedNotice + `.`,
+with --mode detect.
+
+A gRPC route cannot be inspected, so it answers 503 when the tenant is blocking,
+whatever --failure-mode is. Another route that cannot be inspected (a Caddy
+without the WAF module, a host that does not enable the WAF) follows
+--failure-mode: open serves it uninspected, closed answers 503 when the tenant
+is blocking. --exempt-host is the only way to leave a route uninspected on
+purpose; its protocol is not.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			m, err := wafpolicy.ParseMode(mode)
@@ -88,7 +99,7 @@ with --mode detect. The policy is stored only: ` + wafpolicy.NotAppliedNotice + 
 			if err != nil {
 				return err
 			}
-			p := &pb.TenantWafPolicy{Tenant: args[0], Mode: m, FailureMode: f, Ingress: ingress, ParanoiaLevel: paranoia}
+			p := &pb.TenantWafPolicy{Tenant: args[0], Mode: m, FailureMode: f, Ingress: ingress, ParanoiaLevel: paranoia, IngressExemptHosts: exempt}
 			if p.IntraTenantPorts, err = toUint32s("--intra-port", ports); err != nil {
 				return err
 			}
@@ -104,7 +115,7 @@ with --mode detect. The policy is stored only: ` + wafpolicy.NotAppliedNotice + 
 					return printWafJSON(cmd.OutOrStdout(), stored)
 				}
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "✓ WAF policy stored for %s: mode %s (%s)\n",
-					stored.GetTenant(), wafpolicy.ModeName(stored.GetMode()), wafpolicy.NotAppliedNotice)
+					stored.GetTenant(), wafpolicy.ModeName(stored.GetMode()), wafpolicy.StoredNotice)
 				return err
 			})
 		},
@@ -117,6 +128,7 @@ with --mode detect. The policy is stored only: ` + wafpolicy.NotAppliedNotice + 
 	cmd.Flags().UintSliceVar(&ports, "intra-port", nil, "Cleartext HTTP port to inspect for box-to-box traffic within the tenant (repeatable)")
 	cmd.Flags().Uint32Var(&paranoia, "paranoia", 0, "Rule set paranoia level 1-4 (0 = default 1)")
 	cmd.Flags().UintSliceVar(&excluded, "exclude-rule", nil, "Rule id not to evaluate for this tenant (repeatable)")
+	cmd.Flags().StringArrayVar(&exempt, "exempt-host", nil, "Route hostname of this tenant to serve WITHOUT inspection (repeatable)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Print the stored policy as JSON")
 	return cmd
 }

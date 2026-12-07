@@ -158,7 +158,7 @@
     },
     {
       "name": "WafService",
-      "description": "WafService stores the per-tenant WAF policy (Tier 3 virtual patching, #662)\nand reports whether it is applied. Admin-only.\n\nSeparate from NetworkPolicyService on purpose: a stored NetworkPolicy\nreplaces the host's default egress posture, so opting a tenant into the WAF\nmust not create one.\n\nThis service is the policy store only. Nothing reads a stored policy to\ninspect traffic yet; GetTenantWafStatus says so."
+      "description": "WafService stores the per-tenant WAF policy (Tier 3 virtual patching, #662)\nand reports whether it is applied. Admin-only.\n\nSeparate from NetworkPolicyService on purpose: a stored NetworkPolicy\nreplaces the host's default egress posture, so opting a tenant into the WAF\nmust not create one.\n\nThe ingress proxy applies a stored policy to the tenant's HTTP routes on the\nnext route sync. Intra-tenant (box-to-box) inspection is not applied yet.\nGetTenantWafStatus says what is in effect."
     },
     {
       "name": "ZapService",
@@ -11116,7 +11116,7 @@
     "/v1/waf-policies/{policy.tenant}": {
       "put": {
         "summary": "Set a tenant's WAF policy",
-        "description": "Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. The policy is stored only: no traffic is inspected yet.",
+        "description": "Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. With ingress set, the ingress proxy applies the policy to the tenant's HTTP routes on the next route sync; intra_tenant_ports are stored and not applied yet.",
         "operationId": "WafService_SetTenantWafPolicy",
         "responses": {
           "200": {
@@ -11178,6 +11178,13 @@
                     "format": "int64"
                   },
                   "description": "excluded_rule_ids are rule ids that are not evaluated for this tenant."
+                },
+                "ingressExemptHosts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "ingress_exempt_hosts are route hostnames of this tenant that are served\nwithout inspection. This list is the only way a route goes without the\nWAF by choice: a route's protocol does not. A route that cannot be\ninspected and is not listed here follows failure_mode, except a gRPC\nroute, which is refused whenever the tenant is blocking."
                 }
               },
               "description": "TenantWafPolicy is one tenant's WAF opt-in."
@@ -11254,7 +11261,7 @@
     "/v1/waf-policies/{tenant}/status": {
       "get": {
         "summary": "Get a tenant's WAF status",
-        "description": "Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. A plane the policy asks for reads NOT_APPLIED: no data plane applies WAF policies yet. Requires the admin role and network-policy:read.",
+        "description": "Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. Ingress reports what the last route sync programmed, route by route; the intra-tenant plane reads NOT_APPLIED because nothing applies it yet. Requires the admin role and network-policy:read.",
         "operationId": "WafService_GetTenantWafStatus",
         "responses": {
           "200": {
@@ -18924,10 +18931,12 @@
         "INGRESS_WAF_STATUS_NOT_REQUESTED",
         "INGRESS_WAF_STATUS_UNPROTECTED_GRPC",
         "INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH",
-        "INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED"
+        "INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED",
+        "INGRESS_WAF_STATUS_UNPROTECTED_EXEMPT",
+        "INGRESS_WAF_STATUS_REFUSED"
       ],
       "default": "INGRESS_WAF_STATUS_UNSPECIFIED",
-      "description": "IngressWafStatus says whether the host's ingress WAF inspects a proxy route's\nrequests. It does not say whether the WAF blocks: that is a host setting.\n\n - INGRESS_WAF_STATUS_UNSPECIFIED: Not determined: the edge could not be read, or the route is not being\nserved.\n - INGRESS_WAF_STATUS_ATTACHED: The live route carries the WAF handler.\n - INGRESS_WAF_STATUS_NOT_REQUESTED: This host does not ask for the ingress WAF.\n - INGRESS_WAF_STATUS_UNPROTECTED_GRPC: NOT protected: the route is declared gRPC, which gets no WAF handler.\n - INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH: NOT protected: TLS passes through the edge, which cannot read the request.\n - INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED: NOT protected: the WAF is requested but the live route has no handler (for\nexample, the edge binary lacks the module)."
+      "description": "IngressWafStatus says whether the ingress WAF inspects a proxy route's\nrequests. It does not say whether the WAF blocks: that follows the tenant's\nWAF policy and the host's enforce switch.\n\n - INGRESS_WAF_STATUS_UNSPECIFIED: Not determined: the edge could not be read, or the route is not being\nserved.\n - INGRESS_WAF_STATUS_ATTACHED: The live route carries the WAF handler.\n - INGRESS_WAF_STATUS_NOT_REQUESTED: No tenant WAF policy asks for the ingress WAF on this route.\n - INGRESS_WAF_STATUS_UNPROTECTED_GRPC: NOT protected: the route is declared gRPC, which the WAF cannot inspect,\nand the tenant's failure mode is OPEN.\n - INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH: NOT protected: TLS passes through the edge, which cannot read the request.\n - INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED: NOT protected: the WAF is requested but the live route has no handler (for\nexample, the edge binary lacks the module).\n - INGRESS_WAF_STATUS_UNPROTECTED_EXEMPT: UNPROTECTED_EXEMPT: the tenant's WAF policy lists the route as exempt.\n - INGRESS_WAF_STATUS_REFUSED: REFUSED: the route cannot be inspected and its tenant's failure mode is\nCLOSED, so it answers 503."
     },
     "InstallClamavRequest": {
       "type": "object",
@@ -25352,6 +25361,13 @@
             "format": "int64"
           },
           "description": "excluded_rule_ids are rule ids that are not evaluated for this tenant."
+        },
+        "ingressExemptHosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "ingress_exempt_hosts are route hostnames of this tenant that are served\nwithout inspection. This list is the only way a route goes without the\nWAF by choice: a route's protocol does not. A route that cannot be\ninspected and is not listed here follows failure_mode, except a gRPC\nroute, which is refused whenever the tenant is blocking."
         }
       },
       "description": "TenantWafPolicy is one tenant's WAF opt-in."
@@ -25378,19 +25394,28 @@
         },
         "protectedRouteCount": {
           "type": "integer",
-          "format": "int64"
+          "format": "int64",
+          "description": "protected_route_count is the number of routes in state INSPECTED."
         },
         "uncoveredPaths": {
           "type": "array",
           "items": {
             "$ref": "#/definitions/WafUncoveredPath"
           },
-          "description": "uncovered_paths is empty while no data plane applies the policy; empty is\nthen not a claim of full coverage."
+          "description": "uncovered_paths is empty while no data plane applies the policy; empty is\nthen not a claim of full coverage. UNRESOLVED_ROUTE means the host has\nroutes with no known tenant, which may or may not be this one's."
         },
         "lastReconcileTime": {
           "type": "string",
           "format": "date-time",
           "description": "last_reconcile_time is unset when no data plane has reconciled the policy."
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/WafRouteStatus"
+          },
+          "description": "routes are the tenant's routes at the ingress proxy as of\nlast_reconcile_time."
         }
       },
       "description": "TenantWafStatus is what the daemon does with a tenant's policy right now."
@@ -26624,6 +26649,47 @@
       "default": "WAF_PLANE_STATE_UNSPECIFIED",
       "description": "WafPlaneState is the state of one data plane for one tenant.\n\n - WAF_PLANE_STATE_OFF: OFF: the policy does not ask for this plane: the plane is not selected,\nor the mode is OFF (or there is no policy), which overrides the selection.\n - WAF_PLANE_STATE_APPLIED: APPLIED: traffic on this plane is inspected as the policy says.\n - WAF_PLANE_STATE_DEGRADED: DEGRADED: asked for, and only partly in effect.\n - WAF_PLANE_STATE_UNAVAILABLE: UNAVAILABLE: asked for, and this host cannot provide it.\n - WAF_PLANE_STATE_NOT_APPLIED: NOT_APPLIED: asked for and stored, but not applied to any traffic."
     },
+    "WafRouteReason": {
+      "type": "string",
+      "enum": [
+        "WAF_ROUTE_REASON_UNSPECIFIED",
+        "WAF_ROUTE_REASON_EXEMPT",
+        "WAF_ROUTE_REASON_GRPC",
+        "WAF_ROUTE_REASON_TLS_PASSTHROUGH",
+        "WAF_ROUTE_REASON_HOST_NOT_ENABLED",
+        "WAF_ROUTE_REASON_MODULE_ABSENT",
+        "WAF_ROUTE_REASON_MODULE_UNKNOWN",
+        "WAF_ROUTE_REASON_CONFIG_REJECTED"
+      ],
+      "default": "WAF_ROUTE_REASON_UNSPECIFIED",
+      "description": "WafRouteReason is why a route is not inspected as the policy says. It is\nUNSPECIFIED on a route that is.\n\n - WAF_ROUTE_REASON_EXEMPT: EXEMPT: listed in ingress_exempt_hosts.\n - WAF_ROUTE_REASON_GRPC: GRPC: the route is declared gRPC, which the WAF cannot inspect.\n - WAF_ROUTE_REASON_TLS_PASSTHROUGH: TLS_PASSTHROUGH: the proxy does not terminate TLS for the route.\n - WAF_ROUTE_REASON_HOST_NOT_ENABLED: HOST_NOT_ENABLED: the host does not offer the ingress WAF.\n - WAF_ROUTE_REASON_MODULE_ABSENT: MODULE_ABSENT: the ingress proxy was built without the WAF module.\n - WAF_ROUTE_REASON_MODULE_UNKNOWN: MODULE_UNKNOWN: the ingress proxy has not said whether it has the module.\n - WAF_ROUTE_REASON_CONFIG_REJECTED: CONFIG_REJECTED: the ingress proxy rejected the WAF config."
+    },
+    "WafRouteState": {
+      "type": "string",
+      "enum": [
+        "WAF_ROUTE_STATE_UNSPECIFIED",
+        "WAF_ROUTE_STATE_INSPECTED",
+        "WAF_ROUTE_STATE_UNINSPECTED",
+        "WAF_ROUTE_STATE_REFUSED"
+      ],
+      "default": "WAF_ROUTE_STATE_UNSPECIFIED",
+      "description": "WafRouteState is what the ingress proxy does with one route.\n\n - WAF_ROUTE_STATE_INSPECTED: INSPECTED: requests go through the WAF.\n - WAF_ROUTE_STATE_UNINSPECTED: UNINSPECTED: requests are served without inspection.\n - WAF_ROUTE_STATE_REFUSED: REFUSED: requests are answered 503 (the tenant is blocking, and either the\nfailure mode is CLOSED or the route is gRPC)."
+    },
+    "WafRouteStatus": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/WafRouteState"
+        },
+        "reason": {
+          "$ref": "#/definitions/WafRouteReason"
+        }
+      },
+      "description": "WafRouteStatus is one of the tenant's routes at the ingress proxy."
+    },
     "WafUncoveredPath": {
       "type": "string",
       "enum": [
@@ -26632,10 +26698,12 @@
         "WAF_UNCOVERED_PATH_PORT_FORWARD",
         "WAF_UNCOVERED_PATH_IPV6",
         "WAF_UNCOVERED_PATH_UNRESOLVED_ROUTE",
-        "WAF_UNCOVERED_PATH_CROSS_TENANT"
+        "WAF_UNCOVERED_PATH_CROSS_TENANT",
+        "WAF_UNCOVERED_PATH_GRPC",
+        "WAF_UNCOVERED_PATH_EXEMPT_ROUTE"
       ],
       "default": "WAF_UNCOVERED_PATH_UNSPECIFIED",
-      "description": "WafUncoveredPath is a way traffic can reach a tenant without inspection."
+      "description": "WafUncoveredPath is a way traffic can reach a tenant without inspection.\n\n - WAF_UNCOVERED_PATH_GRPC: GRPC: a gRPC route is served without inspection.\n - WAF_UNCOVERED_PATH_EXEMPT_ROUTE: EXEMPT_ROUTE: a route listed in ingress_exempt_hosts."
     },
     "WebhookDelivery": {
       "type": "object",

@@ -208,6 +208,10 @@ const (
 	WafUncoveredPath_WAF_UNCOVERED_PATH_IPV6             WafUncoveredPath = 3
 	WafUncoveredPath_WAF_UNCOVERED_PATH_UNRESOLVED_ROUTE WafUncoveredPath = 4
 	WafUncoveredPath_WAF_UNCOVERED_PATH_CROSS_TENANT     WafUncoveredPath = 5
+	// GRPC: a gRPC route is served without inspection.
+	WafUncoveredPath_WAF_UNCOVERED_PATH_GRPC WafUncoveredPath = 6
+	// EXEMPT_ROUTE: a route listed in ingress_exempt_hosts.
+	WafUncoveredPath_WAF_UNCOVERED_PATH_EXEMPT_ROUTE WafUncoveredPath = 7
 )
 
 // Enum value maps for WafUncoveredPath.
@@ -219,6 +223,8 @@ var (
 		3: "WAF_UNCOVERED_PATH_IPV6",
 		4: "WAF_UNCOVERED_PATH_UNRESOLVED_ROUTE",
 		5: "WAF_UNCOVERED_PATH_CROSS_TENANT",
+		6: "WAF_UNCOVERED_PATH_GRPC",
+		7: "WAF_UNCOVERED_PATH_EXEMPT_ROUTE",
 	}
 	WafUncoveredPath_value = map[string]int32{
 		"WAF_UNCOVERED_PATH_UNSPECIFIED":      0,
@@ -227,6 +233,8 @@ var (
 		"WAF_UNCOVERED_PATH_IPV6":             3,
 		"WAF_UNCOVERED_PATH_UNRESOLVED_ROUTE": 4,
 		"WAF_UNCOVERED_PATH_CROSS_TENANT":     5,
+		"WAF_UNCOVERED_PATH_GRPC":             6,
+		"WAF_UNCOVERED_PATH_EXEMPT_ROUTE":     7,
 	}
 )
 
@@ -257,6 +265,136 @@ func (WafUncoveredPath) EnumDescriptor() ([]byte, []int) {
 	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{3}
 }
 
+// WafRouteState is what the ingress proxy does with one route.
+type WafRouteState int32
+
+const (
+	WafRouteState_WAF_ROUTE_STATE_UNSPECIFIED WafRouteState = 0
+	// INSPECTED: requests go through the WAF.
+	WafRouteState_WAF_ROUTE_STATE_INSPECTED WafRouteState = 1
+	// UNINSPECTED: requests are served without inspection.
+	WafRouteState_WAF_ROUTE_STATE_UNINSPECTED WafRouteState = 2
+	// REFUSED: requests are answered 503 (the tenant is blocking, and either the
+	// failure mode is CLOSED or the route is gRPC).
+	WafRouteState_WAF_ROUTE_STATE_REFUSED WafRouteState = 3
+)
+
+// Enum value maps for WafRouteState.
+var (
+	WafRouteState_name = map[int32]string{
+		0: "WAF_ROUTE_STATE_UNSPECIFIED",
+		1: "WAF_ROUTE_STATE_INSPECTED",
+		2: "WAF_ROUTE_STATE_UNINSPECTED",
+		3: "WAF_ROUTE_STATE_REFUSED",
+	}
+	WafRouteState_value = map[string]int32{
+		"WAF_ROUTE_STATE_UNSPECIFIED": 0,
+		"WAF_ROUTE_STATE_INSPECTED":   1,
+		"WAF_ROUTE_STATE_UNINSPECTED": 2,
+		"WAF_ROUTE_STATE_REFUSED":     3,
+	}
+)
+
+func (x WafRouteState) Enum() *WafRouteState {
+	p := new(WafRouteState)
+	*p = x
+	return p
+}
+
+func (x WafRouteState) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (WafRouteState) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_waf_proto_enumTypes[4].Descriptor()
+}
+
+func (WafRouteState) Type() protoreflect.EnumType {
+	return &file_containarium_v1_waf_proto_enumTypes[4]
+}
+
+func (x WafRouteState) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use WafRouteState.Descriptor instead.
+func (WafRouteState) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{4}
+}
+
+// WafRouteReason is why a route is not inspected as the policy says. It is
+// UNSPECIFIED on a route that is.
+type WafRouteReason int32
+
+const (
+	WafRouteReason_WAF_ROUTE_REASON_UNSPECIFIED WafRouteReason = 0
+	// EXEMPT: listed in ingress_exempt_hosts.
+	WafRouteReason_WAF_ROUTE_REASON_EXEMPT WafRouteReason = 1
+	// GRPC: the route is declared gRPC, which the WAF cannot inspect.
+	WafRouteReason_WAF_ROUTE_REASON_GRPC WafRouteReason = 2
+	// TLS_PASSTHROUGH: the proxy does not terminate TLS for the route.
+	WafRouteReason_WAF_ROUTE_REASON_TLS_PASSTHROUGH WafRouteReason = 3
+	// HOST_NOT_ENABLED: the host does not offer the ingress WAF.
+	WafRouteReason_WAF_ROUTE_REASON_HOST_NOT_ENABLED WafRouteReason = 4
+	// MODULE_ABSENT: the ingress proxy was built without the WAF module.
+	WafRouteReason_WAF_ROUTE_REASON_MODULE_ABSENT WafRouteReason = 5
+	// MODULE_UNKNOWN: the ingress proxy has not said whether it has the module.
+	WafRouteReason_WAF_ROUTE_REASON_MODULE_UNKNOWN WafRouteReason = 6
+	// CONFIG_REJECTED: the ingress proxy rejected the WAF config.
+	WafRouteReason_WAF_ROUTE_REASON_CONFIG_REJECTED WafRouteReason = 7
+)
+
+// Enum value maps for WafRouteReason.
+var (
+	WafRouteReason_name = map[int32]string{
+		0: "WAF_ROUTE_REASON_UNSPECIFIED",
+		1: "WAF_ROUTE_REASON_EXEMPT",
+		2: "WAF_ROUTE_REASON_GRPC",
+		3: "WAF_ROUTE_REASON_TLS_PASSTHROUGH",
+		4: "WAF_ROUTE_REASON_HOST_NOT_ENABLED",
+		5: "WAF_ROUTE_REASON_MODULE_ABSENT",
+		6: "WAF_ROUTE_REASON_MODULE_UNKNOWN",
+		7: "WAF_ROUTE_REASON_CONFIG_REJECTED",
+	}
+	WafRouteReason_value = map[string]int32{
+		"WAF_ROUTE_REASON_UNSPECIFIED":      0,
+		"WAF_ROUTE_REASON_EXEMPT":           1,
+		"WAF_ROUTE_REASON_GRPC":             2,
+		"WAF_ROUTE_REASON_TLS_PASSTHROUGH":  3,
+		"WAF_ROUTE_REASON_HOST_NOT_ENABLED": 4,
+		"WAF_ROUTE_REASON_MODULE_ABSENT":    5,
+		"WAF_ROUTE_REASON_MODULE_UNKNOWN":   6,
+		"WAF_ROUTE_REASON_CONFIG_REJECTED":  7,
+	}
+)
+
+func (x WafRouteReason) Enum() *WafRouteReason {
+	p := new(WafRouteReason)
+	*p = x
+	return p
+}
+
+func (x WafRouteReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (WafRouteReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_waf_proto_enumTypes[5].Descriptor()
+}
+
+func (WafRouteReason) Type() protoreflect.EnumType {
+	return &file_containarium_v1_waf_proto_enumTypes[5]
+}
+
+func (x WafRouteReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use WafRouteReason.Descriptor instead.
+func (WafRouteReason) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{5}
+}
+
 // TenantWafPolicy is one tenant's WAF opt-in.
 type TenantWafPolicy struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
@@ -274,8 +412,14 @@ type TenantWafPolicy struct {
 	ParanoiaLevel uint32 `protobuf:"varint,6,opt,name=paranoia_level,json=paranoiaLevel,proto3" json:"paranoia_level,omitempty"`
 	// excluded_rule_ids are rule ids that are not evaluated for this tenant.
 	ExcludedRuleIds []uint32 `protobuf:"varint,7,rep,packed,name=excluded_rule_ids,json=excludedRuleIds,proto3" json:"excluded_rule_ids,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// ingress_exempt_hosts are route hostnames of this tenant that are served
+	// without inspection. This list is the only way a route goes without the
+	// WAF by choice: a route's protocol does not. A route that cannot be
+	// inspected and is not listed here follows failure_mode, except a gRPC
+	// route, which is refused whenever the tenant is blocking.
+	IngressExemptHosts []string `protobuf:"bytes,8,rep,name=ingress_exempt_hosts,json=ingressExemptHosts,proto3" json:"ingress_exempt_hosts,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *TenantWafPolicy) Reset() {
@@ -357,6 +501,74 @@ func (x *TenantWafPolicy) GetExcludedRuleIds() []uint32 {
 	return nil
 }
 
+func (x *TenantWafPolicy) GetIngressExemptHosts() []string {
+	if x != nil {
+		return x.IngressExemptHosts
+	}
+	return nil
+}
+
+// WafRouteStatus is one of the tenant's routes at the ingress proxy.
+type WafRouteStatus struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Host          string                 `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`
+	State         WafRouteState          `protobuf:"varint,2,opt,name=state,proto3,enum=containarium.v1.WafRouteState" json:"state,omitempty"`
+	Reason        WafRouteReason         `protobuf:"varint,3,opt,name=reason,proto3,enum=containarium.v1.WafRouteReason" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WafRouteStatus) Reset() {
+	*x = WafRouteStatus{}
+	mi := &file_containarium_v1_waf_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WafRouteStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WafRouteStatus) ProtoMessage() {}
+
+func (x *WafRouteStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_waf_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WafRouteStatus.ProtoReflect.Descriptor instead.
+func (*WafRouteStatus) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *WafRouteStatus) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *WafRouteStatus) GetState() WafRouteState {
+	if x != nil {
+		return x.State
+	}
+	return WafRouteState_WAF_ROUTE_STATE_UNSPECIFIED
+}
+
+func (x *WafRouteStatus) GetReason() WafRouteReason {
+	if x != nil {
+		return x.Reason
+	}
+	return WafRouteReason_WAF_ROUTE_REASON_UNSPECIFIED
+}
+
 // TenantWafStatus is what the daemon does with a tenant's policy right now.
 type TenantWafStatus struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
@@ -366,22 +578,27 @@ type TenantWafStatus struct {
 	// anything inspects traffic; the plane states say that.
 	EffectiveMode WafMode `protobuf:"varint,2,opt,name=effective_mode,json=effectiveMode,proto3,enum=containarium.v1.WafMode" json:"effective_mode,omitempty"`
 	// host_armed is the host's enforce switch.
-	HostArmed           bool          `protobuf:"varint,3,opt,name=host_armed,json=hostArmed,proto3" json:"host_armed,omitempty"`
-	IngressState        WafPlaneState `protobuf:"varint,4,opt,name=ingress_state,json=ingressState,proto3,enum=containarium.v1.WafPlaneState" json:"ingress_state,omitempty"`
-	IntraTenantState    WafPlaneState `protobuf:"varint,5,opt,name=intra_tenant_state,json=intraTenantState,proto3,enum=containarium.v1.WafPlaneState" json:"intra_tenant_state,omitempty"`
-	ProtectedRouteCount uint32        `protobuf:"varint,6,opt,name=protected_route_count,json=protectedRouteCount,proto3" json:"protected_route_count,omitempty"`
+	HostArmed        bool          `protobuf:"varint,3,opt,name=host_armed,json=hostArmed,proto3" json:"host_armed,omitempty"`
+	IngressState     WafPlaneState `protobuf:"varint,4,opt,name=ingress_state,json=ingressState,proto3,enum=containarium.v1.WafPlaneState" json:"ingress_state,omitempty"`
+	IntraTenantState WafPlaneState `protobuf:"varint,5,opt,name=intra_tenant_state,json=intraTenantState,proto3,enum=containarium.v1.WafPlaneState" json:"intra_tenant_state,omitempty"`
+	// protected_route_count is the number of routes in state INSPECTED.
+	ProtectedRouteCount uint32 `protobuf:"varint,6,opt,name=protected_route_count,json=protectedRouteCount,proto3" json:"protected_route_count,omitempty"`
 	// uncovered_paths is empty while no data plane applies the policy; empty is
-	// then not a claim of full coverage.
+	// then not a claim of full coverage. UNRESOLVED_ROUTE means the host has
+	// routes with no known tenant, which may or may not be this one's.
 	UncoveredPaths []WafUncoveredPath `protobuf:"varint,7,rep,packed,name=uncovered_paths,json=uncoveredPaths,proto3,enum=containarium.v1.WafUncoveredPath" json:"uncovered_paths,omitempty"`
 	// last_reconcile_time is unset when no data plane has reconciled the policy.
 	LastReconcileTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=last_reconcile_time,json=lastReconcileTime,proto3" json:"last_reconcile_time,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// routes are the tenant's routes at the ingress proxy as of
+	// last_reconcile_time.
+	Routes        []*WafRouteStatus `protobuf:"bytes,9,rep,name=routes,proto3" json:"routes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TenantWafStatus) Reset() {
 	*x = TenantWafStatus{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[1]
+	mi := &file_containarium_v1_waf_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -393,7 +610,7 @@ func (x *TenantWafStatus) String() string {
 func (*TenantWafStatus) ProtoMessage() {}
 
 func (x *TenantWafStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[1]
+	mi := &file_containarium_v1_waf_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -406,7 +623,7 @@ func (x *TenantWafStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantWafStatus.ProtoReflect.Descriptor instead.
 func (*TenantWafStatus) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{1}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *TenantWafStatus) GetTenant() string {
@@ -465,6 +682,13 @@ func (x *TenantWafStatus) GetLastReconcileTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *TenantWafStatus) GetRoutes() []*WafRouteStatus {
+	if x != nil {
+		return x.Routes
+	}
+	return nil
+}
+
 type SetTenantWafPolicyRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Policy        *TenantWafPolicy       `protobuf:"bytes,1,opt,name=policy,proto3" json:"policy,omitempty"`
@@ -474,7 +698,7 @@ type SetTenantWafPolicyRequest struct {
 
 func (x *SetTenantWafPolicyRequest) Reset() {
 	*x = SetTenantWafPolicyRequest{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[2]
+	mi := &file_containarium_v1_waf_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -486,7 +710,7 @@ func (x *SetTenantWafPolicyRequest) String() string {
 func (*SetTenantWafPolicyRequest) ProtoMessage() {}
 
 func (x *SetTenantWafPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[2]
+	mi := &file_containarium_v1_waf_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -499,7 +723,7 @@ func (x *SetTenantWafPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetTenantWafPolicyRequest.ProtoReflect.Descriptor instead.
 func (*SetTenantWafPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{2}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *SetTenantWafPolicyRequest) GetPolicy() *TenantWafPolicy {
@@ -518,7 +742,7 @@ type SetTenantWafPolicyResponse struct {
 
 func (x *SetTenantWafPolicyResponse) Reset() {
 	*x = SetTenantWafPolicyResponse{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[3]
+	mi := &file_containarium_v1_waf_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -530,7 +754,7 @@ func (x *SetTenantWafPolicyResponse) String() string {
 func (*SetTenantWafPolicyResponse) ProtoMessage() {}
 
 func (x *SetTenantWafPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[3]
+	mi := &file_containarium_v1_waf_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -543,7 +767,7 @@ func (x *SetTenantWafPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetTenantWafPolicyResponse.ProtoReflect.Descriptor instead.
 func (*SetTenantWafPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{3}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SetTenantWafPolicyResponse) GetPolicy() *TenantWafPolicy {
@@ -562,7 +786,7 @@ type GetTenantWafPolicyRequest struct {
 
 func (x *GetTenantWafPolicyRequest) Reset() {
 	*x = GetTenantWafPolicyRequest{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[4]
+	mi := &file_containarium_v1_waf_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -574,7 +798,7 @@ func (x *GetTenantWafPolicyRequest) String() string {
 func (*GetTenantWafPolicyRequest) ProtoMessage() {}
 
 func (x *GetTenantWafPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[4]
+	mi := &file_containarium_v1_waf_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -587,7 +811,7 @@ func (x *GetTenantWafPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTenantWafPolicyRequest.ProtoReflect.Descriptor instead.
 func (*GetTenantWafPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{4}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *GetTenantWafPolicyRequest) GetTenant() string {
@@ -606,7 +830,7 @@ type GetTenantWafPolicyResponse struct {
 
 func (x *GetTenantWafPolicyResponse) Reset() {
 	*x = GetTenantWafPolicyResponse{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[5]
+	mi := &file_containarium_v1_waf_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -618,7 +842,7 @@ func (x *GetTenantWafPolicyResponse) String() string {
 func (*GetTenantWafPolicyResponse) ProtoMessage() {}
 
 func (x *GetTenantWafPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[5]
+	mi := &file_containarium_v1_waf_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -631,7 +855,7 @@ func (x *GetTenantWafPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTenantWafPolicyResponse.ProtoReflect.Descriptor instead.
 func (*GetTenantWafPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{5}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *GetTenantWafPolicyResponse) GetPolicy() *TenantWafPolicy {
@@ -649,7 +873,7 @@ type ListTenantWafPoliciesRequest struct {
 
 func (x *ListTenantWafPoliciesRequest) Reset() {
 	*x = ListTenantWafPoliciesRequest{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[6]
+	mi := &file_containarium_v1_waf_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -661,7 +885,7 @@ func (x *ListTenantWafPoliciesRequest) String() string {
 func (*ListTenantWafPoliciesRequest) ProtoMessage() {}
 
 func (x *ListTenantWafPoliciesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[6]
+	mi := &file_containarium_v1_waf_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -674,7 +898,7 @@ func (x *ListTenantWafPoliciesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTenantWafPoliciesRequest.ProtoReflect.Descriptor instead.
 func (*ListTenantWafPoliciesRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{6}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{7}
 }
 
 type ListTenantWafPoliciesResponse struct {
@@ -686,7 +910,7 @@ type ListTenantWafPoliciesResponse struct {
 
 func (x *ListTenantWafPoliciesResponse) Reset() {
 	*x = ListTenantWafPoliciesResponse{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[7]
+	mi := &file_containarium_v1_waf_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -698,7 +922,7 @@ func (x *ListTenantWafPoliciesResponse) String() string {
 func (*ListTenantWafPoliciesResponse) ProtoMessage() {}
 
 func (x *ListTenantWafPoliciesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[7]
+	mi := &file_containarium_v1_waf_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -711,7 +935,7 @@ func (x *ListTenantWafPoliciesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTenantWafPoliciesResponse.ProtoReflect.Descriptor instead.
 func (*ListTenantWafPoliciesResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{7}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ListTenantWafPoliciesResponse) GetPolicies() []*TenantWafPolicy {
@@ -730,7 +954,7 @@ type DeleteTenantWafPolicyRequest struct {
 
 func (x *DeleteTenantWafPolicyRequest) Reset() {
 	*x = DeleteTenantWafPolicyRequest{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[8]
+	mi := &file_containarium_v1_waf_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -742,7 +966,7 @@ func (x *DeleteTenantWafPolicyRequest) String() string {
 func (*DeleteTenantWafPolicyRequest) ProtoMessage() {}
 
 func (x *DeleteTenantWafPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[8]
+	mi := &file_containarium_v1_waf_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -755,7 +979,7 @@ func (x *DeleteTenantWafPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTenantWafPolicyRequest.ProtoReflect.Descriptor instead.
 func (*DeleteTenantWafPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{8}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *DeleteTenantWafPolicyRequest) GetTenant() string {
@@ -773,7 +997,7 @@ type DeleteTenantWafPolicyResponse struct {
 
 func (x *DeleteTenantWafPolicyResponse) Reset() {
 	*x = DeleteTenantWafPolicyResponse{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[9]
+	mi := &file_containarium_v1_waf_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -785,7 +1009,7 @@ func (x *DeleteTenantWafPolicyResponse) String() string {
 func (*DeleteTenantWafPolicyResponse) ProtoMessage() {}
 
 func (x *DeleteTenantWafPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[9]
+	mi := &file_containarium_v1_waf_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -798,7 +1022,7 @@ func (x *DeleteTenantWafPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTenantWafPolicyResponse.ProtoReflect.Descriptor instead.
 func (*DeleteTenantWafPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{9}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{10}
 }
 
 type GetTenantWafStatusRequest struct {
@@ -810,7 +1034,7 @@ type GetTenantWafStatusRequest struct {
 
 func (x *GetTenantWafStatusRequest) Reset() {
 	*x = GetTenantWafStatusRequest{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[10]
+	mi := &file_containarium_v1_waf_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -822,7 +1046,7 @@ func (x *GetTenantWafStatusRequest) String() string {
 func (*GetTenantWafStatusRequest) ProtoMessage() {}
 
 func (x *GetTenantWafStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[10]
+	mi := &file_containarium_v1_waf_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -835,7 +1059,7 @@ func (x *GetTenantWafStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTenantWafStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetTenantWafStatusRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{10}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *GetTenantWafStatusRequest) GetTenant() string {
@@ -854,7 +1078,7 @@ type GetTenantWafStatusResponse struct {
 
 func (x *GetTenantWafStatusResponse) Reset() {
 	*x = GetTenantWafStatusResponse{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[11]
+	mi := &file_containarium_v1_waf_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -866,7 +1090,7 @@ func (x *GetTenantWafStatusResponse) String() string {
 func (*GetTenantWafStatusResponse) ProtoMessage() {}
 
 func (x *GetTenantWafStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[11]
+	mi := &file_containarium_v1_waf_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -879,7 +1103,7 @@ func (x *GetTenantWafStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTenantWafStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetTenantWafStatusResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{11}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *GetTenantWafStatusResponse) GetStatus() *TenantWafStatus {
@@ -905,7 +1129,7 @@ type WafSteerSet struct {
 
 func (x *WafSteerSet) Reset() {
 	*x = WafSteerSet{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[12]
+	mi := &file_containarium_v1_waf_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -917,7 +1141,7 @@ func (x *WafSteerSet) String() string {
 func (*WafSteerSet) ProtoMessage() {}
 
 func (x *WafSteerSet) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[12]
+	mi := &file_containarium_v1_waf_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -930,7 +1154,7 @@ func (x *WafSteerSet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WafSteerSet.ProtoReflect.Descriptor instead.
 func (*WafSteerSet) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{12}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *WafSteerSet) GetHostArmed() bool {
@@ -959,7 +1183,7 @@ type WafSteerTenant struct {
 
 func (x *WafSteerTenant) Reset() {
 	*x = WafSteerTenant{}
-	mi := &file_containarium_v1_waf_proto_msgTypes[13]
+	mi := &file_containarium_v1_waf_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -971,7 +1195,7 @@ func (x *WafSteerTenant) String() string {
 func (*WafSteerTenant) ProtoMessage() {}
 
 func (x *WafSteerTenant) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_waf_proto_msgTypes[13]
+	mi := &file_containarium_v1_waf_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -984,7 +1208,7 @@ func (x *WafSteerTenant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WafSteerTenant.ProtoReflect.Descriptor instead.
 func (*WafSteerTenant) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{13}
+	return file_containarium_v1_waf_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *WafSteerTenant) GetPolicy() *TenantWafPolicy {
@@ -1005,7 +1229,7 @@ var File_containarium_v1_waf_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_waf_proto_rawDesc = "" +
 	"\n" +
-	"\x19containarium/v1/waf.proto\x12\x0fcontainarium.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xb6\x02\n" +
+	"\x19containarium/v1/waf.proto\x12\x0fcontainarium.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"\xe8\x02\n" +
 	"\x0fTenantWafPolicy\x12\x16\n" +
 	"\x06tenant\x18\x01 \x01(\tR\x06tenant\x12,\n" +
 	"\x04mode\x18\x02 \x01(\x0e2\x18.containarium.v1.WafModeR\x04mode\x12B\n" +
@@ -1013,7 +1237,12 @@ const file_containarium_v1_waf_proto_rawDesc = "" +
 	"\aingress\x18\x04 \x01(\bR\aingress\x12,\n" +
 	"\x12intra_tenant_ports\x18\x05 \x03(\rR\x10intraTenantPorts\x12%\n" +
 	"\x0eparanoia_level\x18\x06 \x01(\rR\rparanoiaLevel\x12*\n" +
-	"\x11excluded_rule_ids\x18\a \x03(\rR\x0fexcludedRuleIds\"\xe8\x03\n" +
+	"\x11excluded_rule_ids\x18\a \x03(\rR\x0fexcludedRuleIds\x120\n" +
+	"\x14ingress_exempt_hosts\x18\b \x03(\tR\x12ingressExemptHosts\"\x93\x01\n" +
+	"\x0eWafRouteStatus\x12\x12\n" +
+	"\x04host\x18\x01 \x01(\tR\x04host\x124\n" +
+	"\x05state\x18\x02 \x01(\x0e2\x1e.containarium.v1.WafRouteStateR\x05state\x127\n" +
+	"\x06reason\x18\x03 \x01(\x0e2\x1f.containarium.v1.WafRouteReasonR\x06reason\"\xa1\x04\n" +
 	"\x0fTenantWafStatus\x12\x16\n" +
 	"\x06tenant\x18\x01 \x01(\tR\x06tenant\x12?\n" +
 	"\x0eeffective_mode\x18\x02 \x01(\x0e2\x18.containarium.v1.WafModeR\reffectiveMode\x12\x1d\n" +
@@ -1023,7 +1252,8 @@ const file_containarium_v1_waf_proto_rawDesc = "" +
 	"\x12intra_tenant_state\x18\x05 \x01(\x0e2\x1e.containarium.v1.WafPlaneStateR\x10intraTenantState\x122\n" +
 	"\x15protected_route_count\x18\x06 \x01(\rR\x13protectedRouteCount\x12J\n" +
 	"\x0funcovered_paths\x18\a \x03(\x0e2!.containarium.v1.WafUncoveredPathR\x0euncoveredPaths\x12J\n" +
-	"\x13last_reconcile_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\x11lastReconcileTime\"U\n" +
+	"\x13last_reconcile_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\x11lastReconcileTime\x127\n" +
+	"\x06routes\x18\t \x03(\v2\x1f.containarium.v1.WafRouteStatusR\x06routes\"U\n" +
 	"\x19SetTenantWafPolicyRequest\x128\n" +
 	"\x06policy\x18\x01 \x01(\v2 .containarium.v1.TenantWafPolicyR\x06policy\"V\n" +
 	"\x1aSetTenantWafPolicyResponse\x128\n" +
@@ -1064,26 +1294,42 @@ const file_containarium_v1_waf_proto_rawDesc = "" +
 	"\x17WAF_PLANE_STATE_APPLIED\x10\x02\x12\x1c\n" +
 	"\x18WAF_PLANE_STATE_DEGRADED\x10\x03\x12\x1f\n" +
 	"\x1bWAF_PLANE_STATE_UNAVAILABLE\x10\x04\x12\x1f\n" +
-	"\x1bWAF_PLANE_STATE_NOT_APPLIED\x10\x05*\xee\x01\n" +
+	"\x1bWAF_PLANE_STATE_NOT_APPLIED\x10\x05*\xb0\x02\n" +
 	"\x10WafUncoveredPath\x12\"\n" +
 	"\x1eWAF_UNCOVERED_PATH_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"WAF_UNCOVERED_PATH_TLS_PASSTHROUGH\x10\x01\x12#\n" +
 	"\x1fWAF_UNCOVERED_PATH_PORT_FORWARD\x10\x02\x12\x1b\n" +
 	"\x17WAF_UNCOVERED_PATH_IPV6\x10\x03\x12'\n" +
 	"#WAF_UNCOVERED_PATH_UNRESOLVED_ROUTE\x10\x04\x12#\n" +
-	"\x1fWAF_UNCOVERED_PATH_CROSS_TENANT\x10\x052\xd8\r\n" +
+	"\x1fWAF_UNCOVERED_PATH_CROSS_TENANT\x10\x05\x12\x1b\n" +
+	"\x17WAF_UNCOVERED_PATH_GRPC\x10\x06\x12#\n" +
+	"\x1fWAF_UNCOVERED_PATH_EXEMPT_ROUTE\x10\a*\x8d\x01\n" +
+	"\rWafRouteState\x12\x1f\n" +
+	"\x1bWAF_ROUTE_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19WAF_ROUTE_STATE_INSPECTED\x10\x01\x12\x1f\n" +
+	"\x1bWAF_ROUTE_STATE_UNINSPECTED\x10\x02\x12\x1b\n" +
+	"\x17WAF_ROUTE_STATE_REFUSED\x10\x03*\xa6\x02\n" +
+	"\x0eWafRouteReason\x12 \n" +
+	"\x1cWAF_ROUTE_REASON_UNSPECIFIED\x10\x00\x12\x1b\n" +
+	"\x17WAF_ROUTE_REASON_EXEMPT\x10\x01\x12\x19\n" +
+	"\x15WAF_ROUTE_REASON_GRPC\x10\x02\x12$\n" +
+	" WAF_ROUTE_REASON_TLS_PASSTHROUGH\x10\x03\x12%\n" +
+	"!WAF_ROUTE_REASON_HOST_NOT_ENABLED\x10\x04\x12\"\n" +
+	"\x1eWAF_ROUTE_REASON_MODULE_ABSENT\x10\x05\x12#\n" +
+	"\x1fWAF_ROUTE_REASON_MODULE_UNKNOWN\x10\x06\x12$\n" +
+	" WAF_ROUTE_REASON_CONFIG_REJECTED\x10\a2\xf5\x0e\n" +
 	"\n" +
-	"WafService\x12\xed\x03\n" +
-	"\x12SetTenantWafPolicy\x12*.containarium.v1.SetTenantWafPolicyRequest\x1a+.containarium.v1.SetTenantWafPolicyResponse\"\xfd\x02\x92A\xc9\x02\n" +
-	"\x03WAF\x12\x19Set a tenant's WAF policy\x1a\xa6\x02Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. The policy is stored only: no traffic is inspected yet.\x82\xd3\xe4\x93\x02*:\x06policy\x1a /v1/waf-policies/{policy.tenant}\x12\x8b\x02\n" +
+	"WafService\x12\xd3\x04\n" +
+	"\x12SetTenantWafPolicy\x12*.containarium.v1.SetTenantWafPolicyRequest\x1a+.containarium.v1.SetTenantWafPolicyResponse\"\xe3\x03\x92A\xaf\x03\n" +
+	"\x03WAF\x12\x19Set a tenant's WAF policy\x1a\x8c\x03Create or replace a tenant's WAF policy. Requires the admin role and network-policy:write. The URL tenant wins over policy.tenant in the body. mode is required (OFF, DETECT or BLOCK); failure_mode defaults to OPEN and paranoia_level to 1. With ingress set, the ingress proxy applies the policy to the tenant's HTTP routes on the next route sync; intra_tenant_ports are stored and not applied yet.\x82\xd3\xe4\x93\x02*:\x06policy\x1a /v1/waf-policies/{policy.tenant}\x12\x8b\x02\n" +
 	"\x12GetTenantWafPolicy\x12*.containarium.v1.GetTenantWafPolicyRequest\x1a+.containarium.v1.GetTenantWafPolicyResponse\"\x9b\x01\x92Aw\n" +
 	"\x03WAF\x12\x19Get a tenant's WAF policy\x1aUReturn a tenant's stored WAF policy. Requires the admin role and network-policy:read.\x82\xd3\xe4\x93\x02\x1b\x12\x19/v1/waf-policies/{tenant}\x12\x85\x02\n" +
 	"\x15ListTenantWafPolicies\x12-.containarium.v1.ListTenantWafPoliciesRequest\x1a..containarium.v1.ListTenantWafPoliciesResponse\"\x8c\x01\x92Aq\n" +
 	"\x03WAF\x12\x11List WAF policies\x1aWList every tenant's stored WAF policy. Requires the admin role and network-policy:read.\x82\xd3\xe4\x93\x02\x12\x12\x10/v1/waf-policies\x12\x9f\x02\n" +
 	"\x15DeleteTenantWafPolicy\x12-.containarium.v1.DeleteTenantWafPolicyRequest\x1a..containarium.v1.DeleteTenantWafPolicyResponse\"\xa6\x01\x92A\x81\x01\n" +
-	"\x03WAF\x12\x1cDelete a tenant's WAF policy\x1a\\Remove a tenant's WAF policy (idempotent). Requires the admin role and network-policy:write.\x82\xd3\xe4\x93\x02\x1b*\x19/v1/waf-policies/{tenant}\x12\xa1\x03\n" +
-	"\x12GetTenantWafStatus\x12*.containarium.v1.GetTenantWafStatusRequest\x1a+.containarium.v1.GetTenantWafStatusResponse\"\xb1\x02\x92A\x85\x02\n" +
-	"\x03WAF\x12\x19Get a tenant's WAF status\x1a\xe2\x01Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. A plane the policy asks for reads NOT_APPLIED: no data plane applies WAF policies yet. Requires the admin role and network-policy:read.\x82\xd3\xe4\x93\x02\"\x12 /v1/waf-policies/{tenant}/statusBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
+	"\x03WAF\x12\x1cDelete a tenant's WAF policy\x1a\\Remove a tenant's WAF policy (idempotent). Requires the admin role and network-policy:write.\x82\xd3\xe4\x93\x02\x1b*\x19/v1/waf-policies/{tenant}\x12\xd8\x03\n" +
+	"\x12GetTenantWafStatus\x12*.containarium.v1.GetTenantWafStatusRequest\x1a+.containarium.v1.GetTenantWafStatusResponse\"\xe8\x02\x92A\xbc\x02\n" +
+	"\x03WAF\x12\x19Get a tenant's WAF status\x1a\x99\x02Report the effective mode and, per data plane, whether the tenant's WAF policy is applied. Ingress reports what the last route sync programmed, route by route; the intra-tenant plane reads NOT_APPLIED because nothing applies it yet. Requires the admin role and network-policy:read.\x82\xd3\xe4\x93\x02\"\x12 /v1/waf-policies/{tenant}/statusBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
 
 var (
 	file_containarium_v1_waf_proto_rawDescOnce sync.Once
@@ -1097,59 +1343,65 @@ func file_containarium_v1_waf_proto_rawDescGZIP() []byte {
 	return file_containarium_v1_waf_proto_rawDescData
 }
 
-var file_containarium_v1_waf_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_containarium_v1_waf_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_containarium_v1_waf_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_containarium_v1_waf_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_containarium_v1_waf_proto_goTypes = []any{
 	(WafMode)(0),                          // 0: containarium.v1.WafMode
 	(WafFailureMode)(0),                   // 1: containarium.v1.WafFailureMode
 	(WafPlaneState)(0),                    // 2: containarium.v1.WafPlaneState
 	(WafUncoveredPath)(0),                 // 3: containarium.v1.WafUncoveredPath
-	(*TenantWafPolicy)(nil),               // 4: containarium.v1.TenantWafPolicy
-	(*TenantWafStatus)(nil),               // 5: containarium.v1.TenantWafStatus
-	(*SetTenantWafPolicyRequest)(nil),     // 6: containarium.v1.SetTenantWafPolicyRequest
-	(*SetTenantWafPolicyResponse)(nil),    // 7: containarium.v1.SetTenantWafPolicyResponse
-	(*GetTenantWafPolicyRequest)(nil),     // 8: containarium.v1.GetTenantWafPolicyRequest
-	(*GetTenantWafPolicyResponse)(nil),    // 9: containarium.v1.GetTenantWafPolicyResponse
-	(*ListTenantWafPoliciesRequest)(nil),  // 10: containarium.v1.ListTenantWafPoliciesRequest
-	(*ListTenantWafPoliciesResponse)(nil), // 11: containarium.v1.ListTenantWafPoliciesResponse
-	(*DeleteTenantWafPolicyRequest)(nil),  // 12: containarium.v1.DeleteTenantWafPolicyRequest
-	(*DeleteTenantWafPolicyResponse)(nil), // 13: containarium.v1.DeleteTenantWafPolicyResponse
-	(*GetTenantWafStatusRequest)(nil),     // 14: containarium.v1.GetTenantWafStatusRequest
-	(*GetTenantWafStatusResponse)(nil),    // 15: containarium.v1.GetTenantWafStatusResponse
-	(*WafSteerSet)(nil),                   // 16: containarium.v1.WafSteerSet
-	(*WafSteerTenant)(nil),                // 17: containarium.v1.WafSteerTenant
-	(*timestamppb.Timestamp)(nil),         // 18: google.protobuf.Timestamp
+	(WafRouteState)(0),                    // 4: containarium.v1.WafRouteState
+	(WafRouteReason)(0),                   // 5: containarium.v1.WafRouteReason
+	(*TenantWafPolicy)(nil),               // 6: containarium.v1.TenantWafPolicy
+	(*WafRouteStatus)(nil),                // 7: containarium.v1.WafRouteStatus
+	(*TenantWafStatus)(nil),               // 8: containarium.v1.TenantWafStatus
+	(*SetTenantWafPolicyRequest)(nil),     // 9: containarium.v1.SetTenantWafPolicyRequest
+	(*SetTenantWafPolicyResponse)(nil),    // 10: containarium.v1.SetTenantWafPolicyResponse
+	(*GetTenantWafPolicyRequest)(nil),     // 11: containarium.v1.GetTenantWafPolicyRequest
+	(*GetTenantWafPolicyResponse)(nil),    // 12: containarium.v1.GetTenantWafPolicyResponse
+	(*ListTenantWafPoliciesRequest)(nil),  // 13: containarium.v1.ListTenantWafPoliciesRequest
+	(*ListTenantWafPoliciesResponse)(nil), // 14: containarium.v1.ListTenantWafPoliciesResponse
+	(*DeleteTenantWafPolicyRequest)(nil),  // 15: containarium.v1.DeleteTenantWafPolicyRequest
+	(*DeleteTenantWafPolicyResponse)(nil), // 16: containarium.v1.DeleteTenantWafPolicyResponse
+	(*GetTenantWafStatusRequest)(nil),     // 17: containarium.v1.GetTenantWafStatusRequest
+	(*GetTenantWafStatusResponse)(nil),    // 18: containarium.v1.GetTenantWafStatusResponse
+	(*WafSteerSet)(nil),                   // 19: containarium.v1.WafSteerSet
+	(*WafSteerTenant)(nil),                // 20: containarium.v1.WafSteerTenant
+	(*timestamppb.Timestamp)(nil),         // 21: google.protobuf.Timestamp
 }
 var file_containarium_v1_waf_proto_depIdxs = []int32{
 	0,  // 0: containarium.v1.TenantWafPolicy.mode:type_name -> containarium.v1.WafMode
 	1,  // 1: containarium.v1.TenantWafPolicy.failure_mode:type_name -> containarium.v1.WafFailureMode
-	0,  // 2: containarium.v1.TenantWafStatus.effective_mode:type_name -> containarium.v1.WafMode
-	2,  // 3: containarium.v1.TenantWafStatus.ingress_state:type_name -> containarium.v1.WafPlaneState
-	2,  // 4: containarium.v1.TenantWafStatus.intra_tenant_state:type_name -> containarium.v1.WafPlaneState
-	3,  // 5: containarium.v1.TenantWafStatus.uncovered_paths:type_name -> containarium.v1.WafUncoveredPath
-	18, // 6: containarium.v1.TenantWafStatus.last_reconcile_time:type_name -> google.protobuf.Timestamp
-	4,  // 7: containarium.v1.SetTenantWafPolicyRequest.policy:type_name -> containarium.v1.TenantWafPolicy
-	4,  // 8: containarium.v1.SetTenantWafPolicyResponse.policy:type_name -> containarium.v1.TenantWafPolicy
-	4,  // 9: containarium.v1.GetTenantWafPolicyResponse.policy:type_name -> containarium.v1.TenantWafPolicy
-	4,  // 10: containarium.v1.ListTenantWafPoliciesResponse.policies:type_name -> containarium.v1.TenantWafPolicy
-	5,  // 11: containarium.v1.GetTenantWafStatusResponse.status:type_name -> containarium.v1.TenantWafStatus
-	17, // 12: containarium.v1.WafSteerSet.tenants:type_name -> containarium.v1.WafSteerTenant
-	4,  // 13: containarium.v1.WafSteerTenant.policy:type_name -> containarium.v1.TenantWafPolicy
-	6,  // 14: containarium.v1.WafService.SetTenantWafPolicy:input_type -> containarium.v1.SetTenantWafPolicyRequest
-	8,  // 15: containarium.v1.WafService.GetTenantWafPolicy:input_type -> containarium.v1.GetTenantWafPolicyRequest
-	10, // 16: containarium.v1.WafService.ListTenantWafPolicies:input_type -> containarium.v1.ListTenantWafPoliciesRequest
-	12, // 17: containarium.v1.WafService.DeleteTenantWafPolicy:input_type -> containarium.v1.DeleteTenantWafPolicyRequest
-	14, // 18: containarium.v1.WafService.GetTenantWafStatus:input_type -> containarium.v1.GetTenantWafStatusRequest
-	7,  // 19: containarium.v1.WafService.SetTenantWafPolicy:output_type -> containarium.v1.SetTenantWafPolicyResponse
-	9,  // 20: containarium.v1.WafService.GetTenantWafPolicy:output_type -> containarium.v1.GetTenantWafPolicyResponse
-	11, // 21: containarium.v1.WafService.ListTenantWafPolicies:output_type -> containarium.v1.ListTenantWafPoliciesResponse
-	13, // 22: containarium.v1.WafService.DeleteTenantWafPolicy:output_type -> containarium.v1.DeleteTenantWafPolicyResponse
-	15, // 23: containarium.v1.WafService.GetTenantWafStatus:output_type -> containarium.v1.GetTenantWafStatusResponse
-	19, // [19:24] is the sub-list for method output_type
-	14, // [14:19] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	4,  // 2: containarium.v1.WafRouteStatus.state:type_name -> containarium.v1.WafRouteState
+	5,  // 3: containarium.v1.WafRouteStatus.reason:type_name -> containarium.v1.WafRouteReason
+	0,  // 4: containarium.v1.TenantWafStatus.effective_mode:type_name -> containarium.v1.WafMode
+	2,  // 5: containarium.v1.TenantWafStatus.ingress_state:type_name -> containarium.v1.WafPlaneState
+	2,  // 6: containarium.v1.TenantWafStatus.intra_tenant_state:type_name -> containarium.v1.WafPlaneState
+	3,  // 7: containarium.v1.TenantWafStatus.uncovered_paths:type_name -> containarium.v1.WafUncoveredPath
+	21, // 8: containarium.v1.TenantWafStatus.last_reconcile_time:type_name -> google.protobuf.Timestamp
+	7,  // 9: containarium.v1.TenantWafStatus.routes:type_name -> containarium.v1.WafRouteStatus
+	6,  // 10: containarium.v1.SetTenantWafPolicyRequest.policy:type_name -> containarium.v1.TenantWafPolicy
+	6,  // 11: containarium.v1.SetTenantWafPolicyResponse.policy:type_name -> containarium.v1.TenantWafPolicy
+	6,  // 12: containarium.v1.GetTenantWafPolicyResponse.policy:type_name -> containarium.v1.TenantWafPolicy
+	6,  // 13: containarium.v1.ListTenantWafPoliciesResponse.policies:type_name -> containarium.v1.TenantWafPolicy
+	8,  // 14: containarium.v1.GetTenantWafStatusResponse.status:type_name -> containarium.v1.TenantWafStatus
+	20, // 15: containarium.v1.WafSteerSet.tenants:type_name -> containarium.v1.WafSteerTenant
+	6,  // 16: containarium.v1.WafSteerTenant.policy:type_name -> containarium.v1.TenantWafPolicy
+	9,  // 17: containarium.v1.WafService.SetTenantWafPolicy:input_type -> containarium.v1.SetTenantWafPolicyRequest
+	11, // 18: containarium.v1.WafService.GetTenantWafPolicy:input_type -> containarium.v1.GetTenantWafPolicyRequest
+	13, // 19: containarium.v1.WafService.ListTenantWafPolicies:input_type -> containarium.v1.ListTenantWafPoliciesRequest
+	15, // 20: containarium.v1.WafService.DeleteTenantWafPolicy:input_type -> containarium.v1.DeleteTenantWafPolicyRequest
+	17, // 21: containarium.v1.WafService.GetTenantWafStatus:input_type -> containarium.v1.GetTenantWafStatusRequest
+	10, // 22: containarium.v1.WafService.SetTenantWafPolicy:output_type -> containarium.v1.SetTenantWafPolicyResponse
+	12, // 23: containarium.v1.WafService.GetTenantWafPolicy:output_type -> containarium.v1.GetTenantWafPolicyResponse
+	14, // 24: containarium.v1.WafService.ListTenantWafPolicies:output_type -> containarium.v1.ListTenantWafPoliciesResponse
+	16, // 25: containarium.v1.WafService.DeleteTenantWafPolicy:output_type -> containarium.v1.DeleteTenantWafPolicyResponse
+	18, // 26: containarium.v1.WafService.GetTenantWafStatus:output_type -> containarium.v1.GetTenantWafStatusResponse
+	22, // [22:27] is the sub-list for method output_type
+	17, // [17:22] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_waf_proto_init() }
@@ -1162,8 +1414,8 @@ func file_containarium_v1_waf_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_waf_proto_rawDesc), len(file_containarium_v1_waf_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   14,
+			NumEnums:      6,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

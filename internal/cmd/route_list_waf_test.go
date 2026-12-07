@@ -15,6 +15,8 @@ func TestRouteWAFColumn(t *testing.T) {
 		pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_GRPC:            "NONE (gRPC)",
 		pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_TLS_PASSTHROUGH: "NONE (passthrough)",
 		pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_NOT_ATTACHED:    "NONE (no handler)",
+		pb.IngressWafStatus_INGRESS_WAF_STATUS_UNPROTECTED_EXEMPT:          "NONE (exempt)",
+		pb.IngressWafStatus_INGRESS_WAF_STATUS_REFUSED:                     "REFUSED (503)",
 	}
 	if len(want) != len(pb.IngressWafStatus_name) {
 		t.Fatalf("covered %d of %d statuses", len(want), len(pb.IngressWafStatus_name))

@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -20,8 +23,8 @@ const (
 )
 
 // Normalize validates a policy and returns its stored form: trimmed tenant,
-// failure mode and paranoia level defaulted, ports and rule ids sorted and
-// deduplicated. The mode has no default, so a caller who forgets it cannot
+// failure mode and paranoia level defaulted, exempt hosts lower-cased, and
+// ports, rule ids and hosts sorted and deduplicated. The mode has no default, so a caller who forgets it cannot
 // store an opt-in that reads as something they did not ask for.
 func Normalize(p *pb.TenantWafPolicy) (*pb.TenantWafPolicy, error) {
 	if p == nil {
@@ -59,14 +62,24 @@ func Normalize(p *pb.TenantWafPolicy) (*pb.TenantWafPolicy, error) {
 	if slices.Contains(p.GetExcludedRuleIds(), 0) {
 		return nil, errors.New("excluded_rule_ids: 0 is not a rule id")
 	}
+	var exempt []string
+	for _, h := range p.GetIngressExemptHosts() {
+		host, err := Host(h)
+		if err != nil {
+			return nil, fmt.Errorf("ingress_exempt_hosts: %w", err)
+		}
+		exempt = append(exempt, host)
+	}
+	slices.Sort(exempt)
 	return &pb.TenantWafPolicy{
-		Tenant:           tenant,
-		Mode:             p.GetMode(),
-		FailureMode:      failure,
-		Ingress:          p.GetIngress(),
-		IntraTenantPorts: sortedUnique(p.GetIntraTenantPorts()),
-		ParanoiaLevel:    paranoia,
-		ExcludedRuleIds:  sortedUnique(p.GetExcludedRuleIds()),
+		IngressExemptHosts: slices.Compact(exempt),
+		Tenant:             tenant,
+		Mode:               p.GetMode(),
+		FailureMode:        failure,
+		Ingress:            p.GetIngress(),
+		IntraTenantPorts:   sortedUnique(p.GetIntraTenantPorts()),
+		ParanoiaLevel:      paranoia,
+		ExcludedRuleIds:    sortedUnique(p.GetExcludedRuleIds()),
 	}, nil
 }
 
@@ -85,6 +98,19 @@ func Tenant(s string) (string, error) {
 		return "", fmt.Errorf("tenant %q is not a name", s)
 	}
 	return s, nil
+}
+
+// maxHostLen is the longest DNS name.
+const maxHostLen = 253
+
+// Host is the canonical spelling of a route hostname: lower case, no trailing
+// dot, and nothing that makes it a URL or an address with a port.
+func Host(s string) (string, error) {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+	if h == "" || len(h) > maxHostLen || strings.ContainsAny(h, " \t\r\n/:?#@") {
+		return "", fmt.Errorf("%q is not a hostname", s)
+	}
+	return h, nil
 }
 
 func sortedUnique(in []uint32) []uint32 {
@@ -112,22 +138,98 @@ func EffectiveMode(mode pb.WafMode, hostArmed bool) pb.WafMode {
 	return pb.WafMode_WAF_MODE_OFF
 }
 
-// Status is what the daemon does with p (nil = no policy). No data plane
-// applies WAF policies yet, so a plane the policy asks for is NOT_APPLIED,
-// nothing is counted as protected and no reconcile time is reported.
-func Status(tenant string, p *pb.TenantWafPolicy, hostArmed bool) *pb.TenantWafStatus {
+// Ingress is what the daemon knows about the ingress plane for one tenant.
+type Ingress struct {
+	// Proxy: the daemon drives an ingress proxy.
+	Proxy bool
+	// Offered: the host runs the ingress WAF.
+	Offered bool
+	// ModuleAbsent: the proxy said it has no WAF module.
+	ModuleAbsent bool
+	// Current: a route sync has run with the tenant's stored policy. Without
+	// it the fields below are not reported.
+	Current bool
+	At      time.Time
+	// Routes are the tenant's routes as that sync left them.
+	Routes []*pb.WafRouteStatus
+	// Unresolved: some route on the host has no known tenant.
+	Unresolved bool
+	// PortForward: the tenant has TCP/UDP port forwards.
+	PortForward bool
+}
+
+// uncoveredBy maps why a route is not inspected to the path it leaves open.
+var uncoveredBy = map[pb.WafRouteReason]pb.WafUncoveredPath{
+	pb.WafRouteReason_WAF_ROUTE_REASON_EXEMPT:          pb.WafUncoveredPath_WAF_UNCOVERED_PATH_EXEMPT_ROUTE,
+	pb.WafRouteReason_WAF_ROUTE_REASON_GRPC:            pb.WafUncoveredPath_WAF_UNCOVERED_PATH_GRPC,
+	pb.WafRouteReason_WAF_ROUTE_REASON_TLS_PASSTHROUGH: pb.WafUncoveredPath_WAF_UNCOVERED_PATH_TLS_PASSTHROUGH,
+}
+
+// Status is what the daemon does with p (nil = no policy). in is nil when
+// nothing reports on the ingress plane. No data plane applies intra-tenant
+// ports yet, so that plane is NOT_APPLIED when asked for.
+func Status(tenant string, p *pb.TenantWafPolicy, hostArmed bool, in *Ingress) *pb.TenantWafStatus {
 	mode := EffectiveMode(p.GetMode(), hostArmed)
-	plane := func(asked bool) pb.WafPlaneState {
-		if asked && mode != pb.WafMode_WAF_MODE_OFF {
-			return pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED
-		}
-		return pb.WafPlaneState_WAF_PLANE_STATE_OFF
-	}
-	return &pb.TenantWafStatus{
+	asked := func(selected bool) bool { return selected && mode != pb.WafMode_WAF_MODE_OFF }
+	st := &pb.TenantWafStatus{
 		Tenant:           tenant,
 		EffectiveMode:    mode,
 		HostArmed:        hostArmed,
-		IngressState:     plane(p.GetIngress()),
-		IntraTenantState: plane(len(p.GetIntraTenantPorts()) > 0),
+		IngressState:     pb.WafPlaneState_WAF_PLANE_STATE_OFF,
+		IntraTenantState: pb.WafPlaneState_WAF_PLANE_STATE_OFF,
 	}
+	if asked(len(p.GetIntraTenantPorts()) > 0) {
+		st.IntraTenantState = pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED
+	}
+	if !asked(p.GetIngress()) {
+		return st
+	}
+	if in == nil {
+		st.IngressState = pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED
+		return st
+	}
+
+	degraded := false
+	if in.Current {
+		uncovered := map[pb.WafUncoveredPath]bool{}
+		for _, r := range in.Routes {
+			if r.GetState() == pb.WafRouteState_WAF_ROUTE_STATE_INSPECTED {
+				st.ProtectedRouteCount++
+			}
+			path, known := uncoveredBy[r.GetReason()]
+			// A refused route is closed, not an open path.
+			if known && r.GetState() != pb.WafRouteState_WAF_ROUTE_STATE_REFUSED {
+				uncovered[path] = true
+			}
+			switch r.GetReason() {
+			case pb.WafRouteReason_WAF_ROUTE_REASON_UNSPECIFIED,
+				pb.WafRouteReason_WAF_ROUTE_REASON_EXEMPT,
+				pb.WafRouteReason_WAF_ROUTE_REASON_TLS_PASSTHROUGH:
+			default:
+				degraded = true
+			}
+		}
+		uncovered[pb.WafUncoveredPath_WAF_UNCOVERED_PATH_UNRESOLVED_ROUTE] = in.Unresolved
+		uncovered[pb.WafUncoveredPath_WAF_UNCOVERED_PATH_PORT_FORWARD] = in.PortForward
+		for path, open := range uncovered {
+			if open {
+				st.UncoveredPaths = append(st.UncoveredPaths, path)
+			}
+		}
+		slices.Sort(st.UncoveredPaths)
+		st.Routes = in.Routes
+		st.LastReconcileTime = timestamppb.New(in.At)
+	}
+
+	switch {
+	case !in.Proxy || !in.Offered || in.ModuleAbsent:
+		st.IngressState = pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE
+	case !in.Current:
+		st.IngressState = pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED
+	case degraded:
+		st.IngressState = pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED
+	default:
+		st.IngressState = pb.WafPlaneState_WAF_PLANE_STATE_APPLIED
+	}
+	return st
 }

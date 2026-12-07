@@ -36,13 +36,21 @@ type ManagerConfig struct {
 
 	// CaddyAdminURL is the URL for Caddy's admin API
 	CaddyAdminURL string
+
+	// Proxy, when set, programs the app routes in place of a manager built
+	// from CaddyAdminURL, so that they get the same ingress WAF handling as
+	// every other route (#662).
+	Proxy *ProxyManager
 }
 
 // NewManager creates a new app manager
 func NewManager(store AppStore, incusClient incus.Backend, config ManagerConfig) *Manager {
 	detector := buildpack.NewDetector()
 	builder := NewBuilder(incusClient, detector)
-	proxy := NewProxyManager(config.CaddyAdminURL, config.BaseDomain).WithDNSChallenge(DNSChallengeFromEnv())
+	proxy := config.Proxy
+	if proxy == nil {
+		proxy = NewProxyManager(config.CaddyAdminURL, config.BaseDomain).WithDNSChallenge(DNSChallengeFromEnv())
+	}
 	warnIfACMEEmailUnset()
 
 	return &Manager{

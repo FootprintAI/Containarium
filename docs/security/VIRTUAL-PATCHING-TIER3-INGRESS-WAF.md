@@ -1,110 +1,135 @@
-# Tier 3 PR-3 — coraza-caddy ingress WAF
+# Tier 3 — per-tenant ingress WAF (coraza-caddy)
 
-> Part of the virtual-patching epic (#659); #662. Implements the **coraza-caddy
-> first** path from
-> [`TIER3-WAF-ENGINE-DECISION.md`](./TIER3-WAF-ENGINE-DECISION.md): WAF the
-> north-south ingress that already flows through Caddy, where TLS is terminated
-> and HTTP is parsed for free. The standalone TPROXY proxy (#667, PR-1/PR-2)
-> remains the east-west complement.
+> Part of the virtual-patching epic (#659); #662. Engine choice:
+> [`TIER3-WAF-ENGINE-DECISION.md`](./TIER3-WAF-ENGINE-DECISION.md). This is the
+> north-south half: HTTP that already flows through Caddy, where TLS is
+> terminated and the request is parsed.
 
-## What this PR ships
+The OWASP CRS runs in the edge Caddy, through the coraza-caddy plugin, on the
+routes of the tenants that opted in. Coraza lives in the Caddy build, not in the
+daemon's `go.mod`.
 
-The plumbing to run the OWASP CRS on ingress HTTP via the coraza-caddy plugin —
-**off by default**, and with the daemon's own dependency surface untouched (Coraza
-lives in the Caddy build, not the daemon's `go.mod`):
+## Turning it on
 
-- **Build** (`internal/hosting/caddy.go`): `xcaddyBuildArgs` adds
-  `--with github.com/corazawaf/coraza-caddy/v2` to the existing custom Caddy build
-  (already `--with caddy-l4`) **only when `CaddyConfig.WAF` is set**. The
-  build-verification check then also requires `http.handlers.waf` in
-  `list-modules`.
-- **Handler** (`internal/app/caddy_types.go`): `CaddyWAFHandler` (Caddy module
-  `waf`) + `DefaultWAFDirectives(enforce)` (loads `@coraza.conf-recommended`,
-  `@crs-setup.conf.example`, `@owasp_crs/*.conf`, and `SecRuleEngine
-  On|DetectionOnly`) + `PrependWAF`, which inserts the WAF handler **before**
-  `reverse_proxy` in a route's handler chain.
-- **Route programming** (`internal/app/proxy.go`): `caddyRouteJSON.Handle` became
-  `[]CaddyHandler` so the chain can carry the WAF handler; `ProxyManager.WithWAF`
-  enables it. **When WAF is off the programmed route JSON is byte-identical to
-  before** (a `reverse_proxy` handler marshals the same through the interface) —
-  guarded by a test.
-- **Opt-in** (`dual_server.go`): `CONTAINARIUM_WAF_INGRESS=1` turns it on;
-  `SecRuleEngine` is `DetectionOnly` (observe + log) unless
-  `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1` arms blocking — the same observe-then-arm
-  gate as the kernel tiers.
+Three things decide what happens to a route:
 
-## Since #4052 and #4053
+| Setting | Who | Meaning |
+|---|---|---|
+| `CONTAINARIUM_WAF_INGRESS=1` | host operator | the ingress WAF is **available** on this host. It protects no route by itself. |
+| the tenant's WAF policy with `--ingress` and a mode of `detect` or `block` | admin | that tenant's HTTP routes get the WAF |
+| `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1` | host operator | `block` really blocks; without it a `block` policy only detects |
 
-- The Caddy release asset (`make build-caddy`) and the daemon's source-build
-  fallback carry a pinned `coraza-caddy/v2`. The handler sets `load_owasp_crs`,
-  without which Caddy rejects the config.
-- Before emitting the handler the daemon asks the edge Caddy whether it has the
-  module. If it does not, routes are programmed **without** the WAF and the
-  daemon logs a warning.
-- Turning the WAF on or off, or changing the engine mode, reaches existing
-  routes on the next route sync. Routes are replaced in place.
+1. **Check the edge Caddy has the module:**
+   ```sh
+   caddy list-modules | grep http.handlers.waf
+   ```
+   A host provisioned from a release that predates #4053 does not, and the
+   daemon does not reinstall it. Replace `/usr/bin/caddy` in the ingress
+   container with the release's `caddy-linux-amd64` asset (verify its checksum)
+   and restart Caddy.
+2. **Start the daemon with the opt-ins:**
+   ```sh
+   CONTAINARIUM_WAF_INGRESS=1
+   # CONTAINARIUM_NETWORK_POLICY_ENFORCE=1   # add to BLOCK; omit to soak
+   ```
+3. **Opt a tenant in** (admin):
+   ```sh
+   containarium waf set <tenant> --mode detect --ingress
+   containarium waf status <tenant>
+   ```
 
-## Not covered
+A policy change reaches existing routes on the next route sync. Routes are
+replaced in place. A tenant's routes are those whose box belongs to the tenant,
+resolved the same way as for network policies.
 
-- **gRPC routes** (see the next section).
-- Per-tenant selection (the toggle is every HTTP route), failure modes, the
-  per-tenant WAF status, and audit-log events for ingress hits.
-- TLS-passthrough routes (no termination, so nothing to inspect).
-- A Caddy already installed without the module is **not** reinstalled by the
-  daemon; see step 1.
+## Failure modes
 
-## gRPC routes are not protected
+A route can be impossible to inspect: the host does not offer the WAF, the edge
+Caddy has no module (or did not answer when asked), or Caddy rejected the
+config. The tenant's `--failure-mode` decides (gRPC routes are the exception,
+[below](#grpc-routes-and-exemptions)):
 
-A route declared gRPC gets **no WAF handler**, in DetectionOnly or blocking.
-The handler reads a request body to its end before forwarding it, which leaves a
-bidirectional stream unanswered, and the CRS reads a protobuf body as form data
-and rejects it. A sync removes the handler from a route that becomes gRPC, and
-puts it back when the route becomes HTTP.
+| Failure mode | A route that cannot be inspected |
+|---|---|
+| `open` (default) | is served **without inspection** |
+| `closed` | answers **503** |
 
-**Nothing sent to that hostname is inspected**, including ordinary HTTP/1.1
-requests: the edge forwards them to the same upstream over cleartext HTTP/2.
-Declaring a route gRPC is therefore a way to switch the WAF off for it.
+- `closed` refuses only when the effective mode is `block`. A tenant that is
+  detecting, or a `block` policy on a host that is not armed, never has traffic
+  refused.
+- A route that is already inspected is left as it is when a new config cannot be
+  put on it, so a rejected change does not remove protection. This applies only
+  while it still points at the same upstream.
+- A config Caddy rejected is offered again after a minute.
+- Until the daemon has read the policies once after a start, a host that offers
+  the WAF does not add or change routes.
 
-A route is gRPC when:
+## gRPC routes and exemptions
 
-- `protocol` is `ROUTE_PROTOCOL_GRPC` on the `AddRoute` or `UpdateRoute` API
-  (admin role and `routes:write`; the web console's add-route form offers it).
-  `containarium route add` and `expose-port` only create HTTP routes.
-- a control plane driving this host through cloud actuation sends the protocol
-  `grpc` for a container's route. The daemon copies it. **Whoever the control
-  plane lets choose that value can turn the WAF off for their own route**; the
-  daemon does not restrict it.
+A route declared gRPC cannot be inspected: the handler reads a request body to
+its end before forwarding it, which leaves a bidirectional stream unanswered,
+and the CRS reads a protobuf body as form data and rejects it.
 
-Where it shows:
+Declaring a route gRPC covers every request sent to its hostname, including
+ordinary HTTP/1.1. It therefore does **not** by itself exempt the route: while
+the effective mode is `block`, the route answers 503 whatever the failure mode.
+A tenant that is only detecting is served uninspected, and the route is reported
+as uncovered.
 
-- the daemon logs a warning once per gRPC route;
-- `containarium route list` has a `WAF` column (`NONE (gRPC)`), and the route
-  API and the `list_routes` MCP tool return `ingress_waf`
-  (`INGRESS_WAF_STATUS_UNPROTECTED_GRPC`). The web console does not show it.
+Whether a route goes without the WAF is the admin's decision, recorded in the
+policy per hostname:
+
+```sh
+containarium waf set <tenant> --mode block --ingress --failure-mode closed \
+  --exempt-host rpc.example.com
+```
+
+`waf set` replaces the whole policy, so give every setting each time.
+
+## Request bodies
+
+The first 128 KiB of a request body are inspected. Response bodies are not
+inspected.
+
+| | Body over 128 KiB |
+|---|---|
+| `block` with `closed` | rejected with **413** |
+| otherwise | passed on |
+
+When a larger body is passed on:
+
+- form (`application/x-www-form-urlencoded`) and multipart bodies are inspected
+  up to 128 KiB;
+- **JSON and XML bodies are not inspected at all**: cut at the limit they do not
+  parse. The headers and request line still are.
+
+Anything past the limit is never inspected, and is not counted. Use `closed` on
+routes where that matters, if they never need larger requests.
+
+## Tuning
+
+`--paranoia` (1 to 4) and `--exclude-rule` (CRS rule ids) are per tenant.
+Tenants with the same settings share one engine in Caddy; each distinct
+combination is another engine, and another copy of the rules in memory.
+`waf-caddy-e2e` logs what that costs.
 
 ## What the CRS is told to allow
-
-The ingress WAF widens one CRS setup value. Nothing else is tuned and no rule is
-removed or edited.
 
 | CRS setup rule | Value | Added to the CRS default |
 |---|---|---|
 | 900200 `tx.allowed_methods` | `GET HEAD POST OPTIONS PUT PATCH DELETE` | `PUT`, `PATCH`, `DELETE` |
 
-Every CRS rule still applies at paranoia level 1. Rule 911100 still rejects
-other methods, and the attack rules still inspect the request line, headers,
-arguments and bodies of the newly allowed requests.
+Coraza's recommended rule 200002 (reject a body that does not parse) is limited
+to bodies that were not cut at the limit, where the failure mode is not
+`closed`. No other rule is removed or edited unless a policy excludes it.
 
-Request content types stay at the CRS default, so **an HTTP route rejects gRPC
-and gRPC-Web when armed**. Native gRPC cannot use an HTTP route anyway, a binary
-gRPC-Web body is rejected by the body rules whether or not its type is listed,
-and a `grpc-web-text` body is base64 that the rules cannot read. A service that
-needs gRPC-Web must be declared gRPC (its server has to accept cleartext
-HTTP/2), with the consequence above.
+Request content types stay at the CRS default, so **an inspected route rejects
+gRPC and gRPC-Web when blocking**. A service that needs gRPC-Web must be
+declared gRPC, with the consequence above.
 
-## Before arming blocking
+## Before blocking
 
-REST traffic that is rejected when armed:
+REST traffic that is rejected when blocking:
 
 - request types other than the CRS defaults, for example
   `application/merge-patch+json`, `application/json-patch+json`,
@@ -116,38 +141,37 @@ REST traffic that is rejected when armed:
 - paths ending in a restricted extension such as `.conf` (920440);
 - `X-HTTP-Method-Override` and `Content-Encoding` request headers (920450).
 
-Soak in DetectionOnly first; there is no per-tenant tuning yet.
+Soak with `--mode detect` first.
 
-## Enabling it (operator runbook)
+## Seeing what is covered
 
-1. **Check the edge Caddy has the module:**
-   ```sh
-   caddy list-modules | grep http.handlers.waf
-   ```
-   A host provisioned from a release that predates #4053 does not. Replace
-   `/usr/bin/caddy` in the ingress container with the release's
-   `caddy-linux-amd64` asset (verify its checksum) and restart Caddy.
-2. **Start the daemon with the opt-ins:**
-   ```sh
-   CONTAINARIUM_WAF_INGRESS=1          # put the WAF handler on HTTP ingress routes
-   # CONTAINARIUM_NETWORK_POLICY_ENFORCE=1   # add this to BLOCK; omit to soak (DetectionOnly)
-   ```
+- `containarium waf status <tenant>`: the ingress state (`off`, `applied`,
+  `degraded`, `unavailable`, `not applied` until a sync has run), each route
+  with its state and reason, and the paths that are not covered.
+- `containarium route list` has a `WAF` column; the route API and the
+  `list_routes` MCP tool return `ingress_waf`.
+- A route that stops being inspected as its policy says is logged and, where the
+  daemon has an audit store, recorded as `network_policy.waf_degraded` with the
+  tenant, hostname, state and reason. No request data is recorded.
+
+Individual rule matches are in Caddy's log, not in the daemon's audit log.
+
+## Not covered
+
+- gRPC routes and exempt hosts.
+- TLS-passthrough routes and TCP/UDP port forwards: Caddy does not terminate
+  them. `waf status` lists them when the tenant has any.
+- Traffic between boxes. It never passes through Caddy; the policy's intra-tenant
+  port selection is not applied yet.
+- A route whose box cannot be resolved to a tenant gets no policy.
 
 ## Validation
 
-`.github/workflows/waf-caddy-e2e.yml` runs the release asset: a Log4Shell header
-split across two writes over TLS gets a 403 when armed, reaches the server with
-the WAF off, and passes with a rule 944150 log line in DetectionOnly. With
-blocking on, unary, server-streaming and bidirectional calls succeed on a gRPC
-route of the same Caddy.
+`.github/workflows/waf-caddy-e2e.yml` runs the release asset over TLS: a
+Log4Shell header split across two writes gets a 403 for a tenant that opted in
+with `block`, reaches the server without a policy and for another tenant, and
+passes with a rule 944150 log line in detect mode. It also covers the gRPC
+failure modes and exemption, the body limits, and a Caddy without the module.
 
 Still to check on a deployed host: the same probe against a tenant app's public
 URL, through the real certificate and ingress path.
-
-## Honest scope
-
-This covers **north-south ingress only** — east-west (container→container) never
-hits Caddy and is the standalone TPROXY proxy's job (#667). Don't let "ingress WAF
-on" imply full coverage. gRPC routes are not inspected, and TLS-passthrough
-routes are also out of scope (Caddy doesn't terminate them, so there's nothing
-to inspect).

@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 // WakeTracker is the subset of *wake.WakeStateTracker that RouteSyncJob
@@ -21,6 +24,7 @@ type WakeTracker interface {
 // RouteSyncJob synchronizes routes from PostgreSQL (source of truth) to Caddy (runtime cache)
 type RouteSyncJob struct {
 	routeStore     *RouteStore
+	routes         RouteLister // what a sync reads; routeStore unless replaced
 	proxyManager   *ProxyManager
 	l4ProxyManager *L4ProxyManager // optional, for tls_passthrough routes
 	wakeTracker    WakeTracker     // optional; when set, sleeping containers route to daemon's wake handler
@@ -69,12 +73,17 @@ func NewRouteSyncJob(routeStore *RouteStore, proxyManager *ProxyManager, interva
 
 	return &RouteSyncJob{
 		routeStore:   routeStore,
+		routes:       routeStore,
 		proxyManager: proxyManager,
 		interval:     interval,
 		stopCh:       make(chan struct{}),
 		doneCh:       make(chan struct{}),
 	}
 }
+
+// SetRouteLister replaces where a sync reads the routes from. For tests that
+// run a whole sync without Postgres.
+func (j *RouteSyncJob) SetRouteLister(l RouteLister) { j.routes = l }
 
 // SetL4ProxyManager sets the L4 proxy manager for TLS passthrough route sync.
 func (j *RouteSyncJob) SetL4ProxyManager(l4 *L4ProxyManager) {
@@ -190,7 +199,7 @@ func (j *RouteSyncJob) sync(ctx context.Context) error {
 	}
 
 	// Get routes from PostgreSQL (source of truth)
-	dbRoutes, err := j.routeStore.List(ctx, true) // activeOnly = true
+	dbRoutes, err := j.routes.List(ctx, true) // activeOnly = true
 	if err != nil {
 		return err
 	}
@@ -207,7 +216,7 @@ func (j *RouteSyncJob) sync(ctx context.Context) error {
 	}
 
 	// Sync HTTP/gRPC routes to ProxyManager (existing behavior)
-	if err := j.syncHTTPRoutes(httpGRPCRoutes); err != nil {
+	if err := j.syncHTTPRoutes(httpGRPCRoutes, tlsPassthroughRoutes...); err != nil {
 		log.Printf("[RouteSyncJob] HTTP route sync error: %v", err)
 	}
 
@@ -295,8 +304,9 @@ func (j *RouteSyncJob) syncTLSSubjects(dbRoutes []*RouteRecord) error {
 	return j.proxyManager.EnsureTLSSubjects(domains)
 }
 
-// syncHTTPRoutes synchronizes HTTP/gRPC routes to the Caddy HTTP server
-func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord) error {
+// syncHTTPRoutes synchronizes HTTP/gRPC routes to the Caddy HTTP server.
+// passthrough is not programmed here; it is only counted in the WAF report.
+func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord, passthrough ...*RouteRecord) error {
 	// The edge binary can change under a running daemon; ask once per sync
 	// whether it has the WAF module. No-op unless the WAF is requested.
 	j.proxyManager.refreshWAFModule()
@@ -307,6 +317,17 @@ func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord) error {
 		return err
 	}
 	j.proxyManager.noteLiveWAF(caddyRoutes)
+
+	// One read of the tenant WAF policies for the whole pass.
+	snap, snapErr := j.proxyManager.wafSnapshot()
+	var outcomes []WAFRouteOutcome
+	record := func(o *WAFRouteOutcome, route *RouteRecord) {
+		// The daemon's own routes have no tenant to resolve.
+		if o != nil && (o.Tenant != "" || route.CreatedBy != string(RouteCreatorSystem)) {
+			outcomes = append(outcomes, *o)
+		}
+	}
+	var held int
 
 	// Build maps for efficient diffing
 	dbRouteMap := make(map[string]*RouteRecord)
@@ -323,29 +344,50 @@ func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord) error {
 
 	// Find routes to add or update (in DB but not in Caddy, or different)
 	for domain, dbRoute := range dbRouteMap {
-		caddyRoute, exists := caddyRouteMap[domain]
-
-		// A route already programmed is never rebuilt, so report it from here
-		// too (after a restart, or when the WAF is turned on).
-		if dbRoute.Protocol == string(RouteProtocolGRPC) {
-			j.proxyManager.reportUnprotectedGRPC(domain)
+		var live *Route
+		if caddyRoute, exists := caddyRouteMap[domain]; exists {
+			live = &caddyRoute
 		}
+		ip, port := j.effectiveUpstream(dbRoute)
+		protocol := recordProtocol(dbRoute)
 
-		if !exists {
-			if err := j.addRouteToCaddy(dbRoute); err != nil {
-				log.Printf("[RouteSyncJob] Failed to add route %q: %v", domain, err)
-				continue
-			}
+		plan, err := j.proxyManager.planRoute(snap, snapErr, dbRoute.FullDomain, ip, port, protocol, live)
+		if err != nil {
+			held++
+			continue
+		}
+		if live != nil && !plan.differs(*live) {
+			record(plan.outcome, dbRoute)
+			continue
+		}
+		outcome, err := j.proxyManager.applyRoute(snap, snapErr, dbRoute.FullDomain, ip, port, protocol, live, live != nil)
+		if err != nil {
+			log.Printf("[RouteSyncJob] Failed to program route %q: %v", domain, err)
+			continue
+		}
+		record(outcome, dbRoute)
+		if live == nil {
 			added++
 		} else {
-			if j.needsUpdate(dbRoute, caddyRoute) {
-				if err := j.updateRouteInCaddy(dbRoute); err != nil {
-					log.Printf("[RouteSyncJob] Failed to update route %q: %v", domain, err)
-					continue
-				}
-				updated++
+			updated++
+		}
+	}
+	if held > 0 {
+		log.Printf("[RouteSyncJob] %d route(s) left unprogrammed: %v: %v", held, errWAFPoliciesUnavailable, snapErr)
+	}
+	if snap != nil && snapErr == nil {
+		for _, r := range passthrough {
+			rw := snap.RouteWAF(r.FullDomain, r.TargetIP)
+			if rw.Policy != nil || (rw.Tenant == "" && snap.Selects()) {
+				record(&WAFRouteOutcome{
+					Host: r.FullDomain, Tenant: rw.Tenant,
+					State:  pb.WafRouteState_WAF_ROUTE_STATE_UNINSPECTED,
+					Reason: pb.WafRouteReason_WAF_ROUTE_REASON_TLS_PASSTHROUGH,
+				}, r)
 			}
 		}
+		slices.SortFunc(outcomes, func(a, b WAFRouteOutcome) int { return strings.Compare(a.Host, b.Host) })
+		j.proxyManager.publishWAFReport(snap, outcomes)
 	}
 
 	// Find routes to remove (in Caddy but not in DB)
@@ -510,45 +552,24 @@ func (j *RouteSyncJob) effectiveUpstream(route *RouteRecord) (string, int) {
 	return route.TargetIP, route.TargetPort
 }
 
-// needsUpdate checks if a route needs to be updated in Caddy
+// recordProtocol is the protocol an HTTP-app route is programmed with.
+func recordProtocol(r *RouteRecord) RouteProtocol {
+	if r.Protocol == string(RouteProtocolGRPC) {
+		return RouteProtocolGRPC
+	}
+	return RouteProtocolHTTP
+}
+
+// needsUpdate checks if a route needs to be updated in Caddy: its upstream,
+// protocol or WAF handling differs from what the database and the tenant's WAF
+// policy ask for.
 func (j *RouteSyncJob) needsUpdate(dbRoute *RouteRecord, caddyRoute Route) bool {
-	wantIP, wantPort := j.effectiveUpstream(dbRoute)
-	if wantIP != caddyRoute.UpstreamIP {
-		return true
+	ip, port := j.effectiveUpstream(dbRoute)
+	p := j.proxyManager
+	if p == nil {
+		p = &ProxyManager{} // no edge settings: compare the upstream alone
 	}
-	if wantPort != caddyRoute.UpstreamPort {
-		return true
-	}
-	// Check if protocol changed
-	if dbRoute.Protocol == "grpc" && caddyRoute.Protocol != RouteProtocolGRPC {
-		return true
-	}
-	if dbRoute.Protocol == "http" && caddyRoute.Protocol != RouteProtocolHTTP {
-		return true
-	}
-	// The WAF was turned on or off, or its config changed, since the route was
-	// programmed (#4052). A gRPC route carries no handler (#4053).
-	if dbRoute.Protocol == string(RouteProtocolGRPC) {
-		return caddyRoute.WAFFingerprint != ""
-	}
-	fingerprint, known := j.proxyManager.wafFingerprint()
-	return known && caddyRoute.WAFFingerprint != fingerprint
-}
-
-// addRouteToCaddy adds a route to Caddy based on the database record
-func (j *RouteSyncJob) addRouteToCaddy(route *RouteRecord) error {
-	ip, port := j.effectiveUpstream(route)
-	if route.Protocol == "grpc" {
-		return j.proxyManager.AddGRPCRoute(route.FullDomain, ip, port)
-	}
-	return j.proxyManager.AddRoute(route.FullDomain, ip, port)
-}
-
-// updateRouteInCaddy updates a route in Caddy based on the database record
-func (j *RouteSyncJob) updateRouteInCaddy(route *RouteRecord) error {
-	ip, port := j.effectiveUpstream(route)
-	if route.Protocol == "grpc" {
-		return j.proxyManager.UpdateGRPCRoute(route.FullDomain, ip, port)
-	}
-	return j.proxyManager.UpdateRoute(route.FullDomain, ip, port)
+	snap, snapErr := p.wafSnapshot()
+	plan, err := p.planRoute(snap, snapErr, dbRoute.FullDomain, ip, port, recordProtocol(dbRoute), &caddyRoute)
+	return err == nil && plan.differs(caddyRoute)
 }

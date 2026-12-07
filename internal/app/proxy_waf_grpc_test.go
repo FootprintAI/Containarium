@@ -12,7 +12,8 @@ import (
 
 // A route declared gRPC gets no WAF handler (#4053): the handler reads a request
 // body to the end before forwarding it and applies HTTP body rules to protobuf.
-// It is unprotected, and must be reported as such.
+// A blocking tenant's gRPC route is therefore refused; a detecting one is served
+// uninspected and reported as such.
 
 var proxyOnly = []string{"reverse_proxy"}
 
@@ -27,29 +28,33 @@ func wantHandlers(t *testing.T, f *fakeCaddyAdmin, step string, want ...[]string
 func TestGRPCRoute_NeverGetsWAFHandler(t *testing.T) {
 	for _, enforce := range []bool{false, true} {
 		f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
-		p.WithWAF(DefaultWAFDirectives(enforce))
+		wafEveryRoute(p, enforce)
+		want := proxyOnly
+		if enforce {
+			want = refusedChain
+		}
 
 		if err := p.AddGRPCRoute("rpc.example.com", "10.0.0.6", 50051); err != nil {
 			t.Fatalf("add: %v", err)
 		}
-		wantHandlers(t, f, "add", proxyOnly)
+		wantHandlers(t, f, "add", want)
 
 		if err := p.UpdateGRPCRoute("rpc.example.com", "10.0.0.7", 50052); err != nil {
 			t.Fatalf("update: %v", err)
 		}
-		wantHandlers(t, f, "update", proxyOnly)
+		wantHandlers(t, f, "update", want)
 
 		// Updating a route that is not there adds it.
 		if err := p.UpdateGRPCRoute("late.example.com", "10.0.0.8", 50053); err != nil {
 			t.Fatalf("update missing: %v", err)
 		}
-		wantHandlers(t, f, "update missing", proxyOnly, proxyOnly)
+		wantHandlers(t, f, "update missing", want, want)
 	}
 }
 
 func TestRouteSync_ProtocolChangeAndToggle(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	job := NewRouteSyncJob(nil, p, 0)
 	sync := func(step string, routes ...*RouteRecord) []string {
 		t.Helper()
@@ -66,7 +71,7 @@ func TestRouteSync_ProtocolChangeAndToggle(t *testing.T) {
 	sync("http", asHTTP)
 	wantHandlers(t, f, "http", protected)
 	sync("to grpc", asGRPC)
-	wantHandlers(t, f, "to grpc", proxyOnly)
+	wantHandlers(t, f, "to grpc", refusedChain)
 	if got := sync("grpc settled", asGRPC); len(got) != 0 {
 		t.Errorf("sync rewrote an unchanged gRPC route: %v", got)
 	}
@@ -78,14 +83,15 @@ func TestRouteSync_ProtocolChangeAndToggle(t *testing.T) {
 	sync("disable")
 	wantHandlers(t, f, "disable")
 	sync("enable", asGRPC)
-	wantHandlers(t, f, "enable", proxyOnly)
+	wantHandlers(t, f, "enable", refusedChain)
 }
 
-// An earlier build put the handler on gRPC routes; the sync takes it off.
+// An earlier build put the handler on gRPC routes; the sync takes it off. The
+// tenant only detects, so the route keeps being served.
 func TestRouteSync_RemovesHandlerFromLiveGRPCRoute(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
-	p.WithWAF(DefaultWAFDirectives(true))
-	waf, err := json.Marshal(newCaddyWAFHandler(p.wafDirectives))
+	wafEveryRoute(p, false)
+	waf, err := json.Marshal(newCaddyWAFHandler(DefaultWAFDirectives(true)))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -104,7 +110,9 @@ func TestGRPCRoute_ReportedUnprotectedOnce(t *testing.T) {
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	lines := func() int { return strings.Count(logs.String(), `"rpc.example.com" is declared gRPC`) }
+	lines := func() int {
+		return strings.Count(logs.String(), `degraded for route "rpc.example.com" of tenant "acme"`)
+	}
 
 	_, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
 	job := NewRouteSyncJob(nil, p, 0)
@@ -124,7 +132,7 @@ func TestGRPCRoute_ReportedUnprotectedOnce(t *testing.T) {
 
 	// Turning the WAF on leaves the live route as it is, so nothing is written;
 	// it must still be reported.
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, false)
 	sync(asGRPC)
 	sync(asGRPC)
 	sync(asGRPC)

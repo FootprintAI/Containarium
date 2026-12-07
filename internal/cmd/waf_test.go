@@ -135,7 +135,7 @@ func TestWafCLI_RoundTrip(t *testing.T) {
 			if out := mustWafCLI(t, "list"); !strings.Contains(out, "alice") {
 				t.Errorf("list:\n%s", out)
 			}
-			if out := mustWafCLI(t, "status", "alice"); !strings.Contains(out, "not applied: no traffic is inspected") {
+			if out := mustWafCLI(t, "status", "alice"); !strings.Contains(out, "not applied: no box-to-box traffic is inspected") {
 				t.Errorf("status:\n%s", out)
 			}
 			mustWafCLI(t, "delete", "alice")

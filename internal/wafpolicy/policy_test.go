@@ -1,8 +1,10 @@
 package wafpolicy
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -83,9 +85,27 @@ func TestEffectiveMode(t *testing.T) {
 	}
 }
 
-// No data plane exists, so a plane the policy asks for is NOT_APPLIED and
-// never APPLIED.
-func TestStatus_NeverClaimsApplied(t *testing.T) {
+func TestNormalize_ExemptHosts(t *testing.T) {
+	p, err := Normalize(&pb.TenantWafPolicy{
+		Tenant: "alice", Mode: pb.WafMode_WAF_MODE_BLOCK,
+		IngressExemptHosts: []string{" RPC.Example.com. ", "a.example.com", "rpc.example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a.example.com", "rpc.example.com"}; !slices.Equal(p.GetIngressExemptHosts(), want) {
+		t.Errorf("hosts = %q, want %q", p.GetIngressExemptHosts(), want)
+	}
+	for _, bad := range []string{"", " ", "a b.example.com", "https://a.example.com", "a.example.com:443", "a.example.com/x", strings.Repeat("a", 254)} {
+		if _, err := Normalize(&pb.TenantWafPolicy{Tenant: "alice", Mode: pb.WafMode_WAF_MODE_BLOCK, IngressExemptHosts: []string{bad}}); err == nil {
+			t.Errorf("exempt host %q accepted", bad)
+		}
+	}
+}
+
+// Without an ingress view nothing is claimed, and the box-to-box plane has no
+// data plane at all.
+func TestStatus_NothingWired(t *testing.T) {
 	off := pb.WafPlaneState_WAF_PLANE_STATE_OFF
 	not := pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED
 	for name, c := range map[string]struct {
@@ -98,20 +118,66 @@ func TestStatus_NeverClaimsApplied(t *testing.T) {
 		"ports":     {&pb.TenantWafPolicy{Mode: pb.WafMode_WAF_MODE_DETECT, IntraTenantPorts: []uint32{80}}, off, not},
 		"both":      {&pb.TenantWafPolicy{Mode: pb.WafMode_WAF_MODE_BLOCK, Ingress: true, IntraTenantPorts: []uint32{80}}, not, not},
 	} {
-		st := Status("alice", c.p, true)
+		st := Status("alice", c.p, true, nil)
 		if st.GetIngressState() != c.ingress || st.GetIntraTenantState() != c.intra {
 			t.Errorf("%s: ingress=%v intra=%v, want %v/%v", name, st.GetIngressState(), st.GetIntraTenantState(), c.ingress, c.intra)
 		}
 		if st.GetProtectedRouteCount() != 0 || st.GetLastReconcileTime() != nil {
 			t.Errorf("%s: claims protection: %v", name, st)
 		}
-		var b strings.Builder
-		if err := WriteStatus(&b, st); err != nil {
-			t.Fatal(err)
+	}
+}
+
+func TestStatus_Ingress(t *testing.T) {
+	policy := &pb.TenantWafPolicy{Mode: pb.WafMode_WAF_MODE_BLOCK, Ingress: true}
+	route := func(host string, state pb.WafRouteState, reason pb.WafRouteReason) *pb.WafRouteStatus {
+		return &pb.WafRouteStatus{Host: host, State: state, Reason: reason}
+	}
+	inspected := route("a.example.com", pb.WafRouteState_WAF_ROUTE_STATE_INSPECTED, pb.WafRouteReason_WAF_ROUTE_REASON_UNSPECIFIED)
+	exempt := route("b.example.com", pb.WafRouteState_WAF_ROUTE_STATE_UNINSPECTED, pb.WafRouteReason_WAF_ROUTE_REASON_EXEMPT)
+	grpc := route("c.example.com", pb.WafRouteState_WAF_ROUTE_STATE_UNINSPECTED, pb.WafRouteReason_WAF_ROUTE_REASON_GRPC)
+	passthrough := route("d.example.com", pb.WafRouteState_WAF_ROUTE_STATE_UNINSPECTED, pb.WafRouteReason_WAF_ROUTE_REASON_TLS_PASSTHROUGH)
+	live := func(routes ...*pb.WafRouteStatus) *Ingress {
+		return &Ingress{Proxy: true, Offered: true, Current: true, At: time.Unix(1700000000, 0), Routes: routes}
+	}
+	for name, c := range map[string]struct {
+		in        *Ingress
+		state     pb.WafPlaneState
+		protected uint32
+		uncovered []pb.WafUncoveredPath
+	}{
+		"applied":     {live(inspected), pb.WafPlaneState_WAF_PLANE_STATE_APPLIED, 1, nil},
+		"no routes":   {live(), pb.WafPlaneState_WAF_PLANE_STATE_APPLIED, 0, nil},
+		"exempt":      {live(inspected, exempt), pb.WafPlaneState_WAF_PLANE_STATE_APPLIED, 1, []pb.WafUncoveredPath{pb.WafUncoveredPath_WAF_UNCOVERED_PATH_EXEMPT_ROUTE}},
+		"passthrough": {live(passthrough), pb.WafPlaneState_WAF_PLANE_STATE_APPLIED, 0, []pb.WafUncoveredPath{pb.WafUncoveredPath_WAF_UNCOVERED_PATH_TLS_PASSTHROUGH}},
+		"grpc":        {live(inspected, grpc), pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED, 1, []pb.WafUncoveredPath{pb.WafUncoveredPath_WAF_UNCOVERED_PATH_GRPC}},
+		"no proxy":    {&Ingress{}, pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE, 0, nil},
+		"not enabled": {&Ingress{Proxy: true}, pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE, 0, nil},
+		"no module":   {&Ingress{Proxy: true, Offered: true, ModuleAbsent: true}, pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE, 0, nil},
+		"pending":     {&Ingress{Proxy: true, Offered: true}, pb.WafPlaneState_WAF_PLANE_STATE_NOT_APPLIED, 0, nil},
+		"elsewhere": {&Ingress{Proxy: true, Offered: true, Current: true, Unresolved: true, PortForward: true},
+			pb.WafPlaneState_WAF_PLANE_STATE_APPLIED, 0, []pb.WafUncoveredPath{
+				pb.WafUncoveredPath_WAF_UNCOVERED_PATH_PORT_FORWARD, pb.WafUncoveredPath_WAF_UNCOVERED_PATH_UNRESOLVED_ROUTE}},
+	} {
+		st := Status("alice", policy, true, c.in)
+		if st.GetIngressState() != c.state || st.GetProtectedRouteCount() != c.protected || !slices.Equal(st.GetUncoveredPaths(), c.uncovered) {
+			t.Errorf("%s: state=%v protected=%d uncovered=%v, want %v/%d/%v", name,
+				st.GetIngressState(), st.GetProtectedRouteCount(), st.GetUncoveredPaths(), c.state, c.protected, c.uncovered)
 		}
-		if !strings.Contains(b.String(), "not applied: no traffic is inspected") {
-			t.Errorf("%s: text does not say not applied:\n%s", name, b.String())
+	}
+
+	var b strings.Builder
+	if err := WriteStatus(&b, Status("alice", policy, true, live(inspected, grpc))); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ingress:            degraded", "protected routes:   1", "c.example.com", "uninspected", "grpc", "uncovered:          grpc"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("status text lacks %q:\n%s", want, b.String())
 		}
+	}
+	// A tenant that opted out is not reported on.
+	if st := Status("alice", nil, true, live(inspected)); st.GetProtectedRouteCount() != 0 || len(st.GetRoutes()) != 0 {
+		t.Errorf("no policy still reports routes: %v", st)
 	}
 }
 

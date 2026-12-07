@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-
-	"github.com/footprintai/containarium/internal/waf/crs"
 )
 
 // Caddy API Types
@@ -149,19 +147,17 @@ func (h CaddyWAFHandler) fingerprint() string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// DefaultWAFDirectives returns the SecLang the WAF handler loads: the shared CRS
-// configuration (internal/waf/crs, which the in-host proxy loads too). enforce
-// selects SecRuleEngine On (block) vs DetectionOnly (observe + log only) —
-// mirroring the rest of the stack's observe-then-arm gating.
+// DefaultWAFDirectives is IngressWAFDirectives for the default settings:
+// blocking when enforce, detection only otherwise.
 func DefaultWAFDirectives(enforce bool) string {
-	return crs.Directives(crs.Options{Enforce: enforce})
+	return IngressWAFDirectives(IngressWAFPolicy{Block: enforce})
 }
 
 // PrependWAF returns handlers with a CaddyWAFHandler inserted at the front (so it
 // inspects before reverse_proxy), when enabled. When disabled it returns the
-// handlers unchanged — so ingress routes are byte-identical to today unless an
-// operator opts into the WAF. directives is the SecLang to load (see
-// DefaultWAFDirectives).
+// handlers unchanged, so a route no tenant policy asks about is byte-identical
+// to one on a host without a WAF. directives is the SecLang to load (see
+// IngressWAFDirectives).
 func PrependWAF(handlers []CaddyHandler, enabled bool, directives string) []CaddyHandler {
 	if !enabled {
 		return handlers

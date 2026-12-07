@@ -26,7 +26,7 @@ func TestRouteSync_FailedProbeSharedByAddsAndUpdates(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	p := NewProxyManager(srv.URL, "example.com").WithWAF(DefaultWAFDirectives(true))
+	p := wafEveryRoute(NewProxyManager(srv.URL, "example.com"), true)
 	err := NewRouteSyncJob(nil, p, 0).syncHTTPRoutes([]*RouteRecord{
 		dbRoute("a.example.com", "10.0.0.6", 8080, RouteProtocolHTTP), // update
 		dbRoute("b.example.com", "10.0.0.5", 8080, RouteProtocolHTTP), // add
@@ -44,12 +44,12 @@ func TestRouteSync_FailedProbeSharedByAddsAndUpdates(t *testing.T) {
 // the probe answered must not drop it when the upstream changes.
 func TestRouteSync_UpdateKeepsLiveWAFWhenProbeUnanswered(t *testing.T) {
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
-	p.WithWAF(DefaultWAFDirectives(true))
+	wafEveryRoute(p, true)
 	if err := p.AddRoute("app.example.com", "10.0.0.5", 8080); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 
-	restarted := NewProxyManager(p.caddyAdminURL, "example.com").WithWAF(DefaultWAFDirectives(true))
+	restarted := wafEveryRoute(NewProxyManager(p.caddyAdminURL, "example.com"), true)
 	f.adapt = http.StatusInternalServerError
 	err := NewRouteSyncJob(nil, restarted, 0).syncHTTPRoutes(
 		[]*RouteRecord{dbRoute("app.example.com", "10.0.0.9", 9090, RouteProtocolHTTP)})

@@ -37,8 +37,9 @@ const (
 // replaces the host's default egress posture, so opting a tenant into the WAF
 // must not create one.
 //
-// This service is the policy store only. Nothing reads a stored policy to
-// inspect traffic yet; GetTenantWafStatus says so.
+// The ingress proxy applies a stored policy to the tenant's HTTP routes on the
+// next route sync. Intra-tenant (box-to-box) inspection is not applied yet.
+// GetTenantWafStatus says what is in effect.
 type WafServiceClient interface {
 	// SetTenantWafPolicy creates or replaces a tenant's policy (upsert by
 	// tenant). The stored, normalized form is echoed back. On the REST route the
@@ -124,8 +125,9 @@ func (c *wafServiceClient) GetTenantWafStatus(ctx context.Context, in *GetTenant
 // replaces the host's default egress posture, so opting a tenant into the WAF
 // must not create one.
 //
-// This service is the policy store only. Nothing reads a stored policy to
-// inspect traffic yet; GetTenantWafStatus says so.
+// The ingress proxy applies a stored policy to the tenant's HTTP routes on the
+// next route sync. Intra-tenant (box-to-box) inspection is not applied yet.
+// GetTenantWafStatus says what is in effect.
 type WafServiceServer interface {
 	// SetTenantWafPolicy creates or replaces a tenant's policy (upsert by
 	// tenant). The stored, normalized form is echoed back. On the REST route the
