@@ -2,12 +2,9 @@ package guardraildropin
 
 import (
 	"fmt"
-	"os"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/footprintai/containarium/internal/toolaccess"
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -136,10 +133,26 @@ const (
 	HostEngineBoxSocket = "/usr/local/lib/containarium-guardrail-engine/engine.sock"
 )
 
-// tenantName is what a tenant may be called for it to become part of a host
-// path: letters, digits, dot, dash and underscore, not starting with a dot,
-// at most 64 bytes.
-var tenantName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$`)
+// validTenantName is what a tenant may be called for it to become part of a
+// host path: letters, digits, dot, dash and underscore, not starting with a
+// dot, no "..", at most 64 bytes. A byte loop, not a regular expression: the
+// guardrail packages hold none (#3952).
+func validTenantName(s string) bool {
+	if len(s) == 0 || len(s) > 64 || strings.Contains(s, "..") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
+		if i > 0 && c == '.' {
+			ok = true
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
 
 // tenantEngineSocket returns the host socket of tenant's engine under
 // template, which must be an absolute, clean path holding "{tenant}" once. The
@@ -149,7 +162,7 @@ func tenantEngineSocket(template, tenant string) (string, error) {
 	if err := checkHostSocketTemplate(template); err != nil {
 		return "", err
 	}
-	if !tenantName.MatchString(tenant) || strings.Contains(tenant, "..") {
+	if !validTenantName(tenant) {
 		return "", fmt.Errorf("tenant %q cannot name an engine socket: want 1 to 64 letters, digits, dots, dashes or underscores, not starting with a dot", tenant)
 	}
 	return strings.Replace(template, "{tenant}", tenant, 1), nil
@@ -165,23 +178,6 @@ func checkHostSocketTemplate(template string) error {
 		return fmt.Errorf("engine host socket %q: want exactly one {tenant}", template)
 	case path.Clean(template) != template:
 		return fmt.Errorf("engine host socket %q: want a clean path with no .. or repeated slashes", template)
-	}
-	return nil
-}
-
-// hostSocketOK reports why path is not a usable tenant engine socket on the
-// host, or nil. It must be a socket (not a link, so a tenant cannot be
-// pointed at another path) owned by root.
-func hostSocketOK(p string) error {
-	fi, err := os.Lstat(p)
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("%s is not a unix socket", p)
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
-		return fmt.Errorf("%s is not owned by root", p)
 	}
 	return nil
 }

@@ -391,12 +391,35 @@ type fakeInstances struct {
 	proxies map[string]incus.ProxyDevice
 	devOps  []string
 	devErr  error // when set, EnsureProxyDevice fails
+	// rmDevErr, when set, makes RemoveDevice fail; onEnsure runs inside
+	// EnsureProxyDevice (to simulate something else happening during a pass).
+	rmDevErr error
+	onEnsure func()
+}
+
+// ensures counts the engine-device attaches.
+func (f *fakeInstances) ensures() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, op := range f.devOps {
+		if strings.HasPrefix(op, "ensure ") {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *fakeInstances) EnsureProxyDevice(name, dev string, want incus.ProxyDevice) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.devOps = append(f.devOps, "ensure "+name+" "+dev)
+	cb := f.onEnsure
+	f.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.devErr != nil {
 		return f.devErr
 	}
@@ -411,6 +434,9 @@ func (f *fakeInstances) RemoveDevice(name, dev string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.devOps = append(f.devOps, "remove "+name+" "+dev)
+	if f.rmDevErr != nil {
+		return f.rmDevErr
+	}
 	delete(f.proxies, name)
 	return nil
 }

@@ -4,6 +4,7 @@ package guardraildropin
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -15,14 +16,19 @@ import (
 )
 
 // Acceptance for the shared engine (#4065), on real boxes. Two boxes of two
-// tenants; each tenant's engine runs once on the host (the mock engine of the
-// client binary, on a unix socket) and reaches its box through the proxy
-// device the manager attaches. The assertions are the ones that matter for
-// isolation and honesty:
-//   - a box is covered only when its own tenant's engine is on the host;
-//   - the real hook, run as the box user, reaches its tenant's engine, and
-//     is denied when that engine stops even though the other tenant's engine
-//     is up (a box cannot use another tenant's engine);
+// tenants; each tenant's engine runs once on the host and reaches its box
+// through the proxy device the manager attaches. Tenant A's engine is the mock
+// engine of the client binary, so the real hook can be run end to end; tenant
+// B's is a one-line listener that names itself, so which engine a box reached
+// is read from what answered, not inferred from the order things were stopped.
+// The assertions are the ones that matter for isolation and honesty:
+//   - the hook is installed whether or not the tenant's engine is up, and a box
+//     is covered only when its own tenant's engine is reachable on the host;
+//   - the real hook, run as the box user, reaches its tenant's engine, and a
+//     box whose engine stops reaches nothing even though the other tenant's
+//     engine is up (a box cannot use another tenant's engine);
+//   - an engine killed without removing its socket file is not covered;
+//   - repeated passes do not re-plug the device;
 //   - switching the hook off removes the device and the socket file.
 func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 	client := incusenv.Require(t)
@@ -31,9 +37,15 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 	}
 	bin := buildStaticClientPath(t)
 
-	// Short path: a unix socket path is limited to 108 bytes.
-	dir, err := os.MkdirTemp("/tmp", "ge")
+	// The host socket directory must pass the daemon's trust check: root-owned
+	// and not writable by others, on a path with no writable or linked
+	// directory. /run qualifies; /tmp does not. The path is short, a unix
+	// socket path being limited to 108 bytes.
+	dir, err := os.MkdirTemp("/run", "ge")
 	if err != nil {
+		t.Skipf("cannot create a root-owned directory under /run (%v); the lane runs as root", err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
@@ -84,8 +96,9 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 		}
 	}
 
-	// A tenant's engine on the host: the mock engine on its socket.
-	startEngine := func(tenant string) *exec.Cmd {
+	// Tenant A's engine on the host: the mock engine on its socket. Killed
+	// with SIGKILL it leaves its socket file behind, as a crashed JVM would.
+	startMock := func(tenant string) *exec.Cmd {
 		t.Helper()
 		sock := dir + "/" + tenant + ".sock"
 		cmd := exec.Command(bin, "guardrail", "engine", "serve", "--mock", "--listen", "unix://"+sock)
@@ -101,11 +114,25 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 		t.Fatalf("the %s engine never opened %s", tenant, sock)
 		return nil
 	}
-	stopEngine := func(tenant string, cmd *exec.Cmd) {
+	// Tenant B's engine: a listener that names itself and hangs up.
+	startNamed := func(tenant string) net.Listener {
 		t.Helper()
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
-		_ = os.Remove(dir + "/" + tenant + ".sock")
+		l, err := net.Listen("unix", dir+"/"+tenant+".sock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				_, _ = c.Write([]byte("engine-" + tenant + "\n"))
+				_ = c.Close()
+			}
+		}()
+		return l
 	}
 
 	m, err := newManager(client, client, Options{EngineHostSocket: template}, buildStaticClient(t))
@@ -114,8 +141,27 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 	}
 	a, b := boxes[0], boxes[1]
 
-	// Only tenant-a's engine is on the host.
-	engineA := startEngine(a.tenant)
+	// What a box's own socket says, read as an unprivileged user: the engine's
+	// name, or "none". It is the direct answer to "which engine did this box reach".
+	if err := client.WriteFile(a.name, "/tmp/read-engine.py", []byte(readEngineScript), "0755"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.WriteFile(b.name, "/tmp/read-engine.py", []byte(readEngineScript), "0755"); err != nil {
+		t.Fatal(err)
+	}
+	canRead := true
+	if _, code := try(a, "command -v python3 >/dev/null"); code != 0 {
+		canRead = false
+		t.Log("python3 is not in the box image: the direct which-engine-answered reads are skipped")
+	}
+	whoAnswers := func(x box) string {
+		t.Helper()
+		out, _ := try(x, "runuser -u "+x.user+" -- python3 /tmp/read-engine.py")
+		return out
+	}
+
+	// Only tenant A's engine is on the host.
+	engineA := startMock(a.tenant)
 	if got, err := m.SetEnabled(a.user, true); err != nil || got.Coverage != covered {
 		t.Fatalf("tenant-a's box with its engine on the host: %+v, %v", got, err)
 	}
@@ -126,6 +172,11 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 	if got.Coverage == covered || !strings.Contains(got.Detail, "tenant-b.sock") {
 		t.Fatalf("tenant-b's box with no engine of its own on the host must not be covered: %+v", got)
 	}
+	// The hook is installed anyway: with no engine it denies every call, the
+	// safe state; a box with no hook at all would run unguarded.
+	if _, code := try(b, "test -e "+DropInPath+" && test -e "+HookBinaryPath); code != 0 {
+		t.Fatal("the hook was not installed in tenant-b's box while its engine is absent")
+	}
 	if devs, err := client.GetRawInstanceDevices(b.name); err != nil || devs[EngineDeviceName] != nil {
 		t.Fatalf("a device was attached for a tenant with no engine: %v, %v", devs[EngineDeviceName], err)
 	}
@@ -134,7 +185,6 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 	// engine denies everything with its own reason, so "denied" cannot tell an
 	// engine that answered from one that did not: the reason does.
 	const mockAnswered = "the detection engine is the test mock"
-	const engineGone = "not ready"
 	hook := func(x box) string {
 		out, _ := try(x, `printf '%s' '{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}' | `+
 			"runuser -u "+x.user+" -- env -i HOME=/home/"+x.user+" PATH=/usr/bin:/bin "+HookBinaryPath+
@@ -145,35 +195,81 @@ func TestIntegrationIncus_GuardrailSharedTenantEngine(t *testing.T) {
 		t.Fatalf("tenant-a's hook did not reach its engine: %s", out)
 	}
 
-	// Tenant-b's engine comes up: its box becomes covered on the next pass.
-	engineB := startEngine(b.tenant)
+	// Tenant B's engine comes up: its box becomes covered on the next pass,
+	// as covered, not as a box whose hook was found missing.
+	named := startNamed(b.tenant)
 	m.tick()
 	if got, _ := m.Coverage(b.user); got.Coverage != covered {
 		t.Fatalf("tenant-b's box with its engine up: %+v", got)
 	}
-	if out := hook(b); !strings.Contains(out, mockAnswered) {
-		t.Fatalf("tenant-b's hook did not reach its engine: %s", out)
+	if canRead {
+		if got := whoAnswers(b); !strings.Contains(got, "engine-tenant-b") {
+			t.Fatalf("tenant-b's box did not reach tenant-b's engine: %q", got)
+		}
+		if got := whoAnswers(a); strings.Contains(got, "engine-tenant-b") {
+			t.Fatalf("tenant-a's box reached tenant-b's engine: %q", got)
+		}
 	}
 
-	// Isolation: stop tenant-a's engine only. Tenant-b's engine is still up,
-	// and tenant-a's box must find no engine rather than be served by it.
-	stopEngine(a.tenant, engineA)
-	if out := hook(a); strings.Contains(out, mockAnswered) || !strings.Contains(out, engineGone) {
-		t.Fatalf("tenant-a's hook was served with only tenant-b's engine up: %s", out)
+	// Passes that change nothing change nothing: the device is not re-plugged
+	// (a re-plug would make a new socket, and drop connections).
+	inode := func(x box) string {
+		out, _ := try(x, "stat -c %i "+HostEngineBoxSocket)
+		return out
 	}
-	if out := hook(b); !strings.Contains(out, mockAnswered) {
-		t.Fatalf("tenant-b's hook lost its own engine: %s", out)
+	before := inode(a)
+	m.tick()
+	m.tick()
+	if after := inode(a); before == "" || after != before {
+		t.Fatalf("the box socket was re-created by passes that changed nothing: %q -> %q", before, after)
 	}
-	stopEngine(b.tenant, engineB)
+
+	// An engine killed without removing its socket file is not covered, and
+	// its box reaches nothing, though tenant B's engine is still up.
+	_ = engineA.Process.Kill()
+	_, _ = engineA.Process.Wait()
+	if _, err := os.Lstat(dir + "/" + a.tenant + ".sock"); err != nil {
+		t.Fatalf("setup: the killed engine's socket file should still be there: %v", err)
+	}
+	m.tick()
+	if got, _ := m.Coverage(a.user); got.Coverage == covered {
+		t.Fatalf("tenant-a's box was covered with its engine dead and only its socket file left: %+v", got)
+	}
+	if out := hook(a); strings.Contains(out, mockAnswered) {
+		t.Fatalf("tenant-a's hook was served after its engine was killed: %s", out)
+	}
+	if canRead {
+		if got := whoAnswers(a); strings.Contains(got, "engine-tenant-b") {
+			t.Fatalf("tenant-a's box reached tenant-b's engine once its own was gone: %q", got)
+		}
+		if got := whoAnswers(b); !strings.Contains(got, "engine-tenant-b") {
+			t.Fatalf("tenant-b's box lost its own engine: %q", got)
+		}
+	}
+	_ = named
 
 	// Switching off removes the device and the socket file.
-	if got, err := m.SetEnabled(b.user, false); err != nil || got.Coverage != featureOff {
-		t.Fatalf("disable: %+v, %v", got, err)
-	}
-	if devs, err := client.GetRawInstanceDevices(b.name); err != nil || devs[EngineDeviceName] != nil {
-		t.Fatalf("the engine device is still attached after disable: %v, %v", devs[EngineDeviceName], err)
-	}
-	if _, code := try(b, "test -e "+HostEngineBoxSocket); code == 0 {
-		t.Fatal("the box socket file is still there after disable")
+	for _, x := range boxes {
+		if got, err := m.SetEnabled(x.user, false); err != nil || got.Coverage != featureOff {
+			t.Fatalf("disable %s: %+v, %v", x.name, got, err)
+		}
+		if devs, err := client.GetRawInstanceDevices(x.name); err != nil || devs[EngineDeviceName] != nil {
+			t.Fatalf("the engine device is still attached to %s after disable: %v, %v", x.name, devs[EngineDeviceName], err)
+		}
+		if _, code := try(x, "test -e "+HostEngineBoxSocket); code == 0 {
+			t.Fatalf("the box socket file is still in %s after disable", x.name)
+		}
 	}
 }
+
+// readEngineScript connects to the box's engine socket and prints what the
+// engine says first, or "none".
+const readEngineScript = `import socket
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(5)
+try:
+    s.connect("` + HostEngineBoxSocket + `")
+    print(s.recv(64).decode(errors="replace").strip() or "none")
+except Exception:
+    print("none")
+`

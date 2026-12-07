@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/spf13/pflag"
+
+	"github.com/footprintai/containarium/internal/guardraildropin"
 )
 
 // #2735 (slice D of #2263): the compatibility release has shipped. The
@@ -114,5 +116,37 @@ func TestGuardrailHookEngineHostSocketFlag(t *testing.T) {
 	}
 	if got := daemonGuardrailHook.EngineHostSocket; got != "/run/containarium-engines/{tenant}.sock" {
 		t.Fatalf("the flag did not reach the options: %q", got)
+	}
+}
+
+// A bad combination of guardrail hook flags stops the daemon at start; it must
+// not start with the hook manager silently disabled for every box (#4065).
+func TestCheckGuardrailHookFlagsRefusesAConflict(t *testing.T) {
+	saved := daemonGuardrailHook
+	t.Cleanup(func() { daemonGuardrailHook = saved })
+	for name, set := range map[string]func(*guardraildropin.Options){
+		"relative template": func(o *guardraildropin.Options) { o.EngineHostSocket = "relative/{tenant}.sock" },
+		"with a unit": func(o *guardraildropin.Options) {
+			o.EngineHostSocket = "/run/e/{tenant}.sock"
+			o.EngineUnit = "x.service"
+		},
+		"with an address": func(o *guardraildropin.Options) {
+			o.EngineHostSocket = "/run/e/{tenant}.sock"
+			o.EngineAddr = "127.0.0.1:9"
+		},
+	} {
+		daemonGuardrailHook = guardraildropin.Options{}
+		set(&daemonGuardrailHook)
+		if err := checkGuardrailHookFlags(); err == nil {
+			t.Errorf("%s: the daemon would start", name)
+		}
+	}
+	daemonGuardrailHook = guardraildropin.Options{EngineHostSocket: "/run/e/{tenant}.sock"}
+	if err := checkGuardrailHookFlags(); err != nil {
+		t.Errorf("a valid shared-engine setting was refused: %v", err)
+	}
+	daemonGuardrailHook = guardraildropin.Options{}
+	if err := checkGuardrailHookFlags(); err != nil {
+		t.Errorf("the default was refused: %v", err)
 	}
 }
