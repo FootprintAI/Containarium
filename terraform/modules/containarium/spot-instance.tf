@@ -171,6 +171,7 @@ resource "google_compute_instance" "jump_server_spot" {
       jwt_secret                   = var.jwt_secret
       sentinel_auth_secret         = var.sentinel_auth_secret
       enable_peer_mtls             = var.enable_peer_mtls
+      sentinel_ca_cert_pem         = trimspace(var.sentinel_ca_cert_pem)
       sentinel_internal_ip         = local.use_sentinel ? google_compute_instance.sentinel[0].network_interface[0].network_ip : ""
       fail2ban_whitelist_cidr      = var.fail2ban_whitelist_cidr
       enable_app_hosting           = var.enable_app_hosting

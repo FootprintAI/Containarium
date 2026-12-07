@@ -49,15 +49,21 @@ func isRESTControlPlane(controlPlane string) bool {
 	return strings.HasPrefix(cp, "https://") || strings.HasPrefix(cp, "http://")
 }
 
-// warnIfPlaintextControlPlane logs a warning when the control plane is an
-// explicit http:// REST URL on a non-loopback host: the host bearer and join
-// token would cross the network unencrypted (#3517). Loopback is silent.
-func warnIfPlaintextControlPlane(controlPlane string) {
+// checkControlPlaneTransport refuses an explicit http:// REST control plane on
+// a non-loopback host, where the host bearer and join token would cross the
+// network unencrypted, unless insecureOK (Config.Insecure) opts into it; an
+// opted-in plaintext control plane logs a warning (#3517, #4051). Loopback is
+// silent. A host:port address is gRPC, which Config.Insecure already governs.
+func checkControlPlaneTransport(controlPlane string, insecureOK bool) error {
 	cp := strings.TrimSpace(controlPlane)
 	if !strings.HasPrefix(cp, "http://") || hostport.IsLoopback(cp) {
-		return
+		return nil
+	}
+	if !insecureOK {
+		return fmt.Errorf("cloud: control plane %q is plaintext http:// and is refused: use an https:// control plane, or accept plaintext explicitly with `cloud enroll --insecure` (`pool join --cloud-insecure`) or `insecure: true` in cloud.yaml", cp)
 	}
 	log.Printf("[cloud] WARNING: control plane %s is plaintext http://; host credentials are sent unencrypted. Use an https:// control plane.", cp)
+	return nil
 }
 
 // restActuation implements the unary actuation RPCs (Heartbeat, ReportHostStatus)

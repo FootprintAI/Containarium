@@ -38,7 +38,8 @@ type Config struct {
 	Token string `yaml:"token"`
 	// Insecure dials the control plane without TLS. Default false (TLS). Only
 	// for a self-hosted plaintext control plane or local dev — never for a
-	// public cloud endpoint.
+	// public cloud endpoint. It is also what allows an http:// REST control
+	// plane off this host, which is otherwise refused (#4051).
 	Insecure bool `yaml:"insecure,omitempty"`
 	// JWTSecretFile is the path to this daemon's JWT signing secret (#557).
 	// When set, the daemon's cloud actuation client re-mints a fresh driver

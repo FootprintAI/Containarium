@@ -1,66 +1,72 @@
 package client
 
 import (
-	"bytes"
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-// captureWarn redirects the plaintext-fallback warning sink for one test.
-func captureWarn(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var buf bytes.Buffer
-	prev := plaintextWarnWriter
-	plaintextWarnWriter = &buf
-	t.Cleanup(func() { plaintextWarnWriter = prev })
-	return &buf
+// #4051: a scheme-less endpoint off this host is https:// unless opted out.
+func TestServerURL(t *testing.T) {
+	for _, tc := range []struct {
+		in, optOut, want string
+		defaulted        bool
+	}{
+		{"203.0.113.7:8080", "", "https://203.0.113.7:8080", true},
+		{"example.com", "", "https://example.com", true},
+		{"localhost.example.com:80", "", "https://localhost.example.com:80", true},
+		{"203.0.113.7:8080", "1", "http://203.0.113.7:8080", false},
+		{"localhost:8080", "", "http://localhost:8080", false},
+		{"127.0.0.1:8080", "", "http://127.0.0.1:8080", false},
+		{"[::1]:8080", "", "http://[::1]:8080", false},
+		{"https://example.com", "", "https://example.com", false},
+		{"http://203.0.113.7:8080", "", "http://203.0.113.7:8080", false}, // the operator's stated choice
+	} {
+		t.Setenv(EnvAllowPlaintextFallback, tc.optOut)
+		got, defaulted := ServerURL(tc.in)
+		if got != tc.want || defaulted != tc.defaulted {
+			t.Errorf("ServerURL(%q, opt-out=%q) = %q, %v; want %q, %v", tc.in, tc.optOut, got, defaulted, tc.want, tc.defaulted)
+		}
+		c, err := NewHTTPClient(tc.in, "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.baseURL != tc.want {
+			t.Errorf("NewHTTPClient(%q).baseURL = %q, want %q", tc.in, c.baseURL, tc.want)
+		}
+	}
 }
 
-func TestNewHTTPClient_SchemelessNonLoopbackWarns(t *testing.T) {
+// A plaintext server reached through the https default: the error says what
+// to set.
+func TestHTTPClient_SchemeDefaultFailureNamesTheOptOut(t *testing.T) {
 	t.Setenv(EnvAllowPlaintextFallback, "")
-	buf := captureWarn(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the plaintext server must not see a request")
+	}))
+	defer srv.Close()
+	dialLocal := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, srv.Listener.Addr().String())
+		},
+	}}
 
-	c, err := NewHTTPClient("203.0.113.7:8080", "tok")
+	c, err := NewHTTPClient("203.0.113.7:8080", "tok", WithHTTPClient(dialLocal))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Default is unchanged: still falls back to http://.
-	if c.baseURL != "http://203.0.113.7:8080" {
-		t.Errorf("baseURL = %q, want http fallback preserved", c.baseURL)
+	resp, err := c.doRequest(context.Background(), "GET", "/health", nil)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("expected a TLS failure")
 	}
-	out := buf.String()
-	if !strings.Contains(out, "plaintext") || !strings.Contains(out, EnvAllowPlaintextFallback) {
-		t.Errorf("expected plaintext warning naming the opt-in, got %q", out)
-	}
-}
-
-func TestNewHTTPClient_SchemelessNonLoopbackOptInSilent(t *testing.T) {
-	t.Setenv(EnvAllowPlaintextFallback, "1")
-	buf := captureWarn(t)
-
-	if _, err := NewHTTPClient("203.0.113.7:8080", "tok"); err != nil {
-		t.Fatal(err)
-	}
-	if buf.Len() != 0 {
-		t.Errorf("opt-in must silence the warning, got %q", buf.String())
-	}
-}
-
-func TestNewHTTPClient_NoWarning(t *testing.T) {
-	t.Setenv(EnvAllowPlaintextFallback, "")
-	for _, ep := range []string{
-		"localhost:8080",
-		"127.0.0.1:8080",
-		"[::1]:8080",
-		"https://example.com",
-		"http://203.0.113.7:8080", // explicit http is the operator's stated choice
-	} {
-		buf := captureWarn(t)
-		if _, err := NewHTTPClient(ep, "tok"); err != nil {
-			t.Fatal(err)
-		}
-		if buf.Len() != 0 {
-			t.Errorf("endpoint %q: unexpected warning %q", ep, buf.String())
+	for _, want := range []string{EnvAllowPlaintextFallback, "http://203.0.113.7:8080"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
 		}
 	}
 }

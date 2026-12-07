@@ -121,7 +121,7 @@ func postKeyResync(ctx context.Context, sentinelURL, backendID, reason string, s
 	req.Header.Set("Content-Type", "application/json")
 	auth.SignSentinelRequest(req, secret)
 
-	resp, err := (&http.Client{Timeout: keyResyncTimeout}).Do(req)
+	resp, err := sentinelHTTPClient(sentinelURL, keyResyncTimeout).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("POST %s: %w", url, err)
 	}

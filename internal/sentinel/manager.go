@@ -58,11 +58,15 @@ type Config struct {
 	UnhealthyThreshold int
 	BinaryPort         int           // port to serve containarium binary for spot VM downloads (0 = disabled)
 	RecoveryTimeout    time.Duration // warn if recovery takes longer than this (0 = no warning)
-	// BackendTLS (--backend-tls) verifies sentinel→backend gateway calls
-	// over TLS against the pool's peer CA; BackendInsecureHTTP
-	// (--backend-insecure-http) is the explicit plaintext opt-in (#3515).
+	// Sentinel→backend gateway calls are TLS against the pool's peer CA by
+	// default, plain http on loopback (#3515, #4051). BackendTLS
+	// (--backend-tls) forces TLS on loopback too; BackendInsecureHTTP
+	// (--backend-insecure-http) is the explicit plaintext opt-out;
+	// BackendTLSName (--backend-tls-name) is the in-fleet backend's
+	// certificate name.
 	BackendTLS          bool
 	BackendInsecureHTTP bool
+	BackendTLSName      string
 	// RecoveryBackoffInitial / RecoveryBackoffMax bound the periodic
 	// re-attempt of StartInstance while the backend is stuck down (e.g.
 	// spot capacity unavailable). Without this the sentinel attempts a
@@ -468,7 +472,7 @@ func NewManager(config Config, provider CloudProvider) *Manager {
 		exitFn:     func() { os.Exit(1) },
 	}
 	m.certStore.SetScopeResolver(m.certScopeFor)
-	m.backendTransport = &BackendTransport{TLS: config.BackendTLS, InsecureHTTP: config.BackendInsecureHTTP, CAPEM: m.CACertPEM}
+	m.backendTransport = &BackendTransport{TLS: config.BackendTLS, InsecureHTTP: config.BackendInsecureHTTP, InFleetName: config.BackendTLSName, CAPEM: m.CACertPEM}
 	m.certStore.SetTransport(m.backendTransport)
 	m.keyStore.SetTransport(m.backendTransport)
 	if raw := os.Getenv(appconfig.EnvSentinelAuthSecret); raw != "" {
@@ -534,6 +538,10 @@ func NewManager(config Config, provider CloudProvider) *Manager {
 		}
 	} else {
 		log.Printf("[sentinel] CONTAINARIUM_CA_KEY_FILE is unset — Phase 0.5 HTTPS/mTLS disabled. Peer-to-peer JWT travels in cleartext (audit C-CRIT-1).")
+	}
+
+	if !config.BackendInsecureHTTP && !m.HasCertProvisioner() {
+		log.Printf("[sentinel] WARNING: calls to a backend off this host use TLS by default and this sentinel has no peer CA, so /certs and /authorized-keys sync to such a backend will fail. Set CONTAINARIUM_CA_KEY_FILE (see `containarium pki generate-ca`), or set %s to accept plaintext. Tunnel and loopback backends are not affected", backendInsecureOptOut)
 	}
 
 	m.state.Store(StateMaintenance)

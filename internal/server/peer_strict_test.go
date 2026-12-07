@@ -30,7 +30,7 @@ func TestEnforceStrictPeerTLS(t *testing.T) {
 	t.Run("non-strict keeps the fallback", func(t *testing.T) {
 		pool := NewPeerPool("local", "http://sentinel.invalid:8081", nil, "")
 		if err := pool.EnforceStrictPeerTLS(false, bootstrapErr); err != nil {
-			t.Fatalf("default must not change: %v", err)
+			t.Fatalf("without --require-peer-mtls the daemon still starts: %v", err)
 		}
 	})
 

@@ -762,6 +762,8 @@ containarium ssh-config sync --identity ~/.ssh/containarium_ed25519
 # From a client machine, against a remote server (the bare form above
 # only reaches a local Incus socket)
 containarium ssh-config sync --http --server <host:port>
+# An address without a scheme means https:// unless it is loopback; write
+# http://<host:port> for a server without TLS.
 ```
 
 ### Authentication
