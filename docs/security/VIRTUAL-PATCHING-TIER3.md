@@ -208,7 +208,7 @@ In-host, tracked in #4090:
   not apply to a steered connection.
 - The daemon under its own systemd unit, with this feature, is untested.
 
-In-host, from the review in #4093 (open):
+In-host, from the review in #4093:
 
 - A box that has just started or restarted is not steered, or refused, until a
   reconcile has attached its veth, also for tenants failing closed.
