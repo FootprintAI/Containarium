@@ -44,6 +44,9 @@ type Entry struct {
 	// refuse on purpose; printed with the patch. Each has a case in
 	// catalog_test.go.
 	AlsoRefuses string
+	// KnownGaps names forms of this CVE's exploit that the rules are known to
+	// let through, beyond the gaps every patch shares; printed with the patch.
+	KnownGaps string
 	// Rules is the SecLang, deny actions included. Ids are in the reserved
 	// range.
 	Rules string
@@ -52,6 +55,29 @@ type Entry struct {
 // catalog is reviewed in this repository; every entry has exploit and benign
 // requests in catalog_test.go.
 var catalog = map[string]Entry{
+	"CVE-2014-6271": {
+		CVE:     "CVE-2014-6271",
+		Summary: "Shellshock: a Bash function definition, with a command after it, in a value a CGI server puts in the environment",
+		AlsoRefuses: "any request header, cookie or parameter value, and any body value at a line start or after a quote, =, & or >, " +
+			"that begins with () {, even an anonymous function with nothing after it",
+		KnownGaps: "a value that reaches Bash's environment encoded in a way the rules do not decode (base64, or a body format " +
+			"other than a form, multipart, JSON, XML or plain lines, such as a YAML scalar after a key); a function definition " +
+			"that does not start the value the rules see",
+		// Bash before the fix imports an environment value that starts with
+		// "() {" as a function definition and runs whatever follows it. A CGI
+		// server (Apache mod_cgi, and others) puts every request header in the
+		// environment as HTTP_*, and the query string as QUERY_STRING; scripts
+		// copy parameters, cookies and body values there too. The anchor is the
+		// start of a value, as Bash sees it, with blanks allowed around the
+		// parentheses so the later forms (CVE-2014-6278, -7169) match too; CRS
+		// 932170/932171 anchor the same way. URL decoding twice catches double
+		// encoding.
+		Rules: `SecRule REQUEST_HEADERS|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|ARGS|ARGS_NAMES|QUERY_STRING "@rx ^\s*\(\s*\)\s*\{" "id:41002,phase:2,deny,status:403,log,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'virtual patch CVE-2014-6271 (Shellshock)',tag:'containarium-virtual-patch'"` + "\n" +
+			// The body as text: a value starts at a line, after a quote (JSON,
+			// XML attributes), after = or & (a form the parser did not read),
+			// or after > (XML text). Decoded as the Log4Shell rule decodes it.
+			`SecRule REQUEST_BODY "@rx (?:^|[\r\n\"'=&>])\s*\(\s*\)\s*\{" "id:41003,phase:2,deny,status:403,log,t:none,t:removeNulls,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,msg:'virtual patch CVE-2014-6271 (Shellshock)',tag:'containarium-virtual-patch'"`,
+	},
 	"CVE-2021-44228": {
 		CVE:         "CVE-2021-44228",
 		Summary:     "Log4Shell: a JNDI lookup in any request field",
@@ -67,6 +93,28 @@ var catalog = map[string]Entry{
 		// sign), then HTML/XML character references (&#36;), in that order so
 		// an escaped reference (\u0026#36;) is decoded too.
 		Rules: `SecRule REQUEST_LINE|ARGS|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY "@rx \$\{[^}]{0,15}(?:\$\{|jndi\s*:)" "id:41001,phase:2,deny,status:403,log,t:none,t:removeNulls,t:urlDecodeUni,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,t:lowercase,msg:'virtual patch CVE-2021-44228 (Log4Shell)',tag:'containarium-virtual-patch'"`,
+	},
+	"CVE-2022-22965": {
+		CVE:     "CVE-2022-22965",
+		Summary: "Spring4Shell: a request parameter that binds through the class property to the class loader",
+		AlsoRefuses: "any query, form or multipart parameter name whose path has a class segment followed by another property, " +
+			"such as class.name or user.class.x, also with the binder's _ or ! field prefix",
+		KnownGaps: "a form body in a charset that is not ASCII-compatible, such as EBCDIC; a multipart field name sent as an " +
+			"RFC 2047 encoded word other than a plain Q-encoded one (=?UTF-8?B?...?=); binding paths other than the class " +
+			"property, which the advisory says may exist",
+		// Spring's data binder (MVC and WebFlux) sets a bean property for each
+		// request parameter, by name: the query, a URL-encoded form and
+		// multipart fields. On JDK 9+ the path class.module.classLoader reaches
+		// Tomcat's access log valve and writes a JSP. A "class" segment can
+		// only resolve to getClass(), so any path through it is refused, as
+		// Spring's own workaround (disallowedFields class.*, *.class.*) does,
+		// case insensitively, and with the binder's field prefixes _ and !.
+		// The engine URL-decodes names once, as the server does.
+		Rules: `SecRule ARGS_NAMES "@rx (?i)(?:^[_!]?|\.)class\." "id:41004,phase:2,deny,status:403,log,t:none,t:removeNulls,msg:'virtual patch CVE-2022-22965 (Spring4Shell)',tag:'containarium-virtual-patch'"` + "\n" +
+			// Multipart fields are read from the raw body (rule 41000): the name
+			// parameter of a part's Content-Disposition, quoted or not, also as
+			// RFC 2231 name*= and as a Q-encoded word.
+			`SecRule REQUEST_BODY "@rx (?i)content-disposition\s*:[^\r\n]*?\bname\*?\s*=\s*(?:[a-z0-9_-]*'[a-z0-9_-]*')?\"?\s*(?:[_!]|[^\"\r\n;]*[.?])?class\." "id:41005,phase:2,deny,status:403,log,t:none,t:removeNulls,t:urlDecodeUni,msg:'virtual patch CVE-2022-22965 (Spring4Shell)',tag:'containarium-virtual-patch'"`,
 	},
 }
 
