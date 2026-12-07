@@ -13,7 +13,7 @@ import (
 )
 
 // Client side of VirtualPatchService (#4105), shared by `containarium waf
-// patch` and, later, the MCP tools that wrap it.
+// patch` and the MCP tools that wrap it.
 
 // VirtualPatchAPI is VirtualPatchService as the gRPC and HTTP clients expose it.
 type VirtualPatchAPI interface {
