@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"unicode/utf16"
 
 	"github.com/corazawaf/coraza/v3"
 )
@@ -75,22 +74,17 @@ func verdict(t *testing.T, directives string, r request) (int, []int) {
 // explicit backslash so no tool or literal can decode it first.
 func JSONEscape(hex string) string { return string(rune(0x5c)) + "u" + hex }
 
-// encodeUTF re-encodes s as UTF-16 (width 2) or UTF-32 (width 4), little or
-// big endian, with a byte order mark when bom is set: a whole body that JSON
+// encodeUTF re-encodes ASCII s as UTF-16 (width 2) or UTF-32 (width 4), little
+// or big endian, with a byte order mark when bom is set: a whole body that JSON
 // parsers following RFC 4627 detection, and every XML parser, decode alone.
+// For ASCII each byte is one code unit in both encodings.
 func encodeUTF(s string, width int, bigEndian, bom bool) string {
 	var units []uint32
 	if bom {
 		units = append(units, 0xfeff)
 	}
-	for _, r := range s {
-		if width == 2 {
-			for _, u := range utf16.Encode([]rune{r}) {
-				units = append(units, uint32(u))
-			}
-		} else {
-			units = append(units, uint32(r))
-		}
+	for i := 0; i < len(s); i++ {
+		units = append(units, uint32(s[i]))
 	}
 	var b []byte
 	for _, u := range units {
