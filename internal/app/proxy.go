@@ -117,6 +117,9 @@ type Route struct {
 	// PatchFingerprint identifies the virtual patch handler in the chain;
 	// empty when the route has none.
 	PatchFingerprint string `json:"patch_fingerprint,omitempty"`
+	// tenantWAF is the live tenant WAF handler, so a route kept with it can
+	// be rewritten with a different patch handler; nil when there is none.
+	tenantWAF *CaddyWAFHandler
 	// Refused marks the 503 a CLOSED tenant's route gets when it cannot be
 	// inspected. Such a route has no upstream.
 	Refused bool `json:"refused,omitempty"`
@@ -372,7 +375,7 @@ func (p *ProxyManager) applyRoute(snap IngressWAFSnapshot, snapErr error, subdom
 		}
 		err = p.writeRoute(plan, update)
 		if err == nil {
-			if plan.waf != "" {
+			if plan.waf != "" && !plan.liveWAF {
 				p.wafRejected.Delete(host)
 			}
 			if plan.patch != "" {
@@ -390,7 +393,7 @@ func (p *ProxyManager) applyRoute(snap IngressWAFSnapshot, snapErr error, subdom
 			log.Printf("[ProxyManager] Caddy rejected the config for route %q with its virtual patch: %q", host, err.Error())
 			p.patchRejected.Store(host, wafRejection{fingerprint: plan.patch, at: p.clock(), reason: err.Error()})
 			markedPatch = true
-		case plan.waf != "" && !markedWAF:
+		case plan.waf != "" && !plan.liveWAF && !markedWAF:
 			if markedPatch {
 				// Rejected without the patch too: the patch was not the cause.
 				p.patchRejected.Delete(host)
@@ -1246,6 +1249,7 @@ func readHandlers(chain []json.RawMessage, route *Route) {
 					route.PatchFingerprint = waf.fingerprint()
 				} else {
 					route.WAFFingerprint = waf.fingerprint()
+					route.tenantWAF = &waf
 				}
 			}
 		case CaddyStaticResponseHandler{}.HandlerName():

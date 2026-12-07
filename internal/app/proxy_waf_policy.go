@@ -233,7 +233,10 @@ type routePlan struct {
 	patch  string
 	refuse bool
 	// keep leaves the live route as it is.
-	keep    bool
+	keep bool
+	// liveWAF says waf is the live tenant handler, rewritten only to change
+	// the patch handler: the tenant's wanted config is still not applied.
+	liveWAF bool
 	outcome *WAFRouteOutcome // nil when there is nothing to report
 	patches *PatchOutcome    // nil when the host has no unexpired patch
 }

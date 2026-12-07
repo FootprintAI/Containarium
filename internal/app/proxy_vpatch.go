@@ -55,35 +55,81 @@ func (p *ProxyManager) clock() time.Time {
 // planned route, or records why it cannot. With none the plan is unchanged.
 func (p *ProxyManager) planPatches(plan *routePlan, snap IngressWAFSnapshot, protocol RouteProtocol, exempt bool, live *Route) {
 	out, cves := p.unexpiredPatches(snap, plan.host)
-	if out == nil {
+	var handler *CaddyWAFHandler
+	if out != nil {
+		plan.patches = out
+		directives, err := vpatch.Directives(out.Block, cves...)
+		if err != nil {
+			out.Reason = err.Error()
+		} else {
+			h := newCaddyPatchHandler(directives)
+			handler = &h
+		}
+	}
+	if plan.keep {
+		// Checked with no patch too: an expired or removed patch must come
+		// off a route that is otherwise kept.
+		p.planKeptPatches(plan, out, handler, protocol, live)
 		return
 	}
-	plan.patches = out
-	directives, err := vpatch.Directives(out.Block, cves...)
-	if err != nil {
-		out.Reason = err.Error()
+	if handler == nil {
 		return
 	}
-	handler := newCaddyPatchHandler(directives)
 	fingerprint := handler.fingerprint()
 	switch {
 	case exempt:
 		out.Reason = "the host is exempt from the ingress WAF"
 	case plan.refuse:
 		out.Reason = "the route refuses every request: its tenant WAF cannot inspect it and fails closed"
-	case plan.keep:
-		if live != nil && live.PatchFingerprint == fingerprint {
-			out.Applied = true
-		} else {
-			out.Reason = "the route is kept as it is while its tenant WAF config cannot be applied"
-		}
 	default:
 		if reason := p.cannotPatch(plan.host, protocol, fingerprint, live); reason != "" {
 			out.Reason = reason
 			return
 		}
-		plan.route.Handle = append([]CaddyHandler{handler}, plan.route.Handle...)
+		plan.route.Handle = append([]CaddyHandler{*handler}, plan.route.Handle...)
 		plan.patch = fingerprint
+		out.Applied = true
+	}
+}
+
+// planKeptPatches handles a route kept with its live tenant WAF handler because
+// the tenant's new config cannot be applied. The tenant handler stays as it
+// is; the patch handler still follows the patches: when the live one is not
+// the wanted one (a patch expired, was removed or added), the route is
+// rewritten with the live tenant handler and the wanted patch handler, if any.
+func (p *ProxyManager) planKeptPatches(plan *routePlan, out *PatchOutcome, handler *CaddyWAFHandler, protocol RouteProtocol, live *Route) {
+	want := ""
+	if handler != nil {
+		fingerprint := handler.fingerprint()
+		if reason := p.cannotPatch(plan.host, protocol, fingerprint, live); reason != "" {
+			out.Reason = reason
+		} else {
+			want = fingerprint
+		}
+	}
+	if live == nil || live.PatchFingerprint == want {
+		if want != "" {
+			out.Applied = true
+		}
+		return
+	}
+	if live.tenantWAF == nil {
+		// Not expected: a kept route is one with a live tenant handler.
+		if out != nil && out.Reason == "" {
+			out.Reason = "the route is kept as it is while its tenant WAF config cannot be applied"
+		}
+		return
+	}
+	chain := make([]CaddyHandler, 0, len(plan.route.Handle)+2)
+	if want != "" {
+		chain = append(chain, *handler)
+	}
+	chain = append(chain, *live.tenantWAF)
+	plan.route.Handle = append(chain, plan.route.Handle...)
+	plan.keep = false
+	plan.waf, plan.liveWAF = live.WAFFingerprint, true
+	plan.patch = want
+	if want != "" {
 		out.Applied = true
 	}
 }

@@ -319,6 +319,72 @@ func TestVirtualPatch_RejectedTenantConfigKeepsPatch(t *testing.T) {
 	}
 }
 
+// A route kept with its live tenant WAF, because the tenant's new config is
+// rejected, still follows its patches: a removed or expired patch comes off,
+// a new one goes on, and the live tenant handler stays as it was.
+func TestVirtualPatch_KeptRouteFollowsPatches(t *testing.T) {
+	type step struct {
+		name    string
+		patches []IngressPatch
+		at      time.Duration // after patchEpoch
+		chain   []string
+		applied bool // the outcome is reported and applied
+	}
+	live := log4shellPatch("p1", patchEpoch.Add(time.Hour))
+	for name, steps := range map[string][]step{
+		"removed": {
+			{"removed", nil, 0, []string{"waf", "reverse_proxy"}, false},
+			{"stays off", nil, time.Minute, []string{"waf", "reverse_proxy"}, false},
+		},
+		"expired": {
+			{"before expiry", []IngressPatch{live}, 30 * time.Minute, []string{"patch", "waf", "reverse_proxy"}, true},
+			{"expired", []IngressPatch{live}, time.Hour, []string{"waf", "reverse_proxy"}, false},
+		},
+		"removed then added": {
+			{"removed", nil, 0, []string{"waf", "reverse_proxy"}, false},
+			{"added", []IngressPatch{log4shellPatch("p2", patchEpoch.Add(2*time.Hour))}, time.Minute, []string{"patch", "waf", "reverse_proxy"}, true},
+		},
+	} {
+		f, p := newFakeCaddyAdmin(t, "reverse_proxy", "waf")
+		p.OfferWAF()
+		src := &patchedWAF{staticWAF: staticWAF{def: optedIn("acme", IngressWAFPolicy{Block: true})}, block: true,
+			patches: map[string][]IngressPatch{"app.example.com": {live}}}
+		p.SetIngressWAFSource(src)
+		now := patchEpoch
+		withClock(p, &now)
+		job := NewRouteSyncJob(nil, p, 0)
+		route := dbRoute("app.example.com", "10.0.0.5", 80, RouteProtocolHTTP)
+		syncRoutes(t, job, f, route)
+		_, before := chainOf(t, f, "app.example.com")
+		tenantDirectives := before[1]
+
+		// The tenant edits its policy to one Caddy rejects: the route is kept.
+		src.def = optedIn("acme", IngressWAFPolicy{Block: true, ExcludedRuleIDs: []uint32{941100}})
+		f.brokenText = []string{"SecRuleRemoveById 941100"}
+		for _, s := range steps {
+			src.patches = map[string][]IngressPatch{"app.example.com": s.patches}
+			now = patchEpoch.Add(s.at)
+			syncRoutes(t, job, f, route)
+			chain, directives := chainOf(t, f, "app.example.com")
+			if !slices.Equal(chain, s.chain) {
+				t.Errorf("%s, %s: chain = %v, want %v", name, s.name, chain, s.chain)
+				continue
+			}
+			if got := directives[len(directives)-2]; got != tenantDirectives {
+				t.Errorf("%s, %s: the live tenant handler changed:\n%s", name, s.name, got)
+			}
+			wantOutcome(t, p, "app.example.com", pb.WafRouteState_WAF_ROUTE_STATE_INSPECTED, pb.WafRouteReason_WAF_ROUTE_REASON_CONFIG_REJECTED)
+			o, ok := patchOutcomeFor(t, p, "app.example.com")
+			if ok != s.applied || o.Applied != s.applied {
+				t.Errorf("%s, %s: outcome reported=%v %+v, want applied=%v", name, s.name, ok, o, s.applied)
+			}
+			if got := syncRoutes(t, job, f, route); len(got) != 0 {
+				t.Errorf("%s, %s: an unchanged kept route was rewritten: %v", name, s.name, got)
+			}
+		}
+	}
+}
+
 // Where a patch cannot run, the route is served as it would be without it and
 // the patch says why.
 func TestVirtualPatch_NotApplied(t *testing.T) {

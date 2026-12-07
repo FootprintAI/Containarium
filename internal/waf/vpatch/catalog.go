@@ -53,8 +53,13 @@ var catalog = map[string]Entry{
 		Summary: "Log4Shell: a JNDI lookup in any request field",
 		// A lookup that opens with jndi, or a lookup nested in another, which is
 		// how the obfuscated forms (${${lower:j}ndi:...}, ${${::-j}...) spell it.
-		// Decoded twice for double URL encoding.
-		Rules: `SecRule REQUEST_LINE|ARGS|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY|XML:/* "@rx \$\{[^}]{0,15}(?:\$\{|jndi\s*:)" "id:41001,phase:2,deny,status:403,log,t:none,t:urlDecodeUni,t:urlDecodeUni,t:lowercase,msg:'virtual patch CVE-2021-44228 (Log4Shell)',tag:'containarium-virtual-patch'"`,
+		// A nested lookup is refused even when it is not an exploit
+		// (${PATH:-${HOME}/bin}), as CRS 944150 does; the scope text says so.
+		// Decoded the way the application would before Log4j sees the string:
+		// URL decoding twice (double encoding), then JSON/JavaScript escapes
+		// ($), then HTML/XML character references (&#36;), in that order
+		// so an escaped reference (&#36;) is decoded too.
+		Rules: `SecRule REQUEST_LINE|ARGS|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY "@rx \$\{[^}]{0,15}(?:\$\{|jndi\s*:)" "id:41001,phase:2,deny,status:403,log,t:none,t:urlDecodeUni,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,t:lowercase,msg:'virtual patch CVE-2021-44228 (Log4Shell)',tag:'containarium-virtual-patch'"`,
 	},
 }
 
@@ -113,9 +118,12 @@ func Directives(block bool, cves ...string) (string, error) {
 		// is not failing closed: a patch must not refuse large uploads.
 		"SecRequestBodyLimit " + limit + "\n" +
 		"SecRequestBodyLimitAction ProcessPartial\n" +
-		// A body that is neither a form nor multipart (JSON, XML, text) is
-		// otherwise not parsed at all; RAW puts it whole in REQUEST_BODY.
-		`SecRule REQBODY_PROCESSOR "!@rx ." "id:` + strconv.Itoa(rawBodyRuleID) + `,phase:1,pass,nolog,t:none,ctl:requestBodyProcessor=RAW"`)
+		// Every body that is not a URL-encoded form is inspected whole as
+		// text: JSON, XML and plain text are otherwise not parsed at all, and
+		// the multipart parser leaves file names and file contents out of
+		// ARGS. RAW puts the body in REQUEST_BODY, where the catalog rules
+		// decode it themselves.
+		`SecRule REQBODY_PROCESSOR "!@streq URLENCODED" "id:` + strconv.Itoa(rawBodyRuleID) + `,phase:1,pass,nolog,t:none,ctl:requestBodyProcessor=RAW"`)
 	for _, k := range keys {
 		b.WriteString("\n" + catalog[k].Rules)
 	}
