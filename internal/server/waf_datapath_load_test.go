@@ -688,9 +688,6 @@ func TestWAFDatapath_HostNotArmed(t *testing.T) {
 func TestWAFDatapath_Dodging(t *testing.T) {
 	env := wafdStart(t, wafdOptions{hostArmed: true, bridgeNetfilter: true})
 	env.startProxy()
-	env.setWAF("alice", pb.WafMode_WAF_MODE_BLOCK, pb.WafFailureMode_WAF_FAILURE_MODE_OPEN)
-	env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
-	wafdExpectAttack(t, "steered", wafdAlice, "403")
 
 	const otherMAC = "02:00:00:00:fa:fe"
 	setMAC := func(mac string) {
@@ -702,8 +699,7 @@ func TestWAFDatapath_Dodging(t *testing.T) {
 	alias.source, options.options = wafdAlias, "ipoptions"
 
 	// run makes each attempt against the flagged port. refused says whether it
-	// is dropped or goes through direct; the detect run is also the control that
-	// each attempt can connect at all.
+	// is dropped or goes through direct.
 	run := func(phase string, refused bool) {
 		t.Helper()
 		flagged := func(direct string) string {
@@ -724,6 +720,16 @@ func TestWAFDatapath_Dodging(t *testing.T) {
 		wafdExpectAttack(t, phase+": other MAC, unflagged", wafdWithPort(wafdAlice, wafdOther), wafdDirect("a1"))
 		wafdExpectAttack(t, phase+": other MAC", wafdAlice, flagged(wafdDirect("a1")))
 	}
+	// Control: before any WAF policy each attempt connects, so a refusal below
+	// is the WAF's.
+	if got := wafdAttack(t, options); got != wafdDirect("a1") {
+		wafdCapture(t, options)
+	}
+	run("off", false)
+
+	env.setWAF("alice", pb.WafMode_WAF_MODE_BLOCK, pb.WafFailureMode_WAF_FAILURE_MODE_OPEN)
+	env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+	wafdExpectAttack(t, "steered", wafdAlice, "403")
 	dropped := env.stats().Dropped
 	run("block", true)
 	if got := env.stats().Dropped; got <= dropped {
@@ -733,6 +739,37 @@ func TestWAFDatapath_Dodging(t *testing.T) {
 	env.setWAF("alice", pb.WafMode_WAF_MODE_DETECT, pb.WafFailureMode_WAF_FAILURE_MODE_OPEN)
 	env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
 	run("detect", false)
+}
+
+// wafdCapture logs what both ends see of one connection attempt.
+func wafdCapture(t *testing.T, d wafdDial) {
+	t.Helper()
+	logs := map[string]*strings.Builder{}
+	var captures []*exec.Cmd
+	for name, args := range map[string][]string{
+		"client veth": {"tcpdump", "-i", wafdVeth(d.from), "-nnve", "-l", "ip or arp"},
+		"server veth": {"tcpdump", "-i", wafdVeth(d.to), "-nnve", "-l", "ip or arp"},
+		"server box":  {"ip", "netns", "exec", wafdNS(d.to), "tcpdump", "-i", "eth0", "-nnve", "-l", "ip or arp"},
+	} {
+		cmd := exec.Command(args[0], args[1:]...) // #nosec G204 -- fixed argv from this file
+		logs[name] = &strings.Builder{}
+		cmd.Stdout, cmd.Stderr = logs[name], logs[name]
+		if err := cmd.Start(); err != nil {
+			t.Logf("capture %s: %v", name, err)
+			continue
+		}
+		captures = append(captures, cmd)
+	}
+	time.Sleep(2 * time.Second)
+	t.Logf("attempt during capture: %s", wafdAttack(t, d))
+	for _, cmd := range captures {
+		_ = cmd.Process.Signal(os.Interrupt)
+		_ = cmd.Wait()
+	}
+	for name, b := range logs {
+		t.Logf("--- %s\n%s", name, b.String())
+	}
+	t.Logf("server box counters:\n%s", wafdRun(t, "ip", "netns", "exec", wafdNS(d.to), "sh", "-c", "cat /proc/net/snmp /proc/net/netstat"))
 }
 
 // wafdSniffer counts, in the bystander box, the frames carrying the replies of
