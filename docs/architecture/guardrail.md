@@ -218,8 +218,8 @@ a tenant's requests never reach another tenant's process.
 
 ```
 containarium guardrail keygen --out ./tenant
-containarium guardrail scan   ./export --engine host:port [--kind pii,secret] [--json]
-containarium guardrail apply  ./export --out ./export-clean --engine host:port --sign-key ./tenant.key [--policy policy.json]
+containarium guardrail scan   ./export --engine <local socket or loopback> [--kind pii,secret] [--json]
+containarium guardrail apply  ./export --out ./export-clean --engine <local socket or loopback> --sign-key ./tenant.key [--policy policy.json]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --public-key ./tenant.pub [--require-kind pii,secret]
 containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --trust-bundle ./bundle.json [--require-kind pii,secret]
 containarium guardrail redact [file] --engine <local socket or loopback> [--kind pii,secret] [--block secret] [--json]
@@ -240,6 +240,13 @@ rotation and revocation" in `guardrail-inbound-and-server-policy.md`.
 without one they stop with "guardrails not configured" before reading the
 directory, reading a server policy or writing anything. `verify` and
 `keygen` need no engine.
+
+Every command that takes a detection engine address (`scan`, `apply`,
+`redact`, `hook`) accepts only an engine on the same machine: a unix socket
+path, `unix://<path>`, or a loopback `host:port`. Anything else is refused
+before the engine is dialled, because the connection is not encrypted or
+authenticated and carries the text being scanned. An engine on another host
+needs transport authentication first (see *Shared engines*).
 
 ### No engine configured
 

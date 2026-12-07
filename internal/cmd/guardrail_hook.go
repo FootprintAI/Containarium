@@ -207,7 +207,9 @@ func runGuardrailHook(cmd *cobra.Command, args []string) (code int) {
 
 // localEngineTarget turns --engine into a gRPC target and refuses anything
 // that is not on this machine: the text being scanned is exactly what must
-// not leave it.
+// not leave it, and the connection is plaintext. It is the one check for
+// every CLI command that dials a detection engine (scan, apply, redact,
+// hook).
 func localEngineTarget(addr string) (string, error) {
 	switch {
 	case strings.HasPrefix(addr, "unix:"):
@@ -220,7 +222,7 @@ func localEngineTarget(addr string) (string, error) {
 		return "", fmt.Errorf("--engine %q: want a unix socket path or a loopback host:port", addr)
 	}
 	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return "", fmt.Errorf("--engine %q is not on this machine: use a unix socket or a loopback address", addr)
+		return "", fmt.Errorf("--engine %q is not on this machine: use a unix socket or a loopback address (the connection is not encrypted and carries the text being scanned)", addr)
 	}
 	return addr, nil
 }

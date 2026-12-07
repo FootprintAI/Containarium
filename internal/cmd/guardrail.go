@@ -68,6 +68,8 @@ code-point offsets — never the flagged text itself, so the output is safe
 to keep in a log.
 
 --engine is required: Containarium carries no detection engine of its own.
+It must be on this machine, a unix socket or a loopback address, because
+the connection is not encrypted and carries the text being scanned.
 
 Examples:
   containarium guardrail scan ./export --engine 127.0.0.1:9090
@@ -101,6 +103,8 @@ named server, or a named server that has no policy configured, apply runs
 under --policy (or the default) and says the result is NOT server-attested.
 
 --engine is required: Containarium carries no detection engine of its own.
+It must be on this machine, a unix socket or a loopback address, because
+the connection is not encrypted and carries the text being scanned.
 
 Examples:
   containarium guardrail keygen --out ./tenant
@@ -153,7 +157,7 @@ func init() {
 	rootCmd.AddCommand(guardrailCmd)
 
 	for _, c := range []*cobra.Command{guardrailScanCmd, guardrailApplyCmd} {
-		c.Flags().StringVar(&guardrailEngineAddr, "engine", "", "GuardrailEngineService gRPC address (host:port). Required: there is no built-in engine")
+		c.Flags().StringVar(&guardrailEngineAddr, "engine", "", "GuardrailEngineService on this machine: a unix socket path, unix://<path>, or a loopback host:port. Required: there is no built-in engine")
 	}
 	// --kind is a scan-only diagnostic. apply derives the kinds from its
 	// policy (#2362): an empty list would mean "whatever the engine has
@@ -183,13 +187,18 @@ func init() {
 // guardrailEngine picks the engine from --engine. The gRPC path is plain
 // text: the engine is a local plug point on the data owner's own host, and
 // a remote engine would mean shipping the raw text somewhere — which is
-// the thing this command exists to avoid. No --engine is
+// the thing this command exists to avoid. localEngineTarget, shared with the
+// hook and redact, refuses any other address (#3996). No --engine is
 // guardrail.ErrNotConfigured: there is no built-in engine (#3952).
 func guardrailEngine() (guardrail.Engine, func(), error) {
 	if guardrailEngineAddr == "" {
-		return nil, nil, fmt.Errorf("%w: pass --engine <host:port> of a GuardrailEngineService", guardrail.ErrNotConfigured)
+		return nil, nil, fmt.Errorf("%w: pass --engine with the unix socket or loopback address of a GuardrailEngineService", guardrail.ErrNotConfigured)
 	}
-	conn, err := grpc.NewClient(guardrailEngineAddr, grpc.WithTransportCredentials(grpcinsecure.NewCredentials()))
+	target, err := localEngineTarget(guardrailEngineAddr)
+	if err != nil {
+		return nil, nil, err
+	}
+	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(grpcinsecure.NewCredentials()))
 	if err != nil {
 		return nil, nil, fmt.Errorf("engine %s: %w", guardrailEngineAddr, err)
 	}
