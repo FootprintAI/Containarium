@@ -58,6 +58,8 @@ type VirtualPatchServer struct {
 	// releaseRoutes is the route store early release reads; nil without route
 	// persistence, and then no patch is released early.
 	releaseRoutes app.RouteLister
+	// releaseBackend is this daemon's backend id; empty keeps every patch.
+	releaseBackend string
 	// routes and edge are nil without an ingress proxy.
 	routes   patchRouteLookup
 	edge     func() wafEdge

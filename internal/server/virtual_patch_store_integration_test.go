@@ -206,7 +206,7 @@ func TestVirtualPatchSweeper_PostgresConcurrentRelease(t *testing.T) {
 		h.scan(1, nil)
 		h.scan(2, nil)
 		w := f.srv.newSweeper(nil)
-		w.evidence, w.routes = h.read, &fakeRouteList{records: []*app.RouteRecord{vpRoute()}}
+		w.evidence, w.routes, w.backend = h.read, &fakeRouteList{records: []*app.RouteRecord{vpRoute()}}, vpBackend
 		ws = append(ws, w)
 	}
 	var wg sync.WaitGroup

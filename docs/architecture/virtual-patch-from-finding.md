@@ -58,6 +58,16 @@ could never have seen the vulnerable component is not evidence:
   any CVE list), and in a run that is not the last run of such a report. A
   failed, queued, running, retried or skipped job among them starts the count
   over. Missing history (finding, run or jobs pruned) keeps the patch.
+- **Consecutive means one after the other, alone.** The older job completed
+  before the newer started, and no other job of the container overlapped
+  either: concurrent jobs of one box share a device name and mount path
+  (#4133).
+- **The scans ran on the box's daemon.** Jobs record which backend enqueued
+  and which claimed them (`enqueued_by`, `claimed_by`). The reporting job and
+  both clean jobs must be enqueued and claimed by the releasing daemon, and no
+  job for the container name since the report may have another origin: any
+  daemon sharing the database can claim a job, and trivy resolves the box by
+  name on the claiming host (#4133). Rows without an origin count as foreign.
 - **The hostname still leads to the scanned box.** The route must be active,
   name the patch's container and target the address the clean jobs scanned,
   which must be the address of the job that reported the CVE. A route

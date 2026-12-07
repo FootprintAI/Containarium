@@ -201,17 +201,30 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
       did not report it. A failed, queued, running, retried or skipped job
       (trivy not installed, not enabled, or it errored) among the two newest
       starts the count over;
+    - the two scans ran one after the other: the older finished before the
+      newer started, and no other scan job of that container ran during
+      either (two scans of one box at once share a mount, #4133);
+    - the scans ran on the daemon that hosts the box: the scan that reported
+      the CVE and both clean scans were enqueued and run by the daemon doing
+      the release, and no other daemon has enqueued or run a scan for that
+      container name since the report. On several daemons sharing one
+      database any daemon may pick up a scan job, and a job names the box by
+      container name only, so a scan picked up elsewhere may have looked at a
+      different box (#4133). Scan jobs from before this release recorded no
+      daemon and never count;
     - the patch's route is active, still points at that container, at the
       address the scans looked at, which is also the address of the scan that
       reported the CVE. A hostname with no route now, a route repointed
-      elsewhere, or a box recreated at a new address, keeps the patch;
+      elsewhere, a box recreated at a new address, or a box whose address
+      changed across a restart (common with an upgrade), keeps the patch;
     - the scan history is there: a finding, run or job removed by the 90-day
       cleanup keeps the patch.
 
     A finding's `resolved` status plays no part. Release takes the patch off
     the route at the next route sync, like `rm`. With several daemons on one
     database one of them releases the patch and the entry is written once
-    (same dedupe key as above). To make release faster after
+    (same dedupe key as above); only the daemon that ran the scans can release
+    it. To make release faster after
     an upgrade, scan the box twice, letting the first scan finish before
     starting the second: `containarium security-scan <username> --kind pentest`.
     To keep a patch regardless, add it with `--keep-until-expiry`.
@@ -220,6 +233,9 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
     out: a vulnerable copy outside the box's root filesystem (an attached
     storage volume), one trivy does not recognise, or a CVE whose severity in
     trivy's database drops below HIGH (the scan reports CRITICAL and HIGH only).
+    With several daemons on one database, while #4133 is open, early release
+    happens only when the box's own daemon picked up its reporting scan and
+    both clean scans; often it will not, and the patch runs to expiry.
     If the component may live in such a place, add the patch with
     `--keep-until-expiry`.
 

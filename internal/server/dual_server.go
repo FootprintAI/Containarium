@@ -1826,7 +1826,7 @@ skipAppHosting:
 				}
 			},
 		}),
-		OpenPentest: openPentestScan(pentestScanDeps{NewIncus: incus.New, Routes: scanRoutes, MeterProvider: pentestMeterProvider}),
+		OpenPentest: openPentestScan(pentestScanDeps{NewIncus: incus.New, Routes: scanRoutes, MeterProvider: pentestMeterProvider, BackendID: config.LocalBackendID}),
 		OpenZap:     openZapScan(scanRoutes),
 	})
 	// A virtual patch is created from a pentest finding (#4105); UNAVAILABLE
@@ -1840,7 +1840,7 @@ skipAppHosting:
 	if routeHostingFamily != nil {
 		releaseRoutes = routeHostingFamily.store()
 	}
-	virtualPatchServer.setFixEvidence(scanFamilies.pentestFixEvidence, releaseRoutes)
+	virtualPatchServer.setFixEvidence(scanFamilies.pentestFixEvidence, releaseRoutes, config.LocalBackendID)
 
 	// TokensService is registered whether or not the JWT revocation list
 	// installs: it answers UNAVAILABLE until it does, and after a degraded

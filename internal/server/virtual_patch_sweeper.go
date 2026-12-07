@@ -104,6 +104,8 @@ type virtualPatchSweeper struct {
 	// persistence: with either missing no patch is released.
 	evidence fixEvidenceFunc
 	routes   app.RouteLister
+	// backend is this daemon's backend id: scans count only if they ran here.
+	backend string
 
 	mu sync.Mutex
 	// notAppliedSince is when this sweeper first saw each patch not applied,
@@ -117,7 +119,7 @@ func (s *VirtualPatchServer) newSweeper(record patchAuditWriter) *virtualPatchSw
 	return &virtualPatchSweeper{
 		store: s.store.Load, now: func() time.Time { return s.now() }, notApplied: s.notAppliedHere,
 		record: record, notAppliedSince: map[string]time.Time{},
-		evidence: s.fixEvidence, routes: s.releaseRoutes,
+		evidence: s.fixEvidence, routes: s.releaseRoutes, backend: s.releaseBackend,
 	}
 }
 

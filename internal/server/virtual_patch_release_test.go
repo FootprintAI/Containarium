@@ -24,6 +24,7 @@ import (
 // expiry, so every doubtful case keeps it.
 
 const (
+	vpBackend  = "backend-a"
 	vpBoxIP    = "10.0.0.5"
 	actRelease = "virtual_patch.released"
 )
@@ -45,12 +46,12 @@ func vpRoute() *app.RouteRecord {
 func at(d time.Duration) *time.Time { t := vpCreated.Add(d); return &t }
 
 // cleanScan is a completed, first-attempt job in run whose trivy module ran.
-func cleanScan(run string, started time.Duration) pentest.PentestScanJob {
-	return pentest.PentestScanJob{
+func cleanScan(run string, started time.Duration) pentest.EvidenceJob {
+	return pentest.EvidenceJob{PentestScanJob: pentest.PentestScanJob{
 		ScanRunID: run, TargetIP: vpBoxIP, ContainerName: vpContainer, TargetType: "container", Status: "completed",
 		MaxRetries: 2, StartedAt: at(started), CompletedAt: at(started + time.Minute),
-		SucceededModules: []string{"ports", "trivy"},
-	}
+		EnqueuedBy: vpBackend, ClaimedBy: vpBackend, SucceededModules: []string{"ports", "trivy"},
+	}}
 }
 
 // fixedEvidence is what the store holds after trivy reported the CVE an hour
@@ -60,10 +61,11 @@ func fixedEvidence() *pentest.FixEvidence {
 	return &pentest.FixEvidence{
 		Finding: &pentest.FindingRecord{ID: 7, Category: "trivy", CVEIDs: "CVE-2021-44228",
 			ScanTarget: "container:" + vpContainer, LastScanRunID: &run0},
-		ReporterIPs:    []string{vpBoxIP},
-		LastReportedAt: vpCreated.Add(-time.Hour),
-		ReportedRuns:   []string{run0},
-		Recent:         []pentest.PentestScanJob{cleanScan("run-2", 48*time.Hour), cleanScan("run-1", 24*time.Hour)},
+		ReporterIPs:      []string{vpBoxIP},
+		ReporterBackends: []string{vpBackend},
+		LastReportedAt:   vpCreated.Add(-time.Hour),
+		ReportedRuns:     []string{run0},
+		Recent:           []pentest.EvidenceJob{cleanScan("run-2", 48*time.Hour), cleanScan("run-1", 24*time.Hour)},
 	}
 }
 
@@ -73,6 +75,7 @@ func TestReleaseVerdict(t *testing.T) {
 		patch   func(*pb.VirtualPatch)
 		route   func(*app.RouteRecord) *app.RouteRecord
 		ev      func(*pentest.FixEvidence) *pentest.FixEvidence
+		backend *string
 		release bool
 	}{
 		{name: "two consecutive clean package scans after the patch", release: true},
@@ -115,25 +118,25 @@ func TestReleaseVerdict(t *testing.T) {
 		// The scans.
 		{name: "one clean scan", ev: func(e *pentest.FixEvidence) *pentest.FixEvidence { e.Recent = e.Recent[:1]; return e }},
 		{name: "no scans", ev: func(e *pentest.FixEvidence) *pentest.FixEvidence { e.Recent = nil; return e }},
-		{name: "newest scan failed", ev: failNewest(func(j *pentest.PentestScanJob) { j.Status = "failed" })},
-		{name: "scan between failed", ev: failOlder(func(j *pentest.PentestScanJob) { j.Status = "failed" })},
-		{name: "newest scan queued", ev: failNewest(func(j *pentest.PentestScanJob) { j.Status, j.StartedAt, j.CompletedAt = "pending", nil, nil })},
-		{name: "newest scan running", ev: failNewest(func(j *pentest.PentestScanJob) { j.Status, j.CompletedAt = "running", nil })},
-		{name: "newest scan retried", ev: failNewest(func(j *pentest.PentestScanJob) { j.RetryCount = 1 })},
-		{name: "scan between retried", ev: failOlder(func(j *pentest.PentestScanJob) { j.RetryCount = 1 })},
-		{name: "scan completed with an error", ev: failNewest(func(j *pentest.PentestScanJob) { j.ErrorMessage = "module trivy: exit 1" })},
-		{name: "package scan skipped (unscanned)", ev: failOlder(func(j *pentest.PentestScanJob) {
+		{name: "newest scan failed", ev: failNewest(func(j *pentest.EvidenceJob) { j.Status = "failed" })},
+		{name: "scan between failed", ev: failOlder(func(j *pentest.EvidenceJob) { j.Status = "failed" })},
+		{name: "newest scan queued", ev: failNewest(func(j *pentest.EvidenceJob) { j.Status, j.StartedAt, j.CompletedAt = "pending", nil, nil })},
+		{name: "newest scan running", ev: failNewest(func(j *pentest.EvidenceJob) { j.Status, j.CompletedAt = "running", nil })},
+		{name: "newest scan retried", ev: failNewest(func(j *pentest.EvidenceJob) { j.RetryCount = 1 })},
+		{name: "scan between retried", ev: failOlder(func(j *pentest.EvidenceJob) { j.RetryCount = 1 })},
+		{name: "scan completed with an error", ev: failNewest(func(j *pentest.EvidenceJob) { j.ErrorMessage = "module trivy: exit 1" })},
+		{name: "package scan skipped (unscanned)", ev: failOlder(func(j *pentest.EvidenceJob) {
 			j.SucceededModules, j.UnscannedModules = []string{"ports"}, []string{"trivy"}
 		})},
-		{name: "package scan both succeeded and unscanned", ev: failNewest(func(j *pentest.PentestScanJob) { j.UnscannedModules = []string{"trivy"} })},
-		{name: "only network and web modules ran", ev: failNewest(func(j *pentest.PentestScanJob) {
+		{name: "package scan both succeeded and unscanned", ev: failNewest(func(j *pentest.EvidenceJob) { j.UnscannedModules = []string{"trivy"} })},
+		{name: "only network and web modules ran", ev: failNewest(func(j *pentest.EvidenceJob) {
 			j.SucceededModules = []string{"ports", "openvas", "web", "headers", "tls", "nuclei"}
 		})},
-		{name: "job from before modules were recorded", ev: failOlder(func(j *pentest.PentestScanJob) { j.SucceededModules = nil })},
-		{name: "scan started before the patch", ev: failOlder(func(j *pentest.PentestScanJob) { j.StartedAt = at(-time.Minute) })},
-		{name: "scan started as the patch was made", ev: failOlder(func(j *pentest.PentestScanJob) { j.StartedAt = at(0) })},
-		{name: "scan with no start time", ev: failOlder(func(j *pentest.PentestScanJob) { j.StartedAt = nil })},
-		{name: "scan with no completion time", ev: failNewest(func(j *pentest.PentestScanJob) { j.CompletedAt = nil })},
+		{name: "job from before modules were recorded", ev: failOlder(func(j *pentest.EvidenceJob) { j.SucceededModules = nil })},
+		{name: "scan started before the patch", ev: failOlder(func(j *pentest.EvidenceJob) { j.StartedAt = at(-time.Minute) })},
+		{name: "scan started as the patch was made", ev: failOlder(func(j *pentest.EvidenceJob) { j.StartedAt = at(0) })},
+		{name: "scan with no start time", ev: failOlder(func(j *pentest.EvidenceJob) { j.StartedAt = nil })},
+		{name: "scan with no completion time", ev: failNewest(func(j *pentest.EvidenceJob) { j.CompletedAt = nil })},
 		{name: "CVE reported after the older scan started", ev: func(e *pentest.FixEvidence) *pentest.FixEvidence {
 			e.LastReportedAt = vpCreated.Add(30 * time.Hour)
 			return e
@@ -142,9 +145,38 @@ func TestReleaseVerdict(t *testing.T) {
 			e.ReportedRuns = append(e.ReportedRuns, "run-2")
 			return e
 		}},
-		{name: "both jobs in one run", ev: failNewest(func(j *pentest.PentestScanJob) { j.ScanRunID = "run-1" })},
-		{name: "box at another address (recreated)", ev: failOlder(func(j *pentest.PentestScanJob) { j.TargetIP = "10.0.0.9" })},
-		{name: "job of another container", ev: failNewest(func(j *pentest.PentestScanJob) { j.ContainerName = "bob-container" })},
+		{name: "both jobs in one run", ev: failNewest(func(j *pentest.EvidenceJob) { j.ScanRunID = "run-1" })},
+		{name: "box at another address (recreated)", ev: failOlder(func(j *pentest.EvidenceJob) { j.TargetIP = "10.0.0.9" })},
+		{name: "job of another container", ev: failNewest(func(j *pentest.EvidenceJob) { j.ContainerName = "bob-container" })},
+
+		// Where the scans ran: only on this daemon, which hosts the box.
+		{name: "this daemon has no backend id", backend: ptr("")},
+		{name: "another daemon sweeps", backend: ptr("backend-b")},
+		{name: "reporting job from another daemon", ev: func(e *pentest.FixEvidence) *pentest.FixEvidence {
+			e.ReporterBackends = []string{"backend-b"}
+			return e
+		}},
+		{name: "reporting job claimed elsewhere", ev: func(e *pentest.FixEvidence) *pentest.FixEvidence {
+			e.ReporterBackends = []string{vpBackend, "backend-b"}
+			return e
+		}},
+		{name: "reporting job of unknown origin (old row)", ev: func(e *pentest.FixEvidence) *pentest.FixEvidence {
+			e.ReporterBackends = []string{""}
+			return e
+		}},
+		{name: "another daemon scanned the name since the report", ev: func(e *pentest.FixEvidence) *pentest.FixEvidence {
+			e.ForeignJobs = 1
+			return e
+		}},
+		{name: "newest scan claimed by another daemon", ev: failNewest(func(j *pentest.EvidenceJob) { j.ClaimedBy = "backend-b" })},
+		{name: "older scan enqueued by another daemon", ev: failOlder(func(j *pentest.EvidenceJob) { j.EnqueuedBy = "backend-b" })},
+		{name: "scan of unknown origin (old row)", ev: failOlder(func(j *pentest.EvidenceJob) { j.EnqueuedBy, j.ClaimedBy = "", "" })},
+
+		// Consecutive means one after the other, alone on the box.
+		{name: "newer scan started before the older completed", ev: failOlder(func(j *pentest.EvidenceJob) { j.CompletedAt = at(48*time.Hour + time.Second) })},
+		{name: "newer scan started as the older completed", ev: failOlder(func(j *pentest.EvidenceJob) { j.CompletedAt = at(48 * time.Hour) })},
+		{name: "a scan overlapped another job of the box", ev: failNewest(func(j *pentest.EvidenceJob) { j.Overlapping = 1 })},
+		{name: "the older scan overlapped another job", ev: failOlder(func(j *pentest.EvidenceJob) { j.Overlapping = 2 })},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -158,7 +190,11 @@ func TestReleaseVerdict(t *testing.T) {
 			if c.ev != nil {
 				ev = c.ev(ev)
 			}
-			release, why := releaseVerdict(p, route, ev)
+			backend := vpBackend
+			if c.backend != nil {
+				backend = *c.backend
+			}
+			release, why := releaseVerdict(p, route, ev, backend)
 			if release != c.release {
 				t.Fatalf("release = %v (%s), want %v", release, why, c.release)
 			}
@@ -169,11 +205,13 @@ func TestReleaseVerdict(t *testing.T) {
 	}
 }
 
-func failNewest(f func(*pentest.PentestScanJob)) func(*pentest.FixEvidence) *pentest.FixEvidence {
+func ptr(s string) *string { return &s }
+
+func failNewest(f func(*pentest.EvidenceJob)) func(*pentest.FixEvidence) *pentest.FixEvidence {
 	return func(e *pentest.FixEvidence) *pentest.FixEvidence { f(&e.Recent[0]); return e }
 }
 
-func failOlder(f func(*pentest.PentestScanJob)) func(*pentest.FixEvidence) *pentest.FixEvidence {
+func failOlder(f func(*pentest.EvidenceJob)) func(*pentest.FixEvidence) *pentest.FixEvidence {
 	return func(e *pentest.FixEvidence) *pentest.FixEvidence { f(&e.Recent[1]); return e }
 }
 
@@ -181,7 +219,7 @@ func failOlder(f func(*pentest.PentestScanJob)) func(*pentest.FixEvidence) *pent
 // appended oldest first, as scans happen.
 type fakeScanHistory struct {
 	ev      *pentest.FixEvidence
-	jobs    []pentest.PentestScanJob
+	jobs    []pentest.EvidenceJob
 	err     error
 	queries []pentest.FixEvidenceQuery
 }
@@ -206,7 +244,7 @@ func (h *fakeScanHistory) read(_ context.Context, q pentest.FixEvidenceQuery) (*
 }
 
 // scan appends a job n days after the patch.
-func (h *fakeScanHistory) scan(n int, edit func(*pentest.PentestScanJob)) {
+func (h *fakeScanHistory) scan(n int, edit func(*pentest.EvidenceJob)) {
 	j := cleanScan("run-"+strings.Repeat("i", n), time.Duration(n)*24*time.Hour)
 	if edit != nil {
 		edit(&j)
@@ -215,7 +253,7 @@ func (h *fakeScanHistory) scan(n int, edit func(*pentest.PentestScanJob)) {
 }
 
 func (f *vpFixture) releaseSweeper(h *fakeScanHistory, log *fakeAuditLog) *virtualPatchSweeper {
-	f.srv.setFixEvidence(h.read, &fakeRouteList{records: []*app.RouteRecord{vpRoute()}})
+	f.srv.setFixEvidence(h.read, &fakeRouteList{records: []*app.RouteRecord{vpRoute()}}, vpBackend)
 	return f.sweeper(log)
 }
 
@@ -239,16 +277,16 @@ func TestVirtualPatchSweeper_ReleaseOnConfirmedFix(t *testing.T) {
 
 	steps := []struct {
 		name string
-		edit func(*pentest.PentestScanJob)
+		edit func(*pentest.EvidenceJob)
 	}{
 		{"clean", nil},
-		{"failed", func(j *pentest.PentestScanJob) { j.Status = "failed" }},
+		{"failed", func(j *pentest.EvidenceJob) { j.Status = "failed" }},
 		{"clean", nil},
-		{"skipped", func(j *pentest.PentestScanJob) {
+		{"skipped", func(j *pentest.EvidenceJob) {
 			j.SucceededModules, j.UnscannedModules = []string{"ports"}, []string{"trivy"}
 		}},
 		{"clean", nil},
-		{"retried", func(j *pentest.PentestScanJob) { j.RetryCount = 1 }},
+		{"retried", func(j *pentest.EvidenceJob) { j.RetryCount = 1 }},
 		{"clean", nil},
 	}
 	for i, s := range steps {
@@ -298,7 +336,7 @@ func TestVirtualPatchSweeper_ReleaseOnConfirmedFix(t *testing.T) {
 	if len(h.queries) == 0 {
 		t.Fatal("evidence never read")
 	}
-	if q := h.queries[0]; q.FindingID != 7 || q.ContainerName != vpContainer || q.CVE != "CVE-2021-44228" || q.Jobs != fixScansToRelease {
+	if q := h.queries[0]; q.FindingID != 7 || q.ContainerName != vpContainer || q.CVE != "CVE-2021-44228" || q.Jobs != fixScansToRelease || q.Backend != vpBackend {
 		t.Errorf("query = %+v", q)
 	}
 }
@@ -338,7 +376,7 @@ func TestVirtualPatchSweeper_ReleaseNeedsEvidence(t *testing.T) {
 		f.now = vpCreated
 		p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
 		f.now = vpCreated.Add(72 * time.Hour)
-		f.srv.setFixEvidence(nil, &fakeRouteList{records: []*app.RouteRecord{vpRoute()}})
+		f.srv.setFixEvidence(nil, &fakeRouteList{records: []*app.RouteRecord{vpRoute()}}, vpBackend)
 		sweepPatches(t, f.sweeper(&fakeAuditLog{}))
 		if got := f.state(t, p.GetId()); got != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED {
 			t.Errorf("state = %s", got)
@@ -368,7 +406,7 @@ func TestVirtualPatchSweeper_ReleaseNeedsEvidence(t *testing.T) {
 			if routes != nil {
 				lister = routes
 			}
-			f.srv.setFixEvidence(h.read, lister)
+			f.srv.setFixEvidence(h.read, lister, vpBackend)
 			f.now = vpCreated.Add(72 * time.Hour)
 			sweepPatches(t, f.sweeper(&fakeAuditLog{}))
 			if got := f.state(t, p.GetId()); got != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_UNSPECIFIED {
@@ -421,7 +459,7 @@ func TestVirtualPatchSweeper_NoReleaseOffTheRoute(t *testing.T) {
 			h.scan(1, nil)
 			h.scan(2, nil)
 			p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
-			f.srv.setFixEvidence(h.read, routes)
+			f.srv.setFixEvidence(h.read, routes, vpBackend)
 			log := &fakeAuditLog{}
 			w := f.sweeper(log)
 			for i := range 5 {
