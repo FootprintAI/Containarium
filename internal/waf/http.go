@@ -109,8 +109,8 @@ func (s *Server) serveRequest(w http.ResponseWriter, r *http.Request, forward ht
 	// connections. Opting out does not reset them.
 	set := s.steer.Load()
 	t, flagged := set.lookup(c.dst)
-	if owner := set.owner(c.dst.Addr()); owner != "" && owner != c.tenant {
-		refuse(w, http.StatusForbidden) // the address moved to another tenant
+	if set.moved(c.dst.Addr(), c.tenant) {
+		refuse(w, http.StatusForbidden)
 		return
 	}
 	if !flagged || t.mode == pb.WafMode_WAF_MODE_OFF {

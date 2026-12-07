@@ -44,6 +44,7 @@ on:
       - 'internal/wafpolicy/**'
       - 'internal/server/waf_steer*.go'
       - 'internal/server/waf_datapath_load_test.go'
+      - 'internal/server/waf_overhead_load_test.go'
       - 'internal/server/network_policy_enforcer.go'
       - 'scripts/waf-steer-guest.sh'
       - 'scripts/file-policy-lsm-guest.sh'
@@ -63,6 +64,7 @@ on:
       - 'internal/wafpolicy/**'
       - 'internal/server/waf_steer*.go'
       - 'internal/server/waf_datapath_load_test.go'
+      - 'internal/server/waf_overhead_load_test.go'
       - 'internal/server/network_policy_enforcer.go'
       - 'scripts/waf-steer-guest.sh'
       - 'scripts/file-policy-lsm-guest.sh'
@@ -259,11 +261,12 @@ jobs:
 
       # The in-host WAF datapath (#4084, slice S9 of #662): the real enforcer
       # steering two tenants' box-to-box traffic through the real proxy, the
-      # failure modes, boxes dodging it, and the bridge MAC table ageing out.
+      # failure modes, boxes dodging it or losing their address, failed enforcer
+      # passes, broken policy routing, and the bridge MAC table ageing out.
       - name: Run the in-host WAF datapath tests (exact count)
         if: ${{ !cancelled() }}
         env:
-          WAF_DATAPATH_TESTS: "6"
+          WAF_DATAPATH_TESTS: "9"
         run: |
           set -euo pipefail
           sudo -E env "PATH=$PATH" go test -tags=ebpf_load -v -count=1 -timeout 12m -run '^TestWAFDatapath_' ./internal/server/ | tee waf-datapath.log
@@ -301,6 +304,70 @@ jobs:
           echo "--- bpftool prog list (if available) ---"
           sudo bpftool prog list 2>/dev/null || echo "bpftool not installed"
 
+  # What the in-host WAF steering costs (#4091, slice S10 of #662): per packet on
+  # the sender's hook, and box to box through the real `waf serve` process. Its
+  # own runner, so the other suites do not share the machine with it. Recorded in
+  # the job summary, not gated on timing (#662 D9); it does fail when unflagged
+  # traffic is steered or flagged traffic is not.
+  waf-inhost-overhead:
+    name: Measure the in-host WAF overhead
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version-file: go.mod
+          cache-name: shared
+
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev nftables iptables
+
+      # Only the network-policy object, with `make build-bpf`'s flags, and the
+      # same from the source before steering existed (the parent of #4087),
+      # fetched by sha because the checkout is shallow.
+      - name: Compile the network-policy object, now and before steering
+        run: |
+          set -euo pipefail
+          compile() {
+            clang -O2 -g -target bpfel -mcpu=v3 -I/usr/include/"$(uname -m)"-linux-gnu -c "$1" -o "$2"
+            test -s "$2"
+          }
+          compile experimental/ebpf-phaseA/netpolicy.bpf.c internal/netbpf/netpolicy.bpf.o
+          OLD_SHA=a6fdb827dfee5cfa1e3c0891fd9cd201aaf9bbc3
+          git fetch --no-tags --depth=1 origin "$OLD_SHA"
+          git show "$OLD_SHA:experimental/ebpf-phaseA/netpolicy.bpf.c" > "$RUNNER_TEMP/netpolicy-pre-waf.bpf.c"
+          compile "$RUNNER_TEMP/netpolicy-pre-waf.bpf.c" "$RUNNER_TEMP/netpolicy-pre-waf.bpf.o"
+
+      - name: Build the daemon (for waf serve)
+        run: go build -o "$RUNNER_TEMP/containariumd" ./cmd/containariumd
+
+      - name: Measure
+        run: |
+          set -euo pipefail
+          sudo modprobe br_netfilter
+          sudo modprobe nft_tproxy
+          mountpoint -q /sys/fs/bpf || sudo mount -t bpf none /sys/fs/bpf
+          report="$RUNNER_TEMP/waf-inhost-overhead.md"
+          : > "$report"
+          sudo -E env "PATH=$PATH" "NETBPF_PRE_WAF_OBJECT=$RUNNER_TEMP/netpolicy-pre-waf.bpf.o" "WAF_OVERHEAD_OUT=$report" \
+            go test -v -count=1 -timeout 8m -tags='ebpf_load waf_overhead' \
+              -run '^TestWAFOverheadPerPacket$' ./internal/netbpf/ | tee waf-overhead.log
+          sudo -E env "PATH=$PATH" "WAF_OVERHEAD_SERVE_BIN=$RUNNER_TEMP/containariumd" "WAF_OVERHEAD_OUT=$report" \
+            "ImageOS=${ImageOS:-}" "ImageVersion=${ImageVersion:-}" \
+            go test -v -count=1 -timeout 25m -tags='ebpf_load waf_overhead' \
+              -run '^TestWAFOverheadInHost$' ./internal/server/ | tee -a waf-overhead.log
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          for t in TestWAFOverheadPerPacket TestWAFOverheadInHost; do
+            grep -q -- "^--- PASS: ${t} (" waf-overhead.log || { echo "::error::${t} did not run and pass"; exit 1; }
+          done
+
   # #4008: on a kernel booted with "bpf" in its LSM list both file-policy entry
   # points attach, so the same suites run once through each. The hosted runners
   # do not boot that way, hence a throwaway VM running Ubuntu's generic kernel
@@ -313,7 +380,7 @@ jobs:
       FILEPOLICY_LOAD_TESTS: "16"
       PROTOTYPE_CHECKS: "23"
       WAF_STEER_TESTS: "6"
-      WAF_DATAPATH_TESTS: "6"
+      WAF_DATAPATH_TESTS: "9"
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

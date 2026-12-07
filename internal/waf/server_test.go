@@ -315,6 +315,26 @@ func TestPolicyChangeAppliesToAnOpenConnection(t *testing.T) {
 	}
 }
 
+// A tenant that is still opted in no longer lists the destination: the box is
+// gone, or the daemon withdrew steering because it could not tell whose the
+// address is now. An open connection must not be forwarded there (#4093).
+func TestOpenConnectionIsRefusedOnceItsDestinationIsUnlisted(t *testing.T) {
+	h, rec := startHTTP(t)
+	c := h.dial()
+	if got, _ := c.do("GET", "/", "", ""); got != 200 {
+		t.Fatalf("listed: status %d", got)
+	}
+	if err := h.proxy.SetSteerSet(steerSet(t, h.dst, func(s *pb.WafSteerSet) { s.Tenants[0].Addresses = nil })); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.do("GET", "/again", "", ""); got != 403 {
+		t.Fatalf("unlisted: status %d, want 403", got)
+	}
+	if n := len(rec.all()); n != 1 {
+		t.Fatalf("the server received %d requests, want 1", n)
+	}
+}
+
 func TestSteerSetRejectsInvalidInput(t *testing.T) {
 	for name, data := range map[string]string{
 		"not json":      `{`,

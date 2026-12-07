@@ -44,7 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With the network-policy enforcer running, `containarium-waf.service` started
   and a tenant policy listing `--intra-port` ports, new connections between that
   tenant's boxes to those ports go through the in-host WAF. `--failure-mode`
-  says what happens when it cannot inspect. Other ports, other tenants and
+  says what happens when it cannot inspect; a blocking tenant also drops a box
+  that gets around the WAF, including one whose address the host does not know
+  (#4093). Other ports, other tenants and
   cross-tenant traffic are untouched. See
   `docs/security/VIRTUAL-PATCHING-TIER3.md` for what is not covered.
 
@@ -180,7 +182,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored and ignored before. Start `containarium-waf.service` first: without it
   a tenant with `--mode block --failure-mode closed`, on a host with
   `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1`, has new box-to-box connections to
-  those ports refused. `containarium waf serve` now rejects a
+  those ports refused. With `--mode block` and either failure mode, a box with
+  no static `ipv4.address` and no DHCP lease the host can confirm cannot reach
+  those ports (#4093). `containarium waf serve` now rejects a
   `--heartbeat-interval` above 2.5s.
 
 ### Documentation

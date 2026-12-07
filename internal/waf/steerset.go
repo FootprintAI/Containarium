@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/netip"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/corazawaf/coraza/v3"
@@ -27,6 +28,8 @@ const maxSteerFileBytes = 4 << 20
 // It is not modified once installed with Server.SetSteerSet.
 type SteerSet struct {
 	byAddr map[netip.Addr]*tenant
+	// names are the opted-in tenants, with or without an address.
+	names map[string]bool
 }
 
 type tenant struct {
@@ -45,17 +48,16 @@ type tenant struct {
 
 // NewSteerSet validates msg.
 func NewSteerSet(msg *pb.WafSteerSet) (*SteerSet, error) {
-	set := &SteerSet{byAddr: map[netip.Addr]*tenant{}}
-	names := map[string]bool{}
+	set := &SteerSet{byAddr: map[netip.Addr]*tenant{}, names: map[string]bool{}}
 	for i, st := range msg.GetTenants() {
 		p, err := wafpolicy.Normalize(st.GetPolicy())
 		if err != nil {
 			return nil, fmt.Errorf("tenants[%d]: %w", i, err)
 		}
-		if names[p.GetTenant()] {
+		if set.names[p.GetTenant()] {
 			return nil, fmt.Errorf("tenant %q is listed twice", p.GetTenant())
 		}
-		names[p.GetTenant()] = true
+		set.names[p.GetTenant()] = true
 		mode := wafpolicy.EffectiveMode(p.GetMode(), msg.GetHostArmed())
 		t := &tenant{
 			name:       p.GetTenant(),
@@ -111,10 +113,27 @@ func (s *SteerSet) owner(a netip.Addr) string {
 	return s.byAddr[a].name
 }
 
+// moved reports whether a connection accepted for name may no longer be
+// forwarded to a: the address is now another tenant's, or name is still opted
+// in and no longer lists it, so the box is gone or the daemon cannot tell whose
+// address it is. A tenant that opted out is not listed, and keeps its open
+// connections.
+func (s *SteerSet) moved(a netip.Addr, name string) bool {
+	owner := s.owner(a)
+	return owner != name && (owner != "" || (s != nil && s.names[name]))
+}
+
+// accepts returns the tenant whose connection from src to dst may be taken.
+func (s *SteerSet) accepts(src netip.Addr, dst netip.AddrPort) (*tenant, bool) {
+	t, ok := s.lookup(dst)
+	return t, ok && s.owner(src) == t.name
+}
+
 // WatchSteerFile installs the steer set in path, and again whenever the file's
 // content changes, until ctx is done. A missing or invalid file leaves the last
 // good set in place; before the first good one every connection is refused.
 func (s *Server) WatchSteerFile(ctx context.Context, path string, interval time.Duration) {
+	var mu sync.Mutex // the ticker and a refused connection both read the file
 	var last []byte
 	lastProblem := ""
 	problem := func(msg string) {
@@ -123,9 +142,9 @@ func (s *Server) WatchSteerFile(ctx context.Context, path string, interval time.
 			lastProblem = msg
 		}
 	}
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
-	for {
+	load := func() {
+		mu.Lock()
+		defer mu.Unlock()
 		data, err := readSteerFile(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -137,7 +156,7 @@ func (s *Server) WatchSteerFile(ctx context.Context, path string, interval time.
 			set, err := ParseSteerSet(data)
 			if err != nil {
 				problem("rejected, keeping the current set: " + err.Error())
-				break
+				return
 			}
 			lastProblem = ""
 			if err := s.SetSteerSet(set); err != nil {
@@ -145,6 +164,13 @@ func (s *Server) WatchSteerFile(ctx context.Context, path string, interval time.
 			}
 			log.Printf("[waf] steer set %q loaded: %d box addresses", path, len(set.byAddr))
 		}
+	}
+	s.reread.Store(&load)
+	defer s.reread.Store(nil)
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		load()
 		select {
 		case <-ctx.Done():
 			return

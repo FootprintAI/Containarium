@@ -6,6 +6,7 @@
 package waflog
 
 import (
+	"container/list"
 	"encoding/json"
 	"net"
 	"regexp"
@@ -21,7 +22,11 @@ const MarkerRuleID = 100010
 // was not interrupted: a detection, or a score under the threshold. Rule lines
 // carry no host and say nothing about being the last. It goes after the rules,
 // so that it runs once phase 2 has scored the request.
-const MarkerDirective = `SecRule HIGHEST_SEVERITY "@le 7" "id:100010,phase:2,pass,t:none,log,noauditlog,msg:'containarium-waf-match',logdata:'%{request_headers.host}'"`
+//
+// SERVER_NAME is what the request was routed on. The Host request header is not:
+// on HTTP/2 a client can send a regular "host" field beside the authority, and
+// it expands first.
+const MarkerDirective = `SecRule HIGHEST_SEVERITY "@le 7" "id:100010,phase:2,pass,t:none,log,noauditlog,msg:'containarium-waf-match',logdata:'%{SERVER_NAME}'"`
 
 // Match is one request the rules rejected, or would have.
 type Match struct {
@@ -57,18 +62,28 @@ var (
 )
 
 type request struct {
+	tx    string
 	rules []int
 	age   int
+	from  string // where reading again finds its first line
 }
 
 // Assembler collects the lines of each request. It is not safe for concurrent
 // use.
 type Assembler struct {
-	pending map[string]*request
+	pending map[string]*list.Element // of *request
+	order   *list.List               // oldest first
+	from    string
+	dropped int
 }
 
 // NewAssembler returns an empty Assembler.
-func NewAssembler() *Assembler { return &Assembler{pending: map[string]*request{}} }
+func NewAssembler() *Assembler {
+	return &Assembler{pending: map[string]*list.Element{}, order: list.New()}
+}
+
+// From sets the read position that the lines added from now on follow.
+func (a *Assembler) From(position string) { a.from = position }
 
 // Add takes one log line and returns the request it completes, if any.
 func (a *Assembler) Add(line string) (Match, bool) {
@@ -112,39 +127,68 @@ func (a *Assembler) Add(line string) (Match, bool) {
 // Pending is how many requests are waiting for their last line.
 func (a *Assembler) Pending() int { return len(a.pending) }
 
+// Oldest is the From position of the longest-waiting request; false when none
+// is waiting.
+func (a *Assembler) Oldest() (string, bool) {
+	e := a.order.Front()
+	if e == nil {
+		return "", false
+	}
+	return e.Value.(*request).from, true
+}
+
+// TakeDropped is how many waiting requests were given up since the last call to
+// make room for newer ones.
+func (a *Assembler) TakeDropped() int {
+	n := a.dropped
+	a.dropped = 0
+	return n
+}
+
 // Expire forgets the requests that were already pending at the previous call.
 func (a *Assembler) Expire() {
-	for id, r := range a.pending {
-		if r.age > 0 {
-			delete(a.pending, id)
-			continue
+	for e := a.order.Front(); e != nil; {
+		next := e.Next()
+		if r := e.Value.(*request); r.age > 0 {
+			a.remove(e)
+		} else {
+			r.age++
 		}
-		r.age++
+		e = next
 	}
 }
 
 func (a *Assembler) add(tx string, rule int) {
-	r := a.pending[tx]
-	if r == nil {
+	e := a.pending[tx]
+	if e == nil {
+		// The oldest makes room: a request's lines are written together, so one
+		// that has waited longest is the least likely to be finished.
 		if len(a.pending) >= maxPending {
-			return
+			a.remove(a.order.Front())
+			a.dropped++
 		}
-		r = &request{}
-		a.pending[tx] = r
+		e = a.order.PushBack(&request{tx: tx, from: a.from})
+		a.pending[tx] = e
 	}
-	if !slices.Contains(r.rules, rule) {
+	if r := e.Value.(*request); !slices.Contains(r.rules, rule) {
 		r.rules = append(r.rules, rule)
 	}
 }
 
 func (a *Assembler) take(tx string) []int {
-	r := a.pending[tx]
-	if r == nil {
+	e := a.pending[tx]
+	if e == nil {
 		return nil
 	}
-	delete(a.pending, tx)
-	slices.Sort(r.rules)
-	return r.rules
+	rules := a.remove(e).rules
+	slices.Sort(rules)
+	return rules
+}
+
+func (a *Assembler) remove(e *list.Element) *request {
+	r := a.order.Remove(e).(*request)
+	delete(a.pending, r.tx)
+	return r
 }
 
 // rejects reports a rule whose match means the request is rejected: the CRS

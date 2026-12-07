@@ -17,9 +17,12 @@ enables the unit.
 
 **Input.** A protojson `WafSteerSet` file (`--steer-set`, default
 `/var/lib/containarium/waf/steer-set.json`), which the daemon writes by rename
-and the process rereads when it changes. A connection is accepted only if its original destination is a flagged
-port of a listed box and its source is a box of the same tenant. Until the first
-valid file, everything is refused.
+and the process rereads when it changes, and before it refuses a connection. A
+connection is accepted only if its original destination is a flagged port of a
+listed box and its source is a box of the same tenant. Until the first valid
+file, everything is refused. A request on an open connection is refused (403)
+once its destination is another tenant's address, or is no longer listed while
+the tenant still is.
 
 **Liveness.** While it has a steer set and its accept loop answers, the process
 writes `CLOCK_MONOTONIC` nanoseconds into key 0 of a one-entry array map pinned
@@ -77,12 +80,12 @@ steered stays steered, so switching the WAF on or off resets nothing.
   replies to every port;
 - the kernel maps. A destination is unflagged before it leaves the steer set. A
   destination that fails open is flagged only once the process has had time to
-  read the set.
+  read the set. A box is in the set before its veth is steered.
 
-**When it cannot inspect** (no fresh heartbeat for 5 s, missing plumbing, a box
-whose address, MAC or bridge the host does not know): failure mode `open` lets
-new connections go direct; `closed`, which applies only while the effective mode
-is block, drops them. `waf status` reads `degraded` and an audit row
+**When it cannot inspect** (no fresh heartbeat for 5 s, missing plumbing, a
+sending box whose MAC or bridge the host does not know): failure mode `open`
+lets new connections go direct; `closed`, which applies only while the effective
+mode is block, drops them. `waf status` reads `degraded` and an audit row
 `network_policy.waf_degraded` is written.
 
 **A box dodging the WAF** (another source address or MAC, IP options or
@@ -90,9 +93,44 @@ fragments that hide the port) is dropped by a blocking tenant whatever its
 failure mode, and passes under detect. Options and fragments hide the port, so
 for them this applies toward every port of the tenant's other boxes.
 
+**A box whose address the host does not know** (no `ipv4.address` on the NIC,
+and no DHCP lease agreeing with the address the box reports). Root in a box can
+bring this about, so:
+
+- as a sender it counts as dodging: a blocking tenant drops its connections to
+  listed ports whatever the failure mode. This also holds for a box that is only
+  briefly unknown, such as one still getting its lease, until a reconcile has
+  seen the address;
+- as a destination it is not inspected. A `closed` tenant goes on refusing
+  connections to the last address the daemon knew for it, while the box runs and
+  no other box has that address. An `open` tenant's connections go direct,
+  whatever its mode. Another box on the bridge may be able to cause this by
+  releasing the lease in the destination's name. Use `closed`, or give the box a
+  static `ipv4.address`, where that matters.
+
+**A failed enforcer pass.** If the boxes cannot be listed, steering is
+withdrawn until a pass succeeds: the steer set lists no address and no box is
+steered, so `open` tenants go direct, `closed` tenants are refused, and the next
+request on a held connection gets 403. If only the network policies cannot be
+read, the WAF steering is reconciled as usual from the box list.
+
+**Lost plumbing.** If the fwmark rule or table 662 is removed while the nft
+table is there, diverted packets are dropped, not forwarded: the TPROXY
+statement gives them a socket, and the kernel forwards no such packet. The next
+reconcile restores the route.
+
 **Not covered:** cross-tenant, outbound, IPv6, the k8s box backend. Also:
 
 - connections already open when the WAF is switched on stay direct;
+- a box that has just started or restarted is not steered, or refused, until a
+  reconcile has attached its veth, also for tenants failing closed;
+- a destination whose address the host had already stopped knowing when the
+  daemon started is not refused for a `closed` tenant;
+- the table of steered connections is one LRU of 65536 entries for the whole
+  host. A box that opens enough connections can push out other tenants'
+  entries; their connections are then reset (not left uninspected);
+- all of the nft table being removed lets diverted packets reach the box
+  directly until the next reconcile;
 - a daemon stop or restart detaches the programs: steered connections are reset
   and new ones go direct until the next reconcile, **also for tenants failing
   closed**;

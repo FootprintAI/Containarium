@@ -177,12 +177,17 @@ seconds. What that means:
 - It needs the daemon's audit store, and the ingress Caddy to be the container
   the daemon manages. With a Caddy elsewhere nothing is recorded, and the daemon
   logs a warning saying so.
-- One pass writes at most 100 entries, plus one per action with `overflow` set
-  that only counts the rest.
+- One pass itemizes at most 100 entries. What does not fit is one more entry per
+  action and hostname, with `overflow` set: it keeps the tenant and hostname and
+  counts the requests, without rule ids.
 - The journal is the only buffer. Matches it has rotated away, or dropped under
   its own rate limit during a flood, are not recorded.
 - The read position survives a daemon restart where the daemon has its config
-  store. A restart can record one batch twice.
+  store. A restart can record the matches of the last pass twice.
+- A request whose last log line never comes is given up after a pass. Beyond
+  4096 of them at once the oldest are given up first, and the daemon warns.
+- A very long URI is written in full into every rule line, so a flood of them
+  makes the daemon fall behind and then lose matches to journal rotation.
 - The tenant is the one that owns the hostname when the entry is read, not when
   the request was handled. They differ only if a hostname moved between tenants
   in between.

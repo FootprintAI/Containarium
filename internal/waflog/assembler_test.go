@@ -55,6 +55,7 @@ func engine(t *testing.T, p app.IngressWAFPolicy) func(txID, host, uri, header s
 		tx.ProcessConnection("203.0.113.9", 40000, "", 0)
 		tx.ProcessURI(uri, "GET", "HTTP/1.1")
 		tx.AddRequestHeader("Host", host)
+		tx.SetServerName(host)
 		tx.AddRequestHeader("User-Agent", "unit")
 		tx.AddRequestHeader("Accept", "*/*")
 		if header != "" {
