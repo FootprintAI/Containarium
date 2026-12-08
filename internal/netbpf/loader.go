@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/cilium/ebpf"
@@ -56,6 +57,16 @@ type Loader struct {
 	// wafHeartbeatErr: why it cannot see the WAF process's heartbeat.
 	wafSteering     bool
 	wafHeartbeatErr error
+
+	// Pinning (#4099, pin.go). inherited and inheritedEgress are the links an
+	// earlier process left pinned, still on its programs; claimed says which of
+	// them this process was asked to attach.
+	pinDir          string
+	pinErr          error
+	inherited       map[int]link.Link
+	inheritedEgress map[int]link.Link
+	claimed         map[int]bool
+	claimedEgress   map[int]bool
 }
 
 // Resolve loads the netpolicy BPF object from the operator-supplied source. The
@@ -67,7 +78,10 @@ type Loader struct {
 //
 // This lets release builds enable the feature with a single env flag while a
 // custom/locally-built object can still be pointed at by path.
-func Resolve(value string) (*Loader, error) {
+func Resolve(value string) (*Loader, error) { return ResolveWithOptions(value, Options{}) }
+
+// ResolveWithOptions is Resolve with Options.
+func ResolveWithOptions(value string, o Options) (*Loader, error) {
 	switch {
 	case IsEmbeddedValue(value):
 		obj := EmbeddedObject()
@@ -76,9 +90,9 @@ func Resolve(value string) (*Loader, error) {
 				"(release binaries bundle it; for a custom build run `make build-bpf` then " +
 				"build with -tags embed_bpf, or set CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT to a netpolicy.bpf.o path)")
 		}
-		return LoadFromBytes(obj)
+		return loadFromBytes(obj, o)
 	default:
-		return Load(value)
+		return LoadWithOptions(value, o)
 	}
 }
 
@@ -99,7 +113,10 @@ func IsEmbeddedValue(value string) bool {
 //
 //	clang -O2 -g -target bpfel -mcpu=v3 -I/usr/include/$(uname -m)-linux-gnu \
 //	    -c experimental/ebpf-phaseA/netpolicy.bpf.c -o netpolicy.bpf.o
-func Load(objPath string) (*Loader, error) {
+func Load(objPath string) (*Loader, error) { return LoadWithOptions(objPath, Options{}) }
+
+// LoadWithOptions is Load with Options.
+func LoadWithOptions(objPath string, o Options) (*Loader, error) {
 	if _, err := os.Stat(objPath); err != nil {
 		return nil, fmt.Errorf("netbpf: BPF object %q: %w", objPath, err)
 	}
@@ -107,27 +124,29 @@ func Load(objPath string) (*Loader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("netbpf: load spec: %w", err)
 	}
-	return newLoaderFromSpec(spec)
+	return newLoaderFromSpec(spec, o)
 }
 
 // LoadFromBytes loads the collection from an in-memory BPF object — used for the
 // object embedded into the binary (Resolve "embedded"). Same verification as
 // Load.
-func LoadFromBytes(obj []byte) (*Loader, error) {
+func LoadFromBytes(obj []byte) (*Loader, error) { return loadFromBytes(obj, Options{}) }
+
+func loadFromBytes(obj []byte, o Options) (*Loader, error) {
 	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(obj))
 	if err != nil {
 		return nil, fmt.Errorf("netbpf: load spec from embedded object: %w", err)
 	}
-	return newLoaderFromSpec(spec)
+	return newLoaderFromSpec(spec, o)
 }
 
 // newLoaderFromSpec instantiates the collection from a parsed spec and verifies
 // the expected program + maps are present. Shared by Load and LoadFromBytes.
-func newLoaderFromSpec(spec *ebpf.CollectionSpec) (*Loader, error) {
+func newLoaderFromSpec(spec *ebpf.CollectionSpec, o Options) (*Loader, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("netbpf: RemoveMemlock: %w", err)
 	}
-	coll, hbErr, err := newCollection(spec)
+	coll, hbErr, err := newCollection(spec, o.PinDir)
 	if err != nil {
 		return nil, fmt.Errorf("netbpf: load collection: %w", err)
 	}
@@ -144,7 +163,7 @@ func newLoaderFromSpec(spec *ebpf.CollectionSpec) (*Loader, error) {
 	// progNetpolicyEgress is OPTIONAL: an object built before #631 lacks it, and
 	// the loader still works (reply-byte accounting just stays off). AttachVethEgress
 	// no-ops when it's absent.
-	return &Loader{
+	l := &Loader{
 		coll:           coll,
 		links:          make(map[int]link.Link),
 		egressLinks:    make(map[int]link.Link),
@@ -154,7 +173,15 @@ func newLoaderFromSpec(spec *ebpf.CollectionSpec) (*Loader, error) {
 
 		wafSteering:     specSupportsWAFSteering(spec),
 		wafHeartbeatErr: hbErr,
-	}, nil
+
+		pinDir:          o.PinDir,
+		inherited:       make(map[int]link.Link),
+		inheritedEgress: make(map[int]link.Link),
+		claimed:         make(map[int]bool),
+		claimedEgress:   make(map[int]bool),
+	}
+	l.preparePins()
+	return l, nil
 }
 
 // vethPolicyEgressModeField is the `struct policy_cfg` member an object must
@@ -250,9 +277,14 @@ func (l *Loader) SupportsInboundReplies() bool { return l.inboundReplies }
 func (l *Loader) hasEgressProgram() bool { return l.coll.Programs[progNetpolicyEgress] != nil }
 
 // AttachVeth attaches the policy program to a container's host veth in
-// TC_INGRESS via TCX (kernel ≥ 6.6). Idempotent per ifindex.
+// TC_INGRESS via TCX (kernel ≥ 6.6). Idempotent per ifindex. A veth an earlier
+// process left attached keeps that program until TakeOver.
 func (l *Loader) AttachVeth(ifindex int) error {
 	if _, ok := l.links[ifindex]; ok {
+		return nil
+	}
+	if _, ok := l.inherited[ifindex]; ok {
+		l.claimed[ifindex] = true
 		return nil
 	}
 	lnk, err := link.AttachTCX(link.TCXOptions{
@@ -264,6 +296,7 @@ func (l *Loader) AttachVeth(ifindex int) error {
 		return fmt.Errorf("netbpf: attach TCX ingress on ifindex %d: %w", ifindex, err)
 	}
 	l.links[ifindex] = lnk
+	l.pinLink(lnk, pinHookIngress, ifindex)
 	return nil
 }
 
@@ -278,6 +311,10 @@ func (l *Loader) AttachVethEgress(ifindex int) error {
 	if _, ok := l.egressLinks[ifindex]; ok {
 		return nil
 	}
+	if _, ok := l.inheritedEgress[ifindex]; ok {
+		l.claimedEgress[ifindex] = true
+		return nil
+	}
 	lnk, err := link.AttachTCX(link.TCXOptions{
 		Interface: ifindex,
 		Program:   l.coll.Programs[progNetpolicyEgress],
@@ -287,22 +324,17 @@ func (l *Loader) AttachVethEgress(ifindex int) error {
 		return fmt.Errorf("netbpf: attach TCX egress on ifindex %d: %w", ifindex, err)
 	}
 	l.egressLinks[ifindex] = lnk
+	l.pinLink(lnk, pinHookEgress, ifindex)
 	return nil
 }
 
 // DetachVeth removes both programs from a veth (e.g. on container stop/delete).
 func (l *Loader) DetachVeth(ifindex int) error {
 	var errs []error
-	if lnk, ok := l.links[ifindex]; ok {
-		delete(l.links, ifindex)
-		if err := lnk.Close(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if lnk, ok := l.egressLinks[ifindex]; ok {
-		delete(l.egressLinks, ifindex)
-		if err := lnk.Close(); err != nil {
-			errs = append(errs, err)
+	for _, links := range []map[int]link.Link{l.links, l.egressLinks, l.inherited, l.inheritedEgress} {
+		if lnk, ok := links[ifindex]; ok {
+			delete(links, ifindex)
+			errs = append(errs, dropLink(lnk))
 		}
 	}
 	return errors.Join(errs...)
@@ -590,21 +622,21 @@ func encodeFlowKey(rec FlowRecord) []byte {
 	return b
 }
 
-// Close detaches every veth link (ingress + egress) and frees the collection.
+// Close detaches every veth link (ingress + egress), pinned or not and whoever
+// attached it, and frees the collection.
 func (l *Loader) Close() error {
 	var errs []error
-	for idx, lnk := range l.links {
-		if err := lnk.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close link ifindex %d: %w", idx, err))
+	for _, links := range []map[int]link.Link{l.links, l.egressLinks, l.inherited, l.inheritedEgress} {
+		for idx, lnk := range links {
+			if err := dropLink(lnk); err != nil {
+				errs = append(errs, fmt.Errorf("close link ifindex %d: %w", idx, err))
+			}
 		}
 	}
-	for idx, lnk := range l.egressLinks {
-		if err := lnk.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close egress link ifindex %d: %w", idx, err))
-		}
+	l.links, l.egressLinks, l.inherited, l.inheritedEgress = nil, nil, nil, nil
+	if l.pinDir != "" {
+		_ = os.Remove(filepath.Join(l.pinDir, mapWAFFlows))
 	}
-	l.links = nil
-	l.egressLinks = nil
 	if l.coll != nil {
 		l.coll.Close()
 		l.coll = nil

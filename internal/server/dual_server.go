@@ -2064,6 +2064,8 @@ skipAppHosting:
 		}
 		steerer := newWafSteerer(wafSteerCfg)
 		networkPolicyEnforcer.SetWAFSteerer(steerer)
+		// The programs outlive a stop or restart while the WAF steers (#4099).
+		networkPolicyEnforcer.SetPinDir(netbpf.DefaultPinDir)
 		wafServer.setIntraTenantReporter(steerer.State)
 		if enforceArmed {
 			log.Printf("NetworkPolicy enforcer configured (obj=%s); ENFORCE ARMED — enforce-mode policies will drop packets", bpfObj)
@@ -2076,6 +2078,13 @@ skipAppHosting:
 	}
 
 	if networkPolicyEnforcer == nil {
+		// Switched off since a daemon left its programs attached (#4099). Not
+		// when it is only Incus that could not be reached.
+		if netCfg.PolicyBPFObject == "" {
+			if had, err := netbpf.RemovePins(netbpf.DefaultPinDir); had {
+				log.Printf("NetworkPolicy enforcer is off: detached the programs an earlier daemon left attached (err=%v)", err)
+			}
+		}
 		wafServer.setIntraTenantReporter(func(string, *pb.TenantWafPolicy) pb.WafPlaneState {
 			return pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE
 		})

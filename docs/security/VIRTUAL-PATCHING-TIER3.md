@@ -182,6 +182,47 @@ request on a held connection gets 403. If only the network policies cannot be
 read, the WAF steering is reconciled as usual from the box list, after any box
 whose address that list no longer bears out has stopped being validated.
 
+**A daemon stop or restart.** The daemon pins its programs under
+`/sys/fs/bpf/containarium/netpolicy`. When it stops while any destination is
+flagged, the programs stay attached, and the steer set, the nft table, the
+fwmark rule and the route stay in place. The same holds when it is killed.
+Until it is back, the programs decide by the state it left:
+
+| | WAF process running | WAF process down |
+|---|---|---|
+| `closed` tenant, new connection to a listed port | inspected | refused |
+| `open` tenant, new connection to a listed port | inspected | direct |
+| Established connection | stays as it was: steered or direct | a steered one ends with the process; a direct one stays |
+
+Nothing changes while the daemon is away. A new or changed WAF policy, and a
+box that starts, stops or changes address, are not acted on until it is back.
+The program that steers is the network-policy program, so the tenant's network
+policy, egress allow-list and virtual patches are also enforced as they were at
+the stop; addresses behind allow-listed domain names are not refreshed.
+
+On start, the daemon loads its own programs and maps, fills the maps in its
+first reconcile, and then replaces the program on each veth in one step. No
+packet crosses a veth with no program on it. Details:
+
+- It does not read the earlier daemon's maps, so an upgrade that changes a map,
+  and tenant ids that differ after a restart, make no difference. The one
+  exception is the table of steered connections. It is reused when its layout is
+  unchanged, and steered connections then survive the restart. When an upgrade
+  changes that layout, they are reset at the replacement (not left uninspected).
+- The replacement waits while the new maps do not yet flag every `closed`
+  destination, for example because the policies cannot be read. Until then the
+  earlier programs go on deciding.
+- An `open` destination is flagged at once if the steer set is the one the
+  earlier daemon wrote. If the set changed while the daemon was away, an `open`
+  tenant's new connections go direct until the process has had time to read it
+  (one reconcile). A `closed` tenant's are refused meanwhile.
+
+A stop with nothing flagged detaches the programs and removes the plumbing, as
+before. So does a start with the enforcer switched off. A reboot clears the
+pins. To detach by hand while the daemon is stopped, remove the directory.
+Without a mounted bpffs nothing can be pinned: the daemon logs a warning at
+start, and a stop detaches the programs.
+
 **Lost plumbing.** If the fwmark rule or table 662 is removed while the nft
 table is there, diverted packets are dropped, not forwarded: the TPROXY
 statement gives them a socket, and the kernel forwards no such packet. The next
@@ -191,9 +232,13 @@ reconcile restores the route.
 
 In-host, tracked in #4090:
 
-- **A daemon stop or restart fails open.** The programs detach: steered
-  connections are reset and new ones go direct until the daemon has reconciled
-  again, **also for tenants failing closed**.
+- **The first restart after upgrading from a release that did not pin fails
+  open.** That daemon detaches its programs when it stops: steered connections
+  are reset and new ones go direct until the new daemon has reconciled, **also
+  for tenants failing closed**. Later restarts do not.
+- **A box that starts while the daemon is stopped is not steered, or refused,
+  until the daemon is back**, also for tenants failing closed: its new veth has
+  no program. A box that reboots itself gets a new veth.
 - **The drop for dodging packets is wider than the listed ports.** For a blocking
   tenant, packets with IP options and fragments are dropped even under `open`,
   toward every port of the tenant's other boxes.
@@ -260,7 +305,7 @@ Each blocking test has a control in which the attack reaches the server.
 | Where | What |
 |---|---|
 | `waf-caddy-e2e.yml` | `TestWAFRealCaddy*`: the release Caddy over TLS, a Log4Shell header split across two writes, per tenant, detect and block, audit rows; `TestWAFOverheadRealCaddy` records the cost |
-| `ebpf-load.yml` | `TestWAFSteer_*` (the mechanism, bridge netfilter on and off); `TestWAFDatapath_*` (the real enforcer, programs, proxy and heartbeat: two tenants, unflagged traffic not steered, process down or hung, host not armed, boxes dodging or losing their address, failed enforcer passes, lost policy routing, bridge MAC ageing), on two kernel lines; `TestWAFOverheadPerPacket` and `TestWAFOverheadInHost` record the cost |
+| `ebpf-load.yml` | `TestWAFSteer_*` (the mechanism, bridge netfilter on and off); `TestWAFDatapath_*` (the real enforcer, programs, proxy and heartbeat: two tenants, unflagged traffic not steered, process down or hung, host not armed, boxes dodging or losing their address, failed enforcer passes, lost policy routing, bridge MAC ageing, a daemon stop and restart with the WAF process up and down), on two kernel lines; `TestPin_*` (programs outliving their loader, and the takeover); `TestWAFOverheadPerPacket` and `TestWAFOverheadInHost` record the cost |
 | `waf-inhost-e2e.yml` | `scripts/waf-inhost-e2e.sh`: a real daemon, Incus and the systemd unit, two tenants |
 
 Not validated on a deployed host: either half. No test asserts that Tier 2 itself

@@ -136,6 +136,11 @@ type NetworkPolicyEnforcer struct {
 	// wafSteer keeps the in-host WAF's steering in step with the tenant WAF
 	// policies (#4084), as part of the reconcile pass. nil = not wired.
 	wafSteer wafSteering
+	// pinDir is where the loader pins what it attaches, so that a stop or
+	// restart leaves the programs in place while the in-host WAF steers
+	// (#4099). Empty: nothing is pinned.
+	pinDir         string
+	handoverLogged string
 
 	// execWatcher is the exec-telemetry userspace half (#2637). It rides this
 	// enforcer's lifecycle and 10 s reconcile (the container list with init
@@ -369,6 +374,41 @@ func (e *NetworkPolicyEnforcer) SetFilePolicyWatcher(w *FilePolicyWatcher) { e.f
 // Start.
 func (e *NetworkPolicyEnforcer) SetWAFSteerer(s wafSteering) { e.wafSteer = s }
 
+// SetPinDir makes the enforcer pin its programs in a bpffs directory (#4099).
+// Must be called before Start.
+func (e *NetworkPolicyEnforcer) SetPinDir(dir string) { e.pinDir = dir }
+
+// takeOverInherited moves the veths an earlier daemon left attached over to
+// this one's programs, at the end of a pass that filled this one's maps. It
+// waits while the WAF steering has not flagged what fails closed: until then
+// the earlier programs go on deciding, with the state that daemon left. Veths
+// it leaves waiting are taken out of loaded.
+func (e *NetworkPolicyEnforcer) takeOverInherited(loaded map[int]bool) {
+	n := e.loader.Inherited()
+	if n == 0 {
+		return
+	}
+	msg := ""
+	if e.wafSteer != nil && !e.wafSteer.handoverReady() {
+		for ifindex := range loaded {
+			if e.loader.InheritedVeth(ifindex) {
+				delete(loaded, ifindex)
+			}
+		}
+		msg = fmt.Sprintf("%d veth(s) stay on the programs an earlier daemon attached: the in-host WAF steering of this one is not in place yet", n)
+	} else if err := e.loader.TakeOver(); err != nil {
+		msg = fmt.Sprintf("taking over the programs an earlier daemon attached: %v", err)
+	} else {
+		log.Printf("[netpolicy] took over %d veth(s) from the programs an earlier daemon left attached", n)
+	}
+	if msg != e.handoverLogged {
+		e.handoverLogged = msg
+		if msg != "" {
+			log.Printf("[netpolicy] %s", msg)
+		}
+	}
+}
+
 // wafBoxes is every tenant box with what the host knows about it. An address
 // counts only once it is the one tagged in ip_tenant.
 func (e *NetworkPolicyEnforcer) wafBoxes(views []containerView) []wafBox {
@@ -592,11 +632,17 @@ func (e *NetworkPolicyEnforcer) Start(ctx context.Context) error {
 	// objPath is the env value: a filesystem path, or a keyword ("embedded"/"1")
 	// selecting the object compiled into the binary (#627 follow-up). Resolve
 	// picks the right loader.
-	loader, err := netbpf.Resolve(e.objPath)
+	loader, err := netbpf.ResolveWithOptions(e.objPath, netbpf.Options{PinDir: e.pinDir})
 	if err != nil {
 		return err
 	}
 	e.loader = loader
+	if err := loader.PinError(); err != nil {
+		log.Printf("[netpolicy] WARNING: cannot pin the programs (%v): a stop or restart of the daemon detaches them, and box-to-box traffic then goes uninspected, including for tenants failing closed", err)
+	}
+	if n := loader.Inherited(); n > 0 {
+		log.Printf("[netpolicy] %d veth(s) still run the programs an earlier daemon attached; this one takes them over once its own state is in place", n)
+	}
 	if !loader.SupportsEgressMode() {
 		log.Printf("[netpolicy] loaded BPF object predates egress_mode (#2974): a tenant's egress_mode is applied and reported as its mode; rebuild netpolicy.bpf.o to apply it")
 	}
@@ -717,7 +763,10 @@ func (e *NetworkPolicyEnforcer) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop cancels the loops and closes the loader (detaching every veth).
+// Stop cancels the loops and closes the loader. That detaches every veth,
+// unless the in-host WAF is steering and the programs are pinned (#4099): then
+// they stay attached, deciding by the maps as they are now, with the steer set
+// and the host plumbing left for them, until the next start takes over.
 func (e *NetworkPolicyEnforcer) Stop() {
 	e.mu.Lock()
 	e.running = false
@@ -735,8 +784,18 @@ func (e *NetworkPolicyEnforcer) Stop() {
 	if e.fileOpenWatcher != nil {
 		e.fileOpenWatcher.Stop()
 	}
+	// Also kept: programs of an earlier daemon this one never got to replace.
+	keep := e.loader != nil && e.loader.Pinned() && e.wafSteer != nil &&
+		(e.wafSteer.steering() || e.loader.Inherited() > 0)
 	if e.wafSteer != nil {
 		e.wafSteer.detach() // before the maps it reads are closed
+	}
+	if keep {
+		if err := e.loader.CloseKeepingPins(); err != nil {
+			log.Printf("[netpolicy] loader close: %v", err)
+		}
+		log.Printf("[netpolicy] the in-host WAF is steering: the programs stay attached and go on deciding by the state as it is now, until the daemon is back")
+		return
 	}
 	if e.loader != nil {
 		if err := e.loader.Close(); err != nil {
@@ -1191,6 +1250,8 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 	if e.wafSteer != nil {
 		e.wafSteer.Reconcile(ctx, e.wafBoxes(views))
 	}
+	// Last: only now do this daemon's maps hold what its programs need.
+	e.takeOverInherited(loaded)
 	// What GetNetworkPolicyStatus reports: built from the plan this pass
 	// actually wrote, never from the stored request.
 	e.recordApplied(appliedFromPass(views, plan, loaded, policies, egressIncomplete, egressNames), time.Now())
