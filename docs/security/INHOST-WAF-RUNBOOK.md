@@ -37,28 +37,43 @@ own [runbook](./INGRESS-WAF-RUNBOOK.md).
    every opted-in tenant on the host shares
    ([numbers](./INHOST-WAF-OVERHEAD.md)). `detect` costs the same as `block`.
 
-## Install the service
+## The service
 
-**No installer does this.** Copy
-[`scripts/containarium-waf.service`](../../scripts/containarium-waf.service),
-from the repository at the version of the daemon you run, to the host:
+`containariumd service install` and `containarium pool join` install, enable and
+(re)start `containarium-waf.service`
+([the unit](../../scripts/containarium-waf.service)), so a host set up by an
+installer has it. Check it:
 
 ```sh
-sudo install -m 0644 containarium-waf.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now containarium-waf.service
+systemctl is-enabled containarium-waf.service
 systemctl status containarium-waf.service
 ```
 
 It runs `/usr/local/bin/containariumd waf serve`. Until a tenant lists a port it
-has nothing to inspect, refuses every connection and sends no heartbeat.
+has nothing to inspect, refuses every connection and sends no heartbeat. It
+listens on TCP port 15001 on every such host.
 
-**After upgrading the daemon binary, restart this unit too**; it is a separate
-process and otherwise keeps running the old one.
+If starting it fails, the installer logs `WARNING: in-host WAF not started` and
+carries on with the daemon.
+
+**A binary-only upgrade does not install or restart it** (`backends upgrade`,
+sentinel auto-update, `deploy-binary.sh`, `redeploy-workhorse.sh`). It is a
+separate process and otherwise keeps running the old binary. After such an
+upgrade, run on the host:
+
+```sh
+sudo containariumd service install
+```
+
+It also rewrites `containarium.service`: drop-ins are kept, edits to the file
+itself are not. On a host whose daemon runs under another unit name, do not run
+it; copy the WAF unit there by hand and `systemctl daemon-reload`, `enable` and
+`restart` it.
 
 **Upgrading a host that already stored `intra_tenant_ports`:** they were ignored
-before and take effect on upgrade. Install and start the service first, or a
-`block` + `closed` tenant on an armed host has those ports refused.
+before and take effect on upgrade. Run `service install` right after a
+binary-only upgrade, or a `block` + `closed` tenant on an armed host has those
+ports refused.
 
 ## Enable a tenant
 
@@ -140,7 +155,13 @@ then:
 
 ```sh
 sudo systemctl disable --now containarium-waf.service
+sudo rm /etc/systemd/system/containarium-waf.service
+sudo systemctl mask containarium-waf.service
 ```
+
+Disabling alone does not last: the next `service install` or `pool join` enables
+it again. Those leave a masked unit alone and log the warning above. To bring it
+back, `sudo systemctl unmask containarium-waf.service` and run `service install`.
 
 Stopping the service while a `closed` tenant still lists ports refuses new
 connections to them.

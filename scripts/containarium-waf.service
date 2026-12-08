@@ -5,9 +5,10 @@ After=network.target
 StartLimitIntervalSec=0
 
 # Its own unit, not part of the daemon: it parses traffic from tenant boxes, and
-# a crash or compromise here must not take the control plane with it. No
-# installer enables it: a host that uses intra-tenant WAF ports does (see
-# docs/security/VIRTUAL-PATCHING-TIER3.md).
+# a crash or compromise here must not take the control plane with it.
+# "containariumd service install" and "pool join" install and enable it; it has
+# nothing to inspect until a tenant lists an intra-tenant WAF port (see
+# docs/security/INHOST-WAF-RUNBOOK.md).
 
 [Service]
 Type=simple

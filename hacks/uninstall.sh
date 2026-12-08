@@ -99,6 +99,14 @@ stop_containarium_service() {
 remove_systemd_service() {
     log_info "Removing systemd service..."
 
+    # -e is false for a masked unit (a symlink to /dev/null), hence -L too.
+    if [ -e /etc/systemd/system/containarium-waf.service ] || [ -L /etc/systemd/system/containarium-waf.service ]; then
+        systemctl disable --now containarium-waf.service 2>/dev/null || true
+        rm -f /etc/systemd/system/containarium-waf.service
+        systemctl daemon-reload
+        log_success "In-host WAF service removed"
+    fi
+
     if [ -f /etc/systemd/system/containarium.service ]; then
         systemctl disable containarium 2>/dev/null || true
         rm -f /etc/systemd/system/containarium.service

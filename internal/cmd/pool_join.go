@@ -98,7 +98,8 @@ var poolJoinCmd = &cobra.Command{
 	Long: `Join this host to your compute pool in one command. Writes the canonical
 hardened daemon unit (same template as 'service install'), a --pool
 drop-in, and the tunnel unit that dials your sentinel — then enables and
-starts both. Idempotent: re-running re-applies the config.
+starts both. It also installs and enables the in-host WAF unit
+(containarium-waf.service), as 'service install' does. Idempotent: re-running re-applies the config.
 
 Run ON the host you're adding, as root. Use --dry-run to print the unit
 files without writing anything.
@@ -604,6 +605,7 @@ func runPoolJoin(cmd *cobra.Command, args []string) error {
 	// ensureDaemonUnitAndSecret wrote the incusd CPU-weight drop-in; apply it
 	// to the already-running incusd too (#2284) — same as `service install`.
 	applyPlatformCPUWeightNow()
+	enableWAFUnitOrWarn()
 	if err := exec.Command("systemctl", "enable", "--now", "containarium").Run(); err != nil {
 		return fmt.Errorf("systemctl enable --now containarium: %w", err)
 	}
