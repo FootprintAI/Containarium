@@ -7,6 +7,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.149.0] - 2026-12-08
+
+
+### Added
+
+- **Virtual patches from a scan finding** (#4112, part of #4105). An admin can
+  block the exploit of one CVE on one route hostname at the ingress proxy while
+  the box is upgraded: `containarium waf patch add --finding <id> --host <host>`,
+  then `list`, `get` and `rm`. Rules come from a catalog reviewed in this
+  repository. It starts with CVE-2021-44228 (Log4Shell), and a CVE with no entry
+  is refused with "no virtual patch available". Every patch expires (14 days by
+  default, 90 at most). It runs ahead of the tenant's WAF policy and blocks
+  even when that policy is off or detect. On a host whose enforce switch is off
+  it only records matches and reports `DETECTING`. It needs a host started with
+  `CONTAINARIUM_WAF_INGRESS=1` and the Caddy release asset, and it covers only
+  HTTP (not gRPC) requests through the ingress proxy. A virtual patch matches
+  common forms of the exploit only: a determined attacker can get past it, and
+  it is not a substitute for upgrading. Known gaps include compressed bodies,
+  base64 the application decodes, XML markup inside the token and values
+  encoded more times than the rule decodes; `get` prints the scope and these
+  examples.
+- **Virtual patch lifecycle in the audit log and metrics** (#4113, part of
+  #4105). The daemon now ends an expired virtual patch as `EXPIRED` and writes
+  the audit entries `virtual_patch.created`, `.expiring` (72 hours before
+  expiry), `.expired`, `.removed` (by `rm` or by a replacing `add`) and
+  `.not_applied`, each once per patch, also across restarts and with several
+  daemons on one database. The gauge
+  `containarium_virtual_patch_expiry_seconds` reports the seconds left for
+  each active patch, so an alert can fire before one expires. Expiry itself
+  still takes effect at the route sync, whether or not this has run. A patch
+  is bound to its hostname: deleting the route (as a box move or recreate
+  does) does not end it; it reads `NOT_APPLIED` while the hostname has no
+  route and is applied again when the hostname is routed again.
+- **MCP tools for virtual patches** (#4114, part of #4105). The platform MCP
+  server has `create_virtual_patch`, `list_virtual_patches`,
+  `get_virtual_patch` and `remove_virtual_patch`. They use the same client,
+  defaults and refusals as `containarium waf patch`, and print what a patch
+  does not cover. They need the admin role and the network-policy read or write
+  scope.
+- **Virtual patches end early once package scans confirm the fix** (#4115,
+  part of #4105). A patch made from a trivy finding is ended as `RELEASED`
+  and audited `virtual_patch.released` once the container's two newest
+  pentest scans both ran trivy successfully on their first attempt after the
+  patch was added, one after the other and on the daemon that hosts the box,
+  and no longer report the CVE, and the route still points at that
+  container. Anything less keeps the patch until it expires: a failed,
+  skipped, queued, retried or overlapping scan, a scan picked up by another
+  daemon on a shared database, a finding from OpenVAS, Nuclei or a web scan,
+  a missing or repointed route, a recreated box, pruned scan history, or a
+  patch added with `--keep-until-expiry`. A finding's `resolved` status is
+  not used. Pentest scan jobs now record which daemon enqueued and ran them.
+- **Virtual patches for Shellshock and Spring4Shell** (#4116, part of #4105).
+  `containarium waf patch add` now accepts findings for CVE-2014-6271
+  (Shellshock) and CVE-2022-22965 (Spring4Shell), next to CVE-2021-44228. The
+  Shellshock patch refuses a request header, cookie, parameter or body value
+  that starts with `() {`; the Spring4Shell patch refuses a query, form or
+  multipart parameter name whose path goes through `class.`. Each matches
+  common forms of the exploit only and is not a substitute for upgrading Bash
+  or Spring Framework. `get` prints, per CVE, what the rule also refuses on
+  purpose and its known gaps, such as base64-encoded values for Shellshock and
+  EBCDIC form bodies or base64 encoded-word multipart names for Spring4Shell.
+  A finding that names two CVEs with a patch is still refused: one patch
+  covers one CVE.
+
+### Fixed
+
+- A daemon start no longer restarts Docker or runs a package manager inside
+  boxes that are already configured, so containers running there are left
+  alone. Docker is restarted only when its running daemon does not have the
+  Containarium runtime as configured, including after an earlier restart that
+  failed (#4068).
+- **A failed security scan no longer marks findings resolved** (#4109). A
+  finding is resolved only when a later run scans the same target with the
+  module that reports it. A scan job in which a module failed is now recorded
+  as failed (and retried), including when `trivy` or `nuclei` exits with an
+  error and no output. Findings of stopped, unreachable or no longer opted-in
+  targets stay open.
+
+### Security
+
+- **`guardrail scan` and `guardrail apply` accept only a local detection
+  engine** (#3996). `--engine` must be a unix socket path, `unix://<path>`
+  or a loopback `host:port`, the rule `guardrail hook` and `guardrail redact`
+  already apply: the connection is not encrypted and carries the text being
+  scanned. Anything else, including a remote host, `0.0.0.0`, `:<port>` and
+  `dns:///` forms, is now refused before anything is sent. A bare socket path
+  now works with these two commands. `scan`, `apply`, `redact` and `hook`
+  no longer use a proxy to reach the engine: with `HTTPS_PROXY` set, an
+  address with a mistyped port was sent to the proxy.
+- **A very large virtual-patch lifetime is refused instead of wrapping around**
+  (#4126). `containarium waf patch add --expires` and the `create_virtual_patch`
+  MCP tool accepted some oversized values, such as `213504d`, and created a patch
+  that lapsed within an hour. Any lifetime above 90 days is now an error.
+  To check patches created earlier, `containarium waf patch list --all` shows
+  each one's real expiry.
+- **Shellshock and Spring4Shell virtual patches match more forms** (#4131, part
+  of #4105). Both now read the raw query string, and Spring4Shell the raw form
+  body too, so a parameter after the WAF engine's limit of 1000 parsed
+  parameters is still inspected. Shellshock also reads query parameters
+  separated by `;`. Spring4Shell reads a multipart field name on a folded header
+  line, or after a parameter that holds an encoded line break. The Spring4Shell
+  multipart rule now runs only on multipart requests. The Shellshock body rule
+  no longer refuses common source code such as `f = () {` or a method with a
+  quoted name. Both rules first run a cheap literal check, so ordinary bodies cost
+  far less CPU on the proxy. `waf patch get` and the runbook now say exactly what
+  each rule reads, decodes and refuses on purpose.
+
 ## [0.148.0] - 2026-12-07
 
 
