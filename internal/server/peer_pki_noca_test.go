@@ -21,7 +21,7 @@ func TestFetchPeerPKI_SentinelWithoutPeerCA(t *testing.T) {
 	defer srv.Close()
 
 	secret := []byte(strings.Repeat("x", auth.SentinelMinSecretLen))
-	_, err := FetchPeerPKI(context.Background(), srv.URL, "peer-1", secret, nil)
+	_, err := FetchPeerPKI(context.Background(), srv.URL, "peer-1", secret, nil, false)
 	if !errors.Is(err, ErrSentinelNoPeerCA) {
 		t.Fatalf("err = %v, want ErrSentinelNoPeerCA", err)
 	}
@@ -35,7 +35,7 @@ func TestFetchPeerPKI_OtherServerErrorIsNotNoPeerCA(t *testing.T) {
 	defer srv.Close()
 
 	secret := []byte(strings.Repeat("x", auth.SentinelMinSecretLen))
-	_, err := FetchPeerPKI(context.Background(), srv.URL, "peer-1", secret, nil)
+	_, err := FetchPeerPKI(context.Background(), srv.URL, "peer-1", secret, nil, false)
 	if err == nil || errors.Is(err, ErrSentinelNoPeerCA) {
 		t.Fatalf("err = %v, want a plain failure", err)
 	}

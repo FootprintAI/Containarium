@@ -137,6 +137,7 @@ set. Loopback hops (`localhost`, `127.0.0.0/8`, `::1`) stay plain.
 | Hop | Insecure opt-out |
 |---|---|
 | Sentinel to backend (certificates, SSH keys, authz, session shipper) | `--backend-insecure-http` / `CONTAINARIUM_BACKEND_INSECURE_HTTP=1` |
+| Daemon to sentinel, peer-certificate bootstrap and renewal (the response carries the daemon's private key, #4101) | `--insecure-peer-pki-bootstrap` / `CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP=1` |
 | Daemon to sentinel-discovered peers, including the peer terminal | `--insecure-peer-http` / `CONTAINARIUM_INSECURE_PEER_HTTP=1` |
 | Sentinel console router listener without a certificate | `--console-router-insecure-plaintext` / `CONTAINARIUM_CONSOLE_ROUTER_INSECURE_PLAINTEXT=1` |
 | CLI `--server` without a scheme (now `https://`) | `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1`, or write `http://` |
@@ -434,7 +435,8 @@ If you suspect `ca.key` has leaked:
 | `CONTAINARIUM_CA_KEY_FILE` | sentinel | Path to peer-CA private key | unset → HTTPS off, and TLS calls to backends fail |
 | `CONTAINARIUM_BACKEND_INSECURE_HTTP` | sentinel | Insecure opt-out: plain http to backends | unset → TLS |
 | `CONTAINARIUM_INSECURE_PEER_HTTP` | daemon | Insecure opt-out: plain http to discovered peers | unset → refused |
-| `CONTAINARIUM_SENTINEL_URL` | daemon | Where the daemon reaches the sentinel | `http://<sentinel>:8888` |
+| `CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP` | daemon | Insecure opt-in: fetch the peer certificate and its private key over plain http off this host | unset → refused |
+| `CONTAINARIUM_SENTINEL_URL` | daemon | Where the daemon reaches the sentinel: `https://<sentinel>:8889`. An `http://` URL off this host gets no peer certificate (#4101) | unset → no sentinel |
 | `CONTAINARIUM_SENTINEL_CA_FILE` | daemon | The sentinel's CA certificate (PEM), delivered out of band (`containarium pki ca-cert --key <ca.key>`); required to bootstrap over `https://` | unset → bootstrap refused |
 | `CONTAINARIUM_SENTINEL_HTTPS_PORT` | sentinel | Override HTTPS listener port | port+1 (=8889) |
 | `CONTAINARIUM_SENTINEL_CERT_SANS` | sentinel | Extra DNS SANs on sentinel server cert | localhost, containarium-sentinel |

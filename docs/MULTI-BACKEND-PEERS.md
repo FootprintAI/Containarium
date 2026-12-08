@@ -43,11 +43,11 @@ The primary daemon discovers peers via the sentinel's `/sentinel/peers` endpoint
 
 ```go
 // PeerPool auto-discovers tunnel backends from sentinel
-pool := NewPeerPool("spot-vm-id", "http://sentinel:8888", nil)
+pool := NewPeerPool("spot-vm-id", "https://sentinel:8889", nil, "")
 pool.StartDiscovery(ctx)
 ```
 
-Peer addresses follow the format: `sentinel-host:8888/peer/{backend-id}`
+Peer addresses follow the format: `sentinel-host:8889/peer/{backend-id}`
 
 ## Static Peers
 

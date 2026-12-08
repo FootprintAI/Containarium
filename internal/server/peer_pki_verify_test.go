@@ -80,7 +80,7 @@ func peerCertHandler(t *testing.T, ca *pki.Provisioner, respCA []byte, calls *at
 
 func fetch(t *testing.T, url string, caPEM []byte) error {
 	t.Helper()
-	_, err := FetchPeerPKI(context.Background(), url, "peer-a", []byte(discoverySignSecret), caPEM)
+	_, err := FetchPeerPKI(context.Background(), url, "peer-a", []byte(discoverySignSecret), caPEM, false)
 	return err
 }
 
@@ -93,7 +93,7 @@ func TestFetchPeerPKI_HTTPS_VerifiesSentinelAgainstOutOfBandCA(t *testing.T) {
 	certPEM, keyPEM, _ := ca.IssueSentinelServerCert([]string{"containarium-sentinel"}, nil)
 	srv := serveTLSWith(t, certPEM, keyPEM, peerCertHandler(t, ca, nil, &calls))
 
-	pki, err := FetchPeerPKI(context.Background(), srv.URL, "peer-a", []byte(discoverySignSecret), ca.CACertPEM())
+	pki, err := FetchPeerPKI(context.Background(), srv.URL, "peer-a", []byte(discoverySignSecret), ca.CACertPEM(), false)
 	if err != nil {
 		t.Fatalf("bootstrap against the real sentinel failed: %v", err)
 	}

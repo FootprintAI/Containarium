@@ -242,6 +242,16 @@ jobs:
       - name: Run test-deploy-binary-rollback.sh
         run: ./scripts/test-deploy-binary-rollback.sh
 
+  backend-tls-preflight:
+    name: deploy-binary.sh checks the primary can get a peer certificate (#4101)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run test-backend-tls-preflight.sh
+        run: ./scripts/test-backend-tls-preflight.sh
+
   binary-source-policy:
     name: installers refuse a binary not owned by root or the operator (#3681)
     runs-on: ubuntu-latest

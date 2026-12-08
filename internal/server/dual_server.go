@@ -233,6 +233,9 @@ type DualServerConfig struct {
 	// InsecurePeerHTTP (--insecure-peer-http) accepts plain http to
 	// sentinel-discovered peers off this host; refused otherwise (#4051).
 	InsecurePeerHTTP bool
+	// InsecurePKIBootstrap (--insecure-peer-pki-bootstrap) accepts the
+	// peer-PKI bootstrap over plain http off this host (#4101).
+	InsecurePKIBootstrap bool
 
 	// Sentinel primary registration (multi-pool routing). Empty PublicHostname
 	// disables registration; the daemon still works as a single-pool primary.
@@ -3641,6 +3644,7 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		// not fatal — the daemon stays on plain HTTP (pre-0.5
 		// behavior) and logs the reason.
 		ds.peerPool.SetInsecurePeerHTTP(ds.config.InsecurePeerHTTP)
+		ds.peerPool.SetInsecurePeerPKIBootstrap(ds.config.InsecurePKIBootstrap)
 		ds.peerPool.LogDiscoveredPeerPolicy()
 		// #3515: serve the peer leaf on the gateway port too, so the
 		// sentinel can verify this backend.
