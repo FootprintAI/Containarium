@@ -184,3 +184,127 @@ func TestPeerTerminalTLS_DiscoveredPeer_RefusesWrongServer(t *testing.T) {
 		})
 	}
 }
+
+// #4102 review: with an https sentinel configured, only a URL on the
+// sentinel's own host:port gets the sentinel config. A static peer elsewhere
+// (another host, or the sentinel's host on another port) keeps the pool-CA
+// config that presents this daemon's leaf.
+func TestPeerTerminalTLSConfig_SelectsBySentinelEndpoint(t *testing.T) {
+	ca := newCA(t)
+	pool := NewPeerPool("local", "https://10.0.0.1:8889", nil, "")
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca.CACertPEM()) {
+		t.Fatal("bad CA PEM")
+	}
+	pool.pki = &peerPKI{caPool: roots}
+	caFile := filepath.Join(t.TempDir(), "sentinel-ca.pem")
+	if err := os.WriteFile(caFile, ca.CACertPEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvSentinelCAFile, caFile)
+
+	for _, tc := range []struct {
+		name         string
+		url          string
+		wantSentinel bool
+	}{
+		{"discovered peer via the sentinel", "wss://10.0.0.1:8889/peer/tunnel-b/v1/containers/alice/terminal", true},
+		{"static peer on another host", "wss://10.0.0.5:8889/v1/containers/alice/terminal", false},
+		{"static peer on the sentinel host, another port", "wss://10.0.0.1:8080/v1/containers/alice/terminal", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := pool.PeerTerminalTLSConfig(tc.url)
+			if cfg == nil {
+				t.Fatal("nil TLS config")
+			}
+			if tc.wantSentinel {
+				if cfg.ServerName != sentinelServerName || cfg.GetClientCertificate != nil {
+					t.Fatalf("want the sentinel config (ServerName %q, no client leaf), got ServerName %q, client leaf %v",
+						sentinelServerName, cfg.ServerName, cfg.GetClientCertificate != nil)
+				}
+				return
+			}
+			if cfg.ServerName != "" || cfg.GetClientCertificate == nil || cfg.RootCAs != roots {
+				t.Fatalf("want the pool-CA config with the client leaf, got ServerName %q, client leaf %v, pool roots %v",
+					cfg.ServerName, cfg.GetClientCertificate != nil, cfg.RootCAs == roots)
+			}
+		})
+	}
+}
+
+// #4102 review: a sentinel CA file that is set but cannot be used must not
+// send the terminal dial (which carries the user's bearer) to the public
+// root set. It falls back to the pool CA, still verified by the sentinel's
+// name; with no pool CA either, the dial fails closed.
+func TestPeerTerminalTLSConfig_UnusableSentinelCAFileDoesNotWidenTrust(t *testing.T) {
+	ca := newCA(t)
+	certPEM, keyPEM, err := ca.IssueSentinelServerCert([]string{sentinelServerName}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinelURL := discoveredTerminalSentinel(t, certPEM, keyPEM)
+	wsURL := "wss://" + strings.TrimPrefix(sentinelURL, "https://") + "/peer/tunnel-b/v1/containers/alice/terminal"
+
+	other := newCA(t)
+	otherPEM, otherKey, err := other.IssueSentinelServerCert([]string{sentinelServerName}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	impostorURL := discoveredTerminalSentinel(t, otherPEM, otherKey)
+	impostorWS := "wss://" + strings.TrimPrefix(impostorURL, "https://") + "/peer/tunnel-b/v1/containers/alice/terminal"
+
+	dial := func(cfg *tls.Config, u string) error {
+		d := websocket.Dialer{TLSClientConfig: cfg}
+		c, _, err := d.Dial(u, nil)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err
+	}
+
+	unparsable := filepath.Join(t.TempDir(), "garbage.pem")
+	if err := os.WriteFile(unparsable, []byte("-----BEGIN CERTIFICATE-----\nnot base64\n-----END CERTIFICATE-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(t.TempDir(), "empty.pem")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, file := range []struct{ name, path string }{
+		{"missing", filepath.Join(t.TempDir(), "missing.pem")},
+		{"unparsable", unparsable},
+		{"no certificate", empty},
+	} {
+		t.Run(file.name+"/with pool CA", func(t *testing.T) {
+			t.Setenv(config.EnvSentinelCAFile, file.path)
+			pool := NewPeerPool("local", sentinelURL, nil, "")
+			roots := x509.NewCertPool()
+			roots.AppendCertsFromPEM(ca.CACertPEM())
+			pool.pki = &peerPKI{caPool: roots}
+
+			cfg := pool.PeerTerminalTLSConfig(wsURL)
+			if cfg == nil || cfg.RootCAs == nil {
+				t.Fatal("unusable CA file fell back to the system roots")
+			}
+			if err := dial(cfg, wsURL); err != nil {
+				t.Fatalf("dial to the real sentinel with the pool CA failed: %v", err)
+			}
+			if err := dial(cfg, impostorWS); err == nil {
+				t.Fatal("dial accepted a sentinel certificate from another CA")
+			}
+		})
+		t.Run(file.name+"/without pool CA", func(t *testing.T) {
+			t.Setenv(config.EnvSentinelCAFile, file.path)
+			pool := NewPeerPool("local", sentinelURL, nil, "")
+
+			cfg := pool.PeerTerminalTLSConfig(wsURL)
+			if cfg == nil || cfg.RootCAs == nil {
+				t.Fatal("unusable CA file fell back to the system roots")
+			}
+			if err := dial(cfg, wsURL); err == nil || !strings.Contains(err.Error(), "certificate") {
+				t.Fatalf("err = %v, want the dial to fail closed on the certificate", err)
+			}
+		})
+	}
+}

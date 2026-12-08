@@ -220,9 +220,15 @@ func sentinelTLSConfig(trusted []*x509.Certificate) *tls.Config {
 	for _, c := range trusted {
 		pool.AddCert(c)
 	}
+	return sentinelTLSConfigWithRoots(pool)
+}
+
+// sentinelTLSConfigWithRoots is sentinelTLSConfig over a ready pool. An empty
+// pool trusts nothing, so every handshake fails.
+func sentinelTLSConfigWithRoots(roots *x509.CertPool) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
-		RootCAs:    pool,
+		RootCAs:    roots,
 		ServerName: sentinelServerName,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			leaf := cs.PeerCertificates[0]

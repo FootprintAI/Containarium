@@ -19,14 +19,21 @@ import (
 )
 
 // tlsPeerProxy returns a fixed peer URL and the TLS config to dial it with,
-// as PeerPool does when pool mTLS is on.
+// as PeerPool does when pool mTLS is on. When asked is set, it records the
+// URL the config was requested for.
 type tlsPeerProxy struct {
-	url string
-	cfg *tls.Config
+	url   string
+	cfg   *tls.Config
+	asked *string
 }
 
 func (p tlsPeerProxy) PeerTerminalURL(string, string) (string, error) { return p.url, nil }
-func (p tlsPeerProxy) PeerTerminalTLSConfig(string) *tls.Config       { return p.cfg }
+func (p tlsPeerProxy) PeerTerminalTLSConfig(peerURL string) *tls.Config {
+	if p.asked != nil {
+		*p.asked = peerURL
+	}
+	return p.cfg
+}
 
 // peerHit records what the peer saw on its terminal endpoint.
 type peerHit struct {
@@ -108,12 +115,17 @@ func TestHandleTerminal_PeerWSS_VerifiesPoolCA(t *testing.T) {
 	wssURL := "wss://" + peer.Listener.Addr().String() + "/v1/containers/alice/terminal"
 
 	t.Run("pool CA", func(t *testing.T) {
+		var asked string
 		th := &TerminalHandler{upgrader: newTerminalUpgrader()}
-		th.SetPeerProxy(tlsPeerProxy{url: wssURL, cfg: &tls.Config{RootCAs: poolOf(peer), MinVersion: tls.VersionTLS12}})
+		th.SetPeerProxy(tlsPeerProxy{url: wssURL, cfg: &tls.Config{RootCAs: poolOf(peer), MinVersion: tls.VersionTLS12}, asked: &asked})
 		rec := httptest.NewRecorder()
 		th.HandleTerminal(rec, peerTerminalRequest())
 		if rec.Code == http.StatusBadGateway {
 			t.Fatalf("dial with the pool CA failed: %q", rec.Body.String())
+		}
+		// #4102: the config is chosen for the URL that is dialled.
+		if asked != wssURL {
+			t.Fatalf("TLS config requested for %q, want the dialled URL %q", asked, wssURL)
 		}
 		select {
 		case h := <-hits:
