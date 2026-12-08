@@ -3,7 +3,8 @@
 package server
 
 // The virtual patch lifecycle sweeper (#4113): it moves expired patches to
-// EXPIRED, writes the patches' audit entries, and feeds the expiry gauge.
+// EXPIRED, and patches whose fix package scans confirm to RELEASED (#4115,
+// virtual_patch_release.go), writes the patches' audit entries, and feeds the expiry gauge.
 // Design: docs/architecture/virtual-patch-from-finding.md ("Expiry is
 // visible").
 //
@@ -23,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/footprintai/containarium/internal/app"
 	"github.com/footprintai/containarium/internal/audit"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -98,6 +100,12 @@ type virtualPatchSweeper struct {
 	notApplied func(id string) (reason string, ok bool)
 	// record is nil without an audit store: entries stay owed.
 	record patchAuditWriter
+	// evidence is nil without a pentest store, routes nil without route
+	// persistence: with either missing no patch is released.
+	evidence fixEvidenceFunc
+	routes   app.RouteLister
+	// backend is this daemon's backend id: scans count only if they ran here.
+	backend string
 
 	mu sync.Mutex
 	// notAppliedSince is when this sweeper first saw each patch not applied,
@@ -111,6 +119,7 @@ func (s *VirtualPatchServer) newSweeper(record patchAuditWriter) *virtualPatchSw
 	return &virtualPatchSweeper{
 		store: s.store.Load, now: func() time.Time { return s.now() }, notApplied: s.notAppliedHere,
 		record: record, notAppliedSince: map[string]time.Time{},
+		evidence: s.fixEvidence, routes: s.releaseRoutes, backend: s.releaseBackend,
 	}
 }
 
@@ -157,9 +166,11 @@ func (w *virtualPatchSweeper) sweep(ctx context.Context) {
 		return
 	}
 	now := w.now()
+	routes := w.releaseRoutes(ctx, rows, now)
 	var active []*pb.VirtualPatch
 	for _, row := range rows {
 		row = w.expire(ctx, store, row, now)
+		row = w.release(ctx, store, row, now, routes)
 		if patchActive(row.Patch) {
 			active = append(active, row.Patch)
 		}

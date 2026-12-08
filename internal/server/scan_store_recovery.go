@@ -424,6 +424,17 @@ func (s *scanStores) pentestFinding(ctx context.Context, id int64) (*pentest.Fin
 	return r, err
 }
 
+// pentestFixEvidence reads the scan evidence a virtual patch is released on
+// (#4115): from the pentest store once it is installed, UNAVAILABLE before,
+// which keeps every patch.
+func (s *scanStores) pentestFixEvidence(ctx context.Context, q pentest.FixEvidenceQuery) (*pentest.FixEvidence, error) {
+	srv := s.pentest.current()
+	if srv == nil || srv.store == nil {
+		return nil, status.Error(codes.Unavailable, "the pentest store is not installed")
+	}
+	return srv.store.FixEvidence(ctx, q)
+}
+
 // setAuditStore arms the pentest server with the audit store, as boot does
 // once the store exists: now if the server is installed, at install otherwise.
 func (s *scanStores) setAuditStore(st *audit.Store) {
@@ -518,6 +529,9 @@ type pentestScanDeps struct {
 	NewIncus      func() (*incus.Client, error)
 	Routes        app.RouteLister // nil without route persistence
 	MeterProvider *sdkmetric.MeterProvider
+	// BackendID is written on every job this daemon enqueues or claims, which
+	// virtual patch release reads (#4115).
+	BackendID string
 }
 
 // openPentestScan is the production pentest opener; the Incus client is
@@ -532,6 +546,7 @@ func openPentestScan(d pentestScanDeps) scanOpener[PentestServer] {
 		if err != nil {
 			return nil, nil, fmt.Errorf("pentest store: %w", err)
 		}
+		st.SetBackendID(d.BackendID)
 		manager := pentest.NewManager(st, ic, d.Routes, d.MeterProvider, pentest.ManagerConfig{})
 		return NewPentestServer(st, manager), manager, nil
 	}

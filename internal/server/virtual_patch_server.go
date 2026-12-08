@@ -52,6 +52,14 @@ type VirtualPatchServer struct {
 	now       func() time.Time
 	// findings is nil when this daemon has no pentest store.
 	findings func(ctx context.Context, id int64) (*pentest.FindingRecord, error)
+	// fixEvidence is nil when this daemon has no pentest store: then no patch
+	// is released early (#4115).
+	fixEvidence fixEvidenceFunc
+	// releaseRoutes is the route store early release reads; nil without route
+	// persistence, and then no patch is released early.
+	releaseRoutes app.RouteLister
+	// releaseBackend is this daemon's backend id; empty keeps every patch.
+	releaseBackend string
 	// routes and edge are nil without an ingress proxy.
 	routes   patchRouteLookup
 	edge     func() wafEdge

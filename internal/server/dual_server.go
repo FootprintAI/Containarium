@@ -1826,12 +1826,21 @@ skipAppHosting:
 				}
 			},
 		}),
-		OpenPentest: openPentestScan(pentestScanDeps{NewIncus: incus.New, Routes: scanRoutes, MeterProvider: pentestMeterProvider}),
+		OpenPentest: openPentestScan(pentestScanDeps{NewIncus: incus.New, Routes: scanRoutes, MeterProvider: pentestMeterProvider, BackendID: config.LocalBackendID}),
 		OpenZap:     openZapScan(scanRoutes),
 	})
 	// A virtual patch is created from a pentest finding (#4105); UNAVAILABLE
 	// while the pentest store is not installed or the scanner is disabled.
 	virtualPatchServer.setFindings(scanFamilies.pentestFinding)
+	// Early release reads package scans (#4115); before the pentest store
+	// installs every read fails and every patch is kept.
+	// The route store is read so a release never happens for a hostname that
+	// no longer leads to the scanned box.
+	var releaseRoutes app.RouteLister
+	if routeHostingFamily != nil {
+		releaseRoutes = routeHostingFamily.store()
+	}
+	virtualPatchServer.setFixEvidence(scanFamilies.pentestFixEvidence, releaseRoutes, config.LocalBackendID)
 
 	// TokensService is registered whether or not the JWT revocation list
 	// installs: it answers UNAVAILABLE until it does, and after a degraded

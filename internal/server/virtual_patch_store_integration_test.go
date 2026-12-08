@@ -184,6 +184,113 @@ func TestVirtualPatchSweeper_PostgresRestart(t *testing.T) {
 	}
 }
 
+// Several daemons on one database (#4115): two sweepers releasing the same
+// patch at once end it once; the other keeps the patch as it read it, and the
+// next sweep sees it ended.
+func TestVirtualPatchSweeper_PostgresConcurrentRelease(t *testing.T) {
+	st, pool := freshVirtualPatchStore(t)
+	f := newVPFixture(t)
+	f.srv.store.Store(st)
+	f.now = vpCreated
+	// As stored, which is what a sweep reads (a read presents a state).
+	p, err := st.Get(context.Background(), f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost}).GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := vpCreated.Add(72 * time.Hour)
+	routes := map[string]*app.RouteRecord{vpHost: vpRoute()}
+
+	var ws []*virtualPatchSweeper
+	for range 2 {
+		h := newScanHistory()
+		h.scan(1, nil)
+		h.scan(2, nil)
+		w := f.srv.newSweeper(nil)
+		w.evidence, w.routes, w.backend = h.read, &fakeRouteList{records: []*app.RouteRecord{vpRoute()}}, vpBackend
+		ws = append(ws, w)
+	}
+	var wg sync.WaitGroup
+	results := make([]SweptPatch, len(ws))
+	for i, w := range ws {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = w.release(context.Background(), st, SweptPatch{Patch: p}, now, routes)
+		}()
+	}
+	wg.Wait()
+	won := 0
+	for _, r := range results {
+		if r.Patch.GetState() == pb.VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED {
+			won++
+		}
+	}
+	if won != 1 {
+		t.Errorf("%d daemons released the patch, want exactly 1", won)
+	}
+	if got, err := st.Get(context.Background(), p.GetId()); err != nil || got.GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED {
+		t.Errorf("stored state = %v, %v", got.GetState(), err)
+	}
+
+	// Both daemons then sweep at once, each with its own audit writer on the
+	// real audit store: virtual_patch.released is one row.
+	for _, w := range ws {
+		w.record = realAuditWriter(t)
+		w.now = func() time.Time { return now }
+	}
+	start := make(chan struct{})
+	for _, w := range ws {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			w.sweep(context.Background())
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if n := auditRows(t, pool, actRelease, []string{p.GetId()}); n != 1 {
+		t.Errorf("released rows = %d, want 1", n)
+	}
+}
+
+// A release against a real database (#4115): RELEASED is stored, the patch
+// leaves the active list the route sync reads, and virtual_patch.released is
+// written once across a restart.
+func TestVirtualPatchSweeper_PostgresRelease(t *testing.T) {
+	st, pool := freshVirtualPatchStore(t)
+	f := newVPFixture(t)
+	f.srv.store.Store(st)
+	f.now = vpCreated
+	log := &fakeAuditLog{}
+	h := newScanHistory()
+	p := f.create(t, &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
+	h.scan(1, nil)
+	h.scan(2, nil)
+	f.now = vpCreated.Add(72 * time.Hour)
+	sweepPatches(t, f.releaseSweeper(h, log))
+
+	again, err := NewPostgresVirtualPatchStore(context.Background(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.store.Store(again)
+	got, err := again.Get(context.Background(), p.GetId())
+	if err != nil || got.GetState() != pb.VirtualPatchState_VIRTUAL_PATCH_STATE_RELEASED {
+		t.Fatalf("after a restart: %v, %v", got.GetState(), err)
+	}
+	if active, err := again.List(context.Background(), VirtualPatchFilter{ActiveOnly: true}); err != nil || len(active) != 0 {
+		t.Errorf("active after release = %d, %v", len(active), err)
+	}
+	sweepPatches(t, f.releaseSweeper(h, log))
+	if a := log.actions(p.GetId()); !slices.Equal(a, []string{actCreated, actRelease}) {
+		t.Errorf("actions = %v, want [created released]", a)
+	}
+	if rows, err := again.Unsettled(context.Background()); err != nil || len(rows) != 0 {
+		t.Errorf("unsettled = %d, %v", len(rows), err)
+	}
+}
+
 // realAuditWriter is the daemon's audit writer over the real audit store, on
 // a pool of its own as each daemon has.
 func realAuditWriter(t *testing.T) patchAuditWriter {
