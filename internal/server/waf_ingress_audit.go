@@ -25,9 +25,9 @@ import (
 
 const (
 	wafLogPollInterval = 15 * time.Second
-	// wafLogReadLimit is lines per read. A line is a few KiB, and one journald
-	// cut is read as two pieces of at most 48 KiB each; the reader's byte
-	// budget keeps a read under the exec output cap either way.
+	// wafLogReadLimit is lines per read. The reader reads at most about 10 KiB
+	// of a line, however long it is, and its byte budget keeps a read under
+	// the exec output cap.
 	wafLogReadLimit     = 3000
 	wafLogReadsPerPoll  = 10
 	wafLogCursorKey     = "waf_ingress_log_cursor"
@@ -131,7 +131,7 @@ func (c *wafMatchCollector) poll(ctx context.Context) {
 		c.assembler.Expire()
 	}
 	if unreadable > 0 {
-		log.Printf("[waf] WARNING: %d ingress log lines too long to read whole, and their URI could not be left out; their rule matches are not recorded", unreadable)
+		log.Printf("[waf] WARNING: %d ingress log lines read without their middle in which the URI could not be found; their rule matches are not recorded", unreadable)
 	}
 	if n := c.assembler.TakeDropped(); n > 0 {
 		log.Printf("[waf] WARNING: too many unfinished requests in the ingress log; %d given up, their rule matches are not recorded", n)

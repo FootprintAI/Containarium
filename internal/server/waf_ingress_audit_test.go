@@ -285,8 +285,8 @@ func TestWafMatchCollectorFloodKeepsOtherTenants(t *testing.T) {
 	}
 }
 
-// A line too long to read whole whose shortened form could not be told apart is
-// not recorded, and says so (#4092).
+// A line read without its middle whose URI could not be found is not recorded,
+// and the collector says so (#4092).
 func TestWafMatchCollectorWarnsOfUnreadableLines(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
@@ -299,7 +299,7 @@ func TestWafMatchCollectorWarnsOfUnreadableLines(t *testing.T) {
 	if len(f.audited) != 1 {
 		t.Errorf("entries = %d, want the readable request's", len(f.audited))
 	}
-	if !strings.Contains(buf.String(), "3 ingress log lines too long to read") {
+	if !strings.Contains(buf.String(), "3 ingress log lines read without their middle") {
 		t.Errorf("log = %q, want a warning counting 3 lines", buf.String())
 	}
 }

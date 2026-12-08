@@ -8,23 +8,115 @@ import (
 	"time"
 )
 
-// journalScript prints the unit's WAF log entries after a position, oldest
-// first, and the journal's end cursor. journald cuts a line over its limit
-// (48 KiB; a long URI is enough) into entries marked "line-max". Of those it
-// prints the first and the last and says where it left the rest out, so a line
-// costs at most two pieces however long it is (#4092). It stops at a number of
-// lines or bytes, never inside a cut line, and says so. The unit, position and
-// limits are arguments, never part of the script. It exits with journalctl's
-// status.
+// journalScript prints the unit's WAF log lines after a position, oldest first,
+// and the journal's end cursor. It stops at a number of lines or bytes, never
+// inside a line, and says so. The unit, position and limits are arguments,
+// never part of the script. It exits with journalctl's status.
+//
+// Caddy writes the request URI into every WAF line, so a line can be as long as
+// the client likes (#4092). Every line is read as at most its first $5 and its
+// last $6 characters, with "-- cut" between them, which is all of a line but
+// its URI. journald cuts a line over its limit (48 KiB) into entries marked
+// "line-max"; the last characters are taken from the last two. A line of an
+// exact multiple of the limit has no unmarked last entry, and the next line
+// follows: an entry that starts a JSON object starts a line. A piece cut inside
+// a character comes as numbers and is printed as a string again; the broken
+// character becomes U+FFFD.
 const journalScript = `journalctl --no-pager --quiet --all -o json --output-fields=MESSAGE,_LINE_BREAK --show-cursor -u "$1" "$2" |
-  LC_ALL=C awk -v lines="$3" -v bytes="$4" '
-    /^-- cursor: / { print; next }
-    { split_here = index($0, "\"_LINE_BREAK\":\"line-max\"") > 0 }
-    !cont && !split_here && !index($0, "http.handlers.waf") { next }
-    cont && split_here { if (!left_out) print "-- cut"; left_out = 1; next }
-    { print; size += length($0) + 1; cont = split_here; left_out = 0 }
-    !cont { n++ }
-    !cont && (n >= lines || size >= bytes) { print "-- more"; exit }
+  LC_ALL=C awk -v lines="$3" -v bytes="$4" -v head="$5" -v tail="$6" '
+    BEGIN {
+      for (i = 0; i < 256; i++) chr[i] = sprintf("%c", i)
+      for (i = 0; i < 32; i++) chr[i] = sprintf("\\u%04x", i)
+      chr[34] = "\\\""; chr[92] = "\\\\"
+    }
+    # esc marks where each escape of a JSON string starts (\001) and goes on (\002).
+    function esc(c, t) {
+      t = c
+      gsub(/\\\\/, "\001\002", t); gsub(/\\"/, "\001\002", t)
+      gsub(/\\u[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/, "\001\002\002\002\002\002", t)
+      gsub(/\\./, "\001\002", t)
+      return t
+    }
+    function cursor(s) { s = substr(s, index(s, "\"__CURSOR\":\"") + 12); return substr(s, 1, index(s, "\"") - 1) }
+    # message sets C to the MESSAGE of an entry, as JSON string content or, with
+    # A set, as numbers.
+    function message(s, i) {
+      A = 0; C = ""
+      i = index(s, "\"MESSAGE\":")
+      if (!i) return
+      s = substr(s, i + 10)
+      if (substr(s, 1, 1) == "[") { A = 1; C = substr(s, 2, index(s, "]") - 2); return }
+      if (substr(s, 1, 1) != "\"") return
+      s = substr(s, 2)
+      C = substr(s, 1, index(esc(s), "\"") - 1)
+    }
+    function starts(C, A) { return A ? (C == "123,34" || substr(C, 1, 7) == "123,34,") : substr(C, 1, 3) == "{\\\"" }
+    function count(C, A, x) { if (!A) return length(C); x = C; return C == "" ? 0 : gsub(/,/, "", x) + 1 }
+    function text(C, from, to, arr, n, i, out) {
+      n = split(C, arr, ","); out = ""
+      for (i = (from > 1 ? from : 1); i <= n && i <= to; i++) out = out chr[arr[i] + 0]
+      return out
+    }
+    function prefix(C, A, k, t, p) {
+      if (A) C = text(C, 1, k)
+      if (length(C) <= k) return C
+      t = esc(C); p = k
+      while (p > 0 && substr(t, p + 1, 1) == "\002") p--
+      return substr(C, 1, p)
+    }
+    # suffix sets WHOLE when it is all of C.
+    function suffix(C, A, k, n, t, s) {
+      n = count(C, A)
+      if (A) C = text(C, n - k + 1, n)
+      WHOLE = n <= k && length(C) <= k
+      if (length(C) <= k) return C
+      t = esc(C); s = length(C) - k + 1
+      while (substr(t, s, 1) == "\002") s++
+      return substr(C, s)
+    }
+    function out(o) { print o; size += length(o) + 1 }
+    function emit(c, content, more) {
+      out("{\"__CURSOR\":\"" c "\",\"MESSAGE\":\"" content "\"" (more ? ",\"_LINE_BREAK\":\"line-max\"" : "") "}")
+    }
+    function single(c, C, A) {
+      if (A && count(C, A) <= head + tail) { C = text(C, 1, head + tail); A = 0 }
+      if (!A && length(C) <= head + tail) { emit(c, C, 0); return }
+      emit(c, prefix(C, A, head), 1); out("-- cut"); emit(c, suffix(C, A, tail), 0)
+    }
+    # chain prints the line whose pieces are first, ..., before last, last.
+    function chain(s, whole) {
+      open = 0
+      if (!keep) return 0
+      if (k == 1) { single(fc, fC, fA); return 1 }
+      if (k == 2 && count(fC, fA) + count(lC, lA) <= head + tail) {
+        emit(fc, fA ? text(fC, 1, head + tail) : fC, 1); emit(lc, lA ? text(lC, 1, head + tail) : lC, 0); return 1
+      }
+      emit(fc, prefix(fC, fA, head), 1); out("-- cut")
+      s = suffix(lC, lA, tail); whole = WHOLE
+      if (whole && length(s) < tail && (k > 2 || count(fC, fA) > head + tail)) emit(pc, suffix(pC, pA, tail - length(s)), 1)
+      emit(lc, s, 0)
+      return 1
+    }
+    function stop() { if (n < lines && size < bytes) return 0; print "-- more"; return 1 }
+    /^-- cursor: / { if (open && keep) emit(fc, prefix(fC, fA, head), 1); print; next }
+    {
+      split_here = index($0, "\"_LINE_BREAK\":\"line-max\"") > 0
+      message($0); c = cursor($0)
+      if (open && starts(C, A)) { n += chain(); if (stop()) exit }
+      if (!open) {
+        if (!split_here) {
+          if (!index($0, "http.handlers.waf")) next
+          single(c, C, A); n++
+          if (stop()) exit
+          next
+        }
+        open = 1; k = 1; keep = A || index($0, "http.handlers.waf") > 0
+        fc = lc = c; fC = lC = C; fA = lA = A
+        next
+      }
+      pc = lc; pC = lC; pA = lA; lc = c; lC = C; lA = A; k++
+      if (!split_here) { n += chain(); if (stop()) exit }
+    }
   '
 exit "${PIPESTATUS[0]}"`
 
@@ -35,6 +127,14 @@ const (
 	lineMax       = "line-max"
 	// defaultMaxBytes keeps a read well under the 16 MiB exec output cap.
 	defaultMaxBytes = 4 << 20
+	// keepHead and keepTail are how much of a line is read, in characters of
+	// its JSON string, around the URI that is left out: a line costs a read at
+	// most about 10 KiB, however long it is. The head holds all of a rule line
+	// before its URI: about 1 KiB, and by coraza's 280-byte caps on the fields
+	// taken from the request about 7 KiB at worst. The tail holds what follows
+	// the URI: the unique id, or the client address and the unique id.
+	keepHead = 8 << 10
+	keepTail = 2 << 10
 )
 
 // ErrJournalRefused is journalctl failing, as opposed to not being reached.
@@ -59,8 +159,8 @@ type Batch struct {
 	Cursor string
 	// More reports that the limit cut the read off.
 	More bool
-	// Unreadable counts lines too long to read whole, whose shortened form
-	// could not be told apart.
+	// Unreadable counts lines read without their middle in which the URI
+	// could not be found around the cut.
 	Unreadable int
 }
 
@@ -104,7 +204,7 @@ func (j Journal) Read(cursor string, since time.Time) (Batch, error) {
 		maxBytes = defaultMaxBytes
 	}
 	out, code, err := j.Exec([]string{"bash", "-c", journalScript, "waf-journal", j.Unit, position,
-		fmt.Sprint(j.Limit), fmt.Sprint(maxBytes)})
+		fmt.Sprint(j.Limit), fmt.Sprint(maxBytes), fmt.Sprint(keepHead), fmt.Sprint(keepTail)})
 	if err != nil {
 		return Batch{}, fmt.Errorf("read the %s journal: %w", j.Unit, err)
 	}
@@ -166,9 +266,9 @@ const (
 	fieldURIClose   = `","`
 )
 
-// shorten joins the first and the last piece of a line whose middle was left
-// out, with the URI it was cut inside removed. head ends inside the URI and
-// tail starts inside it; false when they do not.
+// shorten joins the start and the end of a line whose middle was left out, with
+// the URI it was cut inside removed. head ends inside the URI and tail starts
+// inside it; false when they do not.
 func shorten(head, tail []byte) (string, bool) {
 	open, closing := ruleURIOpen, ruleURIClose
 	if strings.Contains(string(head), violationPrefix) {

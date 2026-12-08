@@ -244,8 +244,17 @@ func TestWAFRealCaddy_Audit(t *testing.T) {
 			}
 			return stdout.String(), 0, err
 		}
-		journal := waflog.Journal{Exec: run, Unit: unit, Limit: wafLogReadLimit}
+		cuts := 0 // lines read without their middle
+		counted := func(cmd []string) (string, int, error) {
+			out, code, err := run(cmd)
+			cuts += strings.Count(out, "\n-- cut\n")
+			return out, code, err
+		}
+		journal := waflog.Journal{Exec: counted, Unit: unit, Limit: wafLogReadLimit}
 		check(t, journal.Read)
+		if cuts == 0 {
+			t.Errorf("no line was read without its middle: the long URI tests nothing here")
+		}
 
 		// Cut off at the limit, then resumed: nothing is lost or repeated.
 		since := time.Now().Add(-5 * time.Minute)
