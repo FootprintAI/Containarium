@@ -112,6 +112,9 @@ type Tool struct {
 	RequiredScope string
 	// AlternativeScopes is empty for almost every tool.
 	AlternativeScopes []string
+	// Annotations are the behavior hints published in tools/list, assigned
+	// from toolAnnotationAssignments().
+	Annotations ToolAnnotations
 }
 
 // ToolHandler is a function that handles a tool call
@@ -2049,9 +2052,11 @@ func (s *Server) registerTools() {
 	// Virtual patches (#4105, virtual_patch_tools.go): wraps `containarium waf patch`.
 	s.tools = append(s.tools, virtualPatchTools()...)
 	scopeByTool, alternatives := toolScopeAssignments(), toolAlternativeScopes()
+	annotationsByTool := toolAnnotationAssignments()
 	for i := range s.tools {
 		s.tools[i].RequiredScope = scopeByTool[s.tools[i].Name]
 		s.tools[i].AlternativeScopes = alternatives[s.tools[i].Name]
+		s.tools[i].Annotations = annotationsFor(annotationsByTool, s.tools[i].Name)
 	}
 }
 

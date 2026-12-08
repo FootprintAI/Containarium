@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/footprintai/containarium/internal/config"
 	"github.com/footprintai/containarium/internal/hostport"
 )
 
@@ -31,6 +33,11 @@ const peerClientTimeout = 30 * time.Second
 // SetInsecurePeerHTTP accepts plain http to sentinel-discovered peers. Call
 // it before the pool is used.
 func (p *PeerPool) SetInsecurePeerHTTP(allow bool) { p.insecurePeerHTTP.Store(allow) }
+
+// SetInsecurePeerPKIBootstrap accepts fetching the peer certificate and its
+// private key over plain http off this host (#4101). Call it before
+// BootstrapPKI.
+func (p *PeerPool) SetInsecurePeerPKIBootstrap(allow bool) { p.insecurePKIBootstrap.Store(allow) }
 
 // plaintextRefusal returns why a plain-http call to a discovered peer at addr
 // (host:port, optionally with a path) is refused, or nil when it is allowed:
@@ -105,6 +112,30 @@ func sentinelClientTLSConfig(sentinelURL string) *tls.Config {
 	return sentinelTLSConfig(trusted)
 }
 
+// sentinelTerminalTLSConfig is the TLS config for a terminal dial to a
+// discovered peer, i.e. to the sentinel: the one the HTTPS calls to the
+// sentinel use. When that is unavailable it never falls back to the system
+// roots once the daemon has a private CA to go on (#4102 review): with pool
+// PKI it verifies the sentinel by name against the pool CA, which issued the
+// sentinel's certificate; with a sentinel CA file set but unusable and no pool
+// PKI it trusts nothing, so the dial fails closed. Only with neither does it
+// return nil (the default config), as the HTTPS calls do.
+func (p *PeerPool) sentinelTerminalTLSConfig() *tls.Config {
+	if cfg := sentinelClientTLSConfig(p.sentinelURL); cfg != nil {
+		return cfg
+	}
+	p.mu.RLock()
+	pki := p.pki
+	p.mu.RUnlock()
+	if roots := pki.CACertPool(); roots != nil {
+		return sentinelTLSConfigWithRoots(roots)
+	}
+	if config.LoadSentinel().CAFile != "" {
+		return sentinelTLSConfigWithRoots(x509.NewCertPool())
+	}
+	return nil
+}
+
 // reachedViaSentinel reports whether peerURL addresses the sentinel itself,
 // which is how a discovered peer is reached (<sentinel>/peer/<id>, see
 // discover). Compared on the host:port discover builds the address from.
@@ -131,10 +162,21 @@ func (p *PeerPool) newDiscoveredPeer(id, addr string) *PeerClient {
 	return pc
 }
 
-// LogDiscoveredPeerPolicy says once at startup that discovered peers off this
-// host cannot be called with the current configuration.
+// discoveredPeersUnsupported is the startup notice that daemon calls to
+// sentinel-discovered peers are not supported yet (#4102).
+const discoveredPeersUnsupported = "[peers] NOTE: calls from this daemon to sentinel-discovered peers are not supported yet: " +
+	"the sentinel's /peer/ proxy accepts only the sentinel admin secret, so they are refused with 401 and those peers show as unreachable. " +
+	"Static --peers are not affected. See docs/MULTI-BACKEND-PEERS.md (#4102, support planned in #4142)."
+
+// LogDiscoveredPeerPolicy says once at startup that calls to discovered peers
+// are not supported yet, and that discovered peers off this host cannot be
+// called with the current configuration.
 func (p *PeerPool) LogDiscoveredPeerPolicy() {
-	if p == nil || p.sentinelURL == "" || sentinelUsesTLS(p.sentinelURL) {
+	if p == nil || p.sentinelURL == "" {
+		return
+	}
+	log.Print(discoveredPeersUnsupported)
+	if sentinelUsesTLS(p.sentinelURL) {
 		return
 	}
 	if err := p.plaintextRefusal(extractHost(p.sentinelURL) + ":" + extractPort(p.sentinelURL)); err != nil {

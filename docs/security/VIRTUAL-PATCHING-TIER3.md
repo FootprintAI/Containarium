@@ -66,8 +66,9 @@ network policies and Tiers 1–2.
 
 The in-host half is its own process (unit
 [`scripts/containarium-waf.service`](../../scripts/containarium-waf.service)),
-with Coraza and the OWASP CRS. The daemon steers to it (below); no installer
-enables the unit.
+with Coraza and the OWASP CRS. The daemon steers to it (below). The installers
+and the daemon's own start install and enable the unit
+([runbook](./INHOST-WAF-RUNBOOK.md#the-service)).
 
 **Input.** A protojson `WafSteerSet` file (`--steer-set`, default
 `/var/lib/containarium/waf/steer-set.json`), which the daemon writes by rename
@@ -182,6 +183,85 @@ request on a held connection gets 403. If only the network policies cannot be
 read, the WAF steering is reconciled as usual from the box list, after any box
 whose address that list no longer bears out has stopped being validated.
 
+**A daemon stop or restart.** While any destination is flagged, the daemon
+keeps its programs pinned under `/sys/fs/bpf/containarium/netpolicy`. When it
+stops then, or is killed or crashes, the programs stay attached, and the steer
+set, the nft table, the fwmark rule and the route stay in place. Until it is
+back, the programs decide by the state it left:
+
+| | WAF process running | WAF process down |
+|---|---|---|
+| `closed` tenant, new connection to a listed port | inspected | refused |
+| `open` tenant, new connection to a listed port | inspected | direct |
+| Established connection | stays as it was: steered or direct | a steered one ends with the process; a direct one stays |
+
+Nothing changes while the daemon is away. A new or changed WAF policy, and a
+box that starts, stops or changes address, are not acted on until it is back.
+The program that steers is the network-policy program, so the tenant's network
+policy, egress allow-list and virtual patches are also enforced as they were at
+the stop. Addresses behind allow-listed domain names are not refreshed, and an
+address that changes hands is still treated as its earlier tenant's.
+
+A host on which nothing is flagged pins nothing: its programs go with the
+daemon however it ends, and a stop removes the plumbing, as before.
+
+On start, the daemon loads its own programs and maps, fills the maps in its
+first reconcile, and then replaces the program on each veth in one step. A veth
+that had a program keeps one for as long as it exists. Details:
+
+- It does not read the earlier daemon's maps, so an upgrade that changes a map,
+  and tenant ids that differ after a restart, make no difference. The one
+  exception is the table of steered connections. It is reused when its layout is
+  unchanged, and steered connections then survive the restart. When an upgrade
+  changes that layout, they are reset at the replacement (not left uninspected).
+- The replacement waits while the new maps do not yet flag every `closed`
+  destination, for example because the WAF policies cannot be read. Until then
+  the earlier programs go on deciding on every veth, with everything as the
+  earlier daemon left it, although the daemon is up: network-policy changes, new
+  virtual patches and address changes do not reach those veths. The wait has no
+  time limit. The daemon log repeats `veth(s) stay on the programs an earlier
+  daemon attached` every minute, and `waf status` reads `not applied`.
+- Every address the earlier daemon's steer set listed for a `closed` tenant
+  counts as such a destination, and so does every address it was refusing
+  without listing it, because the host had stopped knowing which box held it.
+  The daemon keeps those in `refused.json` beside the steer set; the process
+  does not read that file. One that no box holds in the new daemon's view,
+  because the box or its address is not known yet, goes on being refused until a
+  box holds it or the tenant stops failing closed.
+- The replacement does not wait for such a tenant while the new daemon sees no
+  box of hers at all: nothing of hers is then on the new programs, and a box of
+  hers it cannot inspect stays on the earlier program (next point). Her
+  addresses are refused from the first reconcile that sees one of her boxes.
+- If the earlier steer set or `refused.json` cannot be read or parsed, what it
+  held is not carried: the replacement waits only until the new daemon's own
+  `closed` destinations are flagged.
+- A veth the new daemon cannot match to a box (the box could not be inspected)
+  stays on the earlier program until a reconcile knows the box or the veth is
+  gone. The same log line counts these.
+- An `open` destination is flagged at once if the steer set is the one the
+  earlier daemon wrote. If the set changed while the daemon was away, an `open`
+  tenant's new connections go direct until the process has had time to read it
+  (one reconcile). A `closed` tenant's are refused meanwhile.
+
+Getting rid of pinned programs. A start with the enforcer switched off removes
+them, and a reboot clears them. By hand: stop the daemon,
+`sudo rm -r /sys/fs/bpf/containarium/netpolicy`, start it. That detaches every
+program the earlier daemon left, so traffic is unfiltered until the daemon has
+reconciled. It is needed in two cases:
+
+- **Going back to a release that does not pin.** Such a daemon attaches its own
+  programs behind the pinned ones, which keep the verdict by their frozen state
+  while the daemon reports its own as applied. `scripts/deploy-binary.sh` removes
+  the directory when it rolls back automatically. For any other downgrade, remove
+  it after stopping the daemon.
+- **The enforcer fails to start** (the log has `network-policy enforcer failed
+  to start` and then `are still attached and go on deciding`). Fix the start, or
+  remove the directory.
+
+Without a mounted bpffs nothing can be pinned: the daemon logs `cannot pin the
+programs` at start, and a stop detaches them. A pin that fails later is logged
+as `cannot pin a program`; that veth loses its program at a stop.
+
 **Lost plumbing.** If the fwmark rule or table 662 is removed while the nft
 table is there, diverted packets are dropped, not forwarded: the TPROXY
 statement gives them a socket, and the kernel forwards no such packet. The next
@@ -191,15 +271,22 @@ reconcile restores the route.
 
 In-host, tracked in #4090:
 
-- **A daemon stop or restart fails open.** The programs detach: steered
-  connections are reset and new ones go direct until the daemon has reconciled
-  again, **also for tenants failing closed**.
+- **The first restart after upgrading from a release that did not pin fails
+  open.** That daemon detaches its programs when it stops: steered connections
+  are reset and new ones go direct until the new daemon has reconciled, **also
+  for tenants failing closed**. Later restarts do not.
+- **A box that starts while the daemon is stopped is not steered, or refused,
+  until the daemon is back**, also for tenants failing closed: its new veth has
+  no program. A box that reboots itself gets a new veth, so root in a box can
+  bring this about (#4148).
+- **No command detaches pinned programs.** Going back to a release that does not
+  pin, and an enforcer that fails to start, need the directory removed by hand,
+  as described under "A daemon stop or restart" (#4149).
+- **A daemon killed in the moment between flagging its first destination and
+  pinning** (the same reconcile) leaves nothing attached.
 - **The drop for dodging packets is wider than the listed ports.** For a blocking
   tenant, packets with IP options and fragments are dropped even under `open`,
   toward every port of the tenant's other boxes.
-- **No installer enables `containarium-waf.service`.** A `block` + `closed`
-  tenant that already lists ports, on an armed host, has them refused after an
-  upgrade until an operator starts it.
 - In-host `waf_block` / `waf_detect` events are on the process's stdout, not in
   the audit log.
 - IPv6 is not covered.
@@ -213,8 +300,8 @@ In-host, from the review in #4093:
 - A box that has just started or restarted is not steered, or refused, until a
   reconcile has attached its veth, also for tenants failing closed.
 - A destination whose address the host does not know is reached directly under
-  `open`; one the host had already stopped knowing when the daemon started is not
-  refused under `closed` either.
+  `open`. Under `closed` it is refused, also across a daemon restart; one the
+  host stopped knowing while no daemon with this feature was running is not.
 - The table of steered connections is one LRU of 65536 entries for the whole
   host. A box that opens enough connections can push out other tenants' entries;
   their connections are then reset (not left uninspected).
@@ -260,7 +347,7 @@ Each blocking test has a control in which the attack reaches the server.
 | Where | What |
 |---|---|
 | `waf-caddy-e2e.yml` | `TestWAFRealCaddy*`: the release Caddy over TLS, a Log4Shell header split across two writes, per tenant, detect and block, audit rows; `TestWAFOverheadRealCaddy` records the cost |
-| `ebpf-load.yml` | `TestWAFSteer_*` (the mechanism, bridge netfilter on and off); `TestWAFDatapath_*` (the real enforcer, programs, proxy and heartbeat: two tenants, unflagged traffic not steered, process down or hung, host not armed, boxes dodging or losing their address, failed enforcer passes, lost policy routing, bridge MAC ageing), on two kernel lines; `TestWAFOverheadPerPacket` and `TestWAFOverheadInHost` record the cost |
+| `ebpf-load.yml` | `TestWAFSteer_*` (the mechanism, bridge netfilter on and off); `TestWAFDatapath_*` (the real enforcer, programs, proxy and heartbeat: two tenants, unflagged traffic not steered, process down or hung, host not armed, boxes dodging or losing their address, failed enforcer passes, lost policy routing, bridge MAC ageing, a daemon stop and restart with the WAF process up and down), on two kernel lines; `TestPin_*` (programs outliving their loader, and the takeover); `TestWAFOverheadPerPacket` and `TestWAFOverheadInHost` record the cost |
 | `waf-inhost-e2e.yml` | `scripts/waf-inhost-e2e.sh`: a real daemon, Incus and the systemd unit, two tenants |
 
 Not validated on a deployed host: either half. No test asserts that Tier 2 itself

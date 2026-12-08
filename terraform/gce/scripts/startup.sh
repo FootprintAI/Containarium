@@ -282,8 +282,11 @@ CONTAINARIUM_BINARY_URL="${containarium_binary_url}"
 if [ -n "$CONTAINARIUM_BINARY_URL" ]; then
     # Download from specified URL (e.g., GitHub releases)
     echo "Downloading from: $CONTAINARIUM_BINARY_URL"
-    curl -fsSL "$CONTAINARIUM_BINARY_URL" -o /usr/local/bin/containariumd
-    chmod +x /usr/local/bin/containariumd
+    # Rename into place: after a reboot the in-host WAF service may already be
+    # running the old file, which cannot be written to (#4100).
+    curl -fsSL "$CONTAINARIUM_BINARY_URL" -o /usr/local/bin/containariumd.new
+    chmod +x /usr/local/bin/containariumd.new
+    mv -f /usr/local/bin/containariumd.new /usr/local/bin/containariumd
     # Rollout Phase 1 (#1781): keep the old name working as a symlink so any
     # runbook/cron this inventory missed keeps working.
     ln -sf /usr/local/bin/containariumd /usr/local/bin/containarium

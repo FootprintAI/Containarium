@@ -99,6 +99,18 @@ stop_containarium_service() {
 remove_systemd_service() {
     log_info "Removing systemd service..."
 
+    # Network programs a stopped daemon left pinned would go on steering to the
+    # process removed below, refusing fail-closed WAF ports until a reboot.
+    rm -rf /sys/fs/bpf/containarium/netpolicy
+
+    # A symlink here is a mask: the operator's, so it stays.
+    if [ -f /etc/systemd/system/containarium-waf.service ] && [ ! -L /etc/systemd/system/containarium-waf.service ]; then
+        systemctl disable --now containarium-waf.service 2>/dev/null || true
+        rm -f /etc/systemd/system/containarium-waf.service
+        systemctl daemon-reload
+        log_success "In-host WAF service removed"
+    fi
+
     if [ -f /etc/systemd/system/containarium.service ]; then
         systemctl disable containarium 2>/dev/null || true
         rm -f /etc/systemd/system/containarium.service

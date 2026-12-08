@@ -3,6 +3,7 @@ package netbpf
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/cilium/ebpf"
 )
@@ -28,19 +29,32 @@ func specSupportsWAFSteering(spec *ebpf.CollectionSpec) bool {
 // newCollection instantiates spec, with the map pinned at WAFHeartbeatPin in
 // place of the object's own so the program reads what the WAF process writes. When
 // the pin cannot be opened the object loads with a private map, which stays 0:
-// the program then treats the WAF as down, and hbErr says why.
-func newCollection(spec *ebpf.CollectionSpec) (coll *ebpf.Collection, hbErr, err error) {
-	var opts ebpf.CollectionOptions
+// the program then treats the WAF as down, and hbErr says why. With a pin
+// directory, the steered connections an earlier process pinned there carry over
+// if their map has this object's layout (#4099).
+func newCollection(spec *ebpf.CollectionSpec, pinDir string) (coll *ebpf.Collection, hbErr, err error) {
+	opts := ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{}}
 	if specSupportsWAFSteering(spec) {
+		if pinDir != "" {
+			if flows := adoptPinnedMap(filepath.Join(pinDir, mapWAFFlows), spec.Maps[mapWAFFlows]); flows != nil {
+				defer func() { _ = flows.Close() }()
+				opts.MapReplacements[mapWAFFlows] = flows
+			}
+		}
 		hb, openErr := OpenWAFHeartbeat(WAFHeartbeatPin)
 		if openErr != nil {
 			hbErr = openErr
 		} else {
 			defer func() { _ = hb.Close() }() // the collection keeps its own descriptor
-			opts.MapReplacements = map[string]*ebpf.Map{mapWAFHeartbeat: hb.m}
+			opts.MapReplacements[mapWAFHeartbeat] = hb.m
 		}
 	}
 	coll, err = ebpf.NewCollectionWithOptions(spec, opts)
+	if err != nil && opts.MapReplacements[mapWAFFlows] != nil {
+		// Never fail a start over an earlier process's map.
+		delete(opts.MapReplacements, mapWAFFlows)
+		coll, err = ebpf.NewCollectionWithOptions(spec, opts)
+	}
 	return coll, hbErr, err
 }
 

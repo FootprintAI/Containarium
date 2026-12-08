@@ -136,7 +136,7 @@ During MAINTENANCE mode, the sentinel serves HTTPS on port 443. To avoid browser
 - **`--backend-tls`**: TLS on loopback hops too. It takes precedence over `--backend-insecure-http`.
 - **`--backend-insecure-http`** (`CONTAINARIUM_BACKEND_INSECURE_HTTP=1`): the explicit plaintext opt-out. Every plaintext call off this host logs `WARNING: plaintext http to backend ...`.
 
-Backends need a certificate before the sentinel is upgraded: `CONTAINARIUM_CA_KEY_FILE` on the sentinel, and `CONTAINARIUM_SENTINEL_URL`, `CONTAINARIUM_SENTINEL_AUTH_SECRET` and (for an `https://` URL) `CONTAINARIUM_SENTINEL_CA_FILE` on each daemon. Upgrade the daemons first and confirm each logged a completed peer PKI bootstrap, then upgrade the sentinel. Until then, set `--backend-insecure-http`.
+Backends need a certificate before the sentinel is upgraded: `CONTAINARIUM_CA_KEY_FILE` on the sentinel, and `CONTAINARIUM_SENTINEL_URL`, `CONTAINARIUM_SENTINEL_AUTH_SECRET` and (for an `https://` URL) `CONTAINARIUM_SENTINEL_CA_FILE` on each daemon. A daemon with an `http://` sentinel URL off its own host gets no certificate unless it sets `--insecure-peer-pki-bootstrap`, which sends its private key in clear. Upgrade the daemons first and confirm each logged a completed peer PKI bootstrap, then upgrade the sentinel. Until then, set `--backend-insecure-http`.
 
 ### Per-Backend Certificate Scoping
 
@@ -273,8 +273,10 @@ The sentinel serves the `containariumd` binary on port 8888 so newly created spo
 
 ```bash
 # Spot VM startup script downloads binary from sentinel
-curl -fsSL http://<sentinel-internal-ip>:8888/binary -o /usr/local/bin/containariumd
-chmod +x /usr/local/bin/containariumd
+# Renamed into place: a running binary cannot be written to.
+curl -fsSL http://<sentinel-internal-ip>:8888/binary -o /usr/local/bin/containariumd.new
+chmod +x /usr/local/bin/containariumd.new
+mv -f /usr/local/bin/containariumd.new /usr/local/bin/containariumd
 ln -sf /usr/local/bin/containariumd /usr/local/bin/containarium
 ```
 

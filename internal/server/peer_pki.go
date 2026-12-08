@@ -21,6 +21,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/internal/config"
+	"github.com/footprintai/containarium/internal/hostport"
 	"github.com/footprintai/containarium/internal/limitio"
 	"github.com/footprintai/containarium/internal/sentinel"
 )
@@ -35,6 +36,9 @@ import (
 //     a daemon restart doesn't burn a fresh issuance.
 //  3. Builds an *http.Client pinned to the CA and presenting the
 //     leaf cert, ready for peer-to-peer HTTPS calls.
+//
+// Over plain http:// off this host step 1 is refused unless
+// --insecure-peer-pki-bootstrap is set (#4101).
 //
 // The peer client in peer.go uses the daemon's HTTPS client when
 // `CONTAINARIUM_SENTINEL_URL` starts with `https://`. Plain HTTP to a
@@ -187,8 +191,8 @@ func parseCertBundle(pemBytes []byte) ([]*x509.Certificate, error) {
 // and its certificate must be the sentinel's server-only certificate: a peer
 // leaf carries clientAuth too, and the sentinel issues peer leaves for any
 // peer ID, so a peer-issued certificate must not pass as the sentinel. Over
-// plain http:// there is no transport to authenticate; that rollout mode is
-// unchanged and documented in docs/security/PEER-BOOTSTRAP-THREAT-MODEL.md.
+// plain http:// there is no transport to authenticate; FetchPeerPKI decides
+// whether that is allowed (plaintextBootstrapRefusal).
 func bootstrapTransport(sentinelBaseURL string, trusted []*x509.Certificate) (*http.Transport, error) {
 	u, err := url.Parse(sentinelBaseURL)
 	if err != nil {
@@ -216,9 +220,15 @@ func sentinelTLSConfig(trusted []*x509.Certificate) *tls.Config {
 	for _, c := range trusted {
 		pool.AddCert(c)
 	}
+	return sentinelTLSConfigWithRoots(pool)
+}
+
+// sentinelTLSConfigWithRoots is sentinelTLSConfig over a ready pool. An empty
+// pool trusts nothing, so every handshake fails.
+func sentinelTLSConfigWithRoots(roots *x509.CertPool) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
-		RootCAs:    pool,
+		RootCAs:    roots,
 		ServerName: sentinelServerName,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			leaf := cs.PeerCertificates[0]
@@ -233,6 +243,30 @@ func sentinelTLSConfig(trusted []*x509.Certificate) *tls.Config {
 			return nil
 		},
 	}
+}
+
+// insecurePeerBootstrapOptIn names the plaintext opt-in in the refusal and the
+// warning. It is separate from --insecure-peer-http: this one lets the daemon's
+// private key cross the network.
+const insecurePeerBootstrapOptIn = "--insecure-peer-pki-bootstrap (CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP=1)"
+
+// plaintextBootstrapRefusal applies the rule of #4101: the peer-cert response
+// carries the daemon's leaf private key, so it is not requested over plain
+// http unless the sentinel is on this host or the operator opted in. An opted-in
+// request is logged every time.
+func plaintextBootstrapRefusal(sentinelBaseURL string, allowPlaintext bool) error {
+	u, err := url.Parse(sentinelBaseURL)
+	if err != nil || u.Scheme != "http" || hostport.IsLoopback(sentinelBaseURL) {
+		// Not plain http off this host; bootstrapTransport rejects bad URLs.
+		return nil
+	}
+	if allowPlaintext {
+		log.Printf("[peer-pki] WARNING: INSECURE: fetching the peer certificate and its private key from %q over plain http, because %s is set", u.Redacted(), insecurePeerBootstrapOptIn)
+		return nil
+	}
+	return fmt.Errorf("refused: peer PKI bootstrap over plain http to the non-loopback sentinel %q would send this daemon's private key in clear. "+
+		"Set %s=https://<sentinel>:8889 and %s, or set %s to accept that",
+		u.Redacted(), config.EnvSentinelURL, config.EnvSentinelCAFile, insecurePeerBootstrapOptIn)
 }
 
 // sentinelNoPeerCAMessage is the text the sentinel's peer-cert endpoint
@@ -255,11 +289,12 @@ var ErrSentinelNoPeerCA = errors.New("sentinel has no peer CA")
 // from a server that chains to that CA, and the CA in the response must be the
 // one already trusted. Without it the call fails with ErrPeerBootstrapUnpinned.
 //
-// Over plain http:// the request is still HMAC-signed, but the transport is
-// unauthenticated and the leaf private key travels in clear; use https://.
+// Over plain http:// the leaf private key would travel in clear, so off this
+// host no request is sent unless allowPlaintext is set (#4101). Redirects are
+// not followed: one could move the request to an address the rule never saw.
 //
 // A sentinel with no peer CA yields ErrSentinelNoPeerCA.
-func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecret, trustedCAPEM []byte) (*peerPKI, error) {
+func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecret, trustedCAPEM []byte, allowPlaintext bool) (*peerPKI, error) {
 	if len(hmacSecret) < auth.SentinelMinSecretLen {
 		return nil, fmt.Errorf("sentinel HMAC secret is missing or too short — Phase 0.5 bootstrap requires CONTAINARIUM_SENTINEL_AUTH_SECRET")
 	}
@@ -278,6 +313,9 @@ func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecre
 	if err != nil {
 		return nil, err
 	}
+	if err := plaintextBootstrapRefusal(sentinelBaseURL, allowPlaintext); err != nil {
+		return nil, err
+	}
 
 	body, err := json.Marshal(sentinel.PeerCertRequest{PeerID: peerID})
 	if err != nil {
@@ -291,7 +329,11 @@ func FetchPeerPKI(ctx context.Context, sentinelBaseURL, peerID string, hmacSecre
 	req.Header.Set("Content-Type", "application/json")
 	auth.SignSentinelRequest(req, hmacSecret)
 
-	bootstrap := &http.Client{Timeout: 15 * time.Second, Transport: transport}
+	bootstrap := &http.Client{
+		Timeout:       15 * time.Second,
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := bootstrap.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("POST /sentinel/peer-cert: %w", err)

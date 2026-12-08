@@ -130,6 +130,7 @@ func RunApprovalCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) in
 func approvalTool() mcp.Tool {
 	return mcp.NewTool(
 		ApprovalToolName,
+		additiveAnnotation(),
 		mcp.WithDescription("Permission prompt for a containarium code run. Called by Claude Code, not by the agent."),
 		mcp.WithString("tool_name", mcp.Description("Tool the agent wants to use.")),
 		mcp.WithObject("input", mcp.Description("That tool's input.")),

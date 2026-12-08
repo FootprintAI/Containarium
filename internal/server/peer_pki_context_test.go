@@ -38,7 +38,7 @@ func TestFetchPeerPKI_HonoursContextCancellation(t *testing.T) {
 	}
 
 	start := time.Now()
-	_, err := FetchPeerPKI(ctx, srv.URL, "peer-1", secret, nil)
+	_, err := FetchPeerPKI(ctx, srv.URL, "peer-1", secret, nil, false)
 	elapsed := time.Since(start)
 
 	if err == nil {

@@ -27,6 +27,7 @@ const (
 func registerShellTool(s *server.MCPServer) {
 	tool := mcp.NewTool(
 		"shell_exec",
+		destructiveAnnotation(openWorld),
 		mcp.WithDescription(
 			"Execute a shell command inside the Containarium box. Runs under /bin/sh -c, "+
 				"captures stdout and stderr separately, and returns the exit code. "+

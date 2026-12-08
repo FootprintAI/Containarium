@@ -21,26 +21,39 @@ make build-mcp-linux
 make install-mcp
 ```
 
-### 2. Generate JWT Token
+### 2. Generate a Scoped Token
 
-First, start the Containarium daemon with REST API:
+First, create the signing secret and start the daemon with the REST API:
 
 ```bash
-# On your Containarium server
-containariumd daemon --rest --jwt-secret "your-secret-key"
+# On your Containarium server. The installer already creates this file; the
+# `test -s` guard keeps it, because replacing a secret invalidates every token.
+sudo mkdir -p /etc/containarium
+sudo sh -c 'test -s /etc/containarium/jwt.secret ||
+  (umask 077; openssl rand -base64 48 > /etc/containarium/jwt.secret)'
 
-# Generate a token for MCP
-containarium token generate \
-  --username mcp-client \
-  --roles admin \
-  --expiry 8760h \
-  --secret "your-secret-key"
-
-# Output:
-# eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+# Skip this if the daemon already runs as a service with this secret file.
+sudo containariumd daemon --rest --jwt-secret-file /etc/containarium/jwt.secret
 ```
 
-Save this JWT token - you'll need it for MCP configuration.
+Then, in a second terminal on the same host, mint a token for the agent. This
+one can manage the boxes of the user `alice` and nothing else:
+
+```bash
+mkdir -p ~/.containarium
+(umask 077 && sudo containarium token generate \
+  --username alice --roles user \
+  --scopes containers:read,containers:write \
+  --expiry 168h \
+  --secret-file /etc/containarium/jwt.secret \
+  --raw > ~/.containarium/mcp-token)
+```
+
+The token is written to `~/.containarium/mcp-token`, readable only by you. If
+the host has only the daemon binary, `containariumd token generate` is the same
+command. If your MCP client runs on another machine, copy the file there and
+keep it mode `0600`. For an agent that watches or manages more than one user's
+boxes, see [Token roles and scopes](#token-roles-and-scopes).
 
 ### 3. Configure Claude Desktop
 
@@ -56,12 +69,16 @@ or `%APPDATA%\Claude\claude_desktop_config.json` (Windows)
       "command": "/usr/local/bin/mcp-server",
       "env": {
         "CONTAINARIUM_SERVER_URL": "http://your-containarium-server:8080",
-        "CONTAINARIUM_JWT_TOKEN": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+        "CONTAINARIUM_JWT_TOKEN_FILE": "/home/<you>/.containarium/mcp-token"
       }
     }
   }
 }
 ```
+
+Use an absolute path: `~` is not expanded here. On Windows the server rejects
+token files (its permission check needs Unix mode bits), so set
+`CONTAINARIUM_JWT_TOKEN` to the token itself and replace it before it expires.
 
 **For local testing:**
 ```json
@@ -71,7 +88,7 @@ or `%APPDATA%\Claude\claude_desktop_config.json` (Windows)
       "command": "/Users/yourusername/Workspaces/Containarium/bin/mcp-server",
       "env": {
         "CONTAINARIUM_SERVER_URL": "http://localhost:8080",
-        "CONTAINARIUM_JWT_TOKEN": "your-jwt-token-here",
+        "CONTAINARIUM_JWT_TOKEN_FILE": "/Users/yourusername/.containarium/mcp-token",
         "CONTAINARIUM_DEBUG": "true"
       }
     }
@@ -263,6 +280,10 @@ Get information about the Containarium host system.
 
 ### Create Multiple Containers
 
+These examples act on several users, so they need the
+[box manager](#box-manager) token (plus `ssh:write` and `code:write` for
+*Run Code on a New Box*).
+
 ```
 Create containers for alice, bob, and charlie.
 Alice needs 8GB memory, Bob needs 4 CPU cores,
@@ -359,21 +380,126 @@ The MCP server is configured through environment variables:
 required unless that same credentials file supplies a token for the
 resolved server.
 
-### JWT Token Requirements
+### Token roles and scopes
 
-The JWT token must have:
-- **Role**: `admin` (for container management)
-- **Expiry**: Long enough for your usage (e.g., `8760h` = 1 year)
-- **Signature**: Must match the server's JWT secret
+A **role** decides *whose* resources a token reaches: without `admin`, it reaches
+only the boxes of its own `--username`. A **scope** decides *which actions* it
+can take, and the MCP server offers only the tools the token's scopes cover.
 
-Generate tokens using:
+Always pass `--scopes`. A token minted without it is unrestricted.
+
+#### Read-only observer
+
 ```bash
-containarium token generate \
-  --username mcp-client \
-  --roles admin \
-  --expiry 8760h \
-  --secret-file /etc/containarium/jwt.secret
+(umask 077 && sudo containarium token generate \
+  --username alice --roles user \
+  --scopes containers:read,security:read,routes:read,backups:read,network-policy:read \
+  --expiry 168h \
+  --secret-file /etc/containarium/jwt.secret \
+  --raw > ~/.containarium/mcp-token)
 ```
+
+It reads `alice`'s boxes and cannot change anything through the MCP tools. To
+observe every user's boxes, use `--roles admin` with the same scopes.
+`network-policy:read` lets even a non-admin token read every network policy, so
+drop it if the agent does not need that.
+
+#### Box manager
+
+```bash
+(umask 077 && sudo containarium token generate \
+  --username box-manager --roles admin \
+  --scopes containers:read,containers:write,routes:read,routes:write \
+  --expiry 168h \
+  --secret-file /etc/containarium/jwt.secret \
+  --raw > ~/.containarium/mcp-token)
+```
+
+It creates, resizes, stops and deletes any user's boxes and publishes their
+ports, but gets no tools for secrets, backups or token revocation. The `admin`
+role is what allows `expose_port` and acting for other users; for an agent that
+works on one user's boxes and publishes nothing, use `--roles user` and drop the
+`routes:` scopes. Add only what the workflow needs: `ssh:write` for `connect`,
+`code:write` for `push` and `sync`.
+
+#### Tools that also need the admin role
+
+Some tools need `admin` on the daemon whatever the scopes say, including
+`expose_port`, `delete_route`, the passthrough-route tools, `get_system_info`,
+`list_backends`, `get_backend`, `move_container`, and pentest and ZAP findings.
+
+#### Scope for each tool
+
+<!-- scope-table:begin -->
+| Scope | MCP tools |
+|---|---|
+| `containers:read` | `check_for_updates`, `compose_discover`, `compose_status`, `debug_container`, `get_backend`, `get_container`, `get_metrics_export`, `get_metrics`, `get_system_info`, `get_upgrade_status`, `list_backends`, `list_collaborators`, `list_containers`, `list_recipes`, `list_runners`, `network_tenant_capabilities` |
+| `containers:write` | `add_collaborator`, `apply_box_skill_sets`, `backend_validate_gpu`, `compose_disable`, `compose_enable`, `create_container`, `delete_container`, `deploy_recipe`, `move_container`, `provision_runners`, `remove_collaborator`, `remove_runner`, `resize_container`, `set_metrics_export`, `start_container`, `stop_container`, `toggle_auto_sleep`, `toggle_monitoring`, `upgrade_backend` |
+| `secrets:read` | `get_secret`, `list_secrets` |
+| `secrets:write` | `delete_secret`, `refresh_secrets`, `set_secret` |
+| `kms:admin` | `kms_envelope_coverage`, `kms_migrate_to_envelope`, `kms_status` |
+| `backups:read` | `list_backups` |
+| `backups:write` | `create_backup`, `restore_backup`, `restore_box_backup` |
+| `backups:verify` | `verify_backup` |
+| `routes:read` | `list_passthrough_routes`, `list_routes` |
+| `routes:write` | `add_passthrough_route`, `delete_passthrough_route`, `delete_route`, `expose_port` |
+| `security:read` | `guardrail_policy_get`, `list_bad_destinations`, `list_miner_signatures`, `list_security_sentry_findings`, `network_guard_status`, `query_flow_history`, `security_file_policy_get`, `security_findings`, `security_process_policy_get`, `security_sentry_status`, `zap_status` |
+| `security:write` | `add_bad_destination`, `add_miner_signature`, `install_clamav`, `install_zap`, `remove_bad_destination`, `remove_miner_signature`, `resolve_security_sentry_finding`, `security_file_policy_set`, `security_process_policy_release`, `security_process_policy_set`, `security_remediate`, `security_scan` |
+| `code:write` | `code_attach`, `code_run`, `code_status`, `code_stop`, `push`, `sync` |
+| `ssh:write` | `code_logs`, `code_pending`, `code_runs`, `connect`, `put_file`, `set_ssh_keys`, `sync_ssh_config`, `terminate_user_sessions` |
+| `code:answer` | `code_answer` |
+| `logs:read` | `box_logs` |
+| `tokens:write` | `revoke_token` |
+| `agents:read` | `crew_logs`, `list_agent_engines`, `list_agent_skills` |
+| `agents:run` | `run_agent_skill` |
+| `agents:call` | `call_agent` |
+| `crews:read` | `list_crews` |
+| `crews:run` | `run_crew` |
+| `network-policy:read` | `get_network_policy`, `get_virtual_patch`, `get_waf_policy`, `get_waf_status`, `list_network_policies`, `list_virtual_patches`, `list_waf_policies` |
+| `network-policy:write` | `create_virtual_patch`, `delete_waf_policy`, `patch_tenant_access`, `remove_virtual_patch`, `set_waf_policy` |
+| `code-egress:read` | `code_egress_policy` |
+| `tracker:read` | `sprint_board`, `sprint_list`, `tracker_get_change`, `tracker_get_issue`, `tracker_list_issues` |
+| `tracker:write` | `tracker_claim`, `tracker_comment`, `tracker_create_issue`, `tracker_set_labels`, `tracker_submit_change` |
+| `tracker:admin` | `tracker_route_list` |
+| `gateway:mint` | `mint_gateway_token` |
+<!-- scope-table:end -->
+
+`box_logs` also accepts `ssh:write`.
+
+### Expiry and rotation
+
+The daemon caps token lifetime at 720h (30 days) by default, and
+`token generate` refuses a longer `--expiry`. To keep an agent working, rotate
+the token file instead of asking for a longer lifetime. The MCP server re-reads
+`CONTAINARIUM_JWT_TOKEN_FILE` on every request, so replacing the file needs no
+restart. Run this before the old token expires, for example from a scheduled
+job on the host that holds the secret:
+
+```bash
+(umask 077 && sudo containarium token generate \
+  --username alice --roles user \
+  --scopes containers:read,containers:write \
+  --expiry 168h \
+  --secret-file /etc/containarium/jwt.secret \
+  --raw > ~/.containarium/mcp-token.new) \
+  && mv ~/.containarium/mcp-token.new ~/.containarium/mcp-token
+```
+
+Rotating does not revoke the old token; it stays valid until it expires. See the
+[operator security runbook](security/OPERATOR-SECURITY-RUNBOOK.md) to revoke one.
+
+### Further hardening
+
+- **Tool allow-list**: set `CONTAINARIUM_MCP_TOOLS` in the MCP server's
+  environment to a comma-separated list of tool names or `prefix_*` globs, for
+  example `list_containers,get_container,compose_*`. Only those tools are
+  registered, on top of the scope check. An entry that matches nothing stops the
+  server at startup.
+- **Strict scopes**: set `CONTAINARIUM_STRICT_SCOPES=true` on the daemon to make
+  its scope-checked APIs reject tokens that carry no scopes at all. Run
+  `containarium token unscoped-report` first to see who still uses one.
+- **Token lifecycle and leak response**: see the
+  [operator security runbook](security/OPERATOR-SECURITY-RUNBOOK.md).
 
 ## Security Considerations
 
@@ -381,8 +507,24 @@ containarium token generate \
 
 - **Never commit tokens to git**: Keep JWT tokens in environment variables or secure config
 - **Rotate tokens regularly**: Generate new tokens periodically
-- **Use short expiry for testing**: Use longer expiry only for production
-- **Restrict token scope**: Use role-based access control
+- **Keep expiry short**: rotate the token file rather than lengthening the lifetime
+- **Restrict token scope**: pass `--scopes`, and add the `admin` role only when needed ([Token roles and scopes](#token-roles-and-scopes))
+
+### Tool Annotations
+
+Both MCP servers (the platform server and agent-box) publish `readOnlyHint`,
+`destructiveHint`, `idempotentHint` and `openWorldHint` for every tool, so a
+client can offer a read-only mode or ask before a destructive call.
+
+They are hints to the client, not a security control. A client may ignore them.
+What a token can do is decided by its scopes, which the server enforces, so give
+an unattended agent a read-scoped token rather than relying on its read-only
+mode.
+
+Some tools that change nothing are still not marked read-only, for example
+`get_secret`, which returns a secret value. Read-only tools that return logs or
+file contents (`box_logs`, `code_logs`, `crew_logs`, `read_file`, `tail_log`)
+return whatever the workload wrote there, which can include sensitive data.
 
 ### Network Security
 
@@ -413,7 +555,7 @@ containarium token generate \
       "command": "/usr/local/bin/mcp-server",
       "env": {
         "CONTAINARIUM_SERVER_URL": "http://localhost:8080",  // ← Check this
-        "CONTAINARIUM_JWT_TOKEN": "your-token"
+        "CONTAINARIUM_JWT_TOKEN_FILE": "/home/<you>/.containarium/mcp-token"
       }
     }
   }
@@ -428,6 +570,11 @@ containarium token generate \
 1. **Token expired**: Generate a new token
 2. **Wrong secret**: Ensure token was generated with same secret as daemon
 3. **Wrong token format**: Token should start with `eyJ`
+
+**Error:** `scope required: ...` or `role required: admin`
+
+The token is valid but too narrow for that tool. See
+[Token roles and scopes](#token-roles-and-scopes).
 
 **Verify token:**
 ```bash
@@ -445,7 +592,7 @@ date +%s
 **Solutions:**
 1. **Daemon not running**: Start the daemon
    ```bash
-   containariumd daemon --rest --jwt-secret "your-secret"
+   containariumd daemon --rest --jwt-secret-file /etc/containarium/jwt.secret
    ```
 2. **Wrong port**: Check URL in MCP config matches daemon port
 3. **Firewall blocking**: Check firewall rules allow connections
@@ -461,7 +608,7 @@ Enable debug logging to see all MCP protocol messages:
       "command": "/usr/local/bin/mcp-server",
       "env": {
         "CONTAINARIUM_SERVER_URL": "http://localhost:8080",
-        "CONTAINARIUM_JWT_TOKEN": "your-token",
+        "CONTAINARIUM_JWT_TOKEN_FILE": "/home/<you>/.containarium/mcp-token",
         "CONTAINARIUM_DEBUG": "true"  // ← Enable debug
       }
     }
@@ -564,8 +711,8 @@ func handleNewTool(client *Client, args map[string]interface{}) (string, error) 
 ### Recommended Setup
 
 1. **Dedicated API Server**: Run REST API on dedicated server
-2. **Long-lived Token**: Generate token with 1-year expiry
-3. **Secure Token Storage**: Store token in environment, not in config file
+2. **Scoped, short-lived token**: one per agent, [rotated](#expiry-and-rotation) through a token file
+3. **Secure Token Storage**: keep the token in a `0600` file, not in the client config
 4. **HTTPS**: Use HTTPS for REST API
 5. **Monitoring**: Monitor API usage and errors
 
@@ -573,16 +720,17 @@ func handleNewTool(client *Client, args map[string]interface{}) (string, error) 
 
 **Server side:**
 ```bash
-# Start daemon with persistent JWT secret
-export CONTAINARIUM_JWT_SECRET="$(openssl rand -base64 32)"
-containariumd daemon --rest --address 0.0.0.0 --port 8080
+# Start the daemon with a persistent secret file (see step 2 of the Quick Start)
+containariumd daemon --rest --address 0.0.0.0 --http-port 8080 \
+  --jwt-secret-file /etc/containarium/jwt.secret
 
-# Generate long-lived token
-containarium token generate \
-  --username mcp-production \
-  --roles admin \
-  --expiry 8760h \
-  --secret "$CONTAINARIUM_JWT_SECRET"
+# Mint the agent's token, in another terminal
+(umask 077 && sudo containarium token generate \
+  --username mcp-production --roles admin \
+  --scopes containers:read,containers:write \
+  --expiry 168h \
+  --secret-file /etc/containarium/jwt.secret \
+  --raw > ~/.containarium/mcp-token)
 ```
 
 **Client side (Claude Desktop):**
@@ -593,7 +741,7 @@ containarium token generate \
       "command": "/usr/local/bin/mcp-server",
       "env": {
         "CONTAINARIUM_SERVER_URL": "https://containarium.company.com",
-        "CONTAINARIUM_JWT_TOKEN": "eyJhbGci..."
+        "CONTAINARIUM_JWT_TOKEN_FILE": "/home/<you>/.containarium/mcp-token"
       }
     }
   }

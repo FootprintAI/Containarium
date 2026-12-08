@@ -181,20 +181,21 @@ else
 fi
 
 # 1c. Preflight: sentinel to primary calls are TLS by default (#4051). Without
-# either the plaintext opt-out, or a CA on the sentinel and a sentinel URL on
-# the primary, the new sentinel binary cannot sync certificates or SSH keys.
+# either the plaintext opt-out, or a CA on the sentinel and a primary that can
+# fetch its certificate, the new sentinel binary cannot sync certificates or SSH
+# keys. The primary fetches it from an https:// sentinel URL, or over http only
+# with the explicit opt-in (#4101).
 # Set ALLOW_MISSING_BACKEND_TLS=1 to bypass.
 TLS_CONFIG_PATHS="/etc/containarium/env.secrets /etc/systemd/system/containarium*.service /etc/systemd/system/containarium*.service.d/*.conf"
-tls_check_cmd() {
-    echo "sudo grep -qsE -- '$1' $TLS_CONFIG_PATHS && echo TLS_OK || echo TLS_MISSING"
-}
+# shellcheck source=lib/backend-tls-preflight.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/backend-tls-preflight.sh"
 sentinel_has() {
     [[ "$(gcloud compute ssh "$SENTINEL_VM" --zone="$ZONE" --project="$PROJECT" \
-        --tunnel-through-iap --ssh-flag="-p 2222" --command="$(tls_check_cmd "$1")" 2>/dev/null)" == *TLS_OK* ]]
+        --tunnel-through-iap --ssh-flag="-p 2222" --command="$(tls_check_cmd "$1" "$TLS_CONFIG_PATHS")" 2>/dev/null)" == *TLS_OK* ]]
 }
 primary_has() {
     [[ "$(gcloud compute ssh "$PRIMARY_VM" --zone="$ZONE" --project="$PROJECT" \
-        --tunnel-through-iap --command="$(tls_check_cmd "$1")" 2>/dev/null)" == *TLS_OK* ]]
+        --tunnel-through-iap --command="$(tls_check_cmd "$1" "$TLS_CONFIG_PATHS")" 2>/dev/null)" == *TLS_OK* ]]
 }
 
 if [[ "${ALLOW_MISSING_BACKEND_TLS:-0}" == "1" ]]; then
@@ -203,15 +204,15 @@ else
     echo "==> Preflight: checking sentinel to primary transport (#4051)..."
     if sentinel_has 'CONTAINARIUM_BACKEND_INSECURE_HTTP=(1|true)|--backend-insecure-http'; then
         echo "  OK: sentinel opted into plain http to backends (INSECURE)"
-    elif sentinel_has 'CONTAINARIUM_CA_KEY_FILE=' && primary_has 'CONTAINARIUM_SENTINEL_URL=|--sentinel-url'; then
-        echo "  OK: sentinel has a peer CA and the primary has a sentinel URL"
+    elif sentinel_has 'CONTAINARIUM_CA_KEY_FILE=' && primary_has "$PRIMARY_PEER_CERT_PATTERN"; then
+        echo "  OK: sentinel has a peer CA and the primary can fetch its certificate"
     else
         echo ""
         echo "ERROR: this release calls the primary over TLS by default and the"
         echo "  cluster is not set up for it, so certificate and SSH key sync would fail."
         echo "  Either provision certificates:"
         echo "    sentinel: CONTAINARIUM_CA_KEY_FILE (containarium pki generate-ca)"
-        echo "    primary:  CONTAINARIUM_SENTINEL_URL and CONTAINARIUM_SENTINEL_CA_FILE"
+        echo "    primary:  CONTAINARIUM_SENTINEL_URL=https://... and CONTAINARIUM_SENTINEL_CA_FILE"
         echo "  or accept plain http on the sentinel:"
         echo "    CONTAINARIUM_BACKEND_INSECURE_HTTP=1"
         echo "  See docs/SENTINEL-DESIGN.md. To bypass this check:"
@@ -289,7 +290,7 @@ if (( ${#PEERS[@]} > 0 )); then
     # Peers need interactive sudo — print the command for the user
     echo "  Binary uploaded to $peer:/tmp/containariumd"
     echo "  Run on $peer:"
-    echo "    sudo systemctl stop containarium-tunnel && sudo systemctl stop $PRIMARY_SERVICE && sleep 1 && sudo cp /tmp/containariumd /usr/local/bin/containariumd && sudo chmod +x /usr/local/bin/containariumd && sudo ln -sf /usr/local/bin/containariumd /usr/local/bin/containarium && sudo systemctl start $PRIMARY_SERVICE && sudo systemctl start containarium-tunnel"
+    echo "    sudo systemctl stop containarium-tunnel && sudo systemctl stop $PRIMARY_SERVICE && sleep 1 && sudo install -m 0755 /tmp/containariumd /usr/local/bin/containariumd && sudo ln -sf /usr/local/bin/containariumd /usr/local/bin/containarium && sudo systemctl start $PRIMARY_SERVICE && sudo systemctl start containarium-tunnel"
   done
 fi
 

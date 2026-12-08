@@ -75,6 +75,37 @@ a statement of what was checked and what the fix is, and expires
 outlive its review. Remove the entry as soon as the pinned tool in
 `tools.lock.json` carries the fix.
 
+### Current exception: the `tar` bundled inside npm
+
+The pinned npm 12.2.1 bundles node-tar 7.5.22. On 2026-12-08 the latest npm
+(12.2.3) bundled the same copy, so there is no npm release to move to. 22
+HIGH advisories are excepted until **2027-03-31** (#3887; two of them,
+CVE-2026-140118 and CVE-2026-140119, were new that week and accepted by the
+owner on 2026-12-08). Retiring them is
+#4139: re-check npm by 2027-03-15, because the release job fails once the
+entries expire.
+
+What this means for a box that has the managed tools:
+
+- `npm` and `npx` in `/usr/local/bin` are this copy, for every user in the
+  box including root; an npm in `/usr/bin` does not change that. The host
+  does not run it.
+- npm's package unpacking drops symlink and hardlink entries. That covers the
+  escape advisories only.
+- It does not cover the link-target memory advisories: assume they are
+  reachable through a package tarball, so a package a box installs can
+  probably crash that install.
+- Both points were read from the source, not tested with a hostile archive.
+- If a write did escape the unpack directory, it would have the rights of
+  whoever ran npm, inside that box. npm 12 does not run a dependency's install
+  scripts unless approved, so this would give a malicious package more than
+  it otherwise gets.
+- The crash and memory advisories can stop npm and put memory pressure on the
+  box.
+
+The full review, including what was not checked, is in
+`trivy-exceptions.yaml`.
+
 ## Install on each host
 
 Install the tools alongside the matching daemon release. A binary-only

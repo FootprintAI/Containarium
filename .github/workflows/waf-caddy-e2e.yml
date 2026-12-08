@@ -22,6 +22,7 @@ on:
       - internal/waflog/**
       - scripts/install-xcaddy.sh
       - scripts/xcaddy-version.env
+      - scripts/build-caddy-re2-variant.sh
       - .github/workflows/waf-caddy-e2e.yml
   # No `branches:` filter: stacked PRs must get checks too (#1215).
   pull_request:
@@ -38,6 +39,7 @@ on:
       - internal/waflog/**
       - scripts/install-xcaddy.sh
       - scripts/xcaddy-version.env
+      - scripts/build-caddy-re2-variant.sh
       - .github/workflows/waf-caddy-e2e.yml
 
 permissions:
@@ -51,7 +53,7 @@ jobs:
   waf-caddy-e2e:
     name: CRS block through the Caddy release asset
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -119,6 +121,29 @@ jobs:
           grep -q -- '--- PASS: TestWAFOverheadRealCaddy (' "$RUNNER_TEMP/waf-overhead.log" \
             || { echo "::error::the overhead measurement did not run"; exit 1; }
           cat "$RUNNER_TEMP/waf-overhead.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the RE2 variant (measurement only)
+        # Not shipped: the asset's Coraza with @rx on RE2, to measure whether a
+        # faster regular-expression backend helps (#4089).
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/re2"
+          scripts/build-caddy-re2-variant.sh "$RUNNER_TEMP/re2/caddy"
+          go version -m "$RUNNER_TEMP/re2/caddy" | grep -E 'corazawaf/coraza-wasilibs|wasilibs/go-re2'
+
+      - name: Measure the inspection mitigations
+        # Recorded, not gated, like the step above (#4089). The report is the
+        # job summary.
+        run: |
+          set -euo pipefail
+          WAF_MITIGATION_OUT="$RUNNER_TEMP/waf-mitigation.md" \
+          WAF_CADDY_BIN="$RUNNER_TEMP/asset/caddy-linux-amd64" \
+          WAF_RE2_CADDY_BIN="$RUNNER_TEMP/re2/caddy" \
+            go test -v -count=1 -timeout 30m -tags=waf_real_caddy \
+              -run '^TestWAFInspectionMitigations$' ./internal/app/ | tee "$RUNNER_TEMP/waf-mitigation.log"
+          grep -q -- '--- PASS: TestWAFInspectionMitigations (' "$RUNNER_TEMP/waf-mitigation.log" \
+            || { echo "::error::the mitigation measurement did not run"; exit 1; }
+          cat "$RUNNER_TEMP/waf-mitigation.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Copy the asset for the scan
         run: |

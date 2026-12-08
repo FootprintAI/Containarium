@@ -59,10 +59,10 @@ bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 # run_case <name> <previous-content|-> <new-content> <want-rc>
 run_case() {
   local name="$1" prev="$2" new="$3" want="$4" d="$work/$1"
-  mkdir -p "$d/bin"; : > "$d/log"
+  mkdir -p "$d/bin" "$d/pins"; : > "$d/log"; : > "$d/pins/ingress-7"
   [ "$prev" = "-" ] || printf '%s' "$prev" > "$d/bin/containariumd"
   printf '%s' "$new" > /tmp/containariumd.$$
-  local cmd; cmd="$(BIN_DIR="$d/bin" SRC="/tmp/containariumd.$$" HEALTH_TRIES="${TRIES:-2}" HEALTH_INTERVAL=0 \
+  local cmd; cmd="$(NETPOLICY_PIN_DIR="$d/pins" BIN_DIR="$d/bin" SRC="/tmp/containariumd.$$" HEALTH_TRIES="${TRIES:-2}" HEALTH_INTERVAL=0 \
     deploy_install_cmd containarium ${URL-http://localhost:8080/health})"
   PATH="$work/fakebin:$PATH" FAKE_LOG="$d/log" FAKE_START_OK="${START_OK:-}" FAKE_BIN="$d/bin/containariumd" bash -c "$cmd" >"$d/out" 2>&1
   local rc=$?; rm -f /tmp/containariumd.$$
@@ -74,7 +74,12 @@ run_case healthy old-good new-good 0
 [ "$(cat "$CASE_DIR/bin/containariumd")" = new-good ] && ok "healthy: new binary installed" || bad "healthy: new binary installed"
 [ "$(cat "$CASE_DIR/bin/containariumd.old" 2>/dev/null)" = old-good ] && ok "healthy: previous binary kept as .old" || bad "healthy: previous binary kept as .old"
 
+[ -e "$CASE_DIR/pins/ingress-7" ] && ok "healthy: pinned programs left alone" || bad "healthy: pinned programs left alone"
+
 run_case unhealthy old-good new-bad 1
+# A previous binary from before the pins would leave them deciding (#4099).
+[ ! -e "$CASE_DIR/pins" ] && ok "unhealthy: pinned programs removed after the rollback" || bad "unhealthy: pinned programs removed after the rollback"
+[ "$(grep -n 'systemctl start' "$CASE_DIR/log" | tail -1 | cut -d: -f1)" = "$(wc -l < "$CASE_DIR/log" | tr -d ' ')" ] && ok "unhealthy: nothing stops the restored daemon again" || bad "unhealthy: nothing stops the restored daemon again"
 [ "$(cat "$CASE_DIR/bin/containariumd")" = old-good ] && ok "unhealthy: previous binary restored" || bad "unhealthy: previous binary restored"
 [ "$(grep -c 'systemctl start' "$CASE_DIR/log")" -ge 2 ] && ok "unhealthy: service started again after restore" || bad "unhealthy: service started again after restore"
 grep -q 'rolled back' "$CASE_DIR/out" && ok "unhealthy: says it rolled back" || bad "unhealthy: says it rolled back"
@@ -83,6 +88,7 @@ grep -q 'rolled back' "$CASE_DIR/out" && ok "unhealthy: says it rolled back" || 
 START_OK=1 run_case restart-fails old-good new-bad 1
 if grep -q 'rolled back' "$CASE_DIR/out"; then bad "restart fails: must not say rolled back"; else ok "restart fails: does not claim a rollback"; fi
 grep -q 'ROLLBACK FAILED' "$CASE_DIR/out" && ok "restart fails: reports the failed rollback" || bad "restart fails: reports the failed rollback"
+[ -e "$CASE_DIR/pins/ingress-7" ] && ok "restart fails: pinned programs kept, nothing else is deciding" || bad "restart fails: pinned programs kept, nothing else is deciding"
 
 # The restore itself (mv) fails: .old missing at restore time.
 mkdir -p "$work/mvfail/bin"; : > "$work/mvfail/log"
@@ -229,6 +235,30 @@ run_case first-install - new-good 0
 
 run_case first-unhealthy - new-bad 1
 grep -qi 'no previous' "$CASE_DIR/out" && ok "first install unhealthy: reports nothing to restore" || bad "first install unhealthy: reports nothing to restore"
+
+# The in-host WAF process executes the installed binary and is not stopped by a
+# deploy (#4100), so the file must be replaced, never written in place ("Text
+# file busy"). The same holds for a .old that a process still runs after an
+# earlier upgrade renamed it there.
+d="$work/busy"; mkdir -p "$d/bin"; : > "$d/log"
+cp "$(command -v sleep)" "$d/bin/containariumd"; cp "$(command -v sleep)" "$d/bin/containariumd.old"
+"$d/bin/containariumd" 60 & busy1=$!
+"$d/bin/containariumd.old" 60 & busy2=$!
+printf new-good > "$d/src"
+cmd="$(BIN_DIR="$d/bin" SRC="$d/src" HEALTH_TRIES=2 HEALTH_INTERVAL=0 deploy_install_cmd containarium http://x)"
+PATH="$work/fakebin:$PATH" FAKE_LOG="$d/log" FAKE_BIN="$d/bin/containariumd" bash -c "$cmd" >"$d/out" 2>&1; rc=$?
+kill "$busy1" "$busy2" 2>/dev/null
+[ $rc = 0 ] && [ "$(cat "$d/bin/containariumd")" = new-good ] && ok "running binary: replaced" || { bad "running binary: replaced (rc=$rc)"; sed 's/^/    /' "$d/out"; }
+
+# A rollback also moves the in-host WAF process back off the binary that was
+# just judged bad (#4100), before the daemon is started again. A release older
+# than the WAF unit handling would not do it itself.
+run_case waf-rollback old-good new-bad 1
+restart_at=$(grep -n 'systemctl try-restart containarium-waf.service' "$CASE_DIR/log" | cut -d: -f1)
+start_at=$(grep -n 'systemctl start' "$CASE_DIR/log" | tail -1 | cut -d: -f1)
+[ -n "$restart_at" ] && [ "$restart_at" -lt "$start_at" ] && ok "rollback: WAF unit restarted before the daemon" || bad "rollback: WAF unit restarted before the daemon"
+run_case waf-healthy old-good new-good 0
+if grep -q 'containarium-waf' "$CASE_DIR/log"; then bad "healthy deploy: WAF unit left to the new daemon"; else ok "healthy deploy: WAF unit left to the new daemon"; fi
 
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]

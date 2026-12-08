@@ -98,6 +98,7 @@ var (
 	placementCPUAware      bool
 	requirePeerMTLS        bool
 	insecurePeerHTTP       bool
+	insecurePKIBootstrap   bool
 	publicHostname         string
 	publicAliases          []string
 	publicBaseDomains      []string
@@ -263,6 +264,7 @@ func init() {
 	daemonCmd.Flags().BoolVar(&cpuOvercommitEnforce, "cpu-overcommit-enforce", envBool("CONTAINARIUM_CPU_OVERCOMMIT_ENFORCE", false), "With --cpu-overcommit-factor > 0, actually reject over-ceiling creates. When false (default), the check is advisory (logs what it would reject). Env: CONTAINARIUM_CPU_OVERCOMMIT_ENFORCE (#1029).")
 	daemonCmd.Flags().BoolVar(&requirePeerMTLS, "require-peer-mtls", envBool("CONTAINARIUM_REQUIRE_PEER_MTLS", false), "Refuse to start when daemon-to-peer calls would fall back to plain HTTP because the peer-PKI bootstrap failed or was skipped. Off by default; calls to sentinel-discovered peers over plain HTTP are refused anyway (see --insecure-peer-http). Env: CONTAINARIUM_REQUIRE_PEER_MTLS (#3517).")
 	daemonCmd.Flags().BoolVar(&insecurePeerHTTP, "insecure-peer-http", envBool("CONTAINARIUM_INSECURE_PEER_HTTP", false), "INSECURE: send calls to sentinel-discovered peers, including user tokens and terminal I/O, over plain HTTP off this host. Without it they are refused when the sentinel URL is http://. Env: CONTAINARIUM_INSECURE_PEER_HTTP (#4051).")
+	daemonCmd.Flags().BoolVar(&insecurePKIBootstrap, "insecure-peer-pki-bootstrap", envBool("CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP", false), "INSECURE: fetch the peer certificate from an http:// sentinel on another host, which sends this daemon's private key in clear. Without it that bootstrap is refused; a loopback sentinel URL needs no opt-in. Env: CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP (#4101).")
 	daemonCmd.Flags().BoolVar(&placementCPUAware, "placement-cpu-aware", envBool("CONTAINARIUM_PLACEMENT_CPU_AWARE", false), "When a pool create has no explicit backend, place it on the least CPU-committed healthy peer instead of an arbitrary one. Off by default (first-healthy). Env: CONTAINARIUM_PLACEMENT_CPU_AWARE (#1029).")
 }
 
@@ -345,6 +347,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		runtime = server.RuntimeLXC
 	}
 	log.Printf("Box runtime: %s", runtime)
+	startWAFUnitConverge(runtime)
 
 	// Check Incus version before starting daemon. Skipped on k8s runtime
 	// because a K8s host typically has no incus; box lifecycle runs via the
@@ -766,6 +769,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		PlacementCPUAware:      placementCPUAware,
 		RequirePeerMTLS:        requirePeerMTLS,
 		InsecurePeerHTTP:       insecurePeerHTTP,
+		InsecurePKIBootstrap:   insecurePKIBootstrap,
 		PublicHostname:         publicHostname,
 		PublicAliases:          publicAliases,
 		PublicBaseDomains:      resolvePublicBaseDomains(publicBaseDomains, baseDomain, byocBackend),

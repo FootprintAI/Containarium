@@ -219,7 +219,7 @@ jobs:
       - name: Assert every file-policy load test passed (exact count)
         if: always()
         env:
-          FILEPOLICY_LOAD_TESTS: "16"
+          FILEPOLICY_LOAD_TESTS: "18"
         run: |
           set -euo pipefail
           test -f internal/netbpf/ebpf-load-test.log || {
@@ -259,14 +259,26 @@ jobs:
           fi
           echo "All $got WAF steering tests passed."
 
+      # Programs pinned across a daemon restart (#4099): the test is the only
+      # proof that they outlive their loader, so it must have run.
+      - name: Assert the pinning test passed
+        if: always()
+        run: |
+          set -euo pipefail
+          grep -q '^--- PASS: TestPin_ProgramsOutliveTheLoaderAndAreTakenOver' internal/netbpf/ebpf-load-test.log || {
+            echo "::error::TestPin_ProgramsOutliveTheLoaderAndAreTakenOver did not pass"
+            exit 1
+          }
+
       # The in-host WAF datapath (#4084, slice S9 of #662): the real enforcer
       # steering two tenants' box-to-box traffic through the real proxy, the
       # failure modes, boxes dodging it or losing their address, failed enforcer
-      # passes, broken policy routing, and the bridge MAC table ageing out.
+      # passes, broken policy routing, the bridge MAC table ageing out, and a
+      # daemon stop and restart (#4099).
       - name: Run the in-host WAF datapath tests (exact count)
         if: ${{ !cancelled() }}
         env:
-          WAF_DATAPATH_TESTS: "9"
+          WAF_DATAPATH_TESTS: "11"
         run: |
           set -euo pipefail
           sudo -E env "PATH=$PATH" go test -tags=ebpf_load -v -count=1 -timeout 12m -run '^TestWAFDatapath_' ./internal/server/ | tee waf-datapath.log
@@ -377,10 +389,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      FILEPOLICY_LOAD_TESTS: "16"
+      FILEPOLICY_LOAD_TESTS: "18"
       PROTOTYPE_CHECKS: "23"
       WAF_STEER_TESTS: "6"
-      WAF_DATAPATH_TESTS: "9"
+      WAF_DATAPATH_TESTS: "11"
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

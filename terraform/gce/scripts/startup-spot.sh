@@ -503,8 +503,11 @@ if [ -n "$SENTINEL_BINARY_URL" ] && [ "$BINARY_INSTALLED" = "false" ]; then
     echo "Downloading from sentinel: $SENTINEL_BINARY_URL"
     # Retry up to 10 times (sentinel may still be booting)
     for i in {1..10}; do
-        if curl -fsSL --connect-timeout 5 "$SENTINEL_BINARY_URL" -o /usr/local/bin/containariumd; then
-            chmod +x /usr/local/bin/containariumd
+        # Rename into place: after a reboot the in-host WAF service may already
+        # be running the old file, which cannot be written to (#4100).
+        if curl -fsSL --connect-timeout 5 "$SENTINEL_BINARY_URL" -o /usr/local/bin/containariumd.new; then
+            chmod +x /usr/local/bin/containariumd.new
+            mv -f /usr/local/bin/containariumd.new /usr/local/bin/containariumd
             echo "✓ Containarium downloaded from sentinel"
             BINARY_INSTALLED=true
             break
@@ -517,8 +520,9 @@ fi
 # Fallback to explicit URL (e.g., GitHub releases, GCS)
 if [ -n "$CONTAINARIUM_BINARY_URL" ] && [ "$BINARY_INSTALLED" = "false" ]; then
     echo "Downloading from: $CONTAINARIUM_BINARY_URL"
-    curl -fsSL "$CONTAINARIUM_BINARY_URL" -o /usr/local/bin/containariumd
-    chmod +x /usr/local/bin/containariumd
+    curl -fsSL "$CONTAINARIUM_BINARY_URL" -o /usr/local/bin/containariumd.new
+    chmod +x /usr/local/bin/containariumd.new
+    mv -f /usr/local/bin/containariumd.new /usr/local/bin/containariumd
     echo "✓ Containarium daemon downloaded"
     BINARY_INSTALLED=true
 fi

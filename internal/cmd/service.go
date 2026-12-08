@@ -14,6 +14,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/hostcheck"
 	"github.com/footprintai/containarium/internal/secretfile"
+	"github.com/footprintai/containarium/internal/wafunit"
 )
 
 const systemdServicePath = "/etc/systemd/system/containarium.service"
@@ -187,12 +188,18 @@ var serviceCmd = &cobra.Command{
 
 var serviceInstallCmd = &cobra.Command{
 	Use:   "install",
-	Short: "Install the systemd service file and enable the daemon",
+	Short: "Install the systemd service files and enable the daemon and in-host WAF",
 	Long: `Install the Containarium systemd service file to /etc/systemd/system/.
 
 The service is configured with minimal flags (--rest --jwt-secret-file) because
 the daemon auto-detects PostgreSQL and Caddy from Incus containers, and loads
 persisted config (base-domain, ports, etc.) from the daemon_config table in PostgreSQL.
+
+It also installs and enables containarium-waf.service, the in-host WAF process,
+and (re)starts it if it is not already running this binary; a restart resets the
+connections it is inspecting. The daemon does the same when it starts, so
+binary-only upgrades need no extra step. To keep the process off a host, mask
+the unit (before the first install, if it must never run).
 
 Requires root privileges.`,
 	RunE: runServiceInstall,
@@ -231,6 +238,9 @@ func runServiceInstall(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to reload systemd: %w", err)
 	}
 	applyPlatformCPUWeightNow()
+	// Before the daemon starts: a fail-closed tenant's listed ports are refused
+	// while the WAF process is down (#4100).
+	convergeWAFUnit()
 
 	// Enable service
 	if err := exec.Command("systemctl", "enable", "containarium").Run(); err != nil {
@@ -391,6 +401,13 @@ func runServiceUninstall(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to remove service file: %w", err)
 	}
 	removeCompatSymlink("/")
+	// Programs first: without them nothing steers to the process being removed.
+	if err := removePinnedPrograms("/"); err != nil {
+		log.Printf("WARNING: %v", err)
+	}
+	if err := wafunit.Local().Remove(cmd.Context()); err != nil {
+		log.Printf("WARNING: %v", err)
+	}
 
 	_ = exec.Command("systemctl", "daemon-reload").Run()
 

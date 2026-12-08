@@ -320,6 +320,8 @@ func (r *recordingWafSteering) Withdraw(_ context.Context, why error) {
 }
 func (*recordingWafSteering) detach()               {}
 func (*recordingWafSteering) close(context.Context) {}
+func (*recordingWafSteering) steering() bool        { return false }
+func (*recordingWafSteering) handoverReady() bool   { return true }
 
 type listFailingInspector struct{ *fakeInspector }
 

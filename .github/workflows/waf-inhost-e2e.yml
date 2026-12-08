@@ -19,8 +19,13 @@ on:
       - 'internal/server/waf_*.go'
       - 'internal/server/network_policy_*.go'
       - 'internal/cmd/waf*.go'
+      - 'internal/cmd/service*.go'
+      - 'internal/cmd/pool_join.go'
+      - 'internal/cmd/daemon.go'
+      - 'internal/wafunit/**'
       - 'scripts/containarium-waf.service'
       - 'scripts/waf-inhost-e2e.sh'
+      - 'scripts/waf-unit-install-e2e.sh'
       - '.github/workflows/waf-inhost-e2e.yml'
   # No `branches:` filter: a base filter leaves stacked PRs with no checks.
   pull_request:
@@ -32,8 +37,13 @@ on:
       - 'internal/server/waf_*.go'
       - 'internal/server/network_policy_*.go'
       - 'internal/cmd/waf*.go'
+      - 'internal/cmd/service*.go'
+      - 'internal/cmd/pool_join.go'
+      - 'internal/cmd/daemon.go'
+      - 'internal/wafunit/**'
       - 'scripts/containarium-waf.service'
       - 'scripts/waf-inhost-e2e.sh'
+      - 'scripts/waf-unit-install-e2e.sh'
       - '.github/workflows/waf-inhost-e2e.yml'
 
 permissions:
@@ -269,6 +279,16 @@ jobs:
           got=$(grep -c '^PASS: ' waf-inhost-e2e.log)
           [ "$got" = 21 ] || { echo "::error::$got assertions passed, expected 21"; exit 1; }
 
+      # #4100: what the installers and a binary-only upgrade do to the WAF
+      # unit, which no unit test can show. Replaces the hand-run daemon above.
+      - name: Installers and upgrades set up the WAF unit
+        run: |
+          set -euo pipefail
+          sudo pkill -f "[c]ontainarium daemon" || true
+          bash scripts/waf-unit-install-e2e.sh | tee waf-unit-install-e2e.log
+          got=$(grep -c '^PASS: ' waf-unit-install-e2e.log)
+          [ "$got" = 8 ] || { echo "::error::$got assertions passed, expected 8"; exit 1; }
+
       - name: Collect diagnostics on failure
         if: failure()
         run: |
@@ -285,5 +305,5 @@ jobs:
         if: always()
         run: |
           sudo pkill -f "[c]ontainarium daemon" || true # bracket: never matches this script's own text
-          sudo systemctl stop containarium-waf.service || true
+          sudo systemctl stop containarium-tunnel.service containarium.service containarium-waf.service || true
           for c in alice-container alice2-container bob-container bob2-container; do sudo incus delete -f $c 2>/dev/null || true; done
