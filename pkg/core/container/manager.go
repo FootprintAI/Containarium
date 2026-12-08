@@ -791,33 +791,26 @@ func (m *Manager) installPackages(containerName string, enablePodman bool, stack
 	}
 
 	// Update package lists
-	if err := m.incus.Exec(containerName, pkgMgr.UpdateCmd()); err != nil {
+	if err := m.execChecked(containerName, pkgMgr.UpdateCmd()); err != nil {
 		return fmt.Errorf("package repo update failed: %w", err)
 	}
 
 	// Build package list from OS-specific base packages
 	packages := pkgMgr.BasePackages()
 
-	// Add Podman
-	if enablePodman {
-		if pkgMgr.PodmanAvailableInBaseRepos() {
-			// RHEL/Rocky: podman is in base repos, just add to package list
-			packages = append(packages, "podman")
-		} else {
-			// Debian/Ubuntu: need Kubic repo for newer Podman
-			prereqCmd := pkgMgr.InstallCmd([]string{"curl", "gpg"})
-			if err := m.incus.Exec(containerName, prereqCmd); err != nil {
-				return fmt.Errorf("failed to install prerequisites: %w", err)
-			}
-
-			repoScript := pkgMgr.PodmanRepoScript()
-			if repoScript != "" {
-				if err := m.incus.Exec(containerName, []string{"/bin/bash", "-c", repoScript}); err != nil {
-					log.Printf("Warning: failed to add Podman repository, using distro's podman: %v", err)
-				}
-			}
-			packages = append(packages, "podman")
+	// Stack pre-install steps below fetch repository keys with curl and gpg,
+	// before the package install that would otherwise bring them in.
+	if family == ostype.Debian && (enablePodman || stackID != "") {
+		if err := m.execChecked(containerName, pkgMgr.InstallCmd([]string{"curl", "gpg"})); err != nil {
+			return fmt.Errorf("failed to install prerequisites: %w", err)
 		}
+	}
+
+	// Podman comes from the distribution's own repositories. A third-party
+	// repository used here once left boxes without podman when one of its
+	// mirrors was inconsistent (#4160).
+	if enablePodman {
+		packages = append(packages, "podman")
 	}
 
 	// Collect base script packages and run their pre-install commands
@@ -826,7 +819,7 @@ func (m *Manager) installPackages(containerName string, enablePodman bool, stack
 	for _, bs := range baseScripts {
 		for _, cmd := range bs.GetPreInstallForFamily(familyStr) {
 			cmd = strings.ReplaceAll(cmd, "{{USERNAME}}", username)
-			_ = m.incus.Exec(containerName, []string{"bash", "-c", cmd})
+			m.execBestEffort(containerName, "base script pre-install", []string{"bash", "-c", cmd})
 		}
 		packages = append(packages, bs.GetPackagesForFamily(familyStr)...)
 	}
@@ -839,14 +832,14 @@ func (m *Manager) installPackages(containerName string, enablePodman bool, stack
 			// Run pre-install commands as root (e.g., adding repos). Stack
 			// parameters are exported as CONTAINARIUM_STACK_<name> env vars.
 			for _, cmd := range stack.GetPreInstallForFamily(familyStr) {
-				_ = m.incus.Exec(containerName, []string{"bash", "-c", envPrefix + cmd})
+				m.execBestEffort(containerName, "stack pre-install", []string{"bash", "-c", envPrefix + cmd})
 			}
 			packages = append(packages, stack.GetPackagesForFamily(familyStr)...)
 		}
 	}
 
 	// Install packages
-	if err := m.incus.Exec(containerName, pkgMgr.InstallCmd(packages)); err != nil {
+	if err := m.execChecked(containerName, pkgMgr.InstallCmd(packages)); err != nil {
 		return fmt.Errorf("package install failed: %w", err)
 	}
 
@@ -856,10 +849,10 @@ func (m *Manager) installPackages(containerName string, enablePodman bool, stack
 
 	// Enable services and install podman-compose
 	if enablePodman {
-		if err := m.incus.Exec(containerName, []string{"systemctl", "enable", "podman"}); err != nil {
+		if err := m.execChecked(containerName, []string{"systemctl", "enable", "podman"}); err != nil {
 			return fmt.Errorf("failed to enable podman: %w", err)
 		}
-		if err := m.incus.Exec(containerName, []string{"systemctl", "start", "podman"}); err != nil {
+		if err := m.execChecked(containerName, []string{"systemctl", "start", "podman"}); err != nil {
 			return fmt.Errorf("failed to start podman: %w", err)
 		}
 
@@ -873,10 +866,10 @@ func (m *Manager) installPackages(containerName string, enablePodman bool, stack
 		}
 
 		// Install podman-compose via pip
-		if err := m.incus.Exec(containerName, pkgMgr.PipInstallCmd()); err != nil {
+		if err := m.execChecked(containerName, pkgMgr.PipInstallCmd()); err != nil {
 			log.Printf("Warning: failed to install pip: %v", err)
 		} else {
-			if err := m.incus.Exec(containerName, []string{"pip3", "install", "--break-system-packages", "podman-compose"}); err != nil {
+			if err := m.execChecked(containerName, []string{"pip3", "install", "--break-system-packages", "podman-compose"}); err != nil {
 				log.Printf("Warning: failed to install podman-compose via pip: %v", err)
 			}
 		}
@@ -895,7 +888,7 @@ func (m *Manager) installPackages(containerName string, enablePodman bool, stack
 	// (internal/security) re-asserts it on running boxes afterwards.
 	// Fatal on failure: a box this daemon cannot write a file into is not
 	// a box the rest of provisioning will succeed on either.
-	if err := m.incus.Exec(containerName, []string{"mkdir", "-p", sshdpolicy.DropInDir}); err != nil {
+	if err := m.execChecked(containerName, []string{"mkdir", "-p", sshdpolicy.DropInDir}); err != nil {
 		return fmt.Errorf("failed to create %s: %w", sshdpolicy.DropInDir, err)
 	}
 	if err := m.incus.WriteFile(containerName, sshdpolicy.DropInPath, sshdpolicy.DropInContent(), sshdpolicy.DropInMode); err != nil {
@@ -903,12 +896,12 @@ func (m *Manager) installPackages(containerName string, enablePodman bool, stack
 	}
 
 	sshService := pkgMgr.SSHServiceName()
-	if err := m.incus.Exec(containerName, []string{"systemctl", "enable", sshService}); err != nil {
+	if err := m.execChecked(containerName, []string{"systemctl", "enable", sshService}); err != nil {
 		return fmt.Errorf("failed to enable %s: %w", sshService, err)
 	}
 	// restart, not start: an image that ships sshd already running would
 	// otherwise keep serving the pre-drop-in configuration.
-	if err := m.incus.Exec(containerName, []string{"systemctl", "restart", sshService}); err != nil {
+	if err := m.execChecked(containerName, []string{"systemctl", "restart", sshService}); err != nil {
 		return fmt.Errorf("failed to restart %s: %w", sshService, err)
 	}
 

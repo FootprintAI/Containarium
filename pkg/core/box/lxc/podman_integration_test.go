@@ -53,6 +53,13 @@ func TestIntegrationIncus_PodmanEnabledRoundTripsThroughGetAndList(t *testing.T)
 		}
 	}
 
+	// The flag is not the thing the user asked for: podman itself has to be
+	// installed and runnable (#4160, where a failed install still reported a
+	// successful create).
+	if stdout, stderr, code, err := client.ExecWithExitCode(onInstance, []string{"podman", "info"}); err != nil || code != 0 {
+		t.Errorf("podman info in the podman box: exit %d, err %v\n%s%s", code, err, stdout, stderr)
+	}
+
 	// A box that predates the key: created straight through Incus, so it has
 	// no user.containarium.podman_enabled at all.
 	if err := client.CreateContainer(incus.ContainerConfig{

@@ -55,8 +55,11 @@ func (b *stagesBackend) SetConfig(_, key, value string) error {
 	return nil
 }
 func (b *stagesBackend) Exec(string, []string) error { return nil }
-func (b *stagesBackend) ExecWithExitCode(string, []string) (string, string, int, error) {
-	return "", "", 1, nil // no cloud-init: the stack-install path skips its wait
+func (b *stagesBackend) ExecWithExitCode(_ string, cmd []string) (string, string, int, error) {
+	if len(cmd) == 3 && cmd[2] == "command -v cloud-init" {
+		return "", "", 1, nil // no cloud-init: the stack-install path skips its wait
+	}
+	return "", "", 0, nil
 }
 func (b *stagesBackend) WriteFile(string, string, []byte, string) error {
 	return nil

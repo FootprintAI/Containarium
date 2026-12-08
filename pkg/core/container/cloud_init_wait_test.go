@@ -27,8 +27,11 @@ type cloudInitProbeBackend struct {
 	probeErr      error
 }
 
-func (b *cloudInitProbeBackend) ExecWithExitCode(_ string, _ []string) (string, string, int, error) {
-	return "", "", b.probeExitCode, b.probeErr
+func (b *cloudInitProbeBackend) ExecWithExitCode(_ string, cmd []string) (string, string, int, error) {
+	if len(cmd) == 3 && cmd[2] == "command -v cloud-init" {
+		return "", "", b.probeExitCode, b.probeErr
+	}
+	return "", "", 0, errors.New("stop here: installPackages progressed past the cloud-init wait")
 }
 
 func (b *cloudInitProbeBackend) Exec(_ string, _ []string) error {

@@ -28,12 +28,6 @@ type PackageManager interface {
 	// already includes it). A failure must not fail provisioning (#2121).
 	MoshInstallScript() string
 
-	// PodmanAvailableInBaseRepos returns true if podman is in the distro's base repos.
-	PodmanAvailableInBaseRepos() bool
-
-	// PodmanRepoScript returns a bash script to add the Podman repo (empty if not needed).
-	PodmanRepoScript() string
-
 	// PipInstallCmd returns the command to install pip.
 	PipInstallCmd() []string
 

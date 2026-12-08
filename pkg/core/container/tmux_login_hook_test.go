@@ -23,8 +23,14 @@ type provisionRecorder struct {
 	moshExecErr  error  // returned by the separate mosh install script (RHEL/EPEL)
 }
 
-func (b *provisionRecorder) ExecWithExitCode(_ string, _ []string) (string, string, int, error) {
-	return "", "", 1, nil // no cloud-init: skip the wait
+func (b *provisionRecorder) ExecWithExitCode(box string, command []string) (string, string, int, error) {
+	if len(command) == 3 && command[2] == "command -v cloud-init" {
+		return "", "", 1, nil // no cloud-init: skip the wait
+	}
+	if err := b.Exec(box, command); err != nil {
+		return "", err.Error(), 1, nil
+	}
+	return "", "", 0, nil
 }
 
 func (b *provisionRecorder) Exec(_ string, command []string) error {
