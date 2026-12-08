@@ -472,8 +472,8 @@ build-bundle-all: ## Build bundles for linux/amd64 and linux/arm64
 
 install: build ## Install both containarium and containariumd to /usr/local/bin (requires sudo)
 	@echo "==> Installing $(BINARY_NAME) and $(DAEMON_BINARY_NAME) to /usr/local/bin..."
-	@sudo cp $(BUILD_DIR)/$(BINARY_NAME) /usr/local/bin/
-	@sudo cp $(BUILD_DIR)/$(DAEMON_BINARY_NAME) /usr/local/bin/
+	@sudo install -m 0755 $(BUILD_DIR)/$(BINARY_NAME) /usr/local/bin/
+	@sudo install -m 0755 $(BUILD_DIR)/$(DAEMON_BINARY_NAME) /usr/local/bin/
 	@echo "==> Installed successfully. Run '$(BINARY_NAME) --help' or '$(DAEMON_BINARY_NAME) --help' to get started"
 
 install-client: proto ## Install only the containarium client binary to /usr/local/bin (requires sudo; what a laptop wants)

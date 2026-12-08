@@ -140,6 +140,13 @@ toolchain_report() {
   echo "         runs are unaffected). Install it on this host: see docs/MANAGED-TOOLCHAINS.md."
 }
 
+# After a rollback, move the in-host WAF process back off the replaced binary
+# (#4100): an older release would not. A no-op where it is absent, masked or
+# stopped, and never fails the rollback.
+waf_follow_binary() {
+  systemctl try-restart containarium-waf.service 2>/dev/null || true
+}
+
 # Find the running daemon PID whether it's the bare process or systemd-managed.
 # Anchor the match to the START of the cmdline ("<bin> daemon …") so it only
 # ever matches the real daemon — NOT a bash wrapper, the containarium-runner-
@@ -408,6 +415,7 @@ cmd_deploy() {
 
   log "DEPLOY UNHEALTHY — rolling back to ${oldver}"
   install -m 0755 "$bak" "$BIN"
+  waf_follow_binary
   systemctl restart "$UNIT_NAME"
   health_gate && log "rolled back to ${oldver}" || die "ROLLBACK UNHEALTHY — manual intervention needed"
   return 1
@@ -421,6 +429,7 @@ cmd_rollback() {
   [ -n "$bak" ] || die "no ${BIN}.bak-* to roll back to"
   log "restoring ${bak} -> ${BIN}"
   install -m 0755 "$bak" "$BIN"
+  waf_follow_binary
   systemctl restart "$UNIT_NAME" 2>/dev/null || true
   health_gate
 }

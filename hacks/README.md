@@ -127,7 +127,7 @@ sudo ./hacks/install.sh
 
 # Test your changes
 sudo systemctl stop containarium
-sudo cp my-new-binary /usr/local/bin/containarium
+sudo install -m 0755 my-new-binary /usr/local/bin/containariumd
 sudo systemctl start containarium
 
 # Clean up when done

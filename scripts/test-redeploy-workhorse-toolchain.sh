@@ -31,4 +31,18 @@ out="$(run_status "$work/installed")"
 expect "installed release is reported" "$out" 'toolchain: .*releases/v0.123.0' present
 expect "installed release does not warn" "$out" 'no managed toolchain release' absent
 
+# 3. `rollback` moves the in-host WAF process back too (#4100). Fake root and
+# systemctl; the health gate afterwards fails (no daemon), which is fine here.
+mkdir -p "$work/fake" "$work/rb"
+printf '#!/bin/sh\necho 0\n' > "$work/fake/id"
+printf '#!/bin/sh\necho "systemctl $*" >> "%s"\n' "$work/rb/log" > "$work/fake/systemctl"
+printf '#!/bin/sh\nexit 1\n' > "$work/fake/pgrep"
+chmod +x "$work/fake/"*
+: > "$work/rb/log"
+printf '#!/bin/sh\n' > "$work/rb/containariumd"; chmod +x "$work/rb/containariumd"
+cp "$work/rb/containariumd" "$work/rb/containariumd.bak-v0.1.0"
+out="$(PATH="$work/fake:$PATH" CTN_BIN="$work/rb/containariumd" CTN_LOCK_FILE="$work/rb/lock" CTN_HEALTH_TIMEOUT=1 bash "$script" rollback 2>&1)"
+calls="$(grep -E '^systemctl (try-)?restart' "$work/rb/log" | tr '\n' ';')"
+expect "rollback restarts the WAF unit, then the daemon" "$calls" '^systemctl try-restart containarium-waf.service;systemctl restart containarium.service;' present
+
 exit "$fail"

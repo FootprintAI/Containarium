@@ -105,8 +105,8 @@ $policy
 binary_src_check '$src' "\$(id -u)" || exit 1
 had_old=0
 sudo systemctl stop '$svc' && sleep 1 || exit 1
-if [ -f '$bin' ]; then sudo cp -p '$bin' '$bin.old' && had_old=1 || exit 1; fi
-sudo cp '$src' '$bin' && sudo chmod +x '$bin' || exit 1
+if [ -f '$bin' ]; then sudo cp -p --remove-destination '$bin' '$bin.old' && had_old=1 || exit 1; fi
+sudo cp --remove-destination '$src' '$bin' && sudo chmod +x '$bin' || exit 1
 if [ '$dir' = /usr/local/bin ]; then sudo ln -sf '$bin' '$dir/containarium'; fi
 sudo systemctl start '$svc'
 $inv_init
@@ -119,7 +119,7 @@ if [ -z '$url' ] && [ \$i -ge $tries ] && $final; then echo "  $svc healthy afte
 echo "  ERROR: $svc not healthy after install" >&2
 if [ \$had_old = 1 ]; then
   sudo systemctl stop '$svc' || true
-  if sudo mv '$bin.old' '$bin' && sudo systemctl start '$svc'; then
+  if sudo mv '$bin.old' '$bin' && { sudo systemctl try-restart containarium-waf.service 2>/dev/null || true; } && sudo systemctl start '$svc'; then
     echo "  rolled back to the previous binary ($bin)" >&2
   else
     echo "  ROLLBACK FAILED: could not restore and restart the previous binary; $svc needs manual recovery ($bin.old)" >&2

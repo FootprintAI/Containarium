@@ -273,8 +273,10 @@ The sentinel serves the `containariumd` binary on port 8888 so newly created spo
 
 ```bash
 # Spot VM startup script downloads binary from sentinel
-curl -fsSL http://<sentinel-internal-ip>:8888/binary -o /usr/local/bin/containariumd
-chmod +x /usr/local/bin/containariumd
+# Renamed into place: a running binary cannot be written to.
+curl -fsSL http://<sentinel-internal-ip>:8888/binary -o /usr/local/bin/containariumd.new
+chmod +x /usr/local/bin/containariumd.new
+mv -f /usr/local/bin/containariumd.new /usr/local/bin/containariumd
 ln -sf /usr/local/bin/containariumd /usr/local/bin/containarium
 ```
 
