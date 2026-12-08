@@ -122,10 +122,8 @@ tenant can slow every route on the ingress with a few concurrent large
 uploads**. The WAF reads and inspects the body before the application sees the
 request, so the application's own authentication does not prevent it.
 
-Nothing in the current design limits this. Options, none implemented or
-measured: a lower inspection limit, per-tenant or per-source request rate limits
-on flagged routes, more CPU or a second ingress for flagged tenants, or a faster
-regular-expression backend for Coraza.
+Nothing in the current design limits this. The options are measured, none
+implemented, under [Mitigations](#mitigations-4089).
 
 ## Memory
 
@@ -139,6 +137,203 @@ These are readings after the load, so they include buffers not yet returned. For
 the cost of engines alone, the same workflow's `TestWAFRealCaddy_EngineMemory`
 showed 55 MiB idle, 102 MiB with 10 routes sharing one setting, and about 3 MiB
 for each further distinct engine.
+
+## Mitigations (#4089)
+
+Measured, not implemented: no product behaviour changed. Each option is set up
+in the test as the condition it would produce, and measured through the release
+asset over TLS as above.
+
+`TestWAFInspectionMitigations` in `internal/app`, the same workflow's
+"Measure the inspection mitigations" step, one run, 2026-12-08: 4 vCPU,
+AMD EPYC 9V74 (the CPU of run 2 above), kernel 7.0.0-1020-azure, image
+`ubuntu26 20261129.15.1`. The baseline rows of this run reproduce run 2: a
+128 KiB body took 713-737 ms, and the unflagged `GET` went to 53 ms p50 with 4
+uploads in flight and 151 ms with 16.
+
+"Uploads/s" is how many 128 KiB uploads completed per second while the unflagged
+`GET` was sampled (every 10 ms for 10 s).
+
+### Summary
+
+| option | what was measured | result |
+|---|---|---|
+| Faster regex backend | a build of the asset whose `@rx` runs on RE2 (`coraza-wasilibs`) | **About 10x less CPU** for a 128 KiB body (68-80 ms instead of 717-779 ms), 4x for one with 500 fields; inspection capacity 31 uploads/s instead of 3 |
+| Concurrency cap | exactly K inspections in flight | **With K ≤ 3 on 4 vCPU, the unflagged route was not affected** (p50 0.34-0.36 ms); at K = 4 it went to 53 ms |
+| Rate limit | uploads sent at a fixed rate | Up to 2/s, not affected; at 4/s, more than the runner can inspect, p50 113 ms |
+| Separate ingress | a second Caddy process for inspected routes | Sharing the same 3 vCPU: **p50 1.7-1.9 ms instead of 115 ms**. On its own vCPU: no effect at all (0.42 ms) |
+| More CPU | one Caddy on 1, 2 and 3 vCPU | p50 with 12 in flight: 473, 235, 115 ms. Each vCPU helps in proportion; none isolates |
+| Lower inspection limit | the limit set to 8-64 KiB in Caddy's live config | Cost per body in proportion to the limit (46 ms at 8 KiB, 365 ms at 64 KiB); with 16 in flight the unflagged route was still at 58-174 ms p50 |
+
+### Concurrency cap and rate limit
+
+No cap or rate limit was implemented: the clients held themselves to the bound,
+which is the load such a cap would let through. What a real cap costs, and what
+happens to the uploads it queues or rejects, was not measured.
+
+Unflagged `GET` on the same Caddy, milliseconds:
+
+| 128 KiB uploads in flight | GET p50 / p99 | uploads/s |
+|---|---|---|
+| 0 | 0.36 / 0.50 | 0 |
+| 1 | 0.36 / 0.71 | 1.4 |
+| 2 | 0.35 / 1.08 | 2.6 |
+| 3 | 0.34 / 2.97 | 2.9 |
+| 4 | 53 / 80 | 2.8 |
+| 8 | 50 / 135 | 3.2 |
+| 16 | 151 / 334 | 3.2 |
+
+| uploads sent per second | GET p50 / p99 | uploads/s |
+|---|---|---|
+| 0.5 | 0.45 / 0.60 | 0.5 |
+| 1 | 0.41 / 0.59 | 1.0 |
+| 2 | 0.34 / 0.52 | 2.0 |
+| 4 | 113 / 404 | 1.9 |
+
+The load generator was not pinned here, so it shared the 4 vCPU. A cap below
+the vCPU count kept the unflagged route as it was, and three inspections
+already used almost all the inspection capacity the runner had (2.9 of 3.2
+uploads/s). A rate limit works only while the total stays below that capacity,
+which depends on the machine and on the body; a per-source or per-tenant limit
+does not bound the total.
+
+### Inspection limit
+
+The limit was set by rewriting only the two body-limit directives of a blocking
+route in Caddy's live config. A form with a script tag 100 KiB in passed (200)
+at every limit below 128 KiB and was blocked (403) at 128 KiB, so each limit
+was in force. Milliseconds, p50 and Caddy CPU per request, one request at a
+time:
+
+| limit | JSON at the limit | 128 KiB JSON | 128 KiB form | 16 × 128 KiB form in flight: GET p50 / p99, uploads/s |
+|---|---|---|---|---|
+| 8 KiB | 46 | 1.1 | 48 | 58 / 196, 43 |
+| 16 KiB | 91 | 1.1 | 94 | 115 / 320, 22 |
+| 32 KiB | 181 | 1.1 | 186 | 163 / 313, 11 |
+| 64 KiB | 365 | 1.1 | 369 | 174 / 315, 6.4 |
+| 128 KiB | 713 | 729 | 737 | 165 / 353, 3.1 |
+
+The cost of a body is about 5.7 ms of CPU per KiB inspected at every limit. A
+lower limit lowers the cost of one request, not what a few concurrent clients
+can do: at 8 KiB they only need to send more requests. A JSON body past the
+limit does not parse and is passed on uninspected (1.1 ms), and a form body is
+inspected only up to it, so a lower limit leaves more of every body unchecked.
+
+### Regex backend
+
+Where the CPU goes while the asset inspects 4 concurrent 128 KiB bodies (CPU
+profile, 10 s): **97% of all samples are in Go's `regexp` package**, under
+Coraza's `@rx` operator. Rule evaluation is 99.8% of the total.
+
+The RE2 variant (`scripts/build-caddy-re2-variant.sh`) is the asset's Caddy,
+`coraza-caddy` and replaced modules, without caddy-l4 and the DNS providers,
+with `github.com/corazawaf/coraza-wasilibs` v0.3.0 registering its RE2 `@rx`
+(RE2 compiled to WebAssembly, run by wazero, no cgo). Only `@rx` was replaced.
+Its profile shows 78% in compiled WebAssembly. A Log4Shell probe was blocked
+(403) by both builds before measuring. Blocking route, one request at a time,
+the two builds alternating, p50 milliseconds (Caddy CPU per request):
+
+| request | release asset | RE2 variant |
+|---|---|---|
+| `GET` | 0.72 (0.84) | 0.79 (0.92) |
+| `POST` JSON 1 KiB | 6.4 (6.6) | 1.7 (1.9) |
+| `POST` JSON 16 KiB, words | 92 (93) | 9.6 (11) |
+| `POST` JSON 64 KiB, words | 376 (379) | 35 (37) |
+| `POST` JSON 128 KiB, words | 717 (728) | 68 (70) |
+| `POST` JSON 128 KiB, about 500 fields | 741 (756) | 184 (207) |
+| `POST` JSON 128 KiB, base64 data | 779 (779) | 80 (84) |
+| `POST` form 128 KiB, one value | 732 (742) | 72 (76) |
+
+n = 250 for the first two rows, 9 for the others.
+
+Unflagged `GET` on the same Caddy, milliseconds:
+
+| uploads in flight | release asset: p50 / p99, uploads/s | RE2 variant: p50 / p99, uploads/s |
+|---|---|---|
+| 4 | 45 / 80, 2.8 | 20 / 48, 31 |
+| 16 | 151 / 302, 3.2 | 97 / 185, 31 |
+
+Resident memory after the load: 162 MiB and 163 MiB.
+
+RE2 does not remove the effect: clients that keep 4 or more uploads in flight
+still fill the CPU. It means they need about 10 times as many requests to do it.
+
+### More CPU and a separate ingress
+
+The load generator and the upstream were pinned to one vCPU, and each Caddy
+started with `taskset` on the vCPUs listed (the Go runtime sizes itself to
+them). Unflagged `GET`, milliseconds:
+
+| layout | in flight | GET p50 / p99 | uploads/s |
+|---|---|---|---|
+| one ingress, 1 vCPU | 0 | 0.30 / 0.46 | 0 |
+| | 3 | 111 / 131 | 1.5 |
+| | 12 | 473 / 494 | 1.2 |
+| one ingress, 2 vCPU | 0 | 0.35 / 0.53 | 0 |
+| | 3 | 65 / 120 | 1.5 |
+| | 12 | 235 / 502 | 1.2 |
+| one ingress, 3 vCPU | 0 | 0.36 / 0.70 | 0 |
+| | 3 | 34 / 62 | 2.8 |
+| | 12 | 115 / 286 | 2.5 |
+| two ingresses, both on the same 3 vCPU | 0 | 0.40 / 0.54 | 0 |
+| | 3 | 1.85 / 2.18 | 2.8 |
+| | 12 | 1.66 / 2.86 | 2.4 |
+| inspecting ingress on 2 vCPU, the other on 1 | 0 | 0.42 / 0.58 | 0 |
+| | 3 | 0.42 / 0.61 | 1.5 |
+| | 12 | 0.42 / 0.79 | 1.2 |
+
+- **A second Caddy process for inspected routes isolated the others almost
+  entirely, even on the same vCPU.** Inside one Caddy, the unflagged request
+  waits in the Go scheduler behind the inspecting goroutines; as a separate
+  process the kernel runs it as soon as it wakes. On a vCPU of its own it was
+  not affected at all.
+- More vCPU lowered the unflagged route's latency in proportion, and did not
+  isolate it: 12 uploads in flight still cost it 115 ms at 3 vCPU.
+- The 2 vCPU layout inspected no faster than 1 vCPU (1.5 uploads/s each), while
+  3 vCPU reached 2.8. That fits vCPU 0 and 1 being two threads of one physical
+  core; the runner's topology was not recorded.
+
+### Recommendation
+
+1. **A faster regex backend first: RE2 for `@rx` through `coraza-wasilibs`.**
+   It cut the cost of an inspected body by about 10x (4x for many small
+   fields), with the same limit and the same rules, and the memory unchanged.
+   It is a build change of the Caddy asset, not a design change. Before it
+   ships it needs what this run did not do: the CRS regression tests run
+   against the RE2 build (only one attack and benign bodies were checked here),
+   and a dependency review of `coraza-wasilibs` and wazero, which compiles
+   WebAssembly to machine code inside the ingress.
+2. **Then, if one tenant must never be able to slow the others: inspected
+   routes in their own Caddy process**, on the same machine. That was the only
+   option that isolated the other routes (1.7-1.9 ms p50 instead of 115 ms on
+   the same vCPU, no effect on a vCPU of its own). It is a design change to the
+   ingress (how traffic reaches the second process, its config and lifecycle),
+   so it belongs to `/architect-design` before anyone implements it.
+3. A cap on concurrent inspections, below the vCPU count, is the cheaper
+   alternative to 2. It held the other routes unaffected here, but only if it
+   applies to all inspected routes on the ingress together, and nothing in
+   Caddy or `coraza-caddy` provides one, so it would be new code; how it
+   queues or rejects was not measured.
+4. Not recommended on these numbers: a lower inspection limit (it lowers the
+   cost per request in proportion but not what concurrent clients can do, and
+   inspects less of every body); per-source or per-tenant rate limits (they do
+   not bound the total); more CPU on its own (it helps in proportion and
+   isolates nothing).
+
+### What this did not measure
+
+- A real concurrency cap or rate limiter: its own overhead, queueing,
+  rejections, and fairness between tenants. Only the load it would let through
+  was measured.
+- A separate ingress on another machine or reached over a network, and how
+  traffic would be routed to a second Caddy process. Only two processes on one
+  4 vCPU machine were measured.
+- More than 4 vCPU, a bigger machine, or the vCPU topology of the runner.
+- Whether every CRS rule matches the same under RE2 as under Go's `regexp`,
+  RE2 at paranoia levels above 1, the other `coraza-wasilibs` operators
+  (`@pm`, libinjection), cgo RE2, and RE2's memory with many engines.
+- One run on one CPU model. The ingress-wide items under
+  [Not measured](#not-measured) apply here as well.
 
 ## Not measured
 
