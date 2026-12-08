@@ -25,10 +25,11 @@ vulnerabilities:
   #     swap tried on 2026-12-04 broke `npm pack`.
   #
   # Where this npm runs (read from this repository's code):
-  #   - In boxes. The release is mounted read-only and, unless the box has its
-  #     own, linked as /usr/local/bin/npm and npx for every user, root
-  #     included (pkg/core/toolchain). The daemon does not run it on the host;
-  #     CI runs only `npm --version`.
+  #   - In boxes. The release is mounted read-only and linked as
+  #     /usr/local/bin/npm and npx for every user, root included
+  #     (pkg/core/toolchain). An npm in /usr/bin does not stop the link; a
+  #     different file of a managed tool's name in /usr/local/bin does. The
+  #     daemon does not run it on the host; CI runs only `npm --version`.
   #   - Box runs: BUILD_TOOLS allows `npm ci|install|run|test`; SHELL and
   #     FULL_SUDO allow more, and FULL_SUDO can use sudo. NONE has no npm rule.
   #   - Outside box runs: the box owner (who has passwordless sudo), and
@@ -38,8 +39,12 @@ vulnerabilities:
   #
   # What an exploit could reach (npm 12.2.1 and tar 7.5.22 source, read only):
   #   - Package unpacking (pacote) drops every symlink and hardlink entry, and
-  #     tar does not act on a dropped entry. So the link-based advisories
-  #     should not be reachable through a package tarball.
+  #     tar does not act on a dropped entry. This covers the escape advisories
+  #     only, which need a link to be created.
+  #   - It does not cover the link-target memory advisories (CVE-2026-140230,
+  #     -140118, -140119): a global PAX header can put a link target on a plain
+  #     file entry, which the filter keeps. Assume they are reachable: a package
+  #     a box installs can probably crash that install.
   #   - node-gyp unpacks the Node headers archive with a file-name filter that
   #     does not drop links. `npm diff` and `npm stage download` only list.
   #   - If a file write did escape, it has the rights of the user who ran npm,
@@ -235,25 +240,24 @@ vulnerabilities:
       release bundles it. npm runs inside boxes, as whichever user invoked it,
       root included. Reach and limits: the 2026-12-08 review above (#3887).
     expired_at: 2027-03-31
-  # Not part of the renewal: published 2026-12-07 and first accepted by merging
-  # the change that adds them.
+  # Not part of the renewal: published 2026-12-07, accepted by the owner on
+  # 2026-12-08.
   - id: CVE-2026-140118
     paths:
       - "npm/node_modules/tar/package.json"
     statement: >-
-      Proposed 2026-12-08, accepted by merging the change that adds it.
-      GHSA-343g-5v7x-x325: an uncapped link target drives quadratic work and an
-      out-of-memory kill. Fixed in tar 8.0.0; no npm release bundles it. npm
-      runs inside boxes, as whichever user invoked it, root included. Reach and
-      limits: the 2026-12-08 review above (#3887).
+      Accepted by the owner 2026-12-08. GHSA-343g-5v7x-x325: an uncapped link
+      target drives quadratic work and an out-of-memory kill. Fixed in tar
+      8.0.0; no npm release bundles it. npm runs inside boxes, as whichever user
+      invoked it, root included. Reach and limits: the 2026-12-08 review above
+      (#3887).
     expired_at: 2027-03-31
   - id: CVE-2026-140119
     paths:
       - "npm/node_modules/tar/package.json"
     statement: >-
-      Proposed 2026-12-08, accepted by merging the change that adds it.
-      GHSA-5qxq-cgm8-6j7r: a deep symlink target exhausts the heap during async
-      extraction. Fixed in tar 8.0.0; no npm release bundles it. npm runs inside
-      boxes, as whichever user invoked it, root included. Reach and limits: the
-      2026-12-08 review above (#3887).
+      Accepted by the owner 2026-12-08. GHSA-5qxq-cgm8-6j7r: a deep symlink
+      target exhausts the heap during async extraction. Fixed in tar 8.0.0; no
+      npm release bundles it. npm runs inside boxes, as whichever user invoked
+      it, root included. Reach and limits: the 2026-12-08 review above (#3887).
     expired_at: 2027-03-31
