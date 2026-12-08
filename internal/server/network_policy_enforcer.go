@@ -1142,6 +1142,10 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 	if e.loader == nil {
 		return nil
 	}
+	// The daemon is stopping: leave the state the programs may be left with.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	views, idName, err := e.gather(ctx)
 	if err != nil {
 		// Installed steering cannot be checked against the boxes (#4093).

@@ -3,9 +3,11 @@
 package server
 
 import (
+	"context"
 	"os"
 	"slices"
 	"testing"
+	"time"
 )
 
 // The steerer's part in a daemon restart that leaves the programs attached
@@ -230,5 +232,47 @@ func TestWafSteerRestart_EarlierAddressOfATenantNoLongerClosedIsDropped(t *testi
 	}
 	if !h.s.handoverReady() {
 		t.Fatal("not ready")
+	}
+}
+
+// A daemon that is stopping cancels the pass it is in. What that pass leaves is
+// what the programs go on deciding by, so it must leave things as they were:
+// seen on a 6.8 kernel, the cancelled plumbing check took every sender out and
+// the closed tenant was refused for the whole stop (#4141).
+func TestWafSteerRestart_ACancelledPassLeavesTheSteeringAsItWas(t *testing.T) {
+	for name, cancelDuring := range map[string]bool{"before the pass": false, "during the plumbing check": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newWafSteerHarness(t, true)
+			h.set(wafInHostPolicy("alice", wafBlock, wafClosed, 8080))
+			h.set(wafInHostPolicy("bob", wafBlock, wafOpen, 8080))
+			h.pass()
+			h.pass()
+			flagged, senders, audits := h.flagged(), h.senders(), len(h.audits)
+			if len(flagged) != 6 || len(senders) != 3 {
+				t.Fatalf("before: flagged %v, senders %v", flagged, senders)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			if cancelDuring {
+				h.host.onEnsure = cancel
+			} else {
+				cancel()
+			}
+			h.now = h.now.Add(10 * time.Second)
+			h.beat()
+			h.s.Reconcile(ctx, h.boxes)
+			if got := h.senders(); !slices.Equal(got, senders) {
+				t.Fatalf("senders %v after a cancelled pass, want %v", got, senders)
+			}
+			if got := h.flagged(); !slices.Equal(got, flagged) {
+				t.Fatalf("flagged %v after a cancelled pass, want %v", got, flagged)
+			}
+			if len(h.audits) != audits {
+				t.Fatalf("a cancelled pass audited %d degradations", len(h.audits)-audits)
+			}
+			if !h.s.steering() {
+				t.Fatal("not steering after a cancelled pass")
+			}
+		})
 	}
 }

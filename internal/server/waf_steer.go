@@ -273,7 +273,10 @@ func (s *wafSteerer) lostDestinations(boxes []wafBox) []wafBox {
 // converge is one pass; withdrawn says why the boxes' addresses were dropped.
 func (s *wafSteerer) converge(ctx context.Context, boxes []wafBox, withdrawn string) {
 	k := s.loadedKernel()
-	if k == nil {
+	// A cancelled pass is the daemon stopping. Its host commands fail, and
+	// taking that for missing plumbing would unsteer every box just before the
+	// programs are left to decide by this state (#4099).
+	if k == nil || ctx.Err() != nil {
 		return
 	}
 	readErr := s.readPolicies(ctx)
@@ -339,6 +342,9 @@ func (s *wafSteerer) converge(ctx context.Context, boxes []wafBox, withdrawn str
 
 	s.active = true // from here there is host state to remove
 	plumbingErr := s.cfg.Host.Ensure(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	if plumbingErr != nil {
 		general = append(general, "host plumbing: "+plumbingErr.Error())
 	}
@@ -354,6 +360,9 @@ func (s *wafSteerer) converge(ctx context.Context, boxes []wafBox, withdrawn str
 		general = append(general, "steer set: "+fileErr.Error())
 	}
 	s.convergeSenders(ctx, k, want, boxes, plumbingErr == nil, problems)
+	if ctx.Err() != nil {
+		return
+	}
 
 	pending := map[string]bool{}
 	for key, e := range desired {
@@ -499,6 +508,9 @@ func (s *wafSteerer) convergeSenders(ctx context.Context, k wafSteerKernel, want
 			s.senders[b.Ifindex] = sender
 		}
 		desired[b.Ifindex] = true
+	}
+	if ctx.Err() != nil {
+		return // a cancelled PinMAC is no reason to stop steering a box
 	}
 	for ifindex := range s.senders {
 		if desired[ifindex] {
