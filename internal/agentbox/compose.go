@@ -81,6 +81,7 @@ func registerComposeTools(s *server.MCPServer) {
 func composeDiscoverTool() mcp.Tool {
 	return mcp.NewTool(
 		"compose_discover",
+		readOnlyAnnotation(),
 		mcp.WithDescription(
 			"Walk $HOME for docker-compose / compose YAML files and report each "+
 				"as a stack: compose_dir, compose_file, compose_bin "+
@@ -155,6 +156,7 @@ func handleComposeDiscover(_ context.Context, req mcp.CallToolRequest) (*mcp.Cal
 func composeEnableTool() mcp.Tool {
 	return mcp.NewTool(
 		"compose_autostart_enable",
+		destructiveAnnotation(openWorld),
 		mcp.WithDescription(
 			"Install + enable the systemd-user unit that keeps the compose stack "+
 				"at `dir` running across reboots. Idempotent — re-running refreshes "+
@@ -233,6 +235,7 @@ func handleComposeEnable(_ context.Context, req mcp.CallToolRequest) (*mcp.CallT
 func composeDisableTool() mcp.Tool {
 	return mcp.NewTool(
 		"compose_autostart_disable",
+		destructiveAnnotation(closedWorld),
 		mcp.WithDescription(
 			"Stop and disable the autostart unit for the compose stack at `dir`. "+
 				"Does NOT stop the running containers — use the compose CLI for that. "+
@@ -277,6 +280,7 @@ func handleComposeDisable(_ context.Context, req mcp.CallToolRequest) (*mcp.Call
 func composeStatusTool() mcp.Tool {
 	return mcp.NewTool(
 		"compose_autostart_status",
+		readOnlyAnnotation(),
 		mcp.WithDescription(
 			"Single-stack version of compose_discover: report the autostart + "+
 				"running state of the compose stack at `dir` without walking "+

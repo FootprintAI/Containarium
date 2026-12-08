@@ -930,8 +930,10 @@ type MCPTool struct {
 	Description string `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
 	// JSON Schema for input parameters (encoded as JSON)
 	InputSchemaJson string `protobuf:"bytes,3,opt,name=input_schema_json,json=inputSchemaJson,proto3" json:"input_schema_json,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Behavior hints published in tools/list.
+	Annotations   *MCPToolAnnotations `protobuf:"bytes,4,opt,name=annotations,proto3" json:"annotations,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MCPTool) Reset() {
@@ -985,6 +987,101 @@ func (x *MCPTool) GetInputSchemaJson() string {
 	return ""
 }
 
+func (x *MCPTool) GetAnnotations() *MCPToolAnnotations {
+	if x != nil {
+		return x.Annotations
+	}
+	return nil
+}
+
+// MCPToolAnnotations are the MCP tool behavior hints. Their JSON names are the
+// MCP wire names (readOnlyHint, ...). They are hints a client may use to decide
+// what to auto-approve, not a security control: the server enforces token
+// scopes whatever a tool's hints say.
+//
+// The hints are optional because a client reads an absent destructive_hint or
+// open_world_hint as true, so false must be sent explicitly.
+type MCPToolAnnotations struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The tool does not modify its environment.
+	ReadOnlyHint *bool `protobuf:"varint,1,opt,name=read_only_hint,json=readOnlyHint,proto3,oneof" json:"read_only_hint,omitempty"`
+	// The tool may delete or overwrite. false means it only adds.
+	DestructiveHint *bool `protobuf:"varint,2,opt,name=destructive_hint,json=destructiveHint,proto3,oneof" json:"destructive_hint,omitempty"`
+	// Repeating a call with the same arguments has no additional effect.
+	IdempotentHint *bool `protobuf:"varint,3,opt,name=idempotent_hint,json=idempotentHint,proto3,oneof" json:"idempotent_hint,omitempty"`
+	// The tool interacts with entities outside the platform or box.
+	OpenWorldHint *bool `protobuf:"varint,4,opt,name=open_world_hint,json=openWorldHint,proto3,oneof" json:"open_world_hint,omitempty"`
+	// Human-readable title.
+	Title         string `protobuf:"bytes,5,opt,name=title,proto3" json:"title,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MCPToolAnnotations) Reset() {
+	*x = MCPToolAnnotations{}
+	mi := &file_containarium_v1_mcp_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MCPToolAnnotations) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MCPToolAnnotations) ProtoMessage() {}
+
+func (x *MCPToolAnnotations) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_mcp_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MCPToolAnnotations.ProtoReflect.Descriptor instead.
+func (*MCPToolAnnotations) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *MCPToolAnnotations) GetReadOnlyHint() bool {
+	if x != nil && x.ReadOnlyHint != nil {
+		return *x.ReadOnlyHint
+	}
+	return false
+}
+
+func (x *MCPToolAnnotations) GetDestructiveHint() bool {
+	if x != nil && x.DestructiveHint != nil {
+		return *x.DestructiveHint
+	}
+	return false
+}
+
+func (x *MCPToolAnnotations) GetIdempotentHint() bool {
+	if x != nil && x.IdempotentHint != nil {
+		return *x.IdempotentHint
+	}
+	return false
+}
+
+func (x *MCPToolAnnotations) GetOpenWorldHint() bool {
+	if x != nil && x.OpenWorldHint != nil {
+		return *x.OpenWorldHint
+	}
+	return false
+}
+
+func (x *MCPToolAnnotations) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
 // MCPToolsCallRequest requests execution of a tool
 type MCPToolsCallRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -998,7 +1095,7 @@ type MCPToolsCallRequest struct {
 
 func (x *MCPToolsCallRequest) Reset() {
 	*x = MCPToolsCallRequest{}
-	mi := &file_containarium_v1_mcp_proto_msgTypes[13]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1010,7 +1107,7 @@ func (x *MCPToolsCallRequest) String() string {
 func (*MCPToolsCallRequest) ProtoMessage() {}
 
 func (x *MCPToolsCallRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_mcp_proto_msgTypes[13]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1023,7 +1120,7 @@ func (x *MCPToolsCallRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MCPToolsCallRequest.ProtoReflect.Descriptor instead.
 func (*MCPToolsCallRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{13}
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *MCPToolsCallRequest) GetName() string {
@@ -1053,7 +1150,7 @@ type MCPToolsCallResponse struct {
 
 func (x *MCPToolsCallResponse) Reset() {
 	*x = MCPToolsCallResponse{}
-	mi := &file_containarium_v1_mcp_proto_msgTypes[14]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1065,7 +1162,7 @@ func (x *MCPToolsCallResponse) String() string {
 func (*MCPToolsCallResponse) ProtoMessage() {}
 
 func (x *MCPToolsCallResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_mcp_proto_msgTypes[14]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1078,7 +1175,7 @@ func (x *MCPToolsCallResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MCPToolsCallResponse.ProtoReflect.Descriptor instead.
 func (*MCPToolsCallResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{14}
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *MCPToolsCallResponse) GetContent() []*MCPContent {
@@ -1112,7 +1209,7 @@ type MCPContent struct {
 
 func (x *MCPContent) Reset() {
 	*x = MCPContent{}
-	mi := &file_containarium_v1_mcp_proto_msgTypes[15]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1124,7 +1221,7 @@ func (x *MCPContent) String() string {
 func (*MCPContent) ProtoMessage() {}
 
 func (x *MCPContent) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_mcp_proto_msgTypes[15]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1137,7 +1234,7 @@ func (x *MCPContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MCPContent.ProtoReflect.Descriptor instead.
 func (*MCPContent) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{15}
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *MCPContent) GetContent() isMCPContent_Content {
@@ -1209,7 +1306,7 @@ type MCPTextContent struct {
 
 func (x *MCPTextContent) Reset() {
 	*x = MCPTextContent{}
-	mi := &file_containarium_v1_mcp_proto_msgTypes[16]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1221,7 +1318,7 @@ func (x *MCPTextContent) String() string {
 func (*MCPTextContent) ProtoMessage() {}
 
 func (x *MCPTextContent) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_mcp_proto_msgTypes[16]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1234,7 +1331,7 @@ func (x *MCPTextContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MCPTextContent.ProtoReflect.Descriptor instead.
 func (*MCPTextContent) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{16}
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *MCPTextContent) GetType() string {
@@ -1266,7 +1363,7 @@ type MCPImageContent struct {
 
 func (x *MCPImageContent) Reset() {
 	*x = MCPImageContent{}
-	mi := &file_containarium_v1_mcp_proto_msgTypes[17]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1278,7 +1375,7 @@ func (x *MCPImageContent) String() string {
 func (*MCPImageContent) ProtoMessage() {}
 
 func (x *MCPImageContent) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_mcp_proto_msgTypes[17]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1291,7 +1388,7 @@ func (x *MCPImageContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MCPImageContent.ProtoReflect.Descriptor instead.
 func (*MCPImageContent) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{17}
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *MCPImageContent) GetType() string {
@@ -1330,7 +1427,7 @@ type MCPResourceContent struct {
 
 func (x *MCPResourceContent) Reset() {
 	*x = MCPResourceContent{}
-	mi := &file_containarium_v1_mcp_proto_msgTypes[18]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1342,7 +1439,7 @@ func (x *MCPResourceContent) String() string {
 func (*MCPResourceContent) ProtoMessage() {}
 
 func (x *MCPResourceContent) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_mcp_proto_msgTypes[18]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1355,7 +1452,7 @@ func (x *MCPResourceContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MCPResourceContent.ProtoReflect.Descriptor instead.
 func (*MCPResourceContent) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{18}
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *MCPResourceContent) GetType() string {
@@ -1398,7 +1495,7 @@ type MCPToolExecutionRequest struct {
 
 func (x *MCPToolExecutionRequest) Reset() {
 	*x = MCPToolExecutionRequest{}
-	mi := &file_containarium_v1_mcp_proto_msgTypes[19]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1410,7 +1507,7 @@ func (x *MCPToolExecutionRequest) String() string {
 func (*MCPToolExecutionRequest) ProtoMessage() {}
 
 func (x *MCPToolExecutionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_mcp_proto_msgTypes[19]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1423,7 +1520,7 @@ func (x *MCPToolExecutionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MCPToolExecutionRequest.ProtoReflect.Descriptor instead.
 func (*MCPToolExecutionRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{19}
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *MCPToolExecutionRequest) GetToolName() string {
@@ -1485,7 +1582,7 @@ type MCPToolExecutionResponse struct {
 
 func (x *MCPToolExecutionResponse) Reset() {
 	*x = MCPToolExecutionResponse{}
-	mi := &file_containarium_v1_mcp_proto_msgTypes[20]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1497,7 +1594,7 @@ func (x *MCPToolExecutionResponse) String() string {
 func (*MCPToolExecutionResponse) ProtoMessage() {}
 
 func (x *MCPToolExecutionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_mcp_proto_msgTypes[20]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1510,7 +1607,7 @@ func (x *MCPToolExecutionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MCPToolExecutionResponse.ProtoReflect.Descriptor instead.
 func (*MCPToolExecutionResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{20}
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *MCPToolExecutionResponse) GetSuccess() bool {
@@ -1550,7 +1647,7 @@ type MCPHealthCheckRequest struct {
 
 func (x *MCPHealthCheckRequest) Reset() {
 	*x = MCPHealthCheckRequest{}
-	mi := &file_containarium_v1_mcp_proto_msgTypes[21]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1562,7 +1659,7 @@ func (x *MCPHealthCheckRequest) String() string {
 func (*MCPHealthCheckRequest) ProtoMessage() {}
 
 func (x *MCPHealthCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_mcp_proto_msgTypes[21]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1575,7 +1672,7 @@ func (x *MCPHealthCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MCPHealthCheckRequest.ProtoReflect.Descriptor instead.
 func (*MCPHealthCheckRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{21}
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{22}
 }
 
 // MCPHealthCheckResponse returns health status
@@ -1597,7 +1694,7 @@ type MCPHealthCheckResponse struct {
 
 func (x *MCPHealthCheckResponse) Reset() {
 	*x = MCPHealthCheckResponse{}
-	mi := &file_containarium_v1_mcp_proto_msgTypes[22]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1609,7 +1706,7 @@ func (x *MCPHealthCheckResponse) String() string {
 func (*MCPHealthCheckResponse) ProtoMessage() {}
 
 func (x *MCPHealthCheckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_mcp_proto_msgTypes[22]
+	mi := &file_containarium_v1_mcp_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1622,7 +1719,7 @@ func (x *MCPHealthCheckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MCPHealthCheckResponse.ProtoReflect.Descriptor instead.
 func (*MCPHealthCheckResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{22}
+	return file_containarium_v1_mcp_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *MCPHealthCheckResponse) GetHealthy() bool {
@@ -1722,11 +1819,22 @@ const file_containarium_v1_mcp_proto_rawDesc = "" +
 	"\flist_changed\x18\x02 \x01(\bR\vlistChanged\"\x15\n" +
 	"\x13MCPToolsListRequest\"F\n" +
 	"\x14MCPToolsListResponse\x12.\n" +
-	"\x05tools\x18\x01 \x03(\v2\x18.containarium.v1.MCPToolR\x05tools\"k\n" +
+	"\x05tools\x18\x01 \x03(\v2\x18.containarium.v1.MCPToolR\x05tools\"\xb2\x01\n" +
 	"\aMCPTool\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12*\n" +
-	"\x11input_schema_json\x18\x03 \x01(\tR\x0finputSchemaJson\"P\n" +
+	"\x11input_schema_json\x18\x03 \x01(\tR\x0finputSchemaJson\x12E\n" +
+	"\vannotations\x18\x04 \x01(\v2#.containarium.v1.MCPToolAnnotationsR\vannotations\"\xb0\x02\n" +
+	"\x12MCPToolAnnotations\x12)\n" +
+	"\x0eread_only_hint\x18\x01 \x01(\bH\x00R\freadOnlyHint\x88\x01\x01\x12.\n" +
+	"\x10destructive_hint\x18\x02 \x01(\bH\x01R\x0fdestructiveHint\x88\x01\x01\x12,\n" +
+	"\x0fidempotent_hint\x18\x03 \x01(\bH\x02R\x0eidempotentHint\x88\x01\x01\x12+\n" +
+	"\x0fopen_world_hint\x18\x04 \x01(\bH\x03R\ropenWorldHint\x88\x01\x01\x12\x14\n" +
+	"\x05title\x18\x05 \x01(\tR\x05titleB\x11\n" +
+	"\x0f_read_only_hintB\x13\n" +
+	"\x11_destructive_hintB\x12\n" +
+	"\x10_idempotent_hintB\x12\n" +
+	"\x10_open_world_hint\"P\n" +
 	"\x13MCPToolsCallRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12%\n" +
 	"\x0earguments_json\x18\x02 \x01(\tR\rargumentsJson\"h\n" +
@@ -1812,7 +1920,7 @@ func file_containarium_v1_mcp_proto_rawDescGZIP() []byte {
 }
 
 var file_containarium_v1_mcp_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_containarium_v1_mcp_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_containarium_v1_mcp_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_containarium_v1_mcp_proto_goTypes = []any{
 	(MCPErrorCode)(0),                // 0: containarium.v1.MCPErrorCode
 	(*MCPRequest)(nil),               // 1: containarium.v1.MCPRequest
@@ -1828,46 +1936,48 @@ var file_containarium_v1_mcp_proto_goTypes = []any{
 	(*MCPToolsListRequest)(nil),      // 11: containarium.v1.MCPToolsListRequest
 	(*MCPToolsListResponse)(nil),     // 12: containarium.v1.MCPToolsListResponse
 	(*MCPTool)(nil),                  // 13: containarium.v1.MCPTool
-	(*MCPToolsCallRequest)(nil),      // 14: containarium.v1.MCPToolsCallRequest
-	(*MCPToolsCallResponse)(nil),     // 15: containarium.v1.MCPToolsCallResponse
-	(*MCPContent)(nil),               // 16: containarium.v1.MCPContent
-	(*MCPTextContent)(nil),           // 17: containarium.v1.MCPTextContent
-	(*MCPImageContent)(nil),          // 18: containarium.v1.MCPImageContent
-	(*MCPResourceContent)(nil),       // 19: containarium.v1.MCPResourceContent
-	(*MCPToolExecutionRequest)(nil),  // 20: containarium.v1.MCPToolExecutionRequest
-	(*MCPToolExecutionResponse)(nil), // 21: containarium.v1.MCPToolExecutionResponse
-	(*MCPHealthCheckRequest)(nil),    // 22: containarium.v1.MCPHealthCheckRequest
-	(*MCPHealthCheckResponse)(nil),   // 23: containarium.v1.MCPHealthCheckResponse
-	nil,                              // 24: containarium.v1.MCPClientCapabilities.AdditionalEntry
-	nil,                              // 25: containarium.v1.MCPToolExecutionRequest.StringArgsEntry
-	nil,                              // 26: containarium.v1.MCPToolExecutionRequest.IntArgsEntry
-	nil,                              // 27: containarium.v1.MCPToolExecutionRequest.DoubleArgsEntry
-	nil,                              // 28: containarium.v1.MCPToolExecutionRequest.BoolArgsEntry
-	nil,                              // 29: containarium.v1.MCPToolExecutionResponse.MetadataEntry
+	(*MCPToolAnnotations)(nil),       // 14: containarium.v1.MCPToolAnnotations
+	(*MCPToolsCallRequest)(nil),      // 15: containarium.v1.MCPToolsCallRequest
+	(*MCPToolsCallResponse)(nil),     // 16: containarium.v1.MCPToolsCallResponse
+	(*MCPContent)(nil),               // 17: containarium.v1.MCPContent
+	(*MCPTextContent)(nil),           // 18: containarium.v1.MCPTextContent
+	(*MCPImageContent)(nil),          // 19: containarium.v1.MCPImageContent
+	(*MCPResourceContent)(nil),       // 20: containarium.v1.MCPResourceContent
+	(*MCPToolExecutionRequest)(nil),  // 21: containarium.v1.MCPToolExecutionRequest
+	(*MCPToolExecutionResponse)(nil), // 22: containarium.v1.MCPToolExecutionResponse
+	(*MCPHealthCheckRequest)(nil),    // 23: containarium.v1.MCPHealthCheckRequest
+	(*MCPHealthCheckResponse)(nil),   // 24: containarium.v1.MCPHealthCheckResponse
+	nil,                              // 25: containarium.v1.MCPClientCapabilities.AdditionalEntry
+	nil,                              // 26: containarium.v1.MCPToolExecutionRequest.StringArgsEntry
+	nil,                              // 27: containarium.v1.MCPToolExecutionRequest.IntArgsEntry
+	nil,                              // 28: containarium.v1.MCPToolExecutionRequest.DoubleArgsEntry
+	nil,                              // 29: containarium.v1.MCPToolExecutionRequest.BoolArgsEntry
+	nil,                              // 30: containarium.v1.MCPToolExecutionResponse.MetadataEntry
 }
 var file_containarium_v1_mcp_proto_depIdxs = []int32{
 	3,  // 0: containarium.v1.MCPResponse.error:type_name -> containarium.v1.MCPError
 	5,  // 1: containarium.v1.MCPInitializeRequest.client_info:type_name -> containarium.v1.MCPClientInfo
 	6,  // 2: containarium.v1.MCPInitializeRequest.capabilities:type_name -> containarium.v1.MCPClientCapabilities
-	24, // 3: containarium.v1.MCPClientCapabilities.additional:type_name -> containarium.v1.MCPClientCapabilities.AdditionalEntry
+	25, // 3: containarium.v1.MCPClientCapabilities.additional:type_name -> containarium.v1.MCPClientCapabilities.AdditionalEntry
 	8,  // 4: containarium.v1.MCPInitializeResponse.server_info:type_name -> containarium.v1.MCPServerInfo
 	9,  // 5: containarium.v1.MCPInitializeResponse.capabilities:type_name -> containarium.v1.MCPServerCapabilities
 	10, // 6: containarium.v1.MCPServerCapabilities.tools:type_name -> containarium.v1.MCPToolsCapability
 	13, // 7: containarium.v1.MCPToolsListResponse.tools:type_name -> containarium.v1.MCPTool
-	16, // 8: containarium.v1.MCPToolsCallResponse.content:type_name -> containarium.v1.MCPContent
-	17, // 9: containarium.v1.MCPContent.text:type_name -> containarium.v1.MCPTextContent
-	18, // 10: containarium.v1.MCPContent.image:type_name -> containarium.v1.MCPImageContent
-	19, // 11: containarium.v1.MCPContent.resource:type_name -> containarium.v1.MCPResourceContent
-	25, // 12: containarium.v1.MCPToolExecutionRequest.string_args:type_name -> containarium.v1.MCPToolExecutionRequest.StringArgsEntry
-	26, // 13: containarium.v1.MCPToolExecutionRequest.int_args:type_name -> containarium.v1.MCPToolExecutionRequest.IntArgsEntry
-	27, // 14: containarium.v1.MCPToolExecutionRequest.double_args:type_name -> containarium.v1.MCPToolExecutionRequest.DoubleArgsEntry
-	28, // 15: containarium.v1.MCPToolExecutionRequest.bool_args:type_name -> containarium.v1.MCPToolExecutionRequest.BoolArgsEntry
-	29, // 16: containarium.v1.MCPToolExecutionResponse.metadata:type_name -> containarium.v1.MCPToolExecutionResponse.MetadataEntry
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	14, // 8: containarium.v1.MCPTool.annotations:type_name -> containarium.v1.MCPToolAnnotations
+	17, // 9: containarium.v1.MCPToolsCallResponse.content:type_name -> containarium.v1.MCPContent
+	18, // 10: containarium.v1.MCPContent.text:type_name -> containarium.v1.MCPTextContent
+	19, // 11: containarium.v1.MCPContent.image:type_name -> containarium.v1.MCPImageContent
+	20, // 12: containarium.v1.MCPContent.resource:type_name -> containarium.v1.MCPResourceContent
+	26, // 13: containarium.v1.MCPToolExecutionRequest.string_args:type_name -> containarium.v1.MCPToolExecutionRequest.StringArgsEntry
+	27, // 14: containarium.v1.MCPToolExecutionRequest.int_args:type_name -> containarium.v1.MCPToolExecutionRequest.IntArgsEntry
+	28, // 15: containarium.v1.MCPToolExecutionRequest.double_args:type_name -> containarium.v1.MCPToolExecutionRequest.DoubleArgsEntry
+	29, // 16: containarium.v1.MCPToolExecutionRequest.bool_args:type_name -> containarium.v1.MCPToolExecutionRequest.BoolArgsEntry
+	30, // 17: containarium.v1.MCPToolExecutionResponse.metadata:type_name -> containarium.v1.MCPToolExecutionResponse.MetadataEntry
+	18, // [18:18] is the sub-list for method output_type
+	18, // [18:18] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_mcp_proto_init() }
@@ -1885,7 +1995,8 @@ func file_containarium_v1_mcp_proto_init() {
 		(*MCPResponse_ResultJson)(nil),
 		(*MCPResponse_Error)(nil),
 	}
-	file_containarium_v1_mcp_proto_msgTypes[15].OneofWrappers = []any{
+	file_containarium_v1_mcp_proto_msgTypes[13].OneofWrappers = []any{}
+	file_containarium_v1_mcp_proto_msgTypes[16].OneofWrappers = []any{
 		(*MCPContent_Text)(nil),
 		(*MCPContent_Image)(nil),
 		(*MCPContent_Resource)(nil),
@@ -1896,7 +2007,7 @@ func file_containarium_v1_mcp_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_mcp_proto_rawDesc), len(file_containarium_v1_mcp_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   29,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

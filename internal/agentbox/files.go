@@ -35,6 +35,7 @@ func registerFileTools(s *server.MCPServer) {
 func readFileTool() mcp.Tool {
 	return mcp.NewTool(
 		"read_file",
+		readOnlyAnnotation(),
 		mcp.WithDescription(
 			"Read a file from the Containarium box's filesystem. Returns up to "+
 				"512 KiB. Three modes: byte-range (offset+limit), line-head (head=N "+
@@ -214,6 +215,7 @@ func readFileTail(path string, info os.FileInfo, n int) (*mcp.CallToolResult, er
 func writeFileTool() mcp.Tool {
 	return mcp.NewTool(
 		"write_file",
+		destructiveAnnotation(closedWorld),
 		mcp.WithDescription(
 			"Write a file atomically (write to temp then rename). Creates parent "+
 				"directories as needed. Mode defaults to 0644; pass an octal string "+
@@ -314,6 +316,7 @@ func parseFileMode(s string) (os.FileMode, error) {
 func listDirectoryTool() mcp.Tool {
 	return mcp.NewTool(
 		"list_directory",
+		readOnlyAnnotation(),
 		mcp.WithDescription(
 			"List entries in a directory with name, type, size, and mtime. "+
 				"Hidden files (leading dot) are excluded by default; pass "+
@@ -379,6 +382,7 @@ func handleListDirectory(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 func moveFileTool() mcp.Tool {
 	return mcp.NewTool(
 		"move_file",
+		destructiveAnnotation(closedWorld),
 		mcp.WithDescription(
 			"Rename or move a file or directory. Creates the destination's parent "+
 				"directories. Errors on cross-device renames — for those, fall back "+
@@ -430,6 +434,7 @@ func handleMoveFile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 func deleteFileTool() mcp.Tool {
 	return mcp.NewTool(
 		"delete_file",
+		destructiveAnnotation(closedWorld),
 		mcp.WithDescription(
 			"Delete a single file. Refuses directories — for recursive deletes, "+
 				"use shell_exec with rm -rf so the blast radius is explicit.",

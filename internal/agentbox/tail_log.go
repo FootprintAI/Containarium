@@ -38,6 +38,7 @@ func registerTailLogTool(s *server.MCPServer) {
 func tailLogTool() mcp.Tool {
 	return mcp.NewTool(
 		"tail_log",
+		readOnlyAnnotation(),
 		mcp.WithDescription(
 			"Watch a file as new content is appended, bounded by follow_seconds. "+
 				"Returns the bytes written to the file during the window plus a new "+

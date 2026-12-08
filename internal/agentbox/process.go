@@ -181,6 +181,7 @@ func registerProcessTools(s *server.MCPServer) {
 func processStartTool() mcp.Tool {
 	return mcp.NewTool(
 		"process_start",
+		destructiveAnnotation(openWorld),
 		mcp.WithDescription(
 			"Spawn a long-running shell command in the background. Returns the "+
 				"process name (caller-supplied or auto-generated), PID, and a log "+
@@ -431,6 +432,7 @@ func spawnBackgroundProcess(name, command, cwd string, captureMode CaptureMode, 
 func processListTool() mcp.Tool {
 	return mcp.NewTool(
 		"process_list",
+		readOnlyAnnotation(),
 		mcp.WithDescription(
 			"List background processes started via process_start. Reports PID, command, "+
 				"start time, log_path, and a liveness flag. Processes that have already "+
@@ -489,6 +491,7 @@ func handleProcessList(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolR
 func processKillTool() mcp.Tool {
 	return mcp.NewTool(
 		"process_kill",
+		destructiveAnnotation(closedWorld),
 		mcp.WithDescription(
 			"Stop a process started via process_start. Sends SIGTERM by default and "+
 				"waits up to 2s for the process to exit. Pass force=true for SIGKILL. "+

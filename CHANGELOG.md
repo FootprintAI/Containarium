@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **MCP tool annotations.** `tools/list` from the platform MCP server and from
+  agent-box now carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and
+  `openWorldHint` for every tool, so a client can offer a read-only mode.
+  agent-box previously advertised every tool, `read_file` included, as
+  destructive. The hints are not a security control: token scopes still decide
+  what a call may do. `get_secret` is deliberately not marked read-only.
+
 ## [0.149.0] - 2026-12-08
 
 

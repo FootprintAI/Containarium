@@ -384,6 +384,22 @@ containarium token generate \
 - **Use short expiry for testing**: Use longer expiry only for production
 - **Restrict token scope**: Use role-based access control
 
+### Tool Annotations
+
+Both MCP servers (the platform server and agent-box) publish `readOnlyHint`,
+`destructiveHint`, `idempotentHint` and `openWorldHint` for every tool, so a
+client can offer a read-only mode or ask before a destructive call.
+
+They are hints to the client, not a security control. A client may ignore them.
+What a token can do is decided by its scopes, which the server enforces, so give
+an unattended agent a read-scoped token rather than relying on its read-only
+mode.
+
+Some tools that change nothing are still not marked read-only, for example
+`get_secret`, which returns a secret value. Read-only tools that return logs or
+file contents (`box_logs`, `code_logs`, `crew_logs`, `read_file`, `tail_log`)
+return whatever the workload wrote there, which can include sensitive data.
+
 ### Network Security
 
 - **Use HTTPS in production**: Don't expose REST API over HTTP in production
