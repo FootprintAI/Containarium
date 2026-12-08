@@ -25,7 +25,7 @@ import (
 
 const (
 	wafLogPollInterval = 15 * time.Second
-	// wafLogReadLimit is lines per read. The reader reads at most about 10 KiB
+	// wafLogReadLimit is lines per read. The reader reads at most about 12 KiB
 	// of a line, however long it is, and its byte budget keeps a read under
 	// the exec output cap.
 	wafLogReadLimit     = 3000

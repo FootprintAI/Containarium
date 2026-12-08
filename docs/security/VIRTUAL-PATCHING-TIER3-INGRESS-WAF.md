@@ -189,15 +189,18 @@ seconds. What that means:
 - A request whose last log line never comes is given up after a pass. Beyond
   4096 of them at once the oldest are given up first, and the daemon warns.
 - Caddy writes the URI in full into every WAF log line, and journald cuts a
-  line over 48 KiB into pieces. The daemon reads at most the first 8 KiB and the
-  last 2 KiB of a line (of its JSON text as journalctl prints it) and leaves the
-  URI out, so a line costs a read at most about 10 KiB however long the URI is,
-  against about 1 KiB for a line with a short URI. At the daemon's settings
-  (4 MiB a read, 10 reads a pass every 15 seconds) that is at least about 400
-  lines a read, or some 250 lines a second, before the daemon falls behind and
-  matches are lost to journal rotation. The request is still recorded with its
-  host and rule ids. A line read this way in which the URI cannot be found
-  around the cut is not recorded, and the daemon warns with a count.
+  line over 48 KiB into pieces. The daemon reads a line over 9 KiB (of its JSON
+  text as journalctl prints it) as its first 8 KiB and 1 KiB from the end of
+  the URI on, leaving the URI out. That is all of the line before the URI and
+  the request's unique id after it; the further matches of a rule that matched
+  several parameters follow the id and are not read, but the rule's id is. A
+  line costs a read at most about 9 KiB, 12 KiB at worst, however long the URI
+  is, against about 1 KiB for a line with a short URI. At the daemon's settings
+  (4 MiB a read, 10 reads a pass every 15 seconds) that is at least about 340
+  lines a read, or some 225 lines a second, before the daemon falls behind and
+  matches are lost to journal rotation. A line read this way in which the
+  fields around the URI cannot be found is not recorded, and the daemon warns
+  with a count.
 - A line of an exact multiple of 48 KiB that is the last in the journal is read
   only once another line follows it: until then it cannot be told from a line
   still being written.

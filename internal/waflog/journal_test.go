@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -210,7 +211,7 @@ func journalPieces(cursor, line string) []string {
 }
 
 // maxBytesPerLine is what one log line may cost a read, however long it is.
-const maxBytesPerLine = 17 << 10
+const maxBytesPerLine = 13 << 10
 
 // #4092 finding 5: a request with a very long URI costs a read a bounded amount,
 // and is still recorded with its host and rule ids; so is what comes after it.
@@ -314,15 +315,18 @@ func TestJournalReadShortensACutLine(t *testing.T) {
 	}
 }
 
-// sizedTo returns the URI length that makes the line of send's request picked
-// by which exactly size bytes long, and that request's lines.
+// sizedTo returns the URI, filled with fill, that makes the line of send's
+// request picked by which exactly size bytes long, and that request's lines.
 func sizedTo(t *testing.T, send func(txID, host, uri, header string) []string, tx, host string,
-	which func([]string) int, size int) (string, []string) {
+	which func([]string) int, size int, fill string) (string, []string) {
 	t.Helper()
+	uriOf := func(n int) string { // n bytes of filling
+		return "/?q=" + strings.Repeat(fill, n/len(fill)) + strings.Repeat("a", n%len(fill))
+	}
 	n := 100 << 10
-	probe := send(tx, host, "/?q="+strings.Repeat("a", n), jndi)
+	probe := send(tx, host, uriOf(n), jndi)
 	n += size - len(probe[which(probe)])
-	uri := "/?q=" + strings.Repeat("a", n)
+	uri := uriOf(n)
 	lines := send(tx, host, uri, jndi)
 	if got := len(lines[which(lines)]); got != size {
 		t.Fatalf("sized line is %d bytes, want %d", got, size)
@@ -365,7 +369,7 @@ func TestJournalScriptExactMultipleLine(t *testing.T) {
 		t.Fatalf("control: the victim's request alone: %d lines, %+v", len(victim), got)
 	}
 	for _, size := range []int{journaldLineMax, 3 * journaldLineMax} {
-		_, attacker := sizedTo(t, send, "attackertx", "attacker.example.com", ruleLine("949110"), size)
+		_, attacker := sizedTo(t, send, "attackertx", "attacker.example.com", ruleLine("949110"), size, "a")
 		at := ruleLine("949110")(attacker)
 		var entries []string
 		for i, l := range slices.Concat(attacker[:at+1], victim, attacker[at+1:]) {
@@ -394,17 +398,20 @@ func TestJournalScriptAnyLastPiece(t *testing.T) {
 		{"block, 949110 line", true, ruleLine("949110")},
 	} {
 		send := engine(t, app.IngressWAFPolicy{Block: tc.block})
-		for _, last := range []int{1, 5, 20, 31, 40, 2047, 2049, 4097, journaldLineMax - 1} {
-			_, lines := sizedTo(t, send, "tx", "app.example.com", tc.which, 3*journaldLineMax+last)
-			var entries []string
-			for i, l := range lines {
-				entries = append(entries, journalPieces(fmt.Sprintf("c%d", i), l)...)
-			}
-			got := readAll(t, entries)
-			m := collect(waflog.NewAssembler(), got.Messages)
-			if len(m) != 1 || m[0].Host != "app.example.com" || m[0].Blocked != tc.block || got.Unreadable != 0 ||
-				!slices.Contains(m[0].RuleIDs, 944150) || !slices.Contains(m[0].RuleIDs, 949110) {
-				t.Errorf("%s, last piece %d bytes: matches %+v, %d unreadable", tc.name, last, m, got.Unreadable)
+		// In characters, the pieces around the unique id come as numbers.
+		for _, fill := range []string{"a", "é"} {
+			for _, last := range []int{1, 5, 10, 20, 31, 40, 2047, 2049, 4097, journaldLineMax - 1} {
+				_, lines := sizedTo(t, send, "tx", "app.example.com", tc.which, 3*journaldLineMax+last, fill)
+				var entries []string
+				for i, l := range lines {
+					entries = append(entries, journalPieces(fmt.Sprintf("c%d", i), l)...)
+				}
+				got := readAll(t, entries)
+				m := collect(waflog.NewAssembler(), got.Messages)
+				if len(m) != 1 || m[0].Host != "app.example.com" || m[0].Blocked != tc.block || got.Unreadable != 0 ||
+					!slices.Contains(m[0].RuleIDs, 944150) || !slices.Contains(m[0].RuleIDs, 949110) {
+					t.Errorf("%s, %q, last piece %d bytes: matches %+v, %d unreadable", tc.name, fill, last, m, got.Unreadable)
+				}
 			}
 		}
 	}
@@ -446,6 +453,43 @@ func TestJournalScriptBoundsEveryLine(t *testing.T) {
 		for _, m := range got.Messages {
 			if !strings.HasSuffix(m, `[uri \"\"] [unique_id \"tx\"]"}`) {
 				t.Fatalf("%s: shortened to %.200q", name, m)
+			}
+		}
+	}
+}
+
+// One rule matching many parameters: coraza writes a [msg_match_N]
+// [data_match_N] pair after the unique id for every further match, so the id
+// can be kilobytes from the end of a line, with a short URI or a long one. The
+// rule ids read are those of the whole lines (#4146 review).
+func TestJournalScriptManyMatches(t *testing.T) {
+	for _, block := range []bool{false, true} {
+		send := engine(t, app.IngressWAFPolicy{Block: block})
+		for _, params := range []int{40, 100, 250} {
+			for _, pad := range []int{0, 200 << 10} {
+				q := []string{"pad=" + strings.Repeat("a", pad)}
+				for i := range params {
+					q = append(q, fmt.Sprintf("p%d=%%3Cscript%%3Ealert(%d)%%3C/script%%3E", i, i))
+				}
+				lines := send("tx1", "app.example.com", "/?"+strings.Join(q, "&"), "")
+				want := collect(waflog.NewAssembler(), lines)
+				if len(want) != 1 || len(want[0].RuleIDs) < 3 {
+					t.Fatalf("control: read whole, %+v", want)
+				}
+				var entries []string
+				longest := 0
+				for i, l := range lines {
+					// As journalctl prints it.
+					longest = max(longest, len(l)+strings.Count(l, `"`)+strings.Count(l, `\`))
+					entries = append(entries, journalPieces(fmt.Sprintf("c%d", i), l)...)
+				}
+				if longest <= 9<<10 {
+					t.Fatalf("%d params: the longest line is %d bytes, which is read whole", params, longest)
+				}
+				got := readAll(t, entries)
+				if m := collect(waflog.NewAssembler(), got.Messages); !reflect.DeepEqual(m, want) || got.Unreadable != 0 {
+					t.Errorf("block %v, %d params, padding %d: %+v, %d unreadable; read whole %+v", block, params, pad, m, got.Unreadable, want)
+				}
 			}
 		}
 	}
