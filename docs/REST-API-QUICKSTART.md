@@ -50,19 +50,12 @@ containariumd daemon --rest --jwt-secret-file /etc/containarium/jwt.secret
 ### 2. Generate API Token
 
 ```bash
-# Get the JWT secret from daemon startup or config
+# Sign with the same secret file the daemon uses
 TOKEN=$(containarium token generate \
   --username admin \
   --roles admin \
   --expiry 720h \
-  --secret "your-jwt-secret" | grep "Token:" | awk '{print $2}')
-
-# Or use secret file
-TOKEN=$(containarium token generate \
-  --username admin \
-  --roles admin \
-  --expiry 720h \
-  --secret-file /etc/containarium/jwt.secret | grep "Token:" | awk '{print $2}')
+  --secret-file /etc/containarium/jwt.secret --raw)
 
 # Set as environment variable
 export TOKEN="$TOKEN"
@@ -264,7 +257,7 @@ The daemon checks for JWT secret in this order:
 |----------|-------------------|
 | Admin users | 720h (30 days) |
 | Regular users | 168h (7 days) |
-| Service accounts | 8760h (1 year) |
+| Service accounts | 168h, scoped, re-minted before expiry (720h maximum) |
 | Development | 24h |
 | CI/CD | Per-job (1-2h) |
 
@@ -285,11 +278,12 @@ containarium token generate \
   --expiry 168h \
   --secret-file /etc/containarium/jwt.secret
 
-# Non-expiring service token (use with caution)
+# Service token (7 days). Non-expiring tokens are not supported.
 containarium token generate \
   --username ci-bot \
   --roles service \
-  --expiry 0 \
+  --scopes containers:read \
+  --expiry 168h \
   --secret-file /etc/containarium/jwt.secret
 ```
 
