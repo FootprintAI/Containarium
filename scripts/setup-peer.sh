@@ -107,8 +107,8 @@ if [[ ! -f "$BINARY_SRC" ]]; then
     echo "  scp bin/containariumd-linux-amd64 <host>:/tmp/containariumd"
     exit 1
 fi
-cp "$BINARY_SRC" "$BINARY_DST"
-chmod +x "$BINARY_DST"
+# install, not cp: a running in-host WAF process holds the old file (#4100).
+install -m 0755 "$BINARY_SRC" "$BINARY_DST"
 # #1781 rollout compat symlink: keeps the pre-#1780 name working for any
 # runbook/cron this inventory missed.
 ln -sf "$BINARY_DST" /usr/local/bin/containarium

@@ -39,41 +39,51 @@ own [runbook](./INGRESS-WAF-RUNBOOK.md).
 
 ## The service
 
-`containariumd service install` and `containarium pool join` install, enable and
-(re)start `containarium-waf.service`
-([the unit](../../scripts/containarium-waf.service)), so a host set up by an
-installer has it. Check it:
+[`containarium-waf.service`](../../scripts/containarium-waf.service) runs
+`/usr/local/bin/containariumd waf serve`. Nothing needs to be done by hand:
+
+- `containariumd service install` and `containarium pool join` install, enable
+  and start it;
+- the daemon does the same every time it starts as a systemd service from
+  `/usr/local/bin/containariumd`, so every upgrade reaches it, including ones
+  that only swap the binary (`backends upgrade`, sentinel auto-update,
+  `deploy-binary.sh`, `redeploy-workhorse.sh`). A daemon run any other way, and
+  the k8s box backend, leave it alone.
+
+It is (re)started only when the unit changed or it is not running the binary on
+disk, so a plain daemon restart does not touch it. **A restart resets every
+connection it is inspecting, for every tenant on the host**; until it beats
+again new ones go direct (`open`) or are refused (`closed`). Expect that on each
+upgrade.
 
 ```sh
 systemctl is-enabled containarium-waf.service
-systemctl status containarium-waf.service
+systemctl is-active containarium-waf.service
 ```
 
-It runs `/usr/local/bin/containariumd waf serve`. Until a tenant lists a port it
-has nothing to inspect, refuses every connection and sends no heartbeat. It
-listens on TCP port 15001 on every such host.
+If it is not running afterwards, the installer or daemon logs
+`[waf] WARNING: the in-host WAF process is not running` and carries on: the WAF
+never fails an install or an upgrade. A later crash is not reported there; use
+the commands above or `waf status`.
 
-If starting it fails, the installer logs `WARNING: in-host WAF not started` and
-carries on with the daemon.
+Until a tenant lists a port it has nothing to inspect, refuses every connection
+and sends no heartbeat. It listens on TCP port 15001 on every such host.
 
-**A binary-only upgrade does not install or restart it** (`backends upgrade`,
-sentinel auto-update, `deploy-binary.sh`, `redeploy-workhorse.sh`). It is a
-separate process and otherwise keeps running the old binary. After such an
-upgrade, run on the host:
+The unit file is rewritten when it differs, so change it with a drop-in. To keep
+the process off a host, mask it (see [Turn it off](#turn-it-off)). Before the
+first install, that is just:
 
 ```sh
-sudo containariumd service install
+sudo systemctl mask containarium-waf.service
 ```
 
-It also rewrites `containarium.service`: drop-ins are kept, edits to the file
-itself are not. On a host whose daemon runs under another unit name, do not run
-it; copy the WAF unit there by hand and `systemctl daemon-reload`, `enable` and
-`restart` it.
-
 **Upgrading a host that already stored `intra_tenant_ports`:** they were ignored
-before and take effect on upgrade. Run `service install` right after a
-binary-only upgrade, or a `block` + `closed` tenant on an armed host has those
-ports refused.
+before and take effect on upgrade. On an armed host a `block` + `closed`
+tenant's ports are refused until the service is up.
+
+**Replacing the binary yourself:** rename the new file into place (`install` or
+`mv`). Writing over it with `cp` fails with `Text file busy` while the service
+runs.
 
 ## Enable a tenant
 
@@ -159,9 +169,13 @@ sudo rm /etc/systemd/system/containarium-waf.service
 sudo systemctl mask containarium-waf.service
 ```
 
-Disabling alone does not last: the next `service install` or `pool join` enables
-it again. Those leave a masked unit alone and log the warning above. To bring it
-back, `sudo systemctl unmask containarium-waf.service` and run `service install`.
+Disabling alone does not last: the next daemon start, `service install` or `pool
+join` enables it again. All of them leave a masked unit alone. Use a persistent
+mask; `mask --runtime` has no effect while the unit file exists. To bring it
+back, `sudo systemctl unmask containarium-waf.service` and restart the daemon.
+
+`service uninstall` removes the unit (a mask stays) and any network programs the
+daemon left pinned, so nothing goes on steering to a process that is gone.
 
 Stopping the service while a `closed` tenant still lists ports refuses new
 connections to them.

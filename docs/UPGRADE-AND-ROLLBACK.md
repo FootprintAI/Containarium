@@ -110,8 +110,11 @@ containarium backends upgrade <backend-id> --server http://<host>:8080
   the daemon. A unit installed before this change lacks the grant and fails
   the download with a read-only file system error until `service install` is
   re-run.
-- **A binary swap leaves the in-host WAF unit alone.** None of the paths above
-  installs or restarts `containarium-waf.service`; `service install` does
+- **The new daemon brings the in-host WAF service along.** When it starts it
+  installs, enables and restarts `containarium-waf.service` (unless masked),
+  which resets the connections that service is inspecting. A failure there is
+  logged and never fails or rolls back the upgrade. A rollback does not restart
+  it, so it can keep running the newer binary until its next restart
   ([runbook](security/INHOST-WAF-RUNBOOK.md#the-service)).
 - **A binary on the sentinel goes to every backend.** Each daemon with a
   sentinel URL installs whatever the sentinel serves within about 5 minutes.

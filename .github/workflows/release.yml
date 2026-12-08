@@ -761,6 +761,8 @@ jobs:
 
           ```bash
           # containariumd daemon (Linux x86_64 host)
+          # To upgrade a host that already runs it, download to another name and
+          # mv it into place: the in-host WAF service holds the old file open.
           curl -L -o /usr/local/bin/containariumd \
             https://github.com/footprintai/containarium/releases/download/__RELEASE_REF__/containariumd-linux-amd64
           chmod +x /usr/local/bin/containariumd

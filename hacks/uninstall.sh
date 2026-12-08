@@ -99,8 +99,12 @@ stop_containarium_service() {
 remove_systemd_service() {
     log_info "Removing systemd service..."
 
-    # -e is false for a masked unit (a symlink to /dev/null), hence -L too.
-    if [ -e /etc/systemd/system/containarium-waf.service ] || [ -L /etc/systemd/system/containarium-waf.service ]; then
+    # Network programs a stopped daemon left pinned would go on steering to the
+    # process removed below, refusing fail-closed WAF ports until a reboot.
+    rm -rf /sys/fs/bpf/containarium/netpolicy
+
+    # A symlink here is a mask: the operator's, so it stays.
+    if [ -f /etc/systemd/system/containarium-waf.service ] && [ ! -L /etc/systemd/system/containarium-waf.service ]; then
         systemctl disable --now containarium-waf.service 2>/dev/null || true
         rm -f /etc/systemd/system/containarium-waf.service
         systemctl daemon-reload

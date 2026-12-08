@@ -66,8 +66,9 @@ network policies and Tiers 1–2.
 
 The in-host half is its own process (unit
 [`scripts/containarium-waf.service`](../../scripts/containarium-waf.service)),
-with Coraza and the OWASP CRS. The daemon steers to it (below). `service install`
-and `pool join` install and enable the unit.
+with Coraza and the OWASP CRS. The daemon steers to it (below). The installers
+and the daemon's own start install and enable the unit
+([runbook](./INHOST-WAF-RUNBOOK.md#the-service)).
 
 **Input.** A protojson `WafSteerSet` file (`--steer-set`, default
 `/var/lib/containarium/waf/steer-set.json`), which the daemon writes by rename
@@ -197,10 +198,6 @@ In-host, tracked in #4090:
 - **The drop for dodging packets is wider than the listed ports.** For a blocking
   tenant, packets with IP options and fragments are dropped even under `open`,
   toward every port of the tenant's other boxes.
-- **A binary-only upgrade does not install `containarium-waf.service`.** A
-  `block` + `closed` tenant that already lists ports, on an armed host without
-  the unit, has them refused until `service install` is run
-  ([runbook](./INHOST-WAF-RUNBOOK.md#the-service)).
 - In-host `waf_block` / `waf_detect` events are on the process's stdout, not in
   the audit log.
 - IPv6 is not covered.

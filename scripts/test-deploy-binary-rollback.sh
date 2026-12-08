@@ -230,5 +230,19 @@ run_case first-install - new-good 0
 run_case first-unhealthy - new-bad 1
 grep -qi 'no previous' "$CASE_DIR/out" && ok "first install unhealthy: reports nothing to restore" || bad "first install unhealthy: reports nothing to restore"
 
+# The in-host WAF process executes the installed binary and is not stopped by a
+# deploy (#4100), so the file must be replaced, never written in place ("Text
+# file busy"). The same holds for a .old that a process still runs after an
+# earlier upgrade renamed it there.
+d="$work/busy"; mkdir -p "$d/bin"; : > "$d/log"
+cp "$(command -v sleep)" "$d/bin/containariumd"; cp "$(command -v sleep)" "$d/bin/containariumd.old"
+"$d/bin/containariumd" 60 & busy1=$!
+"$d/bin/containariumd.old" 60 & busy2=$!
+printf new-good > "$d/src"
+cmd="$(BIN_DIR="$d/bin" SRC="$d/src" HEALTH_TRIES=2 HEALTH_INTERVAL=0 deploy_install_cmd containarium http://x)"
+PATH="$work/fakebin:$PATH" FAKE_LOG="$d/log" FAKE_BIN="$d/bin/containariumd" bash -c "$cmd" >"$d/out" 2>&1; rc=$?
+kill "$busy1" "$busy2" 2>/dev/null
+[ $rc = 0 ] && [ "$(cat "$d/bin/containariumd")" = new-good ] && ok "running binary: replaced" || { bad "running binary: replaced (rc=$rc)"; sed 's/^/    /' "$d/out"; }
+
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]

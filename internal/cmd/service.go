@@ -14,6 +14,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/hostcheck"
 	"github.com/footprintai/containarium/internal/secretfile"
+	"github.com/footprintai/containarium/internal/wafunit"
 )
 
 const systemdServicePath = "/etc/systemd/system/containarium.service"
@@ -194,9 +195,11 @@ The service is configured with minimal flags (--rest --jwt-secret-file) because
 the daemon auto-detects PostgreSQL and Caddy from Incus containers, and loads
 persisted config (base-domain, ports, etc.) from the daemon_config table in PostgreSQL.
 
-It also installs, enables and (re)starts containarium-waf.service, the in-host WAF
-process. Re-run it after a binary-only upgrade so that unit exists and runs the
-new binary. To keep the process off a host, mask the unit.
+It also installs and enables containarium-waf.service, the in-host WAF process,
+and (re)starts it if it is not already running this binary; a restart resets the
+connections it is inspecting. The daemon does the same when it starts, so
+binary-only upgrades need no extra step. To keep the process off a host, mask
+the unit (before the first install, if it must never run).
 
 Requires root privileges.`,
 	RunE: runServiceInstall,
@@ -237,7 +240,7 @@ func runServiceInstall(cmd *cobra.Command, args []string) error {
 	applyPlatformCPUWeightNow()
 	// Before the daemon starts: a fail-closed tenant's listed ports are refused
 	// while the WAF process is down (#4100).
-	enableWAFUnitOrWarn()
+	convergeWAFUnit()
 
 	// Enable service
 	if err := exec.Command("systemctl", "enable", "containarium").Run(); err != nil {
@@ -296,9 +299,9 @@ func ensureDaemonOwnedDirs(root string) error {
 	return nil
 }
 
-// ensureDaemonUnitAndSecret makes the daemon's JWT secret, the canonical
-// hardened systemd unit and the in-host WAF unit exist (idempotent). Shared by
-// `service install` and `pool join` so the daemon unit is authored in exactly ONE place
+// ensureDaemonUnitAndSecret makes the daemon's JWT secret and the canonical
+// hardened systemd unit exist (idempotent). Shared by `service install` and
+// `pool join` so the daemon unit is authored in exactly ONE place
 // (correct-by-construction caps/ReadWritePaths — the capability trap the
 // byo-compute-pool-join PRD calls out). Does NOT reload/enable/start.
 func ensureDaemonUnitAndSecret() error {
@@ -322,9 +325,6 @@ func ensureDaemonUnitAndSecret() error {
 		return fmt.Errorf("failed to write service file: %w", err)
 	}
 	log.Printf("Service file written: %s", systemdServicePath)
-	if err := ensureWAFUnit("/"); err != nil {
-		return err
-	}
 	if err := ensureCompatSymlink("/"); err != nil {
 		return err
 	}
@@ -401,8 +401,12 @@ func runServiceUninstall(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to remove service file: %w", err)
 	}
 	removeCompatSymlink("/")
-	if err := removeWAFUnit("/", runSystemctl); err != nil {
-		return err
+	// Programs first: without them nothing steers to the process being removed.
+	if err := removePinnedPrograms("/"); err != nil {
+		log.Printf("WARNING: %v", err)
+	}
+	if err := wafunit.Local().Remove(cmd.Context()); err != nil {
+		log.Printf("WARNING: %v", err)
 	}
 
 	_ = exec.Command("systemctl", "daemon-reload").Run()

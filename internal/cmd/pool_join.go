@@ -16,6 +16,7 @@ import (
 	"github.com/footprintai/containarium/internal/hostharden"
 	"github.com/footprintai/containarium/internal/secretfile"
 	"github.com/footprintai/containarium/internal/sentinel"
+	"github.com/footprintai/containarium/internal/wafunit"
 )
 
 // pool join — the turnkey, one-command path that turns a fresh Linux host
@@ -537,7 +538,8 @@ func runPoolJoin(cmd *cobra.Command, args []string) error {
 	})
 
 	if poolJoinDryRun {
-		fmt.Printf("# would ensure the canonical daemon unit (%s) + JWT secret\n\n", systemdServicePath)
+		fmt.Printf("# would ensure the canonical daemon unit (%s) + JWT secret\n", systemdServicePath)
+		fmt.Printf("# would install and enable %s, the in-host WAF process (left alone if masked)\n\n", wafunit.Name)
 		if poolJoinSentinelAuthSecret != "" {
 			fmt.Printf("# %s (mode 0600, contents redacted)\nCONTAINARIUM_SENTINEL_AUTH_SECRET=<redacted, %d bytes>\n\n", authSecretFile, len(poolJoinSentinelAuthSecret))
 		} else if authSecretFile != "" {
@@ -605,7 +607,7 @@ func runPoolJoin(cmd *cobra.Command, args []string) error {
 	// ensureDaemonUnitAndSecret wrote the incusd CPU-weight drop-in; apply it
 	// to the already-running incusd too (#2284) — same as `service install`.
 	applyPlatformCPUWeightNow()
-	enableWAFUnitOrWarn()
+	convergeWAFUnit()
 	if err := exec.Command("systemctl", "enable", "--now", "containarium").Run(); err != nil {
 		return fmt.Errorf("systemctl enable --now containarium: %w", err)
 	}

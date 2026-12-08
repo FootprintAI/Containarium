@@ -345,6 +345,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		runtime = server.RuntimeLXC
 	}
 	log.Printf("Box runtime: %s", runtime)
+	startWAFUnitConverge(runtime)
 
 	// Check Incus version before starting daemon. Skipped on k8s runtime
 	// because a K8s host typically has no incus; box lifecycle runs via the

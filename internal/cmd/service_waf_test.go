@@ -4,139 +4,114 @@ package cmd
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/footprintai/containarium/internal/server"
+	"github.com/footprintai/containarium/internal/wafunit"
 )
 
-// scripts/containarium-waf.service is what an operator copies by hand and what
-// the in-host WAF CI lane installs; the installers write the Go copy (#4100).
-// They must be the same unit.
-func TestWAFUnitTemplateMatchesShippedUnit(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "containarium-waf.service"))
+// The daemon converges the WAF unit at start only on a host it was installed
+// on: a hand-run or CI daemon must not install system units.
+func TestDaemonOwnsWAFUnit(t *testing.T) {
+	installed := wafDaemonEnv{
+		runtime: server.RuntimeLXC, euid: 0, invocationID: "abc",
+		executable: "/usr/local/bin/containariumd", systemd: true,
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*wafDaemonEnv)
+		want   bool
+	}{
+		{name: "installed daemon under systemd", change: func(*wafDaemonEnv) {}, want: true},
+		{name: "k8s runtime", change: func(e *wafDaemonEnv) { e.runtime = server.RuntimeK8s }},
+		{name: "not root", change: func(e *wafDaemonEnv) { e.euid = 1000 }},
+		{name: "not started by a unit", change: func(e *wafDaemonEnv) { e.invocationID = "" }},
+		{name: "run from a build directory", change: func(e *wafDaemonEnv) { e.executable = "/tmp/containarium" }},
+		{name: "no systemd", change: func(e *wafDaemonEnv) { e.systemd = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := installed
+			tc.change(&env)
+			if got := daemonOwnsWAFUnit(env); got != tc.want {
+				t.Errorf("daemonOwnsWAFUnit(%+v) = %v, want %v", env, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWAFUnitReport(t *testing.T) {
+	failed := wafUnitReport(0, errors.New("did not stay active"))
+	for _, want := range []string{"WARNING", "refused", "systemctl status " + wafunit.Name, "did not stay active"} {
+		if !strings.Contains(failed, want) {
+			t.Errorf("failure report lacks %q: %s", want, failed)
+		}
+	}
+	// redeploy-workhorse.sh rolls a deploy back when the daemon's journal has
+	// these words; a WAF failure must never do that.
+	for _, bad := range []string{"fatal", "panic", "level=error"} {
+		if strings.Contains(strings.ToLower(failed), bad) {
+			t.Errorf("failure report contains %q, which fails the deploy health gate: %s", bad, failed)
+		}
+	}
+	if got := wafUnitReport(wafunit.Masked, nil); !strings.Contains(got, "masked") || strings.Contains(got, "WARNING") {
+		t.Errorf("masked report = %q", got)
+	}
+	if got := wafUnitReport(wafunit.Restarted, nil); !strings.Contains(got, "reset") {
+		t.Errorf("restart report must say connections are reset: %q", got)
+	}
+}
+
+func TestRemovePinnedPrograms(t *testing.T) {
+	root := t.TempDir()
+	pins := filepath.Join(root, netpolicyPinDir)
+	if err := os.MkdirAll(pins, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pins, "ingress-7"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removePinnedPrograms(root); err != nil {
+		t.Fatalf("removePinnedPrograms: %v", err)
+	}
+	if _, err := os.Stat(pins); !os.IsNotExist(err) {
+		t.Errorf("pins still there: %v", err)
+	}
+	if err := removePinnedPrograms(root); err != nil {
+		t.Errorf("nothing pinned is not an error: %v", err)
+	}
+}
+
+func TestPoolJoinDryRunNamesTheWAFUnit(t *testing.T) {
+	defer func(s, p []string, tok string, dry bool, spot string) {
+		poolJoinSentinels, poolJoinSentinelPins, poolJoinToken, poolJoinDryRun, poolJoinSpotID = s, p, tok, dry, spot
+	}(poolJoinSentinels, poolJoinSentinelPins, poolJoinToken, poolJoinDryRun, poolJoinSpotID)
+	poolJoinSentinels = []string{"sentinel.example.com:443"}
+	poolJoinSentinelPins = []string{"sha256:" + strings.Repeat("a", 64)}
+	poolJoinToken, poolJoinDryRun, poolJoinSpotID = "test-token", true, "node1"
+
+	r, w, err := os.Pipe()
 	if err != nil {
-		t.Fatalf("read shipped unit: %v", err)
-	}
-	if string(raw) != wafUnitTemplate {
-		t.Error("wafUnitTemplate and scripts/containarium-waf.service differ; change both")
-	}
-}
-
-func TestEnsureWAFUnit(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		existing string // unit already on the host; "" for a fresh install
-	}{
-		{name: "fresh install"},
-		{name: "upgrade replaces an older unit", existing: "[Service]\nExecStart=/opt/old/waf serve\n"},
-		{name: "re-run is a no-op", existing: wafUnitTemplate},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			path := filepath.Join(root, wafUnitPath)
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if tc.existing != "" {
-				if err := os.WriteFile(path, []byte(tc.existing), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := ensureWAFUnit(root); err != nil {
-				t.Fatalf("ensureWAFUnit: %v", err)
-			}
-			got, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("unit not installed: %v", err)
-			}
-			if string(got) != wafUnitTemplate {
-				t.Errorf("installed unit differs from the template:\n%s", got)
-			}
-		})
-	}
-}
-
-// The documented opt-out is a masked unit (a symlink to /dev/null). An upgrade
-// must leave the mask in place.
-func TestEnsureWAFUnitKeepsAMask(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, wafUnitPath)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(os.DevNull, path); err != nil {
-		t.Fatal(err)
+	stdout := os.Stdout
+	os.Stdout = w
+	out := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(r)
+		out <- string(b)
+	}()
+	runErr := runPoolJoin(poolJoinCmd, nil)
+	os.Stdout = stdout
+	_ = w.Close()
+	got := <-out
+	if runErr != nil {
+		t.Fatalf("runPoolJoin: %v", runErr)
 	}
-	if err := ensureWAFUnit(root); err != nil {
-		t.Fatalf("ensureWAFUnit: %v", err)
-	}
-	if target, err := os.Readlink(path); err != nil || target != os.DevNull {
-		t.Errorf("mask not kept: target %q, err %v", target, err)
-	}
-}
-
-// restart, not `enable --now`: on an upgrade the unit is already running the
-// previous binary, and --now leaves it there. restart also starts a stopped one.
-func TestEnableWAFUnit(t *testing.T) {
-	const enable = "systemctl enable containarium-waf.service"
-	const restart = "systemctl restart containarium-waf.service"
-	for _, tc := range []struct {
-		name    string
-		fail    string // command that fails
-		want    []string
-		wantErr bool
-	}{
-		{name: "enables then restarts", want: []string{enable, restart}},
-		{name: "a unit that cannot be enabled is not started", fail: enable, want: []string{enable}, wantErr: true},
-		{name: "a failed restart is reported", fail: restart, want: []string{enable, restart}, wantErr: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var got []string
-			err := enableWAFUnit(func(name string, args ...string) ([]byte, error) {
-				cmd := strings.Join(append([]string{name}, args...), " ")
-				got = append(got, cmd)
-				if cmd == tc.fail {
-					return []byte("boom"), errors.New("exit status 1")
-				}
-				return nil, nil
-			})
-			if (err != nil) != tc.wantErr {
-				t.Errorf("err = %v, wantErr %v", err, tc.wantErr)
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("commands = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestRemoveWAFUnit(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, wafUnitPath)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensureWAFUnit(root); err != nil {
-		t.Fatalf("ensureWAFUnit: %v", err)
-	}
-	var got []string
-	run := func(name string, args ...string) ([]byte, error) {
-		got = append(got, strings.Join(append([]string{name}, args...), " "))
-		return nil, nil
-	}
-	if err := removeWAFUnit(root, run); err != nil {
-		t.Fatalf("removeWAFUnit: %v", err)
-	}
-	if want := []string{"systemctl disable --now containarium-waf.service"}; !slices.Equal(got, want) {
-		t.Errorf("commands = %v, want %v", got, want)
-	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		t.Errorf("unit still there: %v", err)
-	}
-	// Uninstalling a host that never had it is not an error.
-	if err := removeWAFUnit(root, run); err != nil {
-		t.Errorf("second removeWAFUnit: %v", err)
+	if !strings.Contains(got, wafunit.Name) {
+		t.Errorf("dry run does not mention %s:\n%s", wafunit.Name, got)
 	}
 }

@@ -6,8 +6,9 @@ StartLimitIntervalSec=0
 
 # Its own unit, not part of the daemon: it parses traffic from tenant boxes, and
 # a crash or compromise here must not take the control plane with it.
-# "containariumd service install" and "pool join" install and enable it; it has
-# nothing to inspect until a tenant lists an intra-tenant WAF port (see
+# "containariumd service install", "pool join" and the daemon's own start (so
+# also every upgrade) install and enable it; mask it to keep it off a host. It
+# has nothing to inspect until a tenant lists an intra-tenant WAF port (see
 # docs/security/INHOST-WAF-RUNBOOK.md).
 
 [Service]

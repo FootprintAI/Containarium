@@ -105,8 +105,8 @@ $policy
 binary_src_check '$src' "\$(id -u)" || exit 1
 had_old=0
 sudo systemctl stop '$svc' && sleep 1 || exit 1
-if [ -f '$bin' ]; then sudo cp -p '$bin' '$bin.old' && had_old=1 || exit 1; fi
-sudo cp '$src' '$bin' && sudo chmod +x '$bin' || exit 1
+if [ -f '$bin' ]; then sudo cp -p --remove-destination '$bin' '$bin.old' && had_old=1 || exit 1; fi
+sudo cp --remove-destination '$src' '$bin' && sudo chmod +x '$bin' || exit 1
 if [ '$dir' = /usr/local/bin ]; then sudo ln -sf '$bin' '$dir/containarium'; fi
 sudo systemctl start '$svc'
 $inv_init
