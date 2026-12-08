@@ -138,14 +138,15 @@ func runsBinary(pid int, binary string) bool {
 	return err == nil && os.SameFile(running, onDisk)
 }
 
-// masked reports a `systemctl mask` or `mask --runtime`.
+// masked reports a mask that systemd honours. /etc takes precedence over
+// /run, so a `mask --runtime` counts only while /etc has no unit.
 func (h Host) masked() bool {
-	for _, dir := range []string{unitDir, runtimeUnitDir} {
-		if target, err := os.Readlink(filepath.Join(h.Root, dir, Name)); err == nil && target == os.DevNull {
-			return true
-		}
+	path := filepath.Join(h.Root, unitDir, Name)
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		path = filepath.Join(h.Root, runtimeUnitDir, Name)
 	}
-	return false
+	target, err := os.Readlink(path)
+	return err == nil && target == os.DevNull
 }
 
 // Converge installs and enables the unit, and (re)starts it if its text

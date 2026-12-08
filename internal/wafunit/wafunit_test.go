@@ -173,6 +173,25 @@ func TestMaskedUnitIsLeftAlone(t *testing.T) {
 	}
 }
 
+// systemd ignores a runtime mask while /etc has a unit file, so it runs the
+// unit; leaving it "alone" would keep it on an old binary.
+func TestRuntimeMaskUnderAUnitFileIsNotAMask(t *testing.T) {
+	f := fakeSystemd{pid: 7, stale: true}
+	h := testHost(t, &f)
+	if err := os.WriteFile(filepath.Join(h.Root, unitDir, Name), []byte(Unit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(h.Root, runtimeUnitDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(os.DevNull, filepath.Join(h.Root, runtimeUnitDir, Name)); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := h.Converge(context.Background()); err != nil || state != Restarted {
+		t.Fatalf("Converge = %v, %v; want Restarted", state, err)
+	}
+}
+
 func TestRemove(t *testing.T) {
 	var f fakeSystemd
 	h := testHost(t, &f)

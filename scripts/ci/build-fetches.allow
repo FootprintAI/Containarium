@@ -24,7 +24,7 @@
 .github/workflows/waf-caddy-e2e.yml	xcaddy build	45fb26bfd0a3	xcaddy" build "$caddy_version" --output "$RUNNER_TEMP/stock/caddy"
 .github/workflows/release.yml	curl	bcba666dbe30	curl -sSfL -o /tmp/bpftool.tar.gz "https://github.com/libbpf/bpftool/r
 .github/workflows/release.yml	curl	319a84283475	curl -fsSL https://raw.githubusercontent.com/footprintai/containarium/
-.github/workflows/release.yml	curl	f712a0aae030	curl -L -o /usr/local/bin/containariumd https://github.com/footprintai
+.github/workflows/release.yml	curl	79fe6b766439	curl -L -o /usr/local/bin/containariumd.new https://github.com/footpri
 .github/workflows/release.yml	curl	017d2c5f035f	curl -L -o /usr/local/bin/containarium https://github.com/footprintai/
 .github/workflows/release.yml	curl	7331291f34b9	curl -L -o /usr/local/bin/mcp-server https://github.com/footprintai/co
 .github/workflows/release.yml	curl	d3ab302517e7	curl -L -o /usr/local/bin/agent-box https://github.com/footprintai/con

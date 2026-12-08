@@ -119,7 +119,7 @@ if [ -z '$url' ] && [ \$i -ge $tries ] && $final; then echo "  $svc healthy afte
 echo "  ERROR: $svc not healthy after install" >&2
 if [ \$had_old = 1 ]; then
   sudo systemctl stop '$svc' || true
-  if sudo mv '$bin.old' '$bin' && sudo systemctl start '$svc'; then
+  if sudo mv '$bin.old' '$bin' && { sudo systemctl try-restart containarium-waf.service 2>/dev/null || true; } && sudo systemctl start '$svc'; then
     echo "  rolled back to the previous binary ($bin)" >&2
   else
     echo "  ROLLBACK FAILED: could not restore and restart the previous binary; $svc needs manual recovery ($bin.old)" >&2

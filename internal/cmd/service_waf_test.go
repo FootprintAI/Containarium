@@ -15,8 +15,9 @@ import (
 )
 
 // The daemon converges the WAF unit at start only on a host it was installed
-// on: a hand-run or CI daemon must not install system units.
-func TestDaemonOwnsWAFUnit(t *testing.T) {
+// on: a hand-run or CI daemon must not install system units. Declining says
+// why, so a host that is skipped by every upgrade is not skipped silently.
+func TestWAFUnitSkipReason(t *testing.T) {
 	installed := wafDaemonEnv{
 		runtime: server.RuntimeLXC, euid: 0, invocationID: "abc",
 		executable: "/usr/local/bin/containariumd", systemd: true,
@@ -24,20 +25,21 @@ func TestDaemonOwnsWAFUnit(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*wafDaemonEnv)
-		want   bool
+		reason string // "" when the daemon owns the unit
 	}{
-		{name: "installed daemon under systemd", change: func(*wafDaemonEnv) {}, want: true},
-		{name: "k8s runtime", change: func(e *wafDaemonEnv) { e.runtime = server.RuntimeK8s }},
-		{name: "not root", change: func(e *wafDaemonEnv) { e.euid = 1000 }},
-		{name: "not started by a unit", change: func(e *wafDaemonEnv) { e.invocationID = "" }},
-		{name: "run from a build directory", change: func(e *wafDaemonEnv) { e.executable = "/tmp/containarium" }},
-		{name: "no systemd", change: func(e *wafDaemonEnv) { e.systemd = false }},
+		{name: "installed daemon under systemd", change: func(*wafDaemonEnv) {}},
+		{name: "k8s runtime", change: func(e *wafDaemonEnv) { e.runtime = server.RuntimeK8s }, reason: "k8s"},
+		{name: "not root", change: func(e *wafDaemonEnv) { e.euid = 1000 }, reason: "root"},
+		{name: "no systemd", change: func(e *wafDaemonEnv) { e.systemd = false }, reason: "systemd"},
+		{name: "not started by a unit", change: func(e *wafDaemonEnv) { e.invocationID = "" }, reason: "systemd"},
+		{name: "another binary path", change: func(e *wafDaemonEnv) { e.executable = "/opt/bin/containariumd" }, reason: "/opt/bin/containariumd"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := installed
 			tc.change(&env)
-			if got := daemonOwnsWAFUnit(env); got != tc.want {
-				t.Errorf("daemonOwnsWAFUnit(%+v) = %v, want %v", env, got, tc.want)
+			got := wafUnitSkipReason(env)
+			if (got == "") != (tc.reason == "") || !strings.Contains(got, tc.reason) {
+				t.Errorf("wafUnitSkipReason(%+v) = %q, want mention of %q", env, got, tc.reason)
 			}
 		})
 	}

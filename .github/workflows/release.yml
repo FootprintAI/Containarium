@@ -760,12 +760,12 @@ jobs:
           ### Manual install (any binary, any platform)
 
           ```bash
-          # containariumd daemon (Linux x86_64 host)
-          # To upgrade a host that already runs it, download to another name and
-          # mv it into place: the in-host WAF service holds the old file open.
-          curl -L -o /usr/local/bin/containariumd \
+          # containariumd daemon (Linux x86_64 host). Renamed into place so that
+          # this also upgrades a host, where the running file cannot be written.
+          curl -L -o /usr/local/bin/containariumd.new \
             https://github.com/footprintai/containarium/releases/download/__RELEASE_REF__/containariumd-linux-amd64
-          chmod +x /usr/local/bin/containariumd
+          chmod +x /usr/local/bin/containariumd.new
+          mv -f /usr/local/bin/containariumd.new /usr/local/bin/containariumd
           ln -sf /usr/local/bin/containariumd /usr/local/bin/containarium
 
           # containarium client CLI (your laptop, e.g. macOS arm64)

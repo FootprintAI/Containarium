@@ -50,12 +50,21 @@ type wafDaemonEnv struct {
 	systemd      bool
 }
 
-// daemonOwnsWAFUnit reports whether this daemon is the host's installed one,
-// the only case in which its start may change system units. A daemon run by
-// hand or from a build directory is not.
-func daemonOwnsWAFUnit(e wafDaemonEnv) bool {
-	return e.runtime == server.RuntimeLXC && e.euid == 0 && e.invocationID != "" &&
-		e.executable == wafunit.Local().Binary && e.systemd
+// wafUnitSkipReason is empty when this daemon is the host's installed one, the
+// only case in which its start may change system units. A daemon run by hand or
+// from a build directory is not; otherwise it says why.
+func wafUnitSkipReason(e wafDaemonEnv) string {
+	switch binary := wafunit.Local().Binary; {
+	case e.runtime != server.RuntimeLXC:
+		return fmt.Sprintf("the %s box backend has no in-host WAF", e.runtime)
+	case e.euid != 0:
+		return "the daemon is not running as root"
+	case !e.systemd || e.invocationID == "":
+		return "the daemon was not started by systemd"
+	case e.executable != binary:
+		return fmt.Sprintf("the daemon runs from %s, not %s", e.executable, binary)
+	}
+	return ""
 }
 
 // startWAFUnitConverge is how an upgrade that only swaps the binary (backends
@@ -69,10 +78,11 @@ func startWAFUnitConverge(runtime string) {
 		return
 	}
 	_, err = os.Stat("/run/systemd/system")
-	if !daemonOwnsWAFUnit(wafDaemonEnv{
+	if reason := wafUnitSkipReason(wafDaemonEnv{
 		runtime: runtime, euid: os.Geteuid(), invocationID: os.Getenv("INVOCATION_ID"),
 		executable: executable, systemd: err == nil,
-	}) {
+	}); reason != "" {
+		log.Printf("[waf] %s left alone: %s", wafunit.Name, reason)
 		return
 	}
 	go convergeWAFUnit()
