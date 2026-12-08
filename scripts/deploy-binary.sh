@@ -187,16 +187,15 @@ fi
 # with the explicit opt-in (#4101).
 # Set ALLOW_MISSING_BACKEND_TLS=1 to bypass.
 TLS_CONFIG_PATHS="/etc/containarium/env.secrets /etc/systemd/system/containarium*.service /etc/systemd/system/containarium*.service.d/*.conf"
-tls_check_cmd() {
-    echo "sudo grep -qsE -- '$1' $TLS_CONFIG_PATHS && echo TLS_OK || echo TLS_MISSING"
-}
+# shellcheck source=lib/backend-tls-preflight.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/backend-tls-preflight.sh"
 sentinel_has() {
     [[ "$(gcloud compute ssh "$SENTINEL_VM" --zone="$ZONE" --project="$PROJECT" \
-        --tunnel-through-iap --ssh-flag="-p 2222" --command="$(tls_check_cmd "$1")" 2>/dev/null)" == *TLS_OK* ]]
+        --tunnel-through-iap --ssh-flag="-p 2222" --command="$(tls_check_cmd "$1" "$TLS_CONFIG_PATHS")" 2>/dev/null)" == *TLS_OK* ]]
 }
 primary_has() {
     [[ "$(gcloud compute ssh "$PRIMARY_VM" --zone="$ZONE" --project="$PROJECT" \
-        --tunnel-through-iap --command="$(tls_check_cmd "$1")" 2>/dev/null)" == *TLS_OK* ]]
+        --tunnel-through-iap --command="$(tls_check_cmd "$1" "$TLS_CONFIG_PATHS")" 2>/dev/null)" == *TLS_OK* ]]
 }
 
 if [[ "${ALLOW_MISSING_BACKEND_TLS:-0}" == "1" ]]; then
@@ -205,7 +204,7 @@ else
     echo "==> Preflight: checking sentinel to primary transport (#4051)..."
     if sentinel_has 'CONTAINARIUM_BACKEND_INSECURE_HTTP=(1|true)|--backend-insecure-http'; then
         echo "  OK: sentinel opted into plain http to backends (INSECURE)"
-    elif sentinel_has 'CONTAINARIUM_CA_KEY_FILE=' && primary_has '(CONTAINARIUM_SENTINEL_URL=|--sentinel-url[= ])"?https://|CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP=(1|true)|--insecure-peer-pki-bootstrap'; then
+    elif sentinel_has 'CONTAINARIUM_CA_KEY_FILE=' && primary_has "$PRIMARY_PEER_CERT_PATTERN"; then
         echo "  OK: sentinel has a peer CA and the primary can fetch its certificate"
     else
         echo ""

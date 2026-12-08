@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/internal/config"
 )
@@ -103,6 +104,36 @@ func TestBootstrapPKI_PeerHTTPOptOutDoesNotAllowIt(t *testing.T) {
 
 	if err := p.BootstrapPKI(context.Background()); err == nil || calls.Load() != 0 {
 		t.Fatalf("err=%v calls=%d, want a refusal and no request", err, calls.Load())
+	}
+}
+
+// Renewal fetches a private key too, so it follows the same rule and the same
+// opt-in.
+func TestMaybeRenewCert_PlainHTTPOffHost(t *testing.T) {
+	srv, calls := plaintextSentinel(t)
+	p := NewPeerPool("peer-a", srv.URL, nil, "")
+	if err := p.BootstrapPKI(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Move the sentinel off this host and make the leaf due for renewal.
+	p.sentinelURL = nonLoopbackURL(t, srv.URL)
+	due := func() {
+		p.pki.replace(p.pki.ClientCertificate(), p.pki.CACertPool(), p.pki.CACertPEM(), time.Now().Add(time.Hour))
+	}
+	calls.Store(0)
+
+	due()
+	if err := p.maybeRenewCert(context.Background()); err == nil || !strings.Contains(err.Error(), "--insecure-peer-pki-bootstrap") {
+		t.Fatalf("err = %v, want the refusal", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("a renewal request reached the sentinel")
+	}
+
+	p.SetInsecurePeerPKIBootstrap(true)
+	due()
+	if err := p.maybeRenewCert(context.Background()); err != nil || calls.Load() != 1 {
+		t.Fatalf("opted-in renewal: err=%v calls=%d", err, calls.Load())
 	}
 }
 

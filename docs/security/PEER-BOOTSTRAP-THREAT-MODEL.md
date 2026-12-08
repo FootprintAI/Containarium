@@ -70,7 +70,7 @@ not allow it.
 
 ## What this does not cover
 
-- **The plaintext opt-in** (below). With it set, nothing authenticates the
+- **The plaintext opt-in** (above). With it set, nothing authenticates the
   transport and the leaf key travels in clear.
 - **A holder of the HMAC secret.** Any daemon can ask for a peer leaf with any
   peer ID. Step 3 stops such a leaf passing as the sentinel to the bootstrap

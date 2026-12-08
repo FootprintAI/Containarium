@@ -436,7 +436,7 @@ If you suspect `ca.key` has leaked:
 | `CONTAINARIUM_BACKEND_INSECURE_HTTP` | sentinel | Insecure opt-out: plain http to backends | unset → TLS |
 | `CONTAINARIUM_INSECURE_PEER_HTTP` | daemon | Insecure opt-out: plain http to discovered peers | unset → refused |
 | `CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP` | daemon | Insecure opt-in: fetch the peer certificate and its private key over plain http off this host | unset → refused |
-| `CONTAINARIUM_SENTINEL_URL` | daemon | Where the daemon reaches the sentinel | `http://<sentinel>:8888` |
+| `CONTAINARIUM_SENTINEL_URL` | daemon | Where the daemon reaches the sentinel: `https://<sentinel>:8889`. An `http://` URL off this host gets no peer certificate (#4101) | unset → no sentinel |
 | `CONTAINARIUM_SENTINEL_CA_FILE` | daemon | The sentinel's CA certificate (PEM), delivered out of band (`containarium pki ca-cert --key <ca.key>`); required to bootstrap over `https://` | unset → bootstrap refused |
 | `CONTAINARIUM_SENTINEL_HTTPS_PORT` | sentinel | Override HTTPS listener port | port+1 (=8889) |
 | `CONTAINARIUM_SENTINEL_CERT_SANS` | sentinel | Extra DNS SANs on sentinel server cert | localhost, containarium-sentinel |
