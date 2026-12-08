@@ -68,6 +68,22 @@ func loopbackPort(t *testing.T) int {
 // test rather than skipping it.
 func Start(t *testing.T, env string, hosts ...string) *Caddy {
 	t.Helper()
+	return start(t, env, "", hosts)
+}
+
+// StartOn is Start with Caddy confined to the CPUs listed in cpus (taskset's
+// list format, e.g. "0-1"), from its first instruction, so that the Go runtime
+// sizes itself to them.
+func StartOn(t *testing.T, env, cpus string, hosts ...string) *Caddy {
+	t.Helper()
+	if cpus == "" {
+		t.Fatal("StartOn without CPUs")
+	}
+	return start(t, env, cpus, hosts)
+}
+
+func start(t *testing.T, env, cpus string, hosts []string) *Caddy {
+	t.Helper()
 	bin := os.Getenv(env)
 	if bin == "" {
 		t.Fatalf("%s is not set", env)
@@ -98,7 +114,12 @@ func Start(t *testing.T, env string, hosts ...string) *Caddy {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
-	cmd := exec.CommandContext(ctx, bin, "run", "--config", cfgPath) // #nosec G204 -- a test binary named by the CI job
+	args := []string{bin, "run", "--config", cfgPath}
+	if cpus != "" {
+		// taskset execs Caddy in its own process, so PID stays Caddy's.
+		args = append([]string{"taskset", "--cpu-list", cpus}, args...)
+	}
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...) // #nosec G204 -- a test binary named by the CI job
 	home := t.TempDir()
 	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+home, "XDG_CONFIG_HOME="+home)
 	cmd.Stdout, cmd.Stderr = logs, logs
