@@ -13,10 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/footprintai/containarium/internal/netbpf"
 	"github.com/footprintai/containarium/internal/threatdetect"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -57,6 +55,16 @@ var ErrFileKernelFull = errors.New("file policy kernel map is full")
 type FileKey struct {
 	Dev uint32
 	Ino uint64
+}
+
+// boxFile is a box file's key and whether the kernel hooks can match it: false
+// when its file system reports a device other than its mount's (#4055), as an
+// overlay whose layers span file systems does. Such a file is still keyed by
+// what stat reports, which refuses or admits nothing, and is reported as not
+// enforceable.
+type boxFile struct {
+	Key         FileKey
+	Unmatchable bool
 }
 
 // FileDeny is a listed file and the operations that are refused on it.
@@ -116,7 +124,7 @@ type FilePolicyWatcher struct {
 	// Seams for tests; the defaults read /proc and the cgroup tree.
 	resolveCgroup func(pid int64) (uint64, error)
 	resolveLevel  func(pid int64) (uint32, error)
-	statInBox     func(pid int64, path string) (FileKey, error)
+	statInBox     func(pid int64, path string) (boxFile, error)
 	digests       *digestCache
 
 	mu      sync.Mutex
@@ -134,7 +142,7 @@ func NewFilePolicyWatcher(store *threatdetect.FilePolicyStore, kernel FilePolicy
 		enforceSwitch: enforceSwitch,
 		resolveCgroup: func(pid int64) (uint64, error) { return cgroupIDForPID(execProcRoot, execCgroupRoot, pid) },
 		resolveLevel:  func(pid int64) (uint32, error) { return cgroupLevelForPID(execProcRoot, pid) },
-		statInBox:     func(pid int64, path string) (FileKey, error) { return statInBox(execProcRoot, pid, path) },
+		statInBox:     func(pid int64, path string) (boxFile, error) { return statInBox(execProcRoot, pid, path) },
 		digests:       newDigestCache(execProcRoot),
 		applied:       map[string]appliedBox{},
 		noted:         map[string]string{},
@@ -264,10 +272,15 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 	if eff.GetMode() == pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE && w.enforceSwitch {
 		desired.Mode = FileModeDeny
 	}
+	var unmatchable []string
 	for _, e := range eff.GetEntries() {
-		file, err := w.statInBox(c.Pid, e.GetPath())
+		bf, err := w.statInBox(c.Pid, e.GetPath())
 		if err != nil {
 			continue // not there (yet): no key, so nothing stale can linger
+		}
+		file := bf.Key
+		if bf.Unmatchable {
+			unmatchable = append(unmatchable, e.GetPath())
 		}
 		desired.Deny = append(desired.Deny, FileDeny{File: file, Ops: opsFor(e.GetOp())})
 		if _, seen := paths[file]; !seen {
@@ -278,7 +291,10 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 			if err != nil {
 				continue // an allowed exe that is missing grants nothing
 			}
-			desired.Allow = append(desired.Allow, FileAllow{File: file, Exe: exe})
+			if exe.Unmatchable {
+				unmatchable = append(unmatchable, x) // its exception grants nothing
+			}
+			desired.Allow = append(desired.Allow, FileAllow{File: file, Exe: exe.Key})
 		}
 	}
 	var unpinned []string
@@ -286,10 +302,17 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 		for _, a := range eff.GetExecAllow() {
 			// Admitted only while the file there still has the pinned digest:
 			// a replaced file is simply not in the list.
-			file, sum, err := w.digests.digest(c.Pid, a.GetPath())
+			bf, sum, err := w.digests.digest(c.Pid, a.GetPath())
 			if err != nil || sum != a.GetSha256() {
 				unpinned = append(unpinned, a.GetPath())
 				continue
+			}
+			file := bf.Key
+			// Kept even when the kernel cannot match it: the list stays armed
+			// and fails closed, rather than letting a tenant disarm it by
+			// mounting an overlay over the admitted programs.
+			if bf.Unmatchable {
+				unmatchable = append(unmatchable, a.GetPath())
 			}
 			desired.Admit = append(desired.Admit, file)
 			if _, seen := paths[file]; !seen {
@@ -316,7 +339,7 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 		cur.tenant, cur.paths = resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name), paths
 		w.applied[c.Name] = cur
 		w.mu.Unlock()
-		w.noteUnpinned(c.Name, allowList, desired.ExecAllowList, unpinned)
+		w.noteBox(c.Name, allowList, desired.ExecAllowList, unpinned, unmatchable)
 		return
 	}
 	if err := w.kernel.Apply(cg, desired); err != nil {
@@ -326,20 +349,28 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 	w.mu.Lock()
 	w.applied[c.Name] = appliedBox{cgroup: cg, state: desired, tenant: resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name), paths: paths}
 	w.mu.Unlock()
-	w.noteUnpinned(c.Name, allowList, desired.ExecAllowList, unpinned)
+	w.noteBox(c.Name, allowList, desired.ExecAllowList, unpinned, unmatchable)
 }
 
-// noteUnpinned says which admitted files are currently not admitted, or clears
-// the box's note when there is nothing to say.
-func (w *FilePolicyWatcher) noteUnpinned(name string, allowList, armed bool, unpinned []string) {
+// noteBox says which admitted files are currently not admitted and which listed
+// files the kernel cannot match (#4055), or clears the box's note when there is
+// nothing to say.
+func (w *FilePolicyWatcher) noteBox(name string, allowList, armed bool, unpinned, unmatchable []string) {
+	var parts []string
 	switch {
 	case allowList && !armed:
-		w.note(name, fmt.Sprintf("exec allow list NOT armed: none of its %d files is present with its pinned digest", len(unpinned)))
+		parts = append(parts, fmt.Sprintf("exec allow list NOT armed: none of its %d files is present with its pinned digest", len(unpinned)))
 	case len(unpinned) > 0:
-		w.note(name, fmt.Sprintf("exec allow list: not admitted (missing or content changed; set the policy again to re-pin): %q", unpinned))
-	default:
-		w.clearNote(name)
+		parts = append(parts, fmt.Sprintf("exec allow list: not admitted (missing or content changed; set the policy again to re-pin): %q", unpinned))
 	}
+	if len(unmatchable) > 0 {
+		parts = append(parts, fmt.Sprintf("not enforceable: the file system reports a device other than its mount's (an overlay spanning file systems), so the kernel cannot match these files; a deny entry refuses nothing and an admitted program is refused: %q", unmatchable))
+	}
+	if len(parts) == 0 {
+		w.clearNote(name)
+		return
+	}
+	w.note(name, strings.Join(parts, "; "))
 }
 
 func opsFor(op pb.FilePolicyOp) uint32 {
@@ -406,24 +437,27 @@ func canonicalize(st *FileBoxState) {
 	}
 }
 
-// statInBox stats path as the box sees it, through /proc/<pid>/root. os.Root
-// confines resolution to the box's own tree, so a symlink the tenant plants
-// cannot point the daemon at a host file.
-func statInBox(procRoot string, pid int64, path string) (FileKey, error) {
-	root, err := os.OpenRoot(filepath.Join(procRoot, strconv.FormatInt(pid, 10), "root"))
+// statInBox identifies path as the box sees it, through /proc/<pid>/root.
+// openPathInBox resolves inside the box's own tree, so a symlink the tenant
+// plants cannot point the daemon at a host file.
+func statInBox(procRoot string, pid int64, path string) (boxFile, error) {
+	f, err := openPathInBox(procRoot, pid, path)
 	if err != nil {
-		return FileKey{}, err
+		return boxFile{}, err
 	}
-	defer func() { _ = root.Close() }()
-	fi, err := root.Stat(strings.TrimPrefix(path, "/"))
+	defer func() { _ = f.Close() }()
+	return identityInBox(procRoot, pid, f)
+}
+
+// identityInBox keys an open box file and checks the key against the device of
+// the mount it lives on, from the box's own mountinfo (#4055).
+func identityInBox(procRoot string, pid int64, f *os.File) (boxFile, error) {
+	mountinfo := filepath.Join(procRoot, strconv.FormatInt(pid, 10), "mountinfo")
+	id, err := netbpf.FileIdentityOf(int(f.Fd()), mountinfo) // #nosec G115 -- an open descriptor
 	if err != nil {
-		return FileKey{}, err
+		return boxFile{}, err
 	}
-	sys, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return FileKey{}, errors.New("stat: no inode information")
-	}
-	return FileKey{Dev: unix.Major(uint64(sys.Dev))<<20 | unix.Minor(uint64(sys.Dev)), Ino: sys.Ino}, nil
+	return boxFile{Key: FileKey{Dev: id.Dev, Ino: id.Ino}, Unmatchable: !id.Matchable()}, nil
 }
 
 // fileKernelUnboundReason is the reason used by tests that need an unavailable

@@ -111,13 +111,22 @@ func (c *digestCache) digestOf(f *os.File) (FileKey, string, error) {
 	return k.file, sum, nil
 }
 
-func (c *digestCache) digest(pid int64, p string) (FileKey, string, error) {
+// digest returns the kernel identity (#4055) and content digest of a box file.
+func (c *digestCache) digest(pid int64, p string) (boxFile, string, error) {
 	f, err := openInBox(c.procRoot, pid, p)
 	if err != nil {
-		return FileKey{}, "", err
+		return boxFile{}, "", err
 	}
 	defer func() { _ = f.Close() }()
-	return c.digestOf(f)
+	_, sum, err := c.digestOf(f)
+	if err != nil {
+		return boxFile{}, "", err
+	}
+	id, err := identityInBox(c.procRoot, pid, f)
+	if err != nil {
+		return boxFile{}, "", err
+	}
+	return id, sum, nil
 }
 
 type containerLister interface {

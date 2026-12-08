@@ -48,16 +48,18 @@ func (k *fakeFileKernel) Remove(cg uint64) error {
 type fakeBoxFS struct {
 	mu    sync.Mutex
 	files map[string]FileKey // path -> inode; absent = does not exist
+	// unmatchable: stat reports a device other than the mount's (#4055)
+	unmatchable map[string]bool
 }
 
-func (f *fakeBoxFS) stat(_ int64, path string) (FileKey, error) {
+func (f *fakeBoxFS) stat(_ int64, path string) (boxFile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k, ok := f.files[path]
 	if !ok {
-		return FileKey{}, errors.New("no such file")
+		return boxFile{}, errors.New("no such file")
 	}
-	return k, nil
+	return boxFile{Key: k, Unmatchable: f.unmatchable[path]}, nil
 }
 
 type fpFixture struct {
@@ -193,6 +195,34 @@ func TestFilePolicyWatcher_NewFileIsPickedUp(t *testing.T) {
 	f.pass()
 	if got := denyKeys(f.kernel.boxes[42420]); len(got) != 1 || got[0].Ino != 555 {
 		t.Fatalf("deny keys = %v, want the file created after the first pass", got)
+	}
+}
+
+// A listed file the kernel cannot match (#4055) is reported as not enforceable,
+// by path. Its key stays as before: a key nothing matches refuses nothing, and
+// dropping it would change no refusal either.
+func TestFilePolicyWatcher_ReportsListedFilesTheKernelCannotMatch(t *testing.T) {
+	f := newFPFixture(t, true)
+	f.fs.unmatchable = map[string]bool{"/home/u/.ssh/id_ed25519": true, "/usr/bin/ssh": true}
+	f.setPolicy(t, pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE, sshKeyEntry())
+	f.pass()
+	if got := denyKeys(f.kernel.boxes[42420]); len(got) != 1 || got[0] != (FileKey{Dev: 7, Ino: 100}) {
+		t.Errorf("deny keys = %v", got)
+	}
+	note := f.w.noted["alice-container"]
+	for _, want := range []string{"not enforceable", "/home/u/.ssh/id_ed25519", "/usr/bin/ssh"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q does not contain %q", note, want)
+		}
+	}
+
+	// Once the files are matchable the note clears.
+	f.fs.mu.Lock()
+	f.fs.unmatchable = nil
+	f.fs.mu.Unlock()
+	f.pass()
+	if note, ok := f.w.noted["alice-container"]; ok {
+		t.Errorf("note %q kept after the files became matchable", note)
 	}
 }
 
