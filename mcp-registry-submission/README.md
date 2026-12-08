@@ -58,19 +58,34 @@ chmod +x /usr/local/bin/mcp-server
 
 ### Prerequisites
 
-1. **Containarium Server Running:**
-   ```bash
-   containarium daemon --rest --jwt-secret "your-secret-key"
-   ```
+**1. Containarium Server Running:**
 
-2. **Generate JWT Token:**
-   ```bash
-   containarium token generate \
-     --username mcp-client \
-     --roles admin \
-     --expiry 8760h \
-     --secret "your-secret-key"
-   ```
+```bash
+# On your Containarium server. The installer already creates this file; the
+# `test -s` guard keeps it, because replacing a secret invalidates every token.
+sudo mkdir -p /etc/containarium
+sudo sh -c 'test -s /etc/containarium/jwt.secret ||
+  (umask 077; openssl rand -base64 48 > /etc/containarium/jwt.secret)'
+
+# Skip this if the daemon already runs as a service with this secret file.
+sudo containariumd daemon --rest --jwt-secret-file /etc/containarium/jwt.secret
+```
+
+**2. Generate a Scoped Token** (in another terminal on the server):
+```bash
+mkdir -p ~/.containarium
+(umask 077 && sudo containarium token generate \
+  --username mcp-client --roles admin \
+  --scopes containers:read,containers:write \
+  --expiry 168h \
+  --secret-file /etc/containarium/jwt.secret \
+  --raw > ~/.containarium/mcp-token)
+```
+
+This token can manage any user's containers, and the MCP server offers it no
+tools beyond the two scopes. For one user's containers only, set
+`--username` to that user and use `--roles user`. The daemon caps lifetime at
+720h; see [roles, scopes and rotation](https://github.com/footprintai/containarium/blob/main/docs/MCP-INTEGRATION.md#token-roles-and-scopes).
 
 ### Claude Desktop Configuration
 
@@ -83,7 +98,7 @@ Add to `~/.config/claude/claude_desktop_config.json` (macOS/Linux) or `%APPDATA%
       "command": "/usr/local/bin/mcp-server",
       "env": {
         "CONTAINARIUM_SERVER_URL": "http://localhost:8080",
-        "CONTAINARIUM_JWT_TOKEN": "your-jwt-token-here"
+        "CONTAINARIUM_JWT_TOKEN_FILE": "/home/<you>/.containarium/mcp-token"
       }
     }
   }
@@ -98,7 +113,7 @@ Add to `~/.config/claude/claude_desktop_config.json` (macOS/Linux) or `%APPDATA%
       "command": "/usr/local/bin/mcp-server",
       "env": {
         "CONTAINARIUM_SERVER_URL": "https://containarium.yourcompany.com",
-        "CONTAINARIUM_JWT_TOKEN": "your-production-token"
+        "CONTAINARIUM_JWT_TOKEN_FILE": "/home/<you>/.containarium/mcp-token"
       }
     }
   }
@@ -110,8 +125,11 @@ Add to `~/.config/claude/claude_desktop_config.json` (macOS/Linux) or `%APPDATA%
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `CONTAINARIUM_SERVER_URL` | Yes | URL of Containarium REST API |
-| `CONTAINARIUM_JWT_TOKEN` | Yes | JWT token with admin role |
+| `CONTAINARIUM_JWT_TOKEN_FILE` | Yes* | Absolute path to a `0600` file holding a scoped token; re-read on every request |
+| `CONTAINARIUM_JWT_TOKEN` | Yes* | The token itself, as an alternative (needed on Windows) |
 | `CONTAINARIUM_DEBUG` | No | Enable debug logging (`true`/`false`) |
+
+\* Set one of the two.
 
 ## 💬 Usage Examples
 
@@ -131,7 +149,7 @@ Once configured, interact with your containers through Claude:
 - "Start Charlie's container"
 - "Delete the testuser container"
 
-**System info:**
+**System info** (needs the `admin` role):
 - "Show me system information"
 - "How many containers are running?"
 - "What's the host system status?"
@@ -160,8 +178,8 @@ Incus/LXC
 
 - **JWT Authentication**: Secure token-based authentication
 - **HTTPS Support**: Works with TLS-enabled servers
-- **Role-Based Access**: Requires admin role for container management
-- **No Hardcoded Secrets**: All credentials via environment variables
+- **Least privilege**: Token scopes limit the actions; the `admin` role is only needed for other users' containers and admin-only operations
+- **No Hardcoded Secrets**: Credentials come from a token file or environment variables
 
 ## 🐛 Troubleshooting
 
@@ -178,7 +196,7 @@ Incus/LXC
 **"Unauthorized":**
 - Verify JWT token matches server secret
 - Check token hasn't expired
-- Ensure token has admin role
+- Check the token's scopes and role cover the operation
 
 See [full troubleshooting guide](https://github.com/footprintai/containarium/blob/main/docs/MCP-INTEGRATION.md#troubleshooting).
 

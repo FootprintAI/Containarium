@@ -11,40 +11,35 @@ Get Claude Desktop controlling your Containarium containers in 5 minutes!
 ## Step 1: Start Containarium with REST API (2 min)
 
 ```bash
-# Start the daemon with REST API
-containariumd daemon --rest --jwt-secret "my-test-secret"
+# On your Containarium server. The installer already creates this file; the
+# `test -s` guard keeps it, because replacing a secret invalidates every token.
+sudo mkdir -p /etc/containarium
+sudo sh -c 'test -s /etc/containarium/jwt.secret ||
+  (umask 077; openssl rand -base64 48 > /etc/containarium/jwt.secret)'
 
-# You should see:
-# ═══════════════════════════════════════════════════════════════
-#   🔐 JWT Secret (Auto-Generated)
-# ═══════════════════════════════════════════════════════════════
-#   my-test-secret
-# ═══════════════════════════════════════════════════════════════
-#
-# Starting dual server (gRPC + REST)...
-# gRPC server listening on :50051
-# Starting HTTP/REST gateway on :8080
+# Skip this if the daemon already runs as a service with this secret file.
+sudo containariumd daemon --rest --jwt-secret-file /etc/containarium/jwt.secret
 ```
 
 Keep this terminal open!
 
-## Step 2: Generate JWT Token (1 min)
+## Step 2: Generate a Scoped Token (1 min)
 
-In a **new terminal**:
+In a **new terminal** on the same host:
 
 ```bash
-# Generate a JWT token for Claude
-containarium token generate \
-  --username claude-mcp \
-  --roles admin \
-  --expiry 8760h \
-  --secret "my-test-secret"
-
-# Output:
-# eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VybmFtZSI6ImNsYXVkZS1tY3AiLCJyb2xlcyI6WyJhZG1pbiJdLCJleHAiOjE3NDAxMjM0NTZ9.abcd1234...
+mkdir -p ~/.containarium
+(umask 077 && sudo containarium token generate \
+  --username testuser --roles user \
+  --scopes containers:read,containers:write \
+  --expiry 168h \
+  --secret-file /etc/containarium/jwt.secret \
+  --raw > ~/.containarium/mcp-token)
 ```
 
-**Copy this token!** You'll need it in the next step.
+This token can create and manage the boxes of the user `testuser`, which is all
+this guide needs, and expires after 7 days. For other recipes and for rotation,
+see [Token roles and scopes](MCP-INTEGRATION.md#token-roles-and-scopes).
 
 ## Step 3: Build MCP Server (1 min)
 
@@ -72,14 +67,16 @@ sudo make install-mcp
       "command": "/usr/local/bin/mcp-server",
       "env": {
         "CONTAINARIUM_SERVER_URL": "http://localhost:8080",
-        "CONTAINARIUM_JWT_TOKEN": "PASTE_YOUR_TOKEN_HERE"
+        "CONTAINARIUM_JWT_TOKEN_FILE": "/home/yourname/.containarium/mcp-token"
       }
     }
   }
 }
 ```
 
-**Replace `PASTE_YOUR_TOKEN_HERE` with the token from Step 2!**
+**Use the absolute path of the file from Step 2** (`~` is not expanded). On
+Windows the server rejects token files, so set `CONTAINARIUM_JWT_TOKEN` to the
+token itself instead.
 
 **If using local build** (not installed):
 ```json
@@ -89,7 +86,7 @@ sudo make install-mcp
       "command": "/Users/yourname/path/to/Containarium/bin/mcp-server",
       "env": {
         "CONTAINARIUM_SERVER_URL": "http://localhost:8080",
-        "CONTAINARIUM_JWT_TOKEN": "YOUR_TOKEN_HERE",
+        "CONTAINARIUM_JWT_TOKEN_FILE": "/Users/yourname/.containarium/mcp-token",
         "CONTAINARIUM_DEBUG": "true"
       }
     }
@@ -195,13 +192,13 @@ Delete the testuser container
 
 **Solutions**:
 1. ✅ Token and daemon using same secret?
-   - Daemon: `--jwt-secret "my-test-secret"`
-   - Token: `--secret "my-test-secret"`
-   - They must match exactly!
+   - Daemon: `--jwt-secret-file /etc/containarium/jwt.secret`
+   - Token: `--secret-file /etc/containarium/jwt.secret`
+   - `CONTAINARIUM_JWT_SECRET`, if set on the daemon, overrides the file
 2. ✅ Token not expired?
    ```bash
    # Check expiry (should be a future timestamp)
-   echo "YOUR_TOKEN" | cut -d'.' -f2 | base64 -d | jq .exp
+   cut -d'.' -f2 ~/.containarium/mcp-token | base64 -d | jq .exp
    ```
 3. ✅ Generate a fresh token with matching secret
 
@@ -217,7 +214,7 @@ Enable debug mode and check logs:
       "command": "/usr/local/bin/mcp-server",
       "env": {
         "CONTAINARIUM_SERVER_URL": "http://localhost:8080",
-        "CONTAINARIUM_JWT_TOKEN": "your-token",
+        "CONTAINARIUM_JWT_TOKEN_FILE": "/home/yourname/.containarium/mcp-token",
         "CONTAINARIUM_DEBUG": "true"
       }
     }
@@ -235,24 +232,25 @@ Enable debug mode and check logs:
 ### Try More Commands
 
 ```
-Create a container for alice with 100GB disk space
+Resize testuser's container to 100GB disk
 
-List all containers and tell me which one is using the most CPU
+How much CPU is testuser's container using?
 
-Show system information
+Stop testuser's container
 
-Stop bob's container
-
-Start bob's container again
+Start testuser's container again
 ```
+
+Acting on other users, or asking for system information, needs a token with the
+`admin` role. See [Token roles and scopes](MCP-INTEGRATION.md#token-roles-and-scopes).
 
 ### Production Setup
 
 For production use:
-1. Use strong JWT secret: `openssl rand -base64 32`
+1. Use strong JWT secret: `openssl rand -base64 48`, kept in a file
 2. Use HTTPS for REST API
-3. Generate long-lived token (8760h = 1 year)
-4. Secure token storage (not in config file)
+3. Mint a [scoped token](MCP-INTEGRATION.md#token-roles-and-scopes) and [rotate](MCP-INTEGRATION.md#expiry-and-rotation) it
+4. Secure token storage (a `0600` token file, not the client config)
 5. Enable rate limiting
 
 See [MCP-INTEGRATION.md](MCP-INTEGRATION.md) for production deployment guide.
