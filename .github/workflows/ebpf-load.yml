@@ -219,7 +219,7 @@ jobs:
       - name: Assert every file-policy load test passed (exact count)
         if: always()
         env:
-          FILEPOLICY_LOAD_TESTS: "16"
+          FILEPOLICY_LOAD_TESTS: "18"
         run: |
           set -euo pipefail
           test -f internal/netbpf/ebpf-load-test.log || {
@@ -377,7 +377,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      FILEPOLICY_LOAD_TESTS: "16"
+      FILEPOLICY_LOAD_TESTS: "18"
       PROTOTYPE_CHECKS: "23"
       WAF_STEER_TESTS: "6"
       WAF_DATAPATH_TESTS: "9"
