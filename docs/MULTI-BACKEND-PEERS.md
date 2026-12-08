@@ -49,6 +49,21 @@ pool.StartDiscovery(ctx)
 
 Peer addresses follow the format: `sentinel-host:8888/peer/{backend-id}`
 
+> **Not supported yet: daemon calls to discovered peers (#4102).** The
+> sentinel's `/peer/` proxy accepts only the sentinel admin secret, which is
+> the control plane's credential. A daemon does not hold it and does not sign
+> its peer calls, so every call a daemon makes to a sentinel-discovered peer
+> (container listing, forwarded operations, terminals) is refused with 401,
+> on http and https alike. Such peers show up as unreachable. The control
+> plane still drives tunnel-joined backends through `/peer/`, and static
+> `--peers` entries are not affected.
+>
+> Do not work around this by giving daemons the admin secret: it also
+> unlocks the sentinel's token, cordon, ingress-binding, ban and profiling
+> routes. Support is planned through per-backend mTLS on `/peer/`, once
+> sentinel-issued peer certificates are bound to the caller's identity
+> (#4142).
+
 ## Static Peers
 
 A backend that is not tunnel-joined can be added by hand with `--peers`:

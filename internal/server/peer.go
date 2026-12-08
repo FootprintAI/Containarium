@@ -1596,7 +1596,7 @@ func (pp *PeerPool) PeerTerminalURL(username, authToken string) (string, error) 
 // pool CA with this daemon's leaf presented, and gets nil without pool PKI.
 func (pp *PeerPool) PeerTerminalTLSConfig(peerURL string) *tls.Config {
 	if sentinelUsesTLS(pp.sentinelURL) && pp.reachedViaSentinel(peerURL) {
-		return sentinelClientTLSConfig(pp.sentinelURL)
+		return pp.sentinelTerminalTLSConfig()
 	}
 	pp.mu.RLock()
 	pki := pp.pki

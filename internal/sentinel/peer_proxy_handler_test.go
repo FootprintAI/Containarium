@@ -212,9 +212,10 @@ func TestPeerProxy_UnconfiguredAdminSecretFailsClosed(t *testing.T) {
 // fleet-wide daemon secret. The route takes the admin secret only, so both
 // shapes are refused, and the daemon cannot reach any discovered peer.
 //
-// This pins the behaviour as it stands. Letting daemons through needs a
-// trust decision (which credential, and which peers it may reach) that is
-// open on #4102; when it is made, this test changes with it.
+// This pins the behaviour as decided on #4102: daemon calls to discovered
+// peers are unsupported for now. Support comes through per-backend mTLS
+// after peer-cert issuance is bound to the caller (#4142), which changes
+// this test; accepting the daemon-wide secret is not the way.
 func TestPeerProxy_DaemonShapedCallRejected(t *testing.T) {
 	const daemonSecret = "daemon-wide-hmac-secret-32-bytes-long!!"
 	srv, _ := newPeerProxyTestServer(t, testAdminSecret)
