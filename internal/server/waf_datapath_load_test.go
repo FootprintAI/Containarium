@@ -46,6 +46,8 @@ const (
 	wafdPort      = 8680 // flagged
 	wafdOther     = 8681 // never flagged
 	wafdAlias     = "10.250.140.22"
+	// wafdPinDir is where a pinned enforcer keeps its programs (#4099).
+	wafdPinDir = "/sys/fs/bpf/containarium/wafd-netpolicy"
 )
 
 type wafdBoxSpec struct {
@@ -194,7 +196,9 @@ type wafdEnv struct {
 	inventoryDown atomic.Bool
 	// networkDown makes them fail at reading the network policies.
 	networkDown atomic.Bool
-	leaseDir    string
+	// policiesDown makes the WAF policies unreadable to the steerer.
+	policiesDown atomic.Bool
+	leaseDir     string
 }
 
 type wafdNetworkStore struct {
@@ -239,6 +243,8 @@ type wafdOptions struct {
 	host wafSteerHost
 	// dhcp gives the boxes leases rather than static addresses.
 	dhcp bool
+	// pinned makes the enforcer pin its programs, as the daemon does.
+	pinned bool
 }
 
 // wafdStart builds the boxes, their HTTP servers and a running enforcer with no
@@ -258,34 +264,76 @@ func wafdStart(t *testing.T, o wafdOptions) *wafdEnv {
 	for _, tenant := range []string{"alice", "bob", "eve"} {
 		env.setNetworkPolicy(tenant, pb.NetworkPolicyMode_NETWORK_POLICY_MODE_LOG_ONLY, true)
 	}
-	if o.host == nil {
-		o.host = newWafHostPlumbing()
-	}
-	env.steerer = newWafSteerer(wafSteererConfig{
-		Policies:  func() WafPolicyStore { return env.policies },
-		HostArmed: o.hostArmed,
-		SetPath:   env.setPath,
-		Host:      o.host,
-	})
-	inventory := wafdInventory{dhcp: o.dhcp, down: &env.inventoryDown}
-	env.enforcer = NewNetworkPolicyEnforcer(wafdObject, env.network, NewMemTenantRegistry(), inventory, nil, events.GetBus(), o.hostArmed)
 	if o.dhcp {
 		env.leaseDir = t.TempDir()
 		env.leases()
-		env.enforcer.leaseDir = env.leaseDir
 	}
-	env.enforcer.interval = 500 * time.Millisecond
-	env.enforcer.SetWAFSteerer(env.steerer)
-	if err := env.enforcer.Start(context.Background()); err != nil {
-		t.Fatalf("enforcer: %v", err)
+	if o.pinned {
+		unpin := func() { _, _ = netbpf.RemovePins(wafdPinDir) }
+		unpin()
+		t.Cleanup(unpin) // after the last daemon stopped: it may leave its programs attached
 	}
-	t.Cleanup(env.enforcer.Stop)
+	env.startDaemon(o, NewMemTenantRegistry())
 	t.Cleanup(func() {
 		if t.Failed() {
 			wafdDiagnostics(t, env)
 		}
 	})
 	return env
+}
+
+// startDaemon starts what a daemon process runs: an enforcer and a steerer with
+// no memory of an earlier one.
+func (e *wafdEnv) startDaemon(o wafdOptions, registry TenantRegistry) {
+	e.t.Helper()
+	e.startDaemonWhile(o, registry, func(func() bool) {})
+}
+
+// startDaemonWhile runs meanwhile on the test's goroutine while the daemon
+// starts on another; meanwhile returns once its argument says the start is over.
+func (e *wafdEnv) startDaemonWhile(o wafdOptions, registry TenantRegistry, meanwhile func(started func() bool)) {
+	e.t.Helper()
+	if o.host == nil {
+		o.host = newWafHostPlumbing()
+	}
+	e.steerer = newWafSteerer(wafSteererConfig{
+		Policies: func() WafPolicyStore {
+			if e.policiesDown.Load() {
+				return nil
+			}
+			return e.policies
+		},
+		HostArmed: o.hostArmed,
+		SetPath:   e.setPath,
+		Host:      o.host,
+	})
+	inventory := wafdInventory{dhcp: o.dhcp, down: &e.inventoryDown}
+	e.enforcer = NewNetworkPolicyEnforcer(wafdObject, e.network, registry, inventory, nil, events.GetBus(), o.hostArmed)
+	e.enforcer.leaseDir = e.leaseDir
+	e.enforcer.interval = 500 * time.Millisecond
+	e.enforcer.SetWAFSteerer(e.steerer)
+	if o.pinned {
+		e.enforcer.SetPinDir(wafdPinDir)
+	}
+	e.t.Cleanup(e.enforcer.Stop)
+	result := make(chan error, 1)
+	go func(enforcer *NetworkPolicyEnforcer) { result <- enforcer.Start(context.Background()) }(e.enforcer)
+	var err error
+	over := false
+	meanwhile(func() bool {
+		select {
+		case err = <-result:
+			over = true
+		default:
+		}
+		return over
+	})
+	if !over {
+		err = <-result
+	}
+	if err != nil {
+		e.t.Fatalf("enforcer: %v", err)
+	}
 }
 
 func wafdDiagnostics(t *testing.T, env *wafdEnv) {
@@ -1032,4 +1080,156 @@ func TestWAFDatapath_BridgeMACAgesOut(t *testing.T) {
 			t.Fatalf("the bystander saw %d reply frames of another tenant", n)
 		}
 	})
+}
+
+// wafdNeverDirect attacks alice's flagged port over and over until done says
+// stop, and fails if the attack ever reaches the server.
+func wafdNeverDirect(t *testing.T, phase string, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for n := 1; ; n++ {
+		if got := wafdAttack(t, wafdAlice); got != "refused" && !strings.HasPrefix(got, "403") {
+			t.Fatalf("%s: attack %d on a closed tenant's listed port = %q, want it inspected or refused", phase, n, got)
+		}
+		if done() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: timed out", phase)
+		}
+	}
+}
+
+// wafdOtherTenantIDs is a registry that hands out other ids than the first
+// daemon's did, as a standalone daemon's can after a restart.
+func wafdOtherTenantIDs(t *testing.T) TenantRegistry {
+	t.Helper()
+	r := NewMemTenantRegistry()
+	for _, earlier := range []string{"zoe", "yan", "eve"} {
+		if _, err := r.ID(context.Background(), earlier); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r
+}
+
+// A daemon stop or restart leaves a closed tenant's listed ports inspected, or
+// refused while the WAF process is down, and never open; steering goes on after
+// the daemon is back, with the boxes as they were (#4099).
+func TestWAFDatapath_DaemonRestart(t *testing.T) {
+	o := wafdOptions{hostArmed: true, bridgeNetfilter: true, pinned: true}
+	env := wafdStart(t, o)
+	env.startProxy()
+	env.setWAF("alice", pb.WafMode_WAF_MODE_BLOCK, pb.WafFailureMode_WAF_FAILURE_MODE_CLOSED)
+	env.setWAF("bob", pb.WafMode_WAF_MODE_BLOCK, pb.WafFailureMode_WAF_FAILURE_MODE_OPEN)
+	applied := func() {
+		t.Helper()
+		env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+		env.waitState("bob", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+	}
+	applied()
+	wafdExpectAttack(t, "before", wafdAlice, "403")
+	wafdExpectAttack(t, "before", wafdBob, "403")
+	steered, ok := wafdOpen(t, wafdAlice)
+	if !ok || steered.do("benign") != wafdViaProxy {
+		t.Fatal("before: no steered connection to hold open")
+	}
+	direct, ok := wafdOpen(t, wafdWithPort(wafdAlice, wafdOther))
+	if !ok || direct.do("benign") != wafdDirect("a1") {
+		t.Fatal("before: no direct connection to hold open")
+	}
+	established := func(phase string) {
+		t.Helper()
+		if got := steered.do("benign"); got != wafdViaProxy {
+			t.Fatalf("%s: established steered connection: %q, want %q (not reset)", phase, got, wafdViaProxy)
+		}
+		if got := steered.do("attack"); !strings.HasPrefix(got, "403") {
+			t.Fatalf("%s: attack on the established steered connection: %q, want 403", phase, got)
+		}
+		if got := direct.do("benign"); got != wafdDirect("a1") {
+			t.Fatalf("%s: established direct connection: %q, want %q", phase, got, wafdDirect("a1"))
+		}
+	}
+
+	// Stopped, with the WAF process running: everything as before.
+	env.enforcer.Stop()
+	wafdExpectAttack(t, "daemon stopped", wafdAlice, "403")
+	wafdExpectAttack(t, "daemon stopped", wafdBob, "403")
+	wafdExpectAttack(t, "daemon stopped, unflagged port", wafdWithPort(wafdAlice, wafdOther), wafdDirect("a1"))
+	established("daemon stopped")
+
+	// Back, with other tenant ids than the maps of the first one hold.
+	env.startDaemonWhile(o, wafdOtherTenantIDs(t), func(started func() bool) {
+		wafdNeverDirect(t, "daemon starting", started)
+	})
+	applied()
+	established("daemon back")
+	before := env.stats().Steered
+	wafdExpectAttack(t, "daemon back", wafdAlice, "403")
+	wafdExpectAttack(t, "daemon back", wafdBob, "403")
+	if got := env.stats().Steered; got < before+2 {
+		t.Fatalf("daemon back: its own programs steered %d connections, want 2: they are not the ones attached", got-before)
+	}
+
+	// A daemon that cannot read the WAF policies has nothing flagged in its own
+	// maps: the earlier programs stay until it can.
+	env.enforcer.Stop()
+	env.policiesDown.Store(true)
+	env.startDaemon(o, wafdOtherTenantIDs(t))
+	wafdExpectAttack(t, "daemon back without its policies", wafdAlice, "403")
+	established("daemon back without its policies")
+	if got := env.stats().Steered; got != 0 {
+		t.Fatalf("daemon back without its policies: its programs steered %d connections, want the earlier programs still attached", got)
+	}
+	env.policiesDown.Store(false)
+	wafdNeverDirect(t, "policies readable again", func() bool { return env.stats().Steered > 0 })
+	applied()
+	established("policies readable again")
+
+	// Stopped again, and the WAF process down as well: alice is refused, bob
+	// goes direct.
+	env.stopProxy()
+	env.enforcer.Stop()
+	wafdExpectAttack(t, "daemon and process stopped", wafdAlice, "refused")
+	wafdExpectAttack(t, "daemon and process stopped", wafdBob, wafdDirect("b1"))
+	env.startDaemonWhile(o, wafdOtherTenantIDs(t), func(started func() bool) {
+		wafdNeverDirect(t, "daemon starting, process down", started)
+	})
+	env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_DEGRADED)
+	wafdExpectAttack(t, "daemon back, process down", wafdAlice, "refused")
+	env.startProxy()
+	applied()
+	wafdExpectAttack(t, "process back", wafdAlice, "403")
+	wafdExpectAttack(t, "process back", wafdBob, "403")
+
+	// With the policies gone, a stop detaches and leaves nothing behind.
+	for _, tenant := range []string{"alice", "bob"} {
+		if err := env.policies.Delete(context.Background(), tenant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wafdEventually(t, "steering removed", func() (bool, string) {
+		got := wafdAttack(t, wafdAlice)
+		return got == wafdDirect("a1"), got
+	})
+	env.enforcer.Stop()
+	if entries, _ := os.ReadDir(wafdPinDir); len(entries) != 0 {
+		t.Fatalf("%d pins left after a stop with nothing steered", len(entries))
+	}
+	if out, err := exec.Command("nft", "list", "table", "ip", wafNftTableName).CombinedOutput(); err == nil {
+		t.Fatalf("nft table left behind:\n%s", out)
+	}
+}
+
+// The control for TestWAFDatapath_DaemonRestart, and what a host without bpffs
+// gets: with nothing pinned, a stop detaches the programs and the closed
+// tenant's port is open.
+func TestWAFDatapath_DaemonStopWithoutPins(t *testing.T) {
+	env := wafdStart(t, wafdOptions{hostArmed: true, bridgeNetfilter: true})
+	env.startProxy()
+	env.setWAF("alice", pb.WafMode_WAF_MODE_BLOCK, pb.WafFailureMode_WAF_FAILURE_MODE_CLOSED)
+	env.waitState("alice", pb.WafPlaneState_WAF_PLANE_STATE_APPLIED)
+	wafdExpectAttack(t, "before", wafdAlice, "403")
+	env.enforcer.Stop()
+	wafdExpectAttack(t, "daemon stopped, nothing pinned", wafdAlice, wafdDirect("a1"))
 }

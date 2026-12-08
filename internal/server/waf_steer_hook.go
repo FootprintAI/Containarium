@@ -48,4 +48,9 @@ type wafSteering interface {
 	Withdraw(ctx context.Context, cause error)
 	detach()
 	close(ctx context.Context)
+	// steering: this run has flagged destinations, so a stop leaves the
+	// programs attached. handoverReady: this run's programs may replace an
+	// earlier daemon's (#4099).
+	steering() bool
+	handoverReady() bool
 }

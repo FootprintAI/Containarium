@@ -14,6 +14,12 @@ package server
 // once the process has had time to read it. A box is in the set before its veth
 // is steered. Without the plumbing no veth is given to the program, so the
 // tenant's failure mode decides.
+//
+// The programs can outlive the daemon (#4099): they stay attached across a stop
+// or restart while anything is steered, with the steer set and the plumbing left
+// in place. The next daemon fills maps of its own, and its programs replace the
+// earlier ones only once handoverReady says every destination that fails closed
+// is flagged in them.
 
 import (
 	"context"
@@ -88,8 +94,20 @@ type wafSteerer struct {
 	// active: this process installed steering, so connections may be on it.
 	active  bool
 	cleaned bool
-	logged  string
-	audited map[string]string // tenant -> reason last audited
+	// converged: this run's maps flag every destination that fails closed,
+	// those of earlier included.
+	converged bool
+	// earlier is what an earlier daemon's steer set listed for tenants failing
+	// closed, and what its refused file says it refused besides, address to
+	// tenant, read once before this run first writes either. An address stays here, and refused, until a box holds it or its
+	// tenant stops failing closed: the box that had it may be one this run does
+	// not know yet.
+	earlier     map[[4]byte]string
+	earlierRead bool
+	// refusedWritten is the content of the refused file as last written.
+	refusedWritten *string
+	logged         string
+	audited        map[string]string // tenant -> reason last audited
 
 	// mu guards what State reads, and the kernel handle against detach.
 	mu     sync.Mutex
@@ -257,7 +275,10 @@ func (s *wafSteerer) lostDestinations(boxes []wafBox) []wafBox {
 // converge is one pass; withdrawn says why the boxes' addresses were dropped.
 func (s *wafSteerer) converge(ctx context.Context, boxes []wafBox, withdrawn string) {
 	k := s.loadedKernel()
-	if k == nil {
+	// A cancelled pass is the daemon stopping. Its host commands fail, and
+	// taking that for missing plumbing would unsteer every box just before the
+	// programs are left to decide by this state (#4099).
+	if k == nil || ctx.Err() != nil {
 		return
 	}
 	readErr := s.readPolicies(ctx)
@@ -272,9 +293,11 @@ func (s *wafSteerer) converge(ctx context.Context, boxes []wafBox, withdrawn str
 		if len(want) > 0 {
 			s.logOnce("the loaded BPF object cannot steer to the WAF (rebuild netpolicy.bpf.o); no box-to-box traffic is inspected, including for tenants failing closed")
 		}
+		s.converged = true // waiting would not make this object steer
 		return
 	}
 	if len(want) == 0 && !s.active {
+		s.converged = true
 		s.cleanUpPreviousRun(ctx)
 		s.publish(want, map[string]string{}, map[string]bool{})
 		return
@@ -288,6 +311,12 @@ func (s *wafSteerer) converge(ctx context.Context, boxes []wafBox, withdrawn str
 	for key, e := range lostEntries {
 		if e.FailClosed {
 			desired[key], owner[key] = e, lostOwner[key]
+		}
+	}
+	earlierEntries, earlierOwner := s.earlierClosed(want, boxes)
+	for key, e := range earlierEntries {
+		if _, ok := desired[key]; !ok {
+			desired[key], owner[key] = e, earlierOwner[key]
 		}
 	}
 	problems := map[string]string{}
@@ -315,21 +344,42 @@ func (s *wafSteerer) converge(ctx context.Context, boxes []wafBox, withdrawn str
 
 	s.active = true // from here there is host state to remove
 	plumbingErr := s.cfg.Host.Ensure(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	if plumbingErr != nil {
 		general = append(general, "host plumbing: "+plumbingErr.Error())
 	}
 	// The set first: the process has to know a box before its veth is steered.
-	fileErr := s.writeSteerSet(wafSteerSetMessage(want, boxes, s.cfg.HostArmed))
+	now := s.cfg.Now()
+	set := wafSteerSetMessage(want, boxes, s.cfg.HostArmed)
+	listedSince := now
+	if at, ok := s.resumeSteerSet(set); ok {
+		listedSince = at
+	}
+	fileErr := s.writeSteerSet(set)
+	// What is refused without being in the set, for the next daemon.
+	refused := maps.Clone(s.earlier)
+	for key, e := range lostEntries {
+		if e.FailClosed {
+			refused[key.Addr] = lostOwner[key]
+		}
+	}
+	if err := s.writeRefused(refused); err != nil {
+		general = append(general, "refused addresses: "+err.Error())
+	}
 	if fileErr != nil {
 		general = append(general, "steer set: "+fileErr.Error())
 	}
 	s.convergeSenders(ctx, k, want, boxes, plumbingErr == nil, problems)
+	if ctx.Err() != nil {
+		return
+	}
 
-	now := s.cfg.Now()
 	pending := map[string]bool{}
 	for key, e := range desired {
 		if _, ok := s.listed[key]; !ok && fileErr == nil {
-			s.listed[key] = now
+			s.listed[key] = listedSince
 		}
 		_, have := s.installed[key]
 		since, listed := s.listed[key]
@@ -348,11 +398,19 @@ func (s *wafSteerer) converge(ctx context.Context, boxes []wafBox, withdrawn str
 		}
 		s.installed[key] = e
 	}
+	closedFlagged := true
 	if len(s.installed) > 0 {
 		if err := k.EnableWAFSteering(); err != nil {
 			general = append(general, err.Error())
+			closedFlagged = false
 		}
 	}
+	for key, e := range desired {
+		if e.FailClosed && s.installed[key] != e {
+			closedFlagged = false
+		}
+	}
+	s.converged = s.converged || closedFlagged
 
 	if err := k.WAFHeartbeatError(); err != nil {
 		general = append(general, "the program cannot see the WAF process: "+err.Error())
@@ -463,6 +521,9 @@ func (s *wafSteerer) convergeSenders(ctx context.Context, k wafSteerKernel, want
 		}
 		desired[b.Ifindex] = true
 	}
+	if ctx.Err() != nil {
+		return // a cancelled PinMAC is no reason to stop steering a box
+	}
 	for ifindex := range s.senders {
 		if desired[ifindex] {
 			continue
@@ -494,6 +555,192 @@ func wafSteerSetMessage(want []*pb.TenantWafPolicy, boxes []wafBox, armed bool) 
 		msg.Tenants = append(msg.Tenants, t)
 	}
 	return msg
+}
+
+// earlierClosed is what this run goes on refusing because an earlier daemon did
+// (#4099): the addresses its steer set listed for tenants that still fail
+// closed and that no box of this pass holds. Like a lost destination, such an
+// address is not given to the process. An address of a tenant with no box in
+// this pass cannot be flagged, for want of her id, and need not be: it waits.
+func (s *wafSteerer) earlierClosed(want []*pb.TenantWafPolicy, boxes []wafBox) (map[netbpf.WAFSteerKey]netbpf.WAFSteerEntry, map[netbpf.WAFSteerKey]string) {
+	if !s.earlierRead {
+		s.earlierRead = true
+		s.earlier = map[[4]byte]string{}
+		if prev, _, err := readWafSteerSet(s.cfg.SetPath); err == nil {
+			for _, t := range prev.GetTenants() {
+				p := t.GetPolicy()
+				if wafpolicy.EffectiveMode(p.GetMode(), prev.GetHostArmed()) != pb.WafMode_WAF_MODE_BLOCK ||
+					p.GetFailureMode() != pb.WafFailureMode_WAF_FAILURE_MODE_CLOSED {
+					continue
+				}
+				for _, a := range t.GetAddresses() {
+					if addr, err := netip.ParseAddr(a); err == nil && addr.Is4() {
+						s.earlier[addr.As4()] = p.GetTenant()
+					}
+				}
+			}
+		}
+		for _, r := range readWafRefused(wafRefusedPath(s.cfg.SetPath)) {
+			if addr, err := netip.ParseAddr(r.Address); err == nil && addr.Is4() {
+				s.earlier[addr.As4()] = r.Tenant
+			}
+		}
+	}
+	closed := map[string]bool{}
+	for _, p := range want {
+		closed[p.GetTenant()] = wafpolicy.EffectiveMode(p.GetMode(), s.cfg.HostArmed) == pb.WafMode_WAF_MODE_BLOCK &&
+			p.GetFailureMode() == pb.WafFailureMode_WAF_FAILURE_MODE_CLOSED
+	}
+	held := map[[4]byte]bool{}
+	ids := map[string]uint32{}
+	for _, b := range boxes {
+		if b.HasAddr {
+			held[b.Addr] = true
+		}
+		ids[b.Tenant] = b.TenantID
+	}
+	var ghosts []wafBox
+	for addr, tenant := range s.earlier {
+		switch id, known := ids[tenant]; {
+		case !closed[tenant] || held[addr]:
+			delete(s.earlier, addr)
+		case !known:
+			// No box of the tenant on this run's programs: nothing of hers
+			// can reach the address through them. A box of hers this pass
+			// could not describe keeps the earlier program on its veth. The
+			// address is kept, for the pass that knows one.
+		default:
+			ghosts = append(ghosts, wafBox{Tenant: tenant, TenantID: id, Addr: addr, HasAddr: true})
+		}
+	}
+	return wafSteerEntries(want, ghosts, s.cfg.HostArmed)
+}
+
+// The refused file, beside the steer set: the addresses this daemon refuses for
+// tenants failing closed without listing them in the set, because the host
+// does not know which box has them now. The process never reads it. It is what
+// lets the next daemon go on refusing them (#4099).
+type wafRefusedFile struct {
+	Refused []wafRefusedAddress `json:"refused"`
+}
+
+type wafRefusedAddress struct {
+	Tenant  string `json:"tenant"`
+	Address string `json:"address"`
+}
+
+func wafRefusedPath(setPath string) string {
+	return filepath.Join(filepath.Dir(setPath), "refused.json")
+}
+
+// readWafRefused returns nothing for a file that is absent or unreadable.
+func readWafRefused(path string) []wafRefusedAddress {
+	data, err := os.ReadFile(path) // #nosec G304 -- beside the daemon's own steer-set path
+	if err != nil {
+		return nil
+	}
+	var f wafRefusedFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil
+	}
+	return f.Refused
+}
+
+// writeRefused replaces the file when its content changes, and removes it when
+// nothing is refused.
+func (s *wafSteerer) writeRefused(refused map[[4]byte]string) error {
+	f := wafRefusedFile{}
+	for addr, tenant := range refused {
+		f.Refused = append(f.Refused, wafRefusedAddress{Tenant: tenant, Address: netip.AddrFrom4(addr).String()})
+	}
+	slices.SortFunc(f.Refused, func(a, b wafRefusedAddress) int { return strings.Compare(a.Address, b.Address) })
+	data, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	path, content := wafRefusedPath(s.cfg.SetPath), string(data)
+	if s.refusedWritten != nil && *s.refusedWritten == content {
+		return nil
+	}
+	if len(f.Refused) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	} else if err := writeFileByRename(path, data); err != nil {
+		return err
+	}
+	s.refusedWritten = &content
+	return nil
+}
+
+// writeFileByRename replaces path in one step, mode 0640.
+func writeFileByRename(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".waf-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // gone already after the rename
+	_, werr := tmp.Write(data)
+	if err := errors.Join(werr, tmp.Chmod(0o640), tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// readWafSteerSet reads a steer-set file and when it was written.
+func readWafSteerSet(path string) (*pb.WafSteerSet, time.Time, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- the daemon's own steer-set path
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	msg := &pb.WafSteerSet{}
+	if err := protojson.Unmarshal(data, msg); err != nil {
+		return nil, time.Time{}, err
+	}
+	return msg, info.ModTime(), nil
+}
+
+// resumeSteerSet is for a run's first write: when an earlier daemon left
+// exactly this set, the process has had it since then, and nothing in it has to
+// settle again.
+func (s *wafSteerer) resumeSteerSet(msg *pb.WafSteerSet) (time.Time, bool) {
+	if s.written != nil {
+		return time.Time{}, false
+	}
+	prev, at, err := readWafSteerSet(s.cfg.SetPath)
+	if err != nil || !proto.Equal(prev, msg) {
+		return time.Time{}, false
+	}
+	s.written, s.writtenAt = prev, at
+	return at, true
+}
+
+// steering reports whether this run has flagged anything: whether a stop has
+// steering to leave in place.
+func (s *wafSteerer) steering() bool { return len(s.installed) > 0 }
+
+// handoverReady reports whether this run's programs may replace an earlier
+// daemon's: this run has flagged every destination that fails closed, with
+// every address the earlier one listed or refused for such a tenant that has a
+// box in this run, or the earlier one left no steering. Its steer set tells, and one that cannot be read counts as
+// steering.
+func (s *wafSteerer) handoverReady() bool {
+	if s.converged {
+		return true
+	}
+	prev, _, err := readWafSteerSet(s.cfg.SetPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	return err == nil && len(prev.GetTenants()) == 0
 }
 
 // writeSteerSet replaces the file by rename when its content changes or it is
@@ -532,7 +779,8 @@ func (s *wafSteerer) writeSteerSet(msg *pb.WafSteerSet) error {
 }
 
 // cleanUpPreviousRun removes what an earlier daemon left, told by its steer set.
-// The program that steered went with that process.
+// A program of that daemon's that is still attached is replaced later in this
+// pass by one with nothing flagged.
 func (s *wafSteerer) cleanUpPreviousRun(ctx context.Context) {
 	if s.cleaned {
 		return
@@ -541,7 +789,7 @@ func (s *wafSteerer) cleanUpPreviousRun(ctx context.Context) {
 		s.cleaned = true
 		return
 	}
-	if err := errors.Join(s.writeSteerSet(&pb.WafSteerSet{HostArmed: s.cfg.HostArmed}), s.cfg.Host.Remove(ctx)); err != nil {
+	if err := errors.Join(s.writeSteerSet(&pb.WafSteerSet{HostArmed: s.cfg.HostArmed}), s.writeRefused(nil), s.cfg.Host.Remove(ctx)); err != nil {
 		s.logOnce("cleaning up after a previous run: " + err.Error())
 		return
 	}
@@ -597,12 +845,13 @@ func (s *wafSteerer) publish(want []*pb.TenantWafPolicy, problems map[string]str
 	}
 }
 
-// close removes the plumbing, after the programs that used it are detached.
+// close removes the plumbing, after the programs that used it are detached. Not
+// called for a stop that leaves them attached.
 func (s *wafSteerer) close(ctx context.Context) {
 	if !s.active {
 		return
 	}
-	if err := errors.Join(s.writeSteerSet(&pb.WafSteerSet{HostArmed: s.cfg.HostArmed}), s.cfg.Host.Remove(ctx)); err != nil {
+	if err := errors.Join(s.writeSteerSet(&pb.WafSteerSet{HostArmed: s.cfg.HostArmed}), s.writeRefused(nil), s.cfg.Host.Remove(ctx)); err != nil {
 		log.Printf("[waf] in-host: removing steering: %v", err)
 	}
 }

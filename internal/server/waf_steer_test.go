@@ -63,13 +63,20 @@ func (k *fakeWafKernel) LastWAFHeartbeat() (uint64, error) { return k.beat, nil 
 
 type fakeWafHost struct {
 	ensureErr error
+	onEnsure  func()
 	installed bool
 	removes   int
 	pinned    map[string]string // veth -> MAC
 	offBridge map[string]bool
 }
 
-func (h *fakeWafHost) Ensure(context.Context) error {
+func (h *fakeWafHost) Ensure(ctx context.Context) error {
+	if h.onEnsure != nil {
+		h.onEnsure()
+	}
+	if err := ctx.Err(); err != nil {
+		return err // as a host command run under a cancelled context fails
+	}
 	if h.ensureErr != nil {
 		return h.ensureErr
 	}

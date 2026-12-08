@@ -2067,6 +2067,8 @@ skipAppHosting:
 		}
 		steerer := newWafSteerer(wafSteerCfg)
 		networkPolicyEnforcer.SetWAFSteerer(steerer)
+		// The programs outlive a stop or restart while the WAF steers (#4099).
+		networkPolicyEnforcer.SetPinDir(netbpf.DefaultPinDir)
 		wafServer.setIntraTenantReporter(steerer.State)
 		if enforceArmed {
 			log.Printf("NetworkPolicy enforcer configured (obj=%s); ENFORCE ARMED — enforce-mode policies will drop packets", bpfObj)
@@ -2079,6 +2081,13 @@ skipAppHosting:
 	}
 
 	if networkPolicyEnforcer == nil {
+		// Switched off since a daemon left its programs attached (#4099). Not
+		// when it is only Incus that could not be reached.
+		if netCfg.PolicyBPFObject == "" {
+			if had, err := netbpf.RemovePins(netbpf.DefaultPinDir); had {
+				log.Printf("NetworkPolicy enforcer is off: detached the programs an earlier daemon left attached (err=%v)", err)
+			}
+		}
 		wafServer.setIntraTenantReporter(func(string, *pb.TenantWafPolicy) pb.WafPlaneState {
 			return pb.WafPlaneState_WAF_PLANE_STATE_UNAVAILABLE
 		})
@@ -4116,6 +4125,9 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		}
 		if err := ds.networkPolicyEnforcer.Start(ctx); err != nil {
 			log.Printf("Warning: network-policy enforcer failed to start: %v (continuing without it)", err)
+			if netbpf.HasPins(netbpf.DefaultPinDir) {
+				log.Printf("WARNING: the programs an earlier daemon pinned under %s are still attached and go on deciding by the state it left (network policy, virtual patches, in-host WAF steering), with no enforcer to update them. Fix the start, or detach them: stop the daemon, `rm -r %s`, start it", netbpf.DefaultPinDir, netbpf.DefaultPinDir)
+			}
 			ds.networkPolicyEnforcer = nil
 			// The threat sentry's hooks (SetFlowHook/SetDenyHook) were wired
 			// onto an enforcer that never actually started — nothing will

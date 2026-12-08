@@ -136,6 +136,13 @@ type NetworkPolicyEnforcer struct {
 	// wafSteer keeps the in-host WAF's steering in step with the tenant WAF
 	// policies (#4084), as part of the reconcile pass. nil = not wired.
 	wafSteer wafSteering
+	// pinDir is where the loader pins what it attaches, so that a stop or
+	// restart leaves the programs in place while the in-host WAF steers
+	// (#4099). Empty: nothing is pinned.
+	pinDir           string
+	handoverLogged   string
+	handoverLoggedAt time.Time
+	pinLogged        string
 
 	// execWatcher is the exec-telemetry userspace half (#2637). It rides this
 	// enforcer's lifecycle and 10 s reconcile (the container list with init
@@ -369,6 +376,78 @@ func (e *NetworkPolicyEnforcer) SetFilePolicyWatcher(w *FilePolicyWatcher) { e.f
 // Start.
 func (e *NetworkPolicyEnforcer) SetWAFSteerer(s wafSteering) { e.wafSteer = s }
 
+// SetPinDir makes the enforcer pin its programs in a bpffs directory (#4099).
+// Must be called before Start.
+func (e *NetworkPolicyEnforcer) SetPinDir(dir string) { e.pinDir = dir }
+
+// handoverRelogEvery is how often a handover that is still waiting says so.
+const handoverRelogEvery = time.Minute
+
+// takeOverInherited moves the veths an earlier daemon left attached over to
+// this one's programs, at the end of a pass that filled this one's maps. It
+// waits while the WAF steering has not flagged what fails closed: until then
+// the earlier programs go on deciding, with the state that daemon left, and
+// the log says so every minute. A veth this pass does not know stays on the
+// earlier program while it exists. Veths left on earlier programs are taken out
+// of loaded.
+func (e *NetworkPolicyEnforcer) takeOverInherited(loaded map[int]bool) {
+	n := e.loader.Inherited()
+	if n == 0 {
+		return
+	}
+	msg := ""
+	if e.wafSteer != nil && !e.wafSteer.handoverReady() {
+		msg = fmt.Sprintf("WARNING: %d veth(s) stay on the programs an earlier daemon attached, with the network policy, virtual patches and WAF steering as that daemon left them: the in-host WAF steering of this one is not in place yet (can the WAF policies be read?)", n)
+	} else {
+		if err := e.loader.TakeOver(); err != nil {
+			log.Printf("[netpolicy] taking over the programs an earlier daemon attached: %v", err)
+		}
+		left := e.loader.Inherited()
+		if n > left {
+			log.Printf("[netpolicy] took over %d veth(s) from the programs an earlier daemon left attached", n-left)
+		}
+		if left > 0 {
+			msg = fmt.Sprintf("WARNING: %d veth(s) stay on the programs an earlier daemon attached, with the state it left: %d of them belong to no box this pass could describe", left, e.loader.InheritedUnclaimed())
+		}
+	}
+	for ifindex := range loaded {
+		if e.loader.InheritedVeth(ifindex) {
+			delete(loaded, ifindex)
+		}
+	}
+	if now := time.Now(); msg != e.handoverLogged || (msg != "" && now.Sub(e.handoverLoggedAt) >= handoverRelogEvery) {
+		e.handoverLogged, e.handoverLoggedAt = msg, now
+		if msg != "" {
+			log.Printf("[netpolicy] %s", msg)
+		}
+	}
+}
+
+// syncPinning pins the programs while the in-host WAF steers, and only then
+// (#4099): a host that steers nothing loses its programs with the daemon, as
+// before, however the daemon ends.
+func (e *NetworkPolicyEnforcer) syncPinning() {
+	if e.wafSteer == nil || !e.loader.Pinned() {
+		return
+	}
+	switch {
+	case e.wafSteer.steering():
+		e.loader.SetPinning(true)
+	case e.loader.Inherited() == 0:
+		e.loader.SetPinning(false)
+	}
+	msg := ""
+	if err := e.loader.PinError(); err != nil {
+		msg = err.Error()
+	}
+	if msg != e.pinLogged {
+		e.pinLogged = msg
+		if msg != "" {
+			log.Printf("[netpolicy] WARNING: cannot pin a program (%s): a stop or restart of the daemon detaches it, and box-to-box traffic of that veth then goes uninspected, including for tenants failing closed", msg)
+		}
+	}
+}
+
 // wafBoxes is every tenant box with what the host knows about it. An address
 // counts only once it is the one tagged in ip_tenant.
 func (e *NetworkPolicyEnforcer) wafBoxes(views []containerView) []wafBox {
@@ -592,11 +671,18 @@ func (e *NetworkPolicyEnforcer) Start(ctx context.Context) error {
 	// objPath is the env value: a filesystem path, or a keyword ("embedded"/"1")
 	// selecting the object compiled into the binary (#627 follow-up). Resolve
 	// picks the right loader.
-	loader, err := netbpf.Resolve(e.objPath)
+	loader, err := netbpf.ResolveWithOptions(e.objPath, netbpf.Options{PinDir: e.pinDir})
 	if err != nil {
 		return err
 	}
 	e.loader = loader
+	if err := loader.PinError(); err != nil {
+		e.pinLogged = err.Error()
+		log.Printf("[netpolicy] WARNING: cannot pin the programs (%v): a stop or restart of the daemon detaches them, and box-to-box traffic then goes uninspected, including for tenants failing closed", err)
+	}
+	if n := loader.Inherited(); n > 0 {
+		log.Printf("[netpolicy] %d veth(s) still run the programs an earlier daemon attached; this one takes them over once its own state is in place", n)
+	}
 	if !loader.SupportsEgressMode() {
 		log.Printf("[netpolicy] loaded BPF object predates egress_mode (#2974): a tenant's egress_mode is applied and reported as its mode; rebuild netpolicy.bpf.o to apply it")
 	}
@@ -717,7 +803,11 @@ func (e *NetworkPolicyEnforcer) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop cancels the loops and closes the loader (detaching every veth).
+// Stop cancels the loops and closes the loader. That detaches every veth,
+// unless the in-host WAF is steering, which is when the programs are pinned
+// (#4099): then
+// they stay attached, deciding by the maps as they are now, with the steer set
+// and the host plumbing left for them, until the next start takes over.
 func (e *NetworkPolicyEnforcer) Stop() {
 	e.mu.Lock()
 	e.running = false
@@ -735,8 +825,25 @@ func (e *NetworkPolicyEnforcer) Stop() {
 	if e.fileOpenWatcher != nil {
 		e.fileOpenWatcher.Stop()
 	}
+	// Also kept: programs of an earlier daemon this one never got to replace.
+	if e.loader != nil {
+		e.syncPinning() // what is kept is what is pinned: make that current
+	}
+	keep := e.loader != nil && e.loader.Pinned() && e.wafSteer != nil &&
+		(e.wafSteer.steering() || e.loader.Inherited() > 0)
 	if e.wafSteer != nil {
 		e.wafSteer.detach() // before the maps it reads are closed
+	}
+	if keep {
+		if err := e.loader.CloseKeepingPins(); err != nil {
+			log.Printf("[netpolicy] loader close: %v", err)
+		}
+		if err := e.loader.PinError(); err != nil {
+			log.Printf("[netpolicy] WARNING: the in-host WAF is steering, but not every program could be pinned (%v): those are detached by this stop, and their veths are without network policy and steering until the daemon is back", err)
+		} else {
+			log.Printf("[netpolicy] the in-host WAF is steering: the programs stay attached and go on deciding by the state as it is now, until the daemon is back")
+		}
+		return
 	}
 	if e.loader != nil {
 		if err := e.loader.Close(); err != nil {
@@ -1042,6 +1149,10 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 	if e.loader == nil {
 		return nil
 	}
+	// The daemon is stopping: leave the state the programs may be left with.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	views, idName, err := e.gather(ctx)
 	if err != nil {
 		// Installed steering cannot be checked against the boxes (#4093).
@@ -1067,6 +1178,7 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 				log.Printf("[netpolicy] withdraw validated addresses: %v; the WAF steering is left as it is", rerr)
 			} else {
 				e.wafSteer.Reconcile(ctx, e.wafBoxes(views))
+				e.syncPinning() // it may have flagged its first destination
 			}
 		}
 		return err
@@ -1191,6 +1303,9 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 	if e.wafSteer != nil {
 		e.wafSteer.Reconcile(ctx, e.wafBoxes(views))
 	}
+	// Last: only now do this daemon's maps hold what its programs need.
+	e.syncPinning()
+	e.takeOverInherited(loaded)
 	// What GetNetworkPolicyStatus reports: built from the plan this pass
 	// actually wrote, never from the stored request.
 	e.recordApplied(appliedFromPass(views, plan, loaded, policies, egressIncomplete, egressNames), time.Now())
