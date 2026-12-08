@@ -205,6 +205,40 @@ func TestPeerProxy_UnconfiguredAdminSecretFailsClosed(t *testing.T) {
 	}
 }
 
+// TestPeerProxy_DaemonShapedCallRejected reproduces #4102 against the real
+// route table. A daemon calls a discovered peer at <sentinel>/peer/<id>/...
+// with only a bearer token (internal/server/peer.go fetchContainers,
+// ForwardRequestCtx); the only sentinel secret a daemon holds is the
+// fleet-wide daemon secret. The route takes the admin secret only, so both
+// shapes are refused, and the daemon cannot reach any discovered peer.
+//
+// This pins the behaviour as it stands. Letting daemons through needs a
+// trust decision (which credential, and which peers it may reach) that is
+// open on #4102; when it is made, this test changes with it.
+func TestPeerProxy_DaemonShapedCallRejected(t *testing.T) {
+	const daemonSecret = "daemon-wide-hmac-secret-32-bytes-long!!"
+	srv, _ := newPeerProxyTestServer(t, testAdminSecret)
+
+	for _, signWithDaemonSecret := range []bool{false, true} {
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/peer/tunnel-known-1/v1/containers", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer user-jwt")
+		if signWithDaemonSecret {
+			auth.SignSentinelRequest(req, []byte(daemonSecret))
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("daemon-shaped call (signed with daemon secret: %v) = %d, want 401", signWithDaemonSecret, resp.StatusCode)
+		}
+	}
+}
+
 func TestSplitPeerPath(t *testing.T) {
 	tests := []struct {
 		name, path      string

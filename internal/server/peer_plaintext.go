@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -70,29 +72,51 @@ func sentinelUsesTLS(sentinelURL string) bool {
 // the system roots apply.
 func sentinelHTTPClient(sentinelURL string, timeout time.Duration) *http.Client {
 	client := &http.Client{Timeout: timeout}
+	if cfg := sentinelClientTLSConfig(sentinelURL); cfg != nil {
+		client.Transport = &http.Transport{TLSClientConfig: cfg}
+	}
+	return client
+}
+
+// sentinelClientTLSConfig is the TLS config sentinelHTTPClient dials the
+// sentinel with, or nil for the default (plain http, no CA file, or a CA file
+// that cannot be used, which is logged).
+func sentinelClientTLSConfig(sentinelURL string) *tls.Config {
 	if !sentinelUsesTLS(sentinelURL) {
-		return client
+		return nil
 	}
 	caPEM, err := loadSentinelCAPEM()
 	if err != nil {
 		log.Printf("[peers] %v", err)
-		return client
+		return nil
 	}
 	if len(caPEM) == 0 {
-		return client
+		return nil
 	}
 	trusted, err := parseCertBundle(caPEM)
 	if err != nil {
 		log.Printf("[peers] sentinel CA file: %v", err)
-		return client
+		return nil
 	}
-	transport, err := bootstrapTransport(sentinelURL, trusted)
+	if len(trusted) == 0 {
+		log.Printf("[peers] sentinel TLS: %v", ErrPeerBootstrapUnpinned)
+		return nil
+	}
+	return sentinelTLSConfig(trusted)
+}
+
+// reachedViaSentinel reports whether peerURL addresses the sentinel itself,
+// which is how a discovered peer is reached (<sentinel>/peer/<id>, see
+// discover). Compared on the host:port discover builds the address from.
+func (p *PeerPool) reachedViaSentinel(peerURL string) bool {
+	if p.sentinelURL == "" {
+		return false
+	}
+	u, err := url.Parse(peerURL)
 	if err != nil {
-		log.Printf("[peers] sentinel TLS: %v", err)
-		return client
+		return false
 	}
-	client.Transport = transport
-	return client
+	return u.Host == extractHost(p.sentinelURL)+":"+extractPort(p.sentinelURL)
 }
 
 // newDiscoveredPeer builds the entry for a peer reached through the sentinel.

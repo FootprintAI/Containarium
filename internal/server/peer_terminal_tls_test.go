@@ -71,7 +71,7 @@ func unrelatedCAPool(t *testing.T) *x509.CertPool {
 // #3516: without pool PKI there is no terminal TLS config (plain ws://).
 func TestPeerPool_PeerTerminalTLSConfig_NilWithoutPKI(t *testing.T) {
 	pool := NewPeerPool("local", "", nil, "")
-	if cfg := pool.PeerTerminalTLSConfig(); cfg != nil {
+	if cfg := pool.PeerTerminalTLSConfig("wss://10.0.0.5:8080/v1/containers/alice/terminal"); cfg != nil {
 		t.Fatalf("want nil TLS config without pool PKI, got %+v", cfg)
 	}
 }
@@ -93,7 +93,7 @@ func TestPeerPool_PeerTerminalTLSConfig_VerifiesPoolCA(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := NewPeerPool("local", "", nil, "")
 			pool.pki = &peerPKI{caPool: tc.ca}
-			cfg := pool.PeerTerminalTLSConfig()
+			cfg := pool.PeerTerminalTLSConfig(wssURL)
 			if cfg == nil {
 				t.Fatal("want a TLS config with pool PKI, got nil")
 			}

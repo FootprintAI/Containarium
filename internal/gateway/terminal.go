@@ -34,7 +34,7 @@ type PeerTerminalProxy interface {
 // peers serve TLS. Its config (pinned pool CA, client leaf) is used to dial
 // a wss:// peer URL (#3516). A nil config dials with the default.
 type PeerTerminalTLS interface {
-	PeerTerminalTLSConfig() *tls.Config
+	PeerTerminalTLSConfig(peerURL string) *tls.Config
 }
 
 // TerminalHandler handles WebSocket terminal connections via Incus exec
@@ -379,7 +379,7 @@ func (th *TerminalHandler) proxyWebSocket(w http.ResponseWriter, r *http.Request
 	dialer := *websocket.DefaultDialer
 	if u.Scheme == "wss" {
 		if tp, ok := th.peerProxy.(PeerTerminalTLS); ok {
-			dialer.TLSClientConfig = tp.PeerTerminalTLSConfig()
+			dialer.TLSClientConfig = tp.PeerTerminalTLSConfig(u.String())
 		}
 	}
 	peerConn, _, err := dialer.Dial(u.String(), peerHeaders)
