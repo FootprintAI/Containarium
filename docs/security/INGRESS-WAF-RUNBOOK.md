@@ -118,8 +118,9 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
    `BLOCKING` means the last route sync put the patch on the route and matching
    requests are refused. `DETECTING` means it is on the route but only records
    matches, because the host's enforce switch is off. `NOT_APPLIED` says why it
-   is not on the route: the first sync has not run yet, or for example a config
-   Caddy rejected; the route keeps serving without the patch.
+   is not on the route: the first sync has not run yet, the host has no route
+   now, or for example a config Caddy rejected; the route keeps serving
+   without the patch.
 4. It blocks whatever the tenant's own WAF mode is, only on that hostname, and
    only for HTTP through the ingress proxy. It ends at its expiry; to extend it,
    run `add` again for the same host. `containarium waf patch rm <patch-id>`
@@ -172,6 +173,40 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
 6. On a daemon without Postgres, patches live in memory: a restart drops them,
    with no record, and the next route sync takes the handler off the route.
    Run `waf patch list` after a restart and add them again.
+7. Watch the expiry. A patch that expires while the CVE is still in the box
+   opens the hole again. Once a minute the daemon records each patch's life in
+   the audit log, resource type `virtual_patch`, resource id the patch id, one
+   entry per event:
+
+   | Action | When |
+   | --- | --- |
+   | `virtual_patch.created` | the patch was added (written as its creator) |
+   | `virtual_patch.expiring` | 72 hours or less before it expires; at once for a patch added for less than that |
+   | `virtual_patch.expired` | it expired; its state is `EXPIRED` |
+   | `virtual_patch.removed` | `rm` ended it (written as the admin, `removed_by` in the detail), or a new `add` for the same host and CVE replaced it (`replaced_by` in the detail) |
+   | `virtual_patch.not_applied` | this daemon's route syncs could not put it on the route for a minute or more; the detail has the reason |
+
+   Each is written once per patch, also across daemon restarts and with
+   several daemons on one database: the entry carries a dedupe key
+   (`virtual_patch/<patch-id>/<event>`), and a repeated write is a no-op. An
+   entry the audit store refuses is written on a later pass. The entry's
+   timestamp is when it was written; the detail has `created_at` and, for an
+   ended patch, `ended_at`. The expiry itself does not wait for this: the
+   route sync stops applying a patch the moment it expires.
+
+8. Deleting the route does not end the patch. A box move or recreate deletes
+   and re-adds its routes, and the patch stays bound to the hostname. While
+   the hostname has no route nothing is inspected and `get` shows
+   `NOT_APPLIED` ("the host has no route now"); when the hostname is routed
+   again the next sync applies the patch again. To end a patch for a host you
+   are retiring, run `containarium waf patch rm <patch-id>`. Otherwise it ends
+   at its expiry.
+
+9. With the metrics exporter on, `containarium_virtual_patch_expiry_seconds`
+   (labels `patch_id`, `tenant`, `host`, `cve`) gives the seconds left for
+   each active patch. Every daemon that shares the database reports every
+   patch, so aggregate before alerting, for example
+   `max by (patch_id, host, cve) (containarium_virtual_patch_expiry_seconds) < 3 * 86400`.
 
 ## Turn it off
 
