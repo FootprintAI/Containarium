@@ -1,3 +1,5 @@
+//go:build !windows
+
 package agentbox
 
 import "github.com/mark3labs/mcp-go/mcp"
