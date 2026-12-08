@@ -315,23 +315,53 @@ func TestJournalReadShortensACutLine(t *testing.T) {
 	}
 }
 
-// sizedTo returns the URI, filled with fill, that makes the line of send's
-// request picked by which exactly size bytes long, and that request's lines.
-func sizedTo(t *testing.T, send func(txID, host, uri, header string) []string, tx, host string,
-	which func([]string) int, size int, fill string) (string, []string) {
+// withURI is lines with the request's URI replaced, as Caddy and coraza write
+// it: quoted in a rule line's message, a field of the interruption line.
+// Running the rules again for every length is what makes the tests slow under
+// -race (seconds a request); the lines change with the URI only there.
+func withURI(t *testing.T, lines []string, uri, to string) []string {
+	t.Helper()
+	inRule := func(u string) string {
+		b, _ := json.Marshal(strconv.Quote(u))
+		return `[uri ` + string(b[1:len(b)-1]) + `]`
+	}
+	inField := func(u string) string {
+		b, _ := json.Marshal(u)
+		return `"uri":` + string(b)
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		switch {
+		case strings.Contains(l, inRule(uri)):
+			out[i] = strings.Replace(l, inRule(uri), inRule(to), 1)
+		case strings.Contains(l, inField(uri)):
+			out[i] = strings.Replace(l, inField(uri), inField(to), 1)
+		default:
+			t.Fatalf("line %d does not carry the URI: %.300q", i, l)
+		}
+	}
+	return out
+}
+
+// sizer returns the lines of one request, run through the rules once, with a
+// URI of fill that makes the line picked by which exactly size bytes long.
+func sizer(t *testing.T, send func(txID, host, uri, header string) []string, tx, host, fill string,
+	which func([]string) int) func(size int) []string {
 	t.Helper()
 	uriOf := func(n int) string { // n bytes of filling
 		return "/?q=" + strings.Repeat(fill, n/len(fill)) + strings.Repeat("a", n%len(fill))
 	}
 	n := 100 << 10
-	probe := send(tx, host, uriOf(n), jndi)
-	n += size - len(probe[which(probe)])
 	uri := uriOf(n)
 	lines := send(tx, host, uri, jndi)
-	if got := len(lines[which(lines)]); got != size {
-		t.Fatalf("sized line is %d bytes, want %d", got, size)
+	return func(size int) []string {
+		t.Helper()
+		got := withURI(t, lines, uri, uriOf(n+size-len(lines[which(lines)])))
+		if l := len(got[which(got)]); l != size {
+			t.Fatalf("sized line is %d bytes, want %d", l, size)
+		}
+		return got
 	}
-	return uri, lines
 }
 
 // ruleLine finds the line of a rule in a request's lines.
@@ -368,8 +398,9 @@ func TestJournalScriptExactMultipleLine(t *testing.T) {
 	if got := collect(waflog.NewAssembler(), victim); len(got) != 0 || len(victim) == 0 {
 		t.Fatalf("control: the victim's request alone: %d lines, %+v", len(victim), got)
 	}
+	sized := sizer(t, send, "attackertx", "attacker.example.com", "a", ruleLine("949110"))
 	for _, size := range []int{journaldLineMax, 3 * journaldLineMax} {
-		_, attacker := sizedTo(t, send, "attackertx", "attacker.example.com", ruleLine("949110"), size, "a")
+		attacker := sized(size)
 		at := ruleLine("949110")(attacker)
 		var entries []string
 		for i, l := range slices.Concat(attacker[:at+1], victim, attacker[at+1:]) {
@@ -400,8 +431,9 @@ func TestJournalScriptAnyLastPiece(t *testing.T) {
 		send := engine(t, app.IngressWAFPolicy{Block: tc.block})
 		// In characters, the pieces around the unique id come as numbers.
 		for _, fill := range []string{"a", "é"} {
+			sized := sizer(t, send, "tx", "app.example.com", fill, tc.which)
 			for _, last := range []int{1, 5, 10, 20, 31, 40, 2047, 2049, 4097, journaldLineMax - 1} {
-				_, lines := sizedTo(t, send, "tx", "app.example.com", tc.which, 3*journaldLineMax+last, fill)
+				lines := sized(3*journaldLineMax + last)
 				var entries []string
 				for i, l := range lines {
 					entries = append(entries, journalPieces(fmt.Sprintf("c%d", i), l)...)
@@ -466,13 +498,15 @@ func TestJournalScriptManyMatches(t *testing.T) {
 	for _, block := range []bool{false, true} {
 		send := engine(t, app.IngressWAFPolicy{Block: block})
 		for _, params := range []int{40, 100, 250} {
+			q := []string{"pad="}
+			for i := range params {
+				q = append(q, fmt.Sprintf("p%d=%%3Cscript%%3Ealert(%d)%%3C/script%%3E", i, i))
+			}
+			uri := "/?" + strings.Join(q, "&")
+			short := send("tx1", "app.example.com", uri, "")
+			want := collect(waflog.NewAssembler(), short)
 			for _, pad := range []int{0, 200 << 10} {
-				q := []string{"pad=" + strings.Repeat("a", pad)}
-				for i := range params {
-					q = append(q, fmt.Sprintf("p%d=%%3Cscript%%3Ealert(%d)%%3C/script%%3E", i, i))
-				}
-				lines := send("tx1", "app.example.com", "/?"+strings.Join(q, "&"), "")
-				want := collect(waflog.NewAssembler(), lines)
+				lines := withURI(t, short, uri, strings.Replace(uri, "pad=", "pad="+strings.Repeat("a", pad), 1))
 				if len(want) != 1 || len(want[0].RuleIDs) < 3 {
 					t.Fatalf("control: read whole, %+v", want)
 				}
