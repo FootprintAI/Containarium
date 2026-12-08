@@ -41,6 +41,19 @@ func TestMountDevOf(t *testing.T) {
 	if _, err := mountDevOf(strings.NewReader("29 1 nodevice / / rw - ext4 x rw\n"), 29); err == nil {
 		t.Error("a malformed device field was accepted")
 	}
+
+	// Mount points and options are tenant-controlled: a line of any length,
+	// before the mount or as the mount itself, must not hide it (#4055).
+	long := "/" + strings.Repeat("a/", 600000)
+	for name, info := range map[string]string{
+		"an over-long line before the mount": "5 1 0:9 / " + long + " rw - tmpfs t rw\n" + "29 1 259:2 / / rw - ext4 x rw\n",
+		"the mount's own line is over-long":  "29 1 259:2 / " + long + " rw - ext4 x rw\n",
+		"no trailing newline":                "29 1 259:2 / / rw - ext4 x rw",
+	} {
+		if got, err := mountDevOf(strings.NewReader(info), 29); err != nil || got != 259<<20|2 {
+			t.Errorf("%s: got %d, %v; want %d", name, got, err, 259<<20|2)
+		}
+	}
 }
 
 // mountinfoWithDev rewrites this process's mountinfo so that the mount holding
@@ -98,7 +111,7 @@ func TestFileIdentityOf(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if id.Dev != statDev || id.Ino != st.Ino || id.MountDev != statDev || !id.Matchable() {
+		if id.Dev != statDev || id.Ino != st.Ino || id.MountDev != statDev || id.Match() != FileMatchable {
 			t.Fatalf("identity %+v, want dev %d ino %d on a mount with the same device", id, statDev, st.Ino)
 		}
 	})
@@ -110,17 +123,30 @@ func TestFileIdentityOf(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if id.Matchable() || id.MountDev != 4095 || id.Dev != statDev {
+		if id.Match() != FileNotMatchable || id.MountDev != 4095 || id.Dev != statDev {
 			t.Fatalf("identity %+v: a device other than the mount's was not detected", id)
 		}
 	})
-	t.Run("the mount is not listed: an error, not a guess", func(t *testing.T) {
+	t.Run("the mount is not listed: keyed, match unknown, not a guess", func(t *testing.T) {
 		empty := filepath.Join(t.TempDir(), "mountinfo")
 		if err := os.WriteFile(empty, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := FileIdentityOf(int(f.Fd()), empty); !errors.Is(err, ErrMountNotListed) { // #nosec G115 -- an open descriptor
-			t.Fatalf("err = %v, want ErrMountNotListed", err)
+		id, err := FileIdentityOf(int(f.Fd()), empty) // #nosec G115 -- an open descriptor
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id.Dev != statDev || id.Ino != st.Ino || id.Match() != FileMatchUnknown || !errors.Is(id.MountErr, ErrMountNotListed) {
+			t.Fatalf("identity %+v, want the stat key with the match unknown (ErrMountNotListed)", id)
+		}
+	})
+	t.Run("mountinfo unreadable: keyed, match unknown", func(t *testing.T) {
+		id, err := FileIdentityOf(int(f.Fd()), filepath.Join(t.TempDir(), "missing")) // #nosec G115 -- an open descriptor
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id.Dev != statDev || id.Ino != st.Ino || id.Match() != FileMatchUnknown || id.MountErr == nil {
+			t.Fatalf("identity %+v, want the stat key with the match unknown", id)
 		}
 	})
 }

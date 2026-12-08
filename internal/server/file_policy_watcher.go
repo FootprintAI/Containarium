@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/footprintai/containarium/internal/netbpf"
 	"github.com/footprintai/containarium/internal/threatdetect"
@@ -57,14 +60,34 @@ type FileKey struct {
 	Ino uint64
 }
 
-// boxFile is a box file's key and whether the kernel hooks can match it: false
-// when its file system reports a device other than its mount's (#4055), as an
-// overlay whose layers span file systems does. Such a file is still keyed by
-// what stat reports, which refuses or admits nothing, and is reported as not
-// enforceable.
+// boxFile is a box file's key, always what stat reports (as before #4055), and
+// whether the kernel hooks can match it. A failed check never changes the key:
+// it only decides what the box's note says.
 type boxFile struct {
-	Key         FileKey
-	Unmatchable bool
+	Key   FileKey
+	Match netbpf.FileMatch
+	// MountErr says why Match is unknown.
+	MountErr error
+}
+
+// matchReport collects the listed files whose kernel match is not confirmed.
+type matchReport struct {
+	notMatchable []string
+	unknown      []string
+	unknownWhy   error
+}
+
+func (r *matchReport) add(path string, bf boxFile) {
+	switch bf.Match {
+	case netbpf.FileMatchable:
+	case netbpf.FileNotMatchable:
+		r.notMatchable = append(r.notMatchable, path)
+	default:
+		r.unknown = append(r.unknown, path)
+		if r.unknownWhy == nil {
+			r.unknownWhy = bf.MountErr
+		}
+	}
 }
 
 // FileDeny is a listed file and the operations that are refused on it.
@@ -272,16 +295,14 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 	if eff.GetMode() == pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE && w.enforceSwitch {
 		desired.Mode = FileModeDeny
 	}
-	var unmatchable []string
+	var report matchReport
 	for _, e := range eff.GetEntries() {
 		bf, err := w.statInBox(c.Pid, e.GetPath())
 		if err != nil {
 			continue // not there (yet): no key, so nothing stale can linger
 		}
 		file := bf.Key
-		if bf.Unmatchable {
-			unmatchable = append(unmatchable, e.GetPath())
-		}
+		report.add(e.GetPath(), bf)
 		desired.Deny = append(desired.Deny, FileDeny{File: file, Ops: opsFor(e.GetOp())})
 		if _, seen := paths[file]; !seen {
 			paths[file] = e.GetPath()
@@ -291,9 +312,7 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 			if err != nil {
 				continue // an allowed exe that is missing grants nothing
 			}
-			if exe.Unmatchable {
-				unmatchable = append(unmatchable, x) // its exception grants nothing
-			}
+			report.add(x, exe)
 			desired.Allow = append(desired.Allow, FileAllow{File: file, Exe: exe.Key})
 		}
 	}
@@ -308,12 +327,10 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 				continue
 			}
 			file := bf.Key
-			// Kept even when the kernel cannot match it: the list stays armed
-			// and fails closed, rather than letting a tenant disarm it by
-			// mounting an overlay over the admitted programs.
-			if bf.Unmatchable {
-				unmatchable = append(unmatchable, a.GetPath())
-			}
+			// Kept whatever the match: the list stays armed and fails closed,
+			// rather than letting a tenant disarm it by mounting an overlay
+			// over the admitted programs or racing the mount lookup.
+			report.add(a.GetPath(), bf)
 			desired.Admit = append(desired.Admit, file)
 			if _, seen := paths[file]; !seen {
 				paths[file] = a.GetPath()
@@ -339,7 +356,7 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 		cur.tenant, cur.paths = resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name), paths
 		w.applied[c.Name] = cur
 		w.mu.Unlock()
-		w.noteBox(c.Name, allowList, desired.ExecAllowList, unpinned, unmatchable)
+		w.noteBox(c.Name, allowList, desired.ExecAllowList, unpinned, report)
 		return
 	}
 	if err := w.kernel.Apply(cg, desired); err != nil {
@@ -349,13 +366,13 @@ func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerI
 	w.mu.Lock()
 	w.applied[c.Name] = appliedBox{cgroup: cg, state: desired, tenant: resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name), paths: paths}
 	w.mu.Unlock()
-	w.noteBox(c.Name, allowList, desired.ExecAllowList, unpinned, unmatchable)
+	w.noteBox(c.Name, allowList, desired.ExecAllowList, unpinned, report)
 }
 
 // noteBox says which admitted files are currently not admitted and which listed
-// files the kernel cannot match (#4055), or clears the box's note when there is
-// nothing to say.
-func (w *FilePolicyWatcher) noteBox(name string, allowList, armed bool, unpinned, unmatchable []string) {
+// files the kernel may not match (#4055), or clears the box's note when there
+// is nothing to say.
+func (w *FilePolicyWatcher) noteBox(name string, allowList, armed bool, unpinned []string, r matchReport) {
 	var parts []string
 	switch {
 	case allowList && !armed:
@@ -363,8 +380,11 @@ func (w *FilePolicyWatcher) noteBox(name string, allowList, armed bool, unpinned
 	case len(unpinned) > 0:
 		parts = append(parts, fmt.Sprintf("exec allow list: not admitted (missing or content changed; set the policy again to re-pin): %q", unpinned))
 	}
-	if len(unmatchable) > 0 {
-		parts = append(parts, fmt.Sprintf("not enforceable: the file system reports a device other than its mount's (an overlay spanning file systems), so the kernel cannot match these files; a deny entry refuses nothing and an admitted program is refused: %q", unmatchable))
+	if len(r.notMatchable) > 0 {
+		parts = append(parts, fmt.Sprintf("not enforceable: the file system reports a device for these files other than their mount's (for example an overlay whose layers span file systems, or a btrfs subvolume), so the kernel's (device, inode) key may not match them; a deny entry may not be refused, and an admitted program is refused: %q", r.notMatchable))
+	}
+	if len(r.unknown) > 0 {
+		parts = append(parts, fmt.Sprintf("identity unknown: the device of these files' mount could not be established (%v); keyed by what stat reports, whether the kernel matches them is not confirmed: %q", r.unknownWhy, r.unknown))
 	}
 	if len(parts) == 0 {
 		w.clearNote(name)
@@ -449,15 +469,27 @@ func statInBox(procRoot string, pid int64, path string) (boxFile, error) {
 	return identityInBox(procRoot, pid, f)
 }
 
-// identityInBox keys an open box file and checks the key against the device of
-// the mount it lives on, from the box's own mountinfo (#4055).
+// identityInBox keys an open box file by what stat reports and checks that key
+// against the device of the mount it lives on, from the box's own mountinfo
+// (#4055). The check never fails the keying: when it cannot be done the match
+// is unknown and the key is the same as without it.
 func identityInBox(procRoot string, pid int64, f *os.File) (boxFile, error) {
 	mountinfo := filepath.Join(procRoot, strconv.FormatInt(pid, 10), "mountinfo")
 	id, err := netbpf.FileIdentityOf(int(f.Fd()), mountinfo) // #nosec G115 -- an open descriptor
 	if err != nil {
-		return boxFile{}, err
+		// statx itself failed: fall back to fstat, as before #4055.
+		fi, serr := f.Stat()
+		if serr != nil {
+			return boxFile{}, serr
+		}
+		sys, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok {
+			return boxFile{}, errors.New("stat: no inode information")
+		}
+		dev := uint64(sys.Dev) // #nosec G115 -- a device number
+		return boxFile{Key: FileKey{Dev: unix.Major(dev)<<20 | unix.Minor(dev), Ino: sys.Ino}, Match: netbpf.FileMatchUnknown, MountErr: err}, nil
 	}
-	return boxFile{Key: FileKey{Dev: id.Dev, Ino: id.Ino}, Unmatchable: !id.Matchable()}, nil
+	return boxFile{Key: FileKey{Dev: id.Dev, Ino: id.Ino}, Match: id.Match(), MountErr: id.MountErr}, nil
 }
 
 // fileKernelUnboundReason is the reason used by tests that need an unavailable

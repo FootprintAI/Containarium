@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/footprintai/containarium/internal/netbpf"
 	"github.com/footprintai/containarium/internal/threatdetect"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -48,8 +49,9 @@ func (k *fakeFileKernel) Remove(cg uint64) error {
 type fakeBoxFS struct {
 	mu    sync.Mutex
 	files map[string]FileKey // path -> inode; absent = does not exist
-	// unmatchable: stat reports a device other than the mount's (#4055)
-	unmatchable map[string]bool
+	// unmatchable: stat reports a device other than the mount's (#4055);
+	// unknown: the mount's device could not be established
+	unmatchable, unknown map[string]bool
 }
 
 func (f *fakeBoxFS) stat(_ int64, path string) (boxFile, error) {
@@ -59,7 +61,14 @@ func (f *fakeBoxFS) stat(_ int64, path string) (boxFile, error) {
 	if !ok {
 		return boxFile{}, errors.New("no such file")
 	}
-	return boxFile{Key: k, Unmatchable: f.unmatchable[path]}, nil
+	bf := boxFile{Key: k, Match: netbpf.FileMatchable}
+	switch {
+	case f.unmatchable[path]:
+		bf.Match = netbpf.FileNotMatchable
+	case f.unknown[path]:
+		bf.Match, bf.MountErr = netbpf.FileMatchUnknown, errors.New("the mount left mountinfo")
+	}
+	return bf, nil
 }
 
 type fpFixture struct {
@@ -199,8 +208,8 @@ func TestFilePolicyWatcher_NewFileIsPickedUp(t *testing.T) {
 }
 
 // A listed file the kernel cannot match (#4055) is reported as not enforceable,
-// by path. Its key stays as before: a key nothing matches refuses nothing, and
-// dropping it would change no refusal either.
+// by path. Its key stays what stat reports, as before: dropping it would remove
+// any refusal the key still gets.
 func TestFilePolicyWatcher_ReportsListedFilesTheKernelCannotMatch(t *testing.T) {
 	f := newFPFixture(t, true)
 	f.fs.unmatchable = map[string]bool{"/home/u/.ssh/id_ed25519": true, "/usr/bin/ssh": true}
@@ -223,6 +232,25 @@ func TestFilePolicyWatcher_ReportsListedFilesTheKernelCannotMatch(t *testing.T) 
 	f.pass()
 	if note, ok := f.w.noted["alice-container"]; ok {
 		t.Errorf("note %q kept after the files became matchable", note)
+	}
+}
+
+// When the mount's device cannot be established (the mount left mountinfo
+// between the open and the read, mountinfo unreadable), the file is keyed by
+// what stat reports exactly as before #4055 and named as identity unknown. A
+// failed lookup must never drop a deny key or un-admit a program: that would
+// let a tenant who races a bind mount open the file or disarm the list.
+func TestFilePolicyWatcher_UnknownMountIdentityKeepsKeysAndReportsIt(t *testing.T) {
+	f := newFPFixture(t, true)
+	f.fs.unknown = map[string]bool{"/home/u/.ssh/id_ed25519": true}
+	f.setPolicy(t, pb.FilePolicyMode_FILE_POLICY_MODE_ENFORCE, sshKeyEntry())
+	f.pass()
+	if got := denyKeys(f.kernel.boxes[42420]); len(got) != 1 || got[0] != (FileKey{Dev: 7, Ino: 100}) {
+		t.Fatalf("deny keys = %v: a failed mount lookup dropped the key", got)
+	}
+	note := f.w.noted["alice-container"]
+	if !strings.Contains(note, "identity unknown") || !strings.Contains(note, "/home/u/.ssh/id_ed25519") || strings.Contains(note, "not enforceable") {
+		t.Errorf("note = %q, want the path named as identity unknown", note)
 	}
 }
 

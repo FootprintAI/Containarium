@@ -104,7 +104,7 @@ func TestFilePolicy_OverlayAcrossFilesystemsIsReportedNotMatchable(t *testing.T)
 	// Detection: a lower-layer file, a lower-layer program and an upper-layer
 	// file are all reported as not matchable.
 	for _, p := range []string{secret, loader, filepath.Join(merged, "written-in-the-box")} {
-		if id := identityOf(t, p); id.Matchable() {
+		if id := identityOf(t, p); id.Match() != FileNotMatchable {
 			t.Errorf("%s: identity %+v reported matchable on an overlay spanning file systems", p, id)
 		}
 	}
@@ -149,7 +149,7 @@ func TestFilePolicy_OverlayOnOneFilesystemIsKeyedAndEnforced(t *testing.T) {
 	secret, loader, copied := filepath.Join(merged, "secret"), filepath.Join(merged, "ld"), filepath.Join(merged, "ld-copy")
 
 	sid, lid := identityOf(t, secret), identityOf(t, loader)
-	if !sid.Matchable() || !lid.Matchable() {
+	if sid.Match() != FileMatchable || lid.Match() != FileMatchable {
 		t.Fatalf("identities %+v, %+v not matchable on a one-file-system overlay", sid, lid)
 	}
 	cg := newTestCgroup(t, "fpovl1")
