@@ -27,6 +27,20 @@ USE_PERSISTENT_DISK="${use_persistent_disk}"
 # The sentinel restarts the stopped VM — boot disk is preserved, everything
 # is already installed. Just ensure services are running and exit.
 # ==========================================================================
+# Start policy for containers found STOPPED at boot: mirror what Incus itself would do.
+#   boot.autostart=true            -> start
+#   boot.autostart unset           -> start only if the last recorded state was RUNNING
+#   boot.autostart=false (or other) -> leave stopped
+# A blanket "start everything STOPPED" also starts containers that were stopped on purpose
+# (frozen/delinquent orgs, auto-slept boxes, preserved evidence) and makes boot.autostart=false
+# useless as a hold.
+containarium_should_start() {
+    local c="$1" autostart last
+    autostart="$(incus config get "$c" boot.autostart 2>/dev/null)"
+    last="$(incus config get "$c" volatile.last_state.power 2>/dev/null)"
+    [ "$autostart" = "true" ] || { [ -z "$autostart" ] && [ "$last" = "RUNNING" ]; }
+}
+
 if [ -f /opt/containarium/.setup_complete ]; then
     echo "==> RESTART detected (setup_complete marker exists), using fast path"
     date > /opt/containarium/.last_restart_timestamp
@@ -39,7 +53,7 @@ if [ -f /opt/containarium/.setup_complete ]; then
     # Wait for Incus to be ready, then start any stopped containers
     sleep 3
     for container in $(incus list --format csv -c n 2>/dev/null); do
-        if [ "$(incus list "$container" --format csv -c s 2>/dev/null)" = "STOPPED" ]; then
+        if [ "$(incus list "$container" --format csv -c s 2>/dev/null)" = "STOPPED" ] && containarium_should_start "$container"; then
             incus start "$container" 2>/dev/null && echo "  Started $container" || true
         fi
     done
@@ -327,7 +341,7 @@ if [ "$ZFS_HAS_DATA" = "true" ]; then
     # Start all recovered containers
     echo "Starting recovered containers..."
     for container in $(incus list --format csv -c n 2>/dev/null); do
-        if [ "$(incus list "$container" --format csv -c s 2>/dev/null)" = "STOPPED" ]; then
+        if [ "$(incus list "$container" --format csv -c s 2>/dev/null)" = "STOPPED" ] && containarium_should_start "$container"; then
             incus start "$container" 2>/dev/null && echo "  Started $container" || echo "  Failed to start $container"
         fi
     done
