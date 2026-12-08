@@ -154,6 +154,33 @@ message MCPTool {
 
   // JSON Schema for input parameters (encoded as JSON)
   string input_schema_json = 3;
+
+  // Behavior hints published in tools/list.
+  MCPToolAnnotations annotations = 4;
+}
+
+// MCPToolAnnotations are the MCP tool behavior hints. Their JSON names are the
+// MCP wire names (readOnlyHint, ...). They are hints a client may use to decide
+// what to auto-approve, not a security control: the server enforces token
+// scopes whatever a tool's hints say.
+//
+// The hints are optional because a client reads an absent destructive_hint or
+// open_world_hint as true, so false must be sent explicitly.
+message MCPToolAnnotations {
+  // The tool does not modify its environment.
+  optional bool read_only_hint = 1;
+
+  // The tool may delete or overwrite. false means it only adds.
+  optional bool destructive_hint = 2;
+
+  // Repeating a call with the same arguments has no additional effect.
+  optional bool idempotent_hint = 3;
+
+  // The tool interacts with entities outside the platform or box.
+  optional bool open_world_hint = 4;
+
+  // Human-readable title.
+  string title = 5;
 }
 
 // MCPToolsCallRequest requests execution of a tool

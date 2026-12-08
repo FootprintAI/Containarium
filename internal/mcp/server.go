@@ -169,6 +169,7 @@ func (s *Server) handleToolsList(req *MCPRequest) *MCPResponse {
 			"name":        s.tools[i].Name,
 			"description": s.tools[i].Description,
 			"inputSchema": s.tools[i].InputSchema,
+			"annotations": s.tools[i].Annotations,
 		})
 	}
 

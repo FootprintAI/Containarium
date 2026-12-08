@@ -106,6 +106,9 @@ type Tool struct {
 	InputSchema   map[string]interface{}
 	Handler       ToolHandler
 	RequiredScope string
+	// Annotations are the behavior hints published in tools/list, assigned
+	// from toolAnnotationAssignments().
+	Annotations ToolAnnotations
 }
 
 // ToolHandler is a function that handles a tool call
@@ -2042,8 +2045,10 @@ func (s *Server) registerTools() {
 	// Virtual patches (#4105, virtual_patch_tools.go): wraps `containarium waf patch`.
 	s.tools = append(s.tools, virtualPatchTools()...)
 	scopeByTool := toolScopeAssignments()
+	annotationsByTool := toolAnnotationAssignments()
 	for i := range s.tools {
 		s.tools[i].RequiredScope = scopeByTool[s.tools[i].Name]
+		s.tools[i].Annotations = annotationsFor(annotationsByTool, s.tools[i].Name)
 	}
 }
 
