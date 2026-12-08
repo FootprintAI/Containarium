@@ -9,10 +9,10 @@ own [runbook](./INGRESS-WAF-RUNBOOK.md).
 ## Before enabling
 
 1. Read the [known limits](./VIRTUAL-PATCHING-TIER3.md#known-limits). Two decide
-   whether this is usable for a tenant at all: **a daemon stop or restart lets
-   traffic go direct, also for `closed` tenants**, and a blocking tenant has
-   packets with IP options and fragments dropped toward every port of its other
-   boxes (both #4090).
+   whether this is usable for a tenant at all: **a box that starts or reboots
+   while the daemon is stopped is not inspected or refused until the daemon is
+   back, also for `closed` tenants**, and a blocking tenant has packets with IP
+   options and fragments dropped toward every port of its other boxes (#4090).
 2. The host has:
    - the network-policy enforcer running
      (`CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT`, see
@@ -84,8 +84,9 @@ before and take effect on upgrade. Install and start the service first, or a
    **That switch is not specific to the WAF.** It also arms the packet drops of
    network policies on the host. Check what is configured there first.
 5. Only then consider `--failure-mode closed`: while the WAF cannot inspect, new
-   connections to the listed ports are refused. It does not cover a daemon
-   restart.
+   connections to the listed ports are refused. That holds across a daemon
+   stop or restart, except the first restart onto a release that pins its
+   programs (#4099).
 
 ## Check it is working
 
@@ -124,8 +125,40 @@ sudo nft list table ip containarium_waf                           # rule counter
 
 - **The WAF process:** connections inside it are reset. New ones go direct
   (`open`) or are refused (`closed`) until it beats again.
-- **The daemon:** its programs detach. Steered connections are reset and new ones
-  go **direct** until it has reconciled again, whatever the failure mode.
+- **The daemon,** while any tenant lists ports: its programs stay attached
+  (`ls /sys/fs/bpf/containarium/netpolicy` shows `ingress-<n>` files). Steered
+  connections go on, new ones are inspected, and with the WAF process down they
+  follow the failure mode, as with the daemon running. Nothing else moves until
+  the daemon is back: policy changes, new boxes, and also network policies,
+  egress allow-lists and virtual patches on this host stay as they were. After
+  the start the log has `took over <n> veth(s)`.
+- **The first restart onto a release that pins** (#4099) is the old kind: the
+  programs detach, steered connections are reset and new ones go **direct**
+  until the new daemon has reconciled, whatever the failure mode.
+
+| After a daemon start, the log says | What to do |
+|---|---|
+| `veth(s) stay on the programs an earlier daemon attached ... not in place yet`, every minute | The new daemon cannot flag what fails closed, usually because it cannot read the WAF policies. Until it can, every box's traffic is decided by the state of the earlier daemon. Fix the policy store. |
+| `... belong to no box this pass could describe` | Those boxes could not be inspected; check Incus. Their veths stay on the earlier programs meanwhile. |
+| `cannot pin the programs` / `cannot pin a program` | bpffs is not mounted or not writable for the daemon. A stop then detaches, and `closed` ports open. |
+| `network-policy enforcer failed to start` and `are still attached and go on deciding` | The earlier programs decide by a frozen state and nothing updates them. Fix the start, or detach them as below. |
+
+## Downgrading, and detaching pinned programs
+
+A release from before #4099 does not know the pinned programs. It attaches its
+own behind them, and the pinned ones keep the verdict by their frozen state.
+`scripts/deploy-binary.sh` removes them when it rolls back on a failed health
+check. For any other downgrade, and to detach them for any other reason (#4149
+tracks a command for this):
+
+```sh
+sudo systemctl stop containarium
+sudo rm -r /sys/fs/bpf/containarium/netpolicy
+sudo systemctl start containarium
+```
+
+Traffic is unfiltered and uninspected from the `rm` until the daemon has
+reconciled, also for `closed` tenants. A reboot clears the pins too.
 
 ## Turn it off
 

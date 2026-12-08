@@ -182,11 +182,11 @@ request on a held connection gets 403. If only the network policies cannot be
 read, the WAF steering is reconciled as usual from the box list, after any box
 whose address that list no longer bears out has stopped being validated.
 
-**A daemon stop or restart.** The daemon pins its programs under
-`/sys/fs/bpf/containarium/netpolicy`. When it stops while any destination is
-flagged, the programs stay attached, and the steer set, the nft table, the
-fwmark rule and the route stay in place. The same holds when it is killed.
-Until it is back, the programs decide by the state it left:
+**A daemon stop or restart.** While any destination is flagged, the daemon
+keeps its programs pinned under `/sys/fs/bpf/containarium/netpolicy`. When it
+stops then, or is killed or crashes, the programs stay attached, and the steer
+set, the nft table, the fwmark rule and the route stay in place. Until it is
+back, the programs decide by the state it left:
 
 | | WAF process running | WAF process down |
 |---|---|---|
@@ -198,11 +198,15 @@ Nothing changes while the daemon is away. A new or changed WAF policy, and a
 box that starts, stops or changes address, are not acted on until it is back.
 The program that steers is the network-policy program, so the tenant's network
 policy, egress allow-list and virtual patches are also enforced as they were at
-the stop; addresses behind allow-listed domain names are not refreshed.
+the stop. Addresses behind allow-listed domain names are not refreshed, and an
+address that changes hands is still treated as its earlier tenant's.
+
+A host on which nothing is flagged pins nothing: its programs go with the
+daemon however it ends, and a stop removes the plumbing, as before.
 
 On start, the daemon loads its own programs and maps, fills the maps in its
-first reconcile, and then replaces the program on each veth in one step. No
-packet crosses a veth with no program on it. Details:
+first reconcile, and then replaces the program on each veth in one step. A veth
+that had a program keeps one for as long as it exists. Details:
 
 - It does not read the earlier daemon's maps, so an upgrade that changes a map,
   and tenant ids that differ after a restart, make no difference. The one
@@ -210,18 +214,42 @@ packet crosses a veth with no program on it. Details:
   unchanged, and steered connections then survive the restart. When an upgrade
   changes that layout, they are reset at the replacement (not left uninspected).
 - The replacement waits while the new maps do not yet flag every `closed`
-  destination, for example because the policies cannot be read. Until then the
-  earlier programs go on deciding.
+  destination, for example because the WAF policies cannot be read. Until then
+  the earlier programs go on deciding on every veth, with everything as the
+  earlier daemon left it, although the daemon is up: network-policy changes, new
+  virtual patches and address changes do not reach those veths. The wait has no
+  time limit. The daemon log repeats `veth(s) stay on the programs an earlier
+  daemon attached` every minute, and `waf status` reads `not applied`.
+- Every address the earlier daemon's steer set listed for a `closed` tenant
+  counts as such a destination. One that no box holds in the new daemon's view,
+  because the box or its address is not known yet, goes on being refused until a
+  box holds it or the tenant stops failing closed.
+- A veth the new daemon cannot match to a box (the box could not be inspected)
+  stays on the earlier program until a reconcile knows the box or the veth is
+  gone. The same log line counts these.
 - An `open` destination is flagged at once if the steer set is the one the
   earlier daemon wrote. If the set changed while the daemon was away, an `open`
   tenant's new connections go direct until the process has had time to read it
   (one reconcile). A `closed` tenant's are refused meanwhile.
 
-A stop with nothing flagged detaches the programs and removes the plumbing, as
-before. So does a start with the enforcer switched off. A reboot clears the
-pins. To detach by hand while the daemon is stopped, remove the directory.
-Without a mounted bpffs nothing can be pinned: the daemon logs a warning at
-start, and a stop detaches the programs.
+Getting rid of pinned programs. A start with the enforcer switched off removes
+them, and a reboot clears them. By hand: stop the daemon,
+`sudo rm -r /sys/fs/bpf/containarium/netpolicy`, start it. That detaches every
+program the earlier daemon left, so traffic is unfiltered until the daemon has
+reconciled. It is needed in two cases:
+
+- **Going back to a release that does not pin.** Such a daemon attaches its own
+  programs behind the pinned ones, which keep the verdict by their frozen state
+  while the daemon reports its own as applied. `scripts/deploy-binary.sh` removes
+  the directory when it rolls back automatically. For any other downgrade, remove
+  it after stopping the daemon.
+- **The enforcer fails to start** (the log has `network-policy enforcer failed
+  to start` and then `are still attached and go on deciding`). Fix the start, or
+  remove the directory.
+
+Without a mounted bpffs nothing can be pinned: the daemon logs `cannot pin the
+programs` at start, and a stop detaches them. A pin that fails later is logged
+as `cannot pin a program`; that veth loses its program at a stop.
 
 **Lost plumbing.** If the fwmark rule or table 662 is removed while the nft
 table is there, diverted packets are dropped, not forwarded: the TPROXY
@@ -238,7 +266,13 @@ In-host, tracked in #4090:
   for tenants failing closed**. Later restarts do not.
 - **A box that starts while the daemon is stopped is not steered, or refused,
   until the daemon is back**, also for tenants failing closed: its new veth has
-  no program. A box that reboots itself gets a new veth.
+  no program. A box that reboots itself gets a new veth, so root in a box can
+  bring this about (#4148).
+- **No command detaches pinned programs.** Going back to a release that does not
+  pin, and an enforcer that fails to start, need the directory removed by hand,
+  as described under "A daemon stop or restart" (#4149).
+- **A daemon killed in the moment between flagging its first destination and
+  pinning** (the same reconcile) leaves nothing attached.
 - **The drop for dodging packets is wider than the listed ports.** For a blocking
   tenant, packets with IP options and fragments are dropped even under `open`,
   toward every port of the tenant's other boxes.

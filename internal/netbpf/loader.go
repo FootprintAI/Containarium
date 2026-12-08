@@ -62,6 +62,7 @@ type Loader struct {
 	// earlier process left pinned, still on its programs; claimed says which of
 	// them this process was asked to attach.
 	pinDir          string
+	pinning         bool
 	pinErr          error
 	inherited       map[int]link.Link
 	inheritedEgress map[int]link.Link
@@ -331,12 +332,17 @@ func (l *Loader) AttachVethEgress(ifindex int) error {
 // DetachVeth removes both programs from a veth (e.g. on container stop/delete).
 func (l *Loader) DetachVeth(ifindex int) error {
 	var errs []error
-	for _, links := range []map[int]link.Link{l.links, l.egressLinks, l.inherited, l.inheritedEgress} {
+	for _, links := range []map[int]link.Link{l.links, l.egressLinks} {
 		if lnk, ok := links[ifindex]; ok {
 			delete(links, ifindex)
 			errs = append(errs, dropLink(lnk))
 		}
 	}
+	// A veth still on an earlier process's program keeps it while it exists
+	// (TakeOver lets go of it once it is gone): this loader's maps no longer
+	// know the veth, so its program would decide nothing for it.
+	delete(l.claimed, ifindex)
+	delete(l.claimedEgress, ifindex)
 	return errors.Join(errs...)
 }
 

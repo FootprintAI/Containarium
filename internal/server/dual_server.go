@@ -4121,6 +4121,9 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		}
 		if err := ds.networkPolicyEnforcer.Start(ctx); err != nil {
 			log.Printf("Warning: network-policy enforcer failed to start: %v (continuing without it)", err)
+			if netbpf.HasPins(netbpf.DefaultPinDir) {
+				log.Printf("WARNING: the programs an earlier daemon pinned under %s are still attached and go on deciding by the state it left (network policy, virtual patches, in-host WAF steering), with no enforcer to update them. Fix the start, or detach them: stop the daemon, `rm -r %s`, start it", netbpf.DefaultPinDir, netbpf.DefaultPinDir)
+			}
 			ds.networkPolicyEnforcer = nil
 			// The threat sentry's hooks (SetFlowHook/SetDenyHook) were wired
 			// onto an enforcer that never actually started — nothing will

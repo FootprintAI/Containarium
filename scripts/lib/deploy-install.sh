@@ -27,6 +27,14 @@
 # (or HEALTH_INTERVAL) for a slow-starting daemon, e.g.
 #   HEALTH_TRIES=60 HEALTH_INTERVAL=2 scripts/deploy-binary.sh ...
 #
+# Rollback and pinned programs (#4099): a daemon that steers to the in-host WAF
+# leaves its network programs pinned under NETPOLICY_PIN_DIR (default
+# /sys/fs/bpf/containarium/netpolicy) when it stops. A release from before that
+# does not know them and would attach its own behind them, leaving the pinned
+# ones deciding by a frozen state. So once the previous binary is started again
+# the directory is removed, which detaches them. A previous binary that does
+# know the pins already holds them open, and pins again on its next pass.
+#
 # deploy_validate_knobs <tries> <interval> prints the problem(s) on one line
 # and returns 1 when a knob is unusable; prints nothing and returns 0 otherwise.
 # HEALTH_TRIES is 1..9999, HEALTH_INTERVAL is 0..9999 seconds: plain decimal
@@ -60,6 +68,7 @@ deploy_install_cmd() {
     local svc="$1" url="${2:-}"
     local dir="${BIN_DIR:-/usr/local/bin}" src="${SRC:-/tmp/containariumd}"
     local tries="${HEALTH_TRIES-15}" interval="${HEALTH_INTERVAL-2}"
+    local pins="${NETPOLICY_PIN_DIR:-/sys/fs/bpf/containarium/netpolicy}"
     local bin="$dir/containariumd" check poll final inv_get inv_same inv_init=":"
     # A rollback gate must not pass vacuously: reject bad knobs before any
     # change to the host. The emitted command fails too, because callers
@@ -120,6 +129,7 @@ echo "  ERROR: $svc not healthy after install" >&2
 if [ \$had_old = 1 ]; then
   sudo systemctl stop '$svc' || true
   if sudo mv '$bin.old' '$bin' && sudo systemctl start '$svc'; then
+    sudo rm -rf '$pins' || echo "  WARNING: could not remove $pins: programs the replaced daemon pinned there may still be attached; remove it by hand" >&2
     echo "  rolled back to the previous binary ($bin)" >&2
   else
     echo "  ROLLBACK FAILED: could not restore and restart the previous binary; $svc needs manual recovery ($bin.old)" >&2

@@ -2,12 +2,12 @@ package netbpf
 
 // Keeping the programs attached across a daemon stop or restart (#4099).
 //
-// With Options.PinDir set, every TCX link is pinned there as it is attached, so
-// the program on a veth outlives the process that put it there, and goes on
+// With Options.PinDir set and SetPinning(true), every TCX link is pinned there,
+// so the program on a veth outlives the process that put it there, and goes on
 // deciding with the maps as that process left them. The next process loads its
 // own programs and maps, fills them, and only then moves each pinned link over
-// to its program (TakeOver). That is one atomic replacement per veth: no packet
-// crosses a veth with no program on it.
+// to its program (TakeOver). That is one atomic replacement per veth: a veth
+// that had a program is never without one while it exists.
 //
 // Nothing of the earlier process's maps is read, so its version does not matter,
 // with one exception: waf_flows, the steered connections, is pinned too and is
@@ -57,12 +57,17 @@ func parseLinkPinName(name string) (hook string, ifindex int, ok bool) {
 	return hook, ifindex, true
 }
 
+// HasPins reports whether a daemon left anything pinned in dir.
+func HasPins(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) > 0
+}
+
 // RemovePins detaches whatever a daemon left pinned in dir, for a start with
 // the network-policy enforcer switched off. It reports whether there was
 // anything.
 func RemovePins(dir string) (bool, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) == 0 {
+	if !HasPins(dir) {
 		return false, nil // nothing pinned, or no bpffs
 	}
 	return true, os.RemoveAll(dir)
@@ -81,9 +86,9 @@ func adoptPinnedMap(path string, spec *ebpf.MapSpec) *ebpf.Map {
 	return m
 }
 
-// preparePins makes the pin directory, pins waf_flows and opens the links an
-// earlier process left. A failure is kept for PinError: the loader works, but
-// its programs will go with the process.
+// preparePins makes the pin directory and opens the links an earlier process
+// left. If the directory cannot be made nothing can be pinned, and nothing can
+// have been left in it.
 func (l *Loader) preparePins() {
 	if l.pinDir == "" {
 		return
@@ -92,14 +97,6 @@ func (l *Loader) preparePins() {
 		l.notePinError(fmt.Errorf("create %s (is bpffs mounted?): %w", l.pinDir, err))
 		l.pinDir = "" // nothing can be pinned
 		return
-	}
-	if m := l.coll.Maps[mapWAFFlows]; m != nil {
-		// This loader's map, which is the earlier process's when it was reused.
-		path := filepath.Join(l.pinDir, mapWAFFlows)
-		_ = os.Remove(path)
-		if err := m.Pin(path); err != nil {
-			l.notePinError(fmt.Errorf("pin %s: %w", path, err))
-		}
 	}
 	entries, err := os.ReadDir(l.pinDir)
 	if err != nil {
@@ -117,13 +114,8 @@ func (l *Loader) preparePins() {
 			_ = os.Remove(path)
 			continue
 		}
-		// A link whose veth is gone reports ifindex 0, and the number may be
-		// another veth's by now.
-		info, err := lnk.Info()
-		want := map[string]ebpf.AttachType{pinHookIngress: ebpf.AttachTCXIngress, pinHookEgress: ebpf.AttachTCXEgress}[hook]
-		if err != nil || info.TCX() == nil || int(info.TCX().Ifindex) != ifindex || ebpf.AttachType(info.TCX().AttachType) != want {
-			_ = lnk.Unpin()
-			_ = lnk.Close()
+		if !linkOn(lnk, hook, ifindex) {
+			_ = dropLink(lnk)
 			continue
 		}
 		if hook == pinHookIngress {
@@ -134,14 +126,24 @@ func (l *Loader) preparePins() {
 	}
 }
 
+// linkOn reports whether lnk is still attached to that hook of that veth. A
+// link whose veth is gone reports ifindex 0, and the number may be another
+// veth's by now.
+func linkOn(lnk link.Link, hook string, ifindex int) bool {
+	info, err := lnk.Info()
+	want := map[string]ebpf.AttachType{pinHookIngress: ebpf.AttachTCXIngress, pinHookEgress: ebpf.AttachTCXEgress}[hook]
+	return err == nil && info.TCX() != nil && int(info.TCX().Ifindex) == ifindex && ebpf.AttachType(info.TCX().AttachType) == want
+}
+
 func (l *Loader) notePinError(err error) {
 	if l.pinErr == nil {
 		l.pinErr = err
 	}
 }
 
-// PinError is why something could not be pinned, or nil. With an error, a stop
-// or restart of this process detaches the programs it could not pin.
+// PinError is why something could not be pinned at the load or in the latest
+// SetPinning(true), or nil. With an error, a stop or restart of this process
+// detaches the programs it could not pin.
 func (l *Loader) PinError() error { return l.pinErr }
 
 // Pinned reports whether the loader pins what it attaches. False when the pin
@@ -151,15 +153,82 @@ func (l *Loader) Pinned() bool { return l.pinDir != "" }
 // Inherited is how many veths still run a program an earlier process attached.
 func (l *Loader) Inherited() int { return len(l.inherited) }
 
+// InheritedUnclaimed is how many of them AttachVeth has not been asked for.
+func (l *Loader) InheritedUnclaimed() int {
+	n := 0
+	for ifindex := range l.inherited {
+		if !l.claimed[ifindex] {
+			n++
+		}
+	}
+	return n
+}
+
 // InheritedVeth reports whether ifindex still runs an earlier process's program.
 func (l *Loader) InheritedVeth(ifindex int) bool { return l.inherited[ifindex] != nil }
 
+// SetPinning switches pinning of this loader's own links and of waf_flows on or
+// off. On, it also pins again whatever is not pinned, so call it every pass:
+// PinError is then what failed in the latest one. Off leaves the links
+// attached, to go with the process. Links still on an earlier process's
+// programs are not touched either way.
+func (l *Loader) SetPinning(on bool) {
+	if l.pinDir == "" || l.coll == nil {
+		return
+	}
+	l.pinning, l.pinErr = on, nil
+	flows := l.coll.Maps[mapWAFFlows]
+	if !on {
+		for _, links := range []map[int]link.Link{l.links, l.egressLinks} {
+			for _, lnk := range links {
+				_ = lnk.Unpin()
+			}
+		}
+		if flows != nil {
+			_ = flows.Unpin()
+		}
+		_ = os.Remove(filepath.Join(l.pinDir, mapWAFFlows)) // an earlier process's
+		return
+	}
+	if err := os.MkdirAll(l.pinDir, 0o700); err != nil {
+		l.notePinError(err)
+		return
+	}
+	if flows != nil {
+		// This loader's map, which is the earlier process's when it was reused.
+		path := filepath.Join(l.pinDir, mapWAFFlows)
+		if !flows.IsPinned() || !exists(path) {
+			_ = flows.Unpin()
+			_ = os.Remove(path)
+			if err := flows.Pin(path); err != nil {
+				l.notePinError(fmt.Errorf("pin %s: %w", path, err))
+			}
+		}
+	}
+	for ifindex, lnk := range l.links {
+		l.pinLink(lnk, pinHookIngress, ifindex)
+	}
+	for ifindex, lnk := range l.egressLinks {
+		l.pinLink(lnk, pinHookEgress, ifindex)
+	}
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// pinLink pins a link of this loader's while pinning is on. A pin someone
+// removed is put back.
 func (l *Loader) pinLink(lnk link.Link, hook string, ifindex int) {
-	if l.pinDir == "" {
+	if !l.pinning {
 		return
 	}
 	path := filepath.Join(l.pinDir, linkPinName(hook, ifindex))
-	_ = os.Remove(path) // a leftover that preparePins could not open
+	if exists(path) {
+		return // this link's: preparePins and TakeOver leave no other there
+	}
+	_ = lnk.Unpin() // forget a pin someone removed
 	if err := lnk.Pin(path); err != nil {
 		l.notePinError(fmt.Errorf("pin %s: %w", path, err))
 	}
@@ -170,36 +239,51 @@ func dropLink(lnk link.Link) error {
 	return errors.Join(lnk.Unpin(), lnk.Close())
 }
 
-// TakeOver moves every veth an earlier process left attached over to this
+// TakeOver moves the veths an earlier process left attached over to this
 // loader's programs, each in one atomic replacement. Call it once this loader's
-// maps hold what its programs need. A veth AttachVeth was not asked for since
-// the load is detached instead, as is one whose link cannot be moved; the
-// latter is then attached afresh.
+// maps hold what its programs need, and again while Inherited is not 0: a veth
+// AttachVeth was not asked for stays on the earlier program for as long as the
+// veth exists, since this loader's maps know nothing of it. A link that cannot
+// be moved is replaced by a fresh attachment, made before the old one goes.
 func (l *Loader) TakeOver() error {
+	ingress := l.takeOver(pinHookIngress, l.inherited, l.claimed, l.links, l.coll.Programs[progNetpolicy], ebpf.AttachTCXIngress,
+		func(int) bool { return true })
+	// An egress program follows its veth's ingress one: it stays the earlier
+	// process's only while that does.
+	egress := l.takeOver(pinHookEgress, l.inheritedEgress, l.claimedEgress, l.egressLinks, l.coll.Programs[progNetpolicyEgress], ebpf.AttachTCXEgress,
+		func(ifindex int) bool { return l.inherited[ifindex] != nil })
+	return errors.Join(ingress, egress)
+}
+
+func (l *Loader) takeOver(hook string, inherited map[int]link.Link, claimed map[int]bool, own map[int]link.Link, prog *ebpf.Program, at ebpf.AttachType, keepUnclaimed func(ifindex int) bool) error {
 	var errs []error
-	for ifindex, lnk := range l.inherited {
-		delete(l.inherited, ifindex)
-		if !l.claimed[ifindex] {
+	for ifindex, lnk := range inherited {
+		switch {
+		case !linkOn(lnk, hook, ifindex) || (prog == nil && claimed[ifindex]) || (!claimed[ifindex] && !keepUnclaimed(ifindex)):
+			// The veth is gone, or this object has no program for the hook.
+			delete(inherited, ifindex)
 			errs = append(errs, dropLink(lnk))
-			continue
-		}
-		if err := lnk.Update(l.coll.Programs[progNetpolicy]); err != nil {
-			errs = append(errs, fmt.Errorf("netbpf: take over ifindex %d: %w", ifindex, err), dropLink(lnk), l.AttachVeth(ifindex))
-			continue
-		}
-		l.links[ifindex] = lnk
-	}
-	for ifindex, lnk := range l.inheritedEgress {
-		delete(l.inheritedEgress, ifindex)
-		if !l.claimedEgress[ifindex] || !l.hasEgressProgram() {
+		case !claimed[ifindex]:
+			// Stays on the earlier program.
+		default:
+			delete(inherited, ifindex)
+			if err := lnk.Update(prog); err == nil {
+				own[ifindex] = lnk
+				continue
+			} else {
+				errs = append(errs, fmt.Errorf("netbpf: take over %s ifindex %d: %w", hook, ifindex, err))
+			}
+			fresh, err := link.AttachTCX(link.TCXOptions{Interface: ifindex, Program: prog, Attach: at})
+			if err != nil {
+				// Better the earlier program than none.
+				inherited[ifindex] = lnk
+				errs = append(errs, fmt.Errorf("netbpf: attach %s on ifindex %d: %w", hook, ifindex, err))
+				continue
+			}
 			errs = append(errs, dropLink(lnk))
-			continue
+			own[ifindex] = fresh
+			l.pinLink(fresh, hook, ifindex)
 		}
-		if err := lnk.Update(l.coll.Programs[progNetpolicyEgress]); err != nil {
-			errs = append(errs, fmt.Errorf("netbpf: take over egress ifindex %d: %w", ifindex, err), dropLink(lnk), l.AttachVethEgress(ifindex))
-			continue
-		}
-		l.egressLinks[ifindex] = lnk
 	}
 	return errors.Join(errs...)
 }

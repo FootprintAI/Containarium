@@ -148,3 +148,87 @@ func TestWafSteerRestart_OpenDestinationsDoNotSettleAgain(t *testing.T) {
 		t.Fatalf("flagged %v, want all three boxes", got)
 	}
 }
+
+// The earlier daemon refused connections to a closed tenant's box. The next
+// one's first pass may not know that box, or its address: it goes on refusing
+// that address, so the handover opens nothing (#4141 review).
+func TestWafSteerRestart_EarlierClosedAddressStaysRefused(t *testing.T) {
+	both := []string{"2:0/t7+block+closed", "2:8080/t7+block+closed", "3:0/t7+block+closed", "3:8080/t7+block+closed"}
+	for name, forget := range map[string]func(h *wafSteerHarness){
+		"address unknown": func(h *wafSteerHarness) {
+			h.boxes[1].HasAddr, h.boxes[1].Addr = false, [4]byte{}
+		},
+		"box missing from the pass": func(h *wafSteerHarness) {
+			h.boxes = slices.Delete(h.boxes, 1, 2)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newWafSteerHarness(t, true)
+			h.set(wafInHostPolicy("alice", wafBlock, wafClosed, 8080))
+			h.pass()
+			h.restart()
+			forget(h)
+			h.pass()
+			if got := h.flagged(); !slices.Equal(got, both) {
+				t.Fatalf("first pass flagged %v, want a-server's earlier address refused too: %v", got, both)
+			}
+			if !h.s.handoverReady() {
+				t.Fatal("not ready with every earlier closed address flagged")
+			}
+			// The process is not told an address the host does not know.
+			if got := h.steerSet().GetTenants()[0].GetAddresses(); slices.Contains(got, "10.0.0.3") {
+				t.Fatalf("steer set lists %v", got)
+			}
+			h.pass()
+			if got := h.flagged(); !slices.Equal(got, both) {
+				t.Fatalf("a later pass flagged %v, want %v", got, both)
+			}
+
+			// Another tenant's box has the address now: it is not alice's to refuse.
+			taken := testWafBox("b-late", "bob", 8, 3)
+			h.boxes = append(h.boxes, taken)
+			h.pass()
+			if got, want := h.flagged(), both[:2]; !slices.Equal(got, want) {
+				t.Fatalf("with the address in another tenant's hands, flagged %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestWafSteerRestart_HandoverWaitsWhileAnEarlierClosedAddressCannotBeFlagged(t *testing.T) {
+	h := newWafSteerHarness(t, true)
+	h.set(wafInHostPolicy("alice", wafBlock, wafClosed, 8080))
+	h.pass()
+	h.restart()
+	// No box of alice's is known, so neither is her tenant id.
+	all := h.boxes
+	h.boxes = all[2:]
+	h.pass()
+	if h.s.handoverReady() {
+		t.Fatalf("ready with alice's earlier addresses unflagged: %v", h.flagged())
+	}
+	h.boxes = all
+	h.pass()
+	if !h.s.handoverReady() || len(h.flagged()) != 4 {
+		t.Fatalf("ready=%v flagged=%v once her boxes are known", h.s.handoverReady(), h.flagged())
+	}
+}
+
+// A tenant that stopped failing closed while the daemon was away has nothing
+// of the earlier daemon's to keep refusing.
+func TestWafSteerRestart_EarlierAddressOfATenantNoLongerClosedIsDropped(t *testing.T) {
+	h := newWafSteerHarness(t, true)
+	h.set(wafInHostPolicy("alice", wafBlock, wafClosed, 8080))
+	h.pass()
+	h.restart()
+	h.set(wafInHostPolicy("alice", wafBlock, wafOpen, 8080))
+	h.boxes = slices.Delete(h.boxes, 1, 2)
+	h.pass()
+	h.pass()
+	if got, want := h.flagged(), []string{"2:0/t7+block", "2:8080/t7+block"}; !slices.Equal(got, want) {
+		t.Fatalf("flagged %v, want %v", got, want)
+	}
+	if !h.s.handoverReady() {
+		t.Fatal("not ready")
+	}
+}
