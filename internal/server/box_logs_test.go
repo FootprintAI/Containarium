@@ -241,7 +241,8 @@ func TestTailBoxLogs_ValidationBeforeExec(t *testing.T) {
 }
 
 // Criterion 4: a caller without access gets exactly the error TailBoxRunLog
-// gives it, and never reaches the box.
+// gives it, and never reaches the box. A missing scope is the one difference:
+// TailBoxLogs also accepts logs:read, and its message says so.
 func TestTailBoxLogs_AccessMatchesTailBoxRunLog(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -270,7 +271,11 @@ func TestTailBoxLogs_AccessMatchesTailBoxRunLog(t *testing.T) {
 			runs := &shBox{}
 			rs, _ := boxRunServer(t, runs)
 			_, runErr := rs.TailBoxRunLog(tc.ctx, &pb.TailBoxRunLogRequest{Username: "alice", RunName: "task"})
-			if runErr == nil || status.Code(logsErr) != status.Code(runErr) || status.Convert(logsErr).Message() != status.Convert(runErr).Message() {
+			wantMsg := status.Convert(runErr).Message()
+			if wantMsg == "scope required: ssh:write" {
+				wantMsg = logsNoScope
+			}
+			if runErr == nil || status.Code(logsErr) != status.Code(runErr) || status.Convert(logsErr).Message() != wantMsg {
 				t.Errorf("TailBoxLogs err = %v; TailBoxRunLog err = %v; want the same", logsErr, runErr)
 			}
 			if b.calls() != 0 {

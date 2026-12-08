@@ -112,5 +112,6 @@ func TestBoxLogs_ToolErrors(t *testing.T) {
 }
 
 func TestBoxLogs_ToolScope(t *testing.T) {
-	assert.Equal(t, auth.ScopeSSHWrite, toolScopeAssignments()["box_logs"])
+	assert.Equal(t, auth.ScopeLogsRead, toolScopeAssignments()["box_logs"])
+	assert.Equal(t, []string{auth.ScopeSSHWrite}, toolAlternativeScopes()["box_logs"])
 }

@@ -198,6 +198,7 @@ Available scopes (full list in `internal/auth/scopes.go`):
 | `alerts:write`       | create/update/delete alert rules, webhook config     |
 | `traffic:read`       | query traffic history + subscribe to events          |
 | `ssh:write`          | add/remove SSH keys, sync ssh-config                 |
+| `logs:read`          | read a box's logs (`box_logs`); `ssh:write` also can |
 | `code:write`         | `push`, `sync` developer-loop tools                  |
 | `tokens:write`       | revoke other JWTs                                    |
 | `*`                  | wildcard — everything (avoid for agent tokens)       |

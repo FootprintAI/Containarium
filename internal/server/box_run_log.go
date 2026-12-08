@@ -494,13 +494,19 @@ func (s *ContainerServer) boxRunDirs(owner string) []string {
 	return []string{s.boxRunDir(owner), s.boxRunDir(boxRunUnprivilegedUser)}
 }
 
-// authorizeBoxRuns is the access check for both RPCs: the same ssh:write
-// scope connecting to the box (AddSSHKey) needs, held by the box's owner (or
-// an admin) or by one of the box's collaborators.
+// authorizeBoxRuns is the access check for the box-run RPCs: the same
+// ssh:write scope connecting to the box (AddSSHKey) needs, held by a member
+// of the box (see authorizeBoxMember).
 func (s *ContainerServer) authorizeBoxRuns(ctx context.Context, owner string) error {
 	if err := auth.RequireScope(ctx, auth.ScopeSSHWrite); err != nil {
 		return err
 	}
+	return s.authorizeBoxMember(ctx, owner)
+}
+
+// authorizeBoxMember admits the box's owner (or an admin) and the box's
+// collaborators. It checks no token scope: callers check theirs first.
+func (s *ContainerServer) authorizeBoxMember(ctx context.Context, owner string) error {
 	if auth.AuthorizeTenant(ctx, owner) == nil {
 		return nil
 	}

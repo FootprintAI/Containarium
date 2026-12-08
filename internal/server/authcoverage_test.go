@@ -49,6 +49,7 @@ import (
 // and ordinary review cover.
 var authGuardFuncs = map[string]bool{
 	"RequireScope":               true,
+	"RequireAnyScope":            true,
 	"RequireExplicitScope":       true, // #2415: RequireScope minus the unscoped fall-through
 	"RequireRole":                true,
 	"RequireRoleOrScope":         true,

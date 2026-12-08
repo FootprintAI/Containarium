@@ -4,9 +4,32 @@
 `proto/containarium/v1/box_logs.proto`) reads a box's systemd journal and the
 logs of the docker containers running inside it, merged into one stream in
 receipt-time order. `containarium logs <box>` and the MCP `box_logs` tool are
-thin wrappers over it. No SSH access is needed: the caller needs a token that
-may connect to the box (the box's owner or a collaborator, with the
-`ssh:write` scope), the same rule as `TailBoxRunLog`.
+thin wrappers over it. No SSH access is needed; see [Access](#access).
+
+## Access
+
+The caller must be the box's owner, one of its collaborators, or an admin, and
+a scoped token must carry `logs:read` or `ssh:write`. A refused call says
+`scope required: logs:read or ssh:write`.
+
+`logs:read` reads logs and nothing else. Prefer it for monitoring and
+troubleshooting agents: log text is untrusted input, and `ssh:write` can also
+change a box's SSH keys, start runs and write files.
+
+```bash
+containarium token generate --username alice --scopes logs:read \
+  --secret-file <jwt-secret-file>
+```
+
+- `logs:read` does not cover `TailBoxRunLog`, `ListBoxRuns` or the other
+  code-run reads. Those still need `ssh:write`.
+- To delegate a `logs:read` token (`containarium token delegate`), the calling
+  token must itself carry `logs:read` or `*`. Holding `ssh:write` is not
+  enough.
+- A daemon older than this scope refuses a `logs:read`-only token with
+  `scope required: ssh:write`.
+- `TailBoxLogs` reads boxes on the daemon that receives the call. It is not
+  forwarded to peer backends, so address the backend the box is on.
 
 ## Reading
 

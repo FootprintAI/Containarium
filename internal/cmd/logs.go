@@ -46,8 +46,12 @@ not started. Boxes whose containers run on podman or rootless docker are not
 supported yet.
 
 Reads through the daemon API, so it needs no SSH access of its own — only a
-token that may connect to the box (its owner or a collaborator, with the
-ssh:write scope).
+token held by the box's owner, a collaborator or an admin, with the
+logs:read or ssh:write scope. A token minted with only logs:read can read
+logs and do nothing else to the box:
+
+  containarium token generate --username alice --scopes logs:read \\
+    --secret-file <jwt-secret-file>
 
 Examples:
   containarium logs alice --server <host>
