@@ -159,10 +159,10 @@ uploads in flight and 151 ms with 16.
 | option | what was measured | result |
 |---|---|---|
 | Faster regex backend | a build of the asset whose `@rx` runs on RE2 (`coraza-wasilibs`) | **About 10x less CPU** for a 128 KiB body (68-80 ms instead of 717-779 ms), 4x for one with 500 fields; inspection capacity 31 uploads/s instead of 3 |
-| Concurrency cap | exactly K inspections in flight | **With K ≤ 3 on 4 vCPU, the unflagged route was not affected** (p50 0.34-0.36 ms); at K = 4 it went to 53 ms |
+| Concurrency cap | exactly K inspections in flight | **With K ≤ 3 on 4 vCPU, the unflagged route's p50 was unchanged** (0.34-0.36 ms), p99 up to 3 ms; at K = 4 the p50 went to 53 ms |
 | Rate limit | uploads sent at a fixed rate | Up to 2/s, not affected; at 4/s, more than the runner can inspect, p50 113 ms |
-| Separate ingress | a second Caddy process for inspected routes | Sharing the same 3 vCPU: **p50 1.7-1.9 ms instead of 115 ms**. On its own vCPU: no effect at all (0.42 ms) |
-| More CPU | one Caddy on 1, 2 and 3 vCPU | p50 with 12 in flight: 473, 235, 115 ms. Each vCPU helps in proportion; none isolates |
+| Separate ingress | a second Caddy process for inspected routes | Sharing the same 3 vCPU: **p50 1.7-1.9 ms instead of 34-115 ms** (3 and 12 in flight). On its own vCPU: no effect at all (0.42 ms) |
+| More CPU | one Caddy on 1, 2 and 3 vCPU | p50 with 12 in flight: 473, 235, 115 ms, 2.0x lower at 2 vCPU and 4.1x at 3; none isolates |
 | Lower inspection limit | the limit set to 8-64 KiB in Caddy's live config | Cost per body in proportion to the limit (46 ms at 8 KiB, 365 ms at 64 KiB); with 16 in flight the unflagged route was still at 58-174 ms p50 |
 
 ### Concurrency cap and rate limit
@@ -190,8 +190,11 @@ Unflagged `GET` on the same Caddy, milliseconds:
 | 2 | 0.34 / 0.52 | 2.0 |
 | 4 | 113 / 404 | 1.9 |
 
-The load generator was not pinned here, so it shared the 4 vCPU. A cap below
-the vCPU count kept the unflagged route as it was, and three inspections
+The load generator was not pinned here, so it shared the 4 vCPU. With up to 3
+inspections in flight the unflagged route's p50 was unchanged and its p99 rose
+from 0.50 to at most 2.97 ms. That is one configuration on one machine; that
+a cap must stay below the vCPU count in general is an inference from it (the
+pinned layouts below agree: 3 in flight on 3 vCPU cost 34 ms). Three inspections
 already used almost all the inspection capacity the runner had (2.9 of 3.2
 uploads/s). A rate limit works only while the total stays below that capacity,
 which depends on the machine and on the body; a per-source or per-tenant limit
@@ -202,8 +205,8 @@ does not bound the total.
 The limit was set by rewriting only the two body-limit directives of a blocking
 route in Caddy's live config. A form with a script tag 100 KiB in passed (200)
 at every limit below 128 KiB and was blocked (403) at 128 KiB, so each limit
-was in force. Milliseconds, p50 and Caddy CPU per request, one request at a
-time:
+was in force. p50 milliseconds, one request at a time (the run also records
+Caddy CPU per request, in the job summary):
 
 | limit | JSON at the limit | 128 KiB JSON | 128 KiB form | 16 × 128 KiB form in flight: GET p50 / p99, uploads/s |
 |---|---|---|---|---|
@@ -283,12 +286,14 @@ them). Unflagged `GET`, milliseconds:
 | | 12 | 0.42 / 0.79 | 1.2 |
 
 - **A second Caddy process for inspected routes isolated the others almost
-  entirely, even on the same vCPU.** Inside one Caddy, the unflagged request
-  waits in the Go scheduler behind the inspecting goroutines; as a separate
-  process the kernel runs it as soon as it wakes. On a vCPU of its own it was
-  not affected at all.
-- More vCPU lowered the unflagged route's latency in proportion, and did not
-  isolate it: 12 uploads in flight still cost it 115 ms at 3 vCPU.
+  entirely, even on the same vCPU.** The likely explanation, not traced: inside
+  one Caddy the unflagged request waits in the Go scheduler behind the
+  inspecting goroutines, while a separate, mostly idle process is run by the
+  kernel as soon as it wakes. The neighbour here was light (one `GET` every
+  10 ms). On a vCPU of its own it was not affected at all.
+- More vCPU lowered the unflagged route's latency, 2.0x at 2 vCPU and 4.1x at
+  3 (12 in flight: 473, 235, 115 ms), while inspection throughput did not move
+  from 1 to 2 vCPU. It did not isolate the route: 115 ms at 3 vCPU.
 - The 2 vCPU layout inspected no faster than 1 vCPU (1.5 uploads/s each), while
   3 vCPU reached 2.8. That fits vCPU 0 and 1 being two threads of one physical
   core; the runner's topology was not recorded.
@@ -305,20 +310,21 @@ them). Unflagged `GET`, milliseconds:
    WebAssembly to machine code inside the ingress.
 2. **Then, if one tenant must never be able to slow the others: inspected
    routes in their own Caddy process**, on the same machine. That was the only
-   option that isolated the other routes (1.7-1.9 ms p50 instead of 115 ms on
-   the same vCPU, no effect on a vCPU of its own). It is a design change to the
+   option that isolated the other routes at every load measured (1.7-1.9 ms p50
+   instead of 34-115 ms on the same vCPU, no effect on a vCPU of its own). It is a design change to the
    ingress (how traffic reaches the second process, its config and lifecycle),
    so it belongs to `/architect-design` before anyone implements it.
 3. A cap on concurrent inspections, below the vCPU count, is the cheaper
-   alternative to 2. It held the other routes unaffected here, but only if it
-   applies to all inspected routes on the ingress together, and nothing in
-   Caddy or `coraza-caddy` provides one, so it would be new code; how it
-   queues or rejects was not measured.
+   alternative to 2. Below the cap, the other routes' p50 was unchanged here
+   (p99 up to 3 ms), from one configuration on one machine. It works only if
+   it applies to all inspected routes on the ingress together. As far as we
+   know neither Caddy nor `coraza-caddy` provides one (not checked in the run),
+   so it would be new code; how it queues or rejects was not measured.
 4. Not recommended on these numbers: a lower inspection limit (it lowers the
    cost per request in proportion but not what concurrent clients can do, and
    inspects less of every body); per-source or per-tenant rate limits (they do
-   not bound the total); more CPU on its own (it helps in proportion and
-   isolates nothing).
+   not bound the total); more CPU on its own (2.0x and 4.1x lower latency at 2
+   and 3 vCPU, and no isolation).
 
 ### What this did not measure
 
@@ -327,7 +333,9 @@ them). Unflagged `GET`, milliseconds:
   was measured.
 - A separate ingress on another machine or reached over a network, and how
   traffic would be routed to a second Caddy process. Only two processes on one
-  4 vCPU machine were measured.
+  4 vCPU machine were measured, with a light neighbour (one `GET` every
+  10 ms); a busy neighbour process sharing the vCPU was not measured, nor why
+  a second process isolates (no scheduler trace).
 - More than 4 vCPU, a bigger machine, or the vCPU topology of the runner.
 - Whether every CRS rule matches the same under RE2 as under Go's `regexp`,
   RE2 at paranoia levels above 1, the other `coraza-wasilibs` operators
