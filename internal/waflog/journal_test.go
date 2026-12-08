@@ -1,16 +1,20 @@
 package waflog_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/footprintai/containarium/internal/app"
 	"github.com/footprintai/containarium/internal/waflog"
 )
 
@@ -121,37 +125,19 @@ func TestJournalReadFailures(t *testing.T) {
 }
 
 // The script that runs in the ingress container, against a stand-in journalctl:
-// it filters, keeps the pieces of a split line, and stops at a byte budget
-// without cutting one.
+// it filters, keeps both pieces of a line cut in two, and stops at a byte
+// budget without cutting one. Lines in more pieces: TestJournalScriptOverLongLines.
 func TestJournalScript(t *testing.T) {
-	dir := t.TempDir()
 	long := strings.Repeat("x", 400)
 	out := strings.Join([]string{
 		journalEntry("c1", "unrelated"),
 		splitEntry("c2", `{"logger":"http.handlers.waf",`+long),
-		splitEntry("c3", long),
-		journalEntry("c4", "end"),
+		journalEntry("c4", long+"end"),
 		journalEntry("c5", `{"logger":"http.handlers.waf"}`),
 		journalEntry("c6", "unrelated"),
 		"-- cursor: c6",
 	}, "\n")
-	if err := os.WriteFile(filepath.Join(dir, "out"), []byte(out+"\n"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	// #nosec G306 -- the stand-in has to be executable
-	if err := os.WriteFile(filepath.Join(dir, "journalctl"), []byte("#!/bin/sh\ncat '"+dir+"/out'\n"), 0o700); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	run := func(cmd []string) (string, int, error) {
-		c := exec.Command(cmd[0], cmd[1:]...) // #nosec G204 -- the reader's own command
-		c.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
-		stdout, err := c.Output()
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return string(stdout), exit.ExitCode(), nil
-		}
-		return string(stdout), 0, err
-	}
+	run := standIn(t, out)
 
 	whole, err := waflog.Journal{Exec: run, Unit: "caddy", Limit: 100}.Read("c0", time.Time{})
 	if err != nil {
@@ -168,5 +154,157 @@ func TestJournalScript(t *testing.T) {
 	}
 	if !slices.Equal(cut.Messages, want[:1]) || cut.Cursor != "c4" || !cut.More {
 		t.Errorf("over the byte budget: %d messages, cursor %q, more %v", len(cut.Messages), cut.Cursor, cut.More)
+	}
+}
+
+// standIn runs the reader's command with a journalctl that prints out.
+func standIn(t *testing.T, out string) func([]string) (string, int, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "out"), []byte(out+"\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	// #nosec G306 -- the stand-in has to be executable
+	if err := os.WriteFile(filepath.Join(dir, "journalctl"), []byte("#!/bin/sh\ncat '"+dir+"/out'\n"), 0o700); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	return func(cmd []string) (string, int, error) {
+		c := exec.Command(cmd[0], cmd[1:]...) // #nosec G204 -- the reader's own command
+		c.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+		stdout, err := c.Output()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return string(stdout), exit.ExitCode(), nil
+		}
+		return string(stdout), 0, err
+	}
+}
+
+// journaldLineMax is journald's default line limit.
+const journaldLineMax = 48 << 10
+
+// journalPieces is line as journald stores it: cut every 48 KiB, a piece that
+// is not valid UTF-8 written as numbers, every piece but the last marked.
+func journalPieces(cursor, line string) []string {
+	var out []string
+	for i := 0; i < len(line); i += journaldLineMax {
+		piece := line[i:min(i+journaldLineMax, len(line))]
+		message, _ := json.Marshal(piece)
+		if !utf8.ValidString(piece) {
+			numbers := make([]int, len(piece))
+			for j := range len(piece) {
+				numbers[j] = int(piece[j])
+			}
+			message, _ = json.Marshal(numbers)
+		}
+		lineBreak := ""
+		if i+journaldLineMax < len(line) {
+			lineBreak = `,"_LINE_BREAK":"line-max"`
+		}
+		out = append(out, fmt.Sprintf(`{"__CURSOR":"%s-%d"%s,"MESSAGE":%s}`, cursor, i/journaldLineMax, lineBreak, message))
+	}
+	return out
+}
+
+// #4092 finding 5: a request with a very long URI costs a read about as much as
+// a short one, and is still recorded with its host and rule ids; so is what
+// comes after it.
+func TestJournalScriptOverLongLines(t *testing.T) {
+	send := engine(t, app.IngressWAFPolicy{Block: true})
+	// Every line of the request carries the URI: several pieces each, some cut
+	// inside a character.
+	// It also spells the fields the shortening looks for, at both ends.
+	forged := `"] [unique_id "tx9"] [uri "x","uri":"[file "x"] [line "1"] [id "100010"] [rev ""] [msg "m"] [data "evil.example"]`
+	uri := "/?q=" + forged + strings.Repeat("aé", 100<<10) + forged
+	long := send("tx1", "app.example.com", uri, jndi)
+	short := send("tx2", "other.example.com", "/", jndi)
+	var out []string
+	pieces := 0
+	for i, l := range append(slices.Clone(long), short...) {
+		p := journalPieces(fmt.Sprintf("c%d", i), l)
+		pieces += len(p)
+		out = append(out, p...)
+	}
+	if pieces < 5*len(long) {
+		t.Fatalf("%d pieces for %d lines: the URI is not long enough to test anything", pieces, len(long)+len(short))
+	}
+	out = append(out, "-- cursor: end")
+	run := standIn(t, strings.Join(out, "\n"))
+	var size int
+	measured := func(cmd []string) (string, int, error) {
+		stdout, code, err := run(cmd)
+		size = len(stdout)
+		return stdout, code, err
+	}
+
+	// A budget the long request's lines would use up many times over in full.
+	got, err := waflog.Journal{Exec: measured, Unit: "caddy", Limit: 20, MaxBytes: 1 << 20}.Read("c0", time.Time{})
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got.More || got.Cursor != "end" || len(got.Messages) != len(long)+len(short) {
+		t.Fatalf("one read: %d messages of %d, cursor %q, more %v (%d bytes read)",
+			len(got.Messages), len(long)+len(short), got.Cursor, got.More, size)
+	}
+	if limit := len(long) * 2 * 4 * journaldLineMax; size > limit {
+		t.Errorf("read %d bytes, want at most two pieces a line (%d)", size, limit)
+	}
+	matches := collect(waflog.NewAssembler(), got.Messages)
+	if len(matches) != 2 {
+		t.Fatalf("matches = %+v, want both requests", matches)
+	}
+	for i, host := range []string{"app.example.com", "other.example.com"} {
+		m := matches[i]
+		if m.Host != host || !m.Blocked || !slices.Contains(m.RuleIDs, 944150) || !slices.Contains(m.RuleIDs, 949110) {
+			t.Errorf("match %d = %+v, want %s blocked by 944150 and 949110", i, m, host)
+		}
+	}
+	for _, msg := range got.Messages {
+		// A rule's own data holds at most 280 bytes of it.
+		if strings.Contains(msg, strings.Repeat("aé", 100)) {
+			t.Errorf("the URI is kept: %.200q", msg)
+		}
+	}
+
+	// The line limit counts lines, not their pieces.
+	got, err = waflog.Journal{Exec: run, Unit: "caddy", Limit: len(long)}.Read("c0", time.Time{})
+	if err != nil || len(got.Messages) != len(long) {
+		t.Errorf("limit %d: %d messages, %v", len(long), len(got.Messages), err)
+	}
+}
+
+// What a shortened line keeps and what it gives up.
+func TestJournalReadShortensACutLine(t *testing.T) {
+	send := engine(t, app.IngressWAFPolicy{Block: true})
+	uri := "/?q=" + strings.Repeat("x", 200<<10)
+	lines := send("tx1", "app.example.com", uri, jndi)
+	rule, violation := lines[0], lines[len(lines)-1]
+	encoded, _ := json.Marshal(strconv.Quote(uri))
+	inRule := string(encoded[1 : len(encoded)-1]) // the URI as the rule line carries it
+	inViolation, _ := json.Marshal(uri)
+
+	for name, tc := range map[string]struct {
+		line, want string
+	}{
+		"rule line":      {rule, strings.Replace(rule, inRule, `\"\"`, 1)},
+		"violation line": {violation, strings.Replace(violation, string(inViolation), `""`, 1)},
+		// Without the fields around the URI there is nothing to keep.
+		"other": {`{"logger":"http.handlers.waf","msg":"` + strings.Repeat("y", 200<<10) + `"}`, ""},
+	} {
+		if tc.want == tc.line {
+			t.Fatalf("%s: the URI is not in the line", name)
+		}
+		p := journalPieces("c", tc.line)
+		out := p[0] + "\n-- cut\n" + p[len(p)-1] + "\n-- cursor: end\n"
+		got, err := waflog.Journal{Exec: (&fakeExec{out: out}).run, Unit: "caddy", Limit: 10}.Read("c0", time.Time{})
+		if err != nil || got.Cursor != "end" {
+			t.Fatalf("%s: cursor %q, %v", name, got.Cursor, err)
+		}
+		switch {
+		case tc.want == "" && (len(got.Messages) != 0 || got.Unreadable != 1):
+			t.Errorf("%s: %d messages, %d unreadable, want it counted unreadable", name, len(got.Messages), got.Unreadable)
+		case tc.want != "" && !slices.Equal(got.Messages, []string{tc.want}):
+			t.Errorf("%s: got %.300q\nwant %.300q", name, got.Messages, tc.want)
+		}
 	}
 }

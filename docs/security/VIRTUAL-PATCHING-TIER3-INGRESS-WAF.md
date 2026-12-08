@@ -188,8 +188,12 @@ seconds. What that means:
   store. A restart can record the matches of the last pass twice.
 - A request whose last log line never comes is given up after a pass. Beyond
   4096 of them at once the oldest are given up first, and the daemon warns.
-- A very long URI is written in full into every rule line, so a flood of them
-  makes the daemon fall behind and then lose matches to journal rotation.
+- Caddy writes the URI in full into every rule line, and journald cuts a line
+  over 48 KiB into pieces. The daemon reads only the first and the last piece
+  of such a line and leaves the URI out of what it reads, so a very long URI
+  costs a read about as much as a short one and the request is still recorded
+  with its host and rule ids. A cut line whose URI cannot be found in those two
+  pieces is not recorded, and the daemon warns with a count.
 - The tenant is the one that owns the hostname when the entry is read, not when
   the request was handled. They differ only if a hostname moved between tenants
   in between.
