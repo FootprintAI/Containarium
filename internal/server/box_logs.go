@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/internal/boxlogs"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -16,9 +17,10 @@ import (
 // TailBoxLogs returns one window of a box's journal and container logs
 // (#3643). The collection is one fixed script (boxlogs.Script) exec'd in
 // the box through the same seam as TailBoxRunLog; its output is parsed as
-// untrusted (boxlogs.Parse) and merged here (Plan.Window). Same access rule
-// as TailBoxRunLog, and like it, follow_seconds long-polls rather than
-// streaming.
+// untrusted (boxlogs.Parse) and merged here (Plan.Window). See
+// authorizeBoxLogs for who may call it. Like TailBoxRunLog, follow_seconds
+// long-polls rather than streaming. It reads only boxes on this backend; it
+// is not forwarded to peers.
 func (s *ContainerServer) TailBoxLogs(ctx context.Context, req *pb.TailBoxLogsRequest) (*pb.TailBoxLogsResponse, error) {
 	if err := validateBoxRunOwner(req.GetUsername()); err != nil {
 		return nil, err
@@ -40,7 +42,7 @@ func (s *ContainerServer) TailBoxLogs(ctx context.Context, req *pb.TailBoxLogsRe
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	if err := s.authorizeBoxRuns(ctx, req.GetUsername()); err != nil {
+	if err := s.authorizeBoxLogs(ctx, req.GetUsername()); err != nil {
 		return nil, err
 	}
 
@@ -120,6 +122,15 @@ func (s *ContainerServer) TailBoxLogs(ctx context.Context, req *pb.TailBoxLogsRe
 		case <-time.After(poll):
 		}
 	}
+}
+
+// authorizeBoxLogs is TailBoxLogs' access check: logs:read, or ssh:write
+// (which read logs before logs:read existed), held by a member of the box.
+func (s *ContainerServer) authorizeBoxLogs(ctx context.Context, owner string) error {
+	if err := auth.RequireAnyScope(ctx, auth.ScopeLogsRead, auth.ScopeSSHWrite); err != nil {
+		return err
+	}
+	return s.authorizeBoxMember(ctx, owner)
 }
 
 func runtimeWord(rt pb.BoxContainerRuntime) string {

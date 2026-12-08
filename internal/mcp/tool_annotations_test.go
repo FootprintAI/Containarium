@@ -153,7 +153,6 @@ func TestReadOnlyToolsAreOnReadScopes(t *testing.T) {
 	// Each is a GET whose handler was read; widening this list lets a client
 	// auto-approve a tool held by a write-scoped token.
 	allowed := map[string]string{
-		"box_logs":     "TailBoxLogs needs ssh:write (#3643); it runs a fixed read script in the box",
 		"code_logs":    "TailBoxRunLog needs ssh:write; reads a window of a run's log",
 		"code_runs":    "ListBoxRuns needs ssh:write; lists the box's run records",
 		"code_pending": "ListRunInputs needs ssh:write; lists open permission requests, answers none",

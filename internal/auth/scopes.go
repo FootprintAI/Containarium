@@ -94,6 +94,13 @@ const (
 	ScopeCodeWrite = "code:write"
 	ScopeSSHWrite  = "ssh:write"
 
+	// logs:read reads a box's journal and container logs (TailBoxLogs) and
+	// nothing else, so an agent that reads logs (untrusted text) does not
+	// have to hold ssh:write, which can also grant shell access. TailBoxLogs
+	// accepts either scope, then applies the box's owner / admin /
+	// collaborator rule. The other box-run reads stay on ssh:write.
+	ScopeLogsRead = "logs:read"
+
 	// code:answer answers a box code run's permission requests
 	// (AnswerRunInput, #3191). An allow lets the agent run the tool call it
 	// asked for, so the credential that answers must be one the agent on the
@@ -252,6 +259,7 @@ var AllScopes = []string{
 	ScopeAlertsRead, ScopeAlertsWrite,
 	ScopeTrafficRead,
 	ScopeCodeWrite, ScopeSSHWrite, ScopeCodeAnswer,
+	ScopeLogsRead,
 	ScopeTokensWrite, ScopeTokensDelegate,
 	ScopeAgentsRead, ScopeAgentsRun, ScopeAgentsRunForOrg, ScopeAgentsCall,
 	ScopeCrewsRead, ScopeCrewsRun,

@@ -412,6 +412,28 @@ func RequireRoleOrScopeNarrowed(ctx context.Context, role, scope string) error {
 // path; IsStrictScopesDenial distinguishes that rejection from an
 // ordinary insufficient-scope denial.
 func RequireScope(ctx context.Context, required string) error {
+	return requireScopeOf(ctx, []string{required})
+}
+
+// RequireAnyScope is RequireScope for a read that more than one scope
+// authorizes: the token must carry at least one of accepted. Unauthenticated,
+// unscoped and strict-mode behaviour are RequireScope's. Naming no scope (or
+// an empty one) opens nothing to a scoped token.
+func RequireAnyScope(ctx context.Context, accepted ...string) error {
+	named := make([]string, 0, len(accepted))
+	for _, s := range accepted {
+		if s != "" {
+			named = append(named, s)
+		}
+	}
+	if len(named) == 0 {
+		return status.Error(codes.PermissionDenied, "no scope authorizes this call")
+	}
+	return requireScopeOf(ctx, named)
+}
+
+// requireScopeOf is the body of RequireScope and RequireAnyScope.
+func requireScopeOf(ctx context.Context, accepted []string) error {
 	if _, _, ok := SubjectFromGRPCContext(ctx); !ok {
 		return status.Error(codes.Unauthenticated, "no authenticated subject in request context")
 	}
@@ -419,13 +441,15 @@ func RequireScope(ctx context.Context, required string) error {
 	if !present {
 		recordUnscopedCall()
 		if StrictScopesEnabled() {
-			return status.Errorf(codes.PermissionDenied, "%s (scope required: %s) — mint a token with --scopes", strictScopesDenialPrefix, required)
+			return status.Errorf(codes.PermissionDenied, "%s (scope required: %s) — mint a token with --scopes", strictScopesDenialPrefix, strings.Join(accepted, " or "))
 		}
 	}
-	if HasScope(scopes, required) {
-		return nil
+	for _, required := range accepted {
+		if HasScope(scopes, required) {
+			return nil
+		}
 	}
-	return status.Error(codes.PermissionDenied, "scope required: "+required)
+	return status.Error(codes.PermissionDenied, "scope required: "+strings.Join(accepted, " or "))
 }
 
 // RequireExplicitScope is RequireScope without the backwards-compat

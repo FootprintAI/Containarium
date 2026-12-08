@@ -109,3 +109,12 @@ func TestLogsCommandRegistered(t *testing.T) {
 		}
 	}
 }
+
+// The help names both scopes that can read logs.
+func TestLogsHelpNamesTheScopes(t *testing.T) {
+	for _, want := range []string{"logs:read", "ssh:write"} {
+		if !strings.Contains(logsCmd.Long, want) {
+			t.Errorf("`containarium logs` help does not name %s", want)
+		}
+	}
+}

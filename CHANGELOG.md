@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`logs:read`, a token scope that only reads box logs.** `containarium logs`,
+  the MCP `box_logs` tool and `TailBoxLogs` now accept `logs:read` or
+  `ssh:write`, so a monitoring agent no longer needs a scope that can also
+  change a box's SSH keys, start runs and write files. Existing `ssh:write`
+  tokens keep working, and the owner / collaborator / admin rule is unchanged.
+  `logs:read` does not cover the code-run reads. A token that delegates it must
+  carry it too. See `docs/BOX-LOGS.md`.
 - **MCP tool annotations.** `tools/list` from the platform MCP server and from
   agent-box now carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and
   `openWorldHint` for every tool, so a client can offer a read-only mode.

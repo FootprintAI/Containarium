@@ -97,6 +97,10 @@ func saveEphemeralPrivateKey(username string, key []byte) (string, error) {
 // the requirement; see internal/auth/scopes.go for the
 // taxonomy and semantics.
 //
+// AlternativeScopes lists further scopes that each satisfy the
+// tool on their own, for a tool whose RPC accepts any of
+// several (auth.RequireAnyScope).
+//
 // Backwards compat: tokens minted before Phase 1.7 have no
 // scopes claim. HasScope treats nil as "no restriction", so
 // existing tokens continue to see every tool.
@@ -106,6 +110,8 @@ type Tool struct {
 	InputSchema   map[string]interface{}
 	Handler       ToolHandler
 	RequiredScope string
+	// AlternativeScopes is empty for almost every tool.
+	AlternativeScopes []string
 	// Annotations are the behavior hints published in tools/list, assigned
 	// from toolAnnotationAssignments().
 	Annotations ToolAnnotations
@@ -1326,7 +1332,8 @@ func (s *Server) registerTools() {
 				"Returns a cursor; pass it back to read on with no line repeated or skipped " +
 				"(more=true means lines are already waiting). Without cursor or since it starts " +
 				"with the last 100 lines. A stopped box, or one whose containers run on podman " +
-				"or rootless docker, is an error naming why. Same reader as `containarium logs`.",
+				"or rootless docker, is an error naming why. Needs the logs:read or ssh:write " +
+				"scope. Same reader as `containarium logs`.",
 			InputSchema: map[string]interface{}{
 				"type":     "object",
 				"required": []string{"box"},
@@ -2044,11 +2051,22 @@ func (s *Server) registerTools() {
 	s.tools = append(s.tools, wafTools()...)
 	// Virtual patches (#4105, virtual_patch_tools.go): wraps `containarium waf patch`.
 	s.tools = append(s.tools, virtualPatchTools()...)
-	scopeByTool := toolScopeAssignments()
+	scopeByTool, alternatives := toolScopeAssignments(), toolAlternativeScopes()
 	annotationsByTool := toolAnnotationAssignments()
 	for i := range s.tools {
 		s.tools[i].RequiredScope = scopeByTool[s.tools[i].Name]
+		s.tools[i].AlternativeScopes = alternatives[s.tools[i].Name]
 		s.tools[i].Annotations = annotationsFor(annotationsByTool, s.tools[i].Name)
+	}
+}
+
+// toolAlternativeScopes lists the tools that a second scope also satisfies,
+// beside the one in toolScopeAssignments. Each entry mirrors an any-of check
+// in the daemon.
+func toolAlternativeScopes() map[string][]string {
+	return map[string][]string{
+		// TailBoxLogs accepts logs:read or ssh:write.
+		"box_logs": {auth.ScopeSSHWrite},
 	}
 }
 
@@ -2099,7 +2117,7 @@ func toolScopeAssignments() map[string]string {
 		"code_status":          auth.ScopeCodeWrite,
 		"code_runs":            auth.ScopeSSHWrite,
 		"code_logs":            auth.ScopeSSHWrite,
-		"box_logs":             auth.ScopeSSHWrite, // #3643: TailBoxLogs needs ssh:write, like TailBoxRunLog
+		"box_logs":             auth.ScopeLogsRead, // #3643: ssh:write also works, see toolAlternativeScopes
 		"code_pending":         auth.ScopeSSHWrite,
 		"code_answer":          auth.ScopeCodeAnswer, // #3191: the daemon also needs ssh:write
 		"code_stop":            auth.ScopeCodeWrite,

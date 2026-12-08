@@ -103,14 +103,29 @@ func hasScope(scopes []string, want string) bool {
 	return false
 }
 
-// toolAllowed returns true when the tool's required scope
-// is satisfied by the JWT's granted scopes. Wraps
-// auth.HasScope so the policy lives in one place.
+// toolAllowed returns true when the JWT's granted scopes
+// satisfy the tool's required scope or one of its
+// alternatives. Wraps auth.HasScope so the policy lives in
+// one place.
 func toolAllowed(grantedScopes []string, tool *Tool) bool {
-	return auth.HasScope(grantedScopes, tool.RequiredScope)
+	if auth.HasScope(grantedScopes, tool.RequiredScope) {
+		return true
+	}
+	for _, alt := range tool.AlternativeScopes {
+		// HasScope reads "" as "no scope needed", which an
+		// alternative must never mean.
+		if alt != "" && auth.HasScope(grantedScopes, alt) {
+			return true
+		}
+	}
+	return false
 }
 
-// requiredScopeText renders the scope that satisfies a tool for a denial message.
+// requiredScopeText renders the scopes that satisfy a tool for a denial message.
 func requiredScopeText(tool *Tool) string {
-	return fmt.Sprintf("%q", tool.RequiredScope)
+	text := fmt.Sprintf("%q", tool.RequiredScope)
+	for _, alt := range tool.AlternativeScopes {
+		text += fmt.Sprintf(" or %q", alt)
+	}
+	return text
 }

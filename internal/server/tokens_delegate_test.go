@@ -586,3 +586,35 @@ func TestExchangeDelegatedToken_CodeAnswerNeedsTheLiteralScope(t *testing.T) {
 		}
 	})
 }
+
+// logs:read is an ordinary scope to an exchange: passed on by a caller that
+// holds it, and never added for one that does not.
+func TestExchangeDelegatedToken_LogsRead(t *testing.T) {
+	s := delegateTestServer(t)
+	for _, tc := range []struct {
+		name   string
+		caller []string
+		want   []string
+	}{
+		{"caller holds it", []string{auth.ScopeTokensDelegate, auth.ScopeLogsRead}, []string{auth.ScopeLogsRead}},
+		{"wildcard caller", []string{auth.ScopeWildcard}, []string{auth.ScopeLogsRead}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := s.ExchangeDelegatedToken(callerCtx("cloud-daemon", tc.caller, nil),
+				&pb.ExchangeDelegatedTokenRequest{Subject: "alice@example.com", Scopes: []string{auth.ScopeLogsRead}})
+			if err != nil {
+				t.Fatalf("exchange: %v", err)
+			}
+			if got := resp.GetGrantedScopes(); strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("granted = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	t.Run("caller holds only ssh:write", func(t *testing.T) {
+		_, err := s.ExchangeDelegatedToken(callerCtx("cloud-daemon", []string{auth.ScopeTokensDelegate, auth.ScopeSSHWrite}, nil),
+			&pb.ExchangeDelegatedTokenRequest{Subject: "alice@example.com", Scopes: []string{auth.ScopeLogsRead}})
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("exchange = %v, want PermissionDenied", err)
+		}
+	})
+}

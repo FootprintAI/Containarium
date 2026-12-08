@@ -446,8 +446,9 @@ Some tools need `admin` on the daemon whatever the scopes say, including
 | `security:read` | `guardrail_policy_get`, `list_bad_destinations`, `list_miner_signatures`, `list_security_sentry_findings`, `network_guard_status`, `query_flow_history`, `security_file_policy_get`, `security_findings`, `security_process_policy_get`, `security_sentry_status`, `zap_status` |
 | `security:write` | `add_bad_destination`, `add_miner_signature`, `install_clamav`, `install_zap`, `remove_bad_destination`, `remove_miner_signature`, `resolve_security_sentry_finding`, `security_file_policy_set`, `security_process_policy_release`, `security_process_policy_set`, `security_remediate`, `security_scan` |
 | `code:write` | `code_attach`, `code_run`, `code_status`, `code_stop`, `push`, `sync` |
-| `ssh:write` | `box_logs`, `code_logs`, `code_pending`, `code_runs`, `connect`, `put_file`, `set_ssh_keys`, `sync_ssh_config`, `terminate_user_sessions` |
+| `ssh:write` | `code_logs`, `code_pending`, `code_runs`, `connect`, `put_file`, `set_ssh_keys`, `sync_ssh_config`, `terminate_user_sessions` |
 | `code:answer` | `code_answer` |
+| `logs:read` | `box_logs` |
 | `tokens:write` | `revoke_token` |
 | `agents:read` | `crew_logs`, `list_agent_engines`, `list_agent_skills` |
 | `agents:run` | `run_agent_skill` |
@@ -462,6 +463,8 @@ Some tools need `admin` on the daemon whatever the scopes say, including
 | `tracker:admin` | `tracker_route_list` |
 | `gateway:mint` | `mint_gateway_token` |
 <!-- scope-table:end -->
+
+`box_logs` also accepts `ssh:write`.
 
 ### Expiry and rotation
 
