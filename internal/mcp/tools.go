@@ -2039,6 +2039,8 @@ func (s *Server) registerTools() {
 	s.tools = append(s.tools, tenantNetworkTools()...)
 	// Per-tenant WAF policy (#662, waf_tools.go): wraps `containarium waf`.
 	s.tools = append(s.tools, wafTools()...)
+	// Virtual patches (#4105, virtual_patch_tools.go): wraps `containarium waf patch`.
+	s.tools = append(s.tools, virtualPatchTools()...)
 	scopeByTool := toolScopeAssignments()
 	for i := range s.tools {
 		s.tools[i].RequiredScope = scopeByTool[s.tools[i].Name]
@@ -2145,8 +2147,13 @@ func toolScopeAssignments() map[string]string {
 		"get_waf_policy":    auth.ScopeNetworkPolicyRead,
 		"list_waf_policies": auth.ScopeNetworkPolicyRead,
 		"get_waf_status":    auth.ScopeNetworkPolicyRead,
-		"expose_port":       auth.ScopeRoutesWrite,
-		"delete_route":      auth.ScopeRoutesWrite,
+		// virtual patches (#4105): the scopes the RPCs require.
+		"create_virtual_patch": auth.ScopeNetworkPolicyWrite,
+		"remove_virtual_patch": auth.ScopeNetworkPolicyWrite,
+		"list_virtual_patches": auth.ScopeNetworkPolicyRead,
+		"get_virtual_patch":    auth.ScopeNetworkPolicyRead,
+		"expose_port":          auth.ScopeRoutesWrite,
+		"delete_route":         auth.ScopeRoutesWrite,
 		// collaborators (#1145) — container access control, scoped like any
 		// other container write/read (the RPCs themselves gate on
 		// AuthorizeTenant, same as create/delete container).

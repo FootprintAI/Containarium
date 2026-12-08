@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strings"
 	"testing"
@@ -164,6 +165,17 @@ func TestVirtualPatchService_Expiry(t *testing.T) {
 			t.Errorf("%s: %v, want InvalidArgument", name, err)
 		}
 	}
+	// A client need not use our parser: seconds too large for a time.Duration
+	// saturate rather than wrap into range (#4126). 18446744074s would wrap to
+	// 0.29s.
+	for _, secs := range []int64{18446744074, 213504 * 86400, math.MaxInt64, math.MinInt64} {
+		_, err := f.srv.CreateVirtualPatch(vpAdmin(), &pb.CreateVirtualPatchRequest{
+			FindingId: 7, Host: vpHost, Ttl: &durationpb.Duration{Seconds: secs},
+		})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("%d seconds: %v, want InvalidArgument", secs, err)
+		}
+	}
 }
 
 // Create refuses rather than pretends: each case of the design, with the reason.
@@ -249,12 +261,20 @@ func TestVirtualPatchService_SeveralCVEs(t *testing.T) {
 		t.Errorf("cve = %q", p.GetCveId())
 	}
 
-	// Two with an entry: refused with the list. The catalog has one CVE today,
-	// so the choice is tested on its own.
+	// Two with an entry: refused with the list, and nothing stored.
 	if _, err := chooseCatalogCVE("CVE-2021-44228, CVE-2021-44228"); err != nil {
 		t.Errorf("a repeated CVE is one CVE: %v", err)
 	}
-	_, err := chooseCatalogCVEFrom("CVE-A, CVE-B, CVE-C", func(cve string) bool { return cve != "CVE-C" })
+	f = newVPFixture(t)
+	f.findings[7].CVEIDs = "CVE-2021-44228, CVE-1999-0001, cve-2022-22965"
+	_, err := f.srv.CreateVirtualPatch(vpAdmin(), &pb.CreateVirtualPatchRequest{FindingId: 7, Host: vpHost})
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "CVE-2021-44228, CVE-2022-22965") {
+		t.Errorf("a finding with two patchable CVEs: %v, want FailedPrecondition naming both", err)
+	}
+	if list, lerr := f.srv.ListVirtualPatches(vpAdmin(), &pb.ListVirtualPatchesRequest{IncludeInactive: true}); lerr != nil || len(list.GetPatches()) != 0 {
+		t.Errorf("refused create stored %v (%v)", list.GetPatches(), lerr)
+	}
+	_, err = chooseCatalogCVEFrom("CVE-A, CVE-B, CVE-C", func(cve string) bool { return cve != "CVE-C" })
 	if err == nil || !strings.Contains(err.Error(), "CVE-A, CVE-B") {
 		t.Errorf("two candidates: %v", err)
 	}

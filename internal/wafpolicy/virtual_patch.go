@@ -1,8 +1,10 @@
 package wafpolicy
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -13,7 +15,7 @@ import (
 )
 
 // Client side of VirtualPatchService (#4105), shared by `containarium waf
-// patch` and, later, the MCP tools that wrap it.
+// patch` and the MCP tools that wrap it.
 
 // VirtualPatchAPI is VirtualPatchService as the gRPC and HTTP clients expose it.
 type VirtualPatchAPI interface {
@@ -39,29 +41,45 @@ const PatchScopeNotice = "A virtual patch matches common forms of the exploit on
 const MaxPatchLifetime = 90 * 24 * time.Hour
 
 // ParsePatchLifetime reads --expires: whole days ("14d") or a Go duration
-// ("36h"). Empty is 0, which the server takes as its 14-day default.
+// ("36h"). Empty is 0, which the server takes as its 14-day default. Anything
+// outside (0, MaxPatchLifetime] is refused, never clamped (#4126).
 func ParsePatchLifetime(s string) (time.Duration, error) {
 	if s == "" {
 		return 0, nil
 	}
-	var d time.Duration
+	malformed := fmt.Errorf("--expires %q: want whole days like 14d, or a duration like 36h, at most 90d", s)
+	outOfRange := fmt.Errorf("--expires %q: must be more than 0 and at most 90d", s)
 	if days, ok := strings.CutSuffix(s, "d"); ok {
+		// On ErrRange n is the nearest int, which the range check refuses.
 		n, err := strconv.Atoi(days)
-		if err != nil {
-			return 0, fmt.Errorf("--expires %q: want whole days like 14d, or a duration like 36h", s)
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
+			return 0, malformed
 		}
-		d = time.Duration(n) * 24 * time.Hour
-	} else {
-		var err error
-		if d, err = time.ParseDuration(s); err != nil {
-			return 0, fmt.Errorf("--expires %q: want whole days like 14d, or a duration like 36h", s)
+		// Compared as days: multiplying first can wrap around into range.
+		if n <= 0 || n > int(MaxPatchLifetime/(24*time.Hour)) {
+			return 0, outOfRange
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, malformed
+	}
+	// ParseDuration's running sum can wrap to 0 on two parts of 2^63 ns, so
+	// each part must be in range on its own too.
+	for _, part := range durationPart.FindAllString(s, -1) {
+		if v, err := time.ParseDuration(part); err != nil || v > MaxPatchLifetime {
+			return 0, outOfRange
 		}
 	}
 	if d <= 0 || d > MaxPatchLifetime {
-		return 0, fmt.Errorf("--expires %q: must be more than 0 and at most 90d", s)
+		return 0, outOfRange
 	}
 	return d, nil
 }
+
+// durationPart is one number and its unit within a Go duration.
+var durationPart = regexp.MustCompile(`[0-9.]+[^0-9.]+`)
 
 func patchStateName(s pb.VirtualPatchState) string {
 	return strings.TrimPrefix(s.String(), "VIRTUAL_PATCH_STATE_")
@@ -92,9 +110,16 @@ func PrintPatch(w io.Writer, p *pb.VirtualPatch) error {
 	if err != nil {
 		return err
 	}
-	if e, lerr := vpatch.Lookup(p.GetCveId()); lerr == nil && e.AlsoRefuses != "" {
-		if _, err := fmt.Fprintf(w, "  Also refuses: %s\n", e.AlsoRefuses); err != nil {
-			return err
+	if e, lerr := vpatch.Lookup(p.GetCveId()); lerr == nil {
+		if e.AlsoRefuses != "" {
+			if _, err := fmt.Fprintf(w, "  Also refuses: %s\n", e.AlsoRefuses); err != nil {
+				return err
+			}
+		}
+		if e.KnownGaps != "" {
+			if _, err := fmt.Fprintf(w, "  Known gaps for %s: %s\n", e.CVE, e.KnownGaps); err != nil {
+				return err
+			}
 		}
 	}
 	_, err = fmt.Fprintln(w, PatchScopeNotice)

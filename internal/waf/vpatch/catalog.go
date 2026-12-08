@@ -9,6 +9,7 @@ package vpatch
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,9 @@ type Entry struct {
 	// refuse on purpose; printed with the patch. Each has a case in
 	// catalog_test.go.
 	AlsoRefuses string
+	// KnownGaps names forms of this CVE's exploit that the rules are known to
+	// let through, beyond the gaps every patch shares; printed with the patch.
+	KnownGaps string
 	// Rules is the SecLang, deny actions included. Ids are in the reserved
 	// range.
 	Rules string
@@ -52,6 +56,40 @@ type Entry struct {
 // catalog is reviewed in this repository; every entry has exploit and benign
 // requests in catalog_test.go.
 var catalog = map[string]Entry{
+	"CVE-2014-6271": {
+		CVE:     "CVE-2014-6271",
+		Summary: "Shellshock: a Bash function definition, with a command after it, in a value a CGI server puts in the environment",
+		AlsoRefuses: "any request header, cookie or parameter value, or cookie or parameter name, that begins with () {, " +
+			"and any body value that does, at the start of any line or right after =, &, > or an opening quote; " +
+			"even an anonymous function with nothing after it, and source code with such a function at the start of a line",
+		KnownGaps: "a value that reaches Bash's environment encoded in a way the rules do not decode (base64, a body value " +
+			"URL-encoded twice, or a body format other than a form, multipart, JSON, XML or plain lines, such as a YAML scalar " +
+			"after a key); a value with blanks before the function; a function definition that does not start the value the " +
+			"rules see",
+		// Bash before the fix imports an environment value that starts with
+		// "() {" as a function definition and runs whatever follows it. A CGI
+		// server (Apache mod_cgi, and others) puts every request header in the
+		// environment as HTTP_*, and the query string as QUERY_STRING; scripts
+		// copy parameters, cookies and body values there too. Blanks are
+		// allowed inside "() {" so the later forms (CVE-2014-6278, -7169) match
+		// too; CRS 932170/932171 anchor the same way. \A, not ^: the engine
+		// compiles patterns multi-line, and a later line does not start the
+		// value. URL decoding twice catches double encoding.
+		Rules: `SecRule REQUEST_HEADERS|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|ARGS|ARGS_NAMES "@rx \A\s*\(\s*\)\s*\{" "id:41002,phase:2,deny,status:403,log,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'virtual patch CVE-2014-6271 (Shellshock)',tag:'containarium-virtual-patch'"` + "\n" +
+			// The query string itself, at every parameter start: ARGS stops at
+			// the engine's argument limit, and CGI libraries also split on ";".
+			`SecRule QUERY_STRING "@rx (?:\A|[=&;])\(\s*\)\s*\{" "id:41006,phase:2,deny,status:403,log,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'virtual patch CVE-2014-6271 (Shellshock)',tag:'containarium-virtual-patch'"` + "\n" +
+			// The body as text, decoded once (NULs of UTF-16/32, URL, JSON
+			// escapes, character references): a value starts the body (after a
+			// byte order mark), a line, follows = or & (a form, also past the
+			// argument limit) or > (XML text), or opens a quoted string after
+			// [, {, :, , or = (JSON, XML attributes). No blanks after the
+			// anchor: they keep code such as "f = () {" and a quoted-key
+			// method "name"(){ out. The first link only finds "() {" at all,
+			// which a literal search does cheaply; the anchors run after it.
+			`SecRule REQUEST_BODY "@rx \(\s*\)\s*\{" "id:41003,phase:2,deny,status:403,log,t:none,t:removeNulls,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,chain,msg:'virtual patch CVE-2014-6271 (Shellshock)',tag:'containarium-virtual-patch'"` + "\n" +
+			`  SecRule REQUEST_BODY "@rx (?:\A(?:\xef\xbb\xbf|\xff\xfe|\xfe\xff)?|[\r\n=&>]|[\[{:,=]\s*[\"'])\(\s*\)\s*\{" "t:none,t:removeNulls,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode"`,
+	},
 	"CVE-2021-44228": {
 		CVE:         "CVE-2021-44228",
 		Summary:     "Log4Shell: a JNDI lookup in any request field",
@@ -68,6 +106,65 @@ var catalog = map[string]Entry{
 		// an escaped reference (\u0026#36;) is decoded too.
 		Rules: `SecRule REQUEST_LINE|ARGS|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY "@rx \$\{[^}]{0,15}(?:\$\{|jndi\s*:)" "id:41001,phase:2,deny,status:403,log,t:none,t:removeNulls,t:urlDecodeUni,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,t:lowercase,msg:'virtual patch CVE-2021-44228 (Log4Shell)',tag:'containarium-virtual-patch'"`,
 	},
+	"CVE-2022-22965": {
+		CVE:     "CVE-2022-22965",
+		Summary: "Spring4Shell: a request parameter that binds through the class property to the class loader",
+		AlsoRefuses: "any query, form or multipart parameter name whose path has a class segment followed by another property, " +
+			"such as class.name or user.class.x, also with the binder's _ or ! field prefix; and, in a multipart request, " +
+			"body text that reads like a part header naming such a parameter, also inside an uploaded file",
+		KnownGaps: "a form body in a charset that is not ASCII-compatible, such as EBCDIC; a multipart field name sent as a " +
+			"base64 RFC 2047 encoded word (=?UTF-8?B?...?=); binding paths other than the class property, which the advisory " +
+			"says may exist",
+		// Spring's data binder (MVC and WebFlux) sets a bean property for each
+		// request parameter, by name: the query, a URL-encoded form and
+		// multipart fields. On JDK 9+ the path class.module.classLoader reaches
+		// Tomcat's access log valve and writes a JSP. A "class" segment can
+		// only resolve to getClass(), so any path through it is refused, as
+		// Spring's own workaround (disallowedFields class.*, *.class.*) does,
+		// case insensitively, and with the binder's field prefixes _ and !.
+		Rules: springRules(),
+	},
+}
+
+// encodedAs is a case-insensitive pattern for s with each character either as
+// itself or as esc and its two hex digits: "%" for URL encoding, "[=%]" to
+// allow a Q-encoded word (RFC 2047) too.
+func encodedAs(s, esc string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		_, _ = fmt.Fprintf(&b, `(?:%s|%s%02x)`, regexp.QuoteMeta(string(c)), esc, c)
+	}
+	return b.String()
+}
+
+// springRules are the CVE-2022-22965 rules. Names are matched where the server
+// reads them, and not only in ARGS_NAMES, which the engine stops filling at its
+// argument limit (1000 by default) while the server reads on.
+func springRules() string {
+	const action = `,phase:2,deny,status:403,log,msg:'virtual patch CVE-2022-22965 (Spring4Shell)',tag:'containarium-virtual-patch'`
+	// A name as the server decodes it: percent escapes, once.
+	pct := `(?:[_!]|%5f|%21|[^=&]*?` + encodedAs(".", "%") + `)?` + encodedAs("class.", "%")
+	// A multipart name: as written, as an RFC 2231 value, or in a Q-encoded
+	// word; the server joins a folded header line, and never decodes a
+	// percent escape before the name parameter.
+	part := `(?:[_!]|[=%]5f|[=%]21|[^\"\r\n;]*?` + encodedAs(".", "[=%]") + `|[^\"\r\n;]*\?)?` + encodedAs("class.", "[=%]")
+	return strings.Join([]string{
+		// Names the engine parsed (query and form), URL-decoded once.
+		`SecRule ARGS_NAMES "@rx (?i)(?:\A[_!]?|\.)class\." "id:41004,t:none,t:removeNulls` + action + `"`,
+		// The raw query string, at each parameter start.
+		`SecRule QUERY_STRING "@rx (?i)(?:\A|&)` + pct + `" "id:41007,t:none` + action + `"`,
+		// The raw body of a form: the server parses no other body as one.
+		// Each body rule first looks for "class", or an escape of one of its
+		// letters, with a literal search, so most bodies skip the pattern.
+		`SecRule REQUEST_HEADERS:Content-Type "@rx (?i)x-www-form-urlencoded" "id:41008,t:none,chain` + action + `"`,
+		`  SecRule REQUEST_BODY "@pm class %63 %6c %61 %73" "t:none,t:removeNulls,chain"`,
+		`  SecRule REQUEST_BODY "@rx (?i)(?:\A|&)` + pct + `" "t:none,t:removeNulls"`,
+		// The name parameter of a part's Content-Disposition, read from the
+		// raw body (rule 41000), only in a multipart request.
+		`SecRule REQUEST_HEADERS:Content-Type "@rx (?i)multipart" "id:41005,t:none,chain` + action + `"`,
+		`  SecRule REQUEST_BODY "@pm class %63 %6c %61 %73 =63 =6c =61 =73" "t:none,t:removeNulls,chain"`,
+		`  SecRule REQUEST_BODY "@rx (?i)content-disposition\s*:(?:[^\r\n]|\r?\n[ \t])*?\bname\*?\s*=\s*(?:[^'\"\r\n;]*'[^'\r\n]*')?\"?\s*` + part + `" "t:none,t:removeNulls"`,
+	}, "\n")
 }
 
 // normalize is the catalog key for a CVE id as a finding or a person writes it.
