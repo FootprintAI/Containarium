@@ -26,7 +26,7 @@ type tlsPeerProxy struct {
 }
 
 func (p tlsPeerProxy) PeerTerminalURL(string, string) (string, error) { return p.url, nil }
-func (p tlsPeerProxy) PeerTerminalTLSConfig() *tls.Config             { return p.cfg }
+func (p tlsPeerProxy) PeerTerminalTLSConfig(string) *tls.Config       { return p.cfg }
 
 // peerHit records what the peer saw on its terminal endpoint.
 type peerHit struct {

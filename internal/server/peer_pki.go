@@ -204,11 +204,19 @@ func bootstrapTransport(sentinelBaseURL string, trusted []*x509.Certificate) (*h
 	if len(trusted) == 0 {
 		return nil, ErrPeerBootstrapUnpinned
 	}
+	return &http.Transport{TLSClientConfig: sentinelTLSConfig(trusted)}, nil
+}
+
+// sentinelTLSConfig verifies the sentinel's server certificate against
+// trusted, by the sentinel's certificate name rather than the dialed host,
+// and refuses a peer leaf presented in its place. Shared by every https call
+// to the sentinel, including the terminal dial to a discovered peer (#4102).
+func sentinelTLSConfig(trusted []*x509.Certificate) *tls.Config {
 	pool := x509.NewCertPool()
 	for _, c := range trusted {
 		pool.AddCert(c)
 	}
-	return &http.Transport{TLSClientConfig: &tls.Config{
+	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		RootCAs:    pool,
 		ServerName: sentinelServerName,
@@ -224,7 +232,7 @@ func bootstrapTransport(sentinelBaseURL string, trusted []*x509.Certificate) (*h
 			}
 			return nil
 		},
-	}}, nil
+	}
 }
 
 // sentinelNoPeerCAMessage is the text the sentinel's peer-cert endpoint

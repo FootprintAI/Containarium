@@ -1589,9 +1589,15 @@ func (pp *PeerPool) PeerTerminalURL(username, authToken string) (string, error) 
 }
 
 // PeerTerminalTLSConfig implements gateway.PeerTerminalTLS: the TLS config
-// for a wss:// terminal dial, pinned to the pool CA and presenting this
-// daemon's leaf, the same as the peer HTTPS client. Nil without pool PKI.
-func (pp *PeerPool) PeerTerminalTLSConfig() *tls.Config {
+// for a wss:// terminal dial to peerURL, the same one the peer's HTTPS calls
+// use. A discovered peer is reached through the sentinel, so its dial
+// verifies the sentinel by certificate name (#4102); the URL host is usually
+// a bare IP that certificate does not list. Any other peer is pinned to the
+// pool CA with this daemon's leaf presented, and gets nil without pool PKI.
+func (pp *PeerPool) PeerTerminalTLSConfig(peerURL string) *tls.Config {
+	if sentinelUsesTLS(pp.sentinelURL) && pp.reachedViaSentinel(peerURL) {
+		return sentinelClientTLSConfig(pp.sentinelURL)
+	}
 	pp.mu.RLock()
 	pki := pp.pki
 	pp.mu.RUnlock()
