@@ -3,10 +3,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -279,5 +282,24 @@ func TestWafMatchCollectorFloodKeepsOtherTenants(t *testing.T) {
 	last := f.audited[len(f.audited)-1]
 	if got, want := wafDetail(t, last), (wafMatchDetail{Host: "b.example.com", Requests: 2, Overflow: true}); last.ResourceID != "bob" || !reflect.DeepEqual(got, want) {
 		t.Errorf("entry for tenant %q = %+v, want bob with %+v", last.ResourceID, got, want)
+	}
+}
+
+// A line read without its middle whose URI could not be found is not recorded,
+// and the collector says so (#4092).
+func TestWafMatchCollectorWarnsOfUnreadableLines(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	f := &collectorFixture{synced: true, cursors: memCursors{}, batches: []waflog.Batch{
+		{Messages: blockedLines("a0", "a.example.com"), Cursor: "c1", More: true, Unreadable: 2},
+		{Cursor: "c2", Unreadable: 1},
+	}}
+	f.collector().poll(context.Background())
+	if len(f.audited) != 1 {
+		t.Errorf("entries = %d, want the readable request's", len(f.audited))
+	}
+	if !strings.Contains(buf.String(), "3 ingress log lines read without their middle") {
+		t.Errorf("log = %q, want a warning counting 3 lines", buf.String())
 	}
 }
