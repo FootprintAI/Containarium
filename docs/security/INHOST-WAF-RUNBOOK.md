@@ -112,6 +112,8 @@ sudo nft list table ip containarium_waf                           # rule counter
 | `host plumbing: ...` | `nft`, `ip` or the daemon's privileges. The daemon under its own systemd unit with this feature is untested (#4090). |
 | `steering withdrawn, the enforcer cannot list the boxes: ...` | The daemon could not list instances; check Incus. Meanwhile `open` tenants go direct, `closed` tenants are refused, and held connections get 403. |
 | `steer set: ...` | The daemon cannot write `/var/lib/containarium/waf/`. |
+| `refused addresses: ...` | The daemon cannot write `refused.json` beside the steer set. A restart would then forget the addresses it refuses for `closed` tenants without knowing their box. |
+| `not every program could be pinned (...)`, at a stop | The stop detached those programs: their veths are without network policy and steering until the daemon is back. |
 | `cannot steer <box>: ...` | That box has no known address, host veth or configured MAC, is not on a Linux bridge, or shares its MAC with another box. |
 
 ## A legitimate request is blocked

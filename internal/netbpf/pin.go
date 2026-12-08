@@ -17,6 +17,7 @@ package netbpf
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -257,6 +258,8 @@ func (l *Loader) TakeOver() error {
 
 func (l *Loader) takeOver(hook string, inherited map[int]link.Link, claimed map[int]bool, own map[int]link.Link, prog *ebpf.Program, at ebpf.AttachType, keepUnclaimed func(ifindex int) bool) error {
 	var errs []error
+	kept := map[int]link.Link{} // put back after the loop: could not be replaced
+	defer func() { maps.Copy(inherited, kept) }()
 	for ifindex, lnk := range inherited {
 		switch {
 		case !linkOn(lnk, hook, ifindex) || (prog == nil && claimed[ifindex]) || (!claimed[ifindex] && !keepUnclaimed(ifindex)):
@@ -276,7 +279,7 @@ func (l *Loader) takeOver(hook string, inherited map[int]link.Link, claimed map[
 			fresh, err := link.AttachTCX(link.TCXOptions{Interface: ifindex, Program: prog, Attach: at})
 			if err != nil {
 				// Better the earlier program than none.
-				inherited[ifindex] = lnk
+				kept[ifindex] = lnk
 				errs = append(errs, fmt.Errorf("netbpf: attach %s on ifindex %d: %w", hook, ifindex, err))
 				continue
 			}

@@ -221,9 +221,19 @@ that had a program keeps one for as long as it exists. Details:
   time limit. The daemon log repeats `veth(s) stay on the programs an earlier
   daemon attached` every minute, and `waf status` reads `not applied`.
 - Every address the earlier daemon's steer set listed for a `closed` tenant
-  counts as such a destination. One that no box holds in the new daemon's view,
+  counts as such a destination, and so does every address it was refusing
+  without listing it, because the host had stopped knowing which box held it.
+  The daemon keeps those in `refused.json` beside the steer set; the process
+  does not read that file. One that no box holds in the new daemon's view,
   because the box or its address is not known yet, goes on being refused until a
   box holds it or the tenant stops failing closed.
+- The replacement does not wait for such a tenant while the new daemon sees no
+  box of hers at all: nothing of hers is then on the new programs, and a box of
+  hers it cannot inspect stays on the earlier program (next point). Her
+  addresses are refused from the first reconcile that sees one of her boxes.
+- If the earlier steer set or `refused.json` cannot be read or parsed, what it
+  held is not carried: the replacement waits only until the new daemon's own
+  `closed` destinations are flagged.
 - A veth the new daemon cannot match to a box (the box could not be inspected)
   stays on the earlier program until a reconcile knows the box or the veth is
   gone. The same log line counts these.
@@ -292,8 +302,8 @@ In-host, from the review in #4093:
 - A box that has just started or restarted is not steered, or refused, until a
   reconcile has attached its veth, also for tenants failing closed.
 - A destination whose address the host does not know is reached directly under
-  `open`; one the host had already stopped knowing when the daemon started is not
-  refused under `closed` either.
+  `open`. Under `closed` it is refused, also across a daemon restart; one the
+  host stopped knowing while no daemon with this feature was running is not.
 - The table of steered connections is one LRU of 65536 entries for the whole
   host. A box that opens enough connections can push out other tenants' entries;
   their connections are then reset (not left uninspected).

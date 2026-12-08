@@ -3,6 +3,7 @@ package netbpf
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -29,6 +30,18 @@ func TestLinkPinName_RoundTrip(t *testing.T) {
 		if c.ok && linkPinName(c.hook, c.ifindex) != c.name {
 			t.Errorf("linkPinName(%q, %d) = %q, want %q", c.hook, c.ifindex, linkPinName(c.hook, c.ifindex), c.name)
 		}
+	}
+}
+
+// The rollback in scripts/lib/deploy-install.sh removes the pin directory by
+// its path: it has to be this one.
+func TestDefaultPinDir_IsTheOneTheDeployRollbackRemoves(t *testing.T) {
+	script, err := os.ReadFile("../../scripts/lib/deploy-install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "${NETPOLICY_PIN_DIR:-" + DefaultPinDir + "}"; !strings.Contains(string(script), want) {
+		t.Fatalf("deploy-install.sh does not default the pin directory to %s", want)
 	}
 }
 

@@ -33,7 +33,9 @@
 # does not know them and would attach its own behind them, leaving the pinned
 # ones deciding by a frozen state. So once the previous binary is started again
 # the directory is removed, which detaches them. A previous binary that does
-# know the pins already holds them open, and pins again on its next pass.
+# know the pins holds them open if it has loaded them by then, and pins again
+# on its next pass. The default is netbpf.DefaultPinDir (a Go test holds the
+# two together).
 #
 # deploy_validate_knobs <tries> <interval> prints the problem(s) on one line
 # and returns 1 when a knob is unusable; prints nothing and returns 0 otherwise.
@@ -129,8 +131,8 @@ echo "  ERROR: $svc not healthy after install" >&2
 if [ \$had_old = 1 ]; then
   sudo systemctl stop '$svc' || true
   if sudo mv '$bin.old' '$bin' && sudo systemctl start '$svc'; then
-    sudo rm -rf '$pins' || echo "  WARNING: could not remove $pins: programs the replaced daemon pinned there may still be attached; remove it by hand" >&2
     echo "  rolled back to the previous binary ($bin)" >&2
+    sudo rm -rf '$pins' || echo "  WARNING: could not remove $pins: programs the replaced daemon pinned there may still be attached; remove it by hand" >&2
   else
     echo "  ROLLBACK FAILED: could not restore and restart the previous binary; $svc needs manual recovery ($bin.old)" >&2
   fi

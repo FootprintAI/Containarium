@@ -826,6 +826,9 @@ func (e *NetworkPolicyEnforcer) Stop() {
 		e.fileOpenWatcher.Stop()
 	}
 	// Also kept: programs of an earlier daemon this one never got to replace.
+	if e.loader != nil {
+		e.syncPinning() // what is kept is what is pinned: make that current
+	}
 	keep := e.loader != nil && e.loader.Pinned() && e.wafSteer != nil &&
 		(e.wafSteer.steering() || e.loader.Inherited() > 0)
 	if e.wafSteer != nil {
@@ -835,7 +838,11 @@ func (e *NetworkPolicyEnforcer) Stop() {
 		if err := e.loader.CloseKeepingPins(); err != nil {
 			log.Printf("[netpolicy] loader close: %v", err)
 		}
-		log.Printf("[netpolicy] the in-host WAF is steering: the programs stay attached and go on deciding by the state as it is now, until the daemon is back")
+		if err := e.loader.PinError(); err != nil {
+			log.Printf("[netpolicy] WARNING: the in-host WAF is steering, but not every program could be pinned (%v): those are detached by this stop, and their veths are without network policy and steering until the daemon is back", err)
+		} else {
+			log.Printf("[netpolicy] the in-host WAF is steering: the programs stay attached and go on deciding by the state as it is now, until the daemon is back")
+		}
 		return
 	}
 	if e.loader != nil {
@@ -1171,6 +1178,7 @@ func (e *NetworkPolicyEnforcer) reconcile(ctx context.Context) error {
 				log.Printf("[netpolicy] withdraw validated addresses: %v; the WAF steering is left as it is", rerr)
 			} else {
 				e.wafSteer.Reconcile(ctx, e.wafBoxes(views))
+				e.syncPinning() // it may have flagged its first destination
 			}
 		}
 		return err
