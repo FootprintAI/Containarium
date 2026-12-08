@@ -219,7 +219,10 @@ On tunnel disconnect, the primary entry is removed automatically (`UnregisterByB
 
 1. **Pick a name and subdomain.** E.g. `pool=lab`, hostname `<lab-pool>.example.com`.
 2. **Provision a primary VM.** Same Terraform module as your existing primary (`terraform/modules/containarium/`). The new VM runs its own postgres/Grafana/Caddy core stack.
-3. **Configure the primary daemon** with the registration flags:
+3. **Configure the primary daemon** with the registration flags. With an
+   `http://` sentinel URL the daemon gets no peer certificate (#4101); for one,
+   use the `https://` URL and `CONTAINARIUM_SENTINEL_CA_FILE`
+   ([threat model](security/PEER-BOOTSTRAP-THREAT-MODEL.md)).
    ```
    containariumd daemon \
      --sentinel-url http://<sentinel-internal-ip>:8888 \

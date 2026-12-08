@@ -120,6 +120,8 @@ type PeerPool struct {
 
 	// insecurePeerHTTP is --insecure-peer-http (#4051).
 	insecurePeerHTTP atomic.Bool
+	// insecurePKIBootstrap is --insecure-peer-pki-bootstrap (#4101).
+	insecurePKIBootstrap atomic.Bool
 
 	// plainHTTPLogOnce makes the "peer mTLS not enabled" notice a
 	// one-time line (#3079).
@@ -322,7 +324,7 @@ func (p *PeerPool) BootstrapPKI(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("fetch peer PKI from sentinel: %w", err)
 	}
-	pki, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret, caPEM)
+	pki, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret, caPEM, p.insecurePKIBootstrap.Load())
 	if err != nil {
 		return fmt.Errorf("fetch peer PKI from sentinel: %w", err)
 	}
@@ -572,7 +574,7 @@ func (p *PeerPool) maybeRenewCert(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fresh, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret, caPEM)
+	fresh, err := FetchPeerPKI(ctx, p.sentinelURL, p.localBackendID, secret, caPEM, p.insecurePKIBootstrap.Load())
 	if err != nil {
 		return err
 	}

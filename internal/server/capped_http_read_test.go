@@ -169,7 +169,7 @@ func TestFetchPeerPKI_OverCapStopsAtCap(t *testing.T) {
 	srv, caPEM, _ := newSentinelTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(overCap(body))
 	}))
-	_, err = FetchPeerPKI(context.Background(), srv.URL, "peer-a", []byte(discoverySignSecret), caPEM)
+	_, err = FetchPeerPKI(context.Background(), srv.URL, "peer-a", []byte(discoverySignSecret), caPEM, false)
 	if !errors.Is(err, limitio.ErrTooLarge) {
 		t.Fatalf("err = %v, want limitio.ErrTooLarge", err)
 	}

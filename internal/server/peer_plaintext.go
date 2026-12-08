@@ -30,6 +30,11 @@ const peerClientTimeout = 30 * time.Second
 // it before the pool is used.
 func (p *PeerPool) SetInsecurePeerHTTP(allow bool) { p.insecurePeerHTTP.Store(allow) }
 
+// SetInsecurePeerPKIBootstrap accepts fetching the peer certificate and its
+// private key over plain http off this host (#4101). Call it before
+// BootstrapPKI.
+func (p *PeerPool) SetInsecurePeerPKIBootstrap(allow bool) { p.insecurePKIBootstrap.Store(allow) }
+
 // plaintextRefusal returns why a plain-http call to a discovered peer at addr
 // (host:port, optionally with a path) is refused, or nil when it is allowed:
 // the daemon opted out, or the address is loopback.

@@ -55,10 +55,23 @@ changes only when the CA key is rotated. The daemon re-reads the file on every
 bootstrap and renewal, so after a CA rotation, replace the file before the
 leaf certificates expire.
 
+## Plain `http://` sentinel URLs (#4101)
+
+Off this host the daemon does not send the request at all: the response would
+carry the leaf private key in clear. The error names the rule. A loopback URL
+(`localhost`, `127.0.0.0/8`, `::1`) still works. The bootstrap and renewal
+follow no redirects, so a loopback URL cannot hand the request on.
+
+A deployment that cannot use `https://` yet sets
+`--insecure-peer-pki-bootstrap` (`CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP=1`)
+on the daemon. The daemon logs a warning each time it fetches or renews the
+certificate that way. It is separate from `--insecure-peer-http`, which does
+not allow it.
+
 ## What this does not cover
 
-- **Plain `http://` sentinel URLs.** Nothing authenticates the transport and
-  the leaf key travels in clear. The rollout mode is unchanged; use `https://`.
+- **The plaintext opt-in** (below). With it set, nothing authenticates the
+  transport and the leaf key travels in clear.
 - **A holder of the HMAC secret.** Any daemon can ask for a peer leaf with any
   peer ID. Step 3 stops such a leaf passing as the sentinel to the bootstrap
   client, but the sentinel still issues it. Reserving the sentinel's own name
