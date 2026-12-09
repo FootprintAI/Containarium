@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.150.0] - 2026-12-09
+
+
 ### Added
 
 - **`logs:read`, a token scope that only reads box logs.** `containarium logs`,
@@ -22,6 +25,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agent-box previously advertised every tool, `read_file` included, as
   destructive. The hints are not a security control: token scopes still decide
   what a call may do. `get_secret` is deliberately not marked read-only.
+
+### Changed
+
+- **Installs and upgrades now set up the in-host WAF service** (#4100).
+  `containariumd service install`, `pool join`, and the daemon each time it
+  starts from its installed systemd unit write `containarium-waf.service`,
+  enable it, and (re)start it if it is not running the current binary. That
+  covers upgrades that only swap the binary. Every such host therefore runs the
+  process and listens on TCP port 15001, though it inspects nothing until a
+  tenant lists an intra-tenant WAF port. A restart resets the connections it is
+  inspecting. A WAF failure is logged and never fails an install or upgrade.
+  Mask the unit to keep it off a host (one that was only disabled is enabled
+  again); see
+  [the runbook](docs/security/INHOST-WAF-RUNBOOK.md#turn-it-off). Because the
+  service holds `containariumd` open, replace that file by renaming over it
+  (`install` or `mv`), not with `cp`.
+
+### Fixed
+
+- A terminal opened on a box that lives on a sentinel-discovered backend now
+  verifies the sentinel's certificate by its name when the sentinel is
+  addressed by a bare IP, as the daemon's other calls through the sentinel
+  already do, instead of failing the TLS handshake. It never falls back to
+  the public roots when the sentinel CA file is set but cannot be used
+  (#4102).
+- Documented: calls from a daemon to sentinel-discovered peers are not
+  supported yet. The sentinel's `/peer/` proxy accepts only the admin
+  secret, so they are refused with 401. The daemon now says so once at
+  startup. Support through per-backend mTLS is planned in #4142 (#4102).
+
+### Security
+
+- **The exceptions for the `tar` bundled inside the managed npm are renewed
+  until 2027-03-31** (#3887). No npm release carries a fix yet. The renewal
+  adds two memory-exhaustion advisories (CVE-2026-140118, CVE-2026-140119).
+  `docs/MANAGED-TOOLCHAINS.md` says where this npm runs and what an exploit
+  could reach; removing the exceptions is tracked in #4139.
+- **File policy reports listed files the kernel may not match** (#4055). When
+  the file system reports a device for a file other than its mount's (for
+  example an overlay whose layers span file systems), the kernel's
+  `(device, inode)` key may not match the file. A deny entry there may not be
+  refused, and an admitted program is refused. The daemon now checks each
+  file against the box's `mountinfo` when keying and logs such paths as not
+  enforceable. Paths whose mount device cannot be established are logged as
+  identity unknown. Keys are unchanged in both cases, and the exec allow list
+  stays armed and fails closed.
+- **A daemon stop or restart no longer opens a fail-closed tenant's in-host WAF
+  ports** (#4099). While any box-to-box port is steered to the in-host WAF, the
+  daemon's network programs stay attached when it stops, is killed or restarts,
+  and the next daemon replaces them in place. A `block` + `closed` tenant's
+  listed ports stay inspected, or refused while the WAF process is down. On
+  such a host, network policies, egress allow-lists and virtual patches are
+  enforced as they were at the stop until the daemon is back and has taken
+  over. A host that steers nothing behaves as before. The first restart after
+  upgrading from an earlier release still detaches once. **Before going back to
+  an earlier release by hand, stop the daemon and remove
+  `/sys/fs/bpf/containarium/netpolicy`**; `scripts/deploy-binary.sh` does so
+  when it rolls back. Needs bpffs at `/sys/fs/bpf`. See
+  [the Tier 3 guide](docs/security/VIRTUAL-PATCHING-TIER3.md#in-host-steering).
+- **The daemon no longer fetches its peer certificate over plain `http://` from
+  a sentinel on another host** (#4101). The response carries the daemon's
+  private key. A loopback sentinel URL still works, the bootstrap follows no
+  redirects, and an explicit, logged opt-in restores the old behaviour. See
+  "Upgrading".
+
+### Upgrading
+
+- **Breaking: a daemon with an `http://` sentinel URL on another host no longer
+  gets a peer certificate** (#4101). This corrects what the 0.148.0 upgrade note
+  for #4051 implied, that such a URL was enough and only an `https://` one also
+  needed `CONTAINARIUM_SENTINEL_CA_FILE`. Before upgrading a daemon, set
+  `CONTAINARIUM_SENTINEL_URL` (or `--sentinel-url`) to
+  `https://<sentinel>:8889` and `CONTAINARIUM_SENTINEL_CA_FILE` to the
+  sentinel's CA certificate (`containarium pki ca-cert --key <ca.key>` prints
+  it), or accept the private key crossing the network in clear with
+  `CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP=1`
+  (`--insecure-peer-pki-bootstrap`). A daemon with neither still starts, unless
+  `--require-peer-mtls` is set, and logs the refusal once: it has no peer
+  certificate, peer calls fall back to plain HTTP, and a sentinel calling it
+  over TLS (the default) stops syncing certificates and SSH keys. Loopback
+  sentinel URLs are not affected.
+
+### Documentation
+
+- The ingress WAF overhead page now has measured numbers for each way to stop
+  large inspected bodies on one tenant's routes from slowing every route: an
+  RE2 regex backend, a concurrency cap, rate limits, a separate ingress
+  process, more CPU and a lower inspection limit, with a recommendation
+  (#4089). Nothing changed in how the ingress behaves.
 
 ## [0.149.0] - 2026-12-08
 
