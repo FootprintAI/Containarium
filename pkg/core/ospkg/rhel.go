@@ -50,14 +50,6 @@ func (r *rhelPkgMgr) MoshInstallScript() string {
 	return "dnf install -y mosh || { dnf install -y epel-release && dnf install -y mosh; }"
 }
 
-func (r *rhelPkgMgr) PodmanAvailableInBaseRepos() bool {
-	return true
-}
-
-func (r *rhelPkgMgr) PodmanRepoScript() string {
-	return "" // Podman is in RHEL/Rocky base repos
-}
-
 func (r *rhelPkgMgr) PipInstallCmd() []string {
 	return []string{"dnf", "install", "-y", "python3-pip"}
 }
