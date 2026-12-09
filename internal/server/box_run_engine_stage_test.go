@@ -192,6 +192,7 @@ func runEngineStageReq(t *testing.T, failStage bool, req *pb.StartBoxRunRequest)
 			}
 			return "", nil
 		},
+		boxFileWrite: discardBoxFileWrite,
 		boxRunStartExec: func(box, username, script string) (string, error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()

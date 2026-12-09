@@ -41,7 +41,7 @@ func (f *fakeApprovalSession) WriteFile(_ context.Context, path, content, mode s
 func TestPrepareApprovalsClaudeWiresCommandWithTheDaemonPublicKey(t *testing.T) {
 	sess := &fakeApprovalSession{probe: engine.ApprovalProbeOK + "\n"}
 	eng := mustEngine(t, engine.NameClaude, engine.SecretCredential{})
-	base := eng.RunCommand("p", false, false, "")
+	base := eng.RunCommand(false, false, "")
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	var diag bytes.Buffer
 
@@ -112,7 +112,7 @@ func TestPrepareApprovalsRefusesAnAgentBoxWithoutTheMode(t *testing.T) {
 func TestPrepareApprovalsHooklessEngineWarnsAndJournals(t *testing.T) {
 	sess := &fakeApprovalSession{}
 	eng := mustEngine(t, engine.NamePi, engine.SecretCredential{})
-	base := eng.RunCommand("p", false, false, "")
+	base := eng.RunCommand(false, false, "")
 	var diag bytes.Buffer
 
 	got, note, err := prepareApprovals(context.Background(), sess, eng, "code", base, nil, time.Minute, &diag)

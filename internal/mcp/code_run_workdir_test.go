@@ -45,7 +45,7 @@ func TestCodeRunTool_StartsInTheResolvedWorkdir(t *testing.T) {
 	}
 
 	sess := &fakeMCPRunSession{result: &coderun.ProcessStartResult{Name: "r", PID: 7, LogPath: "/l"}}
-	if _, err := mcpStartCodeRun(context.Background(), sess, "r", "claude -p", "/home/alice/project", "combined"); err != nil {
+	if _, err := mcpStartCodeRun(context.Background(), sess, "r", "claude -p", "", "/home/alice/project", "combined"); err != nil {
 		t.Fatalf("mcpStartCodeRun: %v", err)
 	}
 	if got.Cwd != "/home/alice/project" || strings.Join(sess.got, "|") != "r|claude -p|/home/alice/project|combined" {

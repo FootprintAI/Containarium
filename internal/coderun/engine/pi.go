@@ -168,14 +168,15 @@ echo none`
 
 // RunCommand renders the command process_start spawns.
 //
-// pi takes the prompt as a POSITIONAL argument after -p/--print (pi's own
-// docs/cli.md: `pi --print "Summarize this repository"`), so the prompt is
-// single-quoted exactly as on the Claude path. --mode json is what makes pi emit
+// In print mode pi reads piped stdin and uses it as the initial prompt (its
+// docs/usage.md: "In print mode, pi also reads piped stdin and merges it into
+// the initial prompt"), so -p is given no message argument. pi trims leading
+// and trailing whitespace from what it reads. --mode json is what makes pi emit
 // JSONL events on stdout, which is what --output-format-stream-json means for
 // this engine; -c resumes the most recent session for the run's working
 // directory.
-func (e piEngine) RunCommand(prompt string, streamJSON, continueSession bool, sessionID string) string {
-	cmd := e.runPrefix() + "~/.local/bin/pi -p " + shellQuoteSingle(prompt)
+func (e piEngine) RunCommand(streamJSON, continueSession bool, sessionID string) string {
+	cmd := e.runPrefix() + "~/.local/bin/pi -p"
 	if streamJSON {
 		cmd += " --mode json"
 	}

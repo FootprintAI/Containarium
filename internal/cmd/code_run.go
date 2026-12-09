@@ -235,7 +235,7 @@ func runCodeRun(cmd *cobra.Command, args []string) error {
 	// --session value and needs no discovery.
 	discover := codeRunSession == "" && snapshotSessionDirectory(ctx, sess, eng, name, cwd, diag)
 
-	started, err := startCodeRun(ctx, sess, diag, box, name, command, cwd, coderun.CaptureModeFor(codeRunStreamJSON))
+	started, err := startCodeRun(ctx, sess, diag, box, name, command, codeRunPrompt, cwd, coderun.CaptureModeFor(codeRunStreamJSON))
 	if err != nil {
 		return fmt.Errorf("start run on %q: %w", box, err)
 	}
@@ -289,7 +289,7 @@ func runCodeRunCommand(cmd *cobra.Command, box string) error {
 		return fmt.Errorf("start command run on %q: %w", box, err)
 	}
 	command := coderun.BuildShellCommand(codeRunCommand, timeoutSeconds)
-	started, err := startCodeRun(ctx, sess, diag, box, name, command, cwd, coderun.CaptureModeFor(false))
+	started, err := startCodeRun(ctx, sess, diag, box, name, command, "", cwd, coderun.CaptureModeFor(false))
 	if err != nil {
 		return fmt.Errorf("start command run on %q: %w", box, err)
 	}
@@ -303,13 +303,15 @@ type codeRunStarter interface {
 }
 
 // startCodeRun starts the run on box in cwd (coderun.Session.ResolveWorkdir;
-// empty is process_start's default) and prints the start's report
+// empty is process_start's default), with prompt (an engine run's; empty for a
+// command run) delivered as a file command reads on stdin, and prints the
+// start's report
 // (reportCodeRunStarted): every `code run` path starts here, so a note from
 // the start (#3529) reaches the person on each of them (#3540).
-func startCodeRun(ctx context.Context, sess codeRunStarter, diag io.Writer, box, name, command, cwd, captureMode string) (*coderun.ProcessStartResult, error) {
+func startCodeRun(ctx context.Context, sess codeRunStarter, diag io.Writer, box, name, command, prompt, cwd, captureMode string) (*coderun.ProcessStartResult, error) {
 	// The function the MCP code_run tool starts its run through too (#3610).
 	// No token here: this is the SSH path.
-	run, err := client.StartCodeRun(ctx, client.CodeRunStart{Session: sess, Name: name, Command: command, CaptureMode: captureMode, Cwd: cwd})
+	run, err := client.StartCodeRun(ctx, client.CodeRunStart{Session: sess, Name: name, Command: command, Prompt: prompt, CaptureMode: captureMode, Cwd: cwd})
 	if err != nil {
 		return nil, err
 	}

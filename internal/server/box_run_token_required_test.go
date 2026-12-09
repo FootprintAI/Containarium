@@ -89,6 +89,7 @@ func newTokenRunServer(t *testing.T, level string) (*ContainerServer, *tokenRun)
 			}
 			return "", nil
 		},
+		boxFileWrite: discardBoxFileWrite,
 		boxRunStartExec: func(box, username, script string) (string, error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -243,6 +244,7 @@ func TestStartBoxRun_FailedSpawnRemovesTheInstalledToken(t *testing.T) {
 				calls []call
 			)
 			inner := s.boxRunStartExec
+			s.boxFileWrite = discardBoxFileWrite
 			s.boxRunStartExec = func(box, username, script string) (string, error) {
 				mu.Lock()
 				calls = append(calls, call{username, script})

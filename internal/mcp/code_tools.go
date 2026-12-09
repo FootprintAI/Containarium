@@ -137,7 +137,9 @@ func handleCodeRun(client API, args map[string]interface{}) (string, error) {
 		return "", fmt.Errorf("start run on %q: %w", box, err)
 	}
 
-	command := coderun.BuildClaudeRunCommand(prompt, streamJSON)
+	// No prompt on the command: the engine reads it on stdin, from the file
+	// mcpStartCodeRun has written to the box.
+	command := coderun.BuildClaudeRunCommand(streamJSON)
 	if sessionID != "" {
 		// Mirrors claudeEngine.RunCommand's --resume handling (#2193). This
 		// tool only ever builds a Claude command (it predates the engine
@@ -149,7 +151,7 @@ func handleCodeRun(client API, args map[string]interface{}) (string, error) {
 	// discovery adopts only a session this run creates (a resumed run's id is
 	// the literal sessionID and needs none).
 	discover := sessionID == "" && mcpSnapshotSessionDirectory(ctx, sess, name, cwd)
-	started, err := mcpStartCodeRun(ctx, sess, name, command, cwd, coderun.CaptureModeFor(streamJSON))
+	started, err := mcpStartCodeRun(ctx, sess, name, command, prompt, cwd, coderun.CaptureModeFor(streamJSON))
 	if err != nil {
 		return "", fmt.Errorf("start run on %q: %w", box, err)
 	}
@@ -170,8 +172,8 @@ var startCodeRunFn = client.StartCodeRun
 // default). The tool takes no per-run token (a credential in tool arguments
 // would sit in the model's context), so it never selects the daemon-API path:
 // `containarium code run --run-token-file` is the way to that.
-func mcpStartCodeRun(ctx context.Context, sess client.CodeRunSessionStarter, name, command, cwd, captureMode string) (*coderun.ProcessStartResult, error) {
-	run, err := startCodeRunFn(ctx, client.CodeRunStart{Session: sess, Name: name, Command: command, CaptureMode: captureMode, Cwd: cwd})
+func mcpStartCodeRun(ctx context.Context, sess client.CodeRunSessionStarter, name, command, prompt, cwd, captureMode string) (*coderun.ProcessStartResult, error) {
+	run, err := startCodeRunFn(ctx, client.CodeRunStart{Session: sess, Name: name, Command: command, Prompt: prompt, CaptureMode: captureMode, Cwd: cwd})
 	if err != nil {
 		return nil, err
 	}

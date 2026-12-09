@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -16,8 +19,6 @@ import (
 // -c` on a box, so the two things that can go wrong are a missing flag and a
 // quoting slip — and only an exact comparison catches the second.
 func TestRunCommand(t *testing.T) {
-	const prompt = "fix the bug"
-
 	// The three prefixes, written out once so a test failure shows which
 	// credential source produced the wrong one.
 	const secretPrefix = `set -a; [ -f /run/containarium/secrets.env ] && . /run/containarium/secrets.env; set +a; `
@@ -27,7 +28,7 @@ func TestRunCommand(t *testing.T) {
 
 	// Claude's own body is unchanged from BuildClaudeRunCommand — the
 	// conditional --mcp-config dance included.
-	const claudeBody = `mcpcfg=; [ -f "$HOME/.claude/containarium-mcp.json" ] && mcpcfg="--mcp-config $HOME/.claude/containarium-mcp.json"; ~/.local/bin/claude $mcpcfg -p 'fix the bug'`
+	const claudeBody = `mcpcfg=; [ -f "$HOME/.claude/containarium-mcp.json" ] && mcpcfg="--mcp-config $HOME/.claude/containarium-mcp.json"; ~/.local/bin/claude $mcpcfg -p`
 
 	tests := []struct {
 		name       string
@@ -90,14 +91,14 @@ func TestRunCommand(t *testing.T) {
 			name:       "pi/gateway/plain",
 			engine:     NamePi,
 			credential: GatewayCredential{Provider: "kafeido"},
-			want:       piGatewayPrefix + `~/.local/bin/pi -p 'fix the bug'`,
+			want:       piGatewayPrefix + `~/.local/bin/pi -p`,
 		},
 		{
 			name:       "pi/gateway/streamJSON",
 			engine:     NamePi,
 			credential: GatewayCredential{Provider: "kafeido"},
 			streamJSON: true,
-			want:       piGatewayPrefix + `~/.local/bin/pi -p 'fix the bug' --mode json`,
+			want:       piGatewayPrefix + `~/.local/bin/pi -p --mode json`,
 		},
 		{
 			// --continue maps to `pi -c`, per the AC.
@@ -105,7 +106,7 @@ func TestRunCommand(t *testing.T) {
 			engine:     NamePi,
 			credential: GatewayCredential{Provider: "kafeido"},
 			continues:  true,
-			want:       piGatewayPrefix + `~/.local/bin/pi -p 'fix the bug' -c`,
+			want:       piGatewayPrefix + `~/.local/bin/pi -p -c`,
 		},
 		{
 			name:       "pi/gateway/streamJSON+continue",
@@ -113,7 +114,7 @@ func TestRunCommand(t *testing.T) {
 			credential: GatewayCredential{Provider: "kafeido"},
 			streamJSON: true,
 			continues:  true,
-			want:       piGatewayPrefix + `~/.local/bin/pi -p 'fix the bug' --mode json -c`,
+			want:       piGatewayPrefix + `~/.local/bin/pi -p --mode json -c`,
 		},
 		{
 			// The model from code.json becomes pi's --model, so a run cannot
@@ -122,7 +123,7 @@ func TestRunCommand(t *testing.T) {
 			engine:     NamePi,
 			credential: GatewayCredential{Provider: "kafeido"},
 			model:      "kafeido-coder",
-			want:       piGatewayPrefix + `~/.local/bin/pi -p 'fix the bug' --model 'kafeido-coder'`,
+			want:       piGatewayPrefix + `~/.local/bin/pi -p --model 'kafeido-coder'`,
 		},
 
 		// ---- pi × secret ----
@@ -130,7 +131,7 @@ func TestRunCommand(t *testing.T) {
 			name:       "pi/secret/plain",
 			engine:     NamePi,
 			credential: SecretCredential{Name: "ANTHROPIC_API_KEY"},
-			want:       secretPrefix + `~/.local/bin/pi -p 'fix the bug'`,
+			want:       secretPrefix + `~/.local/bin/pi -p`,
 		},
 		{
 			name:       "pi/secret/streamJSON+continue+model",
@@ -139,7 +140,7 @@ func TestRunCommand(t *testing.T) {
 			model:      "claude-sonnet-5",
 			streamJSON: true,
 			continues:  true,
-			want:       secretPrefix + `~/.local/bin/pi -p 'fix the bug' --mode json -c --model 'claude-sonnet-5'`,
+			want:       secretPrefix + `~/.local/bin/pi -p --mode json -c --model 'claude-sonnet-5'`,
 		},
 
 		// ---- #2193: --session / session_id resume ----
@@ -181,7 +182,7 @@ func TestRunCommand(t *testing.T) {
 			engine:     NamePi,
 			credential: SecretCredential{Name: "ANTHROPIC_API_KEY"},
 			sessionID:  "sess-9",
-			want:       secretPrefix + `~/.local/bin/pi -p 'fix the bug' --session 'sess-9'`,
+			want:       secretPrefix + `~/.local/bin/pi -p --session 'sess-9'`,
 		},
 		{
 			name:       "pi/gateway/session takes priority over continue, before --model",
@@ -190,18 +191,19 @@ func TestRunCommand(t *testing.T) {
 			sessionID:  "sess-9",
 			continues:  true,
 			model:      "kafeido-coder",
-			want:       piGatewayPrefix + `~/.local/bin/pi -p 'fix the bug' --session 'sess-9' --model 'kafeido-coder'`,
+			want:       piGatewayPrefix + `~/.local/bin/pi -p --session 'sess-9' --model 'kafeido-coder'`,
 		},
 
 		// ---- #2273: codex, the third engine. `codex exec` takes the prompt
-		// POSITIONAL (no -p), resume is its only continuation mechanism (no
-		// bare --continue), and --json/--model come before the prompt — see
-		// codex.go's doc comment for the docs these are checked against.
+		// POSITIONAL (no -p), and that argument is `-`: read it from stdin.
+		// resume is its only continuation mechanism (no bare --continue), and
+		// --json/--model come before the prompt — see codex.go's doc comment
+		// for the docs these are checked against.
 		{
 			name:       "codex/secret/plain",
 			engine:     NameCodex,
 			credential: SecretCredential{Name: "CODEX_API_KEY"},
-			want:       secretPrefix + `~/.local/bin/codex exec 'fix the bug'`,
+			want:       secretPrefix + `~/.local/bin/codex exec -`,
 		},
 		{
 			name:       "codex/secret/streamJSON+continue+model",
@@ -210,13 +212,13 @@ func TestRunCommand(t *testing.T) {
 			model:      "gpt-5-codex",
 			streamJSON: true,
 			continues:  true,
-			want:       secretPrefix + `~/.local/bin/codex exec resume --last --json --model 'gpt-5-codex' 'fix the bug'`,
+			want:       secretPrefix + `~/.local/bin/codex exec resume --last --json --model 'gpt-5-codex' -`,
 		},
 		{
 			name:       "codex/gateway/plain",
 			engine:     NameCodex,
 			credential: GatewayCredential{Provider: "openai"},
-			want:       codexGatewayPrefix + `~/.local/bin/codex exec 'fix the bug'`,
+			want:       codexGatewayPrefix + `~/.local/bin/codex exec -`,
 		},
 		{
 			// Same priority rule as claude/pi: a specific session id wins over
@@ -228,7 +230,7 @@ func TestRunCommand(t *testing.T) {
 			continues:  true,
 			streamJSON: true,
 			model:      "gpt-5-codex",
-			want:       codexGatewayPrefix + `~/.local/bin/codex exec resume 'sess-9' --json --model 'gpt-5-codex' 'fix the bug'`,
+			want:       codexGatewayPrefix + `~/.local/bin/codex exec resume 'sess-9' --json --model 'gpt-5-codex' -`,
 		},
 	}
 
@@ -238,7 +240,7 @@ func TestRunCommand(t *testing.T) {
 			if err != nil {
 				t.Fatalf("For(%q): %v", tc.engine, err)
 			}
-			got := e.RunCommand(prompt, tc.streamJSON, tc.continues, tc.sessionID)
+			got := e.RunCommand(tc.streamJSON, tc.continues, tc.sessionID)
 			if got != tc.want {
 				t.Errorf("RunCommand mismatch\n got: %s\nwant: %s", got, tc.want)
 			}
@@ -246,47 +248,103 @@ func TestRunCommand(t *testing.T) {
 	}
 }
 
-// TestRunCommand_PromptQuotingSurvivesARealShell is the injection half of the
-// AC's "shell quoting pinned". The prompt is the one caller-supplied value in
-// the command, and it lands inside `/bin/sh -c` on the box — so it must come
-// back out of a real shell byte-for-byte for BOTH engines, including for the
-// shapes that try to terminate the quoted string early.
-func TestRunCommand_PromptQuotingSurvivesARealShell(t *testing.T) {
-	prompts := []string{
-		"plain text",
-		"it's got an apostrophe",
-		"'; touch /tmp/pwned; echo '",
-		"$(rm -rf /) and `also this`",
-		`back\slash and "double" quotes`,
+// TestRunCommand_PromptReachesTheEngineOnStdin runs each engine's command, with
+// its prompt file as stdin (coderun.PromptFileCommand), under a real `/bin/sh
+// -c` against a stand-in engine binary. The prompt is the one caller-supplied
+// text of a run: it must reach the engine byte-for-byte on stdin, never be on
+// the command line (where a shell would parse it, and where one exec argument
+// is capped at 128 KiB), and its file must be gone once the engine has started.
+func TestRunCommand_PromptReachesTheEngineOnStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs /bin/sh")
+	}
+	prompts := map[string]string{
+		"plain":          "plain text",
+		"apostrophe":     "it's got an apostrophe",
+		"quote breaking": "'; touch /tmp/pwned; echo '",
+		"substitutions":  "$(rm -rf /) and `also this`",
+		"backslash":      `back\slash and "double" quotes`,
+		"leading dash":   "--help is not a flag here",
+		"multi-line":     "first line\nsecond line\n",
+		// Past the 131072 bytes Linux allows one exec argument.
+		"larger than one exec argument": "START " + strings.Repeat("it's a long prompt\n", 12000) + "END",
 	}
 
 	for _, name := range []Name{NameClaude, NamePi, NameCodex} {
-		for _, prompt := range prompts {
-			t.Run(string(name)+"/"+prompt, func(t *testing.T) {
+		for label, prompt := range prompts {
+			t.Run(string(name)+"/"+label, func(t *testing.T) {
 				e, err := For(name, Options{Credential: SecretCredential{}})
 				if err != nil {
 					t.Fatalf("For(%q): %v", name, err)
 				}
-				cmd := e.RunCommand(prompt, false, false, "")
+				home := t.TempDir()
+				bin := filepath.Join(home, ".local", "bin")
+				if err := os.MkdirAll(bin, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/argv\"\ncat > \"$HOME/stdin\"\n"
+				// #nosec G306 -- a stand-in engine the test itself executes.
+				if err := os.WriteFile(filepath.Join(bin, string(name)), []byte(fake), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				promptFile := filepath.Join(home, "run's prompt")
+				if err := os.WriteFile(promptFile, []byte(prompt), 0o600); err != nil {
+					t.Fatal(err)
+				}
 
-				// The quoted prompt must appear verbatim in the command...
-				quoted := coderun.ShellQuoteSingle(prompt)
-				if !strings.Contains(cmd, quoted) {
-					t.Fatalf("command does not carry the quoted prompt %s:\n%s", quoted, cmd)
+				cmd := e.RunCommand(false, false, "")
+				if strings.Contains(cmd, "START") || strings.Contains(cmd, "plain text") {
+					t.Fatalf("the command carries the prompt:\n%s", cmd)
 				}
-				// ...and a real shell must hand it back unchanged.
-				// #nosec G204 -- fixed "sh -c" with one literal-quoted
-				// argument produced by the quoter under test; this IS the
-				// injection check, not a caller-reachable path.
-				out, err := exec.Command("/bin/sh", "-c", "printf '%s' "+quoted).Output()
+				// #nosec G204 -- the command under test, run against a stand-in
+				// engine in a temp HOME.
+				run := exec.Command("/bin/sh", "-c", coderun.PromptFileCommand(cmd, promptFile))
+				run.Env = append(os.Environ(), "HOME="+home)
+				if out, err := run.CombinedOutput(); err != nil {
+					t.Fatalf("run: %v: %s", err, out)
+				}
+
+				got, err := os.ReadFile(filepath.Join(home, "stdin"))
 				if err != nil {
-					t.Fatalf("shell rejected %q (quoted %s): %v", prompt, quoted, err)
+					t.Fatal(err)
 				}
-				if string(out) != prompt {
-					t.Errorf("round-trip = %q, want %q", out, prompt)
+				if string(got) != prompt {
+					t.Errorf("the engine read %d bytes on stdin, want the %d-byte prompt unchanged", len(got), len(prompt))
+				}
+				argv, err := os.ReadFile(filepath.Join(home, "argv"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if first, _, _ := strings.Cut(prompt, "\n"); strings.Contains(string(argv), first) {
+					t.Errorf("the prompt is on the engine's command line:\n%.200s", argv)
+				}
+				if _, err := os.Stat(promptFile); !os.IsNotExist(err) {
+					t.Errorf("the prompt file is still there after the run (stat: %v)", err)
 				}
 			})
 		}
+	}
+}
+
+// A run whose prompt file cannot be opened does not start the engine: it fails,
+// and says why on stderr.
+func TestPromptFileCommand_MissingFileFailsWithoutStartingTheEngine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs /bin/sh")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "engine-ran")
+	// #nosec G204 -- a fixed command line built by the function under test.
+	out, err := exec.Command("/bin/sh", "-c",
+		coderun.PromptFileCommand("touch "+coderun.ShellQuoteSingle(marker), filepath.Join(dir, "absent.prompt"))).CombinedOutput()
+	if err == nil {
+		t.Fatalf("the command succeeded without its prompt file: %s", out)
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Error("the engine command ran although its prompt file could not be opened")
+	}
+	if !strings.Contains(string(out), "absent.prompt") {
+		t.Errorf("stderr does not name the missing prompt file: %q", out)
 	}
 }
 
@@ -300,8 +358,8 @@ func TestClaudeSecretRunCommand_IsByteIdenticalToTheShippedBuilder(t *testing.T)
 		if err != nil {
 			t.Fatalf("For(claude): %v", err)
 		}
-		got := e.RunCommand("do the thing", streamJSON, false, "")
-		want := coderun.BuildClaudeRunCommand("do the thing", streamJSON)
+		got := e.RunCommand(streamJSON, false, "")
+		want := coderun.BuildClaudeRunCommand(streamJSON)
 		if got != want {
 			t.Errorf("streamJSON=%v: engine seam changed the shipped command\n got: %s\nwant: %s",
 				streamJSON, got, want)

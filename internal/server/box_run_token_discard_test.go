@@ -62,6 +62,7 @@ func (f *tokenFile) wire(t *testing.T, s *ContainerServer, name string) {
 		}
 		return innerRoot(box, script)
 	}
+	s.boxFileWrite = discardBoxFileWrite
 	s.boxRunStartExec = func(box, username, script string) (string, error) {
 		if strings.Contains(script, removal) {
 			if placed, _ := f.state(); placed {

@@ -220,6 +220,7 @@ func TestStartBoxRun_IdentityFollowsTheRecordedLevel(t *testing.T) {
 					}
 					return "", nil
 				},
+				boxFileWrite: discardBoxFileWrite,
 				boxRunStartExec: func(box, username, script string) (string, error) {
 					mu.Lock()
 					defer mu.Unlock()
@@ -303,6 +304,7 @@ func signInRun(t *testing.T, probeOut string, probeErr error) (spawned bool, use
 			}
 			return "", nil
 		},
+		boxFileWrite: discardBoxFileWrite,
 		boxRunStartExec: func(box, username, script string) (string, error) {
 			switch {
 			case script == boxRunHomeAndConfigScript():
@@ -399,6 +401,7 @@ func TestStartBoxRun_LevelReadErrorRefusesTheRun(t *testing.T) {
 		boxRunCollaborator: func(owner, subject string) (bool, error) { return false, nil },
 		boxRunToolAccess:   func(ctx context.Context, username string) (string, error) { return "", os.ErrDeadlineExceeded },
 		boxRunExec:         func(box, script string) (string, error) { return "", nil },
+		boxFileWrite:       discardBoxFileWrite,
 		boxRunStartExec: func(box, username, script string) (string, error) {
 			if strings.Contains(script, "setsid") {
 				spawned = true

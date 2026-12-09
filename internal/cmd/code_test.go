@@ -72,11 +72,15 @@ func TestShellQuoteSingle_NeverEscapesOutOfTheQuotedString(t *testing.T) {
 }
 
 func TestBuildClaudeRunCommand(t *testing.T) {
-	cmd := coderun.BuildClaudeRunCommand("fix the bug", false)
-	for _, want := range []string{"secrets.env", "~/.local/bin/claude", "-p", coderun.ShellQuoteSingle("fix the bug")} {
+	cmd := coderun.BuildClaudeRunCommand(false)
+	for _, want := range []string{"secrets.env", "~/.local/bin/claude", "-p"} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("command missing %q:\n%s", want, cmd)
 		}
+	}
+	// -p is the last word: the prompt is read on stdin, never an argument.
+	if !strings.HasSuffix(cmd, "~/.local/bin/claude $mcpcfg -p") {
+		t.Errorf("the command does not end at -p (a prompt argument?):\n%s", cmd)
 	}
 	if strings.Contains(cmd, "stream-json") {
 		t.Errorf("combined-mode command should not request stream-json:\n%s", cmd)
@@ -84,7 +88,7 @@ func TestBuildClaudeRunCommand(t *testing.T) {
 }
 
 func TestBuildClaudeRunCommand_StreamJSON(t *testing.T) {
-	cmd := coderun.BuildClaudeRunCommand("fix the bug", true)
+	cmd := coderun.BuildClaudeRunCommand(true)
 	if !strings.Contains(cmd, "--output-format stream-json") {
 		t.Errorf("expected --output-format stream-json in:\n%s", cmd)
 	}
