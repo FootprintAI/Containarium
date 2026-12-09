@@ -196,10 +196,6 @@ func localBoxFileWrite(box, path string, content []byte, mode string) error {
 	return os.WriteFile(path, content, 0o600)
 }
 
-// discardBoxFileWrite is the file API seam for a test whose exec seams are
-// canned and run no script: nothing reads the staged prompt.
-func discardBoxFileWrite(box, path string, content []byte, mode string) error { return nil }
-
 // skipStageChown wraps a root exec seam so the hand-over of a staged file
 // (`chown -- <user> <stage>`) is a no-op: a test sandbox has no box user to
 // hand it to, and the test process already owns the file.
