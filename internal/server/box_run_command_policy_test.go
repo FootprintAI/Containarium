@@ -78,6 +78,7 @@ func runPolicyReq(t *testing.T, level string, req *pb.StartBoxRunRequest) policy
 			}
 			return "", nil
 		},
+		boxFileWrite: discardBoxFileWrite,
 		boxRunStartExec: func(box, username, script string) (string, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -612,6 +613,7 @@ func TestStartBoxRun_CommandPolicy_SetupFailureRestoresTheRotatedRun(t *testing.
 			}
 			return "", nil
 		},
+		boxFileWrite: discardBoxFileWrite,
 		boxRunStartExec: func(box, username, script string) (string, error) {
 			switch {
 			case script == boxRunHomeAndConfigScript():

@@ -193,6 +193,7 @@ func TestStartBoxRun_Workdir_NonCanonicalRefusedUpFront(t *testing.T) {
 			boxRunLogDir:       t.TempDir(),
 			boxRunCollaborator: func(owner, subject string) (bool, error) { return false, nil },
 			boxRunExec:         func(box, script string) (string, error) { touched = true; return "", nil },
+			boxFileWrite:       discardBoxFileWrite,
 			boxRunStartExec:    func(box, username, script string) (string, error) { touched = true; return "", nil },
 		}
 		for _, req := range []*pb.StartBoxRunRequest{
@@ -228,6 +229,7 @@ func TestStartBoxRun_Workdir_LevelChecksUnderTheRunUsersHome(t *testing.T) {
 			}
 			return "", nil
 		},
+		boxFileWrite: discardBoxFileWrite,
 		boxRunStartExec: func(box, username, script string) (string, error) {
 			switch {
 			case script == boxRunHomeAndConfigScript():
@@ -277,6 +279,7 @@ func TestStartBoxRun_Workdir_LevelPromptRunChecksUnderTheRunUsersHome(t *testing
 			}
 			return "", nil
 		},
+		boxFileWrite: discardBoxFileWrite,
 		boxRunStartExec: func(box, username, script string) (string, error) {
 			switch {
 			case script == boxRunHomeAndConfigScript():

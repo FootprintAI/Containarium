@@ -30,9 +30,11 @@ func RunLogDir(user string) string { return RunLogRoot + "/" + user }
 // ShellQuoteSingle single-quotes s for a POSIX shell, escaping any embedded
 // single quote by closing the quoted string, emitting a backslash-escaped
 // quote, then reopening. process_start runs its command under /bin/sh -c on
-// the box, so an unescaped caller-supplied prompt would be shell-interpreted
-// there — this is what stands between "the agent's prompt" and arbitrary
-// command injection into that shell.
+// the box, so an unescaped caller-supplied value (a session id, a model, a
+// path, a command-mode command) would be shell-interpreted there — this is
+// what stands between that value and arbitrary command injection into that
+// shell. A run's prompt is not quoted into the command at all: the engine
+// reads it on stdin (PromptFileCommand).
 func ShellQuoteSingle(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -53,16 +55,37 @@ const ContainariumMCPConfigPath = "$HOME/.claude/containarium-mcp.json"
 //
 // --mcp-config is conditional because claude treats a config path that does
 // not exist as a hard startup error, and most boxes have no such file.
-func BuildClaudeRunCommand(prompt string, streamJSON bool) string {
+//
+// The prompt is not part of the command: `claude -p` with no prompt argument
+// reads it on stdin, and PromptFileCommand supplies that stdin from a file. A
+// prompt on the command line is one exec argument, which Linux caps at 128 KiB.
+func BuildClaudeRunCommand(streamJSON bool) string {
 	cmd := "set -a; [ -f /run/containarium/secrets.env ] && . /run/containarium/secrets.env; set +a; " +
 		"mcpcfg=; [ -f \"" + ContainariumMCPConfigPath + "\" ] && mcpcfg=\"--mcp-config " + ContainariumMCPConfigPath + "\"; " +
 		// $mcpcfg is deliberately unquoted: it has to split into the flag
 		// and its value, and is empty when the file is absent.
-		"~/.local/bin/claude $mcpcfg -p " + ShellQuoteSingle(prompt)
+		"~/.local/bin/claude $mcpcfg -p"
 	if streamJSON {
 		cmd += " --output-format stream-json"
 	}
 	return cmd
+}
+
+// PromptFileCommand makes command, an engine's run command (Engine.RunCommand
+// with every flag already appended), read its prompt from the file at path on
+// the box. The prompt reaches the engine on stdin, so no shell ever parses it
+// and its size is not bound by the 128 KiB Linux allows one exec argument
+// (MAX_ARG_STRLEN): the command a run is spawned with is a single `sh -c`
+// argument, and a prompt quoted into it made a large prompt fail at start.
+//
+// The file is unlinked as soon as the run's shell has it open, before the
+// engine starts, so the prompt (which may hold a secret) does not stay on disk
+// for the length of the run or after it, however the run ends. When the file
+// cannot be opened the engine is not started: the shell reports it on stderr
+// and the command fails.
+func PromptFileCommand(command, path string) string {
+	q := ShellQuoteSingle(path)
+	return "( rm -f -- " + q + "; " + command + " ) <" + q
 }
 
 // MaxBoxFileBytes is the largest file WriteBoxFile accepts (#3548), shared by

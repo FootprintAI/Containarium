@@ -32,10 +32,11 @@ func TestShellQuoteSingle(t *testing.T) {
 	}
 }
 
-func TestBuildClaudeRunCommand_QuotesThePromptAndSourcesSecrets(t *testing.T) {
-	got := BuildClaudeRunCommand("don't panic", false)
-	if want := `'don'\''t panic'`; !contains(got, want) {
-		t.Errorf("prompt not shell-quoted:\n%s", got)
+func TestBuildClaudeRunCommand_ReadsThePromptOnStdinAndSourcesSecrets(t *testing.T) {
+	got := BuildClaudeRunCommand(false)
+	// -p with no prompt argument: claude reads the prompt on stdin.
+	if !strings.HasSuffix(got, "~/.local/bin/claude $mcpcfg -p") {
+		t.Errorf("the command does not end at -p (a prompt argument?):\n%s", got)
 	}
 	// The credential reaches the run by sourcing the seeded file, never as an
 	// argument — otherwise it would land in the run record and process_list.
@@ -45,7 +46,7 @@ func TestBuildClaudeRunCommand_QuotesThePromptAndSourcesSecrets(t *testing.T) {
 	if contains(got, "--output-format stream-json") {
 		t.Errorf("stream-json leaked into the non-streaming command:\n%s", got)
 	}
-	if streamed := BuildClaudeRunCommand("hi", true); !contains(streamed, "--output-format stream-json") {
+	if streamed := BuildClaudeRunCommand(true); !contains(streamed, "--output-format stream-json") {
 		t.Errorf("stream-json missing when requested:\n%s", streamed)
 	}
 }
@@ -186,7 +187,7 @@ func contains(haystack, needle string) bool {
 // a bootstrap bundle) left one — and does not pass --mcp-config pointing at a
 // file that is not there, which claude treats as a hard error.
 func TestBuildClaudeRunCommand_MCPConfigWhenPresent(t *testing.T) {
-	got := BuildClaudeRunCommand("hi", false)
+	got := BuildClaudeRunCommand(false)
 	if !contains(got, ContainariumMCPConfigPath) {
 		t.Errorf("command never references %s:\n%s", ContainariumMCPConfigPath, got)
 	}

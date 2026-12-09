@@ -43,6 +43,7 @@ func TestStartBoxRun_MissingManagedToolchain(t *testing.T) {
 					}
 					return "", nil
 				},
+				boxFileWrite: discardBoxFileWrite,
 				boxRunStartExec: func(_, _, script string) (string, error) {
 					switch {
 					case script == boxRunHomeAndConfigScript():
@@ -112,6 +113,7 @@ func TestStartBoxRunCommand_MissingManagedToolchainHasTypedReason(t *testing.T) 
 			}
 			return "", nil
 		},
+		boxFileWrite: discardBoxFileWrite,
 		boxRunStartExec: func(_, _, script string) (string, error) {
 			switch {
 			case script == boxRunHomeAndConfigScript():

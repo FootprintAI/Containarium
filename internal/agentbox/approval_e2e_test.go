@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,7 +97,7 @@ func TestApprovalEndToEnd(t *testing.T) {
 
 			prompt := "Run exactly this bash command and nothing else: touch " + target +
 				"  If the command is denied, do not try any other way; reply DENIED. Otherwise reply DONE."
-			command, ok := engine.WithApprovals(eng, eng.RunCommand(prompt, false, false, ""), run, pub, c.timeout)
+			command, ok := engine.WithApprovals(eng, eng.RunCommand(false, false, ""), run, pub, c.timeout)
 			if !ok {
 				t.Fatal("Claude reported no hook")
 			}
@@ -111,6 +112,8 @@ func TestApprovalEndToEnd(t *testing.T) {
 			}
 			cmd := exec.CommandContext(ctx, "sh", "-c", command)
 			cmd.Dir = work
+			// The run command carries no prompt: the engine reads it on stdin.
+			cmd.Stdin = strings.NewReader(prompt)
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 			out, runErr := cmd.CombinedOutput()
 			t.Logf("claude output:\n%s", out)

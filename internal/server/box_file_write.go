@@ -133,11 +133,10 @@ func validateBoxFileTarget(username, p, mode, want string, forRun bool) (*boxFil
 }
 
 // placeBoxFile resolves the user and home the file is placed as (see
-// boxFileUser), has writeStage fill a root-made staging file with an
-// unguessable name, hands it to that user and runs that user's placement
-// script; it returns the checksum of the bytes on the box. Every failure
-// removes the staging file, so nothing is left at or beside f.dst. writeStage
-// returns a status error.
+// boxFileUser), stages the bytes for that user (stageBoxFile) and runs that
+// user's placement script; it returns the checksum of the bytes on the box.
+// Every failure removes the staging file, so nothing is left at or beside
+// f.dst. writeStage returns a status error.
 func (s *ContainerServer) placeBoxFile(ctx context.Context, f *boxFileTarget, writeStage func(box, stage string) error) (string, error) {
 	rootExec, userExec := s.boxRunExecFn(), s.boxRunStartExecFn()
 	if rootExec == nil || userExec == nil {
@@ -157,18 +156,9 @@ func (s *ContainerServer) placeBoxFile(ctx context.Context, f *boxFileTarget, wr
 	}
 	f.user, f.dst = user, path.Join(home, f.rel)
 
-	stage, err := s.newBoxFileStagePath()
+	stage, removeStage, err := s.stageBoxFile(rootExec, box, f.user, writeStage)
 	if err != nil {
-		return "", status.Errorf(codes.Internal, "stage name: %v", err)
-	}
-	removeStage := func() { _, _ = rootExec(box, "rm -f -- "+shellSingleQuote(stage)) }
-	if err := writeStage(box, stage); err != nil {
-		removeStage()
 		return "", err
-	}
-	if _, err := rootExec(box, "chown -- "+shellSingleQuote(f.user)+" "+shellSingleQuote(stage)); err != nil {
-		removeStage()
-		return "", status.Errorf(codes.Unavailable, "hand the staged file to %s: %v", f.user, err)
 	}
 	out, err := userExec(box, f.user, boxFilePlaceScript(f.dst, stage, f.want, f.mode))
 	if err != nil {
@@ -186,6 +176,28 @@ func (s *ContainerServer) placeBoxFile(ctx context.Context, f *boxFileTarget, wr
 		return "", status.Errorf(codes.Internal, "the box reported no checksum for %s", f.rel)
 	}
 	return got, nil
+}
+
+// stageBoxFile has writeStage fill a root-made staging file with an unguessable
+// name and hands that file to user. It returns the staging path and a function
+// that removes it as root, which the caller runs when it fails to place the
+// file. A failure here has already removed the staging file. writeStage
+// returns a status error.
+func (s *ContainerServer) stageBoxFile(rootExec boxScriptFunc, box, user string, writeStage func(box, stage string) error) (stage string, remove func(), err error) {
+	stage, err = s.newBoxFileStagePath()
+	if err != nil {
+		return "", nil, status.Errorf(codes.Internal, "stage name: %v", err)
+	}
+	remove = func() { _, _ = rootExec(box, "rm -f -- "+shellSingleQuote(stage)) }
+	if err := writeStage(box, stage); err != nil {
+		remove()
+		return "", nil, err
+	}
+	if _, err := rootExec(box, "chown -- "+shellSingleQuote(user)+" "+shellSingleQuote(stage)); err != nil {
+		remove()
+		return "", nil, status.Errorf(codes.Unavailable, "hand the staged file to %s: %v", user, err)
+	}
+	return stage, remove, nil
 }
 
 // boxFileUser returns the OS user a file is placed as and that user's home

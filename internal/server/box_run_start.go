@@ -360,7 +360,7 @@ func sessionSidecarWriteCommand(dir, name, id string) string {
 
 // boxRunWriteRecordScript atomically writes recordJSON as name's run record,
 // base64-encoded over the wire so arbitrary JSON content (quotes, backslashes,
-// unicode in a caller-supplied prompt) never has to be re-escaped for a shell
+// unicode in a caller-supplied command) never has to be re-escaped for a shell
 // string — the same reason this file's readers (box_run_log.go) move every
 // record and sidecar across the exec boundary as base64.
 func boxRunWriteRecordScript(dir, name string, recordJSON []byte) string {
@@ -841,13 +841,15 @@ func (s *ContainerServer) StartBoxRun(ctx context.Context, req *pb.StartBoxRunRe
 		}
 	}
 
-	command := eng.RunCommand(req.GetPrompt(), false, req.GetContinueSession(), req.GetSessionId())
+	// The command carries no prompt: the engine reads it on stdin, from the file
+	// placed below (box_run_prompt.go).
+	command := eng.RunCommand(false, req.GetContinueSession(), req.GetSessionId())
 	if req.GetStructuredOutput() {
 		command += engine.ClaudeStructuredOutputFlag
 	}
 
 	if req.GetModel() != "" {
-		// Validated above to a plain id; quoted anyway, as the prompt is.
+		// Validated above to a plain id; quoted anyway.
 		command += " --model " + coderun.ShellQuoteSingle(req.GetModel())
 	}
 
@@ -869,6 +871,8 @@ func (s *ContainerServer) StartBoxRun(ctx context.Context, req *pb.StartBoxRunRe
 	if level != "" {
 		command += policy.commandFlags()
 	}
+	// Last, around the finished command: its stdin is the prompt file.
+	command = coderun.PromptFileCommand(command, boxRunPromptPath(dir, name))
 
 	sp := boxRunSpawn{dir: dir, name: name, command: command, home: home, cwd: cwd, structured: req.GetStructuredOutput(), runToken: req.GetRunToken()}
 	sidecar := dir + "/" + name + ".session"
@@ -893,11 +897,18 @@ func (s *ContainerServer) StartBoxRun(ctx context.Context, req *pb.StartBoxRunRe
 		}
 	}
 
+	// The prompt is on the box before the run is spawned. A start that fails
+	// from here on removes it: no run is left to open and unlink it.
+	if err := s.placeBoxRunPrompt(listExec, startExec, box, runAs, dir, name, req.GetPrompt()); err != nil {
+		return nil, status.Errorf(status.Code(err), "start run %q on %q: %s", name, req.GetUsername(), status.Convert(err).Message())
+	}
 	if err := s.installRunToken(ctx, listExec, box, runAs, name, req.GetRunToken()); err != nil {
+		discardBoxRunPrompt(startExec, box, runAs, dir, name)
 		return nil, status.Errorf(codes.Unavailable, "install run token for %q on %q: %v", name, req.GetUsername(), err)
 	}
 	out, err := spawnBoxRun(startExec, listExec, box, runAs, sp, req.GetCommandPolicy() != nil)
 	if err != nil {
+		discardBoxRunPrompt(startExec, box, runAs, dir, name)
 		s.discardRunTokenOrRetry(listExec, box, name, req.GetRunToken())
 		return nil, status.Errorf(codes.Unavailable, "start run %q on %q: %v", name, req.GetUsername(), err)
 	}

@@ -126,6 +126,11 @@ type Engine interface {
 	VerifyScript() string
 	// RunCommand renders the command process_start spawns for one run.
 	//
+	// The command carries no prompt: the engine reads it on stdin, which the
+	// caller supplies from a file (coderun.PromptFileCommand) after appending
+	// any flags of its own. A prompt quoted onto the command line is bound by
+	// the 128 KiB Linux allows one exec argument.
+	//
 	// continueSession resumes the engine's most recent session in the run's
 	// working directory rather than starting a fresh one (`--continue` on the
 	// CLI; `-c` for pi). sessionID, when non-empty, resumes that SPECIFIC
@@ -133,7 +138,7 @@ type Engine interface {
 	// docs/integrations/pi.md) and takes priority over continueSession —
 	// callers validate the two are mutually exclusive before calling this
 	// (#2193), so RunCommand itself never has to choose between them.
-	RunCommand(prompt string, streamJSON, continueSession bool, sessionID string) string
+	RunCommand(streamJSON, continueSession bool, sessionID string) string
 }
 
 // For returns the engine named n, bound to opts.

@@ -2,7 +2,10 @@ package client
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
 
 	"google.golang.org/protobuf/proto"
 
@@ -24,6 +27,20 @@ import (
 type CodeRunSessionStarter interface {
 	ProcessStart(ctx context.Context, name, command, cwd, captureMode string) (*coderun.ProcessStartResult, error)
 }
+
+// CodeRunPromptSession is what the SSH path also needs of the session to
+// deliver an engine run's prompt as a file (*coderun.Session): the box user's
+// home, a file write that carries the bytes outside any shell, and a shell for
+// removing the file when the start fails.
+type CodeRunPromptSession interface {
+	HomeDir(ctx context.Context) (string, error)
+	WriteFile(ctx context.Context, absPath, content, mode string) error
+	ShellExec(ctx context.Context, command string) (string, error)
+}
+
+// CodeRunPromptDir is where the SSH path keeps a run's prompt file, relative
+// to the box user's home, until the run's shell opens and unlinks it.
+const CodeRunPromptDir = ".containarium/run-prompts"
 
 // CodeRunDaemonStarter is the daemon-API path. Both GRPCClient and HTTPClient
 // satisfy it, and both gate the token on BoxRunTokenCapability.
@@ -47,6 +64,15 @@ type CodeRunStart struct {
 	Command     string
 	CaptureMode string
 	Cwd         string
+	// Prompt is an engine run's prompt on the SSH path; empty for a command
+	// run. It is never put on Command's line, where it would be part of the one
+	// exec argument process_start spawns (128 KiB at most on Linux): it is
+	// written through Session, which must then be a CodeRunPromptSession, to a
+	// 0600 file under CodeRunPromptDir, and Command, which must read its prompt
+	// on stdin (engine.Engine.RunCommand), is started with that file as stdin
+	// (coderun.PromptFileCommand). The daemon-API path ignores it: there the
+	// prompt is Request's.
+	Prompt string
 
 	// RunToken is the caller's per-run token. Non-empty selects the daemon-API
 	// path: Request is sent through Daemon with run_token set to it.
@@ -73,8 +99,14 @@ func StartCodeRun(ctx context.Context, s CodeRunStart) (*CodeRunStarted, error) 
 		if s.Session == nil {
 			return nil, errors.New("no agent-box session to start the run through")
 		}
-		started, err := s.Session.ProcessStart(ctx, s.Name, s.Command, s.Cwd, s.CaptureMode)
+		command, discardPrompt, err := placeCodeRunPrompt(ctx, s)
 		if err != nil {
+			return nil, err
+		}
+		started, err := s.Session.ProcessStart(ctx, s.Name, command, s.Cwd, s.CaptureMode)
+		if err != nil {
+			// No run is left to open and unlink the prompt file.
+			discardPrompt()
 			return nil, err
 		}
 		return &CodeRunStarted{Process: started}, nil
@@ -92,4 +124,36 @@ func StartCodeRun(ctx context.Context, s CodeRunStart) (*CodeRunStarted, error) 
 		return nil, err
 	}
 	return &CodeRunStarted{Run: resp.GetRun()}, nil
+}
+
+// placeCodeRunPrompt writes s.Prompt to its own new file in the box user's home
+// and returns s.Command reading that file on stdin, plus a function that
+// removes the file (best effort) for a start that then fails. A run with no
+// prompt gets s.Command unchanged. The file's name is random, so a start can
+// never replace the prompt of another run that has not opened its own yet. No
+// error made here holds the prompt.
+func placeCodeRunPrompt(ctx context.Context, s CodeRunStart) (command string, discard func(), err error) {
+	if s.Prompt == "" {
+		return s.Command, func() {}, nil
+	}
+	sess, ok := s.Session.(CodeRunPromptSession)
+	if !ok {
+		return "", nil, errors.New("the agent-box session cannot write the run's prompt file")
+	}
+	home, err := sess.HomeDir(ctx)
+	if err != nil {
+		return "", nil, fmt.Errorf("write the run's prompt file: %w", err)
+	}
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", nil, fmt.Errorf("name the run's prompt file: %w", err)
+	}
+	path := home + "/" + CodeRunPromptDir + "/" + hex.EncodeToString(id[:]) + ".prompt"
+	discard = func() { _, _ = sess.ShellExec(ctx, "rm -f -- "+coderun.ShellQuoteSingle(path)) }
+	if err := sess.WriteFile(ctx, path, s.Prompt, "0600"); err != nil {
+		// The write may have failed after the file was created.
+		discard()
+		return "", nil, fmt.Errorf("write the run's prompt file: %w", err)
+	}
+	return coderun.PromptFileCommand(s.Command, path), discard, nil
 }

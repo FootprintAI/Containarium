@@ -188,15 +188,18 @@ const ClaudeStructuredOutputFlag = " --output-format json"
 // differs: the box has a scoped gateway token instead of a provider key, and
 // Claude Code reads ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN out of its
 // environment either way.
-func (e claudeEngine) RunCommand(prompt string, streamJSON, continueSession bool, sessionID string) string {
+//
+// `claude -p` with no prompt argument reads the prompt on stdin, and its
+// UserPromptSubmit hooks are given that same text.
+func (e claudeEngine) RunCommand(streamJSON, continueSession bool, sessionID string) string {
 	var cmd string
 	if e.opts.Credential != nil && e.opts.Credential.Kind() == KindGateway {
-		cmd = sourceEnvPrefix(`"`+claudeGatewayEnvPath+`"`) + claudeRunBody(prompt)
+		cmd = sourceEnvPrefix(`"`+claudeGatewayEnvPath+`"`) + claudeRunBody()
 		if streamJSON {
 			cmd += " --output-format stream-json"
 		}
 	} else {
-		cmd = coderun.BuildClaudeRunCommand(prompt, streamJSON)
+		cmd = coderun.BuildClaudeRunCommand(streamJSON)
 	}
 	switch {
 	case sessionID != "":
@@ -216,10 +219,10 @@ func (e claudeEngine) RunCommand(prompt string, streamJSON, continueSession bool
 //
 // --mcp-config is conditional because claude treats a config path that does not
 // exist as a hard startup error, and most boxes have no such file.
-func claudeRunBody(prompt string) string {
+func claudeRunBody() string {
 	return "mcpcfg=; [ -f \"" + coderun.ContainariumMCPConfigPath + "\" ] && mcpcfg=\"--mcp-config " +
 		coderun.ContainariumMCPConfigPath + "\"; " +
 		// $mcpcfg is deliberately unquoted: it has to split into the flag and
 		// its value, and is empty when the file is absent.
-		"~/.local/bin/claude $mcpcfg -p " + shellQuoteSingle(prompt)
+		"~/.local/bin/claude $mcpcfg -p"
 }

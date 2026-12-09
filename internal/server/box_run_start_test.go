@@ -140,9 +140,12 @@ func boxRunStartServer(t *testing.T, u *fakeBoxUser) (*ContainerServer, string, 
 	var startedMu sync.Mutex
 	started := map[string]bool{}
 	s := &ContainerServer{
-		boxRunExec:   list.exec,
+		boxRunExec:   skipStageChown(list.exec),
 		boxRunLogDir: dir,
 		boxRunPoll:   time.Millisecond,
+		// The run's prompt is staged through the file API seam (box_run_prompt.go).
+		boxFileWrite:    localBoxFileWrite,
+		boxFileStageDir: t.TempDir(),
 		boxRunCollaborator: func(owner, subject string) (bool, error) {
 			return false, nil
 		},
@@ -185,6 +188,24 @@ func boxRunStartServer(t *testing.T, u *fakeBoxUser) (*ContainerServer, string, 
 		}
 	})
 	return s, dir, list
+}
+
+// localBoxFileWrite stands in for the container file API: it writes the staging
+// file on this machine, 0600, as the API does in a box.
+func localBoxFileWrite(box, path string, content []byte, mode string) error {
+	return os.WriteFile(path, content, 0o600)
+}
+
+// skipStageChown wraps a root exec seam so the hand-over of a staged file
+// (`chown -- <user> <stage>`) is a no-op: a test sandbox has no box user to
+// hand it to, and the test process already owns the file.
+func skipStageChown(exec boxScriptFunc) boxScriptFunc {
+	return func(box, script string) (string, error) {
+		if strings.HasPrefix(script, "chown -- ") {
+			return "", nil
+		}
+		return exec(box, script)
+	}
 }
 
 // drainBoxRuns polls ListBoxRuns until none of username's runs is RUNNING (or

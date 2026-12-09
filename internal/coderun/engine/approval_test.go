@@ -16,7 +16,7 @@ func TestWithApprovalsWiresClaudePromptTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := eng.RunCommand("do it", false, false, "")
+	base := eng.RunCommand(false, false, "")
 	pub := ed25519.PublicKey(bytes.Repeat([]byte{0xab}, ed25519.PublicKeySize))
 	got, ok := WithApprovals(eng, base, "my-run", pub, 30*time.Minute)
 	if !ok {
@@ -67,7 +67,7 @@ func TestWithApprovalsLeavesHooklessEnginesUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		base := eng.RunCommand("p", false, false, "")
+		base := eng.RunCommand(false, false, "")
 		got, ok := WithApprovals(eng, base, "code", nil, time.Minute)
 		if ok || got != base {
 			t.Errorf("%s: WithApprovals = (%q, %v), want the command unchanged and false", n, got, ok)

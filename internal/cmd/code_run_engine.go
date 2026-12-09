@@ -49,7 +49,9 @@ func prepareCodeRun(ctx context.Context, sess *coderun.Session, box, runName str
 
 	reportModelTrafficScanning(eng, diag)
 
-	return eng.RunCommand(codeRunPrompt, codeRunStreamJSON, codeRunContinue, codeRunSession), eng, nil
+	// No prompt here: the engine reads it on stdin, from the file startCodeRun
+	// has written to the box.
+	return eng.RunCommand(codeRunStreamJSON, codeRunContinue, codeRunSession), eng, nil
 }
 
 // reportModelTrafficScanning prints, once at run start, whether this run's

@@ -153,6 +153,7 @@ func runWithLevel(t *testing.T, level, engineJSON string) policyRun {
 			}
 			return "", nil
 		},
+		boxFileWrite: discardBoxFileWrite,
 		boxRunStartExec: func(box, username, script string) (string, error) {
 			mu.Lock()
 			defer mu.Unlock()

@@ -172,12 +172,14 @@ fi
 // RunCommand renders the command process_start spawns.
 //
 // `codex exec` takes the prompt as a POSITIONAL argument after any flags —
-// unlike claude/pi's -p, there is no flag name for it. resume is codex's
+// unlike claude/pi's -p, there is no flag name for it. That argument is `-`,
+// which `codex exec` and `codex exec resume` both document as "read the
+// prompt from stdin" (their --help, codex-cli 0.175.0). resume is codex's
 // only continuation mechanism: continueSession maps to `resume --last`,
 // sessionID to `resume <id>`, taking priority over continueSession exactly
 // as the claude/pi paths do (#2193; callers validate the two are mutually
 // exclusive before calling this).
-func (e codexEngine) RunCommand(prompt string, streamJSON, continueSession bool, sessionID string) string {
+func (e codexEngine) RunCommand(streamJSON, continueSession bool, sessionID string) string {
 	cmd := e.runPrefix() + "~/.local/bin/codex exec"
 	switch {
 	case sessionID != "":
@@ -191,7 +193,7 @@ func (e codexEngine) RunCommand(prompt string, streamJSON, continueSession bool,
 	if m := strings.TrimSpace(e.opts.Model); m != "" {
 		cmd += " --model " + shellQuoteSingle(m)
 	}
-	return cmd + " " + shellQuoteSingle(prompt)
+	return cmd + " -"
 }
 
 // codexCredentialStatusScript probes for a codex credential by NAME only
