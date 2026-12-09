@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.150.2] - 2026-12-09
+
+
+### Fixed
+
+- **A run's prompt is no longer limited to about 128 KiB** (#4169). The
+  prompt of an engine run (`StartBoxRun`, `containarium code run`, the MCP
+  `code_run` tool) was quoted onto the engine's command line, and that
+  command is spawned as a single argument, which Linux caps at 128 KiB: a
+  larger prompt failed at start with "argument list too long". The prompt
+  is now written to a file only the run's user can read (mode 0600) and the
+  engine reads it on stdin (`claude -p`, `codex exec -`, `pi -p`); the file
+  is removed as soon as the run has opened it, or by the start when the
+  start fails. The engine receives the same prompt text as before, so
+  prompt hooks see it unchanged. A run's record and `process_list` no
+  longer show the prompt: the recorded command ends at the engine's flags.
+
 ## [0.150.1] - 2026-12-09
 
 
