@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.150.1] - 2026-12-09
 
 
+### Fixed
+
+- **A box whose package install fails is no longer reported as created**
+  (#4160). Box provisioning now checks the exit status of its package and
+  service steps, so a create that used to succeed while leaving the box
+  without podman, `tmux` or `mosh` now fails with the package manager's own
+  message. Podman on Ubuntu and Debian boxes now comes from the
+  distribution's repositories instead of the third-party
+  `devel:kubic:libcontainers:unstable` repository, whose inconsistent mirrors
+  triggered the problem. Existing boxes are not changed.
+
 ### Security
 
 - **A run token with no granted scopes now grants nothing**
