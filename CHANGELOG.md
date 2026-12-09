@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.150.1] - 2026-12-09
+
+
+### Security
+
+- **A run token with no granted scopes now grants nothing**
+  (GHSA-2639-qjr9-x5vr). When a skill run was granted none of the skill's
+  scopes, its token was issued without a scope list, which was read as
+  unrestricted. Such a token now carries the scope `none`, and a run token
+  without a scope list is refused. A run that relied on the old behaviour
+  will now get `PermissionDenied`: start it with a token that holds the
+  scopes the skill declares.
+- **Sending a task to an agent box is limited to the run it belongs to**
+  (GHSA-2639-qjr9-x5vr). `call_agent` / `SendAgentTask` was gated on the
+  `agents:call` scope alone. It now requires the admin role, except for the
+  daemon's own crew hops and for an agent calling a member of its own crew run
+  that its skill lists in `allowed_peers`. Non-admin users who called agents
+  directly will get `PermissionDenied`. Starting a second crew run with the id
+  of one still in progress is now refused.
+  A single-skill run can no longer call its `allowed_peers`; only members of a
+  crew run can.
+- **Host-wide information now needs the admin role** (GHSA-2639-qjr9-x5vr).
+  Any valid token could read the whole event stream, the Grafana, Alertmanager
+  and Guacamole proxies and the core-services list; `security:read` could read
+  any container's process and file policy. Now:
+  `/v1/events/subscribe` sends a non-admin only events for its own containers,
+  apps and findings, and refuses run tokens; the proxies, core-services, sentry
+  status, the bad-destination and miner-signature lists and the default
+  policies are admin-only; a container's policy is readable by its owner or an
+  admin.
+  In the web UI, non-admin users lose the monitoring dashboard and the
+  core-services list.
+  The Remote Desktop button also returns 403 for them, and non-admins no
+  longer receive route events.
+- **The agent task queue is no longer open to any `agents:run` token**
+  (GHSA-2639-qjr9-x5vr). Enqueuing a task and starting a worker now need the
+  admin role; leasing and completing need an admin or the skill's own worker
+  credential, which sees only that skill's tasks. The worker credential's
+  identity is no longer taken from `worker_id`, and lease tokens are random.
+  Restart running workers after upgrading.
+
 ## [0.150.0] - 2026-12-09
 
 
