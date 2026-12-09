@@ -129,18 +129,9 @@ func TestMemAgentTaskQueue_SkillFilter(t *testing.T) {
 	}
 }
 
-// Documents WHY PostgresAgentTaskQueue draws lease tokens from a sequence.
-//
-// The in-memory queue mints tokens from a counter in process memory, so a
-// fresh queue — which is what a daemon restart produces — starts numbering
-// again from the beginning. A worker still holding a pre-restart token would
-// then present a token the new queue also considers current, and complete a
-// task that had already been redelivered.
-//
-// This is not a bug in the in-memory impl: it cannot survive a restart, so
-// there is never a pre-restart worker to collide with. It IS the hazard the
-// durable impl has to avoid, and a sequence is what avoids it.
-func TestMemAgentTaskQueue_TokenCounterRestartsWithTheProcess(t *testing.T) {
+// A lease token is all it takes to complete a task, so no two queues (nor a
+// restarted one) may hand out the same token.
+func TestMemAgentTaskQueue_LeaseTokensAreNotReproducible(t *testing.T) {
 	ctx := context.Background()
 
 	tokenFromFreshQueue := func() string {
@@ -155,10 +146,8 @@ func TestMemAgentTaskQueue_TokenCounterRestartsWithTheProcess(t *testing.T) {
 		return leased.LeaseToken
 	}
 
-	if a, b := tokenFromFreshQueue(), tokenFromFreshQueue(); a != b {
-		t.Skipf("in-memory tokens no longer restart with the process (%q vs %q); "+
-			"if that is deliberate, the sequence in PostgresAgentTaskQueue may be "+
-			"revisitable — but check the restart argument first", a, b)
+	if a, b := tokenFromFreshQueue(), tokenFromFreshQueue(); a == b {
+		t.Fatalf("two fresh queues issued the same lease token %q", a)
 	}
 }
 

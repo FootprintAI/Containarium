@@ -204,6 +204,7 @@ func resolveRunID(raw string) (string, error) {
 // Phase 0 (artifact_json is returned empty until that lands).
 type AgentSkillServer struct {
 	graphPeers sync.Map // child run id -> immutable graphPeerSet
+	crewPeers  sync.Map // live crew run id -> *crewPeerSet
 	// gatewayCalls is the model gateway's per-run call log (run_log.go); nil
 	// returns no calls.
 	gatewayCalls gatewayCallReader
@@ -1074,6 +1075,16 @@ func mintedAgentTokenScopes(ctx context.Context, skill *pb.AgentSkill) []string 
 	return auth.ExcludeScopes(granted, runForbiddenScopes...)
 }
 
+// runTokenScopeClaim is the scope list actually written into a run token.
+// The claim is omitted for zero scopes, and an absent claim reads as
+// UNRESTRICTED, so an empty grant is written as auth.ScopeNone instead.
+func runTokenScopeClaim(granted []string) []string {
+	if len(granted) == 0 {
+		return []string{auth.ScopeNone}
+	}
+	return granted
+}
+
 // runForbiddenScopes never reach a minted run token, regardless of what
 // the dispatching caller or the skill manifest's allowed_scopes grant.
 // A future admin-tier scope gets added here on the same reasoning, not by
@@ -1126,7 +1137,12 @@ var runForbiddenScopes = []string{auth.ScopeTrackerAdmin, auth.ScopeTokensDelega
 func (s *AgentSkillServer) mintRunToken(ctx context.Context, skill *pb.AgentSkill, runID, trackerConnection string) (token string, cred runlease.Credential, err error) {
 	name := agentBoxPrefix + skill.Id
 	run := auth.RunBinding{RunID: runID, TrackerConn: trackerConnection, Tenant: mintedRunTenant(ctx)}
-	token, minted, mintErr := s.tokens.GenerateDelegatedTokenWithRun(name, []string{}, agentTokenTTL, mintedAgentAct(ctx), run, mintedAgentTokenScopes(ctx, skill)...)
+	granted := mintedAgentTokenScopes(ctx, skill)
+	if len(granted) == 0 && len(skill.AllowedScopes) > 0 {
+		// Otherwise the run fails later with PermissionDenied and nothing says why.
+		log.Printf("[agent] run %q of skill %q is granted no platform scopes: the caller holds none of the skill's allowed_scopes", runID, skill.Id)
+	}
+	token, minted, mintErr := s.tokens.GenerateDelegatedTokenWithRun(name, []string{}, agentTokenTTL, mintedAgentAct(ctx), run, runTokenScopeClaim(granted)...)
 	if mintErr != nil {
 		return "", runlease.Credential{}, status.Errorf(codes.Internal, "failed to mint scoped agent token: %v", mintErr)
 	}
@@ -2087,6 +2103,11 @@ func (s *AgentSkillServer) SendAgentTask(ctx context.Context, req *pb.SendAgentT
 		}
 	}
 
+	if err := refuseOutsideSender(ctx); err != nil {
+		s.auditHop(ctx, req.GetTraceId(), req.GetFromSkillId(), req.ToPeerId, "denied", "sender not authorized")
+		return nil, err
+	}
+
 	// Enforce allowed_peers at the API boundary (Phase 2). The real caller is
 	// the authenticated token subject when it's an agent box (agent-<skill-id>);
 	// fall back to the caller-asserted from_skill_id otherwise. This is
@@ -2105,6 +2126,10 @@ func (s *AgentSkillServer) SendAgentTask(ctx context.Context, req *pb.SendAgentT
 	target, scoped, routeErr := s.graphPeerTarget(runID, caller, req.ToPeerId)
 	if routeErr != nil {
 		return nil, routeErr
+	}
+	if err := s.authorizeBoxSender(ctx, runID, req.ToPeerId, scoped); err != nil {
+		s.auditHop(ctx, trace, caller, req.ToPeerId, "denied", "sender not authorized")
+		return nil, err
 	}
 	if !scoped && !s.peerAllowed(caller, req.ToPeerId) {
 		s.auditHop(ctx, trace, caller, req.ToPeerId, "denied", "not in allowed_peers")

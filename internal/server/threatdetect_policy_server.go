@@ -67,6 +67,9 @@ func (s *ThreatDetectionServer) GetProcessPolicy(ctx context.Context, req *pb.Ge
 	if err := auth.RequireScope(ctx, auth.ScopeSecurityRead); err != nil {
 		return nil, err
 	}
+	if err := authorizeContainerRead(ctx, req.GetContainer()); err != nil {
+		return nil, err
+	}
 	if s.policies == nil {
 		return nil, status.Errorf(codes.Unavailable, "process policy store not available")
 	}

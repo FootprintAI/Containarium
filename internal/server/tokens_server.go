@@ -389,6 +389,10 @@ func (s *TokensServer) ExchangeDelegatedToken(ctx context.Context, req *pb.Excha
 		// rather than a silent fallback to the caller's own identity.
 		return nil, status.Error(codes.InvalidArgument, "subject is required")
 	}
+	// The task queue trusts this identity; only StartAgentWorker mints it.
+	if strings.HasPrefix(subject, queueWorkerPrefix) {
+		return nil, status.Errorf(codes.PermissionDenied, "subject prefix %q is reserved", queueWorkerPrefix)
+	}
 
 	caller, callerRoles, ok := auth.SubjectFromGRPCContext(ctx)
 	if !ok || caller == "" {
@@ -431,8 +435,9 @@ func (s *TokensServer) ExchangeDelegatedToken(ctx context.Context, req *pb.Excha
 	// response honestly says granted_scopes=[], and the token it hands back
 	// passes RequireScope for every scope in the system.
 	//
-	// There is no way to express "no authority" in this claim, so refusing is
-	// the only correct answer. It also loses nothing: a token that genuinely
+	// A run token writes auth.ScopeNone for an empty grant. An exchange has
+	// no box already running to keep alive, so it refuses. It also loses
+	// nothing: a token that genuinely
 	// carried zero scopes could not be used for anything.
 	if len(granted) == 0 {
 		return nil, status.Error(codes.PermissionDenied,

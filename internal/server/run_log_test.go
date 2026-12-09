@@ -289,7 +289,8 @@ func TestTailRunLog_RunBoundTokenReadsOnlyItsRun(t *testing.T) {
 
 func runClaimCtx(user, runID string) context.Context {
 	return metadata.NewIncomingContext(context.Background(), metadata.Pairs(
-		auth.MDKeyUsername, user, auth.MDKeyRoles, "user", auth.MDKeyRunID, runID))
+		auth.MDKeyUsername, user, auth.MDKeyRoles, "user", auth.MDKeyRunID, runID,
+		auth.MDKeyScopes, auth.ScopeAgentsRead))
 }
 
 func TestTaskRunID_ClaimEnforcement(t *testing.T) {

@@ -34,6 +34,9 @@ func (s *ThreatDetectionServer) GetFilePolicy(ctx context.Context, req *pb.GetFi
 	if err := auth.RequireScope(ctx, auth.ScopeSecurityRead); err != nil {
 		return nil, err
 	}
+	if err := authorizeContainerRead(ctx, req.GetContainer()); err != nil {
+		return nil, err
+	}
 	if s.filePolicies == nil {
 		return nil, status.Errorf(codes.Unavailable, "file policy store not available")
 	}

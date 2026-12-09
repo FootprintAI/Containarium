@@ -23,14 +23,18 @@ const agentWorkerDaemonPort = 8080
 
 // agent_queue_server.go — the gRPC surface of the pull-based run queue
 // (prototype). Thin handlers over agentTaskQueue; the queue type holds the
-// semantics and the tests. All three gate on agents:run — producing, leasing,
-// and completing queued work are all "operate the agent runtime" actions.
+// semantics and the tests. All need agents:run;
+// producing is also admin-only, and consuming is for an admin or the skill's
+// own worker (authorizeQueueConsumer).
 // See docs/AGENT-MODEL-GATEWAY-DESIGN.md (pull-queue section).
 
 // EnqueueAgentTask places a task on the queue for a skill. Validates the skill
 // exists so a typo doesn't sit in the queue forever, never leasable.
 func (s *AgentSkillServer) EnqueueAgentTask(ctx context.Context, req *pb.EnqueueAgentTaskRequest) (*pb.EnqueueAgentTaskResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeAgentsRun); err != nil {
+		return nil, err
+	}
+	if err := auth.RequireRole(ctx, auth.RoleAdmin); err != nil {
 		return nil, err
 	}
 	if req.SkillId == "" {
@@ -53,7 +57,11 @@ func (s *AgentSkillServer) LeaseAgentTask(ctx context.Context, req *pb.LeaseAgen
 	if err := auth.RequireScope(ctx, auth.ScopeAgentsRun); err != nil {
 		return nil, err
 	}
-	leased, ok, err := s.queue.Lease(ctx, req.SkillId, time.Duration(req.LeaseSeconds)*time.Second)
+	skillFilter, err := authorizeQueueConsumer(ctx, req.SkillId)
+	if err != nil {
+		return nil, err
+	}
+	leased, ok, err := s.queue.Lease(ctx, skillFilter, time.Duration(req.LeaseSeconds)*time.Second)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "lease task: %v", err)
 	}
@@ -74,6 +82,9 @@ func (s *AgentSkillServer) LeaseAgentTask(ctx context.Context, req *pb.LeaseAgen
 // rather than an error — the worker simply drops its now-orphaned result.
 func (s *AgentSkillServer) CompleteAgentTask(ctx context.Context, req *pb.CompleteAgentTaskRequest) (*pb.CompleteAgentTaskResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeAgentsRun); err != nil {
+		return nil, err
+	}
+	if _, err := authorizeQueueConsumer(ctx, ""); err != nil {
 		return nil, err
 	}
 	if req.TaskId == "" || req.LeaseToken == "" {
@@ -100,6 +111,10 @@ func (s *AgentSkillServer) CompleteAgentTask(ctx context.Context, req *pb.Comple
 // — deferred, the same open question as the gateway token (see the design note).
 func (s *AgentSkillServer) StartAgentWorker(ctx context.Context, req *pb.StartAgentWorkerRequest) (*pb.StartAgentWorkerResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeAgentsRun); err != nil {
+		return nil, err
+	}
+	// The worker's credential reads queued task inputs.
+	if err := auth.RequireRole(ctx, auth.RoleAdmin); err != nil {
 		return nil, err
 	}
 	if req.SkillId == "" {
@@ -138,7 +153,7 @@ func (s *AgentSkillServer) StartAgentWorker(ctx context.Context, req *pb.StartAg
 
 	// Mint the queue credential: agents:run only, so a compromised worker can
 	// lease/complete but nothing else.
-	queueToken, err := s.tokens.GenerateToken(workerID, []string{}, agentTokenTTL, auth.ScopeAgentsRun)
+	queueToken, err := s.mintQueueToken(skill.Id)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to mint worker queue credential: %v", err)
 	}
@@ -197,4 +212,34 @@ func buildWorkerPollCommand(queueToken, workerID, skillID, seedDir string, engin
 		shellSingleQuote(skillID),
 		seedDir,
 	)
+}
+
+// queueWorkerPrefix marks the identity of a queue worker's credential. ":" is
+// not valid in a user name, so it cannot collide with a tenant.
+const queueWorkerPrefix = "agent-worker:"
+
+func queueWorkerSubject(skillID string) string { return queueWorkerPrefix + skillID }
+
+// mintQueueToken mints a skill worker's credential. Its identity comes from the
+// skill, never from the request.
+func (s *AgentSkillServer) mintQueueToken(skillID string) (string, error) {
+	return s.tokens.GenerateToken(queueWorkerSubject(skillID), []string{}, agentTokenTTL, auth.ScopeAgentsRun)
+}
+
+// authorizeQueueConsumer allows an admin, or a skill's queue worker confined to
+// that skill. It returns the skill the lease must be filtered to.
+func authorizeQueueConsumer(ctx context.Context, requested string) (string, error) {
+	subject, roles, _ := auth.SubjectFromGRPCContext(ctx)
+	if auth.HasRole(roles, auth.RoleAdmin) {
+		return requested, nil
+	}
+	// A run token's subject is built from a skill id, so it can never count.
+	if _, runBound := auth.RunIDFromGRPCContext(ctx); runBound {
+		return "", status.Error(codes.PermissionDenied, "a run token is not a queue worker")
+	}
+	own, isWorker := strings.CutPrefix(subject, queueWorkerPrefix)
+	if !isWorker || own == "" || (requested != "" && requested != own) {
+		return "", status.Error(codes.PermissionDenied, "not a queue worker for this skill")
+	}
+	return own, nil
 }

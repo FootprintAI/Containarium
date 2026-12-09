@@ -25,7 +25,7 @@ func newMinerSigServer(t *testing.T) *ThreatDetectionServer {
 
 func TestMinerSignatureRPCs_RoundTrip(t *testing.T) {
 	s := newMinerSigServer(t)
-	list, err := s.ListMinerSignatures(secReadCtx(), &pb.ListMinerSignaturesRequest{})
+	list, err := s.ListMinerSignatures(adminReadCtx(), &pb.ListMinerSignaturesRequest{})
 	if err != nil || list.GetBaselineVersion() == "" || len(list.GetSignatures()) == 0 {
 		t.Fatalf("list = %v, %v", list, err)
 	}
@@ -40,7 +40,7 @@ func TestMinerSignatureRPCs_RoundTrip(t *testing.T) {
 	if !proto.Equal(add.GetSignature(), want) {
 		t.Fatalf("added = %v, want %v (builtin ignored, pattern normalized)", add.GetSignature(), want)
 	}
-	list, _ = s.ListMinerSignatures(secReadCtx(), &pb.ListMinerSignaturesRequest{})
+	list, _ = s.ListMinerSignatures(adminReadCtx(), &pb.ListMinerSignaturesRequest{})
 	if len(list.GetSignatures()) != base+1 {
 		t.Fatalf("after add: %d, want %d", len(list.GetSignatures()), base+1)
 	}
@@ -85,7 +85,7 @@ func TestMinerSignatureRPCs_RoundTrip(t *testing.T) {
 
 func TestMinerSignatureRPCs_NoRuleUnavailable(t *testing.T) {
 	s := NewThreatDetectionServer(nil, false, false, "")
-	if _, err := s.ListMinerSignatures(secReadCtx(), &pb.ListMinerSignaturesRequest{}); status.Code(err) != codes.Unavailable {
+	if _, err := s.ListMinerSignatures(adminReadCtx(), &pb.ListMinerSignaturesRequest{}); status.Code(err) != codes.Unavailable {
 		t.Fatalf("err = %v, want Unavailable", err)
 	}
 }

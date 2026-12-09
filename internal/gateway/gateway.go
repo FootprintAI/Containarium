@@ -900,14 +900,14 @@ func (gs *GatewayServer) Start(ctx context.Context) error {
 		httpMux.Handle("/__gateway/healthz", gs.modelGatewayHandler)
 	}
 
-	// Core services endpoint (with authentication via CORS handler)
+	// Core services endpoint (host infrastructure: admin only)
 	if gs.coreServicesHandler != nil {
 		coreServicesCORS := cors.New(cors.Options{
 			AllowedOrigins:   getAllowedOrigins(),
 			AllowedMethods:   []string{"GET", "OPTIONS"},
 			AllowedHeaders:   []string{"Authorization", "Content-Type"},
 			AllowCredentials: true,
-		}).Handler(gs.authMiddleware.HTTPMiddleware(http.HandlerFunc(gs.coreServicesHandler.HandleGetCoreServices)))
+		}).Handler(gs.authMiddleware.HTTPMiddleware(requireAdminFromContext(http.HandlerFunc(gs.coreServicesHandler.HandleGetCoreServices))))
 		httpMux.Handle("/v1/system/core-services", coreServicesCORS)
 	}
 
@@ -935,13 +935,18 @@ func (gs *GatewayServer) Start(ctx context.Context) error {
 			return
 		}
 
-		_, err := gs.authMiddleware.ValidateToken(token)
+		claims, err := gs.authMiddleware.ValidateToken(token)
 		if err != nil {
 			http.Error(w, `{"error": "unauthorized: invalid token", "code": 401}`, http.StatusUnauthorized)
 			return
 		}
+		view, ok := eventViewFor(claims)
+		if !ok {
+			http.Error(w, `{"error": "forbidden: this token may not subscribe to events", "code": 403}`, http.StatusForbidden)
+			return
+		}
 
-		gs.eventHandler.HandleSSE(w, r)
+		gs.eventHandler.HandleSSE(w, r, view)
 	}))
 	httpMux.Handle("/v1/events/subscribe", eventsWithCORS)
 
@@ -1211,6 +1216,11 @@ func annotateContext(ctx context.Context, req *http.Request) metadata.MD {
 		md.Set(auth.MDKeyTrackerConn, conn)
 	}
 	// #2268 — forward the optional `run_tenant` claim the same way.
+	// The token's own id: SendAgentTask matches a crew member by it, and
+	// audit records attribute the call with it.
+	if jti, ok := auth.JTIFromContext(ctx); ok && jti != "" {
+		md.Set(auth.MDKeyJTI, jti)
+	}
 	if tenant, ok := auth.RunTenantFromContext(ctx); ok && tenant != "" {
 		md.Set(auth.MDKeyRunTenant, tenant)
 	}

@@ -155,7 +155,7 @@ func (s *CrewServer) executeGraphNode(ctx context.Context, node *pb.TaskNode, ru
 		if peer, ok := peers[copy.FromSkillId]; ok {
 			copy.FromSkillId = peer.instance
 		}
-		return s.agents.SendAgentTask(ctx, copy)
+		return s.agents.daemonSender()(ctx, copy)
 	}, wiper: s.agents.boxWiper(),
 		// #2799: a crew node's PACK_PRODUCER gets this node's own instance
 		// box, distinct from its coder's as every member's instance is.

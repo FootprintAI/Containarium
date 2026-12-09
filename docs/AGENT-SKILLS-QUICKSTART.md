@@ -236,7 +236,9 @@ box cannot post a task to a peer itself (#2125). See
 This is the differentiator. A skill's `allowed_peers` is enforced at two layers,
 so an agent can only talk to the peers it declared:
 
-1. **API boundary (always on).** `agent call` / `SendAgentTask` rejects a call
+1. **API boundary (always on).** `agent call` / `SendAgentTask` needs the admin
+   role, except for the daemon's own crew hops and an agent calling a member of
+   its own live crew run. It also rejects a call
    to a peer not in the caller's `allowed_peers` with `PermissionDenied`,
    *before* any traffic leaves. The caller's identity is the authenticated token
    subject (an agent box's JWT subject is `agent-<skill-id>`), so a box cannot
@@ -321,7 +323,7 @@ The platform MCP server exposes the same surface as thin wrappers:
 
 - `list_agent_skills` — scope `agents:read`
 - `run_agent_skill` — scope `agents:run`
-- `call_agent` — scope `agents:call`
+- `call_agent` — scope `agents:call`, and the admin role unless the caller is a crew member
 - `list_crews` — scope `crews:read`
 - `run_crew` — scope `crews:run`
 

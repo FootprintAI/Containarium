@@ -107,7 +107,7 @@ func TestGetSentryStatus_ExecHashesDropped(t *testing.T) {
 			if tc.src != nil {
 				s.SetExecHashSource(tc.src)
 			}
-			resp, err := s.GetSentryStatus(secReadCtx(), &pb.GetSentryStatusRequest{})
+			resp, err := s.GetSentryStatus(adminCtx(), &pb.GetSentryStatusRequest{})
 			if err != nil {
 				t.Fatalf("GetSentryStatus: %v", err)
 			}
@@ -140,7 +140,7 @@ func TestGetSentryStatus_ExecTelemetry(t *testing.T) {
 			if tc.src != nil {
 				s.SetExecTelemetry(tc.src)
 			}
-			resp, err := s.GetSentryStatus(secReadCtx(), &pb.GetSentryStatusRequest{})
+			resp, err := s.GetSentryStatus(adminCtx(), &pb.GetSentryStatusRequest{})
 			if err != nil {
 				t.Fatalf("GetSentryStatus: %v", err)
 			}

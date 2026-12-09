@@ -236,6 +236,9 @@ func (s *ThreatDetectionServer) GetSentryStatus(ctx context.Context, _ *pb.GetSe
 	if err := auth.RequireScope(ctx, auth.ScopeSecurityRead); err != nil {
 		return nil, err
 	}
+	if err := auth.RequireRole(ctx, auth.RoleAdmin); err != nil { // host-wide
+		return nil, err
+	}
 	return s.sentryStatus(), nil
 }
 
@@ -246,6 +249,9 @@ func (s *ThreatDetectionServer) ListBadDestinations(ctx context.Context, _ *pb.L
 	// The blocklist's current entries. Reading is far less damaging than the
 	// mutations gated in #1717, but it still shows what is being watched for.
 	if err := auth.RequireScope(ctx, auth.ScopeSecurityRead); err != nil {
+		return nil, err
+	}
+	if err := auth.RequireRole(ctx, auth.RoleAdmin); err != nil { // host-wide
 		return nil, err
 	}
 	if s.badDestRule == nil {

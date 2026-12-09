@@ -29,9 +29,9 @@ func guardLabelRoute(authMW func(http.Handler) http.Handler, requiredScope strin
 			return
 		}
 		scopes, scoped := r.Context().Value(auth.ContextKeyScopes).([]string)
-		// Same decision as RequireScope: an unscoped token is refused when
-		// strict-scopes mode is on, otherwise it is unrestricted.
-		if !scoped && auth.StrictScopesEnabled() {
+		// Same decision as RequireScope.
+		runID, _ := auth.RunIDFromContext(r.Context())
+		if !scoped && auth.UnscopedRefused(runID) {
 			http.Error(w, `{"error": "forbidden: scope required: `+requiredScope+`", "code": 403}`, http.StatusForbidden)
 			return
 		}

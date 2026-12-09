@@ -828,7 +828,7 @@ func TestExecWatcher_ConsumerExitFlipsStatusUnavailable(t *testing.T) {
 
 	s := NewThreatDetectionServer(threatdetect.NewEngine(&fakeFindingSink{}, "b", false, nil, nil), true, true, "")
 	s.SetExecTelemetry(w)
-	resp, err := s.GetSentryStatus(secReadCtx(), &pb.GetSentryStatusRequest{})
+	resp, err := s.GetSentryStatus(adminCtx(), &pb.GetSentryStatusRequest{})
 	if err != nil {
 		t.Fatalf("GetSentryStatus: %v", err)
 	}

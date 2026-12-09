@@ -223,7 +223,7 @@ func TestGetSentryStatus_FileOpenTelemetry(t *testing.T) {
 			if tc.src != nil {
 				s.SetFileOpenTelemetry(tc.src)
 			}
-			resp, err := s.GetSentryStatus(secReadCtx(), &pb.GetSentryStatusRequest{})
+			resp, err := s.GetSentryStatus(adminCtx(), &pb.GetSentryStatusRequest{})
 			if err != nil {
 				t.Fatalf("GetSentryStatus: %v", err)
 			}
@@ -241,7 +241,7 @@ func TestGetSentryStatus_FileOpenTelemetry(t *testing.T) {
 // (#4014); an unwired source reads as not started.
 func TestGetSentryStatus_FilePolicy(t *testing.T) {
 	s := newFileOpenServer()
-	resp, err := s.GetSentryStatus(secReadCtx(), &pb.GetSentryStatusRequest{})
+	resp, err := s.GetSentryStatus(adminCtx(), &pb.GetSentryStatusRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestGetSentryStatus_FilePolicy(t *testing.T) {
 		return netbpf.FileStats{Decisions: 9, Emitted: 8, Suppressed: 1, RingFull: 3, Allowed: 4}, nil
 	})
 	s.SetFilePolicyEvents(hub)
-	resp, err = s.GetSentryStatus(secReadCtx(), &pb.GetSentryStatusRequest{})
+	resp, err = s.GetSentryStatus(adminCtx(), &pb.GetSentryStatusRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestGetSentryStatus_FilePolicy(t *testing.T) {
 	}
 
 	hub.SetStatus("unavailable (kernel does not support fmod_ret)")
-	resp, _ = s.GetSentryStatus(secReadCtx(), &pb.GetSentryStatusRequest{})
+	resp, _ = s.GetSentryStatus(adminCtx(), &pb.GetSentryStatusRequest{})
 	if resp.GetFilePolicy() != "unavailable (kernel does not support fmod_ret)" {
 		t.Fatalf("status = %q", resp.GetFilePolicy())
 	}
