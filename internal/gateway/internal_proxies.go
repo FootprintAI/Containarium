@@ -55,9 +55,10 @@ func mountInternalProxies(mux *http.ServeMux, gs *GatewayServer) {
 			continue
 		}
 		rp := httputil.NewSingleHostReverseProxy(target)
-		mux.Handle(p.prefix+"/", gs.authMiddleware.HTTPMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// These front host-wide services, so a valid token is not enough.
+		mux.Handle(p.prefix+"/", gs.authMiddleware.HTTPMiddleware(requireAdminFromContext(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			rp.ServeHTTP(w, r)
-		})))
+		}))))
 		// Redirect /<name> → /<name>/ outside auth.
 		prefix := p.prefix
 		mux.HandleFunc(prefix, func(w http.ResponseWriter, r *http.Request) {

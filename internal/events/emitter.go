@@ -121,12 +121,15 @@ func (e *Emitter) EmitAppDeployed(app *pb.App) {
 }
 
 // EmitAppDeleted emits an event when an app is deleted
-func (e *Emitter) EmitAppDeleted(appID string) {
+func (e *Emitter) EmitAppDeleted(appID, username string) {
 	event := newEvent(
 		pb.EventType_EVENT_TYPE_APP_DELETED,
 		pb.ResourceType_RESOURCE_TYPE_APP,
 		appID,
 	)
+	event.Payload = &pb.Event_AppEvent{
+		AppEvent: &pb.AppEvent{App: &pb.App{Id: appID, Username: username}},
+	}
 	e.bus.Publish(event)
 }
 

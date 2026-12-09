@@ -29,6 +29,9 @@ func (s *ThreatDetectionServer) ListMinerSignatures(ctx context.Context, _ *pb.L
 	if err := auth.RequireScope(ctx, auth.ScopeSecurityRead); err != nil {
 		return nil, err
 	}
+	if err := auth.RequireRole(ctx, auth.RoleAdmin); err != nil { // host-wide
+		return nil, err
+	}
 	if s.minerSigRule == nil {
 		return nil, status.Errorf(codes.Unavailable, "miner-signature rule not available")
 	}

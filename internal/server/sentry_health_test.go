@@ -451,7 +451,7 @@ func TestGetSentryStatus_UnhealthyRuleSetsReason(t *testing.T) {
 	engine.Sweep(time.Now())
 	s := NewThreatDetectionServer(engine, true, true, "")
 
-	resp, err := s.GetSentryStatus(secReadCtx(), &pb.GetSentryStatusRequest{})
+	resp, err := s.GetSentryStatus(adminCtx(), &pb.GetSentryStatusRequest{})
 	if err != nil {
 		t.Fatalf("GetSentryStatus: %v", err)
 	}

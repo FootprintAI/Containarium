@@ -93,7 +93,8 @@ func (q *agentTaskQueue) lease(skillFilter string, d time.Duration) (leasedTask,
 			continue
 		}
 		q.seq++
-		t.leaseToken = fmt.Sprintf("lease-%d", q.seq)
+		// Completing a task takes only this token, so it must not be guessable.
+		t.leaseToken = fmt.Sprintf("lease-%d-%s", q.seq, genTraceID())
 		t.leaseDeadline = now.Add(d)
 		return leasedTask{
 			ID: t.id, SkillID: t.skillID, InputJSON: t.inputJSON, LeaseToken: t.leaseToken,

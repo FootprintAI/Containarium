@@ -11,6 +11,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/events"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 // #2773 review: HandleSSE used to type-assert w.(http.Flusher), which only
@@ -23,7 +24,7 @@ func TestHandleSSE_FlushesFirstEventUnderAuditMiddleware(t *testing.T) {
 	bus := events.NewBus()
 	h := NewEventHandler(bus)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/test/sse", h.HandleSSE)
+	mux.HandleFunc("/v1/test/sse", func(w http.ResponseWriter, r *http.Request) { h.HandleSSE(w, r, allEvents) })
 
 	srv := httptest.NewServer(audit.HTTPAuditMiddleware(mux, noopAuditLogger{}))
 	defer srv.Close()
@@ -71,7 +72,7 @@ func TestHandleSSE_NoFlusherIsStill500(t *testing.T) {
 	rec := httptest.NewRecorder()
 	// Embedding the interface hides the recorder's Flush and offers no Unwrap.
 	w := struct{ http.ResponseWriter }{rec}
-	h.HandleSSE(w, httptest.NewRequest(http.MethodGet, "/v1/events/subscribe", nil))
+	h.HandleSSE(w, httptest.NewRequest(http.MethodGet, "/v1/events/subscribe", nil), allEvents)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}
@@ -79,3 +80,5 @@ func TestHandleSSE_NoFlusherIsStill500(t *testing.T) {
 		t.Fatalf("body = %q", rec.Body.String())
 	}
 }
+
+func allEvents(ev *pb.Event) *pb.Event { return ev }

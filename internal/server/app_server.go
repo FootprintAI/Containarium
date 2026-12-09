@@ -267,7 +267,7 @@ func (s *AppServer) DeleteApp(ctx context.Context, req *pb.DeleteAppRequest) (*p
 
 	// Emit app deleted event
 	if appID != "" {
-		s.emitter.EmitAppDeleted(appID)
+		s.emitter.EmitAppDeleted(appID, req.Username)
 	}
 
 	return &pb.DeleteAppResponse{

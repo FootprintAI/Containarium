@@ -95,9 +95,8 @@ func authorizeClamavExport(claims *auth.Claims, containerName string) (int, stri
 	if claims == nil {
 		return http.StatusUnauthorized, "no authenticated subject"
 	}
-	// Same decision as RequireScope: an unscoped token is refused when
-	// strict-scopes mode is on, otherwise it is unrestricted.
-	if claims.Scopes == nil && auth.StrictScopesEnabled() {
+	// Same decision as RequireScope.
+	if claims.Scopes == nil && auth.UnscopedRefused(claims.RunID) {
 		return http.StatusForbidden, "scope required: " + auth.ScopeSecurityRead
 	}
 	if claims.Scopes != nil && !auth.HasScope(claims.Scopes, auth.ScopeSecurityRead) {

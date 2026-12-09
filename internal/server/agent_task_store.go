@@ -139,7 +139,7 @@ func (p *PostgresAgentTaskQueue) Lease(ctx context.Context, skillFilter string, 
 	}
 	const q = `
 		UPDATE agent_tasks SET
-			lease_token = 'lease-' || nextval('agent_lease_token_seq'),
+			lease_token = 'lease-' || nextval('agent_lease_token_seq') || '-' || $3,
 			lease_deadline = NOW() + $2::interval
 		WHERE id = (
 			SELECT id FROM agent_tasks
@@ -152,7 +152,7 @@ func (p *PostgresAgentTaskQueue) Lease(ctx context.Context, skillFilter string, 
 		RETURNING id, skill_id, input_json, lease_token
 	`
 	var t leasedTask
-	err := p.pool.QueryRow(ctx, q, skillFilter, d.String()).
+	err := p.pool.QueryRow(ctx, q, skillFilter, d.String(), genTraceID()).
 		Scan(&t.ID, &t.SkillID, &t.InputJSON, &t.LeaseToken)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

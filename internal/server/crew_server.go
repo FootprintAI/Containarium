@@ -203,7 +203,7 @@ func (s *CrewServer) RunCrew(ctx context.Context, req *pb.RunCrewRequest) (*pb.R
 	// parameter for exactly the reason endRunLease already takes one.
 	return s.runCrew(ctx, req, crew, runID, crewRunDeps{
 		provision:         s.provisionMemberBox,
-		send:              s.agents.SendAgentTask,
+		send:              s.agents.daemonSender(),
 		wiper:             s.agents.boxWiper(),
 		provisionProducer: s.provisionProducerBox,
 		producePack:       s.producePackIn,
@@ -309,6 +309,17 @@ func (s *CrewServer) endMemberLeases(ctx context.Context, leases []runlease.Leas
 // drive the topology, record the terminal state, and end every member's lease
 // at whichever terminal point the run reaches.
 func (s *CrewServer) runCrew(ctx context.Context, req *pb.RunCrewRequest, crew *pb.Crew, runID string, deps crewRunDeps) (*pb.RunCrewResponse, error) {
+	var peers *crewPeerSet
+	// Who may be called under this run id, for as long as it is live (see
+	// authorizeBoxSender). A second live run with the same id is refused: it
+	// would replace the first one's members.
+	if s.agents != nil {
+		peers = newCrewPeerSet(crew.GetSkillIds())
+		if _, live := s.agents.crewPeers.LoadOrStore(runID, peers); live {
+			return nil, status.Errorf(codes.AlreadyExists, "crew run %q is already in progress", runID)
+		}
+		defer s.agents.crewPeers.Delete(runID)
+	}
 	trace := genTraceID()
 	run := &pb.CrewRun{
 		Id:        runID,
@@ -406,6 +417,9 @@ func (s *CrewServer) runCrew(ctx context.Context, req *pb.RunCrewRequest, crew *
 			return nil, status.Errorf(code, "crew %q: %s", crew.Id, run.Error)
 		}
 		leases = append(leases, lease)
+		if peers != nil {
+			peers.issued(sid, lease)
+		}
 		switch role {
 		case pb.CrewRole_CREW_ROLE_CODER:
 			coderBox = lease.Box

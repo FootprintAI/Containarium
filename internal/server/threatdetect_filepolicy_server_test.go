@@ -58,7 +58,8 @@ func TestFilePolicyRPCs_AuthGates(t *testing.T) {
 		want codes.Code
 	}{
 		{"get: write scope only is denied", func() error { _, e := s.GetFilePolicy(wrongScopeAdminCtx(), &pb.GetFilePolicyRequest{}); return e }, codes.PermissionDenied},
-		{"get: read scope, no store", func() error { _, e := s.GetFilePolicy(secReadCtx(), &pb.GetFilePolicyRequest{}); return e }, codes.Unavailable},
+		{"get: read scope + admin, no store", func() error { _, e := s.GetFilePolicy(adminReadCtx(), &pb.GetFilePolicyRequest{}); return e }, codes.Unavailable},
+		{"get default: read scope, not admin", func() error { _, e := s.GetFilePolicy(secReadCtx(), &pb.GetFilePolicyRequest{}); return e }, codes.PermissionDenied},
 		{"set: read scope is denied", func() error { _, e := s.SetFilePolicy(secReadCtx(), &pb.SetFilePolicyRequest{}); return e }, codes.PermissionDenied},
 		{"set: write scope, not admin", func() error { _, e := s.SetFilePolicy(secWriteNonAdminCtx(), &pb.SetFilePolicyRequest{}); return e }, codes.PermissionDenied},
 		{"set: write scope + admin, no store", func() error { _, e := s.SetFilePolicy(badDestAdminCtx(), &pb.SetFilePolicyRequest{}); return e }, codes.Unavailable},
@@ -101,7 +102,7 @@ func TestFilePolicy_SetThenGetResolvesOverrideOverDefault(t *testing.T) {
 	if _, err := s.SetFilePolicy(ctx, &pb.SetFilePolicyRequest{Container: "box1", Policy: &pb.FilePolicy{Entries: []*pb.FilePolicyEntry{fpEntry("/b")}}}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.GetFilePolicy(secReadCtx(), &pb.GetFilePolicyRequest{Container: "box1"})
+	got, err := s.GetFilePolicy(adminReadCtx(), &pb.GetFilePolicyRequest{Container: "box1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestFilePolicy_SetThenGetResolvesOverrideOverDefault(t *testing.T) {
 	if _, err := s.SetFilePolicy(ctx, &pb.SetFilePolicyRequest{Container: "box1", ClearOverride: true}); err != nil {
 		t.Fatal(err)
 	}
-	got, _ = s.GetFilePolicy(secReadCtx(), &pb.GetFilePolicyRequest{Container: "box1"})
+	got, _ = s.GetFilePolicy(adminReadCtx(), &pb.GetFilePolicyRequest{Container: "box1"})
 	if got.GetIsOverride() || got.GetEffective().GetEntries()[0].GetPath() != "/a" {
 		t.Errorf("after clear: override=%v effective=%v", got.GetIsOverride(), got.GetEffective())
 	}

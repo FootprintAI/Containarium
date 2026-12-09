@@ -265,10 +265,8 @@ func validate(s *skillDef) error {
 		return fmt.Errorf("skill %q is missing required field: system_prompt", s.ID)
 	}
 	// Least-privilege is enforced at the manifest level: a skill MUST declare
-	// at least one scope. An empty set would mint a token with no `scopes`
-	// claim, which HasScope treats as "no restriction" (backwards compat) —
-	// the opposite of what a leaf skill wants. Declaring scopes makes the
-	// in-box token explicitly bounded.
+	// at least one scope, so what it may do is written down. (A run granted
+	// none of them gets auth.ScopeNone, never a token without a claim.)
 	if len(s.AllowedScopes) == 0 {
 		return fmt.Errorf("skill %q must declare at least one allowed_scope", s.ID)
 	}

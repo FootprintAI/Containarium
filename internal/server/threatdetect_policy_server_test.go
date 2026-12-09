@@ -30,7 +30,7 @@ func newPolicyServer(t *testing.T) (*ThreatDetectionServer, *responderFixture) {
 
 func TestGetProcessPolicy_NoStore_ReturnsUnavailable(t *testing.T) {
 	s := NewThreatDetectionServer(nil, false, false, "")
-	_, err := s.GetProcessPolicy(secReadCtx(), &pb.GetProcessPolicyRequest{})
+	_, err := s.GetProcessPolicy(adminReadCtx(), &pb.GetProcessPolicyRequest{})
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("GetProcessPolicy without a store = %v, want Unavailable", err)
 	}
@@ -38,7 +38,7 @@ func TestGetProcessPolicy_NoStore_ReturnsUnavailable(t *testing.T) {
 
 func TestGetProcessPolicy_DefaultIsBuiltinAlert(t *testing.T) {
 	s, _ := newPolicyServer(t)
-	resp, err := s.GetProcessPolicy(secReadCtx(), &pb.GetProcessPolicyRequest{})
+	resp, err := s.GetProcessPolicy(adminReadCtx(), &pb.GetProcessPolicyRequest{})
 	if err != nil {
 		t.Fatalf("GetProcessPolicy: %v", err)
 	}
@@ -98,14 +98,14 @@ func TestSetProcessPolicy_DefaultThenOverrideThenClear(t *testing.T) {
 		t.Fatalf("effective override = %v, want FREEZE inheriting 5%%/2h", eff)
 	}
 
-	got, err := s.GetProcessPolicy(secReadCtx(), &pb.GetProcessPolicyRequest{Container: "box-a"})
+	got, err := s.GetProcessPolicy(adminReadCtx(), &pb.GetProcessPolicyRequest{Container: "box-a"})
 	if err != nil {
 		t.Fatalf("GetProcessPolicy box-a: %v", err)
 	}
 	if !got.GetIsOverride() || got.GetPolicy().GetAction() != pb.ProcessAction_PROCESS_ACTION_FREEZE {
 		t.Fatalf("GetProcessPolicy box-a = %v, want is_override with the FREEZE policy", got)
 	}
-	if other, _ := s.GetProcessPolicy(secReadCtx(), &pb.GetProcessPolicyRequest{Container: "box-b"}); other.GetIsOverride() || other.GetEffective().GetAction() != pb.ProcessAction_PROCESS_ACTION_THROTTLE {
+	if other, _ := s.GetProcessPolicy(adminReadCtx(), &pb.GetProcessPolicyRequest{Container: "box-b"}); other.GetIsOverride() || other.GetEffective().GetAction() != pb.ProcessAction_PROCESS_ACTION_THROTTLE {
 		t.Fatalf("GetProcessPolicy box-b = %v, want no override and the backend default", other)
 	}
 
@@ -116,7 +116,7 @@ func TestSetProcessPolicy_DefaultThenOverrideThenClear(t *testing.T) {
 	if resp.GetEffective().GetAction() != pb.ProcessAction_PROCESS_ACTION_THROTTLE {
 		t.Fatalf("effective after clear = %v, want the backend default", resp.GetEffective())
 	}
-	got, _ = s.GetProcessPolicy(secReadCtx(), &pb.GetProcessPolicyRequest{Container: "box-a"})
+	got, _ = s.GetProcessPolicy(adminReadCtx(), &pb.GetProcessPolicyRequest{Container: "box-a"})
 	if got.GetIsOverride() || got.GetPolicy() != nil {
 		t.Fatalf("GetProcessPolicy box-a after clear = %v, want no override", got)
 	}
@@ -219,7 +219,7 @@ func TestSetProcessPolicy_MiningBehaviorThresholds(t *testing.T) {
 	if got := cfg.Effective().MinCores; got != 2.5 {
 		t.Fatalf("rule thresholds MinCores = %v, want 2.5", got)
 	}
-	got, err := s.GetProcessPolicy(secReadCtx(), &pb.GetProcessPolicyRequest{})
+	got, err := s.GetProcessPolicy(adminReadCtx(), &pb.GetProcessPolicyRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestGetProcessPolicy_EffectiveThresholds(t *testing.T) {
 			}
 			s, _ := newPolicyServer(t)
 			s.SetMiningThresholdsConfig(cfg)
-			resp, err := s.GetProcessPolicy(secReadCtx(), &pb.GetProcessPolicyRequest{})
+			resp, err := s.GetProcessPolicy(adminReadCtx(), &pb.GetProcessPolicyRequest{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -313,7 +313,7 @@ func TestSetProcessPolicy_PartialUpdatesKeepTheRest(t *testing.T) {
 	t.Run("thresholds only on a fresh backend does not create a stored policy", func(t *testing.T) {
 		s, _ := newPolicyServerWithThresholds(t)
 		mustSet(t, s, "", thresholds)
-		got, err := s.GetProcessPolicy(secReadCtx(), &pb.GetProcessPolicyRequest{})
+		got, err := s.GetProcessPolicy(adminReadCtx(), &pb.GetProcessPolicyRequest{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -343,7 +343,7 @@ func mustSet(t *testing.T, s *ThreatDetectionServer, container string, p *pb.Pro
 
 func mustEffective(t *testing.T, s *ThreatDetectionServer, container string) *pb.ProcessPolicy {
 	t.Helper()
-	resp, err := s.GetProcessPolicy(secReadCtx(), &pb.GetProcessPolicyRequest{Container: container})
+	resp, err := s.GetProcessPolicy(adminReadCtx(), &pb.GetProcessPolicyRequest{Container: container})
 	if err != nil {
 		t.Fatalf("GetProcessPolicy(%q): %v", container, err)
 	}

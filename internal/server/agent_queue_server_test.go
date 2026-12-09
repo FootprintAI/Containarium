@@ -15,11 +15,10 @@ import (
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// runScopedCtx returns a context carrying an agents:run credential, the scope a
-// worker's minted queue token grants.
-func runScopedCtx() context.Context {
+// workerCtx is the credential StartAgentWorker mints for a skill's worker.
+func workerCtx(skillID string) context.Context {
 	return auth.ContextWithTestSubjectScopes(
-		context.Background(), "agent-hello-agent", nil, []string{auth.ScopeAgentsRun})
+		context.Background(), queueWorkerSubject(skillID), nil, []string{auth.ScopeAgentsRun})
 }
 
 func newQueueServer() *AgentSkillServer {
@@ -33,10 +32,10 @@ func newQueueServer() *AgentSkillServer {
 // cycle and the queue threads a task from enqueue to completion.
 func TestQueueRPC_EndToEndLoop(t *testing.T) {
 	s := newQueueServer()
-	ctx := runScopedCtx()
+	ctx := workerCtx("hello-agent")
 
 	// Producer enqueues.
-	enq, err := s.EnqueueAgentTask(ctx, &pb.EnqueueAgentTaskRequest{
+	enq, err := s.EnqueueAgentTask(adminCtx(), &pb.EnqueueAgentTaskRequest{
 		SkillId:   "hello-agent",
 		InputJson: `{"q":"hi"}`,
 	})
@@ -83,12 +82,12 @@ func TestQueueRPC_EndToEndLoop(t *testing.T) {
 // worker whose lease expired and was redelivered cannot clobber the retry.
 func TestQueueRPC_StaleCompleteRejected(t *testing.T) {
 	s := newQueueServer()
-	ctx := runScopedCtx()
+	ctx := workerCtx("hello-agent")
 	base := time.Unix(1_700_000_000, 0).UTC()
 	clock := base
 	s.queue.(*MemAgentTaskQueue).setClock(func() time.Time { return clock })
 
-	_, _ = s.EnqueueAgentTask(ctx, &pb.EnqueueAgentTaskRequest{SkillId: "hello-agent"})
+	_, _ = s.EnqueueAgentTask(adminCtx(), &pb.EnqueueAgentTaskRequest{SkillId: "hello-agent"})
 	first, _ := s.LeaseAgentTask(ctx, &pb.LeaseAgentTaskRequest{LeaseSeconds: 1})
 
 	// Force redelivery by expiring the lease, then re-lease (new token).

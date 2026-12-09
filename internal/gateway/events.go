@@ -32,7 +32,7 @@ func NewEventHandler(bus *events.Bus) *EventHandler {
 }
 
 // HandleSSE handles SSE connections for event streaming
-func (h *EventHandler) HandleSSE(w http.ResponseWriter, r *http.Request) {
+func (h *EventHandler) HandleSSE(w http.ResponseWriter, r *http.Request, view eventView) {
 	// Validate origin for security
 	origin := r.Header.Get("Origin")
 	if origin != "" && !isAllowedOrigin(origin) {
@@ -106,6 +106,9 @@ func (h *EventHandler) HandleSSE(w http.ResponseWriter, r *http.Request) {
 		case event, ok := <-sub.Events:
 			if !ok {
 				return
+			}
+			if event = view(event); event == nil {
+				continue
 			}
 			if err := h.sendProtoEvent(w, rc, event); err != nil {
 				log.Printf("SSE client %s: event flush failed: %v", sub.ID, err)

@@ -439,6 +439,11 @@ func requireScopeOf(ctx context.Context, accepted []string) error {
 	}
 	scopes, present := ScopesFromGRPCContext(ctx)
 	if !present {
+		// A run token always carries a scopes claim (see ScopeNone), so one
+		// without it is refused whatever the strict-scope setting.
+		if _, runBound := RunIDFromGRPCContext(ctx); runBound {
+			return status.Error(codes.PermissionDenied, "scope required: "+strings.Join(accepted, " or "))
+		}
 		recordUnscopedCall()
 		if StrictScopesEnabled() {
 			return status.Errorf(codes.PermissionDenied, "%s (scope required: %s) — mint a token with --scopes", strictScopesDenialPrefix, strings.Join(accepted, " or "))
@@ -450,6 +455,14 @@ func requireScopeOf(ctx context.Context, accepted []string) error {
 		}
 	}
 	return status.Error(codes.PermissionDenied, "scope required: "+strings.Join(accepted, " or "))
+}
+
+// UnscopedRefused reports whether a token with no scopes claim must be
+// refused rather than read as unrestricted: always for a run-bound token (a
+// run token always carries a claim, see ScopeNone), otherwise only under
+// strict scopes. Routes that check scopes by hand use it too.
+func UnscopedRefused(runID string) bool {
+	return runID != "" || StrictScopesEnabled()
 }
 
 // RequireExplicitScope is RequireScope without the backwards-compat

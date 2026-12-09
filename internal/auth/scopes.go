@@ -30,6 +30,10 @@ import "strings"
 const (
 	ScopeWildcard = "*"
 
+	// ScopeNone grants nothing. No check ever requires it; it exists so a
+	// token with an empty grant still carries a scopes claim.
+	ScopeNone = "none"
+
 	// container management
 	ScopeContainersRead  = "containers:read"
 	ScopeContainersWrite = "containers:write"
