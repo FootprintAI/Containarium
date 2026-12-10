@@ -2,15 +2,21 @@ package container
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
 	"github.com/footprintai/containarium/internal/collaborator"
+	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/naming"
 	"github.com/footprintai/containarium/pkg/core/ospkg"
 	"github.com/footprintai/containarium/pkg/core/ostype"
 )
+
+// userdelNoSuchUser is userdel's exit status for an account that does not exist.
+const userdelNoSuchUser = 6
 
 // CollaboratorManager handles collaborator operations for containers
 type CollaboratorManager struct {
@@ -171,9 +177,12 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 	// Grant container runtime access (add to docker and/or podman groups)
 	if grantContainerRuntime {
 		// Add to docker group (if it exists)
-		_ = cm.manager.incus.Exec(containerName, []string{"usermod", "-aG", "docker", accountName})
-		// Add to podman group (if it exists)
-		_ = cm.manager.incus.Exec(containerName, []string{"usermod", "-aG", "podman", accountName})
+		// A missing group makes usermod exit 6; that is logged, not fatal.
+		for _, group := range []string{"docker", "podman"} {
+			if err := cm.manager.incus.Exec(containerName, []string{"usermod", "-aG", group, accountName}); err != nil {
+				log.Printf("Warning: add %q to the %s group on %q: %v", accountName, group, containerName, err)
+			}
+		}
 	}
 
 	// Setup SSH keys — all of the collaborator's keys (#369).
@@ -273,7 +282,9 @@ func (cm *CollaboratorManager) RemoveCollaborator(ownerUsername, collaboratorUse
 func (cm *CollaboratorManager) removeCollaboratorUser(containerName, accountName string) error {
 	// Remove sudoers file
 	sudoersPath := fmt.Sprintf("/etc/sudoers.d/%s", accountName)
-	_ = cm.manager.incus.Exec(containerName, []string{"rm", "-f", sudoersPath})
+	if err := cm.manager.incus.Exec(containerName, []string{"rm", "-f", sudoersPath}); err != nil {
+		log.Printf("Warning: remove sudoers file %s for %q on %q: %v", sudoersPath, accountName, containerName, err)
+	}
 
 	// Terminate any live session/processes owned by the account BEFORE deleting
 	// it — the same sequence TerminateUserSessions runs (#2522).
@@ -282,7 +293,14 @@ func (cm *CollaboratorManager) removeCollaboratorUser(containerName, accountName
 	// Delete user and home directory. -f forces removal even if the account was
 	// referenced a moment ago, so a lingering process can't block the delete
 	// (and can't leave a re-loginnable account behind).
+	//
+	// userdel exits 6 when the account does not exist: it is already gone, which
+	// is what this function is for, so that is not a failure (#4194).
 	if err := cm.manager.incus.Exec(containerName, []string{"userdel", "-rf", accountName}); err != nil {
+		var exit *incus.ExitError
+		if errors.As(err, &exit) && exit.Code == userdelNoSuchUser {
+			return nil
+		}
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
 
