@@ -217,6 +217,12 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 			return c.deny("this pattern can match files in the guardrail's own state directory, which is not readable from a session. Search a narrower directory.", "state directory reachable by Glob")
 		}
 	}
+	for _, name := range spec.content {
+		s, _ := stringField(fields, name)
+		if problem, detail := c.sessionMarkerProblem(s); problem != "" {
+			return c.deny(fmt.Sprintf("this edit contains %s. Nothing was written. %s", problem, denyAdvice["edit"]), detail+" in "+name)
+		}
+	}
 	if out, err := rehydrate(spec.content, "edit"); out != nil || err != nil {
 		return out, err
 	}

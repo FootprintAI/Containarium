@@ -49,6 +49,14 @@ const redactUnitID = "text"
 // new number never repeats one of them.
 var numberedRE = regexp.MustCompile(`\[([A-Z0-9_]+)#([0-9]+)\]`)
 
+// NumberedPlaceholders returns every token in text shaped like a numbered
+// placeholder ([EMAIL#1]), in text order. The shape alone says nothing:
+// ordinary text such as [PR#12] has it too. Callers match these against the
+// markers a session issued (RedactSessionMarkers).
+func NumberedPlaceholders(text string) []string {
+	return numberedRE.FindAllString(text, -1)
+}
+
 // defaultRedactKinds is what a request with no redact kinds strips: the
 // kinds the hook scans for.
 var defaultRedactKinds = []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PII, pb.GuardrailKind_GUARDRAIL_KIND_SECRET}
