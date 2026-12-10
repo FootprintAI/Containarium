@@ -140,8 +140,25 @@ func TestChatFindings_OneRowPerFinding(t *testing.T) {
 			t.Fatal("want a refusal")
 		}
 		rows, _ := chatSpoolRows(t, stateDir)
-		if len(rows) != 2 {
-			t.Errorf("rows = %v, want 2 BLOCKED rows", rows)
+		if got := count(rows, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_BLOCKED, "AWS_ACCESS_KEY_ID"); len(rows) != 2 || got != 2 {
+			t.Errorf("rows = %v, want 2 BLOCKED rows of one secret type", rows)
 		}
 	})
+}
+
+// A finding seen more often than maxChatRowsPerType is capped, and the cap is
+// said once on stderr, without a value.
+func TestChatFindings_RowCapIsVisible(t *testing.T) {
+	s, out, stateDir := chatTestSession(t, &fakeClaude{})
+	s.record(pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED,
+		&pb.GuardrailRedactCount{Kind: pb.GuardrailKind_GUARDRAIL_KIND_PII, Type: "EMAIL", Count: maxChatRowsPerType + 500}, "e", "v")
+	rows, raw := chatSpoolRows(t, stateDir)
+	if len(rows) != maxChatRowsPerType {
+		t.Errorf("rows = %d, want %d", len(rows), maxChatRowsPerType)
+	}
+	if got := strings.Count(out.String(), "only 1000 rows were recorded"); got != 1 {
+		t.Errorf("cap warning count = %d, output %q", got, out.String())
+	}
+	assertNoSampleValue(t, "findings spool", raw)
+	assertNoSampleValue(t, "output", out.String())
 }

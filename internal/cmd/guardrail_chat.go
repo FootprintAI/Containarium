@@ -245,12 +245,16 @@ const maxChatRowsPerType = 1000
 // record writes one row per finding (n.Count rows, as the hook does: one row
 // per hit) to the hook's findings spool. A spool that cannot be written is a
 // warning, not a reason to drop the turn: the redaction already happened.
+// The exported append reports nothing when the spool is full (it drops the
+// row and returns nil), so rows past the spool's cap cannot be detected here.
 func (c *chatSession) record(outcome pb.GuardrailHookOutcome, n *pb.GuardrailRedactCount, engineID, engineVersion string) {
 	rows := int(n.GetCount())
 	if rows < 1 {
 		rows = 1
 	}
 	if rows > maxChatRowsPerType {
+		fmt.Fprintf(c.errOut, "guardrail chat: warning: %s %s was found %d times; only %d rows were recorded\n",
+			n.GetKind(), n.GetType(), rows, maxChatRowsPerType)
 		rows = maxChatRowsPerType
 	}
 	for i := 0; i < rows; i++ {
