@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,7 +69,22 @@ var redactSessionNow = time.Now
 type sessionTableFileV1 struct {
 	Version int             `json:"version"`
 	Markers []sessionMarker `json:"markers"`
+	// Seen is, per placeholder type, the highest number a [TYPE#n] had in a
+	// text this session returned without having issued it, keyed by hex
+	// HMAC-SHA256(session key, "seen" 0x1f type): a type name taken from
+	// the text is not written in the clear. New values number above it.
+	Seen map[string]int64 `json:"seen,omitempty"`
 }
+
+// Bounds on what is remembered from literal markers in a text, so a text
+// cannot grow the table without limit or push numbering to overflow. A
+// literal number above redactSessionMaxSeenN is not remembered (no session
+// numbers that many values); past redactSessionMaxSeenTypes types, a new
+// type is not remembered. Either way the call's own text is still skipped.
+const (
+	redactSessionMaxSeenN     = 1_000_000_000
+	redactSessionMaxSeenTypes = 4096
+)
 
 // sessionMarker is one numbered value: a keyed digest of it, never the
 // value.
@@ -133,10 +149,33 @@ func EndRedactSession(stateDir, sessionID string) error {
 		return err
 	}
 	defer unlockSession(lock)
-	if err := os.RemoveAll(dir); err != nil {
+	if err := removeSessionDir(dir); err != nil {
 		return fmt.Errorf("guardrail: end redact session: %w", err)
 	}
 	return nil
+}
+
+// goneSessionPrefix names a session directory renamed aside to be removed.
+const goneSessionPrefix = ".gone-"
+
+// removeSessionDir removes a session directory whose lock the caller holds.
+// It is first renamed aside, so the session's path is gone at once: a
+// caller opening the session meanwhile finds no lock file there and makes a
+// new directory, instead of creating its lock file inside the one being
+// removed (which would fail the removal, or lose that caller's new key).
+func removeSessionDir(dir string) error {
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return err
+	}
+	aside := filepath.Join(filepath.Dir(dir), goneSessionPrefix+filepath.Base(dir)+"-"+hex.EncodeToString(suffix[:]))
+	if err := os.Rename(dir, aside); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return os.RemoveAll(aside)
 }
 
 // RedactSessionMarkers lists the placeholders a session has issued, such as
@@ -166,6 +205,29 @@ func RedactSessionMarkers(stateDir, sessionID string) ([]string, error) {
 	return out, nil
 }
 
+// IssuedMarkers is the set of placeholders a session has issued, such as
+// [EMAIL#1], for the hook's marker deny (#4186). A session with no state,
+// ended, or idle past RedactSessionIdle has issued none: an empty set and a
+// nil error. State that cannot be read (a damaged table, an unreadable
+// directory) is an error, never an empty set, so a caller can tell "none
+// issued" from "cannot say". A [TYPE#n] that only appeared literally in a
+// session's text was not issued and is not in the set. It never returns a
+// value or a digest.
+func IssuedMarkers(stateDir, sessionID string) (map[string]bool, error) {
+	markers, err := RedactSessionMarkers(stateDir, sessionID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]bool{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(markers))
+	for _, m := range markers {
+		out[m] = true
+	}
+	return out, nil
+}
+
 func validRedactSessionID(id string) error {
 	if id == "" || len(id) > redactSessionMaxID {
 		return status.Errorf(codes.InvalidArgument, "guardrail: a redact session id must be 1 to %d bytes", redactSessionMaxID)
@@ -188,6 +250,7 @@ type sessionTable struct {
 	byHash  map[string]sessionMarker
 	order   []string         // digests in the order they were numbered
 	highest map[string]int64 // type -> its highest number in the session
+	seen    map[string]int64 // type digest -> highest literal number seen
 	dirty   bool
 }
 
@@ -207,7 +270,7 @@ func openSessionTable(ctx context.Context, stateDir, sessionID string) (*session
 	if err != nil {
 		return nil, err
 	}
-	t := &sessionTable{dir: dir, lock: lock, byHash: map[string]sessionMarker{}, highest: map[string]int64{}}
+	t := &sessionTable{dir: dir, lock: lock, byHash: map[string]sessionMarker{}, highest: map[string]int64{}, seen: map[string]int64{}}
 	if t.key, err = loadOrCreateSessionKey(dir); err != nil {
 		t.close()
 		return nil, err
@@ -224,7 +287,47 @@ func openSessionTable(ctx context.Context, stateDir, sessionID string) (*session
 			t.highest[m.Type] = m.N
 		}
 	}
+	for d, n := range tf.Seen {
+		t.seen[d] = n
+	}
 	return t, nil
+}
+
+func (t *sessionTable) typeDigest(typ string) string {
+	mac := hmac.New(sha256.New, t.key)
+	mac.Write([]byte("seen\x1f" + typ))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// noteLiterals remembers the [TYPE#n] markers a text holds, so a value
+// numbered in a later call does not take one of them. Kept only if the
+// call returns the text (commit), like the numbers it issues.
+func (t *sessionTable) noteLiterals(text string) {
+	for _, m := range numberedRE.FindAllStringSubmatch(text, -1) {
+		n, err := strconv.ParseInt(m[2], 10, 64)
+		if err != nil || n > redactSessionMaxSeenN {
+			continue
+		}
+		d := t.typeDigest(m[1])
+		cur, ok := t.seen[d]
+		if !ok && len(t.seen) >= redactSessionMaxSeenTypes {
+			continue
+		}
+		if n > cur {
+			t.seen[d] = n
+			t.dirty = true
+		}
+	}
+}
+
+// last is the number a new value of typ numbers on from: the highest the
+// session issued or saw in a returned text.
+func (t *sessionTable) last(typ string) int64 {
+	n := t.highest[typ]
+	if s := t.seen[t.typeDigest(typ)]; s > n {
+		n = s
+	}
+	return n
 }
 
 func (t *sessionTable) digest(typ, value string) string {
@@ -252,7 +355,7 @@ func (t *sessionTable) add(typ, value string, n int64) {
 // it into place, and dates the session to now.
 func (t *sessionTable) commit() error {
 	if t.dirty {
-		tf := sessionTableFileV1{Version: 1, Markers: make([]sessionMarker, 0, len(t.order))}
+		tf := sessionTableFileV1{Version: 1, Markers: make([]sessionMarker, 0, len(t.order)), Seen: t.seen}
 		for _, d := range t.order {
 			tf.Markers = append(tf.Markers, t.byHash[d])
 		}
@@ -425,9 +528,17 @@ func sweepIdleSessions(root string) {
 		if info, err := e.Info(); err != nil || !info.IsDir() || !info.ModTime().Before(cutoff) {
 			continue
 		}
+		if strings.HasPrefix(e.Name(), goneSessionPrefix) {
+			// Renamed aside by a remover that did not finish; nobody uses it.
+			_ = os.RemoveAll(dir)
+			continue
+		}
 		f, err := os.OpenFile(filepath.Join(dir, sessionLockFile), os.O_RDWR, 0o600) // #nosec G304 -- a fixed name under the state directory
 		if errors.Is(err, fs.ErrNotExist) {
-			_ = os.RemoveAll(dir)
+			// No lock file: one is never removed from a live session, so
+			// this is a remains. Renamed aside too, in case an opener is
+			// about to create its lock in it.
+			_ = removeSessionDir(dir)
 			continue
 		}
 		if err != nil {
@@ -438,7 +549,7 @@ func sweepIdleSessions(root string) {
 			continue
 		}
 		if info, err := os.Lstat(dir); err == nil && info.ModTime().Before(cutoff) {
-			_ = os.RemoveAll(dir)
+			_ = removeSessionDir(dir)
 		}
 		unlockSession(f)
 	}

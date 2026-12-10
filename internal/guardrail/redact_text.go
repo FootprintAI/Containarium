@@ -113,6 +113,7 @@ func redactTextScoped(ctx context.Context, engine Engine, req *pb.GuardrailRedac
 			return nil, err
 		}
 		defer table.close()
+		table.noteLiterals(text)
 	}
 	if len(spans) == 0 {
 		// Nothing to replace: the input, byte for byte. A session is still
@@ -303,7 +304,8 @@ func scanText(ctx context.Context, engine Engine, text string, kinds []pb.Guardr
 // text, so a number never repeats one and stays small whatever the input
 // holds. With a session table, a value the session already numbered keeps
 // its number, and a new value numbers on from the session's highest number
-// of its type, still skipping any the text uses.
+// of its type, issued or seen in a text it returned, still skipping any the
+// text uses.
 func replaceSpans(text string, spans []span, table *sessionTable) string {
 	used := map[string]map[int64]bool{}
 	for _, m := range numberedRE.FindAllStringSubmatch(text, -1) {
@@ -317,11 +319,6 @@ func replaceSpans(text string, spans []span, table *sessionTable) string {
 		used[m[1]][v] = true
 	}
 	last := map[string]int64{}
-	if table != nil {
-		for typ, n := range table.highest {
-			last[typ] = n
-		}
-	}
 	numbers := map[string]int64{}
 	runes := []rune(text)
 	var b strings.Builder
@@ -335,6 +332,9 @@ func replaceSpans(text string, spans []span, table *sessionTable) string {
 			num, ok = table.lookup(typ, value)
 		}
 		if !ok {
+			if _, started := last[typ]; !started && table != nil {
+				last[typ] = table.last(typ)
+			}
 			num = last[typ] + 1
 			for used[typ][num] {
 				num++

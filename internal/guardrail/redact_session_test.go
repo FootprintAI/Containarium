@@ -319,3 +319,151 @@ func TestRedactTextInSession_NeedsASessionID(t *testing.T) {
 		}
 	}
 }
+
+// IssuedMarkers is the reader the hook's marker deny (#4186) uses: the set
+// of markers a session issued. A session with no state, or with state idle
+// past RedactSessionIdle, has issued none (an empty set, not an error); a
+// damaged table is an error, so a caller can tell "none" from "cannot say".
+func TestIssuedMarkers(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+
+	got, err := IssuedMarkers(dir, "s")
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("no session: got %v, %v; want an empty set and no error", got, err)
+	}
+
+	sessionRedact(t, e, dir, "s", textPhone+" "+textEmail+" zed@example.com")
+	got, err = IssuedMarkers(dir, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"[EMAIL#1]": true, "[EMAIL#2]": true, "[PHONE_US#1]": true}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("markers = %v, want %v", got, want)
+	}
+
+	// Idle state is treated as gone: none issued.
+	now := time.Now()
+	prev := redactSessionNow
+	redactSessionNow = func() time.Time { return now.Add(RedactSessionIdle + time.Hour) }
+	got, err = IssuedMarkers(dir, "s")
+	redactSessionNow = prev
+	if err != nil || len(got) != 0 {
+		t.Errorf("idle session: got %v, %v; want an empty set and no error", got, err)
+	}
+
+	// An ended session has issued none.
+	must(t, EndRedactSession(dir, "s"))
+	if got, err := IssuedMarkers(dir, "s"); err != nil || len(got) != 0 {
+		t.Errorf("ended session: got %v, %v; want an empty set and no error", got, err)
+	}
+
+	// A damaged table is an error, never an empty set.
+	sessionRedact(t, e, dir, "damaged", textEmail)
+	must(t, os.WriteFile(filepath.Join(redactSessionDir(dir, "damaged"), sessionTableFile), []byte("{not json"), 0o600))
+	if got, err := IssuedMarkers(dir, "damaged"); err == nil {
+		t.Errorf("damaged table: got %v and no error, want an error", got)
+	}
+
+	if _, err := IssuedMarkers(dir, ""); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("empty session id: err = %v, want INVALID_ARGUMENT", err)
+	}
+}
+
+// Ending a session while calls on it are in flight is not an error, and
+// leaves a usable table: the session directory is renamed aside under the
+// lock before it is removed, so a late opener never creates its lock file
+// inside a directory being removed.
+func TestEndRedactSession_WhileCallsAreInFlight(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	for round := 0; round < 100; round++ {
+		var wg sync.WaitGroup
+		errs := make(chan error, 16)
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := RedactTextInSession(context.Background(), e, &pb.GuardrailRedactRequest{Text: "mail " + textEmail}, dir, "s"); err != nil {
+					errs <- fmt.Errorf("redact: %w", err)
+				}
+			}()
+		}
+		for i := 0; i < 3; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := EndRedactSession(dir, "s"); err != nil {
+					errs <- fmt.Errorf("end: %w", err)
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		// Whatever survived is a usable table: the one value has one number.
+		if got := sessionRedact(t, e, dir, "s", textEmail); got != "[EMAIL#1]" {
+			t.Fatalf("round %d: after the race = %q, want [EMAIL#1]", round, got)
+		}
+		must(t, EndRedactSession(dir, "s"))
+	}
+	// Nothing is left behind: no session directory and no renamed copy.
+	entries, err := os.ReadDir(filepath.Join(dir, redactSessionsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		var names []string
+		for _, en := range entries {
+			names = append(names, en.Name())
+		}
+		t.Errorf("left behind: %v", names)
+	}
+}
+
+// A [TYPE#n] that appeared literally in an earlier turn's returned text is
+// remembered: a value numbered in a later turn does not take it, so one
+// marker never comes to mean two things in one conversation. What is kept
+// for it is a number under a keyed digest of the type, never the text.
+func TestRedactTextInSession_RemembersLiteralMarkersFromEarlierTurns(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+
+	if got, want := sessionRedact(t, e, dir, "s", "see [EMAIL#1] above, and [ZZTOP#7]"), "see [EMAIL#1] above, and [ZZTOP#7]"; got != want {
+		t.Fatalf("turn 1 = %q, want %q", got, want)
+	}
+	if got, want := sessionRedact(t, e, dir, "s", "mail "+textEmail), "mail [EMAIL#2]"; got != want {
+		t.Fatalf("turn 2 = %q, want %q", got, want)
+	}
+	if got, want := sessionRedact(t, e, dir, "s", "and [EMAIL#5] then zed@example.com"), "and [EMAIL#5] then [EMAIL#6]"; got != want {
+		t.Fatalf("turn 3 = %q, want %q", got, want)
+	}
+	if got, want := sessionRedact(t, e, dir, "s", "a@example.com"), "[EMAIL#7]"; got != want {
+		t.Fatalf("turn 4 = %q, want %q", got, want)
+	}
+	// A literal marker was seen, not issued.
+	issued, err := IssuedMarkers(dir, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]bool{"[EMAIL#2]": true, "[EMAIL#6]": true, "[EMAIL#7]": true}; fmt.Sprint(issued) != fmt.Sprint(want) {
+		t.Errorf("issued = %v, want %v", issued, want)
+	}
+	// A type name taken from the text is not written in the clear.
+	for p, body := range stateFiles(t, dir) {
+		if strings.Contains(body, "ZZTOP") {
+			t.Errorf("%s holds a type name taken from the text", p)
+		}
+	}
+	// A refused call remembers nothing from its text.
+	before := stateFiles(t, dir)
+	if _, err := RedactTextInSession(context.Background(), e, &pb.GuardrailRedactRequest{Text: "[EMAIL#40] aws " + textAWS}, dir, "s"); err == nil {
+		t.Fatal("a secret in a session was not refused")
+	}
+	if after := stateFiles(t, dir); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Errorf("a refused call changed the state")
+	}
+}
