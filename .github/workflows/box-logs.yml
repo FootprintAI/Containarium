@@ -46,7 +46,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache-name: box-logs
 
       - name: internal/boxlogs under -race (script tests must not skip)

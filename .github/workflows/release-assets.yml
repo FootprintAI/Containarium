@@ -49,7 +49,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache-name: build-all
       - name: Build the macOS 11 client
         run: scripts/build-macos11.sh "$RUNNER_TEMP/macos11" 0.0.0-ci

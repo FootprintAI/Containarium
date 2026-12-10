@@ -31,7 +31,7 @@
 #   docker build -f images/slides-agent/Dockerfile -t containarium-slides-agent .
 
 ARG NODE_IMAGE=docker.io/library/node:22.23.4-trixie-slim
-ARG GO_IMAGE=docker.io/library/golang:1.27.4-bookworm
+ARG GO_IMAGE=docker.io/library/golang:1.27.5-bookworm
 # Minimum Debian chromium (trixie-security) the runtime may ship. Chromium
 # gets a batch of HIGH CVEs most weeks and the Trivy gate blocks on them, so a
 # stale apt layer reused from the build cache fails the release. Bump this to
