@@ -3,7 +3,6 @@
 package cmd
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -14,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -219,7 +219,7 @@ func TestChat_HeldSessionStartsNew(t *testing.T) {
 	if !hasArg(last.args, "--session-id", chatID2) || hasArg(last.args, "--resume", "") {
 		t.Errorf("args %v", last.args)
 	}
-	if !strings.Contains(out.String(), "held") {
+	if !strings.Contains(out.String(), "held") || !strings.Contains(out.String(), chatID2) {
 		t.Errorf("no notice: %q", out.String())
 	}
 }
@@ -254,6 +254,14 @@ func TestChat_Restart(t *testing.T) {
 	if id != chatID2 || started || notice == "" {
 		t.Errorf("held: %q %v %q", id, started, notice)
 	}
+	// A hold staged for an id with no redact state is still honoured.
+	sd2 := privateStateHome(t)
+	holdSession(t, sd2, chatID1)
+	id, started, notice, err = chatInit(sd2, chatID1, newID)
+	must(t, err)
+	if id != chatID2 || started || !strings.Contains(notice, chatID2) {
+		t.Errorf("held, no state: %q %v %q (notice must name the new id)", id, started, notice)
+	}
 	if _, _, _, err := chatInit("", chatID1, newID); err == nil {
 		t.Error("empty state dir accepted")
 	}
@@ -262,35 +270,106 @@ func TestChat_Restart(t *testing.T) {
 	}
 }
 
-// Criterion: one paste is one prompt; unmarked multi-line input is refused;
-// piped stdin is one prompt read to EOF.
-func TestChat_ReadPrompt(t *testing.T) {
-	br := func(s string) *bufio.Reader { return bufio.NewReaderSize(strings.NewReader(s), 4096) }
+// lineReader hands back one line per Read, the way a terminal in line mode
+// does: nothing is ever buffered behind the line just returned.
+type lineReader struct{ lines []string }
 
-	got, err := readChatPrompt(br("\x1b[200~"+chatPEM+"\x1b[201~\n"), true)
-	must(t, err)
-	if got != chatPEM {
-		t.Errorf("paste = %q", got)
+func (l *lineReader) Read(p []byte) (int, error) {
+	if len(l.lines) == 0 {
+		return 0, io.EOF
 	}
-	got, err = readChatPrompt(br("just one line\n"), true)
-	must(t, err)
-	if got != "just one line" {
-		t.Errorf("line = %q", got)
+	n := copy(p, l.lines[0])
+	l.lines[0] = l.lines[0][n:]
+	if l.lines[0] == "" {
+		l.lines = l.lines[1:]
 	}
-	r := br("line one\nline two\n")
-	if _, err = readChatPrompt(r, true); !errors.Is(err, errChatMultiLine) {
+	return n, nil
+}
+
+func termInput(lines ...string) *chatInput {
+	return newChatInput(&lineReader{lines: lines}, 200*time.Millisecond)
+}
+
+// Criterion: one paste is one prompt; unmarked multi-line input is refused;
+// piped stdin is one prompt read to EOF. Input is delivered a line per Read,
+// as a terminal does.
+func TestChat_ReadPrompt(t *testing.T) {
+	pemLines := strings.SplitAfter(chatPEM, "\n")
+	cases := []struct {
+		name  string
+		lines []string
+		want  string
+	}{
+		{"paste, markers on the first and last line", append(append([]string{"\x1b[200~" + pemLines[0]}, pemLines[1:len(pemLines)-1]...), pemLines[len(pemLines)-1]+"\x1b[201~\n"), chatPEM},
+		{"paste in one line", []string{"\x1b[200~" + chatPEM + "\x1b[201~\n"}, chatPEM},
+		{"typed then pasted", []string{"please check \x1b[200~a\n", "b\x1b[201~\n"}, "please check a\nb"},
+		{"typed after the paste", []string{"\x1b[200~a\n", "b\x1b[201~ what is this?\n"}, "a\nb what is this?"},
+		{"typed on both sides", []string{"x \x1b[200~a\x1b[201~ y\n"}, "x a y"},
+		{"one typed line", []string{"just one line\n"}, "just one line"},
+	}
+	for _, c := range cases {
+		got, err := readChatPrompt(termInput(c.lines...), true)
+		if err != nil || got != c.want {
+			t.Errorf("%s: got %q, %v; want %q", c.name, got, err, c.want)
+		}
+		if strings.Contains(got, "\x1b") {
+			t.Errorf("%s: escape sequence left in %q", c.name, got)
+		}
+	}
+
+	// Unmarked multi-line input: refused as a whole, nothing left behind.
+	in := termInput(pemLines[0], pemLines[1], pemLines[2])
+	if _, err := readChatPrompt(in, true); !errors.Is(err, errChatMultiLine) {
 		t.Errorf("unmarked multi-line err = %v", err)
 	}
-	if _, err = readChatPrompt(r, true); !errors.Is(err, io.EOF) {
+	if _, err := readChatPrompt(in, true); !errors.Is(err, io.EOF) {
 		t.Errorf("after refusal err = %v, want EOF (the rest was dropped)", err)
 	}
-	got, err = readChatPrompt(br("a\nb\nc\n"), false)
+	// A typed line followed by end of input is one prompt, not a refusal.
+	in = termInput("hello\n")
+	if got, err := readChatPrompt(in, true); err != nil || got != "hello" {
+		t.Errorf("line then EOF = %q, %v", got, err)
+	}
+	if _, err := readChatPrompt(in, true); !errors.Is(err, io.EOF) {
+		t.Errorf("second read err = %v, want EOF", err)
+	}
+	// A paste that never closes is an error.
+	if _, err := readChatPrompt(termInput("\x1b[200~a\n"), true); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("unterminated paste err = %v", err)
+	}
+
+	got, err := readChatPrompt(newChatInput(strings.NewReader("a\nb\nc\n"), 0), false)
 	must(t, err)
 	if got != "a\nb\nc" {
 		t.Errorf("piped = %q", got)
 	}
-	if _, err = readChatPrompt(br(""), false); !errors.Is(err, io.EOF) {
+	if _, err = readChatPrompt(newChatInput(strings.NewReader(""), 0), false); !errors.Is(err, io.EOF) {
 		t.Errorf("empty piped err = %v", err)
+	}
+}
+
+// The same refusal over a real pipe: lines written one at a time, as a
+// terminal's line discipline delivers a paste, are still one refused burst,
+// and a person's later line is a new prompt.
+func TestChat_ReadPromptPipeBurst(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	must(t, err)
+	defer pr.Close()
+	in := newChatInput(pr, 150*time.Millisecond)
+	go func() {
+		for _, l := range strings.SplitAfter(chatPEM+"\n", "\n") {
+			_, _ = pw.WriteString(l)
+		}
+		time.Sleep(600 * time.Millisecond)
+		_, _ = pw.WriteString("next prompt\n")
+		pw.Close()
+	}()
+	if _, err := readChatPrompt(in, true); !errors.Is(err, errChatMultiLine) {
+		t.Fatalf("burst err = %v", err)
+	}
+	got, err := readChatPrompt(in, true)
+	if err != nil || got != "next prompt" {
+		t.Errorf("later line = %q, %v", got, err)
 	}
 }
 

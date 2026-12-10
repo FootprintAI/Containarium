@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -162,15 +163,18 @@ func chatInit(stateDir, requested string, newID func() string) (id string, start
 	if _, perr := uuid.Parse(requested); perr != nil {
 		return "", false, "", fmt.Errorf("guardrail chat: --session must be a UUID")
 	}
+	// The hold check does not depend on the redact state: a hold can be
+	// staged for an id this wrapper never used.
+	if guardrailhook.SessionHeld(stateDir, requested) {
+		nid := newID()
+		return nid, false, "that session is held by the guardrail hook; starting a new session " + nid, nil
+	}
 	_, merr := guardrail.RedactSessionMarkers(stateDir, requested)
 	switch {
 	case errors.Is(merr, os.ErrNotExist):
 		return requested, false, "", nil
 	case merr != nil:
 		return "", false, "", fmt.Errorf("guardrail chat: session state cannot be read: %w", merr)
-	}
-	if guardrailhook.SessionHeld(stateDir, requested) {
-		return newID(), false, "that session is held by the guardrail hook; starting a new session", nil
 	}
 	return requested, true, "", nil
 }
@@ -179,7 +183,7 @@ func chatInit(stateDir, requested string, newID func() string) (id string, start
 // *chatRefusedError for a refusal, errChatStop when the session must end,
 // and any other error for a failure.
 func (c *chatSession) turn(ctx context.Context, prompt string) error {
-	if c.started && guardrailhook.SessionHeld(c.stateDir, c.id) {
+	if guardrailhook.SessionHeld(c.stateDir, c.id) {
 		c.renew("this session is held by the guardrail hook; starting a new session")
 	}
 	for attempt := 0; ; attempt++ {
@@ -222,7 +226,7 @@ func (c *chatSession) turn(ctx context.Context, prompt string) error {
 // left for its idle sweep: it may belong to a session the user can resume.
 func (c *chatSession) renew(why string) {
 	c.id, c.started = c.newID(), false
-	fmt.Fprintln(c.errOut, "guardrail chat: "+why)
+	fmt.Fprintln(c.errOut, "guardrail chat: "+why+" "+c.id)
 }
 
 // record writes one row to the hook's findings spool. A spool that cannot
@@ -255,14 +259,80 @@ const (
 	pasteEnd   = "\x1b[201~"
 )
 
-// readChatPrompt reads one prompt. Not interactive: all of r to EOF. On a
-// terminal: a bracketed paste (any number of lines) is one prompt; a typed
-// line is one prompt; more input already waiting behind a line with no paste
-// markers is a multi-line paste without them: it is dropped and refused.
-// io.EOF means no more input.
-func readChatPrompt(r *bufio.Reader, interactive bool) (string, error) {
+// chatPasteGrace is how long input arriving right behind a typed line is
+// still counted as part of the same paste. A terminal in line mode hands
+// over one line per read, so "is more input waiting" cannot be answered from
+// a buffer: a pasted block arrives as a burst of lines, a person's next line
+// does not.
+const chatPasteGrace = 40 * time.Millisecond
+
+type chatLine struct {
+	text string
+	err  error
+}
+
+// chatInput reads lines from the terminal (or any reader) on one goroutine
+// so a line can be waited for with a time limit.
+type chatInput struct {
+	r     io.Reader
+	grace time.Duration
+	lines chan chatLine
+	once  sync.Once
+}
+
+func newChatInput(r io.Reader, grace time.Duration) *chatInput {
+	return &chatInput{r: r, grace: grace, lines: make(chan chatLine)}
+}
+
+func (in *chatInput) start() {
+	in.once.Do(func() {
+		go func() {
+			br := bufio.NewReaderSize(in.r, 1<<16)
+			for {
+				l, err := br.ReadString('\n')
+				if l != "" {
+					in.lines <- chatLine{text: l}
+				}
+				if err != nil {
+					in.lines <- chatLine{err: err}
+					close(in.lines)
+					return
+				}
+			}
+		}()
+	})
+}
+
+// next waits for a line; wait 0 waits forever. ok is false on timeout.
+func (in *chatInput) next(wait time.Duration) (line string, ok bool, err error) {
+	in.start()
+	if wait <= 0 {
+		l, open := <-in.lines
+		if !open {
+			return "", true, io.EOF
+		}
+		return l.text, true, l.err
+	}
+	select {
+	case l, open := <-in.lines:
+		if !open {
+			return "", true, io.EOF
+		}
+		return l.text, true, l.err
+	case <-time.After(wait):
+		return "", false, nil
+	}
+}
+
+// readChatPrompt reads one prompt. Not interactive: all of in to EOF. On a
+// terminal: a bracketed paste (the markers may sit anywhere in the input, any
+// number of lines) is one prompt, with what was typed before and after it
+// kept; a typed line is one prompt; a further line arriving right behind a
+// line with no paste markers is a multi-line paste without them: the burst is
+// dropped and refused. io.EOF means no more input.
+func readChatPrompt(in *chatInput, interactive bool) (string, error) {
 	if !interactive {
-		b, err := io.ReadAll(r)
+		b, err := io.ReadAll(in.r)
 		if err != nil {
 			return "", err
 		}
@@ -272,34 +342,37 @@ func readChatPrompt(r *bufio.Reader, interactive bool) (string, error) {
 		}
 		return s, nil
 	}
-	line, err := r.ReadString('\n')
+	line, _, err := in.next(0)
 	if err != nil && line == "" {
 		return "", err
 	}
-	if rest, ok := strings.CutPrefix(line, pasteStart); ok {
-		var buf strings.Builder
-		for {
-			if before, _, done := strings.Cut(rest, pasteEnd); done {
-				buf.WriteString(before)
-				break
+	before, rest, pasted := strings.Cut(line, pasteStart)
+	if !pasted {
+		if extra, got, _ := in.next(in.grace); got && extra != "" {
+			for {
+				if extra, got, _ = in.next(in.grace); !got || extra == "" {
+					break
+				}
 			}
-			buf.WriteString(rest)
-			var rerr error
-			if rest, rerr = r.ReadString('\n'); rerr != nil && rest == "" {
-				return "", fmt.Errorf("guardrail chat: input ended inside a paste: %w", io.ErrUnexpectedEOF)
-			}
+			return "", errChatMultiLine
 		}
-		// The newline the terminal adds after the closing marker.
-		if r.Buffered() > 0 {
-			_, _ = r.ReadString('\n')
+		return strings.TrimRight(line, "\r\n"), nil
+	}
+	var buf strings.Builder
+	buf.WriteString(before)
+	for {
+		if body, after, done := strings.Cut(rest, pasteEnd); done {
+			buf.WriteString(body)
+			buf.WriteString(strings.TrimRight(after, "\r\n"))
+			break
 		}
-		return strings.TrimRight(buf.String(), "\r\n"), nil
+		buf.WriteString(rest)
+		var rerr error
+		if rest, _, rerr = in.next(0); rerr != nil && rest == "" {
+			return "", fmt.Errorf("guardrail chat: input ended inside a paste: %w", io.ErrUnexpectedEOF)
+		}
 	}
-	if r.Buffered() > 0 {
-		_, _ = r.Discard(r.Buffered())
-		return "", errChatMultiLine
-	}
-	return strings.TrimRight(line, "\r\n"), nil
+	return strings.TrimRight(buf.String(), "\r\n"), nil
 }
 
 // execClaude runs the user's claude with the prompt on stdin. The
@@ -352,7 +425,7 @@ func runGuardrailChat(cmd *cobra.Command, _ []string) error {
 		defer func() { _ = guardrail.EndRedactSession(stateDir, s.id) }()
 	}
 
-	in := bufio.NewReaderSize(cmd.InOrStdin(), 1<<16)
+	in := newChatInput(cmd.InOrStdin(), chatPasteGrace)
 	f, isFile := cmd.InOrStdin().(*os.File)
 	interactive := isFile && term.IsTerminal(int(f.Fd())) // #nosec G115 -- a file descriptor
 	turn := func(prompt string) error {
