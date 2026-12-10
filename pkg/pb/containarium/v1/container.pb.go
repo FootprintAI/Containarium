@@ -1959,7 +1959,12 @@ type CreateContainerResponse struct {
 	// `container` is unset. A client that asked for a dry run and gets false
 	// back is talking to a daemon that predates the field and really created
 	// (or tried to create) the box.
-	DryRun        bool `protobuf:"varint,5,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
+	DryRun bool `protobuf:"varint,5,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
+	// Provisioning steps that failed without failing the create, one line per
+	// step (a dev stack's pre- or post-install step, #4171). Empty when
+	// everything succeeded; a client must show these to the person who created
+	// the box.
+	Warnings      []string `protobuf:"bytes,6,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2027,6 +2032,13 @@ func (x *CreateContainerResponse) GetDryRun() bool {
 		return x.DryRun
 	}
 	return false
+}
+
+func (x *CreateContainerResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
 }
 
 // ListContainersRequest is the request to list containers
@@ -7282,7 +7294,7 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1aB\n" +
 	"\x14StackParametersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xc8\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe4\x01\n" +
 	"\x17CreateContainerResponse\x128\n" +
 	"\tcontainer\x18\x01 \x01(\v2\x1a.containarium.v1.ContainerR\tcontainer\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1f\n" +
@@ -7290,7 +7302,8 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"sshCommand\x12\x1f\n" +
 	"\vrdp_address\x18\x04 \x01(\tR\n" +
 	"rdpAddress\x12\x17\n" +
-	"\adry_run\x18\x05 \x01(\bR\x06dryRun\"\x86\x02\n" +
+	"\adry_run\x18\x05 \x01(\bR\x06dryRun\x12\x1a\n" +
+	"\bwarnings\x18\x06 \x03(\tR\bwarnings\"\x86\x02\n" +
 	"\x15ListContainersRequest\x125\n" +
 	"\x05state\x18\x01 \x01(\x0e2\x1f.containarium.v1.ContainerStateR\x05state\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x12Z\n" +

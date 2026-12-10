@@ -290,6 +290,8 @@ type createContainerResponse struct {
 	Container *containerResponse `json:"container"`
 	// DryRun echoes a validate-only request (#2925); Container is nil then.
 	DryRun bool `json:"dryRun"`
+	// Warnings are provisioning steps that failed without failing the create (#4171).
+	Warnings []string `json:"warnings"`
 }
 
 type getContainerResponse struct {
@@ -500,6 +502,7 @@ func (c *HTTPClient) CreateContainer(username, image, cpu, memory, disk string, 
 	}
 
 	info := containerToIncusInfo(result.Container)
+	info.Warnings = result.Warnings
 	return &info, nil
 }
 

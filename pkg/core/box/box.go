@@ -165,6 +165,9 @@ type BoxEndpoint struct {
 // The backend is responsible for translating its substrate's native form into
 // this shape — the server depends on BoxStatus, not on any incus type.
 type BoxStatus struct {
+	// Warnings lists provisioning steps that failed without failing the
+	// create. Set only on a Create result.
+	Warnings            []string
 	NetworkTenant       string
 	NetworkTenantSource pb.NetworkTenantSource
 	Ref                 BoxRef

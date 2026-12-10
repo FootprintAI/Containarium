@@ -555,6 +555,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	// Success!
 	fmt.Println()
 	fmt.Printf("✓ Container %s created successfully!\n", info.Name)
+	printCreateWarnings(os.Stderr, info.Warnings)
 	if serverAddr == "" && !noSSHKey {
 		fmt.Printf("✓ Jump server account: %s (proxy-only, no shell access)\n", username)
 	}

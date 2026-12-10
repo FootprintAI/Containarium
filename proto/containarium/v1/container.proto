@@ -705,6 +705,12 @@ message CreateContainerResponse {
   // back is talking to a daemon that predates the field and really created
   // (or tried to create) the box.
   bool dry_run = 5;
+
+  // Provisioning steps that failed without failing the create, one line per
+  // step (a dev stack's pre- or post-install step, #4171). Empty when
+  // everything succeeded; a client must show these to the person who created
+  // the box.
+  repeated string warnings = 6;
 }
 
 // ListContainersRequest is the request to list containers

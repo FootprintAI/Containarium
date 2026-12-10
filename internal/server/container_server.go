@@ -1206,6 +1206,12 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 
 			if err != nil {
 				log.Printf("Async container creation failed for %q: %v", req.Username, err)
+			} else if info != nil {
+				// The caller already has its CREATING response, so provisioning
+				// warnings can only be logged here.
+				for _, w := range info.Warnings {
+					log.Printf("Async container creation for %q: warning: %s", req.Username, w)
+				}
 			}
 
 			// Emit event on success
@@ -1340,6 +1346,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	resp = &pb.CreateContainerResponse{
 		Container: protoContainer,
 		Message:   fmt.Sprintf("Container %s created successfully", info.Ref.Name),
+		Warnings:  info.Warnings,
 	}
 
 	if ostype.IsWindows(req.OsType) {

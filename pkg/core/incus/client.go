@@ -590,6 +590,10 @@ type ContainerInfo struct {
 	// Empty when none was requested or the box predates the key.
 	Stack string
 
+	// Warnings lists provisioning steps that failed without failing the
+	// create (a stack step, #4171). Set only on the Create result.
+	Warnings []string
+
 	// PodmanEnabled mirrors user.containarium.podman_enabled: whether the box
 	// was created with podman support. True for boxes that predate the key.
 	PodmanEnabled bool
