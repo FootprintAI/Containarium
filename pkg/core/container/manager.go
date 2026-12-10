@@ -3,6 +3,7 @@ package container
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -1628,7 +1629,14 @@ func (m *Manager) InstallStack(username, stackID string) error {
 	}
 
 	// Verify the effective user exists in the container; fall back to "ubuntu"
+	// A non-zero exit is the answer "no such user" (#4162); anything else is
+	// a failure to ask, and falling back to ubuntu on it would run the
+	// install as the wrong user.
 	if err := m.incus.Exec(containerName, []string{"id", effectiveUser}); err != nil {
+		var exitErr *incus.ExitError
+		if !errors.As(err, &exitErr) {
+			return fmt.Errorf("check user %q in %q: %w", effectiveUser, containerName, err)
+		}
 		log.Printf("User %q not found in %q, falling back to ubuntu", effectiveUser, containerName)
 		effectiveUser = "ubuntu"
 	}
@@ -1689,7 +1697,9 @@ func (m *Manager) InstallStack(username, stackID string) error {
 		} else {
 			// Dev stacks: run as user
 			userCmd := []string{"su", "-", effectiveUser, "-c", cmd}
-			_ = m.incus.Exec(containerName, userCmd)
+			if err := m.incus.Exec(containerName, userCmd); err != nil {
+				log.Printf("Warning: stack post-install command failed: %v", err)
+			}
 		}
 	}
 
