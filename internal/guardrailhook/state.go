@@ -83,25 +83,32 @@ type state struct {
 	now      func() time.Time
 }
 
-func openState(cfg Config) (*state, error) {
-	if cfg.StateDir == "" {
-		return nil, errors.New("guardrail state directory is not set")
+// ensureStateDir creates the state directory, or checks an existing one is
+// private: a real directory, not a symbolic link, owned by the user, 0700.
+func ensureStateDir(dir string) error {
+	if dir == "" {
+		return errors.New("guardrail state directory is not set")
 	}
-	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
-		return nil, fmt.Errorf("guardrail state directory: %w", err)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("guardrail state directory: %w", err)
 	}
 	// MkdirAll leaves an existing directory as it found it. The key and the
 	// marker map are only private if the directory is.
-	info, err := os.Lstat(cfg.StateDir)
+	info, err := os.Lstat(dir)
 	if err != nil {
-		return nil, fmt.Errorf("guardrail state directory: %w", err)
+		return fmt.Errorf("guardrail state directory: %w", err)
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("guardrail state directory %s is not a directory (a symbolic link is refused)", cfg.StateDir)
+		return fmt.Errorf("guardrail state directory %s is not a directory (a symbolic link is refused)", dir)
 	}
-	if err := checkPrivateDir(cfg.StateDir, info); err != nil {
+	return checkPrivateDir(dir, info)
+}
+
+func openState(cfg Config) (*state, error) {
+	if err := ensureStateDir(cfg.StateDir); err != nil {
 		return nil, err
 	}
+	var err error
 	s := &state{dir: cfg.StateDir, markers: map[string]guardrail.VaultEntry{}, seen: map[string]string{}, spoolMax: cfg.SpoolMaxBytes, now: cfg.Now}
 	if s.key, err = loadOrCreateKey(filepath.Join(s.dir, keyFile)); err != nil {
 		return nil, err

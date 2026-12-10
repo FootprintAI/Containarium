@@ -723,6 +723,11 @@ func keyToken(k string) bool {
 
 const heldAdvice = "This session still holds that result: run /clear or start a new session to continue."
 
+// rawPromptAdvice follows the block of a prompt the user typed. The hook
+// cannot rewrite a prompt, so any finding blocks it, personal data included;
+// the wrapper redacts personal data before the prompt reaches the agent.
+const rawPromptAdvice = "A prompt typed to the agent is always blocked when it contains a finding, even personal data that `containarium guardrail chat` would replace with a marker. Remove it and send the prompt again, or send it through `containarium guardrail chat`, which redacts personal data first (secrets are still refused)."
+
 func (c *call) userPromptSubmit(ctx context.Context) (*hookOutput, error) {
 	block := func(reason string) *hookOutput {
 		return &hookOutput{Decision: decisionBlock, Reason: "Guardrail: " + reason,
@@ -734,7 +739,7 @@ func (c *call) userPromptSubmit(ctx context.Context) (*hookOutput, error) {
 		c.state.touchHold(c.in.SessionID)
 		return block("a tool result that was not checked or not redacted is held in this session, so prompts are refused. " + heldAdvice), nil
 	}
-	source, what := pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_PROMPT, "this prompt contains %s and was not sent. Remove it and send the prompt again."
+	source, what := pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_PROMPT, "this prompt contains %s and was not sent. "+rawPromptAdvice
 	if strings.HasPrefix(strings.TrimSpace(c.in.Prompt), taskNotificationPrefix) {
 		// A background event cannot be rewritten, only dropped whole.
 		source, what = pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TASK_NOTIFICATION, "a background event contained %s and was dropped."

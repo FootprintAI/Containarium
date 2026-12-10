@@ -22,6 +22,11 @@ enum GuardrailHookEvent {
   GUARDRAIL_HOOK_EVENT_POST_TOOL_BATCH = 4;
   GUARDRAIL_HOOK_EVENT_USER_PROMPT_SUBMIT = 5;
   GUARDRAIL_HOOK_EVENT_INSTRUCTIONS_LOADED = 6;
+  // Not an agent hook event: a row written by the prompt wrapper
+  // (`containarium guardrail chat`, #4177) for a finding it redacted or
+  // refused before the prompt reached the agent. Its source is PROMPT and its
+  // outcome REDACTED or BLOCKED.
+  GUARDRAIL_HOOK_EVENT_WRAPPER = 7;
 }
 
 // GuardrailHookSource is where the scanned text came from.
