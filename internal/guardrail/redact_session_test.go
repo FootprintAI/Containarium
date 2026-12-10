@@ -521,6 +521,129 @@ func TestEndRedactSession_OpenerCreatesLockInRemovedDir(t *testing.T) {
 	}
 }
 
+// ageSessionDir makes a session directory look unused for longer than
+// RedactSessionIdle, on the real clock.
+func ageSessionDir(t *testing.T, sdir string) {
+	t.Helper()
+	old := time.Now().Add(-RedactSessionIdle - time.Hour)
+	must(t, os.Chtimes(sdir, old, old))
+}
+
+// The sweep never removes a session it holds no lock on. A sweeper finds an
+// idle session directory with no lock file in it (or one removed since it
+// listed it: the same ENOENT). Before the sweeper removes it, a caller
+// resumes that session: makes the directory again, takes its lock, numbers a
+// value and returns [EMAIL#1]. The sweeper holds no lock, so nothing but the
+// removal itself can tell it the directory is in use: it must leave that
+// session alone. Removing it would restart the numbering, and [EMAIL#1]
+// would come to name a second value in the same conversation.
+func TestSweepIdleSessions_LeavesASessionResumedBeforeItsRemoval(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	sdir := redactSessionDir(dir, "s")
+	// What a sweeper takes for a remains: idle, and no lock file.
+	must(t, os.MkdirAll(sdir, 0o700))
+	ageSessionDir(t, sdir)
+
+	prev := removeRemainsDir
+	t.Cleanup(func() { removeRemainsDir = prev })
+	injected := false
+	removeRemainsDir = func(d string) error {
+		if injected || d != sdir {
+			return prev(d)
+		}
+		injected = true
+		// Between the sweeper's open (ENOENT) and its removal, a caller
+		// resumes the session and is returned a marker. That caller's own
+		// sweep removes the remains first (the nested call above).
+		if got := sessionRedact(t, e, dir, "s", textEmail); got != "[EMAIL#1]" {
+			t.Fatalf("resumed session = %q, want [EMAIL#1]", got)
+		}
+		return prev(d)
+	}
+
+	// The sweeper: any session call of the same user.
+	sessionRedact(t, e, dir, "sweeper", textEmail)
+	if !injected {
+		t.Fatal("the interleaving was not reached")
+	}
+
+	// The resumed session is intact: its marker still names its value, and a
+	// new value gets the next number, not the same one.
+	got, err := IssuedMarkers(dir, "s")
+	if err != nil || !got["[EMAIL#1]"] {
+		t.Fatalf("issued markers after the sweep = %v, %v; want [EMAIL#1] kept", got, err)
+	}
+	if got := sessionRedact(t, e, dir, "s", "zed@example.com"); got != "[EMAIL#2]" {
+		t.Errorf("a second value after the sweep = %q, want [EMAIL#2] ([EMAIL#1] names another value)", got)
+	}
+	if got := sessionRedact(t, e, dir, "s", textEmail); got != "[EMAIL#1]" {
+		t.Errorf("the first value after the sweep = %q, want [EMAIL#1]", got)
+	}
+	for _, f := range []string{sessionLockFile, sessionKeyFile, sessionTableFile} {
+		if _, err := os.Stat(filepath.Join(sdir, f)); err != nil {
+			t.Errorf("session %s: %v", f, err)
+		}
+	}
+}
+
+// What the sweep removes without a lock is an empty directory only: an idle
+// one with no lock file goes; an idle one with no lock file that still holds
+// something is not the sweep's to remove (it holds no lock that says nobody
+// is using it); a renamed-aside leftover goes with whatever is in it.
+func TestSweepIdleSessions_RemainsWithoutALock(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	root := filepath.Join(dir, redactSessionsDir)
+	empty := filepath.Join(root, "0123456789abcdef0123456789abcdef")
+	held := filepath.Join(root, "fedcba9876543210fedcba9876543210")
+	gone := filepath.Join(root, goneSessionPrefix+"0123456789abcdef0123456789abcdef-0011223344556677")
+	for _, d := range []string{empty, held, gone} {
+		must(t, os.MkdirAll(d, 0o700))
+	}
+	must(t, os.WriteFile(filepath.Join(held, sessionKeyFile), []byte("x"), 0o600))
+	must(t, os.WriteFile(filepath.Join(gone, sessionLockFile), nil, 0o600))
+	for _, d := range []string{empty, held, gone} {
+		ageSessionDir(t, d)
+	}
+
+	sessionRedact(t, e, dir, "sweeper", textEmail)
+
+	for _, d := range []string{empty, gone} {
+		if _, err := os.Lstat(d); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: kept (err = %v), want removed", filepath.Base(d), err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(held, sessionKeyFile)); err != nil {
+		t.Errorf("a directory holding a file was removed without its lock: %v", err)
+	}
+}
+
+// Something at the session's path that is not a directory is refused at
+// once. A dangling symbolic link there makes os.MkdirAll return EEXIST, the
+// error an opener otherwise takes for a session removed meanwhile; it must
+// not try again until the deadline and report a lock timeout.
+func TestRedactTextInSession_SessionPathNotADirectory(t *testing.T) {
+	dir := privateDir(t)
+	sdir := redactSessionDir(dir, "s")
+	must(t, os.MkdirAll(filepath.Dir(sdir), 0o700))
+	must(t, os.Symlink(filepath.Join(dir, "nowhere"), sdir))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := RedactTextInSession(ctx, newLiteralEngine(), &pb.GuardrailRedactRequest{Text: textEmail}, dir, "s")
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("err = %v after %v, want FAILED_PRECONDITION at once", err, time.Since(start).Round(time.Millisecond))
+	}
+	if !strings.Contains(err.Error(), "not a directory") {
+		t.Errorf("err = %v, want it to say the path is not a directory", err)
+	}
+	if _, lerr := os.Lstat(filepath.Join(dir, "nowhere")); !errors.Is(lerr, fs.ErrNotExist) {
+		t.Errorf("the link's target was made: %v", lerr)
+	}
+}
+
 // A [TYPE#n] that appeared literally in an earlier turn's returned text is
 // remembered: a value numbered in a later turn does not take it, so one
 // marker never comes to mean two things in one conversation. What is kept

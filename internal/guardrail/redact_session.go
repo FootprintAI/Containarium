@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -180,12 +181,13 @@ func removeSessionDir(dir string) error {
 	// it, so the last rmdir fails "directory not empty". That opener finds
 	// its lock is not the session's and opens again by name, now at the new
 	// path, so only opens already under way when the rename happened can
-	// add to the directory: removing it again finishes. Bounded, so a
-	// directory that cannot be removed for another reason is still an error.
+	// add to the directory: removing it again finishes. Bounded, and only
+	// for that error, so a directory that cannot be removed for another
+	// reason is an error at once.
 	var err error
 	for range removeAsideAttempts {
-		if err = removeAsideDir(aside); err == nil {
-			return nil
+		if err = removeAsideDir(aside); !errors.Is(err, syscall.ENOTEMPTY) {
+			return err
 		}
 	}
 	return err
@@ -498,9 +500,16 @@ func lockSessionDir(ctx context.Context, dir string, create bool) (*os.File, err
 			// EEXIST is not a failure: os.MkdirAll returns its mkdir's EEXIST
 			// when another opener made the directory and an ender renamed it
 			// aside before MkdirAll looked again. The open below finds no
-			// directory then, and the loop makes it again.
-			if err := mkdirSessionDir(dir); err != nil && !errors.Is(err, fs.ErrExist) {
-				return nil, status.Errorf(codes.Unavailable, "guardrail: redact session: %v", err)
+			// directory then, and the loop makes it again. It also returns
+			// EEXIST for something there that is not a directory (a dangling
+			// symbolic link), which no retry would change: refused at once.
+			if err := mkdirSessionDir(dir); err != nil {
+				if !errors.Is(err, fs.ErrExist) {
+					return nil, status.Errorf(codes.Unavailable, "guardrail: redact session: %v", err)
+				}
+				if info, lerr := os.Lstat(dir); lerr == nil && !info.IsDir() {
+					return nil, status.Errorf(codes.FailedPrecondition, "guardrail: redact session %s is not a directory (a symbolic link is refused)", dir)
+				}
 			}
 			flags |= os.O_CREATE
 		}
@@ -563,10 +572,9 @@ func sweepIdleSessions(root string) {
 		}
 		f, err := os.OpenFile(filepath.Join(dir, sessionLockFile), os.O_RDWR, 0o600) // #nosec G304 -- a fixed name under the state directory
 		if errors.Is(err, fs.ErrNotExist) {
-			// No lock file: one is never removed from a live session, so
-			// this is a remains. Renamed aside too, in case an opener is
-			// about to create its lock in it.
-			_ = removeSessionDir(dir)
+			// No lock file, or no directory any more. No lock is held
+			// here, so only an empty directory is removed.
+			_ = removeRemainsDir(dir)
 			continue
 		}
 		if err != nil {
@@ -582,3 +590,18 @@ func sweepIdleSessions(root string) {
 		unlockSession(f)
 	}
 }
+
+// removeRemainsDir removes a session directory the sweep found no lock file
+// in, if it is empty. The sweep holds no lock here, and its ENOENT also
+// means "the directory was removed since it was listed": by now a caller may
+// have made the session again and returned a marker from it, so the
+// directory must not be renamed aside or emptied. rmdir decides it in one
+// step. It removes only an empty directory: if an opener's lock file is
+// already there it fails and the session stays; if it comes first, the
+// opener's open finds no directory and makes it again. Nothing is lost by
+// stopping at empty: the lock is the first file made in a session directory
+// and is never removed from one in place (a removal first renames the whole
+// directory to a .gone- name), so a directory with no lock file holds
+// nothing. Replaceable in tests, to place an opener between the sweep's open
+// and its removal.
+var removeRemainsDir = os.Remove
