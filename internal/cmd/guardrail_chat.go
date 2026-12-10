@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -9,9 +8,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -42,9 +44,13 @@ is refused whole (exit status 3 when not interactive; the message names kinds,
 never a value). If the engine cannot be reached, or cannot fully scan the
 prompt, nothing is sent and the exit status is 1: it fails closed.
 
-Each prompt is one unit. On a terminal, a paste is one prompt (bracketed
-paste); multi-line input that arrives without paste markers is refused. Piped
-stdin is one prompt, read to EOF. There is no history file.
+Each prompt is one unit. On a terminal, a paste is part of one prompt
+(bracketed paste) and Enter sends it; multi-line input that arrives without
+paste markers is refused whole, whether or not it ends in a newline. Without
+bracketed paste that refusal is best effort: it relies on a paste arriving
+together, and lines that arrive more than half a second apart are separate
+prompts. Ctrl-D on an empty line or Ctrl-C ends the session. Piped stdin is one
+prompt, read to EOF. There is no history file.
 
 The first turn starts claude with --session-id and later turns use --resume,
 under your own claude sign-in, which this command does not touch. --session
@@ -93,6 +99,8 @@ var (
 	errChatStop = errors.New("guardrail chat: stopping")
 	// errChatMultiLine is multi-line input with no paste markers.
 	errChatMultiLine = errors.New("guardrail chat: multi-line input without bracketed paste is refused (paste on a terminal that supports it, or pipe the text on stdin)")
+	// errChatInterrupt is Ctrl-C at the prompt: the session ends.
+	errChatInterrupt = errors.New("guardrail chat: interrupted")
 )
 
 // chatRefusedError is a policy refusal: the prompt held a secret. kinds
@@ -259,43 +267,59 @@ const (
 	pasteEnd   = "\x1b[201~"
 )
 
-// chatPasteGrace is how long input arriving right behind a typed line is
-// still counted as part of the same paste. A terminal in line mode hands
-// over one line per read, so "is more input waiting" cannot be answered from
-// a buffer: a pasted block arrives as a burst of lines, a person's next line
-// does not.
-const chatPasteGrace = 40 * time.Millisecond
+// The terminal is read in raw mode while a prompt is typed, so every byte is
+// seen as it arrives, including the last line of a paste that has no
+// trailing newline (in line mode the terminal keeps that line in its own
+// edit buffer until Enter, where no reader can see it). Without paste
+// markers, a pasted block is told from typing by how it arrives: a person's
+// Enter is the last byte the terminal has sent, a pasted newline has more of
+// the paste right behind it.
+//
+// chatPasteGrace is how long after a typed Enter more input still counts as
+// part of the same paste: a person types one key per read, a paste arrives
+// at once. chatPastedLineGrace is the same wait after a line that itself
+// arrived several characters in one read (pasted, not typed): a paste can
+// come a line at a time through a slow link or a multiplexer, so its next
+// line is waited for longer. Input slower than that is not recognised as one
+// paste: without bracketed paste the refusal is best effort.
+const (
+	chatPasteGrace      = 40 * time.Millisecond
+	chatPastedLineGrace = 500 * time.Millisecond
+)
 
-type chatLine struct {
-	text string
-	err  error
+type chatChunk struct {
+	b   []byte
+	err error
 }
 
-// chatInput reads lines from the terminal (or any reader) on one goroutine
-// so a line can be waited for with a time limit.
+// chatInput reads the terminal (or any reader) on one goroutine, one read at
+// a time, so input can be waited for with a time limit.
 type chatInput struct {
-	r     io.Reader
-	grace time.Duration
-	lines chan chatLine
-	once  sync.Once
+	r io.Reader
+	// grace is the wait after a typed Enter, pasteGrace after a pasted line.
+	grace, pasteGrace time.Duration
+	// echo shows what is typed: a terminal in raw mode does not.
+	echo   io.Writer
+	chunks chan chatChunk
+	once   sync.Once
 }
 
 func newChatInput(r io.Reader, grace time.Duration) *chatInput {
-	return &chatInput{r: r, grace: grace, lines: make(chan chatLine)}
+	return &chatInput{r: r, grace: grace, pasteGrace: max(grace, chatPastedLineGrace), chunks: make(chan chatChunk)}
 }
 
 func (in *chatInput) start() {
 	in.once.Do(func() {
 		go func() {
-			br := bufio.NewReaderSize(in.r, 1<<16)
+			buf := make([]byte, 1<<16)
 			for {
-				l, err := br.ReadString('\n')
-				if l != "" {
-					in.lines <- chatLine{text: l}
+				n, err := in.r.Read(buf)
+				if n > 0 {
+					in.chunks <- chatChunk{b: append([]byte(nil), buf[:n]...)}
 				}
 				if err != nil {
-					in.lines <- chatLine{err: err}
-					close(in.lines)
+					in.chunks <- chatChunk{err: err}
+					close(in.chunks)
 					return
 				}
 			}
@@ -303,33 +327,166 @@ func (in *chatInput) start() {
 	})
 }
 
-// next waits for a line; wait 0 waits forever. ok is false on timeout.
-func (in *chatInput) next(wait time.Duration) (line string, ok bool, err error) {
+// next waits for one read's worth of input; wait 0 waits forever. ok is
+// false on timeout.
+func (in *chatInput) next(wait time.Duration) (b []byte, ok bool, err error) {
 	in.start()
-	if wait <= 0 {
-		l, open := <-in.lines
-		if !open {
-			return "", true, io.EOF
-		}
-		return l.text, true, l.err
+	var timeout <-chan time.Time
+	if wait > 0 {
+		timeout = time.After(wait)
 	}
 	select {
-	case l, open := <-in.lines:
+	case c, open := <-in.chunks:
 		if !open {
-			return "", true, io.EOF
+			return nil, true, io.EOF
 		}
-		return l.text, true, l.err
-	case <-time.After(wait):
-		return "", false, nil
+		return c.b, true, c.err
+	case <-timeout:
+		return nil, false, nil
+	}
+}
+
+// drain discards input until none arrives for wait, or input ends.
+func (in *chatInput) drain(wait time.Duration) {
+	for {
+		if _, ok, err := in.next(wait); !ok || err != nil {
+			return
+		}
+	}
+}
+
+func (in *chatInput) show(s string) {
+	if in.echo != nil {
+		_, _ = io.WriteString(in.echo, s)
+	}
+}
+
+// chatEditor is one prompt being read from a terminal in raw mode.
+type chatEditor struct {
+	in  *chatInput
+	buf []rune
+	esc []byte // an escape sequence in progress
+	utf []byte // a UTF-8 character in progress
+	cr  bool   // the last byte was a carriage return
+	// paste: between bracketed paste markers.
+	paste bool
+	// pasted: part of this line arrived several characters in one read
+	// outside paste markers, so it was pasted without them.
+	pasted bool
+	// enter: Enter outside a paste; extra: more input came after it.
+	enter, extra   bool
+	interrupt, eof bool
+}
+
+func (e *chatEditor) add(r rune) {
+	e.buf = append(e.buf, r)
+	if r == '\n' {
+		e.in.show("\r\n")
+	} else {
+		e.in.show(string(r))
+	}
+}
+
+// char adds one byte, decoding UTF-8; it reports whether a character was
+// completed.
+func (e *chatEditor) char(c byte) bool {
+	e.utf = append(e.utf, c)
+	if !utf8.FullRune(e.utf) {
+		return false
+	}
+	r, _ := utf8.DecodeRune(e.utf)
+	e.utf = e.utf[:0]
+	e.add(r)
+	return true
+}
+
+// escByte continues an escape sequence. The paste markers switch paste mode;
+// any other sequence (arrow keys and the like) is dropped.
+func (e *chatEditor) escByte(c byte) {
+	e.esc = append(e.esc, c)
+	intro := e.esc[1]
+	complete := (intro == '[' && len(e.esc) >= 3 && c >= 0x40 && c <= 0x7e) ||
+		(intro == 'O' && len(e.esc) == 3) ||
+		(intro != '[' && intro != 'O') ||
+		len(e.esc) > 32
+	if !complete {
+		return
+	}
+	switch string(e.esc) {
+	case pasteStart:
+		e.paste = true
+	case pasteEnd:
+		e.paste = false
+	}
+	e.esc = e.esc[:0]
+}
+
+// feed takes one read's worth of input.
+func (e *chatEditor) feed(b []byte) {
+	typed := 0
+	defer func() {
+		if typed > 1 {
+			e.pasted = true
+		}
+	}()
+	for _, c := range b {
+		if e.enter {
+			e.extra = true
+			return
+		}
+		if len(e.esc) > 0 {
+			if c >= 0x20 {
+				e.escByte(c)
+				continue
+			}
+			e.esc = e.esc[:0] // a control byte: not a sequence after all
+		}
+		afterCR := e.cr
+		e.cr = c == '\r'
+		switch {
+		case c == 0x1b:
+			e.esc = append(e.esc, c)
+		case c == '\n' && afterCR: // \r\n is one newline
+		case e.paste && (c == '\r' || c == '\n'):
+			e.add('\n')
+		case e.paste:
+			e.char(c)
+		case c == '\r' || c == '\n':
+			e.enter = true
+			e.in.show("\r\n")
+		case c == 0x7f || c == 0x08: // backspace
+			if n := len(e.buf); n > 0 {
+				e.buf = e.buf[:n-1]
+				e.in.show("\b \b")
+			}
+		case c == 0x15: // Ctrl-U
+			for range e.buf {
+				e.in.show("\b \b")
+			}
+			e.buf = e.buf[:0]
+		case c == 0x03: // Ctrl-C
+			e.interrupt = true
+			return
+		case c == 0x04: // Ctrl-D, on an empty line
+			if len(e.buf) == 0 {
+				e.eof = true
+				return
+			}
+		case c >= 0x20 || c == '\t':
+			if e.char(c) {
+				typed++
+			}
+		}
 	}
 }
 
 // readChatPrompt reads one prompt. Not interactive: all of in to EOF. On a
-// terminal: a bracketed paste (the markers may sit anywhere in the input, any
-// number of lines) is one prompt, with what was typed before and after it
-// kept; a typed line is one prompt; a further line arriving right behind a
-// line with no paste markers is a multi-line paste without them: the burst is
-// dropped and refused. io.EOF means no more input.
+// terminal, in raw mode: a bracketed paste (markers anywhere, any number of
+// lines, more than one per line) is part of the prompt, with what was typed
+// around it kept, and Enter outside a paste ends the prompt. Input that
+// follows an Enter without paste markers, in the same read or right behind
+// it, is a multi-line paste without them: all of it is discarded and the
+// prompt refused. io.EOF means no more input; errChatInterrupt is Ctrl-C.
 func readChatPrompt(in *chatInput, interactive bool) (string, error) {
 	if !interactive {
 		b, err := io.ReadAll(in.r)
@@ -342,37 +499,67 @@ func readChatPrompt(in *chatInput, interactive bool) (string, error) {
 		}
 		return s, nil
 	}
-	line, _, err := in.next(0)
-	if err != nil && line == "" {
-		return "", err
-	}
-	before, rest, pasted := strings.Cut(line, pasteStart)
-	if !pasted {
-		if extra, got, _ := in.next(in.grace); got && extra != "" {
-			for {
-				if extra, got, _ = in.next(in.grace); !got || extra == "" {
-					break
-				}
-			}
-			return "", errChatMultiLine
-		}
-		return strings.TrimRight(line, "\r\n"), nil
-	}
-	var buf strings.Builder
-	buf.WriteString(before)
+	e := &chatEditor{in: in}
 	for {
-		if body, after, done := strings.Cut(rest, pasteEnd); done {
-			buf.WriteString(body)
-			buf.WriteString(strings.TrimRight(after, "\r\n"))
-			break
+		var wait time.Duration
+		if e.enter {
+			wait = in.grace
+			if e.pasted {
+				wait = in.pasteGrace
+			}
 		}
-		buf.WriteString(rest)
-		var rerr error
-		if rest, _, rerr = in.next(0); rerr != nil && rest == "" {
-			return "", fmt.Errorf("guardrail chat: input ended inside a paste: %w", io.ErrUnexpectedEOF)
+		b, ok, err := in.next(wait)
+		if !ok { // nothing came after the Enter
+			return strings.TrimRight(string(e.buf), "\r\n"), nil
+		}
+		e.feed(b)
+		switch {
+		case e.extra:
+			in.drain(in.pasteGrace)
+			return "", errChatMultiLine
+		case e.interrupt:
+			return "", errChatInterrupt
+		case e.eof:
+			return "", io.EOF
+		}
+		if err != nil {
+			switch {
+			case e.paste:
+				return "", fmt.Errorf("guardrail chat: input ended inside a paste: %w", io.ErrUnexpectedEOF)
+			case e.enter || len(e.buf) > 0:
+				return strings.TrimRight(string(e.buf), "\r\n"), nil
+			}
+			return "", err
 		}
 	}
-	return strings.TrimRight(buf.String(), "\r\n"), nil
+}
+
+// chatTTY keeps a terminal in raw mode while a prompt is read and puts it
+// back: after each prompt, when the loop ends, and on a signal.
+type chatTTY struct {
+	fd    int
+	mu    sync.Mutex
+	saved *term.State
+}
+
+func (t *chatTTY) raw() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st, err := term.MakeRaw(t.fd)
+	if err != nil {
+		return fmt.Errorf("guardrail chat: terminal: %w", err)
+	}
+	t.saved = st
+	return nil
+}
+
+func (t *chatTTY) restore() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.saved != nil {
+		_ = term.Restore(t.fd, t.saved)
+		t.saved = nil
+	}
 }
 
 // execClaude runs the user's claude with the prompt on stdin. The
@@ -445,12 +632,48 @@ func runGuardrailChat(cmd *cobra.Command, _ []string) error {
 		return chatFinish(turn(prompt), cmd, s.errOut)
 	}
 
+	return runChatInteractive(s, in, f, turn)
+}
+
+// runChatInteractive is the prompt loop on a terminal. The terminal is in
+// raw mode only while a prompt is read; a signal, Ctrl-C or Ctrl-D at the
+// prompt, and every return put it back.
+func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(string) error) error {
+	t := &chatTTY{fd: int(tty.Fd())} // #nosec G115 -- a file descriptor
+	in.echo = s.errOut
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	stop := make(chan struct{})
+	defer func() {
+		signal.Stop(sigs)
+		close(stop)
+	}()
+	go func() {
+		select {
+		case sig := <-sigs:
+			t.restore()
+			fmt.Fprint(s.errOut, "\x1b[?2004l")
+			code := 1
+			if n, ok := sig.(syscall.Signal); ok {
+				code = 128 + int(n)
+			}
+			guardrailChatExit(code)
+		case <-stop:
+		}
+	}()
+	defer t.restore()
+
 	fmt.Fprint(s.errOut, "\x1b[?2004h") // bracketed paste on
 	defer fmt.Fprint(s.errOut, "\x1b[?2004l")
 	for {
 		fmt.Fprint(s.errOut, "> ")
+		if err := t.raw(); err != nil {
+			return err
+		}
 		prompt, err := readChatPrompt(in, true)
-		if errors.Is(err, io.EOF) {
+		t.restore()
+		if errors.Is(err, io.EOF) || errors.Is(err, errChatInterrupt) {
+			fmt.Fprintln(s.errOut)
 			return nil
 		}
 		if errors.Is(err, errChatMultiLine) {

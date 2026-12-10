@@ -354,15 +354,26 @@ func TestChat_ReadPrompt(t *testing.T) {
 func TestChat_ReadPromptPipeBurst(t *testing.T) {
 	pr, pw, err := os.Pipe()
 	must(t, err)
-	defer pr.Close()
+	t.Cleanup(func() {
+		if err := pr.Close(); err != nil {
+			t.Errorf("close read end: %v", err)
+		}
+	})
 	in := newChatInput(pr, 150*time.Millisecond)
+	closed := make(chan error, 1)
 	go func() {
 		for _, l := range strings.SplitAfter(chatPEM+"\n", "\n") {
 			_, _ = pw.WriteString(l)
 		}
-		time.Sleep(600 * time.Millisecond)
+		// Well past the wait for the rest of a pasted burst.
+		time.Sleep(in.pasteGrace + 700*time.Millisecond)
 		_, _ = pw.WriteString("next prompt\n")
-		pw.Close()
+		closed <- pw.Close()
+	}()
+	defer func() {
+		if err := <-closed; err != nil {
+			t.Errorf("close write end: %v", err)
+		}
 	}()
 	if _, err := readChatPrompt(in, true); !errors.Is(err, errChatMultiLine) {
 		t.Fatalf("burst err = %v", err)
