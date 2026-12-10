@@ -66,10 +66,16 @@ func TestChatFindings_RefusedPromptLeavesBlockedRow(t *testing.T) {
 		t.Fatal("want a refusal")
 	}
 	rows, raw := chatSpoolRows(t, stateDir)
-	if len(rows) == 0 {
-		t.Fatal("a refused prompt left no row")
+	if len(fc.calls) != 0 {
+		t.Errorf("claude ran on a refused prompt: %v", fc.calls)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("a refused prompt must leave exactly one row (the secret), got %v", rows)
 	}
 	for _, r := range rows {
+		if r.GetSource() != pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_PROMPT || r.GetSessionId() != chatID1 {
+			t.Errorf("row source/session = %v/%q", r.GetSource(), r.GetSessionId())
+		}
 		if r.GetEvent() != pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_WRAPPER ||
 			r.GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_BLOCKED ||
 			r.GetKind() != pb.GuardrailKind_GUARDRAIL_KIND_SECRET || r.GetType() == "" {
@@ -87,13 +93,55 @@ func TestChatFindings_SizeCapApplies(t *testing.T) {
 	must(t, os.MkdirAll(stateDir, 0o700))
 	full := strings.Repeat("x", guardrailhook.DefaultSpoolMaxBytes-10)
 	must(t, os.WriteFile(spool, []byte(full), 0o600))
+	before, err := os.Stat(spool)
+	must(t, err)
 	must(t, s.turn(context.Background(), "mail "+redactSampleEmail))
 	info, err := os.Stat(spool)
 	must(t, err)
+	if info.Size() != before.Size() {
+		t.Errorf("spool size %d -> %d, want unchanged", before.Size(), info.Size())
+	}
 	if info.Size() > guardrailhook.DefaultSpoolMaxBytes {
 		t.Errorf("spool grew to %d, past its cap", info.Size())
 	}
 	if len(fc.calls) != 1 {
 		t.Error("a full spool must not stop the turn")
 	}
+}
+
+// One row per finding: a type seen three times leaves three rows, for both
+// outcomes (#4183: "count is for coverage records only").
+func TestChatFindings_OneRowPerFinding(t *testing.T) {
+	count := func(rows []*pb.GuardrailHookRecord, outcome pb.GuardrailHookOutcome, typ string) int {
+		n := 0
+		for _, r := range rows {
+			if r.GetOutcome() == outcome && r.GetType() == typ {
+				n++
+			}
+		}
+		return n
+	}
+	t.Run("redacted", func(t *testing.T) {
+		s, _, stateDir := chatTestSession(t, &fakeClaude{})
+		must(t, s.turn(context.Background(), "mail "+redactSampleEmail+" and "+redactSampleEmail+" and "+redactSampleEmail+", call "+redactSamplePhone))
+		rows, raw := chatSpoolRows(t, stateDir)
+		red := pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED
+		if got := count(rows, red, "EMAIL"); got != 3 {
+			t.Errorf("EMAIL rows = %d, want 3 (rows %v)", got, rows)
+		}
+		if got := count(rows, red, "PHONE_US"); got != 1 {
+			t.Errorf("PHONE_US rows = %d, want 1", got)
+		}
+		assertNoSampleValue(t, "findings spool", raw)
+	})
+	t.Run("blocked", func(t *testing.T) {
+		s, _, stateDir := chatTestSession(t, &fakeClaude{})
+		if err := s.turn(context.Background(), "keys "+hookSynthKey+" and "+hookSynthKey); err == nil {
+			t.Fatal("want a refusal")
+		}
+		rows, _ := chatSpoolRows(t, stateDir)
+		if len(rows) != 2 {
+			t.Errorf("rows = %v, want 2 BLOCKED rows", rows)
+		}
+	})
 }

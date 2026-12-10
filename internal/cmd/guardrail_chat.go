@@ -237,16 +237,31 @@ func (c *chatSession) renew(why string) {
 	fmt.Fprintln(c.errOut, "guardrail chat: "+why+" "+c.id)
 }
 
-// record writes one row to the hook's findings spool. A spool that cannot
-// be written is a warning, not a reason to drop the turn: the redaction
-// already happened.
+// maxChatRowsPerType bounds the rows one (kind, type) entry can write in a
+// turn, so a huge paste cannot turn into millions of appends. The spool's own
+// size cap still applies to every row.
+const maxChatRowsPerType = 1000
+
+// record writes one row per finding (n.Count rows, as the hook does: one row
+// per hit) to the hook's findings spool. A spool that cannot be written is a
+// warning, not a reason to drop the turn: the redaction already happened.
 func (c *chatSession) record(outcome pb.GuardrailHookOutcome, n *pb.GuardrailRedactCount, engineID, engineVersion string) {
-	err := guardrailhook.AppendWrapperFinding(c.stateDir, 0, guardrailhook.WrapperFinding{
-		SessionID: c.id, Outcome: outcome, Kind: n.GetKind(), Type: n.GetType(),
-		EngineID: engineID, EngineVersion: engineVersion,
-	})
-	if err != nil {
-		fmt.Fprintln(c.errOut, "guardrail chat: warning: the finding was not recorded: "+err.Error())
+	rows := int(n.GetCount())
+	if rows < 1 {
+		rows = 1
+	}
+	if rows > maxChatRowsPerType {
+		rows = maxChatRowsPerType
+	}
+	for i := 0; i < rows; i++ {
+		err := guardrailhook.AppendWrapperFinding(c.stateDir, 0, guardrailhook.WrapperFinding{
+			SessionID: c.id, Outcome: outcome, Kind: n.GetKind(), Type: n.GetType(),
+			EngineID: engineID, EngineVersion: engineVersion,
+		})
+		if err != nil {
+			fmt.Fprintln(c.errOut, "guardrail chat: warning: the finding was not recorded: "+err.Error())
+			return
+		}
 	}
 }
 
