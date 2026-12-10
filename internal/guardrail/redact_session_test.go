@@ -424,6 +424,56 @@ func TestEndRedactSession_WhileCallsAreInFlight(t *testing.T) {
 	}
 }
 
+// The interleaving behind TestEndRedactSession_WhileCallsAreInFlight's rare
+// failure, made deterministic. os.MkdirAll stats the session directory
+// (absent: just renamed aside by an ender), another opener makes it and its
+// lock file, this opener's mkdir finds it there (EEXIST), an ender then
+// renames it aside, and MkdirAll's check after the failed mkdir finds
+// nothing, so it returns the EEXIST. An opener that meets this must make
+// the session again, never fail with "mkdir ...: file exists".
+func TestRedactTextInSession_DirRemovedBetweenMkdirAndCheck(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	sdir := redactSessionDir(dir, "s")
+	prev := mkdirSessionDir
+	t.Cleanup(func() { mkdirSessionDir = prev })
+	injected := false
+	mkdirSessionDir = func(d string) error {
+		if injected || d != sdir {
+			return prev(d)
+		}
+		injected = true
+		// Another opener makes the directory and its lock file.
+		must(t, os.Mkdir(d, 0o700))
+		must(t, os.WriteFile(filepath.Join(d, sessionLockFile), nil, 0o600))
+		// This opener's mkdir: the real error, EEXIST.
+		err := os.Mkdir(d, 0o700)
+		if !errors.Is(err, fs.ErrExist) {
+			t.Fatalf("mkdir over an existing directory = %v, want EEXIST", err)
+		}
+		// An ender renames the directory aside and removes it.
+		must(t, removeSessionDir(d))
+		// MkdirAll's Lstat now finds nothing, so it returns the mkdir error.
+		return err
+	}
+
+	if got := sessionRedact(t, e, dir, "s", textEmail); got != "[EMAIL#1]" {
+		t.Fatalf("redact = %q, want [EMAIL#1]", got)
+	}
+	if !injected {
+		t.Fatal("the interleaving was not reached")
+	}
+	// The session the opener made again is complete and usable.
+	if got := sessionRedact(t, e, dir, "s", "again "+textEmail); got != "again [EMAIL#1]" {
+		t.Fatalf("second redact = %q, want %q", got, "again [EMAIL#1]")
+	}
+	for _, f := range []string{sessionLockFile, sessionKeyFile, sessionTableFile} {
+		if _, err := os.Stat(filepath.Join(sdir, f)); err != nil {
+			t.Errorf("session %s: %v", f, err)
+		}
+	}
+}
+
 // A [TYPE#n] that appeared literally in an earlier turn's returned text is
 // remembered: a value numbered in a later turn does not take it, so one
 // marker never comes to mean two things in one conversation. What is kept

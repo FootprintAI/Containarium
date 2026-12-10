@@ -475,7 +475,11 @@ func lockSessionDir(ctx context.Context, dir string, create bool) (*os.File, err
 		}
 		flags := os.O_RDWR
 		if create {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
+			// EEXIST is not a failure: os.MkdirAll returns its mkdir's EEXIST
+			// when another opener made the directory and an ender renamed it
+			// aside before MkdirAll looked again. The open below finds no
+			// directory then, and the loop makes it again.
+			if err := mkdirSessionDir(dir); err != nil && !errors.Is(err, fs.ErrExist) {
 				return nil, status.Errorf(codes.Unavailable, "guardrail: redact session: %v", err)
 			}
 			flags |= os.O_CREATE
@@ -514,6 +518,10 @@ func lockSessionDir(ctx context.Context, dir string, create bool) (*os.File, err
 		}
 	}
 }
+
+// mkdirSessionDir makes a session's directory. Replaceable in tests, to
+// place a remover between its steps.
+var mkdirSessionDir = func(dir string) error { return os.MkdirAll(dir, 0o700) }
 
 // sweepIdleSessions removes the sessions not used for RedactSessionIdle.
 // Best effort. A session whose lock is held is in use and is skipped.
