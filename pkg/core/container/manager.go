@@ -658,7 +658,9 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 	if m.observeStage != nil {
 		m.observeStage(StageTotal, time.Since(createStart))
 	}
-	info.Warnings = stackWarnings
+	if info != nil {
+		info.Warnings = stackWarnings
+	}
 	return info, nil
 }
 
@@ -794,11 +796,15 @@ func (m *Manager) installPackagesCollect(containerName string, enablePodman bool
 // names the step by its position and the start of its command, never the
 // parameter-bearing environment prefix the step ran with.
 func stackStepWarning(stackID, phase string, idx, total int, cmd string, err error) string {
-	cmd = strings.Join(strings.Fields(cmd), " ")
-	if len(cmd) > 80 {
-		cmd = cmd[:80] + "..."
+	cmd = strings.Join(strings.Fields(strings.ToValidUTF8(cmd, "")), " ")
+	if r := []rune(cmd); len(r) > 80 {
+		cmd = string(r[:80]) + "..."
 	}
-	return fmt.Sprintf("stack %q %s step %d of %d failed (%s): %v", stackID, phase, idx, total, cmd, err)
+	// The warning travels in a proto3 string field, which must be valid UTF-8
+	// and is documented as one line; the step's output tail is cut at a byte
+	// offset and spans lines, so repair and collapse it here.
+	w := fmt.Sprintf("stack %q %s step %d of %d failed (%s): %v", stackID, phase, idx, total, cmd, err)
+	return strings.Join(strings.Fields(strings.ToValidUTF8(w, "")), " ")
 }
 
 func (m *Manager) installPackagesInto(containerName string, enablePodman bool, stackID string, stackParams map[string]string, username string, family ostype.OSFamily, warnings *[]string) error {

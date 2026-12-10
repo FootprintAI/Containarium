@@ -2233,6 +2233,8 @@ type CreateContainerResponse struct {
 	Container  Container `json:"container"`
 	Message    string    `json:"message"`
 	SSHCommand string    `json:"sshCommand,omitempty"`
+	// Warnings are provisioning steps that failed without failing the create (#4171).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type ListContainersResponse struct {

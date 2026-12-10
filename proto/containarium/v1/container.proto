@@ -707,7 +707,7 @@ message CreateContainerResponse {
   bool dry_run = 5;
 
   // Provisioning steps that failed without failing the create, one line per
-  // step (a dev stack's pre- or post-install step, #4171). Empty when
+  // step, naming the step and the tail of its output (a dev stack's pre- or post-install step, #4171). Empty when
   // everything succeeded; a client must show these to the person who created
   // the box.
   repeated string warnings = 6;

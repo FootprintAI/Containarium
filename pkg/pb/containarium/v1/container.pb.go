@@ -1961,7 +1961,7 @@ type CreateContainerResponse struct {
 	// (or tried to create) the box.
 	DryRun bool `protobuf:"varint,5,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
 	// Provisioning steps that failed without failing the create, one line per
-	// step (a dev stack's pre- or post-install step, #4171). Empty when
+	// step, naming the step and the tail of its output (a dev stack's pre- or post-install step, #4171). Empty when
 	// everything succeeded; a client must show these to the person who created
 	// the box.
 	Warnings      []string `protobuf:"bytes,6,rep,name=warnings,proto3" json:"warnings,omitempty"`

@@ -2447,6 +2447,12 @@ func handleCreateContainer(client API, args map[string]interface{}) (string, err
 	result += fmt.Sprintf("TTL: %s\n", lc.TTL)
 	result += fmt.Sprintf("Auto-sleep: %s\n", lc.AutoSleep)
 	result += fmt.Sprintf("\n%s", resp.Message)
+	if len(resp.Warnings) > 0 {
+		result += fmt.Sprintf("\n\nWARNING: the box was created, but %d provisioning step(s) failed:\n", len(resp.Warnings))
+		for _, w := range resp.Warnings {
+			result += fmt.Sprintf("  - %s\n", w)
+		}
+	}
 
 	// Always tell the caller how to reach the box and which tool to use —
 	// independent of whether we generated a key. The daemon stamps ssh_host
