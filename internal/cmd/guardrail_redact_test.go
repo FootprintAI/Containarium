@@ -125,6 +125,7 @@ func runRedact(t *testing.T, stdin string, args ...string) (stdout, stderr strin
 	// cobra keeps flag values across Execute calls in one process.
 	guardrailRedactEngine, guardrailRedactKinds, guardrailRedactBlock = "", nil, nil
 	guardrailRedactJSON, guardrailRedactTimeout = false, 30*time.Second
+	guardrailRedactSession, guardrailRedactStateDir = "", ""
 	guardrailRedactCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
 	prev := guardrailRedactExit
 	guardrailRedactExit = func(c int) { code = c }

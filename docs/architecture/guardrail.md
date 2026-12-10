@@ -354,8 +354,58 @@ can strip the text and continue.
   value. Errors name kinds, types and counts only, and an engine's error is
   reported by its code alone, since its message can quote the text.
 
-The redacted text goes to whoever called. `redact` writes no state, and
-because there is no restore map it cannot restore anything.
+The redacted text goes to whoever called. Without `--session`, `redact`
+writes no state, and because there is no restore map it cannot restore
+anything.
+
+### Session-scoped markers
+
+Without a session a number means something only within one call, so across
+a resumed conversation `[EMAIL#1]` can name different values in different
+turns. `redact --session <id>` (#4180, design #4177) keeps the numbering
+for one session: the same personal-data value gets the same marker in every
+call, and a new value gets the next number of its type, still skipping any
+number a `[TYPE#n]` in the text already uses, or that one used in an
+earlier text of the session (so a literal `[EMAIL#1]` quoted in turn 1 is
+not later given to a value). A different session id numbers from 1 again. `guardrail.RedactTextInSession` is the code; the RPC
+and `RedactBoxText` stay stateless and take no session.
+
+- **Personal data only.** In a session `pii` is the only redact kind
+  (`--kind secret` is a usage error) and `secret` is always a block kind,
+  whatever `--block` says. A text with a secret is refused (exit 3) before
+  the session's state is opened, so no secret, or digest of one, is ever
+  written.
+- **State.** Per session, under `--state-dir` (default: the hook's state
+  directory) in `redact-sessions/<digest of the id>/`: a random 32-byte key
+  and a table of `HMAC-SHA256(key, type, value) → number`, never a value,
+  plus, per type, the highest `[TYPE#n]` number seen literally in a
+  returned text, keyed by `HMAC-SHA256(key, type)` so a type name taken
+  from the text is not stored in the clear. Files are 0600 in 0700
+  directories, and a state directory open to other users is refused.
+- **This loosens "nothing maps a number back".** The digest table sits
+  beside its key, so a low-entropy value (a short name, a phone number) can
+  be recovered by trying candidates. That is limited to personal data, in
+  the user's own directory, for the life of the session.
+- **Lifetime.** `guardrail.EndRedactSession` removes a session's state at
+  once (the wrapper calls it on a clean exit). State not used for 24 hours
+  (`RedactSessionIdle`) is removed by the next session call, and is treated
+  as gone until then. Removal renames the session's directory aside under
+  its lock first, so a call opening the session at that moment starts a new
+  one instead of racing the removal.
+- **Concurrency.** Every call on a session takes an advisory lock on it for
+  the whole numbering, re-scan included, so two processes on one session id
+  never give one number to two values or lose one. A new number is written
+  only once the text it was given in is returned.
+- **Readers.** `guardrail.IssuedMarkers(stateDir, sessionID)` is the set of
+  markers a session issued (`[EMAIL#1]`, never a value or digest): a
+  session with no live state (never started, ended, or idle) has issued
+  none, an empty set and no error, and a table that cannot be read is an
+  error, so "none issued" and "cannot say" stay apart. A marker that only
+  appeared literally in a text was not issued and is not in it.
+  `guardrail.RedactSessionMarkers` is the same as a list, with no live state
+  reported as `fs.ErrNotExist`.
+- **Platforms.** Sessions use `flock`; on Windows a session call is
+  refused.
 
 ### Redaction through the daemon
 
