@@ -1,0 +1,445 @@
+package guardrail
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// Session-scoped markers (#4180; docs/architecture/guardrail.md, "Text
+// redaction", "Session-scoped markers"). Without a session a [TYPE#n]
+// number means something only within one call. A wrapper that sends each
+// redacted prompt as one turn of one conversation needs [EMAIL#1] to name
+// the same value in every turn, so RedactTextInSession keeps, per session,
+// which number each personal-data value was given.
+//
+// What is kept is a keyed digest of each value, never the value: a random
+// per-session key and a table of HMAC-SHA256(key, type, value) -> number,
+// 0600 files in a 0700 directory of the user's own state directory. Only
+// personal data is numbered this way. In a session secrets are always a
+// block kind, so a text holding one is refused before the session's state
+// is opened, and no secret, or digest of one, is ever written.
+//
+// A digest table beside its key can be brute-forced for a low-entropy value
+// (a short name, a phone number), so this is weaker than the stateless
+// form, where nothing maps a number back. It is limited to personal data,
+// in the user's own directory, for the life of the session.
+//
+// Calls on one session take an advisory lock on it, so two processes
+// numbering at once do not give one number twice or lose a value.
+
+// RedactSessionIdle is how long a session's state is kept after its last
+// use. State idle longer is removed by the next session call of the same
+// user, whatever its session, and is treated as gone until then.
+const RedactSessionIdle = 24 * time.Hour
+
+// redactSessionMaxID bounds a session id. Claude Code's are UUIDs.
+const redactSessionMaxID = 256
+
+// Under the state directory (the hook's, by default): one directory per
+// session, named by a digest of the session id.
+const (
+	redactSessionsDir = "redact-sessions"
+	sessionLockFile   = "lock"
+	sessionKeyFile    = "key"          // 32 random bytes, hex
+	sessionTableFile  = "markers.json" // a sessionTableFileV1
+)
+
+// redactSessionNow is the clock, replaceable in tests.
+var redactSessionNow = time.Now
+
+// sessionTableFileV1 is the session's marker table on disk.
+type sessionTableFileV1 struct {
+	Version int             `json:"version"`
+	Markers []sessionMarker `json:"markers"`
+}
+
+// sessionMarker is one numbered value: a keyed digest of it, never the
+// value.
+type sessionMarker struct {
+	// Digest is hex HMAC-SHA256(session key, type 0x1f value).
+	Digest string `json:"digest"`
+	// Type is the placeholder type, [A-Z0-9_]+.
+	Type string `json:"type"`
+	// N is the placeholder number.
+	N int64 `json:"n"`
+}
+
+func (m sessionMarker) placeholder() string { return fmt.Sprintf("[%s#%d]", m.Type, m.N) }
+
+// RedactTextInSession is RedactText with numbers kept across calls of one
+// session: a personal-data value gets the number this session first gave
+// it, and a new value the next number of its type. Personal data is the
+// only kind redacted: a redact kind other than PII is INVALID_ARGUMENT, and
+// SECRET is always a block kind. stateDir must be private to the user; the
+// session's state lives under it. Errors are RedactText's, plus
+// INVALID_ARGUMENT for a bad session id and FAILED_PRECONDITION or
+// UNAVAILABLE when the state cannot be used.
+func RedactTextInSession(ctx context.Context, engine Engine, req *pb.GuardrailRedactRequest, stateDir, sessionID string) (*pb.GuardrailRedactResponse, error) {
+	if err := validRedactSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	for _, k := range req.GetRedactKinds() {
+		if k != pb.GuardrailKind_GUARDRAIL_KIND_PII {
+			return nil, status.Errorf(codes.InvalidArgument, "guardrail: in a session only personal data (pii) is redacted; %v cannot be a redact kind (secrets are always refused)", k)
+		}
+	}
+	scoped := proto.Clone(req).(*pb.GuardrailRedactRequest)
+	hasSecret := false
+	for _, k := range scoped.GetBlockKinds() {
+		hasSecret = hasSecret || k == pb.GuardrailKind_GUARDRAIL_KIND_SECRET
+	}
+	if !hasSecret {
+		scoped.BlockKinds = append(scoped.BlockKinds, pb.GuardrailKind_GUARDRAIL_KIND_SECRET)
+	}
+	return redactTextScoped(ctx, engine, scoped, func(ctx context.Context) (*sessionTable, error) {
+		return openSessionTable(ctx, stateDir, sessionID)
+	})
+}
+
+// EndRedactSession removes a session's state at once: its key and its
+// table. Ending a session with no state is not an error.
+func EndRedactSession(stateDir, sessionID string) error {
+	if err := validRedactSessionID(sessionID); err != nil {
+		return err
+	}
+	dir := redactSessionDir(stateDir, sessionID)
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	lock, err := lockSessionDir(ctx, dir, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // ended or swept meanwhile
+	}
+	if err != nil {
+		return err
+	}
+	defer unlockSession(lock)
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("guardrail: end redact session: %w", err)
+	}
+	return nil
+}
+
+// RedactSessionMarkers lists the placeholders a session has issued, such as
+// [EMAIL#1]. A session with no state, or with state idle past
+// RedactSessionIdle, is fs.ErrNotExist. It never returns a value or a
+// digest.
+func RedactSessionMarkers(stateDir, sessionID string) ([]string, error) {
+	if err := validRedactSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	dir := redactSessionDir(stateDir, sessionID)
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.ModTime().Before(redactSessionNow().Add(-RedactSessionIdle)) {
+		return nil, fmt.Errorf("guardrail: redact session: %w", fs.ErrNotExist)
+	}
+	tf, err := readSessionTable(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(tf.Markers))
+	for _, m := range tf.Markers {
+		out = append(out, m.placeholder())
+	}
+	return out, nil
+}
+
+func validRedactSessionID(id string) error {
+	if id == "" || len(id) > redactSessionMaxID {
+		return status.Errorf(codes.InvalidArgument, "guardrail: a redact session id must be 1 to %d bytes", redactSessionMaxID)
+	}
+	return nil
+}
+
+// redactSessionDir is the session's directory. The name is a digest of the
+// id, so an id never becomes a path and the directory does not name it.
+func redactSessionDir(stateDir, sessionID string) string {
+	sum := sha256.Sum256([]byte(sessionID))
+	return filepath.Join(stateDir, redactSessionsDir, hex.EncodeToString(sum[:16]))
+}
+
+// sessionTable is one session's numbers, open under its lock.
+type sessionTable struct {
+	dir     string
+	lock    *os.File
+	key     []byte
+	byHash  map[string]sessionMarker
+	order   []string         // digests in the order they were numbered
+	highest map[string]int64 // type -> its highest number in the session
+	dirty   bool
+}
+
+// openSessionTable makes the private directories, removes idle sessions,
+// takes the session's lock and reads its key and table.
+func openSessionTable(ctx context.Context, stateDir, sessionID string) (*sessionTable, error) {
+	if err := ensurePrivateDir(stateDir); err != nil {
+		return nil, err
+	}
+	root := filepath.Join(stateDir, redactSessionsDir)
+	if err := ensurePrivateDir(root); err != nil {
+		return nil, err
+	}
+	sweepIdleSessions(root)
+	dir := redactSessionDir(stateDir, sessionID)
+	lock, err := lockSessionDir(ctx, dir, true)
+	if err != nil {
+		return nil, err
+	}
+	t := &sessionTable{dir: dir, lock: lock, byHash: map[string]sessionMarker{}, highest: map[string]int64{}}
+	if t.key, err = loadOrCreateSessionKey(dir); err != nil {
+		t.close()
+		return nil, err
+	}
+	tf, err := readSessionTable(dir)
+	if err != nil {
+		t.close()
+		return nil, err
+	}
+	for _, m := range tf.Markers {
+		t.byHash[m.Digest] = m
+		t.order = append(t.order, m.Digest)
+		if m.N > t.highest[m.Type] {
+			t.highest[m.Type] = m.N
+		}
+	}
+	return t, nil
+}
+
+func (t *sessionTable) digest(typ, value string) string {
+	mac := hmac.New(sha256.New, t.key)
+	mac.Write([]byte(typ + "\x1f" + value))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (t *sessionTable) lookup(typ, value string) (int64, bool) {
+	m, ok := t.byHash[t.digest(typ, value)]
+	return m.N, ok
+}
+
+func (t *sessionTable) add(typ, value string, n int64) {
+	d := t.digest(typ, value)
+	t.byHash[d] = sessionMarker{Digest: d, Type: typ, N: n}
+	t.order = append(t.order, d)
+	if n > t.highest[typ] {
+		t.highest[typ] = n
+	}
+	t.dirty = true
+}
+
+// commit writes the table if it changed, by writing a new file and renaming
+// it into place, and dates the session to now.
+func (t *sessionTable) commit() error {
+	if t.dirty {
+		tf := sessionTableFileV1{Version: 1, Markers: make([]sessionMarker, 0, len(t.order))}
+		for _, d := range t.order {
+			tf.Markers = append(tf.Markers, t.byHash[d])
+		}
+		b, err := json.Marshal(tf)
+		if err != nil {
+			return status.Errorf(codes.Internal, "guardrail: redact session table: %v", err)
+		}
+		if err := writeFileAtomic(filepath.Join(t.dir, sessionTableFile), b); err != nil {
+			return status.Errorf(codes.Unavailable, "guardrail: redact session table: %v; no text returned", err)
+		}
+		t.dirty = false
+	}
+	now := redactSessionNow()
+	if err := os.Chtimes(t.dir, now, now); err != nil {
+		return status.Errorf(codes.Unavailable, "guardrail: redact session: %v; no text returned", err)
+	}
+	return nil
+}
+
+func (t *sessionTable) close() {
+	if t.lock != nil {
+		unlockSession(t.lock)
+		t.lock = nil
+	}
+}
+
+func readSessionTable(dir string) (sessionTableFileV1, error) {
+	var tf sessionTableFileV1
+	b, err := os.ReadFile(filepath.Join(dir, sessionTableFile)) // #nosec G304 -- a fixed name under the session directory
+	if errors.Is(err, fs.ErrNotExist) {
+		return tf, nil
+	}
+	if err != nil {
+		return tf, status.Errorf(codes.Unavailable, "guardrail: redact session table: %v", err)
+	}
+	if err := json.Unmarshal(b, &tf); err != nil || tf.Version != 1 {
+		return tf, status.Errorf(codes.FailedPrecondition, "guardrail: redact session table in %s is damaged; remove that directory to start the session again (its numbering restarts)", dir)
+	}
+	return tf, nil
+}
+
+// loadOrCreateSessionKey returns the session key, creating it on first use.
+// It runs under the session's lock, so two callers cannot make two keys.
+func loadOrCreateSessionKey(dir string) ([]byte, error) {
+	path := filepath.Join(dir, sessionKeyFile)
+	b, err := os.ReadFile(path) // #nosec G304 -- a fixed name under the session directory
+	if errors.Is(err, fs.ErrNotExist) {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return nil, status.Errorf(codes.Unavailable, "guardrail: redact session key: %v", err)
+		}
+		if err := writeFileAtomic(path, []byte(hex.EncodeToString(key))); err != nil {
+			return nil, status.Errorf(codes.Unavailable, "guardrail: redact session key: %v", err)
+		}
+		return key, nil
+	}
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "guardrail: redact session key: %v", err)
+	}
+	key, err := hex.DecodeString(strings.TrimSpace(string(b)))
+	if err != nil || len(key) != 32 {
+		return nil, status.Errorf(codes.FailedPrecondition, "guardrail: redact session key in %s is damaged; remove that directory to start the session again (its numbering restarts)", dir)
+	}
+	return key, nil
+}
+
+// writeFileAtomic writes a 0600 file by writing a temporary file beside it
+// and renaming it into place, so a reader sees the whole file or the old
+// one.
+func writeFileAtomic(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(b)
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	return nil
+}
+
+// ensurePrivateDir makes dir 0700 if it is missing, and refuses one that is
+// a symbolic link, not a directory, or open to other users.
+func ensurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return status.Errorf(codes.Unavailable, "guardrail: redact session state: %v", err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "guardrail: redact session state: %v", err)
+	}
+	if !info.IsDir() {
+		return status.Errorf(codes.FailedPrecondition, "guardrail: redact session state %s is not a directory (a symbolic link is refused)", dir)
+	}
+	if err := checkPrivateSessionDir(dir, info); err != nil {
+		return status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return nil
+}
+
+// lockSessionDir takes the session's advisory lock, waiting until ctx is
+// done, and returns the open lock file. With create unset a session
+// directory that does not exist is fs.ErrNotExist. A lock taken on a file
+// that was removed meanwhile (the session ended or was swept) is let go and
+// taken again on the new one.
+func lockSessionDir(ctx context.Context, dir string, create bool) (*os.File, error) {
+	path := filepath.Join(dir, sessionLockFile)
+	for {
+		if ctx.Err() != nil {
+			return nil, status.Error(codes.DeadlineExceeded, "guardrail: timed out waiting for the redact session lock; no text returned")
+		}
+		flags := os.O_RDWR
+		if create {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return nil, status.Errorf(codes.Unavailable, "guardrail: redact session: %v", err)
+			}
+			flags |= os.O_CREATE
+		}
+		f, err := os.OpenFile(path, flags, 0o600) // #nosec G304 -- a fixed name under the session directory
+		if errors.Is(err, fs.ErrNotExist) && create {
+			continue // removed between the mkdir and the open
+		}
+		if err != nil {
+			return nil, err
+		}
+		for {
+			ok, err := tryLockSession(f)
+			if err != nil {
+				_ = f.Close()
+				return nil, status.Errorf(codes.Unavailable, "guardrail: redact session lock: %v", err)
+			}
+			if ok {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				_ = f.Close()
+				return nil, status.Error(codes.DeadlineExceeded, "guardrail: timed out waiting for the redact session lock; no text returned")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		held, herr := f.Stat()
+		now, nerr := os.Stat(path)
+		if herr == nil && nerr == nil && os.SameFile(held, now) {
+			return f, nil
+		}
+		unlockSession(f)
+		if !create && errors.Is(nerr, fs.ErrNotExist) {
+			return nil, nerr
+		}
+	}
+}
+
+// sweepIdleSessions removes the sessions not used for RedactSessionIdle.
+// Best effort. A session whose lock is held is in use and is skipped.
+func sweepIdleSessions(root string) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	cutoff := redactSessionNow().Add(-RedactSessionIdle)
+	for _, e := range entries {
+		dir := filepath.Join(root, e.Name())
+		if info, err := e.Info(); err != nil || !info.IsDir() || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		f, err := os.OpenFile(filepath.Join(dir, sessionLockFile), os.O_RDWR, 0o600) // #nosec G304 -- a fixed name under the state directory
+		if errors.Is(err, fs.ErrNotExist) {
+			_ = os.RemoveAll(dir)
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		if ok, err := tryLockSession(f); err != nil || !ok {
+			_ = f.Close()
+			continue
+		}
+		if info, err := os.Lstat(dir); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(dir)
+		}
+		unlockSession(f)
+	}
+}

@@ -20,7 +20,9 @@ import (
 // placeholder out. The dataset flow's tokens ([[EMAIL:1a2b3c4d5e6f]]) are
 // keyed and vaulted so they can be restored; these are not. A placeholder is
 // the engine's type name and a number, [PHONE_US#1], numbered per type
-// within one call. Nothing maps a number back to a value.
+// within one call. Nothing maps a number back to a value. With a session
+// (RedactTextInSession) numbers carry across calls, and keyed digests of
+// personal data are kept for that; see redact_session.go.
 //
 // Text that looks like a placeholder is not trusted for its shape: the input
 // is third-party text, and anything can be written between brackets. Every
@@ -59,6 +61,14 @@ var defaultRedactKinds = []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PII,
 // No error and no response field ever holds text from the input or from the
 // engine's error.
 func RedactText(ctx context.Context, engine Engine, req *pb.GuardrailRedactRequest) (*pb.GuardrailRedactResponse, error) {
+	return redactTextScoped(ctx, engine, req, nil)
+}
+
+// redactTextScoped is RedactText, numbering in the session table that open
+// returns when open is set (RedactTextInSession). open is called only once
+// the text is known not to be refused, so a refused text never touches a
+// session's state.
+func redactTextScoped(ctx context.Context, engine Engine, req *pb.GuardrailRedactRequest, open func(context.Context) (*sessionTable, error)) (*pb.GuardrailRedactResponse, error) {
 	text := req.GetText()
 	if !utf8.ValidString(text) {
 		return nil, status.Error(codes.InvalidArgument, "guardrail: text is not valid UTF-8")
@@ -97,13 +107,26 @@ func RedactText(ctx context.Context, engine Engine, req *pb.GuardrailRedactReque
 	if len(blocked) > 0 {
 		return nil, blockedError(blocked)
 	}
+	var table *sessionTable
+	if open != nil {
+		if table, err = open(ctx); err != nil {
+			return nil, err
+		}
+		defer table.close()
+	}
 	if len(spans) == 0 {
-		// Nothing to replace: the input, byte for byte.
+		// Nothing to replace: the input, byte for byte. A session is still
+		// marked as in use.
 		resp.Text = text
+		if table != nil {
+			if err := table.commit(); err != nil {
+				return nil, err
+			}
+		}
 		return resp, nil
 	}
 
-	resp.Text = replaceSpans(text, mergeSpans(spans))
+	resp.Text = replaceSpans(text, mergeSpans(spans), table)
 	resp.Redacted = sortedCounts(redacted)
 
 	// The gate: the same engine, in the same configuration, must find
@@ -121,6 +144,13 @@ func RedactText(ctx context.Context, engine Engine, req *pb.GuardrailRedactReque
 			left[countKey{f.GetKind(), f.GetType()}]++
 		}
 		return nil, status.Errorf(codes.Internal, "guardrail: %d finding(s) remain after redaction (%s); no text returned", len(residual), describeCounts(sortedCounts(left)))
+	}
+	// Numbers given to new values are kept only once the text they were
+	// given in is returned.
+	if table != nil {
+		if err := table.commit(); err != nil {
+			return nil, err
+		}
 	}
 	return resp, nil
 }
@@ -271,8 +301,10 @@ func scanText(ctx context.Context, engine Engine, text string, kinds []pb.Guardr
 // Numbers are per placeholder type, one per distinct value, in text order:
 // the smallest numbers not already used by a placeholder of that type in the
 // text, so a number never repeats one and stays small whatever the input
-// holds.
-func replaceSpans(text string, spans []span) string {
+// holds. With a session table, a value the session already numbered keeps
+// its number, and a new value numbers on from the session's highest number
+// of its type, still skipping any the text uses.
+func replaceSpans(text string, spans []span, table *sessionTable) string {
 	used := map[string]map[int64]bool{}
 	for _, m := range numberedRE.FindAllStringSubmatch(text, -1) {
 		v, err := strconv.ParseInt(m[2], 10, 64)
@@ -285,22 +317,34 @@ func replaceSpans(text string, spans []span) string {
 		used[m[1]][v] = true
 	}
 	last := map[string]int64{}
+	if table != nil {
+		for typ, n := range table.highest {
+			last[typ] = n
+		}
+	}
 	numbers := map[string]int64{}
 	runes := []rune(text)
 	var b strings.Builder
 	at := 0
 	for _, s := range spans {
 		typ := placeholderType(s.kind, s.typ)
-		key := typ + "\x1f" + string(runes[s.start:s.end])
+		value := string(runes[s.start:s.end])
+		key := typ + "\x1f" + value
 		num, ok := numbers[key]
+		if !ok && table != nil {
+			num, ok = table.lookup(typ, value)
+		}
 		if !ok {
 			num = last[typ] + 1
 			for used[typ][num] {
 				num++
 			}
 			last[typ] = num
-			numbers[key] = num
+			if table != nil {
+				table.add(typ, value, num)
+			}
 		}
+		numbers[key] = num
 		b.WriteString(string(runes[at:s.start]))
 		fmt.Fprintf(&b, "[%s#%d]", typ, num)
 		at = s.end
