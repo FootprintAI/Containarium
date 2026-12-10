@@ -156,6 +156,10 @@ type Backend interface {
 	WaitForNetwork(containerName string, timeout time.Duration) (string, error)
 
 	// Exec & file I/O
+	//
+	// Exec returns an *ExitError when the command runs and exits non-zero
+	// (#4162). A best-effort caller logs the error; a probe that expects a
+	// failure checks err == nil.
 	Exec(containerName string, command []string) error
 	ExecWithOutput(containerName string, command []string) (string, string, error)
 	// ExecWithExitCode is ExecWithOutput's sibling for a caller that needs
@@ -1673,7 +1677,31 @@ func stateWithRetry(what string, attempt func() (*api.InstanceState, string, err
 	return state, etag, err
 }
 
-// Exec executes a command inside a container. The wait is bounded only by
+// ExitError is the error Exec and ExecWithTimeout return when the command ran
+// and exited non-zero (#4162). A caller that expects a failure (a `test -x`
+// probe, say) checks err == nil; one that needs the status uses errors.As.
+type ExitError struct {
+	Code int
+}
+
+func (e *ExitError) Error() string {
+	return fmt.Sprintf("command exited with code %d", e.Code)
+}
+
+// exitStatus reads the command's return code from a finished exec operation
+// and returns an *ExitError when it is non-zero. Not retried by
+// execWithRetry: only the transient PID error is.
+func exitStatus(op incus.Operation) error {
+	if meta := op.Get().Metadata; meta != nil {
+		if code, ok := meta["return"].(float64); ok && code != 0 {
+			return &ExitError{Code: int(code)}
+		}
+	}
+	return nil
+}
+
+// Exec executes a command inside a container and returns an *ExitError when
+// it exits non-zero (#4162). The wait is bounded only by
 // ExecOperationTimeout (#3470) — see ExecWithTimeout for a caller that needs
 // a tighter deadline.
 func (c *Client) Exec(containerName string, command []string) error {
@@ -1690,7 +1718,7 @@ func (c *Client) Exec(containerName string, command []string) error {
 		if err := waitOp(context.Background(), "exec "+containerName, op, execOpTimeout); err != nil {
 			return fmt.Errorf("command execution failed: %w", err)
 		}
-		return nil
+		return exitStatus(op)
 	})
 }
 
@@ -1714,7 +1742,10 @@ func (c *Client) ExecWithTimeout(containerName string, command []string, timeout
 		if err != nil {
 			return fmt.Errorf("failed to execute command: %w", err)
 		}
-		return waitWithTimeout(timeout, op.WaitContext)
+		if err := waitWithTimeout(timeout, op.WaitContext); err != nil {
+			return err
+		}
+		return exitStatus(op)
 	})
 }
 
@@ -3124,13 +3155,7 @@ func (c *Client) ExecWithOutput(containerName string, command []string) (string,
 		}
 		// A non-zero exit is a genuine command failure, not the transient
 		// PID race — return it so execWithRetry does NOT retry it.
-		opMeta := op.Get()
-		if opMeta.Metadata != nil {
-			if returnVal, ok := opMeta.Metadata["return"].(float64); ok && returnVal != 0 {
-				return fmt.Errorf("command exited with code %d", int(returnVal))
-			}
-		}
-		return nil
+		return exitStatus(op)
 	})
 	if capErr := execOutputErr(stdout, stderr); capErr != nil {
 		err = errors.Join(err, capErr)

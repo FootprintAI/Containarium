@@ -86,6 +86,15 @@ type ContainerOps interface {
 	WriteFileStream(containerName, path string, content io.Reader, mode string) error
 }
 
+// removeStaged deletes a dump staged inside a box. Best effort: the backup,
+// restore or verify around it has its own result, but a failure leaves the
+// dump behind in the box, so it is logged (#4162).
+func (m *Manager) removeStaged(container, path string) {
+	if err := m.ops.Exec(container, []string{"rm", "-f", path}); err != nil {
+		log.Printf("[backup] could not remove staged dump %s from %q: %v", path, container, err)
+	}
+}
+
 // Uploader ships a staged local file to and from an off-host object
 // store. The GCS implementation shells out to the host's `gcloud`; tests
 // supply a fake.
@@ -420,7 +429,7 @@ func (m *Manager) Create(opts CreateOptions) (*Record, error) {
 
 	// 2. Pull the archive to the host, then clean up the in-container copy
 	//    (after the manifest step below, which for a pg_custom hook reads it).
-	defer func() { _ = m.ops.Exec(opts.ContainerName, []string{"rm", "-f", inContainerPath}) }()
+	defer m.removeStaged(opts.ContainerName, inContainerPath)
 	data, err := m.ops.ReadFileStream(opts.ContainerName, inContainerPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read dump from container: %w", err)
@@ -882,7 +891,7 @@ func (m *Manager) Restore(opts RestoreOptions) error {
 		return fmt.Errorf("failed to push dump into container: %w", err)
 	}
 
-	defer func() { _ = m.ops.Exec(target, []string{"rm", "-f", inContainerPath}) }()
+	defer m.removeStaged(target, inContainerPath)
 
 	cleanFlag := ""
 	if opts.Clean {

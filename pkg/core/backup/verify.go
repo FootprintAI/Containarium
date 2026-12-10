@@ -177,7 +177,7 @@ func (m *Manager) Verify(opts VerifyOptions) (*Verification, error) {
 		pass("decrypt", fmt.Sprintf("decrypted with the supplied identity (%d plaintext bytes)", n))
 	}
 
-	defer func() { _ = m.ops.Exec(opts.TargetContainer, []string{"rm", "-f", inContainerPath}) }()
+	defer m.removeStaged(opts.TargetContainer, inContainerPath)
 
 	// 2. Create the throwaway database in the target container.
 	if _, stderr, err := m.ops.ExecWithOutput(opts.TargetContainer,

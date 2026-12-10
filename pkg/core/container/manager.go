@@ -949,7 +949,7 @@ func (m *Manager) installPackagesInto(containerName string, enablePodman bool, s
 	for _, bs := range baseScripts {
 		for _, cmd := range bs.GetPostInstallForFamily(familyStr) {
 			cmd = strings.ReplaceAll(cmd, "{{USERNAME}}", username)
-			_ = m.incus.Exec(containerName, []string{"bash", "-c", cmd})
+			m.execBestEffort(containerName, "base script post-install", []string{"bash", "-c", cmd})
 		}
 	}
 
@@ -974,7 +974,7 @@ func (m *Manager) installPackagesInto(containerName string, enablePodman bool, s
 
 		// Add user to docker group if docker stack is selected
 		if stackID == "docker" || stackID == "gpu-docker" {
-			_ = m.incus.Exec(containerName, []string{"usermod", "-aG", "docker", username})
+			m.execBestEffort(containerName, "docker group membership", []string{"usermod", "-aG", "docker", username})
 		}
 	}
 
@@ -992,8 +992,8 @@ func (m *Manager) installPackagesInto(containerName string, enablePodman bool, s
 		}
 		// Configure NVIDIA runtime for Docker if gpu-docker stack
 		if stackID == "gpu-docker" {
-			_ = m.incus.Exec(containerName, []string{"nvidia-ctk", "runtime", "configure", "--runtime=docker"})
-			_ = m.incus.Exec(containerName, []string{"systemctl", "restart", "docker"})
+			m.execBestEffort(containerName, "nvidia docker runtime", []string{"nvidia-ctk", "runtime", "configure", "--runtime=docker"})
+			m.execBestEffort(containerName, "docker restart for the nvidia runtime", []string{"systemctl", "restart", "docker"})
 		}
 	}
 
