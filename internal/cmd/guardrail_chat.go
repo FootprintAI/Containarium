@@ -1,0 +1,711 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+	"google.golang.org/grpc"
+
+	"github.com/footprintai/containarium/internal/guardrail"
+	"github.com/footprintai/containarium/internal/guardrailhook"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// `containarium guardrail chat` (#4182, design #4177): a UserPromptSubmit
+// hook can allow or block a prompt but not rewrite it, so a model cannot get
+// a stripped prompt from the hook alone. This wrapper redacts each prompt
+// before the user's own `claude -p` sees it. One fixed policy: personal data
+// is redacted to a stable marker, secrets refuse the prompt and are never
+// redacted. The prompt goes to claude on stdin, never as an argument, and is
+// never written to disk by this command.
+
+var guardrailChatCmd = &cobra.Command{
+	Use:   "chat",
+	Short: "Chat with your own claude, with personal data redacted from every prompt first",
+	Long: `Read prompts, redact each one, and send it to your own 'claude -p'.
+
+Personal data in a prompt is replaced by a marker such as [EMAIL#1]; the same
+value gets the same marker for the whole session. A prompt that holds a secret
+is refused whole (exit status 3 when not interactive; the message names kinds,
+never a value). If the engine cannot be reached, or cannot fully scan the
+prompt, nothing is sent and the exit status is 1: it fails closed.
+
+Each prompt is one unit. On a terminal, a paste is part of one prompt
+(bracketed paste) and Enter sends it; multi-line input that arrives without
+paste markers is refused whole, whether or not it ends in a newline. Without
+bracketed paste that refusal is best effort: it relies on a paste arriving
+together, and lines that arrive more than half a second apart are separate
+prompts. Ctrl-D on an empty line or Ctrl-C ends the session. Piped stdin is one
+prompt, read to EOF. There is no history file.
+
+The first turn starts claude with --session-id and later turns use --resume,
+under your own claude sign-in, which this command does not touch. --session
+<uuid> continues a session: with its state present and not held by the
+guardrail hook it resumes; if it is held, or claude reports the id already in
+use, a new session id is started (once) and the output says so.
+
+This command is for prompts that need no tools: claude runs with tools
+disabled, since a non-interactive claude cannot show permission prompts.
+
+Examples:
+  containarium guardrail chat --engine /run/guardrail/engine.sock
+  echo "summarise this" | containarium guardrail chat --engine 127.0.0.1:9090`,
+	Args:              cobra.NoArgs,
+	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+	RunE:              runGuardrailChat,
+}
+
+var (
+	guardrailChatEngine   string
+	guardrailChatClaude   string
+	guardrailChatSession  string
+	guardrailChatStateDir string
+	guardrailChatTimeout  time.Duration
+)
+
+// guardrailChatExit is os.Exit, replaceable in tests.
+var guardrailChatExit = os.Exit
+
+func init() {
+	guardrailCmd.AddCommand(guardrailChatCmd)
+	f := guardrailChatCmd.Flags()
+	f.StringVar(&guardrailChatEngine, "engine", "", "GuardrailEngineService on this machine (required): a unix socket path, unix://<path>, or a loopback host:port")
+	f.StringVar(&guardrailChatClaude, "claude", "claude", "The claude executable to run")
+	f.StringVar(&guardrailChatSession, "session", "", "Continue this session (a UUID); its state is kept on exit. Without it a new session is used and removed on exit")
+	f.StringVar(&guardrailChatStateDir, "state-dir", "", "Where session state and findings are kept (default as for 'guardrail hook')")
+	f.DurationVar(&guardrailChatTimeout, "timeout", 5*time.Minute, "Deadline for one turn, redaction and claude included")
+}
+
+// chatSystemPrompt tells the model what a marker is. It is appended to
+// claude's own system prompt on every turn.
+const chatSystemPrompt = `Some values in the user's messages were removed before you saw them and replaced by markers such as [EMAIL#1] or [PHONE_US#2]. A marker stands for one removed value. The same marker is always the same value. You cannot see or recreate the value, and you must not guess it. If a task needs the actual value, say that it cannot be done with the marker. Never write a marker into a file or a command.`
+
+var (
+	// errChatStop ends the session: a failure to report and stop, not to retry.
+	errChatStop = errors.New("guardrail chat: stopping")
+	// errChatMultiLine is multi-line input with no paste markers.
+	errChatMultiLine = errors.New("guardrail chat: multi-line input without bracketed paste is refused (paste on a terminal that supports it, or pipe the text on stdin)")
+	// errChatInterrupt is Ctrl-C at the prompt: the session ends.
+	errChatInterrupt = errors.New("guardrail chat: interrupted")
+)
+
+// chatRefusedError is a policy refusal: the prompt held a secret. kinds
+// names kinds and types, never a value.
+type chatRefusedError struct{ kinds string }
+
+func (e *chatRefusedError) Error() string {
+	return "guardrail chat: prompt refused, it holds a secret (" + e.kinds + "); nothing was sent"
+}
+
+// chatExitCode is the exit status for an error: 0, 3 for a policy refusal,
+// 1 for an engine, scan or claude failure.
+func chatExitCode(err error) int {
+	var ref *chatRefusedError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &ref):
+		return guardrail.RedactBlockedExit
+	default:
+		return 1
+	}
+}
+
+// chatClaudeFunc runs claude with args and stdin and returns its stdout and
+// stderr.
+type chatClaudeFunc func(ctx context.Context, args []string, stdin string) (stdout, stderr string, err error)
+
+// chatClaudeArgs is the claude command line for a turn: --session-id on the
+// first turn of an id, --resume after. The prompt is not here: it is stdin.
+func chatClaudeArgs(id string, resume bool) []string {
+	args := []string{"-p", "--tools", ""}
+	if resume {
+		args = append(args, "--resume", id)
+	} else {
+		args = append(args, "--session-id", id)
+	}
+	return append(args, "--append-system-prompt", chatSystemPrompt)
+}
+
+// chatSession is one wrapper session.
+type chatSession struct {
+	engine   guardrail.Engine
+	stateDir string
+	id       string
+	// started: claude already has a session with id.
+	started bool
+	// renewed: a new id was already started because claude said it was in
+	// use; it happens once.
+	renewed bool
+	claude  chatClaudeFunc
+	newID   func() string
+	out     io.Writer
+	errOut  io.Writer
+}
+
+// chatInit decides how a session starts. Without a requested id it is new.
+// With one: no state means a first turn under that id; state present takes
+// the hold check, and a held session starts a new id (notice says so) while
+// an unheld one resumes. State that cannot be read fails closed.
+func chatInit(stateDir, requested string, newID func() string) (id string, started bool, notice string, err error) {
+	if stateDir == "" {
+		return "", false, "", errors.New("guardrail chat: no state directory")
+	}
+	if requested == "" {
+		return newID(), false, "", nil
+	}
+	if _, perr := uuid.Parse(requested); perr != nil {
+		return "", false, "", fmt.Errorf("guardrail chat: --session must be a UUID")
+	}
+	// The hold check does not depend on the redact state: a hold can be
+	// staged for an id this wrapper never used.
+	if guardrailhook.SessionHeld(stateDir, requested) {
+		nid := newID()
+		return nid, false, "that session is held by the guardrail hook; starting a new session " + nid, nil
+	}
+	_, merr := guardrail.RedactSessionMarkers(stateDir, requested)
+	switch {
+	case errors.Is(merr, os.ErrNotExist):
+		return requested, false, "", nil
+	case merr != nil:
+		return "", false, "", fmt.Errorf("guardrail chat: session state cannot be read: %w", merr)
+	}
+	return requested, true, "", nil
+}
+
+// turn sends one prompt: hold check, redaction, claude. It returns a
+// *chatRefusedError for a refusal, errChatStop when the session must end,
+// and any other error for a failure.
+func (c *chatSession) turn(ctx context.Context, prompt string) error {
+	if guardrailhook.SessionHeld(c.stateDir, c.id) {
+		c.renew("this session is held by the guardrail hook; starting a new session")
+	}
+	for attempt := 0; ; attempt++ {
+		resp, err := guardrail.RedactTextInSession(ctx, c.engine, &pb.GuardrailRedactRequest{
+			Text:        prompt,
+			RedactKinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PII},
+			BlockKinds:  []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_SECRET},
+		}, c.stateDir, c.id)
+		if detail, blocked := guardrail.BlockedDetail(err); blocked {
+			for _, n := range detail.GetBlocked() {
+				c.record(pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_BLOCKED, n, "", "")
+			}
+			return &chatRefusedError{kinds: describeChatCounts(detail.GetBlocked())}
+		}
+		if err != nil {
+			return fmt.Errorf("guardrail chat: the prompt could not be scanned, nothing was sent: %w", err)
+		}
+		for _, n := range resp.GetRedacted() {
+			c.record(pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, n, resp.GetEngineId(), resp.GetEngineVersion())
+		}
+		stdout, stderr, err := c.claude(ctx, chatClaudeArgs(c.id, c.started), resp.GetText())
+		if err == nil {
+			c.started = true
+			_, werr := fmt.Fprintln(c.out, strings.TrimRight(stdout, "\n"))
+			return werr
+		}
+		if !c.started && strings.Contains(strings.ToLower(stderr), "already in use") {
+			if c.renewed || attempt > 0 {
+				return fmt.Errorf("%w: claude reports the new session id is also in use: %s", errChatStop, firstLine(stderr))
+			}
+			c.renewed = true
+			c.renew("claude reports that session id is already in use; starting a new session")
+			continue
+		}
+		return fmt.Errorf("guardrail chat: claude failed: %w: %s", err, firstLine(stderr))
+	}
+}
+
+// renew switches to a new session id and says so. The old redact state is
+// left for its idle sweep: it may belong to a session the user can resume.
+func (c *chatSession) renew(why string) {
+	c.id, c.started = c.newID(), false
+	fmt.Fprintln(c.errOut, "guardrail chat: "+why+" "+c.id)
+}
+
+// record writes one row to the hook's findings spool. A spool that cannot
+// be written is a warning, not a reason to drop the turn: the redaction
+// already happened.
+func (c *chatSession) record(outcome pb.GuardrailHookOutcome, n *pb.GuardrailRedactCount, engineID, engineVersion string) {
+	err := guardrailhook.AppendWrapperFinding(c.stateDir, 0, guardrailhook.WrapperFinding{
+		SessionID: c.id, Outcome: outcome, Kind: n.GetKind(), Type: n.GetType(),
+		EngineID: engineID, EngineVersion: engineVersion,
+	})
+	if err != nil {
+		fmt.Fprintln(c.errOut, "guardrail chat: warning: the finding was not recorded: "+err.Error())
+	}
+}
+
+func describeChatCounts(cs []*pb.GuardrailRedactCount) string {
+	return guardrail.DescribeRedactCounts(cs)
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return s
+}
+
+const (
+	pasteStart = "\x1b[200~"
+	pasteEnd   = "\x1b[201~"
+)
+
+// The terminal is read in raw mode while a prompt is typed, so every byte is
+// seen as it arrives, including the last line of a paste that has no
+// trailing newline (in line mode the terminal keeps that line in its own
+// edit buffer until Enter, where no reader can see it). Without paste
+// markers, a pasted block is told from typing by how it arrives: a person's
+// Enter is the last byte the terminal has sent, a pasted newline has more of
+// the paste right behind it.
+//
+// chatPasteGrace is how long after a typed Enter more input still counts as
+// part of the same paste: a person types one key per read, a paste arrives
+// at once. chatPastedLineGrace is the same wait after a line that itself
+// arrived several characters in one read (pasted, not typed): a paste can
+// come a line at a time through a slow link or a multiplexer, so its next
+// line is waited for longer. Input slower than that is not recognised as one
+// paste: without bracketed paste the refusal is best effort.
+const (
+	chatPasteGrace      = 40 * time.Millisecond
+	chatPastedLineGrace = 500 * time.Millisecond
+)
+
+type chatChunk struct {
+	b   []byte
+	err error
+}
+
+// chatInput reads the terminal (or any reader) on one goroutine, one read at
+// a time, so input can be waited for with a time limit.
+type chatInput struct {
+	r io.Reader
+	// grace is the wait after a typed Enter, pasteGrace after a pasted line.
+	grace, pasteGrace time.Duration
+	// echo shows what is typed: a terminal in raw mode does not.
+	echo   io.Writer
+	chunks chan chatChunk
+	once   sync.Once
+}
+
+func newChatInput(r io.Reader, grace time.Duration) *chatInput {
+	return &chatInput{r: r, grace: grace, pasteGrace: max(grace, chatPastedLineGrace), chunks: make(chan chatChunk)}
+}
+
+func (in *chatInput) start() {
+	in.once.Do(func() {
+		go func() {
+			buf := make([]byte, 1<<16)
+			for {
+				n, err := in.r.Read(buf)
+				if n > 0 {
+					in.chunks <- chatChunk{b: append([]byte(nil), buf[:n]...)}
+				}
+				if err != nil {
+					in.chunks <- chatChunk{err: err}
+					close(in.chunks)
+					return
+				}
+			}
+		}()
+	})
+}
+
+// next waits for one read's worth of input; wait 0 waits forever. ok is
+// false on timeout.
+func (in *chatInput) next(wait time.Duration) (b []byte, ok bool, err error) {
+	in.start()
+	var timeout <-chan time.Time
+	if wait > 0 {
+		timeout = time.After(wait)
+	}
+	select {
+	case c, open := <-in.chunks:
+		if !open {
+			return nil, true, io.EOF
+		}
+		return c.b, true, c.err
+	case <-timeout:
+		return nil, false, nil
+	}
+}
+
+// drain discards input until none arrives for wait, or input ends.
+func (in *chatInput) drain(wait time.Duration) {
+	for {
+		if _, ok, err := in.next(wait); !ok || err != nil {
+			return
+		}
+	}
+}
+
+func (in *chatInput) show(s string) {
+	if in.echo != nil {
+		_, _ = io.WriteString(in.echo, s)
+	}
+}
+
+// chatEditor is one prompt being read from a terminal in raw mode.
+type chatEditor struct {
+	in  *chatInput
+	buf []rune
+	esc []byte // an escape sequence in progress
+	utf []byte // a UTF-8 character in progress
+	cr  bool   // the last byte was a carriage return
+	// paste: between bracketed paste markers.
+	paste bool
+	// pasted: part of this line arrived several characters in one read
+	// outside paste markers, so it was pasted without them.
+	pasted bool
+	// enter: Enter outside a paste; extra: more input came after it.
+	enter, extra   bool
+	interrupt, eof bool
+}
+
+func (e *chatEditor) add(r rune) {
+	e.buf = append(e.buf, r)
+	if r == '\n' {
+		e.in.show("\r\n")
+	} else {
+		e.in.show(string(r))
+	}
+}
+
+// char adds one byte, decoding UTF-8; it reports whether a character was
+// completed.
+func (e *chatEditor) char(c byte) bool {
+	e.utf = append(e.utf, c)
+	if !utf8.FullRune(e.utf) {
+		return false
+	}
+	r, _ := utf8.DecodeRune(e.utf)
+	e.utf = e.utf[:0]
+	e.add(r)
+	return true
+}
+
+// escByte continues an escape sequence. The paste markers switch paste mode;
+// any other sequence (arrow keys and the like) is dropped.
+func (e *chatEditor) escByte(c byte) {
+	e.esc = append(e.esc, c)
+	intro := e.esc[1]
+	complete := (intro == '[' && len(e.esc) >= 3 && c >= 0x40 && c <= 0x7e) ||
+		(intro == 'O' && len(e.esc) == 3) ||
+		(intro != '[' && intro != 'O') ||
+		len(e.esc) > 32
+	if !complete {
+		return
+	}
+	switch string(e.esc) {
+	case pasteStart:
+		e.paste = true
+	case pasteEnd:
+		e.paste = false
+	}
+	e.esc = e.esc[:0]
+}
+
+// feed takes one read's worth of input.
+func (e *chatEditor) feed(b []byte) {
+	typed := 0
+	defer func() {
+		if typed > 1 {
+			e.pasted = true
+		}
+	}()
+	for _, c := range b {
+		if e.enter {
+			e.extra = true
+			return
+		}
+		if len(e.esc) > 0 {
+			if c >= 0x20 {
+				e.escByte(c)
+				continue
+			}
+			e.esc = e.esc[:0] // a control byte: not a sequence after all
+		}
+		afterCR := e.cr
+		e.cr = c == '\r'
+		switch {
+		case c == 0x1b:
+			e.esc = append(e.esc, c)
+		case c == '\n' && afterCR: // \r\n is one newline
+		case e.paste && (c == '\r' || c == '\n'):
+			e.add('\n')
+		case e.paste:
+			e.char(c)
+		case c == '\r' || c == '\n':
+			e.enter = true
+			e.in.show("\r\n")
+		case c == 0x7f || c == 0x08: // backspace
+			if n := len(e.buf); n > 0 {
+				e.buf = e.buf[:n-1]
+				e.in.show("\b \b")
+			}
+		case c == 0x15: // Ctrl-U
+			for range e.buf {
+				e.in.show("\b \b")
+			}
+			e.buf = e.buf[:0]
+		case c == 0x03: // Ctrl-C
+			e.interrupt = true
+			return
+		case c == 0x04: // Ctrl-D, on an empty line
+			if len(e.buf) == 0 {
+				e.eof = true
+				return
+			}
+		case c >= 0x20 || c == '\t':
+			if e.char(c) {
+				typed++
+			}
+		}
+	}
+}
+
+// readChatPrompt reads one prompt. Not interactive: all of in to EOF. On a
+// terminal, in raw mode: a bracketed paste (markers anywhere, any number of
+// lines, more than one per line) is part of the prompt, with what was typed
+// around it kept, and Enter outside a paste ends the prompt. Input that
+// follows an Enter without paste markers, in the same read or right behind
+// it, is a multi-line paste without them: all of it is discarded and the
+// prompt refused. io.EOF means no more input; errChatInterrupt is Ctrl-C.
+func readChatPrompt(in *chatInput, interactive bool) (string, error) {
+	if !interactive {
+		b, err := io.ReadAll(in.r)
+		if err != nil {
+			return "", err
+		}
+		s := strings.TrimRight(string(b), "\r\n")
+		if strings.TrimSpace(s) == "" {
+			return "", io.EOF
+		}
+		return s, nil
+	}
+	e := &chatEditor{in: in}
+	for {
+		var wait time.Duration
+		if e.enter {
+			wait = in.grace
+			if e.pasted {
+				wait = in.pasteGrace
+			}
+		}
+		b, ok, err := in.next(wait)
+		if !ok { // nothing came after the Enter
+			return strings.TrimRight(string(e.buf), "\r\n"), nil
+		}
+		e.feed(b)
+		switch {
+		case e.extra:
+			in.drain(in.pasteGrace)
+			return "", errChatMultiLine
+		case e.interrupt:
+			return "", errChatInterrupt
+		case e.eof:
+			return "", io.EOF
+		}
+		if err != nil {
+			switch {
+			case e.paste:
+				return "", fmt.Errorf("guardrail chat: input ended inside a paste: %w", io.ErrUnexpectedEOF)
+			case e.enter || len(e.buf) > 0:
+				return strings.TrimRight(string(e.buf), "\r\n"), nil
+			}
+			return "", err
+		}
+	}
+}
+
+// chatTTY keeps a terminal in raw mode while a prompt is read and puts it
+// back: after each prompt, when the loop ends, and on a signal.
+type chatTTY struct {
+	fd    int
+	mu    sync.Mutex
+	saved *term.State
+}
+
+func (t *chatTTY) raw() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st, err := term.MakeRaw(t.fd)
+	if err != nil {
+		return fmt.Errorf("guardrail chat: terminal: %w", err)
+	}
+	t.saved = st
+	return nil
+}
+
+func (t *chatTTY) restore() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.saved != nil {
+		_ = term.Restore(t.fd, t.saved)
+		t.saved = nil
+	}
+}
+
+// execClaude runs the user's claude with the prompt on stdin. The
+// environment is inherited unchanged, so claude uses its own sign-in.
+func execClaude(path string) chatClaudeFunc {
+	return func(ctx context.Context, args []string, stdin string) (string, string, error) {
+		cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- the user's own claude, fixed args
+		cmd.Stdin = strings.NewReader(stdin)
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		return out.String(), errb.String(), err
+	}
+}
+
+func runGuardrailChat(cmd *cobra.Command, _ []string) error {
+	cmd.SilenceUsage = true
+	if guardrailChatEngine == "" {
+		return errors.New("guardrail chat: no engine: pass --engine with a unix socket or a loopback address (there is no default engine)")
+	}
+	target, err := localEngineTarget(guardrailChatEngine)
+	if err != nil {
+		return err
+	}
+	conn, err := grpc.NewClient(target, localEngineDialOptions()...)
+	if err != nil {
+		return fmt.Errorf("engine %s: %w", guardrailChatEngine, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	stateDir := guardrailChatStateDir
+	if stateDir == "" {
+		if stateDir, err = guardrailhook.DefaultStateDir(); err != nil {
+			return err
+		}
+	}
+	s := &chatSession{
+		engine: guardrail.NewGRPCEngine(conn), stateDir: stateDir,
+		claude: execClaude(guardrailChatClaude), newID: uuid.NewString,
+		out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr(),
+	}
+	var notice string
+	if s.id, s.started, notice, err = chatInit(stateDir, guardrailChatSession, s.newID); err != nil {
+		return err
+	}
+	if notice != "" {
+		fmt.Fprintln(s.errOut, "guardrail chat: "+notice)
+	}
+	if guardrailChatSession == "" {
+		defer func() { _ = guardrail.EndRedactSession(stateDir, s.id) }()
+	}
+
+	in := newChatInput(cmd.InOrStdin(), chatPasteGrace)
+	f, isFile := cmd.InOrStdin().(*os.File)
+	interactive := isFile && term.IsTerminal(int(f.Fd())) // #nosec G115 -- a file descriptor
+	turn := func(prompt string) error {
+		ctx, cancel := context.WithTimeout(cmd.Context(), guardrailChatTimeout)
+		defer cancel()
+		return s.turn(ctx, prompt)
+	}
+
+	if !interactive {
+		prompt, err := readChatPrompt(in, false)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return chatFinish(turn(prompt), cmd, s.errOut)
+	}
+
+	return runChatInteractive(s, in, f, turn)
+}
+
+// runChatInteractive is the prompt loop on a terminal. The terminal is in
+// raw mode only while a prompt is read; a signal, Ctrl-C or Ctrl-D at the
+// prompt, and every return put it back.
+func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(string) error) error {
+	t := &chatTTY{fd: int(tty.Fd())} // #nosec G115 -- a file descriptor
+	in.echo = s.errOut
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	stop := make(chan struct{})
+	defer func() {
+		signal.Stop(sigs)
+		close(stop)
+	}()
+	go func() {
+		select {
+		case sig := <-sigs:
+			t.restore()
+			fmt.Fprint(s.errOut, "\x1b[?2004l")
+			code := 1
+			if n, ok := sig.(syscall.Signal); ok {
+				code = 128 + int(n)
+			}
+			guardrailChatExit(code)
+		case <-stop:
+		}
+	}()
+	defer t.restore()
+
+	fmt.Fprint(s.errOut, "\x1b[?2004h") // bracketed paste on
+	defer fmt.Fprint(s.errOut, "\x1b[?2004l")
+	for {
+		fmt.Fprint(s.errOut, "> ")
+		if err := t.raw(); err != nil {
+			return err
+		}
+		prompt, err := readChatPrompt(in, true)
+		t.restore()
+		if errors.Is(err, io.EOF) || errors.Is(err, errChatInterrupt) {
+			fmt.Fprintln(s.errOut)
+			return nil
+		}
+		if errors.Is(err, errChatMultiLine) {
+			fmt.Fprintln(s.errOut, err)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(prompt) == "" {
+			continue
+		}
+		err = turn(prompt)
+		var ref *chatRefusedError
+		switch {
+		case errors.As(err, &ref):
+			fmt.Fprintln(s.errOut, err)
+		case err != nil && errors.Is(err, errChatStop):
+			return err
+		case err != nil:
+			fmt.Fprintln(s.errOut, err)
+		}
+	}
+}
+
+// chatFinish maps a one-shot turn's error to the exit status: 3 for a
+// refusal (message on stderr), an error return (status 1) otherwise.
+func chatFinish(err error, cmd *cobra.Command, errOut io.Writer) error {
+	if code := chatExitCode(err); code == guardrail.RedactBlockedExit {
+		fmt.Fprintln(errOut, err)
+		guardrailChatExit(code)
+		return nil
+	}
+	return err
+}
