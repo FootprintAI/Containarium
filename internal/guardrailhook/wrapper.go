@@ -80,5 +80,8 @@ func AppendWrapperFinding(stateDir string, maxBytes int64, f WrapperFinding) err
 // cannot be read is a hold. It changes nothing, so asking does not keep a
 // hold from expiring.
 func SessionHeld(stateDir, session string) bool {
+	if stateDir == "" {
+		return true // no directory to read is a hold that cannot be read
+	}
 	return (&state{dir: stateDir}).sessionBlocked(session)
 }

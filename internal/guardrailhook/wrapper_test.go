@@ -12,6 +12,14 @@ import (
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
+// An empty state directory is not "not held": it is a hold that cannot be
+// read, so it fails closed like any other.
+func TestSessionHeld_EmptyStateDirFailsClosed(t *testing.T) {
+	if !SessionHeld("", "s1") {
+		t.Error("SessionHeld(\"\", s) = false, want true (fail closed)")
+	}
+}
+
 const evWrapper = pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_WRAPPER
 
 // Criterion: a wrapper row written through the exported function appears in
