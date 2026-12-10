@@ -265,7 +265,9 @@ func (m *Manager) StopApp(ctx context.Context, username, appName string) (*v1.Ap
 
 	// Stop the Podman container inside the user's LXC container
 	podmanContainerName := m.podmanContainerName(app)
-	stopCmd := []string{"podman", "stop", podmanContainerName}
+	// --ignore: a container that is already gone is stopped, which is what was
+	// asked for, so it is not an error. Any other non-zero exit still is (#4194).
+	stopCmd := []string{"podman", "stop", "--ignore", podmanContainerName}
 	if err := m.incusClient.Exec(app.ContainerName, stopCmd); err != nil {
 		return nil, fmt.Errorf("failed to stop podman container: %w", err)
 	}
