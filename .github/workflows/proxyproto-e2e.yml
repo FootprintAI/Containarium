@@ -91,7 +91,7 @@ jobs:
         if: steps.ro.outputs.release-only != 'true'
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           # One name for every shard, on purpose. Only one job can save a
           # key, so on main the first shard to finish saves and the other
           # shard's own test objects are not in the entry; it recompiles
@@ -170,7 +170,7 @@ jobs:
         if: steps.ro.outputs.release-only != 'true'
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache-name: unit-race
 
       - name: Set up Node
@@ -323,7 +323,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache-name: shared
 
       - name: Cache built caddy binary

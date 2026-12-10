@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Go toolchain 1.27.5** (#4211; GO-2026-7037, 7038, 7039, 7049, 7051, 7052). `go.mod`, every CI workflow, the image builds and the box toolchain lock moved from 1.27.4; `golang.org/x/net` moved to v0.64.0 (and `golang.org/x/crypto` to v0.60.0 with it). The `govulncheck` gate was failing on the standard library and `x/net` advisories. No code change.
+
 ## [0.150.2] - 2026-12-10
 
 

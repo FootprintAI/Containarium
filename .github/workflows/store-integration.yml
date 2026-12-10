@@ -104,7 +104,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           # The cache of cli-split-gates.yml's binaries job: a plain build of
           # the daemon, which is the dependency closure these test binaries
           # link. Under `shared` this job restored a ~40 MB cache holding none

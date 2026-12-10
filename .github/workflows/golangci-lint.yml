@@ -64,7 +64,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           # Its own build cache. golangci-lint type-checks the whole module
           # through the Go build cache, and under the `shared` name this job
           # restored another job's ~40 MB cache that held none of it.
