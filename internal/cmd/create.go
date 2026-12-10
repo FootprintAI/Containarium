@@ -545,9 +545,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		if werr != nil {
 			return werr
 		}
-		if final != nil {
-			info = final
-		}
+		info = settledInfo(info, final)
 	} else if createWait && verbose {
 		fmt.Println("  --wait: local create is synchronous; nothing to wait for")
 	}
@@ -555,6 +553,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	// Success!
 	fmt.Println()
 	fmt.Printf("✓ Container %s created successfully!\n", info.Name)
+	printCreateWarnings(os.Stderr, info.Warnings)
 	if serverAddr == "" && !noSSHKey {
 		fmt.Printf("✓ Jump server account: %s (proxy-only, no shell access)\n", username)
 	}
@@ -791,4 +790,17 @@ func createRemoteHTTP(username, image, cpu, memory, disk string, sshKeys []strin
 	defer func() { _ = httpClient.Close() }()
 
 	return httpClient.CreateContainer(username, image, cpu, memory, disk, sshKeys, enablePodman, stack, gpus, osType, isolation, monitoring, pool, backendID, git, ttlSeconds, idleStopMinutes, disableAutoSleep, deleteAfterStoppedSeconds, storageClass, enc, memoryRequest, cpuRequest, region, labels, networkTenant...)
+}
+
+// settledInfo is the box to report once --wait has polled it. The polled
+// GetContainer result never carries the create response's warnings, so they
+// are carried across the replacement (#4171).
+func settledInfo(created, final *incus.ContainerInfo) *incus.ContainerInfo {
+	if final == nil {
+		return created
+	}
+	if len(final.Warnings) == 0 {
+		final.Warnings = created.Warnings
+	}
+	return final
 }

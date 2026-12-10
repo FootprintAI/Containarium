@@ -266,9 +266,8 @@ stacks:
       - "unzip -q /tmp/cmdline-tools.zip -d /opt/android-sdk/cmdline-tools"
       - "mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest"
       - "rm /tmp/cmdline-tools.zip"
-      - "wget -q -O /tmp/android-studio.tar.gz https://redirector.gvt1.com/edgedl/android/studio/ide-zips/2024.3.2.16/android-studio-2024.3.2.16-linux.tar.gz"
-      - "tar xzf /tmp/android-studio.tar.gz -C /opt/"
-      - "rm /tmp/android-studio.tar.gz"
+      - "wget -q -O /tmp/android-studio.tar.gz https://edgedl.me.gvt1.com/android/studio/ide-zips/2026.2.3.6/android-studio-rabbit3-linux.tar.gz && echo 'bf835cefceb7caaa38666d89b67b6b2502cd75e33f0d7e1c39a33b5f349f0889  /tmp/android-studio.tar.gz' | sha256sum -c - && tar xzf /tmp/android-studio.tar.gz -C /opt/"
+      - "rm -f /tmp/android-studio.tar.gz"
       - "yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true"
       - "/opt/android-sdk/cmdline-tools/latest/bin/sdkmanager 'platform-tools' 'build-tools;35.0.0' 'platforms;android-35' 'emulator' 'system-images;android-35;google_apis;x86_64'"
     packages: []

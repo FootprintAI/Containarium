@@ -235,6 +235,7 @@ func (c *GRPCClient) CreateContainer(username, image, cpu, memory, disk string, 
 		Tenant:              container.NetworkTenant,
 		NetworkTenantSource: networkTenantSourceFromProto(container.NetworkTenantSource),
 		Labels:              container.Labels, // what the daemon stored, incl. --labels (#2358)
+		Warnings:            resp.Warnings,
 	}
 
 	if container.Network != nil {

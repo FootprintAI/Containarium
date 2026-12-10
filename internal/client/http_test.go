@@ -200,6 +200,28 @@ func TestHTTPCreateContainer_SendsRegion(t *testing.T) {
 	}
 }
 
+// TestHTTPCreateContainer_ReturnsWarnings: the daemon's provisioning warnings
+// (a failed stack step does not fail the create, #4171) reach the caller.
+func TestHTTPCreateContainer_ReturnsWarnings(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"container":{"name":"c","username":"alice"},"warnings":["stack step 1 of 1 failed"]}`))
+	}))
+	defer srv.Close()
+
+	c, err := NewHTTPClient(srv.URL, "tok")
+	if err != nil {
+		t.Fatalf("NewHTTPClient: %v", err)
+	}
+	info, err := c.CreateContainer("alice", "img", "1", "1GB", "10GB", nil, false, "", nil, 0, 0, false, "", "", GitSourceOpts{}, 0, 0, false, 0, "", EncryptionOpts{}, "", "", "", nil)
+	if err != nil {
+		t.Fatalf("CreateContainer: %v", err)
+	}
+	if len(info.Warnings) != 1 || info.Warnings[0] != "stack step 1 of 1 failed" {
+		t.Errorf("Warnings = %q, want the daemon's warning", info.Warnings)
+	}
+}
+
 // TestHTTPCreateContainer_SendsLabels: --labels reach the daemon over the
 // REST path (#2358 — they used to be parsed and then dropped on the floor
 // before the request was built).

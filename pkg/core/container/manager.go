@@ -529,6 +529,7 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 	}
 
 	family := ostype.FamilyForOSType(opts.OSType)
+	var stackWarnings []string
 	if usingBakedImage {
 		// Baked base image (#1037): the bake already ran this exact
 		// installPackages (same image, same podman setting, no stack) into
@@ -538,7 +539,9 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 			fmt.Println("  [5/7] Package install pre-baked into the base image — skipping")
 		}
 	} else if err := m.timed(StageInstallPackages, func() error {
-		return m.installPackages(containerName, opts.EnablePodman, opts.Stack, opts.StackParameters, opts.Username, family)
+		var err error
+		stackWarnings, err = m.installPackagesCollect(containerName, opts.EnablePodman, opts.Stack, opts.StackParameters, opts.Username, family)
+		return err
 	}); err != nil {
 		return nil, m.abortCreate(containerName, opts.Username, jumpAccountDone, accountPreexisted,
 			fmt.Errorf("failed to install packages: %w", err))
@@ -654,6 +657,9 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 
 	if m.observeStage != nil {
 		m.observeStage(StageTotal, time.Since(createStart))
+	}
+	if info != nil {
+		info.Warnings = stackWarnings
 	}
 	return info, nil
 }
@@ -774,6 +780,34 @@ func (m *Manager) cloudInitPresent(containerName string) bool {
 }
 
 func (m *Manager) installPackages(containerName string, enablePodman bool, stackID string, stackParams map[string]string, username string, family ostype.OSFamily) error {
+	return m.installPackagesInto(containerName, enablePodman, stackID, stackParams, username, family, nil)
+}
+
+// installPackagesCollect is installPackages that also returns a warning for
+// each stack step that failed. A failed stack step does not fail the create
+// (#4171), but the caller must be able to see it.
+func (m *Manager) installPackagesCollect(containerName string, enablePodman bool, stackID string, stackParams map[string]string, username string, family ostype.OSFamily) ([]string, error) {
+	var warnings []string
+	err := m.installPackagesInto(containerName, enablePodman, stackID, stackParams, username, family, &warnings)
+	return warnings, err
+}
+
+// stackStepWarning describes a failed stack step for the create response. It
+// names the step by its position and the start of its command, never the
+// parameter-bearing environment prefix the step ran with.
+func stackStepWarning(stackID, phase string, idx, total int, cmd string, err error) string {
+	cmd = strings.Join(strings.Fields(strings.ToValidUTF8(cmd, "")), " ")
+	if r := []rune(cmd); len(r) > 80 {
+		cmd = string(r[:80]) + "..."
+	}
+	// The warning travels in a proto3 string field, which must be valid UTF-8
+	// and is documented as one line; the step's output tail is cut at a byte
+	// offset and spans lines, so repair and collapse it here.
+	w := fmt.Sprintf("stack %q %s step %d of %d failed (%s): %v", stackID, phase, idx, total, cmd, err)
+	return strings.Join(strings.Fields(strings.ToValidUTF8(w, "")), " ")
+}
+
+func (m *Manager) installPackagesInto(containerName string, enablePodman bool, stackID string, stackParams map[string]string, username string, family ostype.OSFamily, warnings *[]string) error {
 	pkgMgr := ospkg.ForFamily(family)
 	familyStr := string(family)
 
@@ -831,8 +865,14 @@ func (m *Manager) installPackages(containerName string, enablePodman bool, stack
 		if err == nil {
 			// Run pre-install commands as root (e.g., adding repos). Stack
 			// parameters are exported as CONTAINARIUM_STACK_<name> env vars.
-			for _, cmd := range stack.GetPreInstallForFamily(familyStr) {
-				m.execBestEffort(containerName, "stack pre-install", []string{"bash", "-c", envPrefix + cmd})
+			steps := stack.GetPreInstallForFamily(familyStr)
+			for i, cmd := range steps {
+				if err := m.execChecked(containerName, []string{"bash", "-c", envPrefix + cmd}); err != nil {
+					log.Printf("Warning: stack pre-install on %q: %v", containerName, err)
+					if warnings != nil {
+						*warnings = append(*warnings, stackStepWarning(stackID, "pre-install", i+1, len(steps), cmd, err))
+					}
+				}
 			}
 			packages = append(packages, stack.GetPackagesForFamily(familyStr)...)
 		}
@@ -920,9 +960,15 @@ func (m *Manager) installPackages(containerName string, enablePodman bool, stack
 		stackMgr := stacks.GetDefault()
 		stack, err := stackMgr.GetStack(stackID)
 		if err == nil {
-			for _, cmd := range stack.GetPostInstallForFamily(familyStr) {
+			steps := stack.GetPostInstallForFamily(familyStr)
+			for i, cmd := range steps {
 				userCmd := []string{"su", "-", username, "-c", envPrefix + cmd}
-				m.execBestEffort(containerName, "stack post-install", userCmd)
+				if err := m.execChecked(containerName, userCmd); err != nil {
+					log.Printf("Warning: stack post-install on %q: %v", containerName, err)
+					if warnings != nil {
+						*warnings = append(*warnings, stackStepWarning(stackID, "post-install", i+1, len(steps), cmd, err))
+					}
+				}
 			}
 		}
 

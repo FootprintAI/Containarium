@@ -137,6 +137,19 @@ func TestInfoToStatus_Stack(t *testing.T) {
 	}
 }
 
+// TestInfoToStatus_Warnings: provisioning warnings recorded at create ride
+// ContainerInfo onto BoxStatus (#4171); a clean create carries none.
+func TestInfoToStatus_Warnings(t *testing.T) {
+	want := []string{"stack step 1 of 1 failed (curl ...): exit status 22"}
+	got := StatusFromInfo(&incus.ContainerInfo{Name: "a-container", Warnings: want}).Warnings
+	if len(got) != 1 || got[0] != want[0] {
+		t.Errorf("Warnings = %q, want %q", got, want)
+	}
+	if got := StatusFromInfo(&incus.ContainerInfo{Name: "a-container"}).Warnings; len(got) != 0 {
+		t.Errorf("Warnings = %q, want none for a clean create", got)
+	}
+}
+
 // TestInfoToStatus_PodmanEnabled (#2858): the flag rides ContainerInfo onto
 // BoxStatus unchanged in both directions.
 func TestInfoToStatus_PodmanEnabled(t *testing.T) {

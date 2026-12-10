@@ -15187,6 +15187,13 @@
         "dryRun": {
           "type": "boolean",
           "description": "True when the request was a dry run (#2925) and nothing was created:\n`container` is unset. A client that asked for a dry run and gets false\nback is talking to a daemon that predates the field and really created\n(or tried to create) the box."
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Provisioning steps that failed without failing the create, one line per\nstep, naming the step and the tail of its output (a dev stack's pre- or post-install step, #4171). Empty when\neverything succeeded; a client must show these to the person who created\nthe box."
         }
       },
       "title": "CreateContainerResponse is the response from creating a container"
