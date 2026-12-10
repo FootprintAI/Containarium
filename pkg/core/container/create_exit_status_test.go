@@ -12,9 +12,10 @@ import (
 	"github.com/footprintai/containarium/pkg/core/ostype"
 )
 
-// exitCodeBackend behaves like the real Incus client (#4160): Exec returns nil
-// whenever the command could be run at all, and only ExecWithExitCode says how
-// the command ended.
+// exitCodeBackend records every command; ExecWithExitCode reports a non-zero
+// exit for the commands fail selects. Exec always succeeds, so a step that
+// must report its exit status is caught running through Exec instead of an
+// exit-status check (#4160, #4162).
 type exitCodeBackend struct {
 	incus.Backend
 	cmds    [][]string

@@ -33,6 +33,10 @@ type fakeOps struct {
 	// relationCount is returned as stdout for the user-relation manifest
 	// query Create records at dump time (#1159).
 	relationCount string
+
+	// removeErr, when set, is returned by Exec for an `rm` command: the
+	// in-container cleanup of a staged dump failing (#4162).
+	removeErr error
 }
 
 func newFakeOps(payload []byte) *fakeOps {
@@ -41,6 +45,9 @@ func newFakeOps(payload []byte) *fakeOps {
 
 func (f *fakeOps) Exec(container string, command []string) error {
 	f.execLog = append(f.execLog, strings.Join(command, " "))
+	if len(command) > 0 && command[0] == "rm" {
+		return f.removeErr
+	}
 	return nil
 }
 

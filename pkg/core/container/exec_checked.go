@@ -14,9 +14,9 @@ const execErrorTail = 600
 
 // execChecked runs command in the box and fails if it exits non-zero.
 //
-// incus.Backend.Exec only reports whether the command could be run: a command
-// that ran and failed returns nil. Provisioning steps that must succeed use
-// this instead (#4160).
+// incus.Backend.Exec also fails on a non-zero exit (#4162), but its error
+// carries only the exit code. execChecked puts the tail of the command's
+// output into the error too, so provisioning steps use it (#4160).
 func (m *Manager) execChecked(containerName string, command []string) error {
 	stdout, stderr, exitCode, err := m.incus.ExecWithExitCode(containerName, command)
 	if exitCode != 0 {
