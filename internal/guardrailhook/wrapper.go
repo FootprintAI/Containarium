@@ -1,0 +1,84 @@
+package guardrailhook
+
+import (
+	"fmt"
+	"time"
+
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// This file is what the prompt wrapper (`containarium guardrail chat`, #4177)
+// shares with the hook: it writes its findings to the hook's spool, and it
+// asks the hook whether a session is held. Both run as the same user in the
+// same binary, so the wrapper uses these functions instead of reading the
+// state directory's private layout.
+
+// WrapperFinding is one finding the prompt wrapper acted on before the
+// prompt reached the agent. It has no field for text: a row says what kind
+// of value was found and what was done about it, never the value.
+type WrapperFinding struct {
+	// SessionID is the agent session the prompt was for.
+	SessionID string
+	// Outcome is REDACTED (the value was replaced with a marker) or BLOCKED
+	// (the prompt was refused). No other outcome is a wrapper's.
+	Outcome pb.GuardrailHookOutcome
+	// Kind and Type are the finding's, as the engine reported them
+	// (GuardrailFinding.kind and type).
+	Kind pb.GuardrailKind
+	Type string
+	// EngineID and EngineVersion name the engine that answered the scan, as
+	// it named itself; both empty when none did.
+	EngineID      string
+	EngineVersion string
+}
+
+// AppendWrapperFinding adds one row for f to the findings spool in stateDir,
+// with event WRAPPER and source PROMPT. It goes through the hook's own
+// append, so the spool's size bound applies: maxBytes, or
+// DefaultSpoolMaxBytes when it is 0 or less. A row that would not fit is
+// dropped, as the hook drops its own, and that is not an error.
+//
+// It returns an error, and writes nothing, for a finding that is not a
+// wrapper's (an outcome other than REDACTED or BLOCKED, no kind, no type),
+// and for a state directory the hook would refuse (not private to the user).
+func AppendWrapperFinding(stateDir string, maxBytes int64, f WrapperFinding) error {
+	switch f.Outcome {
+	case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_BLOCKED:
+	default:
+		return fmt.Errorf("guardrail wrapper finding: outcome %v is not REDACTED or BLOCKED", f.Outcome)
+	}
+	if f.Kind == pb.GuardrailKind_GUARDRAIL_KIND_UNSPECIFIED {
+		return fmt.Errorf("guardrail wrapper finding: no kind")
+	}
+	if f.Type == "" {
+		return fmt.Errorf("guardrail wrapper finding: no type")
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultSpoolMaxBytes
+	}
+	if err := ensureStateDir(stateDir); err != nil {
+		return err
+	}
+	s := &state{dir: stateDir, spoolMax: maxBytes, now: time.Now}
+	s.appendRecord(&pb.GuardrailHookRecord{
+		SessionId:     f.SessionID,
+		Event:         pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_WRAPPER,
+		Source:        pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_PROMPT,
+		Outcome:       f.Outcome,
+		Kind:          f.Kind,
+		Type:          f.Type,
+		EngineId:      f.EngineID,
+		EngineVersion: f.EngineVersion,
+	})
+	return nil
+}
+
+// SessionHeld reports whether the hook holds session in stateDir: a turn in
+// it was stopped, the agent still has the result in its memory, and the hook
+// refuses its prompts and tool calls until it is cleared. It reads the hold
+// itself, never a block reason. It fails closed like the hook: a hold that
+// cannot be read is a hold. It changes nothing, so asking does not keep a
+// hold from expiring.
+func SessionHeld(stateDir, session string) bool {
+	return (&state{dir: stateDir}).sessionBlocked(session)
+}

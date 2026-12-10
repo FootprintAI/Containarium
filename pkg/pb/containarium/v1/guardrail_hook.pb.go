@@ -33,6 +33,11 @@ const (
 	GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_BATCH     GuardrailHookEvent = 4
 	GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_USER_PROMPT_SUBMIT  GuardrailHookEvent = 5
 	GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_INSTRUCTIONS_LOADED GuardrailHookEvent = 6
+	// Not an agent hook event: a row written by the prompt wrapper
+	// (`containarium guardrail chat`, #4177) for a finding it redacted or
+	// refused before the prompt reached the agent. Its source is PROMPT and its
+	// outcome REDACTED or BLOCKED.
+	GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_WRAPPER GuardrailHookEvent = 7
 )
 
 // Enum value maps for GuardrailHookEvent.
@@ -45,6 +50,7 @@ var (
 		4: "GUARDRAIL_HOOK_EVENT_POST_TOOL_BATCH",
 		5: "GUARDRAIL_HOOK_EVENT_USER_PROMPT_SUBMIT",
 		6: "GUARDRAIL_HOOK_EVENT_INSTRUCTIONS_LOADED",
+		7: "GUARDRAIL_HOOK_EVENT_WRAPPER",
 	}
 	GuardrailHookEvent_value = map[string]int32{
 		"GUARDRAIL_HOOK_EVENT_UNSPECIFIED":         0,
@@ -54,6 +60,7 @@ var (
 		"GUARDRAIL_HOOK_EVENT_POST_TOOL_BATCH":     4,
 		"GUARDRAIL_HOOK_EVENT_USER_PROMPT_SUBMIT":  5,
 		"GUARDRAIL_HOOK_EVENT_INSTRUCTIONS_LOADED": 6,
+		"GUARDRAIL_HOOK_EVENT_WRAPPER":             7,
 	}
 )
 
@@ -485,7 +492,7 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"\x05count\x18\f \x01(\x03R\x05count\x12\x1b\n" +
 	"\tengine_id\x18\r \x01(\tR\bengineId\x12%\n" +
 	"\x0eengine_version\x18\x0e \x01(\tR\rengineVersion\x12\x1e\n" +
-	"\vtool_use_id\x18\x0f \x01(\tR\ttoolUseId*\xb6\x02\n" +
+	"\vtool_use_id\x18\x0f \x01(\tR\ttoolUseId*\xd8\x02\n" +
 	"\x12GuardrailHookEvent\x12$\n" +
 	" GUARDRAIL_HOOK_EVENT_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"GUARDRAIL_HOOK_EVENT_SESSION_START\x10\x01\x12%\n" +
@@ -493,7 +500,8 @@ const file_containarium_v1_guardrail_hook_proto_rawDesc = "" +
 	"\"GUARDRAIL_HOOK_EVENT_POST_TOOL_USE\x10\x03\x12(\n" +
 	"$GUARDRAIL_HOOK_EVENT_POST_TOOL_BATCH\x10\x04\x12+\n" +
 	"'GUARDRAIL_HOOK_EVENT_USER_PROMPT_SUBMIT\x10\x05\x12,\n" +
-	"(GUARDRAIL_HOOK_EVENT_INSTRUCTIONS_LOADED\x10\x06*\x80\x02\n" +
+	"(GUARDRAIL_HOOK_EVENT_INSTRUCTIONS_LOADED\x10\x06\x12 \n" +
+	"\x1cGUARDRAIL_HOOK_EVENT_WRAPPER\x10\a*\x80\x02\n" +
 	"\x13GuardrailHookSource\x12%\n" +
 	"!GUARDRAIL_HOOK_SOURCE_UNSPECIFIED\x10\x00\x12%\n" +
 	"!GUARDRAIL_HOOK_SOURCE_TOOL_RESULT\x10\x01\x12$\n" +
