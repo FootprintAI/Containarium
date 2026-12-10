@@ -283,7 +283,7 @@ func (cs *CoreServices) applyOTelCollectorConfig(vmIP string, dropLabels []strin
 		return fmt.Errorf("failed to write otelcol config: %w", err)
 	}
 	// best-effort reload — fine if the unit isn't up yet (first install).
-	_ = cs.incusClient.Exec(CoreOTelCollectorContainer, []string{"systemctl", "reload-or-restart", "otelcol-contrib"})
+	cs.execBestEffort(CoreOTelCollectorContainer, "systemctl reload-or-restart otelcol-contrib", []string{"systemctl", "reload-or-restart", "otelcol-contrib"})
 	return nil
 }
 

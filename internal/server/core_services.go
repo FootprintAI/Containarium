@@ -352,22 +352,10 @@ func (cs *CoreServices) setupPostgres(ctx context.Context) error {
 		return fmt.Errorf("failed to enable postgresql: %w", err)
 	}
 
-	// Create user and database
-	createUserCmd := fmt.Sprintf("CREATE USER %s WITH PASSWORD '%s';", cs.config.PostgresUser, cs.config.PostgresPassword)
-	createDBCmd := fmt.Sprintf("CREATE DATABASE %s OWNER %s;", cs.config.PostgresDB, cs.config.PostgresUser)
-
-	if err := cs.incusClient.Exec(CorePostgresContainer, []string{
-		"su", "-", "postgres", "-c", fmt.Sprintf("psql -c \"%s\"", createUserCmd),
-	}); err != nil {
-		// User might already exist, continue
-		log.Printf("Note: PostgreSQL user might already exist")
-	}
-
-	if err := cs.incusClient.Exec(CorePostgresContainer, []string{
-		"su", "-", "postgres", "-c", fmt.Sprintf("psql -c \"%s\"", createDBCmd),
-	}); err != nil {
-		// Database might already exist, continue
-		log.Printf("Note: PostgreSQL database might already exist")
+	// Create user and database. A missing object is created; one that
+	// already exists is skipped; any other failure is returned.
+	if err := cs.ensurePostgresRoleAndDB(); err != nil {
+		return err
 	}
 
 	// Configure PostgreSQL to listen on all interfaces
@@ -1099,10 +1087,9 @@ WantedBy=multi-user.target
 
 	// Create grafana database in PostgreSQL container
 	createGrafanaDBCmd := "CREATE DATABASE grafana OWNER containarium;"
-	if err := cs.incusClient.Exec(CorePostgresContainer, []string{
-		"su", "-", "postgres", "-c", fmt.Sprintf("psql -c \"%s\"", createGrafanaDBCmd),
-	}); err != nil {
-		log.Printf("Note: Grafana database might already exist")
+	if err := cs.ensurePostgresObject("database", "grafana",
+		"SELECT 1 FROM pg_database WHERE datname='grafana'", createGrafanaDBCmd); err != nil {
+		return err
 	}
 
 	// Configure Grafana (anonymous access off — see renderGrafanaIni)
@@ -1261,23 +1248,23 @@ func (cs *CoreServices) applyBaseScripts(containerName, username string) {
 		// Pre-install
 		for _, cmd := range bs.PreInstall {
 			cmd = strings.ReplaceAll(cmd, "{{USERNAME}}", username)
-			_ = cs.incusClient.Exec(containerName, []string{"bash", "-c", cmd})
+			cs.execBestEffort(containerName, "base script step", []string{"bash", "-c", cmd})
 		}
 		allPkgs = append(allPkgs, bs.Packages...)
 	}
 
 	// Install packages in one shot
 	if len(allPkgs) > 0 {
-		_ = cs.incusClient.Exec(containerName, []string{"apt-get", "update"})
+		cs.execBestEffort(containerName, "apt-get update", []string{"apt-get", "update"})
 		installCmd := append([]string{"apt-get", "install", "-y"}, allPkgs...)
-		_ = cs.incusClient.Exec(containerName, installCmd)
+		cs.execBestEffort(containerName, "apt-get install", installCmd)
 	}
 
 	// Post-install
 	for _, bs := range baseScripts {
 		for _, cmd := range bs.PostInstall {
 			cmd = strings.ReplaceAll(cmd, "{{USERNAME}}", username)
-			_ = cs.incusClient.Exec(containerName, []string{"bash", "-c", cmd})
+			cs.execBestEffort(containerName, "base script step", []string{"bash", "-c", cmd})
 		}
 	}
 
@@ -1321,7 +1308,7 @@ func (cs *CoreServices) SetupAlerting(ctx context.Context, webhookURL string) er
 	}
 
 	// Check if vmalert is already installed.
-	// Use ExecWithOutput which properly checks exit codes (unlike Exec).
+	// ExecWithOutput returns the exit status as an error, like Exec.
 	_, _, checkErr := cs.incusClient.ExecWithOutput(CoreVictoriaMetricsContainer, []string{
 		"test", "-x", "/usr/local/bin/vmalert-prod",
 	})
@@ -1690,5 +1677,13 @@ func (cs *CoreServices) backfillConfig(containerName string, role incus.Role, pr
 	}
 	if cfg["boot.autostart"] == "" {
 		cs.setContainerConfigBestEffort(containerName, "boot.autostart", "true")
+	}
+}
+
+// execBestEffort runs a step whose failure must not fail setup, and logs a
+// failure with the container, the step and the error (#4193).
+func (cs *CoreServices) execBestEffort(containerName, step string, command []string) {
+	if err := cs.incusClient.Exec(containerName, command); err != nil {
+		log.Printf("Warning: %s failed on %q: %v", step, containerName, err)
 	}
 }
