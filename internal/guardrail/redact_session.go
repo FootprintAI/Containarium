@@ -175,8 +175,28 @@ func removeSessionDir(dir string) error {
 		}
 		return err
 	}
-	return os.RemoveAll(aside)
+	// An opener's open(lock, O_CREAT) that resolved the directory before the
+	// rename can still create its lock file in it after RemoveAll emptied
+	// it, so the last rmdir fails "directory not empty". That opener finds
+	// its lock is not the session's and opens again by name, now at the new
+	// path, so only opens already under way when the rename happened can
+	// add to the directory: removing it again finishes. Bounded, so a
+	// directory that cannot be removed for another reason is still an error.
+	var err error
+	for range removeAsideAttempts {
+		if err = removeAsideDir(aside); err == nil {
+			return nil
+		}
+	}
+	return err
 }
+
+// removeAsideAttempts bounds removeSessionDir's removals of one directory.
+const removeAsideAttempts = 16
+
+// removeAsideDir removes a session directory renamed aside. Replaceable in
+// tests, to place an opener between its steps.
+var removeAsideDir = os.RemoveAll
 
 // RedactSessionMarkers lists the placeholders a session has issued, such as
 // [EMAIL#1]. A session with no state, or with state idle past

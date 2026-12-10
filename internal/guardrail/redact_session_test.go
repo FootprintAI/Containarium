@@ -474,6 +474,53 @@ func TestRedactTextInSession_DirRemovedBetweenMkdirAndCheck(t *testing.T) {
 	}
 }
 
+// The other interleaving behind TestEndRedactSession_WhileCallsAreInFlight's
+// failures, made deterministic. An opener's open(lock, O_CREAT) resolves
+// the session directory before an ender renames it aside, and creates its
+// lock file there after os.RemoveAll has emptied it, so RemoveAll's last
+// rmdir fails with "directory not empty". The opener sees its lock is not
+// the session's and opens again; the ender must still remove the directory
+// and end the session without an error.
+func TestEndRedactSession_OpenerCreatesLockInRemovedDir(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	sessionRedact(t, e, dir, "s", textEmail)
+	prev := removeAsideDir
+	t.Cleanup(func() { removeAsideDir = prev })
+	injected := false
+	removeAsideDir = func(aside string) error {
+		if injected {
+			return prev(aside)
+		}
+		injected = true
+		entries, err := os.ReadDir(aside)
+		must(t, err)
+		for _, en := range entries {
+			must(t, os.RemoveAll(filepath.Join(aside, en.Name())))
+		}
+		// The late opener's lock file, made inside the emptied directory.
+		must(t, os.WriteFile(filepath.Join(aside, sessionLockFile), nil, 0o600))
+		// RemoveAll's last step: the real error, ENOTEMPTY.
+		return os.Remove(aside)
+	}
+
+	if err := EndRedactSession(dir, "s"); err != nil {
+		t.Fatalf("end: %v", err)
+	}
+	if !injected {
+		t.Fatal("the interleaving was not reached")
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, redactSessionsDir))
+	must(t, err)
+	if len(entries) != 0 {
+		t.Errorf("left behind: %d entries (%s...)", len(entries), entries[0].Name())
+	}
+	// The session starts again from scratch.
+	if got := sessionRedact(t, e, dir, "s", textEmail); got != "[EMAIL#1]" {
+		t.Fatalf("after end = %q, want [EMAIL#1]", got)
+	}
+}
+
 // A [TYPE#n] that appeared literally in an earlier turn's returned text is
 // remembered: a value numbered in a later turn does not take it, so one
 // marker never comes to mean two things in one conversation. What is kept
