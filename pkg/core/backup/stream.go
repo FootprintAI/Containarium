@@ -298,7 +298,7 @@ func (m *Manager) writeDump(container, path string, src io.Reader, encrypted boo
 	complete := false
 	defer func() {
 		if !complete {
-			_ = m.ops.Exec(container, []string{"rm", "-f", path})
+			m.removeStaged(container, path)
 		}
 	}()
 	err := m.ops.WriteFileStream(container, path, in, "0600")
