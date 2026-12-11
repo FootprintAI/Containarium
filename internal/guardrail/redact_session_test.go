@@ -764,3 +764,106 @@ func TestRedactTextInSession_RemembersLiteralMarkersFromEarlierTurns(t *testing.
 		t.Errorf("a refused call changed the state")
 	}
 }
+
+// sessionRefused asserts that a session call is refused at the session's
+// bound (RESOURCE_EXHAUSTED) and leaves the state as it was.
+func sessionRefused(t *testing.T, e Engine, stateDir, session, text string) {
+	t.Helper()
+	before := stateFiles(t, stateDir)
+	resp, err := RedactTextInSession(context.Background(), e, &pb.GuardrailRedactRequest{Text: text}, stateDir, session)
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("got %q, %v; want RESOURCE_EXHAUSTED", resp.GetText(), err)
+	}
+	if strings.Contains(err.Error(), "@") {
+		t.Errorf("the error quotes the text: %v", err)
+	}
+	if after := stateFiles(t, stateDir); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Errorf("a refused call changed the state")
+	}
+}
+
+// #4208: a literal marker quoted at the number bound is never reissued. A
+// session issues no number above redactSessionMaxSeenN, so a literal above
+// it can never be taken, and every literal up to it is remembered; a new
+// value that would need a number past the bound refuses the call.
+func TestRedactTextInSession_LiteralAtTheNumberBoundIsNotReissued(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	atBound := fmt.Sprintf("[EMAIL#%d]", redactSessionMaxSeenN)
+	pastBound := fmt.Sprintf("[EMAIL#%d]", redactSessionMaxSeenN+1)
+
+	if got, want := sessionRedact(t, e, dir, "s", textEmail), "[EMAIL#1]"; got != want {
+		t.Fatalf("turn 1 = %q, want %q", got, want)
+	}
+	quoted := "see " + atBound + " and " + pastBound
+	if got := sessionRedact(t, e, dir, "s", quoted); got != quoted {
+		t.Fatalf("turn 2 = %q, want %q", got, quoted)
+	}
+	// A new value would take the marker past the bound that turn 2 quoted.
+	sessionRefused(t, e, dir, "s", "mail zed@example.com")
+	// A value the session already numbered keeps its marker; another type
+	// still numbers.
+	if got, want := sessionRedact(t, e, dir, "s", textEmail+" "+textPhone), "[EMAIL#1] [PHONE_US#1]"; got != want {
+		t.Fatalf("known value = %q, want %q", got, want)
+	}
+	issued, err := IssuedMarkers(dir, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issued[atBound] || issued[pastBound] {
+		t.Errorf("a quoted marker was issued: %v", issued)
+	}
+}
+
+// The bound itself can be issued once; the number after it is refused, also
+// when the text's own literals are what push the next number past it.
+func TestRedactTextInSession_NumberBoundIsInclusive(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	below := fmt.Sprintf("[EMAIL#%d]", redactSessionMaxSeenN-1)
+	atBound := fmt.Sprintf("[EMAIL#%d]", redactSessionMaxSeenN)
+
+	if got, want := sessionRedact(t, e, dir, "s", below+" "+textEmail), below+" "+atBound; got != want {
+		t.Fatalf("turn 1 = %q, want %q", got, want)
+	}
+	sessionRefused(t, e, dir, "s", "zed@example.com")
+
+	other := privateDir(t)
+	sessionRedact(t, e, other, "s", below)
+	sessionRefused(t, e, other, "s", atBound+" zed@example.com")
+}
+
+// #4208: past redactSessionMaxSeenTypes types a literal's type is not
+// remembered, so a value of a type the session does not remember literals
+// of is refused a new number rather than risk reissuing one quoted earlier.
+func TestRedactTextInSession_LiteralPastTheTypesBoundIsNotReissued(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+
+	if got, want := sessionRedact(t, e, dir, "s", textEmail), "[EMAIL#1]"; got != want {
+		t.Fatalf("turn 1 = %q, want %q", got, want)
+	}
+	// redactSessionMaxSeenTypes types, the last of them PHONE_US, then an
+	// EMAIL literal that no longer fits.
+	var b strings.Builder
+	for i := range redactSessionMaxSeenTypes - 1 {
+		fmt.Fprintf(&b, "[T%d#1] ", i)
+	}
+	b.WriteString("[PHONE_US#4] [EMAIL#2]")
+	quoted := b.String()
+	if got := sessionRedact(t, e, dir, "s", quoted); got != quoted {
+		t.Fatal("turn 2 was not returned unchanged")
+	}
+	// A new EMAIL value would take [EMAIL#2], quoted in turn 2.
+	sessionRefused(t, e, dir, "s", "mail zed@example.com")
+	// A known value keeps its marker, and a type whose literals are
+	// remembered numbers on past them.
+	if got, want := sessionRedact(t, e, dir, "s", textEmail+" "+textPhone), "[EMAIL#1] [PHONE_US#5]"; got != want {
+		t.Fatalf("after the bound = %q, want %q", got, want)
+	}
+	// A session that never went past the bound numbers as before.
+	other := privateDir(t)
+	if got, want := sessionRedact(t, e, other, "s", "[EMAIL#2] then zed@example.com"), "[EMAIL#2] then [EMAIL#3]"; got != want {
+		t.Fatalf("other session = %q, want %q", got, want)
+	}
+}
