@@ -587,6 +587,83 @@ func TestSweepIdleSessions_LeavesASessionResumedBeforeItsRemoval(t *testing.T) {
 	}
 }
 
+// The sweep removes a session only under the lock of the directory the path
+// names (#4207). A sweeper opens the lock file of an idle session; before it
+// locks it, an ender removes that session and a caller makes it again and is
+// mid-call, holding the new lock, when something back-dates the new
+// directory. The sweeper's lock on the old, unlinked lock file is no lock on
+// the session now at the path: it must leave that session alone, as the
+// opener does when the file it locked is not the one the path names.
+func TestSweepIdleSessions_LeavesASessionReplacedBeforeItsLock(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	sdir := redactSessionDir(dir, "s")
+	sessionRedact(t, e, dir, "s", textEmail)
+	ageSessionDir(t, sdir)
+
+	prev := lockSweptSession
+	t.Cleanup(func() { lockSweptSession = prev })
+	var holder *os.File
+	t.Cleanup(func() {
+		if holder != nil {
+			unlockSession(holder)
+		}
+	})
+	injected := false
+	lockSweptSession = func(f *os.File) (bool, error) {
+		if injected || f.Name() != filepath.Join(sdir, sessionLockFile) {
+			return prev(f)
+		}
+		injected = true
+		// Between the sweeper's open and its lock: the session is ended, made
+		// again with a marker, and a caller is mid-call on it, holding its
+		// lock, when its directory is back-dated past the idle cutoff.
+		must(t, EndRedactSession(dir, "s"))
+		if got := sessionRedact(t, e, dir, "s", textEmail); got != "[EMAIL#1]" {
+			t.Fatalf("remade session = %q, want [EMAIL#1]", got)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var err error
+		holder, err = lockSessionDir(ctx, sdir, false)
+		must(t, err)
+		ageSessionDir(t, sdir)
+		return prev(f)
+	}
+
+	// The sweeper: any session call of the same user.
+	sessionRedact(t, e, dir, "sweeper", textEmail)
+	if !injected {
+		t.Fatal("the interleaving was not reached")
+	}
+
+	// The live session is still at its path, under its holder's lock.
+	for _, f := range []string{sessionLockFile, sessionKeyFile, sessionTableFile} {
+		if _, err := os.Stat(filepath.Join(sdir, f)); err != nil {
+			t.Fatalf("live session %s after the sweep: %v", f, err)
+		}
+	}
+	held, err := holder.Stat()
+	must(t, err)
+	atPath, err := os.Stat(filepath.Join(sdir, sessionLockFile))
+	must(t, err)
+	if !os.SameFile(held, atPath) {
+		t.Fatal("the holder's lock is no longer the session's: the session was removed under it")
+	}
+	// The holder's call ends: it dates the session to now and lets go. The
+	// session goes on numbering from where it was.
+	now := time.Now()
+	must(t, os.Chtimes(sdir, now, now))
+	unlockSession(holder)
+	holder = nil
+	if got := sessionRedact(t, e, dir, "s", "zed@example.com"); got != "[EMAIL#2]" {
+		t.Errorf("a second value after the sweep = %q, want [EMAIL#2] ([EMAIL#1] names another value)", got)
+	}
+	if got := sessionRedact(t, e, dir, "s", textEmail); got != "[EMAIL#1]" {
+		t.Errorf("the first value after the sweep = %q, want [EMAIL#1]", got)
+	}
+}
+
 // What the sweep removes without a lock is an empty directory only: an idle
 // one with no lock file goes; an idle one with no lock file that still holds
 // something is not the sweep's to remove (it holds no lock that says nobody

@@ -580,16 +580,31 @@ func sweepIdleSessions(root string) {
 		if err != nil {
 			continue
 		}
-		if ok, err := tryLockSession(f); err != nil || !ok {
+		if ok, err := lockSweptSession(f); err != nil || !ok {
 			_ = f.Close()
 			continue
 		}
-		if info, err := os.Lstat(dir); err == nil && info.ModTime().Before(cutoff) {
-			_ = removeSessionDir(dir)
+		// The lock is the session's only if the file locked is still the one
+		// the path names, as lockSessionDir checks for an opener: an ender
+		// and an opener may have replaced the session between the open and
+		// the lock, and a lock on the old file holds nothing of the new one.
+		// While the lock on the named file is held nobody else can remove or
+		// replace the directory, so the checks below stand until the removal.
+		held, herr := f.Stat()
+		named, nerr := os.Stat(filepath.Join(dir, sessionLockFile))
+		if herr == nil && nerr == nil && os.SameFile(held, named) {
+			if info, err := os.Lstat(dir); err == nil && info.ModTime().Before(cutoff) {
+				_ = removeSessionDir(dir)
+			}
 		}
 		unlockSession(f)
 	}
 }
+
+// lockSweptSession is the sweep's tryLockSession on a lock file it opened.
+// Replaceable in tests, to place an ender and an opener between the sweep's
+// open and its lock.
+var lockSweptSession = tryLockSession
 
 // removeRemainsDir removes a session directory the sweep found no lock file
 // in, if it is empty. The sweep holds no lock here, and its ENOENT also
