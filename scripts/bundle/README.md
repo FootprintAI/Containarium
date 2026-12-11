@@ -37,7 +37,7 @@ their security review).
 
 | Tool | Version | Why this version |
 |---|---|---|
-| Go | 1.25.10 | matches `go.mod` and the Containarium repo's CI |
+| Go | 1.27.5 | matches `go.mod` and the Containarium repo's CI |
 | Node | 22.11.0 | LTS line; matches runner-kit's `setup_22.x` |
 | pnpm | 9.12.3 | matches runner-kit's `pnpm@9` |
 | buf | See `scripts/buf-version.env` | shared with Makefile and release/proto CI; checksum-verified |
