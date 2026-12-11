@@ -3,11 +3,13 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -24,6 +26,14 @@ import (
 // emulator does, read from slave as the program does.
 func openPTY(t *testing.T) (master, slave *os.File) {
 	t.Helper()
+	master, slave, _ = openPTYCapture(t)
+	return master, slave
+}
+
+// openPTYCapture is openPTY that also returns what the terminal has drawn so
+// far, that is, what was written to the slave and echoed by the line discipline.
+func openPTYCapture(t *testing.T) (master, slave *os.File, drawn func() string) {
+	t.Helper()
 	m, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Skipf("no pty: %v", err)
@@ -38,9 +48,26 @@ func openPTY(t *testing.T) (master, slave *os.File) {
 		_ = s.Close()
 		_ = m.Close()
 	})
-	// Nobody reads what the terminal echoes; keep its buffer from filling.
-	go func() { _, _ = io.Copy(io.Discard, m) }()
-	return m, s
+	// Keep the terminal's buffer from filling, and keep what it drew.
+	var mu sync.Mutex
+	var out bytes.Buffer
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := m.Read(buf)
+			mu.Lock()
+			out.Write(buf[:n])
+			mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return m, s, func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return out.String()
+	}
 }
 
 func ptyTermios(t *testing.T, f *os.File) *unix.Termios {
@@ -233,5 +260,63 @@ func TestChat_PTYSignalRestoresTerminal(t *testing.T) {
 	}
 	if len(fc.calls) != 0 {
 		t.Errorf("claude ran: %+v", fc.calls)
+	}
+}
+
+// Criterion (#4202): the editor echoes typed input to the terminal device, so
+// a redirect of stderr never captures the prompt, secret included.
+func TestChat_PTYEchoNotOnStderr(t *testing.T) {
+	master, slave, drawn := openPTYCapture(t)
+	fc := &fakeClaude{}
+	s, _, _ := chatTestSession(t, fc)
+	var redirected bytes.Buffer // stderr sent to a file
+	s.errOut = &redirected
+	in := newChatInput(slave, chatPasteGrace)
+	done := make(chan error, 1)
+	go func() {
+		done <- runChatInteractive(s, in, slave, func(p string) error { return s.turn(context.Background(), p) })
+	}()
+	waitPTYRaw(t, slave)
+	const secret = "sk-test-0123456789abcdefSECRET"
+	for _, st := range steps(typed("my key is "+secret), []ptyStep{{ptyEnter, 0}}) {
+		_, err := master.WriteString(st.data)
+		must(t, err)
+		time.Sleep(st.pause)
+	}
+	time.Sleep(chatPastedLineGrace + 300*time.Millisecond)
+	waitPTYRaw(t, slave)
+	_, err := master.WriteString("\x04")
+	must(t, err)
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the prompt loop did not end on Ctrl-D")
+	}
+	if strings.Contains(redirected.String(), "SECRET") || strings.Contains(redirected.String(), "my key") {
+		t.Errorf("typed input reached stderr: %q", redirected.String())
+	}
+	if !strings.Contains(drawn(), "my key is "+secret) {
+		t.Errorf("typed input was not echoed to the terminal: %q", drawn())
+	}
+}
+
+// A read-only stdin terminal (`chat < /dev/tty`) cannot be echoed to: the echo
+// moves to the controlling terminal when there is one and is skipped when not,
+// but is never sent to the read-only file nor to stderr.
+func TestChat_PTYEchoTerminalReadOnly(t *testing.T) {
+	_, slave := openPTY(t)
+	rw, closeRW := chatEchoTerminal(slave)
+	defer closeRW()
+	if rw != io.Writer(slave) {
+		t.Errorf("a writable terminal should be echoed to directly, got %v", rw)
+	}
+	ro, err := os.OpenFile(slave.Name(), os.O_RDONLY|syscall.O_NOCTTY, 0)
+	must(t, err)
+	defer func() { _ = ro.Close() }()
+	w, closeW := chatEchoTerminal(ro)
+	defer closeW()
+	if w == io.Writer(ro) {
+		t.Error("a read-only terminal was chosen as the echo target")
 	}
 }
