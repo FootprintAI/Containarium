@@ -20,6 +20,9 @@ func TestInstallPackages_FailedPostInstallStepIsLogged(t *testing.T) {
 		stack    string
 		fail     func([]string) bool
 		wantStep string
+		// userStep: the step needs the box's user, so it runs after the user
+		// is created (runStackUserSteps, #4219) rather than in installPackages.
+		userStep bool
 	}{
 		{
 			name:  "stack post-install",
@@ -28,12 +31,14 @@ func TestInstallPackages_FailedPostInstallStepIsLogged(t *testing.T) {
 				return len(c) == 5 && c[0] == "su" && strings.Contains(c[4], "npm install -g")
 			},
 			wantStep: "stack post-install",
+			userStep: true,
 		},
 		{
 			name:     "docker group membership",
 			stack:    "docker",
 			fail:     func(c []string) bool { return slices.Equal(c, []string{"usermod", "-aG", "docker", "alice"}) },
 			wantStep: "docker group membership",
+			userStep: true,
 		},
 		{
 			name:     "nvidia runtime for docker",
@@ -49,7 +54,11 @@ func TestInstallPackages_FailedPostInstallStepIsLogged(t *testing.T) {
 			defer log.SetOutput(os.Stderr)
 
 			b := &exitCodeBackend{fail: tt.fail}
-			if err := NewWithBackend(b).installPackages("box-container", false, tt.stack, nil, "alice", ostype.Debian); err != nil {
+			m := NewWithBackend(b)
+			if tt.userStep {
+				// A failed user-level step is reported as a warning, never an error.
+				m.runStackUserSteps("box-container", tt.stack, nil, "alice", ostype.Debian)
+			} else if err := m.installPackages("box-container", false, tt.stack, nil, "alice", ostype.Debian); err != nil {
 				t.Fatalf("a failed post-install step must not fail the create; got %v", err)
 			}
 			if !slices.ContainsFunc(b.cmds, tt.fail) {
