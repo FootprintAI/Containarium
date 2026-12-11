@@ -52,17 +52,17 @@ RUN git clone --depth 1 --branch "${SSHPIPER_VERSION}" https://github.com/tg123/
 #
 # golang.org/x/net is pinned the same way: v1.6.1 resolves v0.58.0, inside
 # CVE-2026-78669's range (fixed in v0.60.0) and CVE-2026-78661's
-# (golang.org/x/net/html, fixed in v0.62.0), and Go 1.26.9 closes the matching
+# (golang.org/x/net/html, fixed in v0.62.0), and the pin now sits at v0.64.0, past GO-2026-7051/7052 (fixed in v0.64.0), and Go 1.26.9 closes the matching
 # stdlib findings CVE-2026-78667, CVE-2026-78669 and CVE-2026-97031 that failed
 # the v0.101.0 sidecar Trivy gate.
 RUN go mod edit \
         -replace google.golang.org/grpc=google.golang.org/grpc@v1.83.2 \
-        -replace golang.org/x/net=golang.org/x/net@v0.62.0 \
+        -replace golang.org/x/net=golang.org/x/net@v0.64.0 \
     && go mod tidy
 RUN cd cmd/sshpiperd \
     && go mod edit \
         -replace google.golang.org/grpc=google.golang.org/grpc@v1.83.2 \
-        -replace golang.org/x/net=golang.org/x/net@v0.62.0 \
+        -replace golang.org/x/net=golang.org/x/net@v0.64.0 \
     && go mod tidy
 
 RUN mkdir -p /out/plugins \
