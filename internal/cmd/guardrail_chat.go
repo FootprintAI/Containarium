@@ -668,6 +668,15 @@ func runGuardrailChat(cmd *cobra.Command, _ []string) error {
 		claude: execClaude(guardrailChatClaude), newID: uuid.NewString,
 		out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr(),
 	}
+	// Send what this session recorded, best effort: a box with no token or
+	// server reports nothing and the spool stays for a later flush.
+	defer func() {
+		if res, err := flushFindings(context.Background(), s.errOut, stateDir, "", ""); err != nil {
+			fmt.Fprintln(s.errOut, "guardrail chat: warning: findings were not sent: "+err.Error())
+		} else if res.Sent > 0 {
+			fmt.Fprintf(s.errOut, "guardrail chat: %d finding(s) sent to the server\n", res.Sent)
+		}
+	}()
 	var notice string
 	if s.id, s.started, notice, err = chatInit(stateDir, guardrailChatSession, s.newID); err != nil {
 		return err

@@ -1,0 +1,116 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/footprintai/containarium/internal/guardrailhook"
+	"github.com/footprintai/containarium/internal/mcp"
+)
+
+// `containarium guardrail flush` (#4260): the findings sink. It reads the
+// hook's findings spool and posts what the server can store to the server's
+// report endpoint, with the box's own token (never a new credential).
+
+var guardrailFlushCmd = &cobra.Command{
+	Use:   "flush",
+	Short: "Send the guardrail findings spool to the server",
+	Long: `Post the findings the guardrail hook and 'guardrail chat' wrote to their
+local spool to the server, so the organisation's owner can see them.
+
+It uses the token this box already holds: the file named by
+CONTAINARIUM_JWT_TOKEN_FILE, or ~/.config/containarium/box-token. A user who
+cannot read a token reports nothing and nothing is lost: the spool stays as it
+is. A finding carries its kind, type, outcome and a short redacted excerpt,
+never a flagged value, and a blocked prompt carries no excerpt. Rows the server
+has no type for (coverage rows, a tool's input) are counted and not sent.
+
+A failed send keeps the unsent rows for the next flush (exit status 1).`,
+	Args:              cobra.NoArgs,
+	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+	RunE:              runGuardrailFlush,
+}
+
+var (
+	guardrailFlushServer   string
+	guardrailFlushToken    string
+	guardrailFlushStateDir string
+)
+
+func init() {
+	guardrailCmd.AddCommand(guardrailFlushCmd)
+	f := guardrailFlushCmd.Flags()
+	f.StringVar(&guardrailFlushServer, "server", "", "The server's URL (default CONTAINARIUM_SERVER_URL, else the login's default server)")
+	f.StringVar(&guardrailFlushToken, "token-file", "", "The box or run token file (default CONTAINARIUM_JWT_TOKEN_FILE, else ~/.config/containarium/box-token)")
+	f.StringVar(&guardrailFlushStateDir, "state-dir", "", "The hook's state directory (default as for 'guardrail hook')")
+}
+
+func runGuardrailFlush(cmd *cobra.Command, _ []string) error {
+	res, err := flushFindings(cmd.Context(), cmd.ErrOrStderr(), guardrailFlushStateDir, guardrailFlushServer, guardrailFlushToken)
+	describeFlush(cmd.ErrOrStderr(), res)
+	return err
+}
+
+// flushFindings runs one flush with the box's configuration.
+func flushFindings(ctx context.Context, _ io.Writer, stateDir, server, tokenFile string) (guardrailhook.SinkResult, error) {
+	mc := mcp.LoadConfig()
+	if server == "" {
+		server = mc.ServerURL
+	}
+	if tokenFile == "" {
+		tokenFile = mc.JWTTokenFile
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return guardrailhook.Flush(ctx, guardrailhook.SinkConfig{StateDir: stateDir, ServerURL: server, TokenFile: tokenFile})
+}
+
+func describeFlush(w io.Writer, r guardrailhook.SinkResult) {
+	switch {
+	case r.Skipped:
+		fmt.Fprintln(w, "guardrail flush: nothing sent: no server or no readable box token for this user; the spool is unchanged")
+	case r.Busy:
+		fmt.Fprintln(w, "guardrail flush: another flush is running")
+	default:
+		fmt.Fprintf(w, "guardrail flush: %d sent, %d not sendable, %d refused (organisation does not enforce)\n", r.Sent, r.Dropped, r.Refused)
+	}
+}
+
+// flushStampFile records when the hook last started a background flush.
+const flushStampFile = "flush.started"
+
+// startBackgroundFlush starts one detached `guardrail flush` when the spool
+// holds rows, at most once a minute, and never waits for it: the agent's turn
+// must not slow down or fail because of reporting. Any failure to start one
+// is ignored; the rows stay in the spool for the next try.
+func startBackgroundFlush(stateDir string) {
+	spool := filepath.Join(stateDir, guardrailhook.SpoolFileName)
+	if info, err := os.Stat(spool); err != nil || info.Size() == 0 {
+		return
+	}
+	stamp := filepath.Join(stateDir, flushStampFile)
+	if info, err := os.Stat(stamp); err == nil && time.Since(info.ModTime()) < time.Minute {
+		return
+	}
+	if err := os.WriteFile(stamp, nil, 0o600); err != nil {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	c := exec.Command(exe, "guardrail", "flush", "--state-dir", stateDir) // #nosec G204 -- this binary, with a fixed subcommand and the hook's own state directory
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := c.Start(); err != nil {
+		return
+	}
+	_ = c.Process.Release()
+}
