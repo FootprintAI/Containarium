@@ -293,8 +293,25 @@ func (s *ContainerServer) stampSecretsOnLXC(ctx context.Context, username string
 		return 0, fmt.Errorf("load secrets: %w", err)
 	}
 
-	containerName := username + "-container"
+	return deliverSecretsToLXC(s.manager, username+"-container", username, secretMap)
+}
+
+// lxcSecretsBox is the part of container.Manager that secrets delivery uses.
+type lxcSecretsBox interface {
+	Exec(containerName string, command []string) error
+	WriteFile(containerName, path string, content []byte, mode string) error
+	SetEnv(containerName, key, value string) error
+	WriteEnvFile(containerName string, f container.EnvFile, env map[string]string) error
+	RemoveEnvFile(containerName string, f container.EnvFile) error
+}
+
+// deliverSecretsToLXC writes the decrypted secrets into the box. It returns
+// the count delivered; the error is non-nil when /run/secrets could not be
+// prepared even in root-only mode, so the file-mode rows could not be
+// delivered at all (#4195). The count still reports the rows that were.
+func deliverSecretsToLXC(box lxcSecretsBox, containerName, username string, secretMap map[string]secrets.SecretValue) (int, error) {
 	stamped := 0
+	var prepErr error
 
 	// File mode needs the /run/secrets directory present and
 	// mode-tight before we write into it. Do this once per
@@ -329,16 +346,17 @@ func (s *ContainerServer) stampSecretsOnLXC(ctx context.Context, username string
 			"mkdir -p /run/secrets && chown root:%s /run/secrets && chmod 0750 /run/secrets",
 			username,
 		)
-		if err := s.manager.Exec(containerName, []string{"sh", "-c", prepCmd}); err != nil {
+		if err := box.Exec(containerName, []string{"sh", "-c", prepCmd}); err != nil {
 			log.Printf("[secrets] tenant chown on /run/secrets failed for %q (%v) — falling back to root-only mode", containerName, err)
 			// Fallback: root-only dir. Files will be
 			// 0400 root, app must run as root or use
 			// sudo. Better than failing the whole stamp.
-			if err := s.manager.Exec(containerName, []string{"sh", "-c",
+			if err := box.Exec(containerName, []string{"sh", "-c",
 				"mkdir -p /run/secrets && chmod 0700 /run/secrets",
 			}); err != nil {
 				log.Printf("[secrets] failed to prepare /run/secrets on %q: %v (file-mode rows will be skipped)", containerName, err)
 				hasFileMode = false
+				prepErr = fmt.Errorf("prepare /run/secrets on %q: file-mode secrets not delivered: %w", containerName, err)
 			}
 		}
 	}
@@ -365,7 +383,7 @@ func (s *ContainerServer) stampSecretsOnLXC(ctx context.Context, username string
 			// container's /etc/passwd is the source of
 			// truth for the UID; resolving it server-side
 			// would be fragile.
-			if err := s.manager.WriteFile(containerName, path, []byte(sv.Value), "0400"); err != nil {
+			if err := box.WriteFile(containerName, path, []byte(sv.Value), "0400"); err != nil {
 				log.Printf("[secrets] failed to write file-mode %q on %q: %v (continuing)", k, containerName, err)
 				continue
 			}
@@ -378,11 +396,11 @@ func (s *ContainerServer) stampSecretsOnLXC(ctx context.Context, username string
 				"chown root:%s %q && chmod 0440 %q",
 				username, path, path,
 			)
-			if err := s.manager.Exec(containerName, []string{"sh", "-c", fixupCmd}); err != nil {
+			if err := box.Exec(containerName, []string{"sh", "-c", fixupCmd}); err != nil {
 				log.Printf("[secrets] chown/chmod %q on %q failed (%v) — file stays root-only 0400", k, containerName, err)
 			}
 		default: // env (and any unknown future mode falls back to env semantics)
-			if err := s.manager.SetEnv(containerName, k, sv.Value); err != nil {
+			if err := box.SetEnv(containerName, k, sv.Value); err != nil {
 				log.Printf("[secrets] failed to stamp %q on %q: %v (continuing)", k, containerName, err)
 				continue
 			}
@@ -395,14 +413,14 @@ func (s *ContainerServer) stampSecretsOnLXC(ctx context.Context, username string
 	// Remove on the empty branch is what cleans up a stale file after
 	// the last compose secret is deleted or switched to another mode.
 	if len(composeEnv) > 0 {
-		if err := s.manager.WriteEnvFile(containerName, container.SecretsEnvFile, composeEnv); err != nil {
+		if err := box.WriteEnvFile(containerName, container.SecretsEnvFile, composeEnv); err != nil {
 			log.Printf("[secrets] failed to write compose env_file on %q: %v", containerName, err)
 		}
-	} else if err := s.manager.RemoveEnvFile(containerName, container.SecretsEnvFile); err != nil {
+	} else if err := box.RemoveEnvFile(containerName, container.SecretsEnvFile); err != nil {
 		log.Printf("[secrets] failed to remove compose env_file on %q: %v (best-effort)", containerName, err)
 	}
 
-	return stamped, nil
+	return stamped, prepErr
 }
 
 // mapSecretError maps store errors to gRPC status codes. Centralized
