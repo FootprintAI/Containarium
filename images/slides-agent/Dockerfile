@@ -48,7 +48,7 @@ ARG CHROMIUM_MIN_VERSION=156.0.8078.114-1~deb13u1
 # fixed HIGH findings (stdlib, x/net, go-jose), which the image's blocking
 # Trivy gate refuses. Same approach as `make build-caddy`: the checksum-pinned
 # xcaddy installer the repo already uses, the Go version the other images
-# build with, the Caddy release pinned here, and the two dependency bumps the
+# build with, the Caddy release pinned here, and the three dependency bumps the
 # findings name. Bump CADDY_VERSION and drop a --replace when upstream catches up.
 FROM ${GO_IMAGE} AS caddy
 ARG CADDY_VERSION=v2.11.7
@@ -56,8 +56,9 @@ WORKDIR /src
 COPY scripts/install-xcaddy.sh scripts/xcaddy-version.env scripts/
 RUN scripts/install-xcaddy.sh /usr/local/bin/xcaddy \
     && CGO_ENABLED=0 xcaddy build "${CADDY_VERSION}" \
-         --replace golang.org/x/net=golang.org/x/net@v0.62.0 \
+         --replace golang.org/x/net=golang.org/x/net@v0.64.0 \
          --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.6 \
+         --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2 \
          --output /out/caddy \
     && /out/caddy version \
     # Only /out/caddy leaves this stage; drop the module and build caches so
