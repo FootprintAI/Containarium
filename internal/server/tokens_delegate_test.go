@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -617,4 +618,44 @@ func TestExchangeDelegatedToken_LogsRead(t *testing.T) {
 			t.Fatalf("exchange = %v, want PermissionDenied", err)
 		}
 	})
+}
+
+// A requested lifetime above the daemon maximum yields the maximum, never a
+// shorter token. time.Duration(secs)*time.Second wraps for large secs, so an
+// unclamped conversion can turn a huge request into a tiny lifetime.
+func TestExchangeDelegatedToken_ExpiresInSecondsCappedAtMaximum(t *testing.T) {
+	s := delegateTestServer(t)
+	max := s.tokenManager.MaxTokenExpiry()
+	maxSecs := int64(max / time.Second)
+
+	tests := []struct {
+		name string
+		secs int64
+		want time.Duration
+	}{
+		{"zero is the default access lifetime", 0, auth.DefaultAccessTokenExpiry},
+		{"exactly the maximum", maxSecs, max},
+		{"maximum plus one", maxSecs + 1, max},
+		// 18446744074s wraps to ~0.29s when multiplied by time.Second.
+		{"wraps to a short duration", 18446744074, max},
+		{"MaxInt64", math.MaxInt64, max},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := callerCtx("cloud-daemon", []string{auth.ScopeTokensDelegate, auth.ScopeContainersRead}, nil)
+			before := time.Now()
+			resp, err := s.ExchangeDelegatedToken(ctx, &pb.ExchangeDelegatedTokenRequest{
+				Subject:          "alice@example.com",
+				Scopes:           []string{auth.ScopeContainersRead},
+				ExpiresInSeconds: tc.secs,
+			})
+			if err != nil {
+				t.Fatalf("exchange: %v", err)
+			}
+			got := resp.GetExpiresAt().AsTime().Sub(before)
+			if d := got - tc.want; d < -5*time.Second || d > 5*time.Second {
+				t.Errorf("lifetime = %v, want about %v", got, tc.want)
+			}
+		})
+	}
 }

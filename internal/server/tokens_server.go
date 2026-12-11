@@ -457,7 +457,14 @@ func (s *TokensServer) ExchangeDelegatedToken(ctx context.Context, req *pb.Excha
 	// default for a credential handed to a fronting service.
 	ttl := auth.DefaultAccessTokenExpiry
 	if secs := req.GetExpiresInSeconds(); secs > 0 {
-		ttl = time.Duration(secs) * time.Second
+		// Clamp in seconds BEFORE converting: time.Duration(secs)*time.Second
+		// wraps for large secs and can land on a tiny or negative lifetime.
+		maxTTL := s.tokenManager.MaxTokenExpiry()
+		if secs >= int64(maxTTL/time.Second) {
+			ttl = maxTTL
+		} else {
+			ttl = time.Duration(secs) * time.Second
+		}
 	}
 
 	// Roles, on the same rule as scopes: intersected with the caller's own,
