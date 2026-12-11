@@ -321,6 +321,9 @@ type chatInput struct {
 	echo   io.Writer
 	chunks chan chatChunk
 	once   sync.Once
+	// cr: the last byte the previous prompt read was a carriage return, so
+	// an LF that opens the next prompt is that CR LF's late continuation.
+	cr bool
 }
 
 func newChatInput(r io.Reader, grace time.Duration) *chatInput {
@@ -365,11 +368,19 @@ func (in *chatInput) next(wait time.Duration) (b []byte, ok bool, err error) {
 	}
 }
 
-// drain discards input until none arrives for wait, or input ends.
-func (in *chatInput) drain(wait time.Duration) {
+// drain discards input until none arrives for wait, or input ends. It stops
+// at a Ctrl-C and reports it: Ctrl-C ends the session even in discarded input.
+func (in *chatInput) drain(wait time.Duration) (interrupted bool) {
 	for {
-		if _, ok, err := in.next(wait); !ok || err != nil {
-			return
+		b, ok, err := in.next(wait)
+		if bytes.IndexByte(b, 0x03) >= 0 {
+			return true
+		}
+		if len(b) > 0 {
+			in.cr = b[len(b)-1] == '\r'
+		}
+		if !ok || err != nil {
+			return false
 		}
 	}
 }
@@ -448,7 +459,7 @@ func (e *chatEditor) feed(b []byte) {
 			e.pasted = true
 		}
 	}()
-	for _, c := range b {
+	for i, c := range b {
 		if c == 0x03 { // Ctrl-C: always ends the session, inside a paste too
 			e.interrupt = true
 			return
@@ -458,7 +469,9 @@ func (e *chatEditor) feed(b []byte) {
 				e.cr = false
 				continue
 			}
+			// The rest is discarded, but a Ctrl-C in it still ends the session.
 			e.extra = true
+			e.interrupt = bytes.IndexByte(b[i:], 0x03) >= 0
 			return
 		}
 		if len(e.esc) > 0 {
@@ -511,7 +524,11 @@ func (e *chatEditor) feed(b []byte) {
 // prompt; Ctrl-C ends the session anywhere, inside a paste too. Input that
 // follows an Enter without paste markers, in the same read or right behind
 // it, is a multi-line paste without them: all of it is discarded and the
-// prompt refused. io.EOF means no more input; errChatInterrupt is Ctrl-C.
+// prompt refused; a Ctrl-C in that discarded input still ends the session. A
+// prompt that ended on a CR leaves it pending on in, so the LF of a CR LF that
+// arrives after the grace is absorbed at the start of the next prompt instead
+// of being an Enter there. io.EOF means no more input; errChatInterrupt is
+// Ctrl-C.
 func readChatPrompt(in *chatInput, interactive bool) (string, error) {
 	if !interactive {
 		b, err := io.ReadAll(in.r)
@@ -524,7 +541,8 @@ func readChatPrompt(in *chatInput, interactive bool) (string, error) {
 		}
 		return s, nil
 	}
-	e := &chatEditor{in: in}
+	e := &chatEditor{in: in, cr: in.cr}
+	in.cr = false
 	for {
 		var wait time.Duration
 		if e.enter {
@@ -535,15 +553,18 @@ func readChatPrompt(in *chatInput, interactive bool) (string, error) {
 		}
 		b, ok, err := in.next(wait)
 		if !ok { // nothing came after the Enter
+			in.cr = e.cr
 			return strings.TrimRight(string(e.buf), "\r\n"), nil
 		}
 		e.feed(b)
 		switch {
-		case e.extra:
-			in.drain(in.pasteGrace)
-			return "", errChatMultiLine
 		case e.interrupt:
 			return "", errChatInterrupt
+		case e.extra:
+			if in.drain(in.pasteGrace) {
+				return "", errChatInterrupt
+			}
+			return "", errChatMultiLine
 		case e.eof:
 			return "", io.EOF
 		}
@@ -565,11 +586,20 @@ type chatTTY struct {
 	fd    int
 	mu    sync.Mutex
 	saved *term.State
+	// shut: a signal restored the terminal for the process to exit; raw mode
+	// is not entered again.
+	shut bool
 }
+
+// errChatShutdown is raw mode refused after a signal's restore.
+var errChatShutdown = errors.New("guardrail chat: the terminal was restored for a signal")
 
 func (t *chatTTY) raw() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.shut {
+		return errChatShutdown
+	}
 	st, err := term.MakeRaw(t.fd)
 	if err != nil {
 		return fmt.Errorf("guardrail chat: terminal: %w", err)
@@ -581,6 +611,18 @@ func (t *chatTTY) raw() error {
 func (t *chatTTY) restore() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.saved != nil {
+		_ = term.Restore(t.fd, t.saved)
+		t.saved = nil
+	}
+}
+
+// shutdown restores the terminal and keeps raw mode from being entered again,
+// in one step: the loop cannot take the terminal back between the two.
+func (t *chatTTY) shutdown() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.shut = true
 	if t.saved != nil {
 		_ = term.Restore(t.fd, t.saved)
 		t.saved = nil
@@ -696,6 +738,10 @@ func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(s
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	stop := make(chan struct{})
+	// exited is closed once the signal path's exit call returns, which it
+	// does only when the exit is replaced (tests): the loop, refused raw mode
+	// after a signal, waits here for the process to end.
+	exited := make(chan struct{})
 	defer func() {
 		signal.Stop(sigs)
 		close(stop)
@@ -703,13 +749,14 @@ func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(s
 	go func() {
 		select {
 		case sig := <-sigs:
-			t.restore()
+			t.shutdown()
 			fmt.Fprint(ui, "\x1b[?2004l")
 			code := 1
 			if n, ok := sig.(syscall.Signal); ok {
 				code = 128 + int(n)
 			}
 			guardrailChatExit(code)
+			close(exited)
 		case <-stop:
 		}
 	}()
@@ -718,10 +765,15 @@ func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(s
 	fmt.Fprint(ui, "\x1b[?2004h") // bracketed paste on
 	defer fmt.Fprint(ui, "\x1b[?2004l")
 	for {
-		fmt.Fprint(ui, "> ")
 		if err := t.raw(); err != nil {
+			if errors.Is(err, errChatShutdown) {
+				// A signal is ending the process: leave the exit status to it.
+				<-exited
+				return nil
+			}
 			return err
 		}
+		fmt.Fprint(ui, "> ")
 		prompt, err := readChatPrompt(in, true)
 		t.restore()
 		if errors.Is(err, io.EOF) || errors.Is(err, errChatInterrupt) {
