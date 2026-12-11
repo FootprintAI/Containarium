@@ -132,8 +132,12 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	return collab, nil
 }
 
-// createCollaboratorUser creates a collaborator user inside the container
-func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUsername, accountName string, sshPublicKeys []string, grantSudo, grantContainerRuntime bool) error {
+// createCollaboratorUser creates a collaborator user inside the container.
+//
+// Once the account exists, a failure in a later step removes it again: leaving
+// it behind would make the retry fail at adduser/useradd (#4205). An account
+// this call did not create (adduser itself failed) is never touched.
+func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUsername, accountName string, sshPublicKeys []string, grantSudo, grantContainerRuntime bool) (retErr error) {
 	// Detect OS family from container labels or by probing
 	info, err := cm.manager.incus.GetContainer(containerName)
 	family := ostype.Debian
@@ -151,6 +155,14 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 	if err := cm.manager.incus.Exec(containerName, pkgMgr.CreateUserCmd(accountName, gecos)); err != nil {
 		return fmt.Errorf("failed to create user: %w", err)
 	}
+	defer func() {
+		if retErr == nil {
+			return
+		}
+		if rbErr := cm.removeCollaboratorUser(containerName, accountName); rbErr != nil {
+			log.Printf("Warning: roll back account %q on %q after a failed create: %v", accountName, containerName, rbErr)
+		}
+	}()
 
 	// Configure sudoers with session logging
 	var sudoersContent string
