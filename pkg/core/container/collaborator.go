@@ -22,6 +22,10 @@ const userdelNoSuchUser = 6
 type CollaboratorManager struct {
 	manager *Manager
 	store   *collaborator.Store
+
+	// getRow looks a collaborator up in the database; nil means store.Get.
+	// It is a field so tests can answer without a database.
+	getRow func(ctx context.Context, containerName, collaboratorUsername string) (*collaborator.Collaborator, error)
 }
 
 // NewCollaboratorManager creates a new collaborator manager
@@ -132,6 +136,43 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	return collab, nil
 }
 
+// clearOwnLeftoverAccount removes an in-box account that blocks a create, and
+// reports whether it did. The account must meet both conditions: its GECOS is
+// exactly the one this platform gives collaborator accounts, and the database
+// has no collaborator row for it. Anything else (a foreign account, a live
+// collaborator, or a lookup that cannot answer) is never touched.
+func (cm *CollaboratorManager) clearOwnLeftoverAccount(containerName, accountName, gecos string) bool {
+	stdout, _, err := cm.manager.incus.ExecWithOutput(containerName, []string{"getent", "passwd", accountName})
+	if err != nil {
+		return false
+	}
+	// name:password:uid:gid:GECOS:home:shell; adduser may pad GECOS with commas.
+	fields := strings.Split(strings.TrimSpace(stdout), ":")
+	if len(fields) < 7 || fields[0] != accountName || strings.TrimRight(fields[4], ",") != gecos {
+		return false
+	}
+
+	getRow := cm.getRow
+	if getRow == nil && cm.store != nil {
+		getRow = cm.store.Get
+	}
+	if getRow == nil {
+		return false
+	}
+	collaboratorUsername := strings.TrimPrefix(accountName, containerName+"-")
+	if _, err := getRow(context.Background(), containerName, collaboratorUsername); !errors.Is(err, collaborator.ErrNotFound) {
+		// A row exists (the account is live), or the lookup failed: not provably ours.
+		return false
+	}
+
+	log.Printf("Clearing leftover collaborator account %q on %q from a failed removal", accountName, containerName)
+	if err := cm.removeCollaboratorUser(containerName, accountName); err != nil {
+		log.Printf("Warning: clear leftover account %q on %q: %v", accountName, containerName, err)
+		return false
+	}
+	return true
+}
+
 // createCollaboratorUser creates a collaborator user inside the container.
 //
 // Once the account exists, a failure in a later step removes it again: leaving
@@ -152,8 +193,16 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 
 	// Create user (OS-aware: adduser on Debian, useradd on RHEL)
 	gecos := fmt.Sprintf("Collaborator %s", accountName)
-	if err := cm.manager.incus.Exec(containerName, pkgMgr.CreateUserCmd(accountName, gecos)); err != nil {
-		return fmt.Errorf("failed to create user: %w", err)
+	createCmd := pkgMgr.CreateUserCmd(accountName, gecos)
+	if err := cm.manager.incus.Exec(containerName, createCmd); err != nil {
+		// A removal whose userdel failed can leave the account behind (#4205).
+		// Clear it and retry once, but only when it is provably the platform's.
+		if !cm.clearOwnLeftoverAccount(containerName, accountName, gecos) {
+			return fmt.Errorf("failed to create user: %w", err)
+		}
+		if err := cm.manager.incus.Exec(containerName, createCmd); err != nil {
+			return fmt.Errorf("failed to create user: %w", err)
+		}
 	}
 	defer func() {
 		if retErr == nil {
