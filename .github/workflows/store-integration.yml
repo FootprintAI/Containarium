@@ -41,6 +41,7 @@ on:
       - 'internal/sentinel/**'
       - 'internal/client/**'
       - 'internal/sshauthz/**'
+      - 'internal/collaborator/**'
       - 'proto/containarium/v1/audit.proto'
       - '.github/workflows/store-integration.yml'
   push:
@@ -69,6 +70,7 @@ on:
       - 'internal/sentinel/**'
       - 'internal/client/**'
       - 'internal/sshauthz/**'
+      - 'internal/collaborator/**'
       - 'proto/containarium/v1/audit.proto'
       - '.github/workflows/store-integration.yml'
 

@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/footprintai/containarium/internal/collaborator"
@@ -16,24 +17,41 @@ import (
 
 // accountBackend models the in-box account table: adduser/useradd fail when the
 // account exists (as the real tools do), userdel removes it, and a command listed
-// in failOnce fails once with the given error.
+// in failOnce fails once with the given error. It is safe for concurrent adds.
 type accountBackend struct {
 	exitStatusBackend
+	mu       sync.Mutex
 	accounts map[string]bool
 	gecos    map[string]string
 	failOnce map[string]error
+	userdels int
 }
 
 func newAccountBackend() *accountBackend {
 	return &accountBackend{accounts: map[string]bool{}, gecos: map[string]string{}, failOnce: map[string]error{}}
 }
 
+// GetContainer reports a running box, so AddCollaborator gets past its checks.
+func (f *accountBackend) GetContainer(name string) (*incus.ContainerInfo, error) {
+	info, err := f.exitStatusBackend.GetContainer(name)
+	if err != nil {
+		return nil, err
+	}
+	info.State = "Running"
+	return info, nil
+}
+
 func (f *accountBackend) Exec(_ string, command []string) error {
 	if len(command) == 0 {
 		return nil
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	name := command[0]
 	account := command[len(command)-1]
+	if name == "userdel" {
+		f.userdels++
+	}
 	if err, ok := f.failOnce[name]; ok {
 		delete(f.failOnce, name)
 		if name == "userdel" {
@@ -65,6 +83,8 @@ func (f *accountBackend) Exec(_ string, command []string) error {
 
 // ExecWithOutput answers `getent passwd <account>` from the account table.
 func (f *accountBackend) ExecWithOutput(_ string, command []string) (string, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if len(command) == 3 && command[0] == "getent" && command[1] == "passwd" {
 		account := command[2]
 		if !f.accounts[account] {
@@ -98,13 +118,13 @@ func TestCreateCollaboratorUser_FailedLaterStepRollsBackAccount(t *testing.T) {
 			fake.failOnce[step] = &incus.ExitError{Code: 1}
 			cm := &CollaboratorManager{manager: &Manager{incus: fake}}
 
-			if err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false); err == nil {
+			if err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false, false); err == nil {
 				t.Fatalf("%s failing must fail the create", step)
 			}
 			if fake.accounts[rbAccount] {
 				t.Fatalf("account %q left behind after a failed create", rbAccount)
 			}
-			if err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false); err != nil {
+			if err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false, false); err != nil {
 				t.Fatalf("retry after a rolled-back failure must succeed; got %v", err)
 			}
 		})
@@ -118,7 +138,7 @@ func TestCreateCollaboratorUser_FailedRollbackIsLogged(t *testing.T) {
 	fake.failOnce["mkdir"] = &incus.ExitError{Code: 1}
 	cm := &CollaboratorManager{manager: &Manager{incus: &userdelFailsBackend{accountBackend: fake}}}
 
-	err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false)
+	err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false, false)
 	var exit *incus.ExitError
 	if err == nil || !errors.As(err, &exit) || exit.Code != 1 {
 		t.Fatalf("want the create failure (mkdir, exit 1), not the rollback's; got %v", err)
@@ -152,24 +172,18 @@ func rowsFor(usernames ...string) func(context.Context, string, string) (*collab
 	}
 }
 
-// Re-add after a removal whose userdel failed (#4205 criterion 2): the account
-// lingers, carries the platform's GECOS, and has no database row, so it is the
-// platform's own leftover. An immediate re-add succeeds.
+// Re-add after a removal whose userdel failed (#4205 criterion 2): the removal
+// dropped the row but the account lingers (the box was stopped, so the exec
+// failed). It carries the platform's GECOS and has no database row, and the
+// caller holds the account lock, so it is the platform's own leftover. An
+// immediate re-add succeeds.
 func TestCreateCollaboratorUser_ReAddAfterFailedUserdel(t *testing.T) {
 	fake := newAccountBackend()
+	fake.accounts[rbAccount] = true
+	fake.gecos[rbAccount] = "Collaborator " + rbAccount
 	cm := &CollaboratorManager{manager: &Manager{incus: fake}, getRow: rowsFor()}
 
-	if err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false); err != nil {
-		t.Fatal(err)
-	}
-	fake.failOnce["userdel"] = &incus.ExitError{Code: 12}
-	if err := cm.removeCollaboratorUser(rbBox, rbAccount); err == nil {
-		t.Fatal("removal with a failing userdel must report it")
-	}
-	// Model a leftover whose passwd entry survived the failed userdel.
-	fake.accounts[rbAccount] = true
-
-	if err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false); err != nil {
+	if err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false, true); err != nil {
 		t.Fatalf("immediate re-add over the platform's own leftover must succeed; got %v", err)
 	}
 	if !fake.accounts[rbAccount] {
@@ -177,8 +191,53 @@ func TestCreateCollaboratorUser_ReAddAfterFailedUserdel(t *testing.T) {
 	}
 }
 
-// An existing account is cleared only when it is provably the platform's: right
-// GECOS and no database row. Anything else is left untouched and the add fails.
+// The same re-add through AddCollaborator: it takes the account lock, so the
+// leftover is cleared and the collaborator is back.
+func TestAddCollaborator_ReAddAfterFailedUserdel(t *testing.T) {
+	stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+	fake := newAccountBackend()
+	fake.accounts[rbAccount] = true
+	fake.gecos[rbAccount] = "Collaborator " + rbAccount
+	rows := newRowTable()
+	locks := newAccountLocks()
+	cm := &CollaboratorManager{manager: &Manager{incus: fake}, getRow: rows.get, addRow: rows.add, lockAccount: locks.lock}
+
+	if _, err := cm.AddCollaborator(rbOwner, "alice", []string{rbKey}, false, false); err != nil {
+		t.Fatalf("re-add over the platform's own leftover must succeed; got %v", err)
+	}
+	if !fake.accounts[rbAccount] {
+		t.Fatal("account must exist after the re-add")
+	}
+	if _, err := rows.get(context.Background(), rbBox, "alice"); err != nil {
+		t.Fatalf("row missing after the re-add: %v", err)
+	}
+}
+
+// No account lock, no add: a lock that cannot be taken fails the add before it
+// touches the box.
+func TestAddCollaborator_NoAccountLockTouchesNothing(t *testing.T) {
+	stubHostJumpAccounts(t, func(string, string, bool) error {
+		t.Error("jump-server account created without the account lock")
+		return nil
+	})
+	fake := newAccountBackend()
+	fake.accounts[rbAccount] = true
+	fake.gecos[rbAccount] = "Collaborator " + rbAccount
+	rows := newRowTable()
+	cm := &CollaboratorManager{manager: &Manager{incus: fake}, getRow: rows.get, addRow: rows.add,
+		lockAccount: func(context.Context, string, string) (func(), error) { return nil, errors.New("database unavailable") }}
+
+	if _, err := cm.AddCollaborator(rbOwner, "alice", []string{rbKey}, false, false); err == nil {
+		t.Fatal("an add without the account lock must fail")
+	}
+	if fake.userdels != 0 || !fake.accounts[rbAccount] {
+		t.Fatal("an add without the account lock must not touch the existing account")
+	}
+}
+
+// An existing account is cleared only when it is provably the platform's: the
+// caller holds the account lock, the GECOS is right, and there is no database
+// row. Anything else is left untouched and the add fails.
 func TestCreateCollaboratorUser_ExistingAccountNotProvablyOurs(t *testing.T) {
 	const collab = "alice"
 	cases := []struct {
@@ -194,6 +253,7 @@ func TestCreateCollaboratorUser_ExistingAccountNotProvablyOurs(t *testing.T) {
 			return nil, errors.New("database unavailable")
 		}},
 		{"no way to look up rows", "Collaborator " + rbAccount, nil},
+		{"caller does not hold the account lock", "Collaborator " + rbAccount, rowsFor()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,7 +263,8 @@ func TestCreateCollaboratorUser_ExistingAccountNotProvablyOurs(t *testing.T) {
 			fake.gecos[rbAccount] = tc.gecos
 			cm := &CollaboratorManager{manager: &Manager{incus: fake}, getRow: tc.getRow}
 
-			if err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false); err == nil {
+			locked := tc.name != "caller does not hold the account lock"
+			if err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false, locked); err == nil {
 				t.Fatal("an account that is not provably ours must make the add fail")
 			}
 			if !fake.accounts[rbAccount] {
@@ -213,5 +274,144 @@ func TestCreateCollaboratorUser_ExistingAccountNotProvablyOurs(t *testing.T) {
 				t.Errorf("no rollback expected when adduser itself failed; log = %q", logs.String())
 			}
 		})
+	}
+}
+
+const rbKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMw0GUYQZVPWxSAC4T8RdKFGqzb8jxbFFM/SB6ILi1Ji alice@laptop"
+
+// rowTable is the collaborator table: Add refuses a duplicate, as the unique key does.
+type rowTable struct {
+	mu   sync.Mutex
+	rows map[string]*collaborator.Collaborator
+}
+
+func newRowTable() *rowTable { return &rowTable{rows: map[string]*collaborator.Collaborator{}} }
+
+func (r *rowTable) get(_ context.Context, container, user string) (*collaborator.Collaborator, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c, ok := r.rows[container+"/"+user]; ok {
+		return c, nil
+	}
+	return nil, collaborator.ErrNotFound
+}
+
+func (r *rowTable) add(_ context.Context, c *collaborator.Collaborator) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := c.ContainerName + "/" + c.CollaboratorUsername
+	if _, ok := r.rows[key]; ok {
+		return collaborator.ErrAlreadyExists
+	}
+	r.rows[key] = c
+	return nil
+}
+
+// accountLocks is an exclusive lock per account, like the database's advisory
+// lock. waiting receives when an acquirer finds the lock held and blocks.
+type accountLocks struct {
+	mu      sync.Mutex
+	held    map[string]chan struct{}
+	waiting chan struct{}
+}
+
+func newAccountLocks() *accountLocks {
+	return &accountLocks{held: map[string]chan struct{}{}, waiting: make(chan struct{}, 1)}
+}
+
+func (l *accountLocks) lock(_ context.Context, container, user string) (func(), error) {
+	key := container + "/" + user
+	for {
+		l.mu.Lock()
+		busy, ok := l.held[key]
+		if !ok {
+			done := make(chan struct{})
+			l.held[key] = done
+			l.mu.Unlock()
+			return func() {
+				l.mu.Lock()
+				delete(l.held, key)
+				l.mu.Unlock()
+				close(done)
+			}, nil
+		}
+		l.mu.Unlock()
+		select {
+		case l.waiting <- struct{}{}:
+		default:
+		}
+		<-busy
+	}
+}
+
+// stubHostJumpAccounts keeps the jump-server account steps off the host.
+func stubHostJumpAccounts(t *testing.T, create func(username, key string, verbose bool) error) {
+	t.Helper()
+	stubJumpAccount(t, create)
+	prev := deleteJumpServerAccountFn
+	deleteJumpServerAccountFn = func(string, bool) error { return nil }
+	t.Cleanup(func() { deleteJumpServerAccountFn = prev })
+}
+
+// A second add for the same collaborator that arrives while the first is still
+// between adduser and its database row must not take the first add's account
+// for a leftover: it runs no userdel, and the first add's account and row stay.
+func TestAddCollaborator_SecondAddMidFlightRunsNoUserdel(t *testing.T) {
+	inJumpStep := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	stubHostJumpAccounts(t, func(string, string, bool) error {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(inJumpStep)
+			<-release
+		}
+		return nil
+	})
+
+	fake := newAccountBackend()
+	rows := newRowTable()
+	locks := newAccountLocks()
+	cm := &CollaboratorManager{manager: &Manager{incus: fake}, getRow: rows.get, addRow: rows.add, lockAccount: locks.lock}
+	add := func(done chan<- error) {
+		_, err := cm.AddCollaborator(rbOwner, "alice", []string{rbKey}, false, false)
+		done <- err
+	}
+
+	first := make(chan error, 1)
+	go add(first)
+	<-inJumpStep // the first add has its account and no row yet
+
+	second := make(chan error, 1)
+	go add(second)
+	var secondErr error
+	secondDone := false
+	select {
+	case <-locks.waiting: // the second add waits for the first
+	case secondErr = <-second:
+		secondDone = true
+	}
+	close(release)
+
+	if err := <-first; err != nil {
+		t.Fatalf("first add: %v", err)
+	}
+	if !secondDone {
+		secondErr = <-second
+	}
+	if secondErr == nil {
+		t.Error("second add for a live collaborator must fail, as it does on main")
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.userdels != 0 {
+		t.Errorf("second add ran userdel %d time(s) against an add still in flight", fake.userdels)
+	}
+	if !fake.accounts[rbAccount] {
+		t.Error("the first add's account was removed")
+	}
+	if _, err := rows.get(context.Background(), rbBox, "alice"); err != nil {
+		t.Errorf("the first add's row is missing: %v", err)
 	}
 }
