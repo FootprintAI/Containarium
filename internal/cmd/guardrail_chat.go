@@ -687,6 +687,12 @@ func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(s
 	echo, closeEcho := chatEchoTerminal(tty)
 	defer closeEcho()
 	in.echo = echo
+	// The prompt and the paste-mode toggles are terminal control, so they go
+	// to the same device; with no writable terminal they are skipped.
+	ui := echo
+	if ui == nil {
+		ui = io.Discard
+	}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	stop := make(chan struct{})
@@ -698,7 +704,7 @@ func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(s
 		select {
 		case sig := <-sigs:
 			t.restore()
-			fmt.Fprint(s.errOut, "\x1b[?2004l")
+			fmt.Fprint(ui, "\x1b[?2004l")
 			code := 1
 			if n, ok := sig.(syscall.Signal); ok {
 				code = 128 + int(n)
@@ -709,17 +715,17 @@ func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(s
 	}()
 	defer t.restore()
 
-	fmt.Fprint(s.errOut, "\x1b[?2004h") // bracketed paste on
-	defer fmt.Fprint(s.errOut, "\x1b[?2004l")
+	fmt.Fprint(ui, "\x1b[?2004h") // bracketed paste on
+	defer fmt.Fprint(ui, "\x1b[?2004l")
 	for {
-		fmt.Fprint(s.errOut, "> ")
+		fmt.Fprint(ui, "> ")
 		if err := t.raw(); err != nil {
 			return err
 		}
 		prompt, err := readChatPrompt(in, true)
 		t.restore()
 		if errors.Is(err, io.EOF) || errors.Is(err, errChatInterrupt) {
-			fmt.Fprintln(s.errOut)
+			fmt.Fprintln(ui)
 			return nil
 		}
 		if errors.Is(err, errChatMultiLine) {

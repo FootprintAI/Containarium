@@ -314,6 +314,48 @@ func TestChat_PTYEchoNotOnStderr(t *testing.T) {
 	}
 }
 
+// Criterion (#4237): the prompt and the bracketed-paste toggles go to the
+// terminal device, not stderr, so with stderr redirected the prompt still
+// shows, paste mode is switched on and off there, and a bracketed multi-line
+// paste is accepted.
+func TestChat_PTYPromptAndPasteModeNotOnStderr(t *testing.T) {
+	master, slave, drawn := openPTYCapture(t)
+	fc := &fakeClaude{}
+	s, _, _ := chatTestSession(t, fc)
+	var redirected bytes.Buffer // stderr sent to a file
+	s.errOut = &redirected
+	in := newChatInput(slave, chatPasteGrace)
+	done := make(chan error, 1)
+	go func() {
+		done <- runChatInteractive(s, in, slave, func(p string) error { return s.turn(context.Background(), p) })
+	}()
+	waitPTYRaw(t, slave)
+	_, err := master.WriteString(ptyPS + "line one\nline two" + ptyPE + ptyEnter)
+	must(t, err)
+	time.Sleep(chatPastedLineGrace + 300*time.Millisecond)
+	waitPTYRaw(t, slave)
+	_, err = master.WriteString("\x04")
+	must(t, err)
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the prompt loop did not end on Ctrl-D")
+	}
+	if strings.Contains(redirected.String(), "\x1b[?2004") || strings.Contains(redirected.String(), "> ") {
+		t.Errorf("prompt or paste toggle reached stderr: %q", redirected.String())
+	}
+	d := drawn()
+	for _, want := range []string{"> ", "\x1b[?2004h", "\x1b[?2004l"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("terminal did not draw %q: %q", want, d)
+		}
+	}
+	if len(fc.calls) != 1 || fc.calls[0].stdin != "line one\nline two" {
+		t.Errorf("the bracketed paste was not accepted whole: %+v", fc.calls)
+	}
+}
+
 // A read-only stdin terminal (`chat < /dev/tty`) cannot be echoed to: the echo
 // moves to the controlling terminal when there is one and is skipped when not,
 // but is never sent to the read-only file nor to stderr.
