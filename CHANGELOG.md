@@ -7,9 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.151.0] - 2026-12-11
+
+
 ### Security
 
 - **Go toolchain 1.27.5** (#4211; GO-2026-7037, 7038, 7039, 7049, 7051, 7052). `go.mod`, every CI workflow, the image builds and the box toolchain lock moved from 1.27.4; `golang.org/x/net` moved to v0.64.0 (and `golang.org/x/crypto` to v0.60.0 with it). The `govulncheck` gate was failing on the standard library and `x/net` advisories. No code change.
+
+### Added
+
+- **`guardrail redact --session <id>` keeps placeholder numbers across calls**
+  (#4180). Within one session the same personal-data value gets the same
+  placeholder (`[EMAIL#1]`) in every call, and a new value gets the next
+  number, never one a placeholder already quoted in the session uses. Only personal data is redacted in a session; secrets are always
+  refused. The session keeps a random key and keyed digests of the values,
+  never a value, 0600 in the user's own state directory (`--state-dir`,
+  default the hook's), and removes them after 24 hours unused. A digest
+  beside its key can be brute-forced for a short value such as a name. Without
+  `--session` nothing changes and nothing is kept.
+- **`containarium guardrail chat` redacts each prompt before your own `claude -p` sees it** (#4182). Personal data becomes a stable marker such as `[EMAIL#1]` for the whole session, a prompt holding a secret is refused whole (exit status 3), and an engine or scan failure sends nothing (exit status 1). A paste is one prompt; multi-line input without bracketed paste is refused. The prompt goes to claude on stdin and is never written to disk. Findings are recorded in the guardrail hook's spool. `SessionHeld` with an empty state directory now reports held, as its fail-closed contract says.
+- **The guardrail hook refuses a file write holding a session's marker**
+  (#4186). When prompts are redacted with `guardrail redact --session`, an
+  `Edit`, `Write` or `NotebookEdit` whose new content holds a marker that
+  session issued (`[EMAIL#1]`) is denied, because the file would get the
+  marker instead of the value. Text that only looks like a marker, such as
+  `[PR#12]`, is written as before. If the session's marker table cannot be
+  read, only a file write containing a marker-shaped token is denied, and
+  the denial says why. Shell commands and MCP tools are not checked.
+
+### Changed
+
+- **A prompt the coding-agent hook blocks now says why it cannot be redacted** (#4181). A prompt typed to the agent is always blocked when it contains a finding, personal data included, because a hook cannot rewrite a prompt; the block reason now says so and points to `containarium guardrail chat`, which redacts personal data before the prompt reaches the agent. The findings spool gains an event value, `GUARDRAIL_HOOK_EVENT_WRAPPER`, for rows that wrapper writes; existing values are unchanged.
+
+### Fixed
+
+- **A command the daemon runs inside a box now fails when it exits non-zero** (#4162). The daemon's in-box command runner reported only whether a command could be started, so a command that ran and failed counted as a success. It now returns the exit status as an error. Steps that must succeed, such as setting a Windows VM's Administrator password, creating the box user and installing its SSH keys, now fail instead of reporting success. Checks that test for something in a box, such as whether docker or podman is installed, now get the right answer: a `test -x` that exited 1 used to read as "installed". Best-effort steps, such as a stack's post-install commands and removing a staged backup dump, still do not fail the operation, but their failures are now logged.
+- **The `android-studio` stack downloads a current IDE, and a failed stack step is now visible** (#4171). The stack pointed at an archive URL that answers 404, so a box created with it had no Android Studio. It now downloads the current stable release and verifies its sha256 before extracting. A stack pre- or post-install step that fails still does not fail the create, but `CreateContainerResponse` gains a repeated `warnings` field naming each failed step, and `containarium create` prints them. Warnings are reported on a synchronous create; an async create logs them on the daemon.
+- **A box stopped on purpose is no longer started again when its host VM boots** (#4178). The spot-VM startup script (`startup-spot.sh`, both Terraform copies) started every stopped container it found after a reboot or preemption, ignoring `boot.autostart`. It now follows what Incus does: a box with `boot.autostart=true` is started; one with it unset is started only if it was running before; one with `false` (including a box held with `containarium stop --hold`) stays stopped. Boxes the daemon creates have `boot.autostart=true`, so running boxes still come back after a preemption. A stopped box that still has `boot.autostart=true` is still started. The change reaches a host through its startup script.
+- **Core-service setup no longer reports a failed database or user creation as "might already exist"** (#4193). Creating the platform Postgres user and database, and the Grafana database, now checks whether the object exists first, skips it when it does, and fails setup on any other error. Best-effort steps in core-service setup (base-script commands, the collector reload) are now logged when they fail.
+- **Collaborator removal no longer fails for an account that is already gone, and stopping an app no longer fails for a container that is already gone** (#4194). Now that a command run inside a box reports a non-zero exit, `userdel` on a missing account (exit 6) counts as removed and `podman stop` runs with `--ignore`. Other failures of app start, stop, restart and deploy, and of collaborator account creation, are returned as errors. Failures of the best-effort steps in collaborator setup and removal (runtime group membership, sudoers file removal) are now logged.
+- **Installing a stack, and delivering secrets to a box, now act on the exit status of their must-succeed steps** (#4195). Installing a stack into a running box checks that the user exists by running `id`: a non-zero exit still falls back to the `ubuntu` user, but a failure to run the check at all is now returned instead of silently switching users. A failed package index update or package install already failed the install and still does. A failed dev-stack post-install step still does not fail the install, but is now logged instead of discarded. When `/run/secrets` cannot be prepared in a box, even in root-only mode, a secrets refresh now returns the error instead of reporting success with the file-mode secrets silently skipped.
 
 ## [0.150.2] - 2026-12-10
 
