@@ -267,16 +267,17 @@ func testChatPTYSignal(t *testing.T, sig syscall.Signal) {
 	}
 	// The process would be gone by now; end the loop the test left running.
 	// Its read began in raw mode, so an end of input typed now in line mode
-	// is not seen: send an empty line first, then Ctrl-D at the next prompt.
+	// is not seen: send an empty line. The loop then may not enter raw mode
+	// again (#4238), so it stops at the next prompt.
 	_, err := master.WriteString("\n")
-	must(t, err)
-	waitPTYRaw(t, slave)
-	_, err = master.WriteString("\x04")
 	must(t, err)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Error("loop still running")
+	}
+	if after := ptyTermios(t, slave); after.Lflag != before.Lflag || after.Iflag != before.Iflag {
+		t.Errorf("terminal left raw after the loop ended on a signal")
 	}
 	if len(fc.calls) != 0 {
 		t.Errorf("claude ran: %+v", fc.calls)
@@ -431,5 +432,129 @@ func TestChat_PTYCtrlCEndsUnterminatedPaste(t *testing.T) {
 	}
 	if len(fc.calls) != 0 {
 		t.Errorf("claude ran: %+v", fc.calls)
+	}
+}
+
+// Criterion (#4238): Ctrl-C ends the session when it arrives in the input
+// discarded after an Enter: in the same read as the extra input, or while
+// that input is being drained.
+func TestChat_PTYCtrlCInDiscardedInput(t *testing.T) {
+	cases := []struct {
+		name  string
+		input []ptyStep
+	}{
+		{"in the same read as the extra input", []ptyStep{{"l1\nl2\x03", 0}}},
+		{"while the extra input is drained", []ptyStep{{"l1\nl2\n", 100 * time.Millisecond}, {"\x03", 0}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			master, slave := openPTY(t)
+			before := ptyTermios(t, slave)
+			fc := &fakeClaude{}
+			s, _, _ := chatTestSession(t, fc)
+			done := make(chan error, 1)
+			go func() {
+				done <- runChatInteractive(s, newChatInput(slave, chatPasteGrace), slave, func(p string) error { return s.turn(context.Background(), p) })
+			}()
+			waitPTYRaw(t, slave)
+			for _, st := range c.input {
+				_, err := master.WriteString(st.data)
+				must(t, err)
+				time.Sleep(st.pause)
+			}
+			select {
+			case err := <-done:
+				must(t, err)
+			case <-time.After(3 * time.Second):
+				// Free the loop so the test can finish.
+				waitPTYRaw(t, slave)
+				_, _ = master.WriteString("\x04")
+				<-done
+				t.Fatal("a Ctrl-C in discarded input did not end the session")
+			}
+			if after := ptyTermios(t, slave); after.Lflag != before.Lflag || after.Iflag != before.Iflag || after.Oflag != before.Oflag {
+				t.Errorf("terminal not restored: before %+v after %+v", before, after)
+			}
+			if len(fc.calls) != 0 {
+				t.Errorf("claude ran: %+v", fc.calls)
+			}
+		})
+	}
+}
+
+// Criterion (#4238): the LF of a CR LF Enter that arrives after the grace,
+// when the next prompt is already open, is that CR's continuation: it is not
+// an empty Enter, and what is typed right behind it is not refused as
+// multi-line.
+func TestChat_PTYLateLFAfterCR(t *testing.T) {
+	in := steps(typed("hello"), []ptyStep{{ptyEnter, 300 * time.Millisecond}},
+		[]ptyStep{{"\nworld", 100 * time.Millisecond}, {ptyEnter, 0}})
+	sent, out := runPTYChat(t, in)
+	if strings.Contains(out, errChatMultiLine.Error()) {
+		t.Errorf("input after a late LF was refused as multi-line: %q", out)
+	}
+	if strings.Join(sent, "\x00") != "hello\x00world" {
+		t.Errorf("sent to claude %q, want [hello world]", sent)
+	}
+}
+
+// Criterion (#4238): a signal that arrives while a turn runs restores the
+// terminal, and the loop cannot put it back in raw mode before the process
+// exits.
+func TestChat_PTYSignalDuringTurn(t *testing.T) {
+	master, slave := openPTY(t)
+	before := ptyTermios(t, slave)
+	exited := make(chan int, 1)
+	old := guardrailChatExit
+	guardrailChatExit = func(code int) { exited <- code }
+	t.Cleanup(func() { guardrailChatExit = old })
+
+	fc := &fakeClaude{}
+	s, _, _ := chatTestSession(t, fc)
+	inTurn, release := make(chan string, 1), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- runChatInteractive(s, newChatInput(slave, chatPasteGrace), slave, func(p string) error {
+			inTurn <- p
+			<-release
+			return nil
+		})
+	}()
+	waitPTYRaw(t, slave)
+	for _, st := range steps(typed("hi"), typed(ptyEnter)) {
+		_, err := master.WriteString(st.data)
+		must(t, err)
+		time.Sleep(st.pause)
+	}
+	select {
+	case <-inTurn:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the turn never started")
+	}
+	must(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
+	select {
+	case code := <-exited:
+		if code != 128+int(syscall.SIGTERM) {
+			t.Errorf("exit status %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no exit on SIGTERM")
+	}
+	// The turn ends after the restore, while the process would be exiting.
+	// The loop must not take the terminal out of line mode again.
+	close(release)
+	deadline := time.Now().Add(chatPastedLineGrace)
+	for time.Now().Before(deadline) {
+		if after := ptyTermios(t, slave); after.Lflag != before.Lflag || after.Iflag != before.Iflag || after.Oflag != before.Oflag {
+			_, _ = master.WriteString("\x04") // free a loop now reading in raw mode
+			t.Fatalf("raw mode restarted after the signal restore: before %+v after %+v", before, after)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		_, _ = master.WriteString("\n\x04")
+		t.Error("the loop did not stop after the signal")
 	}
 }
