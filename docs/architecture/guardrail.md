@@ -549,6 +549,21 @@ created on first use. The state directory
   The prompt wrapper writes its own rows here too, through the same size
   bound: event `GUARDRAIL_HOOK_EVENT_WRAPPER`, source `PROMPT`, outcome
   `REDACTED` or `BLOCKED`, the finding's kind and type, and no text;
+- `findings.sending` and `flush.lock`, only while a flush runs or after a
+  failed one. The findings sink (#4260) is `containarium guardrail flush`: it
+  renames the spool aside, posts it in batches to the server's report endpoint
+  with the token the box already holds (`CONTAINARIUM_JWT_TOKEN_FILE`, else
+  `~/.config/containarium/box-token`; the organisation is the token's own
+  `org_id` claim), and keeps only the rows not yet sent. `guardrail chat` runs
+  one when it ends, and the hook starts one detached flush at most once a
+  minute when the spool holds rows, so reporting never delays the agent. A
+  user who cannot read a token sends nothing and the spool is left as it is. A
+  server that says the organisation does not enforce Guardrails gets its rows
+  discarded rather than held back. Only findings with a kind are sent;
+  coverage rows and a tool's input have no server type and are counted and
+  dropped, and a blocked prompt is sent without its excerpt. A flush needs no
+  new credential and reads only the calling user's own spool, so a
+  collaborator without the box token reports nothing (a known limit);
 - `stamps/<pid>`, touched on every invocation and named after the agent
   process, so an operator can tell whether hooks are firing;
 - `calls/<hash>`, a note per tool call from its earlier hooks to
