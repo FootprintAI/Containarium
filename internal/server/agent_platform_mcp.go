@@ -75,7 +75,7 @@ func platformMCPSeedScript(seedDir string, httpPort int, trackerConnection strin
 		return "", false
 	}
 	var b strings.Builder
-	b.WriteString("__ctn_host=\"$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')\"\n")
+	b.WriteString("__ctn_host=\"$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')\" || true\n")
 	b.WriteString("if [ -z \"$__ctn_host\" ]; then\n")
 	b.WriteString("  echo 'platform-mcp: could not resolve host from default route; tracker tools not mounted' >&2\n")
 	b.WriteString("else\n")
