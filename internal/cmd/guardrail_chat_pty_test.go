@@ -232,7 +232,7 @@ func TestChat_PTYSignalRestoresTerminal(t *testing.T) {
 }
 
 func testChatPTYSignal(t *testing.T, sig syscall.Signal) {
-	master, slave := openPTY(t)
+	master, slave, drawn := openPTYCapture(t)
 	before := ptyTermios(t, slave)
 	exited := make(chan int, 1)
 	old := guardrailChatExit
@@ -241,6 +241,8 @@ func testChatPTYSignal(t *testing.T, sig syscall.Signal) {
 
 	fc := &fakeClaude{}
 	s, _, _ := chatTestSession(t, fc)
+	var redirected bytes.Buffer // stderr sent to a file
+	s.errOut = &redirected
 	done := make(chan error, 1)
 	go func() {
 		done <- runChatInteractive(s, newChatInput(slave, chatPasteGrace), slave, func(p string) error { return s.turn(context.Background(), p) })
@@ -257,6 +259,11 @@ func testChatPTYSignal(t *testing.T, sig syscall.Signal) {
 	}
 	if after := ptyTermios(t, slave); after.Lflag != before.Lflag || after.Iflag != before.Iflag {
 		t.Errorf("terminal not restored on a signal")
+	}
+	// The paste-off sent on a signal goes to the terminal, not to stderr (#4237).
+	waitDrawn(t, drawn, "\x1b[?2004l")
+	if strings.Contains(redirected.String(), "\x1b[?2004") {
+		t.Errorf("paste toggle reached stderr on a signal: %q", redirected.String())
 	}
 	// The process would be gone by now; end the loop the test left running.
 	// Its read began in raw mode, so an end of input typed now in line mode
@@ -314,6 +321,23 @@ func TestChat_PTYEchoNotOnStderr(t *testing.T) {
 	}
 }
 
+// waitDrawn polls the pty capture until it contains want, failing at a
+// deadline, and returns what was drawn.
+func waitDrawn(t *testing.T, drawn func() string, want string) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		d := drawn()
+		if strings.Contains(d, want) {
+			return d
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("terminal never drew %q: %q", want, d)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // Criterion (#4237): the prompt and the bracketed-paste toggles go to the
 // terminal device, not stderr, so with stderr redirected the prompt still
 // shows, paste mode is switched on and off there, and a bracketed multi-line
@@ -345,7 +369,8 @@ func TestChat_PTYPromptAndPasteModeNotOnStderr(t *testing.T) {
 	if strings.Contains(redirected.String(), "\x1b[?2004") || strings.Contains(redirected.String(), "> ") {
 		t.Errorf("prompt or paste toggle reached stderr: %q", redirected.String())
 	}
-	d := drawn()
+	// The capture goroutine may not have read the last writes yet.
+	d := waitDrawn(t, drawn, "\x1b[?2004l")
 	for _, want := range []string{"> ", "\x1b[?2004h", "\x1b[?2004l"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("terminal did not draw %q: %q", want, d)
