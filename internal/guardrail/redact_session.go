@@ -75,13 +75,20 @@ type sessionTableFileV1 struct {
 	// HMAC-SHA256(session key, "seen" 0x1f type): a type name taken from
 	// the text is not written in the clear. New values number above it.
 	Seen map[string]int64 `json:"seen,omitempty"`
+	// TypesFull is set once a returned text held a literal of a type Seen
+	// had no room left for (redactSessionMaxSeenTypes).
+	TypesFull bool `json:"types_full,omitempty"`
 }
 
 // Bounds on what is remembered from literal markers in a text, so a text
 // cannot grow the table without limit or push numbering to overflow. A
-// literal number above redactSessionMaxSeenN is not remembered (no session
-// numbers that many values); past redactSessionMaxSeenTypes types, a new
-// type is not remembered. Either way the call's own text is still skipped.
+// literal number above redactSessionMaxSeenN is not remembered; past
+// redactSessionMaxSeenTypes types, a new type is not remembered. Either way
+// the call's own text is still skipped. A marker quoted in the session is
+// never issued to a later value (#4208), so both bounds are also limits on
+// numbering, enforced by canIssue: no session issues a number above
+// redactSessionMaxSeenN, and once a type was not remembered, a new value of
+// a type whose literals are not remembered is refused a number.
 const (
 	redactSessionMaxSeenN     = 1_000_000_000
 	redactSessionMaxSeenTypes = 4096
@@ -273,7 +280,9 @@ type sessionTable struct {
 	order   []string         // digests in the order they were numbered
 	highest map[string]int64 // type -> its highest number in the session
 	seen    map[string]int64 // type digest -> highest literal number seen
-	dirty   bool
+	// typesFull: a literal's type was not remembered for lack of room.
+	typesFull bool
+	dirty     bool
 }
 
 // openSessionTable makes the private directories, removes idle sessions,
@@ -312,6 +321,7 @@ func openSessionTable(ctx context.Context, stateDir, sessionID string) (*session
 	for d, n := range tf.Seen {
 		t.seen[d] = n
 	}
+	t.typesFull = tf.TypesFull
 	return t, nil
 }
 
@@ -333,6 +343,10 @@ func (t *sessionTable) noteLiterals(text string) {
 		d := t.typeDigest(m[1])
 		cur, ok := t.seen[d]
 		if !ok && len(t.seen) >= redactSessionMaxSeenTypes {
+			if !t.typesFull {
+				t.typesFull = true
+				t.dirty = true
+			}
 			continue
 		}
 		if n > cur {
@@ -350,6 +364,22 @@ func (t *sessionTable) last(typ string) int64 {
 		n = s
 	}
 	return n
+}
+
+// canIssue refuses a new number n of typ that might be a marker quoted
+// earlier in the session (#4208), rather than reissue it: a number above
+// redactSessionMaxSeenN (literals above it are not remembered), or any new
+// number of a type whose literals are not remembered once the session has
+// dropped a type (redactSessionMaxSeenTypes). RESOURCE_EXHAUSTED, naming
+// neither the type nor the text; a new session numbers again.
+func (t *sessionTable) canIssue(typ string, n int64) error {
+	if n > redactSessionMaxSeenN {
+		return status.Errorf(codes.ResourceExhausted, "guardrail: redact session: a new value would need a marker number above %d, which may be one quoted earlier in the session; no text returned (start a new session)", redactSessionMaxSeenN)
+	}
+	if _, ok := t.seen[t.typeDigest(typ)]; t.typesFull && !ok {
+		return status.Errorf(codes.ResourceExhausted, "guardrail: redact session: the session quoted markers of more than %d types, so a marker of this value's type may have been quoted earlier without being remembered; no text returned (start a new session)", redactSessionMaxSeenTypes)
+	}
+	return nil
 }
 
 func (t *sessionTable) digest(typ, value string) string {
@@ -377,7 +407,7 @@ func (t *sessionTable) add(typ, value string, n int64) {
 // it into place, and dates the session to now.
 func (t *sessionTable) commit() error {
 	if t.dirty {
-		tf := sessionTableFileV1{Version: 1, Markers: make([]sessionMarker, 0, len(t.order)), Seen: t.seen}
+		tf := sessionTableFileV1{Version: 1, Markers: make([]sessionMarker, 0, len(t.order)), Seen: t.seen, TypesFull: t.typesFull}
 		for _, d := range t.order {
 			tf.Markers = append(tf.Markers, t.byHash[d])
 		}
@@ -580,16 +610,31 @@ func sweepIdleSessions(root string) {
 		if err != nil {
 			continue
 		}
-		if ok, err := tryLockSession(f); err != nil || !ok {
+		if ok, err := lockSweptSession(f); err != nil || !ok {
 			_ = f.Close()
 			continue
 		}
-		if info, err := os.Lstat(dir); err == nil && info.ModTime().Before(cutoff) {
-			_ = removeSessionDir(dir)
+		// The lock is the session's only if the file locked is still the one
+		// the path names, as lockSessionDir checks for an opener: an ender
+		// and an opener may have replaced the session between the open and
+		// the lock, and a lock on the old file holds nothing of the new one.
+		// While the lock on the named file is held nobody else can remove or
+		// replace the directory, so the checks below stand until the removal.
+		held, herr := f.Stat()
+		named, nerr := os.Stat(filepath.Join(dir, sessionLockFile))
+		if herr == nil && nerr == nil && os.SameFile(held, named) {
+			if info, err := os.Lstat(dir); err == nil && info.ModTime().Before(cutoff) {
+				_ = removeSessionDir(dir)
+			}
 		}
 		unlockSession(f)
 	}
 }
+
+// lockSweptSession is the sweep's tryLockSession on a lock file it opened.
+// Replaceable in tests, to place an ender and an opener between the sweep's
+// open and its lock.
+var lockSweptSession = tryLockSession
 
 // removeRemainsDir removes a session directory the sweep found no lock file
 // in, if it is empty. The sweep holds no lock here, and its ENOENT also

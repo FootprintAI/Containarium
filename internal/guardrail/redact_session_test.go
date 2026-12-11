@@ -587,6 +587,83 @@ func TestSweepIdleSessions_LeavesASessionResumedBeforeItsRemoval(t *testing.T) {
 	}
 }
 
+// The sweep removes a session only under the lock of the directory the path
+// names (#4207). A sweeper opens the lock file of an idle session; before it
+// locks it, an ender removes that session and a caller makes it again and is
+// mid-call, holding the new lock, when something back-dates the new
+// directory. The sweeper's lock on the old, unlinked lock file is no lock on
+// the session now at the path: it must leave that session alone, as the
+// opener does when the file it locked is not the one the path names.
+func TestSweepIdleSessions_LeavesASessionReplacedBeforeItsLock(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	sdir := redactSessionDir(dir, "s")
+	sessionRedact(t, e, dir, "s", textEmail)
+	ageSessionDir(t, sdir)
+
+	prev := lockSweptSession
+	t.Cleanup(func() { lockSweptSession = prev })
+	var holder *os.File
+	t.Cleanup(func() {
+		if holder != nil {
+			unlockSession(holder)
+		}
+	})
+	injected := false
+	lockSweptSession = func(f *os.File) (bool, error) {
+		if injected || f.Name() != filepath.Join(sdir, sessionLockFile) {
+			return prev(f)
+		}
+		injected = true
+		// Between the sweeper's open and its lock: the session is ended, made
+		// again with a marker, and a caller is mid-call on it, holding its
+		// lock, when its directory is back-dated past the idle cutoff.
+		must(t, EndRedactSession(dir, "s"))
+		if got := sessionRedact(t, e, dir, "s", textEmail); got != "[EMAIL#1]" {
+			t.Fatalf("remade session = %q, want [EMAIL#1]", got)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var err error
+		holder, err = lockSessionDir(ctx, sdir, false)
+		must(t, err)
+		ageSessionDir(t, sdir)
+		return prev(f)
+	}
+
+	// The sweeper: any session call of the same user.
+	sessionRedact(t, e, dir, "sweeper", textEmail)
+	if !injected {
+		t.Fatal("the interleaving was not reached")
+	}
+
+	// The live session is still at its path, under its holder's lock.
+	for _, f := range []string{sessionLockFile, sessionKeyFile, sessionTableFile} {
+		if _, err := os.Stat(filepath.Join(sdir, f)); err != nil {
+			t.Fatalf("live session %s after the sweep: %v", f, err)
+		}
+	}
+	held, err := holder.Stat()
+	must(t, err)
+	atPath, err := os.Stat(filepath.Join(sdir, sessionLockFile))
+	must(t, err)
+	if !os.SameFile(held, atPath) {
+		t.Fatal("the holder's lock is no longer the session's: the session was removed under it")
+	}
+	// The holder's call ends: it dates the session to now and lets go. The
+	// session goes on numbering from where it was.
+	now := time.Now()
+	must(t, os.Chtimes(sdir, now, now))
+	unlockSession(holder)
+	holder = nil
+	if got := sessionRedact(t, e, dir, "s", "zed@example.com"); got != "[EMAIL#2]" {
+		t.Errorf("a second value after the sweep = %q, want [EMAIL#2] ([EMAIL#1] names another value)", got)
+	}
+	if got := sessionRedact(t, e, dir, "s", textEmail); got != "[EMAIL#1]" {
+		t.Errorf("the first value after the sweep = %q, want [EMAIL#1]", got)
+	}
+}
+
 // What the sweep removes without a lock is an empty directory only: an idle
 // one with no lock file goes; an idle one with no lock file that still holds
 // something is not the sweep's to remove (it holds no lock that says nobody
@@ -685,5 +762,108 @@ func TestRedactTextInSession_RemembersLiteralMarkersFromEarlierTurns(t *testing.
 	}
 	if after := stateFiles(t, dir); fmt.Sprint(after) != fmt.Sprint(before) {
 		t.Errorf("a refused call changed the state")
+	}
+}
+
+// sessionRefused asserts that a session call is refused at the session's
+// bound (RESOURCE_EXHAUSTED) and leaves the state as it was.
+func sessionRefused(t *testing.T, e Engine, stateDir, session, text string) {
+	t.Helper()
+	before := stateFiles(t, stateDir)
+	resp, err := RedactTextInSession(context.Background(), e, &pb.GuardrailRedactRequest{Text: text}, stateDir, session)
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("got %q, %v; want RESOURCE_EXHAUSTED", resp.GetText(), err)
+	}
+	if strings.Contains(err.Error(), "@") {
+		t.Errorf("the error quotes the text: %v", err)
+	}
+	if after := stateFiles(t, stateDir); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Errorf("a refused call changed the state")
+	}
+}
+
+// #4208: a literal marker quoted at the number bound is never reissued. A
+// session issues no number above redactSessionMaxSeenN, so a literal above
+// it can never be taken, and every literal up to it is remembered; a new
+// value that would need a number past the bound refuses the call.
+func TestRedactTextInSession_LiteralAtTheNumberBoundIsNotReissued(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	atBound := fmt.Sprintf("[EMAIL#%d]", redactSessionMaxSeenN)
+	pastBound := fmt.Sprintf("[EMAIL#%d]", redactSessionMaxSeenN+1)
+
+	if got, want := sessionRedact(t, e, dir, "s", textEmail), "[EMAIL#1]"; got != want {
+		t.Fatalf("turn 1 = %q, want %q", got, want)
+	}
+	quoted := "see " + atBound + " and " + pastBound
+	if got := sessionRedact(t, e, dir, "s", quoted); got != quoted {
+		t.Fatalf("turn 2 = %q, want %q", got, quoted)
+	}
+	// A new value would take the marker past the bound that turn 2 quoted.
+	sessionRefused(t, e, dir, "s", "mail zed@example.com")
+	// A value the session already numbered keeps its marker; another type
+	// still numbers.
+	if got, want := sessionRedact(t, e, dir, "s", textEmail+" "+textPhone), "[EMAIL#1] [PHONE_US#1]"; got != want {
+		t.Fatalf("known value = %q, want %q", got, want)
+	}
+	issued, err := IssuedMarkers(dir, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issued[atBound] || issued[pastBound] {
+		t.Errorf("a quoted marker was issued: %v", issued)
+	}
+}
+
+// The bound itself can be issued once; the number after it is refused, also
+// when the text's own literals are what push the next number past it.
+func TestRedactTextInSession_NumberBoundIsInclusive(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+	below := fmt.Sprintf("[EMAIL#%d]", redactSessionMaxSeenN-1)
+	atBound := fmt.Sprintf("[EMAIL#%d]", redactSessionMaxSeenN)
+
+	if got, want := sessionRedact(t, e, dir, "s", below+" "+textEmail), below+" "+atBound; got != want {
+		t.Fatalf("turn 1 = %q, want %q", got, want)
+	}
+	sessionRefused(t, e, dir, "s", "zed@example.com")
+
+	other := privateDir(t)
+	sessionRedact(t, e, other, "s", below)
+	sessionRefused(t, e, other, "s", atBound+" zed@example.com")
+}
+
+// #4208: past redactSessionMaxSeenTypes types a literal's type is not
+// remembered, so a value of a type the session does not remember literals
+// of is refused a new number rather than risk reissuing one quoted earlier.
+func TestRedactTextInSession_LiteralPastTheTypesBoundIsNotReissued(t *testing.T) {
+	dir := privateDir(t)
+	e := newLiteralEngine()
+
+	if got, want := sessionRedact(t, e, dir, "s", textEmail), "[EMAIL#1]"; got != want {
+		t.Fatalf("turn 1 = %q, want %q", got, want)
+	}
+	// redactSessionMaxSeenTypes types, the last of them PHONE_US, then an
+	// EMAIL literal that no longer fits.
+	var b strings.Builder
+	for i := range redactSessionMaxSeenTypes - 1 {
+		fmt.Fprintf(&b, "[T%d#1] ", i)
+	}
+	b.WriteString("[PHONE_US#4] [EMAIL#2]")
+	quoted := b.String()
+	if got := sessionRedact(t, e, dir, "s", quoted); got != quoted {
+		t.Fatal("turn 2 was not returned unchanged")
+	}
+	// A new EMAIL value would take [EMAIL#2], quoted in turn 2.
+	sessionRefused(t, e, dir, "s", "mail zed@example.com")
+	// A known value keeps its marker, and a type whose literals are
+	// remembered numbers on past them.
+	if got, want := sessionRedact(t, e, dir, "s", textEmail+" "+textPhone), "[EMAIL#1] [PHONE_US#5]"; got != want {
+		t.Fatalf("after the bound = %q, want %q", got, want)
+	}
+	// A session that never went past the bound numbers as before.
+	other := privateDir(t)
+	if got, want := sessionRedact(t, e, other, "s", "[EMAIL#2] then zed@example.com"), "[EMAIL#2] then [EMAIL#3]"; got != want {
+		t.Fatalf("other session = %q, want %q", got, want)
 	}
 }

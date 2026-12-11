@@ -660,6 +660,23 @@ func runGuardrailChat(cmd *cobra.Command, _ []string) error {
 	return runChatInteractive(s, in, f, turn)
 }
 
+// chatEchoTerminal is where typed input is drawn: the terminal file itself
+// when it can be written, else (stdin handed over read-only, as in
+// `chat < /dev/tty`) the controlling terminal opened for writing. With no
+// writable terminal the echo is skipped; it never falls back to stderr, which
+// may be redirected to a file.
+func chatEchoTerminal(tty *os.File) (io.Writer, func()) {
+	// A zero-byte write fails with EBADF on a descriptor not open for writing.
+	if _, err := tty.Write(nil); err == nil {
+		return tty, func() {}
+	}
+	ct, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0)
+	if err != nil {
+		return nil, func() {}
+	}
+	return ct, func() { _ = ct.Close() }
+}
+
 // runChatInteractive is the prompt loop on a terminal. The terminal is in
 // raw mode only while a prompt is read; a signal, Ctrl-C or Ctrl-D at the
 // prompt, and every return put it back.
@@ -667,7 +684,9 @@ func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(s
 	t := &chatTTY{fd: int(tty.Fd())} // #nosec G115 -- a file descriptor
 	// Echo to the terminal device itself, never to stderr: a redirect of
 	// stderr must not capture what is typed, a refused secret included.
-	in.echo = tty
+	echo, closeEcho := chatEchoTerminal(tty)
+	defer closeEcho()
+	in.echo = echo
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	stop := make(chan struct{})

@@ -162,7 +162,7 @@ apt-get install -y --no-install-recommends \
 # ---- toolchains ----
 # Go (matches Containarium repo's go.mod pinning convention; bumps are
 # a one-line edit here).
-GO_VERSION="${GO_VERSION:-1.25.10}"
+GO_VERSION="${GO_VERSION:-1.27.5}"
 if ! command -v go >/dev/null 2>&1 || [ "$(go version | awk '{print $3}')" != "go${GO_VERSION}" ]; then
   curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" | tar -C /usr/local -xz
   ln -sf /usr/local/go/bin/go /usr/local/bin/go

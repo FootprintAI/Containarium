@@ -135,7 +135,9 @@ func redactTextScoped(ctx context.Context, engine Engine, req *pb.GuardrailRedac
 		return resp, nil
 	}
 
-	resp.Text = replaceSpans(text, mergeSpans(spans), table)
+	if resp.Text, err = replaceSpans(text, mergeSpans(spans), table); err != nil {
+		return nil, err
+	}
 	resp.Redacted = sortedCounts(redacted)
 
 	// The gate: the same engine, in the same configuration, must find
@@ -313,8 +315,10 @@ func scanText(ctx context.Context, engine Engine, text string, kinds []pb.Guardr
 // holds. With a session table, a value the session already numbered keeps
 // its number, and a new value numbers on from the session's highest number
 // of its type, issued or seen in a text it returned, still skipping any the
-// text uses.
-func replaceSpans(text string, spans []span, table *sessionTable) string {
+// text uses. A session refuses a new number it cannot give without
+// possibly reissuing a marker quoted earlier in it (sessionTable.canIssue);
+// that is the only error.
+func replaceSpans(text string, spans []span, table *sessionTable) (string, error) {
 	used := map[string]map[int64]bool{}
 	for _, m := range numberedRE.FindAllStringSubmatch(text, -1) {
 		v, err := strconv.ParseInt(m[2], 10, 64)
@@ -349,6 +353,9 @@ func replaceSpans(text string, spans []span, table *sessionTable) string {
 			}
 			last[typ] = num
 			if table != nil {
+				if err := table.canIssue(typ, num); err != nil {
+					return "", err
+				}
 				table.add(typ, value, num)
 			}
 		}
@@ -358,7 +365,7 @@ func replaceSpans(text string, spans []span, table *sessionTable) string {
 		at = s.end
 	}
 	b.WriteString(string(runes[at:]))
-	return b.String()
+	return b.String(), nil
 }
 
 // placeholderType folds an engine's free-text type name into [A-Z0-9_], so
