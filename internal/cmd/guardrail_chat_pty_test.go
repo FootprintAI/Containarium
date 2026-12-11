@@ -172,6 +172,13 @@ func TestChat_PTY(t *testing.T) {
 			steps(typed("helpx\x7f"), typed(ptyEnter)), 0, []string{"help"}},
 		{"a single pasted line, then Enter",
 			[]ptyStep{{"one pasted line", 200 * time.Millisecond}, {ptyEnter, 0}}, 0, []string{"one pasted line"}},
+		// #4203: a CR LF line ending is one Enter, not two lines.
+		{"line ending CR LF, one write",
+			[]ptyStep{{"hello\r\n", 0}}, 0, []string{"hello"}},
+		{"typed line ending CR LF",
+			steps(typed("hello"), typed("\r\n")), 0, []string{"hello"}},
+		{"two lines ending CR LF are still multi-line",
+			[]ptyStep{{"l1\r\nl2\r\n", 0}}, 1, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -191,8 +198,14 @@ func TestChat_PTY(t *testing.T) {
 }
 
 // Criterion: a signal while the terminal is out of line mode restores it
-// before the process exits.
+// before the process exits; SIGQUIT included (#4203).
 func TestChat_PTYSignalRestoresTerminal(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGQUIT} {
+		t.Run(sig.String(), func(t *testing.T) { testChatPTYSignal(t, sig) })
+	}
+}
+
+func testChatPTYSignal(t *testing.T, sig syscall.Signal) {
 	master, slave := openPTY(t)
 	before := ptyTermios(t, slave)
 	exited := make(chan int, 1)
@@ -207,14 +220,14 @@ func TestChat_PTYSignalRestoresTerminal(t *testing.T) {
 		done <- runChatInteractive(s, newChatInput(slave, chatPasteGrace), slave, func(p string) error { return s.turn(context.Background(), p) })
 	}()
 	waitPTYRaw(t, slave)
-	must(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
+	must(t, syscall.Kill(os.Getpid(), sig))
 	select {
 	case code := <-exited:
-		if code != 128+int(syscall.SIGTERM) {
+		if code != 128+int(sig) {
 			t.Errorf("exit status %d", code)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("no exit on SIGTERM")
+		t.Fatalf("no exit on %v", sig)
 	}
 	if after := ptyTermios(t, slave); after.Lflag != before.Lflag || after.Iflag != before.Iflag {
 		t.Errorf("terminal not restored on a signal")
@@ -269,5 +282,38 @@ func TestChat_PTYEchoNotOnStderr(t *testing.T) {
 	}
 	if strings.Contains(redirected.String(), "SECRET") || strings.Contains(redirected.String(), "my key") {
 		t.Errorf("typed input reached stderr: %q", redirected.String())
+	}
+}
+
+// Criterion (#4203): Ctrl-C ends the session even inside a bracketed paste
+// whose end marker never comes; Ctrl-D there is not needed to get out.
+func TestChat_PTYCtrlCEndsUnterminatedPaste(t *testing.T) {
+	master, slave := openPTY(t)
+	before := ptyTermios(t, slave)
+	fc := &fakeClaude{}
+	s, _, _ := chatTestSession(t, fc)
+	done := make(chan error, 1)
+	go func() {
+		done <- runChatInteractive(s, newChatInput(slave, chatPasteGrace), slave, func(p string) error { return s.turn(context.Background(), p) })
+	}()
+	waitPTYRaw(t, slave)
+	for _, st := range []ptyStep{{ptyPS + "pasted text, no end marker\r", 100 * time.Millisecond}, {"\x03", 0}} {
+		_, err := master.WriteString(st.data)
+		must(t, err)
+		time.Sleep(st.pause)
+	}
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(5 * time.Second):
+		// Free the loop so the test can finish: end the paste, then Ctrl-D.
+		_, _ = master.WriteString(ptyPE + "\x15\x04")
+		t.Fatal("Ctrl-C inside an unterminated paste did not end the session")
+	}
+	if after := ptyTermios(t, slave); after.Lflag != before.Lflag || after.Iflag != before.Iflag || after.Oflag != before.Oflag {
+		t.Errorf("terminal not restored: before %+v after %+v", before, after)
+	}
+	if len(fc.calls) != 0 {
+		t.Errorf("claude ran: %+v", fc.calls)
 	}
 }

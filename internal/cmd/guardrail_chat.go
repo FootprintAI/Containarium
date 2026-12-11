@@ -49,8 +49,8 @@ Each prompt is one unit. On a terminal, a paste is part of one prompt
 paste markers is refused whole, whether or not it ends in a newline. Without
 bracketed paste that refusal is best effort: it relies on a paste arriving
 together, and lines that arrive more than half a second apart are separate
-prompts. Ctrl-D on an empty line or Ctrl-C ends the session. Piped stdin is one
-prompt, read to EOF. There is no history file.
+prompts. Ctrl-D on an empty line or Ctrl-C ends the session; Ctrl-C does so
+even inside a paste. Piped stdin is one prompt, read to EOF. There is no history file.
 
 The first turn starts claude with --session-id and later turns use --resume,
 under your own claude sign-in, which this command does not touch. --session
@@ -449,7 +449,15 @@ func (e *chatEditor) feed(b []byte) {
 		}
 	}()
 	for _, c := range b {
+		if c == 0x03 { // Ctrl-C: always ends the session, inside a paste too
+			e.interrupt = true
+			return
+		}
 		if e.enter {
+			if c == '\n' && e.cr { // the LF of a CR LF Enter
+				e.cr = false
+				continue
+			}
 			e.extra = true
 			return
 		}
@@ -483,9 +491,6 @@ func (e *chatEditor) feed(b []byte) {
 				e.in.show("\b \b")
 			}
 			e.buf = e.buf[:0]
-		case c == 0x03: // Ctrl-C
-			e.interrupt = true
-			return
 		case c == 0x04: // Ctrl-D, on an empty line
 			if len(e.buf) == 0 {
 				e.eof = true
@@ -502,7 +507,8 @@ func (e *chatEditor) feed(b []byte) {
 // readChatPrompt reads one prompt. Not interactive: all of in to EOF. On a
 // terminal, in raw mode: a bracketed paste (markers anywhere, any number of
 // lines, more than one per line) is part of the prompt, with what was typed
-// around it kept, and Enter outside a paste ends the prompt. Input that
+// around it kept, and Enter (CR, LF or CR LF) outside a paste ends the
+// prompt; Ctrl-C ends the session anywhere, inside a paste too. Input that
 // follows an Enter without paste markers, in the same read or right behind
 // it, is a multi-line paste without them: all of it is discarded and the
 // prompt refused. io.EOF means no more input; errChatInterrupt is Ctrl-C.
@@ -663,7 +669,7 @@ func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(s
 	// stderr must not capture what is typed, a refused secret included.
 	in.echo = tty
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	stop := make(chan struct{})
 	defer func() {
 		signal.Stop(sigs)
