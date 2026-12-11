@@ -25,9 +25,8 @@ import (
 // context Create ran under and whether anything deleted the box.
 type slowBoxes struct {
 	box.BoxBackend
-	release  chan struct{}
-	warnings []string
-	kind     box.BackendKind // KindLXC when empty
+	release chan struct{}
+	kind    box.BackendKind // KindLXC when empty
 
 	mu         sync.Mutex
 	createdErr error // ctx.Err() of Create's context once provisioning finished
@@ -48,7 +47,7 @@ func (b *slowBoxes) Create(ctx context.Context, spec box.BoxSpec) (*box.BoxStatu
 	defer b.mu.Unlock()
 	b.createdErr = ctx.Err()
 	b.created = true
-	return &box.BoxStatus{Ref: spec.Ref, State: pb.ContainerState_CONTAINER_STATE_RUNNING, Warnings: b.warnings}, nil
+	return &box.BoxStatus{Ref: spec.Ref, State: pb.ContainerState_CONTAINER_STATE_RUNNING}, nil
 }
 
 func (b *slowBoxes) Get(_ context.Context, ref box.BoxRef) (*box.BoxStatus, error) {
@@ -238,45 +237,5 @@ func TestAsyncCreate_ExistingBoxOnK8sIsNotRefused(t *testing.T) {
 	case <-jump:
 	case <-time.After(5 * time.Second):
 		t.Error("the async create never ensured the host-side jump account")
-	}
-}
-
-// A sync create returns its provisioning warnings in the response (#4171). An
-// async create's CREATING response cannot, so the first GetContainer after it
-// finishes carries them, once.
-func TestAsyncCreate_WarningsReachTheFirstGetAfterProvisioning(t *testing.T) {
-	jump := stubJumpAccounts(t)
-	// The jump account step runs in the background; let it finish before the
-	// seam is restored.
-	defer func() {
-		select {
-		case <-jump:
-		case <-time.After(5 * time.Second):
-			t.Error("the async create never ensured the host-side jump account")
-		}
-	}()
-	boxes := &slowBoxes{release: make(chan struct{}), warnings: []string{"stack post-install step failed: exit 1"}}
-	s := asyncTestServer(boxes)
-	ctx := asyncCreateCtx(context.Background())
-
-	if _, err := s.CreateContainer(ctx, &pb.CreateContainerRequest{Username: "alice", Async: true}); err != nil {
-		t.Fatalf("async create: %v", err)
-	}
-	close(boxes.release)
-	waitPendingDone(t, s, "alice")
-
-	first, err := s.GetContainer(ctx, &pb.GetContainerRequest{Username: "alice"})
-	if err != nil {
-		t.Fatalf("first GetContainer: %v", err)
-	}
-	if w := first.GetWarnings(); len(w) != 1 || w[0] != boxes.warnings[0] {
-		t.Errorf("first GetContainer warnings = %q, want %q", w, boxes.warnings)
-	}
-	second, err := s.GetContainer(ctx, &pb.GetContainerRequest{Username: "alice"})
-	if err != nil {
-		t.Fatalf("second GetContainer: %v", err)
-	}
-	if w := second.GetWarnings(); len(w) != 0 {
-		t.Errorf("second GetContainer warnings = %q, want none: they belong to the create, reported once", w)
 	}
 }

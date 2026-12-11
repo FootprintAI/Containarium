@@ -296,8 +296,6 @@ type createContainerResponse struct {
 
 type getContainerResponse struct {
 	Container *containerResponse `json:"container"`
-	// Warnings of a finished async create, on the first get after it (#4236).
-	Warnings []string `json:"warnings"`
 }
 
 // containerToIncusInfo converts API response to incus.ContainerInfo
@@ -1527,7 +1525,7 @@ func (c *HTTPClient) GetContainer(username string) (*incus.ContainerInfo, error)
 	}
 
 	info := containerToIncusInfo(result.Container)
-	info.Warnings = result.Warnings
+
 	return &info, nil
 }
 

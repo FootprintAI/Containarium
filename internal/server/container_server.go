@@ -65,14 +65,10 @@ import (
 var ensureJumpServerAccount = container.EnsureJumpServerAccount
 
 type PendingCreation struct {
-	Username  string
-	StartedAt time.Time
-	Error     error
-	Done      bool
-	// Warnings are a finished async create's provisioning warnings (#4236),
-	// handed to the first GetContainer after it, since the CREATING
-	// response went out before they existed.
-	Warnings     []string
+	Username     string
+	StartedAt    time.Time
+	Error        error
+	Done         bool
 	Provisioning bool // container is running but installing stack/packages
 	// Cancelled records that a DeleteContainer arrived while this creation
 	// was still in flight (#1035). Provisioning runs for minutes; a delete
@@ -1157,9 +1153,6 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			case exists:
 				pending.Done = true
 				pending.Error = err
-				if info != nil {
-					pending.Warnings = info.Warnings
-				}
 			}
 			s.pendingMu.Unlock()
 
@@ -1196,8 +1189,8 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			if info == nil {
 				return
 			}
-			// The caller already has its CREATING response; the warnings
-			// reach it through the first GetContainer (pending.Warnings).
+			// The caller already has its CREATING response, so provisioning
+			// warnings can only be logged here.
 			for _, w := range info.Warnings {
 				log.Printf("Async container creation for %q: warning: %s", req.Username, w)
 			}
@@ -1694,16 +1687,11 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		return nil, fmt.Errorf("failed to get container: %w", err)
 	}
 
-	// Clean up pending creation if exists. A finished async create's
-	// warnings go to whichever GetContainer retires its entry, exactly once
-	// (#4236): the caller polling for its box is the one that sees them.
-	var createWarnings []string
+	// Clean up pending creation if exists, only if it is still the entry
+	// read above: a new create for the same user may have replaced it since.
 	if hasPending {
 		s.pendingMu.Lock()
 		if cur, ok := s.pendingCreations[req.Username]; ok && cur == pending {
-			if pending.Done && pending.Error == nil {
-				createWarnings = pending.Warnings
-			}
 			delete(s.pendingCreations, req.Username)
 		}
 		s.pendingMu.Unlock()
@@ -1719,7 +1707,6 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 	s.withEncryptionState(ctx, protoInfo)
 	return &pb.GetContainerResponse{
 		Container: protoInfo,
-		Warnings:  createWarnings,
 		// TODO: Add metrics
 	}, nil
 }

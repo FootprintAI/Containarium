@@ -17567,13 +17567,6 @@
         "metrics": {
           "$ref": "#/definitions/ContainerMetrics",
           "title": "Current metrics for the container (optional)"
-        },
-        "warnings": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The provisioning warnings of an async create (#4236), the same lines\nCreateContainerResponse.warnings carries for a synchronous one. Set on\nthe first GetContainer after an async create finishes, when its CREATING\nresponse could not carry them; empty on every other call."
         }
       },
       "title": "GetContainerResponse is the response from getting a container"

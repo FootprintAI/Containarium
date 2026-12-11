@@ -755,12 +755,6 @@ message GetContainerResponse {
 
   // Current metrics for the container (optional)
   ContainerMetrics metrics = 2;
-
-  // The provisioning warnings of an async create (#4236), the same lines
-  // CreateContainerResponse.warnings carries for a synchronous one. Set on
-  // the first GetContainer after an async create finishes, when its CREATING
-  // response could not carry them; empty on every other call.
-  repeated string warnings = 3;
 }
 
 // DebugContainerRequest is the request to debug a container's SSH path

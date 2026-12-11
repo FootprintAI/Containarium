@@ -702,7 +702,6 @@ func (c *GRPCClient) GetContainer(username string) (*incus.ContainerInfo, error)
 		Tenant:              container.NetworkTenant,
 		NetworkTenantSource: networkTenantSourceFromProto(container.NetworkTenantSource),
 		Labels:              container.Labels,
-		Warnings:            resp.Warnings, // a finished async create's (#4236)
 	}
 	applyProtoLifecycle(info, container)
 

@@ -1,14 +1,11 @@
 package client
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"google.golang.org/grpc"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -76,46 +73,5 @@ func TestHTTPCreateContainerAsync_SendsAsyncAndReturnsCreating(t *testing.T) {
 	}
 	if info.State != "CONTAINER_STATE_CREATING" || info.Name != "alice-container" {
 		t.Errorf("info = %+v, want the CREATING box the daemon returned", info)
-	}
-}
-
-// fakeGetClient answers GetContainer only.
-type fakeGetClient struct {
-	pb.ContainerServiceClient
-	resp *pb.GetContainerResponse
-}
-
-func (f *fakeGetClient) GetContainer(context.Context, *pb.GetContainerRequest, ...grpc.CallOption) (*pb.GetContainerResponse, error) {
-	return f.resp, nil
-}
-
-// The warnings of an async create arrive on the first GetContainer after it
-// finishes; both clients must hand them to the caller (the CLI prints them).
-func TestGetContainer_CarriesAsyncCreateWarnings(t *testing.T) {
-	want := "stack post-install step failed: exit 1"
-
-	g := &GRPCClient{client: &fakeGetClient{resp: &pb.GetContainerResponse{
-		Container: &pb.Container{Name: "alice-container", State: pb.ContainerState_CONTAINER_STATE_RUNNING},
-		Warnings:  []string{want},
-	}}}
-	info, err := g.GetContainer("alice")
-	if err != nil {
-		t.Fatalf("gRPC GetContainer: %v", err)
-	}
-	if len(info.Warnings) != 1 || info.Warnings[0] != want {
-		t.Errorf("gRPC GetContainer warnings = %q, want %q", info.Warnings, want)
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"container":{"name":"alice-container","state":"CONTAINER_STATE_RUNNING"},"warnings":["` + want + `"]}`))
-	}))
-	defer srv.Close()
-	h, _ := NewHTTPClient(srv.URL, "tok")
-	info, err = h.GetContainer("alice")
-	if err != nil {
-		t.Fatalf("HTTP GetContainer: %v", err)
-	}
-	if len(info.Warnings) != 1 || info.Warnings[0] != want {
-		t.Errorf("HTTP GetContainer warnings = %q, want %q", info.Warnings, want)
 	}
 }
