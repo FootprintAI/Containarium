@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.151.1] - 2026-12-11
+
+
+### Fixed
+
+- **A stack's post-install steps now run after the box's user is created** (#4219). `containarium create <user> --stack <id>` ran the stack's post-install steps (and, for the `docker` and `gpu-docker` stacks, the docker group membership) as that user before the user existed, so they always failed with `su: user ... does not exist` and never took effect: no `ANDROID_HOME`, VNC password or default AVD for `android-studio`, and the user was never added to the `docker` group. They now run right after the user is created, so a stack whose steps succeed ends with no provisioning warning, and a step that fails is reported with its own exit status and output. Boxes created before this fix keep what they have; re-run the steps by hand or re-create the box. The failures had been logged only until #4197 returned them as warnings.
+
 ## [0.151.0] - 2026-12-11
 
 
