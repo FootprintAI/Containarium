@@ -415,3 +415,52 @@ func TestAddCollaborator_SecondAddMidFlightRunsNoUserdel(t *testing.T) {
 		t.Errorf("the first add's row is missing: %v", err)
 	}
 }
+
+// A remove that cannot take the account lock (the database is down, say) still
+// revokes: it removes the in-box account, the jump-server account and the row,
+// and logs that it ran without the lock. Revoking access must never wait on, or
+// be refused by, the database.
+func TestRemoveCollaborator_NoAccountLockStillRevokes(t *testing.T) {
+	logs := captureRollbackLog(t)
+	var jumpDeleted []string
+	prev := deleteJumpServerAccountFn
+	deleteJumpServerAccountFn = func(name string, _ bool) error {
+		jumpDeleted = append(jumpDeleted, name)
+		return nil
+	}
+	t.Cleanup(func() { deleteJumpServerAccountFn = prev })
+
+	fake := newAccountBackend()
+	fake.accounts[rbAccount] = true
+	fake.gecos[rbAccount] = "Collaborator " + rbAccount
+	var rowsRemoved []string
+	lockCalls := 0
+	cm := &CollaboratorManager{manager: &Manager{incus: fake},
+		removeRow: func(_ context.Context, container, user string) error {
+			rowsRemoved = append(rowsRemoved, container+"/"+user)
+			return nil
+		},
+		lockAccount: func(context.Context, string, string) (func(), error) {
+			lockCalls++
+			return nil, errors.New("database unavailable")
+		}}
+
+	if err := cm.RemoveCollaborator(rbOwner, "alice"); err != nil {
+		t.Fatalf("a remove without the account lock must still succeed: %v", err)
+	}
+	if lockCalls != 1 {
+		t.Errorf("remove asked for the account lock %d time(s), want 1", lockCalls)
+	}
+	if fake.userdels != 1 || fake.accounts[rbAccount] {
+		t.Errorf("in-box account must be removed without the lock: userdels=%d, still present=%v", fake.userdels, fake.accounts[rbAccount])
+	}
+	if len(jumpDeleted) != 1 || jumpDeleted[0] != rbAccount {
+		t.Errorf("jump-server account deletions = %v, want [%s]", jumpDeleted, rbAccount)
+	}
+	if len(rowsRemoved) != 1 || rowsRemoved[0] != rbBox+"/alice" {
+		t.Errorf("rows removed = %v, want [%s/alice]", rowsRemoved, rbBox)
+	}
+	if want := "without the account lock: database unavailable"; !strings.Contains(logs.String(), want) {
+		t.Errorf("log must say the remove ran without the lock (%q); got %q", want, logs.String())
+	}
+}

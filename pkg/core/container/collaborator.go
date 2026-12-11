@@ -32,6 +32,8 @@ type CollaboratorManager struct {
 	getRow func(ctx context.Context, containerName, collaboratorUsername string) (*collaborator.Collaborator, error)
 	// addRow writes a collaborator row; nil means store.Add.
 	addRow func(ctx context.Context, c *collaborator.Collaborator) error
+	// removeRow deletes a collaborator row; nil means store.Remove.
+	removeRow func(ctx context.Context, containerName, collaboratorUsername string) error
 	// lockAccount takes the per-account lock that serialises adds and removes;
 	// nil means store.LockAccount.
 	lockAccount func(ctx context.Context, containerName, collaboratorUsername string) (unlock func(), err error)
@@ -371,12 +373,16 @@ func (cm *CollaboratorManager) RemoveCollaborator(ownerUsername, collaboratorUse
 	}
 
 	// Remove jump server account
-	if err := DeleteJumpServerAccount(accountName, true); err != nil {
+	if err := deleteJumpServerAccountFn(accountName, true); err != nil {
 		fmt.Printf("Warning: failed to remove jump server account: %v\n", err)
 	}
 
 	// Remove from database
-	if err := cm.store.Remove(context.Background(), containerName, collaboratorUsername); err != nil {
+	removeRow := cm.removeRow
+	if removeRow == nil {
+		removeRow = cm.store.Remove
+	}
+	if err := removeRow(context.Background(), containerName, collaboratorUsername); err != nil {
 		return fmt.Errorf("failed to remove collaborator from database: %w", err)
 	}
 
