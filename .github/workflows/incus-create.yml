@@ -411,8 +411,11 @@ jobs:
           grep -E "\[encryption\]" /tmp/daemon.log || true
 
           TENANT="lane$$"
+          # --wait: a remote create is async (#4236) and returns at CREATING;
+          # everything below acts on the finished box.
           /tmp/containarium --server "$SERVER" create "$TENANT" \
-            --no-ssh-key --podman=false --disk 5GB --encrypted --image lane-box
+            --no-ssh-key --podman=false --disk 5GB --encrypted --image lane-box \
+            --wait --wait-timeout 10m
 
           # The claim, checked on the host: the instance sits under the
           # TENANT's encryptionroot, not the pool default.

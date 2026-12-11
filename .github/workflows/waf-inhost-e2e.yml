@@ -262,7 +262,9 @@ jobs:
         run: |
           set -euo pipefail
           for box in alice alice2 bob bob2; do
-            /tmp/containarium --server "$SERVER" create "$box" --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE"
+            # --wait: a remote create is async (#4236); the steps below exec in the box.
+            /tmp/containarium --server "$SERVER" create "$box" --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE" \
+              --wait --wait-timeout 10m
           done
           sudo incus config set alice2-container user.containarium.tenant=alice
           sudo incus config set bob2-container user.containarium.tenant=bob

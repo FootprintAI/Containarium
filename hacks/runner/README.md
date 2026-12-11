@@ -37,9 +37,11 @@ CI — read [the design notes](#design-notes) for the why.
 
 ```bash
 # 1. Create the box (from your laptop, talking to a Containarium daemon).
-containarium create runner-1
+#    --wait blocks until the box is RUNNING; without it the create
+#    returns as soon as the daemon accepts it, before SSH works.
+containarium create runner-1 --wait
 
-# 2. Wait for SSH, then install the runner inside it. Replace the
+# 2. Install the runner inside it. Replace the
 #    env vars with your repo + PAT.
 ssh runner-1 'curl -fsSL \
   https://raw.githubusercontent.com/footprintai/containarium/main/hacks/runner/install.sh \
@@ -47,7 +49,7 @@ ssh runner-1 'curl -fsSL \
 
 # 3. (Optional) Repeat for runner-2, runner-3 for parallelism.
 for i in 2 3; do
-  containarium create runner-$i
+  containarium create runner-$i --wait
   ssh runner-$i 'curl -fsSL .../install.sh | sudo GH_REPO=... GH_PAT=... bash'
 done
 ```
@@ -158,7 +160,7 @@ containarium delete runner-1 --yes
 
 **Add capacity:**
 ```bash
-containarium create runner-4
+containarium create runner-4 --wait
 ssh runner-4 'curl -fsSL .../install.sh | sudo GH_REPO=... GH_PAT=... bash'
 ```
 

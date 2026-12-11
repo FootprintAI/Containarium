@@ -64,7 +64,9 @@ daemon_start on
 
 # ---- boxes --------------------------------------------------------------
 for t in alice bob; do
-  "${CLI[@]}" create "$t" --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE"
+  # --wait: a remote create is async (#4236); in_box below needs the finished box.
+  "${CLI[@]}" create "$t" --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE" \
+    --wait --wait-timeout 10m
 done
 for b in alice-container bob-container; do
   in_box "$b" sh -c 'echo hunter2 > /root/secret'

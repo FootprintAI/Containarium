@@ -137,8 +137,14 @@ containarium create verify-vX.Y.Z-${COMMIT:0:7} \
   --pool dev \
   --cpu 4 --memory 8GB --disk 50GB \
   --podman \
-  --labels purpose=verify --labels release=vX.Y.Z
+  --labels purpose=verify --labels release=vX.Y.Z \
+  --wait --wait-timeout 15m
 ```
+
+`--wait` blocks until the box is `RUNNING`. Without it the command returns
+as soon as the daemon accepts the create (state `CREATING`), before SSH
+works. A wait that runs out does not fail the box: the daemon finishes it,
+so poll `containarium get` instead of re-creating.
 
 `dev` is a placeholder: use whatever pool your cluster tags for dev boxes. MCP: `create_container` (omit `ssh_keys` and an ephemeral keypair is
 written to `~/.containarium/keys/<name>`, mode `0600`). Placement: `--pool`

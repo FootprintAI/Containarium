@@ -24,8 +24,12 @@ containarium create android-dev \
   --ssh-key ~/.ssh/id_ed25519.pub \
   --cpu 8 --memory 16GB --disk 100GB \
   --stack android \
-  --backend-id tunnel-node-b-gpu
+  --backend-id tunnel-node-b-gpu \
+  --wait --wait-timeout 30m
 ```
+
+`--wait` blocks until the stack has installed and the box is `RUNNING`;
+without it the command returns as soon as the daemon accepts the create.
 
 After creation, SSH in and use:
 ```bash
@@ -56,7 +60,8 @@ containarium create android-studio-dev \
   --ssh-key ~/.ssh/id_ed25519.pub \
   --cpu 8 --memory 16GB --disk 100GB \
   --stack android-studio \
-  --backend-id tunnel-node-b-gpu
+  --backend-id tunnel-node-b-gpu \
+  --wait --wait-timeout 30m
 ```
 
 After creation:

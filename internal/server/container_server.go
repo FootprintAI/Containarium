@@ -1077,12 +1077,16 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 
 	// Async mode - return immediately and create in background
 	if req.Async {
-		// A box that already exists is refused now, as the sync path's
-		// create refuses it (#4236). Answering CREATING instead would fail
-		// the create in the background and leave GetContainer reporting
-		// ERROR for the healthy box this user already has.
-		if existing, gerr := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username}); gerr == nil && existing != nil {
-			return nil, status.Errorf(codes.AlreadyExists, "a container for user %q already exists", req.Username)
+		// On LXC a box that already exists is refused now, as the LXC
+		// backend's create refuses it (#4236). Answering CREATING instead
+		// would fail the create in the background and leave GetContainer
+		// reporting ERROR for the healthy box this user already has. Only
+		// LXC: the K8s backend's Create is idempotent (#669) and a re-run
+		// create reuses the box, so it must go ahead there.
+		if bb := s.boxes(); bb.Kind() == box.KindLXC {
+			if existing, gerr := bb.Get(ctx, box.BoxRef{Tenant: req.Username}); gerr == nil && existing != nil {
+				return nil, status.Errorf(codes.AlreadyExists, "a container for user %q already exists", req.Username)
+			}
 		}
 
 		// Check if already creating

@@ -27,6 +27,7 @@ type slowBoxes struct {
 	box.BoxBackend
 	release  chan struct{}
 	warnings []string
+	kind     box.BackendKind // KindLXC when empty
 
 	mu         sync.Mutex
 	createdErr error // ctx.Err() of Create's context once provisioning finished
@@ -34,7 +35,12 @@ type slowBoxes struct {
 	deleted    bool
 }
 
-func (b *slowBoxes) Kind() box.BackendKind { return box.KindLXC }
+func (b *slowBoxes) Kind() box.BackendKind {
+	if b.kind == "" {
+		return box.KindLXC
+	}
+	return b.kind
+}
 
 func (b *slowBoxes) Create(ctx context.Context, spec box.BoxSpec) (*box.BoxStatus, error) {
 	<-b.release
@@ -201,6 +207,37 @@ func TestAsyncCreate_ExistingBoxIsRefusedUpFront(t *testing.T) {
 	}
 	if st := got.GetContainer().GetState(); st != pb.ContainerState_CONTAINER_STATE_RUNNING {
 		t.Errorf("existing box state = %v, want RUNNING", st)
+	}
+}
+
+// The up-front refusal above is LXC's rule, not every backend's. The
+// Kubernetes backend's Create is idempotent (#669): re-running a create over
+// an existing box reuses it, which is how a user finishes a partial create
+// (docs/KIND-QUICKSTART.md). The CLI sends every remote create async now
+// (#4236), so an async create over an existing K8s box must still go ahead.
+func TestAsyncCreate_ExistingBoxOnK8sIsNotRefused(t *testing.T) {
+	jump := stubJumpAccounts(t)
+	boxes := &slowBoxes{release: make(chan struct{}), created: true, kind: box.KindK8s}
+	s := asyncTestServer(boxes)
+	ctx := asyncCreateCtx(context.Background())
+
+	resp, err := s.CreateContainer(ctx, &pb.CreateContainerRequest{Username: "alice", Async: true})
+	if err != nil {
+		t.Fatalf("async create over an existing K8s box: err %v (code %v), want it accepted: K8s create is idempotent (#669)", err, status.Code(err))
+	}
+	if got := resp.GetContainer().GetState(); got != pb.ContainerState_CONTAINER_STATE_CREATING {
+		t.Fatalf("async create answered %v, want CREATING", got)
+	}
+	close(boxes.release)
+	if p := waitPendingDone(t, s, "alice"); p.Error != nil {
+		t.Errorf("idempotent re-create recorded an error: %v", p.Error)
+	}
+	// The jump account step runs in the background; let it finish before the
+	// seam is restored.
+	select {
+	case <-jump:
+	case <-time.After(5 * time.Second):
+		t.Error("the async create never ensured the host-side jump account")
 	}
 }
 
