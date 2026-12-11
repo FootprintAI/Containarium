@@ -313,7 +313,7 @@ func TestChat_PTYEchoTerminalReadOnly(t *testing.T) {
 	}
 	ro, err := os.OpenFile(slave.Name(), os.O_RDONLY|syscall.O_NOCTTY, 0)
 	must(t, err)
-	defer ro.Close()
+	defer func() { _ = ro.Close() }()
 	w, closeW := chatEchoTerminal(ro)
 	defer closeW()
 	if w == io.Writer(ro) {
