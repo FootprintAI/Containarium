@@ -3,6 +3,7 @@ package tracker
 import (
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -144,7 +145,15 @@ func PolicyFromProto(p *pb.TrackerPolicy) Policy {
 		out.MaxChildrenPerRun = p.GetMaxChildrenPerRun()
 	}
 	if p.GetRunTimeoutSeconds() > 0 {
-		out.RunTimeout = time.Duration(p.GetRunTimeoutSeconds()) * time.Second
+		// Compare in seconds BEFORE multiplying: time.Duration(secs)*time.Second
+		// wraps for huge secs and can land on a negative or tiny timeout.
+		// There is no configured ceiling, so saturate at the largest
+		// representable Duration (an effectively unbounded run).
+		if secs := p.GetRunTimeoutSeconds(); secs > int64(math.MaxInt64/int64(time.Second)) {
+			out.RunTimeout = time.Duration(math.MaxInt64)
+		} else {
+			out.RunTimeout = time.Duration(secs) * time.Second
+		}
 	}
 	return out
 }
