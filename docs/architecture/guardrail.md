@@ -370,6 +370,28 @@ earlier text of the session (so a literal `[EMAIL#1]` quoted in turn 1 is
 not later given to a value). A different session id numbers from 1 again. `guardrail.RedactTextInSession` is the code; the RPC
 and `RedactBoxText` stay stateless and take no session.
 
+- **Bounds (#4208).** A marker quoted in a session is never given to a
+  later value: where the session cannot be sure of that, it refuses the
+  call (`RESOURCE_EXHAUSTED`, exit 1, nothing returned, the state left as
+  it was) instead of numbering. Two bounds keep what a text can make the
+  session remember finite, and both are where it refuses:
+  - **Numbers: 1,000,000,000.** A literal `[TYPE#n]` with `n` above
+    1,000,000,000 is not remembered, so a session never issues a number
+    above it: a new value whose next number would pass it is refused. The
+    number 1,000,000,000 itself can be issued, if no text of the session
+    quoted it. Values the session already numbered keep their markers,
+    and other types number as before.
+  - **Types: 4,096.** Literals of at most 4,096 distinct types are
+    remembered per session. Once a returned text quotes a literal of a
+    further type, the session stops giving a new number to a value of any
+    type whose literals it does not remember (one it has not seen quoted
+    before that point), whether or not that type was quoted. Values
+    already numbered keep their markers, and the remembered types number
+    as before.
+
+  Both need crafted input: no ordinary conversation reaches either.
+  Starting a new session id numbers again.
+
 - **Personal data only.** In a session `pii` is the only redact kind
   (`--kind secret` is a usage error) and `secret` is always a block kind,
   whatever `--block` says. A text with a secret is refused (exit 3) before
