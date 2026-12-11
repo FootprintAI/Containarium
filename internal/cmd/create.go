@@ -177,8 +177,12 @@ func init() {
 			"survives host reboots. Same as running "+
 			"'containarium compose enable <username> --dir <path>' after "+
 			"create. Requires --server (the daemon's ComposeAutostartService "+
-			"backs the call). Best-effort — a failure to enable autostart "+
-			"surfaces a warning but does NOT fail the overall create.")
+			"backs the call). A remote create is async, so this flag "+
+			"implies --wait: the enable runs only once the box is RUNNING. "+
+			"If the box is still provisioning when --wait-timeout runs out, "+
+			"the command exits non-zero and prints the compose enable "+
+			"command to run later. Once the box is up, a failure to enable "+
+			"autostart surfaces a warning but does NOT fail the overall create.")
 	createCmd.Flags().StringVar(&createGitSource, "git-source", "", "Git clone URL to provision into the box's workspace at create time (e.g. https://github.com/org/repo). The daemon fetches it via incus exec — no SSH back to the box. Empty = no source provisioning.")
 	createCmd.Flags().StringVar(&createGitRef, "git-ref", "", "Exact ref to check out for --git-source: full SHA (preferred), branch, tag, or refs/pull/N/merge. Empty = the remote's default branch.")
 	createCmd.Flags().StringVar(&createGitCredentialFile, "git-credential-file", "", "Path to a file holding a bearer token for a private --git-source. Used daemon-side for one fetch; never written to the box's .git/config.")
@@ -538,15 +542,22 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	// without a long-held server connection, and so the summary below prints
 	// the settled state + IP instead of CREATING. Local mode provisions
 	// synchronously inside createLocal, so there is nothing to wait for.
-	if createWait && serverAddr != "" {
+	//
+	// --auto-restart-compose implies --wait: its enable execs inside the
+	// box, which a CREATING box cannot serve (#4236). Without the wait the
+	// flag would fail against the half-built box and be dropped silently.
+	if (createWait || createAutoRestartCompose != "") && serverAddr != "" {
+		if !createWait {
+			fmt.Println("--auto-restart-compose acts on the box, so the create waits for it to finish provisioning (as with --wait).")
+		}
 		getFn, closeFn, cerr := containerGetter()
 		if cerr != nil {
-			return cerr
+			return composeNotApplied(username, cerr)
 		}
 		defer closeFn()
 		final, werr := waitForContainerReady(getFn, username, createWaitTimeout)
 		if werr != nil {
-			return werr
+			return composeNotApplied(username, werr)
 		}
 		info = settledInfo(info, final)
 	} else if createWait && verbose {
@@ -626,6 +637,11 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	// Incus directly and has no such service; surface that as a
 	// warning and skip rather than silently no-op.
 	if createAutoRestartCompose != "" {
+		if serverAddr != "" && stillProvisioning(info) {
+			// Unreachable after the wait above; kept so the flag can never
+			// be run against, or dropped for, a box still being built.
+			return composeNotApplied(username, fmt.Errorf("%s is still provisioning", username))
+		}
 		if serverAddr == "" {
 			fmt.Println("Warning: --auto-restart-compose is set but no --server provided; skipping (compose autostart requires the daemon RPC).")
 		} else if err := enableAutoRestartCompose(username, createAutoRestartCompose); err != nil {
@@ -636,6 +652,18 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// composeNotApplied wraps err, which ended the create before the box was
+// ready, so that it says plainly that --auto-restart-compose was not applied
+// and what to run once the box is RUNNING. Returns err unchanged when the
+// flag was not set.
+func composeNotApplied(username string, err error) error {
+	if createAutoRestartCompose == "" {
+		return err
+	}
+	return fmt.Errorf("%w\n--auto-restart-compose was not applied: the box was not ready for it. Once its state is RUNNING, run:\n  containarium compose enable %s --dir %s --server %s",
+		err, username, createAutoRestartCompose, serverAddr)
 }
 
 // enableAutoRestartCompose dials the daemon's ComposeAutostartService
