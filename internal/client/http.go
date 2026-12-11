@@ -296,6 +296,8 @@ type createContainerResponse struct {
 
 type getContainerResponse struct {
 	Container *containerResponse `json:"container"`
+	// Warnings of a finished async create, on the first get after it (#4236).
+	Warnings []string `json:"warnings"`
 }
 
 // containerToIncusInfo converts API response to incus.ContainerInfo
@@ -501,6 +503,48 @@ func (c *HTTPClient) CreateContainer(username, image, cpu, memory, disk string, 
 		return nil, fmt.Errorf("no container returned in response")
 	}
 
+	info := containerToIncusInfo(result.Container)
+	info.Warnings = result.Warnings
+	return &info, nil
+}
+
+// CreateContainerAsync is GRPCClient.CreateContainerAsync over the REST API
+// (#4236). The body is the request message itself (protojson, as
+// ValidateCreate sends it) with async set.
+func (c *HTTPClient) CreateContainerAsync(req *pb.CreateContainerRequest) (*incus.ContainerInfo, error) {
+	if req.GetNetworkTenant() != "" {
+		caps, err := c.GetNetworkTenantCapabilities()
+		if err != nil {
+			return nil, fmt.Errorf("native Tenant capability check: %w", err)
+		}
+		if err := requireNativeTenantCapability(caps); err != nil {
+			return nil, err
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), asyncCreateTimeout)
+	defer cancel()
+
+	async, ok := proto.Clone(req).(*pb.CreateContainerRequest)
+	if !ok {
+		return nil, fmt.Errorf("clone create request: unexpected type")
+	}
+	async.Async = true
+	body, err := protojson.Marshal(async)
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, "/v1/containers", body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create container: %w", err)
+	}
+	result, err := parseResponse[createContainerResponse](resp)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create container: %w", err)
+	}
+	if result.Container == nil {
+		return nil, fmt.Errorf("no container returned in response")
+	}
 	info := containerToIncusInfo(result.Container)
 	info.Warnings = result.Warnings
 	return &info, nil
@@ -1483,6 +1527,7 @@ func (c *HTTPClient) GetContainer(username string) (*incus.ContainerInfo, error)
 	}
 
 	info := containerToIncusInfo(result.Container)
+	info.Warnings = result.Warnings
 	return &info, nil
 }
 

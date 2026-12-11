@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -190,7 +191,7 @@ func init() {
 	createCmd.Flags().StringVar(&createMemoryRequest, "memory-request", "", "K8s memory *request* (K8s backend only), separate from --memory which is always applied as the limit (e.g. '128Mi'). Empty = request equals --memory (today's default, Guaranteed QoS). Set this lower than --memory for Burstable QoS. Ignored on the LXC backend.")
 	createCmd.Flags().StringVar(&createCPURequest, "cpu-request", "", "K8s CPU *request* (K8s backend only), separate from --cpu which is always applied as the limit. Same defaulting and K8s-only scope as --memory-request.")
 	createCmd.Flags().BoolVar(&createWait, "wait", false, "Block until the box finishes provisioning (remote mode). A remote create is async: the daemon returns CREATING immediately and provisions for minutes — SSH only works once the state reaches RUNNING. --wait polls the daemon until then (or --wait-timeout), exiting non-zero if provisioning fails. Local mode provisions synchronously; --wait is a no-op there.")
-	createCmd.Flags().DurationVar(&createWaitTimeout, "wait-timeout", 5*time.Minute, "How long --wait polls before giving up (Go duration).")
+	createCmd.Flags().DurationVar(&createWaitTimeout, "wait-timeout", 5*time.Minute, "How long --wait polls before giving up (Go duration). Giving up does not stop the daemon, which finishes the box regardless; raise it for a large stack (a CUDA toolkit stack such as gpu can take 25 minutes or more).")
 }
 
 // validateStackLocal rejects an unknown --stack before anything is changed,
@@ -490,16 +491,17 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	// Create container - use remote or local mode
 	var info *incus.ContainerInfo
 
-	if httpMode && serverAddr != "" {
-		// Remote mode via HTTP
-		info, err = createRemoteHTTP(username, containerImage, cpuLimit, memoryLimit, diskLimit, sshKeys, enablePodman, stackID, gpuDevices, osType, isolation, monitoring, createPool, createBackendID, gitOpts, ttlSeconds, idleStopMinutes, disableAutoSleep, deleteAfterStoppedSeconds, createStorageClass, client.EncryptionOpts{Encrypted: createEncrypted, TenantID: createTenantID}, createMemoryRequest, createCPURequest, createRegion, parsedLabels, createNetworkTenant)
+	if serverAddr != "" {
+		// Remote mode, HTTP or gRPC: submitted async on both (#4236). The
+		// daemon answers CREATING once it has accepted the request and
+		// provisions in the background, so no client deadline can expire on
+		// a stack that takes half an hour; --wait polls for the outcome.
+		req := client.NewCreateContainerRequest(username, containerImage, cpuLimit, memoryLimit, diskLimit, sshKeys, enablePodman, stackID, gpuDevices, osType, isolation, monitoring, createPool, createBackendID, gitOpts, ttlSeconds, idleStopMinutes, disableAutoSleep, deleteAfterStoppedSeconds, createStorageClass, client.EncryptionOpts{Encrypted: createEncrypted, TenantID: createTenantID}, createMemoryRequest, createCPURequest, createRegion, parsedLabels, createNetworkTenant)
+		info, err = submitCreateRemote(req)
 		if err != nil {
-			return fmt.Errorf("failed to create container via HTTP API: %w", err)
-		}
-	} else if serverAddr != "" {
-		// Remote mode via gRPC
-		info, err = createRemote(username, containerImage, cpuLimit, memoryLimit, diskLimit, sshKeys, enablePodman, stackID, gpuDevices, osType, isolation, monitoring, createPool, createBackendID, gitOpts, ttlSeconds, idleStopMinutes, disableAutoSleep, deleteAfterStoppedSeconds, createStorageClass, client.EncryptionOpts{Encrypted: createEncrypted, TenantID: createTenantID}, createMemoryRequest, createCPURequest, createRegion, parsedLabels, createNetworkTenant)
-		if err != nil {
+			if httpMode {
+				return fmt.Errorf("failed to create container via HTTP API: %w", err)
+			}
 			return fmt.Errorf("failed to create container via remote server: %w", err)
 		}
 	} else {
@@ -529,8 +531,9 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// --wait (#1036): a remote create is async — the daemon returns CREATING
-	// immediately and provisions (package install, key setup) for minutes.
+	// --wait (#1036): a remote create is async on every transport (#4236) —
+	// the daemon returns CREATING immediately and provisions (package
+	// install, key setup) for minutes.
 	// Poll until the box settles so scripts/agents get blocking ergonomics
 	// without a long-held server connection, and so the summary below prints
 	// the settled state + IP instead of CREATING. Local mode provisions
@@ -552,7 +555,11 @@ func runCreate(cmd *cobra.Command, args []string) error {
 
 	// Success!
 	fmt.Println()
-	fmt.Printf("✓ Container %s created successfully!\n", info.Name)
+	if stillProvisioning(info) {
+		fmt.Printf("✓ Container %s accepted; the daemon is provisioning it\n", info.Name)
+	} else {
+		fmt.Printf("✓ Container %s created successfully!\n", info.Name)
+	}
 	printCreateWarnings(os.Stderr, info.Warnings)
 	if serverAddr == "" && !noSSHKey {
 		fmt.Printf("✓ Jump server account: %s (proxy-only, no shell access)\n", username)
@@ -577,6 +584,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		}
 	}
 	fmt.Println()
+	printProvisioningHint(os.Stdout, username, info)
 
 	if noSSHKey {
 		fmt.Println("Platform-managed service tenant (--no-ssh-key):")
@@ -730,10 +738,38 @@ func waitForContainerReady(getFn func(string) (*incus.ContainerInfo, error), use
 			}
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("timed out after %s waiting for %s to finish provisioning (last state: %s); the box may still come up — check with 'containarium list'", timeout, username, lastState)
+			// The daemon provisions on its own context (#4236): the box is
+			// not abandoned because this wait ended, so say so and say how
+			// to keep waiting instead of reporting a failure.
+			return nil, fmt.Errorf("%s is still provisioning after %s (last state: %s); the daemon carries on without this command. "+
+				"Check with 'containarium get %s' until the state is RUNNING, or give a large stack more time with --wait-timeout",
+				username, timeout, lastState, username)
 		}
 		time.Sleep(pollInterval)
 	}
+}
+
+// stillProvisioning reports whether the daemon is still building the box.
+func stillProvisioning(info *incus.ContainerInfo) bool {
+	switch strings.ToUpper(strings.TrimPrefix(info.State, "CONTAINER_STATE_")) {
+	case "CREATING", "PROVISIONING":
+		return true
+	}
+	return false
+}
+
+// printProvisioningHint tells the person who ran a create without --wait
+// that the box is still provisioning and how to wait for it (#4236). A
+// remote create returns as soon as the daemon accepts it; a large stack
+// can provision for half an hour after that. Prints nothing for a settled box.
+func printProvisioningHint(w io.Writer, username string, info *incus.ContainerInfo) {
+	if !stillProvisioning(info) {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "The box is still provisioning on the daemon; SSH works once its state is RUNNING.\n")
+	_, _ = fmt.Fprintf(w, "  Check with:  containarium get %s   (same --server flags)\n", username)
+	_, _ = fmt.Fprintf(w, "  Or create with --wait (and --wait-timeout for a large stack) to block until it is ready.\n")
+	_, _ = fmt.Fprintln(w)
 }
 
 func parseLabels(labelSlice []string) map[string]string {
@@ -751,15 +787,24 @@ func parseLabels(labelSlice []string) map[string]string {
 	return result
 }
 
-// createRemote creates a container using remote gRPC server
-func createRemote(username, image, cpu, memory, disk string, sshKeys []string, enablePodman bool, stack string, gpus []string, osType pb.OSType, isolation pb.IsolationType, monitoring bool, pool, backendID string, git client.GitSourceOpts, ttlSeconds int64, idleStopMinutes int32, disableAutoSleep bool, deleteAfterStoppedSeconds int64, storageClass string, enc client.EncryptionOpts, memoryRequest, cpuRequest, region string, labels map[string]string, networkTenant ...string) (*incus.ContainerInfo, error) {
+// submitCreateRemote submits req to the daemon as an async create (#4236),
+// over whichever transport the CLI was told to use, and returns the CREATING
+// box the daemon answered with.
+func submitCreateRemote(req *pb.CreateContainerRequest) (*incus.ContainerInfo, error) {
+	if httpMode {
+		httpClient, err := client.NewHTTPClient(serverAddr, authToken)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = httpClient.Close() }()
+		return httpClient.CreateContainerAsync(req)
+	}
 	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = grpcClient.Close() }()
-
-	return grpcClient.CreateContainer(username, image, cpu, memory, disk, sshKeys, enablePodman, stack, gpus, osType, isolation, monitoring, pool, backendID, git, ttlSeconds, idleStopMinutes, disableAutoSleep, deleteAfterStoppedSeconds, storageClass, enc, memoryRequest, cpuRequest, region, labels, networkTenant...)
+	return grpcClient.CreateContainerAsync(req)
 }
 
 // validateCreateRemote runs the daemon's pre-flight checks for req without
@@ -779,17 +824,6 @@ func validateCreateRemote(req *pb.CreateContainerRequest) error {
 	}
 	defer func() { _ = grpcClient.Close() }()
 	return grpcClient.ValidateCreate(req)
-}
-
-// createRemoteHTTP creates a container using remote HTTP API
-func createRemoteHTTP(username, image, cpu, memory, disk string, sshKeys []string, enablePodman bool, stack string, gpus []string, osType pb.OSType, isolation pb.IsolationType, monitoring bool, pool, backendID string, git client.GitSourceOpts, ttlSeconds int64, idleStopMinutes int32, disableAutoSleep bool, deleteAfterStoppedSeconds int64, storageClass string, enc client.EncryptionOpts, memoryRequest, cpuRequest, region string, labels map[string]string, networkTenant ...string) (*incus.ContainerInfo, error) {
-	httpClient, err := client.NewHTTPClient(serverAddr, authToken)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = httpClient.Close() }()
-
-	return httpClient.CreateContainer(username, image, cpu, memory, disk, sshKeys, enablePodman, stack, gpus, osType, isolation, monitoring, pool, backendID, git, ttlSeconds, idleStopMinutes, disableAutoSleep, deleteAfterStoppedSeconds, storageClass, enc, memoryRequest, cpuRequest, region, labels, networkTenant...)
 }
 
 // settledInfo is the box to report once --wait has polled it. The polled

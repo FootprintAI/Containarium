@@ -2226,7 +2226,12 @@ type GetContainerResponse struct {
 	// The requested container
 	Container *Container `protobuf:"bytes,1,opt,name=container,proto3" json:"container,omitempty"`
 	// Current metrics for the container (optional)
-	Metrics       *ContainerMetrics `protobuf:"bytes,2,opt,name=metrics,proto3" json:"metrics,omitempty"`
+	Metrics *ContainerMetrics `protobuf:"bytes,2,opt,name=metrics,proto3" json:"metrics,omitempty"`
+	// The provisioning warnings of an async create (#4236), the same lines
+	// CreateContainerResponse.warnings carries for a synchronous one. Set on
+	// the first GetContainer after an async create finishes, when its CREATING
+	// response could not carry them; empty on every other call.
+	Warnings      []string `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2271,6 +2276,13 @@ func (x *GetContainerResponse) GetContainer() *Container {
 func (x *GetContainerResponse) GetMetrics() *ContainerMetrics {
 	if x != nil {
 		return x.Metrics
+	}
+	return nil
+}
+
+func (x *GetContainerResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
 	}
 	return nil
 }
@@ -7319,10 +7331,11 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"totalCount\x12V\n" +
 	"\x14unreachable_backends\x18\x03 \x03(\v2#.containarium.v1.UnreachableBackendR\x13unreachableBackends\"1\n" +
 	"\x13GetContainerRequest\x12\x1a\n" +
-	"\busername\x18\x01 \x01(\tR\busername\"\x8d\x01\n" +
+	"\busername\x18\x01 \x01(\tR\busername\"\xa9\x01\n" +
 	"\x14GetContainerResponse\x128\n" +
 	"\tcontainer\x18\x01 \x01(\v2\x1a.containarium.v1.ContainerR\tcontainer\x12;\n" +
-	"\ametrics\x18\x02 \x01(\v2!.containarium.v1.ContainerMetricsR\ametrics\"3\n" +
+	"\ametrics\x18\x02 \x01(\v2!.containarium.v1.ContainerMetricsR\ametrics\x12\x1a\n" +
+	"\bwarnings\x18\x03 \x03(\tR\bwarnings\"3\n" +
 	"\x15DebugContainerRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\"\xf1\x03\n" +
 	"\x16DebugContainerResponse\x12'\n" +

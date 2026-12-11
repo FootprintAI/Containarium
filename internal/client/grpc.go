@@ -223,7 +223,50 @@ func (c *GRPCClient) CreateContainer(username, image, cpu, memory, disk string, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create container: %w", err)
 	}
+	return createResponseInfo(resp)
+}
 
+// asyncCreateTimeout bounds an async create's request: validation, admission
+// and the CREATING answer, never the provisioning behind it.
+const asyncCreateTimeout = 2 * time.Minute
+
+// CreateContainerAsync submits req as an async create (#4236): the daemon
+// validates and admits it, answers CREATING at once, and provisions in the
+// background under its own context. No client deadline covers the
+// provisioning, however long the stack takes, and the caller dropping the
+// connection does not abort it; the caller polls GetContainer for the
+// outcome. The caller's req is not modified.
+func (c *GRPCClient) CreateContainerAsync(req *pb.CreateContainerRequest) (*incus.ContainerInfo, error) {
+	if req.GetNetworkTenant() != "" {
+		caps, err := c.GetNetworkTenantCapabilities()
+		if err != nil {
+			return nil, fmt.Errorf("native Tenant capability check: %w", err)
+		}
+		if err := requireNativeTenantCapability(caps); err != nil {
+			return nil, err
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), asyncCreateTimeout)
+	defer cancel()
+	async, ok := proto.Clone(req).(*pb.CreateContainerRequest)
+	if !ok {
+		return nil, fmt.Errorf("clone create request: unexpected type")
+	}
+	async.Async = true
+	resp, err := c.client.CreateContainer(ctx, async)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create container: %w", err)
+	}
+	return createResponseInfo(resp)
+}
+
+// createResponseInfo converts a CreateContainerResponse to the CLI's
+// ContainerInfo, warnings included.
+func createResponseInfo(resp *pb.CreateContainerResponse) (*incus.ContainerInfo, error) {
+	if resp.GetContainer() == nil {
+		return nil, fmt.Errorf("no container returned in response")
+	}
 	// Convert protobuf Container to incus.ContainerInfo
 	container := resp.Container
 	info := &incus.ContainerInfo{
@@ -659,6 +702,7 @@ func (c *GRPCClient) GetContainer(username string) (*incus.ContainerInfo, error)
 		Tenant:              container.NetworkTenant,
 		NetworkTenantSource: networkTenantSourceFromProto(container.NetworkTenantSource),
 		Labels:              container.Labels,
+		Warnings:            resp.Warnings, // a finished async create's (#4236)
 	}
 	applyProtoLifecycle(info, container)
 
