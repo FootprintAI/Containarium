@@ -659,7 +659,9 @@ func runGuardrailChat(cmd *cobra.Command, _ []string) error {
 // prompt, and every return put it back.
 func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(string) error) error {
 	t := &chatTTY{fd: int(tty.Fd())} // #nosec G115 -- a file descriptor
-	in.echo = s.errOut
+	// Echo to the terminal device itself, never to stderr: a redirect of
+	// stderr must not capture what is typed, a refused secret included.
+	in.echo = tty
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	stop := make(chan struct{})

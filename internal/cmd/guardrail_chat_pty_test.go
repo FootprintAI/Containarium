@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -233,5 +234,40 @@ func TestChat_PTYSignalRestoresTerminal(t *testing.T) {
 	}
 	if len(fc.calls) != 0 {
 		t.Errorf("claude ran: %+v", fc.calls)
+	}
+}
+
+// Criterion (#4202): the editor echoes typed input to the terminal device, so
+// a redirect of stderr never captures the prompt, secret included.
+func TestChat_PTYEchoNotOnStderr(t *testing.T) {
+	master, slave := openPTY(t)
+	fc := &fakeClaude{}
+	s, _, _ := chatTestSession(t, fc)
+	var redirected bytes.Buffer // stderr sent to a file
+	s.errOut = &redirected
+	in := newChatInput(slave, chatPasteGrace)
+	done := make(chan error, 1)
+	go func() {
+		done <- runChatInteractive(s, in, slave, func(p string) error { return s.turn(context.Background(), p) })
+	}()
+	waitPTYRaw(t, slave)
+	const secret = "sk-test-0123456789abcdefSECRET"
+	for _, st := range steps(typed("my key is "+secret), []ptyStep{{ptyEnter, 0}}) {
+		_, err := master.WriteString(st.data)
+		must(t, err)
+		time.Sleep(st.pause)
+	}
+	time.Sleep(chatPastedLineGrace + 300*time.Millisecond)
+	waitPTYRaw(t, slave)
+	_, err := master.WriteString("\x04")
+	must(t, err)
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the prompt loop did not end on Ctrl-D")
+	}
+	if strings.Contains(redirected.String(), "SECRET") || strings.Contains(redirected.String(), "my key") {
+		t.Errorf("typed input reached stderr: %q", redirected.String())
 	}
 }
