@@ -165,8 +165,8 @@ func TestPlatformMCPSeedScript_NoHostWritesNothing(t *testing.T) {
 	}
 }
 
-// seedWithoutIP runs script under POSIX sh with the seed's own `set -eu` +
-// pipefail preamble, on a PATH that holds the helpers the script needs but no
+// seedWithoutIP runs script under bash with the seed's production preamble
+// (`set -euo pipefail`; production runs the seed via `bash -c`), on a PATH that holds the helpers the script needs but no
 // `ip` binary (#4199). Returns the combined output and the run error.
 func seedWithoutIP(t *testing.T, script string) (string, error) {
 	t.Helper()
@@ -180,12 +180,15 @@ func seedWithoutIP(t *testing.T, script string) (string, error) {
 			t.Fatal(err)
 		}
 	}
-	sh, err := exec.LookPath("sh")
+	// bash, not sh: dash has no pipefail, so the exit 127 of a missing `ip`
+	// in the host-lookup pipeline would never surface and the test could not
+	// pin the `|| true` guard.
+	bash, err := exec.LookPath("bash")
 	if err != nil {
-		t.Skip("no sh")
+		t.Skip("no bash")
 	}
-	pre := "set -eu; (set -o pipefail) 2>/dev/null && set -o pipefail\n"
-	cmd := exec.Command(sh, "-c", pre+script+"\necho reached-end\n") //nolint:gosec // test-only
+	pre := "set -euo pipefail\n"
+	cmd := exec.Command(bash, "-c", pre+script+"\necho reached-end\n") //nolint:gosec // test-only
 	cmd.Env = []string{"PATH=" + binDir}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
