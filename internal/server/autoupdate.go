@@ -20,7 +20,21 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/wafunit"
 )
+
+// The service restarts a watchdog rollback makes; tests replace them.
+var (
+	watchdogRestartWAF = func(ctx context.Context) (bool, error) {
+		return wafunit.Local().TryRestart(ctx)
+	}
+	watchdogRestartDaemon = func() ([]byte, error) {
+		return exec.Command("systemctl", "restart", "containarium").CombinedOutput() // #nosec G204
+	}
+)
+
+// watchdogWAFTimeout bounds the WAF restart so it cannot hold up the daemon's.
+const watchdogWAFTimeout = 30 * time.Second
 
 // AutoUpdater periodically checks the sentinel for a newer binary and
 // self-updates if a new version is available.
@@ -410,8 +424,21 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 		return nil
 	}
 
+	// The in-host WAF process runs the same binary. The restored release may
+	// predate the daemon-start handling of its unit, so move it off the binary
+	// just judged bad here (#4153). Best effort: it never fails the rollback.
+	wafCtx, cancel := context.WithTimeout(context.Background(), watchdogWAFTimeout)
+	restarted, err := watchdogRestartWAF(wafCtx)
+	cancel()
+	switch {
+	case err != nil:
+		log.Printf("[upgrade-watchdog] WARNING: %s not restarted (%v); rollback continues", wafunit.Name, err)
+	case restarted:
+		log.Printf("[upgrade-watchdog] %s restarted on the restored binary", wafunit.Name)
+	}
+
 	log.Printf("[upgrade-watchdog] restarting containarium service")
-	out, err := exec.Command("systemctl", "restart", "containarium").CombinedOutput() // #nosec G204
+	out, err := watchdogRestartDaemon()
 	if err != nil {
 		log.Printf("[upgrade-watchdog] systemctl restart failed (%v; %s) — exiting for service-manager restart", err, string(out))
 		os.Exit(1)
