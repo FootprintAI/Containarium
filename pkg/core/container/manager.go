@@ -584,6 +584,9 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 			fmt.Errorf("failed to create user: %w", err))
 	}
 
+	// The stack's user-level steps need the user that now exists (#4219).
+	stackWarnings = append(stackWarnings, m.runStackUserSteps(containerName, opts.Stack, opts.StackParameters, opts.Username, family)...)
+
 	// Step 7: Add SSH keys (including jump server's key for ProxyJump support)
 	allKeys := make([]string, 0, len(opts.SSHKeys)+1)
 
@@ -793,6 +796,37 @@ func (m *Manager) installPackagesCollect(containerName string, enablePodman bool
 	return warnings, err
 }
 
+// runStackUserSteps runs the stack steps that need the box's user: its
+// post-install commands (as that user, with the stack parameters exported as
+// CONTAINARIUM_STACK_<name> env vars through su -c, which runs a shell that
+// evaluates the export and the command) and docker group membership. It must
+// run after the user exists: before that, `su - <user>` and `usermod` fail and
+// the steps never take effect (#4219). A failed step does not fail the create;
+// each one is returned as a warning naming it (#4171).
+func (m *Manager) runStackUserSteps(containerName, stackID string, stackParams map[string]string, username string, family ostype.OSFamily) []string {
+	if stackID == "" {
+		return nil
+	}
+	var warnings []string
+	envPrefix := stackEnvPrefix(stackParams)
+	if stack, err := stacks.GetDefault().GetStack(stackID); err == nil {
+		steps := stack.GetPostInstallForFamily(string(family))
+		for i, cmd := range steps {
+			userCmd := []string{"su", "-", username, "-c", envPrefix + cmd}
+			if err := m.execChecked(containerName, userCmd); err != nil {
+				log.Printf("Warning: stack post-install on %q: %v", containerName, err)
+				warnings = append(warnings, stackStepWarning(stackID, "post-install", i+1, len(steps), cmd, err))
+			}
+		}
+	}
+
+	// Add user to docker group if docker stack is selected
+	if stackID == "docker" || stackID == "gpu-docker" {
+		m.execBestEffort(containerName, "docker group membership", []string{"usermod", "-aG", "docker", username})
+	}
+	return warnings
+}
+
 // stackStepWarning describes a failed stack step for the create response. It
 // names the step by its position and the start of its command, never the
 // parameter-bearing environment prefix the step ran with.
@@ -954,30 +988,10 @@ func (m *Manager) installPackagesInto(containerName string, enablePodman bool, s
 		}
 	}
 
-	// Run stack post-install commands as the user. Stack parameters are
-	// exported as CONTAINARIUM_STACK_<name> env vars (via su -c, which runs
-	// a shell that evaluates the export+command).
-	if stackID != "" {
-		stackMgr := stacks.GetDefault()
-		stack, err := stackMgr.GetStack(stackID)
-		if err == nil {
-			steps := stack.GetPostInstallForFamily(familyStr)
-			for i, cmd := range steps {
-				userCmd := []string{"su", "-", username, "-c", envPrefix + cmd}
-				if err := m.execChecked(containerName, userCmd); err != nil {
-					log.Printf("Warning: stack post-install on %q: %v", containerName, err)
-					if warnings != nil {
-						*warnings = append(*warnings, stackStepWarning(stackID, "post-install", i+1, len(steps), cmd, err))
-					}
-				}
-			}
-		}
-
-		// Add user to docker group if docker stack is selected
-		if stackID == "docker" || stackID == "gpu-docker" {
-			m.execBestEffort(containerName, "docker group membership", []string{"usermod", "-aG", "docker", username})
-		}
-	}
+	// The stack steps that run as the box's user (post-install, docker group
+	// membership) are not run here: this function is user-independent and the
+	// user does not exist yet. Create runs them with runStackUserSteps once the
+	// user is created (#4219).
 
 	// Install cgroup wrappers so nested containers see LXC resource limits
 	isDockerStack := stackID == "docker" || stackID == "gpu-docker"
