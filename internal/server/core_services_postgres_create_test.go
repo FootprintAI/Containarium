@@ -5,6 +5,7 @@ import (
 	"log"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/incus/incustest"
@@ -87,6 +88,7 @@ func TestSetupPostgres_FailedStartSurfaces(t *testing.T) {
 		return nil
 	}
 	cs := NewCoreServices(b, CoreServicesConfig{PostgresUser: "u", PostgresDB: "d"})
+	cs.sleep = func(time.Duration) {}
 	if err := cs.setupPostgres(t.Context()); err == nil || !strings.Contains(err.Error(), "failed to start postgresql") {
 		t.Fatalf("err = %v, want failed to start postgresql", err)
 	}
@@ -95,6 +97,7 @@ func TestSetupPostgres_FailedStartSurfaces(t *testing.T) {
 func TestSetupPostgres_FailedCreateSurfaces(t *testing.T) {
 	f := &psqlFake{createErr: &incus.ExitError{Code: 2}}
 	cs := NewCoreServices(f.backend(), CoreServicesConfig{PostgresUser: "u", PostgresPassword: "p", PostgresDB: "d"})
+	cs.sleep = func(time.Duration) {}
 	err := cs.setupPostgres(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "failed to create postgresql") {
 		t.Fatalf("err = %v, want failed to create postgresql", err)
@@ -104,6 +107,7 @@ func TestSetupPostgres_FailedCreateSurfaces(t *testing.T) {
 func TestSetupVictoriaMetrics_GrafanaDBCreateFailureSurfaces(t *testing.T) {
 	f := &psqlFake{createErr: &incus.ExitError{Code: 2}}
 	cs := NewCoreServices(f.backend(), CoreServicesConfig{PostgresUser: "u", PostgresPassword: "p", PostgresDB: "d"})
+	cs.sleep = func(time.Duration) {}
 	err := cs.setupVictoriaMetrics(t.Context(), "10.0.0.2")
 	if err == nil || !strings.Contains(err.Error(), `failed to create postgresql "database" "grafana"`) {
 		t.Fatalf("err = %v, want the grafana database create failure", err)
