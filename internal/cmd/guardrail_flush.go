@@ -81,6 +81,10 @@ func describeFlush(w io.Writer, r guardrailhook.SinkResult) {
 // flushStampFile records when the hook last started a background flush.
 const flushStampFile = "flush.started"
 
+// startFlusher is the spawn startBackgroundFlush uses. It is a variable so
+// tests can replace it: under `go test`, os.Executable is the test binary.
+var startFlusher = spawnFlusher
+
 // startBackgroundFlush starts one detached `guardrail flush` when the spool
 // holds rows, at most once a minute, and never waits for it: the agent's turn
 // must not slow down or fail because of reporting. Any failure to start one
@@ -101,6 +105,11 @@ func startBackgroundFlush(stateDir string) {
 	if err := os.WriteFile(stamp, nil, 0o600); err != nil {
 		return
 	}
+	startFlusher(stateDir)
+}
+
+// spawnFlusher runs `<this binary> guardrail flush` detached and does not wait.
+func spawnFlusher(stateDir string) {
 	exe, err := os.Executable()
 	if err != nil {
 		return

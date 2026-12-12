@@ -8,6 +8,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	stopRerunsAndFlushers()
 	cleanup := isolateCredentialStore()
 	code := postgres.Run(m.Run)
 	cleanup()

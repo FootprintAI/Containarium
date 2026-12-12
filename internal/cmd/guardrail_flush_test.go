@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/footprintai/containarium/internal/guardrailhook"
@@ -22,5 +25,48 @@ func TestStartBackgroundFlush_NothingToSendStartsNothing(t *testing.T) {
 	startBackgroundFlush(dir)
 	if _, err := os.Stat(filepath.Join(dir, flushStampFile)); !os.IsNotExist(err) {
 		t.Errorf("a stamp was written for an empty spool: %v", err)
+	}
+}
+
+// recordFlushers replaces the spawn for one test and returns the state
+// directories it was asked to flush.
+func recordFlushers(t *testing.T) *[]string {
+	t.Helper()
+	var got []string
+	prev := startFlusher
+	startFlusher = func(stateDir string) { got = append(got, stateDir) }
+	t.Cleanup(func() { startFlusher = prev })
+	return &got
+}
+
+// Rows in the spool start one flusher, and a second hook within the minute
+// starts none.
+func TestStartBackgroundFlush_RowsStartOneFlusherPerMinute(t *testing.T) {
+	got := recordFlushers(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, guardrailhook.SpoolFileName), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startBackgroundFlush(dir)
+	startBackgroundFlush(dir)
+	if len(*got) != 1 || (*got)[0] != dir {
+		t.Errorf("flushers started for %q, want one for %q", *got, dir)
+	}
+}
+
+// A re-run of the test binary as the CLI must fail at once. Running the suite
+// there would start more copies until the machine is out of memory (#4291).
+func TestTestBinaryRerunAsCLIDoesNotRunTheSuite(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(exe, "guardrail", "flush", "--state-dir", t.TempDir()).CombinedOutput() // #nosec G204 -- this test binary
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+		t.Fatalf("re-run exited with %v, want status 2; output:\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "re-run as a CLI") {
+		t.Errorf("re-run did not say why it stopped:\n%s", out)
 	}
 }
