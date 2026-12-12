@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -107,7 +106,7 @@ func startBackgroundFlush(stateDir string) {
 		return
 	}
 	c := exec.Command(exe, "guardrail", "flush", "--state-dir", stateDir) // #nosec G204 -- this binary, with a fixed subcommand and the hook's own state directory
-	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	detachProcess(c)
 	if err := c.Start(); err != nil {
 		return
 	}
