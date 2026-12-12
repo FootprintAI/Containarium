@@ -22,6 +22,10 @@ func TestHasContainariumConfig(t *testing.T) {
 		// not own, so on its own it is not ownership.
 		{"only the sshd_policy posture marker", map[string]string{sshdpolicy.MarkerKey: sshdpolicy.MarkerValue}, false},
 		{"posture marker plus a tenant label is still managed", map[string]string{sshdpolicy.MarkerKey: "v1", TenantLabelKey: "alice"}, true},
+		// #4135: the startup Docker upgrade stamps instances it does not own
+		// too (any running non-core instance with Docker).
+		{"only the docker runtime restart stamp", map[string]string{DockerRuntimeRestartKey: `{"runtime_version":"v"}`}, false},
+		{"docker restart stamp plus a tenant label is still managed", map[string]string{DockerRuntimeRestartKey: "{}", TenantLabelKey: "alice"}, true},
 		{"posture marker plus any other containarium key is managed", map[string]string{sshdpolicy.MarkerKey: "v1", "user.containarium.zfs_pool": "p"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
