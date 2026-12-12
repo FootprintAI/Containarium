@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
@@ -53,17 +55,66 @@ func TestSettledInfo_UsesTheWarningsTheBoxKept(t *testing.T) {
 }
 
 // `get --format yaml` (and list) carry the kept warnings too; JSON carries
-// them as the ContainerInfo field.
+// them as the ContainerInfo field. A real warning holds ": " more than once
+// ("failed (cmd): exit status N: output"), and "#", "- " and quotes from the
+// step's output: each entry must parse back as exactly the string it was,
+// and one warned box must not make the whole document unparsable.
 func TestWriteYAMLFormat_ProvisioningWarnings(t *testing.T) {
+	warnings := []string{
+		stepWarning + `: usermod: group 'docker' does not exist`,
+		`- "quoted" # not a comment: {flow} [seq] &anchor *alias !tag`,
+		"true",
+		// A full-length entry: a folded line would break the indentation.
+		strings.Repeat("output word: ", 78),
+	}
 	var b bytes.Buffer
-	writeYAMLFormat(&b, []incus.ContainerInfo{{Name: "alice-container", ProvisioningWarnings: []string{stepWarning}}})
-	out := b.String()
-	if !strings.Contains(out, "    provisioning_warnings:\n      - ") || !strings.Contains(out, "exit status 6") {
-		t.Errorf("yaml output %q lacks the warning", out)
+	writeYAMLFormat(&b, []incus.ContainerInfo{
+		{Name: "alice-container", ProvisioningWarnings: warnings},
+		{Name: "bob-container"},
+	})
+	var doc struct {
+		Containers []struct {
+			Name                 string   `yaml:"name"`
+			ProvisioningWarnings []string `yaml:"provisioning_warnings"`
+		} `yaml:"containers"`
+		TotalCount int `yaml:"total_count"`
+	}
+	if err := yaml.Unmarshal(b.Bytes(), &doc); err != nil {
+		t.Fatalf("yaml output does not parse: %v\n%s", err, b.String())
+	}
+	if len(doc.Containers) != 2 || doc.TotalCount != 2 {
+		t.Fatalf("parsed %+v, want both boxes", doc)
+	}
+	got := doc.Containers[0].ProvisioningWarnings
+	if len(got) != len(warnings) {
+		t.Fatalf("parsed warnings %q, want %q", got, warnings)
+	}
+	for i := range warnings {
+		if got[i] != warnings[i] {
+			t.Errorf("warning %d round-tripped as %q, want %q", i, got[i], warnings[i])
+		}
 	}
 	b.Reset()
 	writeYAMLFormat(&b, []incus.ContainerInfo{{Name: "bob-container"}})
 	if strings.Contains(b.String(), "provisioning_warnings") {
 		t.Errorf("a box with no warnings printed the key: %q", b.String())
+	}
+}
+
+// The create's own warnings carry a step's output from inside the box too:
+// a control sequence in it must not reach the terminal raw (#4200 review).
+func TestPrintCreateWarnings_EscapesControlCharacters(t *testing.T) {
+	var b bytes.Buffer
+	printCreateWarnings(&b, []string{"step failed: \x1b[2Jcleared\a\rover\x00nul"})
+	out := b.String()
+	for _, c := range []string{"\x1b", "\a", "\r", "\x00"} {
+		if strings.Contains(out, c) {
+			t.Errorf("control character %q reached the terminal: %q", c, out)
+		}
+	}
+	for _, want := range []string{"step failed", "cleared", "over", "nul"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output %q lost %q", out, want)
+		}
 	}
 }

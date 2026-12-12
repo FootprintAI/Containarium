@@ -290,7 +290,7 @@ func writeYAMLFormat(w io.Writer, containers []incus.ContainerInfo) {
 		if len(c.ProvisioningWarnings) > 0 {
 			fmt.Fprintf(w, "    provisioning_warnings:\n")
 			for _, pw := range c.ProvisioningWarnings {
-				fmt.Fprintf(w, "      - %s\n", yamlScalar(pw))
+				fmt.Fprintf(w, "      - %s\n", yamlQuoted(pw))
 			}
 		}
 	}
@@ -480,6 +480,19 @@ func yamlScalar(s string) string {
 	if !strings.ContainsFunc(s, isYAMLControl) {
 		return s
 	}
+	n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s, Style: yaml.DoubleQuotedStyle}
+	out, err := yaml.Marshal(n)
+	if err != nil {
+		return strconv.QuoteToASCII(s)
+	}
+	return strings.TrimRight(string(out), "\n")
+}
+
+// yamlQuoted renders s as a double-quoted YAML string, always. For free text
+// such as a provisioning warning (#4200), which holds ": ", "#", quotes and
+// words like "true" that a plain scalar would turn into a mapping, a comment
+// or a bool.
+func yamlQuoted(s string) string {
 	n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s, Style: yaml.DoubleQuotedStyle}
 	out, err := yaml.Marshal(n)
 	if err != nil {

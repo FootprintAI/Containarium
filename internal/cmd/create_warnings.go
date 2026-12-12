@@ -14,8 +14,10 @@ func printCreateWarnings(w io.Writer, warnings []string) {
 		return
 	}
 	fmt.Fprintf(w, "WARNING: the box was created, but %d provisioning step(s) failed:\n", len(warnings))
+	// A warning carries a step's output from inside the box: escape control
+	// characters, as get/info do, so it cannot drive the terminal.
 	for _, s := range warnings {
-		fmt.Fprintf(w, "  - %s\n", s)
+		fmt.Fprintf(w, "  - %s\n", escapeControl(s))
 	}
 }
 
