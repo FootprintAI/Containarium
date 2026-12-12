@@ -150,12 +150,28 @@ func (p *PeerPool) reachedViaSentinel(peerURL string) bool {
 	return u.Host == extractHost(p.sentinelURL)+":"+extractPort(p.sentinelURL)
 }
 
+// discoveredPeerHTTPSClient is the HTTPS client for a peer reached through the
+// sentinel. With CONTAINARIUM_SENTINEL_CA_FILE set it never falls back to the
+// system roots (#4150): a usable file verifies the sentinel as
+// sentinelHTTPClient does, and an unusable one gets the terminal dial's
+// fallback (the pool CA, or nothing, so the call fails closed). Without the
+// file it is sentinelHTTPClient's client.
+func (p *PeerPool) discoveredPeerHTTPSClient() *http.Client {
+	if config.LoadSentinel().CAFile == "" {
+		return sentinelHTTPClient(p.sentinelURL, peerClientTimeout)
+	}
+	return &http.Client{
+		Timeout:   peerClientTimeout,
+		Transport: &http.Transport{TLSClientConfig: p.sentinelTerminalTLSConfig()},
+	}
+}
+
 // newDiscoveredPeer builds the entry for a peer reached through the sentinel.
 func (p *PeerPool) newDiscoveredPeer(id, addr string) *PeerClient {
 	pc := &PeerClient{ID: id, Addr: addr, scheme: "http"}
 	if sentinelUsesTLS(p.sentinelURL) {
 		pc.scheme = "https"
-		pc.client = sentinelHTTPClient(p.sentinelURL, peerClientTimeout)
+		pc.client = p.discoveredPeerHTTPSClient()
 		return pc
 	}
 	pc.client = &http.Client{Timeout: peerClientTimeout, Transport: guardedTransport{pool: p}}

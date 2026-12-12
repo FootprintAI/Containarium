@@ -226,9 +226,14 @@ func gatewayEnvScript(provider string, httpPort int, token, seedDir string) (str
 	}
 	var b strings.Builder
 	// Resolve the host (LXC bridge gateway) from the default route; the daemon's
-	// model-gateway listens on http://<that host>:<httpPort>.
-	b.WriteString("__ctn_host=\"$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')\"\n")
-	b.WriteString("if [ -z \"$__ctn_host\" ]; then echo 'model-gateway: could not resolve host from default route' >&2; fi\n")
+	// model-gateway listens on http://<that host>:<httpPort>. `|| true` keeps a
+	// failing or missing `ip` (exit 127 under pipefail) from tripping the seed's
+	// `set -e`, without disabling it for the rest of the script (#4199). An
+	// unresolved host writes nothing rather than a URL with an empty host.
+	b.WriteString("__ctn_host=\"$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')\" || true\n")
+	b.WriteString("if [ -z \"$__ctn_host\" ]; then\n")
+	b.WriteString("  echo 'model-gateway: could not resolve host from default route; gateway env not written' >&2\n")
+	b.WriteString("else\n")
 	fmt.Fprintf(&b, "{\n")
 	// URL var: double-quoted so $__ctn_host expands at write time.
 	fmt.Fprintf(&b, "  printf 'export %s=%%s\\n' \"http://$__ctn_host:%d%s\"\n", pe.urlVar, httpPort, pe.urlSuffix)
@@ -236,6 +241,7 @@ func gatewayEnvScript(provider string, httpPort int, token, seedDir string) (str
 	fmt.Fprintf(&b, "  printf 'export %s=%%s\\n' %s\n", pe.tokenVar, shellSingleQuote(token))
 	fmt.Fprintf(&b, "} > %s/gateway.env\n", seedDir)
 	fmt.Fprintf(&b, "chmod 600 %s/gateway.env\n", seedDir)
+	b.WriteString("fi\n")
 	return b.String(), nil
 }
 

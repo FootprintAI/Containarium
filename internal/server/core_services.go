@@ -151,6 +151,66 @@ type CoreServices struct {
 	// pgLoginProbe logs in to Postgres the way the daemon will; nil means the
 	// real network login. A field only so tests can script the result.
 	pgLoginProbe func(context.Context) error
+
+	// sleep pauses between setup and readiness steps; nil means time.Sleep.
+	// A field only so tests do not wait in real time.
+	sleep func(time.Duration)
+}
+
+// pause waits d through cs.sleep, or time.Sleep when none is set.
+func (cs *CoreServices) pause(d time.Duration) {
+	if cs.sleep != nil {
+		cs.sleep(d)
+		return
+	}
+	time.Sleep(d)
+}
+
+// coreSetupKey is the instance config key that records whether a core
+// container's first-time setup finished (#4210). A container is created with it
+// set to pending and it becomes complete only once setup succeeds, so a later
+// start can tell a half-configured container from a working one.
+const coreSetupKey = "user.containarium.setup"
+
+// coreSetupState is a value of coreSetupKey.
+type coreSetupState string
+
+const (
+	coreSetupPending  coreSetupState = "pending"
+	coreSetupComplete coreSetupState = "complete"
+)
+
+// setupPending reports whether an existing core container still needs its
+// first-time setup: it was created with the pending marker and setup never
+// marked it complete. A container without the key predates the marker and
+// was set up by the release that created it, so it is not set up again. An
+// error means the marker could not be read; callers must not report the
+// service ready on it.
+func (cs *CoreServices) setupPending(containerName string) (bool, error) {
+	cfg, _, err := cs.incusClient.GetRawInstance(containerName)
+	if err != nil {
+		return false, fmt.Errorf("read setup state of %q: %w", containerName, err)
+	}
+	state, ok := cfg[coreSetupKey]
+	if !ok {
+		return false, nil
+	}
+	return coreSetupState(state) != coreSetupComplete, nil
+}
+
+// markSetupComplete records that first-time setup finished. A failure is
+// logged, not returned: the service is up, and the next start just runs the
+// (idempotent) setup once more.
+func (cs *CoreServices) markSetupComplete(containerName string) {
+	if err := cs.incusClient.UpdateContainerConfig(containerName, coreSetupKey, string(coreSetupComplete)); err != nil {
+		log.Printf("Warning: setup of %q completed but could not be recorded (%v); it will run again on the next start", containerName, err)
+	}
+}
+
+// pendingSetupConfig is the instance config a core container is created with,
+// so the pending marker exists from the first moment the container does.
+func pendingSetupConfig() map[string]string {
+	return map[string]string{coreSetupKey: string(coreSetupPending)}
 }
 
 // NewCoreServices creates a new core services manager
@@ -247,6 +307,14 @@ func (cs *CoreServices) EnsurePostgres(ctx context.Context) (string, error) {
 		// Container exists
 		if info.State == "Running" {
 			cs.postgresIP = info.IPAddress
+			pending, err := cs.setupPending(CorePostgresContainer)
+			if err != nil {
+				return "", err
+			}
+			if pending {
+				log.Printf("PostgreSQL container at %s did not finish its first-time setup; running it again", cs.postgresIP)
+				return cs.completePostgresSetup(ctx)
+			}
 			log.Printf("PostgreSQL container already running at %s", cs.postgresIP)
 			// Always re-apply postgresql auto-restart override (idempotent)
 			cs.ensurePostgresRestartPolicy()
@@ -263,6 +331,14 @@ func (cs *CoreServices) EnsurePostgres(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("failed to get postgres IP: %w", err)
 		}
 		cs.postgresIP = ip
+		pending, err := cs.setupPending(CorePostgresContainer)
+		if err != nil {
+			return "", err
+		}
+		if pending {
+			log.Printf("PostgreSQL container did not finish its first-time setup; running it again")
+			return cs.completePostgresSetup(ctx)
+		}
 		// Wait for PostgreSQL to be ready
 		if err := cs.waitForPostgres(ctx); err != nil {
 			return "", err
@@ -284,6 +360,7 @@ func (cs *CoreServices) EnsurePostgres(ctx context.Context) (string, error) {
 			Pool: cs.incusClient.StoragePool(),
 			Size: "10GB",
 		},
+		ExtraConfig: pendingSetupConfig(),
 	}
 
 	cs.pinCoreIP(&config, CorePostgresContainer)
@@ -310,6 +387,13 @@ func (cs *CoreServices) EnsurePostgres(ctx context.Context) (string, error) {
 	cs.postgresIP = ip
 	log.Printf("PostgreSQL container IP: %s", cs.postgresIP)
 
+	return cs.completePostgresSetup(ctx)
+}
+
+// completePostgresSetup runs first-time setup on the running postgres
+// container and records it complete. It runs on a new container and again on
+// any later start that finds the setup unfinished (#4210).
+func (cs *CoreServices) completePostgresSetup(ctx context.Context) (string, error) {
 	// Install and configure PostgreSQL
 	if err := cs.setupPostgres(ctx); err != nil {
 		return "", fmt.Errorf("failed to setup postgres: %w", err)
@@ -318,6 +402,7 @@ func (cs *CoreServices) EnsurePostgres(ctx context.Context) (string, error) {
 	// Apply base scripts (timezone, clamav) — best-effort
 	cs.applyBaseScripts(CorePostgresContainer, "ubuntu")
 
+	cs.markSetupComplete(CorePostgresContainer)
 	return cs.getPostgresConnString(), nil
 }
 
@@ -326,7 +411,7 @@ func (cs *CoreServices) setupPostgres(ctx context.Context) error {
 	log.Printf("Installing PostgreSQL...")
 
 	// Wait for apt to be available
-	time.Sleep(5 * time.Second)
+	cs.pause(5 * time.Second)
 
 	// Update and install PostgreSQL
 	commands := [][]string{
@@ -350,6 +435,11 @@ func (cs *CoreServices) setupPostgres(ctx context.Context) error {
 
 	if err := cs.incusClient.Exec(CorePostgresContainer, []string{"systemctl", "enable", "postgresql"}); err != nil {
 		return fmt.Errorf("failed to enable postgresql: %w", err)
+	}
+
+	// The first query below needs a server that accepts connections.
+	if err := cs.waitForPostgres(ctx); err != nil {
+		return fmt.Errorf("postgresql not ready after start: %w", err)
 	}
 
 	// Create user and database. A missing object is created; one that
@@ -394,7 +484,7 @@ func (cs *CoreServices) waitForPostgres(ctx context.Context) error {
 			return nil
 		}
 
-		time.Sleep(2 * time.Second)
+		cs.pause(2 * time.Second)
 	}
 
 	return fmt.Errorf("timeout waiting for PostgreSQL to be ready")
@@ -920,6 +1010,14 @@ func (cs *CoreServices) EnsureVictoriaMetrics(ctx context.Context, postgresIP st
 		// Container exists
 		if info.State == "Running" {
 			cs.victoriaMetricsIP = info.IPAddress
+			pending, err := cs.setupPending(CoreVictoriaMetricsContainer)
+			if err != nil {
+				return "", err
+			}
+			if pending {
+				log.Printf("VictoriaMetrics container at %s did not finish its first-time setup; running it again", cs.victoriaMetricsIP)
+				return cs.completeVictoriaMetricsSetup(ctx, postgresIP)
+			}
 			log.Printf("VictoriaMetrics container already running at %s", cs.victoriaMetricsIP)
 			// Close anonymous dashboard access on hosts provisioned before
 			// the template turned it off (#2079); no-op once converged.
@@ -941,6 +1039,14 @@ func (cs *CoreServices) EnsureVictoriaMetrics(ctx context.Context, postgresIP st
 			return "", fmt.Errorf("failed to get victoriametrics IP: %w", err)
 		}
 		cs.victoriaMetricsIP = ip
+		pending, err := cs.setupPending(CoreVictoriaMetricsContainer)
+		if err != nil {
+			return "", err
+		}
+		if pending {
+			log.Printf("VictoriaMetrics container did not finish its first-time setup; running it again")
+			return cs.completeVictoriaMetricsSetup(ctx, postgresIP)
+		}
 		// Wait for services
 		if err := cs.waitForVictoriaMetrics(ctx); err != nil {
 			return "", err
@@ -965,6 +1071,7 @@ func (cs *CoreServices) EnsureVictoriaMetrics(ctx context.Context, postgresIP st
 			Pool: cs.incusClient.StoragePool(),
 			Size: "10GB",
 		},
+		ExtraConfig: pendingSetupConfig(),
 	}
 
 	cs.pinCoreIP(&config, CoreVictoriaMetricsContainer)
@@ -991,6 +1098,14 @@ func (cs *CoreServices) EnsureVictoriaMetrics(ctx context.Context, postgresIP st
 	cs.victoriaMetricsIP = ip
 	log.Printf("VictoriaMetrics container IP: %s", cs.victoriaMetricsIP)
 
+	return cs.completeVictoriaMetricsSetup(ctx, postgresIP)
+}
+
+// completeVictoriaMetricsSetup runs first-time setup on the running
+// VictoriaMetrics + Grafana container and records it complete. It runs on a
+// new container and again on any later start that finds the setup unfinished
+// (#4210).
+func (cs *CoreServices) completeVictoriaMetricsSetup(ctx context.Context, postgresIP string) (string, error) {
 	// Install and configure Victoria Metrics + Grafana
 	if err := cs.setupVictoriaMetrics(ctx, postgresIP); err != nil {
 		return "", fmt.Errorf("failed to setup victoriametrics: %w", err)
@@ -999,6 +1114,7 @@ func (cs *CoreServices) EnsureVictoriaMetrics(ctx context.Context, postgresIP st
 	// Apply base scripts (timezone, clamav) — best-effort
 	cs.applyBaseScripts(CoreVictoriaMetricsContainer, "ubuntu")
 
+	cs.markSetupComplete(CoreVictoriaMetricsContainer)
 	return cs.victoriaMetricsIP, nil
 }
 
@@ -1007,7 +1123,7 @@ func (cs *CoreServices) setupVictoriaMetrics(ctx context.Context, postgresIP str
 	log.Printf("Installing Victoria Metrics + Grafana...")
 
 	// Wait for apt to be available
-	time.Sleep(5 * time.Second)
+	cs.pause(5 * time.Second)
 
 	// Install prerequisites
 	commands := [][]string{
@@ -1191,7 +1307,7 @@ func (cs *CoreServices) waitForVictoriaMetrics(ctx context.Context) error {
 			return nil
 		}
 
-		time.Sleep(2 * time.Second)
+		cs.pause(2 * time.Second)
 	}
 
 	return fmt.Errorf("timeout waiting for Victoria Metrics to be ready")
@@ -1215,7 +1331,7 @@ func (cs *CoreServices) waitForGrafana(ctx context.Context) error {
 			return nil
 		}
 
-		time.Sleep(2 * time.Second)
+		cs.pause(2 * time.Second)
 	}
 
 	return fmt.Errorf("timeout waiting for Grafana to be ready")

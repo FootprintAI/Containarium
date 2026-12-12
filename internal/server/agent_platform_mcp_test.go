@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -161,5 +162,100 @@ func TestPlatformMCPSeedScript_NoHostWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(seedDir, "platform_mcp.json")); !os.IsNotExist(err) {
 		t.Errorf("platform_mcp.json written despite an unresolvable host (stat err = %v)", err)
+	}
+}
+
+// seedWithoutIP runs script under bash with the seed's production preamble
+// (`set -euo pipefail`; production runs the seed via `bash -c`), on a PATH that holds the helpers the script needs but no
+// `ip` binary (#4199). Returns the combined output and the run error.
+func seedWithoutIP(t *testing.T, script string) (string, error) {
+	t.Helper()
+	binDir := t.TempDir()
+	for _, tool := range []string{"awk", "sed", "chmod", "mkdir"} {
+		p, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("%s not available: %v", tool, err)
+		}
+		if err := os.Symlink(p, filepath.Join(binDir, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// bash, not sh: dash has no pipefail, so the exit 127 of a missing `ip`
+	// in the host-lookup pipeline would never surface and the test could not
+	// pin the `|| true` guard.
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	pre := "set -euo pipefail\n"
+	cmd := exec.Command(bash, "-c", pre+script+"\necho reached-end\n") //nolint:gosec // test-only
+	cmd.Env = []string{"PATH=" + binDir}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// #4199: a box with no `ip` binary must behave like one whose default route
+// cannot be resolved — nothing written, exit 0, rest of the seed carries on.
+func TestSeedScripts_MissingIPIsFailOpen(t *testing.T) {
+	seedDir := t.TempDir()
+	mcp, ok := platformMCPSeedScript(seedDir, 8080, "default")
+	if !ok {
+		t.Fatal("no mcp script")
+	}
+	gw, err := gatewayEnvScript("anthropic", 8080, "tok", seedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := seedWithoutIP(t, gw+"\n"+mcp)
+	if err != nil {
+		t.Fatalf("seed must not fail without ip: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "reached-end") {
+		t.Errorf("script stopped early:\n%s", out)
+	}
+	for _, f := range []string{"gateway.env", "platform_mcp.json"} {
+		if _, err := os.Stat(filepath.Join(seedDir, f)); !os.IsNotExist(err) {
+			t.Errorf("%s written without a resolvable host (stat err = %v)", f, err)
+		}
+	}
+}
+
+// set -e must still be live after the host lookup: a later failure in the
+// script has to stop it.
+func TestSeedScripts_HostLookupKeepsSetE(t *testing.T) {
+	gw, err := gatewayEnvScript("anthropic", 8080, "tok", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := seedWithoutIP(t, gw+"\nfalse\n")
+	if err == nil || strings.Contains(out, "reached-end") {
+		t.Fatalf("set -e was disabled by the host lookup (err=%v)\n%s", err, out)
+	}
+}
+
+// A resolvable default route still yields both files.
+func TestSeedScripts_ResolvableHostWritesBothFiles(t *testing.T) {
+	seedDir := t.TempDir()
+	binDir := t.TempDir()
+	stub := "#!/bin/sh\necho 'default via 10.9.8.1 dev eth0'\n"
+	if err := os.WriteFile(filepath.Join(binDir, "ip"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mcp, _ := platformMCPSeedScript(seedDir, 8080, "default")
+	gw, err := gatewayEnvScript("anthropic", 8080, "tok", seedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-c", "set -euo pipefail\n"+gw+"\n"+mcp) //nolint:gosec // test-only
+	cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	env, err := os.ReadFile(filepath.Join(seedDir, "gateway.env"))
+	if err != nil || !strings.Contains(string(env), "http://10.9.8.1:8080/v1/model/anthropic") {
+		t.Errorf("gateway.env = %q, err %v", env, err)
+	}
+	if _, err := os.Stat(filepath.Join(seedDir, "platform_mcp.json")); err != nil {
+		t.Errorf("platform_mcp.json: %v", err)
 	}
 }

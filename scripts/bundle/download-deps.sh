@@ -72,7 +72,7 @@ OS="${OS:-linux}"
 ARCH="${ARCH:-amd64}"
 
 # Toolchain versions — pin precisely per PRD reproducibility requirement.
-GO_VERSION="${GO_VERSION:-1.25.10}"
+GO_VERSION="${GO_VERSION:-1.27.5}"
 NODE_VERSION="${NODE_VERSION:-22.11.0}"
 PNPM_VERSION="${PNPM_VERSION:-9.12.3}"
 source "$(dirname "$0")/../buf-version.env"

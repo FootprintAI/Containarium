@@ -233,3 +233,43 @@ func TestRunsBinary(t *testing.T) {
 		t.Error("a different file is not what this process runs")
 	}
 }
+
+// A rollback puts an older binary back under a running unit; TryRestart moves
+// the process onto it, and leaves a stopped, absent or masked unit as it is.
+func TestTryRestart(t *testing.T) {
+	tryRestart := "try-restart " + Name
+	for _, tc := range []struct {
+		name      string
+		systemd   fakeSystemd
+		masked    bool
+		want      []string
+		restarted bool
+		wantErr   bool
+	}{
+		{name: "running unit", systemd: fakeSystemd{pid: 7}, want: []string{tryRestart}, restarted: true},
+		{name: "stopped or absent unit"},
+		{name: "masked unit", systemd: fakeSystemd{pid: 7}, masked: true},
+		{name: "try-restart refused", systemd: fakeSystemd{pid: 7, failVerb: "try-restart"},
+			want: []string{tryRestart}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.systemd
+			h := testHost(t, &f)
+			if tc.masked {
+				if err := os.Symlink(os.DevNull, filepath.Join(h.Root, unitDir, Name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restarted, err := h.TryRestart(context.Background())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if restarted != tc.restarted {
+				t.Errorf("restarted = %v, want %v", restarted, tc.restarted)
+			}
+			if !slices.Equal(f.calls, tc.want) {
+				t.Errorf("systemctl calls = %v, want %v", f.calls, tc.want)
+			}
+		})
+	}
+}

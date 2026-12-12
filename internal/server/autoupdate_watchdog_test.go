@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -222,5 +225,54 @@ func TestLaunchWatchdogLogCreatedSafe(t *testing.T) {
 	}
 	if fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v, want 0600", fi.Mode().Perm())
+	}
+}
+
+// TestWatchdogRollbackRestartsWAF (#4153): a rollback try-restarts the in-host
+// WAF unit on the restored binary before the daemon is restarted, and a
+// failure there does not fail the rollback.
+func TestWatchdogRollbackRestartsWAF(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		wafErr error
+	}{
+		{name: "waf restarted"},
+		{name: "waf restart fails", wafErr: errors.New("boom")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			binaryPath := filepath.Join(dir, "containarium")
+			if err := os.WriteFile(binaryPath, []byte("new"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(binaryPath+".old", []byte("old"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			var calls []string
+			origWAF, origDaemon := watchdogRestartWAF, watchdogRestartDaemon
+			t.Cleanup(func() { watchdogRestartWAF, watchdogRestartDaemon = origWAF, origDaemon })
+			watchdogRestartWAF = func(context.Context) (bool, error) {
+				got, _ := os.ReadFile(binaryPath)
+				calls = append(calls, "waf:"+string(got))
+				return tc.wafErr == nil, tc.wafErr
+			}
+			watchdogRestartDaemon = func() ([]byte, error) {
+				calls = append(calls, "daemon")
+				return nil, nil
+			}
+
+			if err := RunUpgradeWatchdog(binaryPath, srv.URL+"/health", time.Second, 0, 200*time.Millisecond, false); err != nil {
+				t.Fatalf("rollback failed: %v", err)
+			}
+			if want := []string{"waf:old", "daemon"}; !slices.Equal(calls, want) {
+				t.Errorf("calls = %v, want %v", calls, want)
+			}
+		})
 	}
 }
