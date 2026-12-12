@@ -2382,4 +2382,6 @@ func applyProtoLifecycle(info *incus.ContainerInfo, c *pb.Container) {
 	if v, ok := boxlifecycle.ConfigValue(c.LastStopReason); ok {
 		info.StopReason = v
 	}
+	// Kept from the box's create (#4200), so `containarium get` shows them.
+	info.ProvisioningWarnings = c.ProvisioningWarnings
 }

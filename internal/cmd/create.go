@@ -856,13 +856,18 @@ func validateCreateRemote(req *pb.CreateContainerRequest) error {
 
 // settledInfo is the box to report once --wait has polled it. The polled
 // GetContainer result never carries the create response's warnings, so they
-// are carried across the replacement (#4171).
+// are carried across the replacement (#4171). An async create's response has
+// none yet: then the warnings the settled box kept are the ones to show
+// (#4200).
 func settledInfo(created, final *incus.ContainerInfo) *incus.ContainerInfo {
 	if final == nil {
 		return created
 	}
 	if len(final.Warnings) == 0 {
 		final.Warnings = created.Warnings
+	}
+	if len(final.Warnings) == 0 {
+		final.Warnings = final.ProvisioningWarnings
 	}
 	return final
 }

@@ -1084,6 +1084,9 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			// A pointer so a peer that predates the field (omits it) is
 			// distinguishable from an explicit false (#2858).
 			PodmanEnabled *bool `json:"podmanEnabled"`
+			// Kept from the box's create (#4200); GetContainer answers a
+			// peer's box from this list.
+			ProvisioningWarnings []string `json:"provisioningWarnings"`
 		} `json:"containers"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
@@ -1116,6 +1119,8 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			GPU:           c.GpuDevice,
 			Labels:        c.Labels,
 			BackendID:     pc.ID, // Tag with peer's backend ID
+			// Bounded again: the peer is another daemon, not this one.
+			ProvisioningWarnings: incus.BoundProvisioningWarnings(c.ProvisioningWarnings),
 		})
 	}
 	return containers, nil

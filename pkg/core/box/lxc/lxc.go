@@ -239,6 +239,7 @@ func StatusFromInfo(info *incus.ContainerInfo) box.BoxStatus {
 		Image:                     info.Image,
 		Stack:                     info.Stack,
 		Warnings:                  info.Warnings,
+		ProvisioningWarnings:      info.ProvisioningWarnings,
 		PodmanEnabled:             info.PodmanEnabled,
 	}
 }

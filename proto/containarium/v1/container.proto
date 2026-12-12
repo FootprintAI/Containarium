@@ -394,6 +394,17 @@ message Container {
   // derived when the message is built. 0 when no TTL is set or it has
   // already elapsed; ttl_expires_at tells the two apart.
   int64 ttl_remaining_seconds = 35;
+
+  // Provisioning steps that failed without failing the box's last successful
+  // create (a stack's pre- or post-install step, #4171), so the person who
+  // created it can read them after an async create settles (#4200). The same
+  // lines CreateContainerResponse.warnings returns, kept in the
+  // user.containarium.provisioning_warnings Incus config key: at most 8
+  // entries of at most 1024 bytes each; a longer line is cut, and past 8 the
+  // last entry says how many more were left out (the daemon log has them
+  // all). Empty when every step succeeded, and on a box created before this
+  // field existed. Read-only; a new create starts with none.
+  repeated string provisioning_warnings = 36;
 }
 
 // StopReason says why a box last stopped (#3977). The daemon names a reason

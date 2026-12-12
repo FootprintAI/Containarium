@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/footprintai/containarium/internal/client"
@@ -233,6 +234,11 @@ func showContainerInfo(username string) error {
 		fmt.Println("SSH Access:")
 		fmt.Printf("  Direct:          ssh %s@%s\n", username, info.IPAddress)
 		fmt.Printf("  Via ProxyJump:   ssh -J admin@<jump-server> %s@%s\n", username, info.IPAddress)
+		fmt.Println()
+	}
+
+	if len(info.ProvisioningWarnings) > 0 {
+		printProvisioningWarnings(os.Stdout, info)
 		fmt.Println()
 	}
 

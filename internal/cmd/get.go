@@ -72,6 +72,7 @@ func runGet(cmd *cobra.Command, args []string) error {
 		}
 		printTableFormat(containers, boolToCount(info.State == "Running"), boolToCount(info.State != "Running"), false)
 		printLifecycle(cmd.OutOrStdout(), info, time.Now())
+		printProvisioningWarnings(cmd.OutOrStdout(), info)
 	case "json":
 		return printJSONFormat(containers)
 	case "yaml":

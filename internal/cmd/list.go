@@ -287,6 +287,12 @@ func writeYAMLFormat(w io.Writer, containers []incus.ContainerInfo) {
 				fmt.Fprintf(w, "      %s: %s\n", yamlScalar(k), yamlScalar(v))
 			}
 		}
+		if len(c.ProvisioningWarnings) > 0 {
+			fmt.Fprintf(w, "    provisioning_warnings:\n")
+			for _, pw := range c.ProvisioningWarnings {
+				fmt.Fprintf(w, "      - %s\n", yamlScalar(pw))
+			}
+		}
 	}
 	fmt.Fprintf(w, "total_count: %d\n", len(containers))
 }

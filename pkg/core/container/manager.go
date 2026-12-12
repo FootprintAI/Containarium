@@ -659,13 +659,34 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 		return nil, fmt.Errorf("failed to get container info: %w", err)
 	}
 
+	// Keep the warnings with the box (#4200): an async creator holds only the
+	// CREATING answer, so GetContainer is where it reads them. Only written
+	// when there is one: the instance is new, so it starts without the key.
+	kept := m.keepProvisioningWarnings(containerName, stackWarnings)
+
 	if m.observeStage != nil {
 		m.observeStage(StageTotal, time.Since(createStart))
 	}
 	if info != nil {
 		info.Warnings = stackWarnings
+		info.ProvisioningWarnings = kept
 	}
 	return info, nil
+}
+
+// keepProvisioningWarnings writes the bounded warnings to the box's
+// ProvisioningWarningsKey and returns what it kept. Best-effort: a refused
+// write is logged, the create still succeeds, and nothing is reported kept.
+func (m *Manager) keepProvisioningWarnings(containerName string, warnings []string) []string {
+	value := incus.EncodeProvisioningWarnings(warnings)
+	if value == "" {
+		return nil
+	}
+	if err := m.incus.SetConfig(containerName, incus.ProvisioningWarningsKey, value); err != nil {
+		log.Printf("Warning: could not keep %d provisioning warning(s) on %q: %v (they reach the create response and this log only)", len(warnings), containerName, err)
+		return nil
+	}
+	return incus.BoundProvisioningWarnings(warnings)
 }
 
 // generatePassword generates a random password of the given byte length (hex-encoded).
