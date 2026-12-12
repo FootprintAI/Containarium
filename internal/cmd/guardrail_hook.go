@@ -194,6 +194,7 @@ func runGuardrailHook(cmd *cobra.Command, args []string) (code int) {
 	if err != nil {
 		return fail(err)
 	}
+	startBackgroundFlush(cfg.StateDir)
 	if len(out) == 0 {
 		return 0
 	}
