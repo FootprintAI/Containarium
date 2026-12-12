@@ -811,6 +811,13 @@ const ToolAccessKey = "user.containarium.tool_access"
 // before the key existed).
 const PostStartPendingKey = "user.containarium.post_start_pending"
 
+// DockerRuntimeRestartKey is the instance config key the daemon-startup
+// Docker upgrade writes after it restarts Docker in a box to load the
+// Containarium runtime (#4135); pkg/core/container holds its value type. The
+// upgrade runs in every running non-core instance with Docker, including ones
+// created directly in Incus, so it is a posture marker, not ownership.
+const DockerRuntimeRestartKey = "user.containarium.docker_runtime_restart"
+
 // PostStartPendingValue is the value PostStartPendingKey is set to.
 const PostStartPendingValue = "true"
 
@@ -3364,7 +3371,8 @@ func formatBytesHuman(b int64) string {
 // deliberately treated as ownership, because mistaking an owned tenant box for
 // an unmanaged one would hide an unguarded tenant.
 var postureMarkerKeys = map[string]bool{
-	sshdpolicy.MarkerKey: true,
+	sshdpolicy.MarkerKey:    true,
+	DockerRuntimeRestartKey: true,
 }
 
 // hasContainariumConfig reports whether config carries an ownership-bearing

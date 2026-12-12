@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/ostype"
 )
 
@@ -173,8 +174,9 @@ const dockerRuntimeVersion = ociRuntimeName + "@" + ociRuntimePath
 // dockerRestartStampKey is the instance config key holding a
 // dockerRestartStamp (#4135). An operator can unset it
 // (`incus config unset <box> user.containarium.docker_runtime_restart`) to
-// allow one more restart.
-const dockerRestartStampKey = "user.containarium.docker_runtime_restart"
+// allow one more restart. Defined in incus, which counts it as a posture
+// marker rather than ownership.
+const dockerRestartStampKey = incus.DockerRuntimeRestartKey
 
 // dockerRestartStamp records that Docker in a box was restarted successfully
 // to load dockerRuntimeVersion. While it matches and the daemon still does
