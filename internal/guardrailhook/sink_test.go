@@ -245,6 +245,33 @@ func TestFlush_AnOrgThatDoesNotEnforceIsNotAnError(t *testing.T) {
 	}
 }
 
+// "No findings key on this control plane" shares the gRPC code with "the org is
+// not enforcing", and must not delete the rows.
+func TestFlush_AControlPlaneWithNoFindingsKeyKeepsTheRows(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+	f.status.Store(http.StatusBadRequest)
+	f.reply.Store(`{"code":9,"message":"the Guardrails findings log is not configured on this control plane (no findings sealer)"}`)
+	if _, err := Flush(context.Background(), f.cfg); err == nil {
+		t.Fatal("want an error so the rows are retried")
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, sendingFile)); err != nil {
+		t.Errorf("rows were discarded for a control plane that has no findings key: %v", err)
+	}
+}
+
+func TestFlush_NeverSendsTheTokenOverPlainHTTPToARemoteHost(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+	f.cfg.ServerURL = "http://example.com"
+	if _, err := Flush(context.Background(), f.cfg); err == nil {
+		t.Fatal("want a refusal for a plain http remote URL")
+	}
+	if f.posts.Load() != 0 {
+		t.Error("a request was made")
+	}
+}
+
 func TestFlush_NoCredentialLeavesTheSpoolAlone(t *testing.T) {
 	for name, mod := range map[string]func(*SinkConfig){
 		"no token file": func(c *SinkConfig) { c.TokenFile = filepath.Join(t.TempDir(), "missing") },

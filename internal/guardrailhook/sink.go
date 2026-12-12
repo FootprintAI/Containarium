@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -52,6 +53,11 @@ const (
 	// not enforcing Guardrails; the status line is 400, shared with every
 	// invalid request, so the code is what is read.
 	grpcFailedPrecondition = 9
+	// notEnforcedMessage is the server's wording for an organisation that is
+	// not on ENFORCE ("agent traffic Guardrails is not enforced for this
+	// organization"). It is matched because the code is shared with "no
+	// findings key configured"; a distinct code would remove the match.
+	notEnforcedMessage = "is not enforced"
 )
 
 // SinkConfig is one flush's settings. Zero values take the defaults.
@@ -156,6 +162,9 @@ func Flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 	if cfg.ServerURL == "" || token == "" || org == "" {
 		res.Skipped = true
 		return res, nil
+	}
+	if !secureSinkURL(cfg.ServerURL) {
+		return res, fmt.Errorf("guardrail flush: %q is not an https URL (or a loopback address); the box token is not sent over plain http", cfg.ServerURL)
 	}
 	endpoint := strings.TrimRight(cfg.ServerURL, "/") + "/v1/orgs/" + url.PathEscape(org) + "/guardrail/agent-traffic/findings"
 
@@ -266,7 +275,10 @@ func postBatch(ctx context.Context, c *http.Client, endpoint, token string, batc
 		return false, nil
 	}
 	var ge gatewayError
-	if resp.StatusCode == http.StatusBadRequest && json.Unmarshal(b, &ge) == nil && ge.Code == grpcFailedPrecondition {
+	// The same code also says "this control plane has no findings key", which
+	// is not a reason to discard rows: only the enforce message is.
+	if resp.StatusCode == http.StatusBadRequest && json.Unmarshal(b, &ge) == nil && ge.Code == grpcFailedPrecondition &&
+		strings.Contains(ge.Message, notEnforcedMessage) {
 		return true, nil
 	}
 	return false, fmt.Errorf("guardrail flush: server answered %d", resp.StatusCode)
@@ -383,4 +395,25 @@ func acquireFlushLock(path string) (unlock func(), ok bool) {
 		_ = os.Remove(path)
 	}
 	return nil, false
+}
+
+// secureSinkURL accepts an https URL, or http only to a loopback host (a local
+// engine or test server): the box token is a bearer credential.
+func secureSinkURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	h := u.Hostname()
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }

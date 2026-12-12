@@ -29,9 +29,11 @@ const (
 	spoolFile    = "findings.jsonl" // one GuardrailHookRecord per line
 	// SpoolFileName is the spool's name in the state directory.
 	SpoolFileName = spoolFile
-	stampsDir     = "stamps" // one empty file per agent pid
-	blockedDir    = "blocked-sessions"
-	callsDir      = "calls" // one callNote per tool call, from its earlier hooks to PostToolBatch
+	// SendingFileName is the spool renamed aside by a flush, kept after a failed send.
+	SendingFileName = sendingFile
+	stampsDir       = "stamps" // one empty file per agent pid
+	blockedDir      = "blocked-sessions"
+	callsDir        = "calls" // one callNote per tool call, from its earlier hooks to PostToolBatch
 )
 
 // callNoteTTL is how long a call note is kept. PostToolBatch reads it within

@@ -554,12 +554,12 @@ created on first use. The state directory
   renames the spool aside, posts it in batches to the server's report endpoint
   with the token the box already holds (`CONTAINARIUM_JWT_TOKEN_FILE`, else
   `~/.config/containarium/box-token`; the organisation is the token's own
-  `org_id` claim), and keeps only the rows not yet sent. `guardrail chat` runs
+  `org_id` claim; the server is `CONTAINARIUM_SERVER_URL` or `--server`, https only except a loopback address, never a login's default server, so the box token goes only where the box is configured to report), and keeps only the rows not yet sent. `guardrail chat` runs
   one when it ends, and the hook starts one detached flush at most once a
   minute when the spool holds rows, so reporting never delays the agent. A
   user who cannot read a token sends nothing and the spool is left as it is. A
   server that says the organisation does not enforce Guardrails gets its rows
-  discarded rather than held back. Only findings with a kind are sent;
+  discarded rather than held back; one that says it has no findings key keeps them. Only findings with a kind are sent;
   coverage rows and a tool's input have no server type and are counted and
   dropped, and a blocked prompt is sent without its excerpt. A flush needs no
   new credential and reads only the calling user's own spool, so a

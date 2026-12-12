@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/footprintai/containarium/internal/guardrailhook"
-	"github.com/footprintai/containarium/internal/mcp"
 )
 
 // `containarium guardrail flush` (#4260): the findings sink. It reads the
@@ -48,7 +47,7 @@ var (
 func init() {
 	guardrailCmd.AddCommand(guardrailFlushCmd)
 	f := guardrailFlushCmd.Flags()
-	f.StringVar(&guardrailFlushServer, "server", "", "The server's URL (default CONTAINARIUM_SERVER_URL, else the login's default server)")
+	f.StringVar(&guardrailFlushServer, "server", "", "The server's URL (default CONTAINARIUM_SERVER_URL; https only, except a loopback address)")
 	f.StringVar(&guardrailFlushToken, "token-file", "", "The box or run token file (default CONTAINARIUM_JWT_TOKEN_FILE, else ~/.config/containarium/box-token)")
 	f.StringVar(&guardrailFlushStateDir, "state-dir", "", "The hook's state directory (default as for 'guardrail hook')")
 }
@@ -61,13 +60,9 @@ func runGuardrailFlush(cmd *cobra.Command, _ []string) error {
 
 // flushFindings runs one flush with the box's configuration.
 func flushFindings(ctx context.Context, _ io.Writer, stateDir, server, tokenFile string) (guardrailhook.SinkResult, error) {
-	mc := mcp.LoadConfig()
-	if server == "" {
-		server = mc.ServerURL
-	}
-	if tokenFile == "" {
-		tokenFile = mc.JWTTokenFile
-	}
+	// The server comes from the flag or CONTAINARIUM_SERVER_URL only, never
+	// from a login's default server: the box token must go to the control plane
+	// the box belongs to, not to whichever server a user last logged in to.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	return guardrailhook.Flush(ctx, guardrailhook.SinkConfig{StateDir: stateDir, ServerURL: server, TokenFile: tokenFile})
@@ -93,8 +88,12 @@ const flushStampFile = "flush.started"
 // is ignored; the rows stay in the spool for the next try.
 func startBackgroundFlush(stateDir string) {
 	spool := filepath.Join(stateDir, guardrailhook.SpoolFileName)
-	if info, err := os.Stat(spool); err != nil || info.Size() == 0 {
-		return
+	// Rows left by a failed flush count: they are retried even when no new row came.
+	pending := filepath.Join(stateDir, guardrailhook.SendingFileName)
+	if _, perr := os.Stat(pending); perr != nil {
+		if info, err := os.Stat(spool); err != nil || info.Size() == 0 {
+			return
+		}
 	}
 	stamp := filepath.Join(stateDir, flushStampFile)
 	if info, err := os.Stat(stamp); err == nil && time.Since(info.ModTime()) < time.Minute {
