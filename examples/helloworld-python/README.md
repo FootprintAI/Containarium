@@ -48,7 +48,7 @@ first request — Caddy's ACME-on-demand mode is not enabled (see #1586).
 ### Via CLI
 
 ```sh
-containarium create helloworld --ssh-key ~/.ssh/id_ed25519.pub
+containarium create helloworld --ssh-key ~/.ssh/id_ed25519.pub --wait   # block until RUNNING
 # (push step needs the MCP push tool today; bare git-push works too if you set up the bare repo manually)
 containarium expose-port helloworld --container-port 8080 --hostname helloworld.demo.containarium.dev
 ```

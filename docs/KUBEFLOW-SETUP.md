@@ -56,8 +56,12 @@ containarium create mldev \
   --cpu 8 --memory 32GB --disk 150GB \
   --podman \
   --stack kind-kubeflow \
-  --backend-id tunnel-<peer-id>-gpu
+  --backend-id tunnel-<peer-id>-gpu \
+  --wait --wait-timeout 30m
 ```
+
+`--wait` blocks until the box is `RUNNING`; without it the command returns as
+soon as the daemon accepts the create, before the stack has installed.
 
 The stack installs Docker CE, clones `kubeflow/manifests` at tag `26.03` to `/opt/kubeflow-manifests`, and writes a `setup-kubeflow` helper script.
 

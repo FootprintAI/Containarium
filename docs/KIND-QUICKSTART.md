@@ -78,7 +78,8 @@ export CTN_JWT="$(./containarium token generate --username admin --roles admin \
 
 kubectl port-forward svc/containarium-containarium-k8s-daemon 8080:8080 &
 ./containarium create mybox \
-  --server "$CTN_URL" --http --token "$CTN_JWT"
+  --server "$CTN_URL" --http --token "$CTN_JWT" \
+  --wait   # the create returns at CREATING without it
 
 # 6. Verify isolation: no SA token in the box pod
 kubectl exec -n tenant-mybox box -- \
@@ -252,7 +253,8 @@ export CTN_JWT="$(./containarium token generate --username admin --roles admin \
 ./containarium create mybox \
   --server "$CTN_URL" \
   --http \
-  --token "$CTN_JWT"
+  --token "$CTN_JWT" \
+  --wait
 ```
 
 Verify the pod is scheduled:

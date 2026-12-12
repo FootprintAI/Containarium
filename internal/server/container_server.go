@@ -60,6 +60,10 @@ import (
 )
 
 // PendingCreation tracks an async container creation
+// ensureJumpServerAccount is the create path's host-side jump account step,
+// a variable so tests can stand it in for useradd on the test host.
+var ensureJumpServerAccount = container.EnsureJumpServerAccount
+
 type PendingCreation struct {
 	Username     string
 	StartedAt    time.Time
@@ -1069,6 +1073,18 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 
 	// Async mode - return immediately and create in background
 	if req.Async {
+		// On LXC a box that already exists is refused now, as the LXC
+		// backend's create refuses it (#4236). Answering CREATING instead
+		// would fail the create in the background and leave GetContainer
+		// reporting ERROR for the healthy box this user already has. Only
+		// LXC: the K8s backend's Create is idempotent (#669) and a re-run
+		// create reuses the box, so it must go ahead there.
+		if bb := s.boxes(); bb.Kind() == box.KindLXC {
+			if existing, gerr := bb.Get(ctx, box.BoxRef{Tenant: req.Username}); gerr == nil && existing != nil {
+				return nil, status.Errorf(codes.AlreadyExists, "a container for user %q already exists", req.Username)
+			}
+		}
+
 		// Check if already creating
 		s.pendingMu.Lock()
 		if pending, exists := s.pendingCreations[req.Username]; exists && !pending.Done {
@@ -1107,58 +1123,20 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// return below, which is exactly why this is its own defer
 			// rather than a call at the bottom of the function.
 			defer cpuRelease()
-			info, err := s.boxes().Create(context.Background(), spec)
-			// Same contract as the sync path: an encrypted box whose
-			// placement cannot be recorded is removed rather than left
-			// unopenable. The caller already has its CREATING response, so
-			// this surfaces through the pending state like every other
-			// async failure.
+			// The provisioning runs under a context of its own, never the
+			// request's: the caller has its CREATING response and may hang
+			// up, time out or lose its link at any point from here on, and
+			// none of that may abort or delete the box (#4236).
+			bg := context.Background()
+			info, err := s.boxes().Create(bg, spec)
+			// The same keep-or-remove steps as the sync path. The caller
+			// already has its CREATING response, so a failure here surfaces
+			// through the pending state (Done=true, Error=...), which the
+			// caller polling GetContainer sees as ERROR.
 			if err == nil {
-				if rerr := s.recordEncryptedPlacement(req, info.Ref.Name, encRef, encPool); rerr != nil {
-					err, info = rerr, nil
+				if serr := s.settleCreatedBox(bg, req, info, encRef, encPool); serr != nil {
+					err, info = serr, nil
 				}
-			}
-
-			// Phase 3.1 Phase-C: post-pull verification.
-			// In async mode the HTTP response has already
-			// returned with CREATING; mismatch detection
-			// here can't reach the caller via the response
-			// body, so we delete the container and record
-			// the error in the pending state. The operator
-			// polling for status sees a Done=true,
-			// Error=<digest-mismatch> result.
-			if err == nil && info != nil {
-				if verr := verifyImageDigestPostPull(context.Background(), req.Image, info.Ref.Name, s.manager); verr != nil {
-					if delErr := s.manager.Delete(req.Username, true); delErr != nil {
-						log.Printf("[image-digest] async post-pull mismatch: failed to delete container %q: %v", info.Ref.Name, delErr)
-					}
-					err = verr
-					info = nil
-				}
-			}
-
-			// Birth TTL (#523), async path. The CREATING response already
-			// returned, so a failure can't reach the caller via the response
-			// body — it surfaces through the pending state (Done=true,
-			// Error=<ttl>) the same way the digest-mismatch path above does.
-			// stampBirthTTL deletes the box on failure so an ephemeral box
-			// never leaks just because the async stamp lost a race.
-			if err == nil && info != nil && req.TtlSeconds > 0 {
-				if terr := s.stampBirthTTL(context.Background(), info.Ref.Name, req.Username, req.TtlSeconds); terr != nil {
-					err = terr
-					info = nil
-				}
-			}
-
-			// Birth idle-stop (#524), async path. Best-effort like the sync
-			// path — auto-sleep is an optimization, not a leak contract, so a
-			// failed stamp never turns a created box into a failed creation.
-			if err == nil && info != nil && req.IdleStopMinutes > 0 {
-				s.stampBirthAutoSleep(info.Ref.Name, req.IdleStopMinutes)
-			}
-			// Birth stopped→delete (#525), async path. Best-effort like above.
-			if err == nil && info != nil && req.DeleteAfterStoppedSeconds > 0 {
-				s.stampBirthDeleteAfterStopped(info.Ref.Name, req.DeleteAfterStoppedSeconds)
 			}
 
 			// A delete that landed mid-provisioning owns this outcome, not
@@ -1206,26 +1184,20 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 
 			if err != nil {
 				log.Printf("Async container creation failed for %q: %v", req.Username, err)
-			} else if info != nil {
-				// The caller already has its CREATING response, so provisioning
-				// warnings can only be logged here.
-				for _, w := range info.Warnings {
-					log.Printf("Async container creation for %q: warning: %s", req.Username, w)
-				}
+				return
 			}
-
-			// Emit event on success
-			if err == nil && info != nil {
-				s.refreshContainerIPMap()
-				s.emitter.EmitContainerCreated(toProtoContainer(info))
-				// Same SSH-readiness push as the sync path (cloud #971).
-				// It matters more here: this is the path the cloud control
-				// plane uses, so this is the transition the caller sees as
-				// CREATING → RUNNING and immediately tries to SSH into.
-				// context.Background() because the request context died
-				// with the CREATING response long before this ran.
-				s.notifySentinelKeyChange(context.Background(), "create_container "+req.Username)
+			if info == nil {
+				return
 			}
+			// The caller already has its CREATING response, so provisioning
+			// warnings can only be logged here.
+			for _, w := range info.Warnings {
+				log.Printf("Async container creation for %q: warning: %s", req.Username, w)
+			}
+			// Everything the sync path does to make a finished box usable —
+			// secrets, events, the sentinel push, host-side SSH access — so
+			// an async box is the same box a sync create returns (#4236).
+			s.publishCreatedBox(bg, req, info)
 		}()
 
 		// Return immediately with CREATING state
@@ -1258,12 +1230,24 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		return nil, fmt.Errorf("failed to create container: %w", err)
 	}
 
+	if err := s.settleCreatedBox(ctx, req, info, encRef, encPool); err != nil {
+		return nil, err
+	}
+	return s.publishCreatedBox(ctx, req, info), nil
+}
+
+// settleCreatedBox runs the steps that decide whether a just-provisioned box
+// is kept: its encryption placement, the post-pull digest check and the birth
+// TTL each remove the box and return an error when they cannot be honoured;
+// the other lifecycle stamps are best-effort. Shared by the sync and async
+// create paths (#4236), so both keep exactly the same boxes.
+func (s *ContainerServer) settleCreatedBox(ctx context.Context, req *pb.CreateContainerRequest, info *box.BoxStatus, encRef zfskey.KeyRef, encPool string) error {
 	// Record which key unlocks this container and which pool it lives on,
 	// before anything else touches it. See recordEncryptedPlacement: a
 	// container whose placement cannot be recorded is deleted, because it is
 	// encrypted and nothing can name its encryptionroot.
 	if err := s.recordEncryptedPlacement(req, info.Ref.Name, encRef, encPool); err != nil {
-		return nil, err
+		return err
 	}
 
 	// Phase 3.1 Phase-C: post-pull defense-in-depth.
@@ -1279,7 +1263,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		if delErr := s.manager.Delete(req.Username, true); delErr != nil {
 			log.Printf("[image-digest] failed to delete container %q after post-pull mismatch: %v", info.Ref.Name, delErr)
 		}
-		return nil, status.Error(codes.FailedPrecondition, err.Error())
+		return status.Error(codes.FailedPrecondition, err.Error())
 	}
 
 	// Birth TTL (#523): stamp the death date now that the box exists, before
@@ -1289,7 +1273,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	// would leak is worse than no box.
 	if req.TtlSeconds > 0 {
 		if err := s.stampBirthTTL(ctx, info.Ref.Name, req.Username, req.TtlSeconds); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
@@ -1311,7 +1295,17 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	if req.DeleteAfterStoppedSeconds > 0 {
 		s.stampBirthDeleteAfterStopped(info.Ref.Name, req.DeleteAfterStoppedSeconds)
 	}
+	return nil
+}
 
+// publishCreatedBox makes a settled box usable and announces it: secrets,
+// the collector IP map, the created event, the sentinel key push, and the
+// host-side SSH (or RDP) access. Shared by the sync and async create paths
+// (#4236); before that the async path skipped secrets and host-side SSH
+// access, so an async box was not the box a sync create returned. Returns the
+// sync path's response; the async path has already answered CREATING and
+// drops it.
+func (s *ContainerServer) publishCreatedBox(ctx context.Context, req *pb.CreateContainerRequest, info *box.BoxStatus) *pb.CreateContainerResponse {
 	// Deliver tenant secrets to the new box — env config on LXC, the
 	// mounted Secret on K8s (best-effort; a failure here doesn't fail the
 	// create, and RefreshSecrets is the retry). Runs after the box exists,
@@ -1343,7 +1337,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	// first connections get `Permission denied (publickey)`.
 	s.notifySentinelKeyChange(ctx, "create_container "+req.Username)
 
-	resp = &pb.CreateContainerResponse{
+	resp := &pb.CreateContainerResponse{
 		Container: protoContainer,
 		Message:   fmt.Sprintf("Container %s created successfully", info.Ref.Name),
 		Warnings:  info.Warnings,
@@ -1366,7 +1360,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		// Linux container: return SSH command and ensure jump server account.
 		resp.SshCommand = sshCommandFor(req.Username, protoContainer.SshHost, info.IPAddress)
 		go func() {
-			if err := container.EnsureJumpServerAccount(req.Username); err != nil {
+			if err := ensureJumpServerAccount(req.Username); err != nil {
 				log.Printf("Warning: failed to create jump server account for %q: %v", req.Username, err)
 				return
 			}
@@ -1388,7 +1382,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		}()
 	}
 
-	return resp, nil
+	return resp
 }
 
 // ListContainers lists all containers
@@ -1693,10 +1687,13 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		return nil, fmt.Errorf("failed to get container: %w", err)
 	}
 
-	// Clean up pending creation if exists
+	// Clean up pending creation if exists, only if it is still the entry
+	// read above: a new create for the same user may have replaced it since.
 	if hasPending {
 		s.pendingMu.Lock()
-		delete(s.pendingCreations, req.Username)
+		if cur, ok := s.pendingCreations[req.Username]; ok && cur == pending {
+			delete(s.pendingCreations, req.Username)
+		}
 		s.pendingMu.Unlock()
 	}
 

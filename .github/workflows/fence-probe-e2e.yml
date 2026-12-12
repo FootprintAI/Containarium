@@ -333,8 +333,10 @@ jobs:
         run: |
           set -euo pipefail
           for TENANT in alice bob; do
+            # --wait: a remote create is async (#4236); the next steps act on the box.
             /tmp/containarium --server "$SERVER" create "$TENANT" \
-              --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE"
+              --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE" \
+              --wait --wait-timeout 10m
           done
           /tmp/containarium --server "$SERVER" list
 
@@ -710,8 +712,10 @@ jobs:
         run: |
           set -euo pipefail
           for TENANT in alice bob; do
+            # --wait: a remote create is async (#4236); the next steps act on the box.
             /tmp/containarium --server "$SERVER" create "$TENANT" \
-              --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE"
+              --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE" \
+              --wait --wait-timeout 10m
           done
           /tmp/containarium --server "$SERVER" list
 

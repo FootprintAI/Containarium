@@ -373,8 +373,10 @@ in the file.
 The `containarium` CLI will automate this:
 
 ```bash
-# Create container and show SSH config
-containarium create alice --ssh-key ~/.ssh/alice.pub
+# Create container and show SSH config.
+# --wait blocks until the box is RUNNING: a create against a remote
+# daemon (--server) returns while the box is still provisioning.
+containarium create alice --ssh-key ~/.ssh/alice.pub --wait
 
 # Output:
 # ✓ Container created: alice-container
@@ -447,10 +449,11 @@ Host alice-dev
 ### Scenario 3: Multiple Team Members
 
 ```bash
-# Each person gets their own container
-containarium create alice --ssh-key ~/.ssh/alice.pub
-containarium create bob --ssh-key ~/.ssh/bob.pub
-containarium create charlie --ssh-key ~/.ssh/charlie.pub
+# Each person gets their own container (--wait: ready to SSH into
+# once the command returns)
+containarium create alice --ssh-key ~/.ssh/alice.pub --wait
+containarium create bob --ssh-key ~/.ssh/bob.pub --wait
+containarium create charlie --ssh-key ~/.ssh/charlie.pub --wait
 
 # Each person configures their own SSH config
 # All use the same jump server

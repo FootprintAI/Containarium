@@ -248,7 +248,8 @@ kubectl port-forward svc/containarium-containarium-k8s-daemon 8080:8080 &
 export CONTAINARIUM_SERVER=http://localhost:8080
 
 # create a box named <box>, registering the agent's public key (a file path)
-containarium create <box> --ssh-key ~/.ssh/id_ed25519.pub
+# (--wait: the create returns at CREATING without it; SSH needs RUNNING)
+containarium create <box> --ssh-key ~/.ssh/id_ed25519.pub --wait
 ```
 
 Then connect over the public gateway — the username selects the box, the agent

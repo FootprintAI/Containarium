@@ -11,7 +11,7 @@ with the box's filesystem as its working tree, the box's network as its egress
 path, and the box's lifecycle as its blast radius.
 
 ```bash
-containarium create alice --ssh-key ~/.ssh/id_ed25519.pub
+containarium create alice --ssh-key ~/.ssh/id_ed25519.pub --wait
 containarium ssh-config sync
 ssh alice 'curl -fsSL https://pi.dev/install.sh | sh'
 containarium sync alice                  # your code -> ~/work in the box
@@ -68,11 +68,14 @@ What the box still buys you, unchanged:
 ## 1. Create the box
 
 ```bash
-containarium create alice --ssh-key ~/.ssh/id_ed25519.pub --server <backend>
+containarium create alice --ssh-key ~/.ssh/id_ed25519.pub --server <backend> --wait
 containarium ssh-config sync
 # then, once, in ~/.ssh/config:  Include ~/.containarium/ssh_config
 ssh alice
 ```
+
+`--wait` matters: a create against a server returns as soon as the daemon has
+accepted it (state `CREATING`), and SSH works only once the box is `RUNNING`.
 
 You land in `/home/alice` as the box's own user, with passwordless `sudo`.
 
@@ -259,7 +262,7 @@ box or on your laptop — is enough for pi to drive the platform itself:
 # containarium
 Use when the user asks to create, expose, or clean up a sandbox box.
 
-- create:  containarium create <name> --ssh-key ~/.ssh/id_ed25519.pub
+- create:  containarium create <name> --ssh-key ~/.ssh/id_ed25519.pub --wait
 - wire:    containarium ssh-config sync
 - expose:  containarium expose-port <name> --container-port <p> --domain <d>
 - delete:  containarium delete <name>

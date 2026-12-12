@@ -226,9 +226,12 @@ jobs:
         run: |
           set -euo pipefail
           for T in alice bob; do
-            /tmp/containarium --server "$SERVER" create "$T" --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE"
+            # --wait: a remote create is async (#4236); the steps below act on the box.
+            /tmp/containarium --server "$SERVER" create "$T" --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE" \
+              --wait --wait-timeout 10m
           done
-          /tmp/containarium --server "$SERVER" create alice2 --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE"
+          /tmp/containarium --server "$SERVER" create alice2 --no-ssh-key --podman=false --disk 5GB --image "$CONTAINARIUM_LANE_IMAGE" \
+            --wait --wait-timeout 10m
           # alice2 belongs to alice: stamp the explicit tenant key (what the
           # pull-mode cloud actuator writes) and let the reconciler re-resolve
           # it on its next pass. The guard must converge alice2 onto alice's

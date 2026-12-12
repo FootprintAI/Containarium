@@ -47,7 +47,7 @@
 #
 # Usage from outside the box:
 #
-#   containarium create runner-1
+#   containarium create runner-1 --wait   # remote creates are async; wait until RUNNING
 #   ssh runner-1 'curl -fsSL https://raw.githubusercontent.com/footprintai/containarium/main/hacks/runner/install.sh \
 #     | sudo GH_REPO=FootprintAI/Containarium-cloud GH_PAT=ghp_xxx bash'
 #

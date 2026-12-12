@@ -6,7 +6,7 @@
 being driven from your laptop over MCP.
 
 ```bash
-containarium create alice --ssh-key ~/.ssh/id_ed25519.pub --server <backend>
+containarium create alice --ssh-key ~/.ssh/id_ed25519.pub --server <backend> --wait
 containarium ssh-config sync
 containarium code install alice --engine codex --credential secret \
     --secret-name CODEX_API_KEY

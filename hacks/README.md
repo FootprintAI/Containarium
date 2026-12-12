@@ -83,7 +83,7 @@ GHA-hosted-runner minutes for your CI; avoids the classic
 "one long-lived runner gets stuck and the queue stalls" failure mode.
 
 ```bash
-containarium create runner-1
+containarium create runner-1 --wait    # block until the box is RUNNING
 ssh runner-1 'curl -fsSL https://raw.githubusercontent.com/footprintai/containarium/main/hacks/runner/install.sh \
   | sudo GH_REPO=<owner>/<repo> GH_PAT=ghp_xxx bash'
 ```
