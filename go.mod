@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	cloud.google.com/go/compute v1.75.0
-	filippo.io/age v1.3.2
+	filippo.io/age v1.4.0
 	github.com/BurntSushi/toml v1.6.0
 	github.com/blang/semver/v4 v4.0.0
 	github.com/cilium/ebpf v0.22.0
