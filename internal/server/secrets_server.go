@@ -10,6 +10,7 @@ import (
 	"github.com/footprintai/containarium/internal/safecast"
 	"github.com/footprintai/containarium/internal/secrets"
 	"github.com/footprintai/containarium/pkg/core/container"
+	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -267,9 +268,13 @@ func (s *ContainerServer) SetTenantKMSKey(ctx context.Context, req *pb.SetTenant
 // directly and called from CreateContainer / StartContainer once
 // phase 4 wires them up.
 //
-// Best-effort on a per-key basis: if one stamp fails (e.g.
-// container doesn't exist), the rest still proceed. Returns the
-// count of successfully-stamped secrets.
+// Best-effort on a per-key basis for env, compose and file writes: if
+// one stamp fails (e.g. container doesn't exist), the rest still
+// proceed. The exception is preparing /run/secrets for file-mode rows
+// (#4195): when that fails the error is returned alongside the count
+// of rows that were delivered. A stopped box is not an error: its
+// file-mode rows are skipped because they are delivered at start
+// (#4209). Returns the count of successfully-stamped secrets.
 //
 // Phase 4.3 — dispatches per-secret based on the delivery
 // mode. "env" rows stamp via incus config (as before); "file"
@@ -303,6 +308,7 @@ type lxcSecretsBox interface {
 	SetEnv(containerName, key, value string) error
 	WriteEnvFile(containerName string, f container.EnvFile, env map[string]string) error
 	RemoveEnvFile(containerName string, f container.EnvFile) error
+	GetInfo(containerName string) (*incus.ContainerInfo, error)
 }
 
 // deliverSecretsToLXC writes the decrypted secrets into the box. It returns
@@ -324,6 +330,15 @@ func deliverSecretsToLXC(box lxcSecretsBox, containerName, username string, secr
 		if v.Delivery == secrets.DeliveryFile {
 			hasFileMode = true
 			break
+		}
+	}
+	// A stopped box cannot exec, so file rows cannot be written now. They
+	// are delivered when the box starts (#4209). An unknown state falls
+	// through to the attempt, so a real failure is still reported.
+	if hasFileMode {
+		if info, err := box.GetInfo(containerName); err == nil && info != nil && info.State != "Running" {
+			log.Printf("[secrets] %q is %s: file-mode secrets are delivered at start", containerName, info.State)
+			hasFileMode = false
 		}
 	}
 	if hasFileMode {

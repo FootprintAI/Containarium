@@ -186,6 +186,20 @@ func (h Host) Converge(ctx context.Context) (State, error) {
 	return Restarted, nil
 }
 
+// TryRestart restarts the unit only if it is running, so the process moves
+// onto the binary on disk after a rollback swapped it back. A masked, stopped
+// or absent unit is left as it is (restarted is false). Unlike Converge it
+// writes and enables nothing: the restored release may predate this unit.
+func (h Host) TryRestart(ctx context.Context) (restarted bool, err error) {
+	if h.masked() || h.activePID(ctx) == 0 {
+		return false, nil
+	}
+	if err := h.systemctl(ctx, "try-restart", Name); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Remove stops, disables and deletes the unit. A mask is the operator's and
 // stays.
 func (h Host) Remove(ctx context.Context) error {
