@@ -2537,6 +2537,9 @@ type Container struct {
 	TTLRemainingSeconds  int64                       `json:"ttlRemainingSeconds,string"`
 	StoppedAt            *time.Time                  `json:"stoppedAt"`
 	LastStopReason       boxlifecycle.JSONStopReason `json:"lastStopReason"`
+	// Provisioning steps that failed without failing the box's create,
+	// kept with the box (#4200).
+	ProvisioningWarnings []string `json:"provisioningWarnings,omitempty"`
 }
 
 // Lifecycle is the same summary `containarium get` prints (#3977).

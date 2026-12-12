@@ -1189,8 +1189,10 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			if info == nil {
 				return
 			}
-			// The caller already has its CREATING response, so provisioning
-			// warnings can only be logged here.
+			// The caller already has its CREATING response; it reads the
+			// warnings from GetContainer, which reports the bounded copy the
+			// box kept (Container.provisioning_warnings, #4200). Every line
+			// is logged here in full.
 			for _, w := range info.Warnings {
 				log.Printf("Async container creation for %q: warning: %s", req.Username, w)
 			}
@@ -4987,6 +4989,9 @@ func toProtoContainer(st *box.BoxStatus) *pb.Container {
 		IdleThresholdMinutes: st.IdleThresholdMinutes,
 		Image:                st.Image,
 		Held:                 st.Held,
+		// Kept from the box's create (#4200), so an async creator can read
+		// them once provisioning settles.
+		ProvisioningWarnings: st.ProvisioningWarnings,
 	}
 	// TTL — populated by SetContainerTTL on the writer side. Zero value means
 	// no TTL set (parser silently drops missing/unparseable keys; a corrupted

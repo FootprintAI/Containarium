@@ -2,6 +2,7 @@ package incus
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	incusclient "github.com/lxc/incus/v7/client"
@@ -54,6 +55,8 @@ func TestContainerReadPaths_MapTypedConfigKeys(t *testing.T) {
 		PostStartPendingKey: PostStartPendingValue,
 		ToolAccessKey:       ToolAccessBuildTools,
 		PodmanEnabledKey:    "false",
+		// #4200: the warnings a box kept from its create.
+		ProvisioningWarningsKey: `["step 1 failed: exit status 6: out"]`,
 	}
 	unmarked := map[string]string{PodmanEnabledKey: "true"}
 
@@ -83,9 +86,10 @@ func TestContainerReadPaths_MapTypedConfigKeys(t *testing.T) {
 				wantPending       bool
 				wantToolAccess    string
 				wantPodmanEnabled bool
+				wantWarnings      []string
 			}{
-				{"marked box", marked, true, ToolAccessBuildTools, false},
-				{"prepared box", unmarked, false, "", true},
+				{"marked box", marked, true, ToolAccessBuildTools, false, []string{"step 1 failed: exit status 6: out"}},
+				{"prepared box", unmarked, false, "", true, nil},
 			} {
 				c := &Client{server: &fakeConfigServer{inst: api.Instance{Name: "box-container", Status: "Running", InstancePut: api.InstancePut{Config: tc.cfg}}}}
 				info, err := r.read(c, "box-container")
@@ -100,6 +104,9 @@ func TestContainerReadPaths_MapTypedConfigKeys(t *testing.T) {
 				}
 				if info.PodmanEnabled != tc.wantPodmanEnabled {
 					t.Errorf("%s: PodmanEnabled = %v, want %v", tc.name, info.PodmanEnabled, tc.wantPodmanEnabled)
+				}
+				if strings.Join(info.ProvisioningWarnings, "\n") != strings.Join(tc.wantWarnings, "\n") {
+					t.Errorf("%s: ProvisioningWarnings = %q, want %q", tc.name, info.ProvisioningWarnings, tc.wantWarnings)
 				}
 			}
 		})

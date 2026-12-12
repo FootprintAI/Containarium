@@ -179,6 +179,10 @@ type BoxStatus struct {
 	GPUs                []string // all attached GPU devices
 	BackendID           string   // which backend/peer the box runs on
 	CreatedAt           time.Time
+	// ProvisioningWarnings is the bounded copy of Warnings the box keeps
+	// from its create, reported by every read (#4200). Empty on a backend
+	// that keeps none.
+	ProvisioningWarnings []string
 	// Isolation is how the box is actually isolated, read back from the
 	// backend (LXC: the Incus instance type). UNSPECIFIED when unknown.
 	Isolation pb.IsolationType

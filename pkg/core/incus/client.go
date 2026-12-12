@@ -598,6 +598,11 @@ type ContainerInfo struct {
 	// create (a stack step, #4171). Set only on the Create result.
 	Warnings []string
 
+	// ProvisioningWarnings mirrors user.containarium.provisioning_warnings:
+	// the bounded copy of Warnings the box keeps from its create, so a later
+	// get or list can report them (#4200).
+	ProvisioningWarnings []string
+
 	// PodmanEnabled mirrors user.containarium.podman_enabled: whether the box
 	// was created with podman support. True for boxes that predate the key.
 	PodmanEnabled bool
@@ -1439,6 +1444,7 @@ func containerInfoFromInstance(inst *api.Instance) ContainerInfo {
 			DeletePolicy:              inst.Config[DeletePolicyKey],
 			ToolAccess:                inst.Config[ToolAccessKey],
 			PostStartPending:          postStartPendingFromConfig(inst.Config),
+			ProvisioningWarnings:      provisioningWarningsFromConfig(inst.Config),
 			Stack:                     inst.Config[StackKey],
 			PodmanEnabled:             podmanEnabledFromConfig(inst.Config),
 			Image:                     imageDescriptionFromConfig(inst.Config),
@@ -1521,6 +1527,7 @@ func (c *Client) GetContainer(name string) (*ContainerInfo, error) {
 		DeletePolicy:         inst.Config[DeletePolicyKey],
 		ToolAccess:           inst.Config[ToolAccessKey],
 		PostStartPending:     postStartPendingFromConfig(inst.Config),
+		ProvisioningWarnings: provisioningWarningsFromConfig(inst.Config),
 		Stack:                inst.Config[StackKey],
 		PodmanEnabled:        podmanEnabledFromConfig(inst.Config),
 		Image:                imageDescriptionFromConfig(inst.Config),

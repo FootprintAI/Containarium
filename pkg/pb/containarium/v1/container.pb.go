@@ -1107,8 +1107,18 @@ type Container struct {
 	// derived when the message is built. 0 when no TTL is set or it has
 	// already elapsed; ttl_expires_at tells the two apart.
 	TtlRemainingSeconds int64 `protobuf:"varint,35,opt,name=ttl_remaining_seconds,json=ttlRemainingSeconds,proto3" json:"ttl_remaining_seconds,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Provisioning steps that failed without failing the box's last successful
+	// create (a stack's pre- or post-install step, #4171), so the person who
+	// created it can read them after an async create settles (#4200). The same
+	// lines CreateContainerResponse.warnings returns, kept in the
+	// user.containarium.provisioning_warnings Incus config key: at most 8
+	// entries of at most 1024 bytes each; a longer line is cut, and past 8 the
+	// last entry says how many more were left out (the daemon log has them
+	// all). Empty when every step succeeded, and on a box created before this
+	// field existed. Read-only; a new create starts with none.
+	ProvisioningWarnings []string `protobuf:"bytes,36,rep,name=provisioning_warnings,json=provisioningWarnings,proto3" json:"provisioning_warnings,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *Container) Reset() {
@@ -1384,6 +1394,13 @@ func (x *Container) GetTtlRemainingSeconds() int64 {
 		return x.TtlRemainingSeconds
 	}
 	return 0
+}
+
+func (x *Container) GetProvisioningWarnings() []string {
+	if x != nil {
+		return x.ProvisioningWarnings
+	}
+	return nil
 }
 
 // ContainerMetrics contains runtime metrics for a container
@@ -7188,7 +7205,7 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\vmac_address\x18\x02 \x01(\tR\n" +
 	"macAddress\x12\x1c\n" +
 	"\tinterface\x18\x03 \x01(\tR\tinterface\x12\x16\n" +
-	"\x06bridge\x18\x04 \x01(\tR\x06bridge\"\xa0\r\n" +
+	"\x06bridge\x18\x04 \x01(\tR\x06bridge\"\xd5\r\n" +
 	"\tContainer\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x125\n" +
@@ -7234,7 +7251,8 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\x15network_tenant_source\x18  \x01(\x0e2$.containarium.v1.NetworkTenantSourceR\x13networkTenantSource\x12\x12\n" +
 	"\x04held\x18! \x01(\bR\x04held\x12E\n" +
 	"\x10last_stop_reason\x18\" \x01(\x0e2\x1b.containarium.v1.StopReasonR\x0elastStopReason\x122\n" +
-	"\x15ttl_remaining_seconds\x18# \x01(\x03R\x13ttlRemainingSeconds\x1a9\n" +
+	"\x15ttl_remaining_seconds\x18# \x01(\x03R\x13ttlRemainingSeconds\x123\n" +
+	"\x15provisioning_warnings\x18$ \x03(\tR\x14provisioningWarnings\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcd\x03\n" +

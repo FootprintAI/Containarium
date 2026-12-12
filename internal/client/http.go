@@ -267,6 +267,8 @@ type containerResponse struct {
 	TtlExpiresAt   *time.Time                  `json:"ttlExpiresAt"`
 	StoppedAt      *time.Time                  `json:"stoppedAt"`
 	LastStopReason boxlifecycle.JSONStopReason `json:"lastStopReason"`
+	// Provisioning warnings kept from the box's create (#4200).
+	ProvisioningWarnings []string `json:"provisioningWarnings"`
 }
 
 type resourceLimits struct {
@@ -342,6 +344,7 @@ func containerToIncusInfo(c *containerResponse) incus.ContainerInfo {
 	if v, ok := boxlifecycle.ConfigValue(pb.StopReason(c.LastStopReason)); ok {
 		info.StopReason = v
 	}
+	info.ProvisioningWarnings = c.ProvisioningWarnings
 
 	return info
 }
