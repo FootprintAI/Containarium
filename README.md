@@ -703,16 +703,18 @@ audit but not in-box SSH sessions — see #1189).
 ### Container lifecycle
 
 ```bash
-# Create (Ubuntu 24.04, default)
-containarium create alice --ssh-key ~/.ssh/id_ed25519.pub
+# Create (Ubuntu 24.04, default). A create against a server returns as soon
+# as the daemon accepts it (state CREATING); --wait blocks until RUNNING.
+containarium create alice --ssh-key ~/.ssh/id_ed25519.pub --wait
 
-# Create with options
+# Create with options (a CUDA stack provisions for 25+ minutes)
 containarium create ml-dev \
   --ssh-key ~/.ssh/id_ed25519.pub \
   --gpu 0 \
   --stack gpu \
   --memory 16GB \
-  --cpu 4
+  --cpu 4 \
+  --wait --wait-timeout 45m
 
 # Lifecycle
 containarium list
