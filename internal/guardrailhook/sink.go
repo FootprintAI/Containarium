@@ -157,6 +157,11 @@ func Flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 	if cfg.HTTP == nil {
 		cfg.HTTP = &http.Client{Timeout: 10 * time.Second}
 	}
+	// Never follow a redirect: only the first URL is checked for https, and a
+	// redirected POST can become a GET whose 200 would delete unsent rows.
+	client := *cfg.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	cfg.HTTP = &client
 
 	token, org := readSinkToken(cfg.TokenFile)
 	if cfg.ServerURL == "" || token == "" || org == "" {
@@ -180,6 +185,13 @@ func Flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 
 	spool := filepath.Join(cfg.StateDir, spoolFile)
 	pending := filepath.Join(cfg.StateDir, sendingFile)
+	// A pending file with no rows would otherwise be kept for good, and the
+	// spool would never be picked up again.
+	if info, err := os.Stat(pending); err == nil && info.Size() == 0 {
+		if err := os.Remove(pending); err != nil {
+			return res, err
+		}
+	}
 	if _, err := os.Stat(pending); errors.Is(err, os.ErrNotExist) {
 		if err := os.Rename(spool, pending); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
@@ -193,6 +205,9 @@ func Flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 		return res, err
 	}
 	lines := splitLines(raw)
+	if len(lines) == 0 { // only blank lines: clear it for the next flush
+		return res, rewritePending(pending, nil)
+	}
 
 	for len(lines) > 0 {
 		var batch []sinkFinding

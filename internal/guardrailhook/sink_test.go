@@ -345,3 +345,50 @@ func TestFlush_AFailedBatchResendsOnlyTheUnsentRows(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The https check covers only the first URL, so a redirect is never followed:
+// it could carry the box token over plain http, or turn the POST into a GET
+// whose 200 would delete rows that were never delivered.
+func TestFlush_ARedirectIsNotFollowedAndKeepsTheRows(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect} {
+		f := newSinkFixture(t)
+		var followed atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/elsewhere" {
+				followed.Add(1)
+				return
+			}
+			http.Redirect(w, r, "/elsewhere", status)
+		}))
+		t.Cleanup(srv.Close)
+		f.cfg.ServerURL = srv.URL
+		f.spool(t, promptRedacted())
+
+		if _, err := Flush(context.Background(), f.cfg); err == nil {
+			t.Errorf("status %d: Flush reported success", status)
+		}
+		if n := followed.Load(); n != 0 {
+			t.Errorf("status %d: the redirect was followed %d times", status, n)
+		}
+		if _, err := os.Stat(filepath.Join(f.dir, sendingFile)); err != nil {
+			t.Errorf("status %d: the unsent rows are gone: %v", status, err)
+		}
+	}
+}
+
+// A pending file with no rows must not stop later findings from being sent.
+func TestFlush_AnEmptyPendingFileDoesNotBlockTheSpool(t *testing.T) {
+	f := newSinkFixture(t)
+	if err := os.WriteFile(filepath.Join(f.dir, sendingFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.spool(t, promptRedacted())
+
+	res, err := Flush(context.Background(), f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sent != 1 {
+		t.Errorf("sent %d rows, want 1", res.Sent)
+	}
+}
