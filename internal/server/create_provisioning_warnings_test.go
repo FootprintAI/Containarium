@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -163,5 +165,37 @@ func TestPeerFetchContainers_CarriesProvisioningWarnings(t *testing.T) {
 	st := boxlxc.StatusFromInfo(&got[0])
 	if w := toProtoContainer(&st).GetProvisioningWarnings(); len(w) != 1 {
 		t.Errorf("peer box proto provisioning_warnings = %q, want one", w)
+	}
+}
+
+// #4217: the backend already logs each failed stack step when it happens, so
+// the async goroutine must not log the same warning a second time. The warning
+// stays in info.Warnings (sync response) and in the box's kept warnings
+// (GetContainer); only the duplicate daemon-log line goes. The fake backend
+// logs nothing, so any occurrence of the warning here is the server's own.
+func TestAsyncCreate_DoesNotRelogBackendWarnings(t *testing.T) {
+	jump := stubJumpAccounts(t)
+	var buf syncBuffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	b := &warnedBoxes{slowBoxes: &slowBoxes{release: make(chan struct{})}, warnings: []string{stepWarning}}
+	s := warnedTestServer(b)
+	ctx := asyncCreateCtx(context.Background())
+	if _, err := s.CreateContainer(ctx, &pb.CreateContainerRequest{Username: "alice", Stack: "docker", Async: true}); err != nil {
+		t.Fatalf("async create: %v", err)
+	}
+	close(b.release)
+	if p := waitPendingDone(t, s, "alice"); p.Error != nil {
+		t.Fatalf("async create failed: %v", p.Error)
+	}
+	select {
+	case <-jump:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the async create never finished publishing the box")
+	}
+
+	if n := strings.Count(buf.String(), stepWarning); n != 0 {
+		t.Errorf("the server logged the backend's warning %d time(s), want 0 (the backend logs it once)", n)
 	}
 }
