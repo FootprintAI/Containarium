@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.151.3] - 2026-12-12
+
+
+### Fixed
+
+- **Daemon startup restarts a box's Docker at most once when it does not take the runtime** (#4135). A box whose Docker restarted successfully but still did not report the Containarium runtime was restarted again on every daemon start, stopping its containers each time. The restart is now recorded in the box's instance config (`user.containarium.docker_runtime_restart`) and not repeated for the same runtime version; the stamp is removed once Docker reports the runtime, and unsetting it allows one more restart. The `docker info` probe is now bounded (10 seconds in the box), boxes are upgraded four at a time so one unresponsive Docker no longer delays the rest, a box without Docker is skipped, a runtime script that lost its executable bit is repaired, and a failed `jq` install, `daemon.json` move or Docker restart is logged as a failure.
+- **The Caddy binary shipped with a release is built with `github.com/klauspost/compress` v1.20.2** (#4285). The release build's vulnerability scan of that binary failed on CVE-2026-116591 (a denial of service through crafted zstd input, fixed in 1.20.2) because the Caddy build still pinned v1.18.7; v0.151.2 was tagged but never published for that reason. Hosts install this Caddy from the release, so they get the fixed library with v0.151.3. No configuration changes.
+
 ## [0.151.2] - 2026-12-12
 
 
