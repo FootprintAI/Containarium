@@ -415,7 +415,7 @@ CADDY_XNET_VERSION=v0.62.0
 # is replaced with its first fixed version; drop one only once the scan passes
 # without it.
 CADDY_JOSE_VERSION=v4.1.6
-CADDY_COMPRESS_VERSION=v1.18.7
+CADDY_COMPRESS_VERSION=v1.20.2
 CADDY_GRPC_VERSION=v1.83.2
 build-caddy: ## Build the pre-configured Caddy release binary (caddy-l4, coraza-caddy + every DNS-01 provider)
 	@echo "==> Installing xcaddy..."
