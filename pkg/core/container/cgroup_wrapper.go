@@ -7,6 +7,9 @@ import (
 	"log"
 	"path"
 	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/footprintai/containarium/pkg/core/ostype"
 )
@@ -160,6 +163,43 @@ const (
 	dockerDaemonJSON = "/etc/docker/daemon.json"
 )
 
+// dockerRuntimeVersion names the daemon settings a Docker restart is meant
+// to load: our runtime as the default, at our path. The runtime script is
+// not part of it, because Docker runs the script by path and a new one needs
+// no restart. A release that changes either setting gets a new version, and
+// with it one new restart in a box that did not converge on the old one.
+const dockerRuntimeVersion = ociRuntimeName + "@" + ociRuntimePath
+
+// dockerRestartStampKey is the instance config key holding a
+// dockerRestartStamp (#4135). An operator can unset it
+// (`incus config unset <box> user.containarium.docker_runtime_restart`) to
+// allow one more restart.
+const dockerRestartStampKey = "user.containarium.docker_runtime_restart"
+
+// dockerRestartStamp records that Docker in a box was restarted successfully
+// to load dockerRuntimeVersion. While it matches and the daemon still does
+// not report the runtime, the box is not restarted again: something other
+// than our settings decides what that daemon loads, and restarting it on
+// every daemon start stops the tenant's containers each time (#4068). It is
+// removed once the daemon reports the runtime.
+type dockerRestartStamp struct {
+	RuntimeVersion string    `json:"runtime_version"`
+	RestartedAt    time.Time `json:"restarted_at"`
+}
+
+// dockerProbeSeconds bounds `docker info` inside the box (coreutils
+// `timeout`), so a daemon that accepts the connection and never answers does
+// not leave a CLI process behind. dockerProbeDeadline bounds the wait on our
+// side, exec round trip included; a var so tests can shorten it. Either
+// limit reached counts as no answer.
+const dockerProbeSeconds = 10
+
+var dockerProbeDeadline = (dockerProbeSeconds + 5) * time.Second
+
+// upgradeCgroupWrappersWorkers is how many boxes the startup pass works on
+// at once, so one slow box does not hold up the rest.
+const upgradeCgroupWrappersWorkers = 4
+
 // installDockerOCIRuntime installs the containarium OCI runtime wrapper and
 // registers it as Docker's default runtime via daemon.json. This ensures all
 // Docker container creation paths (CLI, Compose v2, API) have cgroup limits
@@ -184,6 +224,7 @@ func (m *Manager) installDockerOCIRuntime(containerName string) error {
 	// and then failed to restart Docker.
 	loaded, answered := m.dockerRuntimeLoaded(containerName)
 	if loaded {
+		m.clearDockerRestartStamp(containerName)
 		return nil
 	}
 	// With no answer and nothing newly written, leave Docker alone (stopped
@@ -197,11 +238,61 @@ func (m *Manager) installDockerOCIRuntime(containerName string) error {
 			return nil
 		}
 	}
+
+	// A restart for this runtime version already succeeded and did not
+	// bring the runtime up: do not repeat it on every start (#4135).
+	stamp, err := m.readDockerRestartStamp(containerName)
+	if err != nil {
+		return err
+	}
+	if stamp.RuntimeVersion == dockerRuntimeVersion {
+		return fmt.Errorf("docker still does not report the %s runtime after its restart at %s; not restarting it again (unset %s to allow one more)",
+			ociRuntimeName, stamp.RestartedAt.Format(time.RFC3339), dockerRestartStampKey)
+	}
+
 	if err := m.incus.Exec(containerName, []string{"systemctl", "restart", "docker"}); err != nil {
 		return fmt.Errorf("failed to restart docker: %w", err)
 	}
-
+	raw, err := json.Marshal(dockerRestartStamp{RuntimeVersion: dockerRuntimeVersion, RestartedAt: time.Now().UTC()})
+	if err != nil {
+		return err
+	}
+	if err := m.incus.SetConfig(containerName, dockerRestartStampKey, string(raw)); err != nil {
+		return fmt.Errorf("restarted docker but could not record it: %w", err)
+	}
 	return nil
+}
+
+// readDockerRestartStamp returns the box's stamp, or the zero stamp when it
+// has none. A value that does not parse is treated as none, so a hand-edited
+// key cannot block the restart for good.
+func (m *Manager) readDockerRestartStamp(containerName string) (dockerRestartStamp, error) {
+	cfg, _, err := m.incus.GetRawInstance(containerName)
+	if err != nil {
+		return dockerRestartStamp{}, fmt.Errorf("failed to read the docker restart stamp: %w", err)
+	}
+	var stamp dockerRestartStamp
+	if raw, ok := cfg[dockerRestartStampKey]; ok && json.Unmarshal([]byte(raw), &stamp) != nil {
+		return dockerRestartStamp{}, nil
+	}
+	return stamp, nil
+}
+
+// clearDockerRestartStamp removes the stamp from a box whose Docker reports
+// the runtime, so a later regression there gets one restart again.
+// Best-effort: a stamp left behind only withholds that one restart.
+func (m *Manager) clearDockerRestartStamp(containerName string) {
+	cfg, _, err := m.incus.GetRawInstance(containerName)
+	if err != nil {
+		log.Printf("Warning: could not read the docker restart stamp of %q: %v", containerName, err)
+		return
+	}
+	if _, ok := cfg[dockerRestartStampKey]; !ok {
+		return
+	}
+	if err := m.incus.UnsetConfig(containerName, dockerRestartStampKey); err != nil {
+		log.Printf("Warning: could not clear the docker restart stamp of %q: %v", containerName, err)
+	}
 }
 
 // ensureJQ installs jq, which the runtime script needs, if it is missing.
@@ -232,7 +323,11 @@ func (m *Manager) ensureJQ(containerName string) error {
 func (m *Manager) ensureOCIRuntimeScript(containerName string) error {
 	script := ociRuntimeScript()
 	if current, err := m.incus.ReadFile(containerName, ociRuntimePath); err == nil && string(current) == script {
-		if m.incus.Exec(containerName, []string{"test", "-x", ociRuntimePath}) == nil {
+		executable, err := m.isExecutable(containerName, ociRuntimePath)
+		if err != nil {
+			return err
+		}
+		if executable {
 			return nil
 		}
 	}
@@ -335,16 +430,49 @@ type dockerInfo struct {
 	}
 }
 
+// dockerProbeResult is what one `docker info` exec returned.
+type dockerProbeResult struct {
+	out string
+	err error
+}
+
 // dockerRuntimeLoaded asks the running Docker daemon whether our runtime is
-// its default. answered is false when no daemon replied; some CLI versions
-// exit 0 in that case, with no server fields.
+// its default. answered is false when no daemon replied within the probe
+// limits, or the command failed; some CLI versions exit 0 with no server
+// fields in that case.
 func (m *Manager) dockerRuntimeLoaded(containerName string) (loaded, answered bool) {
-	out, _, err := m.incus.ExecWithOutput(containerName, []string{"/usr/bin/docker", "info", "--format", "{{json .}}"})
+	cmd := []string{"timeout", "-k", "2", strconv.Itoa(dockerProbeSeconds), "/usr/bin/docker", "info", "--format", "{{json .}}"}
+	// Buffered, so the exec goroutine can finish after we stop waiting.
+	done := make(chan dockerProbeResult, 1)
+	go func() {
+		out, _, err := m.incus.ExecWithOutput(containerName, cmd)
+		done <- dockerProbeResult{out: out, err: err}
+	}()
+	timer := time.NewTimer(dockerProbeDeadline)
+	defer timer.Stop()
+
+	var res dockerProbeResult
+	select {
+	case res = <-done:
+	case <-timer.C:
+		log.Printf("Warning: docker in %q did not answer within %s; treating it as no answer", containerName, dockerProbeDeadline)
+		return false, false
+	}
 	var info dockerInfo
-	if err != nil || json.Unmarshal([]byte(out), &info) != nil || info.DefaultRuntime == "" {
+	if res.err != nil || json.Unmarshal([]byte(res.out), &info) != nil || info.DefaultRuntime == "" {
 		return false, false
 	}
 	return info.DefaultRuntime == ociRuntimeName && info.Runtimes[ociRuntimeName].Path == ociRuntimePath, true
+}
+
+// isExecutable runs `test -x` in the box and reads its exit status. err is
+// set only when the test could not be run.
+func (m *Manager) isExecutable(containerName, path string) (bool, error) {
+	_, _, code, err := m.incus.ExecWithExitCode(containerName, []string{"test", "-x", path})
+	if err != nil {
+		return false, fmt.Errorf("failed to check %s: %w", path, err)
+	}
+	return code == 0, nil
 }
 
 // installCgroupWrappers installs wrapper scripts at /usr/local/bin/ that
@@ -365,8 +493,12 @@ func (m *Manager) installCgroupWrappers(containerName string, podman bool, docke
 
 	for _, w := range wrappers {
 		// Only install if the real binary exists
-		if err := m.incus.Exec(containerName, []string{"test", "-x", w.realBinary}); err != nil {
-			continue // binary not installed, skip
+		installed, err := m.isExecutable(containerName, w.realBinary)
+		if err != nil {
+			return err
+		}
+		if !installed {
+			continue
 		}
 
 		script := cgroupWrapperScript(w.realBinary)
@@ -382,37 +514,59 @@ func (m *Manager) installCgroupWrappers(containerName string, podman bool, docke
 // containers. This is intended to be called on daemon startup to retrofit
 // existing containers that were created before the wrapper feature existed.
 // It is idempotent: the CLI wrappers are overwritten in place, and Docker is
-// restarted only when its daemon is not already running with the OCI runtime.
+// restarted only when its daemon is not already running with the OCI runtime
+// (and at most once per runtime version when it does not converge). Boxes
+// are worked on concurrently, so one slow box does not delay the others.
 func (m *Manager) UpgradeCgroupWrappers() (int, error) {
 	containers, err := m.incus.ListContainers()
 	if err != nil {
 		return 0, fmt.Errorf("failed to list containers: %w", err)
 	}
 
-	count := 0
-	for _, c := range containers {
-		if c.Role.IsCoreRole() {
-			continue
-		}
-		if c.State != "Running" {
-			continue
-		}
-
-		// Try both podman and docker; installCgroupWrappers checks test -x internally
-		if err := m.installCgroupWrappers(c.Name, true, true); err != nil {
-			log.Printf("Warning: failed to install cgroup wrappers on %q: %v", c.Name, err)
-			continue
-		}
-
-		// Install OCI runtime for containers with Docker (catches Compose v2)
-		if err := m.incus.Exec(c.Name, []string{"test", "-x", "/usr/bin/docker"}); err == nil {
-			if err := m.installDockerOCIRuntime(c.Name); err != nil {
-				log.Printf("Warning: failed to install OCI runtime on %q: %v", c.Name, err)
+	names := make(chan string)
+	var (
+		wg    sync.WaitGroup
+		count atomic.Int64
+	)
+	for range upgradeCgroupWrappersWorkers {
+		wg.Go(func() {
+			for name := range names {
+				if m.upgradeBoxCgroupWrappers(name) {
+					count.Add(1)
+				}
 			}
+		})
+	}
+	for _, c := range containers {
+		if c.Role.IsCoreRole() || c.State != "Running" {
+			continue
 		}
+		names <- c.Name
+	}
+	close(names)
+	wg.Wait()
 
-		count++
+	return int(count.Load()), nil
+}
+
+// upgradeBoxCgroupWrappers is UpgradeCgroupWrappers for one box. It reports
+// whether the CLI wrappers were installed; a failed Docker runtime step is
+// logged.
+func (m *Manager) upgradeBoxCgroupWrappers(name string) bool {
+	// Try both podman and docker; installCgroupWrappers checks test -x internally
+	if err := m.installCgroupWrappers(name, true, true); err != nil {
+		log.Printf("Warning: failed to install cgroup wrappers on %q: %v", name, err)
+		return false
 	}
 
-	return count, nil
+	// Install OCI runtime for containers with Docker (catches Compose v2)
+	hasDocker, err := m.isExecutable(name, "/usr/bin/docker")
+	if err != nil {
+		log.Printf("Warning: failed to install OCI runtime on %q: %v", name, err)
+	} else if hasDocker {
+		if err := m.installDockerOCIRuntime(name); err != nil {
+			log.Printf("Warning: failed to install OCI runtime on %q: %v", name, err)
+		}
+	}
+	return true
 }

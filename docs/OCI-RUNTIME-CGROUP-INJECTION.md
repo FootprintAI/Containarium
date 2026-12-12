@@ -99,11 +99,47 @@ The OCI runtime is automatically installed:
 - **Existing containers:** On daemon startup via `UpgradeCgroupWrappers()`
 - **Stack install:** When running `InstallStack("docker")`
 
-Installation steps (inside the LXC container):
-1. `apt-get install -y jq`
-2. Write runtime script to `/usr/local/bin/containarium-runtime`
-3. Merge runtime config into `/etc/docker/daemon.json`
-4. `systemctl restart docker` (compose services with `restart: always` auto-recover)
+The daemon-startup pass runs only in running, non-core boxes where
+`test -x /usr/bin/docker` exits 0. It works on up to four boxes at once, so
+one slow box does not hold up the others.
+
+Installation steps (inside the LXC container). Each step acts only on a
+difference, so a box that is already configured is left alone, and a step
+that exits non-zero is reported as a failure:
+1. Install `jq` (`apt-get install -y jq`, or `dnf` on RHEL-family boxes),
+   only if `command -v jq` fails
+2. Write the runtime script to `/usr/local/bin/containarium-runtime`, only
+   if its content differs or `test -x` fails. Docker runs it by path for
+   each new container, so a new script needs no restart
+3. Merge the runtime config into `/etc/docker/daemon.json`, only if
+   `default-runtime` or the runtime's `path` differ. Other settings are
+   kept; a file that cannot be read or parsed is left as it is
+4. Ask the running daemon with `docker info`, bounded by `timeout 10` in the
+   box and a 15-second wait on the daemon side; either limit reached counts
+   as no answer. Then `systemctl restart docker` only when:
+
+   | Running daemon | Result |
+   | --- | --- |
+   | has our runtime as default, at our path | no restart |
+   | answers, without it (includes an earlier failed restart) | restart |
+   | no answer, `daemon.json` just written or unit `failed` | restart |
+   | no answer, nothing written, unit not `failed` (stopped or busy) | no restart |
+
+   A restart stops the tenant's containers (compose services with
+   `restart: always` recover).
+
+**Convergence guard.** After a successful restart, the box's instance config
+gets `user.containarium.docker_runtime_restart`, a JSON stamp of the runtime
+version the restart was meant to load (`containarium@<runtime path>`) and
+when it ran. While the stamp matches the current version, the box is not
+restarted again, even if its Docker still does not report the runtime (for
+example, the unit is started with another `--config-file`); the startup log
+says so for that box instead. The stamp is removed once Docker reports the
+runtime, so a later regression gets one restart again. A release that
+changes the runtime name or path gets a new version, and one new restart.
+A failed restart leaves no stamp, so it is retried on the next start. To
+allow one more restart by hand:
+`incus config unset <box> user.containarium.docker_runtime_restart`.
 
 ## Verification
 
@@ -136,9 +172,10 @@ docker exec <service> free -h
 
 | File | Purpose |
 |------|---------|
-| `internal/container/cgroup_wrapper.go` | `ociRuntimeScript()` and `installDockerOCIRuntime()` |
-| `internal/container/cgroup_wrapper_test.go` | Script content validation tests |
-| `internal/container/manager.go` | Hooks in `installPackages()` and `InstallStack()` |
+| `pkg/core/container/cgroup_wrapper.go` | `ociRuntimeScript()`, `installDockerOCIRuntime()` and `UpgradeCgroupWrappers()` |
+| `pkg/core/container/cgroup_wrapper_test.go` | Script content validation tests |
+| `pkg/core/container/docker_runtime_upgrade_test.go` | Startup upgrade: restart decision, probe timeout, convergence guard |
+| `pkg/core/container/manager.go` | Hooks in `installPackages()` and `InstallStack()` |
 
 ## Edge Cases
 
@@ -153,4 +190,7 @@ docker exec <service> free -h
 | No `jq` installed | Installed automatically during setup |
 | Existing `daemon.json` | Deep-merged, existing settings preserved |
 | Docker not installed (Podman only) | OCI runtime skipped entirely |
-| Daemon restart during upgrade | Docker restarted; `restart: always` services auto-recover |
+| Daemon restart, box already configured | Docker left alone |
+| Daemon restart, box not configured | Docker restarted once; `restart: always` services auto-recover |
+| Docker never answers `docker info` | Treated as no answer after the probe limits; other boxes are not delayed |
+| Docker restarted but still lacks the runtime | Not restarted again until the stamp is removed or the runtime version changes |
