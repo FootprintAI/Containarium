@@ -85,7 +85,7 @@ func TestCreateCollaboratorUser_FailedStepReturnsError(t *testing.T) {
 			fake := &exitStatusBackend{failures: map[string]error{step: &incus.ExitError{Code: 1}}}
 			cm := &CollaboratorManager{manager: &Manager{incus: fake}}
 
-			err := cm.createCollaboratorUser("owner-container", "owner", "owner-container-alice", nil, false, false)
+			err := cm.createCollaboratorUser("owner-container", "owner", "owner-container-alice", nil, false, false, false)
 			if err == nil {
 				t.Fatalf("%s exiting non-zero must fail the create", step)
 			}
@@ -105,7 +105,7 @@ func TestCreateCollaboratorUser_MissingRuntimeGroupIsLogged(t *testing.T) {
 
 	// The create may stop later, at the SSH keys step (no real box); what
 	// matters here is only the group step before it.
-	_ = cm.createCollaboratorUser("owner-container", "owner", "owner-container-alice", nil, false, true)
+	_ = cm.createCollaboratorUser("owner-container", "owner", "owner-container-alice", nil, false, true, false)
 	for _, want := range []string{"docker", "podman", "owner-container-alice", "exited with code 6"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log does not mention %q; log = %q", want, logs.String())
