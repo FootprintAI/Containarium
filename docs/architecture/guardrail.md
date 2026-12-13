@@ -568,8 +568,12 @@ created on first use. The state directory
   retry cannot change (a 4xx other than 408 or 429, and other than the
   FailedPrecondition answers above) is not kept; both go to
   `findings.rejected`, bounded like the spool, and the later batches are
-  still sent. Only a failure that may pass (the network, a 5xx, 408, 429)
-  keeps the rows. A failed flush writes its time and error to `flush.error`,
+  still sent. A row that does not fit there stays in `findings.sending` and
+  the flush fails, so nothing is discarded. To send quarantined rows again
+  (after a box token is renewed, say), append the file to the spool and
+  remove it: `cat findings.rejected >> findings.jsonl && rm findings.rejected`
+  in the state directory. Only a failure that may pass (the network, a 5xx,
+  408, 425, 429) keeps the rows. A failed flush writes its time and error to `flush.error`,
   since the hook discards a background flush's output; a clean flush removes
   it. A flush needs no
   new credential and reads only the calling user's own spool, so a

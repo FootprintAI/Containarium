@@ -455,7 +455,7 @@ func TestFlush_ABatchRejectedForGoodIsQuarantinedAndDoesNotBlockLaterBatches(t *
 // A server or network that fails for now keeps the rows; only a rejection for
 // good quarantines them.
 func TestFlush_ATransientFailureQuarantinesNothing(t *testing.T) {
-	for _, status := range []int32{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway} {
+	for _, status := range []int32{http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway} {
 		f := newSinkFixture(t)
 		f.spool(t, promptRedacted())
 		f.status.Store(status)
@@ -565,25 +565,70 @@ func TestFlush_RecordsARejectionInTheStateDir(t *testing.T) {
 	}
 }
 
-// The quarantine file is bounded like the spool: past the cap rows are
-// discarded and counted, never grown without limit.
+// fillQuarantine fills the quarantine file to its cap.
+func fillQuarantine(t *testing.T, dir string) {
+	t.Helper()
+	big := strings.Repeat("y", RejectedMaxBytes-1)
+	if err := os.WriteFile(filepath.Join(dir, RejectedFileName), []byte(big+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The quarantine file is bounded like the spool. A row that does not fit is
+// not lost: it stays in the pending file, the flush fails, and the last error
+// says how many rows were moved, kept and dropped, never that a kept row was
+// moved (#4299 review).
 func TestFlush_TheQuarantineFileIsBounded(t *testing.T) {
 	f := newSinkFixture(t)
-	big := strings.Repeat("y", DefaultSpoolMaxBytes)
-	if err := os.WriteFile(filepath.Join(f.dir, RejectedFileName), []byte(big+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	fillQuarantine(t, f.dir)
 	bad := promptRedacted()
 	bad.Kind = pb.GuardrailKind(99)
-	f.spool(t, bad)
+	f.spool(t, bad, promptRedacted())
+
 	res, err := Flush(context.Background(), f.cfg)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Fatal("a row that did not fit in the quarantine must make the flush fail")
 	}
-	if res.Quarantined != 0 || res.Dropped != 1 {
-		t.Errorf("result = %+v, want the row dropped past the quarantine cap", res)
+	if res.Quarantined != 0 || res.Kept != 2 || res.Dropped != 0 {
+		t.Errorf("result = %+v, want 0 quarantined, 2 kept, 0 dropped", res)
 	}
-	if info, _ := os.Stat(filepath.Join(f.dir, RejectedFileName)); info.Size() > DefaultSpoolMaxBytes+1 {
+	if n := countLines(t, filepath.Join(f.dir, sendingFile)); n != 2 {
+		t.Errorf("pending rows = %d, want both kept", n)
+	}
+	if info, _ := os.Stat(filepath.Join(f.dir, RejectedFileName)); info.Size() > RejectedMaxBytes {
 		t.Errorf("quarantine file grew to %d bytes", info.Size())
+	}
+	b, rerr := os.ReadFile(filepath.Join(f.dir, FlushErrorFileName))
+	if rerr != nil {
+		t.Fatalf("no last-error file: %v", rerr)
+	}
+	for _, want := range []string{"moved 0", "kept 2", "dropped 0"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("last error %q does not say %q", b, want)
+		}
+	}
+}
+
+// A batch the server rejects for good while the quarantine is full stays in
+// the pending file, and the last error does not claim it was moved.
+func TestFlush_ARejectedBatchThatDoesNotFitIsKept(t *testing.T) {
+	f := newSinkFixture(t)
+	fillQuarantine(t, f.dir)
+	f.spool(t, promptRedacted(), toolRedacted())
+	f.status.Store(http.StatusUnauthorized)
+
+	res, err := Flush(context.Background(), f.cfg)
+	if err == nil {
+		t.Fatal("Flush returned nil")
+	}
+	if res.Quarantined != 0 || res.Kept != 2 || res.Dropped != 0 {
+		t.Errorf("result = %+v, want 0 quarantined, 2 kept, 0 dropped", res)
+	}
+	if n := countLines(t, filepath.Join(f.dir, sendingFile)); n != 2 {
+		t.Errorf("pending rows = %d, want both kept", n)
+	}
+	b, _ := os.ReadFile(filepath.Join(f.dir, FlushErrorFileName))
+	if strings.Contains(string(b), "were moved") || !strings.Contains(string(b), "moved 0") || !strings.Contains(string(b), "kept 2") {
+		t.Errorf("last error %q, want it to say moved 0, kept 2 and no claim that rows were moved", b)
 	}
 }

@@ -36,7 +36,8 @@ import (
 // A row is never kept for good (#4299). One that fails validation in the box,
 // or a batch the server refuses for a reason a retry cannot change (a token it
 // will not take, a request it calls invalid), is moved to the quarantine file,
-// bounded like the spool, and the later batches are still sent. Only a failure
+// bounded like the spool, and the later batches are still sent. A row that
+// does not fit there stays in the pending file and the flush fails. Only a failure
 // that may pass (the network, a 5xx, a 408 or 429, a control plane with no
 // findings key) keeps the rows for the next flush. Each flush that fails writes
 // its error to FlushErrorFileName, since the hook discards a flush's output;
@@ -47,7 +48,7 @@ const (
 	flushLockFile = "flush.lock"
 	// RejectedFileName is the quarantine: spool rows no flush will send, as
 	// they were, one per line. It is never read back; an operator can inspect
-	// it, or append it to the spool to send it again.
+	// it, or append it to the spool to send it again (docs/architecture/guardrail.md).
 	RejectedFileName = "findings.rejected"
 	// FlushErrorFileName holds the last failed flush's time and error, one
 	// line. A flush that completes without one removes it.
@@ -112,9 +113,12 @@ type SinkResult struct {
 	Refused int
 	// Quarantined is how many rows were moved to RejectedFileName: a row
 	// that failed validation (a kind the proto does not define, a field over
-	// SinkFieldMax), or a batch the server refused for good. A row that did
-	// not fit there is counted in Dropped.
+	// SinkFieldMax), or a batch the server refused for good. A row that does
+	// not fit there is kept, never dropped, and the flush fails.
 	Quarantined int
+	// Kept is how many rows a failed flush left in the pending file for the
+	// next one.
+	Kept int
 	// Skipped is true when there was no credential or server to report to;
 	// the spool is untouched.
 	Skipped bool
@@ -173,6 +177,10 @@ func Flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 		cfg.StateDir = d
 	}
 	res, err := flush(ctx, cfg)
+	if err != nil {
+		err = fmt.Errorf("%w (sent %d, moved %d to %s, kept %d in %s, dropped %d)",
+			err, res.Sent, res.Quarantined, RejectedFileName, res.Kept, sendingFile, res.Dropped)
+	}
 	recordFlushOutcome(cfg.StateDir, res, err, time.Now())
 	return res, err
 }
@@ -263,10 +271,23 @@ func flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 	}
 
 	rejected := filepath.Join(cfg.StateDir, RejectedFileName)
-	quarantine := func(rows [][]byte) {
+	// quarantine moves rows to the quarantine file and returns those that did
+	// not fit (or could not be written); they are never discarded.
+	quarantine := func(rows [][]byte) [][]byte {
 		n := appendRejected(rejected, rows)
 		res.Quarantined += n
-		res.Dropped += len(rows) - n
+		return rows[n:]
+	}
+	// keep leaves rows in the pending file for the next flush and returns err.
+	keep := func(rows [][]byte, err error) error {
+		res.Kept = len(rows)
+		if werr := rewritePending(pending, rows); werr != nil {
+			err = errors.Join(err, werr)
+		}
+		return err
+	}
+	full := func(n int) error {
+		return fmt.Errorf("guardrail flush: %s is full or not writable; %d rows that belong there were kept in %s", RejectedFileName, n, sendingFile)
 	}
 	var rejectErrs []error
 	for len(lines) > 0 {
@@ -286,22 +307,28 @@ func flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 			}
 			used++
 		}
-		quarantine(invalid)
+		if left := quarantine(invalid); len(left) > 0 {
+			res.Dropped += dropped
+			rows := append(append(left, batchRows...), lines[used:]...)
+			return res, withRejections(keep(rows, full(len(left))), rejectErrs)
+		}
 		if len(batch) > 0 {
 			refused, err := postBatch(ctx, cfg.HTTP, endpoint, token, batch)
 			var rej *rejectedError
 			switch {
 			case errors.As(err, &rej):
-				quarantine(batchRows)
-				rejectErrs = append(rejectErrs, err)
+				left := quarantine(batchRows)
+				rej.moved = len(batchRows) - len(left)
+				rejectErrs = append(rejectErrs, rej)
+				if len(left) > 0 {
+					res.Dropped += dropped
+					return res, withRejections(keep(append(left, lines[used:]...), full(len(left))), rejectErrs)
+				}
 			case err != nil:
 				// Keep this batch and the rest; its quarantined and unsendable
 				// rows are already accounted for.
 				res.Dropped += dropped
-				if werr := rewritePending(pending, append(batchRows, lines[used:]...)); werr != nil {
-					return res, withRejections(errors.Join(err, werr), rejectErrs)
-				}
-				return res, withRejections(err, rejectErrs)
+				return res, withRejections(keep(append(batchRows, lines[used:]...), err), rejectErrs)
 			case refused:
 				res.Refused += len(batch)
 				res.Dropped += dropped
@@ -330,10 +357,10 @@ func withRejections(err error, rejects []error) error {
 
 // rejectedError is a batch the server refused for a reason a retry cannot
 // change; its rows are quarantined rather than kept.
-type rejectedError struct{ status int }
+type rejectedError struct{ status, moved int }
 
 func (e *rejectedError) Error() string {
-	return fmt.Sprintf("guardrail flush: server rejected a batch (%d); its rows were moved to %s", e.status, RejectedFileName)
+	return fmt.Sprintf("guardrail flush: server rejected a batch (%d); %d of its rows moved to %s", e.status, e.moved, RejectedFileName)
 }
 
 // rejectedForGood reports whether a non-2xx answer will not change on a retry:
@@ -365,7 +392,7 @@ func validSinkFinding(f sinkFinding) error {
 }
 
 // appendRejected appends rows to the quarantine file and returns how many fit
-// under RejectedMaxBytes; the rest are not written.
+// under RejectedMaxBytes; the rest are not written, and the caller keeps them.
 func appendRejected(path string, rows [][]byte) int {
 	if len(rows) == 0 {
 		return 0

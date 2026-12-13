@@ -35,8 +35,13 @@ A row the server could not store (a kind the proto does not define, or a
 type, tool name, session or agent id over 256 characters) is not sent: it is
 moved to findings.rejected in the state directory. So is a batch the server
 refuses for good (a 4xx such as an invalid request or a token it will not
-take), and the later batches are still sent (exit status 1). A failure that
-may pass (the network, a 5xx, a 408 or 429) keeps the unsent rows for the next
+take), and the later batches are still sent (exit status 1). The file is
+capped at 1 MiB; a row that does not fit stays for the next flush and the
+flush fails (exit status 1). To send quarantined rows again (after the token
+is renewed, say), append the file to the spool and remove it:
+  cat findings.rejected >> findings.jsonl && rm findings.rejected
+A failure that
+may pass (the network, a 5xx, a 408, 425 or 429) keeps the unsent rows for the next
 flush (exit status 1). The last failure is written to flush.error in the state
 directory, since the hook discards a background flush's output; a clean flush
 removes it.`,
