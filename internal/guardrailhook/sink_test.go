@@ -296,18 +296,6 @@ func TestFlush_NoCredentialLeavesTheSpoolAlone(t *testing.T) {
 	}
 }
 
-func TestFlush_OnlyOneFlushRunsAtATime(t *testing.T) {
-	f := newSinkFixture(t)
-	f.spool(t, promptRedacted())
-	if err := os.WriteFile(filepath.Join(f.dir, flushLockFile), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	res, err := Flush(context.Background(), f.cfg)
-	if err != nil || !res.Busy || f.posts.Load() != 0 {
-		t.Fatalf("got %+v, %v, %d posts; want Busy, no error, no post", res, err, f.posts.Load())
-	}
-}
-
 func TestFlush_AStaleLockDoesNotStopTheSink(t *testing.T) {
 	f := newSinkFixture(t)
 	f.spool(t, promptRedacted())
@@ -319,6 +307,60 @@ func TestFlush_AStaleLockDoesNotStopTheSink(t *testing.T) {
 	_ = os.Chtimes(lock, old, old)
 	if res, err := Flush(context.Background(), f.cfg); err != nil || res.Sent != 1 {
 		t.Fatalf("got %+v, %v; want the row sent past a dead flusher's lock", res, err)
+	}
+}
+
+// TestFlush_TwoFlushersNeverBothRun holds one flush in its request, with its
+// lock file as old as a dead flusher's, and starts more: none may run (#4302).
+func TestFlush_TwoFlushersNeverBothRun(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+	var inFlight, maxInFlight atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	f.cfg.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for m := maxInFlight.Load(); n > m && !maxInFlight.CompareAndSwap(m, n); m = maxInFlight.Load() {
+		}
+		if first.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := Flush(context.Background(), f.cfg)
+		done <- err
+	}()
+	<-entered
+	// A flush can outlive any age a stale-lock rule would pick; its lock must
+	// still hold.
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(filepath.Join(f.dir, flushLockFile), old, old)
+	f.spool(t, promptRedacted())
+
+	const others = 8
+	busy := make(chan bool, others)
+	for i := 0; i < others; i++ {
+		go func() {
+			res, err := Flush(context.Background(), f.cfg)
+			busy <- err == nil && res.Busy
+		}()
+	}
+	for i := 0; i < others; i++ {
+		if !<-busy {
+			t.Error("a second flusher ran while the first held the lock")
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("first flush: %v", err)
+	}
+	if got := maxInFlight.Load(); got != 1 {
+		t.Errorf("flushers posting at once = %d, want 1", got)
 	}
 }
 

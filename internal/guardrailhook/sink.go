@@ -67,8 +67,6 @@ const (
 	// SinkExcerptMax is the longest excerpt the server stores, in characters.
 	SinkExcerptMax = 400
 
-	flushLockStale = 2 * time.Minute
-
 	// BoxTokenFileEnv names the file a run's token is in (docs/BOX-RUN-API.md).
 	BoxTokenFileEnv = "CONTAINARIUM_JWT_TOKEN_FILE"
 	// ServerURLEnv names the server the box reports to.
@@ -239,14 +237,17 @@ func flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 	if err := ensureStateDir(cfg.StateDir); err != nil {
 		return res, err
 	}
-	unlock, ok := acquireFlushLock(filepath.Join(cfg.StateDir, flushLockFile))
+	unlock, ok, err := acquireFlushLock(cfg.StateDir)
+	if err != nil {
+		return res, fmt.Errorf("guardrail flush: lock: %w", err)
+	}
 	if !ok {
 		res.Busy = true
 		return res, nil
 	}
 	defer unlock()
 	// Recorded before the deferred unlock runs.
-	res, err := flushLocked(ctx, cfg, token, org)
+	res, err = flushLocked(ctx, cfg, token, org)
 	err = withCounts(res, err)
 	recordFlushOutcome(cfg.StateDir, res, err, time.Now())
 	return res, err
@@ -634,27 +635,6 @@ func readSinkToken(path string) (token, org string) {
 		return "", ""
 	}
 	return token, claims.OrgID
-}
-
-// acquireFlushLock takes the flush lock, replacing one a dead flusher left
-// (older than flushLockStale). ok is false while another flush holds it.
-func acquireFlushLock(path string) (unlock func(), ok bool) {
-	for attempt := 0; attempt < 2; attempt++ {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- a fixed name under the state directory
-		if err == nil {
-			_ = f.Close()
-			return func() { _ = os.Remove(path) }, true
-		}
-		info, serr := os.Stat(path)
-		if serr != nil || time.Since(info.ModTime()) < flushLockStale {
-			if serr != nil {
-				continue
-			}
-			return nil, false
-		}
-		_ = os.Remove(path)
-	}
-	return nil, false
 }
 
 // secureSinkURL accepts an https URL, or http only to a loopback host (a local

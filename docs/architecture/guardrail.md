@@ -549,8 +549,10 @@ created on first use. The state directory
   The prompt wrapper writes its own rows here too, through the same size
   bound: event `GUARDRAIL_HOOK_EVENT_WRAPPER`, source `PROMPT`, outcome
   `REDACTED` or `BLOCKED`, the finding's kind and type, and no text;
-- `findings.sending` and `flush.lock`, only while a flush runs or after a
-  failed one. The findings sink (#4260) is `containarium guardrail flush`: it
+- `findings.sending`, only while a flush runs or after a failed one, and
+  `flush.lock`, the file a flush holds an advisory lock on (flock, or
+  LockFileEx on Windows) while it runs, so only one flush runs at a time and
+  a flusher that dies releases it with its process (#4302). The findings sink (#4260) is `containarium guardrail flush`: it
   renames the spool aside, posts it in batches to the server's report endpoint
   with the token the box already holds (`CONTAINARIUM_JWT_TOKEN_FILE`, else
   `~/.config/containarium/box-token`; the organisation is the token's own
