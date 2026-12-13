@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.152.0] - 2026-12-13
+
+
+### Added
+
+- **A box keeps the provisioning warnings from its create, and `containarium get` / `info` show them** (#4200). When a stack step fails without failing the create (#4171), the warning is now stored with the box and returned by `GetContainer` (and `ListContainers`) in the new `Container.provisioning_warnings` field, so whoever made an async create can read it once provisioning settles instead of finding it only in the daemon log. `containarium get <user>` and `containarium info <user>` print the warnings (`get --format json|yaml` carry them too), the MCP `get_container` tool returns them, and a remote `containarium create --wait` prints them again once the box is `RUNNING`. The stored list is bounded: at most 8 entries of at most 1024 bytes each; past 8, the last entry says how many more were left out (the daemon log has all of them). A new create starts with no warnings. A synchronous create still returns every warning in `CreateContainerResponse.warnings`, unchanged.
+- **A box's guardrail findings now reach the server** (#4260). `containarium guardrail flush` posts the hook's findings spool to the server's findings endpoint with the box's own token (no new credential), keeping unsent rows when a send fails. `guardrail chat` flushes when it ends and the hook starts one background flush at most once a minute. Only findings the server can type are sent: coverage rows and a tool's input are counted and dropped, and a blocked prompt goes without its excerpt. A user who cannot read the box token sends nothing and the spool stays as it is.
+
 ## [0.151.3] - 2026-12-12
 
 
