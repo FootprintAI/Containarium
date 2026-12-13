@@ -392,3 +392,93 @@ func TestFlush_AnEmptyPendingFileDoesNotBlockTheSpool(t *testing.T) {
 		t.Errorf("sent %d rows, want 1", res.Sent)
 	}
 }
+
+// TestFlush_AnAppendRacingTheRotationIsKept is #4300: a hook that opened the
+// spool before a flush renamed it, and writes after the flush read the renamed
+// file, must not lose its row when the flush rewrites that file. The hook's
+// open-to-write and the flush's rename-to-read share one lock, so either the
+// row is in what the flush read, or it lands in the fresh spool.
+func TestFlush_AnAppendRacingTheRotationIsKept(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+
+	opened := make(chan struct{})
+	flushRead := make(chan struct{})
+	spoolPath := filepath.Join(f.dir, spoolFile)
+	beforeAppendWrite = func(path string) {
+		if path != spoolPath {
+			return
+		}
+		close(opened)
+		// Without the lock the flush renames and reads now; with it the flush
+		// waits for this write, so only wait a moment for a read that cannot come.
+		select {
+		case <-flushRead:
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	afterPendingRead = func() { close(flushRead) }
+	t.Cleanup(func() { beforeAppendWrite, afterPendingRead = nil, nil })
+
+	s := &state{dir: f.dir, now: time.Now}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.appendRecord(toolRedacted())
+	}()
+	<-opened
+
+	res, err := Flush(context.Background(), f.cfg)
+	if err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	<-done
+
+	left := 0
+	for _, name := range []string{spoolFile, sendingFile} {
+		if b, err := os.ReadFile(filepath.Join(f.dir, name)); err == nil {
+			left += len(splitLines(b))
+		}
+	}
+	if res.Sent+left != 2 {
+		t.Fatalf("sent %d and %d left in the spool, want both rows accounted for (the hook's append was lost)", res.Sent, left)
+	}
+}
+
+// TestFlush_TheSpoolLockIsFreeDuringThePost is #4300: a slow server must not
+// hold up the hook, so the flush releases the spool lock before it posts.
+func TestFlush_TheSpoolLockIsFreeDuringThePost(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+	var appended atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := make(chan struct{})
+		go func() {
+			(&state{dir: f.dir, now: time.Now}).appendRecord(toolRedacted())
+			close(got)
+		}()
+		select {
+		case <-got:
+			appended.Store(true)
+		case <-time.After(2 * time.Second):
+		}
+		_, _ = w.Write([]byte(`{"accepted":1,"dropped":0}`))
+	}))
+	t.Cleanup(srv.Close)
+	f.cfg.ServerURL = srv.URL
+
+	res, err := Flush(context.Background(), f.cfg)
+	if err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if !appended.Load() {
+		t.Fatal("a hook append waited on the spool lock while the flush was posting")
+	}
+	if res.Sent != 1 {
+		t.Fatalf("sent %d, want the one row that was spooled before the flush", res.Sent)
+	}
+	b, err := os.ReadFile(filepath.Join(f.dir, spoolFile))
+	if err != nil || len(splitLines(b)) != 1 {
+		t.Fatalf("the row appended during the post is not in the fresh spool (err=%v)", err)
+	}
+}

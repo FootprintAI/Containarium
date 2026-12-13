@@ -242,8 +242,18 @@ func (s *state) appendRecord(r *pb.GuardrailHookRecord) {
 	if err != nil {
 		return
 	}
+	// Held from the open to the end of the write, so a flush cannot rename
+	// the spool in between (#4300). A lock that cannot be taken does not stop
+	// the append: a lost row is the same outcome as no row.
+	if unlock, err := lockSpool(s.dir); err == nil {
+		defer unlock()
+	}
 	appendLine(filepath.Join(s.dir, spoolFile), line, s.spoolMax)
 }
+
+// beforeAppendWrite, when set by a test, runs between appendLine's open and
+// its write: the window a flush's rotation must not fall into (#4300).
+var beforeAppendWrite func(path string)
 
 // appendLine appends line and a newline in one write. With max > 0 the line
 // is dropped if the file would grow past max bytes.
@@ -254,6 +264,9 @@ func appendLine(path string, line []byte, max int64) {
 		return
 	}
 	defer func() { _ = f.Close() }()
+	if beforeAppendWrite != nil {
+		beforeAppendWrite(path)
+	}
 	if max > 0 {
 		if info, err := f.Stat(); err != nil || info.Size()+int64(len(line)) > max {
 			return

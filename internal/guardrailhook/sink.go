@@ -185,23 +185,8 @@ func Flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 
 	spool := filepath.Join(cfg.StateDir, spoolFile)
 	pending := filepath.Join(cfg.StateDir, sendingFile)
-	// A pending file with no rows would otherwise be kept for good, and the
-	// spool would never be picked up again.
-	if info, err := os.Stat(pending); err == nil && info.Size() == 0 {
-		if err := os.Remove(pending); err != nil {
-			return res, err
-		}
-	}
-	if _, err := os.Stat(pending); errors.Is(err, os.ErrNotExist) {
-		if err := os.Rename(spool, pending); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return res, nil
-			}
-			return res, err
-		}
-	}
-	raw, err := os.ReadFile(pending) // #nosec G304 -- a fixed name under the state directory
-	if err != nil {
+	raw, nothing, err := rotateSpool(spool, pending, cfg.StateDir)
+	if err != nil || nothing {
 		return res, err
 	}
 	lines := splitLines(raw)
@@ -241,6 +226,46 @@ func Flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 	}
 	return res, nil
 }
+
+// rotateSpool renames the spool aside to pending, unless a pending file from a
+// failed flush is still there, and returns pending's contents. It holds the
+// spool lock throughout and releases it before returning, so no hook write can
+// land in pending after it was read, and no network call waits on the lock
+// (#4300). nothing is true when there is neither a pending file nor a spool.
+func rotateSpool(spool, pending, dir string) (raw []byte, nothing bool, err error) {
+	unlock, err := lockSpool(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	// A pending file with no rows would otherwise be kept for good, and the
+	// spool would never be picked up again.
+	if info, err := os.Stat(pending); err == nil && info.Size() == 0 {
+		if err := os.Remove(pending); err != nil {
+			return nil, false, err
+		}
+	}
+	if _, err := os.Stat(pending); errors.Is(err, os.ErrNotExist) {
+		if err := os.Rename(spool, pending); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, true, nil
+			}
+			return nil, false, err
+		}
+	}
+	raw, err = os.ReadFile(pending) // #nosec G304 -- a fixed name under the state directory
+	if err != nil {
+		return nil, false, err
+	}
+	if afterPendingRead != nil {
+		afterPendingRead()
+	}
+	return raw, false, nil
+}
+
+// afterPendingRead, when set by a test, runs once Flush has read the pending
+// file (#4300).
+var afterPendingRead func()
 
 func splitLines(b []byte) [][]byte {
 	var out [][]byte
