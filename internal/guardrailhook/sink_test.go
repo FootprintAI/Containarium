@@ -697,6 +697,28 @@ func TestFlush_RecordsARejectionInTheStateDir(t *testing.T) {
 	}
 }
 
+// TestFlush_ALockFailureIsRecordedInTheStateDir: a flush that cannot take its
+// lock for a reason other than another flush fails, and says why in the
+// last-error file, since the hook discards a background flush's output (#4302).
+func TestFlush_ALockFailureIsRecordedInTheStateDir(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+	if err := os.Mkdir(filepath.Join(f.dir, flushLockFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Flush(context.Background(), f.cfg)
+	if err == nil || res.Busy {
+		t.Fatalf("got %+v, %v; want a lock error, not Busy", res, err)
+	}
+	b, rerr := os.ReadFile(filepath.Join(f.dir, FlushErrorFileName))
+	if rerr != nil || !strings.Contains(string(b), err.Error()) {
+		t.Errorf("last-error file = %q, %v; want the lock error %q", b, rerr, err)
+	}
+	if f.posts.Load() != 0 {
+		t.Error("a flush that holds no lock posted")
+	}
+}
+
 // fillQuarantine fills the quarantine file to its cap.
 func fillQuarantine(t *testing.T, dir string) {
 	t.Helper()

@@ -71,12 +71,23 @@ func TestTestBinaryRerunAsCLIDoesNotRunTheSuite(t *testing.T) {
 	}
 }
 
+// The last-error file is named only when the flush wrote it: a flush that
+// failed before it could (its lock, its state directory) has nothing there
+// to point at (#4302).
+func TestDescribeFlush_NamesTheErrorFileOnlyWhenWritten(t *testing.T) {
+	var b strings.Builder
+	describeFlush(&b, guardrailhook.SinkResult{}, errors.New("guardrail flush: lock: is a directory"))
+	if strings.Contains(b.String(), guardrailhook.FlushErrorFileName) {
+		t.Errorf("summary %q names %s, which this flush did not write", b.String(), guardrailhook.FlushErrorFileName)
+	}
+}
+
 // Quarantined rows are named in the flush's summary, with where they are; the
 // last-error file is named only when the flush failed, since a clean one
 // removes it (#4299).
 func TestDescribeFlush_NamesQuarantinedRows(t *testing.T) {
 	var b strings.Builder
-	describeFlush(&b, guardrailhook.SinkResult{Sent: 2, Quarantined: 3}, errors.New("rejected"))
+	describeFlush(&b, guardrailhook.SinkResult{Sent: 2, Quarantined: 3, ErrorRecorded: true}, errors.New("rejected"))
 	out := b.String()
 	for _, want := range []string{"2 sent", "3 quarantined", guardrailhook.RejectedFileName, guardrailhook.FlushErrorFileName} {
 		if !strings.Contains(out, want) {

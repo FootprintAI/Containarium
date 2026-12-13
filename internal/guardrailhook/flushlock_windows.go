@@ -22,3 +22,8 @@ func tryLockFile(f *os.File) (held bool, err error) {
 		return false, err
 	}
 }
+
+// unlockFile releases the lock tryLockFile took on f.
+func unlockFile(f *os.File) error {
+	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, new(windows.Overlapped))
+}

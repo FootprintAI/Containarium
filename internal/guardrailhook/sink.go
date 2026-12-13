@@ -125,6 +125,9 @@ type SinkResult struct {
 	Skipped bool
 	// Busy is true when another flush was running.
 	Busy bool
+	// ErrorRecorded is true when the flush's error was written to
+	// FlushErrorFileName.
+	ErrorRecorded bool
 }
 
 // sinkFinding is one finding in the server's request body. The enum values
@@ -191,10 +194,13 @@ func withCounts(res SinkResult, err error) error {
 }
 
 // recordFlushOutcome writes a failed flush's error to the state directory, or
-// removes the last one after a flush that ran clean. It runs under the flush
-// lock, so a concurrent flush cannot overwrite or remove what this one wrote.
-// Best effort: it never fails the flush.
-func recordFlushOutcome(stateDir string, res SinkResult, err error, now time.Time) {
+// removes the last one after a flush that ran clean, and reports whether it
+// wrote the error. It runs under the flush lock, so a concurrent flush cannot
+// overwrite or remove what this one wrote, except for a flush that could not
+// take the lock at all: that error is written anyway, since the hook discards
+// a background flush's output and a lasting lock failure would otherwise never
+// be seen. Best effort: it never fails the flush.
+func recordFlushOutcome(stateDir string, res SinkResult, err error, now time.Time) (written bool) {
 	p := filepath.Join(stateDir, FlushErrorFileName)
 	switch {
 	case res.Busy:
@@ -202,11 +208,12 @@ func recordFlushOutcome(stateDir string, res SinkResult, err error, now time.Tim
 		line := now.UTC().Format(time.RFC3339) + " " + strings.ReplaceAll(err.Error(), "\n", " ") + "\n"
 		tmp := p + ".tmp"
 		if os.WriteFile(tmp, []byte(line), 0o600) == nil {
-			_ = os.Rename(tmp, p)
+			return os.Rename(tmp, p) == nil
 		}
 	case !res.Skipped:
 		_ = os.Remove(p)
 	}
+	return false
 }
 
 func flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
@@ -239,7 +246,9 @@ func flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 	}
 	unlock, ok, err := acquireFlushLock(cfg.StateDir)
 	if err != nil {
-		return res, fmt.Errorf("guardrail flush: lock: %w", err)
+		err = fmt.Errorf("guardrail flush: lock: %w", err)
+		res.ErrorRecorded = recordFlushOutcome(cfg.StateDir, res, err, time.Now())
+		return res, err
 	}
 	if !ok {
 		res.Busy = true
@@ -249,7 +258,7 @@ func flush(ctx context.Context, cfg SinkConfig) (SinkResult, error) {
 	// Recorded before the deferred unlock runs.
 	res, err = flushLocked(ctx, cfg, token, org)
 	err = withCounts(res, err)
-	recordFlushOutcome(cfg.StateDir, res, err, time.Now())
+	res.ErrorRecorded = recordFlushOutcome(cfg.StateDir, res, err, time.Now())
 	return res, err
 }
 

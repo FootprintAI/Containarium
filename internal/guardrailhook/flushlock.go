@@ -24,6 +24,9 @@ func acquireFlushLock(dir string) (unlock func(), ok bool, err error) {
 		_ = f.Close()
 		return nil, false, err
 	}
-	// Closing the file releases the lock.
-	return func() { _ = f.Close() }, true, nil
+	return func() {
+		// Closing the file would release the lock too; unlocking first says so.
+		_ = unlockFile(f)
+		_ = f.Close()
+	}, true, nil
 }

@@ -25,3 +25,8 @@ func tryLockFile(f *os.File) (held bool, err error) {
 		}
 	}
 }
+
+// unlockFile releases the lock tryLockFile took on f.
+func unlockFile(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+}

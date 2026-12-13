@@ -552,9 +552,9 @@ created on first use. The state directory
 - `findings.sending`, only while a flush runs or after a failed one, and
   `flush.lock`, the file a flush holds an advisory lock on (flock, or
   LockFileEx on Windows) while it runs, so only one flush runs at a time and
-  a flusher that dies releases it with its process (#4302). The findings sink (#4260) is `containarium guardrail flush`: it
-  renames the spool aside, posts it in batches to the server's report endpoint
-  with the token the box already holds (`CONTAINARIUM_JWT_TOKEN_FILE`, else
+  a flusher that dies releases it with its process (#4302). The findings
+  sink (#4260) is `containarium guardrail flush`: it renames the spool
+  aside, posts it in batches to the server's report endpoint with the token the box already holds (`CONTAINARIUM_JWT_TOKEN_FILE`, else
   `~/.config/containarium/box-token`; the organisation is the token's own
   `org_id` claim; the server is `CONTAINARIUM_SERVER_URL` or `--server`, https only except a loopback address, never a login's default server, so the box token goes only where the box is configured to report), and keeps only the rows not yet sent. `guardrail chat` runs
   one when it ends, and the hook starts one detached flush at most once a
@@ -581,8 +581,10 @@ created on first use. The state directory
   in the state directory; invalid rows go back to the quarantine. Only a
   failure that may pass (the network, a 5xx, 408, 425, 429) keeps the rows.
   A failed flush writes its time, its error and how many rows it sent,
-  moved, kept and dropped to `flush.error`, under the flush lock, since the
-  hook discards a background flush's output; a clean flush removes it. A
+  moved, kept and dropped to `flush.error`, under the flush lock (a flush
+  that cannot take the lock for another reason than a running flush writes
+  that error there too), since the hook discards a background flush's
+  output; a clean flush removes it. A
   flush needs no
   new credential and reads only the calling user's own spool, so a
   collaborator without the box token reports nothing (a known limit);
