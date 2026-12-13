@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -176,8 +175,9 @@ func TestPeerFetchContainers_CarriesProvisioningWarnings(t *testing.T) {
 func TestAsyncCreate_DoesNotRelogBackendWarnings(t *testing.T) {
 	jump := stubJumpAccounts(t)
 	var buf syncBuffer
+	prevOut := log.Writer()
 	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { log.SetOutput(prevOut) })
 
 	b := &warnedBoxes{slowBoxes: &slowBoxes{release: make(chan struct{})}, warnings: []string{stepWarning}}
 	s := warnedTestServer(b)

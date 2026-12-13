@@ -835,8 +835,9 @@ func (m *Manager) runStackUserSteps(containerName, stackID string, stackParams m
 		for i, cmd := range steps {
 			userCmd := []string{"su", "-", username, "-c", envPrefix + cmd}
 			if err := m.execChecked(containerName, userCmd); err != nil {
-				log.Printf("Warning: stack post-install on %q: %v", containerName, err)
-				warnings = append(warnings, stackStepWarning(stackID, "post-install", i+1, len(steps), cmd, err))
+				w := stackStepWarning(stackID, "post-install", i+1, len(steps), cmd, err)
+				log.Printf("Warning: stack post-install on %q: %s", containerName, w)
+				warnings = append(warnings, w)
 			}
 		}
 	}
@@ -924,9 +925,10 @@ func (m *Manager) installPackagesInto(containerName string, enablePodman bool, s
 			steps := stack.GetPreInstallForFamily(familyStr)
 			for i, cmd := range steps {
 				if err := m.execChecked(containerName, []string{"bash", "-c", envPrefix + cmd}); err != nil {
-					log.Printf("Warning: stack pre-install on %q: %v", containerName, err)
+					w := stackStepWarning(stackID, "pre-install", i+1, len(steps), cmd, err)
+					log.Printf("Warning: stack pre-install on %q: %s", containerName, w)
 					if warnings != nil {
-						*warnings = append(*warnings, stackStepWarning(stackID, "pre-install", i+1, len(steps), cmd, err))
+						*warnings = append(*warnings, w)
 					}
 				}
 			}
