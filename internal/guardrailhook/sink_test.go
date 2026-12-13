@@ -574,26 +574,25 @@ func fillQuarantine(t *testing.T, dir string) {
 	}
 }
 
-// The quarantine file is bounded like the spool. A row that does not fit is
-// not lost: it stays in the pending file, the flush fails, and the last error
-// says how many rows were moved, kept and dropped, never that a kept row was
-// moved (#4299 review).
+// The quarantine file is bounded like the spool. A row that fails validation
+// can never be sent, so when it does not fit it is dropped and counted, the
+// rows behind it are still sent, and the last error says so (#4299 review).
 func TestFlush_TheQuarantineFileIsBounded(t *testing.T) {
 	f := newSinkFixture(t)
 	fillQuarantine(t, f.dir)
 	bad := promptRedacted()
 	bad.Kind = pb.GuardrailKind(99)
-	f.spool(t, bad, promptRedacted())
+	f.spool(t, bad, promptRedacted(), toolRedacted())
 
 	res, err := Flush(context.Background(), f.cfg)
 	if err == nil {
-		t.Fatal("a row that did not fit in the quarantine must make the flush fail")
+		t.Fatal("a finding dropped for want of room must make the flush fail")
 	}
-	if res.Quarantined != 0 || res.Kept != 2 || res.Dropped != 0 {
-		t.Errorf("result = %+v, want 0 quarantined, 2 kept, 0 dropped", res)
+	if res.Sent != 2 || res.Quarantined != 0 || res.Kept != 0 || res.Dropped != 1 {
+		t.Errorf("result = %+v, want 2 sent, 0 quarantined, 0 kept, 1 dropped", res)
 	}
-	if n := countLines(t, filepath.Join(f.dir, sendingFile)); n != 2 {
-		t.Errorf("pending rows = %d, want both kept", n)
+	if _, err := os.Stat(filepath.Join(f.dir, sendingFile)); !os.IsNotExist(err) {
+		t.Errorf("the malformed row was kept and blocks the spool (err=%v)", err)
 	}
 	if info, _ := os.Stat(filepath.Join(f.dir, RejectedFileName)); info.Size() > RejectedMaxBytes {
 		t.Errorf("quarantine file grew to %d bytes", info.Size())
@@ -602,10 +601,114 @@ func TestFlush_TheQuarantineFileIsBounded(t *testing.T) {
 	if rerr != nil {
 		t.Fatalf("no last-error file: %v", rerr)
 	}
-	for _, want := range []string{"moved 0", "kept 2", "dropped 0"} {
+	for _, want := range []string{"dropped 1", "kept 0", "moved 0", "1 invalid"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("last error %q does not say %q", b, want)
 		}
+	}
+	if strings.Contains(string(b), "were kept") {
+		t.Errorf("last error %q claims rows were kept", b)
+	}
+}
+
+// runRecovery is the documented recovery step: append the quarantine to the
+// spool and remove it.
+func runRecovery(t *testing.T, dir string) {
+	t.Helper()
+	q, err := os.ReadFile(filepath.Join(dir, RejectedFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, err := os.OpenFile(filepath.Join(dir, spoolFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.Write(q); err != nil {
+		t.Fatal(err)
+	}
+	_ = sp.Close()
+	if err := os.Remove(filepath.Join(dir, RejectedFileName)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The documented recovery step drains: after a full quarantine kept a batch
+// the server refused, renewing access and appending the quarantine back sends
+// everything on the next flushes, and a malformed row goes back to the
+// quarantine instead of blocking.
+func TestFlush_TheRecoveryStepDrains(t *testing.T) {
+	f := newSinkFixture(t)
+	fillQuarantine(t, f.dir)
+	bad := promptRedacted()
+	bad.Kind = pb.GuardrailKind(99)
+	f.spool(t, promptRedacted(), toolRedacted())
+	f.status.Store(http.StatusUnauthorized)
+	if res, err := Flush(context.Background(), f.cfg); err == nil || res.Kept != 2 {
+		t.Fatalf("setup: %+v, %v; want 2 kept and an error", res, err)
+	}
+
+	// The quarantine also holds a malformed row the operator appends back.
+	bad.ObservedAt = timestamppb.New(time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC))
+	b, _ := protojson.Marshal(bad)
+	q, _ := os.OpenFile(filepath.Join(f.dir, RejectedFileName), os.O_APPEND|os.O_WRONLY, 0o600)
+	_, _ = q.Write(append(b, '\n'))
+	_ = q.Close()
+
+	runRecovery(t, f.dir)
+	f.status.Store(http.StatusOK)
+	var sent, quarantined int
+	for i := 0; i < 3; i++ {
+		res, err := Flush(context.Background(), f.cfg)
+		if err != nil {
+			t.Fatalf("flush %d after recovery: %v", i, err)
+		}
+		sent += res.Sent
+		quarantined += res.Quarantined
+	}
+	if sent != 2 || quarantined != 1 {
+		t.Errorf("after recovery: %d sent, %d quarantined; want 2 and 1", sent, quarantined)
+	}
+	for _, name := range []string{sendingFile, spoolFile, FlushErrorFileName} {
+		if _, err := os.Stat(filepath.Join(f.dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s is left after recovery (err=%v)", name, err)
+		}
+	}
+	if n := countLines(t, filepath.Join(f.dir, RejectedFileName)); n != 1 {
+		t.Errorf("quarantine rows = %d, want only the malformed one", n)
+	}
+}
+
+// A torn last line in the quarantine (a write cut short) does not swallow the
+// next row appended there, and after recovery it is dropped as not a record
+// while the rows around it are sent.
+func TestFlush_ATornQuarantineLineIsSkipped(t *testing.T) {
+	f := newSinkFixture(t)
+	good, _ := protojson.Marshal(func() *pb.GuardrailHookRecord {
+		r := promptRedacted()
+		r.ObservedAt = timestamppb.New(time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC))
+		return r
+	}())
+	torn := []byte(`{"event":"GUARDRAIL_HOOK_EVENT_WRAPPER","kind":"GUARD`)
+	if err := os.WriteFile(filepath.Join(f.dir, RejectedFileName), append(append(good, '\n'), torn...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := toolRedacted()
+	bad.Kind = pb.GuardrailKind(99)
+	f.spool(t, bad)
+	if res, err := Flush(context.Background(), f.cfg); err != nil || res.Quarantined != 1 {
+		t.Fatalf("quarantine after a torn line: %+v, %v", res, err)
+	}
+	if n := countLines(t, filepath.Join(f.dir, RejectedFileName)); n != 3 {
+		t.Errorf("quarantine lines = %d, want 3: the row appended after a torn line is on its own line", n)
+	}
+
+	runRecovery(t, f.dir)
+	res, err := Flush(context.Background(), f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sent != 1 || res.Dropped != 1 || res.Quarantined != 1 {
+		t.Errorf("result = %+v, want the good row sent, the torn line dropped, the malformed row quarantined", res)
 	}
 }
 
