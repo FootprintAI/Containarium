@@ -455,10 +455,10 @@ func TestFlush_ABatchRejectedForGoodIsQuarantinedAndDoesNotBlockLaterBatches(t *
 // A server or network that fails for now keeps the rows; only a rejection for
 // good quarantines them.
 func TestFlush_ATransientFailureQuarantinesNothing(t *testing.T) {
-	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway} {
+	for _, status := range []int32{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway} {
 		f := newSinkFixture(t)
 		f.spool(t, promptRedacted())
-		f.status.Store(int32(status))
+		f.status.Store(status)
 		res, err := Flush(context.Background(), f.cfg)
 		if err == nil {
 			t.Errorf("status %d: Flush returned nil", status)
