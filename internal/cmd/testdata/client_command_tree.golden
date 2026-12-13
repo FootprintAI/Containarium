@@ -104,6 +104,7 @@ guardrail dropin disable
 guardrail dropin enable
 guardrail dropin redact
 guardrail engine serve
+guardrail flush
 guardrail keygen
 guardrail policy get
 guardrail policy set

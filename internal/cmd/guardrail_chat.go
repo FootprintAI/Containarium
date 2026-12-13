@@ -668,6 +668,18 @@ func runGuardrailChat(cmd *cobra.Command, _ []string) error {
 		claude: execClaude(guardrailChatClaude), newID: uuid.NewString,
 		out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr(),
 	}
+	// Send what this session recorded, best effort: a box with no token or
+	// server reports nothing and the spool stays for a later flush. A one-shot
+	// refusal exits the process, which skips a deferred call, so chatFinish
+	// runs it first; a signal exits at once and leaves the rows for a later flush.
+	flush := func() {
+		if res, err := flushFindings(context.Background(), s.errOut, stateDir, "", ""); err != nil {
+			fmt.Fprintln(s.errOut, "guardrail chat: warning: findings were not sent: "+err.Error())
+		} else if res.Sent > 0 {
+			fmt.Fprintf(s.errOut, "guardrail chat: %d finding(s) sent to the server\n", res.Sent)
+		}
+	}
+	defer flush()
 	var notice string
 	if s.id, s.started, notice, err = chatInit(stateDir, guardrailChatSession, s.newID); err != nil {
 		return err
@@ -696,7 +708,7 @@ func runGuardrailChat(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
-		return chatFinish(turn(prompt), cmd, s.errOut)
+		return chatFinish(turn(prompt), cmd, s.errOut, flush)
 	}
 
 	return runChatInteractive(s, in, f, turn)
@@ -805,9 +817,10 @@ func runChatInteractive(s *chatSession, in *chatInput, tty *os.File, turn func(s
 
 // chatFinish maps a one-shot turn's error to the exit status: 3 for a
 // refusal (message on stderr), an error return (status 1) otherwise.
-func chatFinish(err error, cmd *cobra.Command, errOut io.Writer) error {
+func chatFinish(err error, cmd *cobra.Command, errOut io.Writer, beforeExit func()) error {
 	if code := chatExitCode(err); code == guardrail.RedactBlockedExit {
 		fmt.Fprintln(errOut, err)
+		beforeExit()
 		guardrailChatExit(code)
 		return nil
 	}

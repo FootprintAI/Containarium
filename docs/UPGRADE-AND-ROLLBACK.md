@@ -22,7 +22,7 @@ CI checks the commands and links on this page against the real CLI
 | Sentinel auto-update | When the daemon has a sentinel URL, it checks the sentinel every 5 minutes (first check 2 minutes after start) and installs a changed binary. | [autoupdate.go](../internal/server/autoupdate.go), [dual_server.go](../internal/server/dual_server.go) |
 | On-demand upgrade | `containarium backends upgrade [backend-id]` runs the same check now. `--github-tag` installs a named GitHub release tag instead; a tag older than the running version is refused unless `--allow-downgrade` is also given. The `upgrade_backend` MCP tool takes the same `github_tag` and `allow_downgrade` arguments. `--force` re-installs a matching binary. | [backends_upgrade.go](../internal/cmd/backends_upgrade.go), [github_upgrade.go](../internal/server/github_upgrade.go) |
 | Pre-swap checks | The SHA-256 is checked, then the new binary must run `version`. The running binary is renamed to `.old` and the new one moved in. | [autoupdate.go](../internal/server/autoupdate.go) |
-| Upgrade watchdog | `containariumd upgrade-watchdog` (hidden) is started by the daemon before it restarts. It waits 10 s, then polls `/health` every 5 s for 90 s. Its output is appended to `upgrade-watchdog.log` in the binary's directory (mode 0600). On success it renames `.old` to `.prev`, replacing the `.prev` of the earlier upgrade. On timeout it moves `.old` back and runs `systemctl restart containarium`. | [upgrade_watchdog.go](../internal/cmd/upgrade_watchdog.go), [autoupdate.go](../internal/server/autoupdate.go) |
+| Upgrade watchdog | `containariumd upgrade-watchdog` (hidden) is started by the daemon before it restarts. It waits 10 s, then polls `/health` every 5 s for 90 s. Its output is appended to `upgrade-watchdog.log` in the binary's directory (mode 0600). On success it renames `.old` to `.prev`, replacing the `.prev` of the earlier upgrade. On timeout it restores `.old`, allows up to 30 s for `systemctl try-restart containarium-waf.service` if the unit is running and unmasked, then runs `systemctl restart containarium` even if the WAF restart fails. | [upgrade_watchdog.go](../internal/cmd/upgrade_watchdog.go), [autoupdate.go](../internal/server/autoupdate.go) |
 | Version overview | `containarium backends versions` lists each backend's version against the latest release. | [backends_versions.go](../internal/cmd/backends_versions.go) |
 | Container snapshots | `containarium snapshot create`, `list` and `rollback`. ZFS backends only. | [snapshot.go](../internal/cmd/snapshot.go), [container_rollback.go](../internal/server/container_rollback.go) |
 | Database backups | `containarium backup create`, `verify` and `restore`. These are logical Postgres dumps of tenant databases only (#2372). | [backup_restore.go](../internal/cmd/backup_restore.go), [DB-BACKUP-OPERATIONS.md](DB-BACKUP-OPERATIONS.md) |
@@ -113,8 +113,8 @@ containarium backends upgrade <backend-id> --server http://<host>:8080
 - **The new daemon brings the in-host WAF service along.** When it starts it
   installs, enables and restarts `containarium-waf.service` (unless masked),
   which resets the connections that service is inspecting. A failure there is
-  logged and never fails or rolls back the upgrade. A rollback does not restart
-  it, so it can keep running the newer binary until its next restart
+  logged and never fails or rolls back the upgrade. On automatic rollback,
+  the watchdog tries to restart the running WAF on the restored binary
   ([runbook](security/INHOST-WAF-RUNBOOK.md#the-service)).
 - **A binary on the sentinel goes to every backend.** Each daemon with a
   sentinel URL installs whatever the sentinel serves within about 5 minutes.
@@ -212,11 +212,19 @@ operator runs; the self-update path does not run it (#3125).
 ## Rollback
 
 **Automatic.** If `/health` does not return 200 within the watchdog window,
-the watchdog restores `.old` and restarts the daemon. If there is no `.old`,
-it gives up with "manual intervention required". The watchdog's output,
-including the reason for a rollback, is in `upgrade-watchdog.log` beside the
-binary (for example `/usr/local/bin/upgrade-watchdog.log`). Read it with
-`sudo cat`; the file is appended to across upgrades.
+the watchdog restores `.old`. If there is no `.old`, it gives up with
+"manual intervention required".
+
+Before restarting the daemon, the watchdog allows up to 30 s for
+`systemctl try-restart containarium-waf.service` to restart the in-host WAF
+on the restored binary. It leaves a masked, inactive or absent unit alone.
+The watchdog logs any WAF restart failure as a warning and continues with
+`systemctl restart containarium`.
+
+The watchdog's output, including the reason for a rollback, is in
+`upgrade-watchdog.log` beside the binary (for example
+`/usr/local/bin/upgrade-watchdog.log`). Read it with `sudo cat`. The watchdog
+appends to the file across upgrades.
 
 **Manual, release passed `/health` but is broken.** After a healthy check
 the previous binary is kept as `/usr/local/bin/containariumd.prev` (path is
