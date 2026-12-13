@@ -40,6 +40,10 @@ type sinkFixture struct {
 
 func newSinkFixture(t *testing.T) *sinkFixture {
 	t.Helper()
+	// Flush falls back to these when the config leaves them empty; a
+	// configured dev box must not leak its real server or token into a test.
+	t.Setenv(ServerURLEnv, "")
+	t.Setenv(BoxTokenFileEnv, "")
 	f := &sinkFixture{dir: t.TempDir(), bodies: make(chan string, 16)}
 	if err := os.Chmod(f.dir, 0o700); err != nil { // the hook refuses a state directory open to others
 		t.Fatal(err)
