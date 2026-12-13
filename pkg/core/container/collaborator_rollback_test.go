@@ -464,3 +464,63 @@ func TestRemoveCollaborator_NoAccountLockStillRevokes(t *testing.T) {
 		t.Errorf("log must say the remove ran without the lock (%q); got %q", want, logs.String())
 	}
 }
+
+// A failed rollback of step 1 after step 2 fails (#4244): the in-box account
+// removal fails, the failure is logged with the account and the box, and the
+// step 2 error is still the one returned, joined with the rollback's.
+func TestAddCollaborator_Step2FailedRollbackIsLogged(t *testing.T) {
+	logs := captureRollbackLog(t)
+	errJump := errors.New("jump server unavailable")
+	stubHostJumpAccounts(t, func(string, string, bool) error { return errJump })
+	fake := newAccountBackend()
+	rows := newRowTable()
+	cm := &CollaboratorManager{manager: &Manager{incus: &userdelFailsBackend{accountBackend: fake}},
+		getRow: rows.get, addRow: rows.add, lockAccount: newAccountLocks().lock}
+
+	_, err := cm.AddCollaborator(rbOwner, "alice", []string{rbKey}, false, false)
+	if !errors.Is(err, errJump) {
+		t.Fatalf("want the step 2 error; got %v", err)
+	}
+	var exit *incus.ExitError
+	if !errors.As(err, &exit) || exit.Code != 12 {
+		t.Errorf("returned error must carry the failed rollback (userdel, exit 12); got %v", err)
+	}
+	for _, want := range []string{"roll back", rbAccount, fmt.Sprintf("%q", rbBox), "exited with code 12"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log does not mention %q; log = %q", want, logs.String())
+		}
+	}
+}
+
+// A failed rollback of step 2 after step 3 fails (#4244): the jump-server
+// account deletion fails, the failure is logged with the account and the box,
+// and the step 3 error is still the one returned, joined with the rollback's.
+func TestAddCollaborator_Step3FailedRollbackIsLogged(t *testing.T) {
+	logs := captureRollbackLog(t)
+	stubJumpAccount(t, func(string, string, bool) error { return nil })
+	errJumpDelete := errors.New("userdel: user is currently used")
+	prev := deleteJumpServerAccountFn
+	deleteJumpServerAccountFn = func(string, bool) error { return errJumpDelete }
+	t.Cleanup(func() { deleteJumpServerAccountFn = prev })
+	errRow := errors.New("database unavailable")
+	fake := newAccountBackend()
+	cm := &CollaboratorManager{manager: &Manager{incus: fake}, getRow: rowsFor(),
+		addRow:      func(context.Context, *collaborator.Collaborator) error { return errRow },
+		lockAccount: newAccountLocks().lock}
+
+	_, err := cm.AddCollaborator(rbOwner, "alice", []string{rbKey}, false, false)
+	if !errors.Is(err, errRow) {
+		t.Fatalf("want the step 3 error; got %v", err)
+	}
+	if !errors.Is(err, errJumpDelete) {
+		t.Errorf("returned error must carry the failed jump-server rollback; got %v", err)
+	}
+	if fake.accounts[rbAccount] {
+		t.Errorf("in-box account %q left behind; its rollback did not fail", rbAccount)
+	}
+	for _, want := range []string{"roll back jump-server account", rbAccount, fmt.Sprintf("%q", rbBox), errJumpDelete.Error()} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log does not mention %q; log = %q", want, logs.String())
+		}
+	}
+}

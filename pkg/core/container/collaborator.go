@@ -138,15 +138,12 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	// collaborator can ProxyJump from any of their machines (#369).
 	if err := createJumpServerAccountFn(accountName, keys[0], true); err != nil {
 		// Rollback: remove user from container
-		_ = cm.removeCollaboratorUser(containerName, accountName)
-		return nil, fmt.Errorf("failed to create jump server account: %w", err)
+		return nil, cm.rollbackAdd(containerName, accountName, false, fmt.Errorf("failed to create jump server account: %w", err))
 	}
 	for _, k := range keys[1:] {
 		if err := updateUserSSHKey(accountName, k, true); err != nil {
 			// Rollback: container user + jump account.
-			_ = cm.removeCollaboratorUser(containerName, accountName)
-			_ = deleteJumpServerAccountFn(accountName, true)
-			return nil, fmt.Errorf("failed to authorize additional SSH key on jump server: %w", err)
+			return nil, cm.rollbackAdd(containerName, accountName, true, fmt.Errorf("failed to authorize additional SSH key on jump server: %w", err))
 		}
 	}
 
@@ -169,12 +166,29 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	}
 	if err := addRow(context.Background(), collab); err != nil {
 		// Rollback: remove user from container and jump server
-		_ = cm.removeCollaboratorUser(containerName, accountName)
-		_ = deleteJumpServerAccountFn(accountName, true)
-		return nil, fmt.Errorf("failed to store collaborator: %w", err)
+		return nil, cm.rollbackAdd(containerName, accountName, true, fmt.Errorf("failed to store collaborator: %w", err))
 	}
 
 	return collab, nil
+}
+
+// rollbackAdd undoes the in-box account and, when jumpAccount is set, the
+// jump-server account of an add that failed after step 1. A rollback that fails
+// is logged and joined to cause, so the account it leaves behind is not lost
+// without a trace (#4244); cause stays in the returned error's chain.
+func (cm *CollaboratorManager) rollbackAdd(containerName, accountName string, jumpAccount bool, cause error) error {
+	errs := []error{cause}
+	if err := cm.removeCollaboratorUser(containerName, accountName); err != nil {
+		log.Printf("Warning: roll back account %q on %q after a failed add: %v", accountName, containerName, err)
+		errs = append(errs, fmt.Errorf("roll back account %q: %w", accountName, err))
+	}
+	if jumpAccount {
+		if err := deleteJumpServerAccountFn(accountName, true); err != nil {
+			log.Printf("Warning: roll back jump-server account %q for %q after a failed add: %v", accountName, containerName, err)
+			errs = append(errs, fmt.Errorf("roll back jump-server account %q: %w", accountName, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // clearOwnLeftoverAccount removes an in-box account that blocks a create, and
