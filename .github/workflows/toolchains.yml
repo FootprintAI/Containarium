@@ -75,10 +75,14 @@ jobs:
 
       - name: Require coverage of the actual managed executables
         run: python3 scripts/toolchains/validate_scan.py toolchain-vulnerabilities.json dist/toolchains-${{ matrix.arch }}/manifest.json
+      # Debug aid only: nothing downloads this (release.yml rebuilds and scans the toolchains itself).
+      # Upload on failure, and keep it briefly; each arch is ~350 MB-1 GB and the default 90-day retention
+      # filled the account's Actions artifact quota.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+        if: failure()
         with:
           name: toolchains-${{ matrix.arch }}
+          retention-days: 3
           path: |
             bin/toolchains-*
             toolchain-vulnerabilities.json
