@@ -220,16 +220,33 @@ func TestSeedScripts_MissingIPIsFailOpen(t *testing.T) {
 	}
 }
 
-// set -e must still be live after the host lookup: a later failure in the
-// script has to stop it.
+// set -e must still be live after the host lookup: a later failure in either
+// seed script has to stop it. Both resolve the host with the same `|| true`
+// assignment, so a `set +e` or a bare `;` added to one of them must be caught
+// here.
 func TestSeedScripts_HostLookupKeepsSetE(t *testing.T) {
-	gw, err := gatewayEnvScript("anthropic", 8080, "tok", t.TempDir())
+	seedDir := t.TempDir()
+	gw, err := gatewayEnvScript("anthropic", 8080, "tok", seedDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := seedWithoutIP(t, gw+"\nfalse\n")
-	if err == nil || strings.Contains(out, "reached-end") {
-		t.Fatalf("set -e was disabled by the host lookup (err=%v)\n%s", err, out)
+	mcp, ok := platformMCPSeedScript(seedDir, 8080, "default")
+	if !ok {
+		t.Fatal("no mcp script")
+	}
+	for _, tc := range []struct {
+		name   string
+		script string
+	}{
+		{name: "gateway env", script: gw},
+		{name: "platform mcp", script: mcp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := seedWithoutIP(t, tc.script+"\nfalse\n")
+			if err == nil || strings.Contains(out, "reached-end") {
+				t.Fatalf("set -e was disabled by the host lookup (err=%v)\n%s", err, out)
+			}
+		})
 	}
 }
 
