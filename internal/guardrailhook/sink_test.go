@@ -482,3 +482,346 @@ func TestFlush_TheSpoolLockIsFreeDuringThePost(t *testing.T) {
 		t.Fatalf("the row appended during the post is not in the fresh spool (err=%v)", err)
 	}
 }
+
+func countLines(t *testing.T, path string) int {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(splitLines(b))
+}
+
+// A batch the server refuses for good (a token it will not take, a request it
+// says is invalid) is moved to the quarantine file, the later batches are still
+// sent, and the live spool is read again on the next flush (#4299).
+func TestFlush_ABatchRejectedForGoodIsQuarantinedAndDoesNotBlockLaterBatches(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		reply  string
+	}{
+		{http.StatusBadRequest, `{"code":3,"message":"proto: invalid value for enum field kind: \"99\""}`},
+		{http.StatusUnauthorized, `{"code":16,"message":"invalid or expired token"}`},
+		{http.StatusForbidden, `{"code":7,"message":"permission denied"}`},
+		{http.StatusNotFound, `{"code":5,"message":"box not found"}`},
+	} {
+		f := newSinkFixture(t)
+		f.cfg.MaxBatch = 1
+		f.spool(t, promptRedacted(), toolRedacted(), promptRedacted())
+		var n atomic.Int32
+		f.cfg.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if n.Add(1) == 1 {
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.reply)), Header: http.Header{}}, nil
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+
+		res, err := Flush(context.Background(), f.cfg)
+		if err == nil {
+			t.Errorf("status %d: a rejected batch must be reported as an error", tc.status)
+		}
+		if res.Sent != 2 || res.Quarantined != 1 {
+			t.Errorf("status %d: result = %+v, want 2 sent, 1 quarantined", tc.status, res)
+		}
+		if got := countLines(t, filepath.Join(f.dir, RejectedFileName)); got != 1 {
+			t.Errorf("status %d: quarantined rows = %d, want 1", tc.status, got)
+		}
+		if _, err := os.Stat(filepath.Join(f.dir, sendingFile)); !os.IsNotExist(err) {
+			t.Errorf("status %d: the pending file is kept after a rejection, blocking the spool (err=%v)", tc.status, err)
+		}
+
+		// The next flush reads the live spool.
+		f.spool(t, promptRedacted())
+		res, err = Flush(context.Background(), f.cfg)
+		if err != nil || res.Sent != 1 {
+			t.Errorf("status %d: next flush = %+v, %v; want the new row sent", tc.status, res, err)
+		}
+	}
+}
+
+// A server or network that fails for now keeps the rows; only a rejection for
+// good quarantines them.
+func TestFlush_ATransientFailureQuarantinesNothing(t *testing.T) {
+	for _, status := range []int32{http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway} {
+		f := newSinkFixture(t)
+		f.spool(t, promptRedacted())
+		f.status.Store(status)
+		res, err := Flush(context.Background(), f.cfg)
+		if err == nil {
+			t.Errorf("status %d: Flush returned nil", status)
+		}
+		if res.Quarantined != 0 || countLines(t, filepath.Join(f.dir, RejectedFileName)) != 0 {
+			t.Errorf("status %d: rows quarantined on a transient failure: %+v", status, res)
+		}
+		if countLines(t, filepath.Join(f.dir, sendingFile)) != 1 {
+			t.Errorf("status %d: the row was not kept for a retry", status)
+		}
+	}
+}
+
+// A row the server could not store fails validation in the box: it is never
+// sent, so it can never make the server refuse a whole batch (#4299).
+func TestFlush_AMalformedRowFailsValidationLocally(t *testing.T) {
+	long := strings.Repeat("x", SinkFieldMax+1)
+	for name, mod := range map[string]func(*pb.GuardrailHookRecord){
+		"kind out of range":  func(r *pb.GuardrailHookRecord) { r.Kind = pb.GuardrailKind(99) },
+		"negative kind":      func(r *pb.GuardrailHookRecord) { r.Kind = pb.GuardrailKind(-1) },
+		"type too long":      func(r *pb.GuardrailHookRecord) { r.Type = long },
+		"tool name too long": func(r *pb.GuardrailHookRecord) { r.ToolName = long },
+		"session too long":   func(r *pb.GuardrailHookRecord) { r.SessionId = long },
+		"agent too long":     func(r *pb.GuardrailHookRecord) { r.AgentId = long },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSinkFixture(t)
+			bad := toolRedacted()
+			mod(bad)
+			f.spool(t, bad, promptRedacted())
+
+			res, err := Flush(context.Background(), f.cfg)
+			if err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+			if res.Sent != 1 || res.Quarantined != 1 {
+				t.Errorf("result = %+v, want 1 sent, 1 quarantined", res)
+			}
+			got := lastBody(t, f)["findings"]
+			if len(got) != 1 || got[0]["source"] != "AGENT_TRAFFIC_SOURCE_USER_PROMPT" {
+				t.Errorf("posted %v, want only the valid prompt finding", got)
+			}
+			if n := countLines(t, filepath.Join(f.dir, RejectedFileName)); n != 1 {
+				t.Errorf("quarantined rows = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// A field at the limit is valid.
+func TestFlush_AFieldAtTheLimitIsSent(t *testing.T) {
+	f := newSinkFixture(t)
+	r := toolRedacted()
+	at := strings.Repeat("é", SinkFieldMax)
+	r.Type, r.ToolName, r.SessionId, r.AgentId = at, at, at, at
+	f.spool(t, r)
+	res, err := Flush(context.Background(), f.cfg)
+	if err != nil || res.Sent != 1 || res.Quarantined != 0 {
+		t.Fatalf("got %+v, %v; want the row sent", res, err)
+	}
+}
+
+// The hook starts flushes with their output discarded, so the last failure is
+// written to the state directory, and a clean flush clears it (#4299).
+func TestFlush_RecordsTheLastErrorInTheStateDir(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+	f.status.Store(http.StatusServiceUnavailable)
+	_, ferr := Flush(context.Background(), f.cfg)
+	if ferr == nil {
+		t.Fatal("Flush returned nil on a 503")
+	}
+	p := filepath.Join(f.dir, FlushErrorFileName)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("no last-error file: %v", err)
+	}
+	if !strings.Contains(string(b), ferr.Error()) {
+		t.Errorf("last-error file = %q, want it to hold %q", b, ferr.Error())
+	}
+	if info, err := os.Stat(p); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("last-error file mode = %v, %v; want 0600", info.Mode().Perm(), err)
+	}
+
+	f.status.Store(http.StatusOK)
+	if _, err := Flush(context.Background(), f.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Errorf("the last-error file is kept after a clean flush (err=%v)", err)
+	}
+}
+
+func TestFlush_RecordsARejectionInTheStateDir(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+	f.status.Store(http.StatusUnauthorized)
+	if _, err := Flush(context.Background(), f.cfg); err == nil {
+		t.Fatal("Flush returned nil on a 401")
+	}
+	b, err := os.ReadFile(filepath.Join(f.dir, FlushErrorFileName))
+	if err != nil || !strings.Contains(string(b), "401") || !strings.Contains(string(b), RejectedFileName) {
+		t.Errorf("last-error file = %q, %v; want the 401 and where the rows went", b, err)
+	}
+}
+
+// fillQuarantine fills the quarantine file to its cap.
+func fillQuarantine(t *testing.T, dir string) {
+	t.Helper()
+	big := strings.Repeat("y", RejectedMaxBytes-1)
+	if err := os.WriteFile(filepath.Join(dir, RejectedFileName), []byte(big+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The quarantine file is bounded like the spool. A row that fails validation
+// can never be sent, so when it does not fit it is dropped and counted, the
+// rows behind it are still sent, and the last error says so (#4299 review).
+func TestFlush_TheQuarantineFileIsBounded(t *testing.T) {
+	f := newSinkFixture(t)
+	fillQuarantine(t, f.dir)
+	bad := promptRedacted()
+	bad.Kind = pb.GuardrailKind(99)
+	f.spool(t, bad, promptRedacted(), toolRedacted())
+
+	res, err := Flush(context.Background(), f.cfg)
+	if err == nil {
+		t.Fatal("a finding dropped for want of room must make the flush fail")
+	}
+	if res.Sent != 2 || res.Quarantined != 0 || res.Kept != 0 || res.Dropped != 1 {
+		t.Errorf("result = %+v, want 2 sent, 0 quarantined, 0 kept, 1 dropped", res)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, sendingFile)); !os.IsNotExist(err) {
+		t.Errorf("the malformed row was kept and blocks the spool (err=%v)", err)
+	}
+	if info, _ := os.Stat(filepath.Join(f.dir, RejectedFileName)); info.Size() > RejectedMaxBytes {
+		t.Errorf("quarantine file grew to %d bytes", info.Size())
+	}
+	b, rerr := os.ReadFile(filepath.Join(f.dir, FlushErrorFileName))
+	if rerr != nil {
+		t.Fatalf("no last-error file: %v", rerr)
+	}
+	for _, want := range []string{"dropped 1", "kept 0", "moved 0", "1 invalid"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("last error %q does not say %q", b, want)
+		}
+	}
+	if strings.Contains(string(b), "were kept") {
+		t.Errorf("last error %q claims rows were kept", b)
+	}
+}
+
+// runRecovery is the documented recovery step: append the quarantine to the
+// spool and remove it.
+func runRecovery(t *testing.T, dir string) {
+	t.Helper()
+	q, err := os.ReadFile(filepath.Join(dir, RejectedFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, err := os.OpenFile(filepath.Join(dir, spoolFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.Write(q); err != nil {
+		t.Fatal(err)
+	}
+	_ = sp.Close()
+	if err := os.Remove(filepath.Join(dir, RejectedFileName)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The documented recovery step drains: after a full quarantine kept a batch
+// the server refused, renewing access and appending the quarantine back sends
+// everything on the next flushes, and a malformed row goes back to the
+// quarantine instead of blocking.
+func TestFlush_TheRecoveryStepDrains(t *testing.T) {
+	f := newSinkFixture(t)
+	fillQuarantine(t, f.dir)
+	bad := promptRedacted()
+	bad.Kind = pb.GuardrailKind(99)
+	f.spool(t, promptRedacted(), toolRedacted())
+	f.status.Store(http.StatusUnauthorized)
+	if res, err := Flush(context.Background(), f.cfg); err == nil || res.Kept != 2 {
+		t.Fatalf("setup: %+v, %v; want 2 kept and an error", res, err)
+	}
+
+	// The quarantine also holds a malformed row the operator appends back.
+	bad.ObservedAt = timestamppb.New(time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC))
+	b, _ := protojson.Marshal(bad)
+	q, _ := os.OpenFile(filepath.Join(f.dir, RejectedFileName), os.O_APPEND|os.O_WRONLY, 0o600)
+	_, _ = q.Write(append(b, '\n'))
+	_ = q.Close()
+
+	runRecovery(t, f.dir)
+	f.status.Store(http.StatusOK)
+	var sent, quarantined int
+	for i := 0; i < 3; i++ {
+		res, err := Flush(context.Background(), f.cfg)
+		if err != nil {
+			t.Fatalf("flush %d after recovery: %v", i, err)
+		}
+		sent += res.Sent
+		quarantined += res.Quarantined
+	}
+	if sent != 2 || quarantined != 1 {
+		t.Errorf("after recovery: %d sent, %d quarantined; want 2 and 1", sent, quarantined)
+	}
+	for _, name := range []string{sendingFile, spoolFile, FlushErrorFileName} {
+		if _, err := os.Stat(filepath.Join(f.dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s is left after recovery (err=%v)", name, err)
+		}
+	}
+	if n := countLines(t, filepath.Join(f.dir, RejectedFileName)); n != 1 {
+		t.Errorf("quarantine rows = %d, want only the malformed one", n)
+	}
+}
+
+// A torn last line in the quarantine (a write cut short) does not swallow the
+// next row appended there, and after recovery it is dropped as not a record
+// while the rows around it are sent.
+func TestFlush_ATornQuarantineLineIsSkipped(t *testing.T) {
+	f := newSinkFixture(t)
+	good, _ := protojson.Marshal(func() *pb.GuardrailHookRecord {
+		r := promptRedacted()
+		r.ObservedAt = timestamppb.New(time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC))
+		return r
+	}())
+	torn := []byte(`{"event":"GUARDRAIL_HOOK_EVENT_WRAPPER","kind":"GUARD`)
+	if err := os.WriteFile(filepath.Join(f.dir, RejectedFileName), append(append(good, '\n'), torn...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := toolRedacted()
+	bad.Kind = pb.GuardrailKind(99)
+	f.spool(t, bad)
+	if res, err := Flush(context.Background(), f.cfg); err != nil || res.Quarantined != 1 {
+		t.Fatalf("quarantine after a torn line: %+v, %v", res, err)
+	}
+	if n := countLines(t, filepath.Join(f.dir, RejectedFileName)); n != 3 {
+		t.Errorf("quarantine lines = %d, want 3: the row appended after a torn line is on its own line", n)
+	}
+
+	runRecovery(t, f.dir)
+	res, err := Flush(context.Background(), f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sent != 1 || res.Dropped != 1 || res.Quarantined != 1 {
+		t.Errorf("result = %+v, want the good row sent, the torn line dropped, the malformed row quarantined", res)
+	}
+}
+
+// A batch the server rejects for good while the quarantine is full stays in
+// the pending file, and the last error does not claim it was moved.
+func TestFlush_ARejectedBatchThatDoesNotFitIsKept(t *testing.T) {
+	f := newSinkFixture(t)
+	fillQuarantine(t, f.dir)
+	f.spool(t, promptRedacted(), toolRedacted())
+	f.status.Store(http.StatusUnauthorized)
+
+	res, err := Flush(context.Background(), f.cfg)
+	if err == nil {
+		t.Fatal("Flush returned nil")
+	}
+	if res.Quarantined != 0 || res.Kept != 2 || res.Dropped != 0 {
+		t.Errorf("result = %+v, want 0 quarantined, 2 kept, 0 dropped", res)
+	}
+	if n := countLines(t, filepath.Join(f.dir, sendingFile)); n != 2 {
+		t.Errorf("pending rows = %d, want both kept", n)
+	}
+	b, _ := os.ReadFile(filepath.Join(f.dir, FlushErrorFileName))
+	if strings.Contains(string(b), "were moved") || !strings.Contains(string(b), "moved 0") || !strings.Contains(string(b), "kept 2") {
+		t.Errorf("last error %q, want it to say moved 0, kept 2 and no claim that rows were moved", b)
+	}
+}
