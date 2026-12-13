@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.152.1] - 2026-12-13
+
+
+### Fixed
+
+- **An explicit `command_policy.unlisted_action` of `END_RUN` now ends the run at the first refused command** (#4297). Since #3801 both an unset action and `END_RUN` gave a run one retry before a refused command ended it, so a caller could not ask for "the first refused command ends the run, for a person to approve". Only an unset action (or a value this build does not know) keeps the one retry. `REFUSE_CONTINUE`, `ALLOW_RECORDED`, command-mode runs, hard denies and the engine-tool equivalents (#3873) are unchanged, and an older daemon reads `END_RUN` as before, so a caller can send it to any daemon that advertises `box_run_refuse_continue`.
+
 ## [0.152.0] - 2026-12-13
 
 
