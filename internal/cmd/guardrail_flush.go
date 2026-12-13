@@ -82,7 +82,8 @@ func flushFindings(ctx context.Context, _ io.Writer, stateDir, server, tokenFile
 }
 
 // describeFlush prints the flush's summary. The last-error file is named only
-// when the flush failed: a clean flush removes it.
+// when the flush failed and wrote it: a clean flush removes it, and a flush
+// that failed before it could write it has nothing there.
 func describeFlush(w io.Writer, r guardrailhook.SinkResult, err error) {
 	switch {
 	case r.Skipped:
@@ -95,7 +96,7 @@ func describeFlush(w io.Writer, r guardrailhook.SinkResult, err error) {
 			fmt.Fprintf(w, "guardrail flush: %d quarantined in %s (invalid, or rejected by the server)\n",
 				r.Quarantined, guardrailhook.RejectedFileName)
 		}
-		if err != nil {
+		if err != nil && r.ErrorRecorded {
 			fmt.Fprintf(w, "guardrail flush: the error is also in %s in the state directory\n", guardrailhook.FlushErrorFileName)
 		}
 	}
