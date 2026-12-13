@@ -70,3 +70,21 @@ func TestTestBinaryRerunAsCLIDoesNotRunTheSuite(t *testing.T) {
 		t.Errorf("re-run did not say why it stopped:\n%s", out)
 	}
 }
+
+// Quarantined rows are named in the flush's summary, with where they are and
+// where the last error is (#4299).
+func TestDescribeFlush_NamesQuarantinedRows(t *testing.T) {
+	var b strings.Builder
+	describeFlush(&b, guardrailhook.SinkResult{Sent: 2, Quarantined: 3})
+	out := b.String()
+	for _, want := range []string{"2 sent", "3 quarantined", guardrailhook.RejectedFileName} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary %q does not name %q", out, want)
+		}
+	}
+	b.Reset()
+	describeFlush(&b, guardrailhook.SinkResult{Sent: 1})
+	if strings.Contains(b.String(), "quarantined") {
+		t.Errorf("summary %q mentions a quarantine that did not happen", b.String())
+	}
+}

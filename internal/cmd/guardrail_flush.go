@@ -31,7 +31,15 @@ is. A finding carries its kind, type, outcome and a short redacted excerpt,
 never a flagged value, and a blocked prompt carries no excerpt. Rows the server
 has no type for (coverage rows, a tool's input) are counted and not sent.
 
-A failed send keeps the unsent rows for the next flush (exit status 1).`,
+A row the server could not store (a kind the proto does not define, or a
+type, tool name, session or agent id over 256 characters) is not sent: it is
+moved to findings.rejected in the state directory. So is a batch the server
+refuses for good (a 4xx such as an invalid request or a token it will not
+take), and the later batches are still sent (exit status 1). A failure that
+may pass (the network, a 5xx, a 408 or 429) keeps the unsent rows for the next
+flush (exit status 1). The last failure is written to flush.error in the state
+directory, since the hook discards a background flush's output; a clean flush
+removes it.`,
 	Args:              cobra.NoArgs,
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	RunE:              runGuardrailFlush,
@@ -75,6 +83,10 @@ func describeFlush(w io.Writer, r guardrailhook.SinkResult) {
 		fmt.Fprintln(w, "guardrail flush: another flush is running")
 	default:
 		fmt.Fprintf(w, "guardrail flush: %d sent, %d not sendable, %d refused (organisation does not enforce)\n", r.Sent, r.Dropped, r.Refused)
+		if r.Quarantined > 0 {
+			fmt.Fprintf(w, "guardrail flush: %d quarantined in %s (invalid, or rejected by the server; see %s)\n",
+				r.Quarantined, guardrailhook.RejectedFileName, guardrailhook.FlushErrorFileName)
+		}
 	}
 }
 

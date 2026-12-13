@@ -561,7 +561,17 @@ created on first use. The state directory
   server that says the organisation does not enforce Guardrails gets its rows
   discarded rather than held back; one that says it has no findings key keeps them. Only findings with a kind are sent;
   coverage rows and a tool's input have no server type and are counted and
-  dropped, and a blocked prompt is sent without its excerpt. A flush needs no
+  dropped, and a blocked prompt is sent without its excerpt. No row is kept
+  for good (#4299): a row that fails validation in the box (a kind the proto
+  does not define, or a type, tool name, session or agent id over 256
+  characters) is never sent, and a batch the server refuses for a reason a
+  retry cannot change (a 4xx other than 408 or 429, and other than the
+  FailedPrecondition answers above) is not kept; both go to
+  `findings.rejected`, bounded like the spool, and the later batches are
+  still sent. Only a failure that may pass (the network, a 5xx, 408, 429)
+  keeps the rows. A failed flush writes its time and error to `flush.error`,
+  since the hook discards a background flush's output; a clean flush removes
+  it. A flush needs no
   new credential and reads only the calling user's own spool, so a
   collaborator without the box token reports nothing (a known limit);
 - `stamps/<pid>`, touched on every invocation and named after the agent
