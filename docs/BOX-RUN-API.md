@@ -251,9 +251,10 @@ the refusal text back and can try a plainer command (#3801). The hint is fixed
 text naming the kind of refusal and never an argument. The refusal is recorded
 as a `REFUSED_CONTINUED` event that carries the refusal's close reason, which is
 what marks it as the run's one retry; the sink stores one per run, and the next
-such refusal is a `BLOCKED` that ends the run. This holds for `END_RUN` and an
-unset `unlisted_action`, at every tool-access level; it does not apply to a
-command run (no next call), to `ALLOW_RECORDED`, to hard denies, effect guards or
+such refusal is a `BLOCKED` that ends the run. This holds for an
+unset `unlisted_action` (and a value this build does not know), at every tool-access level.
+An explicit `END_RUN` has no retry: the first such command ends the run. The retry also does
+not apply to a command run (no next call), to `ALLOW_RECORDED`, to hard denies, effect guards or
 `deny` entries, which still end the run at once, or to `REFUSE_CONTINUE`, which
 has its own cap. Nothing waits for an answer: an approved re-run
 is a new run that carries `approval`. A refusal records a `BLOCKED` event with
@@ -276,8 +277,10 @@ so do unresolvable commands unless the caller chose `REFUSE_CONTINUE`.
 
 A caller can extend that to every command nothing else decides:
 `command_policy.unlisted_action` (capability `box_run_refuse_continue`).
-`END_RUN`, the default and what an unset field means, behaves as described
-above (the first such command is the run's one retry, the next ends it). `REFUSE_CONTINUE` refuses every command that is only `NOT_ALLOWED` or
+An unset field behaves as described above (the first such command is the
+run's one retry, the next ends it). An explicit `END_RUN` is the strict form: the
+first such command ends the run, so a caller that wants a person to approve it can
+ask for exactly that; an older daemon reads it like an unset field. `REFUSE_CONTINUE` refuses every command that is only `NOT_ALLOWED` or
 `UNRESOLVABLE`, one that does not parse included, for that one call only: the
 run continues, a `REFUSED_CONTINUED` event is recorded, and the hint is fixed
 text that names the kind of refusal and never an argument of the command (the

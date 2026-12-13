@@ -12,13 +12,13 @@ import (
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// #3801: at END_RUN or an unset action, the first command nothing else decides
+// #3801: at an unset action, the first command nothing else decides
 // is refused for that one call, with a fixed hint, and the run continues; the
-// second ends the run. Equivalent-tool refusals (#3873) and REFUSE_CONTINUE
+// second ends the run. An explicit END_RUN has no retry: it ends at the first. Equivalent-tool refusals (#3873) and REFUSE_CONTINUE
 // (#3897) keep their own rules.
 
-func TestRunPre_FirstUnlistedRefusalContinuesUnderEndRunOrUnset(t *testing.T) {
-	for _, act := range []pb.AgentUnlistedAction{actUnset, actEndRun} {
+func TestRunPre_FirstUnlistedRefusalContinuesUnderAnUnsetAction(t *testing.T) {
+	for _, act := range []pb.AgentUnlistedAction{actUnset} {
 		cfg := cfgWithAction(act, "Read", "Grep", "Glob")
 		for _, cmd := range []string{"python3 script.py", "which go", "sed -n 1p file", "rm -rf /tmp/x", "grep a . | wc -l"} {
 			r := runPre(t, cfg, cmd, nil)
@@ -42,7 +42,7 @@ func TestRunPre_FirstUnlistedRefusalContinuesUnderEndRunOrUnset(t *testing.T) {
 // A line that does not parse or cannot be resolved is the first refusal too, with the hint that says to write plain commands.
 func TestRunPre_FirstUnresolvableRefusalContinues(t *testing.T) {
 	for _, cmd := range []string{"echo 'unterminated", "echo ./{a,b}"} {
-		r := runPre(t, cfgWithAction(actEndRun, "Read"), cmd, nil)
+		r := runPre(t, cfgWithAction(actUnset, "Read"), cmd, nil)
 		if r.ended || !r.denied || r.hint != unresolvableContinueHint {
 			t.Errorf("%q: ended=%v denied=%v hint=%q, want the unresolvable hint and a continued run", cmd, r.ended, r.denied, r.hint)
 		}
@@ -160,5 +160,46 @@ func TestSink_RefuseContinueIgnoresTheFirstRetryLimit(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An explicit END_RUN is the strict form: the first command nothing else decides ends the run, so a caller that
+// wants a person to approve it can ask for exactly that. Only an unset action keeps the one retry (#3801).
+func TestRunPre_ExplicitEndRunEndsAtTheFirstUnlistedRefusal(t *testing.T) {
+	cfg := cfgWithAction(actEndRun, "Read", "Grep", "Glob")
+	for _, cmd := range []string{"python3 script.py", "which go", "sed -n 1p file", "rm -rf /tmp/x", "grep a . | wc -l"} {
+		r := runPre(t, cfg, cmd, nil)
+		if !r.ended || len(r.events) != 1 || r.events[0].GetKind() != evBlocked {
+			t.Errorf("%q: ended=%v events=%v, want the run to end with one BLOCKED", cmd, r.ended, r.events)
+		}
+		if r.hint == unlistedContinueHint || !strings.Contains(r.hint, "The run ends") {
+			t.Errorf("%q: hint %q, want the refusal that says the run ends, not the continue hint", cmd, r.hint)
+		}
+	}
+}
+
+// A line that does not parse or cannot be resolved is a refusal like any other: it ends an explicit END_RUN run.
+func TestRunPre_ExplicitEndRunEndsAtTheFirstUnresolvableRefusal(t *testing.T) {
+	for _, cmd := range []string{"echo 'unterminated", "echo ./{a,b}"} {
+		r := runPre(t, cfgWithAction(actEndRun, "Read"), cmd, nil)
+		if !r.ended || len(r.events) != 1 || r.events[0].GetKind() != evBlocked {
+			t.Errorf("%q: ended=%v events=%v, want the run to end with one BLOCKED", cmd, r.ended, r.events)
+		}
+	}
+}
+
+// What continues under every action still does: a command with an allowed engine-tool equivalent (#3873).
+func TestRunPre_ExplicitEndRunStillContinuesAnEquivalentTool(t *testing.T) {
+	r := runPre(t, cfgWithAction(actEndRun, "Read", "Grep", "Glob"), "grep -rn x .", nil)
+	if r.ended || !strings.Contains(r.hint, "Grep") || len(r.events) != 1 || r.events[0].GetKind() != evContinued {
+		t.Errorf("ended=%v hint=%q events=%v, want the Grep hint and a continued run", r.ended, r.hint, r.events)
+	}
+}
+
+// A value this build does not know reads as an unset action, with its one retry: nothing about it changes.
+func TestRunPre_UnknownActionKeepsTheOneRetry(t *testing.T) {
+	r := runPre(t, cfgWithAction(pb.AgentUnlistedAction(99), "Read"), "python3 script.py", nil)
+	if r.ended || !r.denied || r.hint != unlistedContinueHint {
+		t.Errorf("unknown action: ended=%v denied=%v hint=%q, want the first refusal continued", r.ended, r.denied, r.hint)
 	}
 }

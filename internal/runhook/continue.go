@@ -24,10 +24,13 @@ const (
 )
 
 // firstRetry reports whether the run gets the one retry after a refused command (#3801): an engine run whose
-// action is END_RUN, unset, or one this build does not know (all read as END_RUN). REFUSE_CONTINUE has its own,
-// larger cap; a command-mode run has no next call; ALLOW_RECORDED keeps ending the run when a rule refuses a command.
+// action is unset, or one this build does not know. An explicit END_RUN does not: a caller that asks for it wants
+// the first refused command to end the run, so that a person can approve it, and an unset action is how a caller
+// says it has no preference. REFUSE_CONTINUE has its own, larger cap; a command-mode run has no next call;
+// ALLOW_RECORDED keeps ending the run when a rule refuses a command.
 func (c Config) firstRetry() bool {
-	return c.Command == "" && !c.refuseContinue() && !c.allowRecorded()
+	return c.Command == "" && c.UnlistedAction != pb.AgentUnlistedAction_AGENT_UNLISTED_ACTION_END_RUN &&
+		!c.refuseContinue() && !c.allowRecorded()
 }
 
 // refuseContinue reports whether the run chose REFUSE_CONTINUE. Any other value, one this build does not

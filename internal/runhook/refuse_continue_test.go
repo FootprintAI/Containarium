@@ -87,14 +87,15 @@ func TestRunPre_RefuseContinueKeepsTheEquivalentToolHint(t *testing.T) {
 	}
 }
 
-func TestRunPre_UnlistedUnderEndRunOrUnsetEndsTheRunOnceTheRetryIsSpent(t *testing.T) {
+// An explicit END_RUN has no retry to spend (it ends at the first refusal: first_retry_test.go).
+func TestRunPre_UnlistedUnderAnUnsetActionEndsTheRunOnceTheRetryIsSpent(t *testing.T) {
 	spent := func(e *pb.AgentCommandEvent) error {
 		if e.GetKind() == evContinued && e.GetCloseReason() != pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_UNSPECIFIED {
 			return errCapReached // the sink's answer to a run's second first-retry event (#3801)
 		}
 		return nil
 	}
-	for _, act := range []pb.AgentUnlistedAction{actUnset, actEndRun, pb.AgentUnlistedAction(99)} {
+	for _, act := range []pb.AgentUnlistedAction{actUnset, pb.AgentUnlistedAction(99)} {
 		cfg := cfgWithAction(act, "Read", "Grep", "Glob")
 		for _, cmd := range []string{"python3 script.py", "which go", "pg_isready"} {
 			r := runPre(t, cfg, cmd, spent)
@@ -117,15 +118,15 @@ func TestRunPre_UnparseableAndUnresolvableUnderRefuseContinueContinue(t *testing
 		if cont.ended || !cont.denied || len(cont.events) != 1 || cont.events[0].GetKind() != evContinued {
 			t.Errorf("%q under REFUSE_CONTINUE: ended=%v denied=%v events=%v, want a continued refusal", cmd, cont.ended, cont.denied, cont.events)
 		}
-		// Under END_RUN the first such line is the run's one retry (#3801) and the second ends it.
-		end := runPre(t, cfgWithAction(actEndRun, "Read", "Grep", "Glob"), cmd, func(e *pb.AgentCommandEvent) error {
+		// Under an unset action the first such line is the run's one retry (#3801) and the second ends it.
+		end := runPre(t, cfgWithAction(actUnset, "Read", "Grep", "Glob"), cmd, func(e *pb.AgentCommandEvent) error {
 			if e.GetKind() == evContinued {
 				return errCapReached
 			}
 			return nil
 		})
 		if !end.ended || len(end.events) != 2 || end.events[1].GetKind() != evBlocked {
-			t.Errorf("%q under END_RUN with the retry spent: ended=%v events=%v, want the run to end with a BLOCKED", cmd, end.ended, end.events)
+			t.Errorf("%q under an unset action with the retry spent: ended=%v events=%v, want the run to end with a BLOCKED", cmd, end.ended, end.events)
 		}
 	}
 }
