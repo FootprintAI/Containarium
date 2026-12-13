@@ -561,7 +561,27 @@ created on first use. The state directory
   server that says the organisation does not enforce Guardrails gets its rows
   discarded rather than held back; one that says it has no findings key keeps them. Only findings with a kind are sent;
   coverage rows and a tool's input have no server type and are counted and
-  dropped, and a blocked prompt is sent without its excerpt. A flush needs no
+  dropped, and a blocked prompt is sent without its excerpt. No row is kept
+  for good (#4299): a row that fails validation in the box (a kind the proto
+  does not define, or a type, tool name, session or agent id over 256
+  characters) is never sent, and a batch the server refuses for a reason a
+  retry cannot change (a 4xx other than 408, 425 or 429, and other than the
+  FailedPrecondition answers above) is not kept; both go to
+  `findings.rejected`, bounded like the spool, and the later batches are
+  still sent. When that file is full, a refused batch stays in
+  `findings.sending` and the flush fails; a row that failed validation can
+  never be sent, so it is dropped and counted rather than block the rows
+  behind it, and the flush fails. A write cut short there never swallows
+  the next row: each append starts on a fresh line, and a torn line read
+  back is not a record and is dropped. To send quarantined rows again
+  (after a box token is renewed, say), append the file to the spool and
+  remove it: `cat findings.rejected >> findings.jsonl && rm findings.rejected`
+  in the state directory; invalid rows go back to the quarantine. Only a
+  failure that may pass (the network, a 5xx, 408, 425, 429) keeps the rows.
+  A failed flush writes its time, its error and how many rows it sent,
+  moved, kept and dropped to `flush.error`, under the flush lock, since the
+  hook discards a background flush's output; a clean flush removes it. A
+  flush needs no
   new credential and reads only the calling user's own spool, so a
   collaborator without the box token reports nothing (a known limit);
 - `stamps/<pid>`, touched on every invocation and named after the agent

@@ -70,3 +70,27 @@ func TestTestBinaryRerunAsCLIDoesNotRunTheSuite(t *testing.T) {
 		t.Errorf("re-run did not say why it stopped:\n%s", out)
 	}
 }
+
+// Quarantined rows are named in the flush's summary, with where they are; the
+// last-error file is named only when the flush failed, since a clean one
+// removes it (#4299).
+func TestDescribeFlush_NamesQuarantinedRows(t *testing.T) {
+	var b strings.Builder
+	describeFlush(&b, guardrailhook.SinkResult{Sent: 2, Quarantined: 3}, errors.New("rejected"))
+	out := b.String()
+	for _, want := range []string{"2 sent", "3 quarantined", guardrailhook.RejectedFileName, guardrailhook.FlushErrorFileName} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary %q does not name %q", out, want)
+		}
+	}
+	b.Reset()
+	describeFlush(&b, guardrailhook.SinkResult{Sent: 2, Quarantined: 3}, nil)
+	if !strings.Contains(b.String(), "3 quarantined") || strings.Contains(b.String(), guardrailhook.FlushErrorFileName) {
+		t.Errorf("clean summary %q: want the quarantine named and no %s", b.String(), guardrailhook.FlushErrorFileName)
+	}
+	b.Reset()
+	describeFlush(&b, guardrailhook.SinkResult{Sent: 1}, nil)
+	if strings.Contains(b.String(), "quarantined") {
+		t.Errorf("summary %q mentions a quarantine that did not happen", b.String())
+	}
+}
