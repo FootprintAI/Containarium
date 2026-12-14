@@ -3609,6 +3609,39 @@
         ]
       }
     },
+    "/v1/containers/{username}/box-hook": {
+      "get": {
+        "summary": "Read a box's in-box agent-box version",
+        "description": "Reports the agent-box a policed run on the box would use: its status, version and sha256. The value is diagnostic only, since the box's root user can replace the file. Not implemented yet: answers UNIMPLEMENTED. Box owner or admin, containers:read scope.",
+        "operationId": "ContainerService_GetBoxHook",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetBoxHookResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "username",
+            "description": "The box's owner username.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Containers"
+        ]
+      }
+    },
     "/v1/containers/{username}/cleanup-disk": {
       "post": {
         "summary": "Clean up container disk space",
@@ -13382,6 +13415,18 @@
       "default": "BOX_CONTAINER_RUNTIME_UNSPECIFIED",
       "description": "BoxContainerRuntime is the container runtime the collection script found\nin the box.\n\n - BOX_CONTAINER_RUNTIME_NONE: No container runtime with running containers: the journal only.\n - BOX_CONTAINER_RUNTIME_DOCKER: Rootful docker.\n - BOX_CONTAINER_RUNTIME_PODMAN: Podman (rootful or rootless) has running containers. Unsupported.\n - BOX_CONTAINER_RUNTIME_DOCKER_ROOTLESS: A rootless docker daemon. Unsupported."
     },
+    "BoxHookStatus": {
+      "type": "string",
+      "enum": [
+        "BOX_HOOK_STATUS_UNSPECIFIED",
+        "BOX_HOOK_STATUS_PRESENT",
+        "BOX_HOOK_STATUS_NOT_INSTALLED",
+        "BOX_HOOK_STATUS_UNTRUSTED",
+        "BOX_HOOK_STATUS_UNREADABLE"
+      ],
+      "default": "BOX_HOOK_STATUS_UNSPECIFIED",
+      "description": "BoxHookStatus says what the daemon found where a box's in-box agent-box\nshould be (#4335).\n\n - BOX_HOOK_STATUS_PRESENT: A trusted agent-box with a readable version.\n - BOX_HOOK_STATUS_UNTRUSTED: A file is there but fails the trust rule a policed run applies: not\nroot-owned, or group or world writable.\n - BOX_HOOK_STATUS_UNREADABLE: Trusted, but no version could be read from it."
+    },
     "BoxLogLine": {
       "type": "object",
       "properties": {
@@ -17374,6 +17419,22 @@
       "properties": {
         "record": {
           "$ref": "#/definitions/BackupRecord"
+        }
+      }
+    },
+    "GetBoxHookResponse": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/definitions/BoxHookStatus"
+        },
+        "version": {
+          "type": "string",
+          "description": "Bare version, e.g. \"0.152.1\". Set for PRESENT only."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Hex sha256 of the file. Set for PRESENT and UNREADABLE."
         }
       }
     },

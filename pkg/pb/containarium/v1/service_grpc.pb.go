@@ -50,6 +50,7 @@ const (
 	ContainerService_StartBoxRun_FullMethodName               = "/containarium.v1.ContainerService/StartBoxRun"
 	ContainerService_GetBoxRunUserStatus_FullMethodName       = "/containarium.v1.ContainerService/GetBoxRunUserStatus"
 	ContainerService_ListBoxRuns_FullMethodName               = "/containarium.v1.ContainerService/ListBoxRuns"
+	ContainerService_GetBoxHook_FullMethodName                = "/containarium.v1.ContainerService/GetBoxHook"
 	ContainerService_TailBoxRunLog_FullMethodName             = "/containarium.v1.ContainerService/TailBoxRunLog"
 	ContainerService_TailBoxLogs_FullMethodName               = "/containarium.v1.ContainerService/TailBoxLogs"
 	ContainerService_StopBoxRun_FullMethodName                = "/containarium.v1.ContainerService/StopBoxRun"
@@ -293,6 +294,10 @@ type ContainerServiceClient interface {
 	// as connecting to the box: ssh:write, and the box owner or one of its
 	// collaborators.
 	ListBoxRuns(ctx context.Context, in *ListBoxRunsRequest, opts ...grpc.CallOption) (*ListBoxRunsResponse, error)
+	// GetBoxHook reports which in-box agent-box a policed run on a box would
+	// use (#4335). Contract only until the probe lands: it answers
+	// UNIMPLEMENTED.
+	GetBoxHook(ctx context.Context, in *GetBoxHookRequest, opts ...grpc.CallOption) (*GetBoxHookResponse, error)
 	// TailBoxRunLog reads one byte window of a box run's log (#2123), the
 	// TailRunLog contract (#2096) for `code run` logs: resumable (pass
 	// end_offset back as start_offset) and bounded (max_bytes,
@@ -827,6 +832,16 @@ func (c *containerServiceClient) ListBoxRuns(ctx context.Context, in *ListBoxRun
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListBoxRunsResponse)
 	err := c.cc.Invoke(ctx, ContainerService_ListBoxRuns_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *containerServiceClient) GetBoxHook(ctx context.Context, in *GetBoxHookRequest, opts ...grpc.CallOption) (*GetBoxHookResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetBoxHookResponse)
+	err := c.cc.Invoke(ctx, ContainerService_GetBoxHook_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1536,6 +1551,10 @@ type ContainerServiceServer interface {
 	// as connecting to the box: ssh:write, and the box owner or one of its
 	// collaborators.
 	ListBoxRuns(context.Context, *ListBoxRunsRequest) (*ListBoxRunsResponse, error)
+	// GetBoxHook reports which in-box agent-box a policed run on a box would
+	// use (#4335). Contract only until the probe lands: it answers
+	// UNIMPLEMENTED.
+	GetBoxHook(context.Context, *GetBoxHookRequest) (*GetBoxHookResponse, error)
 	// TailBoxRunLog reads one byte window of a box run's log (#2123), the
 	// TailRunLog contract (#2096) for `code run` logs: resumable (pass
 	// end_offset back as start_offset) and bounded (max_bytes,
@@ -1858,6 +1877,9 @@ func (UnimplementedContainerServiceServer) GetBoxRunUserStatus(context.Context, 
 }
 func (UnimplementedContainerServiceServer) ListBoxRuns(context.Context, *ListBoxRunsRequest) (*ListBoxRunsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListBoxRuns not implemented")
+}
+func (UnimplementedContainerServiceServer) GetBoxHook(context.Context, *GetBoxHookRequest) (*GetBoxHookResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetBoxHook not implemented")
 }
 func (UnimplementedContainerServiceServer) TailBoxRunLog(context.Context, *TailBoxRunLogRequest) (*TailBoxRunLogResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TailBoxRunLog not implemented")
@@ -2587,6 +2609,24 @@ func _ContainerService_ListBoxRuns_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ContainerServiceServer).ListBoxRuns(ctx, req.(*ListBoxRunsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ContainerService_GetBoxHook_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetBoxHookRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ContainerServiceServer).GetBoxHook(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ContainerService_GetBoxHook_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ContainerServiceServer).GetBoxHook(ctx, req.(*GetBoxHookRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -3628,6 +3668,10 @@ var ContainerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListBoxRuns",
 			Handler:    _ContainerService_ListBoxRuns_Handler,
+		},
+		{
+			MethodName: "GetBoxHook",
+			Handler:    _ContainerService_GetBoxHook_Handler,
 		},
 		{
 			MethodName: "TailBoxRunLog",
