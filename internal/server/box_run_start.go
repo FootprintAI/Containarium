@@ -1130,7 +1130,7 @@ const (
 
 // daemonCapabilities is the list GetSystemInfo reports.
 func daemonCapabilities() []string {
-	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap, DaemonCapBoxRunRefuseContinue, DaemonCapBoxRunCommandDeny, DaemonCapBoxRunUnlistedAllow, DaemonCapBoxRunPinnedScript, DaemonCapBoxRunExactAllow}
+	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap, DaemonCapBoxRunRefuseContinue, DaemonCapBoxRunCommandDeny, DaemonCapBoxRunUnlistedAllow, DaemonCapBoxRunPinnedScript, DaemonCapBoxRunExactAllow, DaemonCapBoxHookInfo}
 }
 
 // boxRunNameCollidesWithDerivedFile reports whether name would alias a file or

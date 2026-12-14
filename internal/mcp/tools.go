@@ -1283,6 +1283,20 @@ func (s *Server) registerTools() {
 			Handler: handleCodeStop,
 		},
 		{
+			Name: "code_hook",
+			Description: "Show the version of a box's in-box agent-box, the hook a policed run would use: " +
+				"status, version and sha256. Diagnostic only. The box must be running. Same function " +
+				"as `containarium code hook`.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"box"},
+				"properties": map[string]interface{}{
+					"box": map[string]interface{}{"type": "string", "description": "Box (owner username) to read."},
+				},
+			},
+			Handler: handleCodeHook,
+		},
+		{
 			Name: "code_runs",
 			Description: "List the code runs on a box (containarium code run) through the daemon API, " +
 				"no SSH needed: name, outcome (running, exited, or unknown when the run was killed " +
@@ -2133,6 +2147,7 @@ func toolScopeAssignments() map[string]string {
 		"toggle_auto_sleep":  auth.ScopeContainersWrite,
 		"list_containers":    auth.ScopeContainersRead,
 		"get_container":      auth.ScopeContainersRead,
+		"code_hook":          auth.ScopeContainersRead,
 		"debug_container":    auth.ScopeContainersRead,
 		"get_metrics":        auth.ScopeContainersRead,
 		"get_system_info":    auth.ScopeContainersRead,
@@ -3796,6 +3811,24 @@ func handleCodeRuns(client API, args map[string]interface{}) (string, error) {
 	}
 	var b strings.Builder
 	if err := runlog.WriteBoxRuns(&b, box, runs); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+// handleCodeHook is a thin wrapper over the read `containarium code hook`
+// prints.
+func handleCodeHook(client API, args map[string]interface{}) (string, error) {
+	box := strings.TrimSpace(getStringArg(args, "box", ""))
+	if box == "" {
+		return "", fmt.Errorf("`box` is required")
+	}
+	resp, err := client.GetBoxHook(box)
+	if err != nil {
+		return "", fmt.Errorf("read the agent-box of %s: %w", box, err)
+	}
+	var b strings.Builder
+	if err := runlog.WriteBoxHook(&b, box, resp); err != nil {
 		return "", err
 	}
 	return b.String(), nil

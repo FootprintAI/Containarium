@@ -73,6 +73,7 @@ func init() {
 type boxRunsAPI interface {
 	runlog.BoxLister
 	runlog.BoxTailer
+	boxHookAPI
 	Close() error
 }
 

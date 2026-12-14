@@ -582,6 +582,19 @@ func (c *Client) ListBoxRuns(username string) ([]*pb.BoxRun, error) {
 	return out.GetRuns(), nil
 }
 
+// GetBoxHook reads which agent-box a box would run under a policy (#4336).
+func (c *Client) GetBoxHook(username string) (*pb.GetBoxHookResponse, error) {
+	respBody, err := c.doRequest("GET", "/v1/containers/"+url.PathEscape(username)+"/box-hook", nil)
+	if err != nil {
+		return nil, err
+	}
+	out := &pb.GetBoxHookResponse{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(respBody, out); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+	return out, nil
+}
+
 // TailBoxRunLog reads one window of a box run's log (#2123).
 func (c *Client) TailBoxRunLog(req *pb.TailBoxRunLogRequest) (*pb.TailBoxRunLogResponse, error) {
 	respBody, err := c.doRequest("GET", runlog.BoxQuery(req), nil)

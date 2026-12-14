@@ -49,6 +49,7 @@ type API interface {
 	ListCrews() (*ListCrewsResponse, error)
 	RunCrew(req RunCrewRequest) (*RunCrewResponse, error)
 	TailRunLog(req *pb.TailRunLogRequest) (*pb.TailRunLogResponse, error)
+	GetBoxHook(username string) (*pb.GetBoxHookResponse, error)
 	ListBoxRuns(username string) ([]*pb.BoxRun, error)
 	TailBoxRunLog(req *pb.TailBoxRunLogRequest) (*pb.TailBoxRunLogResponse, error)
 	// A box's journal and container logs (#3643).
