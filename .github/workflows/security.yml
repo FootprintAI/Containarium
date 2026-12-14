@@ -156,7 +156,7 @@ jobs:
           args: '-no-fail -exclude-generated -fmt sarif -out gosec-results.sarif ./...'
 
       - name: Upload SARIF results
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v3
         if: always()
         with:
           sarif_file: gosec-results.sarif
@@ -293,7 +293,7 @@ jobs:
           severity: 'CRITICAL,HIGH'
 
       - name: Upload Trivy SARIF results
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v3
         if: always()
         with:
           sarif_file: trivy-results.sarif
