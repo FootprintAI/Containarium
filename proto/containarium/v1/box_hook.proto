@@ -1,0 +1,31 @@
+syntax = "proto3";
+package containarium.v1;
+
+option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1";
+
+// BoxHookStatus says what the daemon found where a box's in-box agent-box
+// should be (#4335).
+enum BoxHookStatus {
+  BOX_HOOK_STATUS_UNSPECIFIED = 0;
+  // A trusted agent-box with a readable version.
+  BOX_HOOK_STATUS_PRESENT = 1;
+  BOX_HOOK_STATUS_NOT_INSTALLED = 2;
+  // A file is there but fails the trust rule a policed run applies: not
+  // root-owned, or group or world writable.
+  BOX_HOOK_STATUS_UNTRUSTED = 3;
+  // Trusted, but no version could be read from it.
+  BOX_HOOK_STATUS_UNREADABLE = 4;
+}
+
+message GetBoxHookRequest {
+  // The box's owner username.
+  string username = 1;
+}
+
+message GetBoxHookResponse {
+  BoxHookStatus status = 1;
+  // Bare version, e.g. "0.152.1". Set for PRESENT only.
+  string version = 2;
+  // Hex sha256 of the file. Set for PRESENT and UNREADABLE.
+  string sha256 = 3;
+}

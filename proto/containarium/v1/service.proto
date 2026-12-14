@@ -7,6 +7,7 @@ import "containarium/v1/config.proto";
 import "containarium/v1/alert.proto";
 import "containarium/v1/secrets.proto";
 import "containarium/v1/box_run.proto";
+import "containarium/v1/box_hook.proto";
 import "containarium/v1/box_logs.proto";
 import "google/api/annotations.proto";
 import "protoc-gen-openapiv2/options/annotations.proto";
@@ -563,6 +564,20 @@ service ContainerService {
       summary: "List a box's code runs";
       description: "Returns the box's current code-run records (containarium code run): name, start and end time, exit code, outcome (running/exited/unknown), and log path. Box owner or collaborator, ssh:write scope.";
       tags: "Code Runs";
+    };
+  }
+
+  // GetBoxHook reports which in-box agent-box a policed run on a box would
+  // use (#4335). Contract only until the probe lands: it answers
+  // UNIMPLEMENTED.
+  rpc GetBoxHook(GetBoxHookRequest) returns (GetBoxHookResponse) {
+    option (google.api.http) = {
+      get: "/v1/containers/{username}/box-hook"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Read a box's in-box agent-box version";
+      description: "Reports the agent-box a policed run on the box would use: its status, version and sha256. The value is diagnostic only, since the box's root user can replace the file. Not implemented yet: answers UNIMPLEMENTED. Box owner or admin, containers:read scope.";
+      tags: "Containers";
     };
   }
 
