@@ -1,0 +1,86 @@
+name: Data guardrail e2e
+
+# Proves the data guardrail's mechanism end to end with the real CLI
+# (docs/architecture/guardrail.md): scan, apply, verify, and every refusal
+# the design promises — tampered output, a foreign key, a weaker policy a
+# consumer does not accept, an engine that cannot cover a policy kind, a
+# coverage gap, and the mock engine. The lane runs scripts/guardrail-data-e2e.sh
+# against the fixture engine in test/e2e/guardrail/fixtureengine.
+#
+# It proves the mechanism, not detection quality: no detection engine ships
+# in this repository, and the fixture flags only its own literal markers.
+# Needs no Incus, no server and no credentials.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'internal/guardrail/**'
+      - 'internal/guardrailpolicy/**'
+      - 'internal/cmd/**'
+      - 'cmd/containarium/**'
+      - 'proto/containarium/v1/guardrail.proto'
+      - 'pkg/pb/containarium/v1/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/actions/setup-go-cached/**'
+      - 'test/e2e/guardrail/**'
+      - 'scripts/guardrail-data-e2e.sh'
+      - '.github/workflows/guardrail-data-e2e.yml'
+  # No `branches:` filter on pull_request: a base filter leaves stacked PRs
+  # with no checks at all (same reasoning as tenant-guard-e2e.yml).
+  pull_request:
+    paths:
+      - 'internal/guardrail/**'
+      - 'internal/guardrailpolicy/**'
+      - 'internal/cmd/**'
+      - 'cmd/containarium/**'
+      - 'proto/containarium/v1/guardrail.proto'
+      - 'pkg/pb/containarium/v1/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/actions/setup-go-cached/**'
+      - 'test/e2e/guardrail/**'
+      - 'scripts/guardrail-data-e2e.sh'
+      - '.github/workflows/guardrail-data-e2e.yml'
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  data-guardrail-e2e:
+    name: Data guardrail scan/apply/verify (real CLI, fixture engine)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version: '1.27.5'
+          cache-name: shared
+
+      - name: Run the data guardrail lane
+        env:
+          # Fixed path so the failure artifact below can find the logs.
+          GR_E2E_WORK: ${{ runner.temp }}/gr-e2e
+        run: bash scripts/guardrail-data-e2e.sh
+
+      - name: Upload logs and outputs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: guardrail-data-e2e-logs
+          path: ${{ runner.temp }}/gr-e2e
+          retention-days: 7
+          if-no-files-found: warn
