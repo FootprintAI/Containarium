@@ -3,7 +3,9 @@ package guardrailhook
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,6 +83,13 @@ const (
 	// organization"). It is matched because the code is shared with "no
 	// findings key configured"; a distinct code would remove the match.
 	notEnforcedMessage = "is not enforced"
+
+	// notEnforcingStampFile records, in the state directory, that the server
+	// said the org does not enforce. Its modification time starts the back-off
+	// and its content is a fingerprint of the token and org that were refused.
+	notEnforcingStampFile = "flush.not-enforcing"
+	// notEnforcingBackoff is how long no findings are sent after such a refusal.
+	notEnforcingBackoff = time.Hour
 )
 
 // SinkConfig is one flush's settings. Zero values take the defaults.
@@ -283,6 +292,16 @@ func flushLocked(ctx context.Context, cfg SinkConfig, token, org string) (SinkRe
 		return res, rewritePending(pending, nil)
 	}
 
+	// An org that refused findings is not asked again until the back-off ends:
+	// each retry would put excerpts and session ids in the gateway's logs for
+	// nothing. The rows are discarded, as a refusal would discard them.
+	stamp := filepath.Join(cfg.StateDir, notEnforcingStampFile)
+	if notEnforcingBackoffActive(stamp, token, org, time.Now()) {
+		res.Refused, res.Dropped = countDiscarded(lines)
+		_ = os.Remove(pending)
+		return res, nil
+	}
+
 	rejected := filepath.Join(cfg.StateDir, RejectedFileName)
 	// quarantine moves rows to the quarantine file and returns those that did
 	// not fit (or could not be written); they are never discarded.
@@ -344,8 +363,13 @@ func flushLocked(ctx context.Context, cfg SinkConfig, token, org string) (SinkRe
 				res.Dropped += dropped
 				return res, withRejections(keep(append(batchRows, lines[used:]...), err), rejectErrs)
 			case refused:
+				// Every row left is discarded with the batch, so all are counted.
 				res.Refused += len(batch)
 				res.Dropped += dropped
+				restRefused, restDropped := countDiscarded(lines[used:])
+				res.Refused += restRefused
+				res.Dropped += restDropped
+				_ = os.WriteFile(stamp, []byte(notEnforcingFingerprint(token, org)), 0o600)
 				rmErr := os.Remove(pending)
 				if errors.Is(rmErr, os.ErrNotExist) {
 					rmErr = nil
@@ -353,6 +377,7 @@ func flushLocked(ctx context.Context, cfg SinkConfig, token, org string) (SinkRe
 				return res, withRejections(rmErr, rejectErrs)
 			default:
 				res.Sent += len(batch)
+				_ = os.Remove(stamp)
 			}
 		}
 		res.Dropped += dropped
@@ -374,6 +399,41 @@ func flushLocked(ctx context.Context, cfg SinkConfig, token, org string) (SinkRe
 	res.Quarantined += more.Quarantined
 	res.Kept += more.Kept
 	return res, withRejections(err, rejectErrs)
+}
+
+// notEnforcingFingerprint identifies the box identity a refusal was for.
+func notEnforcingFingerprint(token, org string) string {
+	sum := sha256.Sum256([]byte(token + "\x00" + org))
+	return hex.EncodeToString(sum[:])
+}
+
+// notEnforcingBackoffActive reports whether a refusal for this token and org
+// is younger than the back-off. A stamp for another token or org, or an
+// expired one, is removed.
+func notEnforcingBackoffActive(stamp, token, org string, now time.Time) bool {
+	info, err := os.Stat(stamp)
+	if err != nil {
+		return false
+	}
+	got, rerr := os.ReadFile(stamp) // #nosec G304 -- the sink's own stamp in its state directory
+	if rerr != nil || string(got) != notEnforcingFingerprint(token, org) || now.Sub(info.ModTime()) >= notEnforcingBackoff {
+		_ = os.Remove(stamp)
+		return false
+	}
+	return true
+}
+
+// countDiscarded splits rows that are about to be discarded into those the
+// server would have refused and those that were never sendable.
+func countDiscarded(rows [][]byte) (refused, dropped int) {
+	for _, r := range rows {
+		if _, ok := mapSinkRecord(r); ok {
+			refused++
+		} else {
+			dropped++
+		}
+	}
+	return refused, dropped
 }
 
 // withRejections joins a flush's error with the rejections it quarantined.
