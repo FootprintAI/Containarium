@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.153.0] - 2026-12-15
+
+### Added
+
+- **`GetBoxHook` contract (#4335).** `GET /v1/containers/{username}/box-hook` is defined for reading which in-box `agent-box` a policed run would use.
+- **`containarium code hook <box>` shows which `agent-box` a box would run (#4336).** It reports the version and sha256, or why there is none, for a box on any backend. `GetBoxHook` is now implemented and `GetSystemInfo` advertises `box_hook_info`.
+
+### Fixed
+
+- **A failed rollback in `AddCollaborator` is no longer silent** (#4244). When
+  a later step of adding a collaborator failed and removing the account created
+  by an earlier step also failed, the account was left behind with nothing
+  logged. Each failed rollback is now logged with the account and the box, and
+  is part of the returned error.
+- **A data race on a peer's address is fixed** (#4272). Peer discovery could
+  rewrite a known peer's address while another goroutine was building a request
+  URL from it.
+- **A guardrail finding the server refuses no longer stops a box's reporting** (#4299). `containarium guardrail flush` kept every row the server answered with an error, so one batch refused for good (an expired box token, an invalid request) was retried every minute while new findings filled the spool and were then dropped without notice. A batch the server refuses with a 4xx (other than 408, 425, 429 and the "organisation does not enforce" and "no findings key" answers, which are unchanged) is now moved to `findings.rejected` in the hook's state directory and the later batches are still sent; a network failure, 5xx, 408, 425 or 429 keeps the rows for the next flush as before. A row with a kind the proto does not define, or a type, tool name, session or agent id over 256 characters, fails validation in the box and goes to the same file instead of being sent. The quarantine file is bounded like the spool: when it is full, a refused batch stays for the next flush and an invalid row, which can never be sent, is dropped and counted rather than hold up the rows behind it; either way the flush fails. To send quarantined rows again, append `findings.rejected` to `findings.jsonl` and remove it. Each failed flush writes its error, with how many rows were sent, moved, kept and dropped, to `flush.error` in the state directory, which a clean flush removes.
+- **A guardrail finding recorded while a flush was rotating the spool is no
+  longer lost** (#4300). The hook's append to the findings spool and
+  `containarium guardrail flush`'s rename-and-read of it now share a short
+  lock in the state directory (`spool.lock`), released before the flush
+  posts anything, so a row written at that moment is either sent or left in
+  the fresh spool for the next flush.
+- **Two guardrail flushes can no longer run at once** (#4302). `containarium
+  guardrail flush` now holds its lock (`flush.lock` in the state directory)
+  as an operating-system file lock instead of a lock file it replaced once it
+  looked old, so a long flush can no longer be taken over by a second one,
+  and a flush that crashed no longer leaves a lock that blocks the next one.
+
+### Security
+
+- **The command-policy staging path now trusts a file it keeps open, not one it re-opens by path.** A box is never less trusted because of this; it closes a narrow window where a stale re-check could be satisfied without the content it priced in actually being what gets used.
+
 ## [0.152.1] - 2026-12-13
 
 

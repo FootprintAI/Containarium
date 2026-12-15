@@ -1,1 +1,0 @@
-- **The command-policy staging path now trusts a file it keeps open, not one it re-opens by path.** A box is never less trusted because of this; it closes a narrow window where a stale re-check could be satisfied without the content it priced in actually being what gets used.

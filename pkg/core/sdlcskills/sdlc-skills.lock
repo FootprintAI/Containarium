@@ -20,5 +20,5 @@ set.security=security
 
 [sdlc]
 repo=FootprintAI/open-sdlc-skills
-ref=8b9b28d125fe2f5ff2b529da0dc9cc5f41cd58d1
-sha256=259b63bcd4ae1bbd37d46dccc5dc6f793a53e902f31389649346e6230aa9db46
+ref=241544c76c2606ab4866b0ead7216e933b9a6057
+sha256=6e6bbb783825b458e75d1c416ef420987747d8bdba3e0debfa70cb8b5b49b3f4
