@@ -217,8 +217,8 @@ chown root:root "$a" "$a/bin" "$a/s" "$a/events" "$a/exit"
 chmod 0755 "$a" "$a/bin" "$a/s"
 chmod 0700 "$a/events" "$a/exit"
 ` + boxRunAgentBoxSourceScript([]string{"/usr/local/bin/agent-box", ownerHome + "/.local/bin/agent-box"}, "0") + `
-cp -L "$src" "$a/bin/agent-box.new"
-[ "$(stat -L -c '%u %A %i %Y %s' "$src")" = "$srcstat" ] || { rm -f "$a/bin/agent-box.new"; echo "agent-box changed while it was copied: refusing it" >&2; exit 1; }
+cp "$src" "$a/bin/agent-box.new"
+exec 8<&-
 chown root:root "$a/bin/agent-box.new"
 chmod 0755 "$a/bin/agent-box.new"
 mv -f "$a/bin/agent-box.new" ` + q(runhook.AgentBoxPath) + `
@@ -291,15 +291,29 @@ func boxRunTrustedSourceScript(candidates []string, uidWord, what, badWhy, noneM
 	for i, c := range candidates {
 		quoted[i] = q(c)
 	}
+	// Each candidate is OPENED, on the single fd $srcfd, before anything about
+	// it is trusted. Every check below runs on that open file through
+	// /proc/self/fd/$srcfd, never on the path again — once a candidate passes,
+	// $src names the open fd, not the path, so a path swap afterward (which
+	// the box owner can always do: they own the directory, whatever the
+	// file's own owner is) changes what the path says, never what $src reads.
+	// A caller that re-derives the path and re-stats or re-reads it instead of
+	// using $src reopens exactly this hole.
 	return `src=
+srcpath=
 srcstat=
+srcfd=
 for c in ` + strings.Join(quoted, " ") + `; do
-  [ -f "$c" ] && [ -x "$c" ] || continue
-  st=$(stat -L -c '%u %A %i %Y %s' "$c" 2>/dev/null) || continue
-  case "$st" in
-    ` + uidWord + `?????-??-?' '*) src=$c; srcstat=$st; break ;;
-  esac
+  command exec 8<"$c" 2>/dev/null || continue
+  f=/proc/self/fd/8
+  if [ -f "$f" ] && [ -x "$f" ]; then
+    st=$(stat -L -c '%u %A %i %Y %s' "$f" 2>/dev/null) || { exec 8<&-; continue; }
+    case "$st" in
+      ` + uidWord + `?????-??-?' '*) src=$f; srcpath=$c; srcstat=$st; srcfd=8; break ;;
+    esac
+  fi
   echo ` + q(what+" at ") + `"$c ` + badWhy + `: skipping it" >&2
+  exec 8<&-
 done
 [ -n "$src" ] || { echo ` + q(noneMsg) + ` >&2; exit 1; }`
 }
