@@ -829,7 +829,7 @@ who owns the machine.
 | the proto contract | a real detection engine: rules packs, NER models, checksum-verified identifiers, per-language recognizers |
 | the CLI: scan / apply / verify / keygen / hook / redact | the engine's own vault semantics if it keeps one (this flow's vault is a local JSON file) |
 | redaction, token-aware gate, attestation, verification | distribution and licensing of the engine |
-| a mock engine for contract checks, and a scripted one for tests | curated recipes/skills that run the flow unattended |
+| a mock engine for contract checks, a scripted one for tests, and a fixture engine for the e2e lane (`test/e2e/guardrail/fixtureengine`, never shipped; it flags only its own literal markers, see `scripts/guardrail-data-e2e.sh`) | curated recipes/skills that run the flow unattended |
 
 This mirrors how the rest of the platform is built: the OSS repository
 carries the mechanism and the contract; detection, and other opinionated or

@@ -1,0 +1,5 @@
+[
+  {"literal": "FIXTURE-PII-NAME-0001", "kind": "pii", "type": "FIXTURE_NAME"},
+  {"literal": "fixture-pii-phone-0100", "kind": "pii", "type": "FIXTURE_PHONE"},
+  {"literal": "FIXTURE-SECRET-TOKEN-0001", "kind": "secret", "type": "FIXTURE_TOKEN"}
+]

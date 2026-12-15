@@ -43,21 +43,25 @@ import (
 // entry is not a detector.
 
 // findingBuilders may construct a GuardrailFinding: the test-support
-// scripted engine and the flag-gated mock (`guardrail engine serve --mock`),
-// which flags only its documented marker strings.
+// scripted engine, the flag-gated mock (`guardrail engine serve --mock`),
+// which flags only its documented marker strings, and the e2e fixture engine,
+// which flags only the literal markers in its fixture file. The fixture is
+// test-only: no cmd/ package imports it, and it never ships.
 var findingBuilders = map[string]bool{
 	"internal/guardrail/guardrailtest/engine.go": true,
 	"internal/guardrail/engine_mock.go":          true,
+	"test/e2e/guardrail/fixtureengine/main.go":   true,
 }
 
 // scanImplementers may declare Scan(...) (*GuardrailScanResponse, error):
-// the gRPC client, the scripted and mock engines, and the RPC adapter that
-// serves the mock.
+// the gRPC client, the scripted and mock engines, the RPC adapter that
+// serves the mock, and the e2e fixture engine (test-only, see findingBuilders).
 var scanImplementers = map[string]bool{
 	"internal/guardrail/engine.go":               true,
 	"internal/guardrail/engine_mock.go":          true,
 	"internal/guardrail/guardrailtest/engine.go": true,
 	"internal/cmd/guardrail_engine.go":           true,
+	"test/e2e/guardrail/fixtureengine/main.go":   true,
 }
 
 // structuralRegexps are the regular expressions allowed in the guarded
@@ -88,7 +92,9 @@ func TestNoBuiltInDetectionRules(t *testing.T) {
 	}
 	var problems []string
 	fset := token.NewFileSet()
-	for _, top := range []string{"internal", "cmd"} {
+	// test/e2e/guardrail holds the fixture engine for the data guardrail
+	// e2e lane; it is walked so its findings and Scan are reviewed too.
+	for _, top := range []string{"internal", "cmd", "test/e2e/guardrail"} {
 		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
