@@ -102,11 +102,16 @@ for c in ` + strings.Join(quoted, " ") + `; do
   [ -f "$c" ] && [ -x "$c" ] && found=1
 done
 [ -n "$found" ] || { echo not_installed; exit 0; }
-src=$(exec 2>/dev/null
+srcpath=$(exec 2>/dev/null
 ` + boxRunTrustedSourceScript(candidates, shellSingleQuote(uid+" "), "agent-box", "is not trusted", "none is trusted") + `
-printf '%s' "$src") || { echo untrusted; exit 0; }
-exec 3<"$src" || exit 1
-f=/proc/$$/fd/3
+printf '%s' "$srcpath") || { echo untrusted; exit 0; }
+# Reopened here, by path, deliberately: this probe is read-only and
+# re-verifies trust on its own freshly opened fd below before trusting
+# anything it reads through it, so a swap in between buys an attacker
+# nothing — the reopened file either is root-owned 0755 (and the attacker
+# cannot make their own file that), or the probe reports it untrusted.
+exec 3<"$srcpath" || exit 1
+f=/proc/self/fd/3
 case "$(stat -L -c '%u %A' "$f")" in
   ` + shellSingleQuote(uid+" ") + `?????-??-?) ;;
   *) echo untrusted; exit 0 ;;
