@@ -249,6 +249,46 @@ func TestFlush_AnOrgThatDoesNotEnforceIsNotAnError(t *testing.T) {
 	}
 }
 
+// A retried findings.sending must not leave the fresh spool waiting for a
+// later flush (#4295).
+func TestFlush_ARetriedPendingFileIsFollowedByTheFreshSpool(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+	f.status.Store(http.StatusServiceUnavailable)
+	if _, err := Flush(context.Background(), f.cfg); err == nil {
+		t.Fatal("Flush returned nil on a 503")
+	}
+	f.spool(t, toolRedacted()) // a hook wrote after the failed flush
+	f.status.Store(http.StatusOK)
+	res, err := Flush(context.Background(), f.cfg)
+	if err != nil || res.Sent != 2 {
+		t.Fatalf("retry: %+v, %v; want the kept row and the fresh row both sent", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, spoolFile)); !os.IsNotExist(err) {
+		t.Error("the fresh spool was left for a later flush")
+	}
+}
+
+// A failed removal of the pending file after a refusal is an error, not a
+// silent success that would resend the rows (#4295).
+func TestFlush_ARefusalWhosePendingFileCannotBeRemovedIsAnError(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+	f.status.Store(http.StatusBadRequest)
+	f.reply.Store(`{"code":9,"message":"agent traffic Guardrails is not enforced for this organization"}`)
+	pending := filepath.Join(f.dir, sendingFile)
+	afterPendingRead = func() {
+		// Make the pending path something os.Remove cannot delete.
+		_ = os.Remove(pending)
+		_ = os.Mkdir(pending, 0o700)
+		_ = os.WriteFile(filepath.Join(pending, "x"), []byte("x"), 0o600)
+	}
+	t.Cleanup(func() { afterPendingRead = nil })
+	if _, err := Flush(context.Background(), f.cfg); err == nil {
+		t.Fatal("Flush returned nil although the pending file could not be removed")
+	}
+}
+
 // "No findings key on this control plane" shares the gRPC code with "the org is
 // not enforcing", and must not delete the rows.
 func TestFlush_AControlPlaneWithNoFindingsKeyKeepsTheRows(t *testing.T) {
