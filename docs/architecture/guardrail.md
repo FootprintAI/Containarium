@@ -46,7 +46,8 @@ raw ─► scan ─► redact ─► re-scan (gate) ─► attest ──► ship
    an HMAC over (kind, type, value) under a key that stays local. Same value,
    same token, so joins across documents survive while the token says
    nothing about the value. PII tokens are recorded in a vault (token →
-   original); secrets are redacted but never vaulted.
+   original); secrets are redacted but never vaulted. Parameters (below) are
+   vaulted like PII.
 3. **Gate.** The redacted output is scanned again. PASS requires no coverage
    gap (a file the engine could not scan, an undecodable file), no finding of
    a kind the policy marks BLOCK, and residual findings within each rule's
@@ -64,6 +65,32 @@ raw ─► scan ─► redact ─► re-scan (gate) ─► attest ──► ship
    attestation whose `kinds_scanned` lacks a required kind is refused by
    name. Only then is the data used.
 
+## Parameters (opt-in)
+
+A **parameter** is a number that carries the customer's own logic: a threshold,
+a rate, a limit or a table entry in source code (`score > 0.73`,
+`new BigDecimal("0.25")`). It is neither personal data nor a credential, so it
+has its own kind, `PARAMETER`.
+
+- **Opt-in.** The default policy does not scan for it, so an existing `apply`
+  is unchanged. Name it in a policy: `{"kind": "GUARDRAIL_KIND_PARAMETER",
+  "action": "GUARDRAIL_ACTION_REDACT"}`. `scan --kind parameter` and
+  `verify --require-kind parameter` take it as well. The `guardrail redact` and
+  box drop-in commands, which strip live text, reject it. (The daemon-side
+  `Redact` RPC accepts any defined kind, as it already does for the inbound
+  kinds, so an engine that reports `PARAMETER` would be asked for it there;
+  nothing in the product asks.)
+- **The engine decides what counts.** The contract only carries the kind. An
+  engine that cannot find parameters answers `FAILED_PRECONDITION`, like any
+  kind it cannot cover, and the run stops before writing anything.
+- **Vaulted, so restorable.** A redacted parameter becomes a placeholder named
+  by the engine's type, and its value goes in the vault like PII. The code
+  cannot run correctly with placeholders in place of its numbers: this is for a
+  consumer that reads the code, not one that executes or ports it. A consumer
+  that must run it needs the originals restored first.
+- **Same limits as any kind.** Detection is not guaranteed, and PASS means the
+  engine found nothing left.
+
 ## Contract (proto first)
 
 `proto/containarium/v1/guardrail.proto`:
@@ -72,7 +99,7 @@ raw ─► scan ─► redact ─► re-scan (gate) ─► attest ──► ship
   engine_version` — implemented by an **engine**, not by the daemon. Stateless.
   No REST mapping: it is a plug point between two processes on the same side
   of a trust boundary, not a product endpoint.
-- `GuardrailKind` (`PII`, `SECRET`), `GuardrailAction` (`ALLOW` / `REDACT` /
+- `GuardrailKind` (`PII`, `SECRET`, and the opt-in `PARAMETER`), `GuardrailAction` (`ALLOW` / `REDACT` /
   `BLOCK`), `GuardrailVerdict` (`PASS` / `FAIL`) — enums, per the repo's
   strong-typing rule. The engine's finer-grained `type` is free text:
   Containarium reports it and never branches on it.
@@ -218,10 +245,10 @@ a tenant's requests never reach another tenant's process.
 
 ```
 containarium guardrail keygen --out ./tenant
-containarium guardrail scan   ./export --engine <local socket or loopback> [--kind pii,secret] [--json]
+containarium guardrail scan   ./export --engine <local socket or loopback> [--kind pii,secret,parameter] [--json]
 containarium guardrail apply  ./export --out ./export-clean --engine <local socket or loopback> --sign-key ./tenant.key [--policy policy.json]
-containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --public-key ./tenant.pub [--require-kind pii,secret]
-containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --trust-bundle ./bundle.json [--require-kind pii,secret]
+containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --public-key ./tenant.pub [--require-kind pii,secret,parameter]
+containarium guardrail verify ./export-clean --attestation ./export-clean.attestation.json --trust-bundle ./bundle.json [--require-kind pii,secret,parameter]
 containarium guardrail redact [file] --engine <local socket or loopback> [--kind pii,secret] [--block secret] [--json]
 containarium guardrail dropin redact <box> [file] [--kind pii,secret] [--block secret] [--json]   # through the daemon
 ```
