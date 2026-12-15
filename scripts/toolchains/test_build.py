@@ -9,7 +9,9 @@ import tarfile
 import tempfile
 import subprocess
 import unittest
+from contextlib import redirect_stderr
 from unittest import mock
+import urllib.error
 import zipfile
 
 
@@ -262,6 +264,80 @@ class ToolchainBuildTest(unittest.TestCase):
         subprocess.run(["bash", str(tree / "install.sh"), str(host)], check=True, capture_output=True)
         out = subprocess.run(["sh", "-c", f'env -i PATH={host}/current/bin /bin/sh -c cobc'], capture_output=True, text=True)
         self.assertEqual(out.stdout.strip(), "cobc fixture")
+
+
+class Response(io.BytesIO):
+    def __init__(self, body, headers=None):
+        super().__init__(body)
+        self.headers = headers or {}
+
+
+def http_error(code, headers=None):
+    return urllib.error.HTTPError("https://example.test/tool", code, "status", headers or {}, None)
+
+
+class DownloadRetryTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.cache = Path(temp.name)
+        spec = importlib.util.spec_from_file_location("build", Path(__file__).with_name("build.py"))
+        self.builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.builder)
+        self.body = b"tool bytes"
+        self.asset = {"url": "https://example.test/tool", "sha256": hashlib.sha256(self.body).hexdigest()}
+
+    def download(self, *responses):
+        """Run download against the given responses; return the delays slept."""
+        log = io.StringIO()
+        with mock.patch.object(self.builder, "urlopen", side_effect=responses) as opened, \
+                mock.patch.object(self.builder.time, "sleep") as sleep, redirect_stderr(log):
+            try:
+                self.target = self.builder.download(self.asset, self.cache)
+            finally:
+                self.calls, self.log = opened.call_count, log.getvalue()
+                self.delays = [call.args[0] for call in sleep.call_args_list]
+        return self.delays
+
+    def test_retries_429_then_succeeds(self):
+        self.download(http_error(429), Response(self.body))
+        self.assertEqual(self.target.read_bytes(), self.body)
+        self.assertEqual(self.calls, 2)
+        self.assertIn("https://example.test/tool: attempt 1/5 failed", self.log)
+        self.assertIn("429", self.log)
+
+    def test_retries_server_and_network_errors_with_backoff(self):
+        delays = self.download(http_error(503), urllib.error.URLError("reset"),
+                               TimeoutError("timed out"), Response(self.body))
+        self.assertEqual(delays, [2, 4, 8])
+
+    def test_honours_retry_after_up_to_the_cap(self):
+        delays = self.download(http_error(429, {"Retry-After": "30"}),
+                               http_error(429, {"Retry-After": "86400"}),
+                               http_error(429, {"Retry-After": "soon"}), Response(self.body))
+        self.assertEqual(delays, [30, 120, 8])
+
+    def test_persistent_429_fails_after_the_last_attempt_and_names_the_url(self):
+        with self.assertRaisesRegex(RuntimeError, "example.test/tool.*5 attempts.*429"):
+            self.download(*[http_error(429) for _ in range(5)])
+        self.assertEqual((self.calls, len(self.delays)), (5, 4))
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_404_fails_on_the_first_attempt(self):
+        with self.assertRaisesRegex(RuntimeError, "example.test/tool.*404"):
+            self.download(http_error(404))
+        self.assertEqual((self.calls, self.delays), (1, []))
+
+    def test_truncated_response_is_retried_and_never_cached(self):
+        length = {"Content-Length": str(len(self.body))}
+        self.download(Response(self.body[:3], length), Response(self.body, length))
+        self.assertEqual(self.target.read_bytes(), self.body)
+        self.assertEqual(self.calls, 2)
+
+    def test_checksum_mismatch_is_not_retried(self):
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            self.download(Response(b"other bytes"))
+        self.assertEqual(self.calls, 1)
 
 
 if __name__ == "__main__":
