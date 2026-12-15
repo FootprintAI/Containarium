@@ -20,6 +20,7 @@ import (
 	"github.com/footprintai/containarium/internal/coderun"
 	"github.com/footprintai/containarium/internal/coderun/engine"
 	"github.com/footprintai/containarium/internal/config"
+	"github.com/footprintai/containarium/internal/guardraildropin"
 	"github.com/footprintai/containarium/internal/runhook"
 	corecontainer "github.com/footprintai/containarium/pkg/core/container"
 	"github.com/footprintai/containarium/pkg/core/toolchain"
@@ -289,6 +290,7 @@ func boxRunSpawnInner(sp boxRunSpawn) string {
 	tokenPath := boxRunTokenPath(name)
 	inner := boxRunToolsPreProbe(toolsTmp) + "( " + sp.command + " ) " + redirect + "; __cx=$?; " +
 		boxRunToolsPostProbe(toolsTmp, toolsPath) +
+		runEndFlush(sp.runToken) +
 		tokenRemoval(sp.runToken, tokenPath) +
 		"printf '%s %s' \"$__cx\" \"$(date -u +%s)\" > " + q(exitPath+".tmp") + " 2>/dev/null && " +
 		"mv -f " + q(exitPath+".tmp") + " " + q(exitPath) + "; exit $__cx"
@@ -1214,6 +1216,33 @@ func requireRunTokenForRunUser(req *pb.StartBoxRunRequest, level string) error {
 			"set StartBoxRunRequest.run_token (capability %s). The box principal is no longer copied into the run user's home; "+
 			"the client that starts the run must be upgraded to send one",
 		req.GetUsername(), DaemonCapBoxRunToken)
+}
+
+// boxRunGuardrailFlushBin is the binary a run's end flush runs: the pinned
+// guardrail CLI the hook drop-in names. A variable so a test can swap it.
+var boxRunGuardrailFlushBin = guardraildropin.HookBinaryPath
+
+// boxRunEndFlushWait bounds how long a run's end flush waits for a flush the
+// hook started that is still running, before it gives up and the run ends.
+const boxRunEndFlushWait = "20s"
+
+// runEndFlush sends the guardrail findings spool once when a run ends, in the
+// run's own shell, before tokenRemoval (#4310): the hook flushes at most once
+// a minute, so a finding recorded in the run's last seconds would otherwise
+// wait for a later run's token, or for none. It runs with the run's token
+// (CONTAINARIUM_JWT_TOKEN_FILE is exported for the whole shell) and the run's
+// environment, the same the hook flushes with, ignores the hook's
+// once-a-minute stamp, and waits for a flush already running so that one's
+// rows and the late ones are both sent. Its output and status are discarded:
+// reporting never changes a run's exit status, and on a box without the
+// guardrail binary it does nothing. Empty when the run has no token: the box
+// token outlives the run, and the hook's next flush sends with it.
+func runEndFlush(token string) string {
+	if token == "" {
+		return ""
+	}
+	bin := shellSingleQuote(boxRunGuardrailFlushBin)
+	return "if [ -x " + bin + " ]; then " + bin + " guardrail flush --wait " + boxRunEndFlushWait + " >/dev/null 2>&1 || true; fi; "
 }
 
 // tokenRemoval is the exit-path cleanup for a run's token file, placed in the

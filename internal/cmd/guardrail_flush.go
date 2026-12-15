@@ -43,7 +43,11 @@ the token is renewed, say), append the file to the spool and remove it, in
 the state directory:
   cat findings.rejected >> findings.jsonl && rm findings.rejected
 A failure that may pass (the network, a 5xx, a 408, 425 or 429) keeps the
-unsent rows for the next flush (exit status 1). The last failure is written to flush.error in the state
+unsent rows for the next flush (exit status 1). Only one flush runs at a time:
+without --wait, a flush that finds another running reports it and sends
+nothing; with --wait, it waits up to that long for the other to end and then
+sends what is left. A daemon-started run flushes this way when it ends, before
+its token file is removed. The last failure is written to flush.error in the state
 directory, since the hook discards a background flush's output; a clean flush
 removes it.`,
 	Args:              cobra.NoArgs,
@@ -55,6 +59,7 @@ var (
 	guardrailFlushServer   string
 	guardrailFlushToken    string
 	guardrailFlushStateDir string
+	guardrailFlushWait     time.Duration
 )
 
 func init() {
@@ -63,22 +68,46 @@ func init() {
 	f.StringVar(&guardrailFlushServer, "server", "", "The server's URL (default CONTAINARIUM_SERVER_URL; https only, except a loopback address)")
 	f.StringVar(&guardrailFlushToken, "token-file", "", "The box or run token file (default CONTAINARIUM_JWT_TOKEN_FILE, else ~/.config/containarium/box-token)")
 	f.StringVar(&guardrailFlushStateDir, "state-dir", "", "The hook's state directory (default as for 'guardrail hook')")
+	f.DurationVar(&guardrailFlushWait, "wait", 0, "When another flush is running, wait up to this long for it to end, then flush (default: do not wait)")
 }
 
 func runGuardrailFlush(cmd *cobra.Command, _ []string) error {
-	res, err := flushFindings(cmd.Context(), cmd.ErrOrStderr(), guardrailFlushStateDir, guardrailFlushServer, guardrailFlushToken)
+	res, err := flushFindings(cmd.Context(), guardrailFlushStateDir, guardrailFlushServer, guardrailFlushToken, guardrailFlushWait)
 	describeFlush(cmd.ErrOrStderr(), res, err)
 	return err
 }
 
-// flushFindings runs one flush with the box's configuration.
-func flushFindings(ctx context.Context, _ io.Writer, stateDir, server, tokenFile string) (guardrailhook.SinkResult, error) {
+// flushFindings runs one flush with the box's configuration. When another
+// flush holds the lock it tries again every flushBusyRetry for up to wait, so
+// a run's end flush (#4310) also sends the rows that arrived after the running
+// flush took the spool; wait 0 reports the busy lock at once.
+func flushFindings(ctx context.Context, stateDir, server, tokenFile string, wait time.Duration) (guardrailhook.SinkResult, error) {
 	// The server comes from the flag or CONTAINARIUM_SERVER_URL only, never
 	// from a login's default server: the box token must go to the control plane
 	// the box belongs to, not to whichever server a user last logged in to.
+	cfg := guardrailhook.SinkConfig{StateDir: stateDir, ServerURL: server, TokenFile: tokenFile}
+	deadline := time.Now().Add(wait)
+	for {
+		res, err := flushOnce(ctx, cfg)
+		if !res.Busy || err != nil || !time.Now().Add(flushBusyRetry).Before(deadline) {
+			return res, err
+		}
+		select {
+		case <-ctx.Done():
+			return res, nil
+		case <-time.After(flushBusyRetry):
+		}
+	}
+}
+
+// flushBusyRetry is how often a waiting flush tries the lock again.
+const flushBusyRetry = 100 * time.Millisecond
+
+// flushOnce is one flush attempt, bounded by its own deadline.
+func flushOnce(ctx context.Context, cfg guardrailhook.SinkConfig) (guardrailhook.SinkResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return guardrailhook.Flush(ctx, guardrailhook.SinkConfig{StateDir: stateDir, ServerURL: server, TokenFile: tokenFile})
+	return guardrailhook.Flush(ctx, cfg)
 }
 
 // describeFlush prints the flush's summary. The last-error file is named only

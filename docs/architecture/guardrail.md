@@ -559,6 +559,21 @@ created on first use. The state directory
   `org_id` claim; the server is `CONTAINARIUM_SERVER_URL` or `--server`, https only except a loopback address, never a login's default server, so the box token goes only where the box is configured to report), and keeps only the rows not yet sent. `guardrail chat` runs
   one when it ends, and the hook starts one detached flush at most once a
   minute when the spool holds rows, so reporting never delays the agent. A
+  daemon-started run with a run token also runs one when its command exits,
+  in the run's own shell and with its token, before that token file is
+  removed (#4310): it ignores the once-a-minute stamp and, with `--wait 20s`,
+  waits for a flush already running, so a finding recorded in the run's last
+  seconds is sent under that run. It is best effort: its output is discarded,
+  the run's exit status is unchanged, and a box without the guardrail binary
+  skips it. Its limit: a row that this flush cannot send (the network or a
+  5xx, a flush still running after the wait, a run that is killed and never
+  reaches its exit path) stays in `findings.sending` or the spool, and the
+  next flush from the same state directory sends it with whatever token that
+  flush holds, which may be a later run's or the box's. The server attributes
+  a report to the presenting token, so such rows are credited to that later
+  principal, which can be a different person; the row's session id stays
+  correct. Rows carry no run of their own, and with no later flush they are
+  never sent. A
   user who cannot read a token sends nothing and the spool is left as it is. A
   server that says the organisation does not enforce Guardrails gets its rows
   discarded rather than held back; one that says it has no findings key keeps them. Only findings with a kind are sent;

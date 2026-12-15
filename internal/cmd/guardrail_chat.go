@@ -673,7 +673,7 @@ func runGuardrailChat(cmd *cobra.Command, _ []string) error {
 	// refusal exits the process, which skips a deferred call, so chatFinish
 	// runs it first; a signal exits at once and leaves the rows for a later flush.
 	flush := func() {
-		if res, err := flushFindings(context.Background(), s.errOut, stateDir, "", ""); err != nil {
+		if res, err := flushFindings(context.Background(), stateDir, "", "", 0); err != nil {
 			fmt.Fprintln(s.errOut, "guardrail chat: warning: findings were not sent: "+err.Error())
 		} else if res.Sent > 0 {
 			fmt.Fprintf(s.errOut, "guardrail chat: %d finding(s) sent to the server\n", res.Sent)
