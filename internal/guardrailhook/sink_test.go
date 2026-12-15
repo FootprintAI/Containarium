@@ -952,3 +952,82 @@ func TestMapSinkRecord_ASecretLeftInAToolResultIsUnredactedAtBatch(t *testing.T)
 		t.Errorf("got outcome %q source %q", f.Outcome, f.Source)
 	}
 }
+
+// refuseOnce arms the fixture's server to say the org does not enforce, spools
+// one row and flushes it, so a back-off stamp exists afterwards.
+func refuseOnce(t *testing.T, f *sinkFixture) {
+	t.Helper()
+	f.status.Store(http.StatusBadRequest)
+	f.reply.Store(`{"code":9,"message":"agent traffic Guardrails is not enforced for this organization"}`)
+	f.spool(t, promptRedacted())
+	if res, err := Flush(context.Background(), f.cfg); err != nil || res.Refused != 1 {
+		t.Fatalf("first flush: %+v, %v; want 1 refused", res, err)
+	}
+}
+
+func TestFlush_AfterARefusalNoFindingsAreSentUntilTheTTLExpires(t *testing.T) {
+	f := newSinkFixture(t)
+	refuseOnce(t, f)
+	f.spool(t, promptRedacted(), toolRedacted())
+	res, err := Flush(context.Background(), f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.posts.Load() != 1 {
+		t.Errorf("posts = %d, want 1: a flush inside the back-off sent findings", f.posts.Load())
+	}
+	if res.Refused != 2 || res.Sent != 0 {
+		t.Errorf("result = %+v, want the 2 discarded rows counted as refused", res)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, sendingFile)); !os.IsNotExist(err) {
+		t.Error("rows kept during the back-off")
+	}
+
+	// Past the TTL the sink asks again, and an org that now enforces is served.
+	stamp := filepath.Join(f.dir, notEnforcingStampFile)
+	old := time.Now().Add(-2 * notEnforcingBackoff)
+	if err := os.Chtimes(stamp, old, old); err != nil {
+		t.Fatal(err)
+	}
+	f.status.Store(http.StatusOK)
+	f.spool(t, promptRedacted())
+	res, err = Flush(context.Background(), f.cfg)
+	if err != nil || res.Sent != 1 {
+		t.Fatalf("after the TTL: %+v, %v; want 1 sent", res, err)
+	}
+	if _, err := os.Stat(stamp); !os.IsNotExist(err) {
+		t.Error("the stamp survived an accepted post")
+	}
+}
+
+func TestFlush_ARefusalCountsEveryDiscardedRowNotJustTheBatch(t *testing.T) {
+	f := newSinkFixture(t)
+	f.cfg.MaxBatch = 1
+	f.status.Store(http.StatusBadRequest)
+	f.reply.Store(`{"code":9,"message":"agent traffic Guardrails is not enforced for this organization"}`)
+	f.spool(t, promptRedacted(), promptRedacted(), promptRedacted())
+	res, err := Flush(context.Background(), f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Refused != 3 || f.posts.Load() != 1 {
+		t.Errorf("refused = %d, posts = %d; want 3, 1", res.Refused, f.posts.Load())
+	}
+}
+
+func TestFlush_ANewTokenClearsTheBackoff(t *testing.T) {
+	f := newSinkFixture(t)
+	refuseOnce(t, f)
+	// A new token (here: another signature on the same org) is a new box
+	// identity; the old refusal says nothing about it.
+	enc := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	tok := enc(`{"alg":"none"}`) + "." + enc(`{"org_id":"`+sinkOrg+`"}`) + ".other"
+	if err := os.WriteFile(f.cfg.TokenFile, []byte(tok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.spool(t, promptRedacted())
+	_, _ = Flush(context.Background(), f.cfg)
+	if f.posts.Load() != 2 {
+		t.Errorf("posts = %d, want 2: a changed token must be tried again", f.posts.Load())
+	}
+}
