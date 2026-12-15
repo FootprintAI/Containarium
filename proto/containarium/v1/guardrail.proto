@@ -39,6 +39,13 @@ enum GuardrailKind {
   GUARDRAIL_KIND_UNSAFE_CODE = 3;
   // Inbound: instruction-override signatures embedded in returned content.
   GUARDRAIL_KIND_PROMPT_INJECTION = 4;
+  // A number that carries the customer's own logic: a threshold, a rate, a
+  // limit or a table entry in source code (`score > 0.73`, `new BigDecimal("0.25")`).
+  // Not personal data and not a credential, so it is neither PII nor SECRET.
+  // Opt-in: the default policy does not scan for it. A policy that names it
+  // redacts it into the vault like PII, so the data owner can restore it; a
+  // consumer that must run the code needs the originals back first.
+  GUARDRAIL_KIND_PARAMETER = 5;
 }
 
 // CodeModelTrafficScanning says whether a `code run`'s model responses are

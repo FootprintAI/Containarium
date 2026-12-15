@@ -43,6 +43,13 @@ const (
 	GuardrailKind_GUARDRAIL_KIND_UNSAFE_CODE GuardrailKind = 3
 	// Inbound: instruction-override signatures embedded in returned content.
 	GuardrailKind_GUARDRAIL_KIND_PROMPT_INJECTION GuardrailKind = 4
+	// A number that carries the customer's own logic: a threshold, a rate, a
+	// limit or a table entry in source code (`score > 0.73`, `new BigDecimal("0.25")`).
+	// Not personal data and not a credential, so it is neither PII nor SECRET.
+	// Opt-in: the default policy does not scan for it. A policy that names it
+	// redacts it into the vault like PII, so the data owner can restore it; a
+	// consumer that must run the code needs the originals back first.
+	GuardrailKind_GUARDRAIL_KIND_PARAMETER GuardrailKind = 5
 )
 
 // Enum value maps for GuardrailKind.
@@ -53,6 +60,7 @@ var (
 		2: "GUARDRAIL_KIND_SECRET",
 		3: "GUARDRAIL_KIND_UNSAFE_CODE",
 		4: "GUARDRAIL_KIND_PROMPT_INJECTION",
+		5: "GUARDRAIL_KIND_PARAMETER",
 	}
 	GuardrailKind_value = map[string]int32{
 		"GUARDRAIL_KIND_UNSPECIFIED":      0,
@@ -60,6 +68,7 @@ var (
 		"GUARDRAIL_KIND_SECRET":           2,
 		"GUARDRAIL_KIND_UNSAFE_CODE":      3,
 		"GUARDRAIL_KIND_PROMPT_INJECTION": 4,
+		"GUARDRAIL_KIND_PARAMETER":        5,
 	}
 )
 
@@ -2959,13 +2968,14 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x15RedactBoxTextResponse\x12F\n" +
 	"\bredacted\x18\x01 \x01(\v2(.containarium.v1.GuardrailRedactResponseH\x00R\bredacted\x12C\n" +
 	"\arefused\x18\x02 \x01(\v2'.containarium.v1.GuardrailRedactBlockedH\x00R\arefusedB\b\n" +
-	"\x06result*\xa7\x01\n" +
+	"\x06result*\xc5\x01\n" +
 	"\rGuardrailKind\x12\x1e\n" +
 	"\x1aGUARDRAIL_KIND_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12GUARDRAIL_KIND_PII\x10\x01\x12\x19\n" +
 	"\x15GUARDRAIL_KIND_SECRET\x10\x02\x12\x1e\n" +
 	"\x1aGUARDRAIL_KIND_UNSAFE_CODE\x10\x03\x12#\n" +
-	"\x1fGUARDRAIL_KIND_PROMPT_INJECTION\x10\x04*\x85\x02\n" +
+	"\x1fGUARDRAIL_KIND_PROMPT_INJECTION\x10\x04\x12\x1c\n" +
+	"\x18GUARDRAIL_KIND_PARAMETER\x10\x05*\x85\x02\n" +
 	"\x18CodeModelTrafficScanning\x12+\n" +
 	"'CODE_MODEL_TRAFFIC_SCANNING_UNSPECIFIED\x10\x00\x12'\n" +
 	"#CODE_MODEL_TRAFFIC_SCANNING_SCANNED\x10\x01\x123\n" +

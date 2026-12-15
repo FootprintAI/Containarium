@@ -162,7 +162,7 @@ func init() {
 	// policy (#2362): an empty list would mean "whatever the engine has
 	// enabled", and a policy that says REDACT SECRET against an engine that
 	// cannot scan secrets must fail, not attest a PASS that never looked.
-	guardrailScanCmd.Flags().StringSliceVar(&guardrailKinds, "kind", nil, "Kinds to scan for: pii, secret. Empty = every kind the engine supports")
+	guardrailScanCmd.Flags().StringSliceVar(&guardrailKinds, "kind", nil, "Kinds to scan for: pii, secret, parameter. Empty = every kind the engine supports")
 	guardrailScanCmd.Flags().BoolVar(&guardrailJSON, "json", false, "Print findings as JSON (offsets and types only, never the text)")
 
 	guardrailApplyCmd.Flags().StringVar(&guardrailOut, "out", "", "Directory to write the redacted copy to (required)")
@@ -176,7 +176,7 @@ func init() {
 	guardrailVerifyCmd.Flags().StringVar(&guardrailAttestFile, "attestation", "", "Attestation JSON written by 'guardrail apply' (required)")
 	guardrailVerifyCmd.Flags().StringVar(&guardrailPublicKey, "public-key", "", "Signer's .pub file (required offline; ignored when a server policy is in force)")
 	guardrailVerifyCmd.Flags().StringVar(&guardrailTrustBundle, "trust-bundle", "", "GuardrailTrustBundle protojson from 'guardrail signer bundle': trusted signers plus revoked keys (offline alternative to --public-key)")
-	guardrailVerifyCmd.Flags().StringSliceVar(&guardrailRequireKinds, "require-kind", nil, "Kinds the attestation must have scanned for (pii, secret); a PASS that never looked for one is refused")
+	guardrailVerifyCmd.Flags().StringSliceVar(&guardrailRequireKinds, "require-kind", nil, "Kinds the attestation must have scanned for (pii, secret, parameter); a PASS that never looked for one is refused")
 	_ = guardrailVerifyCmd.MarkFlagRequired("attestation")
 
 	guardrailKeygenCmd.Flags().StringVar(&guardrailKeygenPrefix, "out", "", "Path prefix for <prefix>.key and <prefix>.pub (required)")
@@ -204,7 +204,9 @@ func guardrailEngine() (guardrail.Engine, func(), error) {
 	return guardrail.NewGRPCEngine(conn), func() { _ = conn.Close() }, nil
 }
 
-// parseGuardrailKinds turns a --kind / --require-kind value list into kinds.
+// parseGuardrailKinds turns a --kind / --block value list into kinds for the
+// text-redaction commands (`guardrail redact`, the box drop-in), which strip
+// live text and take pii and secret only.
 func parseGuardrailKinds(flag string, raw []string) ([]pb.GuardrailKind, error) {
 	var out []pb.GuardrailKind
 	for _, k := range raw {
@@ -220,8 +222,29 @@ func parseGuardrailKinds(flag string, raw []string) ([]pb.GuardrailKind, error) 
 	return out, nil
 }
 
+// parseDatasetGuardrailKinds is parseGuardrailKinds for the dataset commands
+// (`guardrail scan --kind`, `guardrail verify --require-kind`), which also take
+// parameter: a threshold, rate or limit in source code. A dataset run reaches
+// it through a policy rule (`apply --policy`); the text-redaction commands do
+// not take it.
+func parseDatasetGuardrailKinds(flag string, raw []string) ([]pb.GuardrailKind, error) {
+	var out []pb.GuardrailKind
+	for _, k := range raw {
+		if strings.EqualFold(strings.TrimSpace(k), "parameter") {
+			out = append(out, pb.GuardrailKind_GUARDRAIL_KIND_PARAMETER)
+			continue
+		}
+		kinds, err := parseGuardrailKinds(flag, []string{k})
+		if err != nil {
+			return nil, fmt.Errorf("--%s %q: want pii, secret or parameter", flag, k)
+		}
+		out = append(out, kinds...)
+	}
+	return out, nil
+}
+
 func guardrailKindsFromFlag() ([]pb.GuardrailKind, error) {
-	return parseGuardrailKinds("kind", guardrailKinds)
+	return parseDatasetGuardrailKinds("kind", guardrailKinds)
 }
 
 func kindNames(kinds []pb.GuardrailKind) string {
@@ -441,7 +464,7 @@ func runGuardrailVerify(cmd *cobra.Command, args []string) error {
 	if guardrail.IsMockEngine(att.GetEngineId()) {
 		return fmt.Errorf("attestation %s: %w; it does not verify", guardrailAttestFile, guardrail.ErrMockEngine)
 	}
-	required, err := parseGuardrailKinds("require-kind", guardrailRequireKinds)
+	required, err := parseDatasetGuardrailKinds("require-kind", guardrailRequireKinds)
 	if err != nil {
 		return err
 	}
