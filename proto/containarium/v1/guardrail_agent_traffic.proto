@@ -1,0 +1,109 @@
+syntax = "proto3";
+
+package containarium.v1;
+
+import "containarium/v1/guardrail.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1";
+
+// The request body `containarium guardrail flush` posts to the hosted control
+// plane's findings endpoint (#4260, #4305):
+//
+//   POST /v1/orgs/{org_id}/guardrail/agent-traffic/findings
+//
+// The endpoint is served by the hosted control plane, not by this daemon, so
+// no service is declared here: these messages are the client's half of that
+// contract, published so the sink marshals generated types instead of a
+// hand-written copy. The JSON names of the fields and the names of the enum
+// values are the wire contract and must not change; the numbers match the
+// control plane's.
+//
+// Errors the endpoint answers with, as a google.rpc.Status body:
+//   - FAILED_PRECONDITION (REST 400): the org is not enforcing agent-traffic
+//     Guardrails. The sink discards the rows and backs off.
+//   - UNAVAILABLE (REST 503): the control plane has no findings key yet. The
+//     sink keeps the rows and retries.
+// The sink tells them apart by the code alone, never by the message.
+
+// AgentTrafficPath is the enforcement point that handled the traffic.
+enum AgentTrafficPath {
+  AGENT_TRAFFIC_PATH_UNSPECIFIED = 0;
+  // The coding-agent hooks installed in the box (the only path this client
+  // reports).
+  AGENT_TRAFFIC_PATH_IN_BOX_HOOKS = 1;
+  // The model gateway, on the outbound request path.
+  AGENT_TRAFFIC_PATH_GATEWAY = 2;
+  // The platform's run launcher, which redacts a prompt it assembled before
+  // submitting it.
+  AGENT_TRAFFIC_PATH_RUN_LAUNCHER = 3;
+}
+
+// AgentTrafficSource is the kind of traffic a finding was in.
+enum AgentTrafficSource {
+  AGENT_TRAFFIC_SOURCE_UNSPECIFIED = 0;
+  // A prompt the user typed (GUARDRAIL_HOOK_SOURCE_PROMPT).
+  AGENT_TRAFFIC_SOURCE_USER_PROMPT = 1;
+  // A prompt the agent generated from a background event
+  // (GUARDRAIL_HOOK_SOURCE_TASK_NOTIFICATION).
+  AGENT_TRAFFIC_SOURCE_TASK_NOTIFICATION = 2;
+  // A tool's result (GUARDRAIL_HOOK_SOURCE_TOOL_RESULT).
+  AGENT_TRAFFIC_SOURCE_TOOL_RESULT = 3;
+  // An instruction or memory file the agent loaded
+  // (GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS).
+  AGENT_TRAFFIC_SOURCE_INSTRUCTIONS = 4;
+  // A model request (gateway path only).
+  AGENT_TRAFFIC_SOURCE_REQUEST = 5;
+}
+
+// AgentTrafficOutcome is what the guardrail did about a finding.
+enum AgentTrafficOutcome {
+  AGENT_TRAFFIC_OUTCOME_UNSPECIFIED = 0;
+  // The value was replaced before the model saw it.
+  AGENT_TRAFFIC_OUTCOME_REDACTED = 1;
+  // The whole prompt was refused. Its excerpt is never sent.
+  AGENT_TRAFFIC_OUTCOME_BLOCKED = 2;
+  // Found in an instruction file, which the hook cannot change.
+  AGENT_TRAFFIC_OUTCOME_FOUND_IN_INSTRUCTIONS = 3;
+  // The call was denied because the detector was not available.
+  AGENT_TRAFFIC_OUTCOME_DENIED_DETECTOR_UNAVAILABLE = 4;
+  AGENT_TRAFFIC_OUTCOME_DENIED_SECRET_IN_EDIT = 5;
+  AGENT_TRAFFIC_OUTCOME_DENIED_WEBFETCH = 6;
+  // Only part of the text was scanned.
+  AGENT_TRAFFIC_OUTCOME_PARTIALLY_SCANNED = 7;
+  // Another hook's input rewrite won, so a marker reached a file as text.
+  AGENT_TRAFFIC_OUTCOME_MARKER_WRITTEN_LITERALLY = 8;
+  // The value reached, or was about to reach, the model unredacted.
+  AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH = 9;
+}
+
+// AgentTrafficFindingReport is one finding as the box hook reports it. The box
+// and the member are not in it: the control plane takes both from the token.
+message AgentTrafficFindingReport {
+  // When the hook saw the traffic, by the box's clock.
+  google.protobuf.Timestamp occurred_at = 1;
+  string session_id = 2;
+  string agent_id = 3;
+  AgentTrafficPath path = 4;
+  AgentTrafficSource source = 5;
+  // The tool that produced the traffic; empty for a prompt.
+  string tool_name = 6;
+  GuardrailKind kind = 7;
+  // The engine's finer type name (GuardrailFinding.type). For display and
+  // filtering only.
+  string type = 8;
+  AgentTrafficOutcome outcome = 9;
+  // A short window of the text after redaction, at most 400 characters.
+  // Never contains the flagged value; empty for a blocked prompt.
+  string redacted_excerpt = 10;
+  // True when the excerpt was cut to the limit.
+  bool truncated = 11;
+}
+
+// ReportAgentTrafficFindingsRequest is the body of one findings post.
+message ReportAgentTrafficFindingsRequest {
+  // Bound from the URL path; the sink leaves it empty in the body.
+  string org_id = 1;
+  // At most 100 findings per request.
+  repeated AgentTrafficFindingReport findings = 2;
+}
