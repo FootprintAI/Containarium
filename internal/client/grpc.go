@@ -782,6 +782,13 @@ func (c *GRPCClient) ListBoxRuns(username string) ([]*pb.BoxRun, error) {
 	return resp.GetRuns(), nil
 }
 
+// GetBoxHook reads which agent-box a box would run under a policy (#4336).
+func (c *GRPCClient) GetBoxHook(username string) (*pb.GetBoxHookResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return c.client.GetBoxHook(ctx, &pb.GetBoxHookRequest{Username: username})
+}
+
 // GetBoxRunUserStatus reports, read-only, whether the unprivileged run user on a
 // box has a usable agent sign-in: the probe StartBoxRun refuses on, without
 // queueing a run (#3274). The error is returned UNWRAPPED so a daemon too old to

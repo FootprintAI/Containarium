@@ -252,6 +252,10 @@ done
 // above this is accepted too.
 var readToolObservationSince = [3]int{0, 141, 0}
 
+// agentBoxVersionSed matches the line `agent-box version` logs and captures
+// its three numbers; a prerelease suffix is ignored.
+const agentBoxVersionSed = `.*(version v\{0,1\}\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\)[^)]*).*`
+
 // boxRunAgentBoxProbeScript refuses a staged agent-box that lacks what a policed
 // run relies on: the permission hook, its observation of Read/Grep/Glob
 // (#3860: an older build answers `permission-hook` but returns early for every
@@ -267,7 +271,7 @@ func boxRunAgentBoxProbeScript(bin string) string {
 	atLeast := fmt.Sprintf(`[ "$ab_a" -gt %[1]d ] || { [ "$ab_a" -eq %[1]d ] && { [ "$ab_b" -gt %[2]d ] || { [ "$ab_b" -eq %[2]d ] && [ "$ab_c" -ge %[3]d ]; }; }; }`, m[0], m[1], m[2])
 	return q(bin) + ` permission-hook </dev/null 2>&1 | grep -qF ` + q(runhook.HookUsage) + ` || { echo "agent-box on this box predates the permission hook: update it" >&2; exit 1; }
 if ! ` + q(bin) + ` permission-hook </dev/null 2>&1 | grep -qxF ` + q(runhook.ObservesLine()) + `; then
-ab_v=$(` + q(bin) + ` version </dev/null 2>&1 | sed -n 's/.*(version v\{0,1\}\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\)[^)]*).*/\1 \2 \3/p' | head -n 1)
+ab_v=$(` + q(bin) + ` version </dev/null 2>&1 | sed -n 's/` + agentBoxVersionSed + `/\1 \2 \3/p' | head -n 1)
 set -- $ab_v
 ab_a=$1; ab_b=$2; ab_c=$3
 { [ $# -eq 3 ] && { ` + atLeast + `; }; } || { echo "agent-box on this box predates read-tool observation (Read, Grep, Glob would go unrecorded): update it" >&2; exit 1; }

@@ -1613,6 +1613,26 @@ func (c *HTTPClient) ListCollaborators(ownerUsername string) (*pb.ListCollaborat
 	return out, nil
 }
 
+// GetBoxHook reads which agent-box a box would run under a policy (#4336).
+func (c *HTTPClient) GetBoxHook(username string) (*pb.GetBoxHookResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	resp, err := c.doRequest(ctx, http.MethodGet, fmt.Sprintf("/v1/containers/%s/box-hook", url.PathEscape(username)), nil)
+	if err != nil {
+		return nil, fmt.Errorf("get box hook: %w", err)
+	}
+	defer drainClose(resp)
+	bodyBytes, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
+	if resp.StatusCode >= 400 {
+		return nil, httpError(bodyBytes, resp.StatusCode, "get box hook")
+	}
+	out := &pb.GetBoxHookResponse{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(bodyBytes, out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return out, nil
+}
+
 // ListBoxRuns lists a box's code-run records via HTTP (#2123).
 func (c *HTTPClient) ListBoxRuns(username string) ([]*pb.BoxRun, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
