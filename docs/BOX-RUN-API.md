@@ -549,7 +549,9 @@ daemon only delivers it.
   exports `CONTAINARIUM_JWT_TOKEN_FILE` with that path in the run's shell. The
   token travels as file content only: it is in no command line and no script.
 - The file is removed when the run exits and when it is stopped
-  (`StopBoxRun`). A start that fails after asking for the install (the install
+  (`StopBoxRun`). On a box with the guardrail hook, a run that exits first
+  sends its guardrail findings with the token, then removes it (#4310; see
+  `docs/architecture/guardrail.md`); a stopped run does not. A start that fails after asking for the install (the install
   fails, times out after 30 seconds, the request is cancelled, or the spawn
   fails) removes it too, as root. When the start stopped waiting while the
   install was still running, the removal runs once that install finishes. A
