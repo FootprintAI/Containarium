@@ -3,7 +3,6 @@ package guardrailhook
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -111,15 +111,18 @@ func toolRedacted() *pb.GuardrailHookRecord {
 		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, pb.GuardrailKind_GUARDRAIL_KIND_SECRET, "API_KEY", "key=[[API_KEY:ab12]]")
 }
 
-func lastBody(t *testing.T, f *sinkFixture) map[string][]map[string]any {
+// lastBody decodes the last request body as the generated request type. An
+// unknown field or enum name fails the decode, so a body that drifts from the
+// published contract fails every test that reads it.
+func lastBody(t *testing.T, f *sinkFixture) *pb.ReportAgentTrafficFindingsRequest {
 	t.Helper()
 	select {
 	case b := <-f.bodies:
-		var m map[string][]map[string]any
-		if err := json.Unmarshal([]byte(b), &m); err != nil {
-			t.Fatalf("body is not JSON: %v\n%s", err, b)
+		var req pb.ReportAgentTrafficFindingsRequest
+		if err := protojson.Unmarshal([]byte(b), &req); err != nil {
+			t.Fatalf("body is not a ReportAgentTrafficFindingsRequest: %v\n%s", err, b)
 		}
-		return m
+		return &req
 	default:
 		t.Fatal("no request was made")
 		return nil
@@ -137,20 +140,23 @@ func TestFlush_PostsTypedFindingsAndClearsTheSpool(t *testing.T) {
 	if res.Sent != 2 || res.Dropped != 0 {
 		t.Fatalf("result = %+v, want 2 sent, 0 dropped", res)
 	}
-	got := lastBody(t, f)["findings"]
+	got := lastBody(t, f).GetFindings()
 	if len(got) != 2 {
 		t.Fatalf("findings = %d, want 2", len(got))
 	}
-	p := got[0]
-	for k, want := range map[string]string{
-		"path": "AGENT_TRAFFIC_PATH_IN_BOX_HOOKS", "source": "AGENT_TRAFFIC_SOURCE_USER_PROMPT",
-		"kind": "GUARDRAIL_KIND_PII", "type": "EMAIL", "outcome": "AGENT_TRAFFIC_OUTCOME_REDACTED", "sessionId": "s1",
-	} {
-		if p[k] != want {
-			t.Errorf("prompt finding %s = %v, want %s", k, p[k], want)
-		}
+	wantPrompt := &pb.AgentTrafficFindingReport{
+		OccurredAt: timestamppb.New(time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC)),
+		SessionId:  "s1",
+		Path:       pb.AgentTrafficPath_AGENT_TRAFFIC_PATH_IN_BOX_HOOKS,
+		Source:     pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_USER_PROMPT,
+		Kind:       pb.GuardrailKind_GUARDRAIL_KIND_PII,
+		Type:       "EMAIL",
+		Outcome:    pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_REDACTED,
 	}
-	if got[1]["source"] != "AGENT_TRAFFIC_SOURCE_TOOL_RESULT" || got[1]["redactedExcerpt"] != "key=[[API_KEY:ab12]]" {
+	if !proto.Equal(got[0], wantPrompt) {
+		t.Errorf("prompt finding = %v, want %v", got[0], wantPrompt)
+	}
+	if got[1].GetSource() != pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_TOOL_RESULT || got[1].GetRedactedExcerpt() != "key=[[API_KEY:ab12]]" {
 		t.Errorf("tool finding = %v", got[1])
 	}
 	for _, name := range []string{spoolFile, sendingFile} {
@@ -179,7 +185,7 @@ func TestFlush_DropsAndCountsWhatTheServerHasNoTypeFor(t *testing.T) {
 	if res.Sent != 1 || res.Dropped != 3 {
 		t.Fatalf("result = %+v, want 1 sent, 3 dropped", res)
 	}
-	if n := len(lastBody(t, f)["findings"]); n != 1 {
+	if n := len(lastBody(t, f).GetFindings()); n != 1 {
 		t.Errorf("posted %d findings, want only the typed one", n)
 	}
 }
@@ -191,7 +197,7 @@ func TestFlush_ABlockedPromptCarriesNoExcerpt(t *testing.T) {
 	if _, err := Flush(context.Background(), f.cfg); err != nil {
 		t.Fatal(err)
 	}
-	if ex, ok := lastBody(t, f)["findings"][0]["redactedExcerpt"]; ok && ex != "" {
+	if ex := lastBody(t, f).GetFindings()[0].GetRedactedExcerpt(); ex != "" {
 		t.Errorf("a blocked prompt was sent with excerpt %q", ex)
 	}
 }
@@ -204,9 +210,9 @@ func TestFlush_CapsTheExcerptAtFourHundredCharacters(t *testing.T) {
 	if _, err := Flush(context.Background(), f.cfg); err != nil {
 		t.Fatal(err)
 	}
-	g := lastBody(t, f)["findings"][0]
-	if n := len([]rune(g["redactedExcerpt"].(string))); n != 400 || g["truncated"] != true {
-		t.Errorf("excerpt runes = %d, truncated = %v; want 400, true", n, g["truncated"])
+	g := lastBody(t, f).GetFindings()[0]
+	if n := len([]rune(g.GetRedactedExcerpt())); n != 400 || !g.GetTruncated() {
+		t.Errorf("excerpt runes = %d, truncated = %v; want 400, true", n, g.GetTruncated())
 	}
 }
 
@@ -289,13 +295,13 @@ func TestFlush_ARefusalWhosePendingFileCannotBeRemovedIsAnError(t *testing.T) {
 	}
 }
 
-// "No findings key on this control plane" shares the gRPC code with "the org is
-// not enforcing", and must not delete the rows.
+// "No findings key on this control plane" is Unavailable (REST 503), a code of
+// its own, and must not delete the rows.
 func TestFlush_AControlPlaneWithNoFindingsKeyKeepsTheRows(t *testing.T) {
 	f := newSinkFixture(t)
 	f.spool(t, promptRedacted())
-	f.status.Store(http.StatusBadRequest)
-	f.reply.Store(`{"code":9,"message":"the Guardrails findings log is not configured on this control plane (no findings sealer)"}`)
+	f.status.Store(http.StatusServiceUnavailable)
+	f.reply.Store(`{"code":14,"message":"the Guardrails findings log is not configured on this control plane (no findings sealer)"}`)
 	if _, err := Flush(context.Background(), f.cfg); err == nil {
 		t.Fatal("want an error so the rows are retried")
 	}
@@ -673,8 +679,8 @@ func TestFlush_AMalformedRowFailsValidationLocally(t *testing.T) {
 			if res.Sent != 1 || res.Quarantined != 1 {
 				t.Errorf("result = %+v, want 1 sent, 1 quarantined", res)
 			}
-			got := lastBody(t, f)["findings"]
-			if len(got) != 1 || got[0]["source"] != "AGENT_TRAFFIC_SOURCE_USER_PROMPT" {
+			got := lastBody(t, f).GetFindings()
+			if len(got) != 1 || got[0].GetSource() != pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_USER_PROMPT {
 				t.Errorf("posted %v, want only the valid prompt finding", got)
 			}
 			if n := countLines(t, filepath.Join(f.dir, RejectedFileName)); n != 1 {
@@ -948,8 +954,8 @@ func TestMapSinkRecord_ASecretLeftInAToolResultIsUnredactedAtBatch(t *testing.T)
 	if !ok {
 		t.Fatal("the finding was dropped; want it sent")
 	}
-	if f.Outcome != "AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH" || f.Source != "AGENT_TRAFFIC_SOURCE_TOOL_RESULT" {
-		t.Errorf("got outcome %q source %q", f.Outcome, f.Source)
+	if f.GetOutcome() != pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH || f.GetSource() != pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_TOOL_RESULT {
+		t.Errorf("got outcome %v source %v", f.GetOutcome(), f.GetSource())
 	}
 }
 
@@ -1049,17 +1055,17 @@ func TestMapSinkRecord_SourceAndOutcomeMapping(t *testing.T) {
 		name        string
 		source      pb.GuardrailHookSource
 		outcome     pb.GuardrailHookOutcome
-		wantSource  string
-		wantOutcome string // empty: the row is not sent
+		wantSource  pb.AgentTrafficSource
+		wantOutcome pb.AgentTrafficOutcome // UNSPECIFIED: the row is not sent
 	}{
-		{"task notification, redacted", task, redacted, "AGENT_TRAFFIC_SOURCE_TASK_NOTIFICATION", "AGENT_TRAFFIC_OUTCOME_REDACTED"},
-		{"instructions, recorded", instr, recorded, "AGENT_TRAFFIC_SOURCE_INSTRUCTIONS", "AGENT_TRAFFIC_OUTCOME_FOUND_IN_INSTRUCTIONS"},
-		{"prompt, unredacted at batch", prompt, atBatch, "AGENT_TRAFFIC_SOURCE_USER_PROMPT", "AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH"},
-		{"tool result, unredacted at batch", toolRes, atBatch, "AGENT_TRAFFIC_SOURCE_TOOL_RESULT", "AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH"},
-		{"prompt, recorded", prompt, recorded, "", ""},
-		{"task notification, recorded", task, recorded, "", ""},
-		{"tool input, recorded", toolIn, recorded, "", ""},
-		{"tool input, redacted", toolIn, redacted, "", ""},
+		{"task notification, redacted", task, redacted, pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_TASK_NOTIFICATION, pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_REDACTED},
+		{"instructions, recorded", instr, recorded, pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_INSTRUCTIONS, pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_FOUND_IN_INSTRUCTIONS},
+		{"prompt, unredacted at batch", prompt, atBatch, pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_USER_PROMPT, pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH},
+		{"tool result, unredacted at batch", toolRes, atBatch, pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_TOOL_RESULT, pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH},
+		{"prompt, recorded", prompt, recorded, 0, 0},
+		{"task notification, recorded", task, recorded, 0, 0},
+		{"tool input, recorded", toolIn, recorded, 0, 0},
+		{"tool input, redacted", toolIn, redacted, 0, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1070,7 +1076,7 @@ func TestMapSinkRecord_SourceAndOutcomeMapping(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, ok := mapSinkRecord(line)
-			if tc.wantOutcome == "" {
+			if tc.wantOutcome == pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_UNSPECIFIED {
 				if ok {
 					t.Fatalf("sent %+v; want the row not sent", got)
 				}
@@ -1079,8 +1085,8 @@ func TestMapSinkRecord_SourceAndOutcomeMapping(t *testing.T) {
 			if !ok {
 				t.Fatal("the row was dropped; want it sent")
 			}
-			if got.Source != tc.wantSource || got.Outcome != tc.wantOutcome {
-				t.Errorf("got source %q outcome %q; want %q %q", got.Source, got.Outcome, tc.wantSource, tc.wantOutcome)
+			if got.GetSource() != tc.wantSource || got.GetOutcome() != tc.wantOutcome {
+				t.Errorf("got source %v outcome %v; want %v %v", got.GetSource(), got.GetOutcome(), tc.wantSource, tc.wantOutcome)
 			}
 		})
 	}
@@ -1116,5 +1122,97 @@ func TestFlush_ARefusalDiscardsRowsBeyondTheBatchAndSplitsTheCount(t *testing.T)
 	f.status.Store(http.StatusOK)
 	if res, err := Flush(context.Background(), f.cfg); err != nil || res.Sent != 0 || f.posts.Load() != 1 {
 		t.Errorf("later flush: %+v, %v, posts %d; want nothing sent and one post in all", res, err, f.posts.Load())
+	}
+}
+
+// The body the sink sends is the one the hand-written struct sent before the
+// generated types replaced it (#4305): the same field names in the same order,
+// the same enum value names, and the same omissions. wireBeforeGeneratedTypes
+// was captured from the sink at f53dd0c7 for these three records.
+const wireBeforeGeneratedTypes = `{"findings":[` +
+	`{"occurredAt":"2026-12-12T01:02:03Z","sessionId":"s1","path":"AGENT_TRAFFIC_PATH_IN_BOX_HOOKS","source":"AGENT_TRAFFIC_SOURCE_USER_PROMPT","kind":"GUARDRAIL_KIND_PII","type":"EMAIL","outcome":"AGENT_TRAFFIC_OUTCOME_REDACTED"},` +
+	`{"occurredAt":"2026-12-12T01:02:03.123456789Z","sessionId":"s1","agentId":"a1","path":"AGENT_TRAFFIC_PATH_IN_BOX_HOOKS","source":"AGENT_TRAFFIC_SOURCE_TOOL_RESULT","toolName":"Bash","kind":"GUARDRAIL_KIND_SECRET","type":"API_KEY","outcome":"AGENT_TRAFFIC_OUTCOME_REDACTED","redactedExcerpt":"key=[[API_KEY:ab12]]"},` +
+	`{"occurredAt":"2026-12-12T01:02:03Z","sessionId":"s1","path":"AGENT_TRAFFIC_PATH_IN_BOX_HOOKS","source":"AGENT_TRAFFIC_SOURCE_INSTRUCTIONS","kind":"GUARDRAIL_KIND_SECRET","type":"API_KEY","outcome":"AGENT_TRAFFIC_OUTCOME_FOUND_IN_INSTRUCTIONS","redactedExcerpt":"` + "xxxxxxxxxx" + `","truncated":true}` +
+	`]}`
+
+func TestFlush_TheWireBodyIsUnchangedByTheGeneratedTypes(t *testing.T) {
+	f := newSinkFixture(t)
+	tool := toolRedacted()
+	tool.AgentId, tool.ToolName = "a1", "Bash"
+	tool.ObservedAt = timestamppb.New(time.Date(2026, 12, 12, 1, 2, 3, 123456789, time.UTC))
+	instr := rec(pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_INSTRUCTIONS_LOADED, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS,
+		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED, pb.GuardrailKind_GUARDRAIL_KIND_SECRET, "API_KEY", strings.Repeat("x", SinkExcerptMax+1))
+	f.spool(t, promptRedacted(), tool, instr)
+	if _, err := Flush(context.Background(), f.cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(wireBeforeGeneratedTypes, `"xxxxxxxxxx"`, `"`+strings.Repeat("x", SinkExcerptMax)+`"`, 1)
+	select {
+	case got := <-f.bodies:
+		if got != want {
+			t.Errorf("body changed:\n got %s\nwant %s", got, want)
+		}
+	default:
+		t.Fatal("no request was made")
+	}
+}
+
+// A timestamp the old struct wrote with trailing zeros trimmed (".5Z") is now
+// written as protojson writes it (".500Z"). Both are RFC 3339 and decode to the
+// same instant, which is all the control plane's protojson decoder reads.
+func TestFlush_ATimestampDecodesToTheSameInstantAsBefore(t *testing.T) {
+	f := newSinkFixture(t)
+	r := promptRedacted()
+	at := time.Date(2026, 12, 12, 1, 2, 3, 500000000, time.UTC)
+	r.ObservedAt = timestamppb.New(at)
+	f.spool(t, r)
+	if _, err := Flush(context.Background(), f.cfg); err != nil {
+		t.Fatal(err)
+	}
+	var before pb.ReportAgentTrafficFindingsRequest
+	old := `{"findings":[{"occurredAt":"2026-12-12T01:02:03.5Z","sessionId":"s1","path":"AGENT_TRAFFIC_PATH_IN_BOX_HOOKS","source":"AGENT_TRAFFIC_SOURCE_USER_PROMPT","kind":"GUARDRAIL_KIND_PII","type":"EMAIL","outcome":"AGENT_TRAFFIC_OUTCOME_REDACTED"}]}`
+	if err := protojson.Unmarshal([]byte(old), &before); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastBody(t, f); !proto.Equal(got, &before) {
+		t.Errorf("decoded body = %v, want %v", got, &before)
+	}
+}
+
+// The refusal is read from the gRPC code alone (#4305): FailedPrecondition is
+// "this org is not enforcing" whatever the message says, and every other code
+// keeps its own handling whatever its message says.
+func TestFlush_TheRefusalIsReadByCodeNotByMessage(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int32
+		reply       string
+		wantRefused int
+		wantErr     bool
+		wantKept    bool
+	}{
+		{"failed precondition, reworded", http.StatusBadRequest, `{"code":9,"message":"agent-traffic mode is OFF"}`, 1, false, false},
+		{"failed precondition, no message", http.StatusBadRequest, `{"code":9}`, 1, false, false},
+		{"unavailable, with the old refusal wording", http.StatusServiceUnavailable, `{"code":14,"message":"agent traffic Guardrails is not enforced for this organization"}`, 0, true, true},
+		{"invalid argument, with the old refusal wording", http.StatusBadRequest, `{"code":3,"message":"is not enforced"}`, 0, true, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSinkFixture(t)
+			f.spool(t, promptRedacted())
+			f.status.Store(tc.status)
+			f.reply.Store(tc.reply)
+			res, err := Flush(context.Background(), f.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
+			}
+			if res.Refused != tc.wantRefused {
+				t.Errorf("refused = %d, want %d (result %+v)", res.Refused, tc.wantRefused, res)
+			}
+			_, statErr := os.Stat(filepath.Join(f.dir, sendingFile))
+			if kept := statErr == nil; kept != tc.wantKept {
+				t.Errorf("rows kept = %v, want %v", kept, tc.wantKept)
+			}
+		})
 	}
 }

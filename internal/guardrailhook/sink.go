@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	spb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -74,16 +76,6 @@ const (
 	// ServerURLEnv names the server the box reports to.
 	ServerURLEnv = "CONTAINARIUM_SERVER_URL"
 
-	// grpcFailedPrecondition is how the gateway's error body says the org is
-	// not enforcing Guardrails; the status line is 400, shared with every
-	// invalid request, so the code is what is read.
-	grpcFailedPrecondition = 9
-	// notEnforcedMessage is the server's wording for an organisation that is
-	// not on ENFORCE ("agent traffic Guardrails is not enforced for this
-	// organization"). It is matched because the code is shared with "no
-	// findings key configured"; a distinct code would remove the match.
-	notEnforcedMessage = "is not enforced"
-
 	// notEnforcingStampFile records, in the state directory, that the server
 	// said the org does not enforce. Its modification time starts the back-off
 	// and its content is a fingerprint of the token and org that were refused.
@@ -137,31 +129,6 @@ type SinkResult struct {
 	// ErrorRecorded is true when the flush's error was written to
 	// FlushErrorFileName.
 	ErrorRecorded bool
-}
-
-// sinkFinding is one finding in the server's request body. The enum values
-// are the server's proto names.
-type sinkFinding struct {
-	OccurredAt string `json:"occurredAt"`
-	SessionID  string `json:"sessionId,omitempty"`
-	AgentID    string `json:"agentId,omitempty"`
-	Path       string `json:"path"`
-	Source     string `json:"source"`
-	ToolName   string `json:"toolName,omitempty"`
-	Kind       string `json:"kind"`
-	Type       string `json:"type"`
-	Outcome    string `json:"outcome"`
-	Excerpt    string `json:"redactedExcerpt,omitempty"`
-	Truncated  bool   `json:"truncated,omitempty"`
-}
-
-type sinkRequest struct {
-	Findings []sinkFinding `json:"findings"`
-}
-
-type gatewayError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
 }
 
 // DefaultSinkTokenFile is the token a flush presents when none is named.
@@ -323,7 +290,7 @@ func flushLocked(ctx context.Context, cfg SinkConfig, token, org string) (SinkRe
 	}
 	var rejectErrs []error
 	for len(lines) > 0 {
-		var batch []sinkFinding
+		var batch []*pb.AgentTrafficFindingReport
 		var batchRows, invalid [][]byte
 		used, dropped := 0, 0
 		for used < len(lines) && len(batch) < cfg.MaxBatch {
@@ -453,8 +420,8 @@ func (e *rejectedError) Error() string {
 }
 
 // rejectedForGood reports whether a non-2xx answer will not change on a retry:
-// a 4xx other than a timeout or a rate limit. The FailedPrecondition answers
-// are read before this, by code and message.
+// a 4xx other than a timeout or a rate limit. A FailedPrecondition is read
+// before this, by its code.
 func rejectedForGood(status int) bool {
 	switch status {
 	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
@@ -466,12 +433,12 @@ func rejectedForGood(status int) bool {
 // validSinkFinding checks a finding against what the server can store, so a
 // row it would refuse is never sent: a kind the proto defines, and the free
 // text fields no longer than SinkFieldMax.
-func validSinkFinding(f sinkFinding) error {
-	if v, ok := pb.GuardrailKind_value[f.Kind]; !ok || v == int32(pb.GuardrailKind_GUARDRAIL_KIND_UNSPECIFIED) {
-		return fmt.Errorf("kind %q is not defined", f.Kind)
+func validSinkFinding(f *pb.AgentTrafficFindingReport) error {
+	if _, ok := pb.GuardrailKind_name[int32(f.GetKind())]; !ok || f.GetKind() == pb.GuardrailKind_GUARDRAIL_KIND_UNSPECIFIED {
+		return fmt.Errorf("kind %d is not defined", f.GetKind())
 	}
 	for _, fv := range []struct{ name, value string }{
-		{"type", f.Type}, {"toolName", f.ToolName}, {"sessionId", f.SessionID}, {"agentId", f.AgentID},
+		{"type", f.GetType()}, {"toolName", f.GetToolName()}, {"sessionId", f.GetSessionId()}, {"agentId", f.GetAgentId()},
 	} {
 		if utf8.RuneCountInString(fv.value) > SinkFieldMax {
 			return fmt.Errorf("%s is longer than %d characters", fv.name, SinkFieldMax)
@@ -597,8 +564,8 @@ func rewritePending(path string, lines [][]byte) error {
 
 // postBatch sends one request. refused is true when the server says the org
 // does not enforce Guardrails; any other failure is an error.
-func postBatch(ctx context.Context, c *http.Client, endpoint, token string, batch []sinkFinding) (refused bool, err error) {
-	body, err := json.Marshal(sinkRequest{Findings: batch})
+func postBatch(ctx context.Context, c *http.Client, endpoint, token string, batch []*pb.AgentTrafficFindingReport) (refused bool, err error) {
+	body, err := marshalSinkRequest(&pb.ReportAgentTrafficFindingsRequest{Findings: batch})
 	if err != nil {
 		return false, err
 	}
@@ -617,82 +584,105 @@ func postBatch(ctx context.Context, c *http.Client, endpoint, token string, batc
 	if resp.StatusCode/100 == 2 {
 		return false, nil
 	}
-	var ge gatewayError
-	// The same code also says "this control plane has no findings key", which
-	// is not a reason to discard rows: only the enforce message is.
-	if resp.StatusCode == http.StatusBadRequest && json.Unmarshal(b, &ge) == nil && ge.Code == grpcFailedPrecondition &&
-		strings.Contains(ge.Message, notEnforcedMessage) {
+	// The org not enforcing is FailedPrecondition, and only that: "this control
+	// plane has no findings key" is Unavailable (a 503, kept for a retry). The
+	// code is read, never the message, so a reworded message changes nothing.
+	if resp.StatusCode == http.StatusBadRequest && gatewayCode(b) == codes.FailedPrecondition {
 		return true, nil
 	}
-	// A FailedPrecondition (here, no findings key) can pass, so it keeps the rows.
-	if rejectedForGood(resp.StatusCode) && ge.Code != grpcFailedPrecondition {
+	if rejectedForGood(resp.StatusCode) {
 		return false, &rejectedError{status: resp.StatusCode}
 	}
 	return false, fmt.Errorf("guardrail flush: server answered %d", resp.StatusCode)
 }
 
+// marshalSinkRequest writes the request as protojson with no insignificant
+// whitespace, so the bytes sent do not vary from run to run (protojson adds
+// spaces at random to stop callers relying on its output's form).
+func marshalSinkRequest(req *pb.ReportAgentTrafficFindingsRequest) ([]byte, error) {
+	b, err := protojson.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := json.Compact(&out, b); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// gatewayCode is the gRPC code in a gateway error body (a google.rpc.Status),
+// or codes.Unknown when the body is not one.
+func gatewayCode(body []byte) codes.Code {
+	var st spb.Status
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &st); err != nil {
+		return codes.Unknown
+	}
+	return codes.Code(st.GetCode()) // #nosec G115 -- a gRPC code; an out-of-range value matches no case
+}
+
 // mapSinkRecord maps one spool line to the server's finding, or reports that
 // the server has no type for it. The mapping is closed: an unlisted source or
-// outcome is dropped, never sent as a string.
-func mapSinkRecord(line []byte) (sinkFinding, bool) {
+// outcome is dropped, never sent.
+func mapSinkRecord(line []byte) (*pb.AgentTrafficFindingReport, bool) {
 	var r pb.GuardrailHookRecord
 	if err := protojson.Unmarshal(line, &r); err != nil {
-		return sinkFinding{}, false
+		return nil, false
 	}
 	if r.GetKind() == pb.GuardrailKind_GUARDRAIL_KIND_UNSPECIFIED || r.GetType() == "" || r.GetObservedAt() == nil {
-		return sinkFinding{}, false
+		return nil, false
 	}
-	var source string
+	var source pb.AgentTrafficSource
 	switch r.GetSource() {
 	case pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_PROMPT:
-		source = "AGENT_TRAFFIC_SOURCE_USER_PROMPT"
+		source = pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_USER_PROMPT
 	case pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TASK_NOTIFICATION:
-		source = "AGENT_TRAFFIC_SOURCE_TASK_NOTIFICATION"
+		source = pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_TASK_NOTIFICATION
 	case pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT:
-		source = "AGENT_TRAFFIC_SOURCE_TOOL_RESULT"
+		source = pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_TOOL_RESULT
 	case pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS:
-		source = "AGENT_TRAFFIC_SOURCE_INSTRUCTIONS"
+		source = pb.AgentTrafficSource_AGENT_TRAFFIC_SOURCE_INSTRUCTIONS
 	default: // a tool's input: the server has no source for it
-		return sinkFinding{}, false
+		return nil, false
 	}
-	var outcome string
+	var outcome pb.AgentTrafficOutcome
 	switch r.GetOutcome() {
 	case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED:
-		outcome = "AGENT_TRAFFIC_OUTCOME_REDACTED"
+		outcome = pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_REDACTED
 	case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_BLOCKED:
-		outcome = "AGENT_TRAFFIC_OUTCOME_BLOCKED"
+		outcome = pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_BLOCKED
 	case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH:
-		outcome = "AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH"
+		outcome = pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH
 	case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED:
 		switch r.GetSource() {
 		case pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS:
-			outcome = "AGENT_TRAFFIC_OUTCOME_FOUND_IN_INSTRUCTIONS"
+			outcome = pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_FOUND_IN_INSTRUCTIONS
 		case pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT:
 			// Left in a structured tool result that could not be rewritten:
 			// the value reached the model unredacted.
-			outcome = "AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH"
+			outcome = pb.AgentTrafficOutcome_AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH
 		default:
-			return sinkFinding{}, false
+			return nil, false
 		}
 	default:
-		return sinkFinding{}, false
+		return nil, false
 	}
-	f := sinkFinding{
-		OccurredAt: r.GetObservedAt().AsTime().UTC().Format(time.RFC3339Nano),
-		SessionID:  r.GetSessionId(),
-		AgentID:    r.GetAgentId(),
-		Path:       "AGENT_TRAFFIC_PATH_IN_BOX_HOOKS",
+	f := &pb.AgentTrafficFindingReport{
+		OccurredAt: r.GetObservedAt(),
+		SessionId:  r.GetSessionId(),
+		AgentId:    r.GetAgentId(),
+		Path:       pb.AgentTrafficPath_AGENT_TRAFFIC_PATH_IN_BOX_HOOKS,
 		Source:     source,
 		ToolName:   r.GetToolName(),
-		Kind:       r.GetKind().String(),
+		Kind:       r.GetKind(),
 		Type:       r.GetType(),
 		Outcome:    outcome,
 	}
 	// A blocked prompt's text is never stored, so the sink does not send it.
 	if r.GetOutcome() != pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_BLOCKED {
-		f.Excerpt = r.GetExcerpt()
-		if rs := []rune(f.Excerpt); len(rs) > SinkExcerptMax {
-			f.Excerpt, f.Truncated = string(rs[:SinkExcerptMax]), true
+		f.RedactedExcerpt = r.GetExcerpt()
+		if rs := []rune(f.RedactedExcerpt); len(rs) > SinkExcerptMax {
+			f.RedactedExcerpt, f.Truncated = string(rs[:SinkExcerptMax]), true
 		}
 	}
 	return f, true
