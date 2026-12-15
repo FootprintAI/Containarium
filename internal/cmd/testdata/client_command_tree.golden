@@ -57,6 +57,7 @@ code bootstrap
 code egress-policy delete
 code egress-policy get
 code egress-policy set
+code hook
 code install
 code logs
 code pending
