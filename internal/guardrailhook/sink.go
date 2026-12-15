@@ -586,13 +586,17 @@ func mapSinkRecord(line []byte) (sinkFinding, bool) {
 		outcome = "AGENT_TRAFFIC_OUTCOME_BLOCKED"
 	case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH:
 		outcome = "AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH"
-	case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_MARKER_IN_TOOL_INPUT:
-		outcome = "AGENT_TRAFFIC_OUTCOME_MARKER_WRITTEN_LITERALLY"
 	case pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED:
-		if r.GetSource() != pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS {
+		switch r.GetSource() {
+		case pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS:
+			outcome = "AGENT_TRAFFIC_OUTCOME_FOUND_IN_INSTRUCTIONS"
+		case pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT:
+			// Left in a structured tool result that could not be rewritten:
+			// the value reached the model unredacted.
+			outcome = "AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH"
+		default:
 			return sinkFinding{}, false
 		}
-		outcome = "AGENT_TRAFFIC_OUTCOME_FOUND_IN_INSTRUCTIONS"
 	default:
 		return sinkFinding{}, false
 	}
