@@ -105,6 +105,8 @@ func TestFlushFindings_WaitsForARunningFlush(t *testing.T) {
 		wantPosts int32
 	}{
 		{name: "no wait: busy, nothing sent", hold: 2 * time.Second, wait: 0, wantBusy: true},
+		{name: "short wait observes a lock released in time: sent", hold: 20 * time.Millisecond, wait: 90 * time.Millisecond, wantSent: 1, wantPosts: 1},
+		{name: "wait uses the last partial retry interval: sent", hold: 120 * time.Millisecond, wait: 180 * time.Millisecond, wantSent: 1, wantPosts: 1},
 		{name: "wait outlasts the running flush: sent", hold: 300 * time.Millisecond, wait: 5 * time.Second, wantSent: 1, wantPosts: 1},
 		{name: "wait shorter than the running flush: busy", hold: 2 * time.Second, wait: 200 * time.Millisecond, wantBusy: true},
 	} {
