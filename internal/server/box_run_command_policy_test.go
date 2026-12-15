@@ -543,13 +543,16 @@ func TestBoxRunAgentBoxSource_RefusesAnUntrustedCopy(t *testing.T) {
 		return p
 	}
 	run := func(wantUID string, paths ...string) (string, error) {
-		script := boxRunAgentBoxSourceScript(paths, wantUID) + "\necho \"picked $src\"\n"
+		// $src is the open fd (#4335's fix), not the path: reading it is
+		// what later callers do, and reading it is what proves a candidate
+		// was both accepted and pinned.
+		script := boxRunAgentBoxSourceScript(paths, wantUID) + "\necho \"picked $(cat \"$src\")\"\n"
 		out, err := exec.Command("sh", "-c", "set -e\n"+script).CombinedOutput()
 		return string(out), err
 	}
 
 	good := mk(t.TempDir(), 0o755)
-	if out, err := run(uid, good); err != nil || !strings.Contains(out, "picked "+good) {
+	if out, err := run(uid, good); err != nil || !strings.Contains(out, "picked #!/bin/sh") {
 		t.Fatalf("a file owned by the wanted uid, not group/world-writable, is accepted: %v\n%s", err, out)
 	}
 	for name, mode := range map[string]os.FileMode{"group-writable": 0o775, "world-writable": 0o757} {
@@ -569,16 +572,24 @@ func TestBoxRunAgentBoxSource_RefusesAnUntrustedCopy(t *testing.T) {
 	}
 	// A refused candidate falls through to the next trusted one.
 	bad := mk(t.TempDir(), 0o777)
-	if out, err := run(uid, bad, good); err != nil || !strings.Contains(out, "picked "+good) {
+	if out, err := run(uid, bad, good); err != nil || !strings.Contains(out, "picked #!/bin/sh") {
 		t.Errorf("fallthrough to the trusted copy failed: %v\n%s", err, out)
 	}
-	// The real setup script uses root (uid 0) and re-checks the file after copying.
+	// The real setup script uses root (uid 0). It copies through the open fd
+	// the trust check itself pinned, not by re-deriving the path (#4335's
+	// fix): a path-based re-check after the copy proves nothing once the
+	// candidate directory's owner can always swap the entry back to the
+	// original inode, so there is no "changed while it was copied" check
+	// to find — the fd makes that race moot instead of trying to catch it.
 	setup, err := boxRunAuditSetupScript(runhook.Config{RunName: "r"}, "/run", "/srv/alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(setup, "'0 '?????-??-?' '*)") || !strings.Contains(setup, "changed while it was copied") {
-		t.Errorf("setup script lacks the ownership and swap checks:\n%s", setup)
+	if !strings.Contains(setup, "'0 '?????-??-?' '*)") || !strings.Contains(setup, `cp "$src"`) {
+		t.Errorf("setup script lacks the ownership check or copies by path instead of by the pinned fd:\n%s", setup)
+	}
+	if strings.Contains(setup, "changed while it was copied") {
+		t.Errorf("setup script still has the superseded path-based re-check:\n%s", setup)
 	}
 }
 
