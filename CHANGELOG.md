@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.154.0] - 2026-12-15
+
+
+### Added
+
+- **`PARAMETER` guardrail kind (opt-in)** (#4349). A number that carries a
+  customer's own logic in source code, such as a threshold, a rate or a limit,
+  is now a guardrail kind of its own. The default policy and `guardrail redact`
+  are unchanged; name it in a policy, or pass it to `guardrail scan --kind` and
+  `guardrail verify --require-kind`. A redacted parameter is vaulted like PII. An
+  engine must report it; one that cannot answers `FAILED_PRECONDITION`.
+
+### Fixed
+
+- **`guardrail flush` backs off after an org-not-enforcing refusal** (#4303).
+  After the server says the org does not enforce Guardrails, no findings are
+  sent for an hour (until the box's token or org changes), and every row
+  discarded by the refusal is counted in the refused total, not only the
+  current batch.
+- **A secret left in a tool result reaches the findings list** (#4306).
+  `guardrail flush` now sends a secret that stayed in a structured tool result
+  as `UNREDACTED_AT_BATCH` instead of dropping it.
+- **Findings recorded at the end of a run are sent with that run** (#4310). A
+  daemon-started run now flushes the guardrail findings spool once when its
+  command exits, before its token file is removed, waiting for a flush already
+  running (`guardrail flush --wait`). Rows a failed flush leaves behind may still
+  be sent later under another token; the limit is documented in
+  `docs/architecture/guardrail.md`.
+- **Toolchain downloads are retried** (#4343). Building the host toolchain tree
+  now retries a pinned download on HTTP 429, a 5xx, a network error or a
+  truncated response, up to five attempts with backoff (following `Retry-After`
+  up to two minutes), and names the URL in every failure. One throttled
+  download no longer fails a release build.
+
+### Upgrading
+
+- **Upgrade `containarium` before using a `PARAMETER` rule** (#4349). A policy
+  that names `GUARDRAIL_KIND_PARAMETER` is read as JSON by the CLI, and a
+  `containarium` from before this change fails on the unknown kind name. Binary
+  gRPC clients are unaffected. Nothing changes for anyone who does not use the
+  kind.
+
 ## [0.153.0] - 2026-12-15
 
 ### Added
