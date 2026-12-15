@@ -1031,3 +1031,90 @@ func TestFlush_ANewTokenClearsTheBackoff(t *testing.T) {
 		t.Errorf("posts = %d, want 2: a changed token must be tried again", f.posts.Load())
 	}
 }
+
+// The sink's source and outcome mapping is closed (#4273): each row below is
+// either a typed pair the server stores or a row that is never sent.
+func TestMapSinkRecord_SourceAndOutcomeMapping(t *testing.T) {
+	const (
+		prompt   = pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_PROMPT
+		task     = pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TASK_NOTIFICATION
+		toolRes  = pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT
+		toolIn   = pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_INPUT
+		instr    = pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS
+		redacted = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED
+		recorded = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED
+		atBatch  = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH
+	)
+	tests := []struct {
+		name        string
+		source      pb.GuardrailHookSource
+		outcome     pb.GuardrailHookOutcome
+		wantSource  string
+		wantOutcome string // empty: the row is not sent
+	}{
+		{"task notification, redacted", task, redacted, "AGENT_TRAFFIC_SOURCE_TASK_NOTIFICATION", "AGENT_TRAFFIC_OUTCOME_REDACTED"},
+		{"instructions, recorded", instr, recorded, "AGENT_TRAFFIC_SOURCE_INSTRUCTIONS", "AGENT_TRAFFIC_OUTCOME_FOUND_IN_INSTRUCTIONS"},
+		{"prompt, unredacted at batch", prompt, atBatch, "AGENT_TRAFFIC_SOURCE_USER_PROMPT", "AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH"},
+		{"tool result, unredacted at batch", toolRes, atBatch, "AGENT_TRAFFIC_SOURCE_TOOL_RESULT", "AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH"},
+		{"prompt, recorded", prompt, recorded, "", ""},
+		{"task notification, recorded", task, recorded, "", ""},
+		{"tool input, recorded", toolIn, recorded, "", ""},
+		{"tool input, redacted", toolIn, redacted, "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := rec(pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_USE, tc.source, tc.outcome, pb.GuardrailKind_GUARDRAIL_KIND_SECRET, "API_KEY", "")
+			r.ObservedAt = timestamppb.New(time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC))
+			line, err := protojson.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := mapSinkRecord(line)
+			if tc.wantOutcome == "" {
+				if ok {
+					t.Fatalf("sent %+v; want the row not sent", got)
+				}
+				return
+			}
+			if !ok {
+				t.Fatal("the row was dropped; want it sent")
+			}
+			if got.Source != tc.wantSource || got.Outcome != tc.wantOutcome {
+				t.Errorf("got source %q outcome %q; want %q %q", got.Source, got.Outcome, tc.wantSource, tc.wantOutcome)
+			}
+		})
+	}
+}
+
+// A refusal discards the rows after the batch it refused too, counts the ones
+// the server could have stored as refused and the rest as dropped, and leaves
+// nothing in the pending file to be posted again.
+func TestFlush_ARefusalDiscardsRowsBeyondTheBatchAndSplitsTheCount(t *testing.T) {
+	f := newSinkFixture(t)
+	f.cfg.MaxBatch = 1
+	f.status.Store(http.StatusBadRequest)
+	f.reply.Store(`{"code":9,"message":"agent traffic Guardrails is not enforced for this organization"}`)
+	toolInput := rec(pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_USE, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_INPUT,
+		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, pb.GuardrailKind_GUARDRAIL_KIND_SECRET, "API_KEY", "")
+	f.spool(t, promptRedacted(), toolInput, toolRedacted())
+	res, err := Flush(context.Background(), f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Refused != 2 || res.Dropped != 1 || res.Sent != 0 {
+		t.Errorf("result = %+v; want 2 refused (one in the batch, one beyond it), 1 dropped", res)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, sendingFile)); !os.IsNotExist(err) {
+		t.Errorf("rows beyond the refused batch were kept: %v", err)
+	}
+	// A later flush has nothing left to post, even past the back-off.
+	stamp := filepath.Join(f.dir, notEnforcingStampFile)
+	old := time.Now().Add(-2 * notEnforcingBackoff)
+	if err := os.Chtimes(stamp, old, old); err != nil {
+		t.Fatal(err)
+	}
+	f.status.Store(http.StatusOK)
+	if res, err := Flush(context.Background(), f.cfg); err != nil || res.Sent != 0 || f.posts.Load() != 1 {
+		t.Errorf("later flush: %+v, %v, posts %d; want nothing sent and one post in all", res, err, f.posts.Load())
+	}
+}
