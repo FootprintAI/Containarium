@@ -1,10 +1,16 @@
 package cmd
 
 import (
+	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/footprintai/containarium/internal/guardrail/guardrailtest"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -83,5 +89,86 @@ func TestGuardrail_ParameterKindIsRedactedVaultedAndAttested(t *testing.T) {
 	_, err = runGuardrail(t, "verify", defOut, "--attestation", defOut+".attestation.json", "--public-key", keys+".pub", "--require-kind", "parameter")
 	if err == nil || !strings.Contains(err.Error(), "PARAMETER") {
 		t.Errorf("verify requiring parameter on a default-policy attestation must be refused naming PARAMETER, got %v", err)
+	}
+}
+
+// noParameterEngine is an engine that, like a detector that cannot find
+// parameters, refuses a request naming PARAMETER with FAILED_PRECONDITION and
+// otherwise defers to the scripted test engine.
+type noParameterEngine struct {
+	pb.UnimplementedGuardrailEngineServiceServer
+}
+
+func (noParameterEngine) Scan(ctx context.Context, req *pb.GuardrailScanRequest) (*pb.GuardrailScanResponse, error) {
+	for _, k := range req.GetKinds() {
+		if k == pb.GuardrailKind_GUARDRAIL_KIND_PARAMETER {
+			return nil, status.Error(codes.FailedPrecondition, "kind PARAMETER is not enabled on this engine")
+		}
+	}
+	return cmdTestEngine().Scan(ctx, req)
+}
+
+func serveNoParameterEngine(t *testing.T) string {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	pb.RegisterGuardrailEngineServiceServer(srv, noParameterEngine{})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	return lis.Addr().String()
+}
+
+// An engine that cannot find parameters fails the run closed: nothing is
+// written and no attestation claims PARAMETER was scanned.
+func TestGuardrail_ParameterFailsClosedOnAnEngineThatCannotFindThem(t *testing.T) {
+	addr := serveNoParameterEngine(t)
+	work := t.TempDir()
+	in := filepath.Join(work, "raw")
+	must(t, os.MkdirAll(in, 0o755))
+	must(t, os.WriteFile(filepath.Join(in, "Calc.java"), []byte("if (score > 0.73) {}\n"), 0o644))
+	policy := filepath.Join(work, "policy.json")
+	must(t, os.WriteFile(policy, []byte(`{"rules":[`+
+		`{"kind":"GUARDRAIL_KIND_PII","action":"GUARDRAIL_ACTION_REDACT"},`+
+		`{"kind":"GUARDRAIL_KIND_SECRET","action":"GUARDRAIL_ACTION_ALLOW"},`+
+		`{"kind":"GUARDRAIL_KIND_PARAMETER","action":"GUARDRAIL_ACTION_REDACT"}]}`), 0o644))
+	out := filepath.Join(work, "clean")
+
+	o, err := runGuardrail(t, "apply", in, "--out", out, "--engine", addr, "--policy", policy)
+	if err == nil || !strings.Contains(err.Error(), "FailedPrecondition") {
+		t.Fatalf("apply must fail closed when the engine cannot find parameters; got err=%v\n%s", err, o)
+	}
+	if _, err := os.Stat(out + ".attestation.json"); err == nil {
+		t.Error("no attestation may be written when the engine could not cover the policy")
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("no redacted output may be written when the engine could not cover the policy")
+	}
+}
+
+// parameter is a dataset kind: the text-redaction command still takes pii and
+// secret only, and the dataset commands read the name case-insensitively.
+func TestGuardrail_ParameterKindIsDatasetOnly(t *testing.T) {
+	addr := serveEngine(t, &guardrailtest.Engine{Marks: []guardrailtest.Mark{
+		{Literal: "0.73", Kind: pb.GuardrailKind_GUARDRAIL_KIND_PARAMETER, Type: "NUMERIC_LITERAL"},
+	}})
+	work := t.TempDir()
+	in := filepath.Join(work, "raw")
+	must(t, os.MkdirAll(in, 0o755))
+	must(t, os.WriteFile(filepath.Join(in, "Calc.java"), []byte("if (score > 0.73) {}\n"), 0o644))
+	text := filepath.Join(work, "note.txt")
+	must(t, os.WriteFile(text, []byte("limit 0.73\n"), 0o644))
+
+	_, err := runGuardrail(t, "redact", text, "--engine", addr, "--kind", "parameter")
+	if err == nil || !strings.Contains(err.Error(), "want pii or secret") {
+		t.Errorf("guardrail redact must still reject --kind parameter, got %v", err)
+	}
+	if o, err := runGuardrail(t, "scan", in, "--engine", addr, "--kind", " Parameter ", "--json"); err != nil || !strings.Contains(o, "GUARDRAIL_KIND_PARAMETER") {
+		t.Errorf("scan must read the kind case-insensitively and trimmed: err=%v\n%s", err, o)
+	}
+	if _, err := runGuardrail(t, "scan", in, "--engine", addr, "--kind", "bogus"); err == nil || !strings.Contains(err.Error(), "want pii, secret or parameter") {
+		t.Errorf("an unknown scan kind must be rejected naming all three, got %v", err)
 	}
 }

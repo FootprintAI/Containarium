@@ -75,8 +75,11 @@ has its own kind, `PARAMETER`.
 - **Opt-in.** The default policy does not scan for it, so an existing `apply`
   is unchanged. Name it in a policy: `{"kind": "GUARDRAIL_KIND_PARAMETER",
   "action": "GUARDRAIL_ACTION_REDACT"}`. `scan --kind parameter` and
-  `verify --require-kind parameter` take it as well. `guardrail redact` and the
-  box drop-in, which strip live text, do not.
+  `verify --require-kind parameter` take it as well. The `guardrail redact` and
+  box drop-in commands, which strip live text, reject it. (The daemon-side
+  `Redact` RPC accepts any defined kind, as it already does for the inbound
+  kinds, so an engine that reports `PARAMETER` would be asked for it there;
+  nothing in the product asks.)
 - **The engine decides what counts.** The contract only carries the kind. An
   engine that cannot find parameters answers `FAILED_PRECONDITION`, like any
   kind it cannot cover, and the run stops before writing anything.
