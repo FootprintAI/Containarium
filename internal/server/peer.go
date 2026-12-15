@@ -36,9 +36,13 @@ import (
 // PeerClient represents a connection to a remote containarium daemon.
 type PeerClient struct {
 	ID      string
-	Addr    string // host:port of the remote daemon's REST API
+	Addr    string // host:port of the remote daemon's REST API; read it through address()
 	Pool    string // pool tag from the peer's --pool registration (empty if untagged)
 	Healthy bool
+	// addrMu guards Addr. discover rewrites Addr on a peer it already knows
+	// while a refreshCachedInfo goroutine from the previous tick, or any
+	// forward, may still be building a URL from it (#4272).
+	addrMu sync.RWMutex
 	// Cordoned is the sentinel's "reachable and healthy, but do not schedule
 	// here" mark (#3508), carried on the discovery response. The pool pickers
 	// skip a cordoned peer, so an unpinned create never lands on it; a PINNED
@@ -90,6 +94,13 @@ func (pc *PeerClient) commitRatio() (float64, bool) {
 		return 0, false
 	}
 	return pc.CachedCommittedCores / pc.CachedPhysicalCores, true
+}
+
+// address returns Addr under addrMu, which discover holds to rewrite it.
+func (pc *PeerClient) address() string {
+	pc.addrMu.RLock()
+	defer pc.addrMu.RUnlock()
+	return pc.Addr
 }
 
 // urlScheme returns "http" or "https" — defaults to "http" for
@@ -356,7 +367,7 @@ func (pc *PeerClient) withPKI(pki *peerPKI) *PeerClient {
 	pc.cachedMu.Lock()
 	defer pc.cachedMu.Unlock()
 	return &PeerClient{
-		ID: pc.ID, Addr: pc.Addr, Pool: pc.Pool, Healthy: pc.Healthy,
+		ID: pc.ID, Addr: pc.address(), Pool: pc.Pool, Healthy: pc.Healthy,
 		Cordoned: pc.Cordoned, CordonReason: pc.CordonReason, LastSeenAt: pc.LastSeenAt,
 		static: pc.static, shadowWarned: pc.shadowWarned,
 		CachedHostname: pc.CachedHostname, CachedOS: pc.CachedOS,
@@ -757,7 +768,9 @@ func (p *PeerPool) discover() {
 				}
 				continue
 			}
+			existing.addrMu.Lock()
 			existing.Addr = peerAddr
+			existing.addrMu.Unlock()
 			existing.Pool = peer.Pool
 			existing.Healthy = peer.Healthy
 			if result.CordonSupported {
@@ -1040,7 +1053,7 @@ func (p *PeerPool) ListContainers(authToken string) ([]incus.ContainerInfo, []Un
 // fetchContainers fetches containers from a single peer.
 func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, error) {
 	// Addr includes proxy path, e.g. "10.130.0.13:8888/peer/tunnel-node-a-gpu"
-	url := fmt.Sprintf("%s://%s/v1/containers", pc.urlScheme(), pc.Addr)
+	url := fmt.Sprintf("%s://%s/v1/containers", pc.urlScheme(), pc.address())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -1163,7 +1176,7 @@ func (pc *PeerClient) ForwardCreateContainer(authToken string, pbReq *pb.CreateC
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s://%s/v1/containers", pc.urlScheme(), pc.Addr)
+	url := fmt.Sprintf("%s://%s/v1/containers", pc.urlScheme(), pc.address())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -1230,7 +1243,7 @@ func (pc *PeerClient) ForwardRequest(method, path, authToken string, body []byte
 // caller with its own (shorter) budget can cancel the in-flight request
 // instead of leaving it running to the fixed default timeout.
 func (pc *PeerClient) ForwardRequestCtx(ctx context.Context, method, path, authToken string, body []byte) ([]byte, int, error) {
-	url := fmt.Sprintf("%s://%s%s", pc.urlScheme(), pc.Addr, path)
+	url := fmt.Sprintf("%s://%s%s", pc.urlScheme(), pc.address(), path)
 
 	var bodyReader io.Reader
 	if body != nil {
@@ -1288,7 +1301,7 @@ func (pc *PeerClient) ForwardInstallClamav(ctx context.Context, authToken, conta
 	// Not a copy of *pc: the struct holds a mutex (cachedMu), and a copy
 	// would read the Cached* fields a refresh goroutine may be writing.
 	// ForwardRequestCtx needs only these three.
-	long := &PeerClient{ID: pc.ID, Addr: pc.Addr, scheme: pc.scheme, client: &lc}
+	long := &PeerClient{ID: pc.ID, Addr: pc.address(), scheme: pc.scheme, client: &lc}
 
 	body, status, err := long.ForwardRequestCtx(ctx, "POST", "/v1/security/clamav-install", authToken, payload)
 	if err != nil {
@@ -1591,7 +1604,7 @@ func (pp *PeerPool) PeerTerminalURL(username, authToken string) (string, error) 
 	if peer.urlScheme() == "https" {
 		wsScheme = "wss"
 	}
-	wsURL := fmt.Sprintf("%s://%s/v1/containers/%s/terminal", wsScheme, peer.Addr, username)
+	wsURL := fmt.Sprintf("%s://%s/v1/containers/%s/terminal", wsScheme, peer.address(), username)
 	return wsURL, nil
 }
 
