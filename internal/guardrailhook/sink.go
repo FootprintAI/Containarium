@@ -272,6 +272,8 @@ func flushLocked(ctx context.Context, cfg SinkConfig, token, org string) (SinkRe
 
 	spool := filepath.Join(cfg.StateDir, spoolFile)
 	pending := filepath.Join(cfg.StateDir, sendingFile)
+	info, statErr := os.Stat(pending)
+	retry := statErr == nil && info.Size() > 0 // a kept batch from an earlier flush
 	raw, nothing, err := rotateSpool(spool, pending, cfg.StateDir)
 	if err != nil || nothing {
 		return res, err
@@ -344,8 +346,11 @@ func flushLocked(ctx context.Context, cfg SinkConfig, token, org string) (SinkRe
 			case refused:
 				res.Refused += len(batch)
 				res.Dropped += dropped
-				_ = os.Remove(pending)
-				return res, withRejections(nil, rejectErrs)
+				rmErr := os.Remove(pending)
+				if errors.Is(rmErr, os.ErrNotExist) {
+					rmErr = nil
+				}
+				return res, withRejections(rmErr, rejectErrs)
 			default:
 				res.Sent += len(batch)
 			}
@@ -356,7 +361,19 @@ func flushLocked(ctx context.Context, cfg SinkConfig, token, org string) (SinkRe
 			return res, err
 		}
 	}
-	return res, withRejections(nil, rejectErrs)
+	// The pending file is drained. When it was a retry, rows spooled since are
+	// still waiting; send them now, not at the next flush (#4295). Only a
+	// retry follows up, so a spool that keeps growing cannot hold this flush.
+	if !retry {
+		return res, withRejections(nil, rejectErrs)
+	}
+	more, err := flushLocked(ctx, cfg, token, org)
+	res.Sent += more.Sent
+	res.Dropped += more.Dropped
+	res.Refused += more.Refused
+	res.Quarantined += more.Quarantined
+	res.Kept += more.Kept
+	return res, withRejections(err, rejectErrs)
 }
 
 // withRejections joins a flush's error with the rejections it quarantined.
