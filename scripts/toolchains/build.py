@@ -2,6 +2,7 @@
 """Build the pinned host toolchain tree. Never resolve latest during a build."""
 import argparse
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -9,8 +10,11 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
+from urllib.error import HTTPError
 from urllib.request import urlopen
 import zipfile
 
@@ -18,6 +22,41 @@ MOUNT = "/opt/containarium/toolchains"
 ARCHES = ("amd64", "arm64")
 EXTRA_ENV = "CONTAINARIUM_EXTRA_TOOLS_LOCK"
 EXTRA_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+DOWNLOAD_ATTEMPTS = 5
+# Longest wait between attempts, whatever Retry-After asks for.
+MAX_RETRY_DELAY = 120
+
+
+def retry_delay(error, attempt):
+    """Seconds to wait after a failed attempt, or None if retrying cannot help."""
+    if isinstance(error, HTTPError):
+        if error.code != 429 and error.code < 500:
+            return None
+        # Retry-After may also be an HTTP date; that falls back to the backoff.
+        after = (error.headers or {}).get("Retry-After", "")
+        if after.isdecimal():
+            return min(int(after), MAX_RETRY_DELAY)
+    return min(2 ** attempt, MAX_RETRY_DELAY)
+
+
+def fetch(url, path):
+    """Download url into path, retrying throttling, server and network errors."""
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with urlopen(url, timeout=60) as response, path.open("wb") as output:
+                shutil.copyfileobj(response, output)
+                # A connection closed early reads as a normal end of file.
+                length = response.headers.get("Content-Length")
+                if length is not None and output.tell() < int(length):
+                    raise OSError(f"truncated response: {output.tell()} of {length} bytes")
+            return
+        except (OSError, HTTPException) as error:
+            path.unlink(missing_ok=True)
+            print(f"download {url}: attempt {attempt}/{DOWNLOAD_ATTEMPTS} failed: {error}", file=sys.stderr)
+            delay = retry_delay(error, attempt)
+            if delay is None or attempt == DOWNLOAD_ATTEMPTS:
+                raise RuntimeError(f"download {url} failed after {attempt} attempts: {error}") from error
+            time.sleep(delay)
 
 
 def download(asset, cache):
@@ -27,8 +66,7 @@ def download(asset, cache):
     cache.mkdir(parents=True, exist_ok=True)
     target = cache / digest
     if not target.exists():
-        with urlopen(asset["url"], timeout=60) as response, target.with_suffix(".tmp").open("wb") as output:
-            shutil.copyfileobj(response, output)
+        fetch(asset["url"], target.with_suffix(".tmp"))
         target.with_suffix(".tmp").replace(target)
     # Cached bytes are checked on every invocation too.
     with target.open("rb") as data:
