@@ -14,11 +14,11 @@
 #
 # Bump the default source:
 #   scripts/build-sdlc-skills-bundle.sh --update-lock sdlc <out-dir>
-set.sdlc=architect,coordinator,devops,engineer,merge,pm,product,release,reviewer,scrum,team,writer
+set.sdlc=architect,coordinator,devops,engineer,merge,pm,product,release,reviewer,scrum,team,tools,writer
 set.qa=qa
 set.security=security
 
 [sdlc]
 repo=FootprintAI/open-sdlc-skills
-ref=241544c76c2606ab4866b0ead7216e933b9a6057
-sha256=6e6bbb783825b458e75d1c416ef420987747d8bdba3e0debfa70cb8b5b49b3f4
+ref=488bd53179552132f46b4d4243c218fea931782d
+sha256=6e2a72cdfde54099bbe2518c173514196f9fefd9cfbecf0c7a89ddd2bf5a3c96
