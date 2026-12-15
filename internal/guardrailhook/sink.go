@@ -283,7 +283,7 @@ func flushLocked(ctx context.Context, cfg SinkConfig, token, org string) (SinkRe
 	pending := filepath.Join(cfg.StateDir, sendingFile)
 	info, statErr := os.Stat(pending)
 	retry := statErr == nil && info.Size() > 0 // a kept batch from an earlier flush
-	raw, nothing, err := rotateSpool(spool, pending, cfg.StateDir)
+	raw, nothing, err := rotateSpool(ctx, spool, pending, cfg.StateDir)
 	if err != nil || nothing {
 		return res, err
 	}
@@ -535,8 +535,8 @@ func appendRejected(path string, rows [][]byte) int {
 // spool lock throughout and releases it before returning, so no hook write can
 // land in pending after it was read, and no network call waits on the lock
 // (#4300). nothing is true when there is neither a pending file nor a spool.
-func rotateSpool(spool, pending, dir string) (raw []byte, nothing bool, err error) {
-	unlock, err := lockSpool(dir)
+func rotateSpool(ctx context.Context, spool, pending, dir string) (raw []byte, nothing bool, err error) {
+	unlock, err := lockSpool(ctx, dir)
 	if err != nil {
 		return nil, false, err
 	}

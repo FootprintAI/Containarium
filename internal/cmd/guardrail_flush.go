@@ -89,13 +89,17 @@ func flushFindings(ctx context.Context, stateDir, server, tokenFile string, wait
 	deadline := time.Now().Add(wait)
 	for {
 		res, err := flushOnce(ctx, cfg)
-		if !res.Busy || err != nil || !time.Now().Add(flushBusyRetry).Before(deadline) {
+		if !res.Busy || err != nil || wait <= 0 {
+			return res, err
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
 			return res, err
 		}
 		select {
 		case <-ctx.Done():
 			return res, nil
-		case <-time.After(flushBusyRetry):
+		case <-time.After(min(flushBusyRetry, left)):
 		}
 	}
 }

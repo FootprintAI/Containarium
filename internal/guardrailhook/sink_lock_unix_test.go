@@ -4,11 +4,13 @@ package guardrailhook
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // holdFlushLock holds the flush lock in dir, as a running flusher does, until
@@ -70,5 +72,37 @@ func TestFlush_ALockADeadProcessLeftDoesNotBlock(t *testing.T) {
 	res, err := Flush(context.Background(), f.cfg)
 	if err != nil || res.Busy || res.Sent != 1 {
 		t.Fatalf("got %+v, %v; want the row sent past a dead flusher's lock", res, err)
+	}
+}
+
+// TestFlush_HeldSpoolLockReturnsByDeadline verifies that a flush waiting on a
+// held spool lock respects the flush context deadline instead of blocking
+// indefinitely in flock(LOCK_EX) (#4352).
+func TestFlush_HeldSpoolLockReturnsByDeadline(t *testing.T) {
+	f := newSinkFixture(t)
+	f.spool(t, promptRedacted())
+
+	lf, err := os.OpenFile(filepath.Join(f.dir, spoolLockFile), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lf.Close() })
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = Flush(ctx, f.cfg)
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got err=%v, want context.DeadlineExceeded", err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("Flush took %v with a 80ms deadline", elapsed)
+	}
+	if f.posts.Load() != 0 {
+		t.Fatalf("got %d posts, want 0 while spool lock is held", f.posts.Load())
 	}
 }

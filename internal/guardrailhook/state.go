@@ -2,6 +2,7 @@ package guardrailhook
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -245,7 +246,7 @@ func (s *state) appendRecord(r *pb.GuardrailHookRecord) {
 	// Held from the open to the end of the write, so a flush cannot rename
 	// the spool in between (#4300). A lock that cannot be taken does not stop
 	// the append: a lost row is the same outcome as no row.
-	if unlock, err := lockSpool(s.dir); err == nil {
+	if unlock, err := lockSpool(context.Background(), s.dir); err == nil {
 		defer unlock()
 	}
 	appendLine(filepath.Join(s.dir, spoolFile), line, s.spoolMax)
