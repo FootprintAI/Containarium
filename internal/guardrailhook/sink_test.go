@@ -893,3 +893,22 @@ func TestFlush_ARejectedBatchThatDoesNotFitIsKept(t *testing.T) {
 		t.Errorf("last error %q, want it to say moved 0, kept 2 and no claim that rows were moved", b)
 	}
 }
+
+// A secret left in a structured tool result (recorded, not rewritten) reached
+// the model unredacted; the server types that as UNREDACTED_AT_BATCH.
+func TestMapSinkRecord_ASecretLeftInAToolResultIsUnredactedAtBatch(t *testing.T) {
+	r := rec(pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_USE, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT,
+		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED, pb.GuardrailKind_GUARDRAIL_KIND_SECRET, "API_KEY", "")
+	r.ObservedAt = timestamppb.New(time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC))
+	line, err := protojson.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := mapSinkRecord(line)
+	if !ok {
+		t.Fatal("the finding was dropped; want it sent")
+	}
+	if f.Outcome != "AGENT_TRAFFIC_OUTCOME_UNREDACTED_AT_BATCH" || f.Source != "AGENT_TRAFFIC_SOURCE_TOOL_RESULT" {
+		t.Errorf("got outcome %q source %q", f.Outcome, f.Source)
+	}
+}
