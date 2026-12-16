@@ -562,7 +562,11 @@ func TestExecTrace_AttributeOpen(t *testing.T) {
 	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
 	g.hook(0, 501, "s1", "pA")
 	g.exec(g.box, 1, 510, pidClient, "/bin/bash")
+	// 530 is forked by the client during prompt A and opens a file at t+6, but
+	// starts its first program only during prompt B, at t+12.
+	g.tree[530] = [2]uint64{pidClient, 1530}
 	g.hook(10, 502, "s1", "pB")
+	g.exec(g.box, 12, 530, pidClient, "/usr/bin/git")
 	g.collected(20, false)
 	delete(g.tree, 510) // it has exited by the time its record closes
 
@@ -580,6 +584,10 @@ func TestExecTrace_AttributeOpen(t *testing.T) {
 		"an earlier holder of the SSH shell's pid":    {openRecord(g.box, 12, pidSSH, 59), "s1", "", inferred, false},
 		"a process never seen starting":               {openRecord(g.box, 12, 950, 7), "s1", "", inferred, false},
 		"later than the hook rows collected so far":   {openRecord(g.box, 30, 510, 1510), "s1", "", inferred, true},
+		// Its chain is anchored at an exec after the open: that anchor's prompt
+		// (B) is not the open's, and nothing earlier names A.
+		"opening before its first program start, a prompt earlier": {openRecord(g.box, 6, 530, 1530), "s1", "", inferred, false},
+		"opening after its first program start":                    {openRecord(g.box, 14, 530, 1530), "s1", "pB", lineage, false},
 	}
 	for name, tc := range cases {
 		if !g.r.AttributeOpen(tc.ev) {

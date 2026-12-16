@@ -871,7 +871,10 @@ before they were collected gets no prompt and is `incomplete`; and the process
 is looked up when the record closes, so an open by a process that has exited
 without ever starting a program, or by a thread other than the process's first
 (the kernel record carries that thread's start time, not the process's), is
-`BOX_INFERRED`.
+`BOX_INFERRED`. So is an open made before the program start the process's
+lineage is anchored at (a child forked during one prompt that opens a file and
+first starts a program during a later one): that later prompt is not the
+open's, so none is named.
 
 Those counts are in the daemon's memory and its log only; no API reports them
 yet (#4385). A reparented process that starts another program after its parent

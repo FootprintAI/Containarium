@@ -349,7 +349,8 @@ func (r *ExecTraceRecorder) verdictLocked(name string, b *execTraceBox, lin corr
 // held: where they have not, it gets no prompt and is marked incomplete. The
 // lineage is looked up now, not when the file was opened. A process that has
 // exited is known only if it was seen starting a program; one that was not
-// (a forked child that never exec'd) is BOX_INFERRED.
+// (a forked child that never exec'd) is BOX_INFERRED, and so is an open made
+// before the program start its lineage is anchored at.
 func (r *ExecTraceRecorder) AttributeOpen(ev *pb.TraceEvent) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -358,8 +359,15 @@ func (r *ExecTraceRecorder) AttributeOpen(ev *pb.TraceEvent) bool {
 	if b == nil {
 		return false
 	}
+	at := ev.GetOccurredAt().AsTime()
 	lin := r.corr.LineageOf(name, ev.GetProcess().GetHostPid(), ev.GetProcess().GetStartTicks())
-	v, noPrompt := r.verdictLocked(name, b, lin, ev.GetOccurredAt().AsTime())
+	if !lin.Anchor.IsZero() && lin.Anchor.After(at) {
+		// The chain was anchored by a program start after the open (a child
+		// forked in one prompt that first exec'd in a later one): that
+		// anchor's prompt is not the open's, so the open is BOX_INFERRED.
+		lin = correlate.Lineage{Tie: correlate.TieUnknown}
+	}
+	v, noPrompt := r.verdictLocked(name, b, lin, at)
 	ev.SessionId, ev.PromptId, ev.Attribution, ev.IdentitySource = v.SessionID, v.PromptID, v.Attribution, v.IdentitySource
 	ev.Incomplete = ev.Incomplete || noPrompt
 	return true
