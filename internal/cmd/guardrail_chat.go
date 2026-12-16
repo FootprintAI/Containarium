@@ -60,6 +60,8 @@ use, a new session id is started (once) and the output says so.
 
 This command is for prompts that need no tools: claude runs with tools
 disabled, since a non-interactive claude cannot show permission prompts.
+File mentions are disabled too: @path in a prompt is sent as those
+characters, and the file is not read.
 
 Examples:
   containarium guardrail chat --engine /run/guardrail/engine.sock
@@ -629,11 +631,19 @@ func (t *chatTTY) shutdown() {
 	}
 }
 
+// chatNoFileMentions stops claude from inlining an @-mentioned file. It does
+// that with no tool call, so neither this command, which redacts the prompt's
+// text, nor a tool hook would see the file (#4394).
+const chatNoFileMentions = "CLAUDE_CODE_DISABLE_FILE_MENTIONS=1"
+
 // execClaude runs the user's claude with the prompt on stdin. The
-// environment is inherited unchanged, so claude uses its own sign-in.
+// environment is inherited, so claude uses its own sign-in, with file
+// mentions turned off whatever the caller had set.
 func execClaude(path string) chatClaudeFunc {
 	return func(ctx context.Context, args []string, stdin string) (string, string, error) {
 		cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- the user's own claude, fixed args
+		// Last value wins, so this overrides an inherited one.
+		cmd.Env = append(os.Environ(), chatNoFileMentions)
 		cmd.Stdin = strings.NewReader(stdin)
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
