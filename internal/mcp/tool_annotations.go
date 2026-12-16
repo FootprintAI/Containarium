@@ -180,6 +180,7 @@ func toolAnnotationAssignments() map[string]ToolAnnotations {
 		"security_workspace_watch_get":    reads,
 		"security_workspace_watch_set":    destroys,
 		"guardrail_dropin_trace":          destroys,
+		"audit_trace":                     reads,
 		"list_miner_signatures":           reads,
 		"add_miner_signature":             adds,
 		"remove_miner_signature":          destroys,

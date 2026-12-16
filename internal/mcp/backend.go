@@ -137,6 +137,8 @@ type API interface {
 
 	// Agent task trace switch (#4383): one-session or off, per box.
 	SetBoxTraceMode(req *pb.SetBoxTraceModeRequest) (*pb.GuardrailHookBoxCoverage, error)
+	// Agent task trace (#4384): one page of a session's events.
+	QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error)
 
 	// Miner-signature list (#2638, #2763).
 	ListMinerSignatures() (*pb.ListMinerSignaturesResponse, error)

@@ -126,7 +126,7 @@ func TestDeployRecipeTool_TransportAndTokenRotation(t *testing.T) {
 func TestDeployRecipeTool_GuardrailSchemaAndScope(t *testing.T) {
 	srv := &Server{}
 	srv.registerTools()
-	require.Len(t, srv.tools, 130) // +1 code_hook (#4336), +1 put_file (#3548), +1 box_logs (#3643), +1 query_flow_history (#3709), +1 zap_status (#3978), +5 waf (#4061), +4 virtual patch (#4114), +2 workspace watch (#4377), +1 guardrail_dropin_trace (#4383)
+	require.Len(t, srv.tools, 131) // +1 code_hook (#4336), +1 put_file (#3548), +1 box_logs (#3643), +1 query_flow_history (#3709), +1 zap_status (#3978), +5 waf (#4061), +4 virtual patch (#4114), +2 workspace watch (#4377), +1 guardrail_dropin_trace (#4383), +1 audit_trace (#4384)
 	for _, tool := range srv.tools {
 		if tool.Name != "deploy_recipe" {
 			continue
