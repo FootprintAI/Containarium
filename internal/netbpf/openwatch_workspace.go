@@ -132,6 +132,19 @@ func makeWorkspacePrefix(prefix string) (wsPrefix, error) {
 	return p, nil
 }
 
+// CleanWorkspacePrefix returns prefix in the form the kernel matches, or an
+// error if the kernel cannot take it; "" means DefaultWorkspacePrefix.
+func CleanWorkspacePrefix(prefix string) (string, error) {
+	if prefix == "" {
+		prefix = DefaultWorkspacePrefix
+	}
+	p, err := makeWorkspacePrefix(prefix)
+	if err != nil {
+		return "", err
+	}
+	return string(p.Prefix[:p.Len]), nil
+}
+
 // watchedCgroupValue is the watched_cgroups value for a container index, with
 // the workspace flag when the box has a workspace watch.
 func watchedCgroupValue(index uint32, workspace bool) (uint32, error) {

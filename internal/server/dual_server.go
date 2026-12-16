@@ -1526,6 +1526,8 @@ skipAppHosting:
 	// The pool the dry-run sweeper counts through (#2876); nil without one.
 	var retentionSweepPool *pgxpool.Pool
 	var traceStore *trace.Store // nil without a database; Start's collector needs it (#4383)
+	// The per-box workspace watch switch (#4377); nil without a database.
+	var workspaceWatchStore *trace.WatchStore
 	// The audit_logs prefix purge (#2878); only built once there is an audit store.
 	var retentionChainSource *retentionpg.ChainSource
 	// The startup pool, handed to the policy-store recovery retry (#2483)
@@ -1584,6 +1586,11 @@ skipAppHosting:
 			} else {
 				traceServer.SetStore(tStore)
 				traceStore = tStore
+				if wStore, wErr := trace.NewWatchStore(context.Background(), pool); wErr != nil {
+					log.Printf("Warning: Failed to create Postgres workspace watch store: %v", wErr)
+				} else {
+					workspaceWatchStore = wStore
+				}
 			}
 			// Retention policy and legal holds (#2875), independent of the rest.
 			if rStore, rErr := retentionpg.New(context.Background(), pool); rErr != nil {
@@ -2433,6 +2440,11 @@ skipAppHosting:
 			fileOpenWatcher = NewFileOpenWatcher()
 			// The engine's file-open rule (#3914) judges each attributed open.
 			fileOpenWatcher.SetEngineHook(threatDetectEngine.OnFileOpen)
+			// The workspace watch (#4377) records into the trace store; with
+			// no database it stays off.
+			if workspaceWatchStore != nil && traceStore != nil {
+				fileOpenWatcher.SetWorkspaceRecording(workspaceWatchStore, traceStore)
+			}
 			networkPolicyEnforcer.SetFileOpenWatcher(fileOpenWatcher)
 			// File policy (#4005): reconciled on the same pass. The kernel side
 			// is the embedded fmod_ret object (#4013); a build without it, or a
@@ -2541,6 +2553,9 @@ skipAppHosting:
 	}
 	threatDetectServer.SetProcessPolicyStore(processPolicyStore)
 	threatDetectServer.SetFilePolicyStore(filePolicyStore)
+	if workspaceWatchStore != nil {
+		threatDetectServer.SetWorkspaceWatchStore(workspaceWatchStore)
+	}
 	if networkIncusClient != nil {
 		// Reads and pins box files for an exec allow list (#4009).
 		threatDetectServer.SetExecAllowPinner(newBoxExecPinner(fullListInspector{networkIncusClient}, execProcRoot))

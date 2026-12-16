@@ -331,3 +331,14 @@ func TestFileOpenWorkspace_StopFlushesHeldRecords(t *testing.T) {
 		t.Fatalf("stored %v (ring closed %v), want the held record and a closed ring", h.sink.events, rd.closed)
 	}
 }
+
+func TestFileOpenWorkspace_WorkspaceLostReadsTheKernelCounters(t *testing.T) {
+	h := newWSHarness(t, nil)
+	h.lost, h.unres = 5, 2
+	if l, u := h.w.WorkspaceLost(); l != 5 || u != 2 {
+		t.Fatalf("WorkspaceLost = %d/%d, want 5/2", l, u)
+	}
+	if l, u := NewFileOpenWatcher().WorkspaceLost(); l != 0 || u != 0 {
+		t.Fatalf("before Start = %d/%d, want 0/0", l, u)
+	}
+}
