@@ -252,7 +252,7 @@ func newSSHHTTPClient(server string) (*sshHTTPClient, error) {
 		return nil, noTokenError(server)
 	}
 	return &sshHTTPClient{
-		hc:     &http.Client{Timeout: 30 * time.Second},
+		hc:     tokenHTTPClient(30 * time.Second),
 		server: server,
 		token:  tok,
 	}, nil

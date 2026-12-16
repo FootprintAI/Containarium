@@ -120,7 +120,7 @@ func runBackendsProfile(cmd *cobra.Command, args []string) error {
 
 	// Generous timeout: recording runs a micro-benchmark and (unless skipped)
 	// creates+starts+execs+deletes a throwaway GPU probe LXC.
-	httpClient := &http.Client{Timeout: 5 * time.Minute}
+	httpClient := tokenHTTPClient(5 * time.Minute)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("request %s: %w", url, err)

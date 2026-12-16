@@ -125,7 +125,7 @@ func fetchBackends() ([]backendInfo, error) {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := tokenHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request %s: %w", url, err)

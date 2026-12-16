@@ -115,6 +115,8 @@ A stolen token can only append `ssh_session_*` rows to one backend. It cannot re
 
 The standalone `ship` form sends every record to the one `--url` backend, so use it only for a sink that holds that backend's records. It keeps its own checkpoint (`standalone-checkpoint.json`) and must never share the sentinel's. Pass `--checkpoint-file` explicitly if you run several.
 
+The standalone form refuses to send its token to a remote `http://` backend (#4400). If that hop is a private network you accept, set `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1`. The sentinel's own shipper is not affected; it follows `--backend-insecure-http`.
+
 ```bash
 # one pass, non-zero exit if anything could not be shipped
 containarium sentinel ssh-sessions ship --once --checkpoint-file <own-file> --url http://<backend>:8080 --token-file <file>

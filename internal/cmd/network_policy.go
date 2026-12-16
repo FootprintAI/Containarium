@@ -656,7 +656,7 @@ func getNetworkPolicy(tenant string) (netPolicyJSON, bool, error) {
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	resp, err := tokenHTTPClient(15 * time.Second).Do(req)
 	if err != nil {
 		return netPolicyJSON{}, false, fmt.Errorf("request %s: %w", url, err)
 	}
@@ -742,7 +742,7 @@ func doJSON(method, url string, body, out interface{}) error {
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
-	httpClient := &http.Client{Timeout: 15 * time.Second}
+	httpClient := tokenHTTPClient(15 * time.Second)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("request %s: %w", url, err)

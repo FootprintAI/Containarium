@@ -83,7 +83,7 @@ func runBackendsValidateGPU(cmd *cobra.Command, args []string) error {
 
 	// Generous timeout: the daemon creates+starts+execs+deletes a container,
 	// and may pull the base image on first run.
-	httpClient := &http.Client{Timeout: 5 * time.Minute}
+	httpClient := tokenHTTPClient(5 * time.Minute)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("request %s: %w", url, err)

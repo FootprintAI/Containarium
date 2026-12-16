@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/footprintai/containarium/internal/limitio"
+	"github.com/footprintai/containarium/internal/tokentransport"
 	"io"
 	"net/http"
 	"net/url"
@@ -516,6 +517,13 @@ func openBrowser(target string) error {
 
 func runLogin(cmd *cobra.Command, args []string) error {
 	srv := pickLoginServer(loginServer)
+	// The server returns the token in this exchange, and every later command
+	// would refuse to send it there (#4400).
+	if u, err := url.Parse(srv); err == nil {
+		if err := tokentransport.Check(u); err != nil {
+			return err
+		}
+	}
 	out := cmd.OutOrStdout()
 	hc := loginHTTPClient()
 	ctx, cancel := context.WithTimeout(context.Background(), maxWaitOverride+loginHTTPTimeout)

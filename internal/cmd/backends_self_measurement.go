@@ -91,7 +91,7 @@ func runBackendsSelfMeasurement(cmd *cobra.Command, args []string) error {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
-	httpClient := &http.Client{Timeout: 1 * time.Minute}
+	httpClient := tokenHTTPClient(1 * time.Minute)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("request %s: %w", url, err)
