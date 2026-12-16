@@ -113,6 +113,10 @@ message TraceEvent {
   // observer dropped some (the kernel ring was full). The record is still
   // true; it may not be the only one.
   bool incomplete = 23;
+  // Set on a read when this event was larger than one event may be in a
+  // response: long text (command arguments first) was shortened or left out.
+  // The stored event is unchanged.
+  bool truncated = 24;
 }
 
 // TraceFileIdentity names a file by the filesystem it lives on and its inode.
@@ -138,9 +142,13 @@ message QueryTraceEventsRequest {
 }
 
 message QueryTraceEventsResponse {
-  // Oldest first.
+  // Oldest first. A page can hold fewer than limit events: it is kept under a
+  // size bound, so a large trace never exceeds a gRPC message limit.
   repeated TraceEvent events = 1;
+  // Every event that matches, not only this page's.
   int32 total_count = 2;
+  // The offset to ask for the next page; 0 when this page reaches the end.
+  int32 next_offset = 3;
 }
 
 // TraceService reads agent task traces.

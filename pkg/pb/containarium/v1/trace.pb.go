@@ -414,7 +414,11 @@ type TraceEvent struct {
 	// Events of this kind may be missing from this record's period because the
 	// observer dropped some (the kernel ring was full). The record is still
 	// true; it may not be the only one.
-	Incomplete    bool `protobuf:"varint,23,opt,name=incomplete,proto3" json:"incomplete,omitempty"`
+	Incomplete bool `protobuf:"varint,23,opt,name=incomplete,proto3" json:"incomplete,omitempty"`
+	// Set on a read when this event was larger than one event may be in a
+	// response: long text (command arguments first) was shortened or left out.
+	// The stored event is unchanged.
+	Truncated     bool `protobuf:"varint,24,opt,name=truncated,proto3" json:"truncated,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -610,6 +614,13 @@ func (x *TraceEvent) GetIncomplete() bool {
 	return false
 }
 
+func (x *TraceEvent) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 // TraceFileIdentity names a file by the filesystem it lives on and its inode.
 // A zero inode means the identity is unknown.
 type TraceFileIdentity struct {
@@ -756,9 +767,13 @@ func (x *QueryTraceEventsRequest) GetOffset() int32 {
 
 type QueryTraceEventsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Oldest first.
-	Events        []*TraceEvent `protobuf:"bytes,1,rep,name=events,proto3" json:"events,omitempty"`
-	TotalCount    int32         `protobuf:"varint,2,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	// Oldest first. A page can hold fewer than limit events: it is kept under a
+	// size bound, so a large trace never exceeds a gRPC message limit.
+	Events []*TraceEvent `protobuf:"bytes,1,rep,name=events,proto3" json:"events,omitempty"`
+	// Every event that matches, not only this page's.
+	TotalCount int32 `protobuf:"varint,2,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	// The offset to ask for the next page; 0 when this page reaches the end.
+	NextOffset    int32 `protobuf:"varint,3,opt,name=next_offset,json=nextOffset,proto3" json:"next_offset,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -807,6 +822,13 @@ func (x *QueryTraceEventsResponse) GetTotalCount() int32 {
 	return 0
 }
 
+func (x *QueryTraceEventsResponse) GetNextOffset() int32 {
+	if x != nil {
+		return x.NextOffset
+	}
+	return 0
+}
+
 var File_containarium_v1_trace_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_trace_proto_rawDesc = "" +
@@ -817,7 +839,7 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\thost_ppid\x18\x02 \x01(\rR\bhostPpid\x12\x1f\n" +
 	"\vstart_ticks\x18\x03 \x01(\x04R\n" +
 	"startTicks\x12\x12\n" +
-	"\x04comm\x18\x04 \x01(\tR\x04comm\"\xe6\a\n" +
+	"\x04comm\x18\x04 \x01(\tR\x04comm\"\x84\b\n" +
 	"\n" +
 	"TraceEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12%\n" +
@@ -850,7 +872,8 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\x05count\x18\x16 \x01(\x04R\x05count\x12\x1e\n" +
 	"\n" +
 	"incomplete\x18\x17 \x01(\bR\n" +
-	"incomplete\"\\\n" +
+	"incomplete\x12\x1c\n" +
+	"\ttruncated\x18\x18 \x01(\bR\ttruncated\"\\\n" +
 	"\x11TraceFileIdentity\x12\x19\n" +
 	"\bmount_id\x18\x01 \x01(\rR\amountId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\x04R\x06device\x12\x14\n" +
@@ -861,11 +884,13 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x1b\n" +
 	"\tprompt_id\x18\x03 \x01(\tR\bpromptId\x12\x14\n" +
 	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x16\n" +
-	"\x06offset\x18\x05 \x01(\x05R\x06offset\"p\n" +
+	"\x06offset\x18\x05 \x01(\x05R\x06offset\"\x91\x01\n" +
 	"\x18QueryTraceEventsResponse\x123\n" +
 	"\x06events\x18\x01 \x03(\v2\x1b.containarium.v1.TraceEventR\x06events\x12\x1f\n" +
 	"\vtotal_count\x18\x02 \x01(\x05R\n" +
-	"totalCount*\x90\x01\n" +
+	"totalCount\x12\x1f\n" +
+	"\vnext_offset\x18\x03 \x01(\x05R\n" +
+	"nextOffset*\x90\x01\n" +
 	"\x10TraceEventSource\x12\"\n" +
 	"\x1eTRACE_EVENT_SOURCE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TRACE_EVENT_SOURCE_HOOK\x10\x01\x12\x1e\n" +

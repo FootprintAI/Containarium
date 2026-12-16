@@ -22030,11 +22030,17 @@
             "type": "object",
             "$ref": "#/definitions/TraceEvent"
           },
-          "description": "Oldest first."
+          "description": "Oldest first. A page can hold fewer than limit events: it is kept under a\nsize bound, so a large trace never exceeds a gRPC message limit."
         },
         "totalCount": {
           "type": "integer",
-          "format": "int32"
+          "format": "int32",
+          "description": "Every event that matches, not only this page's."
+        },
+        "nextOffset": {
+          "type": "integer",
+          "format": "int32",
+          "description": "The offset to ask for the next page; 0 when this page reaches the end."
         }
       }
     },
@@ -26209,6 +26215,10 @@
         "incomplete": {
           "type": "boolean",
           "description": "Events of this kind may be missing from this record's period because the\nobserver dropped some (the kernel ring was full). The record is still\ntrue; it may not be the only one."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Set on a read when this event was larger than one event may be in a\nresponse: long text (command arguments first) was shortened or left out.\nThe stored event is unchanged."
         }
       },
       "description": "TraceEvent is one observed action. A field with no evidence behind it is\nleft unset."

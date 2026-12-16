@@ -5,9 +5,12 @@ import (
 	"log"
 	"math"
 	"sync"
+	"unicode/utf8"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/internal/trace"
@@ -17,6 +20,15 @@ import (
 const (
 	traceDefaultLimit = 500
 	traceMaxLimit     = 5000
+
+	// A response is kept well under the gateway's 4 MiB gRPC receive limit,
+	// and one event under a size that leaves room for many per page.
+	traceMaxPageBytes  = 2 << 20
+	traceMaxEventBytes = 16 << 10
+	// What an oversized event's text is cut to: the path and each argument,
+	// then every other string field.
+	traceMaxTextBytes  = 1 << 10
+	traceMaxOtherBytes = 256
 )
 
 type traceQuerier interface {
@@ -80,5 +92,69 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 	if total > math.MaxInt32 {
 		total = math.MaxInt32
 	}
-	return &pb.QueryTraceEventsResponse{Events: events, TotalCount: int32(total)}, nil
+	page := boundTracePage(events)
+	resp := &pb.QueryTraceEventsResponse{Events: page, TotalCount: int32(total)}
+	if next := int(req.GetOffset()) + len(page); next < total {
+		resp.NextOffset = int32(next)
+	}
+	return resp, nil
+}
+
+// boundTracePage caps each event and keeps the leading events that fit in
+// one page. The first event always fits, so a caller paging by next_offset
+// always moves forward.
+func boundTracePage(events []*pb.TraceEvent) []*pb.TraceEvent {
+	out := make([]*pb.TraceEvent, 0, len(events))
+	size := 0
+	for _, ev := range events {
+		ev = capTraceEvent(ev)
+		// The repeated field's tag and length prefix.
+		n := proto.Size(ev) + 1 + protowire.SizeVarint(uint64(proto.Size(ev)))
+		if len(out) > 0 && size+n > traceMaxPageBytes {
+			break
+		}
+		size += n
+		out = append(out, ev)
+	}
+	return out
+}
+
+// capTraceEvent returns ev if it is within traceMaxEventBytes, otherwise a
+// shortened copy marked truncated: the path and each argument are cut, then
+// the other string fields, then trailing arguments are left out until it fits.
+// ev itself is not modified.
+func capTraceEvent(ev *pb.TraceEvent) *pb.TraceEvent {
+	if proto.Size(ev) <= traceMaxEventBytes {
+		return ev
+	}
+	out := proto.Clone(ev).(*pb.TraceEvent)
+	out.Truncated = true
+	out.Path = cutUTF8(out.Path, traceMaxTextBytes)
+	for i := range out.Argv {
+		out.Argv[i] = cutUTF8(out.Argv[i], traceMaxTextBytes)
+	}
+	if proto.Size(out) > traceMaxEventBytes {
+		for _, f := range []*string{&out.EventId, &out.ContainerName, &out.TenantId, &out.RunId,
+			&out.SessionId, &out.PromptId, &out.ToolUseId, &out.ToolName} {
+			*f = cutUTF8(*f, traceMaxOtherBytes)
+		}
+		if out.Process != nil {
+			out.Process.Comm = cutUTF8(out.Process.Comm, traceMaxOtherBytes)
+		}
+	}
+	for len(out.Argv) > 0 && proto.Size(out) > traceMaxEventBytes {
+		out.Argv = out.Argv[:len(out.Argv)-1]
+	}
+	return out
+}
+
+// cutUTF8 shortens s to at most n bytes without splitting a character.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
