@@ -279,7 +279,7 @@ func TestFlush_ARetriedPendingFileIsFollowedByTheFreshSpool(t *testing.T) {
 // silent success that would resend the rows (#4295).
 func TestFlush_ARefusalWhosePendingFileCannotBeRemovedIsAnError(t *testing.T) {
 	f := newSinkFixture(t)
-	f.spool(t, promptRedacted())
+	f.spool(t, promptRedacted(), toolRedacted())
 	f.status.Store(http.StatusBadRequest)
 	f.reply.Store(`{"code":9,"message":"agent traffic Guardrails is not enforced for this organization"}`)
 	pending := filepath.Join(f.dir, sendingFile)
@@ -290,8 +290,16 @@ func TestFlush_ARefusalWhosePendingFileCannotBeRemovedIsAnError(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(pending, "x"), []byte("x"), 0o600)
 	}
 	t.Cleanup(func() { afterPendingRead = nil })
-	if _, err := Flush(context.Background(), f.cfg); err == nil {
+	res, err := Flush(context.Background(), f.cfg)
+	if err == nil {
 		t.Fatal("Flush returned nil although the pending file could not be removed")
+	}
+	// The rows are still pending, so Kept must say so and the error must agree.
+	if res.Kept != 2 {
+		t.Errorf("Kept = %d, want the 2 rows still pending", res.Kept)
+	}
+	if want := "kept 2 in " + sendingFile; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not contain %q", err, want)
 	}
 }
 
