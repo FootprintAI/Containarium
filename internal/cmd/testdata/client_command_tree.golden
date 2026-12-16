@@ -22,6 +22,7 @@ app logs
 app restart
 app start
 app stop
+audit trace
 backends get
 backends list
 backends profile
@@ -136,7 +137,9 @@ monitoring export disable
 monitoring export enable
 monitoring export status
 move
-moved:audit
+moved:audit query
+moved:audit verify
+moved:audit verify-anchor
 moved:cloud
 moved:daemon
 moved:doctor

@@ -59,9 +59,9 @@ func (f *fakeQuerier) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.Que
 	f.reqs = append(f.reqs, req)
 	off := int(req.GetOffset())
 	end := min(off+f.page, off+int(req.GetLimit()), len(f.events))
-	resp := &pb.QueryTraceEventsResponse{Events: f.events[off:end], TotalCount: int32(len(f.events))}
+	resp := &pb.QueryTraceEventsResponse{Events: f.events[off:end], TotalCount: int32(len(f.events))} // #nosec G115 -- a small test fixture
 	if end < len(f.events) {
-		resp.NextOffset = int32(end)
+		resp.NextOffset = int32(end) // #nosec G115 -- a small test fixture
 	}
 	if f.stuck {
 		resp.NextOffset = max(req.GetOffset(), 1)

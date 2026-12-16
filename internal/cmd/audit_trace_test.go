@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/tracereport"
@@ -39,6 +41,19 @@ func execAuditTrace(t *testing.T, f tracereport.Querier, args ...string) (string
 		auditTraceSession, auditTracePrompt, auditTraceMax, auditTraceJSON = "", "", 0, false
 	})
 	var out bytes.Buffer
+	// Execute adds cobra's help and completion commands to rootCmd; take them
+	// out again, or the command-tree tests that run later see them.
+	had := map[*cobra.Command]bool{}
+	for _, c := range rootCmd.Commands() {
+		had[c] = true
+	}
+	t.Cleanup(func() {
+		for _, c := range rootCmd.Commands() {
+			if !had[c] {
+				rootCmd.RemoveCommand(c)
+			}
+		}
+	})
 	rootCmd.SetOut(&out)
 	rootCmd.SetErr(&out)
 	rootCmd.SetArgs(append([]string{"audit", "trace"}, args...))
