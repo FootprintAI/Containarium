@@ -247,6 +247,9 @@ security scan-opt-in allow
 security scan-opt-in list
 security scan-opt-in refuse
 security sentry status
+security workspace-watch get
+security workspace-watch off
+security workspace-watch set
 security zap status
 security-findings
 security-remediate
