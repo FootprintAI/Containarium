@@ -340,6 +340,10 @@ func flushLocked(ctx context.Context, cfg SinkConfig, token, org string) (SinkRe
 				rmErr := os.Remove(pending)
 				if errors.Is(rmErr, os.ErrNotExist) {
 					rmErr = nil
+				} else if rmErr != nil {
+					// The file was not removed, so its rows are still pending.
+					// It is not rewritten: the rows are only counted.
+					res.Kept = len(lines)
 				}
 				return res, withRejections(rmErr, rejectErrs)
 			default:
