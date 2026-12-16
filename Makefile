@@ -406,10 +406,13 @@ CORAZA_CADDY_VERSION=v2.6.2
 # `make build-caddy` before tagging. TestCaddyModulesInSyncWithMakefile fails on
 # an unpinned one.
 # CADDY_XNET_VERSION replaces golang.org/x/net in the Caddy build, matching the
-# image builds (sshpiper, slides-agent): Caddy's own go.mod resolves an x/net
-# older than the golang.org/x/net/html fix (#3579). The release build scans the
-# asset, so drop this only once the scan passes without it.
-CADDY_XNET_VERSION=v0.62.0
+# image builds (sshpiper, slides-agent): Caddy's own go.mod resolves x/net
+# v0.60.0, older than the golang.org/x/net/html fix (v0.62.0) and the
+# GO-2026-7051/7052 fixes (v0.64.0) (#3579, #4214, #4234). Move it with the
+# images' pins; TestCaddyModulesInSyncWithMakefile fails when they differ. The
+# release build scans the asset, so drop this only once the scan passes
+# without it.
+CADDY_XNET_VERSION=v0.64.0
 # The release build's Trivy scan of the Caddy asset fails on HIGH findings in
 # modules Caddy's own go.mod resolves too old (v0.140.0 failed on these). Each
 # is replaced with its first fixed version; drop one only once the scan passes

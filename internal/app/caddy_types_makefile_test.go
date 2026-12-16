@@ -102,6 +102,26 @@ func TestCaddyModulesInSyncWithMakefile(t *testing.T) {
 	if !strings.Contains(makefile, "\nCADDY_XNET_VERSION=v") {
 		t.Error("Makefile has no CADDY_XNET_VERSION=v... line; build-caddy references it to pin golang.org/x/net (#3579)")
 	}
+	// The pin must move with the image builds' x/net pins: the release asset
+	// sat at v0.62.0 after the images moved to v0.64.0 for GO-2026-7051/7052
+	// (#4214, #4234), and the asset's own scan does not catch an advisory
+	// Trivy's database does not list yet (#3579).
+	makefileXnet := makeVariable(makefile, "CADDY_XNET_VERSION")
+	for _, dockerfile := range []string{"images/sshpiper/Dockerfile", "images/slides-agent/Dockerfile"} {
+		df, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(dockerfile)))
+		if err != nil {
+			t.Fatalf("read %s: %v", dockerfile, err)
+		}
+		pins := xnetReplaceVersions(string(df))
+		if len(pins) == 0 {
+			t.Errorf("%s has no golang.org/x/net replace pin; this test reads it to keep CADDY_XNET_VERSION in step", dockerfile)
+		}
+		for _, pin := range pins {
+			if pin != makefileXnet {
+				t.Errorf("Makefile's CADDY_XNET_VERSION=%s, but %s pins golang.org/x/net@%s; move them together (#3579)", makefileXnet, dockerfile, pin)
+			}
+		}
+	}
 	if !strings.Contains(makefile, "\nCADDY_L4_VERSION=v") {
 		t.Error("Makefile has no CADDY_L4_VERSION=v... line; build-caddy references it to pin caddy-l4 (#3714)")
 	}
@@ -155,6 +175,39 @@ func extractMakeTarget(makefile, header string) string {
 		out.WriteString("\n")
 	}
 	return out.String()
+}
+
+// makeVariable returns the value of a top-level `NAME=value` Makefile line,
+// or "" if there is none.
+func makeVariable(makefile, name string) string {
+	idx := strings.Index(makefile, "\n"+name+"=")
+	if idx == -1 {
+		return ""
+	}
+	line := makefile[idx+1+len(name)+1:]
+	if nl := strings.IndexByte(line, '\n'); nl >= 0 {
+		line = line[:nl]
+	}
+	return strings.TrimSpace(line)
+}
+
+// xnetReplaceVersions returns the version of every
+// `golang.org/x/net=golang.org/x/net@<version>` replace in a build file.
+func xnetReplaceVersions(text string) []string {
+	const marker = "golang.org/x/net=golang.org/x/net@"
+	var out []string
+	for {
+		idx := strings.Index(text, marker)
+		if idx == -1 {
+			return out
+		}
+		text = text[idx+len(marker):]
+		end := strings.IndexAny(text, " \t\n\\\"'")
+		if end == -1 {
+			end = len(text)
+		}
+		out = append(out, text[:end])
+	}
 }
 
 // extractWithModules pulls every "--with <module-path>" argument out of a
