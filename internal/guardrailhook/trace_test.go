@@ -95,6 +95,19 @@ func TestTrace_RecordsPromptsAndToolCalls(t *testing.T) {
 	}
 }
 
+func TestTrace_RecordsThePathOfEveryFileTool(t *testing.T) {
+	h, dir := newHandler(t, func(c *Config) { c.Trace = true })
+	handle(t, h, evPre, `{"session_id":"s1","tool_use_id":"t1","tool_name":"NotebookEdit","tool_input":{"notebook_path":"/workspace/a.ipynb","new_source":"x"}}`)
+	handle(t, h, evPre, `{"session_id":"s1","tool_use_id":"t2","tool_name":"Grep","tool_input":{"path":"/workspace/src","pattern":"x"}}`)
+	var got []string
+	for _, r := range traceRows(t, dir) {
+		got = append(got, r.GetPath())
+	}
+	if strings.Join(got, " ") != "/workspace/a.ipynb /workspace/src" {
+		t.Fatalf("paths = %q", got)
+	}
+}
+
 func TestTrace_OffByDefault(t *testing.T) {
 	h, dir := newHandler(t, nil)
 	handle(t, h, evPrompt, `{"session_id":"s1","prompt_id":"p1","prompt":"hi"}`)

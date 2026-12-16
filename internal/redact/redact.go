@@ -21,9 +21,10 @@ var sensitivePatterns = []struct {
 		pattern: regexp.MustCompile(`(?i)(?:bearer\s+)?eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),
 		replace: "[REDACTED-JWT]",
 	},
-	// `password=...` / `pass=...` until space or end of line.
+	// `password=...`, `DB_PASSWORD=...`, `GITHUB_TOKEN: ...`: a secret word,
+	// alone or as a part of a longer name, and its value (quoted or not).
 	{
-		pattern: regexp.MustCompile(`(?i)\b(password|passwd|pass|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)\s*[=:]\s*\S+`),
+		pattern: regexp.MustCompile(`(?i)\b((?:[a-z0-9]+[_-])*(?:password|passwd|pass|secret(?:[_-]access)?(?:[_-]key)?|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|(?:[a-z0-9]+[_-])+token))\s*[=:]\s*(?:"[^"]*"|'[^']*'|\S+)`),
 		replace: "$1=[REDACTED]",
 	},
 	// AWS-style access key id (AKIA + 16 chars).

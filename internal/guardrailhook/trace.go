@@ -1,6 +1,7 @@
 package guardrailhook
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -46,12 +47,14 @@ func (c *call) recordTrace(ctx context.Context) {
 		ev.Type = pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL
 		ev.ToolName, ev.ToolUseId = c.in.ToolName, c.in.ToolUseID
 		var input struct {
-			FilePath string `json:"file_path"`
-			Command  string `json:"command"`
+			FilePath     string `json:"file_path"`
+			NotebookPath string `json:"notebook_path"` // NotebookEdit
+			Path         string `json:"path"`          // Grep, Glob
+			Command      string `json:"command"`
 		}
 		// An input of another shape leaves both empty; the call is still recorded.
 		_ = json.Unmarshal(c.in.ToolInput, &input)
-		ev.Path = redact.Command(input.FilePath)
+		ev.Path = redact.Command(cmp.Or(input.FilePath, input.NotebookPath, input.Path))
 		if input.Command != "" {
 			ev.Argv = []string{redact.Command(input.Command)}
 		}
