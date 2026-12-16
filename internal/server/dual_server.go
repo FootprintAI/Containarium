@@ -2452,6 +2452,9 @@ skipAppHosting:
 			// no database it stays off.
 			if workspaceWatchStore != nil && traceStore != nil {
 				fileOpenWatcher.SetWorkspaceRecording(workspaceWatchStore, traceStore)
+				if execTrace != nil {
+					fileOpenWatcher.SetWorkspaceAttribution(execTrace)
+				}
 			}
 			networkPolicyEnforcer.SetFileOpenWatcher(fileOpenWatcher)
 			// File policy (#4005): reconciled on the same pass. The kernel side

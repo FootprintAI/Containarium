@@ -542,3 +542,67 @@ func TestProcParents(t *testing.T) {
 		t.Error("a process that is gone was reported")
 	}
 }
+
+// openRecord is a closed file-open record as the workspace watch hands it
+// over: no session, UNATTRIBUTED.
+func openRecord(box string, sec int, pid uint32, start uint64) *pb.TraceEvent {
+	return &pb.TraceEvent{
+		EventId: fmt.Sprintf("file-open-%d", pid), ContainerName: box, TenantId: "t-" + box,
+		Process: &pb.TraceProcess{HostPid: pid, StartTicks: start},
+		Source:  pb.TraceEventSource_TRACE_EVENT_SOURCE_EBPF, Type: pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN,
+		Attribution: pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED,
+		OccurredAt:  timestamppb.New(execTraceT0.Add(time.Duration(sec) * time.Second)),
+		Path:        "/workspace/a.go",
+	}
+}
+
+// A file open is the opening process's: it carries that process's session and
+// prompt, by the same rules as the process's own exec event.
+func TestExecTrace_AttributeOpen(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	g.hook(0, 501, "s1", "pA")
+	g.exec(g.box, 1, 510, pidClient, "/bin/bash")
+	// 530 is forked by the client during prompt A and opens a file at t+6, but
+	// starts its first program only during prompt B, at t+12.
+	g.tree[530] = [2]uint64{pidClient, 1530}
+	g.hook(10, 502, "s1", "pB")
+	g.exec(g.box, 12, 530, pidClient, "/usr/bin/git")
+	g.collected(20, false)
+	delete(g.tree, 510) // it has exited by the time its record closes
+
+	const lineage, inferred, unattributed = pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE,
+		pb.TraceAttribution_TRACE_ATTRIBUTION_BOX_INFERRED, pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED
+	cases := map[string]struct {
+		ev         *pb.TraceEvent
+		session    string
+		prompt     string
+		attr       pb.TraceAttribution
+		incomplete bool
+	}{
+		"prompt A's process, opening during prompt B": {openRecord(g.box, 12, 510, 1510), "s1", "pA", lineage, false},
+		"the SSH user's shell":                        {openRecord(g.box, 12, pidSSH, 60), "s1", "", unattributed, false},
+		"an earlier holder of the SSH shell's pid":    {openRecord(g.box, 12, pidSSH, 59), "s1", "", inferred, false},
+		"a process never seen starting":               {openRecord(g.box, 12, 950, 7), "s1", "", inferred, false},
+		"later than the hook rows collected so far":   {openRecord(g.box, 30, 510, 1510), "s1", "", inferred, true},
+		// Its chain is anchored at an exec after the open: that anchor's prompt
+		// (B) is not the open's, and nothing earlier names A.
+		"opening before its first program start, a prompt earlier": {openRecord(g.box, 6, 530, 1530), "s1", "", inferred, false},
+		"opening after its first program start":                    {openRecord(g.box, 14, 530, 1530), "s1", "pB", lineage, false},
+	}
+	for name, tc := range cases {
+		if !g.r.AttributeOpen(tc.ev) {
+			t.Errorf("%s: not attributed", name)
+		}
+		if tc.ev.GetSessionId() != tc.session || tc.ev.GetPromptId() != tc.prompt || tc.ev.GetAttribution() != tc.attr || tc.ev.GetIncomplete() != tc.incomplete {
+			t.Errorf("%s: session %q prompt %q %v incomplete=%v", name, tc.ev.GetSessionId(), tc.ev.GetPromptId(), tc.ev.GetAttribution(), tc.ev.GetIncomplete())
+		}
+		if _, err := trace.Prepare(tc.ev, time.Now()); err != nil {
+			t.Errorf("%s: the store would refuse it: %v", name, err)
+		}
+	}
+	// A box not in one-session mode keeps its record as it was.
+	other := openRecord(g.off, 12, 510, 1510)
+	if g.r.AttributeOpen(other) || other.GetSessionId() != "" || other.GetAttribution() != unattributed {
+		t.Errorf("a box not in one-session mode was attributed: %v", other)
+	}
+}

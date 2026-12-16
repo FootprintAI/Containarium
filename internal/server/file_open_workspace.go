@@ -20,8 +20,10 @@ import (
 // kernel's per-box prefixes in step with the operator's switch on each
 // reconcile, attributes each record to its box from the daemon's own table
 // (never from anything the box reports), merges repeated opens in
-// trace.OpenAggregator, and stores the closed records. There is no session
-// here, so every record is UNATTRIBUTED; tying opens to a session is #4383.
+// trace.OpenAggregator, and stores the closed records. A record carries no
+// session and is UNATTRIBUTED, unless its box is in one-session mode: then
+// the exec trace recorder ties it to the session and prompt of the process
+// that opened the file (#4383), when the record closes.
 
 const (
 	// workspaceFlushInterval is how often closed records are written.
@@ -50,9 +52,16 @@ type traceInserter interface {
 	Insert(ctx context.Context, events []*pb.TraceEvent) error
 }
 
+// workspaceAttributor ties a closed record to a session and prompt, for the
+// boxes it follows; *ExecTraceRecorder implements it.
+type workspaceAttributor interface {
+	AttributeOpen(ev *pb.TraceEvent) bool
+}
+
 // workspaceRecorder is the FileOpenWatcher's workspace state.
 type workspaceRecorder struct {
 	source  WorkspaceWatchSource
+	attr    workspaceAttributor // nil = no record is tied to a session
 	sink    traceInserter
 	agg     *trace.OpenAggregator
 	stats   func() (emitted, lost, unresolved uint64, err error)
@@ -90,6 +99,27 @@ func (w *FileOpenWatcher) SetWorkspaceRecording(source WorkspaceWatchSource, sin
 		bootNow: bootClockNS, hz: userTickHZ(),
 		index: make(map[string]uint32), applied: make(map[string]string),
 	}
+}
+
+// SetWorkspaceAttribution makes closed records of the boxes a follows carry
+// their session and prompt. Call it after SetWorkspaceRecording and before
+// Start.
+func (w *FileOpenWatcher) SetWorkspaceAttribution(a workspaceAttributor) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ws != nil {
+		w.ws.attr = a
+	}
+}
+
+// attribute ties each newly closed record to its session where it can.
+func (ws *workspaceRecorder) attribute(records []*pb.TraceEvent) []*pb.TraceEvent {
+	if ws.attr != nil {
+		for _, ev := range records {
+			ws.attr.AttributeOpen(ev)
+		}
+	}
+	return records
 }
 
 // WorkspaceUnattributed counts workspace records whose cgroup matched no box;
@@ -261,7 +291,7 @@ func (w *FileOpenWatcher) flushWorkspace(ctx context.Context) {
 	defer ws.flushMu.Unlock()
 	now := w.now()
 	ws.noteLossLocked()
-	ws.storeLocked(ctx, ws.agg.Drain(now))
+	ws.storeLocked(ctx, ws.attribute(ws.agg.Drain(now)))
 }
 
 func (ws *workspaceRecorder) noteLossLocked() {
@@ -348,5 +378,5 @@ func (w *FileOpenWatcher) flushAllWorkspace() {
 	ws.flushMu.Lock()
 	defer ws.flushMu.Unlock()
 	ws.noteLossLocked()
-	ws.storeLocked(context.Background(), ws.agg.Flush())
+	ws.storeLocked(context.Background(), ws.attribute(ws.agg.Flush()))
 }

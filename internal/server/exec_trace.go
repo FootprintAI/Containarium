@@ -305,15 +305,8 @@ func (r *ExecTraceRecorder) settleLocked(name string, b *execTraceBox, now time.
 		if !covered && !all && now.Sub(p.rec.At) < execTraceMaxHold {
 			break // events are in time order: the rest are not covered either
 		}
-		v := r.corr.Resolve(name, p.lin, p.rec.At)
-		lossy := !p.rec.At.After(b.lostThrough) || (!p.lin.Anchor.IsZero() && !p.lin.Anchor.After(b.lostThrough))
-		if !covered || lossy {
-			// Which prompt was open cannot be told. The session is kept only
-			// because the box runs one.
-			v.PromptID = ""
-			if v.Attribution == pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
-				v.Attribution = pb.TraceAttribution_TRACE_ATTRIBUTION_BOX_INFERRED
-			}
+		v, noPrompt := r.verdictLocked(name, b, p.lin, p.rec.At)
+		if noPrompt {
 			p.incomplete = true
 			b.stats.NoPrompt++
 		}
@@ -326,6 +319,58 @@ func (r *ExecTraceRecorder) settleLocked(name string, b *execTraceBox, now time.
 			name, b.stats.OverRate, b.stats.Overflow)
 		b.logged = b.stats
 	}
+}
+
+// verdictLocked resolves an event at time at from a process with lineage lin.
+// noPrompt: the box's hook rows up to at were not collected, or rows of that
+// time are known to be missing, so which prompt was open cannot be told. The
+// verdict then has no prompt, and keeps the session only because the box runs
+// one. Callers hold r.mu.
+func (r *ExecTraceRecorder) verdictLocked(name string, b *execTraceBox, lin correlate.Lineage, at time.Time) (v correlate.Verdict, noPrompt bool) {
+	v = r.corr.Resolve(name, lin, at)
+	lossy := !at.After(b.lostThrough) || (!lin.Anchor.IsZero() && !lin.Anchor.After(b.lostThrough))
+	if r.corr.Covered(name, at) && !lossy {
+		return v, false
+	}
+	v.PromptID = ""
+	if v.Attribution == pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		v.Attribution = pb.TraceAttribution_TRACE_ATTRIBUTION_BOX_INFERRED
+	}
+	return v, true
+}
+
+// AttributeOpen ties a closed file-open record to the session and prompt of
+// the process that opened it, for a box this recorder follows; it reports
+// false, and leaves the record alone, for any other box. The record must name
+// its process by pid and start ticks.
+//
+// A record closes a merge window after its first open, by which time the
+// box's hook rows of that moment have normally been collected, so it is not
+// held: where they have not, it gets no prompt and is marked incomplete. The
+// lineage is looked up now, not when the file was opened. A process that has
+// exited is known only if it was seen starting a program; one that was not
+// (a forked child that never exec'd) is BOX_INFERRED, and so is an open made
+// before the program start its lineage is anchored at.
+func (r *ExecTraceRecorder) AttributeOpen(ev *pb.TraceEvent) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	name := ev.GetContainerName()
+	b := r.boxes[name]
+	if b == nil {
+		return false
+	}
+	at := ev.GetOccurredAt().AsTime()
+	lin := r.corr.LineageOf(name, ev.GetProcess().GetHostPid(), ev.GetProcess().GetStartTicks())
+	if !lin.Anchor.IsZero() && lin.Anchor.After(at) {
+		// The chain was anchored by a program start after the open (a child
+		// forked in one prompt that first exec'd in a later one): that
+		// anchor's prompt is not the open's, so the open is BOX_INFERRED.
+		lin = correlate.Lineage{Tie: correlate.TieUnknown}
+	}
+	v, noPrompt := r.verdictLocked(name, b, lin, at)
+	ev.SessionId, ev.PromptId, ev.Attribution, ev.IdentitySource = v.SessionID, v.PromptID, v.Attribution, v.IdentitySource
+	ev.Incomplete = ev.Incomplete || noPrompt
+	return true
 }
 
 func validText(s string) string { return strings.ToValidUTF8(s, "�") }
