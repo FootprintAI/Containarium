@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log"
+	"math"
 	"sync"
 
 	"google.golang.org/grpc/codes"
@@ -75,6 +76,9 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 	if err != nil {
 		log.Printf("trace query failed: %v", err)
 		return nil, status.Error(codes.Internal, "query trace events failed")
+	}
+	if total > math.MaxInt32 {
+		total = math.MaxInt32
 	}
 	return &pb.QueryTraceEventsResponse{Events: events, TotalCount: int32(total)}, nil
 }

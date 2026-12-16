@@ -65,10 +65,13 @@ func TestTraceServer_Arguments(t *testing.T) {
 			t.Errorf("%v: %v, want InvalidArgument", req, err)
 		}
 	}
-	for _, in := range []struct{ limit, want int }{{0, 500}, {9999, 5000}, {7, 7}} {
+	for _, in := range []struct {
+		limit int32
+		want  int
+	}{{0, 500}, {9999, 5000}, {7, 7}} {
 		store.got = nil
 		resp, err := srv.QueryTraceEvents(ctx, &pb.QueryTraceEventsRequest{
-			ContainerName: "alice-container", SessionId: "s1", PromptId: "p1", Limit: int32(in.limit)})
+			ContainerName: "alice-container", SessionId: "s1", PromptId: "p1", Limit: in.limit})
 		if err != nil || resp.GetTotalCount() != 1 || len(resp.GetEvents()) != 1 {
 			t.Fatalf("query: %v %v", resp, err)
 		}
