@@ -286,7 +286,18 @@ func emailFromToken(tok string) string {
 // device-flow handshake. Kept private so nothing else accidentally
 // uses it.
 func loginHTTPClient() *http.Client {
-	return &http.Client{Timeout: loginHTTPTimeout}
+	return &http.Client{
+		Timeout: loginHTTPTimeout,
+		// Login requests carry no Authorization header, so
+		// tokentransport.Guard would let them through, but the response
+		// carries the token. Check every redirect target (#4400).
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return tokentransport.Check(req.URL)
+		},
+	}
 }
 
 // resolveAccessModel decides how box access works for srv. The server's own
