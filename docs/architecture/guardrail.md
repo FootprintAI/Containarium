@@ -894,9 +894,43 @@ Verified against what the recipe mechanism gives us today
 | No use without a valid attestation | `containarium guardrail verify` as the first line of the recipe's `post_start` (runs under `set -euo pipefail`; a failing **synchronous** deploy returns `Internal`) | an **async** deploy only logs the failure — gated recipes must deploy synchronously; the box still exists, only the workload never starts |
 | Gate holds per dataset | one fresh consumer box per attested dataset | `post_start` runs once at deploy, not on restart |
 | Dataset read-only to the workload | `podman run -v …:ro` inside `post_start` | recipes have no read-only-mount field |
-| Consumer reaches nothing else | the skill's `allowed_peers: []` / operator egress allow-list | confirm kernel enforcement has shipped before relying on it |
+| Consumer reaches nothing else | the skill's `allowed_peers: []` / operator egress allow-list | not "nothing": with `allowed_peers: []` and no gateway, a skill box's policy still allows the model-provider domains (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, or `CONTAINARIUM_AGENT_EGRESS_DOMAINS` when set) and any `CONTAINARIUM_AGENT_EGRESS_CIDRS`; with the gateway on, the gateway instead of the providers. Kernel drops only when the operator arms them, IPv4 only. The gate neither installs nor checks a policy (below) |
 
 The gate is code in the recipe, never a system-prompt instruction.
+
+### Kernel-level enforcement: not shipped for guardrail checks (#2374)
+
+No guardrail check is enforced below user space. The gate, the
+attestation check, the in-box hook and the gateway scan all run as
+ordinary processes, and no kernel program refers to any of them. The repo
+does ship generic kernel mechanisms; this is what each one covers for a
+guardrail flow:
+
+| Mechanism | What it enforces | Tied to a guardrail check? | When it runs, as the code shows |
+| --- | --- | --- | --- |
+| Network-policy program (TCX on each box's host-side interface; `experimental/ebpf-phaseA/netpolicy.bpf.c`, `internal/netbpf/loader.go`) | a per-box IPv4 egress allow-list and deny rules. Domains are resolved to addresses in user space. Non-IPv4 frames pass untouched | No. It is the only kernel layer that can back "consumer reaches nothing else", but only when someone sets an enforce policy for the box | loaded only when `CONTAINARIUM_NETWORK_POLICY_BPF_OBJECT` is set (or implied by `CONTAINARIUM_THREAT_SENTRY` on a binary that embeds the objects). Drops only when `CONTAINARIUM_NETWORK_POLICY_ENFORCE=1` **and** the box's policy says enforce for that check: a miss on the external allow-list follows the policy's `egress_mode` when set, every other denial follows `mode`. So `--mode enforce --egress-mode log_only` logs and passes an allow-list miss, and `--mode log_only --egress-mode enforce` drops it. An object without `egress_mode` support applies `mode` to every check. Otherwise it observes and audits |
+| Agent-skill box policy compiled from `allowed_peers` (`internal/server/agent_server.go`, `applyAllowedPeersPolicy`) | a skill box's peers, plus its model-provider domains (default `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, or `CONTAINARIUM_AGENT_EGRESS_DOMAINS`) and any `CONTAINARIUM_AGENT_EGRESS_CIDRS`; with the model gateway on, the gateway replaces the provider domains | Partly: gateway pinning is what would stop a box from going around the gateway scan | stored `LOG_ONLY` unless `CONTAINARIUM_AGENT_NETWORK_POLICY_ENFORCE=1`, and dropped in the kernel only when the daemon-wide switch above is armed too |
+| Guardrail-gated recipe box (`DeployRecipe`, `internal/server/recipe_guardrail_gate.go`) | nothing in the kernel: the gate installs no network policy and does not check that one is in force | — | the box gets the default egress posture, which is `log_only` and never drops (`configureDefaultEgress`), unless an operator sets an enforce policy for it with `containarium network-policy set` |
+| File policy (fmod_ret or BPF-LSM; `experimental/ebpf-fmodret/fmodret.bpf.c`, `internal/netbpf/filepolicy.go`) | refuses an open or exec of files listed for the box. In exec allow-list mode it also refuses executing, or mapping executable, a file that is not admitted, and opening an admitted file for writing. Mapping is never refused under a deny list alone | No. Nothing lists the guardrail drop-in, its binary or a dataset | needs the network-policy enforcer loaded, `CONTAINARIUM_THREAT_SENTRY` on and the audit store (Postgres) up; refuses only when the box's policy is `ENFORCE` **and** `CONTAINARIUM_FILE_POLICY_ENFORCE=1`; fails open on any error |
+| Exec and file-open watchers (`execwatch.bpf.c`, `openwatch.bpf.c`) | nothing: telemetry for the threat sentry | No | start with the network-policy enforcer when `CONTAINARIUM_THREAT_SENTRY` is on and the audit store is up; no enforce switch is involved |
+| Cgroup egress program for the coding CLI (#2370, [`coding-cli-egress-allowlist.md`](coding-cli-egress-allowlist.md)) | — | — | not shipped: only the host prerequisite checks exist (`internal/hostcheck/egress_prereq.go`) |
+
+What this leaves open:
+
+- **The managed hook drop-in** is tamper-evident, not tamper-proof: a box
+  user with `sudo` can remove it between two coverage checks (*Managed hook
+  drop-in*, *Limits*). No kernel rule protects it.
+- **The gateway scan** can be skipped by a box that holds its own provider
+  key, unless an enforce policy pins the box to the gateway
+  ([`guardrail-inbound-and-server-policy.md`](guardrail-inbound-and-server-policy.md),
+  *Known gaps*).
+- **A gated consumer box** reaches whatever an IPv4 enforce policy does not
+  cover, and anything over IPv6, unless the operator closes it.
+- **Which hosts run with these switches armed** is configuration, not
+  code, and is not recorded here.
+
+Kernel-backed enforcement of the guardrail checks is a separate design,
+#4372.
 
 ## What this does and does not prove
 
