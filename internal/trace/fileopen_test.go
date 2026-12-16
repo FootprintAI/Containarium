@@ -186,3 +186,66 @@ func TestOpenAggregator_Rejects(t *testing.T) {
 		}
 	}
 }
+
+// An open with no session is unattributed whatever attribution the observer
+// put on it: a claim of attribution needs a session to attribute to.
+func TestOpenAggregator_NoSessionIsUnattributed(t *testing.T) {
+	for _, attr := range []pb.TraceAttribution{
+		pb.TraceAttribution_TRACE_ATTRIBUTION_UNSPECIFIED,
+		pb.TraceAttribution_TRACE_ATTRIBUTION_BOX_INFERRED,
+		pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED,
+	} {
+		t.Run(attr.String(), func(t *testing.T) {
+			in := open(0, func(e *pb.TraceEvent) { e.Attribution = attr })
+			got := drainAll(t, NewOpenAggregator(FileOpenWindow, 0), in, open(time.Second))
+			if len(got) != 1 {
+				t.Fatalf("records = %d, want 1: every sessionless open is one unattributed group", len(got))
+			}
+			if got[0].Attribution != pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED {
+				t.Errorf("attribution = %v, want UNATTRIBUTED", got[0].Attribution)
+			}
+			if in.Attribution != attr {
+				t.Errorf("Add modified its input")
+			}
+		})
+	}
+}
+
+// When the pending cap splits a record, both halves are stored: they get
+// distinct ids, and the same sequence of opens gives the same ids again.
+func TestOpenAggregator_CapSplitIDs(t *testing.T) {
+	run := func() []string {
+		a := NewOpenAggregator(FileOpenWindow, 1)
+		_ = a.Add(open(0))                                                         // key A, first t0
+		_ = a.Add(open(0, func(e *pb.TraceEvent) { e.File.Inode = 2 }))            // cap closes A
+		_ = a.Add(open(0))                                                         // A again, first t0
+		_ = a.Add(open(0, func(e *pb.TraceEvent) { e.File.Inode = 2 }))            // cap closes A's second half
+		_ = a.Add(open(time.Second))                                               // A, third half
+		_ = a.Add(open(-time.Second, func(e *pb.TraceEvent) { e.File.Inode = 3 })) // closes it
+		_ = a.Add(open(0))                                                         // A, fourth half
+		var ids []string
+		for _, r := range append(a.Drain(openT0), a.Flush()...) {
+			if r.File.GetInode() == 1001 {
+				ids = append(ids, r.EventId)
+			}
+		}
+		return ids
+	}
+	ids := run()
+	if len(ids) != 4 {
+		t.Fatalf("records for the split key = %d, want 4", len(ids))
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			t.Fatalf("split halves share id %s: Store.Insert would drop one", id)
+		}
+		seen[id] = true
+	}
+	again := run()
+	for i := range ids {
+		if again[i] != ids[i] {
+			t.Errorf("id %d not stable: %s vs %s", i, ids[i], again[i])
+		}
+	}
+}
