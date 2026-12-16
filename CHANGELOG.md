@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.156.0] - 2026-12-16
+
+
+### Added
+
+- **A run can now be told which server to report to** (#4363) (`StartBoxRunRequest.server_url`, capability `box_run_server_url`). The daemon exports it as `CONTAINARIUM_SERVER_URL` in the run's environment, so the guardrail hook and the run-end flush of a run as the unprivileged run user know where to send findings; until now only the box user's settings carried it. https, or http to a loopback address.
+
+### Changed
+
+- **A CI check keeps every Go version literal equal to the `go` directive in `go.mod`** (#4266). `scripts/ci/check-go-version-defaults.sh` compares the offline bundle and runner installer defaults, the bundle README's Go row, the `golang:` image bases, the workflow `go-version:` literals and the toolchain lock with `go.mod`, and runs in the workflow-lint lane with a self-test that seeds each kind of mismatch. The bundle README's override example now uses a `<version>` placeholder instead of a version below the default.
+
+### Fixed
+
+- **A flush that cannot remove the pending file after an "organization does not enforce" refusal now reports the rows it left** (#4348). `Kept` counts the rows still in `findings.sending` and the recorded error says so, instead of "kept 0".
+- **The failed-command wrapper now reads the managed drop-in directory on macOS too** (#4367). A managed `Bash` ask rule or `allowManagedPermissionRulesOnly` in `/Library/Application Support/ClaudeCode/managed-settings.d/` is no longer missed, as `/etc/claude-code/managed-settings.d/` already was on Linux. `auto` mode stays unwrapped until checked live.
+
+### Security
+
+- **The pre-built Caddy release asset now embeds `golang.org/x/net` v0.64.0** (#3579). `make build-caddy` replaced x/net with v0.62.0, behind the v0.64.0 the container images moved to for GO-2026-7051/7052; it now uses the same version, and a test fails when the two pins differ. The release build still scans the asset with Trivy and fails on a fixed HIGH or CRITICAL finding.
+- **The OpenTelemetry sidecar image builds with `golang.org/x/net` v0.64.0** (#4269). The builder manifest pinned v0.62.0, inside the affected range of GO-2026-7051 and GO-2026-7052; the pinned collector release still resolves an older x/net on its own, so the replace stays and moves to the fixed version.
+
 ## [0.155.0] - 2026-12-16
 
 ### Fixed
