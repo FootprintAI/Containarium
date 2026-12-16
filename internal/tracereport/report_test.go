@@ -1,0 +1,266 @@
+package tracereport
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/footprintai/containarium/internal/guardraildropin"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+var t0 = time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+
+const (
+	hook   = pb.TraceEventSource_TRACE_EVENT_SOURCE_HOOK
+	ebpf   = pb.TraceEventSource_TRACE_EVENT_SOURCE_EBPF
+	direct = pb.TraceAttribution_TRACE_ATTRIBUTION_DIRECT
+	lin    = pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE
+	boxInf = pb.TraceAttribution_TRACE_ATTRIBUTION_BOX_INFERRED
+	unattr = pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED
+	boxRep = pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED
+)
+
+func at(sec int) *timestamppb.Timestamp {
+	return timestamppb.New(t0.Add(time.Duration(sec) * time.Second))
+}
+
+func prompt(id string, sec int) *pb.TraceEvent {
+	return &pb.TraceEvent{EventId: "p-" + id, SessionId: "s1", PromptId: id, Type: pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT,
+		Source: hook, Attribution: direct, IdentitySource: boxRep, OccurredAt: at(sec)}
+}
+
+func toolCall(id, promptID, tool string, sec int, argv ...string) *pb.TraceEvent {
+	return &pb.TraceEvent{EventId: "t-" + id, SessionId: "s1", PromptId: promptID, ToolUseId: id, ToolName: tool,
+		Type: pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL, Source: hook, Attribution: direct, IdentitySource: boxRep,
+		OccurredAt: at(sec), Argv: argv}
+}
+
+func exec(id, promptID string, attr pb.TraceAttribution, sec int, argv ...string) *pb.TraceEvent {
+	return &pb.TraceEvent{EventId: "x-" + id, SessionId: "s1", PromptId: promptID, Type: pb.TraceEventType_TRACE_EVENT_TYPE_PROCESS_EXEC,
+		Source: ebpf, Attribution: attr, IdentitySource: boxRep, OccurredAt: at(sec), Path: argv[0], Argv: argv,
+		Process: &pb.TraceProcess{HostPid: 500, Comm: "c"}}
+}
+
+// fakeQuerier serves events in pages of at most page events, like the
+// server's size bound, and records each request.
+type fakeQuerier struct {
+	events []*pb.TraceEvent
+	page   int
+	reqs   []*pb.QueryTraceEventsRequest
+	stuck  bool // answer with a next_offset that does not move forward
+}
+
+func (f *fakeQuerier) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
+	f.reqs = append(f.reqs, req)
+	off := int(req.GetOffset())
+	end := min(off+f.page, off+int(req.GetLimit()), len(f.events))
+	resp := &pb.QueryTraceEventsResponse{Events: f.events[off:end], TotalCount: int32(len(f.events))} // #nosec G115 -- a small test fixture
+	if end < len(f.events) {
+		resp.NextOffset = int32(end) // #nosec G115 -- a small test fixture
+	}
+	if f.stuck {
+		resp.NextOffset = max(req.GetOffset(), 1)
+	}
+	return resp, nil
+}
+
+func TestFetch_FollowsPagesToTheEnd(t *testing.T) {
+	var evs []*pb.TraceEvent
+	for i := range 25 {
+		evs = append(evs, exec(string(rune('a'+i)), "pA", lin, i, "/bin/true"))
+	}
+	q := &fakeQuerier{events: evs, page: 7}
+	r, err := Fetch(q, Query{Container: "box-1", Session: "s1", Prompt: "pA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Events) != 25 || r.Total != 25 {
+		t.Fatalf("got %d of %d", len(r.Events), r.Total)
+	}
+	if len(q.reqs) != 4 {
+		t.Fatalf("%d requests, want 4", len(q.reqs))
+	}
+	for _, req := range q.reqs {
+		if req.GetContainerName() != "box-1" || req.GetSessionId() != "s1" || req.GetPromptId() != "pA" {
+			t.Fatalf("request %v", req)
+		}
+	}
+}
+
+func TestFetch_StopsAtMaxAndSaysSo(t *testing.T) {
+	var evs []*pb.TraceEvent
+	for i := range 25 {
+		evs = append(evs, exec(string(rune('a'+i)), "pA", lin, i, "/bin/true"))
+	}
+	r, err := Fetch(&fakeQuerier{events: evs, page: 7}, Query{Container: "box-1", Session: "s1", Max: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Events) != 10 || r.Total != 25 {
+		t.Fatalf("got %d of %d", len(r.Events), r.Total)
+	}
+	var buf bytes.Buffer
+	if err := Render(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "showing the first 10 of 25 events") {
+		t.Fatalf("a short read is not reported:\n%s", buf.String())
+	}
+}
+
+func TestFetch_RefusesAPageThatDoesNotMoveForward(t *testing.T) {
+	evs := []*pb.TraceEvent{exec("a", "pA", lin, 0, "/bin/true"), exec("b", "pA", lin, 1, "/bin/true")}
+	_, err := Fetch(&fakeQuerier{events: evs, page: 1, stuck: true}, Query{Container: "box-1", Session: "s1"})
+	if err == nil {
+		t.Fatal("a server that does not advance would loop forever")
+	}
+}
+
+func TestFetch_Errors(t *testing.T) {
+	if _, err := Fetch(&fakeQuerier{}, Query{Session: "s1"}); err == nil {
+		t.Error("no container accepted")
+	}
+	if _, err := Fetch(&fakeQuerier{}, Query{Container: "b"}); err == nil {
+		t.Error("no session accepted")
+	}
+	boom := errors.New("boom")
+	if _, err := Fetch(errQuerier{boom}, Query{Container: "b", Session: "s1"}); !errors.Is(err, boom) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+type errQuerier struct{ err error }
+
+func (e errQuerier) QueryTraceEvents(*pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
+	return nil, e.err
+}
+
+// An agent exec is matched by a Bash tool call earlier in its prompt. The hook
+// binary's own starts, exec events with no prompt, and processes not tied to
+// the agent are never marked. Only the pinned hook binary is exempt: another
+// program run with the hook's argv is marked like any other exec.
+func TestEntries_MarksAgentExecsWithNoBashCall(t *testing.T) {
+	r := &Report{Events: []*pb.TraceEvent{
+		prompt("pA", 0),
+		exec("hook", "pA", lin, 0, "/usr/local/lib/containarium-guardrail/containarium", "guardrail", "hook", "PreToolUse"),
+		exec("fakehook", "pA", lin, 0, "/tmp/x", "guardrail", "hook", "PreToolUse"), // hook argv, not the hook binary
+		exec("early", "pA", lin, 1, "/usr/bin/git", "status"),                       // before any Bash call
+		toolCall("tu1", "pA", "Bash", 2, "make"),
+		exec("make", "pA", lin, 3, "/usr/bin/make"),
+		prompt("pB", 10),
+		toolCall("tu2", "pB", "Read", 11),
+		exec("rg", "pB", lin, 12, "/usr/bin/rg", "x"), // only a Read call in pB
+		exec("ssh", "", unattr, 13, "/bin/ls"),
+		exec("noprompt", "", boxInf, 14, "/bin/true"),
+	}}
+	marked := map[string]bool{}
+	for _, e := range r.Entries() {
+		if e.NoToolCall {
+			marked[e.Event.GetEventId()] = true
+		}
+	}
+	if len(marked) != 3 || !marked["x-early"] || !marked["x-rg"] || !marked["x-fakehook"] {
+		t.Fatalf("marked %v, want x-early, x-fakehook and x-rg", marked)
+	}
+}
+
+// The client build cannot import guardraildropin (it links Postgres), so the
+// hook path is mirrored here; this pins the copy to the daemon's constant.
+func TestHookBinaryPath_MatchesTheDropIn(t *testing.T) {
+	if hookBinaryPath != guardraildropin.HookBinaryPath {
+		t.Fatalf("hookBinaryPath = %q, want guardraildropin.HookBinaryPath %q", hookBinaryPath, guardraildropin.HookBinaryPath)
+	}
+}
+
+func TestRender_ShowsAttributionIdentityFlagsAndGaps(t *testing.T) {
+	inc := exec("lost", "", boxInf, 20, "/bin/true")
+	inc.Incomplete = true
+	cut := exec("cut", "pA", lin, 21, "/bin/echo")
+	cut.Truncated = true
+	open := &pb.TraceEvent{EventId: "f1", SessionId: "s1", PromptId: "pA", Type: pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN,
+		Source: ebpf, Attribution: boxInf, IdentitySource: boxRep, OccurredAt: at(5), Path: "/workspace/a.txt",
+		AccessMode: pb.TraceAccessMode_TRACE_ACCESS_MODE_READ, Count: 3}
+	r := &Report{Container: "box-1", Session: "s1", Total: 6, Events: []*pb.TraceEvent{
+		prompt("pA", 0),
+		toolCall("tu1", "pA", "Bash", 2, "curl -H 'Authorization: Bearer abcdefghijklmnop' https://example.com"),
+		exec("env", "pA", lin, 3, "/usr/bin/env", "PASSWORD=hunter2", "deploy"),
+		open, inc, cut,
+	}}
+	var buf bytes.Buffer
+	if err := Render(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"session s1 on box-1",
+		"prompt", "tool_call", "process_exec", "file_open",
+		"direct", "process_lineage", "box_inferred", "box_reported",
+		"Bash", "tu1", "/workspace/a.txt (read, x3)",
+		"incomplete", "truncated",
+		"1 of 6 events are marked incomplete",
+		"1 event was shortened",
+		"records with no session",
+		"no network flows",
+		"#4385",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	// Masked, even if the server sent it unmasked.
+	for _, leak := range []string{"hunter2", "abcdefghijklmnop"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("output shows %q:\n%s", leak, out)
+		}
+	}
+	// Time order is kept: the file open at t0+5s comes after the exec at 3s.
+	if strings.Index(out, "/usr/bin/env") > strings.Index(out, "/workspace/a.txt") {
+		t.Errorf("not in time order:\n%s", out)
+	}
+}
+
+func TestRender_NoIncompleteEventsIsStillReported(t *testing.T) {
+	var buf bytes.Buffer
+	if err := Render(&buf, &Report{Container: "b", Session: "s1", Total: 1, Events: []*pb.TraceEvent{prompt("pA", 0)}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "no event is marked incomplete") {
+		t.Fatalf("coverage omitted:\n%s", buf.String())
+	}
+}
+
+func TestJSON_IsTypedAndMasked(t *testing.T) {
+	r := &Report{Container: "b", Session: "s1", Total: 2, Events: []*pb.TraceEvent{
+		prompt("pA", 0), exec("env", "pA", lin, 3, "/usr/bin/env", "TOKEN=abc123secret"),
+	}}
+	b, err := JSON(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "abc123secret") {
+		t.Fatalf("unmasked: %s", b)
+	}
+	var out struct {
+		TotalCount int `json:"total_count"`
+		Events     []struct {
+			Event      json.RawMessage `json:"event"`
+			NoToolCall bool            `json:"no_tool_call"`
+		} `json:"events"`
+		Coverage struct {
+			Incomplete int      `json:"incomplete"`
+			Notes      []string `json:"notes"`
+		} `json:"coverage"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.TotalCount != 2 || len(out.Events) != 2 || !out.Events[1].NoToolCall || len(out.Coverage.Notes) == 0 {
+		t.Fatalf("%s", b)
+	}
+}

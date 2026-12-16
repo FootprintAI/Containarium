@@ -866,6 +866,38 @@ yet (#4385). A reparented process that starts another program after its parent
 exited is `UNATTRIBUTED`, not the agent's: its tie to the client can no longer
 be followed.
 
+### Reading a trace (#4384)
+
+```
+containarium audit trace <box> --session <id> [--prompt <id>] [--max N] [--json]
+```
+
+lists one session's events on one box, oldest first, through
+`QueryTraceEvents` (`GET /v1/traces/{box}/sessions/{session}/events`). It needs
+`audit:read` and access to the box. Each line shows the event's source, its
+attribution and its identity source. A `PROCESS_LINEAGE` exec that carries a
+prompt with no `Bash` tool call at or before it in that prompt is flagged
+`no-tool-call`; starts of the hook binary itself are not. The agent's client
+also starts programs of its own, for a search or a `git status`, and those are
+flagged too: the flag shows execs no Bash call asked for, not misbehaviour.
+
+A coverage section is always printed: how many events are `incomplete`, how
+many were shortened in the response (`truncated`), how many are not tied to the
+agent, and what the trace cannot contain:
+
+- Only records filed under the session are returned. A record with no session,
+  such as a workspace file open in a box not in one-session mode, is not part
+  of any session's trace.
+- Network flows are not recorded as trace events yet (#4378).
+- The hook's dropped rows and the daemon's dropped-exec counts are not reported
+  by any API yet (#4385).
+
+The daemon keeps one response under 2 MiB and one event under 16 KiB (long
+path and arguments are cut first, and the event is marked `truncated`); the
+command follows `next_offset` until it has every event or `--max` (default
+10000). Arguments, paths and process names are masked when stored and masked
+again on output.
+
 ### File mentions in the prompt wrapper (#4394)
 
 `guardrail chat` runs `claude` with `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`,
