@@ -30,7 +30,7 @@ func workspaceWatchTools() []Tool {
 		{
 			Name: "security_workspace_watch_set",
 			Description: "Turn a box's workspace watch on (with `prefix`, default /workspace) or off (`off`). " +
-				"While on, every successful open under the prefix is stored as a trace record; an open " +
+				"While on, opens under the prefix are stored as trace records (a recorded open may still have been refused, and O_PATH opens are not seen); an open " +
 				"does not show that data was read or written. Record only, nothing is refused. Takes " +
 				"effect on the daemon's next reconcile. Admin-only. Mirrors `containarium security " +
 				"workspace-watch set|off`.",
