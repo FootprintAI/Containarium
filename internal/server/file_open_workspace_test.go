@@ -342,3 +342,36 @@ func TestFileOpenWorkspace_WorkspaceLostReadsTheKernelCounters(t *testing.T) {
 		t.Fatalf("before Start = %d/%d, want 0/0", l, u)
 	}
 }
+
+// fakeAttributor follows one box and files its records under one session.
+type fakeAttributor struct{ box string }
+
+func (f fakeAttributor) AttributeOpen(ev *pb.TraceEvent) bool {
+	if ev.GetContainerName() != f.box {
+		return false
+	}
+	ev.SessionId, ev.PromptId = "s1", "p1"
+	ev.Attribution = pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE
+	ev.IdentitySource = pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED
+	return true
+}
+
+// A closed record is tied to its session before it is stored, for the boxes
+// the attributor follows and no others.
+func TestFileOpenWorkspace_ClosedRecordsAreAttributed(t *testing.T) {
+	h := newWSHarness(t, map[string]string{"box-a": "/workspace", "box-b": "/workspace"})
+	h.w.SetWorkspaceAttribution(fakeAttributor{box: "box-a"})
+	h.open("box-a", 41, "/workspace/a.go", 0, 7001, 499*time.Second)
+	h.open("box-b", 42, "/workspace/b.go", 0, 7002, 499*time.Second)
+	got := map[string]*pb.TraceEvent{}
+	for _, ev := range h.flushAfterWindow(t) {
+		got[ev.GetContainerName()] = ev
+	}
+	a, b := got["box-a"], got["box-b"]
+	if a == nil || a.GetSessionId() != "s1" || a.GetPromptId() != "p1" || a.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		t.Errorf("box-a record: %v", a)
+	}
+	if b == nil || b.GetSessionId() != "" || b.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED {
+		t.Errorf("box-b record: %v", b)
+	}
+}
