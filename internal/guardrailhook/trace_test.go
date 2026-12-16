@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -148,3 +149,52 @@ func TestTraceSwitchedOn(t *testing.T) {
 		t.Error("a link or a directory switched the trace on")
 	}
 }
+
+// #4392: the prompt wrapper records its own prompts, and a hook under a
+// claude that the wrapper started does not record the same prompt again.
+func TestTrace_WrapperPromptIsNotRecordedTwice(t *testing.T) {
+	h, dir := newHandler(t, func(c *Config) { c.Trace = true })
+	t.Setenv(WrapperTraceSessionEnv, "s1")
+	handle(t, h, evPrompt, `{"session_id":"s1","prompt_id":"p1","prompt":"hi"}`)
+	handle(t, h, evPre, `{"session_id":"s1","prompt_id":"p1","tool_use_id":"t1","tool_name":"Read","tool_input":{"file_path":"/x"}}`)
+	// Another session's prompt is not the wrapper's.
+	handle(t, h, evPrompt, `{"session_id":"s2","prompt_id":"p2","prompt":"hi"}`)
+	rows := traceRows(t, dir)
+	if len(rows) != 2 || rows[0].GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL || rows[1].GetSessionId() != "s2" {
+		t.Fatalf("rows = %v, want the tool call and the other session's prompt", rows)
+	}
+}
+
+func TestAppendWrapperPrompt(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	at := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	if err := AppendWrapperPrompt(context.Background(), dir, 0, "s1", "p1", at); err != nil {
+		t.Fatal(err)
+	}
+	rows := traceRows(t, dir)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %v", rows)
+	}
+	r := rows[0]
+	if r.GetSessionId() != "s1" || r.GetPromptId() != "p1" || !r.GetOccurredAt().AsTime().Equal(at) ||
+		r.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT ||
+		r.GetSource() != pb.TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER ||
+		r.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_DIRECT ||
+		r.GetIdentitySource() != pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED ||
+		!isHexID(r.GetEventId()) {
+		t.Errorf("row = %v", r)
+	}
+	if err := AppendWrapperPrompt(context.Background(), dir, 0, "", "p1", at); err == nil {
+		t.Error("a row with no session was written")
+	}
+
+	full := filepath.Join(t.TempDir(), "state")
+	if err := AppendWrapperPrompt(context.Background(), full, 10, "s1", "p1", at); err == nil {
+		t.Error("a row past the bound reported no error")
+	}
+	if _, err := os.Stat(filepath.Join(full, traceDroppedFile)); err != nil {
+		t.Errorf("a dropped row left no mark: %v", err)
+	}
+}
+
+func isHexID(s string) bool { return len(s) == 32 && strings.Trim(s, "0123456789abcdef") == "" }

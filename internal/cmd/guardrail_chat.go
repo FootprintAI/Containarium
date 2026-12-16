@@ -63,6 +63,11 @@ disabled, since a non-interactive claude cannot show permission prompts.
 File mentions are disabled too: @path in a prompt is sent as those
 characters, and the file is not read.
 
+With --trace, or while the box's trace switch is on, each prompt is recorded
+for the agent task trace: its session id, a prompt id and the time, never its
+text, a refused prompt included. A guardrail hook under that claude does not
+record the same prompt again.
+
 Examples:
   containarium guardrail chat --engine /run/guardrail/engine.sock
   echo "summarise this" | containarium guardrail chat --engine 127.0.0.1:9090`,
@@ -77,6 +82,7 @@ var (
 	guardrailChatSession  string
 	guardrailChatStateDir string
 	guardrailChatTimeout  time.Duration
+	guardrailChatTrace    bool
 )
 
 // guardrailChatExit is os.Exit, replaceable in tests.
@@ -90,6 +96,7 @@ func init() {
 	f.StringVar(&guardrailChatSession, "session", "", "Continue this session (a UUID); its state is kept on exit. Without it a new session is used and removed on exit")
 	f.StringVar(&guardrailChatStateDir, "state-dir", "", "Where session state and findings are kept (default as for 'guardrail hook')")
 	f.DurationVar(&guardrailChatTimeout, "timeout", 5*time.Minute, "Deadline for one turn, redaction and claude included")
+	f.BoolVar(&guardrailChatTrace, "trace", false, "Off by default, and on without the flag while the daemon's per-box trace switch file "+guardrailhook.TraceSwitchPath+" is in place. Record each prompt (not its text), a refused one included, with its session and prompt ids, in the state directory for the agent task trace. Nothing is sent anywhere by this")
 }
 
 // chatSystemPrompt tells the model what a marker is. It is appended to
@@ -127,9 +134,9 @@ func chatExitCode(err error) int {
 	}
 }
 
-// chatClaudeFunc runs claude with args and stdin and returns its stdout and
-// stderr.
-type chatClaudeFunc func(ctx context.Context, args []string, stdin string) (stdout, stderr string, err error)
+// chatClaudeFunc runs claude with args, env added to its environment, and
+// stdin, and returns its stdout and stderr.
+type chatClaudeFunc func(ctx context.Context, args, env []string, stdin string) (stdout, stderr string, err error)
 
 // chatClaudeArgs is the claude command line for a turn: --session-id on the
 // first turn of an id, --resume after. The prompt is not here: it is stdin.
@@ -157,6 +164,8 @@ type chatSession struct {
 	newID   func() string
 	out     io.Writer
 	errOut  io.Writer
+	// trace: record each prompt, never its text, in the trace spool (#4392).
+	trace bool
 }
 
 // chatInit decides how a session starts. Without a requested id it is new.
@@ -196,7 +205,12 @@ func (c *chatSession) turn(ctx context.Context, prompt string) error {
 	if guardrailhook.SessionHeld(c.stateDir, c.id) {
 		c.renew("this session is held by the guardrail hook; starting a new session")
 	}
+	promptID := uuid.NewString()
 	for attempt := 0; ; attempt++ {
+		// Before the scan, so a refused prompt is recorded too. A new session
+		// id below is a new session that is given the prompt, so it gets its
+		// own row.
+		c.recordPrompt(ctx, promptID)
 		resp, err := guardrail.RedactTextInSession(ctx, c.engine, &pb.GuardrailRedactRequest{
 			Text:        prompt,
 			RedactKinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PII},
@@ -214,7 +228,12 @@ func (c *chatSession) turn(ctx context.Context, prompt string) error {
 		for _, n := range resp.GetRedacted() {
 			c.record(pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, n, resp.GetEngineId(), resp.GetEngineVersion())
 		}
-		stdout, stderr, err := c.claude(ctx, chatClaudeArgs(c.id, c.started), resp.GetText())
+		var env []string
+		if c.trace {
+			// An installed hook then records no second row for the prompt.
+			env = []string{guardrailhook.WrapperTraceSessionEnv + "=" + c.id}
+		}
+		stdout, stderr, err := c.claude(ctx, chatClaudeArgs(c.id, c.started), env, resp.GetText())
 		if err == nil {
 			c.started = true
 			_, werr := fmt.Fprintln(c.out, strings.TrimRight(stdout, "\n"))
@@ -237,6 +256,18 @@ func (c *chatSession) turn(ctx context.Context, prompt string) error {
 func (c *chatSession) renew(why string) {
 	c.id, c.started = c.newID(), false
 	fmt.Fprintln(c.errOut, "guardrail chat: "+why+" "+c.id)
+}
+
+// recordPrompt writes the prompt's trace row when tracing is on: session,
+// prompt id and time, no text. A row that cannot be written is a warning and
+// leaves the spool's dropped mark, so the trace reads as incomplete.
+func (c *chatSession) recordPrompt(ctx context.Context, promptID string) {
+	if !c.trace {
+		return
+	}
+	if err := guardrailhook.AppendWrapperPrompt(ctx, c.stateDir, 0, c.id, promptID, time.Now()); err != nil {
+		fmt.Fprintln(c.errOut, "guardrail chat: warning: the prompt was not recorded in the trace: "+err.Error())
+	}
 }
 
 // maxChatRowsPerType bounds the rows one (kind, type) entry can write in a
@@ -640,10 +671,10 @@ const chatNoFileMentions = "CLAUDE_CODE_DISABLE_FILE_MENTIONS=1"
 // environment is inherited, so claude uses its own sign-in, with file
 // mentions turned off whatever the caller had set.
 func execClaude(path string) chatClaudeFunc {
-	return func(ctx context.Context, args []string, stdin string) (string, string, error) {
+	return func(ctx context.Context, args, env []string, stdin string) (string, string, error) {
 		cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- the user's own claude, fixed args
-		// Last value wins, so this overrides an inherited one.
-		cmd.Env = append(os.Environ(), chatNoFileMentions)
+		// Last value wins, so these override an inherited one.
+		cmd.Env = append(append(os.Environ(), env...), chatNoFileMentions)
 		cmd.Stdin = strings.NewReader(stdin)
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
@@ -677,6 +708,7 @@ func runGuardrailChat(cmd *cobra.Command, _ []string) error {
 		engine: guardrail.NewGRPCEngine(conn), stateDir: stateDir,
 		claude: execClaude(guardrailChatClaude), newID: uuid.NewString,
 		out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr(),
+		trace: guardrailChatTrace || guardrailhook.TraceSwitchedOn(guardrailHookTraceSwitch),
 	}
 	// Send what this session recorded, best effort: a box with no token or
 	// server reports nothing and the spool stays for a later flush. A one-shot

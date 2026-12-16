@@ -65,6 +65,9 @@ func (c *call) recordTrace(ctx context.Context) {
 	}
 	switch c.ev {
 	case pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_USER_PROMPT_SUBMIT:
+		if s := os.Getenv(WrapperTraceSessionEnv); s != "" && s == c.in.SessionID {
+			return // the wrapper that started this claude recorded the prompt
+		}
 		ev.Type = pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT
 	case pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_PRE_TOOL_USE:
 		ev.Type = pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL
@@ -84,12 +87,20 @@ func (c *call) recordTrace(ctx context.Context) {
 	default:
 		return
 	}
-	if err := c.appendTrace(ctx, ev); err != nil {
-		_ = os.WriteFile(filepath.Join(c.h.cfg.StateDir, traceDroppedFile), nil, 0o600)
-	}
+	_ = recordTraceRow(ctx, c.h.cfg.StateDir, c.h.cfg.SpoolMaxBytes, ev)
 }
 
-func (c *call) appendTrace(ctx context.Context, ev *pb.TraceEvent) error {
+// recordTraceRow appends ev to the trace spool in stateDir, or leaves
+// traceDroppedFile behind and returns the error when it cannot.
+func recordTraceRow(ctx context.Context, stateDir string, maxBytes int64, ev *pb.TraceEvent) error {
+	err := appendTrace(ctx, stateDir, maxBytes, ev)
+	if err != nil {
+		_ = os.WriteFile(filepath.Join(stateDir, traceDroppedFile), nil, 0o600)
+	}
+	return err
+}
+
+func appendTrace(ctx context.Context, stateDir string, maxBytes int64, ev *pb.TraceEvent) error {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return err
@@ -102,12 +113,12 @@ func (c *call) appendTrace(ctx context.Context, ev *pb.TraceEvent) error {
 	row = append(row, '\n')
 
 	// The same lock as the findings spool, so a collector can rotate safely.
-	unlock, err := lockSpool(ctx, c.h.cfg.StateDir)
+	unlock, err := lockSpool(ctx, stateDir)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	path := filepath.Join(c.h.cfg.StateDir, traceSpoolFile)
+	path := filepath.Join(stateDir, traceSpoolFile)
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- a fixed name under the state directory
 	if err != nil {
 		return err
@@ -117,7 +128,7 @@ func (c *call) appendTrace(ctx context.Context, ev *pb.TraceEvent) error {
 	if err != nil {
 		return err
 	}
-	if info.Size()+int64(len(row)) > c.h.cfg.SpoolMaxBytes {
+	if info.Size()+int64(len(row)) > maxBytes {
 		return errTraceSpoolFull
 	}
 	_, err = f.Write(row)

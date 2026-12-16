@@ -31,6 +31,7 @@ const (
 
 type claudeCall struct {
 	args  []string
+	env   []string
 	stdin string
 }
 
@@ -43,8 +44,8 @@ type fakeClaude struct {
 	replies []fakeReply
 }
 
-func (f *fakeClaude) run(_ context.Context, args []string, stdin string) (string, string, error) {
-	f.calls = append(f.calls, claudeCall{args, stdin})
+func (f *fakeClaude) run(_ context.Context, args, env []string, stdin string) (string, string, error) {
+	f.calls = append(f.calls, claudeCall{args, env, stdin})
 	r := fakeReply{out: "ok"}
 	if len(f.replies) > 0 {
 		r, f.replies = f.replies[0], f.replies[1:]

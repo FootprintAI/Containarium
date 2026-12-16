@@ -802,9 +802,10 @@ The file is written by the box's users, so the daemon trusts none of it:
   directory and the file must belong to that user, and a spool that is a link
   or not a regular file is removed, not followed.
 - The box name and the tenant come from the daemon's record of the box. Every
-  row is stored as source `HOOK`, identity `BOX_REPORTED`. Only the ids, the
-  tool, the path, the command and the time are taken from the row, and only a
-  prompt or a tool call is accepted.
+  row is stored as identity `BOX_REPORTED` and source `HOOK`, except a prompt
+  row that says it is the prompt wrapper's, stored as source `WRAPPER` (below).
+  Only the ids, the tool, the path, the command, the time and that source are
+  taken from the row, and only a prompt or a tool call is accepted.
 - One read is at most 4 MiB and one row at most 64 KiB. A row that is
   malformed or too long is skipped and the rest are stored.
 
@@ -816,6 +817,26 @@ A trace is known to be incomplete when the hook left `trace.dropped`, when the
 spool was not a file the daemon may read, or when it was larger than one read.
 Today the daemon only logs that, once per box, and leaves `trace.dropped` in
 place; no API reports it yet (#4385).
+
+### Prompt wrapper trace records (#4392)
+
+`containarium guardrail chat --trace` (off by default, and on while the box's
+trace switch is) writes one row per prompt it is given to the same
+`trace.jsonl`: the session id, a prompt id the wrapper makes, and the time,
+never the prompt's text before or after redaction. A prompt the wrapper refuses
+never reaches Claude Code, so no hook can record it; the wrapper records it
+before the scan, so a refused prompt and one that could not be scanned have a
+row too. The daemon collects these rows with the hook's and stores them as
+source `WRAPPER`, still `BOX_REPORTED`: a box user can write such a row
+without the wrapper. A row that names the wrapper for anything but a prompt is
+skipped.
+
+When the wrapper records, the claude it starts gets
+`CONTAINARIUM_GUARDRAIL_CHAT_SESSION=<session id>` in its environment, and a
+hook that sees its own session id there records no prompt row: the wrapper's
+row is the prompt, recorded once. Its other rows are unchanged. A wrapper that
+starts a new session id for the same prompt because claude said the first
+was already in use records the prompt under each id it was given to.
 
 ### Exec events in the trace (#4383)
 

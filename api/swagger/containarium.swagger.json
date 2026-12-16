@@ -26219,10 +26219,11 @@
         "TRACE_EVENT_SOURCE_UNSPECIFIED",
         "TRACE_EVENT_SOURCE_HOOK",
         "TRACE_EVENT_SOURCE_GATEWAY",
-        "TRACE_EVENT_SOURCE_EBPF"
+        "TRACE_EVENT_SOURCE_EBPF",
+        "TRACE_EVENT_SOURCE_WRAPPER"
       ],
       "default": "TRACE_EVENT_SOURCE_UNSPECIFIED",
-      "description": "TraceEventSource is what observed an event."
+      "description": "TraceEventSource is what observed an event.\n\n - TRACE_EVENT_SOURCE_WRAPPER: The `guardrail chat` prompt wrapper, inside the box (#4392). It records\nevery prompt it is given, a refused one included."
     },
     "TraceEventType": {
       "type": "string",
