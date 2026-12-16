@@ -94,7 +94,11 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 	}
 	page := boundTracePage(events)
 	resp := &pb.QueryTraceEventsResponse{Events: page, TotalCount: int32(total)}
-	if next := int(req.GetOffset()) + len(page); next < total && next <= math.MaxInt32 {
+	next := int(req.GetOffset()) + len(page)
+	if next > math.MaxInt32 {
+		next = math.MaxInt32
+	}
+	if next < total {
 		resp.NextOffset = int32(next)
 	}
 	return resp, nil
@@ -105,7 +109,8 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 // always moves forward.
 func boundTracePage(events []*pb.TraceEvent) []*pb.TraceEvent {
 	out := make([]*pb.TraceEvent, 0, len(events))
-	size := 0
+	// Room for the response's other fields, total_count and next_offset.
+	size := 2 * (protowire.SizeTag(3) + protowire.SizeVarint(math.MaxInt32))
 	for _, ev := range events {
 		ev = capTraceEvent(ev)
 		// The repeated field's tag and length prefix.
@@ -142,8 +147,11 @@ func capTraceEvent(ev *pb.TraceEvent) *pb.TraceEvent {
 			out.Process.Comm = cutUTF8(out.Process.Comm, traceMaxOtherBytes)
 		}
 	}
-	for len(out.Argv) > 0 && proto.Size(out) > traceMaxEventBytes {
-		out.Argv = out.Argv[:len(out.Argv)-1]
+	// Measure once and subtract what each argument takes (field 19).
+	for over := proto.Size(out) - traceMaxEventBytes; over > 0 && len(out.Argv) > 0; {
+		last := len(out.Argv) - 1
+		over -= protowire.SizeTag(19) + protowire.SizeBytes(len(out.Argv[last]))
+		out.Argv = out.Argv[:last]
 	}
 	return out
 }
