@@ -100,6 +100,29 @@ message TraceEvent {
   TraceAccessMode access_mode = 18;
   // Command arguments, masked.
   repeated string argv = 19;
+
+  // Which file a FILE_OPEN event opened, independent of the path used to
+  // reach it (#4377). Two paths to one file (a hard link, a rename) carry the
+  // same identity.
+  TraceFileIdentity file = 20;
+  // Set when this record stands for repeated opens (#4377): occurred_at is the
+  // first, last_seen_at the last, count how many. count 0 is one event.
+  google.protobuf.Timestamp last_seen_at = 21;
+  uint64 count = 22;
+  // Events of this kind may be missing from this record's period because the
+  // observer dropped some (the kernel ring was full). The record is still
+  // true; it may not be the only one.
+  bool incomplete = 23;
+}
+
+// TraceFileIdentity names a file by the filesystem it lives on and its inode.
+// A zero inode means the identity is unknown.
+message TraceFileIdentity {
+  // The mount the file was opened through.
+  uint32 mount_id = 1;
+  // The filesystem's device number (st_dev).
+  uint64 device = 2;
+  uint64 inode = 3;
 }
 
 message QueryTraceEventsRequest {

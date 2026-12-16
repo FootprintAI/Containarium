@@ -95,3 +95,37 @@ func TestStore_InsertRejectsWholeBatch(t *testing.T) {
 		t.Fatalf("stored %d events from a rejected batch", total)
 	}
 }
+
+// An aggregated file-open record keeps its identity, period, count and
+// incomplete mark through the store, and storing it twice stores it once.
+func TestStore_FileOpenRecordRoundTrip(t *testing.T) {
+	s, _, box := testStore(t)
+	ctx := context.Background()
+	a := NewOpenAggregator(FileOpenWindow, 0)
+	for _, sec := range []time.Duration{1, 5} {
+		ev := open(sec*time.Second, withPrompt("s1", "p1"))
+		ev.ContainerName = box
+		if err := a.Add(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.MarkLost()
+	recs := a.Flush()
+	for i := 0; i < 2; i++ {
+		if err := s.Insert(ctx, recs); err != nil {
+			t.Fatalf("Insert #%d: %v", i, err)
+		}
+	}
+	got, total, err := s.Query(ctx, Filter{ContainerName: box, SessionID: "s1", Limit: 10})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if total != 1 || len(got) != 1 {
+		t.Fatalf("total = %d, rows = %d, want 1", total, len(got))
+	}
+	r := got[0]
+	if r.GetCount() != 2 || !r.GetIncomplete() || r.GetFile().GetInode() != 1001 ||
+		!r.GetLastSeenAt().AsTime().Equal(openT0.Add(5*time.Second)) {
+		t.Fatalf("record did not round-trip: %v", r)
+	}
+}
