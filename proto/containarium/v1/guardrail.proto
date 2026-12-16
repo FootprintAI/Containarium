@@ -584,6 +584,31 @@ message GuardrailHookBoxCoverage {
   // so a box that is stopped, not checked yet, or reported for another
   // reason first (for example CLIENT_TOO_OLD) still shows it.
   bool engine_not_configured = 8;
+  // Whether the box's hooks and kernel events are recorded for the agent
+  // task trace (#4383). OFF for a box that never had it switched on.
+  BoxTraceMode trace_mode = 9;
+}
+
+// BoxTraceMode is a box's agent task trace switch (#4383).
+enum BoxTraceMode {
+  BOX_TRACE_MODE_UNSPECIFIED = 0;
+  // Nothing is recorded for a trace.
+  BOX_TRACE_MODE_OFF = 1;
+  // The box runs one coding agent session at a time. Its hooks record each
+  // prompt and tool call, and what the kernel observes in the box is filed
+  // under the box's current session, with an attribution that says how it
+  // is tied to the agent.
+  BOX_TRACE_MODE_ONE_SESSION = 2;
+}
+
+message SetBoxTraceModeRequest {
+  string username = 1;
+  // OFF or ONE_SESSION.
+  BoxTraceMode mode = 2;
+}
+
+message SetBoxTraceModeResponse {
+  GuardrailHookBoxCoverage box = 1;
 }
 
 message SetGuardrailHookRequest {
@@ -660,6 +685,17 @@ service GuardrailHookService {
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Switch the guardrail hook drop-in for a box";
       description: "On: the daemon installs a pinned hook binary and a root-owned Claude Code managed-settings drop-in into the box, now if it is running and at every later start. Off: both are removed; removal is the break-glass for a broken hook, because the hooks block on failure. Running sessions pick the change up at their next tool call. Admin role only.";
+      tags: "Guardrail";
+    };
+  }
+  rpc SetBoxTraceMode(SetBoxTraceModeRequest) returns (SetBoxTraceModeResponse) {
+    option (google.api.http) = {
+      put: "/v1/containers/{username}/trace-mode"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Switch the agent task trace for a box";
+      description: "ONE_SESSION: the box's guardrail hooks record each prompt (not its text) and tool call, with session and prompt ids and masked command text, for the daemon to collect. OFF: they stop. The guardrail hook must be switched on for the box (FAILED_PRECONDITION otherwise); switching the hook off also switches the trace off. The managed drop-in is not changed: the daemon keeps a root-owned marker file beside the pinned hook binary, and a pinned binary too old to know the marker records nothing and keeps working. Running sessions pick the change up at their next hook. Admin role only.";
       tags: "Guardrail";
     };
   }

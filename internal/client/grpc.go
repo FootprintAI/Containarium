@@ -1574,6 +1574,18 @@ func (c *GRPCClient) SetGuardrailHook(username string, enabled bool) (*pb.Guardr
 	return resp.GetBox(), nil
 }
 
+// SetBoxTraceMode switches a box's agent task trace via gRPC (#4383; admin
+// only).
+func (c *GRPCClient) SetBoxTraceMode(username string, mode pb.BoxTraceMode) (*pb.GuardrailHookBoxCoverage, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	resp, err := c.guardrailHookClient.SetBoxTraceMode(ctx, &pb.SetBoxTraceModeRequest{Username: username, Mode: mode})
+	if err != nil {
+		return nil, fmt.Errorf("set box trace mode: %w", err)
+	}
+	return resp.GetBox(), nil
+}
+
 // GetGuardrailHookCoverage reads one box's guardrail hook coverage via gRPC
 // (#3762).
 func (c *GRPCClient) GetGuardrailHookCoverage(username string) (*pb.GuardrailHookBoxCoverage, error) {

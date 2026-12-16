@@ -47,6 +47,51 @@ func (f *fakeGuardrailDropInAPI) SetGuardrailHook(username string, enabled bool)
 	return &pb.GuardrailHookBoxCoverage{Username: username, Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_FEATURE_OFF, Detail: "off"}, nil
 }
 
+func (f *fakeGuardrailDropInAPI) SetBoxTraceMode(username string, mode pb.BoxTraceMode) (*pb.GuardrailHookBoxCoverage, error) {
+	f.sets = append(f.sets, "trace "+mode.String()+" "+username)
+	return &pb.GuardrailHookBoxCoverage{Username: username, Enabled: true, TraceMode: mode,
+		Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED}, nil
+}
+
+func TestGuardrailDropInTrace(t *testing.T) {
+	reset := func() {
+		guardrailDropInTraceOneSession, guardrailDropInTraceOff = false, false
+		for _, n := range []string{"one-session", "off"} {
+			guardrailDropInTraceCmd.Flags().Lookup(n).Changed = false
+		}
+	}
+	t.Cleanup(reset)
+	f := &fakeGuardrailDropInAPI{}
+	out := runGuardrailDropIn(t, f, "trace", "alice", "--one-session")
+	if !strings.Contains(out, "TRACE") || !strings.Contains(out, "one-session") {
+		t.Errorf("on output:\n%s", out)
+	}
+	reset()
+	out = runGuardrailDropIn(t, f, "trace", "alice", "--off")
+	if strings.Contains(out, "one-session") {
+		t.Errorf("off output:\n%s", out)
+	}
+	want := []string{"trace BOX_TRACE_MODE_ONE_SESSION alice", "trace BOX_TRACE_MODE_OFF alice"}
+	if strings.Join(f.sets, ",") != strings.Join(want, ",") {
+		t.Errorf("calls = %v, want %v", f.sets, want)
+	}
+
+	// Neither flag, or both, reaches no server.
+	for _, args := range [][]string{{"trace", "alice"}, {"trace", "alice", "--one-session", "--off"}} {
+		reset()
+		rootCmd.SetArgs(append([]string{"guardrail", "dropin"}, args...))
+		var buf bytes.Buffer
+		rootCmd.SetOut(&buf)
+		rootCmd.SetErr(&buf)
+		if err := rootCmd.Execute(); err == nil || !strings.Contains(err.Error(), "exactly one") {
+			t.Errorf("%v: err = %v", args, err)
+		}
+	}
+	if len(f.sets) != 2 {
+		t.Errorf("a refused command called the server: %v", f.sets)
+	}
+}
+
 func (f *fakeGuardrailDropInAPI) GetGuardrailHookCoverage(username string) (*pb.GuardrailHookBoxCoverage, error) {
 	return &pb.GuardrailHookBoxCoverage{Username: username, Enabled: true,
 		Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING, Detail: "client process 41 has no stamp", ClientVersion: "2.1.326"}, nil

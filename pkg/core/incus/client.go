@@ -622,6 +622,9 @@ type ContainerInfo struct {
 	// GuardrailHook mirrors GuardrailHookKey (#3762).
 	GuardrailHook GuardrailHookSwitch
 
+	// TraceMode mirrors TraceModeKey (#4383).
+	TraceMode TraceModeSwitch
+
 	// LastStartedAt mirrors user.containarium.last_started_at, stamped by
 	// StartContainer. Zero value when the key is missing or unparseable.
 	// Consumed by the Phase 2 auto-sleep ticker for its anti-thrash window.
@@ -715,6 +718,24 @@ const (
 	// GuardrailHookRemoving: the feature was turned off while the box could
 	// not be reached; the drop-in is removed when the box next runs.
 	GuardrailHookRemoving GuardrailHookSwitch = "removing"
+)
+
+// TraceModeKey is the Incus config key storing a box's agent task trace
+// switch (#4383). It only has an effect while the guardrail hook is on.
+const TraceModeKey = "user.containarium.trace_mode"
+
+// TraceModeSwitch is the value of TraceModeKey.
+type TraceModeSwitch string
+
+const (
+	// TraceModeOff is the absent key.
+	TraceModeOff TraceModeSwitch = ""
+	// TraceModeOneSession: the box runs one coding agent session at a time,
+	// and its hooks record trace rows.
+	TraceModeOneSession TraceModeSwitch = "one-session"
+	// TraceModeRemoving: the trace was switched off while the box could not
+	// be reached; the switch file is removed when the box next runs.
+	TraceModeRemoving TraceModeSwitch = "removing"
 )
 
 // AutoSleepEnabledKey is the Incus config key storing the per-container
@@ -1435,6 +1456,7 @@ func containerInfoFromInstance(inst *api.Instance) ContainerInfo {
 			AutoSleepEnabled:          inst.Config[AutoSleepEnabledKey] == "true",
 			Held:                      inst.Config[HoldKey] == "true",
 			GuardrailHook:             GuardrailHookSwitch(inst.Config[GuardrailHookKey]),
+			TraceMode:                 TraceModeSwitch(inst.Config[TraceModeKey]),
 			IdleThresholdMinutes:      parseIdleThresholdMinutes(inst.Config),
 			LastStartedAt:             parseLastStartedAt(inst.Config),
 			TTLExpiresAt:              parseTTLExpiresAt(inst.Config),
@@ -1519,6 +1541,7 @@ func (c *Client) GetContainer(name string) (*ContainerInfo, error) {
 		AutoSleepEnabled:     inst.Config[AutoSleepEnabledKey] == "true",
 		Held:                 inst.Config[HoldKey] == "true",
 		GuardrailHook:        GuardrailHookSwitch(inst.Config[GuardrailHookKey]),
+		TraceMode:            TraceModeSwitch(inst.Config[TraceModeKey]),
 		IdleThresholdMinutes: parseIdleThresholdMinutes(inst.Config),
 		LastStartedAt:        parseLastStartedAt(inst.Config),
 		TTLExpiresAt:         parseTTLExpiresAt(inst.Config),

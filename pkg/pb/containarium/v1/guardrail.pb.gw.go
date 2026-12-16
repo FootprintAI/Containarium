@@ -275,6 +275,51 @@ func local_request_GuardrailHookService_SetGuardrailHook_0(ctx context.Context, 
 	return msg, metadata, err
 }
 
+func request_GuardrailHookService_SetBoxTraceMode_0(ctx context.Context, marshaler runtime.Marshaler, client GuardrailHookServiceClient, req *http.Request, pathParams map[string]string) (proto.Message, runtime.ServerMetadata, error) {
+	var (
+		protoReq SetBoxTraceModeRequest
+		metadata runtime.ServerMetadata
+		err      error
+	)
+	if err := marshaler.NewDecoder(req.Body).Decode(&protoReq); err != nil && !errors.Is(err, io.EOF) {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+	val, ok := pathParams["username"]
+	if !ok {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "missing parameter %s", "username")
+	}
+	protoReq.Username, err = runtime.String(val)
+	if err != nil {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "type mismatch, parameter: %s, error: %v", "username", err)
+	}
+	if req.Body != nil {
+		_, _ = io.Copy(io.Discard, req.Body)
+	}
+	msg, err := client.SetBoxTraceMode(ctx, &protoReq, grpc.Header(&metadata.HeaderMD), grpc.Trailer(&metadata.TrailerMD))
+	return msg, metadata, err
+}
+
+func local_request_GuardrailHookService_SetBoxTraceMode_0(ctx context.Context, marshaler runtime.Marshaler, server GuardrailHookServiceServer, req *http.Request, pathParams map[string]string) (proto.Message, runtime.ServerMetadata, error) {
+	var (
+		protoReq SetBoxTraceModeRequest
+		metadata runtime.ServerMetadata
+		err      error
+	)
+	if err := marshaler.NewDecoder(req.Body).Decode(&protoReq); err != nil && !errors.Is(err, io.EOF) {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
+	val, ok := pathParams["username"]
+	if !ok {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "missing parameter %s", "username")
+	}
+	protoReq.Username, err = runtime.String(val)
+	if err != nil {
+		return nil, metadata, status.Errorf(codes.InvalidArgument, "type mismatch, parameter: %s, error: %v", "username", err)
+	}
+	msg, err := server.SetBoxTraceMode(ctx, &protoReq)
+	return msg, metadata, err
+}
+
 func request_GuardrailHookService_GetGuardrailHookCoverage_0(ctx context.Context, marshaler runtime.Marshaler, client GuardrailHookServiceClient, req *http.Request, pathParams map[string]string) (proto.Message, runtime.ServerMetadata, error) {
 	var (
 		protoReq GetGuardrailHookCoverageRequest
@@ -530,6 +575,26 @@ func RegisterGuardrailHookServiceHandlerServer(ctx context.Context, mux *runtime
 			return
 		}
 		forward_GuardrailHookService_SetGuardrailHook_0(annotatedContext, mux, outboundMarshaler, w, req, resp, mux.GetForwardResponseOptions()...)
+	})
+	mux.Handle(http.MethodPut, pattern_GuardrailHookService_SetBoxTraceMode_0, func(w http.ResponseWriter, req *http.Request, pathParams map[string]string) {
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		var stream runtime.ServerTransportStream
+		ctx = grpc.NewContextWithServerTransportStream(ctx, &stream)
+		inboundMarshaler, outboundMarshaler := runtime.MarshalerForRequest(mux, req)
+		annotatedContext, err := runtime.AnnotateIncomingContext(ctx, mux, req, "/containarium.v1.GuardrailHookService/SetBoxTraceMode", runtime.WithHTTPPathPattern("/v1/containers/{username}/trace-mode"))
+		if err != nil {
+			runtime.HTTPError(ctx, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		resp, md, err := local_request_GuardrailHookService_SetBoxTraceMode_0(annotatedContext, inboundMarshaler, server, req, pathParams)
+		md.HeaderMD, md.TrailerMD = metadata.Join(md.HeaderMD, stream.Header()), metadata.Join(md.TrailerMD, stream.Trailer())
+		annotatedContext = runtime.NewServerMetadataContext(annotatedContext, md)
+		if err != nil {
+			runtime.HTTPError(annotatedContext, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		forward_GuardrailHookService_SetBoxTraceMode_0(annotatedContext, mux, outboundMarshaler, w, req, resp, mux.GetForwardResponseOptions()...)
 	})
 	mux.Handle(http.MethodGet, pattern_GuardrailHookService_GetGuardrailHookCoverage_0, func(w http.ResponseWriter, req *http.Request, pathParams map[string]string) {
 		ctx, cancel := context.WithCancel(req.Context())
@@ -894,6 +959,23 @@ func RegisterGuardrailHookServiceHandlerClient(ctx context.Context, mux *runtime
 		}
 		forward_GuardrailHookService_SetGuardrailHook_0(annotatedContext, mux, outboundMarshaler, w, req, resp, mux.GetForwardResponseOptions()...)
 	})
+	mux.Handle(http.MethodPut, pattern_GuardrailHookService_SetBoxTraceMode_0, func(w http.ResponseWriter, req *http.Request, pathParams map[string]string) {
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		inboundMarshaler, outboundMarshaler := runtime.MarshalerForRequest(mux, req)
+		annotatedContext, err := runtime.AnnotateContext(ctx, mux, req, "/containarium.v1.GuardrailHookService/SetBoxTraceMode", runtime.WithHTTPPathPattern("/v1/containers/{username}/trace-mode"))
+		if err != nil {
+			runtime.HTTPError(ctx, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		resp, md, err := request_GuardrailHookService_SetBoxTraceMode_0(annotatedContext, inboundMarshaler, client, req, pathParams)
+		annotatedContext = runtime.NewServerMetadataContext(annotatedContext, md)
+		if err != nil {
+			runtime.HTTPError(annotatedContext, mux, outboundMarshaler, w, req, err)
+			return
+		}
+		forward_GuardrailHookService_SetBoxTraceMode_0(annotatedContext, mux, outboundMarshaler, w, req, resp, mux.GetForwardResponseOptions()...)
+	})
 	mux.Handle(http.MethodGet, pattern_GuardrailHookService_GetGuardrailHookCoverage_0, func(w http.ResponseWriter, req *http.Request, pathParams map[string]string) {
 		ctx, cancel := context.WithCancel(req.Context())
 		defer cancel()
@@ -934,6 +1016,7 @@ func RegisterGuardrailHookServiceHandlerClient(ctx context.Context, mux *runtime
 var (
 	pattern_GuardrailHookService_RedactBoxText_0             = runtime.MustPattern(runtime.NewPattern(1, []int{2, 0, 2, 1, 1, 0, 4, 1, 5, 2, 2, 3}, []string{"v1", "containers", "username", "guardrail-redact"}, ""))
 	pattern_GuardrailHookService_SetGuardrailHook_0          = runtime.MustPattern(runtime.NewPattern(1, []int{2, 0, 2, 1, 1, 0, 4, 1, 5, 2, 2, 3}, []string{"v1", "containers", "username", "guardrail-hook"}, ""))
+	pattern_GuardrailHookService_SetBoxTraceMode_0           = runtime.MustPattern(runtime.NewPattern(1, []int{2, 0, 2, 1, 1, 0, 4, 1, 5, 2, 2, 3}, []string{"v1", "containers", "username", "trace-mode"}, ""))
 	pattern_GuardrailHookService_GetGuardrailHookCoverage_0  = runtime.MustPattern(runtime.NewPattern(1, []int{2, 0, 2, 1, 1, 0, 4, 1, 5, 2, 2, 3}, []string{"v1", "containers", "username", "guardrail-hook"}, ""))
 	pattern_GuardrailHookService_ListGuardrailHookCoverage_0 = runtime.MustPattern(runtime.NewPattern(1, []int{2, 0, 2, 1, 2, 2}, []string{"v1", "guardrail", "hook-coverage"}, ""))
 )
@@ -941,6 +1024,7 @@ var (
 var (
 	forward_GuardrailHookService_RedactBoxText_0             = runtime.ForwardResponseMessage
 	forward_GuardrailHookService_SetGuardrailHook_0          = runtime.ForwardResponseMessage
+	forward_GuardrailHookService_SetBoxTraceMode_0           = runtime.ForwardResponseMessage
 	forward_GuardrailHookService_GetGuardrailHookCoverage_0  = runtime.ForwardResponseMessage
 	forward_GuardrailHookService_ListGuardrailHookCoverage_0 = runtime.ForwardResponseMessage
 )

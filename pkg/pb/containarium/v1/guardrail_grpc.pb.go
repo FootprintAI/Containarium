@@ -490,6 +490,7 @@ var GuardrailPolicyService_ServiceDesc = grpc.ServiceDesc{
 const (
 	GuardrailHookService_RedactBoxText_FullMethodName             = "/containarium.v1.GuardrailHookService/RedactBoxText"
 	GuardrailHookService_SetGuardrailHook_FullMethodName          = "/containarium.v1.GuardrailHookService/SetGuardrailHook"
+	GuardrailHookService_SetBoxTraceMode_FullMethodName           = "/containarium.v1.GuardrailHookService/SetBoxTraceMode"
 	GuardrailHookService_GetGuardrailHookCoverage_FullMethodName  = "/containarium.v1.GuardrailHookService/GetGuardrailHookCoverage"
 	GuardrailHookService_ListGuardrailHookCoverage_FullMethodName = "/containarium.v1.GuardrailHookService/ListGuardrailHookCoverage"
 )
@@ -506,6 +507,7 @@ const (
 type GuardrailHookServiceClient interface {
 	RedactBoxText(ctx context.Context, in *RedactBoxTextRequest, opts ...grpc.CallOption) (*RedactBoxTextResponse, error)
 	SetGuardrailHook(ctx context.Context, in *SetGuardrailHookRequest, opts ...grpc.CallOption) (*SetGuardrailHookResponse, error)
+	SetBoxTraceMode(ctx context.Context, in *SetBoxTraceModeRequest, opts ...grpc.CallOption) (*SetBoxTraceModeResponse, error)
 	GetGuardrailHookCoverage(ctx context.Context, in *GetGuardrailHookCoverageRequest, opts ...grpc.CallOption) (*GetGuardrailHookCoverageResponse, error)
 	ListGuardrailHookCoverage(ctx context.Context, in *ListGuardrailHookCoverageRequest, opts ...grpc.CallOption) (*ListGuardrailHookCoverageResponse, error)
 }
@@ -532,6 +534,16 @@ func (c *guardrailHookServiceClient) SetGuardrailHook(ctx context.Context, in *S
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SetGuardrailHookResponse)
 	err := c.cc.Invoke(ctx, GuardrailHookService_SetGuardrailHook_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *guardrailHookServiceClient) SetBoxTraceMode(ctx context.Context, in *SetBoxTraceModeRequest, opts ...grpc.CallOption) (*SetBoxTraceModeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetBoxTraceModeResponse)
+	err := c.cc.Invoke(ctx, GuardrailHookService_SetBoxTraceMode_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -570,6 +582,7 @@ func (c *guardrailHookServiceClient) ListGuardrailHookCoverage(ctx context.Conte
 type GuardrailHookServiceServer interface {
 	RedactBoxText(context.Context, *RedactBoxTextRequest) (*RedactBoxTextResponse, error)
 	SetGuardrailHook(context.Context, *SetGuardrailHookRequest) (*SetGuardrailHookResponse, error)
+	SetBoxTraceMode(context.Context, *SetBoxTraceModeRequest) (*SetBoxTraceModeResponse, error)
 	GetGuardrailHookCoverage(context.Context, *GetGuardrailHookCoverageRequest) (*GetGuardrailHookCoverageResponse, error)
 	ListGuardrailHookCoverage(context.Context, *ListGuardrailHookCoverageRequest) (*ListGuardrailHookCoverageResponse, error)
 	mustEmbedUnimplementedGuardrailHookServiceServer()
@@ -587,6 +600,9 @@ func (UnimplementedGuardrailHookServiceServer) RedactBoxText(context.Context, *R
 }
 func (UnimplementedGuardrailHookServiceServer) SetGuardrailHook(context.Context, *SetGuardrailHookRequest) (*SetGuardrailHookResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetGuardrailHook not implemented")
+}
+func (UnimplementedGuardrailHookServiceServer) SetBoxTraceMode(context.Context, *SetBoxTraceModeRequest) (*SetBoxTraceModeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetBoxTraceMode not implemented")
 }
 func (UnimplementedGuardrailHookServiceServer) GetGuardrailHookCoverage(context.Context, *GetGuardrailHookCoverageRequest) (*GetGuardrailHookCoverageResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetGuardrailHookCoverage not implemented")
@@ -651,6 +667,24 @@ func _GuardrailHookService_SetGuardrailHook_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _GuardrailHookService_SetBoxTraceMode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetBoxTraceModeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GuardrailHookServiceServer).SetBoxTraceMode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GuardrailHookService_SetBoxTraceMode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GuardrailHookServiceServer).SetBoxTraceMode(ctx, req.(*SetBoxTraceModeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _GuardrailHookService_GetGuardrailHookCoverage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetGuardrailHookCoverageRequest)
 	if err := dec(in); err != nil {
@@ -701,6 +735,10 @@ var GuardrailHookService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetGuardrailHook",
 			Handler:    _GuardrailHookService_SetGuardrailHook_Handler,
+		},
+		{
+			MethodName: "SetBoxTraceMode",
+			Handler:    _GuardrailHookService_SetBoxTraceMode_Handler,
 		},
 		{
 			MethodName: "GetGuardrailHookCoverage",

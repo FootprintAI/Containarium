@@ -35,6 +35,20 @@ const (
 	SpoolLockFileName    = spoolLockFile
 )
 
+// TraceSwitchPath is the per-box trace switch (#4383): while a regular file
+// is there, the hook records trace rows as if started with --trace. It sits
+// beside the pinned hook binary in a root-owned directory, so the daemon
+// switches a box's trace on and off without changing the managed drop-in, and
+// a hook binary too old to know the file keeps working and records nothing.
+const TraceSwitchPath = "/usr/local/lib/containarium-guardrail/trace"
+
+// TraceSwitchedOn reports whether the switch file at path is in place. A
+// link or a directory there is not a switch.
+func TraceSwitchedOn(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().IsRegular()
+}
+
 var errTraceSpoolFull = errors.New("trace spool is full")
 
 // recordTrace appends the event to the trace spool: a prompt, or a tool call

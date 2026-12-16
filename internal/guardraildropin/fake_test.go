@@ -60,6 +60,8 @@ type fakeBox struct {
 	// installed before #3952). removeLegacyFails makes its removal fail.
 	legacyRunning     bool
 	removeLegacyFails bool
+	// traceSwitchFails: the trace switch file cannot be written or removed.
+	traceSwitchFails bool
 	// runUser: the agent's run user (toolaccess.RunUser) exists in the box,
 	// and runUserDenied: it cannot open the engine socket (#3847).
 	runUser       bool
@@ -319,6 +321,17 @@ func (f *fakeBox) script(script string, args []string) (string, string, int, err
 		delete(f.files, legacyTmpUnitPath)
 		f.legacyRunning = false
 		return "", "", 0, nil
+	case traceSwitchScript:
+		f.log = append(f.log, "trace-switch "+args[1])
+		if f.traceSwitchFails {
+			return "read-only file system\n", "", 1, nil
+		}
+		if args[1] == "on" {
+			f.files[args[0]] = nil
+		} else {
+			delete(f.files, args[0])
+		}
+		return "", "", 0, nil
 	case findClientScript:
 		if f.claudeStat == "" {
 			return "", "", 1, nil
@@ -458,7 +471,8 @@ func (f *fakeInstances) GetRawInstance(name string) (map[string]string, string, 
 	if !ok {
 		return nil, "", errors.New("not found")
 	}
-	return map[string]string{incus.GuardrailHookKey: string(b.GuardrailHook), incus.GuardrailHookInstalledKey: f.config[name], incus.TenantLabelKey: b.Tenant}, "", nil
+	return map[string]string{incus.GuardrailHookKey: string(b.GuardrailHook), incus.GuardrailHookInstalledKey: f.config[name], incus.TenantLabelKey: b.Tenant,
+		incus.TraceModeKey: string(b.TraceMode)}, "", nil
 }
 
 func (f *fakeInstances) SetConfig(name, key, value string) error {
@@ -468,6 +482,8 @@ func (f *fakeInstances) SetConfig(name, key, value string) error {
 	switch key {
 	case incus.GuardrailHookKey:
 		f.boxes[name].GuardrailHook = incus.GuardrailHookSwitch(value)
+	case incus.TraceModeKey:
+		f.boxes[name].TraceMode = incus.TraceModeSwitch(value)
 	case incus.GuardrailHookInstalledKey:
 		if f.config == nil {
 			f.config = map[string]string{}
@@ -484,6 +500,8 @@ func (f *fakeInstances) UnsetConfig(name, key string) error {
 	switch key {
 	case incus.GuardrailHookKey:
 		f.boxes[name].GuardrailHook = incus.GuardrailHookOff
+	case incus.TraceModeKey:
+		f.boxes[name].TraceMode = incus.TraceModeOff
 	case incus.GuardrailHookInstalledKey:
 		delete(f.config, name)
 	}

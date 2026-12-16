@@ -126,3 +126,25 @@ func TestTrace_FullSpoolLeavesAMark(t *testing.T) {
 		t.Fatalf("a dropped row left no mark: %v", err)
 	}
 }
+
+func TestTraceSwitchedOn(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "trace")
+	if TraceSwitchedOn(file) {
+		t.Error("on with no file")
+	}
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !TraceSwitchedOn(file) {
+		t.Error("off with the file in place")
+	}
+	// A link or a directory at the path is not a switch.
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	if TraceSwitchedOn(link) || TraceSwitchedOn(dir) {
+		t.Error("a link or a directory switched the trace on")
+	}
+}

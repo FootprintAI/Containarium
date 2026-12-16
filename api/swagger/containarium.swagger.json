@@ -5140,6 +5140,46 @@
         ]
       }
     },
+    "/v1/containers/{username}/trace-mode": {
+      "put": {
+        "summary": "Switch the agent task trace for a box",
+        "description": "ONE_SESSION: the box's guardrail hooks record each prompt (not its text) and tool call, with session and prompt ids and masked command text, for the daemon to collect. OFF: they stop. The guardrail hook must be switched on for the box (FAILED_PRECONDITION otherwise); switching the hook off also switches the trace off. The managed drop-in is not changed: the daemon keeps a root-owned marker file beside the pinned hook binary, and a pinned binary too old to know the marker records nothing and keeps working. Running sessions pick the change up at their next hook. Admin role only.",
+        "operationId": "GuardrailHookService_SetBoxTraceMode",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/SetBoxTraceModeResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SetBoxTraceModeBody"
+            }
+          }
+        ],
+        "tags": [
+          "Guardrail"
+        ]
+      }
+    },
     "/v1/crew-runs/{id}": {
       "get": {
         "summary": "Get crew run",
@@ -13821,6 +13861,16 @@
       "default": "BOX_TOOL_ACCESS_UNSPECIFIED",
       "description": "BoxToolAccess is what a platform-started (unattended, headless) agent run on\na box may do without a person present (#2944). It governs only those runs;\nthe owner's own login and `containarium code run` over SSH are unaffected.\nBacked by the user.containarium.tool_access Incus config key\n(ToolAccessKey in pkg/core/incus). Only a recorded level changes behaviour:\nUNSPECIFIED (key absent) keeps today's run path.\n\n - BOX_TOOL_ACCESS_UNSPECIFIED: No level recorded (the key is absent). Platform-started runs behave exactly\nas before this setting existed. Setting it clears a recorded level.\n - BOX_TOOL_ACCESS_NONE: Nothing that needs approval.\n - BOX_TOOL_ACCESS_BUILD_TOOLS: The platform-managed build and test toolchains, and the Python test runner\n(`pytest` or `python3 -m pytest`; python3 itself is not opened up).\n - BOX_TOOL_ACCESS_FULL_SUDO: Passwordless sudo for the unprivileged run user. An explicit, per-box\nchoice; software installed this way is the owner's to maintain.\n - BOX_TOOL_ACCESS_SHELL: General shell commands (#3801): everything BUILD_TOOLS allows, plus any\nother shell command, with no sudo. In what it permits it sits between\nBUILD_TOOLS and FULL_SUDO. The hard denies (network clients, git push and\nremote, git transport options), the effect guards (privilege change,\ncredential paths, writes outside the work directory) and the audit are\nunchanged. An explicit, per-box opt-in; BUILD_TOOLS stays the default."
     },
+    "BoxTraceMode": {
+      "type": "string",
+      "enum": [
+        "BOX_TRACE_MODE_UNSPECIFIED",
+        "BOX_TRACE_MODE_OFF",
+        "BOX_TRACE_MODE_ONE_SESSION"
+      ],
+      "default": "BOX_TRACE_MODE_UNSPECIFIED",
+      "description": "BoxTraceMode is a box's agent task trace switch (#4383).\n\n - BOX_TRACE_MODE_OFF: Nothing is recorded for a trace.\n - BOX_TRACE_MODE_ONE_SESSION: The box runs one coding agent session at a time. Its hooks record each\nprompt and tool call, and what the kernel observes in the box is filed\nunder the box's current session, with an attribution that says how it\nis tied to the agent."
+    },
     "BuildpackOptions": {
       "type": "object",
       "properties": {
@@ -18930,6 +18980,10 @@
         "engineNotConfigured": {
           "type": "boolean",
           "description": "The daemon names no detection engine for the hook (#3952), known\nwithout checking the box: once the hooks run in this box they deny\nevery tool call and refuse every prompt. Set whatever `coverage` says,\nso a box that is stopped, not checked yet, or reported for another\nreason first (for example CLIENT_TOO_OLD) still shows it."
+        },
+        "traceMode": {
+          "$ref": "#/definitions/BoxTraceMode",
+          "description": "Whether the box's hooks and kernel events are recorded for the agent\ntask trace (#4383). OFF for a box that never had it switched on."
         }
       },
       "description": "GuardrailHookBoxCoverage is one box's switch and last coverage result."
@@ -24029,6 +24083,23 @@
         }
       },
       "description": "ServerGuardrailPolicy is the stored policy plus the server's bookkeeping."
+    },
+    "SetBoxTraceModeBody": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/definitions/BoxTraceMode",
+          "description": "OFF or ONE_SESSION."
+        }
+      }
+    },
+    "SetBoxTraceModeResponse": {
+      "type": "object",
+      "properties": {
+        "box": {
+          "$ref": "#/definitions/GuardrailHookBoxCoverage"
+        }
+      }
     },
     "SetCodingAgentBody": {
       "type": "object",
