@@ -373,7 +373,7 @@ func (c *Correlator) Resolve(container string, l Lineage, at time.Time) Verdict 
 			return Verdict{Attribution: pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED}
 		}
 		if ok {
-			v.SessionID, v.PromptID = then.SessionID, then.PromptID
+			v.SessionID, v.PromptID, _ = now.SessionID, now.PromptID, then
 		}
 	case TieNone:
 		v.Attribution = pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED
