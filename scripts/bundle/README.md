@@ -44,10 +44,10 @@ their security review).
 | golangci-lint | 2.1.6 | latest v2; bump conservatively |
 | actions-runner | 2.319.1 | matches `hacks/runner/install.sh`'s `RUNNER_VERSION` |
 
-Override at build time:
+Override at build time (use a version at or above the `go` directive in `go.mod`; a bundle with an older Go cannot build the module offline):
 
 ```bash
-GO_VERSION=1.26.0 make bundle-download-deps OS=linux ARCH=amd64
+GO_VERSION=<version> make bundle-download-deps OS=linux ARCH=amd64
 ```
 
 ## SDLC skills release
