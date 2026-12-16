@@ -15,6 +15,7 @@ import (
 	"github.com/footprintai/containarium/internal/guardrailhook"
 	"github.com/footprintai/containarium/internal/toolaccess"
 	"github.com/footprintai/containarium/internal/trace"
+	"github.com/footprintai/containarium/internal/trace/correlate"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -43,6 +44,11 @@ const (
 	// traceEventIDPrefix keeps a box-chosen id from ever equalling the id of
 	// an event the daemon observed itself, which the store would then drop.
 	traceEventIDPrefix = "hook-"
+	// traceRowSlack is how long after a hook stamped a row the row may still
+	// be unwritten: the hook waits for the spool lock for at most its own
+	// timeout. A round therefore vouches for rows up to its start less this.
+	// A hook configured with a longer timeout can be later than that.
+	traceRowSlack = DefaultHookTimeout
 )
 
 // traceSpoolAsUserScript finds the state directory of the box user $1, where
@@ -92,6 +98,17 @@ type TraceSink interface {
 	Insert(ctx context.Context, events []*pb.TraceEvent) error
 }
 
+// TraceMarks is told what the hook rows of a box in one-session mode say, so
+// that kernel events can be tied to the session and prompt (#4383).
+type TraceMarks interface {
+	// Hook is called for each stored row.
+	Hook(m correlate.Mark)
+	// Collected is called once the box's rows stamped up to through have all
+	// been handed to Hook. lost: some of the box's rows are known to be
+	// missing, so a prompt may have begun that no row shows.
+	Collected(container string, through time.Time, lost bool)
+}
+
 // TraceSpoolStats is what the collector knows about one box's spool since the
 // daemon started. It is in memory only.
 type TraceSpoolStats struct {
@@ -117,6 +134,11 @@ type TraceCollector struct {
 
 	mu    sync.Mutex
 	stats map[string]TraceSpoolStats // container name -> stats
+	marks TraceMarks
+	// clean holds the boxes whose last round read and removed every spool.
+	// Only then does the next round read the rows written since, and not a
+	// file an earlier round left behind.
+	clean map[string]bool
 
 	stopCh   chan struct{}
 	done     chan struct{}
@@ -129,8 +151,17 @@ func NewTraceCollector(inst Instances, box Box, sink TraceSink) *TraceCollector 
 		inst: inst, sink: sink, interval: DefaultTraceCollectInterval, clock: time.Now,
 		run:    runner{box: box, timeout: DefaultExecTimeout, grace: execGrace},
 		stats:  map[string]TraceSpoolStats{},
+		clean:  map[string]bool{},
 		stopCh: make(chan struct{}), done: make(chan struct{}),
 	}
+}
+
+// SetMarks hands the rows of boxes in one-session mode to m as well. Call it
+// before Start.
+func (c *TraceCollector) SetMarks(m TraceMarks) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.marks = m
 }
 
 // Start collects until ctx is done or Stop is called.
@@ -181,18 +212,34 @@ func (c *TraceCollector) tick(ctx context.Context) {
 		}
 		st := c.Stats(b.Name)
 		was := st
+		st.RowsLost = false // this round's losses, until merged below
 		var errs []string
+		var marks TraceMarks
+		if b.TraceMode == incus.TraceModeOneSession {
+			c.mu.Lock()
+			marks = c.marks
+			c.mu.Unlock()
+		}
+		through := c.clock().Add(-traceRowSlack)
 		tenant := incus.ResolveTenant(b.Tenant, b.Labels[incus.CloudOrgIDLabel], b.Name)
 		if tenant == "" {
 			errs = append(errs, "the box has no tenant, so its trace rows cannot be filed")
 		} else {
 			for _, user := range []string{usernameOf(b.Name), toolaccess.RunUser} {
-				if err := c.collect(ctx, b.Name, tenant, user, &st); err != nil {
+				if err := c.collect(ctx, b.Name, tenant, user, &st, marks); err != nil {
 					errs = append(errs, err.Error())
 				}
 			}
 		}
 		st.LastError = strings.Join(errs, "; ")
+		c.mu.Lock()
+		wasClean := c.clean[b.Name]
+		c.clean[b.Name] = len(errs) == 0
+		c.mu.Unlock()
+		if marks != nil && wasClean && len(errs) == 0 {
+			marks.Collected(b.Name, through, st.RowsLost)
+		}
+		st.RowsLost = st.RowsLost || was.RowsLost
 		if st.LastError != "" && st.LastError != was.LastError {
 			log.Printf("[trace-collect] %q: %s (will retry)", b.Name, st.LastError)
 		}
@@ -207,6 +254,7 @@ func (c *TraceCollector) tick(ctx context.Context) {
 	for name := range c.stats {
 		if !present[name] {
 			delete(c.stats, name)
+			delete(c.clean, name)
 		}
 	}
 	c.mu.Unlock()
@@ -214,7 +262,7 @@ func (c *TraceCollector) tick(ctx context.Context) {
 
 // collect reads one user's spool, stores its rows and only then removes the
 // file they came from.
-func (c *TraceCollector) collect(ctx context.Context, container, tenant, user string, st *TraceSpoolStats) error {
+func (c *TraceCollector) collect(ctx context.Context, container, tenant, user string, st *TraceSpoolStats, marks TraceMarks) error {
 	script := func(mode string) (string, int, error) {
 		return c.run.script(container, traceSpoolAsUserScript, user, traceSpoolScript, strconv.Itoa(maxTraceSpoolBytes), mode)
 	}
@@ -251,6 +299,11 @@ func (c *TraceCollector) collect(ctx context.Context, container, tenant, user st
 		}
 	}
 	st.Stored += len(events)
+	if marks != nil {
+		for _, ev := range events {
+			marks.Hook(correlate.Mark{Container: container, At: ev.GetOccurredAt().AsTime(), SessionID: ev.GetSessionId(), PromptID: ev.GetPromptId()})
+		}
+	}
 	st.Skipped += skipped
 	if _, code, err := script("ack"); err != nil || code != 0 {
 		return fmt.Errorf("remove the collected trace spool of %s: exit %d: %v", user, code, err)
