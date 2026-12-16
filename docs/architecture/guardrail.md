@@ -817,6 +817,13 @@ spool was not a file the daemon may read, or when it was larger than one read.
 Today the daemon only logs that, once per box, and leaves `trace.dropped` in
 place; no API reports it yet (#4385).
 
+### File mentions in the prompt wrapper (#4394)
+
+`guardrail chat` runs `claude` with `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`,
+whatever the caller's environment says. An `@`-mentioned file is otherwise
+inlined with no tool call: the wrapper redacts only the prompt's text, so the
+file would reach the model unredacted.
+
 ### What the hooks do not cover
 
 The hooks protect against **accidental disclosure by a cooperative agent**.
