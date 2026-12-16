@@ -1350,7 +1350,18 @@ type StartBoxRunRequest struct {
 	// "box_run_client_token" in SystemInfo.capabilities: a caller must not send
 	// client_token to a daemon without it, which drops the field over gRPC and
 	// refuses the request over REST.
-	ClientToken   string `protobuf:"bytes,15,opt,name=client_token,json=clientToken,proto3" json:"client_token,omitempty"`
+	ClientToken string `protobuf:"bytes,15,opt,name=client_token,json=clientToken,proto3" json:"client_token,omitempty"`
+	// server_url is the server this run's box-side tools report to (the
+	// guardrail hook's findings flush, and the flush when the run ends). The
+	// daemon exports it as CONTAINARIUM_SERVER_URL in the run's environment, next
+	// to the run token's file: a run as the unprivileged run user has no settings
+	// file of its own that names the server. https, or http to a loopback
+	// address; at most 2048 bytes; no credentials, query or fragment
+	// (INVALID_ARGUMENT otherwise, before anything on the box is touched).
+	// Empty leaves the run's environment as it was. Capability
+	// "box_run_server_url" in SystemInfo.capabilities: an older daemon drops
+	// the field over gRPC and refuses it over REST.
+	ServerUrl     string `protobuf:"bytes,16,opt,name=server_url,json=serverUrl,proto3" json:"server_url,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1486,6 +1497,13 @@ func (x *StartBoxRunRequest) GetExclusive() bool {
 func (x *StartBoxRunRequest) GetClientToken() string {
 	if x != nil {
 		return x.ClientToken
+	}
+	return ""
+}
+
+func (x *StartBoxRunRequest) GetServerUrl() string {
+	if x != nil {
+		return x.ServerUrl
 	}
 	return ""
 }
@@ -3806,7 +3824,7 @@ const file_containarium_v1_box_run_proto_rawDesc = "" +
 	"\n" +
 	"provenance\x18\x03 \x01(\x0e2%.containarium.v1.BoxRunToolProvenanceR\n" +
 	"provenance\x12?\n" +
-	"\blocation\x18\x04 \x01(\x0e2#.containarium.v1.BoxRunToolLocationR\blocation\"\xb6\x04\n" +
+	"\blocation\x18\x04 \x01(\x0e2#.containarium.v1.BoxRunToolLocationR\blocation\"\xd5\x04\n" +
 	"\x12StartBoxRunRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x16\n" +
 	"\x06prompt\x18\x02 \x01(\tR\x06prompt\x12\x1d\n" +
@@ -3824,7 +3842,9 @@ const file_containarium_v1_box_run_proto_rawDesc = "" +
 	"\bapproval\x18\f \x01(\v2!.containarium.v1.AgentRunApprovalR\bapproval\x12\x18\n" +
 	"\aworkdir\x18\r \x01(\tR\aworkdir\x12\x1c\n" +
 	"\texclusive\x18\x0e \x01(\bR\texclusive\x12!\n" +
-	"\fclient_token\x18\x0f \x01(\tR\vclientToken\"@\n" +
+	"\fclient_token\x18\x0f \x01(\tR\vclientToken\x12\x1d\n" +
+	"\n" +
+	"server_url\x18\x10 \x01(\tR\tserverUrl\"@\n" +
 	"\x13StartBoxRunResponse\x12)\n" +
 	"\x03run\x18\x01 \x01(\v2\x17.containarium.v1.BoxRunR\x03run\"8\n" +
 	"\x1aGetBoxRunUserStatusRequest\x12\x1a\n" +

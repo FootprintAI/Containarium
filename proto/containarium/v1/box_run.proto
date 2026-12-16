@@ -289,6 +289,17 @@ message StartBoxRunRequest {
   // client_token to a daemon without it, which drops the field over gRPC and
   // refuses the request over REST.
   string client_token = 15;
+  // server_url is the server this run's box-side tools report to (the
+  // guardrail hook's findings flush, and the flush when the run ends). The
+  // daemon exports it as CONTAINARIUM_SERVER_URL in the run's environment, next
+  // to the run token's file: a run as the unprivileged run user has no settings
+  // file of its own that names the server. https, or http to a loopback
+  // address; at most 2048 bytes; no credentials, query or fragment
+  // (INVALID_ARGUMENT otherwise, before anything on the box is touched).
+  // Empty leaves the run's environment as it was. Capability
+  // "box_run_server_url" in SystemInfo.capabilities: an older daemon drops
+  // the field over gRPC and refuses it over REST.
+  string server_url = 16;
 }
 
 message StartBoxRunResponse {
