@@ -10,6 +10,8 @@
 //	model-gateway mint   --secret-file ... --tenant T --provider gemini [--skill S] [--allowed-models a,b] [--ttl 1h] [--print-jti]
 //	model-gateway revoke --admin-url http://host:8866 --admin-token-file ... --jti <jti>
 //
+// A remote http:// admin URL needs CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1.
+//
 // `mint` stands in for the daemon's provisionSkillBox, which mints the same
 // token alongside the platform JWT in production. `revoke` stands in for the
 // daemon driving the same admin endpoint through its own revocation store
@@ -30,6 +32,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/modelgateway"
+	"github.com/footprintai/containarium/internal/tokentransport"
 )
 
 func main() {
@@ -213,7 +216,8 @@ func revoke(args []string) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+string(readSecret(*adminTokenFile)))
 
-	resp, err := http.DefaultClient.Do(req)
+	// The admin token is not sent over remote http:// (#4400).
+	resp, err := (&http.Client{Transport: tokentransport.Guard(nil)}).Do(req)
 	if err != nil {
 		log.Fatalf("revoke: request to %s failed: %v", url, err)
 	}

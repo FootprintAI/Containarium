@@ -140,7 +140,8 @@ set. Loopback hops (`localhost`, `127.0.0.0/8`, `::1`) stay plain.
 | Daemon to sentinel, peer-certificate bootstrap and renewal (the response carries the daemon's private key, #4101) | `--insecure-peer-pki-bootstrap` / `CONTAINARIUM_INSECURE_PEER_PKI_BOOTSTRAP=1` |
 | Daemon to sentinel-discovered peers, including the peer terminal | `--insecure-peer-http` / `CONTAINARIUM_INSECURE_PEER_HTTP=1` |
 | Sentinel console router listener without a certificate | `--console-router-insecure-plaintext` / `CONTAINARIUM_CONSOLE_ROUTER_INSECURE_PLAINTEXT=1` |
-| CLI `--server` without a scheme (now `https://`) | `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1`, or write `http://` |
+| CLI `--server` without a scheme (now `https://`) | `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1`, or write `http://` (a command that sends a token also needs the next row) |
+| CLI sending a token to a remote `http://` server (#4400; writing `http://` is not enough) | `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1` |
 | Web UI endpoint without a scheme (now `https://`) | `localStorage.setItem('containarium.allowPlaintextFallback', '1')`, or write `http://` |
 | Cloud actuation client with an `http://` control plane | `cloud enroll --insecure`, `pool join --cloud-insecure`, or `insecure: true` in `cloud.yaml` |
 

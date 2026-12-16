@@ -121,6 +121,9 @@ The token is a JWT minted on that backend with the audit:ingest scope:
   containarium token generate --username sentinel-shipper --roles service \
       --scopes audit:ingest --expiry 2160h --secret-file /etc/containarium/jwt.secret
 
+The token is not sent to a remote http:// backend unless
+CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1 is set.
+
 Examples:
   containarium sentinel ssh-sessions ship --once --url http://<backend>:8080 --token-file /etc/containarium/audit-ingest.token
   containarium sentinel ssh-sessions ship --reconcile --orphan-after 24h --url http://<backend>:8080 --token-file ...`,

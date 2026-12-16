@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"github.com/footprintai/containarium/internal/limitio"
+	"github.com/footprintai/containarium/internal/tokentransport"
 	"io"
 	"net/http"
 	"net/url"
@@ -59,6 +60,15 @@ func attachConsole(username string) error {
 
 	wsURL, err := consoleWebSocketURL(serverAddr, username)
 	if err != nil {
+		return err
+	}
+
+	// The websocket dialer is not behind the guarded transport (#4400).
+	u, err := url.Parse(wsURL)
+	if err != nil {
+		return err
+	}
+	if err := tokentransport.Check(u); err != nil {
 		return err
 	}
 

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/footprintai/containarium/internal/limitio"
+	"github.com/footprintai/containarium/internal/tokentransport"
 	"io"
 	"net/http"
 	"net/url"
@@ -285,7 +286,21 @@ func emailFromToken(tok string) string {
 // device-flow handshake. Kept private so nothing else accidentally
 // uses it.
 func loginHTTPClient() *http.Client {
-	return &http.Client{Timeout: loginHTTPTimeout}
+	return &http.Client{
+		Timeout: loginHTTPTimeout,
+		// The post-login SSH key check reuses this client with the stored
+		// tokens of other saved servers (#4400).
+		Transport: tokentransport.Guard(nil),
+		// Login's own requests carry no Authorization header, so the guard
+		// lets them through, but the response carries the token. Check every
+		// redirect target (#4400).
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return tokentransport.Check(req.URL)
+		},
+	}
 }
 
 // resolveAccessModel decides how box access works for srv. The server's own
@@ -516,6 +531,13 @@ func openBrowser(target string) error {
 
 func runLogin(cmd *cobra.Command, args []string) error {
 	srv := pickLoginServer(loginServer)
+	// The server returns the token in this exchange, and every later command
+	// would refuse to send it there (#4400).
+	if u, err := url.Parse(srv); err == nil {
+		if err := tokentransport.Check(u); err != nil {
+			return err
+		}
+	}
 	out := cmd.OutOrStdout()
 	hc := loginHTTPClient()
 	ctx, cancel := context.WithTimeout(context.Background(), maxWaitOverride+loginHTTPTimeout)

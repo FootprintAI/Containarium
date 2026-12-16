@@ -316,6 +316,10 @@ containarium ssh-config sync --http --server http://<vm-host>:8080 --identity ~/
 
 Add `Include ~/.containarium/ssh_config` at the top of `~/.ssh/config`, then
 connect with `ssh alice-container`. Use the same key supplied at box creation.
+The CLI refuses to send a token to a remote `http://` server (#4400). Tunnel
+the API to localhost, or set `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1` to accept
+that the token crosses the network unencrypted.
+
 When the API is tunneled to localhost, add `--jump-host <vm-host>`; a custom
 SSH port can be specified as `--jump-host <vm-host>:2222`.
 

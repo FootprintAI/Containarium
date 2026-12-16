@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // #4051: a scheme-less endpoint off this host is https:// unless opted out.
@@ -68,5 +69,24 @@ func TestHTTPClient_SchemeDefaultFailureNamesTheOptOut(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q", err, want)
 		}
+	}
+}
+
+// #4400: an explicit http:// URL is not by itself consent to send the token in
+// clear; the typed client refuses a remote one unless opted out.
+func TestHTTPClient_RefusesTokenOverRemotePlaintext(t *testing.T) {
+	t.Setenv(EnvAllowPlaintextFallback, "")
+	c, err := NewHTTPClient("http://203.0.113.7:8080", "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := c.doRequest(ctx, "GET", "/health", nil)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), EnvAllowPlaintextFallback) {
+		t.Errorf("err = %v, want a refusal naming %s", err, EnvAllowPlaintextFallback)
 	}
 }

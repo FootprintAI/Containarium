@@ -93,7 +93,7 @@ func runMove(cmd *cobra.Command, args []string) error {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
-	client := &http.Client{Timeout: 30 * time.Minute}
+	client := tokenHTTPClient(30 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("call move RPC: %w", err)

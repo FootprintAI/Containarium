@@ -104,7 +104,7 @@ func newConnectAPI(server string) (*connectAPI, error) {
 		return nil, noTokenError(server)
 	}
 	return &connectAPI{
-		hc:     &http.Client{Timeout: 30 * time.Second},
+		hc:     tokenHTTPClient(30 * time.Second),
 		server: server,
 		token:  tok,
 	}, nil
