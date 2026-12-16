@@ -33,9 +33,10 @@ extensions:
 
 # v0.162.0 resolves x/net v0.59.0, inside CVE-2026-78669's range (fixed in
 # v0.60.0) and CVE-2026-78661's (golang.org/x/net/html, fixed in v0.62.0).
-# Drop this once a collector release requires >= v0.62.0.
+# and GO-2026-7051/7052 (fixed in v0.64.0). Drop this once a collector release
+# requires >= v0.64.0.
 replaces:
-  - golang.org/x/net => golang.org/x/net v0.62.0
+  - golang.org/x/net => golang.org/x/net v0.64.0
   # GHSA-vf52-ppm4-c35w (HIGH): the collector's gRPC/HTTP zstd decoder permits
   # pre-authentication memory exhaustion; fixed in config/configgrpc and
   # config/confighttp v1.71.0. v0.162.0 resolves configgrpc v1.68.0 and
