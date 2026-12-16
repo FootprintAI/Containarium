@@ -288,9 +288,12 @@ func emailFromToken(tok string) string {
 func loginHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: loginHTTPTimeout,
-		// Login requests carry no Authorization header, so
-		// tokentransport.Guard would let them through, but the response
-		// carries the token. Check every redirect target (#4400).
+		// The post-login SSH key check reuses this client with the stored
+		// tokens of other saved servers (#4400).
+		Transport: tokentransport.Guard(nil),
+		// Login's own requests carry no Authorization header, so the guard
+		// lets them through, but the response carries the token. Check every
+		// redirect target (#4400).
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
