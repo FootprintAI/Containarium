@@ -106,7 +106,8 @@ type ExecWatcher struct {
 	nextSub      int
 	unattributed uint64
 	subsDropped  uint64
-	stampFails   uint64 // boot-clock reads that failed (see noteStampFailure)
+	stampFails   uint64             // boot-clock reads that failed (see noteStampFailure)
+	trace        *ExecTraceRecorder // agent task trace (#4383); nil = no exec is filed
 
 	watch  *netbpf.ExecWatch
 	cancel context.CancelFunc
@@ -335,10 +336,13 @@ type execDesired struct {
 // removal delete a just-started box's entry.
 func (w *ExecWatcher) Reconcile(containers []incus.ContainerInfo) {
 	w.mu.Lock()
-	maps := w.maps
+	maps, tr := w.maps, w.trace
 	w.mu.Unlock()
 	if maps == nil {
 		return
+	}
+	if tr != nil {
+		tr.SetBoxes(containers)
 	}
 
 	// Phase 1, unlocked: resolve the desired set.
@@ -567,9 +571,12 @@ func (w *ExecWatcher) OnExecEvent(_ context.Context, ev netbpf.ExecEvent) {
 			w.subsDropped++
 		}
 	}
-	engine := w.engine
+	engine, tr := w.engine, w.trace
 	w.mu.Unlock()
 
+	if tr != nil {
+		tr.Offer(rec) // never blocks; a box not in one-session mode is a map lookup
+	}
 	if engine != nil {
 		engine(threatdetect.ExecEvent{
 			Container:     rec.Container,

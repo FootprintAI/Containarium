@@ -395,6 +395,9 @@ type DualServer struct {
 	// database, the collector also without Incus.
 	traceStore     *trace.Store
 	traceCollector *guardraildropin.TraceCollector
+	// execTrace files the exec events of one-session boxes in the trace
+	// (#4383); nil without a database or without exec telemetry.
+	execTrace *ExecTraceRecorder
 }
 
 // containerEventKick returns a channel that receives a coalesced signal after
@@ -2269,6 +2272,7 @@ skipAppHosting:
 	threatCfg := appconfig.LoadThreatDetect()
 	var threatDetectEngine *threatdetect.Engine
 	var execWatcher *ExecWatcher           // exec telemetry (#2637); nil unless the engine is constructed
+	var execTrace *ExecTraceRecorder       // exec events in the agent task trace (#4383); needs execWatcher and a database
 	var fileOpenWatcher *FileOpenWatcher   // file-open telemetry (#3916); same gate as execWatcher
 	var filePolicyEvents *FilePolicyEvents // file-policy decision stream (#4014); same gate
 	var threatDetectStore threatdetect.FindingReader
@@ -2434,6 +2438,10 @@ skipAppHosting:
 			// ExecConsumers and to StreamExecEvents.
 			execWatcher = NewExecWatcher(threatDetectEngine.OnExec)
 			networkPolicyEnforcer.SetExecWatcher(execWatcher)
+			if traceStore != nil {
+				execTrace = NewExecTraceRecorder(traceStore, procParents{root: execProcRoot})
+				execWatcher.SetTraceRecorder(execTrace)
+			}
 			// File-open telemetry (#3916): the third object, loaded and
 			// reconciled by the same enforcer lifecycle; detection only (no
 			// engine consumer yet), reached through StreamFileOpenEvents.
@@ -3209,6 +3217,7 @@ skipAppHosting:
 		containerServer:        containerServer,
 		guardrailHookServer:    guardrailHookServer,
 		traceStore:             traceStore,
+		execTrace:              execTrace,
 		networkServer:          networkServer,
 		trafficServer:          trafficServer,
 		trafficCollector:       trafficCollector,
@@ -3854,6 +3863,12 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		// and need somewhere to go.
 		if ds.traceStore != nil {
 			ds.traceCollector = guardraildropin.NewTraceCollector(incusClient, incusClient, ds.traceStore)
+			// The exec events of one-session boxes wait for these rows to
+			// learn their prompt.
+			if ds.execTrace != nil {
+				ds.traceCollector.SetMarks(ds.execTrace)
+				ds.execTrace.Start(ctx)
+			}
 			ds.traceCollector.Start(ctx)
 		}
 	}
@@ -4308,6 +4323,9 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		}
 		if ds.traceCollector != nil {
 			ds.traceCollector.Stop()
+			if ds.execTrace != nil {
+				ds.execTrace.Stop() // files what is still waiting
+			}
 		}
 		if ds.ttlSweeperManager != nil {
 			ds.ttlSweeperManager.Stop()
