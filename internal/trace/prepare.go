@@ -30,6 +30,8 @@ var (
 	}{
 		{regexp.MustCompile(`(?i)\b(authorization\s*:\s*)(?:(?:bearer|basic|token)\s+)?\S+`), "${1}" + masked},
 		{regexp.MustCompile(`(?i)(--?[a-z-]*(?:password|token|secret|key)=)\S+`), "${1}" + masked},
+		// The same flags written inside one string, as in sh -c.
+		{regexp.MustCompile(`(?i)(--?[a-z-]*(?:password|passwd|token|secret|api[_-]?key|access[_-]?key)\s+)("[^"]*"|'[^']*'|\S+)`), "${1}" + masked},
 		{regexp.MustCompile(`(?i)(x-api-key\s*:\s*)\S+`), "${1}" + masked},
 		{regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@`), "${1}" + masked + "@"},
 		{regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})`), masked},

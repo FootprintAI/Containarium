@@ -32,6 +32,8 @@ func TestPrepare_MasksCommandArguments(t *testing.T) {
 		"url userinfo":  {"git", "clone", "https://bob:hunter2fake@example.com/r.git"},
 		"provider key":  {"tool", "sk-ant-hunter2fake0000000000"},
 		"token in flag": {"gh", "--token=hunter2fake"},
+		"one string":    {"bash", "-c", "mysql --password hunter2fake -h db"},
+		"quoted value":  {"bash", "-c", "tool --api-key 'hunter2fake' run"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ev := validEvent("alice-container", "e1")
