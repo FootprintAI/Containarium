@@ -101,6 +101,7 @@ var flagClass = map[string]pb.RetentionClass{
 	"gateway-logs":        pb.RetentionClass_RETENTION_CLASS_GATEWAY_LOGS,
 	"session-transcripts": pb.RetentionClass_RETENTION_CLASS_SESSION_TRANSCRIPTS,
 	"evidence-bundles":    pb.RetentionClass_RETENTION_CLASS_EVIDENCE_BUNDLES,
+	"task-trace":          pb.RetentionClass_RETENTION_CLASS_TASK_TRACE,
 }
 
 // ownedElsewhere are day counts the document states that internal/retention
@@ -127,7 +128,7 @@ func spaced(pattern string) *regexp.Regexp {
 
 var (
 	classRowRe = regexp.MustCompile("(?m)^\\| [^|\\n]+ \\| (\\d+) days \\| `--([a-z-]+)` \\|$")
-	invRowRe   = regexp.MustCompile(`(?m)^\| (Prompts|Responses|Prompts and responses|Gateway logs|Session transcripts) \|[^\n]*?\| (\d+) days in enforce mode`)
+	invRowRe   = regexp.MustCompile(`(?m)^\| (Prompts|Responses|Prompts and responses|Gateway logs|Session transcripts|Agent task trace) \|[^\n]*?\| (\d+) days in enforce mode`)
 	crewRe     = spaced(`With a (\d+)-day prompts window and a (\d+)-day responses window, a run's response is kept for (\d+) days, not (\d+)\.`)
 	dayCountRe = regexp.MustCompile(`\b\d[\d,]*[\s-]+(?:days?|years?)\b`)
 )
@@ -203,6 +204,7 @@ func checkRetentionDocFigures(doc string, want docFigures) []string {
 		"Responses":             int64(want.defaults[pb.RetentionClass_RETENTION_CLASS_RESPONSES]),
 		"Gateway logs":          gw,
 		"Session transcripts":   int64(want.defaults[pb.RetentionClass_RETENTION_CLASS_SESSION_TRANSCRIPTS]),
+		"Agent task trace":      int64(want.defaults[pb.RetentionClass_RETENTION_CLASS_TASK_TRACE]),
 		"Prompts and responses": max(int64(want.defaults[pb.RetentionClass_RETENTION_CLASS_PROMPTS]), int64(want.defaults[pb.RetentionClass_RETENTION_CLASS_RESPONSES])),
 	}
 	invSeen := map[string]bool{}

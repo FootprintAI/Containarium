@@ -33,6 +33,7 @@ var defaultDays = map[pb.RetentionClass]int32{
 	pb.RetentionClass_RETENTION_CLASS_GATEWAY_LOGS:        90,
 	pb.RetentionClass_RETENTION_CLASS_SESSION_TRANSCRIPTS: 90,
 	pb.RetentionClass_RETENTION_CLASS_EVIDENCE_BUNDLES:    365,
+	pb.RetentionClass_RETENTION_CLASS_TASK_TRACE:          90,
 }
 
 // Classes returns every class, in enum order.

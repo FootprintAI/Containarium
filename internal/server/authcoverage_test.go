@@ -121,6 +121,8 @@ var registeredServices = []rpcSurface{
 	{pb.GuardrailHookService_ServiceDesc, "GuardrailHookServer"},
 	// #2875 — every RPC is RequireRole(admin) (through requireRetentionAdmin); reads also RequireScope(audit:read), writes RequireScope(retention:write).
 	{pb.RetentionService_ServiceDesc, "RetentionServer"},
+	// #4382 — RequireScope(audit:read) then AuthorizeContainerAccess.
+	{pb.TraceService_ServiceDesc, "TraceServer"},
 	{pb.AuditService_ServiceDesc, "AuditServer"},         // #2415
 	{pb.ProofPackService_ServiceDesc, "ProofPackServer"}, // #3064 — RequireScope(audit:read)
 	// #2516 — Authorize is RequireExplicitScope(ssh:authorize), stamped by

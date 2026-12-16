@@ -1,0 +1,135 @@
+syntax = "proto3";
+
+package containarium.v1;
+
+option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1";
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+// Agent task trace (#4382, sprint #4381): one event format for what a coding
+// agent did in a box, whichever source observed it.
+//
+// A trace event carries no file contents and no prompt bodies; there is no
+// field for either. Command arguments are masked before they are stored.
+
+// TraceEventSource is what observed an event.
+enum TraceEventSource {
+  TRACE_EVENT_SOURCE_UNSPECIFIED = 0;
+  TRACE_EVENT_SOURCE_HOOK = 1;
+  TRACE_EVENT_SOURCE_GATEWAY = 2;
+  TRACE_EVENT_SOURCE_EBPF = 3;
+}
+
+// TraceEventType is what happened.
+enum TraceEventType {
+  TRACE_EVENT_TYPE_UNSPECIFIED = 0;
+  TRACE_EVENT_TYPE_PROMPT = 1;
+  TRACE_EVENT_TYPE_TOOL_CALL = 2;
+  TRACE_EVENT_TYPE_PROCESS_EXEC = 3;
+  // A file was opened. An open does not show that data was read or written.
+  TRACE_EVENT_TYPE_FILE_OPEN = 4;
+  TRACE_EVENT_TYPE_NETWORK_FLOW = 5;
+}
+
+// TraceAttribution is how strongly an event is tied to the session and prompt
+// it carries. It is never stronger than the evidence.
+enum TraceAttribution {
+  TRACE_ATTRIBUTION_UNSPECIFIED = 0;
+  // Named by a tool call.
+  TRACE_ATTRIBUTION_DIRECT = 1;
+  // The process descends from the agent's process.
+  TRACE_ATTRIBUTION_PROCESS_LINEAGE = 2;
+  // Inferred from the box running a single session.
+  TRACE_ATTRIBUTION_BOX_INFERRED = 3;
+  // Tied by time only.
+  TRACE_ATTRIBUTION_TEMPORAL = 4;
+  // Observed, and not tied to the agent.
+  TRACE_ATTRIBUTION_UNATTRIBUTED = 5;
+}
+
+// TraceIdentitySource says who vouches for an event's session and prompt ids.
+enum TraceIdentitySource {
+  TRACE_IDENTITY_SOURCE_UNSPECIFIED = 0;
+  TRACE_IDENTITY_SOURCE_HOST_VERIFIED = 1;
+  // Reported from inside the box, where a user with sudo can forge it.
+  TRACE_IDENTITY_SOURCE_BOX_REPORTED = 2;
+}
+
+// TraceAccessMode is the access a file open asked for.
+enum TraceAccessMode {
+  TRACE_ACCESS_MODE_UNSPECIFIED = 0;
+  TRACE_ACCESS_MODE_READ = 1;
+  TRACE_ACCESS_MODE_WRITE = 2;
+  TRACE_ACCESS_MODE_READ_WRITE = 3;
+}
+
+// TraceProcess identifies a process. host_pid alone is reused by the kernel;
+// host_pid with start_ticks is not.
+message TraceProcess {
+  uint32 host_pid = 1;
+  uint32 host_ppid = 2;
+  uint64 start_ticks = 3;
+  string comm = 4;
+}
+
+// TraceEvent is one observed action. A field with no evidence behind it is
+// left unset.
+message TraceEvent {
+  // Unique within a box; a repeated id is stored once.
+  string event_id = 1;
+  string container_name = 2;
+  // The box's owner.
+  string tenant_id = 3;
+  // Set only for a run that Containarium started.
+  string run_id = 4;
+  string session_id = 5;
+  string prompt_id = 6;
+  string tool_use_id = 7;
+  TraceProcess process = 8;
+  uint64 cgroup_id = 9;
+  TraceEventSource source = 10;
+  TraceEventType type = 11;
+  TraceAttribution attribution = 12;
+  TraceIdentitySource identity_source = 13;
+  google.protobuf.Timestamp occurred_at = 14;
+  google.protobuf.Timestamp observed_at = 15;
+  string tool_name = 16;
+  string path = 17;
+  TraceAccessMode access_mode = 18;
+  // Command arguments, masked.
+  repeated string argv = 19;
+}
+
+message QueryTraceEventsRequest {
+  // Required. A session id is only unique within a box.
+  string container_name = 1;
+  // Required.
+  string session_id = 2;
+  // Narrows to one prompt.
+  string prompt_id = 3;
+  // Default 500, at most 5000.
+  int32 limit = 4;
+  int32 offset = 5;
+}
+
+message QueryTraceEventsResponse {
+  // Oldest first.
+  repeated TraceEvent events = 1;
+  int32 total_count = 2;
+}
+
+// TraceService reads agent task traces.
+service TraceService {
+  rpc QueryTraceEvents(QueryTraceEventsRequest) returns (QueryTraceEventsResponse) {
+    option (google.api.http) = {
+      get: "/v1/traces/{container_name}/sessions/{session_id}/events"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Query a session's trace events"
+      description: "The events recorded for one agent session on one box, oldest first. Needs audit:read and access to the box."
+      tags: "Trace"
+    };
+  }
+}

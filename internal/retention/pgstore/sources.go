@@ -64,6 +64,7 @@ var sweptTables = []struct {
 	{pb.RetentionClass_RETENTION_CLASS_RESPONSES, "crew_runs", "created_at"},
 	{pb.RetentionClass_RETENTION_CLASS_GATEWAY_LOGS, "traffic_connections", "created_at"},
 	{pb.RetentionClass_RETENTION_CLASS_GATEWAY_LOGS, "traffic_aggregates", "interval_start"},
+	{pb.RetentionClass_RETENTION_CLASS_TASK_TRACE, "trace_events", "observed_at"},
 }
 
 // NewSources returns the dry-run sources for the stores outside the hash

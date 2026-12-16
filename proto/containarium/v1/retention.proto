@@ -29,6 +29,8 @@ enum RetentionClass {
   RETENTION_CLASS_SESSION_TRANSCRIPTS = 4;
   // Evidence bundles such as Proof Packs (default 365 days).
   RETENTION_CLASS_EVIDENCE_BUNDLES = 5;
+  // Agent task trace records (default 90 days, #4382).
+  RETENTION_CLASS_TASK_TRACE = 6;
 }
 
 // RetentionWindow is how long one class is kept, at most.

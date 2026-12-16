@@ -39,6 +39,8 @@ const (
 	RetentionClass_RETENTION_CLASS_SESSION_TRANSCRIPTS RetentionClass = 4
 	// Evidence bundles such as Proof Packs (default 365 days).
 	RetentionClass_RETENTION_CLASS_EVIDENCE_BUNDLES RetentionClass = 5
+	// Agent task trace records (default 90 days, #4382).
+	RetentionClass_RETENTION_CLASS_TASK_TRACE RetentionClass = 6
 )
 
 // Enum value maps for RetentionClass.
@@ -50,6 +52,7 @@ var (
 		3: "RETENTION_CLASS_GATEWAY_LOGS",
 		4: "RETENTION_CLASS_SESSION_TRANSCRIPTS",
 		5: "RETENTION_CLASS_EVIDENCE_BUNDLES",
+		6: "RETENTION_CLASS_TASK_TRACE",
 	}
 	RetentionClass_value = map[string]int32{
 		"RETENTION_CLASS_UNSPECIFIED":         0,
@@ -58,6 +61,7 @@ var (
 		"RETENTION_CLASS_GATEWAY_LOGS":        3,
 		"RETENTION_CLASS_SESSION_TRANSCRIPTS": 4,
 		"RETENTION_CLASS_EVIDENCE_BUNDLES":    5,
+		"RETENTION_CLASS_TASK_TRACE":          6,
 	}
 )
 
@@ -1559,14 +1563,15 @@ const file_containarium_v1_retention_proto_rawDesc = "" +
 	"\x17ReleaseLegalHoldRequest\x12\x15\n" +
 	"\x06org_id\x18\x01 \x01(\tR\x05orgId\"J\n" +
 	"\x18ReleaseLegalHoldResponse\x12.\n" +
-	"\x04hold\x18\x01 \x01(\v2\x1a.containarium.v1.LegalHoldR\x04hold*\xde\x01\n" +
+	"\x04hold\x18\x01 \x01(\v2\x1a.containarium.v1.LegalHoldR\x04hold*\xfe\x01\n" +
 	"\x0eRetentionClass\x12\x1f\n" +
 	"\x1bRETENTION_CLASS_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17RETENTION_CLASS_PROMPTS\x10\x01\x12\x1d\n" +
 	"\x19RETENTION_CLASS_RESPONSES\x10\x02\x12 \n" +
 	"\x1cRETENTION_CLASS_GATEWAY_LOGS\x10\x03\x12'\n" +
 	"#RETENTION_CLASS_SESSION_TRANSCRIPTS\x10\x04\x12$\n" +
-	" RETENTION_CLASS_EVIDENCE_BUNDLES\x10\x05*g\n" +
+	" RETENTION_CLASS_EVIDENCE_BUNDLES\x10\x05\x12\x1e\n" +
+	"\x1aRETENTION_CLASS_TASK_TRACE\x10\x06*g\n" +
 	"\rRetentionMode\x12\x1e\n" +
 	"\x1aRETENTION_MODE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16RETENTION_MODE_DRY_RUN\x10\x01\x12\x1a\n" +

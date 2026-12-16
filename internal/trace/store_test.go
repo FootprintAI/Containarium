@@ -1,0 +1,97 @@
+package trace
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+func testStore(t *testing.T) (*Store, *pgxpool.Pool, string) {
+	t.Helper()
+	dsn := os.Getenv("CONTAINARIUM_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set CONTAINARIUM_TEST_DSN to run this against Postgres (the store-integration lane does)")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	s, err := NewStore(ctx, pool)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	// Unique per run so runs cannot see each other's rows.
+	box := fmt.Sprintf("t%d-%d", os.Getpid(), time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM trace_events WHERE container_name LIKE $1`, box+"%")
+	})
+	return s, pool, box
+}
+
+func ids(evs []*pb.TraceEvent) []string {
+	var out []string
+	for _, e := range evs {
+		out = append(out, e.GetEventId())
+	}
+	return out
+}
+
+func TestStore_QueryBySessionAndPrompt(t *testing.T) {
+	s, pool, box := testStore(t)
+	ctx := context.Background()
+	at := func(id, session, prompt string, sec int) *pb.TraceEvent {
+		e := validEvent(box, id)
+		e.SessionId, e.PromptId = session, prompt
+		e.OccurredAt = timestamppb.New(t0.Add(time.Duration(sec) * time.Second))
+		return e
+	}
+	other := validEvent(box+"-other", "x")
+	err := s.Insert(ctx, []*pb.TraceEvent{at("b", "s1", "p2", 2), at("a", "s1", "p1", 1), at("c", "s2", "p1", 3), other})
+	if err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	// A repeated id is stored once.
+	if err := s.Insert(ctx, []*pb.TraceEvent{at("a", "s1", "p1", 1)}); err != nil {
+		t.Fatalf("Insert again: %v", err)
+	}
+
+	// A new Store reads what the old one wrote, as after a daemon restart.
+	s2, err := NewStore(ctx, pool)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	got, total, err := s2.Query(ctx, Filter{ContainerName: box, SessionID: "s1", Limit: 10})
+	if err != nil || total != 2 || fmt.Sprint(ids(got)) != "[a b]" {
+		t.Fatalf("session s1 = %v total %d err %v; want [a b], 2", ids(got), total, err)
+	}
+	got, total, err = s2.Query(ctx, Filter{ContainerName: box, SessionID: "s1", PromptID: "p2", Limit: 10})
+	if err != nil || total != 1 || fmt.Sprint(ids(got)) != "[b]" {
+		t.Fatalf("prompt p2 = %v total %d err %v", ids(got), total, err)
+	}
+	got, total, err = s2.Query(ctx, Filter{ContainerName: box, SessionID: "s1", Limit: 1, Offset: 1})
+	if err != nil || total != 2 || fmt.Sprint(ids(got)) != "[b]" {
+		t.Fatalf("page 2 = %v total %d err %v", ids(got), total, err)
+	}
+}
+
+func TestStore_InsertRejectsWholeBatch(t *testing.T) {
+	s, _, box := testStore(t)
+	ctx := context.Background()
+	bad := validEvent(box, "bad")
+	bad.TenantId = ""
+	if err := s.Insert(ctx, []*pb.TraceEvent{validEvent(box, "good"), bad}); err == nil {
+		t.Fatal("accepted an invalid event")
+	}
+	if _, total, _ := s.Query(ctx, Filter{ContainerName: box, SessionID: "s1", Limit: 10}); total != 0 {
+		t.Fatalf("stored %d events from a rejected batch", total)
+	}
+}

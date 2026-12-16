@@ -60,6 +60,7 @@ var retentionClassFlags = []struct {
 	{"gateway-logs", pb.RetentionClass_RETENTION_CLASS_GATEWAY_LOGS},
 	{"session-transcripts", pb.RetentionClass_RETENTION_CLASS_SESSION_TRANSCRIPTS},
 	{"evidence-bundles", pb.RetentionClass_RETENTION_CLASS_EVIDENCE_BUNDLES},
+	{"task-trace", pb.RetentionClass_RETENTION_CLASS_TASK_TRACE},
 }
 
 func retentionClassName(c pb.RetentionClass) string {

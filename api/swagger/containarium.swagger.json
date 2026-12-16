@@ -149,6 +149,10 @@
       "description": "TokensService is the admin surface for JWT lifecycle.\n\nRevokeToken requires an admin role + tokens:write scope;\ntenants can't revoke other tenants' tokens. RefreshToken\nis open to any holder of a valid refresh token — that's\nthe whole point of the exchange flow."
     },
     {
+      "name": "TraceService",
+      "description": "TraceService reads agent task traces."
+    },
+    {
       "name": "TrackerService",
       "description": "TrackerService manages tracker connections — the daemon-custody seam\nthe tracker broker's issue/change-request verbs (#1922, #1923) build\non. Connection CRUD is gated by tracker:admin, deliberately separate\nfrom the tracker:read / tracker:write scopes an agent's run-scoped JWT\ncarries for the verbs themselves: naming where the tracker is and\nwhich credential to trust is an operator decision, not something a\nskill run should be able to change."
     },
@@ -9779,6 +9783,68 @@
         },
         "tags": [
           "Tokens"
+        ]
+      }
+    },
+    "/v1/traces/{containerName}/sessions/{sessionId}/events": {
+      "get": {
+        "summary": "Query a session's trace events",
+        "description": "The events recorded for one agent session on one box, oldest first. Needs audit:read and access to the box.",
+        "operationId": "TraceService_QueryTraceEvents",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/QueryTraceEventsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "containerName",
+            "description": "Required. A session id is only unique within a box.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "sessionId",
+            "description": "Required.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "promptId",
+            "description": "Narrows to one prompt.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "limit",
+            "description": "Default 500, at most 5000.",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          }
+        ],
+        "tags": [
+          "Trace"
         ]
       }
     },
@@ -21812,6 +21878,23 @@
         }
       }
     },
+    "QueryTraceEventsResponse": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/TraceEvent"
+          },
+          "description": "Oldest first."
+        },
+        "totalCount": {
+          "type": "integer",
+          "format": "int32"
+        }
+      }
+    },
     "QueryTrafficHistoryResponse": {
       "type": "object",
       "properties": {
@@ -22543,10 +22626,11 @@
         "RETENTION_CLASS_RESPONSES",
         "RETENTION_CLASS_GATEWAY_LOGS",
         "RETENTION_CLASS_SESSION_TRANSCRIPTS",
-        "RETENTION_CLASS_EVIDENCE_BUNDLES"
+        "RETENTION_CLASS_EVIDENCE_BUNDLES",
+        "RETENTION_CLASS_TASK_TRACE"
       ],
       "default": "RETENTION_CLASS_UNSPECIFIED",
-      "description": "RetentionClass is a kind of customer data with its own retention window.\n\n - RETENTION_CLASS_PROMPTS: Prompts sent to a model or an agent (default 30 days).\n - RETENTION_CLASS_RESPONSES: Model and agent responses (default 30 days).\n - RETENTION_CLASS_GATEWAY_LOGS: Gateway and API access logs (default 90 days).\n - RETENTION_CLASS_SESSION_TRANSCRIPTS: Session transcripts and session records (default 90 days).\n - RETENTION_CLASS_EVIDENCE_BUNDLES: Evidence bundles such as Proof Packs (default 365 days)."
+      "description": "RetentionClass is a kind of customer data with its own retention window.\n\n - RETENTION_CLASS_PROMPTS: Prompts sent to a model or an agent (default 30 days).\n - RETENTION_CLASS_RESPONSES: Model and agent responses (default 30 days).\n - RETENTION_CLASS_GATEWAY_LOGS: Gateway and API access logs (default 90 days).\n - RETENTION_CLASS_SESSION_TRANSCRIPTS: Session transcripts and session records (default 90 days).\n - RETENTION_CLASS_EVIDENCE_BUNDLES: Evidence bundles such as Proof Packs (default 365 days).\n - RETENTION_CLASS_TASK_TRACE: Agent task trace records (default 90 days, #4382)."
     },
     "RetentionMode": {
       "type": "string",
@@ -25845,6 +25929,158 @@
         }
       },
       "description": "ToggleMonitoringResponse reports the new monitoring state."
+    },
+    "TraceAccessMode": {
+      "type": "string",
+      "enum": [
+        "TRACE_ACCESS_MODE_UNSPECIFIED",
+        "TRACE_ACCESS_MODE_READ",
+        "TRACE_ACCESS_MODE_WRITE",
+        "TRACE_ACCESS_MODE_READ_WRITE"
+      ],
+      "default": "TRACE_ACCESS_MODE_UNSPECIFIED",
+      "description": "TraceAccessMode is the access a file open asked for."
+    },
+    "TraceAttribution": {
+      "type": "string",
+      "enum": [
+        "TRACE_ATTRIBUTION_UNSPECIFIED",
+        "TRACE_ATTRIBUTION_DIRECT",
+        "TRACE_ATTRIBUTION_PROCESS_LINEAGE",
+        "TRACE_ATTRIBUTION_BOX_INFERRED",
+        "TRACE_ATTRIBUTION_TEMPORAL",
+        "TRACE_ATTRIBUTION_UNATTRIBUTED"
+      ],
+      "default": "TRACE_ATTRIBUTION_UNSPECIFIED",
+      "description": "TraceAttribution is how strongly an event is tied to the session and prompt\nit carries. It is never stronger than the evidence.\n\n - TRACE_ATTRIBUTION_DIRECT: Named by a tool call.\n - TRACE_ATTRIBUTION_PROCESS_LINEAGE: The process descends from the agent's process.\n - TRACE_ATTRIBUTION_BOX_INFERRED: Inferred from the box running a single session.\n - TRACE_ATTRIBUTION_TEMPORAL: Tied by time only.\n - TRACE_ATTRIBUTION_UNATTRIBUTED: Observed, and not tied to the agent."
+    },
+    "TraceEvent": {
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "description": "Unique within a box; a repeated id is stored once."
+        },
+        "containerName": {
+          "type": "string"
+        },
+        "tenantId": {
+          "type": "string",
+          "description": "The box's owner."
+        },
+        "runId": {
+          "type": "string",
+          "description": "Set only for a run that Containarium started."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "promptId": {
+          "type": "string"
+        },
+        "toolUseId": {
+          "type": "string"
+        },
+        "process": {
+          "$ref": "#/definitions/TraceProcess"
+        },
+        "cgroupId": {
+          "type": "string",
+          "format": "uint64"
+        },
+        "source": {
+          "$ref": "#/definitions/TraceEventSource"
+        },
+        "type": {
+          "$ref": "#/definitions/TraceEventType"
+        },
+        "attribution": {
+          "$ref": "#/definitions/TraceAttribution"
+        },
+        "identitySource": {
+          "$ref": "#/definitions/TraceIdentitySource"
+        },
+        "occurredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "toolName": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "accessMode": {
+          "$ref": "#/definitions/TraceAccessMode"
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Command arguments, masked."
+        }
+      },
+      "description": "TraceEvent is one observed action. A field with no evidence behind it is\nleft unset."
+    },
+    "TraceEventSource": {
+      "type": "string",
+      "enum": [
+        "TRACE_EVENT_SOURCE_UNSPECIFIED",
+        "TRACE_EVENT_SOURCE_HOOK",
+        "TRACE_EVENT_SOURCE_GATEWAY",
+        "TRACE_EVENT_SOURCE_EBPF"
+      ],
+      "default": "TRACE_EVENT_SOURCE_UNSPECIFIED",
+      "description": "TraceEventSource is what observed an event."
+    },
+    "TraceEventType": {
+      "type": "string",
+      "enum": [
+        "TRACE_EVENT_TYPE_UNSPECIFIED",
+        "TRACE_EVENT_TYPE_PROMPT",
+        "TRACE_EVENT_TYPE_TOOL_CALL",
+        "TRACE_EVENT_TYPE_PROCESS_EXEC",
+        "TRACE_EVENT_TYPE_FILE_OPEN",
+        "TRACE_EVENT_TYPE_NETWORK_FLOW"
+      ],
+      "default": "TRACE_EVENT_TYPE_UNSPECIFIED",
+      "description": "TraceEventType is what happened.\n\n - TRACE_EVENT_TYPE_FILE_OPEN: A file was opened. An open does not show that data was read or written."
+    },
+    "TraceIdentitySource": {
+      "type": "string",
+      "enum": [
+        "TRACE_IDENTITY_SOURCE_UNSPECIFIED",
+        "TRACE_IDENTITY_SOURCE_HOST_VERIFIED",
+        "TRACE_IDENTITY_SOURCE_BOX_REPORTED"
+      ],
+      "default": "TRACE_IDENTITY_SOURCE_UNSPECIFIED",
+      "description": "TraceIdentitySource says who vouches for an event's session and prompt ids.\n\n - TRACE_IDENTITY_SOURCE_BOX_REPORTED: Reported from inside the box, where a user with sudo can forge it."
+    },
+    "TraceProcess": {
+      "type": "object",
+      "properties": {
+        "hostPid": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "hostPpid": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "startTicks": {
+          "type": "string",
+          "format": "uint64"
+        },
+        "comm": {
+          "type": "string"
+        }
+      },
+      "description": "TraceProcess identifies a process. host_pid alone is reused by the kernel;\nhost_pid with start_ticks is not."
     },
     "TrackerChange": {
       "type": "object",
