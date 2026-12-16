@@ -777,6 +777,16 @@ exec form with `onFailure: "block"` and a short `timeout`:
 Installing the hooks is a separate change (#3762). Behaviour was checked
 against Claude Code 2.1.326 to 2.1.337; `onFailure` needs 2.1.295 or later.
 
+### Trace records (#4383)
+
+With `--trace` (off by default) the hook also appends one row per prompt and
+per tool call to `trace.jsonl` in its state directory: the session, prompt and
+tool-call ids, the tool name, the file path and the masked command. A prompt's
+text is never written. A refused call is recorded too. The rows name no box or
+tenant, and their ids come from inside the box, so a user with `sudo` can forge
+or remove them. The file is bounded like the findings spool; a row that does
+not fit leaves `trace.dropped` behind. Nothing collects these rows yet.
+
 ### What the hooks do not cover
 
 The hooks protect against **accidental disclosure by a cooperative agent**.

@@ -114,6 +114,9 @@ type Config struct {
 	// os.Getppid and /proc.
 	ParentPID int
 	Proc      ProcTable
+	// Trace records each prompt and tool call for the agent task trace
+	// (#4383), with no prompt body and masked command text. Off by default.
+	Trace bool
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -164,6 +167,7 @@ func New(cfg Config) *Handler {
 // shape belongs to each tool, so they are decoded where they are used.
 type hookInput struct {
 	SessionID string `json:"session_id"`
+	PromptID  string `json:"prompt_id"`
 	AgentID   string `json:"agent_id"`
 	CWD       string `json:"cwd"`
 	// PermissionMode is the session's mode: default, acceptEdits, plan,
@@ -280,6 +284,10 @@ func (h *Handler) Handle(ctx context.Context, ev pb.GuardrailHookEvent, stdin []
 	}
 	c.state = st
 	st.touchStamp(stampPID(h.cfg.ParentPID, h.cfg.Proc))
+	// Before the event is handled, so a refused call is recorded too.
+	if h.cfg.Trace {
+		c.recordTrace(ctx)
+	}
 
 	var out *hookOutput
 	switch ev {
