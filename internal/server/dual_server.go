@@ -390,6 +390,11 @@ type DualServer struct {
 	sentryHealthStore sentryHealthStore
 	threatSentryArmed bool               // CONTAINARIUM_THREAT_SENTRY=1
 	sentryHealthStop  context.CancelFunc // stops the sentry-health loop and the webhook notifier
+
+	// Hook trace rows, box to store (#4383). The store is nil without a
+	// database, the collector also without Incus.
+	traceStore     *trace.Store
+	traceCollector *guardraildropin.TraceCollector
 }
 
 // containerEventKick returns a channel that receives a coalesced signal after
@@ -1520,6 +1525,7 @@ skipAppHosting:
 	var retentionPGStore retention.Store
 	// The pool the dry-run sweeper counts through (#2876); nil without one.
 	var retentionSweepPool *pgxpool.Pool
+	var traceStore *trace.Store // nil without a database; Start's collector needs it (#4383)
 	// The audit_logs prefix purge (#2878); only built once there is an audit store.
 	var retentionChainSource *retentionpg.ChainSource
 	// The startup pool, handed to the policy-store recovery retry (#2483)
@@ -1577,6 +1583,7 @@ skipAppHosting:
 				log.Printf("Warning: Failed to create Postgres trace store: %v", tErr)
 			} else {
 				traceServer.SetStore(tStore)
+				traceStore = tStore
 			}
 			// Retention policy and legal holds (#2875), independent of the rest.
 			if rStore, rErr := retentionpg.New(context.Background(), pool); rErr != nil {
@@ -3186,6 +3193,7 @@ skipAppHosting:
 		internalLis:            internalLis,
 		containerServer:        containerServer,
 		guardrailHookServer:    guardrailHookServer,
+		traceStore:             traceStore,
 		networkServer:          networkServer,
 		trafficServer:          trafficServer,
 		trafficCollector:       trafficCollector,
@@ -3827,6 +3835,12 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 				log.Printf("[guardrail-hook] WARNING: switching the guardrail hook on will fail on this daemon: %v", err)
 			}
 		}
+		// Hook trace rows (#4383) are read out of boxes over the same client
+		// and need somewhere to go.
+		if ds.traceStore != nil {
+			ds.traceCollector = guardraildropin.NewTraceCollector(incusClient, incusClient, ds.traceStore)
+			ds.traceCollector.Start(ctx)
+		}
 	}
 
 	// Start TTL sweeper (#299 scaffold + this PR's wiring). Reads
@@ -4276,6 +4290,9 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		}
 		if ds.guardrailHookManager != nil {
 			ds.guardrailHookManager.Stop()
+		}
+		if ds.traceCollector != nil {
+			ds.traceCollector.Stop()
 		}
 		if ds.ttlSweeperManager != nil {
 			ds.ttlSweeperManager.Stop()

@@ -26,6 +26,15 @@ const (
 	traceDroppedFile = "trace.dropped"
 )
 
+// Names in the state directory that the daemon's collector shares with the
+// hook.
+const (
+	StateDirName         = stateDirName
+	TraceSpoolFileName   = traceSpoolFile
+	TraceDroppedFileName = traceDroppedFile
+	SpoolLockFileName    = spoolLockFile
+)
+
 var errTraceSpoolFull = errors.New("trace spool is full")
 
 // recordTrace appends the event to the trace spool: a prompt, or a tool call

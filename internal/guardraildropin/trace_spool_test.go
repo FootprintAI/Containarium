@@ -1,0 +1,365 @@
+package guardraildropin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/footprintai/containarium/internal/guardrailhook"
+	"github.com/footprintai/containarium/internal/toolaccess"
+	"github.com/footprintai/containarium/pkg/core/incus"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// spoolBox answers the collector's two scripts from a map of users to what
+// the read prints. A user with no entry has no state directory (exit 3).
+type spoolBox struct {
+	reads map[string]string // user -> the read's output
+	code  map[string]int    // user -> the read's exit status
+	calls []string          // "<container> <user> <mode>"
+}
+
+func (b *spoolBox) ExecWithExitCode(container string, c []string) (string, string, int, error) {
+	// timeout -k 2 <secs> sh -c <outer> sh <user> <inner> <max> <mode>
+	if len(c) != 12 || c[0] != "timeout" || c[6] != traceSpoolAsUserScript || c[9] != traceSpoolScript {
+		return "", "", 127, fmt.Errorf("unexpected command: %v", c)
+	}
+	user, mode := c[8], c[11]
+	b.calls = append(b.calls, container+" "+user+" "+mode)
+	out, ok := b.reads[user]
+	switch {
+	case b.code[user] != 0:
+		return "", "", b.code[user], nil
+	case !ok:
+		return "", "", 3, nil
+	case mode == "ack":
+		return "", "", 0, nil
+	}
+	return out, "", 0, nil
+}
+
+func (b *spoolBox) ExecWithStdin(string, []string, []byte) (string, string, int, error) {
+	return "", "", 0, errors.New("not used")
+}
+func (b *spoolBox) WriteFile(string, string, []byte, string) error       { return errors.New("not used") }
+func (b *spoolBox) PushFile(string, string, io.ReadSeeker, string) error { return errors.New("not used") }
+
+type fakeSink struct {
+	events []*pb.TraceEvent
+	err    error
+}
+
+func (s *fakeSink) Insert(_ context.Context, evs []*pb.TraceEvent) error {
+	if s.err != nil {
+		return s.err
+	}
+	s.events = append(s.events, evs...)
+	return nil
+}
+
+const (
+	traceBox = "alice-container"
+	rowID    = "0123456789abcdef0123456789abcdef"
+	rowAt    = "2026-12-16T08:00:00Z"
+)
+
+var traceNow = time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+
+// spoolOut is a read's output for a spool with these rows.
+func spoolOut(rows ...string) string {
+	body := strings.Join(rows, "\n") + "\n"
+	return fmt.Sprintf("0 0 1 %d\n%s", len(body), body)
+}
+
+func toolRow(id string) string {
+	return `{"eventId":"` + id + `","sessionId":"s1","promptId":"p1","type":"TRACE_EVENT_TYPE_TOOL_CALL","toolName":"Bash","toolUseId":"t1","argv":["ls"],"occurredAt":"` + rowAt + `"}`
+}
+
+func newTraceCollector(box *spoolBox, sink TraceSink, boxes ...incus.ContainerInfo) *TraceCollector {
+	inst := &fakeInstances{boxes: map[string]*incus.ContainerInfo{}}
+	for _, b := range boxes {
+		inst.boxes[b.Name] = &b
+	}
+	c := NewTraceCollector(inst, box, sink)
+	c.clock = func() time.Time { return traceNow }
+	return c
+}
+
+func hookOnBox(name string) incus.ContainerInfo {
+	return incus.ContainerInfo{Name: name, State: stateRunning, GuardrailHook: incus.GuardrailHookOn}
+}
+
+// What a row says about its box, tenant, source and strength is not taken
+// from the row: a box user writes the file.
+func TestTraceCollector_BoxAndTenantComeFromTheBox(t *testing.T) {
+	forged := `{"eventId":"` + rowID + `","containerName":"bob-container","tenantId":"bob","runId":"r9",` +
+		`"sessionId":"s1","promptId":"p1","type":"TRACE_EVENT_TYPE_PROMPT","source":"TRACE_EVENT_SOURCE_EBPF",` +
+		`"attribution":"TRACE_ATTRIBUTION_DIRECT","identitySource":"TRACE_IDENTITY_SOURCE_PLATFORM",` +
+		`"process":{"pid":1},"cgroupId":"7","observedAt":"2020-01-01T00:00:00Z","occurredAt":"` + rowAt + `"}`
+	box := &spoolBox{reads: map[string]string{"alice": spoolOut(forged, toolRow(strings.Repeat("a", 32)))}}
+	sink := &fakeSink{}
+	b := hookOnBox(traceBox)
+	b.Tenant = "org-1" // the label wins over the name
+	c := newTraceCollector(box, sink, b)
+	c.tick(context.Background())
+
+	if len(sink.events) != 2 {
+		t.Fatalf("stored %d events, want 2", len(sink.events))
+	}
+	ev := sink.events[0]
+	if ev.GetContainerName() != traceBox || ev.GetTenantId() != "org-1" {
+		t.Errorf("filed under %q / %q, want the box's own name and tenant", ev.GetContainerName(), ev.GetTenantId())
+	}
+	if ev.GetSource() != pb.TraceEventSource_TRACE_EVENT_SOURCE_HOOK ||
+		ev.GetIdentitySource() != pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED ||
+		ev.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_DIRECT {
+		t.Errorf("source %v, identity %v, attribution %v: want HOOK, BOX_REPORTED, DIRECT", ev.GetSource(), ev.GetIdentitySource(), ev.GetAttribution())
+	}
+	if ev.GetRunId() != "" || ev.GetProcess() != nil || ev.GetCgroupId() != 0 || ev.GetObservedAt() != nil {
+		t.Errorf("fields a hook cannot know were kept: %v", ev)
+	}
+	if ev.GetEventId() != traceEventIDPrefix+rowID {
+		t.Errorf("event id %q, want it prefixed", ev.GetEventId())
+	}
+	if tool := sink.events[1]; tool.GetToolName() != "Bash" || tool.GetToolUseId() != "t1" || len(tool.GetArgv()) != 1 || tool.GetPromptId() != "p1" {
+		t.Errorf("tool call lost its fields: %v", tool)
+	}
+	want := []string{traceBox + " alice read", traceBox + " alice ack", traceBox + " " + toolaccess.RunUser + " read"}
+	if strings.Join(box.calls, ",") != strings.Join(want, ",") {
+		t.Errorf("calls %v, want %v", box.calls, want)
+	}
+	if st := c.Stats(traceBox); st.Stored != 2 || st.Skipped != 0 || st.RowsLost || st.LastError != "" {
+		t.Errorf("stats %+v", st)
+	}
+}
+
+// The file is removed only after the store took its rows.
+func TestTraceCollector_KeepsTheSpoolWhenTheStoreFails(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{"alice": spoolOut(toolRow(rowID))}}
+	sink := &fakeSink{err: errors.New("database is down")}
+	c := newTraceCollector(box, sink, hookOnBox(traceBox))
+	c.tick(context.Background())
+	for _, call := range box.calls {
+		if strings.HasSuffix(call, " ack") {
+			t.Fatalf("the spool was removed though nothing was stored: %v", box.calls)
+		}
+	}
+	if st := c.Stats(traceBox); !strings.Contains(st.LastError, "database is down") || st.Stored != 0 {
+		t.Errorf("stats %+v, want the failure and nothing stored", st)
+	}
+	sink.err = nil
+	c.tick(context.Background())
+	if len(sink.events) != 1 || c.Stats(traceBox).LastError != "" {
+		t.Errorf("after the store came back: %d events, stats %+v", len(sink.events), c.Stats(traceBox))
+	}
+}
+
+func TestTraceCollector_SkipsBadRowsAndKeepsGoing(t *testing.T) {
+	row := func(edit func(string) string) string { return edit(toolRow(rowID)) }
+	swap := func(old, new string) func(string) string {
+		return func(s string) string { return strings.Replace(s, old, new, 1) }
+	}
+	bad := map[string]string{
+		"not json":           `{"eventId":`,
+		"not an object":      `[1,2,3]`,
+		"id of another form": row(swap(rowID, "../../etc/passwd")),
+		"upper case id":      row(swap(rowID, strings.ToUpper(rowID))),
+		"no session":         row(swap(`"sessionId":"s1",`, "")),
+		"not a hook's type":  row(swap("TRACE_EVENT_TYPE_TOOL_CALL", "TRACE_EVENT_TYPE_FILE_OPEN")),
+		"no type":            row(swap(`"type":"TRACE_EVENT_TYPE_TOOL_CALL",`, "")),
+		"no time":            row(swap(`,"occurredAt":"`+rowAt+`"`, "")),
+		"NUL in a field":     row(swap(`"toolName":"Bash"`, `"toolName":"Ba\u0000sh"`)),
+		"NUL in argv":        row(swap(`"argv":["ls"]`, `"argv":["l\u0000s"]`)),
+		"long session id":    row(swap(`"sessionId":"s1"`, `"sessionId":"`+strings.Repeat("s", maxTraceIDBytes+1)+`"`)),
+		"row over the bound": row(swap(`"argv":["ls"]`, `"argv":["`+strings.Repeat("x", maxTraceRowBytes)+`"]`)),
+	}
+	for name, line := range bad {
+		t.Run(name, func(t *testing.T) {
+			good := toolRow(strings.Repeat("b", 32))
+			box := &spoolBox{reads: map[string]string{"alice": spoolOut(line, "", good)}}
+			sink := &fakeSink{}
+			c := newTraceCollector(box, sink, hookOnBox(traceBox))
+			c.tick(context.Background())
+			if len(sink.events) != 1 || sink.events[0].GetEventId() != traceEventIDPrefix+strings.Repeat("b", 32) {
+				t.Fatalf("stored %v, want only the good row", sink.events)
+			}
+			if st := c.Stats(traceBox); st.Skipped != 1 || st.Stored != 1 {
+				t.Errorf("stats %+v, want one skipped and one stored", st)
+			}
+			if len(box.calls) < 2 || box.calls[1] != traceBox+" alice ack" {
+				t.Errorf("a bad row must not hold the spool back: %v", box.calls)
+			}
+		})
+	}
+}
+
+func TestTraceCollector_FutureTimeIsClamped(t *testing.T) {
+	line := strings.Replace(toolRow(rowID), rowAt, "2031-01-01T00:00:00Z", 1)
+	sink := &fakeSink{}
+	c := newTraceCollector(&spoolBox{reads: map[string]string{"alice": spoolOut(line)}}, sink, hookOnBox(traceBox))
+	c.tick(context.Background())
+	if len(sink.events) != 1 || !sink.events[0].GetOccurredAt().AsTime().Equal(traceNow) {
+		t.Fatalf("stored %v, want the time of collection", sink.events)
+	}
+}
+
+func TestTraceCollector_ReportsLostRows(t *testing.T) {
+	good := toolRow(rowID) + "\n"
+	cases := map[string]struct {
+		out        string
+		wantStored int
+	}{
+		"the hook's dropped marker":    {"0 1 0 0\n", 0},
+		"a spool that was not a file":  {"1 0 0 0\n", 0},
+		"a spool larger than one read": {fmt.Sprintf("0 0 1 %d\n%s%s", maxTraceSpoolBytes+1, good, `{"eventId":"cut he`), 1},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			sink := &fakeSink{}
+			c := newTraceCollector(&spoolBox{reads: map[string]string{"alice": tc.out}}, sink, hookOnBox(traceBox))
+			c.tick(context.Background())
+			if st := c.Stats(traceBox); !st.RowsLost {
+				t.Errorf("stats %+v, want RowsLost", st)
+			}
+			if len(sink.events) != tc.wantStored {
+				t.Errorf("stored %d, want %d", len(sink.events), tc.wantStored)
+			}
+		})
+	}
+}
+
+func TestTraceCollector_WhichBoxesAreRead(t *testing.T) {
+	off := hookOnBox("off-container")
+	off.GuardrailHook = incus.GuardrailHookOff
+	stopped := hookOnBox("stopped-container")
+	stopped.State = "Stopped"
+	core := hookOnBox("core-container")
+	core.Role = incus.RolePostgres
+	box := &spoolBox{}
+	c := newTraceCollector(box, &fakeSink{}, off, stopped, core, hookOnBox("nameless"))
+	c.tick(context.Background())
+	if len(box.calls) != 0 {
+		t.Errorf("ran in boxes that must not be read: %v", box.calls)
+	}
+	if st := c.Stats("nameless"); !strings.Contains(st.LastError, "no tenant") {
+		t.Errorf("a box with no tenant must say so: %+v", st)
+	}
+}
+
+func TestTraceCollector_ReadFailureIsReportedAndOtherUserStillRead(t *testing.T) {
+	box := &spoolBox{code: map[string]int{"alice": 5}, reads: map[string]string{toolaccess.RunUser: spoolOut(toolRow(rowID))}}
+	sink := &fakeSink{}
+	c := newTraceCollector(box, sink, hookOnBox(traceBox))
+	c.tick(context.Background())
+	if len(sink.events) != 1 {
+		t.Errorf("the run user's rows were not stored: %v", sink.events)
+	}
+	if st := c.Stats(traceBox); !strings.Contains(st.LastError, "does not belong") {
+		t.Errorf("stats %+v", st)
+	}
+}
+
+// shBox runs the in-box script for real, in a directory on this machine. The
+// step that finds the user's home and drops to that user is not run.
+type shBox struct {
+	t   *testing.T
+	dir string
+}
+
+func (b shBox) ExecWithExitCode(_ string, c []string) (string, string, int, error) {
+	cmd := exec.Command("sh", "-c", c[9], "sh", b.dir, c[10], c[11]) // #nosec G204 -- the package's own script
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return string(out), "", exit.ExitCode(), nil
+	}
+	return string(out), "", 0, err
+}
+func (b shBox) ExecWithStdin(string, []string, []byte) (string, string, int, error) {
+	return "", "", 0, errors.New("not used")
+}
+func (b shBox) WriteFile(string, string, []byte, string) error       { return errors.New("not used") }
+func (b shBox) PushFile(string, string, io.ReadSeeker, string) error { return errors.New("not used") }
+
+func TestTraceSpoolScript(t *testing.T) {
+	if _, err := exec.LookPath("flock"); err != nil {
+		t.Skip("flock(1) is not installed; the script runs in a Linux box")
+	}
+	dir := t.TempDir()
+	spool := filepath.Join(dir, guardrailhook.TraceSpoolFileName)
+	pending := filepath.Join(dir, traceCollectingFile)
+	write := func(path, s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists := func(path string) bool { _, err := os.Lstat(path); return err == nil }
+	sink := &fakeSink{}
+	c := newTraceCollector(nil, sink, hookOnBox(traceBox))
+	c.run.box = shBox{t, dir}
+	collect := func() TraceSpoolStats {
+		t.Helper()
+		var st TraceSpoolStats
+		if err := c.collect(context.Background(), traceBox, "alice", "alice", &st); err != nil && sink.err == nil {
+			t.Fatalf("collect: %v", err)
+		}
+		return st
+	}
+
+	// Nothing recorded yet.
+	if st := collect(); st.Stored != 0 || st.RowsLost {
+		t.Fatalf("empty directory: %+v", st)
+	}
+
+	// A failed store leaves the rows aside; rows written meanwhile wait in a
+	// new spool and are collected after them, none twice.
+	write(spool, toolRow(strings.Repeat("1", 32))+"\n")
+	sink.err = errors.New("down")
+	collect()
+	if exists(spool) || !exists(pending) {
+		t.Fatalf("after a failed store: spool %v, pending %v; want the rows set aside", exists(spool), exists(pending))
+	}
+	write(spool, toolRow(strings.Repeat("2", 32))+"\n")
+	sink.err = nil
+	collect()
+	if exists(pending) || !exists(spool) {
+		t.Fatalf("after the retry: pending %v, spool %v; want the first file gone and the second waiting", exists(pending), exists(spool))
+	}
+	collect()
+	var got []string
+	for _, ev := range sink.events {
+		got = append(got, ev.GetEventId()[len(traceEventIDPrefix):][:1])
+	}
+	if strings.Join(got, "") != "12" || exists(spool) || exists(pending) {
+		t.Fatalf("collected %v (spool %v, pending %v), want each row once and nothing left", got, exists(spool), exists(pending))
+	}
+
+	// A spool that is a link is removed, not followed.
+	secret := filepath.Join(t.TempDir(), "secret")
+	write(secret, toolRow(strings.Repeat("3", 32))+"\n")
+	for _, name := range []string{spool, pending} {
+		if err := os.Symlink(secret, name); err != nil {
+			t.Fatal(err)
+		}
+		if st := collect(); !st.RowsLost || st.Stored != 0 || exists(name) {
+			t.Fatalf("a linked %s: %+v, still there %v; want it removed and reported", filepath.Base(name), st, exists(name))
+		}
+	}
+	if b, err := os.ReadFile(secret); err != nil || len(b) == 0 || len(sink.events) != 2 {
+		t.Fatalf("the link's target was touched or read: %v, %d events", err, len(sink.events))
+	}
+
+	// The hook's marker is reported and left for the next reader.
+	write(filepath.Join(dir, guardrailhook.TraceDroppedFileName), "")
+	if st := collect(); !st.RowsLost || !exists(filepath.Join(dir, guardrailhook.TraceDroppedFileName)) {
+		t.Fatalf("dropped marker: %+v", st)
+	}
+}

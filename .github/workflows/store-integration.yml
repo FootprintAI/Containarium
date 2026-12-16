@@ -42,6 +42,8 @@ on:
       - 'internal/client/**'
       - 'internal/sshauthz/**'
       - 'internal/collaborator/**'
+      - 'internal/trace/**'
+      - 'internal/guardraildropin/trace_spool*'
       - 'pkg/core/container/collaborator*.go'
       - 'proto/containarium/v1/audit.proto'
       - '.github/workflows/store-integration.yml'
@@ -72,6 +74,8 @@ on:
       - 'internal/client/**'
       - 'internal/sshauthz/**'
       - 'internal/collaborator/**'
+      - 'internal/trace/**'
+      - 'internal/guardraildropin/trace_spool*'
       - 'pkg/core/container/collaborator*.go'
       - 'proto/containarium/v1/audit.proto'
       - '.github/workflows/store-integration.yml'
@@ -158,6 +162,12 @@ jobs:
             ./internal/secrets/ ./internal/app/ ./pkg/core/network/ \
             ./internal/autosleep/ ./internal/pentest/ ./internal/security/ ./internal/traffic/ ./internal/zap/ \
             ./internal/tracker/ ./internal/trace/ 2>&1 | tee -a integration.log
+
+          # The hook trace collector into the real trace store (#4383). -run
+          # keeps this to the test that needs the database (the rest of
+          # internal/guardraildropin is covered by the ordinary unit lane).
+          go test -count=1 -timeout 5m -v ./internal/guardraildropin/ \
+            -run 'TestTraceCollector_RealStore' 2>&1 | tee -a integration.log
 
           # A skipped test here is indistinguishable from a passing one, and
           # this lane exists because that ambiguity hid the gap for so long.

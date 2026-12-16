@@ -1,0 +1,339 @@
+package guardraildropin
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/footprintai/containarium/internal/guardrailhook"
+	"github.com/footprintai/containarium/internal/toolaccess"
+	"github.com/footprintai/containarium/internal/trace"
+	"github.com/footprintai/containarium/pkg/core/incus"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// The hook's trace spool (#4383) is written inside the box by the box's own
+// users, so every byte of it is theirs to choose. The collector therefore:
+//
+//   - reads as the user who owns the state directory, never as root, so a link
+//     planted there reaches nothing that user could not already read;
+//   - takes the box and the tenant from the daemon's own record of the box,
+//     and the source, attribution and identity source from what a hook row is;
+//   - bounds the read, each row and each id, and skips what does not fit.
+const (
+	// DefaultTraceCollectInterval is how often every box's spool is read.
+	DefaultTraceCollectInterval = 30 * time.Second
+	// traceCollectingFile is the spool renamed aside while the daemon stores
+	// it. It is removed only after the store took its rows, so a failed round
+	// reads the same rows again and the store's event ids drop the repeats.
+	traceCollectingFile = "trace.collecting"
+	// maxTraceSpoolBytes bounds one read. The hook caps its spool at 1 MiB by
+	// default; what a larger file holds past the bound is not collected.
+	maxTraceSpoolBytes = 4 << 20
+	maxTraceRowBytes   = 64 << 10
+	maxTraceIDBytes    = 256
+	traceInsertBatch   = 500
+	// traceEventIDPrefix keeps a box-chosen id from ever equalling the id of
+	// an event the daemon observed itself, which the store would then drop.
+	traceEventIDPrefix = "hook-"
+)
+
+// traceSpoolAsUserScript finds the state directory of the box user $1, where
+// the hook puts it by default, and runs the script $2 there as that user.
+// Exit 3: no such user or no state directory. A hook started with another
+// XDG_STATE_HOME or --state-dir is not collected.
+const traceSpoolAsUserScript = `h=$(getent passwd "$1" | cut -d: -f6)
+case "$h" in /*) ;; *) exit 3 ;; esac
+d="$h/.local/state/` + guardrailhook.StateDirName + `"
+[ -d "$d" ] || exit 3
+exec runuser -u "$1" -- sh -c "$2" sh "$d" "$3" "$4"`
+
+// traceSpoolScript runs as the box user in the state directory $1.
+//
+// "read" renames the spool aside under the hook's spool lock, unless an
+// earlier round's file is still there, and prints one header line
+// "<lost> <dropped> <present> <size>" followed by at most $2 bytes of that
+// file. "ack" removes it.
+//
+// The directory and the file must belong to the user, and the file must be a
+// regular file that is not a link: anything else is removed and reported as
+// lost rows. rename and rm act on a link itself, never on what it names.
+const traceSpoolScript = `cd -- "$1" 2>/dev/null || exit 3
+[ -O . ] || exit 5
+p=` + traceCollectingFile + `
+if [ "$3" = ack ]; then rm -rf -- "$p"; exit 0; fi
+bad() { [ -L "$1" ] || { [ -e "$1" ] && { [ ! -f "$1" ] || [ ! -O "$1" ]; }; }; }
+exec 9>>` + guardrailhook.SpoolLockFileName + ` || exit 4
+flock -w 5 9 || exit 4
+lost=0
+if bad "$p"; then rm -rf -- "$p"; lost=1; fi
+s=` + guardrailhook.TraceSpoolFileName + `
+if [ ! -e "$p" ] && { [ -e "$s" ] || [ -L "$s" ]; }; then
+  mv -- "$s" "$p" || exit 4
+  if bad "$p"; then rm -rf -- "$p"; lost=1; fi
+fi
+exec 9>&-
+dropped=0
+if [ -e ` + guardrailhook.TraceDroppedFileName + ` ] || [ -L ` + guardrailhook.TraceDroppedFileName + ` ]; then dropped=1; fi
+if [ ! -f "$p" ]; then echo "$lost $dropped 0 0"; exit 0; fi
+size=$(wc -c <"$p") || exit 4
+echo "$lost $dropped 1 $size"
+exec head -c "$2" -- "$p"`
+
+// TraceSink stores collected events. *trace.Store satisfies it.
+type TraceSink interface {
+	Insert(ctx context.Context, events []*pb.TraceEvent) error
+}
+
+// TraceSpoolStats is what the collector knows about one box's spool since the
+// daemon started. It is in memory only.
+type TraceSpoolStats struct {
+	Stored  int // rows handed to the store, repeats included
+	Skipped int // rows refused: malformed, too long, or not a hook row
+	// RowsLost: the trace is known to be incomplete. The hook left its
+	// trace.dropped marker, the spool was not a file the collector may read,
+	// or it was larger than one read.
+	RowsLost bool
+	// LastError is the last round's failure, empty after a good round.
+	LastError string
+}
+
+// TraceCollector moves hook trace rows from boxes into the trace store. It
+// reads through the daemon's own exec into the box: the box needs no route to
+// the daemon and no credential.
+type TraceCollector struct {
+	inst     Instances
+	run      runner
+	sink     TraceSink
+	interval time.Duration
+	clock    func() time.Time
+
+	mu    sync.Mutex
+	stats map[string]TraceSpoolStats // container name -> stats
+
+	stopCh   chan struct{}
+	done     chan struct{}
+	stopOnce sync.Once
+}
+
+// NewTraceCollector builds a collector over the daemon's Incus client.
+func NewTraceCollector(inst Instances, box Box, sink TraceSink) *TraceCollector {
+	return &TraceCollector{
+		inst: inst, sink: sink, interval: DefaultTraceCollectInterval, clock: time.Now,
+		run:    runner{box: box, timeout: DefaultExecTimeout, grace: execGrace},
+		stats:  map[string]TraceSpoolStats{},
+		stopCh: make(chan struct{}), done: make(chan struct{}),
+	}
+}
+
+// Start collects until ctx is done or Stop is called.
+func (c *TraceCollector) Start(ctx context.Context) {
+	go func() {
+		defer close(c.done)
+		t := time.NewTicker(c.interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.stopCh:
+				return
+			case <-t.C:
+				c.tick(ctx)
+			}
+		}
+	}()
+}
+
+// Stop ends the loop and waits for a round in flight.
+func (c *TraceCollector) Stop() {
+	c.stopOnce.Do(func() { close(c.stopCh) })
+	<-c.done
+}
+
+// Stats returns what is known about a box's spool.
+func (c *TraceCollector) Stats(container string) TraceSpoolStats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stats[container]
+}
+
+// tick reads the spool of every running box whose guardrail hook is on: the
+// box user's, and the run user's when the box has one.
+func (c *TraceCollector) tick(ctx context.Context) {
+	boxes, err := c.inst.ListContainers()
+	if err != nil {
+		log.Printf("[trace-collect] list boxes: %v", err)
+		return
+	}
+	present := make(map[string]bool, len(boxes))
+	for _, b := range boxes {
+		present[b.Name] = true
+		if b.Role.IsCoreRole() || b.GuardrailHook != incus.GuardrailHookOn || b.State != stateRunning {
+			continue
+		}
+		st := c.Stats(b.Name)
+		was := st
+		var errs []string
+		tenant := incus.ResolveTenant(b.Tenant, b.Labels[incus.CloudOrgIDLabel], b.Name)
+		if tenant == "" {
+			errs = append(errs, "the box has no tenant, so its trace rows cannot be filed")
+		} else {
+			for _, user := range []string{usernameOf(b.Name), toolaccess.RunUser} {
+				if err := c.collect(ctx, b.Name, tenant, user, &st); err != nil {
+					errs = append(errs, err.Error())
+				}
+			}
+		}
+		st.LastError = strings.Join(errs, "; ")
+		if st.LastError != "" && st.LastError != was.LastError {
+			log.Printf("[trace-collect] %q: %s (will retry)", b.Name, st.LastError)
+		}
+		if st.RowsLost && !was.RowsLost {
+			log.Printf("[trace-collect] %q: trace rows were lost in the box; its traces are incomplete", b.Name)
+		}
+		c.mu.Lock()
+		c.stats[b.Name] = st
+		c.mu.Unlock()
+	}
+	c.mu.Lock()
+	for name := range c.stats {
+		if !present[name] {
+			delete(c.stats, name)
+		}
+	}
+	c.mu.Unlock()
+}
+
+// collect reads one user's spool, stores its rows and only then removes the
+// file they came from.
+func (c *TraceCollector) collect(ctx context.Context, container, tenant, user string, st *TraceSpoolStats) error {
+	script := func(mode string) (string, int, error) {
+		return c.run.script(container, traceSpoolAsUserScript, user, traceSpoolScript, strconv.Itoa(maxTraceSpoolBytes), mode)
+	}
+	out, code, err := script("read")
+	switch {
+	case err != nil:
+		return err
+	case code == 3:
+		return nil // no such user, or the hook never ran for them
+	case code == 5:
+		return fmt.Errorf("the guardrail state directory of %s does not belong to them, so it is not read", user)
+	case code != 0:
+		return fmt.Errorf("read the trace spool of %s: exit %d", user, code)
+	}
+	header, body, _ := strings.Cut(out, "\n")
+	h := strings.Fields(header)
+	if len(h) != 4 {
+		return fmt.Errorf("read the trace spool of %s: unexpected answer", user)
+	}
+	size, err := strconv.ParseInt(h[3], 10, 64)
+	if err != nil {
+		return fmt.Errorf("read the trace spool of %s: unexpected answer", user)
+	}
+	if h[0] != "0" || h[1] != "0" || size > maxTraceSpoolBytes {
+		st.RowsLost = true
+	}
+	if h[2] != "1" {
+		return nil
+	}
+	events, skipped := parseTraceSpool(body, container, tenant, c.clock())
+	for i := 0; i < len(events); i += traceInsertBatch {
+		if err := c.sink.Insert(ctx, events[i:min(i+traceInsertBatch, len(events))]); err != nil {
+			return fmt.Errorf("store the trace rows of %s: %w", user, err)
+		}
+	}
+	st.Stored += len(events)
+	st.Skipped += skipped
+	if _, code, err := script("ack"); err != nil || code != 0 {
+		return fmt.Errorf("remove the collected trace spool of %s: exit %d: %v", user, code, err)
+	}
+	return nil
+}
+
+// parseTraceSpool turns spool text into events for the box. A line that is
+// not a usable hook row is counted and skipped, as is a last line with no
+// newline: the hook writes whole rows, so that one was cut by the read bound.
+func parseTraceSpool(body, container, tenant string, now time.Time) (events []*pb.TraceEvent, skipped int) {
+	for body != "" {
+		line, rest, whole := strings.Cut(body, "\n")
+		body = rest
+		if line == "" && whole {
+			continue
+		}
+		if ev := traceEventFromRow(line, container, tenant, now); whole && ev != nil {
+			events = append(events, ev)
+		} else {
+			skipped++
+		}
+	}
+	return events, skipped
+}
+
+var traceRowID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// traceEventFromRow builds the event to store from one spool row, or nil.
+// Only what a hook can know is taken from the row: ids, the tool, the path,
+// the command and the time. Everything else is set here.
+func traceEventFromRow(line, container, tenant string, now time.Time) *pb.TraceEvent {
+	if len(line) > maxTraceRowBytes {
+		return nil
+	}
+	in := &pb.TraceEvent{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(line), in); err != nil {
+		return nil
+	}
+	if !traceRowID.MatchString(in.GetEventId()) || in.GetSessionId() == "" {
+		return nil
+	}
+	if in.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT && in.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL {
+		return nil
+	}
+	for _, id := range []string{in.GetSessionId(), in.GetPromptId(), in.GetToolUseId(), in.GetToolName()} {
+		if len(id) > maxTraceIDBytes {
+			return nil
+		}
+	}
+	// Postgres cannot store a NUL, and one such row would fail its whole batch
+	// on every round.
+	for _, s := range append([]string{in.GetSessionId(), in.GetPromptId(), in.GetToolUseId(), in.GetToolName(), in.GetPath()}, in.GetArgv()...) {
+		if strings.ContainsRune(s, 0) {
+			return nil
+		}
+	}
+	if in.GetOccurredAt() == nil || in.GetOccurredAt().CheckValid() != nil {
+		return nil
+	}
+	at := in.GetOccurredAt()
+	if at.AsTime().After(now) {
+		at = timestamppb.New(now) // a row cannot have happened after it was collected
+	}
+	ev := &pb.TraceEvent{
+		EventId:        traceEventIDPrefix + in.GetEventId(),
+		ContainerName:  container,
+		TenantId:       tenant,
+		SessionId:      in.GetSessionId(),
+		PromptId:       in.GetPromptId(),
+		ToolUseId:      in.GetToolUseId(),
+		ToolName:       in.GetToolName(),
+		Path:           in.GetPath(),
+		Argv:           in.GetArgv(),
+		Type:           in.GetType(),
+		Source:         pb.TraceEventSource_TRACE_EVENT_SOURCE_HOOK,
+		Attribution:    pb.TraceAttribution_TRACE_ATTRIBUTION_DIRECT,
+		IdentitySource: pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED,
+		OccurredAt:     at,
+	}
+	if _, err := trace.Prepare(ev, now); err != nil {
+		return nil
+	}
+	return ev
+}
