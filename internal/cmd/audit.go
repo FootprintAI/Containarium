@@ -57,17 +57,6 @@ var (
 // daemon package for one path string.
 const defaultAuditAnchorPath = "/var/lib/containarium/audit-anchors.jsonl"
 
-var auditCmd = &cobra.Command{
-	Use:   "audit",
-	Short: "Inspect and verify the audit log",
-	Long: `Query historical audit-log entries and verify the tamper-evidence
-hash chain.
-
-Direct Postgres access — needs CONTAINARIUM_POSTGRES_URL /
-_URL_FILE / _PASSWORD_FILE configured the same way the daemon
-reads it. See the operator runbook for the full DSN options.`,
-}
-
 var auditQueryCmd = &cobra.Command{
 	Use:   "query",
 	Short: "Query audit log entries with filters",
@@ -191,7 +180,6 @@ unchanged.`,
 }
 
 func init() {
-	rootCmd.AddCommand(auditCmd)
 	auditCmd.AddCommand(auditQueryCmd)
 	auditCmd.AddCommand(auditVerifyCmd)
 	auditCmd.AddCommand(auditVerifyAnchorCmd)

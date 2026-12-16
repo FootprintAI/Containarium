@@ -1,0 +1,359 @@
+// Package tracereport reads one agent session's trace back from the daemon
+// and renders it (#4384): the shared core of `containarium audit trace` and
+// its MCP tool. It imports only the generated types and the masking rules, so
+// the client-only build can use it.
+package tracereport
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/footprintai/containarium/internal/redact"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// DefaultMax is how many events Fetch reads when Query.Max is 0.
+const DefaultMax = 10000
+
+// pageLimit is the limit asked for per page; the server may return fewer to
+// keep a page under its size bound.
+const pageLimit = 500
+
+// Querier is the typed client call Fetch needs.
+type Querier interface {
+	QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error)
+}
+
+// Query names one session on one box, optionally one prompt.
+type Query struct {
+	Container string
+	Session   string
+	Prompt    string
+	// Max bounds the events read; 0 means DefaultMax.
+	Max int
+}
+
+// Report is a session's trace as read: events oldest first, and how many
+// match on the server.
+type Report struct {
+	Container string
+	Session   string
+	Prompt    string
+	Events    []*pb.TraceEvent
+	Total     int
+}
+
+// Fetch reads the session's events page by page, following next_offset, up to
+// q.Max events.
+func Fetch(c Querier, q Query) (*Report, error) {
+	if q.Container == "" || q.Session == "" {
+		return nil, errors.New("a box and a session id are required")
+	}
+	limit := q.Max
+	if limit <= 0 {
+		limit = DefaultMax
+	}
+	r := &Report{Container: q.Container, Session: q.Session, Prompt: q.Prompt}
+	offset := int32(0)
+	for len(r.Events) < limit {
+		resp, err := c.QueryTraceEvents(&pb.QueryTraceEventsRequest{
+			ContainerName: q.Container, SessionId: q.Session, PromptId: q.Prompt,
+			Limit: int32(min(pageLimit, limit-len(r.Events))), Offset: offset, // #nosec G115 -- at most pageLimit
+		})
+		if err != nil {
+			return nil, err
+		}
+		r.Total = int(resp.GetTotalCount())
+		r.Events = append(r.Events, resp.GetEvents()...)
+		next := resp.GetNextOffset()
+		if next == 0 {
+			break
+		}
+		if next <= offset || len(resp.GetEvents()) == 0 {
+			return nil, fmt.Errorf("the server's next page offset %d does not move past %d", next, offset)
+		}
+		offset = next
+	}
+	if len(r.Events) > limit {
+		r.Events = r.Events[:limit]
+	}
+	return r, nil
+}
+
+// Entry is one event as shown, with what the report derives about it.
+type Entry struct {
+	Event *pb.TraceEvent
+	// NoToolCall: a process the agent started (process lineage) in a prompt
+	// that had no Bash tool call at or before its start. The agent's client
+	// also starts programs of its own (a search, a git status); those are
+	// marked too, which is the point: the marking shows execs no tool call
+	// asked for.
+	NoToolCall bool
+}
+
+// Entries returns the events with their marks, masked for display.
+func (r *Report) Entries() []Entry {
+	bashSince := map[string]time.Time{} // prompt -> first Bash tool call
+	for _, ev := range r.Events {
+		if ev.GetType() == pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL && ev.GetToolName() == "Bash" && ev.GetPromptId() != "" {
+			t := ev.GetOccurredAt().AsTime()
+			if first, ok := bashSince[ev.GetPromptId()]; !ok || t.Before(first) {
+				bashSince[ev.GetPromptId()] = t
+			}
+		}
+	}
+	out := make([]Entry, 0, len(r.Events))
+	for _, ev := range r.Events {
+		e := Entry{Event: masked(ev)}
+		if ev.GetType() == pb.TraceEventType_TRACE_EVENT_TYPE_PROCESS_EXEC &&
+			ev.GetAttribution() == pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE &&
+			ev.GetPromptId() != "" && !isHookExec(ev) {
+			first, ok := bashSince[ev.GetPromptId()]
+			e.NoToolCall = !ok || ev.GetOccurredAt().AsTime().Before(first)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// isHookExec reports whether the exec is the guardrail hook binary run as a
+// hook, which the agent's client starts for every hook event.
+func isHookExec(ev *pb.TraceEvent) bool {
+	a := ev.GetArgv()
+	return len(a) >= 3 && a[1] == "guardrail" && a[2] == "hook"
+}
+
+// masked applies the masking policy again on the way out, so the output
+// follows it even for a record a server did not mask.
+func masked(ev *pb.TraceEvent) *pb.TraceEvent {
+	out := proto.Clone(ev).(*pb.TraceEvent)
+	out.Argv = redact.Argv(out.Argv)
+	out.Path = redact.Command(out.Path)
+	if out.Process != nil {
+		out.Process.Comm = redact.Command(out.Process.Comm)
+	}
+	return out
+}
+
+// Coverage counts what the trace says about its own gaps.
+type Coverage struct {
+	Shown        int      `json:"shown"`
+	Incomplete   int      `json:"incomplete"`
+	Truncated    int      `json:"truncated"`
+	Unattributed int      `json:"unattributed"`
+	BoxInferred  int      `json:"box_inferred"`
+	NoToolCall   int      `json:"no_tool_call"`
+	Flows        int      `json:"network_flows"`
+	Notes        []string `json:"notes"`
+}
+
+// coverage counts the entries' gaps and writes the notes, which are printed
+// whether or not anything is missing.
+func (r *Report) coverage(entries []Entry) Coverage {
+	c := Coverage{Shown: len(entries)}
+	boxReported := false
+	for _, e := range entries {
+		ev := e.Event
+		if ev.GetIncomplete() {
+			c.Incomplete++
+		}
+		if ev.GetTruncated() {
+			c.Truncated++
+		}
+		if e.NoToolCall {
+			c.NoToolCall++
+		}
+		switch ev.GetAttribution() {
+		case pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED:
+			c.Unattributed++
+		case pb.TraceAttribution_TRACE_ATTRIBUTION_BOX_INFERRED:
+			c.BoxInferred++
+		}
+		if ev.GetType() == pb.TraceEventType_TRACE_EVENT_TYPE_NETWORK_FLOW {
+			c.Flows++
+		}
+		if ev.GetIdentitySource() == pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED {
+			boxReported = true
+		}
+	}
+	note := func(format string, a ...any) { c.Notes = append(c.Notes, fmt.Sprintf(format, a...)) }
+	if c.Shown < r.Total {
+		note("showing the first %d of %d events; raise --max to read the rest", c.Shown, r.Total)
+	}
+	if c.Incomplete == 0 {
+		note("no event is marked incomplete")
+	} else {
+		note("%d of %d events are marked incomplete: events of their kind may be missing from their period", c.Incomplete, c.Shown)
+	}
+	if c.Truncated > 0 {
+		note("%d %s shortened in the response to fit the size bound (truncated)", c.Truncated, plural(c.Truncated, "event was", "events were"))
+	}
+	if c.NoToolCall > 0 {
+		note("%d %s started by the agent with no Bash tool call before it in its prompt (no-tool-call)", c.NoToolCall, plural(c.NoToolCall, "process was", "processes were"))
+	}
+	if c.Unattributed+c.BoxInferred > 0 {
+		note("not tied to the agent (unattributed): %d; tied to the session only because the box runs one (box_inferred): %d", c.Unattributed, c.BoxInferred)
+	}
+	if c.Flows == 0 {
+		note("no network flows are in this trace: flows are not yet recorded as trace events (#4378)")
+	}
+	note("only records filed under this session are shown: records with no session (such as workspace file opens in a box not in one-session mode) are not")
+	note("gaps the hook and the daemon count but do not yet file (rows the hook dropped, execs over the daemon's bounds) are not reported by any API yet (#4385)")
+	if boxReported {
+		note("session and prompt ids marked box_reported come from inside the box: a box user with sudo can forge them")
+	}
+	return c
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// Render writes the trace as a table in time order, then its coverage.
+func Render(w io.Writer, r *Report) error {
+	entries := r.Entries()
+	scope := fmt.Sprintf("session %s on %s", r.Session, r.Container)
+	if r.Prompt != "" {
+		scope += ", prompt " + r.Prompt
+	}
+	if _, err := fmt.Fprintf(w, "Trace of %s: %d %s\n\n", scope, r.Total, plural(r.Total, "event", "events")); err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "TIME\tTYPE\tSOURCE\tATTRIBUTION\tIDENTITY\tPROMPT\tWHAT\tFLAGS")
+	for _, e := range entries {
+		ev := e.Event
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			ev.GetOccurredAt().AsTime().UTC().Format("2006-01-02T15:04:05.000Z"),
+			enumName(ev.GetType().String(), "TRACE_EVENT_TYPE_"),
+			enumName(ev.GetSource().String(), "TRACE_EVENT_SOURCE_"),
+			enumName(ev.GetAttribution().String(), "TRACE_ATTRIBUTION_"),
+			enumName(ev.GetIdentitySource().String(), "TRACE_IDENTITY_SOURCE_"),
+			dash(ev.GetPromptId()), what(ev), flags(e))
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(w, "\nCoverage:"); err != nil {
+		return err
+	}
+	for _, n := range r.coverage(entries).Notes {
+		if _, err := fmt.Fprintf(w, "  - %s\n", n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func enumName(s, prefix string) string { return strings.ToLower(strings.TrimPrefix(s, prefix)) }
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// what is the event's one-line description: the tool, the process or the
+// file, with text already masked.
+func what(ev *pb.TraceEvent) string {
+	var parts []string
+	switch ev.GetType() {
+	case pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL:
+		parts = append(parts, ev.GetToolName())
+		if ev.GetToolUseId() != "" {
+			parts = append(parts, "("+ev.GetToolUseId()+")")
+		}
+		if ev.GetPath() != "" {
+			parts = append(parts, ev.GetPath())
+		}
+		parts = append(parts, ev.GetArgv()...)
+	case pb.TraceEventType_TRACE_EVENT_TYPE_PROCESS_EXEC:
+		if p := ev.GetProcess(); p != nil {
+			parts = append(parts, fmt.Sprintf("pid %d", p.GetHostPid()))
+		}
+		if len(ev.GetArgv()) > 0 {
+			parts = append(parts, strings.Join(ev.GetArgv(), " "))
+		} else {
+			parts = append(parts, ev.GetPath())
+		}
+	case pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN:
+		desc := ev.GetPath() + " (" + enumName(ev.GetAccessMode().String(), "TRACE_ACCESS_MODE_")
+		if ev.GetCount() > 1 {
+			desc += fmt.Sprintf(", x%d", ev.GetCount())
+		}
+		parts = append(parts, desc+")")
+		if p := ev.GetProcess(); p != nil && p.GetComm() != "" {
+			parts = append(parts, "by "+p.GetComm())
+		}
+	default:
+		if ev.GetPath() != "" {
+			parts = append(parts, ev.GetPath())
+		}
+		parts = append(parts, ev.GetArgv()...)
+	}
+	// One line per event: a newline or tab in a masked command must not
+	// break the table.
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || r == '\r' {
+			return ' '
+		}
+		return r
+	}, strings.Join(parts, " "))
+}
+
+func flags(e Entry) string {
+	var f []string
+	if e.Event.GetIncomplete() {
+		f = append(f, "incomplete")
+	}
+	if e.Event.GetTruncated() {
+		f = append(f, "truncated")
+	}
+	if e.NoToolCall {
+		f = append(f, "no-tool-call")
+	}
+	return strings.Join(f, ",")
+}
+
+// jsonReport is the --json form: each event as its protojson, with the marks
+// and the coverage beside it.
+type jsonReport struct {
+	Container  string      `json:"container"`
+	Session    string      `json:"session_id"`
+	Prompt     string      `json:"prompt_id,omitempty"`
+	TotalCount int         `json:"total_count"`
+	Events     []jsonEntry `json:"events"`
+	Coverage   Coverage    `json:"coverage"`
+}
+
+type jsonEntry struct {
+	Event      json.RawMessage `json:"event"`
+	NoToolCall bool            `json:"no_tool_call"`
+}
+
+// JSON returns the report as one JSON document, masked like Render's output.
+func JSON(r *Report) ([]byte, error) {
+	entries := r.Entries()
+	out := jsonReport{Container: r.Container, Session: r.Session, Prompt: r.Prompt, TotalCount: r.Total,
+		Events: make([]jsonEntry, 0, len(entries)), Coverage: r.coverage(entries)}
+	for _, e := range entries {
+		b, err := protojson.Marshal(e.Event)
+		if err != nil {
+			return nil, err
+		}
+		out.Events = append(out.Events, jsonEntry{Event: b, NoToolCall: e.NoToolCall})
+	}
+	return json.MarshalIndent(out, "", "  ")
+}

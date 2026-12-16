@@ -311,6 +311,13 @@ func (c *TraceCollector) collect(ctx context.Context, container, tenant, user st
 	return nil
 }
 
+// ParseTraceSpool is the conversion a collection round applies to a box's
+// spool text, for a caller that read the spool itself: the end-to-end trace
+// test (#4384) runs the real hook and reads its file directly.
+func ParseTraceSpool(body, container, tenant string, now time.Time) (events []*pb.TraceEvent, skipped int) {
+	return parseTraceSpool(body, container, tenant, now)
+}
+
 // parseTraceSpool turns spool text into events for the box. A line that is
 // not a usable hook row is counted and skipped, as is a last line with no
 // newline: the hook writes whole rows, so that one was cut by the read bound.
