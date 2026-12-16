@@ -19,8 +19,8 @@ import (
 var securityWorkspaceWatchCmd = &cobra.Command{
 	Use:   "workspace-watch",
 	Short: "Record every open under a path prefix in a box (#4377)",
-	Long: `While a box's workspace watch is on, every successful open under its prefix
-(default /workspace) is stored as a trace record: path, access mode (opened for
+	Long: `While a box's workspace watch is on, opens under its prefix
+(default /workspace) are stored as trace records: path, access mode (opened for
 reading, for writing, or both), process and file identity. File contents are
 never recorded, and an open does not show that data was read or written.
 Repeated opens of a file by one process are merged into one record with a

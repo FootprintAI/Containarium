@@ -349,8 +349,9 @@ about 100 ns per open on a CI runner).
 
 ### Workspace watch: every open under a path (#4377)
 
-A box can also have a **workspace watch**: every successful open under a path
-prefix inside the box (default `/workspace`) is stored as a trace record, so an
+A box can also have a **workspace watch**: each open under a path prefix
+inside the box (default `/workspace`) that reaches the kernel's
+`security_file_open` check is stored as a trace record, so an
 auditor can see which files an agent's commands opened, including those a
 shell command or a script opened on its own.
 
@@ -364,9 +365,14 @@ containarium security workspace-watch off box-a
 A record carries the full path as the box sees it, the access mode (opened for
 reading, for writing, or both), the process (host pid, parent pid, command,
 start time) and the file's identity (mount, device, inode), never contents. An
-open does not show that data was read or written. Repeated opens of one file by
+open does not show that data was read or written. It does not show that the
+open succeeded either: the record is made on entry to the check, so a security
+module can still refuse the open. An `O_PATH` open never reaches the check and
+is neither recorded nor counted. Repeated opens of one file by
 one process in one mode within 60 seconds are one record with a first time, a
-last time and a count. The box and its owner come from the daemon's own record
+last time and a count. Records merge by file identity, not path, and keep the
+first path seen: a file renamed and opened again in the window adds to the
+count under its old name. The box and its owner come from the daemon's own record
 of the box. Records carry no session yet (attribution `UNATTRIBUTED`), and the
 trace query API reads by session, so no API returns them yet: they are in the
 daemon database's `trace_events` table.
@@ -381,7 +387,10 @@ nothing is refused.
 When the kernel drops records because the workspace ring was full, or cannot
 resolve an opened path, the records covering that period are marked
 `incomplete`, and `sentry status` shows `workspace-open-events-lost: N` or
-`workspace-open-paths-unresolved: N`.
+`workspace-open-paths-unresolved: N`. The marking covers records the daemon is
+already holding. An open that was still queued when the loss was counted can
+start a record afterwards that is not marked, so treat the counters, not the
+flag alone, as the sign of a gap.
 
 ## Miner signatures and kill-process
 
