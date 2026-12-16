@@ -861,6 +861,18 @@ collected: normally within a minute. What cannot be told is not guessed:
   happens, for every one-session box, when the kernel ring or the daemon's
   queue dropped records.
 
+**File opens.** Where such a box also has the workspace watch on
+(`containarium security workspace-watch`), each `FILE_OPEN` record is tied to
+the session and prompt of the process that opened the file, by the same
+rules, when the record closes (a minute after its first open). Without
+one-session mode a file-open record carries no session and no query returns
+it. Two limits: a record is not held for late hook rows, so one that closes
+before they were collected gets no prompt and is `incomplete`; and the process
+is looked up when the record closes, so an open by a process that has exited
+without ever starting a program, or by a thread other than the process's first
+(the kernel record carries that thread's start time, not the process's), is
+`BOX_INFERRED`.
+
 Those counts are in the daemon's memory and its log only; no API reports them
 yet (#4385). A reparented process that starts another program after its parent
 exited is `UNATTRIBUTED`, not the agent's: its tie to the client can no longer
