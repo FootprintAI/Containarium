@@ -48,8 +48,10 @@ func (b *spoolBox) ExecWithExitCode(container string, c []string) (string, strin
 func (b *spoolBox) ExecWithStdin(string, []string, []byte) (string, string, int, error) {
 	return "", "", 0, errors.New("not used")
 }
-func (b *spoolBox) WriteFile(string, string, []byte, string) error       { return errors.New("not used") }
-func (b *spoolBox) PushFile(string, string, io.ReadSeeker, string) error { return errors.New("not used") }
+func (b *spoolBox) WriteFile(string, string, []byte, string) error { return errors.New("not used") }
+func (b *spoolBox) PushFile(string, string, io.ReadSeeker, string) error {
+	return errors.New("not used")
+}
 
 type fakeSink struct {
 	events []*pb.TraceEvent
