@@ -20,6 +20,11 @@ import (
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
+// hookBinaryPath mirrors guardraildropin.HookBinaryPath, the pinned hook
+// binary the drop-in runs. That package links Postgres, which the client build
+// must not, so the value is copied; a test pins the copy to the original.
+const hookBinaryPath = "/usr/local/lib/containarium-guardrail/containarium"
+
 // DefaultMax is how many events Fetch reads when Query.Max is 0.
 const DefaultMax = 10000
 
@@ -125,10 +130,12 @@ func (r *Report) Entries() []Entry {
 }
 
 // isHookExec reports whether the exec is the guardrail hook binary run as a
-// hook, which the agent's client starts for every hook event.
+// hook, which the agent's client starts for every hook event. The path is the
+// kernel's exec filename, so a process cannot claim the exemption by choosing
+// its own argv; the server's exec recorder applies the same rule.
 func isHookExec(ev *pb.TraceEvent) bool {
 	a := ev.GetArgv()
-	return len(a) >= 3 && a[1] == "guardrail" && a[2] == "hook"
+	return ev.GetPath() == hookBinaryPath && len(a) >= 3 && a[1] == "guardrail" && a[2] == "hook"
 }
 
 // masked applies the masking policy again on the way out, so the output

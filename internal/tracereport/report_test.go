@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/footprintai/containarium/internal/guardraildropin"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -142,12 +143,14 @@ func (e errQuerier) QueryTraceEvents(*pb.QueryTraceEventsRequest) (*pb.QueryTrac
 
 // An agent exec is matched by a Bash tool call earlier in its prompt. The hook
 // binary's own starts, exec events with no prompt, and processes not tied to
-// the agent are never marked.
+// the agent are never marked. Only the pinned hook binary is exempt: another
+// program run with the hook's argv is marked like any other exec.
 func TestEntries_MarksAgentExecsWithNoBashCall(t *testing.T) {
 	r := &Report{Events: []*pb.TraceEvent{
 		prompt("pA", 0),
 		exec("hook", "pA", lin, 0, "/usr/local/lib/containarium-guardrail/containarium", "guardrail", "hook", "PreToolUse"),
-		exec("early", "pA", lin, 1, "/usr/bin/git", "status"), // before any Bash call
+		exec("fakehook", "pA", lin, 0, "/tmp/x", "guardrail", "hook", "PreToolUse"), // hook argv, not the hook binary
+		exec("early", "pA", lin, 1, "/usr/bin/git", "status"),                       // before any Bash call
 		toolCall("tu1", "pA", "Bash", 2, "make"),
 		exec("make", "pA", lin, 3, "/usr/bin/make"),
 		prompt("pB", 10),
@@ -162,8 +165,16 @@ func TestEntries_MarksAgentExecsWithNoBashCall(t *testing.T) {
 			marked[e.Event.GetEventId()] = true
 		}
 	}
-	if len(marked) != 2 || !marked["x-early"] || !marked["x-rg"] {
-		t.Fatalf("marked %v, want x-early and x-rg", marked)
+	if len(marked) != 3 || !marked["x-early"] || !marked["x-rg"] || !marked["x-fakehook"] {
+		t.Fatalf("marked %v, want x-early, x-fakehook and x-rg", marked)
+	}
+}
+
+// The client build cannot import guardraildropin (it links Postgres), so the
+// hook path is mirrored here; this pins the copy to the daemon's constant.
+func TestHookBinaryPath_MatchesTheDropIn(t *testing.T) {
+	if hookBinaryPath != guardraildropin.HookBinaryPath {
+		t.Fatalf("hookBinaryPath = %q, want guardraildropin.HookBinaryPath %q", hookBinaryPath, guardraildropin.HookBinaryPath)
 	}
 }
 
