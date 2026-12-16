@@ -42,10 +42,12 @@ const (
 	maxWalk         = 64   // ancestors looked at for one process
 )
 
-// Parents reads the live process tree in the host pid namespace. ok is false
-// when the process is gone or cannot be read.
+// Parents reads the live process tree in the host pid namespace. start is the
+// process's start time in ticks, 0 when not known: with the pid it names one
+// process, since the kernel reuses pids. ok is false when the process is gone
+// or cannot be read.
 type Parents interface {
-	Parent(pid uint32) (ppid uint32, ok bool)
+	Parent(pid uint32) (ppid uint32, start uint64, ok bool)
 }
 
 // Tie is what is known about a process's relation to the agent.
@@ -72,6 +74,8 @@ type Exec struct {
 	Container string
 	At        time.Time
 	PID, PPID uint32
+	// Start is the process's start time in ticks, 0 when not known.
+	Start uint64
 	// Hook: the program is the managed guardrail hook binary, which only the
 	// agent's client starts. Its parent is recorded as the agent.
 	Hook bool
@@ -97,21 +101,30 @@ type Verdict struct {
 // Resolver is the part an event source needs once its process's lineage is
 // known. *Correlator satisfies it.
 type Resolver interface {
-	LineageOf(container string, pid uint32) Lineage
+	LineageOf(container string, pid uint32, start uint64) Lineage
 	Covered(container string, at time.Time) bool
 	Resolve(container string, l Lineage, at time.Time) Verdict
 }
 
 type proc struct {
-	ppid uint32
-	lin  Lineage
+	ppid  uint32
+	start uint64
+	lin   Lineage
 }
 
+// sameProcess reports whether two start times may belong to one process. An
+// unknown one rules nothing out.
+func sameProcess(a, b uint64) bool { return a == 0 || b == 0 || a == b }
+
 type boxState struct {
-	agents    map[uint32]bool // client processes, by pid
-	procs     map[uint32]proc
-	order     []uint32 // procs in insertion order, for eviction
-	marks     []Mark   // sorted by At
+	agents map[uint32]uint64 // client processes: pid -> start time
+	procs  map[uint32]proc
+	order  []uint32 // procs in insertion order, for eviction
+	marks  []Mark   // sorted by At
+	// pinned keeps, for a chain's anchor, the row that was open then, once
+	// that row has been evicted from marks. dropped is set after any eviction.
+	pinned    map[time.Time]Mark
+	dropped   bool
 	collected time.Time
 }
 
@@ -134,7 +147,7 @@ func New(parents Parents) *Correlator {
 func (c *Correlator) box(name string) *boxState {
 	b := c.boxes[name]
 	if b == nil {
-		b = &boxState{agents: map[uint32]bool{}, procs: map[uint32]proc{}}
+		b = &boxState{agents: map[uint32]uint64{}, procs: map[uint32]proc{}, pinned: map[time.Time]Mark{}}
 		c.boxes[name] = b
 	}
 	return b
@@ -145,25 +158,32 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	b := c.box(e.Container)
-	if e.Hook {
-		b.agents[e.PPID] = true
-		return Lineage{Tie: TieAgent}
-	}
 	// A client does not start another program in its own process, so this
 	// pid is no longer one: it was reused, or it never was the client.
 	delete(b.agents, e.PID)
 
 	var lin Lineage
 	prev, seen := b.procs[e.PID]
-	switch parent, parentSeen := b.procs[e.PPID]; {
-	case b.agents[e.PPID]:
-		lin = Lineage{Tie: TieAgent, Anchor: e.At}
-	case parentSeen:
-		lin = parent.lin
-	case seen && prev.ppid == e.PPID:
-		lin = prev.lin // the same process running another program
+	// The same process running another program keeps what it had, whether
+	// that was the agent's chain or not.
+	again := seen && prev.ppid == e.PPID && sameProcess(prev.start, e.Start)
+	switch {
+	case e.Hook:
+		var agentStart uint64
+		if c.parents != nil {
+			_, agentStart, _ = c.parents.Parent(e.PPID)
+		}
+		b.agents[e.PPID] = agentStart
+		lin = Lineage{Tie: TieAgent}
+	case again:
+		lin = prev.lin
 	default:
-		lin = c.walk(b, e.PPID)
+		if _, ok := b.agents[e.PPID]; ok && c.isAgent(b, e.PPID) {
+			lin = Lineage{Tie: TieAgent, Anchor: e.At}
+		} else {
+			lin = c.walk(b, e.PPID, 0)
+			// An agent met further up is not this chain's start.
+		}
 	}
 	if !seen {
 		b.order = append(b.order, e.PID)
@@ -172,46 +192,70 @@ func (c *Correlator) Exec(e Exec) Lineage {
 			b.order = b.order[1:]
 		}
 	}
-	b.procs[e.PID] = proc{ppid: e.PPID, lin: lin}
+	b.procs[e.PID] = proc{ppid: e.PPID, start: e.Start, lin: lin}
 	return lin
 }
 
-// walk follows the live tree up from pid until it meets a process it knows.
-// An agent met this way gives no anchor: the processes between were not seen
-// starting, so when the chain began is not known.
-func (c *Correlator) walk(b *boxState, pid uint32) Lineage {
+// isAgent reports whether pid is still the client process recorded under it.
+func (c *Correlator) isAgent(b *boxState, pid uint32) bool {
+	start, ok := b.agents[pid]
+	if !ok {
+		return false
+	}
+	if c.parents != nil {
+		if _, live, ok := c.parents.Parent(pid); ok && !sameProcess(start, live) {
+			delete(b.agents, pid)
+			return false
+		}
+	}
+	return true
+}
+
+// walk follows the tree up from pid until it meets a process it knows. What
+// is remembered under a pid is used only while the live process there, if it
+// can be read, is the same one. An agent met this way gives no anchor: the
+// processes between were not seen starting, so when the chain began is not
+// known. start is pid's start time when the caller has it, else 0.
+func (c *Correlator) walk(b *boxState, pid uint32, start uint64) Lineage {
 	for i := 0; i < maxWalk; i++ {
 		if pid <= 1 {
 			return Lineage{Tie: TieNone}
 		}
-		if b.agents[pid] {
+		var next uint32
+		var live uint64
+		var alive bool
+		if c.parents != nil {
+			next, live, alive = c.parents.Parent(pid)
+		}
+		if alive && !sameProcess(start, live) {
+			break // not the process that was asked about
+		}
+		if c.isAgent(b, pid) {
 			return Lineage{Tie: TieAgent}
 		}
-		if p, ok := b.procs[pid]; ok {
+		p, known := b.procs[pid]
+		if known && sameProcess(p.start, start) && (!alive || sameProcess(p.start, live)) {
 			return p.lin
 		}
-		if c.parents == nil {
+		if !alive {
 			break
 		}
-		next, ok := c.parents.Parent(pid)
-		if !ok {
-			break
-		}
-		pid = next
+		pid, start = next, 0
 	}
 	return Lineage{Tie: TieUnknown}
 }
 
 // LineageOf is the lineage of a process that some other event names, such as
-// a file open. It records nothing.
-func (c *Correlator) LineageOf(container string, pid uint32) Lineage {
+// a file open. start is that process's start time, which tells it from an
+// earlier holder of the pid. It records nothing about the process.
+func (c *Correlator) LineageOf(container string, pid uint32, start uint64) Lineage {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	b := c.boxes[container]
 	if b == nil {
 		b = &boxState{}
 	}
-	return c.walk(b, pid)
+	return c.walk(b, pid, start)
 }
 
 // Hook records a collected hook row. A row with no session is ignored.
@@ -226,9 +270,51 @@ func (c *Correlator) Hook(m Mark) {
 	b.marks = append(b.marks, Mark{})
 	copy(b.marks[i+1:], b.marks[i:])
 	b.marks[i] = m
-	if len(b.marks) > c.maxMarks {
-		b.marks = b.marks[len(b.marks)-c.maxMarks:]
+	for len(b.marks) > c.maxMarks {
+		b.evictOldestMark()
 	}
+	if len(b.pinned) > c.maxProcs {
+		b.prunePinned()
+	}
+}
+
+// evictOldestMark drops the oldest row, first keeping it for every remembered
+// chain that began while it was the open one.
+func (b *boxState) evictOldestMark() {
+	old, next := b.marks[0], b.marks[1:]
+	for _, p := range b.procs {
+		a := p.lin.Anchor
+		if a.IsZero() || a.Before(old.At) || (len(next) > 0 && !a.Before(next[0].At)) {
+			continue
+		}
+		if kept, ok := b.pinned[a]; !ok || kept.At.Before(old.At) {
+			b.pinned[a] = old
+		}
+	}
+	b.marks, b.dropped = next, true
+}
+
+// prunePinned forgets rows no remembered process needs.
+func (b *boxState) prunePinned() {
+	live := make(map[time.Time]Mark, len(b.procs))
+	for _, p := range b.procs {
+		if m, ok := b.pinned[p.lin.Anchor]; ok {
+			live[p.lin.Anchor] = m
+		}
+	}
+	b.pinned = live
+}
+
+// openAt is the row that was open at a chain's anchor. lost is true when it
+// may have been evicted with nothing keeping it.
+func (b *boxState) openAt(anchor time.Time) (m Mark, ok, lost bool) {
+	if m, ok := b.markAt(anchor); ok {
+		return m, true, false
+	}
+	if m, ok := b.pinned[anchor]; ok {
+		return m, true, false
+	}
+	return Mark{}, false, b.dropped
 }
 
 // Collected records that the box's hook rows written up to through have been
@@ -242,7 +328,8 @@ func (c *Correlator) Collected(container string, through time.Time) {
 }
 
 // Covered reports whether the box's hook rows up to at have been collected,
-// so that Resolve will not change its answer for an event at that time.
+// so that no later row will change Resolve's answer for an event at that
+// time. Only the bound on remembered rows can, and then only to unattributed.
 func (c *Correlator) Covered(container string, at time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -280,7 +367,12 @@ func (c *Correlator) Resolve(container string, l Lineage, at time.Time) Verdict 
 			break
 		}
 		// The session and prompt open when the chain began, not the ones open now.
-		if then, ok := b.markAt(l.Anchor); ok {
+		then, ok, lost := b.openAt(l.Anchor)
+		if lost {
+			// Reporting the current session would move the process into it.
+			return Verdict{Attribution: pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED}
+		}
+		if ok {
 			v.SessionID, v.PromptID = then.SessionID, then.PromptID
 		}
 	case TieNone:

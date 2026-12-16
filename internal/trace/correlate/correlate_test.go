@@ -29,19 +29,24 @@ var t0 = time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 
 func at(sec int) time.Time { return t0.Add(time.Duration(sec) * time.Second) }
 
-// fakeParents is the live process tree: pid -> parent pid.
-type fakeParents map[uint32]uint32
+type liveProc struct {
+	ppid  uint32
+	start uint64
+}
 
-func (f fakeParents) Parent(pid uint32) (uint32, bool) {
+// fakeParents is the live process tree, by pid.
+type fakeParents map[uint32]liveProc
+
+func (f fakeParents) Parent(pid uint32) (uint32, uint64, bool) {
 	p, ok := f[pid]
-	return p, ok
+	return p.ppid, p.start, ok
 }
 
 // newBox returns a correlator in which the agent's hook has fired once at
 // second 0 (so agentPID is known as the agent) and sshd's session hangs off
 // the box's init.
 func newBox() *Correlator {
-	c := New(fakeParents{sshPID: 1})
+	c := New(fakeParents{sshPID: {ppid: 1}})
 	c.Exec(Exec{Container: box, At: at(0), PID: 101, PPID: agentPID, Hook: true})
 	return c
 }
@@ -129,7 +134,7 @@ func TestUnknownAncestryIsBoxInferredWithNoPrompt(t *testing.T) {
 // own (a forked subshell) is the agent's, but when its chain began is not
 // known, so it is given no prompt.
 func TestAgentDescendantThroughUnseenParentGetsNoPrompt(t *testing.T) {
-	c := New(fakeParents{400: agentPID})
+	c := New(fakeParents{400: {ppid: agentPID}})
 	c.Exec(Exec{Container: box, At: at(0), PID: 101, PPID: agentPID, Hook: true})
 	c.Hook(Mark{Container: box, At: at(10), SessionID: "s1", PromptID: "pA"})
 	got := c.Resolve(box, exec(c, 12, 401, 400), at(12))
@@ -168,7 +173,7 @@ func TestAgentProcessBeforeFirstPromptHasNoPrompt(t *testing.T) {
 // The agent's own process is only known once its hook has been seen. What it
 // started before that is not claimed for it.
 func TestChildBeforeAnyHookIsNotClaimed(t *testing.T) {
-	c := New(fakeParents{agentPID: 1})
+	c := New(fakeParents{agentPID: {ppid: 1}})
 	l := c.Exec(Exec{Container: box, At: at(0), PID: 105, PPID: agentPID})
 	c.Hook(Mark{Container: box, At: at(0), SessionID: "s1", PromptID: "pA"})
 	if got := c.Resolve(box, l, at(0)); got.Attribution != unattrib {
@@ -201,16 +206,16 @@ func TestLineageOfLooksUpAProcessForOtherEvents(t *testing.T) {
 	c := newBox()
 	c.Hook(Mark{Container: box, At: at(10), SessionID: "s1", PromptID: "pA"})
 	exec(c, 11, 110, agentPID)
-	if got := c.Resolve(box, c.LineageOf(box, 110), at(15)); got.PromptID != "pA" || got.Attribution != lineage {
+	if got := c.Resolve(box, c.LineageOf(box, 110, 0), at(15)); got.PromptID != "pA" || got.Attribution != lineage {
 		t.Errorf("known pid = %+v, want prompt pA by lineage", got)
 	}
-	if got := c.Resolve(box, c.LineageOf(box, sshPID), at(15)); got.Attribution != unattrib {
+	if got := c.Resolve(box, c.LineageOf(box, sshPID, 0), at(15)); got.Attribution != unattrib {
 		t.Errorf("sshd = %+v, want unattributed", got)
 	}
-	if got := c.Resolve(box, c.LineageOf(box, 999), at(15)); got.Attribution != boxInferred {
+	if got := c.Resolve(box, c.LineageOf(box, 999, 0), at(15)); got.Attribution != boxInferred {
 		t.Errorf("unknown pid = %+v, want box-inferred", got)
 	}
-	if got := c.Resolve(box, c.LineageOf(box, agentPID), at(15)); got.Attribution != lineage || got.PromptID != "" {
+	if got := c.Resolve(box, c.LineageOf(box, agentPID, 0), at(15)); got.Attribution != lineage || got.PromptID != "" {
 		t.Errorf("the agent itself = %+v, want lineage with no prompt", got)
 	}
 }
@@ -220,7 +225,7 @@ func TestNeverDirectAndNeverTemporal(t *testing.T) {
 	c.Hook(Mark{Container: box, At: at(10), SessionID: "s1", PromptID: "pA"})
 	for i, l := range []Lineage{
 		exec(c, 11, 110, agentPID), exec(c, 12, 111, 110), exec(c, 13, 210, sshPID),
-		exec(c, 14, 310, 300), c.LineageOf(box, agentPID), {},
+		exec(c, 14, 310, 300), c.LineageOf(box, agentPID, 0), {},
 	} {
 		if got := c.Resolve(box, l, at(15)).Attribution; got == direct || got == temporal {
 			t.Errorf("case %d: attribution %v from a kernel event", i, got)
@@ -285,7 +290,7 @@ func TestTablesAreBounded(t *testing.T) {
 		t.Errorf("procs=%d order=%d marks=%d, want at most 4 each", len(b.procs), len(b.order), len(b.marks))
 	}
 	// The newest entries are the ones kept.
-	if got := c.Resolve(box, c.LineageOf(box, 1049), at(70)); got.Attribution != lineage || got.PromptID != "p" {
+	if got := c.Resolve(box, c.LineageOf(box, 1049, 0), at(70)); got.Attribution != lineage || got.PromptID != "p" {
 		t.Errorf("newest process = %+v", got)
 	}
 }
