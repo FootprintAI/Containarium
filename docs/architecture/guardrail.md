@@ -785,7 +785,37 @@ tool-call ids, the tool name, the file path and the masked command. A prompt's
 text is never written. A refused call is recorded too. The rows name no box or
 tenant, and their ids come from inside the box, so a user with `sudo` can forge
 or remove them. The file is bounded like the findings spool; a row that does
-not fit leaves `trace.dropped` behind. Nothing collects these rows yet.
+not fit leaves `trace.dropped` behind.
+
+A daemon with a database collects these rows every 30 seconds from each
+running box whose guardrail hook is on. It reads the file through its own
+exec into the box, so the box needs no route to the daemon and no credential.
+It looks in the default state directory (`~/.local/state/containarium-guardrail`)
+of the box user and of the run user; a hook started with another
+`XDG_STATE_HOME` or `--state-dir` is not collected. Nothing in the managed
+drop-in passes `--trace` yet, so a box records rows only if its own settings
+add the flag.
+
+The file is written by the box's users, so the daemon trusts none of it:
+
+- It reads as the user who owns the state directory, never as root. The
+  directory and the file must belong to that user, and a spool that is a link
+  or not a regular file is removed, not followed.
+- The box name and the tenant come from the daemon's record of the box. Every
+  row is stored as source `HOOK`, identity `BOX_REPORTED`. Only the ids, the
+  tool, the path, the command and the time are taken from the row, and only a
+  prompt or a tool call is accepted.
+- One read is at most 4 MiB and one row at most 64 KiB. A row that is
+  malformed or too long is skipped and the rest are stored.
+
+The daemon renames the spool aside under the hook's spool lock and removes it
+only after the store took its rows. A round that fails reads the same rows
+again, and the store keeps one copy of each event id.
+
+A trace is known to be incomplete when the hook left `trace.dropped`, when the
+spool was not a file the daemon may read, or when it was larger than one read.
+Today the daemon only logs that, once per box, and leaves `trace.dropped` in
+place; no API reports it yet (#4385).
 
 ### What the hooks do not cover
 
