@@ -135,6 +135,9 @@ type API interface {
 	GetWorkspaceWatch(container string) (*pb.GetWorkspaceWatchResponse, error)
 	SetWorkspaceWatch(req *pb.SetWorkspaceWatchRequest) (*pb.SetWorkspaceWatchResponse, error)
 
+	// Agent task trace switch (#4383): one-session or off, per box.
+	SetBoxTraceMode(req *pb.SetBoxTraceModeRequest) (*pb.GuardrailHookBoxCoverage, error)
+
 	// Miner-signature list (#2638, #2763).
 	ListMinerSignatures() (*pb.ListMinerSignaturesResponse, error)
 	AddMinerSignature(req *pb.AddMinerSignatureRequest) (*pb.AddMinerSignatureResponse, error)

@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/footprintai/containarium/internal/guardrail"
+	"github.com/footprintai/containarium/internal/tracemode"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -111,20 +112,17 @@ Examples:
 }
 
 func runGuardrailDropInTrace(cmd *cobra.Command, args []string) error {
-	if guardrailDropInTraceOneSession == guardrailDropInTraceOff {
-		return errors.New("give exactly one of --one-session and --off")
+	req, err := tracemode.BuildSetRequest(tracemode.SetInput{Box: args[0], OneSession: guardrailDropInTraceOneSession, Off: guardrailDropInTraceOff})
+	if err != nil {
+		return fmt.Errorf("%w (--one-session or --off)", err)
 	}
 	cmd.SilenceUsage = true
-	mode := pb.BoxTraceMode_BOX_TRACE_MODE_OFF
-	if guardrailDropInTraceOneSession {
-		mode = pb.BoxTraceMode_BOX_TRACE_MODE_ONE_SESSION
-	}
 	api, done, err := newGuardrailDropInAPI()
 	if err != nil {
 		return err
 	}
 	defer done()
-	box, err := api.SetBoxTraceMode(args[0], mode)
+	box, err := api.SetBoxTraceMode(req.GetUsername(), req.GetMode())
 	if err != nil {
 		return err
 	}

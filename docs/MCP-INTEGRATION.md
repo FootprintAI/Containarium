@@ -444,7 +444,7 @@ Some tools need `admin` on the daemon whatever the scopes say, including
 | `routes:read` | `list_passthrough_routes`, `list_routes` |
 | `routes:write` | `add_passthrough_route`, `delete_passthrough_route`, `delete_route`, `expose_port` |
 | `security:read` | `guardrail_policy_get`, `list_bad_destinations`, `list_miner_signatures`, `list_security_sentry_findings`, `network_guard_status`, `query_flow_history`, `security_file_policy_get`, `security_findings`, `security_process_policy_get`, `security_sentry_status`, `security_workspace_watch_get`, `zap_status` |
-| `security:write` | `add_bad_destination`, `add_miner_signature`, `install_clamav`, `install_zap`, `remove_bad_destination`, `remove_miner_signature`, `resolve_security_sentry_finding`, `security_file_policy_set`, `security_process_policy_release`, `security_process_policy_set`, `security_remediate`, `security_scan`, `security_workspace_watch_set` |
+| `security:write` | `add_bad_destination`, `add_miner_signature`, `guardrail_dropin_trace`, `install_clamav`, `install_zap`, `remove_bad_destination`, `remove_miner_signature`, `resolve_security_sentry_finding`, `security_file_policy_set`, `security_process_policy_release`, `security_process_policy_set`, `security_remediate`, `security_scan`, `security_workspace_watch_set` |
 | `code:write` | `code_attach`, `code_run`, `code_status`, `code_stop`, `push`, `sync` |
 | `ssh:write` | `code_logs`, `code_pending`, `code_runs`, `connect`, `put_file`, `set_ssh_keys`, `sync_ssh_config`, `terminate_user_sessions` |
 | `code:answer` | `code_answer` |

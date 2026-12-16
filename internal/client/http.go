@@ -21,6 +21,7 @@ import (
 	"github.com/footprintai/containarium/internal/hostport"
 	"github.com/footprintai/containarium/internal/runlog"
 	"github.com/footprintai/containarium/internal/toolaccess"
+	"github.com/footprintai/containarium/internal/tracemode"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/ostype"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -2911,7 +2912,7 @@ func (c *HTTPClient) SetBoxTraceMode(username string, mode pb.BoxTraceMode) (*pb
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
 	out := &pb.SetBoxTraceModeResponse{}
-	if err := c.guardrailPolicyCall(http.MethodPut, "/v1/containers/"+url.PathEscape(username)+"/trace-mode", body, out, "set box trace mode"); err != nil {
+	if err := c.guardrailPolicyCall(http.MethodPut, tracemode.Path(username), body, out, "set box trace mode"); err != nil {
 		return nil, err
 	}
 	return out.GetBox(), nil
