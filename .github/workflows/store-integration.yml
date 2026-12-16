@@ -157,7 +157,7 @@ jobs:
           go test -count=1 -timeout 5m -v \
             ./internal/secrets/ ./internal/app/ ./pkg/core/network/ \
             ./internal/autosleep/ ./internal/pentest/ ./internal/security/ ./internal/traffic/ ./internal/zap/ \
-            ./internal/tracker/ 2>&1 | tee -a integration.log
+            ./internal/tracker/ ./internal/trace/ 2>&1 | tee -a integration.log
 
           # A skipped test here is indistinguishable from a passing one, and
           # this lane exists because that ambiguity hid the gap for so long.

@@ -59,6 +59,7 @@ import (
 	"github.com/footprintai/containarium/internal/sshauthz"
 	"github.com/footprintai/containarium/internal/tenantguard"
 	"github.com/footprintai/containarium/internal/threatdetect"
+	"github.com/footprintai/containarium/internal/trace"
 	trackerstore "github.com/footprintai/containarium/internal/tracker"
 	"github.com/footprintai/containarium/internal/traffic"
 	"github.com/footprintai/containarium/internal/ttlsweeper"
@@ -686,6 +687,10 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 	// holds. The store is chosen by retentionStartupStore below.
 	retentionServer := NewRetentionServer(unavailableRetentionStore{})
 	pb.RegisterRetentionServiceServer(grpcServer, retentionServer)
+	// TraceService (#4382): agent task traces. Its store is installed with
+	// the other Postgres stores below.
+	traceServer := NewTraceServer()
+	pb.RegisterTraceServiceServer(grpcServer, traceServer)
 
 	// Policy-store readiness (#2483): grpc.health.v1, one status per policy
 	// service, NOT_SERVING while its store is on the fail-closed stand-in.
@@ -1566,6 +1571,12 @@ skipAppHosting:
 			} else {
 				guardrailPGStore = gpStore
 				log.Printf("Guardrail policy persistence enabled (Postgres store)")
+			}
+			// Agent task traces (#4382), independent of the rest.
+			if tStore, tErr := trace.NewStore(context.Background(), pool); tErr != nil {
+				log.Printf("Warning: Failed to create Postgres trace store: %v", tErr)
+			} else {
+				traceServer.SetStore(tStore)
 			}
 			// Retention policy and legal holds (#2875), independent of the rest.
 			if rStore, rErr := retentionpg.New(context.Background(), pool); rErr != nil {

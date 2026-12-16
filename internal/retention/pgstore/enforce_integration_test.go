@@ -42,6 +42,7 @@ func enforcePath(t *testing.T) (context.Context, *pgxpool.Pool, *pgstore.Store, 
 		{Class: pb.RetentionClass_RETENTION_CLASS_PROMPTS, Days: sourceWindowDays},
 		{Class: pb.RetentionClass_RETENTION_CLASS_RESPONSES, Days: sourceWindowDays},
 		{Class: pb.RetentionClass_RETENTION_CLASS_GATEWAY_LOGS, Days: sourceWindowDays},
+		{Class: pb.RetentionClass_RETENTION_CLASS_TASK_TRACE, Days: sourceWindowDays},
 	}, "admin", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -109,8 +110,8 @@ func TestEnforce_RemovesOlderRecordsKeepsNewerAndDryRunRemovesNothing(t *testing
 	for _, s := range rep.GetStores() {
 		removed += s.GetRemoved()
 	}
-	if removed != 10 { // 2 each in 5 tables; crew_runs is removed once, not once per class
-		t.Errorf("report removed %d records in all, want 10 (crew_runs once)", removed)
+	if removed != 12 { // 2 each in 6 tables; crew_runs is removed once, not once per class
+		t.Errorf("report removed %d records in all, want 12 (crew_runs once)", removed)
 	}
 }
 
@@ -224,7 +225,7 @@ func TestRemove_ReChecksHoldsInTheSameStatement(t *testing.T) {
 	}
 	cutoff := time.Now().AddDate(0, 0, -sourceWindowDays)
 	// The caller believes there are no holds (it read them before the hold was placed).
-	for _, tbl := range []string{"agent_tasks", "agent_task_results", "crew_runs", "traffic_connections", "traffic_aggregates"} {
+	for _, tbl := range []string{"agent_tasks", "agent_task_results", "crew_runs", "traffic_connections", "traffic_aggregates", "trace_events"} {
 		if res, err := removers(pool, tbl).Remove(ctx, cutoff, nil, 100); err != nil || res.Removed != 0 {
 			t.Errorf("Remove on %s = (%+v, %v), want nothing removed while a hold exists", tbl, res, err)
 		}

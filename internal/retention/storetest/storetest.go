@@ -42,6 +42,7 @@ func RunStoreContract(t *testing.T, newStore func(t *testing.T) retention.Store)
 			pb.RetentionClass_RETENTION_CLASS_GATEWAY_LOGS:        90,
 			pb.RetentionClass_RETENTION_CLASS_SESSION_TRANSCRIPTS: 90,
 			pb.RetentionClass_RETENTION_CLASS_EVIDENCE_BUNDLES:    365,
+			pb.RetentionClass_RETENTION_CLASS_TASK_TRACE:          90,
 		}
 		if len(p.GetWindows()) != len(want) {
 			t.Fatalf("windows = %v, want one per class (%d)", p.GetWindows(), len(want))

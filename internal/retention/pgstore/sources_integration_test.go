@@ -19,6 +19,7 @@ import (
 	"github.com/footprintai/containarium/internal/retention"
 	"github.com/footprintai/containarium/internal/retention/pgstore"
 	"github.com/footprintai/containarium/internal/server"
+	"github.com/footprintai/containarium/internal/trace"
 	"github.com/footprintai/containarium/internal/traffic"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -40,7 +41,7 @@ func sourcesPool(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS agent_tasks, agent_task_results, crew_runs, traffic_connections, traffic_aggregates, retention_policy, retention_windows, retention_legal_holds, retention_mode`); err != nil {
+	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS agent_tasks, agent_task_results, crew_runs, traffic_connections, traffic_aggregates, trace_events, retention_policy, retention_windows, retention_legal_holds, retention_mode`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	if _, err := server.NewPostgresAgentTaskQueue(ctx, pool); err != nil {
@@ -54,6 +55,9 @@ func sourcesPool(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("traffic tables: %v", err)
 	}
 	t.Cleanup(ts.Close)
+	if _, err := trace.NewStore(ctx, pool); err != nil {
+		t.Fatalf("trace_events table: %v", err)
+	}
 	return pool
 }
 
@@ -76,6 +80,8 @@ func seed(t *testing.T, pool *pgxpool.Pool) {
 			  VALUES ('box', 6, '10.0.0.1', '10.0.0.2', 1, $1, $1)`, []any{ts}},
 			{`INSERT INTO traffic_aggregates (container_name, dest_ip, dest_port, interval_start, interval_end)
 			  VALUES ('box', '10.0.0.2', 443, $1, $1)`, []any{ts}},
+			{`INSERT INTO trace_events (container_name, event_id, tenant_id, session_id, prompt_id, occurred_at, observed_at, event)
+			  VALUES ('box', $1, 'alice', 's', 'p', $2, $2, '{}'::jsonb)`, []any{"e-" + id, ts}},
 		} {
 			if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
 				t.Fatalf("seed %q: %v", q.sql, err)
@@ -87,7 +93,7 @@ func seed(t *testing.T, pool *pgxpool.Pool) {
 func rowCounts(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	t.Helper()
 	out := map[string]int{}
-	for _, tbl := range []string{"agent_tasks", "agent_task_results", "crew_runs", "traffic_connections", "traffic_aggregates"} {
+	for _, tbl := range []string{"agent_tasks", "agent_task_results", "crew_runs", "traffic_connections", "traffic_aggregates", "trace_events"} {
 		var n int
 		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM `+tbl).Scan(&n); err != nil {
 			t.Fatalf("count %s: %v", tbl, err)
@@ -104,8 +110,8 @@ func TestSources_CountExactlyTheOlderRowsAndDeleteNothing(t *testing.T) {
 	cutoff := time.Now().AddDate(0, 0, -sourceWindowDays)
 
 	srcs := pgstore.NewSources(pool)
-	if len(srcs) != 6 {
-		t.Fatalf("NewSources = %d sources, want 6 (agent_tasks, agent_task_results, crew_runs x2, traffic_connections, traffic_aggregates)", len(srcs))
+	if len(srcs) != 7 {
+		t.Fatalf("NewSources = %d sources, want 7 (agent_tasks, agent_task_results, crew_runs x2, traffic_connections, traffic_aggregates, trace_events)", len(srcs))
 	}
 	for _, src := range srcs {
 		got, err := src.Count(context.Background(), cutoff, nil)
@@ -169,6 +175,7 @@ func TestSweep_ReportThroughThePostgresStore(t *testing.T) {
 		{Class: pb.RetentionClass_RETENTION_CLASS_PROMPTS, Days: sourceWindowDays},
 		{Class: pb.RetentionClass_RETENTION_CLASS_RESPONSES, Days: sourceWindowDays},
 		{Class: pb.RetentionClass_RETENTION_CLASS_GATEWAY_LOGS, Days: sourceWindowDays},
+		{Class: pb.RetentionClass_RETENTION_CLASS_TASK_TRACE, Days: sourceWindowDays},
 	}, "admin", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -178,8 +185,8 @@ func TestSweep_ReportThroughThePostgresStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
-	if len(rep.GetStores()) != 6 {
-		t.Fatalf("report has %d stores, want 6", len(rep.GetStores()))
+	if len(rep.GetStores()) != 7 {
+		t.Fatalf("report has %d stores, want 7", len(rep.GetStores()))
 	}
 	for _, s := range rep.GetStores() {
 		if s.GetStatus() != pb.RetentionSweepStatus_RETENTION_SWEEP_STATUS_COUNTED || s.GetOlderThanCutoff() != 2 || s.GetEligible() != 2 || s.GetHeld() != 0 {
