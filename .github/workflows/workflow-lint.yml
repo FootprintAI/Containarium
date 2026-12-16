@@ -13,6 +13,10 @@ on:
     paths:
       - '.github/**'
       - 'scripts/ci/check-action-pins.sh'
+      - 'scripts/ci/check-go-version-defaults.sh'
+      - 'go.mod'
+      - 'internal/runner/install_script_payload.sh'
+      - 'hacks/runner/install.sh'
       - 'scripts/ci/check-workflow-security.sh'
       - 'scripts/ci/testdata/zizmor/**'
       - 'scripts/ci/release-only-diff.sh'
@@ -35,6 +39,10 @@ on:
     paths:
       - '.github/**'
       - 'scripts/ci/check-action-pins.sh'
+      - 'scripts/ci/check-go-version-defaults.sh'
+      - 'go.mod'
+      - 'internal/runner/install_script_payload.sh'
+      - 'hacks/runner/install.sh'
       - 'scripts/ci/check-workflow-security.sh'
       - 'scripts/ci/testdata/zizmor/**'
       - 'scripts/ci/release-only-diff.sh'
@@ -102,6 +110,12 @@ jobs:
 
       - name: Require SHA-pinned actions
         run: scripts/ci/check-action-pins.sh .github
+
+      - name: Go version literals self-test (a seeded mismatch must fail)
+        run: scripts/ci/check-go-version-defaults.sh --self-test
+
+      - name: Go version literals match go.mod (#4266)
+        run: scripts/ci/check-go-version-defaults.sh
 
       - name: Changelog fragments self-test and validation
         run: |
