@@ -1,10 +1,14 @@
 package netbpf
 
 import (
+	"context"
 	"encoding/binary"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
+
+	"github.com/cilium/ebpf/ringbuf"
 )
 
 // wsEventHeaderWire mirrors the fixed header of `struct ws_event` in
@@ -184,5 +188,26 @@ func TestWatchedCgroupValue(t *testing.T) {
 	}
 	if DefaultWorkspacePrefix != "/workspace" {
 		t.Errorf("DefaultWorkspacePrefix = %q", DefaultWorkspacePrefix)
+	}
+}
+
+// The workspace ring drains like the sensitive one: decoded records in order,
+// a malformed one reported and skipped.
+func TestConsumeWorkspaceOpenEvents(t *testing.T) {
+	rd := &fakeRingReader{rounds: [][]ringbuf.Record{{
+		{RawSample: rawWorkspaceEvent(WorkspaceOpenEvent{HostPID: 1, Comm: "cat", Path: "/workspace/src/a.go"}, 0)},
+		{RawSample: []byte{0x01}},
+		{RawSample: rawWorkspaceEvent(WorkspaceOpenEvent{HostPID: 2, Flags: 1, Comm: "bash", Path: "/workspace/out.txt"}, 0)},
+	}}}
+	var got []WorkspaceOpenEvent
+	var errs []error
+	ConsumeWorkspaceOpenEvents(context.Background(), rd, 5*time.Millisecond,
+		func(ev WorkspaceOpenEvent) { got = append(got, ev) },
+		func(err error) { errs = append(errs, err) })
+	if len(got) != 2 || got[0].Path != "/workspace/src/a.go" || got[1].Access() != OpenAccessWrite {
+		t.Fatalf("delivered %+v", got)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("errors = %v, want the malformed sample only", errs)
 	}
 }

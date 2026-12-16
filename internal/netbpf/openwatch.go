@@ -368,6 +368,33 @@ func ConsumeOpenEvents(ctx context.Context, rd ringRecordReader, sink OpenEventS
 // loop. ctx is checked before each read, never after: a record ReadInto has
 // returned is already consumed from the kernel ring.
 func ConsumeOpenEventsEvery(ctx context.Context, rd ringRecordReader, interval time.Duration, sink OpenEventSink, onError func(error)) {
+	consumeRingEvery(ctx, rd, interval, func(raw []byte) error {
+		ev, err := ParseOpenEvent(raw)
+		if err != nil {
+			return err
+		}
+		sink.OnOpenEvent(ctx, ev)
+		return nil
+	}, onError)
+}
+
+// ConsumeWorkspaceOpenEvents drains the workspace ring (#4377) with the same
+// semantics as ConsumeOpenEventsEvery; interval <= 0 means OpenDrainInterval.
+func ConsumeWorkspaceOpenEvents(ctx context.Context, rd ringRecordReader, interval time.Duration, sink func(WorkspaceOpenEvent), onError func(error)) {
+	consumeRingEvery(ctx, rd, interval, func(raw []byte) error {
+		ev, err := ParseWorkspaceOpenEvent(raw)
+		if err != nil {
+			return err
+		}
+		sink(ev)
+		return nil
+	}, onError)
+}
+
+// consumeRingEvery is the timed batch drain both open rings share. handle
+// decodes and delivers one sample; its error is reported and the sample
+// skipped.
+func consumeRingEvery(ctx context.Context, rd ringRecordReader, interval time.Duration, handle func(raw []byte) error, onError func(error)) {
 	if interval <= 0 {
 		interval = OpenDrainInterval
 	}
@@ -401,13 +428,11 @@ func ConsumeOpenEventsEvery(ctx context.Context, rd ringRecordReader, interval t
 				}
 				err := rd.ReadInto(&rec)
 				if err == nil {
-					ev, perr := ParseOpenEvent(rec.RawSample)
-					if perr != nil {
-						report(perr)
+					if herr := handle(rec.RawSample); herr != nil {
+						report(herr)
 						continue
 					}
 					n++
-					sink.OnOpenEvent(ctx, ev)
 					continue
 				}
 				if errors.Is(err, os.ErrDeadlineExceeded) {

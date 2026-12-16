@@ -1,0 +1,324 @@
+package server
+
+import (
+	"context"
+	"log"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/footprintai/containarium/internal/netbpf"
+	"github.com/footprintai/containarium/internal/trace"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// The workspace watch (#4377): every open under a box's watched prefix is
+// recorded as a trace FILE_OPEN record. The kernel half is
+// netbpf.OpenWatch.WatchWorkspace; this is the daemon half. It keeps the
+// kernel's per-box prefixes in step with the operator's switch on each
+// reconcile, attributes each record to its box from the daemon's own table
+// (never from anything the box reports), merges repeated opens in
+// trace.OpenAggregator, and stores the closed records. There is no session
+// here, so every record is UNATTRIBUTED; tying opens to a session is #4383.
+
+const (
+	// workspaceFlushInterval is how often closed records are written.
+	workspaceFlushInterval = 5 * time.Second
+	// workspaceStoreTimeout bounds one store write.
+	workspaceStoreTimeout = 10 * time.Second
+	// workspaceRetryMax bounds the records held after a failed write; past it
+	// the oldest are dropped and counted.
+	workspaceRetryMax = 65536
+)
+
+// workspaceOpenMap is the workspace half of the openwatch object's maps.
+type workspaceOpenMap interface {
+	WatchWorkspace(cgroupID uint64, index uint32, prefix string) error
+	UnwatchWorkspace(cgroupID uint64) error
+}
+
+// WorkspaceWatchSource says which boxes have the workspace watch on: box name
+// to watched prefix. An error leaves the kernel's watches as they are.
+type WorkspaceWatchSource interface {
+	WorkspaceWatches(ctx context.Context) (map[string]string, error)
+}
+
+// traceInserter stores trace records; *trace.Store implements it.
+type traceInserter interface {
+	Insert(ctx context.Context, events []*pb.TraceEvent) error
+}
+
+// workspaceRecorder is the FileOpenWatcher's workspace state.
+type workspaceRecorder struct {
+	source  WorkspaceWatchSource
+	sink    traceInserter
+	agg     *trace.OpenAggregator
+	stats   func() (emitted, lost, unresolved uint64, err error)
+	bootNow func() (int64, error)
+	hz      uint64
+
+	// Guarded by FileOpenWatcher.mu.
+	index        map[string]uint32 // box -> its watched_cgroups index
+	applied      map[string]string // box -> prefix written to the kernel
+	unattributed uint64
+	sourceErr    string
+
+	// Touched only by flushWorkspace, under flushMu.
+	flushMu                  sync.Mutex
+	lastLost, lastUnresolved uint64
+	statsErr                 string
+	retry                    []*pb.TraceEvent
+	storeDropped             uint64
+}
+
+// SetWorkspaceRecording turns the workspace watch on for this daemon: source
+// is the per-box switch, sink the trace store. Call it before Start. Without
+// it no box is workspace-watched, whatever its switch says: there would be
+// nowhere to keep the records.
+func (w *FileOpenWatcher) SetWorkspaceRecording(source WorkspaceWatchSource, sink traceInserter) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if source == nil || sink == nil {
+		w.ws = nil
+		return
+	}
+	w.ws = &workspaceRecorder{
+		source: source, sink: sink,
+		agg:     trace.NewOpenAggregator(trace.FileOpenWindow, 0),
+		bootNow: bootClockNS, hz: userTickHZ(),
+		index: make(map[string]uint32), applied: make(map[string]string),
+	}
+}
+
+// WorkspaceUnattributed counts workspace records whose cgroup matched no box;
+// they are dropped, never guessed.
+func (w *FileOpenWatcher) WorkspaceUnattributed() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ws == nil {
+		return 0
+	}
+	return w.ws.unattributed
+}
+
+// reconcileWorkspace converges the kernel's workspace prefixes with the
+// switch, for the boxes Reconcile is watching. Map writes run outside w.mu.
+func (w *FileOpenWatcher) reconcileWorkspace() {
+	w.mu.Lock()
+	ws, maps := w.ws, w.wsMaps
+	w.mu.Unlock()
+	if ws == nil || maps == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), workspaceStoreTimeout)
+	want, err := ws.source.WorkspaceWatches(ctx)
+	cancel()
+
+	type change struct {
+		name, prefix string
+		id           uint64
+		idx          uint32
+	}
+	var changes []change
+	w.mu.Lock()
+	if err != nil {
+		if msg := err.Error(); ws.sourceErr != msg {
+			log.Printf("[file-open-telemetry] read workspace watches: %v (watches left as they are)", err)
+			ws.sourceErr = msg
+		}
+		w.mu.Unlock()
+		return
+	}
+	ws.sourceErr = ""
+	for name, id := range w.byName {
+		if p := want[name]; p != ws.applied[name] {
+			changes = append(changes, change{name: name, prefix: p, id: id, idx: ws.index[name]})
+		}
+	}
+	w.mu.Unlock()
+
+	for _, c := range changes {
+		var err error
+		if c.prefix == "" {
+			err = maps.UnwatchWorkspace(c.id)
+		} else {
+			err = maps.WatchWorkspace(c.id, c.idx, c.prefix)
+		}
+		if err != nil {
+			log.Printf("[file-open-telemetry] %q: workspace watch %q: %v", c.name, c.prefix, err)
+			continue
+		}
+		w.mu.Lock()
+		// Skip a box Reconcile removed or re-added meanwhile.
+		if w.byName[c.name] == c.id {
+			if c.prefix == "" {
+				delete(ws.applied, c.name)
+			} else {
+				ws.applied[c.name] = c.prefix
+			}
+		}
+		w.mu.Unlock()
+	}
+}
+
+// onWorkspaceOpen attributes one kernel record to its box and adds it to the
+// merge window. Runs on the workspace ring consumer.
+func (w *FileOpenWatcher) onWorkspaceOpen(ev netbpf.WorkspaceOpenEvent) {
+	w.mu.Lock()
+	ws := w.ws
+	target, ok := w.byCgroup[ev.CgroupID]
+	if ws != nil && !ok {
+		ws.unattributed++
+	}
+	w.mu.Unlock()
+	if ws == nil || !ok {
+		return
+	}
+	if err := ws.agg.Add(ws.traceEvent(target, ev, w.now())); err != nil {
+		log.Printf("[file-open-telemetry] workspace record for %q: %v", target.Container, err)
+	}
+}
+
+// traceEvent converts a kernel record. Times move from the boot clock to the
+// wall clock through one reading of each; the opener's start time becomes
+// /proc/<pid>/stat ticks, so (pid, start_ticks) names one process.
+func (ws *workspaceRecorder) traceEvent(target execTarget, ev netbpf.WorkspaceOpenEvent, now time.Time) *pb.TraceEvent {
+	at := now
+	if boot, err := ws.bootNow(); err == nil {
+		at = now.Add(-time.Duration(boot - int64(ev.BootNS))) // #nosec G115 -- boot clock ns fit int64 for centuries
+	}
+	return &pb.TraceEvent{
+		ContainerName: target.Container,
+		TenantId:      target.TenantID,
+		Process: &pb.TraceProcess{
+			HostPid: ev.HostPID, HostPpid: ev.PPID, Comm: ev.Comm,
+			StartTicks: uint64(bootTicksOf(int64(ev.StartBootNS), ws.hz)), // #nosec G115 -- as above
+		},
+		CgroupId:    ev.CgroupID,
+		Source:      pb.TraceEventSource_TRACE_EVENT_SOURCE_EBPF,
+		Type:        pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN,
+		Attribution: pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED,
+		OccurredAt:  timestamppb.New(at),
+		Path:        ev.Path,
+		AccessMode:  traceAccessMode(ev.Access()),
+		File:        &pb.TraceFileIdentity{MountId: ev.MountID, Device: ev.Device(), Inode: ev.Inode},
+	}
+}
+
+func traceAccessMode(a netbpf.OpenAccess) pb.TraceAccessMode {
+	switch a {
+	case netbpf.OpenAccessRead:
+		return pb.TraceAccessMode_TRACE_ACCESS_MODE_READ
+	case netbpf.OpenAccessWrite:
+		return pb.TraceAccessMode_TRACE_ACCESS_MODE_WRITE
+	case netbpf.OpenAccessReadWrite:
+		return pb.TraceAccessMode_TRACE_ACCESS_MODE_READ_WRITE
+	}
+	return pb.TraceAccessMode_TRACE_ACCESS_MODE_UNSPECIFIED
+}
+
+// flushWorkspace writes the records whose window ended. The kernel counters
+// are read first: if either the ring-full or the unresolved-path count grew,
+// every record still held covers a period with missing opens and is marked
+// incomplete. A counter that cannot be read counts as a loss.
+func (w *FileOpenWatcher) flushWorkspace(ctx context.Context) {
+	w.mu.Lock()
+	ws := w.ws
+	w.mu.Unlock()
+	if ws == nil {
+		return
+	}
+	ws.flushMu.Lock()
+	defer ws.flushMu.Unlock()
+	now := w.now()
+	ws.noteLossLocked()
+	ws.storeLocked(ctx, ws.agg.Drain(now))
+}
+
+func (ws *workspaceRecorder) noteLossLocked() {
+	if ws.stats == nil {
+		return
+	}
+	_, lost, unresolved, err := ws.stats()
+	if err != nil {
+		if msg := err.Error(); ws.statsErr != msg {
+			log.Printf("[file-open-telemetry] read workspace counters: %v (records marked incomplete)", err)
+			ws.statsErr = msg
+		}
+		ws.agg.MarkLost()
+		return
+	}
+	ws.statsErr = ""
+	if lost != ws.lastLost || unresolved != ws.lastUnresolved {
+		ws.agg.MarkLost()
+		ws.lastLost, ws.lastUnresolved = lost, unresolved
+	}
+}
+
+func (ws *workspaceRecorder) storeLocked(ctx context.Context, records []*pb.TraceEvent) {
+	batch := append(ws.retry, records...)
+	ws.retry = nil
+	if len(batch) == 0 {
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, workspaceStoreTimeout)
+	err := ws.sink.Insert(sctx, batch)
+	cancel()
+	if err == nil {
+		return
+	}
+	if over := len(batch) - workspaceRetryMax; over > 0 {
+		ws.storeDropped += uint64(over)
+		batch = batch[over:]
+		log.Printf("[file-open-telemetry] trace store failing: dropped %d workspace records (%d in total)", over, ws.storeDropped)
+	}
+	log.Printf("[file-open-telemetry] store %d workspace records: %v (retrying)", len(batch), err)
+	ws.retry = batch
+}
+
+// runWorkspace consumes the workspace ring and flushes on a timer until ctx
+// ends, then flushes every held record once more.
+func (w *FileOpenWatcher) runWorkspace(ctx context.Context, rd fileOpenRingReader) {
+	defer w.wg.Done()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		netbpf.ConsumeWorkspaceOpenEvents(ctx, rd, 0, w.onWorkspaceOpen, func(err error) {
+			log.Printf("[file-open-telemetry] workspace ring: %v", err)
+		})
+	}()
+	tick := time.NewTicker(workspaceFlushInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			<-done
+			_ = rd.Close()
+			w.flushAllWorkspace()
+			return
+		case <-done:
+			// The consumer failed: keep what was merged, stop recording.
+			_ = rd.Close()
+			log.Printf("[file-open-telemetry] workspace ring consumer exited; workspace opens are not recorded until the daemon restarts")
+			w.flushAllWorkspace()
+			return
+		case <-tick.C:
+			w.flushWorkspace(ctx)
+		}
+	}
+}
+
+// flushAllWorkspace closes and writes every record, as on shutdown.
+func (w *FileOpenWatcher) flushAllWorkspace() {
+	w.mu.Lock()
+	ws := w.ws
+	w.mu.Unlock()
+	if ws == nil {
+		return
+	}
+	ws.flushMu.Lock()
+	defer ws.flushMu.Unlock()
+	ws.noteLossLocked()
+	ws.storeLocked(context.Background(), ws.agg.Flush())
+}
