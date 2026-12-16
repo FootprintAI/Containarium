@@ -898,6 +898,18 @@ command follows `next_offset` until it has every event or `--max` (default
 10000). Arguments, paths and process names are masked when stored and masked
 again on output.
 
+The `agent-trace-e2e` lane (`scripts/agent-trace-e2e.sh`) runs the whole path
+on a real box: the real daemon with its exec telemetry and Postgres, the hook
+binary it pins, and a scripted client (`test/e2e/agenttrace/scriptedagent`)
+that starts the hook the drop-in names for each event and runs Bash calls as
+its own children, with no model and no API key. The hook scans through the
+fixture engine, which flags only its fixture literals. Over two prompts, with
+a background process that outlives the first and a shell of the same user
+that is not the agent's, `audit trace` must show each exec under the prompt
+that started its chain, the other shell unattributed, no kernel event
+`DIRECT`, no prompt text or secret (nor in the database), and the coverage
+section. A live Claude Code session is not part of it.
+
 ### File mentions in the prompt wrapper (#4394)
 
 `guardrail chat` runs `claude` with `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`,
