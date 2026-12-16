@@ -9131,7 +9131,7 @@
       },
       "put": {
         "summary": "Set a box's workspace watch",
-        "description": "While enabled, every successful open under the prefix (default /workspace) inside the box is stored as a trace FILE_OPEN record: path, access mode, process and file identity, never contents. Record only; nothing is refused.",
+        "description": "While enabled, opens under the prefix (default /workspace) inside the box are stored as trace FILE_OPEN records: path, access mode, process and file identity, never contents. A recorded open may still have been refused, and O_PATH opens are not seen. Record only; nothing is refused.",
         "operationId": "ThreatDetectionService_SetWorkspaceWatch",
         "responses": {
           "200": {
@@ -27571,7 +27571,7 @@
           "description": "Absolute path as seen inside the box, at most 255 bytes once cleaned.\nEmpty means /workspace. Ignored when enabled is false."
         }
       },
-      "description": "WorkspaceWatch is a box's workspace watch (#4377). While it is enabled,\nevery successful open under prefix inside the box is stored as a trace\nFILE_OPEN record: path, access mode, process and file identity, never\ncontents. An open does not show that data was read or written. Record\nonly: nothing is refused."
+      "description": "WorkspaceWatch is a box's workspace watch (#4377). While it is enabled,\nopens under prefix inside the box are stored as a trace\nFILE_OPEN record: path, access mode, process and file identity, never\ncontents. An open does not show that data was read or written. Record\nonly: nothing is refused."
     },
     "WriteBoxFileBody": {
       "type": "object",

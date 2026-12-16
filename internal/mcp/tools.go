@@ -2031,6 +2031,7 @@ func (s *Server) registerTools() {
 	// routes `containarium security file-policy` also calls, through the same
 	// internal/filepolicy builders.
 	s.tools = append(s.tools, filePolicyTools()...)
+	s.tools = append(s.tools, workspaceWatchTools()...)
 	s.tools = append(s.tools, minerSignatureTools()...)
 
 	// Tracker broker agent-facing verbs (#1922 step 7, tracker_tools.go)
@@ -2242,6 +2243,9 @@ func toolScopeAssignments() map[string]string {
 		// run (the daemon also requires the admin role).
 		"security_file_policy_get": auth.ScopeSecurityRead,
 		"security_file_policy_set": auth.ScopeSecurityWrite,
+		// Workspace watch (#4377): same gates as the file policy.
+		"security_workspace_watch_get": auth.ScopeSecurityRead,
+		"security_workspace_watch_set": auth.ScopeSecurityWrite,
 		// miner-signature list (#2763): list is a read; add/remove change what
 		// the miner rule matches.
 		"list_miner_signatures":  auth.ScopeSecurityRead,

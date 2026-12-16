@@ -131,6 +131,10 @@ type API interface {
 	GetFilePolicy(container string) (*pb.GetFilePolicyResponse, error)
 	SetFilePolicy(req *pb.SetFilePolicyRequest) (*pb.SetFilePolicyResponse, error)
 
+	// Workspace watch (#4377): record every open under a prefix in a box.
+	GetWorkspaceWatch(container string) (*pb.GetWorkspaceWatchResponse, error)
+	SetWorkspaceWatch(req *pb.SetWorkspaceWatchRequest) (*pb.SetWorkspaceWatchResponse, error)
+
 	// Miner-signature list (#2638, #2763).
 	ListMinerSignatures() (*pb.ListMinerSignaturesResponse, error)
 	AddMinerSignature(req *pb.AddMinerSignatureRequest) (*pb.AddMinerSignatureResponse, error)

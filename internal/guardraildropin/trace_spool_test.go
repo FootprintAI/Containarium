@@ -14,6 +14,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/guardrailhook"
 	"github.com/footprintai/containarium/internal/toolaccess"
+	"github.com/footprintai/containarium/internal/trace/correlate"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -310,7 +311,7 @@ func TestTraceSpoolScript(t *testing.T) {
 	collect := func() TraceSpoolStats {
 		t.Helper()
 		var st TraceSpoolStats
-		if err := c.collect(context.Background(), traceBox, "alice", "alice", &st); err != nil && sink.err == nil {
+		if err := c.collect(context.Background(), traceBox, "alice", "alice", &st, nil); err != nil && sink.err == nil {
 			t.Fatalf("collect: %v", err)
 		}
 		return st
@@ -363,5 +364,102 @@ func TestTraceSpoolScript(t *testing.T) {
 	write(filepath.Join(dir, guardrailhook.TraceDroppedFileName), "")
 	if st := collect(); !st.RowsLost || !exists(filepath.Join(dir, guardrailhook.TraceDroppedFileName)) {
 		t.Fatalf("dropped marker: %+v", st)
+	}
+}
+
+// fakeMarks records what the collector hands to the correlation of kernel
+// events.
+type fakeMarks struct {
+	marks     []correlate.Mark
+	collected []string // "<container> <through> <lost>"
+}
+
+func (f *fakeMarks) Hook(m correlate.Mark) { f.marks = append(f.marks, m) }
+func (f *fakeMarks) Collected(container string, through time.Time, lost bool) {
+	f.collected = append(f.collected, fmt.Sprintf("%s %s %v", container, through.Format(time.RFC3339), lost))
+}
+
+func oneSessionBox(name string) incus.ContainerInfo {
+	b := hookOnBox(name)
+	b.TraceMode = incus.TraceModeOneSession
+	return b
+}
+
+// Only a box in one-session mode has its rows handed on, and only stored ones.
+func TestTraceCollector_HandsRowsOfOneSessionBoxesToTheCorrelation(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{
+		"alice": spoolOut(toolRow(rowID), `{"eventId":"bad"}`),
+		"bob":   spoolOut(toolRow(rowID)),
+	}}
+	marks := &fakeMarks{}
+	c := newTraceCollector(box, &fakeSink{}, oneSessionBox(traceBox), hookOnBox("bob-container"))
+	c.SetMarks(marks)
+	c.tick(context.Background())
+
+	at, _ := time.Parse(time.RFC3339, rowAt)
+	want := correlate.Mark{Container: traceBox, At: at, SessionID: "s1", PromptID: "p1"}
+	if len(marks.marks) != 1 || marks.marks[0] != want {
+		t.Fatalf("marks %+v, want only %+v", marks.marks, want)
+	}
+}
+
+func TestTraceCollector_RowsThatWereNotStoredAreNotHandedOn(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{"alice": spoolOut(toolRow(rowID))}}
+	marks := &fakeMarks{}
+	c := newTraceCollector(box, &fakeSink{err: errors.New("database is down")}, oneSessionBox(traceBox))
+	c.SetMarks(marks)
+	c.tick(context.Background())
+	if len(marks.marks) != 0 || len(marks.collected) != 0 {
+		t.Errorf("handed on %+v, collected %v, though the store failed", marks.marks, marks.collected)
+	}
+}
+
+// A round may have read a file an earlier, failed round left behind and not
+// the rows written since. So only a round that follows a good one says how far
+// the box's rows were collected, and it allows for a hook that stamped its row
+// and was still waiting to write it.
+func TestTraceCollector_SaysHowFarRowsWereCollectedOnlyAfterAGoodRound(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{"alice": spoolOut(toolRow(rowID))}}
+	sink := &fakeSink{}
+	marks := &fakeMarks{}
+	c := newTraceCollector(box, sink, oneSessionBox(traceBox))
+	c.SetMarks(marks)
+	ctx := context.Background()
+
+	c.tick(ctx) // the first round: an earlier daemon may have left a file
+	if len(marks.collected) != 0 {
+		t.Fatalf("first round reported %v", marks.collected)
+	}
+	c.tick(ctx)
+	through := traceBox + " " + traceNow.Add(-traceRowSlack).Format(time.RFC3339) + " false"
+	if len(marks.collected) != 1 || marks.collected[0] != through {
+		t.Fatalf("second round reported %v, want %q", marks.collected, through)
+	}
+	sink.err = errors.New("database is down")
+	c.tick(ctx)
+	sink.err = nil
+	c.tick(ctx) // reads the failed round's file
+	if len(marks.collected) != 1 {
+		t.Fatalf("a failed round and the one after it reported %v", marks.collected)
+	}
+	c.tick(ctx)
+	if len(marks.collected) != 2 {
+		t.Errorf("the round after a good one did not report: %v", marks.collected)
+	}
+}
+
+func TestTraceCollector_SaysWhenARoundLostRows(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{"alice": spoolOut(toolRow(rowID))}}
+	marks := &fakeMarks{}
+	c := newTraceCollector(box, &fakeSink{}, oneSessionBox(traceBox))
+	c.SetMarks(marks)
+	ctx := context.Background()
+	c.tick(ctx)
+	box.reads["alice"] = "0 1 0 0\n" // the hook's dropped marker
+	c.tick(ctx)
+	box.reads["alice"] = spoolOut(toolRow(rowID))
+	c.tick(ctx)
+	if len(marks.collected) != 2 || !strings.HasSuffix(marks.collected[0], " true") || !strings.HasSuffix(marks.collected[1], " false") {
+		t.Errorf("collected %v, want the lossy round marked and the next one not", marks.collected)
 	}
 }
