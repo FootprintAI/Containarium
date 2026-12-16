@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -147,6 +148,11 @@ func makeSensitiveKey(parent, name string) (sensitiveKey, error) {
 type OpenWatch struct {
 	coll *ebpf.Collection
 	link link.Link
+
+	// mu guards watched_cgroups writes and workspace: the cgroup ids with a
+	// workspace watch, whose flag WatchCgroup must keep (#4377).
+	mu        sync.Mutex
+	workspace map[uint64]bool
 }
 
 // OpenObjectSource says where ResolveOpenWatch reads the openwatch object from
@@ -209,7 +215,7 @@ func newOpenWatchFromSpec(spec *ebpf.CollectionSpec) (*OpenWatch, error) {
 	if err != nil {
 		return nil, fmt.Errorf("netbpf: openwatch: load collection: %w", err)
 	}
-	for _, name := range []string{mapWatchedCgroups, mapOpenSensitive, mapOpenEvents, mapOpenStats} {
+	for _, name := range []string{mapWatchedCgroups, mapOpenSensitive, mapOpenEvents, mapOpenStats, mapWorkspacePrefix, mapWorkspaceEvents, mapWorkspaceStage} {
 		if coll.Maps[name] == nil {
 			coll.Close()
 			return nil, fmt.Errorf("netbpf: openwatch BPF object missing map %q (rebuild openwatch.bpf.o?)", name)
@@ -237,20 +243,30 @@ func (w *OpenWatch) Attach() error {
 }
 
 // WatchCgroup registers a cgroup id (the inode of /sys/fs/cgroup/<path>) so
-// sensitive opens under it, at any depth, are emitted.
+// sensitive opens under it, at any depth, are emitted. A workspace watch on
+// the same id (WatchWorkspace) is kept.
 func (w *OpenWatch) WatchCgroup(cgroupID uint64, index uint32) error {
-	if err := w.coll.Maps[mapWatchedCgroups].Update(&cgroupID, &index, ebpf.UpdateAny); err != nil {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	val, err := watchedCgroupValue(index, w.workspace[cgroupID])
+	if err != nil {
+		return err
+	}
+	if err := w.coll.Maps[mapWatchedCgroups].Update(&cgroupID, &val, ebpf.UpdateAny); err != nil {
 		return fmt.Errorf("netbpf: openwatch: update watched_cgroups[%d]: %w", cgroupID, err)
 	}
 	return nil
 }
 
-// UnwatchCgroup removes a cgroup id; removing an absent id is not an error.
+// UnwatchCgroup removes a cgroup id, and its workspace watch with it;
+// removing an absent id is not an error.
 func (w *OpenWatch) UnwatchCgroup(cgroupID uint64) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if err := w.coll.Maps[mapWatchedCgroups].Delete(&cgroupID); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
 		return fmt.Errorf("netbpf: openwatch: delete watched_cgroups[%d]: %w", cgroupID, err)
 	}
-	return nil
+	return w.unwatchWorkspaceLocked(cgroupID, false)
 }
 
 // AddSensitive adds a (parent directory name, basename) pair to the sensitive
