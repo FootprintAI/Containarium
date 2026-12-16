@@ -44,6 +44,16 @@ type openRecord struct {
 	first, last time.Time
 	count       uint64
 	incomplete  bool
+	// split is how many records the pending cap closed early for this key
+	// before this one: it keeps the id of each half distinct (#4377).
+	split uint32
+}
+
+// splitMark remembers a key whose record the pending cap closed, so the next
+// record for that key gets a distinct id even when it starts at the same time.
+type splitMark struct {
+	next  uint32
+	first time.Time
 }
 
 // OpenAggregator merges repeated FILE_OPEN events into records with a first
@@ -57,6 +67,7 @@ type OpenAggregator struct {
 	mu      sync.Mutex
 	pending map[openKey]*openRecord
 	closed  []*openRecord
+	splits  map[openKey]splitMark
 }
 
 // NewOpenAggregator returns an aggregator with the given merge window.
@@ -65,7 +76,7 @@ func NewOpenAggregator(window time.Duration, maxPending int) *OpenAggregator {
 	if maxPending <= 0 {
 		maxPending = defaultMaxPendingOpens
 	}
-	return &OpenAggregator{window: window, maxPending: maxPending, pending: make(map[openKey]*openRecord)}
+	return &OpenAggregator{window: window, maxPending: maxPending, pending: make(map[openKey]*openRecord), splits: make(map[openKey]splitMark)}
 }
 
 func keyOf(ev *pb.TraceEvent) openKey {
@@ -84,7 +95,7 @@ func keyOf(ev *pb.TraceEvent) openKey {
 }
 
 // Add merges one observed open. An open with no session is recorded as
-// unattributed. ev is not modified.
+// unattributed, whatever attribution it arrived with. ev is not modified.
 func (a *OpenAggregator) Add(ev *pb.TraceEvent) error {
 	switch {
 	case ev.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN:
@@ -94,7 +105,7 @@ func (a *OpenAggregator) Add(ev *pb.TraceEvent) error {
 	case ev.GetOccurredAt() == nil:
 		return fmt.Errorf("%w: occurred_at is required", ErrInvalid)
 	}
-	if ev.GetSessionId() == "" && ev.GetAttribution() == pb.TraceAttribution_TRACE_ATTRIBUTION_UNSPECIFIED {
+	if ev.GetSessionId() == "" && ev.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED {
 		ev = proto.Clone(ev).(*pb.TraceEvent)
 		ev.Attribution = pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED
 	}
@@ -121,9 +132,15 @@ func (a *OpenAggregator) Add(ev *pb.TraceEvent) error {
 		for pk, r := range a.pending {
 			a.closed = append(a.closed, r)
 			delete(a.pending, pk)
+			a.splits[pk] = splitMark{next: r.split + 1, first: r.first}
 		}
 	}
-	a.pending[k] = &openRecord{ev: ev, first: at, last: at, count: 1}
+	r := &openRecord{ev: ev, first: at, last: at, count: 1}
+	if m, ok := a.splits[k]; ok {
+		r.split = m.next
+		delete(a.splits, k)
+	}
+	a.pending[k] = r
 	return nil
 }
 
@@ -150,6 +167,13 @@ func (a *OpenAggregator) Drain(now time.Time) []*pb.TraceEvent {
 		if now.Sub(r.first) >= a.window {
 			a.closed = append(a.closed, r)
 			delete(a.pending, k)
+		}
+	}
+	// A mark only matters while a new record could start at its first
+	// open's time; after a window it is forgotten, keeping the map bounded.
+	for k, m := range a.splits {
+		if now.Sub(m.first) >= a.window {
+			delete(a.splits, k)
 		}
 	}
 	return a.takeClosedLocked()
@@ -181,13 +205,15 @@ func (r *openRecord) toEvent() *pb.TraceEvent {
 	ev.LastSeenAt = timestamppb.New(r.last)
 	ev.Count = r.count
 	ev.Incomplete = r.incomplete
-	ev.EventId = recordID(keyOf(ev), r.first)
+	ev.EventId = recordID(keyOf(ev), r.first, r.split)
 	return ev
 }
 
-// recordID is derived from the record's key and first open, so storing the
-// same record twice stores it once.
-func recordID(k openKey, first time.Time) string {
+// recordID is derived from the record's key, first open and split ordinal, so
+// storing the same record twice stores it once while the halves of a record
+// the pending cap split are all stored. An unsplit record's id leaves the
+// ordinal out, so it is unchanged from before splits were numbered.
+func recordID(k openKey, first time.Time, split uint32) string {
 	h := sha256.New()
 	for _, s := range []string{k.container, k.tenant, k.run, k.session, k.prompt, k.unknownPath} {
 		_, _ = fmt.Fprintf(h, "%d:%s", len(s), s)
@@ -198,6 +224,11 @@ func recordID(k openKey, first time.Time) string {
 		uint64(k.mountID), k.device, k.inode, uint64(k.access), uint64(first.UnixNano()), // #nosec G115 -- hashed, not interpreted
 	} {
 		binary.BigEndian.PutUint64(b[:], n)
+		h.Write(b[:])
+	}
+	if split > 0 {
+		binary.BigEndian.PutUint64(b[:], uint64(split))
+		h.Write([]byte("split"))
 		h.Write(b[:])
 	}
 	return "file-open-" + hex.EncodeToString(h.Sum(nil)[:16])
