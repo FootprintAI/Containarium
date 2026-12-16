@@ -817,6 +817,55 @@ spool was not a file the daemon may read, or when it was larger than one read.
 Today the daemon only logs that, once per box, and leaves `trace.dropped` in
 place; no API reports it yet (#4385).
 
+### Exec events in the trace (#4383)
+
+For a box in one-session mode (`guardrail dropin trace <box> --one-session`,
+below) the daemon also files every program start the exec telemetry sees in
+that box as a `PROCESS_EXEC` trace event, source `EBPF`. It needs exec
+telemetry running and a database. A box not in that mode is not recorded.
+
+A kernel record names a process, never a session or a prompt. The daemon ties
+the two from the process tree and the hook rows:
+
+- The agent's client is the parent of each start of the managed hook binary.
+  A process started by the client, and everything descended from it, is
+  `PROCESS_LINEAGE` and carries the prompt whose hook row was the latest when
+  the client started the top of its chain. A background process therefore
+  stays with the prompt that started it, however long it runs.
+- A process whose ancestry leads to the box's init without meeting the client
+  (an SSH user's shell, a service, the daemon's own commands in the box) is
+  `UNATTRIBUTED`. It carries the session id only so that it shows beside the
+  session, and no prompt.
+- A process whose ancestry cannot be followed is `BOX_INFERRED`: it carries
+  the session only because the box runs one.
+
+No kernel event is `DIRECT`, and none is given a prompt on timing alone. The
+ids come from hook rows, so the identity source is `BOX_REPORTED`: a box user
+with `sudo` can forge them, and can start the hook binary to pose as the
+client. The box name and the tenant are the daemon's own. Arguments are
+masked by the store like every trace event's.
+
+Hook rows reach the daemon up to a collection round later than the kernel
+record, so an exec event is filed only once the box's rows up to its time were
+collected: normally within a minute. What cannot be told is not guessed:
+
+- An event that waited three minutes for its rows, or whose time has rows
+  known to be missing (above), is filed with no prompt, as `BOX_INFERRED` where
+  it would have been `PROCESS_LINEAGE`, and `incomplete`. Since `trace.dropped`
+  is never removed, a box whose hook once dropped a row gets no prompts on its
+  exec events from then on.
+- A box files at most 600 events tied to the agent and 300 others a minute,
+  and has at most 4096 waiting. An exec over a bound is still followed, so
+  later processes keep their lineage, but it is not filed: it is counted and
+  logged, and the next event filed for the box is `incomplete`. The same
+  happens, for every one-session box, when the kernel ring or the daemon's
+  queue dropped records.
+
+Those counts are in the daemon's memory and its log only; no API reports them
+yet (#4385). A reparented process that starts another program after its parent
+exited is `UNATTRIBUTED`, not the agent's: its tie to the client can no longer
+be followed.
+
 ### File mentions in the prompt wrapper (#4394)
 
 `guardrail chat` runs `claude` with `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`,
