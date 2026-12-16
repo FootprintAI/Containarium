@@ -231,6 +231,12 @@ static __always_inline int ws_under(const char *path, int len, const struct ws_p
     __u32 plen = p->len;
     if (plen == 0 || plen >= WS_PREFIX_LEN || (int)plen >= len)
         return 0;
+    // Hide plen's range from the compiler. Knowing plen < WS_PREFIX_LEN, clang
+    // drops the loop's own i < WS_PREFIX_LEN test and keeps only i < plen, on
+    // a register whose bound the 6.8 verifier does not carry over from the
+    // check above: the load is then refused (prefix index 256 out of range),
+    // and the whole openwatch object with it, sensitive-name gate included.
+    asm volatile("" : "+r"(plen));
     for (int i = 0; i < WS_PREFIX_LEN; i++) {
         if (i >= plen)
             break;

@@ -166,7 +166,7 @@ func init() {
 	// Remote server flags (gRPC mode). Env vars provide defaults so the
 	// CLI can be driven non-interactively (CI, scripts, GitHub Actions)
 	// without repeating flags on every invocation.
-	rootCmd.PersistentFlags().StringVar(&serverAddr, "server", os.Getenv("CONTAINARIUM_SERVER"), "remote server address (env: CONTAINARIUM_SERVER) — e.g., 35.229.246.67:50051 for gRPC, or http://host:8080 for HTTP")
+	rootCmd.PersistentFlags().StringVar(&serverAddr, "server", os.Getenv("CONTAINARIUM_SERVER"), "remote server address (env: CONTAINARIUM_SERVER) — e.g., 35.229.246.67:50051 for gRPC, or https://host for HTTP (a token is not sent to a remote http:// server unless CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1)")
 	rootCmd.PersistentFlags().StringVar(&certsDir, "certs-dir", os.Getenv("CONTAINARIUM_CERTS_DIR"), "directory containing mTLS certificates (env: CONTAINARIUM_CERTS_DIR; default: ~/.config/containarium/certs)")
 	rootCmd.PersistentFlags().BoolVar(&insecure, "insecure", os.Getenv("CONTAINARIUM_INSECURE") == "true", "connect without TLS (env: CONTAINARIUM_INSECURE=true; not recommended)")
 

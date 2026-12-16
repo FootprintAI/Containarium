@@ -74,9 +74,13 @@ func TestNewHTTPClient_PinsHTTP1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewHTTPClient: %v", err)
 	}
-	tr, ok := c.httpClient.Transport.(*http.Transport)
+	guarded, ok := c.httpClient.Transport.(interface{ Unwrap() http.RoundTripper })
 	if !ok {
-		t.Fatalf("expected *http.Transport, got %T", c.httpClient.Transport)
+		t.Fatalf("expected the token guard, got %T", c.httpClient.Transport)
+	}
+	tr, ok := guarded.Unwrap().(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", guarded.Unwrap())
 	}
 	if tr.ForceAttemptHTTP2 {
 		t.Error("ForceAttemptHTTP2 must be false to keep HTTP/2 off")

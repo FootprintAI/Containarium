@@ -158,7 +158,7 @@ func getJSON(url string, out interface{}) error {
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
-	httpClient := &http.Client{Timeout: 10 * time.Second}
+	httpClient := tokenHTTPClient(10 * time.Second)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("request %s: %w", url, err)

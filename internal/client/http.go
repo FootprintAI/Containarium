@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -20,7 +19,9 @@ import (
 	"github.com/footprintai/containarium/internal/boxlogs"
 	"github.com/footprintai/containarium/internal/hostport"
 	"github.com/footprintai/containarium/internal/runlog"
+	"github.com/footprintai/containarium/internal/tokentransport"
 	"github.com/footprintai/containarium/internal/toolaccess"
+	"github.com/footprintai/containarium/internal/tracemode"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/ostype"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -55,18 +56,11 @@ func WithHTTPClient(httpClient *http.Client) HTTPClientOption {
 	}
 }
 
-// EnvAllowPlaintextFallback is the insecure opt-out for a scheme-less server
-// endpoint: when set to a truthy value (1, true, yes, on), a non-loopback
-// "host:port" means http:// rather than https:// (#3517, #4051).
-const EnvAllowPlaintextFallback = "CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK"
-
-func plaintextFallbackAllowed() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvAllowPlaintextFallback))) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return false
-}
+// EnvAllowPlaintextFallback is the insecure opt-out: when set to a truthy value
+// (1, true, yes, on), a scheme-less non-loopback "host:port" means http://
+// rather than https:// (#3517, #4051), and a token may be sent to a remote
+// http:// server (#4400).
+const EnvAllowPlaintextFallback = tokentransport.EnvAllowPlaintext
 
 // ServerURL gives a server endpoint its scheme. An endpoint that already has
 // one is returned unchanged. A scheme-less one is http:// on loopback or with
@@ -76,7 +70,7 @@ func ServerURL(server string) (url string, defaultedTLS bool) {
 	if strings.HasPrefix(server, "http://") || strings.HasPrefix(server, "https://") {
 		return server, false
 	}
-	if hostport.IsLoopback(server) || plaintextFallbackAllowed() {
+	if hostport.IsLoopback(server) || tokentransport.OptedIn() {
 		return "http://" + server, false
 	}
 	return "https://" + server, true
@@ -132,8 +126,10 @@ func NewHTTPClient(baseURL string, token string, options ...HTTPClientOption) (*
 		baseURL: baseURL,
 		token:   token,
 		httpClient: &http.Client{
-			Timeout:   15 * time.Minute, // Match gRPC client timeout for container creation
-			Transport: transport,
+			Timeout: 15 * time.Minute, // Match gRPC client timeout for container creation
+			// Refuses a token over remote http:// (#4400). A caller's own
+			// client (WithHTTPClient) brings its own transport policy.
+			Transport: tokentransport.Guard(transport),
 		},
 	}
 	if defaultedTLS {
@@ -2911,7 +2907,7 @@ func (c *HTTPClient) SetBoxTraceMode(username string, mode pb.BoxTraceMode) (*pb
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
 	out := &pb.SetBoxTraceModeResponse{}
-	if err := c.guardrailPolicyCall(http.MethodPut, "/v1/containers/"+url.PathEscape(username)+"/trace-mode", body, out, "set box trace mode"); err != nil {
+	if err := c.guardrailPolicyCall(http.MethodPut, tracemode.Path(username), body, out, "set box trace mode"); err != nil {
 		return nil, err
 	}
 	return out.GetBox(), nil

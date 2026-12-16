@@ -103,7 +103,7 @@ func runBackendsUpgrade(cmd *cobra.Command, args []string) error {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
-	httpClient := &http.Client{Timeout: 60 * time.Second}
+	httpClient := tokenHTTPClient(60 * time.Second)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("request %s: %w", url, err)

@@ -214,7 +214,7 @@ func capacityCall(method, path string, reqBody []byte) error {
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := tokenHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("request %s: %w", url, err)

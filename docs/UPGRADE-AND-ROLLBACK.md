@@ -67,6 +67,13 @@ Scoped tokens are minted with `containarium token generate --scopes`
 
 ## Before you upgrade
 
+The `http://<host>:8080` commands on this page send an administrator token. To a
+remote host the CLI refuses that over plain HTTP (#4400). Run them on the host
+against `http://127.0.0.1:8080`, tunnel to it
+(`ssh -L 8080:127.0.0.1:8080 <host>`), use an `https://` endpoint if you front
+the API with TLS, or set `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1` to accept
+that the token crosses the network unencrypted.
+
 ```bash
 # 1. Record what is running now.
 containarium backends versions --server http://<host>:8080

@@ -95,7 +95,7 @@ func policyRoundTrip(method, rawURL string, body proto.Message, out proto.Messag
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := tokenHTTPClient(10 * time.Second).Do(req)
 	if err != nil {
 		return fmt.Errorf("request %s: %w", rawURL, err)
 	}

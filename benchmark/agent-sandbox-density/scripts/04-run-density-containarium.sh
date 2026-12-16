@@ -84,6 +84,8 @@ log "using agent-box image ${AGENT_BOX_IMAGE}"
 log "resolving the daemon's ClusterIP and minting an admin token (containarium list is broken on this backend — see header — so no port-forward/list dependency here)"
 CTN_CLUSTERIP=$(ssh_or_local "kubectl get svc containarium-containarium-k8s-daemon -o jsonpath='{.spec.clusterIP}'")
 [[ -n "$CTN_CLUSTERIP" ]] || die "couldn't resolve the daemon's ClusterIP — check 'kubectl get svc' on the guest"
+# The CLI refuses a token over remote http:// (#4400); the create/delete calls
+# below opt in, as the traffic stays on the cluster network.
 CTN_SERVER="http://${CTN_CLUSTERIP}:8080"
 
 JWT_SECRET=$(ssh_or_local "kubectl get secret containarium-containarium-k8s-daemon -o jsonpath='{.data.jwt-secret}' | base64 -d")
@@ -93,7 +95,7 @@ CTN_TOKEN=$(ssh_or_local "containarium token generate --username bench-admin --r
 
 create_box() {
 	local name="$1"
-	ssh_or_local "containarium create ${name} --no-ssh-key --cpu ${SANDBOX_CPU_LIMIT} --memory ${SANDBOX_MEM_LIMIT} --cpu-request ${SANDBOX_CPU_REQUEST} --memory-request ${SANDBOX_MEM_REQUEST} --image ${AGENT_BOX_IMAGE} --server ${CTN_SERVER} --http --token ${CTN_TOKEN}" >/dev/null 2>&1
+	ssh_or_local "CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1 containarium create ${name} --no-ssh-key --cpu ${SANDBOX_CPU_LIMIT} --memory ${SANDBOX_MEM_LIMIT} --cpu-request ${SANDBOX_CPU_REQUEST} --memory-request ${SANDBOX_MEM_REQUEST} --image ${AGENT_BOX_IMAGE} --server ${CTN_SERVER} --http --token ${CTN_TOKEN}" >/dev/null 2>&1
 }
 
 box_ready() {
@@ -106,7 +108,7 @@ box_ready() {
 
 cleanup_box() {
 	local name="$1"
-	ssh_or_local "containarium delete ${name} --force --server ${CTN_SERVER} --http --token ${CTN_TOKEN}" >/dev/null 2>&1 || true
+	ssh_or_local "CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1 containarium delete ${name} --force --server ${CTN_SERVER} --http --token ${CTN_TOKEN}" >/dev/null 2>&1 || true
 }
 
 resource_snapshot "before" "$RESULTS_FILE"

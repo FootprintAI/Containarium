@@ -123,7 +123,7 @@ func streamGatewayEvents(ctx context.Context, rawURL string, w io.Writer, jsonOu
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 	// No client timeout: --follow is open-ended; ctx ends it.
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := tokenHTTPClient(0).Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil

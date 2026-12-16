@@ -207,7 +207,7 @@ func trafficGet(ctx context.Context, path string, query url.Values, out any) err
 	if tok := resolveAuthToken(srv); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	resp, err := tokenHTTPClient(15 * time.Second).Do(req)
 	if err != nil {
 		return fmt.Errorf("request %s: %w", u, err)
 	}

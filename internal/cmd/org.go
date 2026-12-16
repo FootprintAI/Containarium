@@ -93,7 +93,7 @@ func doCloudAPIRequest(method, path string, body any) ([]byte, error) {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
-	httpClient := &http.Client{Timeout: 10 * time.Second}
+	httpClient := tokenHTTPClient(10 * time.Second)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request %s: %w", target, err)

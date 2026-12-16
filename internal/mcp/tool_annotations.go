@@ -179,6 +179,7 @@ func toolAnnotationAssignments() map[string]ToolAnnotations {
 		"security_file_policy_set":        destroys,
 		"security_workspace_watch_get":    reads,
 		"security_workspace_watch_set":    destroys,
+		"guardrail_dropin_trace":          destroys,
 		"list_miner_signatures":           reads,
 		"add_miner_signature":             adds,
 		"remove_miner_signature":          destroys,
