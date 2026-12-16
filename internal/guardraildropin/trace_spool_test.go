@@ -463,3 +463,28 @@ func TestTraceCollector_SaysWhenARoundLostRows(t *testing.T) {
 		t.Errorf("collected %v, want the lossy round marked and the next one not", marks.collected)
 	}
 }
+
+// #4392: a prompt row the `guardrail chat` wrapper wrote shows as coming
+// from the wrapper, still box-reported. The wrapper writes prompts only, so a
+// row naming it for anything else is not one it made.
+func TestTraceCollector_WrapperPromptRows(t *testing.T) {
+	wrapperID, toolID := strings.Repeat("c", 32), strings.Repeat("d", 32)
+	prompt := `{"eventId":"` + wrapperID + `","sessionId":"s1","promptId":"p1","type":"TRACE_EVENT_TYPE_PROMPT",` +
+		`"source":"TRACE_EVENT_SOURCE_WRAPPER","occurredAt":"` + rowAt + `"}`
+	tool := strings.Replace(toolRow(toolID), `"type"`, `"source":"TRACE_EVENT_SOURCE_WRAPPER","type"`, 1)
+	sink := &fakeSink{}
+	c := newTraceCollector(&spoolBox{reads: map[string]string{"alice": spoolOut(prompt, tool)}}, sink, hookOnBox(traceBox))
+	c.tick(context.Background())
+	if len(sink.events) != 1 {
+		t.Fatalf("stored %v, want the wrapper's prompt only", sink.events)
+	}
+	ev := sink.events[0]
+	if ev.GetEventId() != traceEventIDPrefix+wrapperID || ev.GetSource() != pb.TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER ||
+		ev.GetIdentitySource() != pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED ||
+		ev.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_DIRECT || ev.GetSessionId() != "s1" || ev.GetPromptId() != "p1" {
+		t.Errorf("stored %v", ev)
+	}
+	if st := c.Stats(traceBox); st.Skipped != 1 {
+		t.Errorf("stats %+v, want the tool row skipped", st)
+	}
+}

@@ -21,7 +21,7 @@ func TestExecClaude_DisablesFileMentions(t *testing.T) {
 	t.Setenv("CHAT_TEST_KEPT", "kept")
 	for _, preset := range []string{"", "0"} {
 		t.Setenv("CLAUDE_CODE_DISABLE_FILE_MENTIONS", preset)
-		out, errOut, err := execClaude(fake)(context.Background(), nil, "hi")
+		out, errOut, err := execClaude(fake)(context.Background(), nil, nil, "hi")
 		if err != nil {
 			t.Fatalf("run: %v: %s", err, errOut)
 		}

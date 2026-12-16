@@ -1,8 +1,11 @@
 package guardrailhook
 
 import (
+	"context"
 	"fmt"
 	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -84,4 +87,37 @@ func SessionHeld(stateDir, session string) bool {
 		return true // no directory to read is a hold that cannot be read
 	}
 	return (&state{dir: stateDir}).sessionBlocked(session)
+}
+
+// WrapperTraceSessionEnv is set, to the session id, in the environment of a
+// claude that the prompt wrapper started while it records trace rows (#4392).
+// The wrapper has already recorded that session's prompt, so a hook that
+// sees its own session id here records no second PROMPT row for it.
+const WrapperTraceSessionEnv = "CONTAINARIUM_GUARDRAIL_CHAT_SESSION"
+
+// AppendWrapperPrompt adds one PROMPT row, from the wrapper, to the trace
+// spool in stateDir: the prompt's session and prompt ids and when it was
+// given, never its text. It goes through the hook's own append, so the
+// spool's size bound and lock apply (maxBytes, or DefaultSpoolMaxBytes when
+// it is 0 or less). A row that cannot be written leaves the spool's dropped
+// mark, as the hook's does, and is returned as an error.
+func AppendWrapperPrompt(ctx context.Context, stateDir string, maxBytes int64, sessionID, promptID string, at time.Time) error {
+	if sessionID == "" {
+		return fmt.Errorf("guardrail wrapper prompt: no session id")
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultSpoolMaxBytes
+	}
+	if err := ensureStateDir(stateDir); err != nil {
+		return err
+	}
+	return recordTraceRow(ctx, stateDir, maxBytes, &pb.TraceEvent{
+		SessionId:      sessionID,
+		PromptId:       promptID,
+		Type:           pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT,
+		Source:         pb.TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER,
+		Attribution:    pb.TraceAttribution_TRACE_ATTRIBUTION_DIRECT,
+		IdentitySource: pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED,
+		OccurredAt:     timestamppb.New(at),
+	})
 }

@@ -32,6 +32,9 @@ const (
 	TraceEventSource_TRACE_EVENT_SOURCE_HOOK        TraceEventSource = 1
 	TraceEventSource_TRACE_EVENT_SOURCE_GATEWAY     TraceEventSource = 2
 	TraceEventSource_TRACE_EVENT_SOURCE_EBPF        TraceEventSource = 3
+	// The `guardrail chat` prompt wrapper, inside the box (#4392). It records
+	// every prompt it is given, a refused one included.
+	TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER TraceEventSource = 4
 )
 
 // Enum value maps for TraceEventSource.
@@ -41,12 +44,14 @@ var (
 		1: "TRACE_EVENT_SOURCE_HOOK",
 		2: "TRACE_EVENT_SOURCE_GATEWAY",
 		3: "TRACE_EVENT_SOURCE_EBPF",
+		4: "TRACE_EVENT_SOURCE_WRAPPER",
 	}
 	TraceEventSource_value = map[string]int32{
 		"TRACE_EVENT_SOURCE_UNSPECIFIED": 0,
 		"TRACE_EVENT_SOURCE_HOOK":        1,
 		"TRACE_EVENT_SOURCE_GATEWAY":     2,
 		"TRACE_EVENT_SOURCE_EBPF":        3,
+		"TRACE_EVENT_SOURCE_WRAPPER":     4,
 	}
 )
 
@@ -865,12 +870,13 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\x18QueryTraceEventsResponse\x123\n" +
 	"\x06events\x18\x01 \x03(\v2\x1b.containarium.v1.TraceEventR\x06events\x12\x1f\n" +
 	"\vtotal_count\x18\x02 \x01(\x05R\n" +
-	"totalCount*\x90\x01\n" +
+	"totalCount*\xb0\x01\n" +
 	"\x10TraceEventSource\x12\"\n" +
 	"\x1eTRACE_EVENT_SOURCE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TRACE_EVENT_SOURCE_HOOK\x10\x01\x12\x1e\n" +
 	"\x1aTRACE_EVENT_SOURCE_GATEWAY\x10\x02\x12\x1b\n" +
-	"\x17TRACE_EVENT_SOURCE_EBPF\x10\x03*\xd5\x01\n" +
+	"\x17TRACE_EVENT_SOURCE_EBPF\x10\x03\x12\x1e\n" +
+	"\x1aTRACE_EVENT_SOURCE_WRAPPER\x10\x04*\xd5\x01\n" +
 	"\x0eTraceEventType\x12 \n" +
 	"\x1cTRACE_EVENT_TYPE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TRACE_EVENT_TYPE_PROMPT\x10\x01\x12\x1e\n" +

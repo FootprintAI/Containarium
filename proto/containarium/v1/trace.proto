@@ -20,6 +20,9 @@ enum TraceEventSource {
   TRACE_EVENT_SOURCE_HOOK = 1;
   TRACE_EVENT_SOURCE_GATEWAY = 2;
   TRACE_EVENT_SOURCE_EBPF = 3;
+  // The `guardrail chat` prompt wrapper, inside the box (#4392). It records
+  // every prompt it is given, a refused one included.
+  TRACE_EVENT_SOURCE_WRAPPER = 4;
 }
 
 // TraceEventType is what happened.

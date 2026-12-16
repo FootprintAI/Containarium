@@ -26,7 +26,8 @@ import (
 //   - reads as the user who owns the state directory, never as root, so a link
 //     planted there reaches nothing that user could not already read;
 //   - takes the box and the tenant from the daemon's own record of the box,
-//     and the source, attribution and identity source from what a hook row is;
+//     and the attribution and identity source from what a hook row is; the
+//     source is the hook, or the prompt wrapper for a prompt row that says so;
 //   - bounds the read, each row and each id, and skips what does not fit.
 const (
 	// DefaultTraceCollectInterval is how often every box's spool is read.
@@ -337,8 +338,9 @@ func isTraceRowID(id string) bool {
 }
 
 // traceEventFromRow builds the event to store from one spool row, or nil.
-// Only what a hook can know is taken from the row: ids, the tool, the path,
-// the command and the time. Everything else is set here.
+// Only what a hook or the prompt wrapper can know is taken from the row: ids,
+// the tool, the path, the command, the time and which of the two wrote it.
+// Everything else is set here.
 func traceEventFromRow(line, container, tenant string, now time.Time) *pb.TraceEvent {
 	if len(line) > maxTraceRowBytes {
 		return nil
@@ -352,6 +354,17 @@ func traceEventFromRow(line, container, tenant string, now time.Time) *pb.TraceE
 	}
 	if in.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT && in.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL {
 		return nil
+	}
+	// Two writers share the spool: the hook, and the `guardrail chat` prompt
+	// wrapper (#4392), which writes prompts only. A row may say it is the
+	// wrapper's, which shows where it came from and vouches for nothing more:
+	// both are box-reported. Any other source a row names is ignored.
+	source := pb.TraceEventSource_TRACE_EVENT_SOURCE_HOOK
+	if in.GetSource() == pb.TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER {
+		if in.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT {
+			return nil
+		}
+		source = pb.TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER
 	}
 	for _, id := range []string{in.GetSessionId(), in.GetPromptId(), in.GetToolUseId(), in.GetToolName()} {
 		if len(id) > maxTraceIDBytes {
@@ -383,7 +396,7 @@ func traceEventFromRow(line, container, tenant string, now time.Time) *pb.TraceE
 		Path:           in.GetPath(),
 		Argv:           in.GetArgv(),
 		Type:           in.GetType(),
-		Source:         pb.TraceEventSource_TRACE_EVENT_SOURCE_HOOK,
+		Source:         source,
 		Attribution:    pb.TraceAttribution_TRACE_ATTRIBUTION_DIRECT,
 		IdentitySource: pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED,
 		OccurredAt:     at,
