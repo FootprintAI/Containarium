@@ -4,6 +4,7 @@
 # attach there, so the same two suites run once through each:
 #   - the netbpf TestFilePolicy_* load tests (prebuilt test binary), and
 #   - experimental/ebpf-fmodret/test.sh (hardlink, rename, io_uring, detach).
+# The openwatch load tests run once beside them, on this second kernel line.
 # Args: <repo dir> <expected Go test count> <expected script pass count> [no-bpf].
 # Writes <repo>/lsm-vm.ok only if everything passed. With "no-bpf" the VM was
 # booted WITHOUT bpf in the list: the load tests run unforced and the loader
@@ -35,6 +36,16 @@ if [ "$mode" = no-bpf ]; then
   exit 0
 fi
 [ "$has_bpf" = yes ] || { echo "FAIL: bpf is not in the LSM list, so this run would prove nothing about BPF-LSM"; exit 1; }
+
+# The openwatch object on this kernel line too (#4377): the runner's newer
+# kernel accepted a build that Ubuntu's generic 6.8 verifier refuses, and a
+# refused object takes the sensitive-name watch down with the workspace watch.
+# fentry, not an LSM hook, so once is enough.
+echo "==== openwatch load tests"
+(cd internal/netbpf && "$repo/netbpf.test" -test.run '^(TestOpenWatch|TestWorkspaceWatch)_' \
+  -test.v -test.count=1 -test.timeout 5m) | tee go-openwatch.log
+grep -q '^--- PASS: TestOpenWatch_RealObjectLoadsAndAttaches ' go-openwatch.log || { echo "FAIL: the openwatch object did not load on $(uname -r)"; exit 1; }
+if grep -q -- '--- SKIP' go-openwatch.log; then echo "FAIL: an openwatch load test skipped"; exit 1; fi
 
 for hook in bpf-lsm fmod_ret; do
   echo "==== netbpf load tests through $hook"
