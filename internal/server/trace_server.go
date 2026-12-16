@@ -94,7 +94,7 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 	}
 	page := boundTracePage(events)
 	resp := &pb.QueryTraceEventsResponse{Events: page, TotalCount: int32(total)}
-	if next := int(req.GetOffset()) + len(page); next < total {
+	if next := int(req.GetOffset()) + len(page); next < total && next <= math.MaxInt32 {
 		resp.NextOffset = int32(next)
 	}
 	return resp, nil
@@ -109,7 +109,7 @@ func boundTracePage(events []*pb.TraceEvent) []*pb.TraceEvent {
 	for _, ev := range events {
 		ev = capTraceEvent(ev)
 		// The repeated field's tag and length prefix.
-		n := proto.Size(ev) + 1 + protowire.SizeVarint(uint64(proto.Size(ev)))
+		n := 1 + protowire.SizeBytes(proto.Size(ev))
 		if len(out) > 0 && size+n > traceMaxPageBytes {
 			break
 		}

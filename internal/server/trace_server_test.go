@@ -141,7 +141,7 @@ func TestTraceServer_ByteBoundedPages(t *testing.T) {
 		if resp.GetNextOffset() == 0 {
 			break
 		}
-		if resp.GetNextOffset() != offset+int32(len(resp.GetEvents())) {
+		if int(resp.GetNextOffset()) != int(offset)+len(resp.GetEvents()) {
 			t.Fatalf("next_offset = %d after %d events from %d", resp.GetNextOffset(), len(resp.GetEvents()), offset)
 		}
 		offset = resp.GetNextOffset()
