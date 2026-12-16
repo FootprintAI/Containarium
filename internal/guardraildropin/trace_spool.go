@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,7 +277,11 @@ func parseTraceSpool(body, container, tenant string, now time.Time) (events []*p
 	return events, skipped
 }
 
-var traceRowID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+// isTraceRowID reports whether id is one the hook makes: 32 lower-case hex
+// characters.
+func isTraceRowID(id string) bool {
+	return len(id) == 32 && strings.Trim(id, "0123456789abcdef") == ""
+}
 
 // traceEventFromRow builds the event to store from one spool row, or nil.
 // Only what a hook can know is taken from the row: ids, the tool, the path,
@@ -291,7 +294,7 @@ func traceEventFromRow(line, container, tenant string, now time.Time) *pb.TraceE
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(line), in); err != nil {
 		return nil
 	}
-	if !traceRowID.MatchString(in.GetEventId()) || in.GetSessionId() == "" {
+	if !isTraceRowID(in.GetEventId()) || in.GetSessionId() == "" {
 		return nil
 	}
 	if in.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT && in.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL {
