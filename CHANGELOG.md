@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.155.0] - 2026-12-16
+
+### Fixed
+
+- **`containarium guardrail flush` no longer waits for the spool lock past its deadline, and `--wait` uses its whole budget** (#4352). The wait for the spool lock now ends when the flush's own context is done, instead of blocking until the lock frees.
+
+### Changed
+
+- **`containarium guardrail flush` reads the refusal by its code, not its wording** (#4305). The request it posts is now built from published protos (`proto/containarium/v1/guardrail_agent_traffic.proto`), with the same field and enum names as before. A `FailedPrecondition` answer is read as "this org is not enforcing" whatever its message says, and the rows are discarded; a control plane with no findings key answers `Unavailable` (503), and the rows are kept for a retry. A control plane older than that split, which answers a missing findings key with `FailedPrecondition`, now has its rows discarded instead of retried.
+
 ## [0.154.0] - 2026-12-15
 
 
