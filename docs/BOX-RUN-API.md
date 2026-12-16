@@ -539,6 +539,19 @@ Send `client_token` only to a daemon that lists `box_run_client_token`: an older
 daemon drops the field over gRPC and refuses the request over REST. This is
 daemon-side only; the CLI and MCP do not set it.
 
+## Where the run reports: `server_url`
+
+`server_url` names the server the run's box-side tools report to (the
+guardrail hook's findings flush, and the flush when the run ends). The daemon
+exports it as `CONTAINARIUM_SERVER_URL` in the run's environment, next to the
+run token's file. A run as the unprivileged run user has no settings file that
+names the server, so without it those tools have nowhere to send. It must be
+`https`, or `http` to a loopback address, at most 2048 bytes, with no
+credentials, query or fragment (`INVALID_ARGUMENT` otherwise, before anything
+on the box is touched). Empty leaves the run's environment as it was. Send it
+only to a daemon that lists `box_run_server_url`: an older daemon drops the
+field over gRPC and refuses the request over REST.
+
 ## Per-run token: `run_token`
 
 `run_token` is the platform credential for one run. The caller mints it; the
@@ -770,7 +783,7 @@ send `run_name`, `structured_output`, `model`, `command`, `workdir`,
 (`SystemInfo.capabilities`) lists the optional features a daemon supports:
 `box_run_name`, `box_run_structured_output`, `box_run_model`, `box_run_token`,
 `box_run_command`, `box_run_command_policy`, `box_run_workdir`,
-`box_run_exclusive`, `box_run_client_token`, `box_files`, `box_files_stream`
+`box_run_exclusive`, `box_run_client_token`, `box_run_server_url`, `box_files`, `box_files_stream`
 and `box_files_run_user`. An older daemon does not send the field at all; treat
 a missing name as unsupported. Names are only added. `GetSystemInfo` requires an
 admin principal. A caller that cannot read it can gate on the daemon version

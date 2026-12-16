@@ -161,6 +161,10 @@ type boxRunSpawn struct {
 	// user), exported as CONTAINARIUM_JWT_TOKEN_FILE for the run, and removed
 	// when the run exits. Empty for a run with no token.
 	runToken string
+	// serverURL (StartBoxRunRequest.server_url), when set, is exported as
+	// CONTAINARIUM_SERVER_URL for the run, so the guardrail hook's flush and the
+	// run-end flush know where to report.
+	serverURL string
 	// prelaunch runs before the engine is launched (the session-directory
 	// snapshot a fresh run's discovery compares against). Empty for none.
 	prelaunch string
@@ -294,6 +298,7 @@ func boxRunSpawnInner(sp boxRunSpawn) string {
 		tokenRemoval(sp.runToken, tokenPath) +
 		"printf '%s %s' \"$__cx\" \"$(date -u +%s)\" > " + q(exitPath+".tmp") + " 2>/dev/null && " +
 		"mv -f " + q(exitPath+".tmp") + " " + q(exitPath) + "; exit $__cx"
+	inner = boxRunServerURLExport(sp.serverURL) + inner
 	if sp.runToken != "" {
 		// The engine and the credential helper read the run's own token file.
 		inner = "export " + config.EnvJWTTokenFile + "=" + q(tokenPath) + "; " + inner
@@ -559,6 +564,9 @@ func (s *ContainerServer) StartBoxRun(ctx context.Context, req *pb.StartBoxRunRe
 	// Refused before any side effect: a bad token never reaches the box.
 	if err := validateRunToken(req.GetRunToken()); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if err := validateBoxRunServerURL(req.GetServerUrl()); err != nil {
+		return nil, err
 	}
 	if err := validateBoxRunOwner(req.GetUsername()); err != nil {
 		return nil, err
@@ -876,7 +884,7 @@ func (s *ContainerServer) StartBoxRun(ctx context.Context, req *pb.StartBoxRunRe
 	// Last, around the finished command: its stdin is the prompt file.
 	command = coderun.PromptFileCommand(command, boxRunPromptPath(dir, name))
 
-	sp := boxRunSpawn{dir: dir, name: name, command: command, home: home, cwd: cwd, structured: req.GetStructuredOutput(), runToken: req.GetRunToken()}
+	sp := boxRunSpawn{dir: dir, name: name, command: command, home: home, cwd: cwd, structured: req.GetStructuredOutput(), runToken: req.GetRunToken(), serverURL: req.GetServerUrl()}
 	sidecar := dir + "/" + name + ".session"
 	switch {
 	case req.GetSessionId() != "":
@@ -1044,7 +1052,7 @@ func (s *ContainerServer) startBoxRunCommand(ctx context.Context, req *pb.StartB
 	if err := s.installRunToken(ctx, listExec, box, runAs, name, req.GetRunToken()); err != nil {
 		return nil, status.Errorf(codes.Unavailable, "install run token for %q on %q: %v", name, req.GetUsername(), err)
 	}
-	out, err := spawnBoxRun(startExec, listExec, box, runAs, boxRunSpawn{dir: dir, name: name, command: command, home: home, cwd: cwd, runToken: req.GetRunToken()}, req.GetCommandPolicy() != nil)
+	out, err := spawnBoxRun(startExec, listExec, box, runAs, boxRunSpawn{dir: dir, name: name, command: command, home: home, cwd: cwd, runToken: req.GetRunToken(), serverURL: req.GetServerUrl()}, req.GetCommandPolicy() != nil)
 	if err != nil {
 		s.discardRunTokenOrRetry(listExec, box, name, req.GetRunToken())
 		return nil, status.Errorf(codes.Unavailable, "start run %q on %q: %v", name, req.GetUsername(), err)
@@ -1132,7 +1140,7 @@ const (
 
 // daemonCapabilities is the list GetSystemInfo reports.
 func daemonCapabilities() []string {
-	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap, DaemonCapBoxRunRefuseContinue, DaemonCapBoxRunCommandDeny, DaemonCapBoxRunUnlistedAllow, DaemonCapBoxRunPinnedScript, DaemonCapBoxRunExactAllow, DaemonCapBoxHookInfo}
+	return []string{DaemonCapBoxRunName, DaemonCapBoxRunStructuredOutput, DaemonCapBoxRunModel, DaemonCapBoxRunToken, DaemonCapBoxRunServerURL, DaemonCapBoxRunCommand, DaemonCapRunUsage, DaemonCapBoxRunCommandPolicy, DaemonCapBoxRunWorkdir, DaemonCapBoxRunStderr, DaemonCapBoxRunExclusive, DaemonCapBoxRunClientToken, DaemonCapBoxSkillSets, DaemonCapBoxFiles, DaemonCapBoxFilesStream, DaemonCapBoxFilesRunUser, DaemonCapBoxBootstrap, DaemonCapBoxRunRefuseContinue, DaemonCapBoxRunCommandDeny, DaemonCapBoxRunUnlistedAllow, DaemonCapBoxRunPinnedScript, DaemonCapBoxRunExactAllow, DaemonCapBoxHookInfo}
 }
 
 // boxRunNameCollidesWithDerivedFile reports whether name would alias a file or
