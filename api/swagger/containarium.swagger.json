@@ -26023,6 +26023,23 @@
             "type": "string"
           },
           "description": "Command arguments, masked."
+        },
+        "file": {
+          "$ref": "#/definitions/TraceFileIdentity",
+          "description": "Which file a FILE_OPEN event opened, independent of the path used to\nreach it (#4377). Two paths to one file (a hard link, a rename) carry the\nsame identity."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Set when this record stands for repeated opens (#4377): occurred_at is the\nfirst, last_seen_at the last, count how many. count 0 is one event."
+        },
+        "count": {
+          "type": "string",
+          "format": "uint64"
+        },
+        "incomplete": {
+          "type": "boolean",
+          "description": "Events of this kind may be missing from this record's period because the\nobserver dropped some (the kernel ring was full). The record is still\ntrue; it may not be the only one."
         }
       },
       "description": "TraceEvent is one observed action. A field with no evidence behind it is\nleft unset."
@@ -26050,6 +26067,26 @@
       ],
       "default": "TRACE_EVENT_TYPE_UNSPECIFIED",
       "description": "TraceEventType is what happened.\n\n - TRACE_EVENT_TYPE_FILE_OPEN: A file was opened. An open does not show that data was read or written."
+    },
+    "TraceFileIdentity": {
+      "type": "object",
+      "properties": {
+        "mountId": {
+          "type": "integer",
+          "format": "int64",
+          "description": "The mount the file was opened through."
+        },
+        "device": {
+          "type": "string",
+          "format": "uint64",
+          "description": "The filesystem's device number (st_dev)."
+        },
+        "inode": {
+          "type": "string",
+          "format": "uint64"
+        }
+      },
+      "description": "TraceFileIdentity names a file by the filesystem it lives on and its inode.\nA zero inode means the identity is unknown."
     },
     "TraceIdentitySource": {
       "type": "string",

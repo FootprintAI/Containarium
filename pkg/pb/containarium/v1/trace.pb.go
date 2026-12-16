@@ -402,7 +402,19 @@ type TraceEvent struct {
 	Path           string                 `protobuf:"bytes,17,opt,name=path,proto3" json:"path,omitempty"`
 	AccessMode     TraceAccessMode        `protobuf:"varint,18,opt,name=access_mode,json=accessMode,proto3,enum=containarium.v1.TraceAccessMode" json:"access_mode,omitempty"`
 	// Command arguments, masked.
-	Argv          []string `protobuf:"bytes,19,rep,name=argv,proto3" json:"argv,omitempty"`
+	Argv []string `protobuf:"bytes,19,rep,name=argv,proto3" json:"argv,omitempty"`
+	// Which file a FILE_OPEN event opened, independent of the path used to
+	// reach it (#4377). Two paths to one file (a hard link, a rename) carry the
+	// same identity.
+	File *TraceFileIdentity `protobuf:"bytes,20,opt,name=file,proto3" json:"file,omitempty"`
+	// Set when this record stands for repeated opens (#4377): occurred_at is the
+	// first, last_seen_at the last, count how many. count 0 is one event.
+	LastSeenAt *timestamppb.Timestamp `protobuf:"bytes,21,opt,name=last_seen_at,json=lastSeenAt,proto3" json:"last_seen_at,omitempty"`
+	Count      uint64                 `protobuf:"varint,22,opt,name=count,proto3" json:"count,omitempty"`
+	// Events of this kind may be missing from this record's period because the
+	// observer dropped some (the kernel ring was full). The record is still
+	// true; it may not be the only one.
+	Incomplete    bool `protobuf:"varint,23,opt,name=incomplete,proto3" json:"incomplete,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -570,6 +582,98 @@ func (x *TraceEvent) GetArgv() []string {
 	return nil
 }
 
+func (x *TraceEvent) GetFile() *TraceFileIdentity {
+	if x != nil {
+		return x.File
+	}
+	return nil
+}
+
+func (x *TraceEvent) GetLastSeenAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LastSeenAt
+	}
+	return nil
+}
+
+func (x *TraceEvent) GetCount() uint64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *TraceEvent) GetIncomplete() bool {
+	if x != nil {
+		return x.Incomplete
+	}
+	return false
+}
+
+// TraceFileIdentity names a file by the filesystem it lives on and its inode.
+// A zero inode means the identity is unknown.
+type TraceFileIdentity struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The mount the file was opened through.
+	MountId uint32 `protobuf:"varint,1,opt,name=mount_id,json=mountId,proto3" json:"mount_id,omitempty"`
+	// The filesystem's device number (st_dev).
+	Device        uint64 `protobuf:"varint,2,opt,name=device,proto3" json:"device,omitempty"`
+	Inode         uint64 `protobuf:"varint,3,opt,name=inode,proto3" json:"inode,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TraceFileIdentity) Reset() {
+	*x = TraceFileIdentity{}
+	mi := &file_containarium_v1_trace_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TraceFileIdentity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TraceFileIdentity) ProtoMessage() {}
+
+func (x *TraceFileIdentity) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_trace_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TraceFileIdentity.ProtoReflect.Descriptor instead.
+func (*TraceFileIdentity) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *TraceFileIdentity) GetMountId() uint32 {
+	if x != nil {
+		return x.MountId
+	}
+	return 0
+}
+
+func (x *TraceFileIdentity) GetDevice() uint64 {
+	if x != nil {
+		return x.Device
+	}
+	return 0
+}
+
+func (x *TraceFileIdentity) GetInode() uint64 {
+	if x != nil {
+		return x.Inode
+	}
+	return 0
+}
+
 type QueryTraceEventsRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Required. A session id is only unique within a box.
@@ -587,7 +691,7 @@ type QueryTraceEventsRequest struct {
 
 func (x *QueryTraceEventsRequest) Reset() {
 	*x = QueryTraceEventsRequest{}
-	mi := &file_containarium_v1_trace_proto_msgTypes[2]
+	mi := &file_containarium_v1_trace_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -599,7 +703,7 @@ func (x *QueryTraceEventsRequest) String() string {
 func (*QueryTraceEventsRequest) ProtoMessage() {}
 
 func (x *QueryTraceEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_trace_proto_msgTypes[2]
+	mi := &file_containarium_v1_trace_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -612,7 +716,7 @@ func (x *QueryTraceEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryTraceEventsRequest.ProtoReflect.Descriptor instead.
 func (*QueryTraceEventsRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{2}
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *QueryTraceEventsRequest) GetContainerName() string {
@@ -661,7 +765,7 @@ type QueryTraceEventsResponse struct {
 
 func (x *QueryTraceEventsResponse) Reset() {
 	*x = QueryTraceEventsResponse{}
-	mi := &file_containarium_v1_trace_proto_msgTypes[3]
+	mi := &file_containarium_v1_trace_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -673,7 +777,7 @@ func (x *QueryTraceEventsResponse) String() string {
 func (*QueryTraceEventsResponse) ProtoMessage() {}
 
 func (x *QueryTraceEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_trace_proto_msgTypes[3]
+	mi := &file_containarium_v1_trace_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -686,7 +790,7 @@ func (x *QueryTraceEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryTraceEventsResponse.ProtoReflect.Descriptor instead.
 func (*QueryTraceEventsResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{3}
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *QueryTraceEventsResponse) GetEvents() []*TraceEvent {
@@ -713,7 +817,7 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\thost_ppid\x18\x02 \x01(\rR\bhostPpid\x12\x1f\n" +
 	"\vstart_ticks\x18\x03 \x01(\x04R\n" +
 	"startTicks\x12\x12\n" +
-	"\x04comm\x18\x04 \x01(\tR\x04comm\"\xba\x06\n" +
+	"\x04comm\x18\x04 \x01(\tR\x04comm\"\xe6\a\n" +
 	"\n" +
 	"TraceEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12%\n" +
@@ -739,7 +843,18 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\x04path\x18\x11 \x01(\tR\x04path\x12A\n" +
 	"\vaccess_mode\x18\x12 \x01(\x0e2 .containarium.v1.TraceAccessModeR\n" +
 	"accessMode\x12\x12\n" +
-	"\x04argv\x18\x13 \x03(\tR\x04argv\"\xaa\x01\n" +
+	"\x04argv\x18\x13 \x03(\tR\x04argv\x126\n" +
+	"\x04file\x18\x14 \x01(\v2\".containarium.v1.TraceFileIdentityR\x04file\x12<\n" +
+	"\flast_seen_at\x18\x15 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"lastSeenAt\x12\x14\n" +
+	"\x05count\x18\x16 \x01(\x04R\x05count\x12\x1e\n" +
+	"\n" +
+	"incomplete\x18\x17 \x01(\bR\n" +
+	"incomplete\"\\\n" +
+	"\x11TraceFileIdentity\x12\x19\n" +
+	"\bmount_id\x18\x01 \x01(\rR\amountId\x12\x16\n" +
+	"\x06device\x18\x02 \x01(\x04R\x06device\x12\x14\n" +
+	"\x05inode\x18\x03 \x01(\x04R\x05inode\"\xaa\x01\n" +
 	"\x17QueryTraceEventsRequest\x12%\n" +
 	"\x0econtainer_name\x18\x01 \x01(\tR\rcontainerName\x12\x1d\n" +
 	"\n" +
@@ -796,7 +911,7 @@ func file_containarium_v1_trace_proto_rawDescGZIP() []byte {
 }
 
 var file_containarium_v1_trace_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_containarium_v1_trace_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_containarium_v1_trace_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_containarium_v1_trace_proto_goTypes = []any{
 	(TraceEventSource)(0),            // 0: containarium.v1.TraceEventSource
 	(TraceEventType)(0),              // 1: containarium.v1.TraceEventType
@@ -805,9 +920,10 @@ var file_containarium_v1_trace_proto_goTypes = []any{
 	(TraceAccessMode)(0),             // 4: containarium.v1.TraceAccessMode
 	(*TraceProcess)(nil),             // 5: containarium.v1.TraceProcess
 	(*TraceEvent)(nil),               // 6: containarium.v1.TraceEvent
-	(*QueryTraceEventsRequest)(nil),  // 7: containarium.v1.QueryTraceEventsRequest
-	(*QueryTraceEventsResponse)(nil), // 8: containarium.v1.QueryTraceEventsResponse
-	(*timestamppb.Timestamp)(nil),    // 9: google.protobuf.Timestamp
+	(*TraceFileIdentity)(nil),        // 7: containarium.v1.TraceFileIdentity
+	(*QueryTraceEventsRequest)(nil),  // 8: containarium.v1.QueryTraceEventsRequest
+	(*QueryTraceEventsResponse)(nil), // 9: containarium.v1.QueryTraceEventsResponse
+	(*timestamppb.Timestamp)(nil),    // 10: google.protobuf.Timestamp
 }
 var file_containarium_v1_trace_proto_depIdxs = []int32{
 	5,  // 0: containarium.v1.TraceEvent.process:type_name -> containarium.v1.TraceProcess
@@ -815,17 +931,19 @@ var file_containarium_v1_trace_proto_depIdxs = []int32{
 	1,  // 2: containarium.v1.TraceEvent.type:type_name -> containarium.v1.TraceEventType
 	2,  // 3: containarium.v1.TraceEvent.attribution:type_name -> containarium.v1.TraceAttribution
 	3,  // 4: containarium.v1.TraceEvent.identity_source:type_name -> containarium.v1.TraceIdentitySource
-	9,  // 5: containarium.v1.TraceEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	9,  // 6: containarium.v1.TraceEvent.observed_at:type_name -> google.protobuf.Timestamp
+	10, // 5: containarium.v1.TraceEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	10, // 6: containarium.v1.TraceEvent.observed_at:type_name -> google.protobuf.Timestamp
 	4,  // 7: containarium.v1.TraceEvent.access_mode:type_name -> containarium.v1.TraceAccessMode
-	6,  // 8: containarium.v1.QueryTraceEventsResponse.events:type_name -> containarium.v1.TraceEvent
-	7,  // 9: containarium.v1.TraceService.QueryTraceEvents:input_type -> containarium.v1.QueryTraceEventsRequest
-	8,  // 10: containarium.v1.TraceService.QueryTraceEvents:output_type -> containarium.v1.QueryTraceEventsResponse
-	10, // [10:11] is the sub-list for method output_type
-	9,  // [9:10] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	7,  // 8: containarium.v1.TraceEvent.file:type_name -> containarium.v1.TraceFileIdentity
+	10, // 9: containarium.v1.TraceEvent.last_seen_at:type_name -> google.protobuf.Timestamp
+	6,  // 10: containarium.v1.QueryTraceEventsResponse.events:type_name -> containarium.v1.TraceEvent
+	8,  // 11: containarium.v1.TraceService.QueryTraceEvents:input_type -> containarium.v1.QueryTraceEventsRequest
+	9,  // 12: containarium.v1.TraceService.QueryTraceEvents:output_type -> containarium.v1.QueryTraceEventsResponse
+	12, // [12:13] is the sub-list for method output_type
+	11, // [11:12] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_trace_proto_init() }
@@ -839,7 +957,7 @@ func file_containarium_v1_trace_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_trace_proto_rawDesc), len(file_containarium_v1_trace_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
