@@ -117,18 +117,8 @@ func (c *call) claudeRunsWrapped() bool {
 // settings, the user's, and the project's shared and local files.
 func claudeSettingsFiles(projectDir string) []SettingsFile {
 	var files []SettingsFile
-	managed := func(paths ...string) {
-		for _, p := range paths {
-			files = append(files, SettingsFile{Path: p, Managed: true})
-		}
-	}
-	switch runtime.GOOS {
-	case "darwin":
-		managed("/Library/Application Support/ClaudeCode/managed-settings.json")
-	case "linux":
-		managed("/etc/claude-code/managed-settings.json")
-		dropins, _ := filepath.Glob("/etc/claude-code/managed-settings.d/*.json")
-		managed(dropins...)
+	if layout, ok := managedLayoutFor(runtime.GOOS); ok {
+		files = append(files, managedSettingsFiles(layout)...)
 	}
 	configDir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if configDir == "" {
@@ -143,6 +133,44 @@ func claudeSettingsFiles(projectDir string) []SettingsFile {
 		files = append(files,
 			SettingsFile{Path: filepath.Join(projectDir, ".claude", "settings.json")},
 			SettingsFile{Path: filepath.Join(projectDir, ".claude", "settings.local.json")})
+	}
+	return files
+}
+
+// managedLayout is where Claude Code reads managed settings on one OS: the
+// main file and the drop-in directory beside it.
+type managedLayout struct {
+	File      string
+	DropInDir string
+}
+
+// managedLayoutFor returns the managed-settings locations for an OS. Claude
+// Code reads managed-settings.json and a managed-settings.d/ directory in the
+// same system directory on macOS and Linux (documented at
+// https://code.claude.com/docs/en/managed-settings, read 2026-12-16, #4367).
+// Windows is not wrapped-for: it reads C:\Program Files\ClaudeCode and the
+// registry, which the hook does not read, so it has no layout.
+func managedLayoutFor(goos string) (managedLayout, bool) {
+	switch goos {
+	case "darwin":
+		const dir = "/Library/Application Support/ClaudeCode"
+		return managedLayout{File: dir + "/managed-settings.json", DropInDir: dir + "/managed-settings.d"}, true
+	case "linux":
+		return managedLayout{File: "/etc/claude-code/managed-settings.json", DropInDir: "/etc/claude-code/managed-settings.d"}, true
+	}
+	return managedLayout{}, false
+}
+
+// managedSettingsFiles lists the main managed file, then the drop-ins in
+// alphabetical order. Claude Code ignores hidden files and non-.json files.
+func managedSettingsFiles(l managedLayout) []SettingsFile {
+	files := []SettingsFile{{Path: l.File, Managed: true}}
+	dropins, _ := filepath.Glob(filepath.Join(l.DropInDir, "*.json"))
+	for _, p := range dropins {
+		if strings.HasPrefix(filepath.Base(p), ".") {
+			continue
+		}
+		files = append(files, SettingsFile{Path: p, Managed: true})
 	}
 	return files
 }
