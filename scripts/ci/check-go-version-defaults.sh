@@ -28,7 +28,7 @@ grab() { grep -E "$2" "$1" 2>/dev/null | sed -E "s"$'\001'".*$2.*"$'\001'"\\1"$'
 
 # check_sites ROOT : prints one line per problem, returns 1 when there is any.
 check_sites() {
-  local root=$1 want bad=0 f v
+  local root=${1%/} want bad=0 f v line
   local -a out
   want=$(awk '$1 == "go" && $2 ~ /^[0-9]/ {print $2; exit}' "$root/go.mod")
   if [ -z "$want" ]; then
@@ -65,7 +65,7 @@ check_sites() {
 
   while IFS= read -r f; do
     f=${f#"$root"/}
-    mapfile -t out < <(grab "$root/$f" 'golang:([0-9][0-9.]*)[^0-9.]')
+    mapfile -t out < <(grab "$root/$f" 'golang:([0-9][0-9.]*)([^0-9.]|$)')
     # a Dockerfile with no golang base is fine; one with a base must match
     [ "${#out[@]}" -eq 0 ] || compare "$f" 'golang base image' "${out[@]}"
   done < <(find "$root" -name 'Dockerfile*' -type f -not -path '*/node_modules/*' -not -path '*/.git/*' | sort)
@@ -74,6 +74,13 @@ check_sites() {
     f=${f#"$root"/}
     mapfile -t out < <(grab "$root/$f" "go-version: *['\"]?([0-9][0-9.]*)['\"]?[[:space:]]*(#.*)?\$")
     [ "${#out[@]}" -eq 0 ] || compare "$f" 'go-version literal' "${out[@]}"
+    # a literal the strict pattern cannot parse (1.26.x, a matrix value) is a
+    # failure, not a skip; `go-version-file:` and `${{ ... }}` values are exempt
+    while IFS= read -r line; do
+      if ! grep -qE "go-version: *['\"]?[0-9][0-9.]*['\"]?[[:space:]]*(#.*)?\$" <<<"$line"; then
+        echo "UNPARSED $f: go-version literal not a plain x.y.z: ${line#"${line%%[![:space:]]*}"}"; bad=1
+      fi
+    done < <(grep -E "go-version: *[^[:space:]#$]" "$root/$f" || true)
   done < <(find "$root/.github/workflows" -name '*.yml' -type f | sort)
 
   f=scripts/toolchains/tools.lock.json
@@ -102,6 +109,7 @@ self_test() {
     printf '| Go | %s | matches go.mod |\n\nGO_VERSION=<version> make x\n' "$v" >"$r/scripts/bundle/README.md"
     printf 'FROM golang:%s-bookworm AS build\nARG G=docker.io/library/golang:%s-bookworm\n' "$v" "$v" >"$r/images/x/Dockerfile"
     printf "      - uses: a\n        with:\n          go-version: '%s'\n          go-version-file: go.mod\n" "$v" >"$r/.github/workflows/a.yml"
+    printf "FROM golang:%s\n" "$v" >"$r/images/x/Dockerfile.bare"
     printf '{"tools":[{"name": "go",\n "version": "%s",\n "url": "https://go.dev/dl/go%s.linux-amd64.tar.gz"},\n {"built_with": "go%s"}]}\n' "$v" "$v" "$v" >"$r/scripts/toolchains/tools.lock.json"
   }
   mk "$tmp/ok"
@@ -109,6 +117,16 @@ self_test() {
     echo "self-test: consistent tree was rejected"; check_sites "$tmp/ok" || true; return 1
   fi
   echo "self-test: consistent tree passes"
+  if ! check_sites "$tmp/ok/" >/dev/null; then
+    echo "self-test: consistent tree with a trailing-slash root was rejected"; return 1
+  fi
+  # a trailing slash on the root must not hide a mismatch (it once skipped the Dockerfiles)
+  mk "$tmp/slash"; sed -i -E "1s/$v/$old/" "$tmp/slash/images/x/Dockerfile"
+  if check_sites "$tmp/slash/" >/dev/null; then
+    echo "self-test: seeded 'trailing-slash-root' was NOT caught"; rc=1
+  else
+    echo "self-test: seeded 'trailing-slash-root' caught"
+  fi
   while IFS='|' read -r name file expr; do
     mk "$tmp/$name"
     sed -i -E "$expr" "$tmp/$name/$file"
@@ -129,6 +147,8 @@ workflow-literal|.github/workflows/a.yml|s/go-version: '$v'/go-version: '$old'/
 lock-url|scripts/toolchains/tools.lock.json|s/go$v\.linux/go$old.linux/
 lock-built-with|scripts/toolchains/tools.lock.json|s/"go$v"/"go$old"/
 lock-version|scripts/toolchains/tools.lock.json|s/"version": "$v"/"version": "$old"/
+bare-from-eol|images/x/Dockerfile.bare|s/$v/1.26.0/
+unparsable-workflow-literal|.github/workflows/a.yml|s/go-version: '$v'/go-version: '1.26.x'/
 renamed-default|hacks/runner/install.sh|s/GO_VERSION/GOLANG_VER/g
 CASES
   [ "$rc" -eq 0 ] && echo "self-test: ok"
