@@ -1052,12 +1052,21 @@ a running box and again at every start while the switch is on:
      project's settings (when the managed settings set
      `allowManagedPermissionRulesOnly`, only the managed settings count for
      this allow). In every mode the wrapper stops if any settings file has a
-     `Bash` ask rule or cannot be parsed. That veto is not narrowed by
+     `Bash` ask rule or cannot be parsed. The managed files the hook reads
+     are `managed-settings.json` and the `managed-settings.d/*.json`
+     drop-ins beside it in Claude Code's system directory, on macOS
+     (`/Library/Application Support/ClaudeCode/`) as on Linux
+     (`/etc/claude-code/`); Claude Code's managed-settings page documents
+     the drop-in directory for both (read 2026-12-16). That veto is not narrowed by
      `allowManagedPermissionRulesOnly`: an ask rule in a file the session
      itself ignores still counts, because that errs toward not wrapping.
      Under `bypassPermissions` the `--allowedTools` and `--settings` flags
      make no difference. Sessions in `plan` or `auto` mode are never
-     wrapped, and under the other modes a session given rules only through
+     wrapped (for `auto` this is the current truth, not a measured one: with
+     a stub endpoint the wrapped command went to auto mode's safety check,
+     which the stub cannot serve; whether a real account's check approves it
+     is not yet checked live, tracked in #4367, so `auto` keeps the
+     failed-command gap until it is), and under the other modes a session given rules only through
      those two flags is not wrapped either. Changing
      the option changes the drop-in's bytes: the coverage check reads a box
      installed under the other setting as "from an earlier daemon

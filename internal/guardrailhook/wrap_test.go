@@ -306,3 +306,58 @@ func TestClaudeSettingsFiles_DefaultList(t *testing.T) {
 		}
 	}
 }
+
+// Claude Code reads managed-settings.json and a managed-settings.d/ drop-in
+// directory in the same system directory on macOS and Linux
+// (https://code.claude.com/docs/en/managed-settings, read 2026-12-16), so
+// the hook reads both on both (#4367).
+func TestManagedLayout_PerOS(t *testing.T) {
+	tests := []struct {
+		goos    string
+		known   bool
+		file    string
+		dropIns string
+	}{
+		{"darwin", true, "/Library/Application Support/ClaudeCode/managed-settings.json", "/Library/Application Support/ClaudeCode/managed-settings.d"},
+		{"linux", true, "/etc/claude-code/managed-settings.json", "/etc/claude-code/managed-settings.d"},
+		{"windows", false, "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.goos, func(t *testing.T) {
+			got, ok := managedLayoutFor(tc.goos)
+			if ok != tc.known || got.File != tc.file || got.DropInDir != tc.dropIns {
+				t.Fatalf("managedLayoutFor(%q) = %+v, %v; want file %q dir %q known %v", tc.goos, got, ok, tc.file, tc.dropIns, tc.known)
+			}
+		})
+	}
+}
+
+// The drop-in files come after the main file, in alphabetical order, as
+// managed files; hidden files and non-.json files are ignored.
+func TestManagedSettingsFiles_DropIns(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "managed-settings.d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"20-b.json", "10-a.json", ".hidden.json", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	main := filepath.Join(root, "managed-settings.json")
+	got := managedSettingsFiles(managedLayout{File: main, DropInDir: dir})
+	want := []SettingsFile{
+		{Path: main, Managed: true},
+		{Path: filepath.Join(dir, "10-a.json"), Managed: true},
+		{Path: filepath.Join(dir, "20-b.json"), Managed: true},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	}
+}
