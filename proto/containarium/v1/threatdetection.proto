@@ -585,7 +585,7 @@ message SetFilePolicyResponse {
 }
 
 // WorkspaceWatch is a box's workspace watch (#4377). While it is enabled,
-// every successful open under prefix inside the box is stored as a trace
+// opens under prefix inside the box are stored as a trace
 // FILE_OPEN record: path, access mode, process and file identity, never
 // contents. An open does not show that data was read or written. Record
 // only: nothing is refused.
@@ -1339,7 +1339,7 @@ service ThreatDetectionService {
     };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Set a box's workspace watch";
-      description: "While enabled, every successful open under the prefix (default /workspace) inside the box is stored as a trace FILE_OPEN record: path, access mode, process and file identity, never contents. Record only; nothing is refused.";
+      description: "While enabled, opens under the prefix (default /workspace) inside the box are stored as trace FILE_OPEN records: path, access mode, process and file identity, never contents. A recorded open may still have been refused, and O_PATH opens are not seen. Record only; nothing is refused.";
       tags: "Security";
     };
   }

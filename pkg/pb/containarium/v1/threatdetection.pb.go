@@ -2991,7 +2991,7 @@ func (x *SetFilePolicyResponse) GetEffective() *FilePolicy {
 }
 
 // WorkspaceWatch is a box's workspace watch (#4377). While it is enabled,
-// every successful open under prefix inside the box is stored as a trace
+// opens under prefix inside the box are stored as a trace
 // FILE_OPEN record: path, access mode, process and file identity, never
 // contents. An open does not show that data was read or written. Record
 // only: nothing is refused.
@@ -6045,7 +6045,7 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\x19FLOW_PROTOCOL_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11FLOW_PROTOCOL_TCP\x10\x01\x12\x15\n" +
 	"\x11FLOW_PROTOCOL_UDP\x10\x02\x12\x16\n" +
-	"\x12FLOW_PROTOCOL_ICMP\x10\x032\xf9=\n" +
+	"\x12FLOW_PROTOCOL_ICMP\x10\x032\xb5>\n" +
 	"\x16ThreatDetectionService\x12\xae\x02\n" +
 	"\x0fGetSentryStatus\x12'.containarium.v1.GetSentryStatusRequest\x1a(.containarium.v1.GetSentryStatusResponse\"\xc7\x01\x92A\xa1\x01\n" +
 	"\bSecurity\x12\"Get threat-detection sentry status\x1aqReturns the background detection engine's on/off state (disabled, unavailable, degraded, ok) and per-rule health.\x82\xd3\xe4\x93\x02\x1c\x12\x1a/v1/security/sentry/status\x12\xa5\x02\n" +
@@ -6082,9 +6082,9 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\rSetFilePolicy\x12%.containarium.v1.SetFilePolicyRequest\x1a&.containarium.v1.SetFilePolicyResponse\"\xd6\x02\x92A\xaf\x02\n" +
 	"\bSecurity\x12\x13Set the file policy\x1a\x8d\x02Sets which paths a box may not open or execute (LOG_ONLY or ENFORCE, with per-path allowed executables). Refusal happens only in ENFORCE and only when the daemon's enforce switch is set. With container set it writes a per-container override; clear_override removes one.\x82\xd3\xe4\x93\x02\x1d:\x01*\x1a\x18/v1/security/file-policy\x12\xaa\x02\n" +
 	"\x11GetWorkspaceWatch\x12).containarium.v1.GetWorkspaceWatchRequest\x1a*.containarium.v1.GetWorkspaceWatchResponse\"\xbd\x01\x92A\x89\x01\n" +
-	"\bSecurity\x12\x1bGet a box's workspace watch\x1a`Whether every open under a path prefix in the box is recorded as a trace record, and the prefix.\x82\xd3\xe4\x93\x02*\x12(/v1/security/workspace-watch/{container}\x12\xb1\x03\n" +
-	"\x11SetWorkspaceWatch\x12).containarium.v1.SetWorkspaceWatchRequest\x1a*.containarium.v1.SetWorkspaceWatchResponse\"\xc4\x02\x92A\x89\x02\n" +
-	"\bSecurity\x12\x1bSet a box's workspace watch\x1a\xdf\x01While enabled, every successful open under the prefix (default /workspace) inside the box is stored as a trace FILE_OPEN record: path, access mode, process and file identity, never contents. Record only; nothing is refused.\x82\xd3\xe4\x93\x021:\x05watch\x1a(/v1/security/workspace-watch/{container}\x12\xd2\x03\n" +
+	"\bSecurity\x12\x1bGet a box's workspace watch\x1a`Whether every open under a path prefix in the box is recorded as a trace record, and the prefix.\x82\xd3\xe4\x93\x02*\x12(/v1/security/workspace-watch/{container}\x12\xed\x03\n" +
+	"\x11SetWorkspaceWatch\x12).containarium.v1.SetWorkspaceWatchRequest\x1a*.containarium.v1.SetWorkspaceWatchResponse\"\x80\x03\x92A\xc5\x02\n" +
+	"\bSecurity\x12\x1bSet a box's workspace watch\x1a\x9b\x02While enabled, opens under the prefix (default /workspace) inside the box are stored as trace FILE_OPEN records: path, access mode, process and file identity, never contents. A recorded open may still have been refused, and O_PATH opens are not seen. Record only; nothing is refused.\x82\xd3\xe4\x93\x021:\x05watch\x1a(/v1/security/workspace-watch/{container}\x12\xd2\x03\n" +
 	"\x16StreamFilePolicyEvents\x12..containarium.v1.StreamFilePolicyEventsRequest\x1a/.containarium.v1.StreamFilePolicyEventsResponse\"\xd4\x02\x92A\xa9\x02\n" +
 	"\bSecurity\x12\x19Stream file-policy events\x1a\x81\x02Streams operations that matched a box's file policy, as newline-delimited JSON (each chunk wraps one event under `result.event`). `since` replays the daemon's bounded in-memory buffer; `follow` keeps the stream open. Events are not written to the audit log.\x82\xd3\xe4\x93\x02!\x12\x1f/v1/security/file-policy/events0\x01BKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
 

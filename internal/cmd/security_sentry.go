@@ -51,6 +51,9 @@ type sentryStatusEnvelope struct {
 	// FileOpenTelemetry / FileOpenEventsLost (#3916), like the exec pair.
 	FileOpenTelemetry  string      `json:"fileOpenTelemetry"`
 	FileOpenEventsLost json.Number `json:"fileOpenEventsLost"`
+	// The workspace watch's loss counts (#4377).
+	WorkspaceOpenEventsLost      json.Number `json:"workspaceOpenEventsLost"`
+	WorkspaceOpenPathsUnresolved json.Number `json:"workspaceOpenPathsUnresolved"`
 	// FilePolicy (#4014): "ok" or "unavailable (<reason>)".
 	FilePolicy         string                    `json:"filePolicy"`
 	FilePolicyCounters *sentryFilePolicyCounters `json:"filePolicyCounters"`
@@ -114,6 +117,12 @@ func printSentryStatus(w interface{ Write([]byte) (int, error) }, out sentryStat
 		fmt.Fprintf(w, "file-open-telemetry: %s\n", out.FileOpenTelemetry)
 		if lost := out.FileOpenEventsLost.String(); lost != "" && lost != "0" {
 			fmt.Fprintf(w, "file-open-events-lost: %s\n", lost)
+		}
+		if lost := out.WorkspaceOpenEventsLost.String(); lost != "" && lost != "0" {
+			fmt.Fprintf(w, "workspace-open-events-lost: %s\n", lost)
+		}
+		if n := out.WorkspaceOpenPathsUnresolved.String(); n != "" && n != "0" {
+			fmt.Fprintf(w, "workspace-open-paths-unresolved: %s\n", n)
 		}
 	}
 	if out.FilePolicy != "" {
