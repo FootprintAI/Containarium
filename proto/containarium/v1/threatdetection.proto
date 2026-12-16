@@ -584,6 +584,37 @@ message SetFilePolicyResponse {
   FilePolicy effective = 1;
 }
 
+// WorkspaceWatch is a box's workspace watch (#4377). While it is enabled,
+// every successful open under prefix inside the box is stored as a trace
+// FILE_OPEN record: path, access mode, process and file identity, never
+// contents. An open does not show that data was read or written. Record
+// only: nothing is refused.
+message WorkspaceWatch {
+  bool enabled = 1;
+  // Absolute path as seen inside the box, at most 255 bytes once cleaned.
+  // Empty means /workspace. Ignored when enabled is false.
+  string prefix = 2;
+}
+
+message GetWorkspaceWatchRequest {
+  string container = 1;
+}
+
+message GetWorkspaceWatchResponse {
+  // enabled is false when no watch is stored for the box.
+  WorkspaceWatch watch = 1;
+}
+
+message SetWorkspaceWatchRequest {
+  string container = 1;
+  WorkspaceWatch watch = 2;
+}
+
+message SetWorkspaceWatchResponse {
+  // The watch as stored, with the prefix cleaned.
+  WorkspaceWatch watch = 1;
+}
+
 message StreamFilePolicyEventsRequest {
   // Restrict to one container; empty streams every container.
   string container = 1;
@@ -723,6 +754,14 @@ message GetSentryStatusResponse {
   FilePolicyCounters file_policy_counters = 11;
   // Which entry point is attached; UNSPECIFIED unless file_policy is "ok".
   FilePolicyHookPath file_policy_hook_path = 12;
+  // Workspace-watch opens (#4377) the kernel could not hand over because the
+  // workspace ring was full, cumulative since the openwatch object loaded.
+  // The trace records covering that period are marked incomplete.
+  int64 workspace_open_events_lost = 13;
+  // Opens in a workspace-watched box whose path the kernel could not
+  // resolve, so the prefix was never checked; cumulative since the object
+  // loaded. They also mark the period's trace records incomplete.
+  int64 workspace_open_paths_unresolved = 14;
 }
 
 // FilePolicyHookPath is which kernel entry point enforces the file policy
@@ -1272,6 +1311,35 @@ service ThreatDetectionService {
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Set the file policy";
       description: "Sets which paths a box may not open or execute (LOG_ONLY or ENFORCE, with per-path allowed executables). Refusal happens only in ENFORCE and only when the daemon's enforce switch is set. With container set it writes a per-container override; clear_override removes one.";
+      tags: "Security";
+    };
+  }
+
+  // GetWorkspaceWatch returns a box's workspace watch (#4377).
+  // security:read and access to the box, like GetFilePolicy.
+  rpc GetWorkspaceWatch(GetWorkspaceWatchRequest) returns (GetWorkspaceWatchResponse) {
+    option (google.api.http) = {
+      get: "/v1/security/workspace-watch/{container}"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a box's workspace watch";
+      description: "Whether every open under a path prefix in the box is recorded as a trace record, and the prefix.";
+      tags: "Security";
+    };
+  }
+
+  // SetWorkspaceWatch turns a box's workspace watch on or off (#4377).
+  // Admin + security:write, like SetFilePolicy: it decides what is recorded
+  // about a tenant's box. Stored in the daemon's database and applied on the
+  // next reconcile; needs a database (Unavailable without one).
+  rpc SetWorkspaceWatch(SetWorkspaceWatchRequest) returns (SetWorkspaceWatchResponse) {
+    option (google.api.http) = {
+      put: "/v1/security/workspace-watch/{container}"
+      body: "watch"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Set a box's workspace watch";
+      description: "While enabled, every successful open under the prefix (default /workspace) inside the box is stored as a trace FILE_OPEN record: path, access mode, process and file identity, never contents. Record only; nothing is refused.";
       tags: "Security";
     };
   }

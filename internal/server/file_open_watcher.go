@@ -236,6 +236,7 @@ func (w *FileOpenWatcher) Stop() {
 		w.ws.applied = make(map[string]string)
 		w.ws.flushMu.Lock()
 		w.ws.lastLost, w.ws.lastUnresolved = 0, 0
+		w.ws.stats = nil // the object is closed
 		w.ws.flushMu.Unlock()
 	}
 	w.mu.Unlock()

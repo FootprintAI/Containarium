@@ -211,3 +211,18 @@ func TestConsumeWorkspaceOpenEvents(t *testing.T) {
 		t.Fatalf("errors = %v, want the malformed sample only", errs)
 	}
 }
+
+func TestCleanWorkspacePrefix(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"", DefaultWorkspacePrefix},
+		{"/workspace/", "/workspace"},
+		{"/srv/./app", "/srv/app"},
+		{"relative", ""},
+		{"/" + strings.Repeat("a", wsPrefixLen), ""},
+	} {
+		got, err := CleanWorkspacePrefix(tc.in)
+		if (err != nil) != (tc.want == "") || got != tc.want {
+			t.Errorf("CleanWorkspacePrefix(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+		}
+	}
+}

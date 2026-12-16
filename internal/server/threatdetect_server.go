@@ -60,6 +60,8 @@ type ThreatDetectionServer struct {
 	// filePolicyEvents is the kernel decision stream behind
 	// StreamFilePolicyEvents (#4014); nil until wired.
 	filePolicyEvents filePolicyEventSource
+	// workspaceWatches backs Get/SetWorkspaceWatch (#4377); nil without a database.
+	workspaceWatches workspaceWatchStore
 	miningCfg        *threatdetect.MiningThresholdsConfig
 	responder        *ProcessResponder
 
@@ -598,6 +600,10 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 	if fileOpenSrc != nil {
 		fileOpenStatus, fileOpenLost = fileOpenSrc.Status(), fileOpenSrc.Lost()
 	}
+	var wsLost, wsUnresolved int64
+	if ws, ok := fileOpenSrc.(workspaceLossSource); ok {
+		wsLost, wsUnresolved = ws.WorkspaceLost()
+	}
 
 	filePolicyStatus := "unavailable (not started)"
 	var filePolicyCounters *pb.FilePolicyCounters
@@ -662,7 +668,16 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 		FilePolicy:         filePolicyStatus,
 		FilePolicyCounters: filePolicyCounters,
 		FilePolicyHookPath: filePolicyHook,
+
+		WorkspaceOpenEventsLost:      wsLost,
+		WorkspaceOpenPathsUnresolved: wsUnresolved,
 	}
+}
+
+// workspaceLossSource is the workspace watch's half of the file-open
+// watcher (#4377): the kernel's ring-full and unresolved-path counts.
+type workspaceLossSource interface {
+	WorkspaceLost() (lost, unresolved int64)
 }
 
 // StreamExecEvents streams attributed exec events from the host-side exec

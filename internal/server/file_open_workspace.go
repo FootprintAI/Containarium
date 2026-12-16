@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log"
+	"math"
 	"sync"
 	"time"
 
@@ -100,6 +101,33 @@ func (w *FileOpenWatcher) WorkspaceUnattributed() uint64 {
 		return 0
 	}
 	return w.ws.unattributed
+}
+
+// WorkspaceLost returns the kernel's workspace counters since the object
+// loaded: records lost to a full ring, and opens whose path could not be
+// resolved. 0 while nothing is loaded.
+func (w *FileOpenWatcher) WorkspaceLost() (lost, unresolved int64) {
+	w.mu.Lock()
+	var stats func() (uint64, uint64, uint64, error)
+	if w.ws != nil {
+		stats = w.ws.stats
+	}
+	w.mu.Unlock()
+	if stats == nil {
+		return 0, 0
+	}
+	_, l, u, err := stats()
+	if err != nil {
+		return 0, 0
+	}
+	return clampInt64(l), clampInt64(u)
+}
+
+func clampInt64(v uint64) int64 {
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
 }
 
 // reconcileWorkspace converges the kernel's workspace prefixes with the

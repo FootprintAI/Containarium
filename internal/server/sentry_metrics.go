@@ -25,7 +25,10 @@ const (
 	sentryWatcherExec          = "exec"
 	sentryWatcherFileOpen      = "file_open"
 	sentryWatcherFilePolicy    = "file_policy"
-	sentryFilePolicyEventsName = "threat_sentry.file_policy_events"
+	// The workspace watch's two loss counts (#4377), on the lost counter only.
+	sentryWatcherWorkspace           = "file_open_workspace"
+	sentryWatcherWorkspaceUnresolved = "file_open_workspace_unresolved"
+	sentryFilePolicyEventsName       = "threat_sentry.file_policy_events"
 )
 
 // sentryStateLabels is every state the state gauge reports. All of them are
@@ -90,6 +93,10 @@ func registerSentryMetrics(provider *sdkmetric.MeterProvider, backendID string, 
 		o.ObserveInt64(watcher, boolGauge(st.GetFileOpenTelemetry() == fileOpenTelemetryOK), attrs(sentryWatcherFileOpen))
 		o.ObserveInt64(lost, st.GetExecEventsLost(), attrs(sentryWatcherExec))
 		o.ObserveInt64(lost, st.GetFileOpenEventsLost(), attrs(sentryWatcherFileOpen))
+		// The workspace watch (#4377): records lost to a full ring, and opens
+		// whose path could not be resolved (never checked against the prefix).
+		o.ObserveInt64(lost, st.GetWorkspaceOpenEventsLost(), attrs(sentryWatcherWorkspace))
+		o.ObserveInt64(lost, st.GetWorkspaceOpenPathsUnresolved(), attrs(sentryWatcherWorkspaceUnresolved))
 		fpUp := st.GetFilePolicy() == "ok"
 		o.ObserveInt64(watcher, boolGauge(fpUp), attrs(sentryWatcherFilePolicy))
 		if c := st.GetFilePolicyCounters(); fpUp && c != nil {

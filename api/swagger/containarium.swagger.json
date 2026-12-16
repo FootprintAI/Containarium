@@ -9058,6 +9058,76 @@
         ]
       }
     },
+    "/v1/security/workspace-watch/{container}": {
+      "get": {
+        "summary": "Get a box's workspace watch",
+        "description": "Whether every open under a path prefix in the box is recorded as a trace record, and the prefix.",
+        "operationId": "ThreatDetectionService_GetWorkspaceWatch",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/GetWorkspaceWatchResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "container",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      },
+      "put": {
+        "summary": "Set a box's workspace watch",
+        "description": "While enabled, every successful open under the prefix (default /workspace) inside the box is stored as a trace FILE_OPEN record: path, access mode, process and file identity, never contents. Record only; nothing is refused.",
+        "operationId": "ThreatDetectionService_SetWorkspaceWatch",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/SetWorkspaceWatchResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "container",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "watch",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/WorkspaceWatch"
+            }
+          }
+        ],
+        "tags": [
+          "Security"
+        ]
+      }
+    },
     "/v1/ssh/authorize": {
       "post": {
         "summary": "Authorize SSH connection",
@@ -18297,6 +18367,16 @@
         "filePolicyHookPath": {
           "$ref": "#/definitions/FilePolicyHookPath",
           "description": "Which entry point is attached; UNSPECIFIED unless file_policy is \"ok\"."
+        },
+        "workspaceOpenEventsLost": {
+          "type": "string",
+          "format": "int64",
+          "description": "Workspace-watch opens (#4377) the kernel could not hand over because the\nworkspace ring was full, cumulative since the openwatch object loaded.\nThe trace records covering that period are marked incomplete."
+        },
+        "workspaceOpenPathsUnresolved": {
+          "type": "string",
+          "format": "int64",
+          "description": "Opens in a workspace-watched box whose path the kernel could not\nresolve, so the prefix was never checked; cumulative since the object\nloaded. They also mark the period's trace records incomplete."
         }
       }
     },
@@ -18533,6 +18613,15 @@
         }
       },
       "description": "GetWorkspaceAccessResponse carries a bootstrap URL the console can load in an\niframe to sign the user into the in-box workspace proxy without a prompt."
+    },
+    "GetWorkspaceWatchResponse": {
+      "type": "object",
+      "properties": {
+        "watch": {
+          "$ref": "#/definitions/WorkspaceWatch",
+          "description": "enabled is false when no watch is stored for the box."
+        }
+      }
     },
     "GetZapAlertSummaryResponse": {
       "type": "object",
@@ -24595,6 +24684,15 @@
         }
       }
     },
+    "SetWorkspaceWatchResponse": {
+      "type": "object",
+      "properties": {
+        "watch": {
+          "$ref": "#/definitions/WorkspaceWatch",
+          "description": "The watch as stored, with the prefix cleaned."
+        }
+      }
+    },
     "SpawnSandboxRequest": {
       "type": "object",
       "properties": {
@@ -27390,6 +27488,19 @@
         }
       },
       "description": "WithdrawCapacityResponse confirms the backend is no longer advertising."
+    },
+    "WorkspaceWatch": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "prefix": {
+          "type": "string",
+          "description": "Absolute path as seen inside the box, at most 255 bytes once cleaned.\nEmpty means /workspace. Ignored when enabled is false."
+        }
+      },
+      "description": "WorkspaceWatch is a box's workspace watch (#4377). While it is enabled,\nevery successful open under prefix inside the box is stored as a trace\nFILE_OPEN record: path, access mode, process and file identity, never\ncontents. An open does not show that data was read or written. Record\nonly: nothing is refused."
     },
     "WriteBoxFileBody": {
       "type": "object",

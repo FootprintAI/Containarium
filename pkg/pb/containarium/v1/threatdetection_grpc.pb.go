@@ -36,6 +36,8 @@ const (
 	ThreatDetectionService_StreamFileOpenEvents_FullMethodName   = "/containarium.v1.ThreatDetectionService/StreamFileOpenEvents"
 	ThreatDetectionService_GetFilePolicy_FullMethodName          = "/containarium.v1.ThreatDetectionService/GetFilePolicy"
 	ThreatDetectionService_SetFilePolicy_FullMethodName          = "/containarium.v1.ThreatDetectionService/SetFilePolicy"
+	ThreatDetectionService_GetWorkspaceWatch_FullMethodName      = "/containarium.v1.ThreatDetectionService/GetWorkspaceWatch"
+	ThreatDetectionService_SetWorkspaceWatch_FullMethodName      = "/containarium.v1.ThreatDetectionService/SetWorkspaceWatch"
 	ThreatDetectionService_StreamFilePolicyEvents_FullMethodName = "/containarium.v1.ThreatDetectionService/StreamFilePolicyEvents"
 )
 
@@ -119,6 +121,14 @@ type ThreatDetectionServiceClient interface {
 	// what a tenant's box may open or run. Fails with a FilePolicyErrorDetail
 	// (KEY_MAP_FULL) when the entries do not fit the kernel map.
 	SetFilePolicy(ctx context.Context, in *SetFilePolicyRequest, opts ...grpc.CallOption) (*SetFilePolicyResponse, error)
+	// GetWorkspaceWatch returns a box's workspace watch (#4377).
+	// security:read and access to the box, like GetFilePolicy.
+	GetWorkspaceWatch(ctx context.Context, in *GetWorkspaceWatchRequest, opts ...grpc.CallOption) (*GetWorkspaceWatchResponse, error)
+	// SetWorkspaceWatch turns a box's workspace watch on or off (#4377).
+	// Admin + security:write, like SetFilePolicy: it decides what is recorded
+	// about a tenant's box. Stored in the daemon's database and applied on the
+	// next reconcile; needs a database (Unavailable without one).
+	SetWorkspaceWatch(ctx context.Context, in *SetWorkspaceWatchRequest, opts ...grpc.CallOption) (*SetWorkspaceWatchResponse, error)
 	// StreamFilePolicyEvents streams matched operations (logged or denied),
 	// optionally replaying the daemon's short in-memory buffer first.
 	// Admin + security:read.
@@ -321,6 +331,26 @@ func (c *threatDetectionServiceClient) SetFilePolicy(ctx context.Context, in *Se
 	return out, nil
 }
 
+func (c *threatDetectionServiceClient) GetWorkspaceWatch(ctx context.Context, in *GetWorkspaceWatchRequest, opts ...grpc.CallOption) (*GetWorkspaceWatchResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetWorkspaceWatchResponse)
+	err := c.cc.Invoke(ctx, ThreatDetectionService_GetWorkspaceWatch_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *threatDetectionServiceClient) SetWorkspaceWatch(ctx context.Context, in *SetWorkspaceWatchRequest, opts ...grpc.CallOption) (*SetWorkspaceWatchResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetWorkspaceWatchResponse)
+	err := c.cc.Invoke(ctx, ThreatDetectionService_SetWorkspaceWatch_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *threatDetectionServiceClient) StreamFilePolicyEvents(ctx context.Context, in *StreamFilePolicyEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StreamFilePolicyEventsResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &ThreatDetectionService_ServiceDesc.Streams[2], ThreatDetectionService_StreamFilePolicyEvents_FullMethodName, cOpts...)
@@ -420,6 +450,14 @@ type ThreatDetectionServiceServer interface {
 	// what a tenant's box may open or run. Fails with a FilePolicyErrorDetail
 	// (KEY_MAP_FULL) when the entries do not fit the kernel map.
 	SetFilePolicy(context.Context, *SetFilePolicyRequest) (*SetFilePolicyResponse, error)
+	// GetWorkspaceWatch returns a box's workspace watch (#4377).
+	// security:read and access to the box, like GetFilePolicy.
+	GetWorkspaceWatch(context.Context, *GetWorkspaceWatchRequest) (*GetWorkspaceWatchResponse, error)
+	// SetWorkspaceWatch turns a box's workspace watch on or off (#4377).
+	// Admin + security:write, like SetFilePolicy: it decides what is recorded
+	// about a tenant's box. Stored in the daemon's database and applied on the
+	// next reconcile; needs a database (Unavailable without one).
+	SetWorkspaceWatch(context.Context, *SetWorkspaceWatchRequest) (*SetWorkspaceWatchResponse, error)
 	// StreamFilePolicyEvents streams matched operations (logged or denied),
 	// optionally replaying the daemon's short in-memory buffer first.
 	// Admin + security:read.
@@ -484,6 +522,12 @@ func (UnimplementedThreatDetectionServiceServer) GetFilePolicy(context.Context, 
 }
 func (UnimplementedThreatDetectionServiceServer) SetFilePolicy(context.Context, *SetFilePolicyRequest) (*SetFilePolicyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetFilePolicy not implemented")
+}
+func (UnimplementedThreatDetectionServiceServer) GetWorkspaceWatch(context.Context, *GetWorkspaceWatchRequest) (*GetWorkspaceWatchResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetWorkspaceWatch not implemented")
+}
+func (UnimplementedThreatDetectionServiceServer) SetWorkspaceWatch(context.Context, *SetWorkspaceWatchRequest) (*SetWorkspaceWatchResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetWorkspaceWatch not implemented")
 }
 func (UnimplementedThreatDetectionServiceServer) StreamFilePolicyEvents(*StreamFilePolicyEventsRequest, grpc.ServerStreamingServer[StreamFilePolicyEventsResponse]) error {
 	return status.Error(codes.Unimplemented, "method StreamFilePolicyEvents not implemented")
@@ -802,6 +846,42 @@ func _ThreatDetectionService_SetFilePolicy_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ThreatDetectionService_GetWorkspaceWatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWorkspaceWatchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ThreatDetectionServiceServer).GetWorkspaceWatch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ThreatDetectionService_GetWorkspaceWatch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ThreatDetectionServiceServer).GetWorkspaceWatch(ctx, req.(*GetWorkspaceWatchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ThreatDetectionService_SetWorkspaceWatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetWorkspaceWatchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ThreatDetectionServiceServer).SetWorkspaceWatch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ThreatDetectionService_SetWorkspaceWatch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ThreatDetectionServiceServer).SetWorkspaceWatch(ctx, req.(*SetWorkspaceWatchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _ThreatDetectionService_StreamFilePolicyEvents_Handler(srv interface{}, stream grpc.ServerStream) error {
 	m := new(StreamFilePolicyEventsRequest)
 	if err := stream.RecvMsg(m); err != nil {
@@ -879,6 +959,14 @@ var ThreatDetectionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetFilePolicy",
 			Handler:    _ThreatDetectionService_SetFilePolicy_Handler,
+		},
+		{
+			MethodName: "GetWorkspaceWatch",
+			Handler:    _ThreatDetectionService_GetWorkspaceWatch_Handler,
+		},
+		{
+			MethodName: "SetWorkspaceWatch",
+			Handler:    _ThreatDetectionService_SetWorkspaceWatch_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
