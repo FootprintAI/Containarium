@@ -107,6 +107,7 @@ var (
 	guardrailHookFullScanMax  int
 	guardrailHookSpoolMax     int64
 	guardrailHookBlockOnBatch bool
+	guardrailHookTrace        bool
 	guardrailHookWrapCommands bool
 )
 
@@ -127,6 +128,7 @@ func init() {
 	})
 	f.Int64Var(&guardrailHookSpoolMax, "spool-max-bytes", guardrailhook.DefaultSpoolMaxBytes, "Size bound of the findings spool. Rows that would not fit are dropped")
 	f.BoolVar(&guardrailHookWrapCommands, "wrap-failed-commands", false, "Off by default. =true prefixes each Bash command with an EXIT trap that reports a non-zero exit status and exits 0, so a failed command's output is redacted like any other result (#3765). Applied only in bypassPermissions, or in default, acceptEdits or dontAsk mode when the Claude Code settings allow all of Bash (\"Bash\" or \"Bash(*)\"), and no Bash ask rule is set: under narrower rules, and in plan or auto mode, Claude Code does not run the wrapped command. The permission prompt shows the prefix")
+	f.BoolVar(&guardrailHookTrace, "trace", false, "Off by default. Record each prompt (not its text) and tool call, with its session and prompt ids and masked command text, in the state directory for the agent task trace. Nothing is sent anywhere by the hook")
 	f.BoolVar(&guardrailHookBlockOnBatch, "block-on-batch-finding", false, "Stop the turn and hold the session on any value PostToolBatch finds, not only on one in a result PostToolUse did not scan. A result the engine could not scan stops the turn with or without this flag")
 }
 
@@ -160,6 +162,7 @@ func runGuardrailHook(cmd *cobra.Command, args []string) (code int) {
 		// The flag is off by default (#3840); the handler's zero value means on, so the flag decides.
 		DisableCommandWrapper: !guardrailHookWrapCommands,
 		SettingsFiles:         guardrailHookSettingsFiles,
+		Trace:                 guardrailHookTrace,
 	}
 	if cfg.StateDir == "" {
 		if cfg.StateDir, err = guardrailhook.DefaultStateDir(); err != nil {
