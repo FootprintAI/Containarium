@@ -48,7 +48,7 @@ func (b *traceBuilder) exec(attr pb.TraceAttribution, prompt string, argv ...str
 	ev := &pb.TraceEvent{SessionId: tSession, PromptId: prompt, ContainerName: tBox,
 		Type: pb.TraceEventType_TRACE_EVENT_TYPE_PROCESS_EXEC, Source: pb.TraceEventSource_TRACE_EVENT_SOURCE_EBPF,
 		Attribution: attr, IdentitySource: pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED,
-		OccurredAt: b.at(), Argv: argv, Process: &pb.TraceProcess{HostPid: uint32(1000 + b.sec)}}
+		OccurredAt: b.at(), Argv: argv, Process: &pb.TraceProcess{HostPid: 4242}}
 	b.evs = append(b.evs, ev)
 	return ev
 }

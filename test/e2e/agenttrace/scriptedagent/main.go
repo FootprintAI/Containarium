@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command scriptedagent plays a coding agent's client inside a box for the
 // agent task trace lane (scripts/agent-trace-e2e.sh, #4384). It is test-only
 // and never built into a shipped binary. It makes no model call and needs no
@@ -312,7 +314,7 @@ func (a *agent) bash(toolUseID, command string) (batchToolCall, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return batchToolCall{}, fmt.Errorf("Bash %s failed: %w: %s", toolUseID, err, stderr.String())
+		return batchToolCall{}, fmt.Errorf("the Bash call %s failed: %w: %s", toolUseID, err, stderr.String())
 	}
 	resp := bashResponse{Stdout: stdout.String(), Stderr: stderr.String()}
 	post, err := a.hook("PostToolUse", hookInput{ToolName: "Bash", ToolUseID: toolUseID, ToolInput: &in, ToolResponse: &resp})
