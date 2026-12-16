@@ -2404,3 +2404,15 @@ func applyProtoLifecycle(info *incus.ContainerInfo, c *pb.Container) {
 	// Kept from the box's create (#4200), so `containarium get` shows them.
 	info.ProvisioningWarnings = c.ProvisioningWarnings
 }
+
+// QueryTraceEvents reads one page of a session's agent task trace via gRPC
+// (#4384). Follow next_offset for the rest.
+func (c *GRPCClient) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	resp, err := pb.NewTraceServiceClient(c.conn).QueryTraceEvents(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("query trace events: %w", err)
+	}
+	return resp, nil
+}
