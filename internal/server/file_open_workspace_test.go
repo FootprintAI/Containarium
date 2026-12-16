@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -344,7 +345,16 @@ func TestFileOpenWorkspace_WorkspaceLostReadsTheKernelCounters(t *testing.T) {
 }
 
 // fakeAttributor follows one box and files its records under one session.
-type fakeAttributor struct{ box string }
+type fakeAttributor struct {
+	box   string
+	noted *[]string
+}
+
+func (f fakeAttributor) NoteOpen(ev *pb.TraceEvent) {
+	if f.noted != nil {
+		*f.noted = append(*f.noted, fmt.Sprintf("%s/%d", ev.GetContainerName(), ev.GetProcess().GetHostPid()))
+	}
+}
 
 func (f fakeAttributor) AttributeOpen(ev *pb.TraceEvent) bool {
 	if ev.GetContainerName() != f.box {
@@ -373,5 +383,18 @@ func TestFileOpenWorkspace_ClosedRecordsAreAttributed(t *testing.T) {
 	}
 	if b == nil || b.GetSessionId() != "" || b.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED {
 		t.Errorf("box-b record: %v", b)
+	}
+}
+
+// Every open is shown to the attributor when it is seen, so the opener's
+// lineage is taken then, not when the record closes (#4383).
+func TestFileOpenWorkspace_OpensAreNotedWhenSeen(t *testing.T) {
+	h := newWSHarness(t, map[string]string{"box-a": "/workspace"})
+	var noted []string
+	h.w.SetWorkspaceAttribution(fakeAttributor{box: "box-a", noted: &noted})
+	h.open("box-a", 41, "/workspace/a.go", 0, 7001, 499*time.Second)
+	h.open("box-a", 41, "/workspace/a.go", 0, 7001, 499*time.Second)
+	if len(noted) != 2 || noted[0] != "box-a/41" {
+		t.Errorf("noted %v", noted)
 	}
 }

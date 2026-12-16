@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/guardraildropin"
+	"github.com/footprintai/containarium/internal/trace"
 	"github.com/footprintai/containarium/internal/trace/correlate"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -52,6 +53,15 @@ const (
 	// execTraceOutboxMax bounds the events kept while the store is failing;
 	// past it the oldest are dropped and counted.
 	execTraceOutboxMax = 16384
+	// execTraceLeaveGrace is how long a box that left one-session mode (or
+	// stopped) is still answered for, so the file-open records pending for
+	// it when it left, which close a merge window after their first open,
+	// keep their session. It is also how long the lineage taken at an open
+	// is kept after the process's last open.
+	execTraceLeaveGrace = trace.FileOpenWindow + 3*workspaceFlushInterval
+	// execTraceMaxOpeners bounds the processes whose open-time lineage is kept
+	// per box; past it an open's lineage is looked up when its record closes.
+	execTraceMaxOpeners = 8192
 )
 
 // procParents reads the process tree from /proc, in the daemon's (the host's)
@@ -104,6 +114,19 @@ type execTraceBox struct {
 	window               time.Time
 	agentRows, otherRows int
 	stats, logged        ExecTraceStats
+	// opens: the lineage of each process that opened a watched file, taken
+	// when it opened it, and again each time it started a program since.
+	opens map[uint32][]openLineage
+	// left: when the box left the mode; zero while it is followed.
+	left time.Time
+}
+
+// openLineage is a process's lineage from at on. start names the process.
+type openLineage struct {
+	start    uint64
+	at       time.Time
+	lin      correlate.Lineage
+	lastOpen time.Time
 }
 
 // ExecTraceRecorder files the exec events of one-session boxes in the trace
@@ -122,11 +145,15 @@ type ExecTraceRecorder struct {
 	queue        chan ExecEventRecord
 	queueDropped atomic.Uint64
 
-	mu     sync.Mutex
-	boxes  map[string]*execTraceBox
-	outbox []*pb.TraceEvent // resolved, not yet stored
-	seq    uint64
-	missed uint64 // ringLost + queueDropped when last looked at
+	mu    sync.Mutex
+	boxes map[string]*execTraceBox
+	// leaving: boxes that left the mode within execTraceLeaveGrace. They are
+	// answered for by AttributeOpen only; their correlation is kept until
+	// the grace ends.
+	leaving map[string]*execTraceBox
+	outbox  []*pb.TraceEvent // resolved, not yet stored
+	seq     uint64
+	missed  uint64 // ringLost + queueDropped when last looked at
 	// outboxDropped counts events dropped because the store kept failing.
 	outboxDropped uint64
 
@@ -140,7 +167,7 @@ type ExecTraceRecorder struct {
 func NewExecTraceRecorder(sink traceInserter, parents correlate.Parents) *ExecTraceRecorder {
 	return &ExecTraceRecorder{
 		sink: sink, corr: correlate.New(parents), parents: parents, now: time.Now, maxPending: execTraceMaxPending,
-		queue: make(chan ExecEventRecord, execTraceQueue), boxes: map[string]*execTraceBox{},
+		queue: make(chan ExecEventRecord, execTraceQueue), boxes: map[string]*execTraceBox{}, leaving: map[string]*execTraceBox{},
 		stopCh: make(chan struct{}), done: make(chan struct{}),
 	}
 }
@@ -154,8 +181,10 @@ func (w *ExecWatcher) SetTraceRecorder(r *ExecTraceRecorder) {
 }
 
 // SetBoxes says which boxes to follow: the running ones in one-session mode
-// with the hook on. A box that left is forgotten; what it had waiting is
-// filed as it stands.
+// with the hook on. What a box that left had waiting is filed as it stands;
+// the box is forgotten after execTraceLeaveGrace, and until then answers only
+// for the file-open records pending when it left. A box that comes back
+// within the grace starts afresh.
 func (r *ExecTraceRecorder) SetBoxes(containers []incus.ContainerInfo) {
 	want := make(map[string]struct{})
 	for _, c := range containers {
@@ -166,19 +195,78 @@ func (r *ExecTraceRecorder) SetBoxes(containers []incus.ContainerInfo) {
 	r.enabled.Store(&want)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := r.now()
 	for name, b := range r.boxes {
 		if _, ok := want[name]; !ok {
-			r.settleLocked(name, b, r.now(), true)
+			r.settleLocked(name, b, now, true)
 			delete(r.boxes, name)
-			r.corr.Forget(name)
+			b.left = now
+			r.leaving[name] = b
 		}
 	}
 	for name := range want {
-		if r.boxes[name] == nil {
-			r.boxes[name] = &execTraceBox{}
+		if r.boxes[name] != nil {
+			continue
+		}
+		if r.leaving[name] != nil {
+			delete(r.leaving, name)
+			r.corr.Forget(name)
+		}
+		r.boxes[name] = &execTraceBox{}
+	}
+}
+
+// forgetLeftLocked forgets the boxes whose grace ended, and the open-time
+// lineages no pending record can still need. Callers hold r.mu.
+func (r *ExecTraceRecorder) forgetLeftLocked(now time.Time) {
+	for name, b := range r.leaving {
+		if now.Sub(b.left) >= execTraceLeaveGrace {
+			delete(r.leaving, name)
+			r.corr.Forget(name)
+		}
+	}
+	for _, b := range r.boxes {
+		b.pruneOpens(now)
+	}
+}
+
+// pruneOpens drops the lineages of processes that have not opened a watched
+// file for execTraceLeaveGrace, and the ones superseded that long ago: every
+// record that could name them has closed and been attributed.
+func (b *execTraceBox) pruneOpens(now time.Time) {
+	horizon := now.Add(-execTraceLeaveGrace)
+	for pid, ls := range b.opens {
+		kept := ls[:0]
+		for i, l := range ls {
+			if l.lastOpen.Before(horizon) {
+				continue
+			}
+			if next := laterOf(ls, i); next != nil && !next.at.After(horizon) {
+				continue
+			}
+			kept = append(kept, l)
+		}
+		if len(kept) == 0 {
+			delete(b.opens, pid)
+		} else {
+			b.opens[pid] = kept
 		}
 	}
 }
+
+// laterOf is the next lineage of the same process after ls[i], if any.
+func laterOf(ls []openLineage, i int) *openLineage {
+	for j := i + 1; j < len(ls); j++ {
+		if sameStart(ls[j].start, ls[i].start) {
+			return &ls[j]
+		}
+	}
+	return nil
+}
+
+// sameStart reports whether two start times may name one process; an
+// unknown one rules nothing out.
+func sameStart(a, b uint64) bool { return a == 0 || b == 0 || a == b }
 
 func (r *ExecTraceRecorder) follows(container string) bool {
 	m := r.enabled.Load()
@@ -259,6 +347,7 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 	lin := r.corr.Exec(correlate.Exec{
 		Container: rec.Container, At: rec.At, PID: rec.Event.HostPID, PPID: rec.Event.PPID, Start: start, Hook: isHookExec(rec),
 	})
+	b.execOpener(rec.Event.HostPID, start, rec.At, lin)
 	if rec.At.Sub(b.window) >= time.Minute {
 		b.window, b.agentRows, b.otherRows = rec.At, 0, 0
 	}
@@ -347,30 +436,114 @@ func (r *ExecTraceRecorder) verdictLocked(name string, b *execTraceBox, lin corr
 // A record closes a merge window after its first open, by which time the
 // box's hook rows of that moment have normally been collected, so it is not
 // held: where they have not, it gets no prompt and is marked incomplete. The
-// lineage is looked up now, not when the file was opened. A process that has
-// exited is known only if it was seen starting a program; one that was not
-// (a forked child that never exec'd) is BOX_INFERRED, and so is an open made
-// before the program start its lineage is anchored at.
+// lineage is the one NoteOpen took for the process at the record's first
+// open; only where none was taken is it looked up now. Either way, an open
+// made before the program start its lineage is anchored at is BOX_INFERRED.
+// A box that left the mode is still answered for during execTraceLeaveGrace.
 func (r *ExecTraceRecorder) AttributeOpen(ev *pb.TraceEvent) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	name := ev.GetContainerName()
 	b := r.boxes[name]
 	if b == nil {
+		b = r.leaving[name]
+	}
+	if b == nil {
 		return false
 	}
-	at := ev.GetOccurredAt().AsTime()
-	lin := r.corr.LineageOf(name, ev.GetProcess().GetHostPid(), ev.GetProcess().GetStartTicks())
+	pid, start, at := ev.GetProcess().GetHostPid(), ev.GetProcess().GetStartTicks(), ev.GetOccurredAt().AsTime()
+	lin, ok := b.openLineageAt(pid, start, at)
+	if !ok {
+		lin = r.corr.LineageOf(name, pid, start)
+	}
 	if !lin.Anchor.IsZero() && lin.Anchor.After(at) {
 		// The chain was anchored by a program start after the open (a child
-		// forked in one prompt that first exec'd in a later one): that
-		// anchor's prompt is not the open's, so the open is BOX_INFERRED.
+		// forked in one prompt that first exec'd in a later one, looked up only
+		// once that exec was followed): that anchor's prompt is not the open's,
+		// so the open is BOX_INFERRED.
 		lin = correlate.Lineage{Tie: correlate.TieUnknown}
 	}
 	v, noPrompt := r.verdictLocked(name, b, lin, at)
 	ev.SessionId, ev.PromptId, ev.Attribution, ev.IdentitySource = v.SessionID, v.PromptID, v.Attribution, v.IdentitySource
 	ev.Incomplete = ev.Incomplete || noPrompt
 	return true
+}
+
+// execOpener updates the open-time lineages of a process that started a
+// program at at with lineage lin. A lineage taken at an open from at on was
+// taken before this exec was followed, so it is replaced.
+func (b *execTraceBox) execOpener(pid uint32, start uint64, at time.Time, lin correlate.Lineage) {
+	ls, ok := b.opens[pid]
+	if !ok {
+		return // it has not opened a watched file: its opens look it up afresh
+	}
+	kept := ls[:0]
+	var last time.Time
+	for _, l := range ls {
+		if sameStart(l.start, start) && !l.at.Before(at) {
+			if l.lastOpen.After(last) {
+				last = l.lastOpen
+			}
+			continue
+		}
+		kept = append(kept, l)
+	}
+	if last.IsZero() {
+		last = at
+	}
+	b.opens[pid] = append(kept, openLineage{start: start, at: at, lin: lin, lastOpen: last})
+}
+
+// NoteOpen takes the lineage of the process that made one watched open, for
+// a box this recorder follows, so that its record is attributed with the
+// lineage the process had then and not the one it has when the record
+// closes. Only the first open of a process is looked up; its later lineages
+// come from the programs it starts. The record must name its process by pid
+// and start ticks. ev is not modified.
+func (r *ExecTraceRecorder) NoteOpen(ev *pb.TraceEvent) {
+	pid, start := ev.GetProcess().GetHostPid(), ev.GetProcess().GetStartTicks()
+	at := ev.GetOccurredAt().AsTime()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	name := ev.GetContainerName()
+	b := r.boxes[name]
+	if b == nil {
+		return
+	}
+	ls := b.opens[pid]
+	for i := len(ls) - 1; i >= 0; i-- {
+		if ls[i].start == start {
+			if at.After(ls[i].lastOpen) {
+				ls[i].lastOpen = at
+			}
+			return
+		}
+	}
+	if b.opens == nil {
+		b.opens = map[uint32][]openLineage{}
+	}
+	if _, ok := b.opens[pid]; !ok && len(b.opens) >= execTraceMaxOpeners {
+		return // looked up when its record closes
+	}
+	lin := r.corr.LineageOf(name, pid, start)
+	b.opens[pid] = append(ls, openLineage{start: start, at: at, lin: lin, lastOpen: at})
+}
+
+// openLineageAt is the lineage the process had at at, if it was taken.
+func (b *execTraceBox) openLineageAt(pid uint32, start uint64, at time.Time) (correlate.Lineage, bool) {
+	var best *openLineage
+	for i, l := range b.opens[pid] {
+		if !sameStart(l.start, start) || l.at.After(at) {
+			continue
+		}
+		if best == nil || !l.at.Before(best.at) {
+			best = &b.opens[pid][i]
+		}
+	}
+	if best == nil {
+		return correlate.Lineage{}, false
+	}
+	return best.lin, true
 }
 
 func validText(s string) string { return strings.ToValidUTF8(s, "�") }
@@ -426,6 +599,7 @@ func (r *ExecTraceRecorder) flush(ctx context.Context, final bool) {
 	for name, b := range r.boxes {
 		r.settleLocked(name, b, now, final)
 	}
+	r.forgetLeftLocked(now)
 	out := r.outbox
 	r.outbox = nil
 	r.mu.Unlock()

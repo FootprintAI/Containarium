@@ -887,14 +887,20 @@ collected: normally within a minute. What cannot be told is not guessed:
 the session and prompt of the process that opened the file, by the same
 rules, when the record closes (a minute after its first open). Without
 one-session mode a file-open record carries no session and no query returns
-it. Two limits: a record is not held for late hook rows, so one that closes
-before they were collected gets no prompt and is `incomplete`; and the process
-is looked up when the record closes, so an open by a process that has exited
-without ever starting a program, or by a thread other than the process's first
-(the kernel record carries that thread's start time, not the process's), is
-`BOX_INFERRED`. So is an open made before the program start the process's
-lineage is anchored at (a child forked during one prompt that opens a file and
-first starts a program during a later one): that later prompt is not the
+it. The opening process's lineage is taken when it opens the file, so a
+process that is reparented and starts another program before the record
+closes, or exits, keeps the lineage it had then. A box that stops or leaves
+one-session mode is still answered for during a grace period (the merge window
+plus three flushes), so its records pending at that moment keep their
+session. Limits: a record is not held for late hook rows, so one that closes
+before they were collected gets no prompt and is `incomplete`; past 8192
+processes with opens per box, an open's process is looked up only when its
+record closes; an open by a thread other than the process's first (the
+kernel record carries that thread's start time, not the process's) is
+`BOX_INFERRED`; and so is an open whose lineage, taken or looked up, is
+anchored at a program start after the open (a child forked during one prompt
+that opens a file and first starts a program during a later one, where that
+start was followed before the open was seen): that later prompt is not the
 open's, so none is named.
 
 Those counts are in the daemon's memory and its log only; no API reports them

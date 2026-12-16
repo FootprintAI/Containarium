@@ -53,8 +53,10 @@ type traceInserter interface {
 }
 
 // workspaceAttributor ties a closed record to a session and prompt, for the
-// boxes it follows; *ExecTraceRecorder implements it.
+// boxes it follows; *ExecTraceRecorder implements it. NoteOpen is shown
+// every open as it is seen, so the opener's lineage is taken then.
 type workspaceAttributor interface {
+	NoteOpen(ev *pb.TraceEvent)
 	AttributeOpen(ev *pb.TraceEvent) bool
 }
 
@@ -233,7 +235,11 @@ func (w *FileOpenWatcher) onWorkspaceOpen(ev netbpf.WorkspaceOpenEvent) {
 	if ws == nil || !ok {
 		return
 	}
-	if err := ws.agg.Add(ws.traceEvent(target, ev, w.now())); err != nil {
+	rec := ws.traceEvent(target, ev, w.now())
+	if ws.attr != nil {
+		ws.attr.NoteOpen(rec)
+	}
+	if err := ws.agg.Add(rec); err != nil {
 		log.Printf("[file-open-telemetry] workspace record for %q: %v", target.Container, err)
 	}
 }
