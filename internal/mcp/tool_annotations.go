@@ -177,6 +177,8 @@ func toolAnnotationAssignments() map[string]ToolAnnotations {
 		"security_process_policy_release": destroys,
 		"security_file_policy_get":        reads,
 		"security_file_policy_set":        destroys,
+		"security_workspace_watch_get":    reads,
+		"security_workspace_watch_set":    destroys,
 		"list_miner_signatures":           reads,
 		"add_miner_signature":             adds,
 		"remove_miner_signature":          destroys,
