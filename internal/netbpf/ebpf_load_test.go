@@ -61,6 +61,11 @@ const (
 // run loudly rather than letting individual tests report confusing,
 // unrelated errors.
 func TestMain(m *testing.M) {
+	// The workspace load test's opener child runs this binary again; it needs
+	// no fixtures and must not tear down the parent's.
+	if os.Getenv(wsOpenerFileEnv) != "" {
+		os.Exit(m.Run())
+	}
 	if err := setupEbpfLoadEnv(); err != nil {
 		fmt.Fprintf(os.Stderr, "ebpf_load: setup failed: %v\n", err)
 		// Best-effort cleanup in case setup got partway through before

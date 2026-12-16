@@ -63,6 +63,8 @@ type FileOpenWatcher struct {
 	mu           sync.Mutex
 	status       string
 	maps         execCgroupMap // nil until Start loaded the object
+	wsMaps       workspaceOpenMap
+	ws           *workspaceRecorder // nil: no workspace watch on this daemon (#4377)
 	lost         func() uint64
 	byCgroup     map[uint64]execTarget
 	byName       map[string]uint64
@@ -138,15 +140,34 @@ func (w *FileOpenWatcher) Start(ctx context.Context, objValue string) error {
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	w.mu.Lock()
+	ws := w.ws
+	w.mu.Unlock()
+	// The workspace ring is optional: without it the sensitive watch runs on.
+	var wsRd *ringbuf.Reader
+	if ws != nil {
+		if wsRd, err = watch.NewWorkspaceReader(); err != nil {
+			log.Printf("[file-open-telemetry] %v; workspace opens are not recorded", err)
+			wsRd = nil
+		}
+	}
+	w.mu.Lock()
 	w.watch = watch
 	w.maps = watch
 	w.lost = watch.Lost
 	w.cancel = cancel
 	w.status = fileOpenTelemetryOK
+	if wsRd != nil {
+		w.wsMaps = watch
+		ws.stats = watch.WorkspaceStats
+	}
 	w.mu.Unlock()
 
 	w.wg.Add(1)
 	go w.consume(cctx, rd)
+	if wsRd != nil {
+		w.wg.Add(1)
+		go w.runWorkspace(cctx, wsRd)
+	}
 	return nil
 }
 
@@ -190,7 +211,7 @@ func (w *FileOpenWatcher) consume(ctx context.Context, rd fileOpenRingReader) {
 func (w *FileOpenWatcher) Stop() {
 	w.mu.Lock()
 	cancel, watch := w.cancel, w.watch
-	w.cancel, w.watch, w.maps, w.lost = nil, nil, nil, nil
+	w.cancel, w.watch, w.maps, w.lost, w.wsMaps = nil, nil, nil, nil, nil
 	w.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -209,6 +230,14 @@ func (w *FileOpenWatcher) Stop() {
 	w.byCgroup = make(map[uint64]execTarget)
 	w.byName = make(map[string]uint64)
 	w.resolveFail = make(map[string]string)
+	if w.ws != nil {
+		// A new object starts with no prefixes and zeroed counters.
+		w.ws.index = make(map[string]uint32)
+		w.ws.applied = make(map[string]string)
+		w.ws.flushMu.Lock()
+		w.ws.lastLost, w.ws.lastUnresolved = 0, 0
+		w.ws.flushMu.Unlock()
+	}
 	w.mu.Unlock()
 }
 
@@ -336,6 +365,11 @@ func (w *FileOpenWatcher) Reconcile(containers []incus.ContainerInfo) {
 			toRemove = append(toRemove, change{name: name, id: cur})
 			delete(w.byName, name)
 			delete(w.byCgroup, cur)
+			if w.ws != nil {
+				// UnwatchCgroup drops the workspace watch with the box.
+				delete(w.ws.applied, name)
+				delete(w.ws.index, name)
+			}
 		}
 	}
 	for name, d := range desired {
@@ -370,8 +404,13 @@ func (w *FileOpenWatcher) Reconcile(containers []incus.ContainerInfo) {
 		d := desired[a.name]
 		w.byName[a.name] = a.id
 		w.byCgroup[a.id] = execTarget{Container: a.name, TenantID: d.tenant}
+		if w.ws != nil {
+			w.ws.index[a.name] = a.idx
+		}
 	}
 	w.mu.Unlock()
+
+	w.reconcileWorkspace()
 }
 
 // OnOpenEvent implements netbpf.OpenEventSink: attribute the kernel record to
