@@ -439,19 +439,23 @@ func (r *ExecTraceRecorder) verdictLocked(name string, b *execTraceBox, lin corr
 // lineage is the one NoteOpen took for the process at the record's first
 // open; only where none was taken is it looked up now. Either way, an open
 // made before the program start its lineage is anchored at is BOX_INFERRED.
-// A box that left the mode is still answered for during execTraceLeaveGrace.
+// A box that left the mode is still answered for during execTraceLeaveGrace,
+// but only for records whose first open came before it left: an open made
+// after that is not one the mode licenses a session on.
 func (r *ExecTraceRecorder) AttributeOpen(ev *pb.TraceEvent) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	name := ev.GetContainerName()
+	pid, start, at := ev.GetProcess().GetHostPid(), ev.GetProcess().GetStartTicks(), ev.GetOccurredAt().AsTime()
 	b := r.boxes[name]
 	if b == nil {
-		b = r.leaving[name]
+		if b = r.leaving[name]; b != nil && !at.Before(b.left) {
+			return false
+		}
 	}
 	if b == nil {
 		return false
 	}
-	pid, start, at := ev.GetProcess().GetHostPid(), ev.GetProcess().GetStartTicks(), ev.GetOccurredAt().AsTime()
 	lin, ok := b.openLineageAt(pid, start, at)
 	if !ok {
 		lin = r.corr.LineageOf(name, pid, start)

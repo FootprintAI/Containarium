@@ -624,9 +624,17 @@ func TestExecTrace_AttributeOpenAfterTheBoxStopped(t *testing.T) {
 	rec := openRecord(g.box, 12, 510, 1510)
 	g.r.NoteOpen(rec)
 	g.now = execTraceT0.Add(30 * time.Second)
-	g.r.SetBoxes(nil) // the box stopped
+	g.r.SetBoxes(nil) // the box stopped, or left the mode while still running
+	// An open made after the box left is not one the mode licenses, even
+	// within the grace period and with its process still known.
+	afterLeave := openRecord(g.box, 40, 510, 1510)
+	afterLeave.EventId = "file-open-after-leave"
+	g.r.NoteOpen(afterLeave)
+	g.flushAt(100)
+	if g.r.AttributeOpen(afterLeave) || afterLeave.GetSessionId() != "" || afterLeave.GetPromptId() != "" {
+		t.Errorf("an open after the box left was attributed: %v", afterLeave)
+	}
 	delete(g.tree, 510)
-	g.flushAt(70) // the record closes a window after its first open
 	if !g.r.AttributeOpen(rec) || rec.GetSessionId() != "s1" || rec.GetPromptId() != "pA" ||
 		rec.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE || rec.GetIncomplete() {
 		t.Errorf("record after the stop: %v", rec)
