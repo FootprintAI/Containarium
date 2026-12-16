@@ -48,7 +48,7 @@ func validateBoxRunServerURL(raw string) error {
 	switch u.Scheme {
 	case "https":
 	case "http":
-		if ip := net.ParseIP(u.Hostname()); !(u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback())) {
+		if ip := net.ParseIP(u.Hostname()); u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
 			return status.Error(codes.InvalidArgument, "server_url must be https (http is allowed only to a loopback address)")
 		}
 	default:
