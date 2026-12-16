@@ -45,5 +45,23 @@ From the `ebpf-load` run on `main` at `1590770` (a GitHub-hosted
 
 A box without a workspace watch pays the same as before: one branch on a
 flag the program already reads. A box with a workspace watch pays about 40 ns
-more per open, for the prefix comparison. The load test's numbers will be
-added after its first `ebpf-load` run on `main`.
+more per open, for the prefix comparison.
+
+### Load: 10,000 opens a second on one watched box
+
+`TestWorkspaceWatch_TenThousandOpensPerSecond`, from every `ebpf-load` run on
+`main` since the test landed (GitHub-hosted `ubuntu-26.04` runners,
+2026-12-16):
+
+| `main` at | Opens | Time | Delivered | Lost | Unresolved |
+|-----------|-------|------|-----------|------|------------|
+| `7691899` | 30,000 | 3.000 s | 30,000 | 0 | 0 |
+| `14e6005` | 30,000 | 3.001 s | 30,000 | 0 | 0 |
+| `c4b1e2c` | 30,000 | 3.001 s | 30,000 | 0 | 0 |
+
+At this rate the 4 MiB workspace ring and the daemon's consumer keep up: no
+record was lost. The test does not depend on that. It requires every open to
+be either delivered or counted as lost (`emitted + lost == opens`). The loss
+path itself is shown by `TestWorkspaceWatch_LossAndUnresolvedAreCounted`,
+which fills a one-page ring with 2,000 opens it never drains. In the last run
+it emitted 23 and counted 1,977 lost.
