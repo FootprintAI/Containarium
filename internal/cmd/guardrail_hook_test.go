@@ -238,3 +238,30 @@ func hookJSONString(s string) string {
 	}
 	return string(b)
 }
+
+// The per-box trace switch file turns recording on without --trace (#4383),
+// so the daemon never has to change the managed drop-in's arguments.
+func TestGuardrailHook_TraceSwitchFileTurnsRecordingOn(t *testing.T) {
+	switchFile := filepath.Join(t.TempDir(), "trace")
+	prev := guardrailHookTraceSwitch
+	guardrailHookTraceSwitch = switchFile
+	t.Cleanup(func() { guardrailHookTraceSwitch = prev })
+
+	in := `{"session_id":"s","prompt_id":"p","hook_event_name":"PreToolUse","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"true"}}`
+	sock := serveEngineOnSocket(t)
+	recorded := func() bool {
+		t.Helper()
+		if _, _, code := runHook(t, in, "PreToolUse", "--engine", sock); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+		_, err := os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), guardrailhook.StateDirName, guardrailhook.TraceSpoolFileName))
+		return err == nil
+	}
+	if recorded() {
+		t.Fatal("a trace row was recorded with no flag and no switch file")
+	}
+	must(t, os.WriteFile(switchFile, nil, 0o644))
+	if !recorded() {
+		t.Fatal("no trace row with the switch file in place")
+	}
+}

@@ -1018,11 +1018,25 @@ containarium guardrail dropin enable <box>     # admin
 containarium guardrail dropin disable <box>    # admin
 containarium guardrail dropin coverage [box]   # one box: its tenant or an admin
 containarium guardrail dropin redact <box>     # its tenant or an admin; see "Redaction through the daemon"
+containarium guardrail dropin trace <box> (--one-session | --off)   # admin; see below
 ```
 
 (`GuardrailHookService` in `guardrail.proto`; REST under
-`/v1/containers/{username}/guardrail-hook`, `/v1/guardrail/hook-coverage`
-and `/v1/containers/{username}/guardrail-redact`.)
+`/v1/containers/{username}/guardrail-hook`, `/v1/guardrail/hook-coverage`,
+`/v1/containers/{username}/guardrail-redact` and
+`/v1/containers/{username}/trace-mode`.)
+
+**The trace switch** (#4383) is a second per-box switch, off by default and
+only settable while the hook is on. `trace --one-session` declares that the
+box runs one coding agent session at a time and makes its hooks record each
+prompt (never its text) and tool call for the agent task trace. It does not
+add `--trace` to the drop-in: the drop-in is the same bytes in every box, and
+a pinned hook binary older than the flag would reject it and block every tool
+call. The daemon instead keeps an empty root-owned file,
+`/usr/local/lib/containarium-guardrail/trace`, beside the pinned binary. The
+hook looks for it on each run; a binary that predates it records nothing and
+keeps working. The periodic check puts the file back if it is removed, and
+switching the hook off removes it and clears the trace switch.
 It is stored on the box's own config, so it survives a daemon restart.
 A newly created box has the switch off: whoever creates boxes that must be
 covered enables each one after creating it. There is no host-wide default.

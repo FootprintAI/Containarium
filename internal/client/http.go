@@ -2903,6 +2903,20 @@ func (c *HTTPClient) SetGuardrailHook(username string, enabled bool) (*pb.Guardr
 	return out.GetBox(), nil
 }
 
+// SetBoxTraceMode switches a box's agent task trace via HTTP (#4383; admin
+// only).
+func (c *HTTPClient) SetBoxTraceMode(username string, mode pb.BoxTraceMode) (*pb.GuardrailHookBoxCoverage, error) {
+	body, err := protojson.Marshal(&pb.SetBoxTraceModeRequest{Mode: mode})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	out := &pb.SetBoxTraceModeResponse{}
+	if err := c.guardrailPolicyCall(http.MethodPut, "/v1/containers/"+url.PathEscape(username)+"/trace-mode", body, out, "set box trace mode"); err != nil {
+		return nil, err
+	}
+	return out.GetBox(), nil
+}
+
 // GetGuardrailHookCoverage reads one box's guardrail hook coverage via HTTP
 // (#3762).
 func (c *HTTPClient) GetGuardrailHookCoverage(username string) (*pb.GuardrailHookBoxCoverage, error) {

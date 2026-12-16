@@ -28,6 +28,7 @@ type guardrailHookAuditDetail struct {
 // guardrailHookManager is the slice of *guardraildropin.Manager served here.
 type guardrailHookManager interface {
 	SetEnabled(username string, enabled bool) (guardraildropin.BoxCoverage, error)
+	SetTraceMode(username string, oneSession bool) (guardraildropin.BoxCoverage, error)
 	Coverage(username string) (guardraildropin.BoxCoverage, error)
 	List() ([]guardraildropin.BoxCoverage, error)
 	Redact(ctx context.Context, req *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error)
@@ -92,7 +93,7 @@ func guardrailHookError(err error) error {
 func toProtoGuardrailHookBox(b guardraildropin.BoxCoverage) *pb.GuardrailHookBoxCoverage {
 	out := &pb.GuardrailHookBoxCoverage{
 		Username: b.Username, Enabled: b.Enabled, Coverage: b.Coverage, Detail: b.Detail, ClientVersion: b.ClientVersion,
-		ClientInstalled: b.ClientInstalled, EngineNotConfigured: b.EngineNotConfigured,
+		ClientInstalled: b.ClientInstalled, EngineNotConfigured: b.EngineNotConfigured, TraceMode: b.TraceMode,
 	}
 	if !b.CheckedAt.IsZero() {
 		out.CheckedAt = timestamppb.New(b.CheckedAt)
@@ -120,6 +121,55 @@ func (s *GuardrailHookServer) SetGuardrailHook(ctx context.Context, req *pb.SetG
 	}
 	s.auditSet(ctx, box)
 	return &pb.SetGuardrailHookResponse{Box: toProtoGuardrailHookBox(box)}, nil
+}
+
+// guardrailTraceSetAction is the audit action every successful trace switch
+// writes.
+const guardrailTraceSetAction = "guardrail.trace.set"
+
+type guardrailTraceAuditDetail struct {
+	Mode string `json:"mode"`
+}
+
+// SetBoxTraceMode switches a box's agent task trace (#4383). Admin only, like
+// the hook's own switch: it decides what is recorded about a box.
+func (s *GuardrailHookServer) SetBoxTraceMode(ctx context.Context, req *pb.SetBoxTraceModeRequest) (*pb.SetBoxTraceModeResponse, error) {
+	if err := auth.RequireScope(ctx, auth.ScopeSecurityWrite); err != nil {
+		return nil, err
+	}
+	if err := auth.RequireRole(ctx, auth.RoleAdmin); err != nil {
+		return nil, err
+	}
+	if req.GetUsername() == "" {
+		return nil, status.Error(codes.InvalidArgument, "username is required")
+	}
+	mode := req.GetMode()
+	if mode != pb.BoxTraceMode_BOX_TRACE_MODE_OFF && mode != pb.BoxTraceMode_BOX_TRACE_MODE_ONE_SESSION {
+		return nil, status.Error(codes.InvalidArgument, "mode must be BOX_TRACE_MODE_OFF or BOX_TRACE_MODE_ONE_SESSION")
+	}
+	mgr, err := s.manager()
+	if err != nil {
+		return nil, err
+	}
+	box, err := mgr.SetTraceMode(req.GetUsername(), mode == pb.BoxTraceMode_BOX_TRACE_MODE_ONE_SESSION)
+	if errors.Is(err, guardraildropin.ErrHookOff) {
+		return nil, status.Error(codes.FailedPrecondition, "the guardrail hook is switched off for this box, so nothing would record a trace; switch it on first")
+	}
+	if err != nil {
+		return nil, guardrailHookError(err)
+	}
+	subject, _, _ := auth.SubjectFromGRPCContext(ctx)
+	log.Printf("[guardrail-hook] %q set trace mode %s for %q", subject, box.TraceMode, box.Username)
+	if s.audit != nil {
+		if payload, err := json.Marshal(guardrailTraceAuditDetail{Mode: box.TraceMode.String()}); err == nil {
+			if err := s.audit.Log(ctx, &audit.AuditEntry{
+				Username: subject, Action: guardrailTraceSetAction, ResourceType: "container", ResourceID: box.Username, Detail: string(payload),
+			}); err != nil {
+				log.Printf("[guardrail-hook] audit %s for %q: %v", guardrailTraceSetAction, box.Username, err)
+			}
+		}
+	}
+	return &pb.SetBoxTraceModeResponse{Box: toProtoGuardrailHookBox(box)}, nil
 }
 
 // auditSet records the switch. Best-effort, like guardrail.policy.set: the

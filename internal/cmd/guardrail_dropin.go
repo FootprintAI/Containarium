@@ -24,6 +24,7 @@ var guardrailDropInJSON bool
 // guardrailDropInAPI is the slice of the typed clients `dropin` uses.
 type guardrailDropInAPI interface {
 	SetGuardrailHook(username string, enabled bool) (*pb.GuardrailHookBoxCoverage, error)
+	SetBoxTraceMode(username string, mode pb.BoxTraceMode) (*pb.GuardrailHookBoxCoverage, error)
 	GetGuardrailHookCoverage(username string) (*pb.GuardrailHookBoxCoverage, error)
 	ListGuardrailHookCoverage() ([]*pb.GuardrailHookBoxCoverage, error)
 	RedactBoxText(req *pb.RedactBoxTextRequest) (*pb.RedactBoxTextResponse, error)
@@ -79,6 +80,55 @@ break-glass for a broken hook. On a stopped box the removal happens when
 the box next starts.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error { return runGuardrailDropInSet(cmd, args[0], false) },
+}
+
+var (
+	guardrailDropInTraceOneSession bool
+	guardrailDropInTraceOff        bool
+)
+
+var guardrailDropInTraceCmd = &cobra.Command{
+	Use:   "trace <box> (--one-session | --off)",
+	Short: "Switch the agent task trace for a box (admin)",
+	Long: `--one-session declares that the box runs one coding agent session at a
+time and switches its trace on: the box's guardrail hooks record each prompt
+(never its text) and each tool call, with session and prompt ids and masked
+command text, and the daemon collects those rows. --off stops it.
+
+The guardrail hook must be on for the box ('guardrail dropin enable').
+Switching the hook off also switches the trace off.
+
+The managed drop-in is not changed. The daemon keeps a root-owned file beside
+the pinned hook binary, which the hook checks each time it runs, so running
+sessions pick the change up at their next hook. A pinned hook binary too old
+to know the file keeps working and records nothing.
+
+Examples:
+  containarium guardrail dropin trace alice --one-session
+  containarium guardrail dropin trace alice --off`,
+	Args: cobra.ExactArgs(1),
+	RunE: runGuardrailDropInTrace,
+}
+
+func runGuardrailDropInTrace(cmd *cobra.Command, args []string) error {
+	if guardrailDropInTraceOneSession == guardrailDropInTraceOff {
+		return errors.New("give exactly one of --one-session and --off")
+	}
+	cmd.SilenceUsage = true
+	mode := pb.BoxTraceMode_BOX_TRACE_MODE_OFF
+	if guardrailDropInTraceOneSession {
+		mode = pb.BoxTraceMode_BOX_TRACE_MODE_ONE_SESSION
+	}
+	api, done, err := newGuardrailDropInAPI()
+	if err != nil {
+		return err
+	}
+	defer done()
+	box, err := api.SetBoxTraceMode(args[0], mode)
+	if err != nil {
+		return err
+	}
+	return printGuardrailHookBoxes(cmd.OutOrStdout(), []*pb.GuardrailHookBoxCoverage{box})
 }
 
 var guardrailDropInCoverageCmd = &cobra.Command{
@@ -163,7 +213,9 @@ var (
 
 func init() {
 	guardrailCmd.AddCommand(guardrailDropInCmd)
-	guardrailDropInCmd.AddCommand(guardrailDropInEnableCmd, guardrailDropInDisableCmd, guardrailDropInCoverageCmd, guardrailDropInRedactCmd)
+	guardrailDropInCmd.AddCommand(guardrailDropInEnableCmd, guardrailDropInDisableCmd, guardrailDropInCoverageCmd, guardrailDropInRedactCmd, guardrailDropInTraceCmd)
+	guardrailDropInTraceCmd.Flags().BoolVar(&guardrailDropInTraceOneSession, "one-session", false, "The box runs one coding agent session at a time: record its hooks for the agent task trace")
+	guardrailDropInTraceCmd.Flags().BoolVar(&guardrailDropInTraceOff, "off", false, "Stop recording")
 	guardrailDropInCmd.PersistentFlags().BoolVar(&guardrailDropInJSON, "json", false, "Print the response as JSON")
 	f := guardrailDropInRedactCmd.Flags()
 	f.StringSliceVar(&guardrailDropInRedactKinds, "kind", nil, "Kinds to strip: pii, secret. Empty = pii,secret minus any --block kind")
@@ -280,9 +332,12 @@ func printGuardrailHookBoxes(w io.Writer, boxes []*pb.GuardrailHookBoxCoverage) 
 		return err
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "BOX\tSWITCH\tCOVERAGE\tCLIENT\tCHECKED\tDETAIL")
+	fmt.Fprintln(tw, "BOX\tSWITCH\tTRACE\tCOVERAGE\tCLIENT\tCHECKED\tDETAIL")
 	for _, b := range boxes {
-		sw, checked, version := "off", "-", b.GetClientVersion()
+		sw, checked, version, traceMode := "off", "-", b.GetClientVersion(), "off"
+		if b.GetTraceMode() == pb.BoxTraceMode_BOX_TRACE_MODE_ONE_SESSION {
+			traceMode = "one-session"
+		}
 		if b.GetEnabled() {
 			sw = "on"
 		}
@@ -302,7 +357,7 @@ func printGuardrailHookBoxes(w io.Writer, boxes []*pb.GuardrailHookBoxCoverage) 
 		default:
 			version = "not checked"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", escapeControl(b.GetUsername()), sw,
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", escapeControl(b.GetUsername()), sw, traceMode,
 			strings.TrimPrefix(b.GetCoverage().String(), "GUARDRAIL_HOOK_COVERAGE_"), escapeControl(version), checked, escapeControl(b.GetDetail()))
 	}
 	return tw.Flush()

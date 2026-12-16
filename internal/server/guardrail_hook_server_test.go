@@ -15,8 +15,10 @@ import (
 )
 
 type fakeGuardrailHookManager struct {
-	set  []bool
-	rows []guardraildropin.BoxCoverage
+	set []bool
+	// traces: every SetTraceMode that reached the manager.
+	traces []bool
+	rows   []guardraildropin.BoxCoverage
 }
 
 func (f *fakeGuardrailHookManager) SetEnabled(username string, enabled bool) (guardraildropin.BoxCoverage, error) {
@@ -34,6 +36,54 @@ func (f *fakeGuardrailHookManager) SetEnabled(username string, enabled bool) (gu
 	}
 	f.set = append(f.set, enabled)
 	return guardraildropin.BoxCoverage{Username: username, Enabled: enabled}, nil
+}
+
+func (f *fakeGuardrailHookManager) SetTraceMode(username string, oneSession bool) (guardraildropin.BoxCoverage, error) {
+	switch username {
+	case "ghost":
+		return guardraildropin.BoxCoverage{}, guardraildropin.ErrBoxNotFound
+	case "hookless":
+		return guardraildropin.BoxCoverage{}, guardraildropin.ErrHookOff
+	}
+	f.traces = append(f.traces, oneSession)
+	mode := pb.BoxTraceMode_BOX_TRACE_MODE_OFF
+	if oneSession {
+		mode = pb.BoxTraceMode_BOX_TRACE_MODE_ONE_SESSION
+	}
+	return guardraildropin.BoxCoverage{Username: username, Enabled: true, TraceMode: mode}, nil
+}
+
+func TestSetBoxTraceMode(t *testing.T) {
+	mgr := &fakeGuardrailHookManager{}
+	srv := NewGuardrailHookServer()
+	srv.SetManager(mgr)
+	const on, off = pb.BoxTraceMode_BOX_TRACE_MODE_ONE_SESSION, pb.BoxTraceMode_BOX_TRACE_MODE_OFF
+	tests := []struct {
+		name string
+		ctx  context.Context
+		req  *pb.SetBoxTraceModeRequest
+		want codes.Code
+	}{
+		{"a tenant cannot switch their own box", tenantCtx("alice"), &pb.SetBoxTraceModeRequest{Username: "alice", Mode: on}, codes.PermissionDenied},
+		{"no username", adminCtx(), &pb.SetBoxTraceModeRequest{Mode: on}, codes.InvalidArgument},
+		{"no mode", adminCtx(), &pb.SetBoxTraceModeRequest{Username: "alice"}, codes.InvalidArgument},
+		{"unknown box", adminCtx(), &pb.SetBoxTraceModeRequest{Username: "ghost", Mode: on}, codes.NotFound},
+		{"hook off", adminCtx(), &pb.SetBoxTraceModeRequest{Username: "hookless", Mode: on}, codes.FailedPrecondition},
+		{"admin on", adminCtx(), &pb.SetBoxTraceModeRequest{Username: "alice", Mode: on}, codes.OK},
+		{"admin off", adminCtx(), &pb.SetBoxTraceModeRequest{Username: "alice", Mode: off}, codes.OK},
+	}
+	for _, tc := range tests {
+		resp, err := srv.SetBoxTraceMode(tc.ctx, tc.req)
+		if status.Code(err) != tc.want {
+			t.Errorf("%s: code %v, want %v (%v)", tc.name, status.Code(err), tc.want, err)
+		}
+		if tc.want == codes.OK && resp.GetBox().GetTraceMode() != tc.req.GetMode() {
+			t.Errorf("%s: answered mode %v", tc.name, resp.GetBox().GetTraceMode())
+		}
+	}
+	if len(mgr.traces) != 2 || !mgr.traces[0] || mgr.traces[1] {
+		t.Errorf("manager saw %v, want [true false]", mgr.traces)
+	}
 }
 
 func (f *fakeGuardrailHookManager) Coverage(username string) (guardraildropin.BoxCoverage, error) {

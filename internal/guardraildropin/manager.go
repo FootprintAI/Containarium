@@ -149,6 +149,8 @@ type BoxCoverage struct {
 	// has the hooks they deny every tool call once they run (coverage says
 	// whether they do). Known without a check.
 	EngineNotConfigured bool
+	// TraceMode is the box's agent task trace switch: OFF or ONE_SESSION.
+	TraceMode pb.BoxTraceMode
 	Result
 }
 
@@ -429,6 +431,9 @@ func (m *Manager) reconcile(container string, installFirst bool) {
 		} else if r.retiredUnitGone {
 			m.forgetRetire(container)
 		}
+		if err := m.syncTrace(container); err != nil {
+			log.Printf("[guardrail-hook] %q: trace switch: %v (will retry)", container, err)
+		}
 	case incus.GuardrailHookRemoving:
 		if err := m.finishRemoval(container); err != nil {
 			log.Printf("[guardrail-hook] %v (will retry)", err)
@@ -600,6 +605,13 @@ func (m *Manager) SetEnabled(username string, enabled bool) (BoxCoverage, error)
 		}
 		return m.Coverage(username)
 	}
+	// The trace goes off with the hook: its switch file is removed with the
+	// hook's directory, and switching the hook back on must not resume it.
+	if b.TraceMode != incus.TraceModeOff {
+		if err := m.inst.UnsetConfig(b.Name, incus.TraceModeKey); err != nil {
+			return BoxCoverage{}, err
+		}
+	}
 	// Mark first: if the removal below fails, the periodic check retries it.
 	if err := m.inst.SetConfig(b.Name, incus.GuardrailHookKey, string(incus.GuardrailHookRemoving)); err != nil {
 		return BoxCoverage{}, err
@@ -623,7 +635,10 @@ func (m *Manager) Coverage(username string) (BoxCoverage, error) {
 
 func (m *Manager) coverageOf(b *incus.ContainerInfo) BoxCoverage {
 	out := BoxCoverage{Username: usernameOf(b.Name), Enabled: b.GuardrailHook == incus.GuardrailHookOn,
-		EngineNotConfigured: m.checker.opts.EngineAddr == ""}
+		EngineNotConfigured: m.checker.opts.EngineAddr == "", TraceMode: pb.BoxTraceMode_BOX_TRACE_MODE_OFF}
+	if out.Enabled && b.TraceMode == incus.TraceModeOneSession {
+		out.TraceMode = pb.BoxTraceMode_BOX_TRACE_MODE_ONE_SESSION
+	}
 	m.mu.Lock()
 	last, checked := m.results[b.Name]
 	m.mu.Unlock()
