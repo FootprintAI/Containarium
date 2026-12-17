@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -18,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/footprintai/containarium/internal/guardrail"
+	"github.com/footprintai/containarium/internal/guardrail/unitid"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -145,7 +145,7 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 	for i, u := range units {
 		text := u.text()
 		total += len(text)
-		req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: strconv.Itoa(i), Text: text})
+		req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: unitid.Build(i, ""), Text: text})
 	}
 
 	var byUnit map[int][]span
@@ -418,8 +418,10 @@ func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailSc
 	}
 	out := map[int][]span{}
 	for _, f := range resp.GetFindings() {
-		i, err := strconv.Atoi(f.GetUnitId())
-		if err != nil || i < 0 || i >= len(req.GetUnits()) {
+		// The id must be one the hook sent: an index in range, and the same
+		// path suffix. A reference unit ("ref:<path>") never has findings.
+		i, _, err := unitid.Parse(f.GetUnitId())
+		if err != nil || i >= len(req.GetUnits()) || req.GetUnits()[i].GetUnitId() != f.GetUnitId() {
 			return nil, label, fmt.Errorf("%w: unknown unit %q", errBadFindings, f.GetUnitId())
 		}
 		s := span{int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence()}

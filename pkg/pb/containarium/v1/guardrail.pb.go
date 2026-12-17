@@ -555,8 +555,20 @@ func (BoxTraceMode) EnumDescriptor() ([]byte, []int) {
 // string model, reports in one coordinate system and an adapter converts.
 type GuardrailTextUnit struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Caller-chosen key, echoed back on every finding for this unit. Opaque
-	// to the engine; unique within one request.
+	// Caller-chosen key, echoed back on every finding for this unit. Unique
+	// within one request. No wire change: two conventions ride in the string,
+	// and an engine that ignores them still works.
+	//
+	//	"<index>"        the unit's position in the request.
+	//	"<index>:<path>" the same, plus the path of the file the text came
+	//	                 from. Split at the FIRST ":", so a path may contain
+	//	                 one. An empty path ("3:") means none.
+	//	"ref:<path>"     a REFERENCE unit: context only. The engine returns no
+	//	                 findings and no gap for it, and may use its text to
+	//	                 judge the other units of the same request. A finding
+	//	                 that names one is refused by the caller.
+	//
+	// A caller accepts a finding only with the id of a unit it sent.
 	UnitId        string `protobuf:"bytes,1,opt,name=unit_id,json=unitId,proto3" json:"unit_id,omitempty"`
 	Text          string `protobuf:"bytes,2,opt,name=text,proto3" json:"text,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -618,6 +630,12 @@ type GuardrailFinding struct {
 	// The engine's own type name within the kind (e.g. "EMAIL", "IBAN",
 	// "API_KEY"). Free text by design: Containarium never branches on it,
 	// only reports it; the kind is what policy keys on.
+	//
+	// Convention for kind SECRET: "NAME:<label>" marks the span as a named
+	// item (for example a symbol name). The caller splits at the FIRST
+	// ":" into the marker type ("NAME") and a display label (the rest, which
+	// may contain ":"). A type with no ":" has no label. Nothing validates the
+	// label.
 	Type string `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`
 	// 0..1. Engines that do not score report 1.
 	Confidence    float64 `protobuf:"fixed64,6,opt,name=confidence,proto3" json:"confidence,omitempty"`
