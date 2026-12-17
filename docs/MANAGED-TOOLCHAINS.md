@@ -106,6 +106,14 @@ What this means for a box that has the managed tools:
 The full review, including what was not checked, is in
 `trivy-exceptions.yaml`.
 
+### Current exception: Go libraries inside buf
+
+buf 1.76.0, the newest release, is built with Go 1.27.4 and
+`golang.org/x/net` 0.63.0. Five HIGH advisories fixed in Go 1.27.5 and x/net
+0.64.0 are excepted for `bin/buf` until **2027-01-16** (accepted by the owner
+on 2026-12-17). Remove the entries when a rebuilt buf is pinned. Which of the
+affected functions buf calls was not checked.
+
 ## Install on each host
 
 Install the tools alongside the matching daemon release. A binary-only

@@ -261,3 +261,51 @@ vulnerabilities:
       npm release bundles it. npm runs inside boxes, as whichever user invoked
       it, root included. Reach and limits: the 2026-12-08 review above (#3887).
     expired_at: 2027-03-31
+  # golang.org/x/net and the Go standard library inside the pinned buf 1.76.0.
+  #
+  # Accepted by the owner 2026-12-17, for 30 days.
+  #
+  # Checked:
+  #   - buf 1.76.0 is the newest buf release. Its Linux amd64 binary reports
+  #     go1.27.4 and golang.org/x/net v0.63.0 (`go version -m`).
+  #   - The fixes are Go 1.27.5 (or 1.26.12) and x/net 0.64.0, so no buf
+  #     release carries them. Bumping the pin cannot clear the gate.
+  #
+  # Not checked: which of the affected functions buf actually calls, the arm64
+  # binary's build versions, and any proof of concept.
+  - id: CVE-2026-97044
+    paths:
+      - "bin/buf"
+    statement: >-
+      GO-2026-7051: excessive CPU in IDNA processing of a long invalid
+      hostname in net/http and x/net/idna. No buf release carries the fix.
+    expired_at: 2027-01-16
+  - id: CVE-2026-97047
+    paths:
+      - "bin/buf"
+    statement: >-
+      GO-2026-7052: excessive CPU when many trailers are deduplicated
+      (ReverseProxy, x/net/http2). No buf release carries the fix.
+    expired_at: 2027-01-16
+  - id: CVE-2026-97048
+    paths:
+      - "bin/buf"
+    statement: >-
+      GO-2026-7037: excessive allocations parsing media types in net/http and
+      mime/multipart. No buf release carries the fix.
+    expired_at: 2027-01-16
+  - id: CVE-2026-97049
+    paths:
+      - "bin/buf"
+    statement: >-
+      GO-2026-7039: small field names can pin large Content-Disposition
+      headers in memory in mime/multipart. No buf release carries the fix.
+    expired_at: 2027-01-16
+  - id: CVE-2026-97053
+    paths:
+      - "bin/buf"
+    statement: >-
+      GO-2026-7049: an HTTPS proxy can see HTTPS request content after a
+      plain HTTP request through an https:// proxy, because the connection is
+      pooled under the target's address. No buf release carries the fix.
+    expired_at: 2027-01-16
