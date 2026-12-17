@@ -556,7 +556,7 @@ func (BoxTraceMode) EnumDescriptor() ([]byte, []int) {
 type GuardrailTextUnit struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Caller-chosen key, echoed back on every finding for this unit. Unique
-	// within one request. No wire change: two conventions ride in the string,
+	// within one request. No wire change: these conventions ride in the string,
 	// and an engine that ignores them still works.
 	//
 	//	"<index>"        the unit's position in the request.
@@ -567,6 +567,11 @@ type GuardrailTextUnit struct {
 	//	                 findings and no gap for it, and may use its text to
 	//	                 judge the other units of the same request. A finding
 	//	                 that names one is refused by the caller.
+	//	"manifest:<name>" the PATH MANIFEST unit: the file paths of the
+	//	                 designated source units, no contents. Handled like a
+	//	                 reference unit: the engine returns no findings and no
+	//	                 gap for it and may use it as context; a finding that
+	//	                 names it is refused by the caller.
 	//
 	// A caller accepts a finding only with the id of a unit it sent.
 	UnitId        string `protobuf:"bytes,1,opt,name=unit_id,json=unitId,proto3" json:"unit_id,omitempty"`

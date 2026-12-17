@@ -35,11 +35,11 @@ func TestFindSpans_PathIDsAndReferenceUnits(t *testing.T) {
 	}
 }
 
-// An id the engine invents is still refused: a finding on a reference unit,
+// An id the engine invents is still refused: a finding on a reference or manifest unit,
 // an index past the request, a path form with a non-number index.
 func TestFindSpans_RejectsUnknownUnitIDs(t *testing.T) {
 	secret := pb.GuardrailKind_GUARDRAIL_KIND_SECRET
-	for _, id := range []string{"ref:src/Foo.java", "9:src/A.java", "9", "x:src/A.java", "", "ref:other.java", "0", "0:other.java"} {
+	for _, id := range []string{"ref:src/Foo.java", "9:src/A.java", "9", "x:src/A.java", "", "ref:other.java", "manifest:paths", "manifest:", "0", "0:other.java"} {
 		t.Run(id, func(t *testing.T) {
 			eng := answerEngine{&pb.GuardrailScanResponse{EngineId: "ext", Findings: []*pb.GuardrailFinding{
 				{UnitId: id, Kind: secret, Type: "T", Start: 0, End: 1},
@@ -47,6 +47,7 @@ func TestFindSpans_RejectsUnknownUnitIDs(t *testing.T) {
 			req := &pb.GuardrailScanRequest{Units: []*pb.GuardrailTextUnit{
 				{UnitId: unitid.Build(0, "src/A.java"), Text: "abc"},
 				{UnitId: unitid.BuildReference("src/Foo.java"), Text: "abc"},
+				{UnitId: unitid.BuildManifest("paths"), Text: "src/A.java"},
 			}}
 			if _, _, err := findSpans(context.Background(), eng, req); !errors.Is(err, errBadFindings) {
 				t.Fatalf("err = %v, want errBadFindings", err)

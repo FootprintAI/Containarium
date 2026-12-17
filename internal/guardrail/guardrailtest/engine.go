@@ -93,8 +93,8 @@ func (e *Engine) Scan(ctx context.Context, req *pb.GuardrailScanRequest) (*pb.Gu
 		resp.EngineVersion = DefaultVersion
 	}
 	for _, u := range req.GetUnits() {
-		if unitid.IsReference(u.GetUnitId()) {
-			// A reference unit is context only: no findings, and not a gap.
+		if unitid.IsContextOnly(u.GetUnitId()) {
+			// A reference or manifest unit is context only: no findings, and not a gap.
 			continue
 		}
 		if e.GapAll {
