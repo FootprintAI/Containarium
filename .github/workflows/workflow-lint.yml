@@ -20,6 +20,9 @@ on:
       - 'scripts/ci/check-workflow-security.sh'
       - 'scripts/ci/testdata/zizmor/**'
       - 'scripts/ci/release-only-diff.sh'
+      - 'scripts/ci/release-only-decide.sh'
+      - 'scripts/ci/release-only-decide_test.sh'
+      - '.github/actions/release-only-diff/**'
       - 'scripts/changelog-assemble.sh'
       - '.github/CODEOWNERS'
       - 'scripts/ci/check-codeowners.sh'
@@ -46,6 +49,9 @@ on:
       - 'scripts/ci/check-workflow-security.sh'
       - 'scripts/ci/testdata/zizmor/**'
       - 'scripts/ci/release-only-diff.sh'
+      - 'scripts/ci/release-only-decide.sh'
+      - 'scripts/ci/release-only-decide_test.sh'
+      - '.github/actions/release-only-diff/**'
       - 'scripts/changelog-assemble.sh'
       - '.github/CODEOWNERS'
       - 'scripts/ci/check-codeowners.sh'
@@ -126,6 +132,9 @@ jobs:
         # Decides which PRs may skip the heavy jobs
         # (.github/actions/release-only-diff); a wrong "true" skips real tests.
         run: scripts/ci/release-only-diff.sh --self-test
+
+      - name: Release-only decision tests (event, base and run lookup)
+        run: scripts/ci/release-only-decide_test.sh
 
       - name: Build-fetch inventory self-test (seeded unlisted fetches must fail)
         run: scripts/ci/check-build-fetches.sh --self-test

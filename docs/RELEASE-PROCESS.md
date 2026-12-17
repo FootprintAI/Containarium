@@ -56,7 +56,8 @@ skipped job reports as passing, so the PR stays mergeable. The detector is
 Anything else in the diff, including a skills-pin bump, means a full run. So
 does a base whose `main` run is still in progress or failed. If you see the
 full suite on a release PR, that's why: wait for `main` to go green, or let
-it run.
+it run. The merge queue takes the same fast path when the queued
+group is that one release commit on top of its base.
 
 **Not required:** `web-ui/package.json`'s `version` field is versioned
 independently of the daemon and does not need to track the release tag.

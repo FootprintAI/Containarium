@@ -12,7 +12,8 @@ description: >
 # Requires a checkout with fetch-depth: 2 (HEAD^1 is the base). The answer is
 # true only when ALL of these hold:
 #
-#   1. the event is a PR into main, or a single-commit push to main;
+#   1. the event is a PR into main, a single-commit push to main, or a merge
+#      queue group for main that is one commit on top of its base;
 #   2. scripts/ci/release-only-diff.sh says HEAD^1..HEAD is a release cut;
 #   3. HEAD^1 has a successful push-to-main run of the calling workflow.
 #
@@ -40,33 +41,6 @@ runs:
         BASE_REF: ${{ github.base_ref }}
         BEFORE: ${{ github.event.before }}
         WORKFLOW_REF: ${{ github.workflow_ref }}
-      run: |
-        set -uo pipefail
-        decide() {
-          echo "release-only=$1" >>"$GITHUB_OUTPUT"
-          echo "release-only=$1: $2"
-          [ "$1" = true ] && echo "::notice::Release-only diff on a tested base; heavy jobs skip. $2"
-          exit 0
-        }
-
-        case "$EVENT" in
-          pull_request) [ "$BASE_REF" = main ] || decide false "PR base is ${BASE_REF}, not main" ;;
-          push) [ "$REF" = refs/heads/main ] || decide false "push to ${REF}" ;;
-          *) decide false "${EVENT} always runs the full suite" ;;
-        esac
-
-        base="$(git rev-parse -q --verify HEAD^1)" || decide false "no parent commit in the checkout"
-        if [ "$EVENT" = push ] && [ "$BEFORE" != "$base" ]; then
-          decide false "the push carries more than one commit"
-        fi
-
-        verdict="$(scripts/ci/release-only-diff.sh "$base" HEAD)" || decide false "diff check errored"
-        [ "$verdict" = true ] || decide false "not a release-only diff"
-
-        wf="${WORKFLOW_REF%@*}"
-        wf="${wf##*/}"
-        n="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?head_sha=${base}&event=push&branch=main&status=success&per_page=1" --jq .total_count)" \
-          || decide false "could not query ${wf} runs for ${base}"
-        [ "${n:-0}" -ge 1 ] 2>/dev/null || decide false "${wf} has no successful main run on base ${base}"
-
-        decide true "base ${base} already passed ${wf} on main"
+        MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      run: scripts/ci/release-only-decide.sh
