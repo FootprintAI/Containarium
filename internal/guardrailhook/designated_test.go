@@ -69,7 +69,7 @@ func TestDesignatedMarker_StableAcrossReadsAndSymbols(t *testing.T) {
 }
 
 // The hook sends <index>:<path> for a Read, bare indexes without a path, and
-// a reference unit only for a path learned to be designated.
+// reference units only for paths learned to be designated.
 func TestDesignated_UnitIDsAndReferenceUnits(t *testing.T) {
 	eng := designatedEngine(designatedMark("BODY-FOO", "Foo.run"))
 	h, _ := newHandler(t, func(c *Config) {
@@ -110,10 +110,11 @@ func TestDesignated_UnitIDsAndReferenceUnits(t *testing.T) {
 	if refText != "whole /w/Foo.java" {
 		t.Errorf("reference text = %q", refText)
 	}
-	// No path (a shell result) and another session: no reference unit.
+	// No path (a shell result): the indexed units have bare ids, and the
+	// learned path still goes along as context so a fragment can be matched.
 	fire(t, h, evPost, `{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"t3","tool_input":{"command":"ls"},"tool_response":{"stdout":"x"}}`)
-	if got := ids(); hasRef() || strings.Contains(got[0], ":") {
-		t.Errorf("shell result ids = %v, want bare indexes", got)
+	if got := ids(); !hasRef() || strings.Contains(got[0], ":") {
+		t.Errorf("shell result ids = %v, want bare indexes and the reference unit", got)
 	}
 	fire(t, h, evPost, readIn("s2", "/w/Foo.java", "", "x"))
 	if hasRef() {

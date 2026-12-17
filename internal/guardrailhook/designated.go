@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/footprintai/containarium/internal/guardrail"
@@ -39,6 +40,12 @@ const designatedMarkerType = "DESIGNATED_METHOD_BODY"
 // maxReferenceBytes is the largest file sent as a reference unit. A larger
 // designated file is not scanned (fail closed), never sent in part.
 const maxReferenceBytes = 1 << 20
+
+// maxContextBytes is the most the manifest and the reference units of one
+// request may add together: two files at the per-file limit. It stays under
+// gRPC's 4 MiB receive limit with room for the units of the result itself. A
+// scan whose context is over it is not sent in part: it is not scanned.
+const maxContextBytes = 2 << 20
 
 const designatedDir = "designated-paths"
 
@@ -147,6 +154,111 @@ func (s *state) isDesignated(session, key string) (bool, error) {
 	return false, sc.Err()
 }
 
+// learnedDesignated returns the paths learned to be designated in session,
+// sorted, once each. A store that exists and cannot be read is an error.
+func (s *state) learnedDesignated(session string) ([]string, error) {
+	f, err := os.Open(s.designatedPath(session)) // #nosec G304 -- a hash under the state directory
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	seen := map[string]bool{}
+	var paths []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for sc.Scan() {
+		if p := sc.Text(); p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	return paths, sc.Err()
+}
+
+// manifestName is the name of the path-manifest unit ("manifest:paths").
+const manifestName = "paths"
+
+// unavailablePath is a learned path whose file could not be sent as a
+// reference unit in this request, and why.
+type unavailablePath struct {
+	path  string
+	cause string
+	// restorable is true when the file could not be read, which restoring it
+	// fixes; false when it is over a size limit, which it does not.
+	restorable bool
+}
+
+// designatedContext returns the context units for a request: the path
+// manifest (every learned path, one per line, no file text) and a reference
+// unit with the text of each file that can be sent. None when nothing was
+// learned. A file that cannot be read, is over the per-file limit, or does
+// not fit in maxContextBytes beside the others is returned as unavailable,
+// not sent in part; it is tried again on the next scan. An error only when
+// the record of learned paths cannot be read.
+func (c *call) designatedContext() ([]*pb.GuardrailTextUnit, []unavailablePath, error) {
+	paths, err := c.state.learnedDesignated(c.in.SessionID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the record of designated source files could not be read: %w", err)
+	}
+	if len(paths) == 0 {
+		return nil, nil, nil
+	}
+	manifest := strings.Join(paths, "\n")
+	total := len(manifest)
+	units := []*pb.GuardrailTextUnit{{UnitId: unitid.BuildManifest(manifestName), Text: manifest}}
+	var missing []unavailablePath
+	for _, p := range paths {
+		text, err := c.referenceText(p)
+		if err != nil {
+			missing = append(missing, unavailablePath{p, err.Error(), !errors.Is(err, errReferenceTooLarge)})
+			continue
+		}
+		if total+len(text) > maxContextBytes {
+			missing = append(missing, unavailablePath{p, "", false})
+			continue
+		}
+		total += len(text)
+		units = append(units, &pb.GuardrailTextUnit{UnitId: unitid.BuildReference(p), Text: text})
+	}
+	return units, missing, nil
+}
+
+// unavailableFor returns a message when this scan needs a file that could not
+// be sent as context, "" when it does not. A scan needs it when it is a read
+// of that path, or when its text names the file (a grep line, a diff header
+// or a compiler error names it). A fragment that names no file cannot be
+// matched without the file, and is not caught here: the manifest still goes
+// along for the engine.
+func unavailableFor(missing []unavailablePath, scanPath string, texts []string) string {
+	for _, m := range missing {
+		hit := scanPath != "" && scanPath == m.path
+		for _, t := range texts {
+			if hit {
+				break
+			}
+			hit = strings.Contains(t, filepath.Base(m.path))
+		}
+		if hit {
+			if !m.restorable {
+				why := m.cause
+				if why == "" {
+					why = fmt.Sprintf("the designated-file context is over its %d MiB limit", maxContextBytes>>20)
+				}
+				return fmt.Sprintf("the designated source file %s could not be used as context (%s), so text that reads or names it was not scanned and was withheld; start a new session or read fewer designated files", m.path, why)
+			}
+			return fmt.Sprintf("the designated source file %s could not be used as context (%s), so text that reads or names it was not scanned and was withheld; restore the file at that path, or start a new session (the path is tried again on the next scan)", m.path, m.cause)
+		}
+	}
+	return ""
+}
+
+// errReferenceTooLarge is a designated file over the per-file limit.
+var errReferenceTooLarge = errors.New("the designated file is over the per-file reference limit")
+
 // referenceText reads the designated file sent as a reference unit.
 func (c *call) referenceText(path string) (string, error) {
 	b, err := c.h.cfg.ReadFile(c.absPath(path))
@@ -154,7 +266,7 @@ func (c *call) referenceText(path string) (string, error) {
 		return "", fmt.Errorf("the designated file could not be read as a reference: %w", err)
 	}
 	if len(b) > maxReferenceBytes {
-		return "", fmt.Errorf("the designated file is over the %d byte reference limit", maxReferenceBytes)
+		return "", fmt.Errorf("%w (%d bytes)", errReferenceTooLarge, maxReferenceBytes)
 	}
 	return string(b), nil
 }

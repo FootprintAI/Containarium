@@ -386,10 +386,10 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	c.state.noteCall(c.in.SessionID, c.in.ToolUseID, callNote{Scanned: res.notScanned == "", NotScanned: res.notScanned})
 	c.recordScan(c.in.ToolName, c.in.ToolUseID, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT,
 		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING, res)
-	if redacted == nil {
+	if redacted == nil && res.userMessage == "" {
 		return nil, nil
 	}
-	return &hookOutput{HookSpecificOutput: &hookSpecific{HookEventName: c.eventName(), UpdatedToolOutput: redacted}}, nil
+	return &hookOutput{HookSpecificOutput: &hookSpecific{HookEventName: c.eventName(), UpdatedToolOutput: redacted, AdditionalContext: res.userMessage}}, nil
 }
 
 // recordMarkersLeftInInput notes a marker still present, after the tool
