@@ -487,6 +487,12 @@ func TestExecTrace_BoxLeavingTheModeIsForgotten(t *testing.T) {
 	if len(execs) != 2 || execs[510] == nil || execs[510].GetPromptId() != "" || !execs[510].GetIncomplete() {
 		t.Errorf("filed %v", execs)
 	}
+	// It is kept a grace period for the file-open records still pending for
+	// it (#4383, review of #4404), then forgotten.
+	if !g.r.corr.Covered(g.box, time.Time{}) {
+		t.Error("the correlation forgot the box before its pending file opens closed")
+	}
+	g.flushAt(2 + int(execTraceLeaveGrace/time.Second))
 	if g.r.corr.Covered(g.box, time.Time{}) {
 		t.Error("the correlation still knows the box")
 	}
@@ -604,5 +610,161 @@ func TestExecTrace_AttributeOpen(t *testing.T) {
 	other := openRecord(g.off, 12, 510, 1510)
 	if g.r.AttributeOpen(other) || other.GetSessionId() != "" || other.GetAttribution() != unattributed {
 		t.Errorf("a box not in one-session mode was attributed: %v", other)
+	}
+}
+
+// A one-session box that stops while a file-open record is still pending:
+// the record, closing after the stop, keeps its session and prompt, within a
+// grace period (#4383, review of #4404). After it the box is not followed.
+func TestExecTrace_AttributeOpenAfterTheBoxStopped(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	g.hook(0, 501, "s1", "pA")
+	g.exec(g.box, 1, 510, pidClient, "/bin/bash")
+	g.collected(20, false)
+	rec := openRecord(g.box, 12, 510, 1510)
+	g.r.NoteOpen(rec)
+	g.now = execTraceT0.Add(30 * time.Second)
+	g.r.SetBoxes(nil) // the box stopped, or left the mode while still running
+	// An open made after the box left is not one the mode licenses, even
+	// within the grace period and with its process still known.
+	afterLeave := openRecord(g.box, 40, 510, 1510)
+	afterLeave.EventId = "file-open-after-leave"
+	g.r.NoteOpen(afterLeave)
+	g.flushAt(100)
+	if g.r.AttributeOpen(afterLeave) || afterLeave.GetSessionId() != "" || afterLeave.GetPromptId() != "" {
+		t.Errorf("an open after the box left was attributed: %v", afterLeave)
+	}
+	delete(g.tree, 510)
+	if !g.r.AttributeOpen(rec) || rec.GetSessionId() != "s1" || rec.GetPromptId() != "pA" ||
+		rec.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE || rec.GetIncomplete() {
+		t.Errorf("record after the stop: %v", rec)
+	}
+	g.flushAt(30 + int(execTraceLeaveGrace/time.Second) + 1)
+	late := openRecord(g.box, 12, 510, 1510)
+	if g.r.AttributeOpen(late) || late.GetSessionId() != "" {
+		t.Errorf("a box past its grace period was attributed: %v", late)
+	}
+}
+
+// A box that comes back within the grace period starts afresh: nothing from
+// before the stop is carried into it.
+func TestExecTrace_BoxBackWithinTheGraceStartsAfresh(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	g.hook(0, 501, "s1", "pA")
+	g.exec(g.box, 1, 510, pidClient, "/bin/bash")
+	g.collected(5, false)
+	g.r.SetBoxes(nil)
+	g.w.Reconcile(g.containers())
+	rec := openRecord(g.box, 3, 510, 1510)
+	if !g.r.AttributeOpen(rec) || rec.GetPromptId() != "" || rec.GetSessionId() != "" {
+		t.Errorf("state from before the stop was used: %v", rec)
+	}
+}
+
+// The opening process's lineage is taken when the file is opened (#4383,
+// review of #4404): a process that opens a file during prompt A, is then
+// reparented and starts another program before the record closes keeps
+// prompt A on that record; its opens after the new program get the new
+// lineage, even when the kernel's exec record is followed after them.
+func TestExecTrace_OpenLineageIsTakenAtOpenTime(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	g.hook(0, 501, "s1", "pA")
+	g.exec(g.box, 1, 510, pidClient, "/bin/bash")
+	g.hook(10, 502, "s1", "pB")
+
+	before := openRecord(g.box, 12, 510, 1510)
+	g.r.NoteOpen(before)
+	after := openRecord(g.box, 16, 510, 1510)
+	after.EventId = "file-open-after"
+	g.r.NoteOpen(after) // seen before the exec record below is followed
+
+	g.tree[510] = [2]uint64{pidInit, 1510} // its parent exited: reparented
+	g.exec(g.box, 15, 510, pidInit, "/bin/sh")
+	g.collected(20, false)
+
+	if !g.r.AttributeOpen(before) || before.GetPromptId() != "pA" ||
+		before.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		t.Errorf("open before the reparent: %v", before)
+	}
+	if !g.r.AttributeOpen(after) || after.GetPromptId() != "" ||
+		after.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED {
+		t.Errorf("open after the new program: %v", after)
+	}
+}
+
+// A forked child that never starts a program and has exited by the time its
+// record closes keeps the lineage it had when it opened the file.
+func TestExecTrace_OpenByAnExitedForkKeepsItsLineage(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	g.hook(0, 501, "s1", "pA")
+	g.exec(g.box, 1, 510, pidClient, "/bin/bash")
+	g.tree[530] = [2]uint64{510, 1530} // forked by 510, never exec'd
+	rec := openRecord(g.box, 12, 530, 1530)
+	g.r.NoteOpen(rec)
+	delete(g.tree, 530)
+	g.collected(20, false)
+	if !g.r.AttributeOpen(rec) || rec.GetPromptId() != "pA" ||
+		rec.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		t.Errorf("open by an exited fork: %v", rec)
+	}
+}
+
+// The open-time lineage and #4404's anchor rule hold together. A child the
+// client forked during prompt A opens a file at t+6 and starts its first
+// program during prompt B, at t+12. Noted when it was seen, the open keeps the
+// lineage it had then: the client's, which names the session but, with no
+// program start yet, no prompt. Noted only after the exec was followed, the
+// lineage taken is anchored at t+12, after the open, so B is not named and the
+// open is BOX_INFERRED, as it is when nothing was noted at all.
+func TestExecTrace_OpenBeforeTheFirstProgramStart(t *testing.T) {
+	inferred, lineage := pb.TraceAttribution_TRACE_ATTRIBUTION_BOX_INFERRED, pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE
+	cases := map[string]struct {
+		noteBefore, noteAfter bool
+		prompt                string
+		attribution           pb.TraceAttribution
+	}{
+		"noted when it was seen":            {noteBefore: true, prompt: "", attribution: lineage},
+		"noted after the exec was followed": {noteAfter: true, prompt: "", attribution: inferred},
+		"never noted":                       {prompt: "", attribution: inferred},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+			g.hook(0, 501, "s1", "pA")
+			g.exec(g.box, 1, 510, pidClient, "/bin/bash")
+			g.tree[530] = [2]uint64{pidClient, 1530} // forked by the client
+			rec := openRecord(g.box, 6, 530, 1530)
+			if tc.noteBefore {
+				g.r.NoteOpen(rec)
+			}
+			g.hook(10, 502, "s1", "pB")
+			g.exec(g.box, 12, 530, pidClient, "/usr/bin/git")
+			if tc.noteAfter {
+				g.r.NoteOpen(rec)
+			}
+			g.collected(20, false)
+			if !g.r.AttributeOpen(rec) {
+				t.Fatal("not attributed")
+			}
+			if rec.GetSessionId() != "s1" || rec.GetPromptId() != tc.prompt || rec.GetAttribution() != tc.attribution {
+				t.Errorf("got session %q prompt %q %v, want s1 %q %v", rec.GetSessionId(), rec.GetPromptId(), rec.GetAttribution(), tc.prompt, tc.attribution)
+			}
+		})
+	}
+}
+
+// What is kept of opens is bounded in time: a process that has not opened a
+// file for the grace period is forgotten.
+func TestExecTrace_OpenLineagesAreForgotten(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	g.hook(0, 501, "s1", "pA")
+	g.exec(g.box, 1, 510, pidClient, "/bin/bash")
+	g.r.NoteOpen(openRecord(g.box, 12, 510, 1510))
+	if n := len(g.r.boxes[g.box].opens); n != 1 {
+		t.Fatalf("%d processes kept, want 1", n)
+	}
+	g.flushAt(12 + int(execTraceLeaveGrace/time.Second) + 1)
+	if n := len(g.r.boxes[g.box].opens); n != 0 {
+		t.Errorf("%d processes kept after the grace period, want 0", n)
 	}
 }
