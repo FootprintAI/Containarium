@@ -166,6 +166,11 @@ type TraceCollector struct {
 	// vouches only up to its start less traceRowSlack, and a round after a
 	// failed one reports nothing.
 	lostAt map[string]time.Time
+	// gaps holds, per box and user, the gap built for a loss whose store failed,
+	// so that the next round offers the same gap under the same id and the
+	// store keeps one row for the loss (#4448). It is in memory only: a loss
+	// whose gap was not stored before the daemon restarted is offered anew.
+	gaps map[string]*pb.TraceGap
 
 	stopCh   chan struct{}
 	done     chan struct{}
@@ -179,6 +184,7 @@ func NewTraceCollector(inst Instances, box Box, sink TraceSink) *TraceCollector 
 		run:   runner{box: box, timeout: DefaultExecTimeout, grace: execGrace},
 		stats: map[string]TraceSpoolStats{},
 		clean: map[string]bool{}, collectedAt: map[string]time.Time{}, lostAt: map[string]time.Time{},
+		gaps:   map[string]*pb.TraceGap{},
 		stopCh: make(chan struct{}), done: make(chan struct{}),
 	}
 }
@@ -303,6 +309,11 @@ func (c *TraceCollector) tick(ctx context.Context) {
 			delete(c.clean, name)
 			delete(c.collectedAt, name)
 			delete(c.lostAt, name)
+			for k := range c.gaps {
+				if strings.HasPrefix(k, name+"/") {
+					delete(c.gaps, k)
+				}
+			}
 		}
 	}
 	c.mu.Unlock()
@@ -366,20 +377,32 @@ func (c *TraceCollector) recordLoss(ctx context.Context, container, user string,
 	if !ok {
 		return nil
 	}
-	now := c.clock()
-	g := &pb.TraceGap{
-		GapId: fmt.Sprintf("%s/%s/hook-rows/%d", container, user, now.UnixNano()),
-		Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_BOX, ContainerName: container,
-		Sources:   []pb.TraceCoverageSource{pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_AGENT},
-		Reason:    pb.TraceGapReason_TRACE_GAP_REASON_HOOK_ROWS_LOST,
-		StartedAt: timestamppb.New(since), EndedAt: timestamppb.New(now),
-	}
-	if since.IsZero() || since.After(now) {
-		g.StartedAt, g.StartUnknown = timestamppb.New(time.Unix(0, 0)), true
+	key := container + "/" + user
+	c.mu.Lock()
+	g := c.gaps[key]
+	c.mu.Unlock()
+	if g == nil {
+		now := c.clock()
+		g = &pb.TraceGap{
+			GapId: fmt.Sprintf("%s/%s/hook-rows/%d", container, user, now.UnixNano()),
+			Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_BOX, ContainerName: container,
+			Sources:   []pb.TraceCoverageSource{pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_AGENT},
+			Reason:    pb.TraceGapReason_TRACE_GAP_REASON_HOOK_ROWS_LOST,
+			StartedAt: timestamppb.New(since), EndedAt: timestamppb.New(now),
+		}
+		if since.IsZero() || since.After(now) {
+			g.StartedAt, g.StartUnknown = timestamppb.New(time.Unix(0, 0)), true
+		}
 	}
 	if err := gs.RecordGap(ctx, g); err != nil {
+		c.mu.Lock()
+		c.gaps[key] = g
+		c.mu.Unlock()
 		return fmt.Errorf("record the lost trace rows of %s: %w", user, err)
 	}
+	c.mu.Lock()
+	delete(c.gaps, key)
+	c.mu.Unlock()
 	return nil
 }
 

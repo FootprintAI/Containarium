@@ -59,9 +59,11 @@ type fakeSink struct {
 	err    error
 	gaps   []*pb.TraceGap
 	gapErr error
+	tried  []*pb.TraceGap // every gap offered, stored or not
 }
 
 func (s *fakeSink) RecordGap(_ context.Context, g *pb.TraceGap) error {
+	s.tried = append(s.tried, g)
 	if s.gapErr != nil {
 		return s.gapErr
 	}
@@ -686,5 +688,39 @@ func TestTraceCollector_GapStartsAtTheLastFreshRead(t *testing.T) {
 	}
 	if got, want := sink.gaps[0].GetStartedAt().AsTime(), traceNow.Add(30*time.Second); !got.Equal(want) {
 		t.Errorf("gap starts %v, want %v", got, want)
+	}
+}
+
+// #4448: a loss that could not be stored is offered again by the next round,
+// under the id it had, so the store holds one gap for it and not one per try.
+func TestTraceCollector_RetriedGapKeepsItsID(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0\n"}}
+	sink := &fakeSink{gapErr: errors.New("database is down")}
+	c := newTraceCollector(box, sink, hookOnBox(traceBox))
+	ctx := context.Background()
+	at := func(s time.Duration) { c.clock = func() time.Time { return traceNow.Add(s) } }
+	at(0)
+	c.tick(ctx)
+	at(30 * time.Second)
+	c.tick(ctx)
+	sink.gapErr = nil
+	at(60 * time.Second)
+	c.tick(ctx)
+	if len(sink.tried) != 3 {
+		t.Fatalf("gap offered %d times, want 3", len(sink.tried))
+	}
+	for _, g := range sink.tried {
+		if g.GetGapId() != sink.tried[0].GetGapId() {
+			t.Errorf("gap ids %q and %q for one loss", sink.tried[0].GetGapId(), g.GetGapId())
+		}
+	}
+	if len(sink.gaps) != 1 {
+		t.Fatalf("stored gaps = %d, want 1", len(sink.gaps))
+	}
+	// The next loss is a new one.
+	at(90 * time.Second)
+	c.tick(ctx)
+	if len(sink.gaps) != 2 || sink.gaps[1].GetGapId() == sink.gaps[0].GetGapId() {
+		t.Errorf("a later loss reused the id of the stored one: %v", sink.gaps)
 	}
 }
