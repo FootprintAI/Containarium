@@ -614,7 +614,7 @@ func TestTraceCollector_LossReadAfterAFailedRoundIsStillReported(t *testing.T) {
 	at(60 * time.Second)
 	row := toolRow(rowID) + "\n"
 	box.reads["alice"] = fmt.Sprintf("0 1 1 %d 1\n%s", len(row), row) // the leftover file, and the marker
-	c.tick(ctx) // reads the leftover; finds the loss; reports nothing
+	c.tick(ctx)                                                       // reads the leftover; finds the loss; reports nothing
 	box.reads["alice"] = spoolOut(toolRow(rowID))
 	at(120 * time.Second)
 	c.tick(ctx)
