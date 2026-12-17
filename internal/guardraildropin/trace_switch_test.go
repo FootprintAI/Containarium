@@ -163,3 +163,33 @@ func TestTraceSwitchFailureIsReportedAndTheHookStays(t *testing.T) {
 		t.Fatalf("the guardrail hook lost coverage over a trace switch failure: %+v", got)
 	}
 }
+
+// #4385: the exec recorder is told before the switch file goes, with the
+// trace or with the hook, so hook starts after that are not taken for hooks
+// that failed to write a row.
+func TestTraceOffIsToldBeforeTheSwitchFileGoes(t *testing.T) {
+	for name, off := range map[string]func(m *Manager) error{
+		"trace off": func(m *Manager) error { _, err := m.SetTraceMode(testUser, false); return err },
+		"hook off":  func(m *Manager) error { _, err := m.SetEnabled(testUser, false); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, box, _ := enabledManager(t)
+			if _, err := m.SetTraceMode(testUser, true); err != nil {
+				t.Fatal(err)
+			}
+			var told []string
+			m.SetTraceOffHook(func(container string) {
+				if !box.has(guardrailhook.TraceSwitchPath) {
+					t.Error("told after the switch file was removed")
+				}
+				told = append(told, container)
+			})
+			if err := off(m); err != nil {
+				t.Fatal(err)
+			}
+			if len(told) != 1 || told[0] != testBox {
+				t.Errorf("told %v, want %q once", told, testBox)
+			}
+		})
+	}
+}

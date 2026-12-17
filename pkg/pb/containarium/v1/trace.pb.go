@@ -93,6 +93,11 @@ const (
 	// A file was opened. An open does not show that data was read or written.
 	TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN    TraceEventType = 4
 	TraceEventType_TRACE_EVENT_TYPE_NETWORK_FLOW TraceEventType = 5
+	// A tool call ended: the agent's client ran its PostToolUse hook (#4385).
+	// The hook writes it to its spool, and the daemon reads it as evidence
+	// that the call's PreToolUse hook fired (a coverage gap when it did not).
+	// It is not stored as a trace event on this release.
+	TraceEventType_TRACE_EVENT_TYPE_TOOL_RESULT TraceEventType = 6
 )
 
 // Enum value maps for TraceEventType.
@@ -104,6 +109,7 @@ var (
 		3: "TRACE_EVENT_TYPE_PROCESS_EXEC",
 		4: "TRACE_EVENT_TYPE_FILE_OPEN",
 		5: "TRACE_EVENT_TYPE_NETWORK_FLOW",
+		6: "TRACE_EVENT_TYPE_TOOL_RESULT",
 	}
 	TraceEventType_value = map[string]int32{
 		"TRACE_EVENT_TYPE_UNSPECIFIED":  0,
@@ -112,6 +118,7 @@ var (
 		"TRACE_EVENT_TYPE_PROCESS_EXEC": 3,
 		"TRACE_EVENT_TYPE_FILE_OPEN":    4,
 		"TRACE_EVENT_TYPE_NETWORK_FLOW": 5,
+		"TRACE_EVENT_TYPE_TOOL_RESULT":  6,
 	}
 )
 
@@ -522,9 +529,26 @@ const (
 	TraceGapReason_TRACE_GAP_REASON_STORE_FAILING TraceGapReason = 9
 	// Several gaps were merged into this one because more were waiting to be
 	// stored than the daemon keeps (the store kept failing). The period,
-	// sources and scope cover every merged gap; the count is set only when all
-	// of them had one at the same scope.
+	// sources and scope cover every merged gap (host scope when they were of
+	// more than one box); the count is set only when every one of them had one.
 	TraceGapReason_TRACE_GAP_REASON_MERGED TraceGapReason = 10
+	// The managed hook binary started for a tool call (PreToolUse or
+	// PostToolUse) and left no row in the spool the daemon collects: it ended
+	// before writing one, or wrote it somewhere else. Judged only where the
+	// same client process, running the same hook binary, has left rows that
+	// name their process before (so an older hook, a hook started by hand or
+	// by an install check, and a box whose trace switch was not yet on are not
+	// counted), and only once the box's rows of that time were collected. Box
+	// scope; source agent; counted.
+	TraceGapReason_TRACE_GAP_REASON_HOOK_NO_ROW TraceGapReason = 11
+	// A tool call's PostToolUse hook wrote a row, and the box's trace holds no
+	// PreToolUse row for that call although it holds the row of the prompt the
+	// call belongs to (for a row with no prompt id, the session's latest prompt
+	// before it): PreToolUse did not fire, or fired and left no row. Not
+	// recorded where hook rows of that period were already recorded as lost
+	// (HOOK_ROWS_LOST). The gap starts at the prompt. Box scope; source agent;
+	// a count of 1. One missing PreToolUse row can also show as HOOK_NO_ROW.
+	TraceGapReason_TRACE_GAP_REASON_PRE_TOOL_USE_MISSED TraceGapReason = 12
 )
 
 // Enum value maps for TraceGapReason.
@@ -541,19 +565,23 @@ var (
 		8:  "TRACE_GAP_REASON_RECORDER_OVERFLOW",
 		9:  "TRACE_GAP_REASON_STORE_FAILING",
 		10: "TRACE_GAP_REASON_MERGED",
+		11: "TRACE_GAP_REASON_HOOK_NO_ROW",
+		12: "TRACE_GAP_REASON_PRE_TOOL_USE_MISSED",
 	}
 	TraceGapReason_value = map[string]int32{
-		"TRACE_GAP_REASON_UNSPECIFIED":        0,
-		"TRACE_GAP_REASON_RING_OVERFLOW":      1,
-		"TRACE_GAP_REASON_PATH_UNRESOLVED":    2,
-		"TRACE_GAP_REASON_COUNTER_UNREADABLE": 3,
-		"TRACE_GAP_REASON_DAEMON_STOPPED":     4,
-		"TRACE_GAP_REASON_DAEMON_CRASHED":     5,
-		"TRACE_GAP_REASON_HOOK_ROWS_LOST":     6,
-		"TRACE_GAP_REASON_RECORDER_OVER_RATE": 7,
-		"TRACE_GAP_REASON_RECORDER_OVERFLOW":  8,
-		"TRACE_GAP_REASON_STORE_FAILING":      9,
-		"TRACE_GAP_REASON_MERGED":             10,
+		"TRACE_GAP_REASON_UNSPECIFIED":         0,
+		"TRACE_GAP_REASON_RING_OVERFLOW":       1,
+		"TRACE_GAP_REASON_PATH_UNRESOLVED":     2,
+		"TRACE_GAP_REASON_COUNTER_UNREADABLE":  3,
+		"TRACE_GAP_REASON_DAEMON_STOPPED":      4,
+		"TRACE_GAP_REASON_DAEMON_CRASHED":      5,
+		"TRACE_GAP_REASON_HOOK_ROWS_LOST":      6,
+		"TRACE_GAP_REASON_RECORDER_OVER_RATE":  7,
+		"TRACE_GAP_REASON_RECORDER_OVERFLOW":   8,
+		"TRACE_GAP_REASON_STORE_FAILING":       9,
+		"TRACE_GAP_REASON_MERGED":              10,
+		"TRACE_GAP_REASON_HOOK_NO_ROW":         11,
+		"TRACE_GAP_REASON_PRE_TOOL_USE_MISSED": 12,
 	}
 )
 
@@ -696,7 +724,12 @@ type TraceEvent struct {
 	// Set on a read when this event was larger than one event may be in a
 	// response: long text (command arguments first) was shortened or left out.
 	// The stored event is unchanged.
-	Truncated     bool `protobuf:"varint,24,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	Truncated bool `protobuf:"varint,24,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	// The hook's own process id in the box's pid namespace, on the rows the
+	// hook writes to its spool (#4385). The daemon matches it to the kernel's
+	// record of the hook starting, so a hook that started and left no row is a
+	// coverage gap. It is box-reported, and it is not kept on stored events.
+	HookPid       uint32 `protobuf:"varint,25,opt,name=hook_pid,json=hookPid,proto3" json:"hook_pid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -897,6 +930,13 @@ func (x *TraceEvent) GetTruncated() bool {
 		return x.Truncated
 	}
 	return false
+}
+
+func (x *TraceEvent) GetHookPid() uint32 {
+	if x != nil {
+		return x.HookPid
+	}
+	return 0
 }
 
 // TraceFileIdentity names a file by the filesystem it lives on and its inode.
@@ -1508,7 +1548,7 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\thost_ppid\x18\x02 \x01(\rR\bhostPpid\x12\x1f\n" +
 	"\vstart_ticks\x18\x03 \x01(\x04R\n" +
 	"startTicks\x12\x12\n" +
-	"\x04comm\x18\x04 \x01(\tR\x04comm\"\x84\b\n" +
+	"\x04comm\x18\x04 \x01(\tR\x04comm\"\x9f\b\n" +
 	"\n" +
 	"TraceEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12%\n" +
@@ -1542,7 +1582,8 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\n" +
 	"incomplete\x18\x17 \x01(\bR\n" +
 	"incomplete\x12\x1c\n" +
-	"\ttruncated\x18\x18 \x01(\bR\ttruncated\"\\\n" +
+	"\ttruncated\x18\x18 \x01(\bR\ttruncated\x12\x19\n" +
+	"\bhook_pid\x18\x19 \x01(\rR\ahookPid\"\\\n" +
 	"\x11TraceFileIdentity\x12\x19\n" +
 	"\bmount_id\x18\x01 \x01(\rR\amountId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\x04R\x06device\x12\x14\n" +
@@ -1600,14 +1641,15 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\x17TRACE_EVENT_SOURCE_HOOK\x10\x01\x12\x1e\n" +
 	"\x1aTRACE_EVENT_SOURCE_GATEWAY\x10\x02\x12\x1b\n" +
 	"\x17TRACE_EVENT_SOURCE_EBPF\x10\x03\x12\x1e\n" +
-	"\x1aTRACE_EVENT_SOURCE_WRAPPER\x10\x04*\xd5\x01\n" +
+	"\x1aTRACE_EVENT_SOURCE_WRAPPER\x10\x04*\xf7\x01\n" +
 	"\x0eTraceEventType\x12 \n" +
 	"\x1cTRACE_EVENT_TYPE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TRACE_EVENT_TYPE_PROMPT\x10\x01\x12\x1e\n" +
 	"\x1aTRACE_EVENT_TYPE_TOOL_CALL\x10\x02\x12!\n" +
 	"\x1dTRACE_EVENT_TYPE_PROCESS_EXEC\x10\x03\x12\x1e\n" +
 	"\x1aTRACE_EVENT_TYPE_FILE_OPEN\x10\x04\x12!\n" +
-	"\x1dTRACE_EVENT_TYPE_NETWORK_FLOW\x10\x05*\xe2\x01\n" +
+	"\x1dTRACE_EVENT_TYPE_NETWORK_FLOW\x10\x05\x12 \n" +
+	"\x1cTRACE_EVENT_TYPE_TOOL_RESULT\x10\x06*\xe2\x01\n" +
 	"\x10TraceAttribution\x12!\n" +
 	"\x1dTRACE_ATTRIBUTION_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18TRACE_ATTRIBUTION_DIRECT\x10\x01\x12%\n" +
@@ -1639,7 +1681,7 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\rTraceGapScope\x12\x1f\n" +
 	"\x1bTRACE_GAP_SCOPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14TRACE_GAP_SCOPE_HOST\x10\x01\x12\x17\n" +
-	"\x13TRACE_GAP_SCOPE_BOX\x10\x02*\xa6\x03\n" +
+	"\x13TRACE_GAP_SCOPE_BOX\x10\x02*\xf2\x03\n" +
 	"\x0eTraceGapReason\x12 \n" +
 	"\x1cTRACE_GAP_REASON_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eTRACE_GAP_REASON_RING_OVERFLOW\x10\x01\x12$\n" +
@@ -1652,7 +1694,9 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\"TRACE_GAP_REASON_RECORDER_OVERFLOW\x10\b\x12\"\n" +
 	"\x1eTRACE_GAP_REASON_STORE_FAILING\x10\t\x12\x1b\n" +
 	"\x17TRACE_GAP_REASON_MERGED\x10\n" +
-	"2\xd3\x02\n" +
+	"\x12 \n" +
+	"\x1cTRACE_GAP_REASON_HOOK_NO_ROW\x10\v\x12(\n" +
+	"$TRACE_GAP_REASON_PRE_TOOL_USE_MISSED\x10\f2\xd3\x02\n" +
 	"\fTraceService\x12\xc2\x02\n" +
 	"\x10QueryTraceEvents\x12(.containarium.v1.QueryTraceEventsRequest\x1a).containarium.v1.QueryTraceEventsResponse\"\xd8\x01\x92A\x94\x01\n" +
 	"\x05Trace\x12\x1eQuery a session's trace events\x1akThe events recorded for one agent session on one box, oldest first. Needs audit:read and access to the box.\x82\xd3\xe4\x93\x02:\x128/v1/traces/{container_name}/sessions/{session_id}/eventsBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"

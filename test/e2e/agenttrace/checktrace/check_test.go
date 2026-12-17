@@ -150,8 +150,8 @@ func TestRun_CorrectTracePasses(t *testing.T) {
 	if f := failures(rs); len(f) != 0 {
 		t.Fatalf("a correct trace failed: %v", f)
 	}
-	if len(rs) != 16 {
-		t.Fatalf("%d checks, want 16: the lane's expected count must change with this", len(rs))
+	if len(rs) != 17 {
+		t.Fatalf("%d checks, want 17: the lane's expected count must change with this", len(rs))
 	}
 }
 
@@ -254,5 +254,20 @@ func TestRun_NoCoverageSectionFails(t *testing.T) {
 	in.text, _, _ = strings.Cut(in.text, "\nCoverage:")
 	if _, ok := failures(run(in))["the coverage section is printed and reports the gaps"]; !ok {
 		t.Fatal("a trace with no coverage section passed")
+	}
+}
+
+// #4385: a gap saying a hook did not fire, in a run where every hook did, is
+// a false gap and fails the lane.
+func TestRun_HookNotFiredGapFails(t *testing.T) {
+	for _, line := range []string{
+		"2026-12-16T08:00:00Z to 2026-12-16T08:00:00Z, box b, hook_no_row, agent, 1 lost",
+		"2026-12-16T08:00:00Z to 2026-12-16T08:00:05Z, box b, pre_tool_use_missed, agent, 1 lost",
+	} {
+		in := inputsFor(t, goodSession())
+		in.text += "\n  gap: " + line + "\n"
+		if _, ok := failures(run(in))["no hook is reported as not having fired"]; !ok {
+			t.Errorf("a trace reporting %q passed", line)
+		}
 	}
 }
