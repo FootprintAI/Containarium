@@ -18,7 +18,8 @@ type Store struct {
 	pool *pgxpool.Pool
 }
 
-// NewStore creates the trace_events table if needed.
+// NewStore creates the trace_events, trace_gaps and trace_monitor_runs
+// tables if needed.
 func NewStore(ctx context.Context, pool *pgxpool.Pool) (*Store, error) {
 	_, err := pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS trace_events (
@@ -38,6 +39,9 @@ func NewStore(ctx context.Context, pool *pgxpool.Pool) (*Store, error) {
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("create trace schema: %w", err)
+	}
+	if _, err := pool.Exec(ctx, gapSchema); err != nil {
+		return nil, fmt.Errorf("create trace gap schema: %w", err)
 	}
 	return &Store{pool: pool}, nil
 }

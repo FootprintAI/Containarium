@@ -311,6 +311,247 @@ func (TraceAccessMode) EnumDescriptor() ([]byte, []int) {
 	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{4}
 }
 
+// TraceCoverageSource is one kind of evidence a trace is made of.
+type TraceCoverageSource int32
+
+const (
+	TraceCoverageSource_TRACE_COVERAGE_SOURCE_UNSPECIFIED TraceCoverageSource = 0
+	// Prompts and tool calls: the hook and the prompt wrapper.
+	TraceCoverageSource_TRACE_COVERAGE_SOURCE_AGENT TraceCoverageSource = 1
+	// Program starts.
+	TraceCoverageSource_TRACE_COVERAGE_SOURCE_PROCESS TraceCoverageSource = 2
+	// Workspace file opens.
+	TraceCoverageSource_TRACE_COVERAGE_SOURCE_FILE TraceCoverageSource = 3
+	// Network flows.
+	TraceCoverageSource_TRACE_COVERAGE_SOURCE_NETWORK TraceCoverageSource = 4
+)
+
+// Enum value maps for TraceCoverageSource.
+var (
+	TraceCoverageSource_name = map[int32]string{
+		0: "TRACE_COVERAGE_SOURCE_UNSPECIFIED",
+		1: "TRACE_COVERAGE_SOURCE_AGENT",
+		2: "TRACE_COVERAGE_SOURCE_PROCESS",
+		3: "TRACE_COVERAGE_SOURCE_FILE",
+		4: "TRACE_COVERAGE_SOURCE_NETWORK",
+	}
+	TraceCoverageSource_value = map[string]int32{
+		"TRACE_COVERAGE_SOURCE_UNSPECIFIED": 0,
+		"TRACE_COVERAGE_SOURCE_AGENT":       1,
+		"TRACE_COVERAGE_SOURCE_PROCESS":     2,
+		"TRACE_COVERAGE_SOURCE_FILE":        3,
+		"TRACE_COVERAGE_SOURCE_NETWORK":     4,
+	}
+)
+
+func (x TraceCoverageSource) Enum() *TraceCoverageSource {
+	p := new(TraceCoverageSource)
+	*p = x
+	return p
+}
+
+func (x TraceCoverageSource) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TraceCoverageSource) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_trace_proto_enumTypes[5].Descriptor()
+}
+
+func (TraceCoverageSource) Type() protoreflect.EnumType {
+	return &file_containarium_v1_trace_proto_enumTypes[5]
+}
+
+func (x TraceCoverageSource) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TraceCoverageSource.Descriptor instead.
+func (TraceCoverageSource) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{5}
+}
+
+// TraceCoverageStatus says whether a trace holds everything a source saw.
+type TraceCoverageStatus int32
+
+const (
+	TraceCoverageStatus_TRACE_COVERAGE_STATUS_UNSPECIFIED TraceCoverageStatus = 0
+	// Nothing of this source is known to be missing from the trace's period.
+	TraceCoverageStatus_TRACE_COVERAGE_STATUS_COMPLETE TraceCoverageStatus = 1
+	// Events of this source may be missing: a gap overlaps the period, or an
+	// event is marked incomplete.
+	TraceCoverageStatus_TRACE_COVERAGE_STATUS_INCOMPLETE TraceCoverageStatus = 2
+	// The trace holds no event of this source, so it cannot tell whether the
+	// source was being recorded. Not complete.
+	TraceCoverageStatus_TRACE_COVERAGE_STATUS_NOT_OBSERVED TraceCoverageStatus = 3
+	// This source is not recorded into traces on this release.
+	TraceCoverageStatus_TRACE_COVERAGE_STATUS_NOT_RECORDED TraceCoverageStatus = 4
+)
+
+// Enum value maps for TraceCoverageStatus.
+var (
+	TraceCoverageStatus_name = map[int32]string{
+		0: "TRACE_COVERAGE_STATUS_UNSPECIFIED",
+		1: "TRACE_COVERAGE_STATUS_COMPLETE",
+		2: "TRACE_COVERAGE_STATUS_INCOMPLETE",
+		3: "TRACE_COVERAGE_STATUS_NOT_OBSERVED",
+		4: "TRACE_COVERAGE_STATUS_NOT_RECORDED",
+	}
+	TraceCoverageStatus_value = map[string]int32{
+		"TRACE_COVERAGE_STATUS_UNSPECIFIED":  0,
+		"TRACE_COVERAGE_STATUS_COMPLETE":     1,
+		"TRACE_COVERAGE_STATUS_INCOMPLETE":   2,
+		"TRACE_COVERAGE_STATUS_NOT_OBSERVED": 3,
+		"TRACE_COVERAGE_STATUS_NOT_RECORDED": 4,
+	}
+)
+
+func (x TraceCoverageStatus) Enum() *TraceCoverageStatus {
+	p := new(TraceCoverageStatus)
+	*p = x
+	return p
+}
+
+func (x TraceCoverageStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TraceCoverageStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_trace_proto_enumTypes[6].Descriptor()
+}
+
+func (TraceCoverageStatus) Type() protoreflect.EnumType {
+	return &file_containarium_v1_trace_proto_enumTypes[6]
+}
+
+func (x TraceCoverageStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TraceCoverageStatus.Descriptor instead.
+func (TraceCoverageStatus) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{6}
+}
+
+// TraceGapScope is where a loss was measured. A loss is reported at the scope
+// it was counted at and never divided among boxes, sessions or prompts.
+type TraceGapScope int32
+
+const (
+	TraceGapScope_TRACE_GAP_SCOPE_UNSPECIFIED TraceGapScope = 0
+	// The daemon's host: every box on it may be affected.
+	TraceGapScope_TRACE_GAP_SCOPE_HOST TraceGapScope = 1
+	// One box.
+	TraceGapScope_TRACE_GAP_SCOPE_BOX TraceGapScope = 2
+)
+
+// Enum value maps for TraceGapScope.
+var (
+	TraceGapScope_name = map[int32]string{
+		0: "TRACE_GAP_SCOPE_UNSPECIFIED",
+		1: "TRACE_GAP_SCOPE_HOST",
+		2: "TRACE_GAP_SCOPE_BOX",
+	}
+	TraceGapScope_value = map[string]int32{
+		"TRACE_GAP_SCOPE_UNSPECIFIED": 0,
+		"TRACE_GAP_SCOPE_HOST":        1,
+		"TRACE_GAP_SCOPE_BOX":         2,
+	}
+)
+
+func (x TraceGapScope) Enum() *TraceGapScope {
+	p := new(TraceGapScope)
+	*p = x
+	return p
+}
+
+func (x TraceGapScope) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TraceGapScope) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_trace_proto_enumTypes[7].Descriptor()
+}
+
+func (TraceGapScope) Type() protoreflect.EnumType {
+	return &file_containarium_v1_trace_proto_enumTypes[7]
+}
+
+func (x TraceGapScope) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TraceGapScope.Descriptor instead.
+func (TraceGapScope) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{7}
+}
+
+// TraceGapReason is why events may be missing.
+type TraceGapReason int32
+
+const (
+	TraceGapReason_TRACE_GAP_REASON_UNSPECIFIED TraceGapReason = 0
+	// A kernel ring buffer was full and dropped records.
+	TraceGapReason_TRACE_GAP_REASON_RING_OVERFLOW TraceGapReason = 1
+	// The kernel saw workspace opens whose path it could not resolve.
+	TraceGapReason_TRACE_GAP_REASON_PATH_UNRESOLVED TraceGapReason = 2
+	// A loss counter could not be read, so whether records were lost is not
+	// known.
+	TraceGapReason_TRACE_GAP_REASON_COUNTER_UNREADABLE TraceGapReason = 3
+	// The daemon was stopped: nothing was observed until it started again.
+	TraceGapReason_TRACE_GAP_REASON_DAEMON_STOPPED TraceGapReason = 4
+	// The daemon ended without a clean stop (a crash, a kill, a power loss).
+	// The gap starts at its last heartbeat.
+	TraceGapReason_TRACE_GAP_REASON_DAEMON_CRASHED TraceGapReason = 5
+)
+
+// Enum value maps for TraceGapReason.
+var (
+	TraceGapReason_name = map[int32]string{
+		0: "TRACE_GAP_REASON_UNSPECIFIED",
+		1: "TRACE_GAP_REASON_RING_OVERFLOW",
+		2: "TRACE_GAP_REASON_PATH_UNRESOLVED",
+		3: "TRACE_GAP_REASON_COUNTER_UNREADABLE",
+		4: "TRACE_GAP_REASON_DAEMON_STOPPED",
+		5: "TRACE_GAP_REASON_DAEMON_CRASHED",
+	}
+	TraceGapReason_value = map[string]int32{
+		"TRACE_GAP_REASON_UNSPECIFIED":        0,
+		"TRACE_GAP_REASON_RING_OVERFLOW":      1,
+		"TRACE_GAP_REASON_PATH_UNRESOLVED":    2,
+		"TRACE_GAP_REASON_COUNTER_UNREADABLE": 3,
+		"TRACE_GAP_REASON_DAEMON_STOPPED":     4,
+		"TRACE_GAP_REASON_DAEMON_CRASHED":     5,
+	}
+)
+
+func (x TraceGapReason) Enum() *TraceGapReason {
+	p := new(TraceGapReason)
+	*p = x
+	return p
+}
+
+func (x TraceGapReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TraceGapReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_trace_proto_enumTypes[8].Descriptor()
+}
+
+func (TraceGapReason) Type() protoreflect.EnumType {
+	return &file_containarium_v1_trace_proto_enumTypes[8]
+}
+
+func (x TraceGapReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TraceGapReason.Descriptor instead.
+func (TraceGapReason) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{8}
+}
+
 // TraceProcess identifies a process. host_pid alone is reused by the kernel;
 // host_pid with start_ticks is not.
 type TraceProcess struct {
@@ -854,7 +1095,10 @@ type QueryTraceEventsResponse struct {
 	// The last event of this page, to pass as `after` for the next page; unset
 	// when this page reaches the end. A daemon that predates it never sets it:
 	// a client then pages by `next_offset`.
-	NextAfter     *TraceEventCursor `protobuf:"bytes,4,opt,name=next_after,json=nextAfter,proto3" json:"next_after,omitempty"`
+	NextAfter *TraceEventCursor `protobuf:"bytes,4,opt,name=next_after,json=nextAfter,proto3" json:"next_after,omitempty"`
+	// What the whole trace (every matching event, not only this page) says
+	// about its own gaps (#4385).
+	Coverage      *TraceCoverage `protobuf:"bytes,5,opt,name=coverage,proto3" json:"coverage,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -917,6 +1161,284 @@ func (x *QueryTraceEventsResponse) GetNextAfter() *TraceEventCursor {
 	return nil
 }
 
+func (x *QueryTraceEventsResponse) GetCoverage() *TraceCoverage {
+	if x != nil {
+		return x.Coverage
+	}
+	return nil
+}
+
+// TraceGap is a recorded period in which events may be missing.
+type TraceGap struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Unique; a gap recorded twice is stored once.
+	GapId string        `protobuf:"bytes,1,opt,name=gap_id,json=gapId,proto3" json:"gap_id,omitempty"`
+	Scope TraceGapScope `protobuf:"varint,2,opt,name=scope,proto3,enum=containarium.v1.TraceGapScope" json:"scope,omitempty"`
+	// Set for scope BOX only.
+	ContainerName string `protobuf:"bytes,3,opt,name=container_name,json=containerName,proto3" json:"container_name,omitempty"`
+	// The sources that may be missing events.
+	Sources   []TraceCoverageSource  `protobuf:"varint,4,rep,packed,name=sources,proto3,enum=containarium.v1.TraceCoverageSource" json:"sources,omitempty"`
+	Reason    TraceGapReason         `protobuf:"varint,5,opt,name=reason,proto3,enum=containarium.v1.TraceGapReason" json:"reason,omitempty"`
+	StartedAt *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	EndedAt   *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=ended_at,json=endedAt,proto3" json:"ended_at,omitempty"`
+	// Records known to be lost in the period, at the gap's scope. Unset when the
+	// loss was not counted (a daemon outage, an unreadable counter).
+	LostCount     *uint64 `protobuf:"varint,8,opt,name=lost_count,json=lostCount,proto3,oneof" json:"lost_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TraceGap) Reset() {
+	*x = TraceGap{}
+	mi := &file_containarium_v1_trace_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TraceGap) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TraceGap) ProtoMessage() {}
+
+func (x *TraceGap) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_trace_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TraceGap.ProtoReflect.Descriptor instead.
+func (*TraceGap) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *TraceGap) GetGapId() string {
+	if x != nil {
+		return x.GapId
+	}
+	return ""
+}
+
+func (x *TraceGap) GetScope() TraceGapScope {
+	if x != nil {
+		return x.Scope
+	}
+	return TraceGapScope_TRACE_GAP_SCOPE_UNSPECIFIED
+}
+
+func (x *TraceGap) GetContainerName() string {
+	if x != nil {
+		return x.ContainerName
+	}
+	return ""
+}
+
+func (x *TraceGap) GetSources() []TraceCoverageSource {
+	if x != nil {
+		return x.Sources
+	}
+	return nil
+}
+
+func (x *TraceGap) GetReason() TraceGapReason {
+	if x != nil {
+		return x.Reason
+	}
+	return TraceGapReason_TRACE_GAP_REASON_UNSPECIFIED
+}
+
+func (x *TraceGap) GetStartedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartedAt
+	}
+	return nil
+}
+
+func (x *TraceGap) GetEndedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EndedAt
+	}
+	return nil
+}
+
+func (x *TraceGap) GetLostCount() uint64 {
+	if x != nil && x.LostCount != nil {
+		return *x.LostCount
+	}
+	return 0
+}
+
+// TraceSourceCoverage is one source's coverage of a trace.
+type TraceSourceCoverage struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Source TraceCoverageSource    `protobuf:"varint,1,opt,name=source,proto3,enum=containarium.v1.TraceCoverageSource" json:"source,omitempty"`
+	Status TraceCoverageStatus    `protobuf:"varint,2,opt,name=status,proto3,enum=containarium.v1.TraceCoverageStatus" json:"status,omitempty"`
+	// The trace's events of this source.
+	Events uint64 `protobuf:"varint,3,opt,name=events,proto3" json:"events,omitempty"`
+	// How many of them are marked incomplete.
+	IncompleteEvents uint64 `protobuf:"varint,4,opt,name=incomplete_events,json=incompleteEvents,proto3" json:"incomplete_events,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *TraceSourceCoverage) Reset() {
+	*x = TraceSourceCoverage{}
+	mi := &file_containarium_v1_trace_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TraceSourceCoverage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TraceSourceCoverage) ProtoMessage() {}
+
+func (x *TraceSourceCoverage) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_trace_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TraceSourceCoverage.ProtoReflect.Descriptor instead.
+func (*TraceSourceCoverage) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *TraceSourceCoverage) GetSource() TraceCoverageSource {
+	if x != nil {
+		return x.Source
+	}
+	return TraceCoverageSource_TRACE_COVERAGE_SOURCE_UNSPECIFIED
+}
+
+func (x *TraceSourceCoverage) GetStatus() TraceCoverageStatus {
+	if x != nil {
+		return x.Status
+	}
+	return TraceCoverageStatus_TRACE_COVERAGE_STATUS_UNSPECIFIED
+}
+
+func (x *TraceSourceCoverage) GetEvents() uint64 {
+	if x != nil {
+		return x.Events
+	}
+	return 0
+}
+
+func (x *TraceSourceCoverage) GetIncompleteEvents() uint64 {
+	if x != nil {
+		return x.IncompleteEvents
+	}
+	return 0
+}
+
+// TraceCoverage is what a trace says about its own completeness.
+type TraceCoverage struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// COMPLETE only when every recorded source (agent, process, file) is
+	// COMPLETE; otherwise INCOMPLETE. Sources not recorded on this release
+	// (network) are listed in sources and do not change it. UNSPECIFIED when
+	// the trace has no events, so there is no period to judge.
+	Status  TraceCoverageStatus    `protobuf:"varint,1,opt,name=status,proto3,enum=containarium.v1.TraceCoverageStatus" json:"status,omitempty"`
+	Sources []*TraceSourceCoverage `protobuf:"bytes,2,rep,name=sources,proto3" json:"sources,omitempty"`
+	// The period judged: the first event's time to the last event's time plus
+	// a margin for records still in flight.
+	WindowStart *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=window_start,json=windowStart,proto3" json:"window_start,omitempty"`
+	WindowEnd   *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=window_end,json=windowEnd,proto3" json:"window_end,omitempty"`
+	// The gaps that overlap the period and apply to the box: host gaps and the
+	// box's own, oldest first, at most 200.
+	Gaps []*TraceGap `protobuf:"bytes,5,rep,name=gaps,proto3" json:"gaps,omitempty"`
+	// Every such gap, not only those listed.
+	GapCount      int32 `protobuf:"varint,6,opt,name=gap_count,json=gapCount,proto3" json:"gap_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TraceCoverage) Reset() {
+	*x = TraceCoverage{}
+	mi := &file_containarium_v1_trace_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TraceCoverage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TraceCoverage) ProtoMessage() {}
+
+func (x *TraceCoverage) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_trace_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TraceCoverage.ProtoReflect.Descriptor instead.
+func (*TraceCoverage) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *TraceCoverage) GetStatus() TraceCoverageStatus {
+	if x != nil {
+		return x.Status
+	}
+	return TraceCoverageStatus_TRACE_COVERAGE_STATUS_UNSPECIFIED
+}
+
+func (x *TraceCoverage) GetSources() []*TraceSourceCoverage {
+	if x != nil {
+		return x.Sources
+	}
+	return nil
+}
+
+func (x *TraceCoverage) GetWindowStart() *timestamppb.Timestamp {
+	if x != nil {
+		return x.WindowStart
+	}
+	return nil
+}
+
+func (x *TraceCoverage) GetWindowEnd() *timestamppb.Timestamp {
+	if x != nil {
+		return x.WindowEnd
+	}
+	return nil
+}
+
+func (x *TraceCoverage) GetGaps() []*TraceGap {
+	if x != nil {
+		return x.Gaps
+	}
+	return nil
+}
+
+func (x *TraceCoverage) GetGapCount() int32 {
+	if x != nil {
+		return x.GapCount
+	}
+	return 0
+}
+
 var File_containarium_v1_trace_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_trace_proto_rawDesc = "" +
@@ -977,7 +1499,7 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\x10TraceEventCursor\x12;\n" +
 	"\voccurred_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"occurredAt\x12\x19\n" +
-	"\bevent_id\x18\x02 \x01(\tR\aeventId\"\xd3\x01\n" +
+	"\bevent_id\x18\x02 \x01(\tR\aeventId\"\x8f\x02\n" +
 	"\x18QueryTraceEventsResponse\x123\n" +
 	"\x06events\x18\x01 \x03(\v2\x1b.containarium.v1.TraceEventR\x06events\x12\x1f\n" +
 	"\vtotal_count\x18\x02 \x01(\x05R\n" +
@@ -985,7 +1507,33 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\vnext_offset\x18\x03 \x01(\x05R\n" +
 	"nextOffset\x12@\n" +
 	"\n" +
-	"next_after\x18\x04 \x01(\v2!.containarium.v1.TraceEventCursorR\tnextAfter*\xb0\x01\n" +
+	"next_after\x18\x04 \x01(\v2!.containarium.v1.TraceEventCursorR\tnextAfter\x12:\n" +
+	"\bcoverage\x18\x05 \x01(\v2\x1e.containarium.v1.TraceCoverageR\bcoverage\"\x9c\x03\n" +
+	"\bTraceGap\x12\x15\n" +
+	"\x06gap_id\x18\x01 \x01(\tR\x05gapId\x124\n" +
+	"\x05scope\x18\x02 \x01(\x0e2\x1e.containarium.v1.TraceGapScopeR\x05scope\x12%\n" +
+	"\x0econtainer_name\x18\x03 \x01(\tR\rcontainerName\x12>\n" +
+	"\asources\x18\x04 \x03(\x0e2$.containarium.v1.TraceCoverageSourceR\asources\x127\n" +
+	"\x06reason\x18\x05 \x01(\x0e2\x1f.containarium.v1.TraceGapReasonR\x06reason\x129\n" +
+	"\n" +
+	"started_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x125\n" +
+	"\bended_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\aendedAt\x12\"\n" +
+	"\n" +
+	"lost_count\x18\b \x01(\x04H\x00R\tlostCount\x88\x01\x01B\r\n" +
+	"\v_lost_count\"\xd6\x01\n" +
+	"\x13TraceSourceCoverage\x12<\n" +
+	"\x06source\x18\x01 \x01(\x0e2$.containarium.v1.TraceCoverageSourceR\x06source\x12<\n" +
+	"\x06status\x18\x02 \x01(\x0e2$.containarium.v1.TraceCoverageStatusR\x06status\x12\x16\n" +
+	"\x06events\x18\x03 \x01(\x04R\x06events\x12+\n" +
+	"\x11incomplete_events\x18\x04 \x01(\x04R\x10incompleteEvents\"\xd3\x02\n" +
+	"\rTraceCoverage\x12<\n" +
+	"\x06status\x18\x01 \x01(\x0e2$.containarium.v1.TraceCoverageStatusR\x06status\x12>\n" +
+	"\asources\x18\x02 \x03(\v2$.containarium.v1.TraceSourceCoverageR\asources\x12=\n" +
+	"\fwindow_start\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\vwindowStart\x129\n" +
+	"\n" +
+	"window_end\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\twindowEnd\x12-\n" +
+	"\x04gaps\x18\x05 \x03(\v2\x19.containarium.v1.TraceGapR\x04gaps\x12\x1b\n" +
+	"\tgap_count\x18\x06 \x01(\x05R\bgapCount*\xb0\x01\n" +
 	"\x10TraceEventSource\x12\"\n" +
 	"\x1eTRACE_EVENT_SOURCE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TRACE_EVENT_SOURCE_HOOK\x10\x01\x12\x1e\n" +
@@ -1014,7 +1562,30 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\x1dTRACE_ACCESS_MODE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16TRACE_ACCESS_MODE_READ\x10\x01\x12\x1b\n" +
 	"\x17TRACE_ACCESS_MODE_WRITE\x10\x02\x12 \n" +
-	"\x1cTRACE_ACCESS_MODE_READ_WRITE\x10\x032\xd3\x02\n" +
+	"\x1cTRACE_ACCESS_MODE_READ_WRITE\x10\x03*\xc3\x01\n" +
+	"\x13TraceCoverageSource\x12%\n" +
+	"!TRACE_COVERAGE_SOURCE_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bTRACE_COVERAGE_SOURCE_AGENT\x10\x01\x12!\n" +
+	"\x1dTRACE_COVERAGE_SOURCE_PROCESS\x10\x02\x12\x1e\n" +
+	"\x1aTRACE_COVERAGE_SOURCE_FILE\x10\x03\x12!\n" +
+	"\x1dTRACE_COVERAGE_SOURCE_NETWORK\x10\x04*\xd6\x01\n" +
+	"\x13TraceCoverageStatus\x12%\n" +
+	"!TRACE_COVERAGE_STATUS_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eTRACE_COVERAGE_STATUS_COMPLETE\x10\x01\x12$\n" +
+	" TRACE_COVERAGE_STATUS_INCOMPLETE\x10\x02\x12&\n" +
+	"\"TRACE_COVERAGE_STATUS_NOT_OBSERVED\x10\x03\x12&\n" +
+	"\"TRACE_COVERAGE_STATUS_NOT_RECORDED\x10\x04*c\n" +
+	"\rTraceGapScope\x12\x1f\n" +
+	"\x1bTRACE_GAP_SCOPE_UNSPECIFIED\x10\x00\x12\x18\n" +
+	"\x14TRACE_GAP_SCOPE_HOST\x10\x01\x12\x17\n" +
+	"\x13TRACE_GAP_SCOPE_BOX\x10\x02*\xef\x01\n" +
+	"\x0eTraceGapReason\x12 \n" +
+	"\x1cTRACE_GAP_REASON_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eTRACE_GAP_REASON_RING_OVERFLOW\x10\x01\x12$\n" +
+	" TRACE_GAP_REASON_PATH_UNRESOLVED\x10\x02\x12'\n" +
+	"#TRACE_GAP_REASON_COUNTER_UNREADABLE\x10\x03\x12#\n" +
+	"\x1fTRACE_GAP_REASON_DAEMON_STOPPED\x10\x04\x12#\n" +
+	"\x1fTRACE_GAP_REASON_DAEMON_CRASHED\x10\x052\xd3\x02\n" +
 	"\fTraceService\x12\xc2\x02\n" +
 	"\x10QueryTraceEvents\x12(.containarium.v1.QueryTraceEventsRequest\x1a).containarium.v1.QueryTraceEventsResponse\"\xd8\x01\x92A\x94\x01\n" +
 	"\x05Trace\x12\x1eQuery a session's trace events\x1akThe events recorded for one agent session on one box, oldest first. Needs audit:read and access to the box.\x82\xd3\xe4\x93\x02:\x128/v1/traces/{container_name}/sessions/{session_id}/eventsBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"
@@ -1031,44 +1602,64 @@ func file_containarium_v1_trace_proto_rawDescGZIP() []byte {
 	return file_containarium_v1_trace_proto_rawDescData
 }
 
-var file_containarium_v1_trace_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_containarium_v1_trace_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_containarium_v1_trace_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_containarium_v1_trace_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_containarium_v1_trace_proto_goTypes = []any{
 	(TraceEventSource)(0),            // 0: containarium.v1.TraceEventSource
 	(TraceEventType)(0),              // 1: containarium.v1.TraceEventType
 	(TraceAttribution)(0),            // 2: containarium.v1.TraceAttribution
 	(TraceIdentitySource)(0),         // 3: containarium.v1.TraceIdentitySource
 	(TraceAccessMode)(0),             // 4: containarium.v1.TraceAccessMode
-	(*TraceProcess)(nil),             // 5: containarium.v1.TraceProcess
-	(*TraceEvent)(nil),               // 6: containarium.v1.TraceEvent
-	(*TraceFileIdentity)(nil),        // 7: containarium.v1.TraceFileIdentity
-	(*QueryTraceEventsRequest)(nil),  // 8: containarium.v1.QueryTraceEventsRequest
-	(*TraceEventCursor)(nil),         // 9: containarium.v1.TraceEventCursor
-	(*QueryTraceEventsResponse)(nil), // 10: containarium.v1.QueryTraceEventsResponse
-	(*timestamppb.Timestamp)(nil),    // 11: google.protobuf.Timestamp
+	(TraceCoverageSource)(0),         // 5: containarium.v1.TraceCoverageSource
+	(TraceCoverageStatus)(0),         // 6: containarium.v1.TraceCoverageStatus
+	(TraceGapScope)(0),               // 7: containarium.v1.TraceGapScope
+	(TraceGapReason)(0),              // 8: containarium.v1.TraceGapReason
+	(*TraceProcess)(nil),             // 9: containarium.v1.TraceProcess
+	(*TraceEvent)(nil),               // 10: containarium.v1.TraceEvent
+	(*TraceFileIdentity)(nil),        // 11: containarium.v1.TraceFileIdentity
+	(*QueryTraceEventsRequest)(nil),  // 12: containarium.v1.QueryTraceEventsRequest
+	(*TraceEventCursor)(nil),         // 13: containarium.v1.TraceEventCursor
+	(*QueryTraceEventsResponse)(nil), // 14: containarium.v1.QueryTraceEventsResponse
+	(*TraceGap)(nil),                 // 15: containarium.v1.TraceGap
+	(*TraceSourceCoverage)(nil),      // 16: containarium.v1.TraceSourceCoverage
+	(*TraceCoverage)(nil),            // 17: containarium.v1.TraceCoverage
+	(*timestamppb.Timestamp)(nil),    // 18: google.protobuf.Timestamp
 }
 var file_containarium_v1_trace_proto_depIdxs = []int32{
-	5,  // 0: containarium.v1.TraceEvent.process:type_name -> containarium.v1.TraceProcess
+	9,  // 0: containarium.v1.TraceEvent.process:type_name -> containarium.v1.TraceProcess
 	0,  // 1: containarium.v1.TraceEvent.source:type_name -> containarium.v1.TraceEventSource
 	1,  // 2: containarium.v1.TraceEvent.type:type_name -> containarium.v1.TraceEventType
 	2,  // 3: containarium.v1.TraceEvent.attribution:type_name -> containarium.v1.TraceAttribution
 	3,  // 4: containarium.v1.TraceEvent.identity_source:type_name -> containarium.v1.TraceIdentitySource
-	11, // 5: containarium.v1.TraceEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	11, // 6: containarium.v1.TraceEvent.observed_at:type_name -> google.protobuf.Timestamp
+	18, // 5: containarium.v1.TraceEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	18, // 6: containarium.v1.TraceEvent.observed_at:type_name -> google.protobuf.Timestamp
 	4,  // 7: containarium.v1.TraceEvent.access_mode:type_name -> containarium.v1.TraceAccessMode
-	7,  // 8: containarium.v1.TraceEvent.file:type_name -> containarium.v1.TraceFileIdentity
-	11, // 9: containarium.v1.TraceEvent.last_seen_at:type_name -> google.protobuf.Timestamp
-	9,  // 10: containarium.v1.QueryTraceEventsRequest.after:type_name -> containarium.v1.TraceEventCursor
-	11, // 11: containarium.v1.TraceEventCursor.occurred_at:type_name -> google.protobuf.Timestamp
-	6,  // 12: containarium.v1.QueryTraceEventsResponse.events:type_name -> containarium.v1.TraceEvent
-	9,  // 13: containarium.v1.QueryTraceEventsResponse.next_after:type_name -> containarium.v1.TraceEventCursor
-	8,  // 14: containarium.v1.TraceService.QueryTraceEvents:input_type -> containarium.v1.QueryTraceEventsRequest
-	10, // 15: containarium.v1.TraceService.QueryTraceEvents:output_type -> containarium.v1.QueryTraceEventsResponse
-	15, // [15:16] is the sub-list for method output_type
-	14, // [14:15] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	11, // 8: containarium.v1.TraceEvent.file:type_name -> containarium.v1.TraceFileIdentity
+	18, // 9: containarium.v1.TraceEvent.last_seen_at:type_name -> google.protobuf.Timestamp
+	13, // 10: containarium.v1.QueryTraceEventsRequest.after:type_name -> containarium.v1.TraceEventCursor
+	18, // 11: containarium.v1.TraceEventCursor.occurred_at:type_name -> google.protobuf.Timestamp
+	10, // 12: containarium.v1.QueryTraceEventsResponse.events:type_name -> containarium.v1.TraceEvent
+	13, // 13: containarium.v1.QueryTraceEventsResponse.next_after:type_name -> containarium.v1.TraceEventCursor
+	17, // 14: containarium.v1.QueryTraceEventsResponse.coverage:type_name -> containarium.v1.TraceCoverage
+	7,  // 15: containarium.v1.TraceGap.scope:type_name -> containarium.v1.TraceGapScope
+	5,  // 16: containarium.v1.TraceGap.sources:type_name -> containarium.v1.TraceCoverageSource
+	8,  // 17: containarium.v1.TraceGap.reason:type_name -> containarium.v1.TraceGapReason
+	18, // 18: containarium.v1.TraceGap.started_at:type_name -> google.protobuf.Timestamp
+	18, // 19: containarium.v1.TraceGap.ended_at:type_name -> google.protobuf.Timestamp
+	5,  // 20: containarium.v1.TraceSourceCoverage.source:type_name -> containarium.v1.TraceCoverageSource
+	6,  // 21: containarium.v1.TraceSourceCoverage.status:type_name -> containarium.v1.TraceCoverageStatus
+	6,  // 22: containarium.v1.TraceCoverage.status:type_name -> containarium.v1.TraceCoverageStatus
+	16, // 23: containarium.v1.TraceCoverage.sources:type_name -> containarium.v1.TraceSourceCoverage
+	18, // 24: containarium.v1.TraceCoverage.window_start:type_name -> google.protobuf.Timestamp
+	18, // 25: containarium.v1.TraceCoverage.window_end:type_name -> google.protobuf.Timestamp
+	15, // 26: containarium.v1.TraceCoverage.gaps:type_name -> containarium.v1.TraceGap
+	12, // 27: containarium.v1.TraceService.QueryTraceEvents:input_type -> containarium.v1.QueryTraceEventsRequest
+	14, // 28: containarium.v1.TraceService.QueryTraceEvents:output_type -> containarium.v1.QueryTraceEventsResponse
+	28, // [28:29] is the sub-list for method output_type
+	27, // [27:28] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_trace_proto_init() }
@@ -1076,13 +1667,14 @@ func file_containarium_v1_trace_proto_init() {
 	if File_containarium_v1_trace_proto != nil {
 		return
 	}
+	file_containarium_v1_trace_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_trace_proto_rawDesc), len(file_containarium_v1_trace_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   6,
+			NumEnums:      9,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

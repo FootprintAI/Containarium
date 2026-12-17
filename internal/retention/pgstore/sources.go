@@ -65,6 +65,8 @@ var sweptTables = []struct {
 	{pb.RetentionClass_RETENTION_CLASS_GATEWAY_LOGS, "traffic_connections", "created_at"},
 	{pb.RetentionClass_RETENTION_CLASS_GATEWAY_LOGS, "traffic_aggregates", "interval_start"},
 	{pb.RetentionClass_RETENTION_CLASS_TASK_TRACE, "trace_events", "observed_at"},
+	// A trace's gaps (#4385) age with its events.
+	{pb.RetentionClass_RETENTION_CLASS_TASK_TRACE, "trace_gaps", "ended_at"},
 }
 
 // NewSources returns the dry-run sources for the stores outside the hash

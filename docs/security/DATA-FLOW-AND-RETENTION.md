@@ -225,6 +225,7 @@ Stores the sweeper counts today, by age column:
 | Gateway logs | `traffic_connections` | `created_at` |
 | Gateway logs | `traffic_aggregates` | `interval_start` |
 | Agent task trace | `trace_events` | `observed_at` |
+| Agent task trace | `trace_gaps` | `ended_at` |
 
 A crew run keeps a prompt and a response in one row, so it appears under
 both classes, each against its own window. Counting it twice is a report
@@ -319,7 +320,7 @@ chain.
 | Session transcripts | In-box SSH logins (`ssh_login`) and front-door SSH session records (`ssh_session_open` / `ssh_session_close`) in `audit_logs` | `org_id`, empty on a single-tenant daemon | No automatic deletion | 90 days in enforce mode, as a prefix below the latest anchor (see below) | **yes** |
 | Session transcripts | Front-door session log file on the sentinel VM | none | 90 days after rotation (configurable) | none: a file on the sentinel VM, rotated by logrotate | no |
 | Evidence bundles | Proof Packs (`containarium proof-pack generate`, docs/PROOF-PACK.md), written to the file the operator names, or kept in the PR branch (#2798). The daemon does not store them (decision of 2026-10-25 on #2879); only the digest goes in the audit chain | n/a | Kept as long as the operator or the repository keeps the file | none: no daemon-side store | n/a |
-| Agent task trace | Trace events, `trace_events` (Postgres): tool, process and file-open metadata. No file contents or prompt bodies; command arguments are masked for known secret patterns only, so other text, such as a value after `-p`, is stored as written | none | No automatic deletion | 90 days in enforce mode | no |
+| Agent task trace | Trace events, `trace_events` (Postgres): tool, process and file-open metadata; trace gaps, `trace_gaps`: periods and counts of lost records, no event content. No file contents or prompt bodies; command arguments are masked for known secret patterns only, so other text, such as a value after `-p`, is stored as written | none | No automatic deletion | 90 days in enforce mode | no |
 | (chain anchors) | `/var/lib/containarium/audit-anchors.jsonl`, and with a timestamp authority configured its tokens in `audit-anchors.jsonl.tsa/` | n/a | No automatic deletion; required to verify the chain | none: required to verify the chain | anchors it |
 
 The model gateway holds token counts in memory only, so they are gone after
