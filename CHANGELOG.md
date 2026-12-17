@@ -92,6 +92,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `guardrail_dropin_trace` (`container`, and `one_session` or `off`) does what
   `containarium guardrail dropin trace <box> --one-session | --off` does. It
   needs the `security:write` scope, and the daemon also requires the admin role.
+- **Trace coverage** (#4385): every `QueryTraceEvents` response carries the
+  whole trace's coverage: per source (agent, process, file, network) a status
+  of complete, incomplete, not observed or not recorded, a trace status of
+  complete or incomplete, and the gaps that overlap the trace. The daemon
+  records its own outages (a clean stop or a crash, from its last heartbeat)
+  and the kernel rings' drop counts as gaps, at host scope with the count.
+  Gaps are kept in `trace_gaps` under the `TASK_TRACE` retention class.
+  Process and file stay incomplete for any part of the trace the daemon has
+  not read its counters for yet (`observed_through`).
+  A tenant reading its own box sees host gaps without host detail: an opaque,
+  stable gap id instead of one naming the daemon's host and run, and no
+  host-wide lost count. Admins keep both.
+- **Guardrail hook handles designated source code** (#4434): a result whose file
+  path is known is sent to the engine with path-aware unit ids, a finding type
+  of the form `DESIGNATED_METHOD_BODY:<label>` gets a marker derived from the
+  label alone (the same symbol has the same marker on a whole-file read, a
+  fragment and any other read path), a path whose whole-file result held such a
+  finding is sent as a reference unit on later reads, and `Edit`, `Write` and
+  `NotebookEdit` on that path are denied for the session.
 
 ### Fixed
 
@@ -107,6 +126,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reparented and starts another program before its record closes, or a forked
   child that exits, keeps the prompt it had. The records of a one-session box
   that stops are attributed for a grace period after the stop.
+- **Trace pages no longer repeat or skip events while the trace changes**
+  (#4424): `QueryTraceEvents` accepts a cursor, `after`, and returns
+  `next_after`, a position on (`occurred_at`, `event_id`). Events filed or
+  removed between two requests no longer move the next page, as they did
+  with `offset`. `containarium audit trace` and the MCP `audit_trace` tool
+  page by cursor when the daemon supports it. An event filed later behind
+  the point already read is not returned again, and the coverage section
+  says how many there were. `offset` and `next_offset` still work for older
+  clients and daemons.
+- **`audit trace` reads every page from an older daemon** (#4426): a daemon
+  from before `next_offset` returned only the first page, and the output told
+  you to raise `--max`, which did not help. The CLI and the MCP `audit_trace`
+  tool now continue by offset when the daemon reports more events than it has
+  returned. A read that still ends short below `--max` says the daemon
+  returned no more instead of suggesting `--max`.
 
 ### Security
 
@@ -130,6 +164,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Also applies to the standalone `sentinel ssh-sessions ship` and to
     `model-gateway revoke`. The MCP server (`CONTAINARIUM_MCP_ALLOW_INSECURE`),
     the sentinel's own shipper and in-box callers are unchanged.
+- **`containarium audit trace` escapes terminal control characters in its text
+  output** (#4425): paths, arguments, process names, tool names and ids recorded
+  from a box are printed with C0, DEL, C1, bidirectional-override and other
+  non-printable characters shown as escapes (`\x1b`, `\u202e`), and backslashes
+  doubled, so code in the box cannot send escape sequences to the reader's
+  terminal. `--json` and the MCP tool are unchanged.
+- **The slides-agent image builds with `vite` 8.3.7** (CVE-2026-140097: a
+  crafted request to the dev server could run code). The pinned open-slide
+  lockfile resolved 8.3.3.
 
 ### Documentation
 
