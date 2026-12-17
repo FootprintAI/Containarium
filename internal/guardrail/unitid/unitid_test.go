@@ -38,6 +38,7 @@ func TestParse(t *testing.T) {
 		{"negative index", "-1:a", 0, "", true},
 		{"empty id", "", 0, "", true},
 		{"reference id is not an indexed unit", "ref:src/A.java", 0, "", true},
+		{"manifest id is not an indexed unit", "manifest:paths", 0, "", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			idx, path, err := Parse(c.id)
@@ -100,6 +101,52 @@ func TestSplitType(t *testing.T) {
 		typ, label := SplitType(c.in)
 		if typ != c.wantType || label != c.wantLabel {
 			t.Fatalf("SplitType(%q) = (%q, %q), want (%q, %q)", c.in, typ, label, c.wantType, c.wantLabel)
+		}
+	}
+}
+
+func TestManifest(t *testing.T) {
+	if got := BuildManifest("paths"); got != "manifest:paths" {
+		t.Fatalf("BuildManifest = %q", got)
+	}
+	for _, c := range []struct {
+		id       string
+		wantName string
+		wantOK   bool
+	}{
+		{"manifest:paths", "paths", true},
+		{"manifest:a:b", "a:b", true},
+		{"manifest:", "", true},
+		{"ref:src/A.java", "", false},
+		{"0:src/A.java", "", false},
+		{"3", "", false},
+		{"Manifest:x", "", false},
+		{"manifests:x", "", false},
+	} {
+		name, ok := ParseManifest(c.id)
+		if ok != c.wantOK || name != c.wantName {
+			t.Fatalf("ParseManifest(%q) = (%q, %v), want (%q, %v)", c.id, name, ok, c.wantName, c.wantOK)
+		}
+		if IsManifest(c.id) != c.wantOK {
+			t.Fatalf("IsManifest(%q) = %v", c.id, !c.wantOK)
+		}
+	}
+}
+
+// A manifest id is never a reference id and the other way round.
+func TestManifestAndReferenceAreDistinct(t *testing.T) {
+	if IsReference(BuildManifest("p")) || IsManifest(BuildReference("p")) {
+		t.Fatal("manifest and reference ids overlap")
+	}
+}
+
+// Context-only units (reference and manifest) carry no findings.
+func TestIsContextOnly(t *testing.T) {
+	for id, want := range map[string]bool{
+		"ref:a": true, "manifest:p": true, "0": false, "1:a": false, "": false,
+	} {
+		if got := IsContextOnly(id); got != want {
+			t.Fatalf("IsContextOnly(%q) = %v, want %v", id, got, want)
 		}
 	}
 }

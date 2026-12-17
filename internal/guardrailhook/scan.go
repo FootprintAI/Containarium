@@ -419,7 +419,11 @@ func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailSc
 	out := map[int][]span{}
 	for _, f := range resp.GetFindings() {
 		// The id must be one the hook sent: an index in range, and the same
-		// path suffix. A reference unit ("ref:<path>") never has findings.
+		// path suffix. A reference ("ref:<path>") or manifest
+		// ("manifest:<name>") unit never has findings.
+		if unitid.IsContextOnly(f.GetUnitId()) {
+			return nil, label, fmt.Errorf("%w: finding on a context-only unit %q", errBadFindings, f.GetUnitId())
+		}
 		i, _, err := unitid.Parse(f.GetUnitId())
 		if err != nil || i >= len(req.GetUnits()) || req.GetUnits()[i].GetUnitId() != f.GetUnitId() {
 			return nil, label, fmt.Errorf("%w: unknown unit %q", errBadFindings, f.GetUnitId())
