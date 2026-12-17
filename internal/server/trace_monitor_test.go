@@ -43,7 +43,7 @@ func TestTraceLossCounters_NoWatchers(t *testing.T) {
 	if got := traceLossCounters(nil, nil); len(got) != 0 {
 		t.Errorf("counters = %d, want none", len(got))
 	}
-	if newTraceMonitorIfStore(nil, nil, nil) != nil {
+	if newTraceMonitorIfStore(nil, nil, nil, nil) != nil {
 		t.Error("a monitor with no database")
 	}
 }

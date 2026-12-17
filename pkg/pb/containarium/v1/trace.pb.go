@@ -441,7 +441,8 @@ const (
 	TraceGapScope_TRACE_GAP_SCOPE_UNSPECIFIED TraceGapScope = 0
 	// The daemon's host: every box on it may be affected.
 	TraceGapScope_TRACE_GAP_SCOPE_HOST TraceGapScope = 1
-	// One box.
+	// One box. A box loss the daemon could not keep per box (more boxes with a
+	// loss waiting than it tracks) is recorded at host scope instead.
 	TraceGapScope_TRACE_GAP_SCOPE_BOX TraceGapScope = 2
 )
 
@@ -507,18 +508,39 @@ const (
 	// write a row (it left its trace.dropped marker), or the spool was not a
 	// file the daemon may read, or it was larger than one read. Box scope.
 	TraceGapReason_TRACE_GAP_REASON_HOOK_ROWS_LOST TraceGapReason = 6
+	// The box started programs faster than the exec recorder files them (its
+	// per-minute bound): the programs over it were followed but not filed. Box
+	// scope.
+	TraceGapReason_TRACE_GAP_REASON_RECORDER_OVER_RATE TraceGapReason = 7
+	// Records of the box were dropped because a bounded daemon queue was full:
+	// the exec recorder's intake queue, or the box's events waiting for their
+	// hook rows. Box scope.
+	TraceGapReason_TRACE_GAP_REASON_RECORDER_OVERFLOW TraceGapReason = 8
+	// The trace store kept failing and the daemon's bounded retry buffer
+	// dropped the box's records: exec events, or workspace file records. Box
+	// scope.
+	TraceGapReason_TRACE_GAP_REASON_STORE_FAILING TraceGapReason = 9
+	// Several gaps were merged into this one because more were waiting to be
+	// stored than the daemon keeps (the store kept failing). The period,
+	// sources and scope cover every merged gap; the count is set only when all
+	// of them had one at the same scope.
+	TraceGapReason_TRACE_GAP_REASON_MERGED TraceGapReason = 10
 )
 
 // Enum value maps for TraceGapReason.
 var (
 	TraceGapReason_name = map[int32]string{
-		0: "TRACE_GAP_REASON_UNSPECIFIED",
-		1: "TRACE_GAP_REASON_RING_OVERFLOW",
-		2: "TRACE_GAP_REASON_PATH_UNRESOLVED",
-		3: "TRACE_GAP_REASON_COUNTER_UNREADABLE",
-		4: "TRACE_GAP_REASON_DAEMON_STOPPED",
-		5: "TRACE_GAP_REASON_DAEMON_CRASHED",
-		6: "TRACE_GAP_REASON_HOOK_ROWS_LOST",
+		0:  "TRACE_GAP_REASON_UNSPECIFIED",
+		1:  "TRACE_GAP_REASON_RING_OVERFLOW",
+		2:  "TRACE_GAP_REASON_PATH_UNRESOLVED",
+		3:  "TRACE_GAP_REASON_COUNTER_UNREADABLE",
+		4:  "TRACE_GAP_REASON_DAEMON_STOPPED",
+		5:  "TRACE_GAP_REASON_DAEMON_CRASHED",
+		6:  "TRACE_GAP_REASON_HOOK_ROWS_LOST",
+		7:  "TRACE_GAP_REASON_RECORDER_OVER_RATE",
+		8:  "TRACE_GAP_REASON_RECORDER_OVERFLOW",
+		9:  "TRACE_GAP_REASON_STORE_FAILING",
+		10: "TRACE_GAP_REASON_MERGED",
 	}
 	TraceGapReason_value = map[string]int32{
 		"TRACE_GAP_REASON_UNSPECIFIED":        0,
@@ -528,6 +550,10 @@ var (
 		"TRACE_GAP_REASON_DAEMON_STOPPED":     4,
 		"TRACE_GAP_REASON_DAEMON_CRASHED":     5,
 		"TRACE_GAP_REASON_HOOK_ROWS_LOST":     6,
+		"TRACE_GAP_REASON_RECORDER_OVER_RATE": 7,
+		"TRACE_GAP_REASON_RECORDER_OVERFLOW":  8,
+		"TRACE_GAP_REASON_STORE_FAILING":      9,
+		"TRACE_GAP_REASON_MERGED":             10,
 	}
 )
 
@@ -1613,7 +1639,7 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\rTraceGapScope\x12\x1f\n" +
 	"\x1bTRACE_GAP_SCOPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14TRACE_GAP_SCOPE_HOST\x10\x01\x12\x17\n" +
-	"\x13TRACE_GAP_SCOPE_BOX\x10\x02*\x94\x02\n" +
+	"\x13TRACE_GAP_SCOPE_BOX\x10\x02*\xa6\x03\n" +
 	"\x0eTraceGapReason\x12 \n" +
 	"\x1cTRACE_GAP_REASON_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eTRACE_GAP_REASON_RING_OVERFLOW\x10\x01\x12$\n" +
@@ -1621,7 +1647,12 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"#TRACE_GAP_REASON_COUNTER_UNREADABLE\x10\x03\x12#\n" +
 	"\x1fTRACE_GAP_REASON_DAEMON_STOPPED\x10\x04\x12#\n" +
 	"\x1fTRACE_GAP_REASON_DAEMON_CRASHED\x10\x05\x12#\n" +
-	"\x1fTRACE_GAP_REASON_HOOK_ROWS_LOST\x10\x062\xd3\x02\n" +
+	"\x1fTRACE_GAP_REASON_HOOK_ROWS_LOST\x10\x06\x12'\n" +
+	"#TRACE_GAP_REASON_RECORDER_OVER_RATE\x10\a\x12&\n" +
+	"\"TRACE_GAP_REASON_RECORDER_OVERFLOW\x10\b\x12\"\n" +
+	"\x1eTRACE_GAP_REASON_STORE_FAILING\x10\t\x12\x1b\n" +
+	"\x17TRACE_GAP_REASON_MERGED\x10\n" +
+	"2\xd3\x02\n" +
 	"\fTraceService\x12\xc2\x02\n" +
 	"\x10QueryTraceEvents\x12(.containarium.v1.QueryTraceEventsRequest\x1a).containarium.v1.QueryTraceEventsResponse\"\xd8\x01\x92A\x94\x01\n" +
 	"\x05Trace\x12\x1eQuery a session's trace events\x1akThe events recorded for one agent session on one box, oldest first. Needs audit:read and access to the box.\x82\xd3\xe4\x93\x02:\x128/v1/traces/{container_name}/sessions/{session_id}/eventsBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"

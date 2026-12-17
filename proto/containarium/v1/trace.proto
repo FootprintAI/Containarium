@@ -213,7 +213,8 @@ enum TraceGapScope {
   TRACE_GAP_SCOPE_UNSPECIFIED = 0;
   // The daemon's host: every box on it may be affected.
   TRACE_GAP_SCOPE_HOST = 1;
-  // One box.
+  // One box. A box loss the daemon could not keep per box (more boxes with a
+  // loss waiting than it tracks) is recorded at host scope instead.
   TRACE_GAP_SCOPE_BOX = 2;
 }
 
@@ -236,6 +237,23 @@ enum TraceGapReason {
   // write a row (it left its trace.dropped marker), or the spool was not a
   // file the daemon may read, or it was larger than one read. Box scope.
   TRACE_GAP_REASON_HOOK_ROWS_LOST = 6;
+  // The box started programs faster than the exec recorder files them (its
+  // per-minute bound): the programs over it were followed but not filed. Box
+  // scope.
+  TRACE_GAP_REASON_RECORDER_OVER_RATE = 7;
+  // Records of the box were dropped because a bounded daemon queue was full:
+  // the exec recorder's intake queue, or the box's events waiting for their
+  // hook rows. Box scope.
+  TRACE_GAP_REASON_RECORDER_OVERFLOW = 8;
+  // The trace store kept failing and the daemon's bounded retry buffer
+  // dropped the box's records: exec events, or workspace file records. Box
+  // scope.
+  TRACE_GAP_REASON_STORE_FAILING = 9;
+  // Several gaps were merged into this one because more were waiting to be
+  // stored than the daemon keeps (the store kept failing). The period,
+  // sources and scope cover every merged gap (host scope when they were of
+  // more than one box); the count is set only when every one of them had one.
+  TRACE_GAP_REASON_MERGED = 10;
 }
 
 // TraceGap is a recorded period in which events may be missing.

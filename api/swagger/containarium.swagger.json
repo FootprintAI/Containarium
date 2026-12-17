@@ -26424,10 +26424,14 @@
         "TRACE_GAP_REASON_COUNTER_UNREADABLE",
         "TRACE_GAP_REASON_DAEMON_STOPPED",
         "TRACE_GAP_REASON_DAEMON_CRASHED",
-        "TRACE_GAP_REASON_HOOK_ROWS_LOST"
+        "TRACE_GAP_REASON_HOOK_ROWS_LOST",
+        "TRACE_GAP_REASON_RECORDER_OVER_RATE",
+        "TRACE_GAP_REASON_RECORDER_OVERFLOW",
+        "TRACE_GAP_REASON_STORE_FAILING",
+        "TRACE_GAP_REASON_MERGED"
       ],
       "default": "TRACE_GAP_REASON_UNSPECIFIED",
-      "description": "TraceGapReason is why events may be missing.\n\n - TRACE_GAP_REASON_RING_OVERFLOW: A kernel ring buffer was full and dropped records.\n - TRACE_GAP_REASON_PATH_UNRESOLVED: The kernel saw workspace opens whose path it could not resolve.\n - TRACE_GAP_REASON_COUNTER_UNREADABLE: A loss counter could not be read, so whether records were lost is not\nknown.\n - TRACE_GAP_REASON_DAEMON_STOPPED: The daemon was stopped: nothing was observed until it started again.\n - TRACE_GAP_REASON_DAEMON_CRASHED: The daemon ended without a clean stop (a crash, a kill, a power loss).\nThe gap starts at its last heartbeat.\n - TRACE_GAP_REASON_HOOK_ROWS_LOST: Hook or prompt wrapper rows were lost in the box: the hook could not\nwrite a row (it left its trace.dropped marker), or the spool was not a\nfile the daemon may read, or it was larger than one read. Box scope."
+      "description": "TraceGapReason is why events may be missing.\n\n - TRACE_GAP_REASON_RING_OVERFLOW: A kernel ring buffer was full and dropped records.\n - TRACE_GAP_REASON_PATH_UNRESOLVED: The kernel saw workspace opens whose path it could not resolve.\n - TRACE_GAP_REASON_COUNTER_UNREADABLE: A loss counter could not be read, so whether records were lost is not\nknown.\n - TRACE_GAP_REASON_DAEMON_STOPPED: The daemon was stopped: nothing was observed until it started again.\n - TRACE_GAP_REASON_DAEMON_CRASHED: The daemon ended without a clean stop (a crash, a kill, a power loss).\nThe gap starts at its last heartbeat.\n - TRACE_GAP_REASON_HOOK_ROWS_LOST: Hook or prompt wrapper rows were lost in the box: the hook could not\nwrite a row (it left its trace.dropped marker), or the spool was not a\nfile the daemon may read, or it was larger than one read. Box scope.\n - TRACE_GAP_REASON_RECORDER_OVER_RATE: The box started programs faster than the exec recorder files them (its\nper-minute bound): the programs over it were followed but not filed. Box\nscope.\n - TRACE_GAP_REASON_RECORDER_OVERFLOW: Records of the box were dropped because a bounded daemon queue was full:\nthe exec recorder's intake queue, or the box's events waiting for their\nhook rows. Box scope.\n - TRACE_GAP_REASON_STORE_FAILING: The trace store kept failing and the daemon's bounded retry buffer\ndropped the box's records: exec events, or workspace file records. Box\nscope.\n - TRACE_GAP_REASON_MERGED: Several gaps were merged into this one because more were waiting to be\nstored than the daemon keeps (the store kept failing). The period,\nsources and scope cover every merged gap; the count is set only when all\nof them had one at the same scope."
     },
     "TraceGapScope": {
       "type": "string",
@@ -26437,7 +26441,7 @@
         "TRACE_GAP_SCOPE_BOX"
       ],
       "default": "TRACE_GAP_SCOPE_UNSPECIFIED",
-      "description": "TraceGapScope is where a loss was measured. A loss is reported at the scope\nit was counted at and never divided among boxes, sessions or prompts.\n\n - TRACE_GAP_SCOPE_HOST: The daemon's host: every box on it may be affected.\n - TRACE_GAP_SCOPE_BOX: One box."
+      "description": "TraceGapScope is where a loss was measured. A loss is reported at the scope\nit was counted at and never divided among boxes, sessions or prompts.\n\n - TRACE_GAP_SCOPE_HOST: The daemon's host: every box on it may be affected.\n - TRACE_GAP_SCOPE_BOX: One box. A box loss the daemon could not keep per box (more boxes with a\nloss waiting than it tracks) is recorded at host scope instead."
     },
     "TraceIdentitySource": {
       "type": "string",

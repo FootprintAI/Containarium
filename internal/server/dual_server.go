@@ -400,9 +400,13 @@ type DualServer struct {
 	execTrace *ExecTraceRecorder
 	// traceMonitor records the daemon's outages and the kernel rings' drops
 	// as trace gaps (#4385); nil without a database. traceMonitorDone closes
-	// when it has recorded its clean stop.
-	traceMonitor     *trace.Monitor
-	traceMonitorDone chan struct{}
+	// when it has recorded its clean stop. It runs on its own context,
+	// cancelled at shutdown only after the exec recorder and the file-open
+	// watcher have filed what they held, so a box loss they note then is
+	// still stored (#4385).
+	traceMonitor       *trace.Monitor
+	traceMonitorDone   chan struct{}
+	traceMonitorCancel context.CancelFunc
 }
 
 // containerEventKick returns a channel that receives a coalesced signal after
@@ -3228,7 +3232,7 @@ skipAppHosting:
 		guardrailHookServer:    guardrailHookServer,
 		traceStore:             traceStore,
 		execTrace:              execTrace,
-		traceMonitor:           newTraceMonitorIfStore(traceStore, execWatcher, fileOpenWatcher),
+		traceMonitor:           newTraceMonitorIfStore(traceStore, execWatcher, fileOpenWatcher, execTrace),
 		networkServer:          networkServer,
 		trafficServer:          trafficServer,
 		trafficCollector:       trafficCollector,
@@ -3885,9 +3889,11 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 	}
 	if ds.traceMonitor != nil {
 		ds.traceMonitorDone = make(chan struct{})
+		mctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		ds.traceMonitorCancel = cancel
 		go func() {
 			defer close(ds.traceMonitorDone)
-			ds.traceMonitor.Run(ctx)
+			ds.traceMonitor.Run(mctx)
 		}()
 	}
 
@@ -4345,14 +4351,6 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 				ds.execTrace.Stop() // files what is still waiting
 			}
 		}
-		if ds.traceMonitorDone != nil {
-			// Its clean stop is what tells the next start this was not a crash.
-			select {
-			case <-ds.traceMonitorDone:
-			case <-time.After(15 * time.Second):
-				log.Printf("[trace-monitor] clean stop not recorded in time; the next start will report a crash")
-			}
-		}
 		if ds.ttlSweeperManager != nil {
 			ds.ttlSweeperManager.Stop()
 		}
@@ -4372,7 +4370,18 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 			ds.cloudClient.Stop()
 		}
 		if ds.networkPolicyEnforcer != nil {
-			ds.networkPolicyEnforcer.Stop()
+			ds.networkPolicyEnforcer.Stop() // the file-open watcher files its held records
+		}
+		if ds.traceMonitorDone != nil {
+			// Stopped after the recorders above, which may still note box
+			// losses. Its clean stop is what tells the next start this was
+			// not a crash.
+			ds.traceMonitorCancel()
+			select {
+			case <-ds.traceMonitorDone:
+			case <-time.After(15 * time.Second):
+				log.Printf("[trace-monitor] clean stop not recorded in time; the next start will report a crash")
+			}
 		}
 		if ds.threatDetectSweepStop != nil {
 			ds.threatDetectSweepStop()
