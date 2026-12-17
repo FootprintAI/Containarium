@@ -56,13 +56,14 @@ type fakeQuerier struct {
 	page   int
 	reqs   []*pb.QueryTraceEventsRequest
 	stuck  bool // answer with a next_offset that does not move forward
+	cov    *pb.TraceCoverage
 }
 
 func (f *fakeQuerier) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
 	f.reqs = append(f.reqs, req)
 	off := int(req.GetOffset())
 	end := min(off+f.page, off+int(req.GetLimit()), len(f.events))
-	resp := &pb.QueryTraceEventsResponse{Events: f.events[off:end], TotalCount: int32(len(f.events))} // #nosec G115 -- a small test fixture
+	resp := &pb.QueryTraceEventsResponse{Events: f.events[off:end], TotalCount: int32(len(f.events)), Coverage: f.cov} // #nosec G115 -- a small test fixture
 	if end < len(f.events) {
 		resp.NextOffset = int32(end) // #nosec G115 -- a small test fixture
 	}

@@ -503,6 +503,10 @@ const (
 	// The daemon ended without a clean stop (a crash, a kill, a power loss).
 	// The gap starts at its last heartbeat.
 	TraceGapReason_TRACE_GAP_REASON_DAEMON_CRASHED TraceGapReason = 5
+	// Hook or prompt wrapper rows were lost in the box: the hook could not
+	// write a row (it left its trace.dropped marker), or the spool was not a
+	// file the daemon may read, or it was larger than one read. Box scope.
+	TraceGapReason_TRACE_GAP_REASON_HOOK_ROWS_LOST TraceGapReason = 6
 )
 
 // Enum value maps for TraceGapReason.
@@ -514,6 +518,7 @@ var (
 		3: "TRACE_GAP_REASON_COUNTER_UNREADABLE",
 		4: "TRACE_GAP_REASON_DAEMON_STOPPED",
 		5: "TRACE_GAP_REASON_DAEMON_CRASHED",
+		6: "TRACE_GAP_REASON_HOOK_ROWS_LOST",
 	}
 	TraceGapReason_value = map[string]int32{
 		"TRACE_GAP_REASON_UNSPECIFIED":        0,
@@ -522,6 +527,7 @@ var (
 		"TRACE_GAP_REASON_COUNTER_UNREADABLE": 3,
 		"TRACE_GAP_REASON_DAEMON_STOPPED":     4,
 		"TRACE_GAP_REASON_DAEMON_CRASHED":     5,
+		"TRACE_GAP_REASON_HOOK_ROWS_LOST":     6,
 	}
 )
 
@@ -1188,7 +1194,10 @@ type TraceGap struct {
 	// loss was not counted (a daemon outage, an unreadable counter), and for a
 	// host gap when the caller has no host-level access: a host-wide count is
 	// not returned to a tenant.
-	LostCount     *uint64 `protobuf:"varint,8,opt,name=lost_count,json=lostCount,proto3,oneof" json:"lost_count,omitempty"`
+	LostCount *uint64 `protobuf:"varint,8,opt,name=lost_count,json=lostCount,proto3,oneof" json:"lost_count,omitempty"`
+	// The loss happened at a time not known, before ended_at: started_at is
+	// then the Unix epoch, so the gap overlaps every earlier trace of its scope.
+	StartUnknown  bool `protobuf:"varint,9,opt,name=start_unknown,json=startUnknown,proto3" json:"start_unknown,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1277,6 +1286,13 @@ func (x *TraceGap) GetLostCount() uint64 {
 		return *x.LostCount
 	}
 	return 0
+}
+
+func (x *TraceGap) GetStartUnknown() bool {
+	if x != nil {
+		return x.StartUnknown
+	}
+	return false
 }
 
 // TraceSourceCoverage is one source's coverage of a trace.
@@ -1525,7 +1541,7 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"nextOffset\x12@\n" +
 	"\n" +
 	"next_after\x18\x04 \x01(\v2!.containarium.v1.TraceEventCursorR\tnextAfter\x12:\n" +
-	"\bcoverage\x18\x05 \x01(\v2\x1e.containarium.v1.TraceCoverageR\bcoverage\"\x9c\x03\n" +
+	"\bcoverage\x18\x05 \x01(\v2\x1e.containarium.v1.TraceCoverageR\bcoverage\"\xc1\x03\n" +
 	"\bTraceGap\x12\x15\n" +
 	"\x06gap_id\x18\x01 \x01(\tR\x05gapId\x124\n" +
 	"\x05scope\x18\x02 \x01(\x0e2\x1e.containarium.v1.TraceGapScopeR\x05scope\x12%\n" +
@@ -1536,7 +1552,8 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"started_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x125\n" +
 	"\bended_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\aendedAt\x12\"\n" +
 	"\n" +
-	"lost_count\x18\b \x01(\x04H\x00R\tlostCount\x88\x01\x01B\r\n" +
+	"lost_count\x18\b \x01(\x04H\x00R\tlostCount\x88\x01\x01\x12#\n" +
+	"\rstart_unknown\x18\t \x01(\bR\fstartUnknownB\r\n" +
 	"\v_lost_count\"\xd6\x01\n" +
 	"\x13TraceSourceCoverage\x12<\n" +
 	"\x06source\x18\x01 \x01(\x0e2$.containarium.v1.TraceCoverageSourceR\x06source\x12<\n" +
@@ -1596,14 +1613,15 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\rTraceGapScope\x12\x1f\n" +
 	"\x1bTRACE_GAP_SCOPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14TRACE_GAP_SCOPE_HOST\x10\x01\x12\x17\n" +
-	"\x13TRACE_GAP_SCOPE_BOX\x10\x02*\xef\x01\n" +
+	"\x13TRACE_GAP_SCOPE_BOX\x10\x02*\x94\x02\n" +
 	"\x0eTraceGapReason\x12 \n" +
 	"\x1cTRACE_GAP_REASON_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eTRACE_GAP_REASON_RING_OVERFLOW\x10\x01\x12$\n" +
 	" TRACE_GAP_REASON_PATH_UNRESOLVED\x10\x02\x12'\n" +
 	"#TRACE_GAP_REASON_COUNTER_UNREADABLE\x10\x03\x12#\n" +
 	"\x1fTRACE_GAP_REASON_DAEMON_STOPPED\x10\x04\x12#\n" +
-	"\x1fTRACE_GAP_REASON_DAEMON_CRASHED\x10\x052\xd3\x02\n" +
+	"\x1fTRACE_GAP_REASON_DAEMON_CRASHED\x10\x05\x12#\n" +
+	"\x1fTRACE_GAP_REASON_HOOK_ROWS_LOST\x10\x062\xd3\x02\n" +
 	"\fTraceService\x12\xc2\x02\n" +
 	"\x10QueryTraceEvents\x12(.containarium.v1.QueryTraceEventsRequest\x1a).containarium.v1.QueryTraceEventsResponse\"\xd8\x01\x92A\x94\x01\n" +
 	"\x05Trace\x12\x1eQuery a session's trace events\x1akThe events recorded for one agent session on one box, oldest first. Needs audit:read and access to the box.\x82\xd3\xe4\x93\x02:\x128/v1/traces/{container_name}/sessions/{session_id}/eventsBKZIgithub.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1b\x06proto3"

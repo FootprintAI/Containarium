@@ -815,8 +815,11 @@ again, and the store keeps one copy of each event id.
 
 A trace is known to be incomplete when the hook left `trace.dropped`, when the
 spool was not a file the daemon may read, or when it was larger than one read.
-Today the daemon only logs that, once per box, and leaves `trace.dropped` in
-place; no API reports it yet (#4385).
+The daemon records each such loss as a box gap (`HOOK_ROWS_LOST`, source
+agent) in the trace's coverage (#4385), dated from the start of the box's last
+good round, or from an unknown time when there was none since the daemon
+started. A read sets `trace.dropped` aside under the spool lock and removes it
+only after the gap was recorded, so each drop is reported once.
 
 ### Prompt wrapper trace records (#4392)
 
@@ -872,9 +875,8 @@ collected: normally within a minute. What cannot be told is not guessed:
 
 - An event that waited three minutes for its rows, or whose time has rows
   known to be missing (above), is filed with no prompt, as `BOX_INFERRED` where
-  it would have been `PROCESS_LINEAGE`, and `incomplete`. Since `trace.dropped`
-  is never removed, a box whose hook once dropped a row gets no prompts on its
-  exec events from then on.
+  it would have been `PROCESS_LINEAGE`, and `incomplete`. Only the round that
+  found the loss marks rows as missing, up to that round's time.
 - A box files at most 600 events tied to the agent and 300 others a minute,
   and has at most 4096 waiting. An exec over a bound is still followed, so
   later processes keep their lineage, but it is not filed: it is counted and
@@ -903,8 +905,8 @@ that opens a file and first starts a program during a later one, where that
 start was followed before the open was seen): that later prompt is not the
 open's, so none is named.
 
-Those counts are in the daemon's memory and its log only; no API reports them
-yet (#4385). A reparented process that starts another program after its parent
+Those counts are in the daemon's memory and its log only, and are not listed
+as gaps yet; the next event filed for the box is `incomplete`. A reparented process that starts another program after its parent
 exited is `UNATTRIBUTED`, not the agent's: its tie to the client can no longer
 be followed.
 
@@ -931,8 +933,14 @@ agent, and what the trace cannot contain:
   such as a workspace file open in a box not in one-session mode, is not part
   of any session's trace.
 - Network flows are not recorded as trace events yet (#4378).
-- The hook's dropped rows and the daemon's dropped-exec counts are not reported
-  by any API yet (#4385).
+- Execs over the daemon's per-box bounds, and records dropped while the trace
+  store was failing, mark the next event `incomplete` but are not listed as
+  gaps yet.
+
+The daemon's coverage (*Trace coverage and gaps* below) is printed first: the
+trace status, each source, and the gaps that overlap the trace, at most 20 of
+them (`--json` carries every one returned, as `trace_coverage`). A daemon that
+predates it returns no coverage, and the command says so.
 
 The daemon keeps one response under 2 MiB and one event under 16 KiB (long
 path and arguments are cut first, and the event is marked `truncated`); the
@@ -1012,6 +1020,8 @@ is reported at the scope it is measured, never divided among boxes or prompts:
   A crash gap can start up to 30 seconds before the crash. The outage gap is
   stored in the same transaction that replaces the previous run's record, so
   that record is never lost before its gap is stored.
+- **Box gaps.** Hook and prompt wrapper rows lost in a box (*Trace records*
+  above) are a gap in that box's agent records, with no count.
 
 A host gap is listed to every reader of a trace it overlaps, but only a caller
 with host-level access (the admin role) gets its detail. A tenant reading its
@@ -1032,6 +1042,27 @@ Gaps are kept in `trace_gaps` and age out with the trace (retention class
 whatever the caller's environment says. An `@`-mentioned file is otherwise
 inlined with no tool call: the wrapper redacts only the prompt's text, so the
 file would reach the model unredacted.
+
+### Designated source write denial
+
+Once a whole-file read has designated a source file, `PreToolUse` denies
+`Edit`, `Write` and `NotebookEdit` calls on it. The path is keyed by its
+fully resolved name (symlinks followed, the file's own included), so the real
+name and a symlink to it match each other. The deny reason the agent sees says
+only that the path is designated and to use the redacted view.
+
+Known limit (tracked in #4441). The denial is a check on three file tools, not
+a filesystem restriction. It does not cover:
+
+- **Shell writes**: `sed -i`, redirects, `tee` and the like.
+- **Hard links**: a hard link to a designated file has a different path and
+  resolves to nothing the hook can match.
+- **A dangling final symlink**: a symlink whose target does not exist cannot be
+  resolved, so it is keyed by its resolved directory plus its own name. A write
+  through it to a designated target is not matched.
+
+Do not rely on the hook as the only control for such files; use filesystem
+permissions or a mount that is read-only to the agent.
 
 ### What the hooks do not cover
 

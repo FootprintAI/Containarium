@@ -63,6 +63,9 @@ type Report struct {
 	// ByCursor: the pages after the first were read by next_after, so an
 	// event filed meanwhile behind the point already read is not in Events.
 	ByCursor bool
+	// Coverage is what the daemon says about the whole trace's gaps (#4385);
+	// nil from a daemon that predates it.
+	Coverage *pb.TraceCoverage
 }
 
 // Fetch reads the session's events page by page, up to q.Max events. It
@@ -92,6 +95,9 @@ func Fetch(c Querier, q Query) (*Report, error) {
 			return nil, err
 		}
 		r.Total = int(resp.GetTotalCount())
+		if r.Coverage == nil {
+			r.Coverage = resp.GetCoverage()
+		}
 		r.Events = append(r.Events, resp.GetEvents()...)
 		if na := resp.GetNextAfter(); na != nil {
 			if len(resp.GetEvents()) == 0 || (after != nil && !cursorLess(after, na)) {
@@ -264,7 +270,10 @@ func (r *Report) coverage(entries []Entry) Coverage {
 		note("no network flows are in this trace: flows are not yet recorded as trace events (#4378)")
 	}
 	note("only records filed under this session are shown: records with no session (such as workspace file opens in a box not in one-session mode) are not")
-	note("gaps the hook and the daemon count but do not yet file (rows the hook dropped, execs over the daemon's bounds) are not reported by any API yet (#4385)")
+	if r.Coverage == nil {
+		note("the daemon returned no coverage (it predates #4385), so whether events are missing cannot be told")
+	}
+	note("execs over the daemon's per-box bounds, and records dropped while the trace store was failing, mark the next event incomplete but are not listed as gaps yet")
 	if boxReported {
 		note("session and prompt ids marked box_reported come from inside the box: a box user with sudo can forge them")
 	}
@@ -306,12 +315,91 @@ func Render(w io.Writer, r *Report) error {
 	if _, err := fmt.Fprintln(w, "\nCoverage:"); err != nil {
 		return err
 	}
+	if err := renderTraceCoverage(w, r.Coverage); err != nil {
+		return err
+	}
 	for _, n := range r.coverage(entries).Notes {
 		if _, err := fmt.Fprintf(w, "  - %s\n", n); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// maxRenderedGaps bounds the gaps printed; --json lists every one returned.
+const maxRenderedGaps = 20
+
+// renderTraceCoverage prints the daemon's coverage: the trace status, each
+// source, and the gaps that overlap the trace.
+func renderTraceCoverage(w io.Writer, c *pb.TraceCoverage) error {
+	if c == nil {
+		return nil
+	}
+	status := enumName(c.GetStatus().String(), "TRACE_COVERAGE_STATUS_")
+	if c.GetStatus() == pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_UNSPECIFIED {
+		status = "no events, nothing to judge"
+	}
+	lines := []string{"trace: " + status}
+	for _, sc := range c.GetSources() {
+		noun := "events"
+		if sc.GetEvents() == 1 {
+			noun = "event"
+		}
+		l := fmt.Sprintf("%s: %s (%d %s", enumName(sc.GetSource().String(), "TRACE_COVERAGE_SOURCE_"),
+			strings.ReplaceAll(enumName(sc.GetStatus().String(), "TRACE_COVERAGE_STATUS_"), "_", " "),
+			sc.GetEvents(), noun)
+		if sc.GetIncompleteEvents() > 0 {
+			l += fmt.Sprintf(", %d marked incomplete", sc.GetIncompleteEvents())
+		}
+		lines = append(lines, l+")")
+	}
+	gaps := c.GetGaps()
+	if total := int(c.GetGapCount()); total == 0 {
+		lines = append(lines, "no recorded gap overlaps the trace")
+	} else {
+		lines = append(lines, fmt.Sprintf("%d recorded %s overlap the trace:", total, plural(total, "gap", "gaps")))
+	}
+	for i, g := range gaps {
+		if i == maxRenderedGaps {
+			lines = append(lines, fmt.Sprintf("  ... %d more (--json lists those returned)", len(gaps)-i))
+			break
+		}
+		lines = append(lines, "  "+gapLine(g))
+	}
+	if more := int(c.GetGapCount()) - len(gaps); more > 0 {
+		lines = append(lines, fmt.Sprintf("  ... and %d not returned", more))
+	}
+	for _, l := range lines {
+		if _, err := fmt.Fprintf(w, "  %s\n", l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// gapLine is one gap: its period, scope, reason, sources and count.
+func gapLine(g *pb.TraceGap) string {
+	const layout = "2006-01-02T15:04:05Z"
+	from := g.GetStartedAt().AsTime().UTC().Format(layout)
+	if g.GetStartUnknown() {
+		from = "an unknown time"
+	}
+	scope := enumName(g.GetScope().String(), "TRACE_GAP_SCOPE_")
+	if g.GetContainerName() != "" {
+		scope += " " + escape(g.GetContainerName())
+	}
+	var sources []string
+	for _, s := range g.GetSources() {
+		sources = append(sources, enumName(s.String(), "TRACE_COVERAGE_SOURCE_"))
+	}
+	l := fmt.Sprintf("%s to %s, %s, %s, %s", from, g.GetEndedAt().AsTime().UTC().Format(layout), scope,
+		enumName(g.GetReason().String(), "TRACE_GAP_REASON_"), strings.Join(sources, "+"))
+	if g.LostCount != nil {
+		l += fmt.Sprintf(", %d lost", g.GetLostCount())
+	} else {
+		l += ", not counted"
+	}
+	return l
 }
 
 func enumName(s, prefix string) string { return strings.ToLower(strings.TrimPrefix(s, prefix)) }
@@ -424,6 +512,9 @@ type jsonReport struct {
 	TotalCount int         `json:"total_count"`
 	Events     []jsonEntry `json:"events"`
 	Coverage   Coverage    `json:"coverage"`
+	// TraceCoverage is the daemon's coverage as protojson; absent from a
+	// daemon that predates #4385.
+	TraceCoverage json.RawMessage `json:"trace_coverage,omitempty"`
 }
 
 type jsonEntry struct {
@@ -436,6 +527,13 @@ func JSON(r *Report) ([]byte, error) {
 	entries := r.Entries()
 	out := jsonReport{Container: r.Container, Session: r.Session, Prompt: r.Prompt, TotalCount: r.Total,
 		Events: make([]jsonEntry, 0, len(entries)), Coverage: r.coverage(entries)}
+	if r.Coverage != nil {
+		b, err := protojson.Marshal(r.Coverage)
+		if err != nil {
+			return nil, err
+		}
+		out.TraceCoverage = b
+	}
 	for _, e := range entries {
 		b, err := protojson.Marshal(e.Event)
 		if err != nil {
