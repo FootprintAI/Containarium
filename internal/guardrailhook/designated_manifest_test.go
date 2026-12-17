@@ -254,8 +254,10 @@ func TestDesignatedContext_BatchConfirmsTheWithheldReadWithoutHoldingTheSession(
 			if out := fire(t, f.h, evBatch, batch); out.Decision != "" {
 				t.Fatalf("the batch stopped the turn: %+v", out)
 			}
-			if _, err := f.h.Handle(context.Background(), evPrompt, []byte(promptIn("s1", "fix the build please"))); err != nil {
-				t.Fatalf("an unrelated prompt was refused after the batch: %v", err)
+			// A held session refuses a prompt with a block output and no error,
+			// so the output is what is checked.
+			if out := fire(t, f.h, evPrompt, promptIn("s1", "fix the build please")); out.Decision != "" {
+				t.Fatalf("an unrelated prompt was refused after the batch: %+v", out)
 			}
 		})
 	}
