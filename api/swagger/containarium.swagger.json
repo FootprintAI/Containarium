@@ -26376,7 +26376,7 @@
       "properties": {
         "gapId": {
           "type": "string",
-          "description": "Unique; a gap recorded twice is stored once."
+          "description": "Unique; a gap recorded twice is stored once. For a host gap, a caller\nwithout host-level access (the admin role) gets an opaque id instead of\nthe stored one, which names the daemon's host and run: the same gap keeps\nthe same opaque id on every read."
         },
         "scope": {
           "$ref": "#/definitions/TraceGapScope"
@@ -26406,7 +26406,7 @@
         "lostCount": {
           "type": "string",
           "format": "uint64",
-          "description": "Records known to be lost in the period, at the gap's scope. Unset when the\nloss was not counted (a daemon outage, an unreadable counter)."
+          "description": "Records known to be lost in the period, at the gap's scope. Unset when the\nloss was not counted (a daemon outage, an unreadable counter), and for a\nhost gap when the caller has no host-level access: a host-wide count is\nnot returned to a tenant."
         }
       },
       "description": "TraceGap is a recorded period in which events may be missing."

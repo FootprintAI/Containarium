@@ -1013,6 +1013,16 @@ is reported at the scope it is measured, never divided among boxes or prompts:
   stored in the same transaction that replaces the previous run's record, so
   that record is never lost before its gap is stored.
 
+A host gap is listed to every reader of a trace it overlaps, but only a caller
+with host-level access (the admin role) gets its detail. A tenant reading its
+own box with `audit:read` gets the gap's period, reason and sources, and two
+things are withheld: its `gap_id`, which names the daemon's host and run, is
+replaced by an opaque id (a keyed hash of the stored id, derived from the
+daemon's signing key, so the same gap keeps the same id on every read and
+across restarts), and its host-wide `lost_count` is left unset, as for a loss
+that was not counted. A box gap is the box's own and reaches its tenant
+unchanged.
+
 Gaps are kept in `trace_gaps` and age out with the trace (retention class
 `TASK_TRACE`, by `ended_at`).
 

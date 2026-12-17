@@ -1171,7 +1171,10 @@ func (x *QueryTraceEventsResponse) GetCoverage() *TraceCoverage {
 // TraceGap is a recorded period in which events may be missing.
 type TraceGap struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Unique; a gap recorded twice is stored once.
+	// Unique; a gap recorded twice is stored once. For a host gap, a caller
+	// without host-level access (the admin role) gets an opaque id instead of
+	// the stored one, which names the daemon's host and run: the same gap keeps
+	// the same opaque id on every read.
 	GapId string        `protobuf:"bytes,1,opt,name=gap_id,json=gapId,proto3" json:"gap_id,omitempty"`
 	Scope TraceGapScope `protobuf:"varint,2,opt,name=scope,proto3,enum=containarium.v1.TraceGapScope" json:"scope,omitempty"`
 	// Set for scope BOX only.
@@ -1182,7 +1185,9 @@ type TraceGap struct {
 	StartedAt *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
 	EndedAt   *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=ended_at,json=endedAt,proto3" json:"ended_at,omitempty"`
 	// Records known to be lost in the period, at the gap's scope. Unset when the
-	// loss was not counted (a daemon outage, an unreadable counter).
+	// loss was not counted (a daemon outage, an unreadable counter), and for a
+	// host gap when the caller has no host-level access: a host-wide count is
+	// not returned to a tenant.
 	LostCount     *uint64 `protobuf:"varint,8,opt,name=lost_count,json=lostCount,proto3,oneof" json:"lost_count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

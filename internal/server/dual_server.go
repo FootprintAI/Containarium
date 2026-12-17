@@ -703,6 +703,8 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 	// TraceService (#4382): agent task traces. Its store is installed with
 	// the other Postgres stores below.
 	traceServer := NewTraceServer()
+	// Opaque host gap ids for tenants (#4385), stable across restarts.
+	traceServer.SetHostGapIDKey([]byte(tokenManager.DeriveSharedSecret("containarium/trace-host-gap-id/v1", "trace-server")))
 	pb.RegisterTraceServiceServer(grpcServer, traceServer)
 
 	// Policy-store readiness (#2483): grpc.health.v1, one status per policy
