@@ -16,6 +16,13 @@ on:
       - 'scripts/ci/test-check-release-holds.sh'
       - '.github/workflows/release-holds.yml'
 
+# A newer push to a pull request cancels this workflow's older run on it. Every
+# other event (main, tags, schedule, merge queue) gets its own group, so those
+# runs are never cancelled or made to wait.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
