@@ -1,6 +1,8 @@
 package guardrailhook
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -103,16 +105,118 @@ func TestDesignatedManifest_ReferenceUnitsForEveryLearnedPath(t *testing.T) {
 	}
 }
 
-// The manifest and reference units share one budget, maxContextBytes. A scan
-// whose context does not fit is not sent in part: the result is withheld.
-func TestDesignatedManifest_OverBudgetFailsClosed(t *testing.T) {
-	eng := designatedEngine(designatedMark("BODY-FOO", "Foo.run"), designatedMark("BODY-BAR", "Bar.run"))
-	size := maxReferenceBytes // each file fits alone; both plus the manifest are over maxContextBytes
-	big := strings.Repeat("x", size)
-	h := learnTwo(t, eng, func(c *Config) { c.ReadFile = func(string) ([]byte, error) { return []byte(big), nil } })
-	out := fire(t, h, evPost, shellIn("s1", "t1", "Foo.java:3: BODY-FOO"))
-	got := redactedContent(t, out)
-	if strings.Contains(got, "BODY-FOO") || !strings.Contains(got, withheldNoticeText) {
-		t.Fatalf("result = %.200s, want it withheld", got)
+func promptIn(session, text string) string {
+	return `{"session_id":` + q(session) + `,"hook_event_name":"UserPromptSubmit","prompt":` + q(text) + `}`
+}
+
+// learnedFixture learns /w/Foo.java and /w/Bar.java, then lets a test change
+// what ReadFile returns for them.
+type learnedFixture struct {
+	eng  *guardrailtest.Engine
+	h    *Handler
+	read func(path string) ([]byte, error)
+}
+
+func newLearned(t *testing.T) *learnedFixture {
+	t.Helper()
+	f := &learnedFixture{eng: designatedEngine(designatedMark("BODY-FOO", "Foo.run"), designatedMark("BODY-BAR", "Bar.run"))}
+	f.read = func(p string) ([]byte, error) { return []byte("whole " + p), nil }
+	f.h, _ = newHandler(t, func(c *Config) {
+		c.Engine = f.eng
+		c.ReadFile = func(p string) ([]byte, error) { return f.read(p) }
+	})
+	fire(t, f.h, evPost, readIn("s1", "/w/Foo.java", "", "BODY-FOO"))
+	fire(t, f.h, evPost, readIn("s1", "/w/Bar.java", "", "BODY-BAR"))
+	return f
+}
+
+// breakFoo makes Foo.java unavailable as context in the two ways a learned
+// file can be: unreadable, and (with Bar.java) over the shared budget.
+var breakFoo = map[string]func(f *learnedFixture){
+	"file deleted": func(f *learnedFixture) {
+		f.read = func(p string) ([]byte, error) {
+			if p == "/w/Foo.java" {
+				return nil, errors.New("no such file")
+			}
+			return []byte("whole " + p), nil
+		}
+	},
+	"over budget": func(f *learnedFixture) {
+		f.read = func(p string) ([]byte, error) {
+			// Both fit alone; Bar.java (sorted first) takes the budget, so
+			// Foo.java does not fit beside it.
+			return []byte(strings.Repeat("x", maxReferenceBytes)), nil
+		}
+	},
+}
+
+// B1a: a learned file that cannot be used as context does not stop the
+// session. A prompt (a strict scan) and a result that does not name the file
+// are scanned as usual, with the context that is available.
+func TestDesignatedContext_UnavailableFileDoesNotStopOtherScans(t *testing.T) {
+	for name, brk := range breakFoo {
+		t.Run(name, func(t *testing.T) {
+			f := newLearned(t)
+			brk(f)
+			before := f.eng.Calls()
+			if _, err := f.h.Handle(context.Background(), evPrompt, []byte(promptIn("s1", "fix the build please"))); err != nil {
+				t.Fatalf("an unrelated prompt failed: %v", err)
+			}
+			out := fire(t, f.h, evPost, shellIn("s1", "t1", "unrelated output"))
+			if out.HookSpecificOutput != nil && strings.Contains(string(out.HookSpecificOutput.UpdatedToolOutput), withheldNoticeText) {
+				t.Errorf("an unrelated result was withheld: %s", out.HookSpecificOutput.UpdatedToolOutput)
+			}
+			if f.eng.Calls() != before+2 {
+				t.Errorf("engine calls = %d, want %d: both scans reach the engine", f.eng.Calls(), before+2)
+			}
+		})
+	}
+}
+
+// B2: the scans that need the unavailable file are withheld, and the engine
+// is not asked: a read of the file, and a result or prompt that names it.
+func TestDesignatedContext_AffectedScansAreWithheldWithoutAnEngineCall(t *testing.T) {
+	for name, brk := range breakFoo {
+		t.Run(name, func(t *testing.T) {
+			f := newLearned(t)
+			brk(f)
+			before := f.eng.Calls()
+			for _, in := range []string{
+				readIn("s1", "/w/Foo.java", `,"limit":2`, "BODY-FOO tail"),
+				shellIn("s1", "t2", "Foo.java:3: BODY-FOO"),
+			} {
+				got := redactedContent(t, fire(t, f.h, evPost, in))
+				if strings.Contains(got, "BODY-FOO") || !strings.Contains(got, withheldNoticeText) {
+					t.Errorf("result = %s, want it withheld", got)
+				}
+			}
+			if _, err := f.h.Handle(context.Background(), evPrompt, []byte(promptIn("s1", "what is in Foo.java?"))); err == nil {
+				t.Error("a prompt that names the file was not stopped")
+			}
+			if f.eng.Calls() != before {
+				t.Errorf("engine calls = %d, want %d: no request for an affected scan", f.eng.Calls(), before)
+			}
+		})
+	}
+}
+
+// What the user is told names the file and says what to do, and the path is
+// tried again on the next scan: restoring the file ends the withholding.
+func TestDesignatedContext_MessageNamesFileAndPathIsRetried(t *testing.T) {
+	f := newLearned(t)
+	breakFoo["file deleted"](f)
+	out := fire(t, f.h, evPost, shellIn("s1", "t2", "Foo.java:3: BODY-FOO"))
+	ctx := out.HookSpecificOutput.AdditionalContext
+	if !strings.Contains(ctx, "/w/Foo.java") || !strings.Contains(ctx, "restore") || strings.Contains(ctx, "BODY-FOO") {
+		t.Errorf("message = %q, want it to name /w/Foo.java and say to restore it, with no source text", ctx)
+	}
+	_, err := f.h.Handle(context.Background(), evPrompt, []byte(promptIn("s1", "what is in Foo.java?")))
+	if err == nil || !strings.Contains(err.Error(), "/w/Foo.java") {
+		t.Errorf("prompt error = %v, want it to name /w/Foo.java", err)
+	}
+	f.read = func(p string) ([]byte, error) { return []byte("whole " + p), nil }
+	got := redactedContent(t, fire(t, f.h, evPost, shellIn("s1", "t3", "Foo.java:3: BODY-FOO")))
+	if strings.Contains(got, withheldNoticeText) || strings.Contains(got, "BODY-FOO") {
+		t.Errorf("after the file is back the result = %s, want it scanned and marked", got)
 	}
 }

@@ -178,33 +178,68 @@ func (s *state) learnedDesignated(session string) ([]string, error) {
 // manifestName is the name of the path-manifest unit ("manifest:paths").
 const manifestName = "paths"
 
+// unavailablePath is a learned path whose file could not be sent as a
+// reference unit in this request, and why.
+type unavailablePath struct {
+	path  string
+	cause string
+}
+
 // designatedContext returns the context units for a request: the path
-// manifest (the learned paths, one per line, no file text) and a reference
-// unit with the text of each. None when nothing was learned. An error when
-// the record cannot be read, a file cannot be read, or the units together are
-// over maxContextBytes: the caller does not scan then, it never sends part.
-func (c *call) designatedContext() ([]*pb.GuardrailTextUnit, error) {
+// manifest (every learned path, one per line, no file text) and a reference
+// unit with the text of each file that can be sent. None when nothing was
+// learned. A file that cannot be read, is over the per-file limit, or does
+// not fit in maxContextBytes beside the others is returned as unavailable,
+// not sent in part; it is tried again on the next scan. An error only when
+// the record of learned paths cannot be read.
+func (c *call) designatedContext() ([]*pb.GuardrailTextUnit, []unavailablePath, error) {
 	paths, err := c.state.learnedDesignated(c.in.SessionID)
 	if err != nil {
-		return nil, fmt.Errorf("the record of designated source files could not be read: %w", err)
+		return nil, nil, fmt.Errorf("the record of designated source files could not be read: %w", err)
 	}
 	if len(paths) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	manifest := strings.Join(paths, "\n")
 	total := len(manifest)
 	units := []*pb.GuardrailTextUnit{{UnitId: unitid.BuildManifest(manifestName), Text: manifest}}
+	var missing []unavailablePath
 	for _, p := range paths {
 		text, err := c.referenceText(p)
 		if err != nil {
-			return nil, err
+			missing = append(missing, unavailablePath{p, err.Error()})
+			continue
 		}
-		if total += len(text); total > maxContextBytes {
-			return nil, fmt.Errorf("the designated-source context is over the %d byte limit", maxContextBytes)
+		if total+len(text) > maxContextBytes {
+			missing = append(missing, unavailablePath{p, fmt.Sprintf("the designated-source context is over the %d byte limit", maxContextBytes)})
+			continue
 		}
+		total += len(text)
 		units = append(units, &pb.GuardrailTextUnit{UnitId: unitid.BuildReference(p), Text: text})
 	}
-	return units, nil
+	return units, missing, nil
+}
+
+// unavailableFor returns a message when this scan needs a file that could not
+// be sent as context, "" when it does not. A scan needs it when it is a read
+// of that path, or when its text names the file (a grep line, a diff header
+// or a compiler error names it). A fragment that names no file cannot be
+// matched without the file, and is not caught here: the manifest still goes
+// along for the engine.
+func unavailableFor(missing []unavailablePath, scanPath string, texts []string) string {
+	for _, m := range missing {
+		hit := scanPath != "" && scanPath == m.path
+		for _, t := range texts {
+			if hit {
+				break
+			}
+			hit = strings.Contains(t, filepath.Base(m.path))
+		}
+		if hit {
+			return fmt.Sprintf("the designated source file %s could not be used as context (%s), so text that reads or names it was not scanned and was withheld; restore the file at that path, or start a new session (the path is tried again on the next scan)", m.path, m.cause)
+		}
+	}
+	return ""
 }
 
 // referenceText reads the designated file sent as a reference unit.
