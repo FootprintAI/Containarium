@@ -90,7 +90,7 @@ var traceNow = time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 // spoolOut is a read's output for a spool with these rows.
 func spoolOut(rows ...string) string {
 	body := strings.Join(rows, "\n") + "\n"
-	return fmt.Sprintf("0 0 1 %d\n%s", len(body), body)
+	return fmt.Sprintf("0 0 1 %d 0\n%s", len(body), body)
 }
 
 func toolRow(id string) string {
@@ -231,9 +231,9 @@ func TestTraceCollector_ReportsLostRows(t *testing.T) {
 		out        string
 		wantStored int
 	}{
-		"the hook's dropped marker":    {"0 1 0 0\n", 0},
-		"a spool that was not a file":  {"1 0 0 0\n", 0},
-		"a spool larger than one read": {fmt.Sprintf("0 0 1 %d\n%s%s", maxTraceSpoolBytes+1, good, `{"eventId":"cut he`), 1},
+		"the hook's dropped marker":    {"0 1 0 0 0\n", 0},
+		"a spool that was not a file":  {"1 0 0 0 0\n", 0},
+		"a spool larger than one read": {fmt.Sprintf("0 0 1 %d 0\n%s%s", maxTraceSpoolBytes+1, good, `{"eventId":"cut he`), 1},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -478,7 +478,7 @@ func TestTraceCollector_SaysWhenARoundLostRows(t *testing.T) {
 	c.SetMarks(marks)
 	ctx := context.Background()
 	c.tick(ctx)
-	box.reads["alice"] = "0 1 0 0\n" // the hook's dropped marker
+	box.reads["alice"] = "0 1 0 0 0\n" // the hook's dropped marker
 	c.tick(ctx)
 	box.reads["alice"] = spoolOut(toolRow(rowID))
 	c.clock = func() time.Time { return traceNow.Add(time.Minute) }
@@ -520,7 +520,7 @@ func TestTraceCollector_WrapperPromptRows(t *testing.T) {
 // known and the gap says so. A gap that cannot be recorded leaves the spool and
 // the marker for the next round.
 func TestTraceCollector_RecordsLostRowsAsABoxGap(t *testing.T) {
-	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0\n"}}
+	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0 0\n"}}
 	sink := &fakeSink{gapErr: errors.New("database is down")}
 	c := newTraceCollector(box, sink, hookOnBox(traceBox))
 	ctx := context.Background()
@@ -554,7 +554,7 @@ func TestTraceCollector_RecordsLostRowsAsABoxGap(t *testing.T) {
 	c.tick(ctx)
 	later := traceNow.Add(time.Minute)
 	c.clock = func() time.Time { return later }
-	box.reads["alice"] = "0 1 0 0\n"
+	box.reads["alice"] = "0 1 0 0 0\n"
 	c.tick(ctx)
 	if len(sink.gaps) != 2 {
 		t.Fatalf("gaps = %d, want 2", len(sink.gaps))
@@ -578,7 +578,7 @@ func TestTraceCollector_LossStaysPendingUntilCollectedPastTheMarkerRead(t *testi
 	at(0)
 	c.tick(ctx) // first round: nothing reported
 	at(30 * time.Second)
-	box.reads["alice"] = "0 1 0 0\n"
+	box.reads["alice"] = "0 1 0 0 0\n"
 	c.tick(ctx) // marker read at +30s, reported through +15s
 	box.reads["alice"] = spoolOut(toolRow(rowID))
 	at(60 * time.Second)
@@ -612,9 +612,8 @@ func TestTraceCollector_LossReadAfterAFailedRoundIsStillReported(t *testing.T) {
 	c.tick(ctx) // failed
 	sink.err = nil
 	at(60 * time.Second)
-	body := "0 1 1 " // the leftover file, and the marker
 	row := toolRow(rowID) + "\n"
-	box.reads["alice"] = fmt.Sprintf("%s%d\n%s", body, len(row), row)
+	box.reads["alice"] = fmt.Sprintf("0 1 1 %d 1\n%s", len(row), row) // the leftover file, and the marker
 	c.tick(ctx) // reads the leftover; finds the loss; reports nothing
 	box.reads["alice"] = spoolOut(toolRow(rowID))
 	at(120 * time.Second)
@@ -680,7 +679,7 @@ func TestTraceCollector_GapStartsAtTheLastFreshRead(t *testing.T) {
 	sink.err = nil
 	at(90 * time.Second)
 	c.tick(ctx) // only the leftover file
-	box.reads["alice"] = "0 1 0 0\n"
+	box.reads["alice"] = "0 1 0 0 0\n"
 	at(120 * time.Second)
 	c.tick(ctx)
 	if len(sink.gaps) != 1 {
@@ -694,7 +693,7 @@ func TestTraceCollector_GapStartsAtTheLastFreshRead(t *testing.T) {
 // #4448: a loss that could not be stored is offered again by the next round,
 // under the id it had, so the store holds one gap for it and not one per try.
 func TestTraceCollector_RetriedGapKeepsItsID(t *testing.T) {
-	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0\n"}}
+	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0 0\n"}}
 	sink := &fakeSink{gapErr: errors.New("database is down")}
 	c := newTraceCollector(box, sink, hookOnBox(traceBox))
 	ctx := context.Background()
@@ -735,7 +734,7 @@ func TestTraceCollector_FirstLossAfterRestartStartsAtTheFirstRound(t *testing.T)
 	at := func(s time.Duration) { c.clock = func() time.Time { return traceNow.Add(s) } }
 	at(0)
 	c.tick(ctx) // the first round since the daemon started
-	box.reads["alice"] = "0 1 0 0\n"
+	box.reads["alice"] = "0 1 0 0 0\n"
 	at(30 * time.Second)
 	c.tick(ctx)
 	if len(sink.gaps) != 1 {
@@ -755,7 +754,7 @@ func TestTraceCollector_FailedFirstRoundDoesNotDateALoss(t *testing.T) {
 	ctx := context.Background()
 	c.tick(ctx)
 	sink.err = nil
-	box.reads["alice"] = "0 1 0 0\n"
+	box.reads["alice"] = "0 1 0 0 0\n"
 	c.clock = func() time.Time { return traceNow.Add(30 * time.Second) }
 	c.tick(ctx)
 	if len(sink.gaps) != 1 || !sink.gaps[0].GetStartUnknown() {
@@ -791,7 +790,7 @@ func TestTraceCollector_LossIsClearedPastTheMarkerReadNotTheRoundStart(t *testin
 	round := func(s time.Duration) { now = traceNow.Add(s); c.tick(ctx) }
 	round(0)
 	// The marker is read 20s into the round that starts at +30s.
-	inner.reads["alice"] = "0 1 0 0\n"
+	inner.reads["alice"] = "0 1 0 0 0\n"
 	readTakes = 20 * time.Second
 	round(30 * time.Second) // reported through +15s
 	inner.reads["alice"] = spoolOut(toolRow(rowID))
@@ -811,7 +810,7 @@ func TestTraceCollector_LossIsClearedPastTheMarkerReadNotTheRoundStart(t *testin
 // A retried gap keeps its id and its start, and ends at the round that stores
 // it: the rows were lost up to then, not only up to the first try.
 func TestTraceCollector_RetriedGapEndsAtTheRoundThatStoresIt(t *testing.T) {
-	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0\n"}}
+	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0 0\n"}}
 	sink := &fakeSink{gapErr: errors.New("database is down")}
 	c := newTraceCollector(box, sink, hookOnBox(traceBox))
 	ctx := context.Background()
@@ -835,7 +834,7 @@ func TestTraceCollector_RetriedGapEndsAtTheRoundThatStoresIt(t *testing.T) {
 // A gap whose store failed is forgotten once a round reads no loss for the
 // box, so a later loss is a gap of its own.
 func TestTraceCollector_LaterLossIsNotTheRetriedGap(t *testing.T) {
-	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0\n"}}
+	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0 0\n"}}
 	sink := &fakeSink{gapErr: errors.New("database is down")}
 	c := newTraceCollector(box, sink, hookOnBox(traceBox))
 	ctx := context.Background()
@@ -847,7 +846,7 @@ func TestTraceCollector_LaterLossIsNotTheRetriedGap(t *testing.T) {
 		at(time.Duration(i) * 30 * time.Second)
 		c.tick(ctx)
 	}
-	box.reads["alice"] = "0 1 0 0\n"
+	box.reads["alice"] = "0 1 0 0 0\n"
 	at(5 * time.Hour)
 	c.tick(ctx)
 	if len(sink.gaps) != 1 {
@@ -859,5 +858,53 @@ func TestTraceCollector_LaterLossIsNotTheRetriedGap(t *testing.T) {
 	}
 	if !g.GetEndedAt().AsTime().Equal(traceNow.Add(5 * time.Hour)) {
 		t.Errorf("later gap ends %v", g.GetEndedAt().AsTime())
+	}
+}
+
+// #4449: a first round after a restart that reused a leftover spool did not
+// read the rows written since, so a loss found next is dated from no known time.
+func TestTraceCollector_FirstRoundThatReusedALeftoverDoesNotDateALoss(t *testing.T) {
+	row := toolRow(rowID) + "\n"
+	box := &spoolBox{reads: map[string]string{"alice": fmt.Sprintf("0 0 1 %d 1\n%s", len(row), row)}}
+	sink := &fakeSink{}
+	c := newTraceCollector(box, sink, hookOnBox(traceBox))
+	ctx := context.Background()
+	c.tick(ctx) // reads the leftover of before the restart
+	box.reads["alice"] = "0 1 0 0 0\n"
+	c.clock = func() time.Time { return traceNow.Add(30 * time.Second) }
+	c.tick(ctx)
+	if len(sink.gaps) != 1 || !sink.gaps[0].GetStartUnknown() {
+		t.Errorf("gaps = %v, want one with an unknown start", sink.gaps)
+	}
+}
+
+// The script says whether the spool it read was one an earlier round left.
+func TestTraceSpoolScript_ReportsAReusedLeftover(t *testing.T) {
+	if _, err := exec.LookPath("flock"); err != nil {
+		t.Skip("flock(1) is not installed; the script runs in a Linux box")
+	}
+	dir := t.TempDir()
+	c := newTraceCollector(nil, &fakeSink{}, hookOnBox(traceBox))
+	c.run.box = shBox{t, dir}
+	collect := func() TraceSpoolStats {
+		t.Helper()
+		var st TraceSpoolStats
+		if err := c.collect(context.Background(), traceBox, "alice", "alice", time.Time{}, &st, nil); err != nil {
+			t.Fatalf("collect: %v", err)
+		}
+		return st
+	}
+	row := toolRow(rowID) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, guardrailhook.TraceSpoolFileName), []byte(row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := collect(); st.leftover {
+		t.Error("a spool the hook wrote was reported as a leftover")
+	}
+	if err := os.WriteFile(filepath.Join(dir, traceCollectingFile), []byte(row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := collect(); !st.leftover || st.Stored != 1 {
+		t.Errorf("a file an earlier round set aside: %+v, want a leftover", st)
 	}
 }
