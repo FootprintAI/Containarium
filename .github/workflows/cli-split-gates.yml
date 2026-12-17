@@ -126,7 +126,7 @@ jobs:
   release-artifacts:
     name: Release-artifact gate (#1784)
     # Long tier: not run on PR pushes; runs in the merge queue and on push to main.
-    if: github.event_name != 'pull_request'
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

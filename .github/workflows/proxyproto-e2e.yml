@@ -26,7 +26,7 @@ jobs:
     name: Release-only diff?
     # Only real-caddy-e2e reads this job's output, and that job does not run
     # on pull requests. The unit jobs make the same decision in a step.
-    if: github.event_name != 'pull_request'
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -312,7 +312,7 @@ jobs:
     # !cancelled(): a failed detector leaves the output empty and this job
     # RUNS. Without it the job would skip, and a skipped required check passes.
     # Long tier: not run on PR pushes; runs in the merge queue and on push to main.
-    if: ${{ !cancelled() && needs.changes.outputs.release-only != 'true' && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && needs.changes.outputs.release-only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
