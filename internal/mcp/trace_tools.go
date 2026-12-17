@@ -2,9 +2,8 @@ package mcp
 
 import (
 	"fmt"
-	"net/url"
-	"strconv"
 
+	"github.com/footprintai/containarium/internal/client"
 	"github.com/footprintai/containarium/internal/tracereport"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -57,20 +56,7 @@ func handleAuditTrace(client API, args map[string]interface{}) (string, error) {
 // QueryTraceEvents reads one page of GET
 // /v1/traces/{container}/sessions/{session}/events.
 func (c *Client) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
-	q := url.Values{}
-	if req.GetPromptId() != "" {
-		q.Set("prompt_id", req.GetPromptId())
-	}
-	if req.GetLimit() != 0 {
-		q.Set("limit", strconv.Itoa(int(req.GetLimit())))
-	}
-	if req.GetOffset() != 0 {
-		q.Set("offset", strconv.Itoa(int(req.GetOffset())))
-	}
-	path := "/v1/traces/" + url.PathEscape(req.GetContainerName()) + "/sessions/" + url.PathEscape(req.GetSessionId()) + "/events"
-	if enc := q.Encode(); enc != "" {
-		path += "?" + enc
-	}
+	path := client.TraceEventsPath(req)
 	out := &pb.QueryTraceEventsResponse{}
 	if err := c.filePolicyRoundTrip("GET", path, nil, out); err != nil {
 		return nil, err

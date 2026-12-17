@@ -129,3 +129,55 @@ func TestStore_FileOpenRecordRoundTrip(t *testing.T) {
 		t.Fatalf("record did not round-trip: %v", r)
 	}
 }
+
+// Paging by cursor is not moved by rows filed or removed between two pages
+// (#4424): a row filed behind the cursor is not returned again, and a row
+// removed from a page already read does not make the next page skip one.
+func TestStore_CursorPagingUnderInsertAndDelete(t *testing.T) {
+	s, pool, box := testStore(t)
+	ctx := context.Background()
+	at := func(id string, d time.Duration) *pb.TraceEvent {
+		e := validEvent(box, id)
+		e.OccurredAt = timestamppb.New(t0.Add(d))
+		return e
+	}
+	var evs []*pb.TraceEvent
+	for i := range 6 {
+		// Nanoseconds the column does not keep, and two events per
+		// microsecond, so the cursor must compare at stored precision and
+		// break ties by event_id.
+		evs = append(evs, at(fmt.Sprintf("e%d", i), time.Duration(i/2)*time.Second+789*time.Nanosecond))
+	}
+	if err := s.Insert(ctx, evs); err != nil {
+		t.Fatal(err)
+	}
+	f := Filter{ContainerName: box, SessionID: "s1", Limit: 2}
+	page1, _, err := s.Query(ctx, f)
+	if err != nil || fmt.Sprint(ids(page1)) != "[e0 e1]" {
+		t.Fatalf("page 1 = %v, %v", ids(page1), err)
+	}
+	last := page1[len(page1)-1]
+	f.After = &Cursor{OccurredAt: last.GetOccurredAt().AsTime(), EventID: last.GetEventId()}
+
+	// Insert: a late record behind the cursor. Paging by offset 2 would
+	// now return e1 again.
+	if err := s.Insert(ctx, []*pb.TraceEvent{at("a-late", 0)}); err != nil {
+		t.Fatal(err)
+	}
+	page2, total, err := s.Query(ctx, f)
+	if err != nil || fmt.Sprint(ids(page2)) != "[e2 e3]" || total != 7 {
+		t.Fatalf("after an insert, page 2 = %v total %d, %v; want [e2 e3] 7", ids(page2), total, err)
+	}
+
+	// Delete: retention removes the rows already read. Paging by offset 4
+	// would now skip e4 and e5.
+	if _, err := pool.Exec(ctx, `DELETE FROM trace_events WHERE container_name = $1 AND event_id IN ('e0', 'e1', 'a-late')`, box); err != nil {
+		t.Fatal(err)
+	}
+	last = page2[len(page2)-1]
+	f.After = &Cursor{OccurredAt: last.GetOccurredAt().AsTime(), EventID: last.GetEventId()}
+	page3, total, err := s.Query(ctx, f)
+	if err != nil || fmt.Sprint(ids(page3)) != "[e4 e5]" || total != 4 {
+		t.Fatalf("after a delete, page 3 = %v total %d, %v; want [e4 e5] 4", ids(page3), total, err)
+	}
+}
