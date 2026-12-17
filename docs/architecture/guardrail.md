@@ -875,8 +875,11 @@ collected: normally within a minute. What cannot be told is not guessed:
 
 - An event that waited three minutes for its rows, or whose time has rows
   known to be missing (above), is filed with no prompt, as `BOX_INFERRED` where
-  it would have been `PROCESS_LINEAGE`, and `incomplete`. Only the round that
-  found the loss marks rows as missing, up to that round's time.
+  it would have been `PROCESS_LINEAGE`, and `incomplete`. A loss stays pending for
+  the box until a round has vouched for rows up to or past the time the loss was
+  read; every report to the correlation until then marks rows as missing, so the
+  rows written between the read and that round, and a loss read in a round that
+  followed a failed one, are covered too.
 - A box files at most 600 events tied to the agent and 300 others a minute,
   and has at most 4096 waiting. An exec over a bound is still followed, so
   later processes keep their lineage, but it is not filed: it is counted and

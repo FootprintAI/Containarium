@@ -75,21 +75,23 @@ exec runuser -u "$1" -- sh -c "$2" sh "$d" "$3" "$4"`
 //
 // The directory and the file must belong to the user, and the file must be a
 // regular file that is not a link: anything else is removed and reported as
-// lost rows. rename and rm act on a link itself, never on what it names.
+// lost rows, after the marker is set aside, so that a round that cannot store
+// the loss reads it again (#4446). rename and rm act on a link itself, never on what it names.
 const traceSpoolScript = `cd -- "$1" 2>/dev/null || exit 3
 [ -O . ] || exit 5
 p=` + traceCollectingFile + `
 m=` + traceDroppedSeenFile + `
 if [ "$3" = ack ]; then rm -rf -- "$p" "$m"; exit 0; fi
+seen() { [ -e "$m" ] || [ -L "$m" ] || : >"$m"; }
 bad() { [ -L "$1" ] || { [ -e "$1" ] && { [ ! -f "$1" ] || [ ! -O "$1" ]; }; }; }
 exec 9>>` + guardrailhook.SpoolLockFileName + ` || exit 4
 flock -w 5 9 || exit 4
 lost=0
-if bad "$p"; then rm -rf -- "$p"; lost=1; fi
+if bad "$p"; then seen; rm -rf -- "$p"; lost=1; fi
 s=` + guardrailhook.TraceSpoolFileName + `
 if [ ! -e "$p" ] && { [ -e "$s" ] || [ -L "$s" ]; }; then
   mv -- "$s" "$p" || exit 4
-  if bad "$p"; then rm -rf -- "$p"; lost=1; fi
+  if bad "$p"; then seen; rm -rf -- "$p"; lost=1; fi
 fi
 k=` + guardrailhook.TraceDroppedFileName + `
 if [ -e "$k" ] || [ -L "$k" ]; then
@@ -158,6 +160,12 @@ type TraceCollector struct {
 	// collectedAt is the start of each box's last round with no error: rows
 	// a later round finds lost were lost since then.
 	collectedAt map[string]time.Time
+	// lostAt is, per box, the start of the latest round that read a loss. The
+	// loss stays pending, and every report to marks says "lost", until a report
+	// vouches for rows up to or past that time: the round that read the loss
+	// vouches only up to its start less traceRowSlack, and a round after a
+	// failed one reports nothing.
+	lostAt map[string]time.Time
 
 	stopCh   chan struct{}
 	done     chan struct{}
@@ -170,7 +178,7 @@ func NewTraceCollector(inst Instances, box Box, sink TraceSink) *TraceCollector 
 		inst: inst, sink: sink, interval: DefaultTraceCollectInterval, clock: time.Now,
 		run:   runner{box: box, timeout: DefaultExecTimeout, grace: execGrace},
 		stats: map[string]TraceSpoolStats{},
-		clean: map[string]bool{}, collectedAt: map[string]time.Time{},
+		clean: map[string]bool{}, collectedAt: map[string]time.Time{}, lostAt: map[string]time.Time{},
 		stopCh: make(chan struct{}), done: make(chan struct{}),
 	}
 }
@@ -258,12 +266,24 @@ func (c *TraceCollector) tick(ctx context.Context) {
 		c.mu.Lock()
 		wasClean := c.clean[b.Name]
 		c.clean[b.Name] = len(errs) == 0
-		if len(errs) == 0 {
+		// A round that only re-read a leftover file did not read the rows
+		// written since the last fresh read, so it is not a point a later
+		// loss can be dated from (#4446).
+		if len(errs) == 0 && wasClean {
 			c.collectedAt[b.Name] = now
 		}
+		if st.RowsLost {
+			c.lostAt[b.Name] = now
+		}
+		lostAt, pending := c.lostAt[b.Name]
 		c.mu.Unlock()
 		if marks != nil && wasClean && len(errs) == 0 {
-			marks.Collected(b.Name, through, st.RowsLost)
+			marks.Collected(b.Name, through, pending)
+			if pending && !through.Before(lostAt) {
+				c.mu.Lock()
+				delete(c.lostAt, b.Name)
+				c.mu.Unlock()
+			}
 		}
 		st.RowsLost = st.RowsLost || was.RowsLost
 		if st.LastError != "" && st.LastError != was.LastError {
@@ -282,6 +302,7 @@ func (c *TraceCollector) tick(ctx context.Context) {
 			delete(c.stats, name)
 			delete(c.clean, name)
 			delete(c.collectedAt, name)
+			delete(c.lostAt, name)
 		}
 	}
 	c.mu.Unlock()
