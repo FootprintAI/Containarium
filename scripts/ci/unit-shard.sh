@@ -17,7 +17,7 @@
 #                       test lands in exactly one of them whatever its name.
 #   waf                 internal/waf/... and internal/waflog, 100-200s each
 #   slow                internal/cmd and internal/sentinel, ~1 minute or more each
-#   pkg                 ./pkg/..., plus internal/coderun/engine to even it out
+#   pkg                 ./pkg/..., plus internal/agentbox and internal/coderun/engine to even it out
 #   rest                everything else
 #
 # Every package belongs to exactly one shard because shard_of() is a total
@@ -43,7 +43,7 @@ shard_of() {
     "$module/internal/server") echo server-1 ;;
     "$module/internal/waf"|"$module/internal/waf/"*|"$module/internal/waflog") echo waf ;;
     "$module/internal/cmd"|"$module/internal/sentinel") echo slow ;;
-    "$module/pkg"|"$module/pkg/"*|"$module/internal/coderun/engine") echo pkg ;;
+    "$module/pkg"|"$module/pkg/"*|"$module/internal/coderun/engine"|"$module/internal/agentbox") echo pkg ;;
     *) echo rest ;;
   esac
 }
