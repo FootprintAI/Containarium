@@ -1043,6 +1043,25 @@ whatever the caller's environment says. An `@`-mentioned file is otherwise
 inlined with no tool call: the wrapper redacts only the prompt's text, so the
 file would reach the model unredacted.
 
+### Designated source context and its limits
+
+Once a session has learned a designated path, every later scan of the session
+sends a `manifest:paths` unit (the learned paths, no contents) and a `ref:<path>`
+unit with the text of each learned file, so the engine can judge a fragment
+(a grep line, a diff hunk, a compiler error). Together they are limited to 2 MiB
+per request (1 MiB per file).
+
+A learned file that cannot be read, or does not fit, is left out of the context
+and tried again on the next scan. Only the scans that need it are withheld, with
+no engine request: a read of that path, and a result or prompt whose text names
+the file (by its base name). Other prompts and results are scanned as usual.
+
+Known limit. While a learned file is unavailable, a fragment of it that names no
+file (for example `grep -h` output, or `cat` of a file through a pipe) cannot be
+matched and is not caught. The manifest still goes along for the engine, but the
+hook does not withhold such a fragment. Restore the file, or start a new session,
+to close the gap.
+
 ### Designated source write denial
 
 Once a whole-file read has designated a source file, `PreToolUse` denies

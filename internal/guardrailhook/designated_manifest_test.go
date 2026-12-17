@@ -220,3 +220,16 @@ func TestDesignatedContext_MessageNamesFileAndPathIsRetried(t *testing.T) {
 		t.Errorf("after the file is back the result = %s, want it scanned and marked", got)
 	}
 }
+
+// An over-budget context is not fixed by restoring the file: the message says
+// the context is over its limit and what to do about it.
+func TestDesignatedContext_OverBudgetMessageDoesNotSayRestore(t *testing.T) {
+	f := newLearned(t)
+	breakFoo["over budget"](f)
+	out := fire(t, f.h, evPost, shellIn("s1", "t2", "Foo.java:3: BODY-FOO"))
+	msg := out.HookSpecificOutput.AdditionalContext
+	if strings.Contains(msg, "restore") || !strings.Contains(msg, "/w/Foo.java") ||
+		!strings.Contains(msg, "2 MiB") || !strings.Contains(msg, "start a new session") || !strings.Contains(msg, "fewer designated files") {
+		t.Errorf("message = %q, want the file, the 2 MiB limit, a new session or fewer designated files, and no restore", msg)
+	}
+}

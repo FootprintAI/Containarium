@@ -187,6 +187,9 @@ const manifestName = "paths"
 type unavailablePath struct {
 	path  string
 	cause string
+	// restorable is true when the file could not be read, which restoring it
+	// fixes; false when it is over a size limit, which it does not.
+	restorable bool
 }
 
 // designatedContext returns the context units for a request: the path
@@ -211,11 +214,11 @@ func (c *call) designatedContext() ([]*pb.GuardrailTextUnit, []unavailablePath, 
 	for _, p := range paths {
 		text, err := c.referenceText(p)
 		if err != nil {
-			missing = append(missing, unavailablePath{p, err.Error()})
+			missing = append(missing, unavailablePath{p, err.Error(), !errors.Is(err, errReferenceTooLarge)})
 			continue
 		}
 		if total+len(text) > maxContextBytes {
-			missing = append(missing, unavailablePath{p, fmt.Sprintf("the designated-source context is over the %d byte limit", maxContextBytes)})
+			missing = append(missing, unavailablePath{p, "", false})
 			continue
 		}
 		total += len(text)
@@ -240,11 +243,21 @@ func unavailableFor(missing []unavailablePath, scanPath string, texts []string) 
 			hit = strings.Contains(t, filepath.Base(m.path))
 		}
 		if hit {
+			if !m.restorable {
+				why := m.cause
+				if why == "" {
+					why = fmt.Sprintf("the designated-file context is over its %d MiB limit", maxContextBytes>>20)
+				}
+				return fmt.Sprintf("the designated source file %s could not be used as context (%s), so text that reads or names it was not scanned and was withheld; start a new session or read fewer designated files", m.path, why)
+			}
 			return fmt.Sprintf("the designated source file %s could not be used as context (%s), so text that reads or names it was not scanned and was withheld; restore the file at that path, or start a new session (the path is tried again on the next scan)", m.path, m.cause)
 		}
 	}
 	return ""
 }
+
+// errReferenceTooLarge is a designated file over the per-file limit.
+var errReferenceTooLarge = errors.New("the designated file is over the per-file reference limit")
 
 // referenceText reads the designated file sent as a reference unit.
 func (c *call) referenceText(path string) (string, error) {
@@ -253,7 +266,7 @@ func (c *call) referenceText(path string) (string, error) {
 		return "", fmt.Errorf("the designated file could not be read as a reference: %w", err)
 	}
 	if len(b) > maxReferenceBytes {
-		return "", fmt.Errorf("the designated file is over the %d byte reference limit", maxReferenceBytes)
+		return "", fmt.Errorf("%w (%d bytes)", errReferenceTooLarge, maxReferenceBytes)
 	}
 	return string(b), nil
 }
