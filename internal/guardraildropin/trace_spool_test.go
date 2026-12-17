@@ -807,3 +807,57 @@ func TestTraceCollector_LossIsClearedPastTheMarkerReadNotTheRoundStart(t *testin
 		t.Errorf("collected %v, want %v", marks.collected, want)
 	}
 }
+
+// A retried gap keeps its id and its start, and ends at the round that stores
+// it: the rows were lost up to then, not only up to the first try.
+func TestTraceCollector_RetriedGapEndsAtTheRoundThatStoresIt(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0\n"}}
+	sink := &fakeSink{gapErr: errors.New("database is down")}
+	c := newTraceCollector(box, sink, hookOnBox(traceBox))
+	ctx := context.Background()
+	c.tick(ctx) // 09:00, store down
+	sink.gapErr = nil
+	later := traceNow.Add(20 * time.Minute)
+	c.clock = func() time.Time { return later }
+	c.tick(ctx)
+	if len(sink.gaps) != 1 {
+		t.Fatalf("stored gaps = %v", sink.gaps)
+	}
+	g, first := sink.gaps[0], sink.tried[0]
+	if g.GetGapId() != first.GetGapId() || !g.GetStartedAt().AsTime().Equal(first.GetStartedAt().AsTime()) || g.GetStartUnknown() != first.GetStartUnknown() {
+		t.Errorf("stored %v, first try %v: want the same id and start", g, first)
+	}
+	if !g.GetEndedAt().AsTime().Equal(later) {
+		t.Errorf("stored gap ends %v, want %v", g.GetEndedAt().AsTime(), later)
+	}
+}
+
+// A gap whose store failed is forgotten once a round reads no loss for the
+// box, so a later loss is a gap of its own.
+func TestTraceCollector_LaterLossIsNotTheRetriedGap(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0\n"}}
+	sink := &fakeSink{gapErr: errors.New("database is down")}
+	c := newTraceCollector(box, sink, hookOnBox(traceBox))
+	ctx := context.Background()
+	at := func(d time.Duration) { c.clock = func() time.Time { return traceNow.Add(d) } }
+	c.tick(ctx) // 09:00
+	sink.gapErr = nil
+	box.reads["alice"] = spoolOut(toolRow(rowID))
+	for i := 1; i <= 4; i++ {
+		at(time.Duration(i) * 30 * time.Second)
+		c.tick(ctx)
+	}
+	box.reads["alice"] = "0 1 0 0\n"
+	at(5 * time.Hour)
+	c.tick(ctx)
+	if len(sink.gaps) != 1 {
+		t.Fatalf("stored gaps = %v", sink.gaps)
+	}
+	g := sink.gaps[0]
+	if g.GetGapId() == sink.tried[0].GetGapId() {
+		t.Errorf("the later loss reused the id %q of the first", g.GetGapId())
+	}
+	if !g.GetEndedAt().AsTime().Equal(traceNow.Add(5 * time.Hour)) {
+		t.Errorf("later gap ends %v", g.GetEndedAt().AsTime())
+	}
+}

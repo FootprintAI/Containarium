@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/guardrailhook"
@@ -168,10 +169,11 @@ type TraceCollector struct {
 	// vouches only up to its start less traceRowSlack, and a round after a
 	// failed one reports nothing.
 	lostAt map[string]time.Time
-	// gaps holds, per box and user, the gap built for a loss whose store failed,
-	// so that the next round offers the same gap under the same id and the
-	// store keeps one row for the loss (#4448). It is in memory only: a loss
-	// whose gap was not stored before the daemon restarted is offered anew.
+	// gaps holds, per box and user, the gap built for a loss whose store failed.
+	// The next round offers a gap with the same id and start, ending at that
+	// round, and the store keeps one row for the loss (#4448). It is dropped
+	// when a round reads no loss for the box. It is in memory only: a loss whose
+	// gap was not stored before the daemon restarted is offered anew.
 	gaps map[string]*pb.TraceGap
 
 	stopCh   chan struct{}
@@ -357,6 +359,10 @@ func (c *TraceCollector) collect(ctx context.Context, container, tenant, user st
 	lost := h[0] != "0" || h[1] != "0" || size > maxTraceSpoolBytes
 	if lost {
 		st.RowsLost = true
+	} else {
+		c.mu.Lock()
+		delete(c.gaps, container+"/"+user)
+		c.mu.Unlock()
 	}
 	if h[2] == "1" {
 		if err := c.store(ctx, container, tenant, user, body, st, marks); err != nil {
@@ -377,7 +383,7 @@ func (c *TraceCollector) collect(ctx context.Context, container, tenant, user st
 	return nil
 }
 
-// recordLoss records rows lost in the box since the last good round as a box
+// recordLoss records rows lost in the box since the last fresh read as a box
 // gap in the agent's records. With no fresh read before, the loss could be of
 // any time, and the gap says so.
 func (c *TraceCollector) recordLoss(ctx context.Context, container, user string, since time.Time) error {
@@ -389,8 +395,11 @@ func (c *TraceCollector) recordLoss(ctx context.Context, container, user string,
 	c.mu.Lock()
 	g := c.gaps[key]
 	c.mu.Unlock()
-	if g == nil {
-		now := c.clock()
+	now := c.clock()
+	if g != nil {
+		g = proto.Clone(g).(*pb.TraceGap)
+		g.EndedAt = timestamppb.New(now)
+	} else {
 		g = &pb.TraceGap{
 			GapId: fmt.Sprintf("%s/%s/hook-rows/%d", container, user, now.UnixNano()),
 			Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_BOX, ContainerName: container,
