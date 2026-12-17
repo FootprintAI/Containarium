@@ -172,6 +172,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until a round has vouched past the time it was read, and the marker is set
   aside before a rejected spool is removed. A gap after a leftover-only round
   also starts at the last fresh read.
+- **`audit trace` prints how far the trace was observed** (#4450): the text output now carries the coverage's `observed_through` (or says it is not recorded), as the JSON output already did.
 
 ### Security
 
