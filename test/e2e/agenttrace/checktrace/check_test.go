@@ -98,7 +98,12 @@ func goodAgent() agentResult {
 // reads them.
 func inputsFor(t *testing.T, b *traceBuilder) inputs {
 	t.Helper()
-	full := &tracereport.Report{Container: tBox, Session: tSession, Events: b.evs, Total: len(b.evs)}
+	return inputsWithCoverage(t, b, &pb.TraceCoverage{})
+}
+
+func inputsWithCoverage(t *testing.T, b *traceBuilder, cov *pb.TraceCoverage) inputs {
+	t.Helper()
+	full := &tracereport.Report{Container: tBox, Session: tSession, Events: b.evs, Total: len(b.evs), Coverage: cov}
 	var p1Evs []*pb.TraceEvent
 	for _, ev := range b.evs {
 		if ev.GetPromptId() == tP1 {
@@ -234,6 +239,13 @@ func TestRun_BrokenBehaviourFails(t *testing.T) {
 				t.Fatalf("check %q did not fail; failures: %v", c.check, f)
 			}
 		})
+	}
+}
+
+func TestRun_NoDaemonCoverageFails(t *testing.T) {
+	in := inputsWithCoverage(t, goodSession(), nil)
+	if _, ok := failures(run(in))["the coverage section is printed and reports the gaps"]; !ok {
+		t.Fatal("a trace with no coverage from the daemon passed")
 	}
 }
 

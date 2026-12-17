@@ -272,7 +272,12 @@ func run(in inputs) []result {
 		if !strings.Contains(in.text, "\nCoverage:\n") {
 			return fmt.Errorf("the table form has no Coverage section")
 		}
-		for _, want := range []string{"#4378", "#4385", "unattributed", "no-tool-call", "box_reported"} {
+		// "trace: " opens the coverage the daemon computed (#4385); a daemon
+		// that sends none prints a note instead.
+		if !strings.Contains(in.text, "\n  trace: ") {
+			return fmt.Errorf("the Coverage section does not show the daemon's coverage")
+		}
+		for _, want := range []string{"#4378", "unattributed", "no-tool-call", "box_reported"} {
 			if !strings.Contains(in.text, want) {
 				return fmt.Errorf("the Coverage section does not mention %q", want)
 			}

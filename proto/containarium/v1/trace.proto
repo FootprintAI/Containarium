@@ -232,6 +232,10 @@ enum TraceGapReason {
   // The daemon ended without a clean stop (a crash, a kill, a power loss).
   // The gap starts at its last heartbeat.
   TRACE_GAP_REASON_DAEMON_CRASHED = 5;
+  // Hook or prompt wrapper rows were lost in the box: the hook could not
+  // write a row (it left its trace.dropped marker), or the spool was not a
+  // file the daemon may read, or it was larger than one read. Box scope.
+  TRACE_GAP_REASON_HOOK_ROWS_LOST = 6;
 }
 
 // TraceGap is a recorded period in which events may be missing.
@@ -254,6 +258,9 @@ message TraceGap {
   // host gap when the caller has no host-level access: a host-wide count is
   // not returned to a tenant.
   optional uint64 lost_count = 8;
+  // The loss happened at a time not known, before ended_at: started_at is
+  // then the Unix epoch, so the gap overlaps every earlier trace of its scope.
+  bool start_unknown = 9;
 }
 
 // TraceSourceCoverage is one source's coverage of a trace.
