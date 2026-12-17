@@ -54,3 +54,24 @@ func TestMovedCommandMessage_NamesContainariumd(t *testing.T) {
 		}
 	}
 }
+
+// `audit` is a real command in the client build (`audit trace`), so only its
+// Postgres-reading subcommands are moved (#4384).
+func TestMovedAuditSubcommands_ExitTwo(t *testing.T) {
+	for _, name := range movedAuditCommands {
+		t.Run(name, func(t *testing.T) {
+			cmd, _, err := rootCmd.Find([]string{"audit", name, "--since", "1h"})
+			if err != nil || cmd.Name() != name || cmd.Run == nil {
+				t.Fatalf("Find(audit %s) = %v, %v; want the stub", name, cmd, err)
+			}
+			orig := osExit
+			var gotCode int
+			osExit = func(code int) { gotCode = code }
+			t.Cleanup(func() { osExit = orig })
+			cmd.Run(cmd, nil)
+			if gotCode != 2 {
+				t.Errorf("exit code = %d, want 2", gotCode)
+			}
+		})
+	}
+}

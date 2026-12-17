@@ -3983,3 +3983,27 @@ func (c *HTTPClient) ListAnonymousBoxes() (*pb.ListAnonymousBoxesResponse, error
 	}
 	return out, nil
 }
+
+// QueryTraceEvents reads one page of a session's agent task trace via HTTP
+// (#4384). Follow next_offset for the rest.
+func (c *HTTPClient) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
+	q := url.Values{}
+	if req.GetPromptId() != "" {
+		q.Set("prompt_id", req.GetPromptId())
+	}
+	if req.GetLimit() != 0 {
+		q.Set("limit", strconv.Itoa(int(req.GetLimit())))
+	}
+	if req.GetOffset() != 0 {
+		q.Set("offset", strconv.Itoa(int(req.GetOffset())))
+	}
+	path := "/v1/traces/" + url.PathEscape(req.GetContainerName()) + "/sessions/" + url.PathEscape(req.GetSessionId()) + "/events"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	out := &pb.QueryTraceEventsResponse{}
+	if err := c.guardrailPolicyCall(http.MethodGet, path, nil, out, "query trace events"); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

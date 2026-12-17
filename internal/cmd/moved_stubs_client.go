@@ -53,10 +53,14 @@ var movedServerCommands = []string{
 	"hosting",
 	"portforward",
 	"passthrough",
-	"audit",
 	"export",
 	"cloud",
 }
+
+// movedAuditCommands are the `audit` subcommands that read Postgres. `audit`
+// itself is a real command here, because `audit trace` talks to the daemon
+// (#4384), so it is stubbed one level down.
+var movedAuditCommands = []string{"query", "verify", "verify-anchor"}
 
 // movedCommandMessage is the stub's stderr line — factored out so the exact
 // wording is covered by a plain unit test without going through cobra/exit.
@@ -66,15 +70,23 @@ func movedCommandMessage(name string) string {
 
 func init() {
 	for _, name := range movedServerCommands {
-		rootCmd.AddCommand(&cobra.Command{
-			Use:                name,
-			Short:              name + " (moved to containariumd)",
-			Annotations:        map[string]string{movedStubAnnotation: "true"},
-			DisableFlagParsing: true, // accept any flags/subcommand args without cobra erroring first
-			Run: func(cmd *cobra.Command, args []string) {
-				fmt.Fprintln(os.Stderr, movedCommandMessage(name))
-				osExit(2)
-			},
-		})
+		rootCmd.AddCommand(movedStub(name, name))
+	}
+	for _, name := range movedAuditCommands {
+		auditCmd.AddCommand(movedStub(name, "audit "+name))
+	}
+}
+
+// movedStub is a command that only says where `path` now lives.
+func movedStub(name, path string) *cobra.Command {
+	return &cobra.Command{
+		Use:                name,
+		Short:              path + " (moved to containariumd)",
+		Annotations:        map[string]string{movedStubAnnotation: "true"},
+		DisableFlagParsing: true, // accept any flags/subcommand args without cobra erroring first
+		Run: func(cmd *cobra.Command, args []string) {
+			fmt.Fprintln(os.Stderr, movedCommandMessage(path))
+			osExit(2)
+		},
 	}
 }
