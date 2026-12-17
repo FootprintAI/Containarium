@@ -15,7 +15,8 @@
 #                       is split by test name: server-1 runs -run=$SERVER_SPLIT
 #                       and server-2 runs -skip= of the same pattern. A new
 #                       test lands in exactly one of them whatever its name.
-#   waf                 internal/waf/... and internal/waflog, 100-200s each
+#   waf                 internal/waf/... and internal/waflog, 100-200s each,
+#                       plus internal/boxlogs and internal/coderun
 #   slow                internal/cmd and internal/sentinel, ~1 minute or more each
 #   pkg                 ./pkg/..., plus internal/agentbox and internal/coderun/engine to even it out
 #   rest                everything else
@@ -42,6 +43,7 @@ shard_of() {
   case "$1" in
     "$module/internal/server") echo server-1 ;;
     "$module/internal/waf"|"$module/internal/waf/"*|"$module/internal/waflog") echo waf ;;
+    "$module/internal/boxlogs"|"$module/internal/coderun") echo waf ;;
     "$module/internal/cmd"|"$module/internal/sentinel") echo slow ;;
     "$module/pkg"|"$module/pkg/"*|"$module/internal/coderun/engine"|"$module/internal/agentbox") echo pkg ;;
     *) echo rest ;;

@@ -155,8 +155,10 @@ jobs:
         # with "build constraints exclude all Go files".
         run: GOOS=windows GOARCH=amd64 go build -tags containarium_client -o /dev/null ./cmd/containarium/
 
+      # Once per run is enough: the required job fails unless this shard
+      # succeeds, and the check costs ~15s on every shard that repeats it.
       - name: Every package is in exactly one shard
-        if: steps.ro.outputs.release-only != 'true'
+        if: matrix.shard == 'pkg' && steps.ro.outputs.release-only != 'true'
         run: scripts/ci/unit-shard.sh --self-test
 
       - name: Run unit tests (this shard's packages, minus infra integration)
@@ -251,10 +253,6 @@ jobs:
         with:
           go-version: '1.27.5'
           cache-name: unit-race
-
-      - name: Every package is in exactly one shard
-        if: steps.ro.outputs.release-only != 'true'
-        run: scripts/ci/unit-shard.sh --self-test
 
       - name: Run unit tests (internal/server, first half)
         if: steps.ro.outputs.release-only != 'true'
