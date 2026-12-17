@@ -236,7 +236,10 @@ enum TraceGapReason {
 
 // TraceGap is a recorded period in which events may be missing.
 message TraceGap {
-  // Unique; a gap recorded twice is stored once.
+  // Unique; a gap recorded twice is stored once. For a host gap, a caller
+  // without host-level access (the admin role) gets an opaque id instead of
+  // the stored one, which names the daemon's host and run: the same gap keeps
+  // the same opaque id on every read.
   string gap_id = 1;
   TraceGapScope scope = 2;
   // Set for scope BOX only.
@@ -247,7 +250,9 @@ message TraceGap {
   google.protobuf.Timestamp started_at = 6;
   google.protobuf.Timestamp ended_at = 7;
   // Records known to be lost in the period, at the gap's scope. Unset when the
-  // loss was not counted (a daemon outage, an unreadable counter).
+  // loss was not counted (a daemon outage, an unreadable counter), and for a
+  // host gap when the caller has no host-level access: a host-wide count is
+  // not returned to a tenant.
   optional uint64 lost_count = 8;
 }
 

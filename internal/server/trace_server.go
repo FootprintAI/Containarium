@@ -2,6 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
 	"math"
 	"sync"
@@ -47,10 +51,33 @@ type TraceServer struct {
 	pb.UnimplementedTraceServiceServer
 	mu    sync.RWMutex
 	store traceQuerier
+	// gapIDKey keys the opaque ids a caller without host access gets for
+	// host gaps (#4385).
+	gapIDKey []byte
 }
 
-// NewTraceServer returns a server with no store.
-func NewTraceServer() *TraceServer { return &TraceServer{} }
+// NewTraceServer returns a server with no store. Its host gap id key is
+// random, so opaque ids are stable only for this process until
+// SetHostGapIDKey installs a lasting one.
+func NewTraceServer() *TraceServer {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic("trace server: no randomness for the host gap id key: " + err.Error())
+	}
+	return &TraceServer{gapIDKey: key}
+}
+
+// SetHostGapIDKey installs the key that turns a stored host gap id into the
+// opaque id a tenant sees. The daemon derives it from its signing key, so a
+// gap keeps its opaque id across restarts. An empty key is ignored.
+func (s *TraceServer) SetHostGapIDKey(key []byte) {
+	if len(key) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gapIDKey = append([]byte(nil), key...)
+}
 
 // SetStore installs the store.
 func (s *TraceServer) SetStore(q traceQuerier) {
@@ -91,7 +118,7 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 	}
 
 	s.mu.RLock()
-	store := s.store
+	store, gapIDKey := s.store, s.gapIDKey
 	s.mu.RUnlock()
 	if store == nil {
 		return nil, status.Error(codes.FailedPrecondition,
@@ -120,6 +147,9 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 			return nil, status.Error(codes.Internal, "query trace coverage failed")
 		}
 	}
+	if !hasHostAccess(ctx) {
+		coverage = withoutHostDetail(coverage, gapIDKey)
+	}
 	if total > math.MaxInt32 {
 		total = math.MaxInt32
 	}
@@ -143,6 +173,46 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 		resp.NextAfter = traceCursorOf(events[len(page)-1])
 	}
 	return resp, nil
+}
+
+// hasHostAccess reports whether the caller may see host-scope detail: the
+// admin role, the same test AuthorizeContainerAccess uses to let a caller past
+// box ownership. Every other caller, a tenant reading its own box included,
+// is not.
+func hasHostAccess(ctx context.Context) bool {
+	_, roles, ok := auth.SubjectFromGRPCContext(ctx)
+	return ok && auth.HasRole(roles, auth.RoleAdmin)
+}
+
+// withoutHostDetail returns a copy of cov for a caller without host access
+// (#4385): each gap that is not box scope (a host gap, or one with no scope,
+// which is treated as host) keeps its period, reason and sources, but its id,
+// which names the daemon's host and run, becomes an opaque one, and its
+// host-wide lost_count is left unset (not counted, as far as the caller can
+// tell). Box gaps are the box's own and stay as they are. cov is not modified.
+func withoutHostDetail(cov *pb.TraceCoverage, key []byte) *pb.TraceCoverage {
+	if cov == nil {
+		return nil
+	}
+	out := proto.Clone(cov).(*pb.TraceCoverage)
+	for _, g := range out.GetGaps() {
+		if g.GetScope() == pb.TraceGapScope_TRACE_GAP_SCOPE_BOX {
+			continue
+		}
+		g.GapId = opaqueHostGapID(key, g.GetGapId())
+		g.LostCount = nil
+	}
+	return out
+}
+
+// opaqueHostGapID is a keyed one-way id for a stored host gap id: the same
+// stored id (a gap extended by an upsert keeps it) always maps to the same
+// opaque id under one key, and the stored id cannot be read back from it.
+func opaqueHostGapID(key []byte, id string) string {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("containarium/trace-host-gap-id/v1\x00"))
+	_, _ = mac.Write([]byte(id))
+	return "host-" + hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
 func traceCursorOf(ev *pb.TraceEvent) *pb.TraceEventCursor {
