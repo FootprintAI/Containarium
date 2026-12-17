@@ -38,6 +38,8 @@ type Mark struct {
 	Type    string
 	// Confidence defaults to 1.
 	Confidence float64
+	// Replacement is the finding's replacement text, "" for none.
+	Replacement string
 }
 
 // Engine is a scripted guardrail.Engine. The zero value supports every kind
@@ -139,12 +141,13 @@ func find(u *pb.GuardrailTextUnit, m Mark, conf float64) []*pb.GuardrailFinding 
 		start := at + i
 		end := start + len(m.Literal)
 		out = append(out, &pb.GuardrailFinding{
-			UnitId:     u.GetUnitId(),
-			Start:      int32(utf8.RuneCountInString(text[:start])), // #nosec G115 -- test fixtures are small
-			End:        int32(utf8.RuneCountInString(text[:end])),   // #nosec G115 -- same
-			Kind:       m.Kind,
-			Type:       m.Type,
-			Confidence: conf,
+			UnitId:      u.GetUnitId(),
+			Start:       int32(utf8.RuneCountInString(text[:start])), // #nosec G115 -- test fixtures are small
+			End:         int32(utf8.RuneCountInString(text[:end])),   // #nosec G115 -- same
+			Kind:        m.Kind,
+			Type:        m.Type,
+			Confidence:  conf,
+			Replacement: m.Replacement,
 		})
 		at = end
 	}

@@ -1136,8 +1136,8 @@ func TestUserPromptSubmit_PromptsOfAnySizeGoToTheEngine(t *testing.T) {
 func TestMergeSpans_SecretDecidesTheKind(t *testing.T) {
 	pii, secret := pb.GuardrailKind_GUARDRAIL_KIND_PII, pb.GuardrailKind_GUARDRAIL_KIND_SECRET
 	for name, in := range map[string][]span{
-		"touching, equal confidence":  {{0, 11, pii, "SSN", 1}, {11, 40, secret, "PRIVATE_KEY", 1}},
-		"overlap, pii more confident": {{0, 20, pii, "EMAIL", 0.9}, {5, 15, secret, "TOKEN", 0.5}},
+		"touching, equal confidence":  {{0, 11, pii, "SSN", 1, ""}, {11, 40, secret, "PRIVATE_KEY", 1, ""}},
+		"overlap, pii more confident": {{0, 20, pii, "EMAIL", 0.9, ""}, {5, 15, secret, "TOKEN", 0.5, ""}},
 	} {
 		got := mergeSpans(in)
 		if len(got) != 1 || got[0].kind != secret {
