@@ -209,8 +209,11 @@ type keysetQuerier struct {
 	between func(q *keysetQuerier)
 }
 
+// keyLess orders like the daemon's store: by occurred_at as the column keeps
+// it, to the microsecond, then by event_id.
 func keyLess(a, b *pb.TraceEvent) bool {
-	ta, tb := a.GetOccurredAt().AsTime(), b.GetOccurredAt().AsTime()
+	ta := a.GetOccurredAt().AsTime().Truncate(time.Microsecond)
+	tb := b.GetOccurredAt().AsTime().Truncate(time.Microsecond)
 	if !ta.Equal(tb) {
 		return ta.Before(tb)
 	}
@@ -331,6 +334,27 @@ func TestFetch_DeleteBetweenPagesSkipsNothing(t *testing.T) {
 	}
 	if got, want := strings.Join(eventIDs(r.Events), ","), strings.Join(eventIDs(tenExecs()), ","); got != want {
 		t.Fatalf("events %s, want %s", got, want)
+	}
+}
+
+// Two events in the same microsecond come back in event_id order, which can be
+// the reverse of their nanosecond order; next_after keeps the nanoseconds. A
+// cursor that ends a page on each of them still moves forward.
+func TestFetch_SameMicrosecondEventsInIDOrderMoveForward(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	ev := func(id string, d time.Duration) *pb.TraceEvent {
+		e := exec(id, "pA", lin, 0, "/bin/true")
+		e.OccurredAt = timestamppb.New(base.Add(d))
+		return e
+	}
+	evs := []*pb.TraceEvent{ev("a", 999*time.Nanosecond), ev("b", time.Nanosecond), ev("c", 5*time.Microsecond)}
+	q := &keysetQuerier{events: evs, page: 1}
+	r, err := Fetch(q, Query{Container: "box-1", Session: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(eventIDs(r.Events), ","); got != "x-a,x-b,x-c" {
+		t.Fatalf("events %s, want x-a,x-b,x-c", got)
 	}
 }
 

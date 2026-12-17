@@ -120,9 +120,14 @@ func Fetch(c Querier, q Query) (*Report, error) {
 	return r, nil
 }
 
-// cursorLess reports whether a comes before b in the trace's order.
+// cursorLess reports whether a comes before b in the trace's order. The
+// daemon orders by occurred_at as its column keeps it, to the microsecond,
+// while a cursor can carry nanoseconds; compare at the column's precision, or
+// two events in one microsecond returned in event_id order read as a cursor
+// moving backward.
 func cursorLess(a, b *pb.TraceEventCursor) bool {
-	ta, tb := a.GetOccurredAt().AsTime(), b.GetOccurredAt().AsTime()
+	ta := a.GetOccurredAt().AsTime().Truncate(time.Microsecond)
+	tb := b.GetOccurredAt().AsTime().Truncate(time.Microsecond)
 	if !ta.Equal(tb) {
 		return ta.Before(tb)
 	}
