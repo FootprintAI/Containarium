@@ -121,7 +121,7 @@ message GuardrailFinding {
   // only reports it; the kind is what policy keys on.
   //
   // Convention for kind SECRET: "NAME:<label>" marks the span as a named
-  // item (for example a protected symbol). The caller splits at the FIRST
+  // item (for example a symbol name). The caller splits at the FIRST
   // ":" into the marker type ("NAME") and a display label (the rest, which
   // may contain ":"). A type with no ":" has no label. Nothing validates the
   // label.
