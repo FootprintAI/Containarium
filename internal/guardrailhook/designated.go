@@ -1,0 +1,179 @@
+package guardrailhook
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/footprintai/containarium/internal/guardrail"
+	"github.com/footprintai/containarium/internal/guardrail/unitid"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// Designated source units. An engine may name a span of source code as
+// designated by returning a SECRET finding whose type is
+// "DESIGNATED_METHOD_BODY:<symbol label>" (the convention on
+// GuardrailFinding.type). The hook's part is to:
+//
+//   - send the path a result came from, in the unit ids (<index>:<path>);
+//   - mint the marker from the symbol label alone, so the same symbol has
+//     the same marker whatever text it was found in (a whole file, a
+//     fragment, a shell command's output) and on every read;
+//   - remember, per session, the paths whose whole-file result held a
+//     designated finding, send each such path as a reference unit
+//     ("ref:<path>") with the file's text so the engine can judge a
+//     fragment of it, and deny a tool that edits or writes that path.
+//
+// The hook detects nothing and parses no source: what is designated is the
+// engine's answer.
+
+// designatedMarkerType is the marker type of a designated method body.
+const designatedMarkerType = "DESIGNATED_METHOD_BODY"
+
+// maxReferenceBytes is the largest file sent as a reference unit. A larger
+// designated file is not scanned (fail closed), never sent in part.
+const maxReferenceBytes = 1 << 20
+
+const designatedDir = "designated-paths"
+
+// isDesignatedType reports whether a finding type is a designated one.
+func isDesignatedType(typ string) bool {
+	t, _ := unitid.SplitType(typ)
+	return t == designatedMarkerType
+}
+
+// markerToken is the placeholder for a span. A type that carries a label
+// ("TYPE:<label>") has its id derived from the type and the label only, so
+// the same symbol gets the same marker whatever text the span was cut from;
+// any other type is keyed by its value as before.
+func markerToken(key []byte, kind pb.GuardrailKind, typ, value string) string {
+	t, label := unitid.SplitType(typ)
+	if label == "" {
+		return guardrail.Token(key, kind, typ, value)
+	}
+	return guardrail.Token(key, kind, t, "\x00label\x00"+label)
+}
+
+// resultPath returns the file a tool result came from, when the tool's input
+// names it, and whether the result is the whole file. Only Read names one.
+func resultPath(tool string, input json.RawMessage) (path string, whole bool) {
+	if tool != "Read" {
+		return "", false
+	}
+	fields, err := toolInputFields(input)
+	if err != nil {
+		return "", false
+	}
+	p, ok := stringField(fields, "file_path")
+	if !ok || p == "" {
+		return "", false
+	}
+	for _, f := range []string{"offset", "limit"} {
+		if raw, present := fields[f]; present && string(raw) != "null" {
+			return p, false
+		}
+	}
+	return p, true
+}
+
+// absPath resolves p against the call's working directory.
+func (c *call) absPath(p string) string {
+	if !filepath.IsAbs(p) && c.in.CWD != "" {
+		p = filepath.Join(c.in.CWD, p)
+	}
+	return filepath.Clean(p)
+}
+
+// pathKey is the form a path is stored and compared in: absolute, cleaned,
+// with symlinks in its directory resolved when they can be.
+func (c *call) pathKey(p string) string {
+	abs := c.absPath(p)
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		return filepath.Join(dir, filepath.Base(abs))
+	}
+	return abs
+}
+
+func (s *state) designatedPath(session string) string {
+	sum := sha256.Sum256([]byte(session))
+	return filepath.Join(s.dir, designatedDir, hex.EncodeToString(sum[:16]))
+}
+
+// learnDesignated records that path holds designated code in session.
+func (s *state) learnDesignated(session, key string) error {
+	p := s.designatedPath(session)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- a hash under the state directory
+	if err != nil {
+		return err
+	}
+	_, werr := f.WriteString(key + "\n")
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		return errors.Join(werr, cerr)
+	}
+	return nil
+}
+
+// isDesignated reports whether key was learned in session. A store that
+// exists and cannot be read is an error, never "no".
+func (s *state) isDesignated(session, key string) (bool, error) {
+	f, err := os.Open(s.designatedPath(session)) // #nosec G304 -- a hash under the state directory
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for sc.Scan() {
+		if sc.Text() == key {
+			return true, nil
+		}
+	}
+	return false, sc.Err()
+}
+
+// referenceText reads the designated file sent as a reference unit.
+func (c *call) referenceText(path string) (string, error) {
+	b, err := c.h.cfg.ReadFile(c.absPath(path))
+	if err != nil {
+		return "", fmt.Errorf("the designated file could not be read as a reference: %w", err)
+	}
+	if len(b) > maxReferenceBytes {
+		return "", fmt.Errorf("the designated file is over the %d byte reference limit", maxReferenceBytes)
+	}
+	return string(b), nil
+}
+
+// designatedWriteDenial returns a denial reason when a file tool call
+// targets a path learned to be designated, "" when it does not. A store that
+// cannot be read denies.
+func (c *call) designatedWriteDenial(tool string, fields map[string]json.RawMessage) (reason, detail string) {
+	if tool != "Edit" && tool != "Write" && tool != "NotebookEdit" {
+		return "", ""
+	}
+	for _, name := range fileTools[tool].paths {
+		p, ok := stringField(fields, name)
+		if !ok || strings.TrimSpace(p) == "" {
+			continue
+		}
+		hit, err := c.state.isDesignated(c.in.SessionID, c.pathKey(p))
+		if err != nil {
+			return "the record of designated source files could not be read, so this call was not run.", "designated path record unreadable"
+		}
+		if hit {
+			return "this path holds designated source code, which is not available to this session in full, so it cannot be edited or written from here. Nothing was written.", "designated path write denied"
+		}
+	}
+	return "", ""
+}

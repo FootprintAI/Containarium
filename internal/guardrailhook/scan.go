@@ -92,6 +92,11 @@ type scanMode struct {
 	// notice is the withheld notice of the tool call being rewritten
 	// (withheldNotice); "" when the call has no id to derive one from.
 	notice string
+	// path is the file every unit of the scan came from, when the tool's
+	// input names one (resultPath); "" otherwise. whole says the text is the
+	// whole file, not a fragment of it.
+	path  string
+	whole bool
 }
 
 // withheldNoticeText opens the notice that replaces text that could not be
@@ -145,7 +150,22 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 	for i, u := range units {
 		text := u.text()
 		total += len(text)
-		req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: unitid.Build(i, ""), Text: text})
+		req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: unitid.Build(i, mode.path), Text: text})
+	}
+	// A path learned to be designated goes along as a reference unit, so the
+	// engine can judge a fragment of it. When that cannot be arranged the
+	// text is not scanned.
+	var refErr error
+	if mode.path != "" {
+		key := c.pathKey(mode.path)
+		designated, err := c.state.isDesignated(c.in.SessionID, key)
+		if err == nil && designated {
+			var text string
+			if text, err = c.referenceText(mode.path); err == nil {
+				req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: unitid.BuildReference(mode.path), Text: text})
+			}
+		}
+		refErr = err
 	}
 
 	var byUnit map[int][]span
@@ -156,6 +176,11 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 			return nil, guardrail.ErrNotConfigured
 		}
 		res.notScanned = guardrail.ErrNotConfigured.Error()
+	case refErr != nil:
+		if mode.strict {
+			return nil, refErr
+		}
+		res.notScanned = "the designated-source context for this file was not available: " + refErr.Error()
 	case total > c.h.cfg.FullScanMaxBytes && !mode.strict && !mode.rewrite && !mode.anySize:
 		// Only a scan that can change nothing is skipped for its size: one
 		// that can still refuse, withhold or stop the text asks the engine.
@@ -181,10 +206,28 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		// (scanValue).
 		return res, nil
 	}
+	if mode.path != "" && mode.whole && hasDesignated(byUnit) {
+		if err := c.state.learnDesignated(c.in.SessionID, c.pathKey(mode.path)); err != nil {
+			// A path that is not remembered would not be protected from a
+			// write: the call fails instead.
+			return nil, fmt.Errorf("guardrail: could not record a designated path: %w", err)
+		}
+	}
 	for i, u := range units {
 		res.hits = append(res.hits, c.mark(u, byUnit[i], mode.rewrite)...)
 	}
 	return res, nil
+}
+
+func hasDesignated(byUnit map[int][]span) bool {
+	for _, spans := range byUnit {
+		for _, s := range spans {
+			if isDesignatedType(s.typ) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // errGap and errBadFindings are engine answers the hook cannot use.
@@ -494,6 +537,11 @@ func mergeSpans(in []span) []span {
 		if (s.kind == secret) != (last.kind == secret) {
 			sWins = s.kind == secret
 		}
+		// A designated span keeps its type when merged with another secret:
+		// the session learns from it which paths are designated.
+		if s.kind == secret && last.kind == secret && isDesignatedType(s.typ) != isDesignatedType(last.typ) {
+			sWins = isDesignatedType(s.typ)
+		}
 		if sWins {
 			last.kind, last.typ, last.conf = s.kind, s.typ, s.conf
 		}
@@ -518,7 +566,7 @@ func (c *call) mark(u *unit, spans []span, rewrite bool) []hit {
 	tokens := make([]string, len(spans))
 	for i, s := range spans {
 		value := string(joined[s.start:s.end])
-		tokens[i] = guardrail.Token(c.state.key, s.kind, s.typ, value)
+		tokens[i] = markerToken(c.state.key, s.kind, s.typ, value)
 		if rewrite {
 			// Only personal data gets its value recorded. Anything else is
 			// redacted and never stored.

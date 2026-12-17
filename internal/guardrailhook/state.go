@@ -418,6 +418,7 @@ func (s *state) callNoteFor(session, toolUseID string) (callNote, bool) {
 func (s *state) sweepCallNotes() {
 	sweepOlder(filepath.Join(s.dir, callsDir), s.now().Add(-callNoteTTL))
 	sweepOlder(filepath.Join(s.dir, blockedDir), s.now().Add(-blockedTTL))
+	sweepOlder(filepath.Join(s.dir, designatedDir), s.now().Add(-blockedTTL))
 }
 
 // sweepOlder removes the files in dir last changed before cutoff.
