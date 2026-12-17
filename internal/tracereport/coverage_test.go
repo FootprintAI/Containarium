@@ -1,0 +1,114 @@
+package tracereport
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+func sampleCoverage() *pb.TraceCoverage {
+	five := uint64(5)
+	return &pb.TraceCoverage{
+		Status: pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_INCOMPLETE,
+		Sources: []*pb.TraceSourceCoverage{
+			{Source: pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_AGENT, Status: pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_INCOMPLETE, Events: 2},
+			{Source: pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_PROCESS, Status: pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_INCOMPLETE, Events: 4, IncompleteEvents: 1},
+			{Source: pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_FILE, Status: pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_NOT_OBSERVED},
+			{Source: pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_NETWORK, Status: pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_NOT_RECORDED},
+		},
+		Gaps: []*pb.TraceGap{
+			{GapId: "g1", Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_HOST, Reason: pb.TraceGapReason_TRACE_GAP_REASON_RING_OVERFLOW,
+				Sources: []pb.TraceCoverageSource{pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_PROCESS}, StartedAt: at(1), EndedAt: at(31), LostCount: &five},
+			{GapId: "g2", Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_BOX, ContainerName: "box-1", Reason: pb.TraceGapReason_TRACE_GAP_REASON_HOOK_ROWS_LOST,
+				Sources: []pb.TraceCoverageSource{pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_AGENT}, StartedAt: at(-1e6), StartUnknown: true, EndedAt: at(40)},
+		},
+		GapCount: 3,
+	}
+}
+
+// The daemon's coverage (#4385) is kept from the pages and printed: the trace
+// status, each source, and each gap with its scope, reason and count.
+func TestRender_ShowsTheDaemonsCoverage(t *testing.T) {
+	q := &fakeQuerier{events: []*pb.TraceEvent{prompt("pA", 0), toolCall("tu1", "pA", "Bash", 2)}, page: 1, cov: sampleCoverage()}
+	r, err := Fetch(q, Query{Container: "box-1", Session: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Coverage.GetGapCount() != 3 {
+		t.Fatalf("coverage not kept: %v", r.Coverage)
+	}
+	var buf bytes.Buffer
+	if err := Render(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"trace: incomplete",
+		"agent: incomplete (2 events)",
+		"process: incomplete (4 events, 1 marked incomplete)",
+		"file: not observed (0 events)",
+		"network: not recorded",
+		"3 recorded gaps overlap the trace:",
+		"2026-12-16T08:00:01Z to 2026-12-16T08:00:31Z, host, ring_overflow, process, 5 lost",
+		"an unknown time to 2026-12-16T08:00:40Z, box box-1, hook_rows_lost, agent, not counted",
+		"... and 1 not returned",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "predates #4385") {
+		t.Errorf("says the daemon has no coverage although it sent one:\n%s", out)
+	}
+}
+
+func TestRender_SaysWhenTheDaemonSentNoCoverage(t *testing.T) {
+	var buf bytes.Buffer
+	if err := Render(&buf, &Report{Container: "b", Session: "s1", Total: 1, Events: []*pb.TraceEvent{prompt("pA", 0)}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "returned no coverage") {
+		t.Fatalf("no note for a daemon without coverage:\n%s", buf.String())
+	}
+}
+
+func TestJSON_CarriesTheDaemonsCoverage(t *testing.T) {
+	r := &Report{Container: "box-1", Session: "s1", Total: 1, Events: []*pb.TraceEvent{prompt("pA", 0)}, Coverage: sampleCoverage()}
+	b, err := JSON(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		TraceCoverage struct {
+			Status   string            `json:"status"`
+			GapCount int               `json:"gapCount"`
+			Gaps     []json.RawMessage `json:"gaps"`
+		} `json:"trace_coverage"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.TraceCoverage.Status != "TRACE_COVERAGE_STATUS_INCOMPLETE" || out.TraceCoverage.GapCount != 3 || len(out.TraceCoverage.Gaps) != 2 {
+		t.Fatalf("%s", b)
+	}
+}
+
+// A gap's box name comes from the daemon like any recorded value, so it is
+// escaped before it reaches a terminal (#4425).
+func TestRender_EscapesTheGapsBoxName(t *testing.T) {
+	cov := sampleCoverage()
+	cov.Gaps[1].ContainerName = "box-1\x1b[2J\u202e"
+	var out bytes.Buffer
+	if err := Render(&out, &Report{Container: "box-1", Session: "s1", Coverage: cov}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(out.String(), "\x1b\u202e") {
+		t.Fatalf("a control character reached the output:\n%q", out.String())
+	}
+	if !strings.Contains(out.String(), `box box-1\x1b[2J\u202e,`) {
+		t.Fatalf("the escaped box name is missing:\n%q", out.String())
+	}
+}
