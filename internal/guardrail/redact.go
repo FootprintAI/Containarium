@@ -49,6 +49,9 @@ type span struct {
 	kind       pb.GuardrailKind
 	typ        string
 	conf       float64
+	// repl is the finding's replacement text, "" for none. A span that is
+	// merged with another loses it: the placeholder alone is always safe.
+	repl string
 }
 
 // Redact applies policy to the engine's findings over units and returns
@@ -73,7 +76,7 @@ func Redact(units []*pb.GuardrailTextUnit, findings []*pb.GuardrailFinding, poli
 			res.Blocked[f.GetKind()]++
 		case pb.GuardrailAction_GUARDRAIL_ACTION_REDACT:
 			byUnit[f.GetUnitId()] = append(byUnit[f.GetUnitId()], span{
-				int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence()})
+				int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence(), f.GetReplacement()})
 		}
 	}
 	for _, u := range units {
@@ -93,7 +96,7 @@ func Redact(units []*pb.GuardrailTextUnit, findings []*pb.GuardrailFinding, poli
 			if s.kind != pb.GuardrailKind_GUARDRAIL_KIND_SECRET {
 				res.Vault[tok] = VaultEntry{Kind: s.kind, Type: s.typ, Value: value}
 			}
-			repl := []rune(tok)
+			repl := []rune(Written(tok, s.repl))
 			next := make([]rune, 0, len(out)-(s.end-s.start)+len(repl))
 			next = append(next, out[:s.start]...)
 			next = append(next, repl...)
@@ -117,6 +120,16 @@ func Token(key []byte, kind pb.GuardrailKind, typ, value string) string {
 	return fmt.Sprintf("[[%s:%s]]", typ, hex.EncodeToString(sum[:6]))
 }
 
+// Written is the text that goes in place of a span: the placeholder alone, or
+// the finding's replacement followed by the placeholder in a comment, so the
+// placeholder's rules still apply to it.
+func Written(placeholder, replacement string) string {
+	if replacement == "" {
+		return placeholder
+	}
+	return replacement + " /* " + placeholder + " */"
+}
+
 // mergeSpans collapses overlapping or touching spans into one; the
 // surviving type is the higher-confidence member's.
 func mergeSpans(in []span) []span {
@@ -133,6 +146,7 @@ func mergeSpans(in []span) []span {
 	for _, s := range in[1:] {
 		last := &out[len(out)-1]
 		if s.start <= last.end {
+			last.repl = ""
 			if s.end > last.end {
 				last.end = s.end
 			}

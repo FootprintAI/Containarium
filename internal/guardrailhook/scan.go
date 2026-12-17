@@ -39,6 +39,9 @@ type span struct {
 	kind       pb.GuardrailKind
 	typ        string
 	conf       float64
+	// repl is the finding's replacement text, "" for none; a merged span
+	// loses it, because the marker alone is always safe.
+	repl string
 }
 
 // hit is one span that was (or, for an event that cannot rewrite, would
@@ -482,7 +485,7 @@ func findSpans(ctx context.Context, engine guardrail.Engine, req *pb.GuardrailSc
 		if err != nil || i >= len(req.GetUnits()) || req.GetUnits()[i].GetUnitId() != f.GetUnitId() {
 			return nil, label, fmt.Errorf("%w: unknown unit %q", errBadFindings, f.GetUnitId())
 		}
-		s := span{int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence()}
+		s := span{int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence(), f.GetReplacement()}
 		if s.start < 0 || s.start >= s.end || s.end > utf8.RuneCountInString(req.GetUnits()[i].GetText()) {
 			return nil, label, fmt.Errorf("%w: a finding is out of range for its unit", errBadFindings)
 		}
@@ -547,6 +550,7 @@ func mergeSpans(in []span) []span {
 			continue
 		}
 		last.end = max(last.end, s.end)
+		last.repl = ""
 		secret := pb.GuardrailKind_GUARDRAIL_KIND_SECRET
 		sWins := s.conf > last.conf
 		if (s.kind == secret) != (last.kind == secret) {
@@ -579,9 +583,11 @@ func (c *call) mark(u *unit, spans []span, rewrite bool) []hit {
 	}
 	joined := []rune(u.text())
 	tokens := make([]string, len(spans))
+	written := make([]string, len(spans))
 	for i, s := range spans {
 		value := string(joined[s.start:s.end])
 		tokens[i] = markerToken(c.state.key, s.kind, s.typ, value)
+		written[i] = guardrail.Written(tokens[i], s.repl)
 		if rewrite {
 			// Only personal data gets its value recorded. Anything else is
 			// redacted and never stored.
@@ -613,7 +619,7 @@ func (c *call) mark(u *unit, spans []span, rewrite bool) []hit {
 			if at[i] < 0 {
 				at[i] = lineAt + b.Len()
 			}
-			b.WriteString(tokens[i])
+			b.WriteString(written[i])
 			pos = to
 		}
 		b.WriteString(string(joined[pos:hi]))

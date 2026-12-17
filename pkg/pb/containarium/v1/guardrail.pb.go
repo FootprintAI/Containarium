@@ -643,7 +643,16 @@ type GuardrailFinding struct {
 	// label.
 	Type string `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`
 	// 0..1. Engines that do not score report 1.
-	Confidence    float64 `protobuf:"fixed64,6,opt,name=confidence,proto3" json:"confidence,omitempty"`
+	Confidence float64 `protobuf:"fixed64,6,opt,name=confidence,proto3" json:"confidence,omitempty"`
+	// Text to write in place of the span [start, end), instead of a bare
+	// placeholder, so a guardrail can rewrite a span into valid code (for
+	// example a method body into a type-correct stand-in). Empty: the caller
+	// writes the placeholder, as before. A caller that does not know this field
+	// ignores it and writes the placeholder, which is safe. A caller that writes
+	// the replacement keeps the placeholder next to it, inside a comment
+	// (`<replacement> /* <placeholder> */`), so the placeholder's rules (a stable
+	// id, a write built from the rewritten text is denied) still apply.
+	Replacement   string `protobuf:"bytes,7,opt,name=replacement,proto3" json:"replacement,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -718,6 +727,13 @@ func (x *GuardrailFinding) GetConfidence() float64 {
 		return x.Confidence
 	}
 	return 0
+}
+
+func (x *GuardrailFinding) GetReplacement() string {
+	if x != nil {
+		return x.Replacement
+	}
+	return ""
 }
 
 // GuardrailScanGap is a unit (or part of one) an engine could not fully
@@ -2996,7 +3012,7 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x1fcontainarium/v1/guardrail.proto\x12\x0fcontainarium.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a.protoc-gen-openapiv2/options/annotations.proto\"@\n" +
 	"\x11GuardrailTextUnit\x12\x17\n" +
 	"\aunit_id\x18\x01 \x01(\tR\x06unitId\x12\x12\n" +
-	"\x04text\x18\x02 \x01(\tR\x04text\"\xbb\x01\n" +
+	"\x04text\x18\x02 \x01(\tR\x04text\"\xdd\x01\n" +
 	"\x10GuardrailFinding\x12\x17\n" +
 	"\aunit_id\x18\x01 \x01(\tR\x06unitId\x12\x14\n" +
 	"\x05start\x18\x02 \x01(\x05R\x05start\x12\x10\n" +
@@ -3005,7 +3021,8 @@ const file_containarium_v1_guardrail_proto_rawDesc = "" +
 	"\x04type\x18\x05 \x01(\tR\x04type\x12\x1e\n" +
 	"\n" +
 	"confidence\x18\x06 \x01(\x01R\n" +
-	"confidence\"C\n" +
+	"confidence\x12 \n" +
+	"\vreplacement\x18\a \x01(\tR\vreplacement\"C\n" +
 	"\x10GuardrailScanGap\x12\x17\n" +
 	"\aunit_id\x18\x01 \x01(\tR\x06unitId\x12\x16\n" +
 	"\x06detail\x18\x02 \x01(\tR\x06detail\"\xa3\x01\n" +

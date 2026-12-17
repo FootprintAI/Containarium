@@ -74,6 +74,7 @@ const taskNotificationPrefix = "<task-notification>"
 const sessionContext = "A guardrail is active in this environment. Text of the form [[TYPE:0123456789ab]] is a marker that stands in for a value removed before you saw it; TYPE says what kind of value it was. " +
 	"A marker for personal data (an email address, for example) can be used in a file path and in the new content of a file edit or write: the real value is put back when the tool runs. " +
 	"An edit, a write or a path that contains a marker for a secret is refused, and so is a marker this environment did not issue. " +
+	"A body followed by a comment that holds a marker, such as return 0; /* [[TYPE:0123456789ab]] */, is a stand-in: the real code was withheld and the value it returns is not real, so do not write tests or conclusions that rely on it. " +
 	"Markers cannot be used as the text an edit replaces (old_string): quote surrounding text that has no marker instead. " +
 	"Markers are not turned back into values in shell commands, URLs, search queries or any other tool input. " +
 	"WebFetch is refused while the guardrail is active; fetch a page with a shell command instead. " +

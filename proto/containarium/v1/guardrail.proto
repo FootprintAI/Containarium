@@ -133,6 +133,15 @@ message GuardrailFinding {
   string type = 5;
   // 0..1. Engines that do not score report 1.
   double confidence = 6;
+  // Text to write in place of the span [start, end), instead of a bare
+  // placeholder, so a guardrail can rewrite a span into valid code (for
+  // example a method body into a type-correct stand-in). Empty: the caller
+  // writes the placeholder, as before. A caller that does not know this field
+  // ignores it and writes the placeholder, which is safe. A caller that writes
+  // the replacement keeps the placeholder next to it, inside a comment
+  // (`<replacement> /* <placeholder> */`), so the placeholder's rules (a stable
+  // id, a write built from the rewritten text is denied) still apply.
+  string replacement = 7;
 }
 
 // GuardrailScanGap is a unit (or part of one) an engine could not fully

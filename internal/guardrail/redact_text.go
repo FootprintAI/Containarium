@@ -110,7 +110,7 @@ func redactTextScoped(ctx context.Context, engine Engine, req *pb.GuardrailRedac
 		}
 		// scanText keeps only the kinds asked for, so this is a redact kind.
 		redacted[k]++
-		spans = append(spans, span{int(f.GetStart()), int(f.GetEnd()), f.GetKind(), f.GetType(), f.GetConfidence()})
+		spans = append(spans, span{start: int(f.GetStart()), end: int(f.GetEnd()), kind: f.GetKind(), typ: f.GetType(), conf: f.GetConfidence()})
 	}
 	if len(blocked) > 0 {
 		return nil, blockedError(blocked)
