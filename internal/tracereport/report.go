@@ -353,6 +353,11 @@ func renderTraceCoverage(w io.Writer, c *pb.TraceCoverage) error {
 		}
 		lines = append(lines, l+")")
 	}
+	if ot := c.GetObservedThrough(); ot != nil {
+		lines = append(lines, "observed through "+ot.AsTime().UTC().Format(time.RFC3339)+": the daemon has read its loss counters up to then; process and file losses after it are not known yet")
+	} else {
+		lines = append(lines, "observed through: not recorded (no daemon run is recorded for this host)")
+	}
 	gaps := c.GetGaps()
 	if total := int(c.GetGapCount()); total == 0 {
 		lines = append(lines, "no recorded gap overlaps the trace")
