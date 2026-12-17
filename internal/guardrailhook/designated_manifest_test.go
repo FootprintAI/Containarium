@@ -330,3 +330,32 @@ func TestDesignatedContext_BatchRemainderNamingTheFileIsStillWithheld(t *testing
 		})
 	}
 }
+
+// #4466: a withheld Read of an unavailable designated file keeps stopping the
+// turn at the batch when anything but the notice, numbers, keys and type
+// tokens sits beside the notice, whether or not that text names a file. The
+// hook's own replacement never holds such text, so it was added by the agent
+// or another hook, and a fragment of the file would otherwise be scanned
+// without the file's reference unit.
+func TestDesignatedContext_BatchStopsWhenTextSitsBesideTheNotice(t *testing.T) {
+	for name, brk := range breakFoo {
+		for text, extra := range map[string]string{
+			"a fragment naming no file": "void run() { other-body-of-foo }",
+			"text naming the file":      "see Foo.java",
+			"a short word":              "ok",
+		} {
+			t.Run(name+"/"+text, func(t *testing.T) {
+				f := newLearned(t)
+				brk(f)
+				before := f.eng.Calls()
+				out := batchOfWithheldRead(t, f, extra)
+				if out.Decision != decisionBlock {
+					t.Errorf("text beside the notice did not stop the turn: %+v", out)
+				}
+				if f.eng.Calls() != before {
+					t.Errorf("engine calls = %d, want %d: the remainder is not sent", f.eng.Calls(), before)
+				}
+			})
+		}
+	}
+}

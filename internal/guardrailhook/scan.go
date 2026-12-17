@@ -104,9 +104,12 @@ type scanMode struct {
 	path  string
 	whole bool
 	// remainder says the text is what is left of a call's result once the
-	// withheld notice is taken out (scanRemainder): numbers, type tokens and
-	// the agent's framing, never the file's text. Such a scan does not need
-	// the file the call read, only the files its text names.
+	// withheld notice is taken out, and that the batch found it to be only the
+	// notice, numbers, keys and type tokens (onlyNotice): what the hook's own
+	// replacement keeps. Such a scan does not need the file the call read,
+	// only the files its text names. It is not a check that the text is not
+	// the file's: a string that is none of those keeps the need (the flag is
+	// not set), so the read of an unavailable file stops the turn.
 	remainder bool
 	// input is every string in the tool input of the call (toolInputStrings):
 	// the command and the path arguments. A scan whose input names an

@@ -1077,6 +1077,20 @@ only past that, or a name built by the shell (a glob, a variable), is not
 resolved. If the file could not be read, restoring it closes the gap; if it was
 left out by a size limit, it is used again once it fits (see above).
 
+At the end of a batch, a withheld `Read` of an unavailable designated file is
+confirmed when what is about to be sent is only the call's notice, numbers, keys
+and type tokens (what the hook's own replacement keeps), and the turn is
+stopped when anything else sits beside the notice, whether or not that text
+names a file. Text that the batch finds to hold only those is sent without the
+file's reference unit.
+
+Open question (not measured). When the hook scans such a remainder, its units
+are labelled with the path of the file the call read (`<index>:<path>`) while
+that file's `ref:<path>` unit is absent. What a real engine does with units
+labelled with a path whose reference unit is missing (finds nothing, or fails
+the request) is not known: only the fake engine runs in the tests. Measure it
+against a real engine before relying on either outcome.
+
 ### Designated source write denial
 
 Once a whole-file read has designated a source file, `PreToolUse` denies

@@ -706,7 +706,12 @@ func (c *call) recordFindings(findings []batchFinding, end batchEnd) {
 func (c *call) scanRemainder(ctx context.Context, tc toolCall, notice string) ([]hit, engineLabel, string) {
 	rest := bytes.ReplaceAll(tc.ToolResponse, []byte(notice), nil)
 	path, whole := resultPath(tc.ToolName, tc.ToolInput)
-	_, res, err := c.scanValue(ctx, tc.ToolName, rest, scanMode{anySize: true, path: path, whole: whole, remainder: true})
+	// Only a remainder that is the notice, numbers, keys and type tokens
+	// (what the hook's own replacement keeps) drops the need for the file the
+	// call read. Anything else beside the notice came from the agent or
+	// another hook, may be a fragment of that file, and keeps the need.
+	structural := onlyNoticeAndNumbers(tc.ToolResponse, notice)
+	_, res, err := c.scanValue(ctx, tc.ToolName, rest, scanMode{anySize: true, path: path, whole: whole, remainder: structural})
 	switch {
 	case err != nil:
 		return nil, engineLabel{}, "the text could not be read"
@@ -719,8 +724,17 @@ func (c *call) scanRemainder(ctx context.Context, tc toolCall, notice string) ([
 // onlyNotice reports whether content, which carries notice, carries nothing
 // else that could be text of the result: every string in it is the notice
 // (repeated, with white space around it), empty, or a type token, there is
-// no number, and every object key is a field name (keyToken).
-func onlyNotice(content []byte, notice string) bool {
+// no number (unless numbers is true), and every object key is a field name
+// (keyToken).
+func onlyNotice(content []byte, notice string) bool { return onlyStructure(content, notice, false) }
+
+// onlyNoticeAndNumbers is onlyNotice but allows numbers: the replacement of a
+// withheld Read keeps its numeric fields (numLines, startLine, totalLines).
+func onlyNoticeAndNumbers(content []byte, notice string) bool {
+	return onlyStructure(content, notice, true)
+}
+
+func onlyStructure(content []byte, notice string, numbers bool) bool {
 	tree, err := decodeTree(content)
 	if err != nil {
 		return false
@@ -731,7 +745,7 @@ func onlyNotice(content []byte, notice string) bool {
 		case string:
 			return strings.TrimSpace(strings.ReplaceAll(t, notice, "")) == "" || structuralToken(key, t)
 		case json.Number:
-			return false
+			return numbers
 		case map[string]any:
 			for k, e := range t {
 				if !keyToken(k) || !only(e, k) {
