@@ -94,17 +94,50 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Free disk space
-        run: |
-          set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
-          df -h /
-
       - name: Set up Go
         uses: ./.github/actions/setup-go-cached
         with:
           go-version-file: go.mod
           cache-name: shared
+
+      - name: Install eBPF toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev
+          BPFTOOL_VERSION=v7.6.0
+          BPFTOOL_SHA256=51ffd3dd4f46fdc46736433a971e828dc70835c6b18ad20cabffd10abcf00358
+          curl -sSfL -o /tmp/bpftool.tar.gz "https://github.com/libbpf/bpftool/releases/download/${BPFTOOL_VERSION}/bpftool-${BPFTOOL_VERSION}-amd64.tar.gz"
+          echo "${BPFTOOL_SHA256}  /tmp/bpftool.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/bpftool.tar.gz -C /usr/local/bin bpftool
+          sudo chmod 0755 /usr/local/bin/bpftool
+          echo "BPFTOOL=/usr/local/bin/bpftool" >> "$GITHUB_ENV"
+
+      - name: Compile the eBPF objects
+        run: |
+          set -euo pipefail
+          make build-bpf BPFTOOL="$BPFTOOL"
+          for o in netpolicy execwatch; do
+            test -s "internal/netbpf/$o.bpf.o" || { echo "::error::$o.bpf.o is missing or empty"; exit 1; }
+          done
+
+      # Started here and left running through the ZFS and Incus setup below:
+      # the compile needs only Go and the eBPF objects, and is ~100s on its own.
+      - name: Start building the daemon, the scripted agent, the fixture engine and the checker
+        run: |
+          rm -f "$RUNNER_TEMP/build.rc"
+          # The inner shell expands RUNNER_TEMP and $?, not this one.
+          # shellcheck disable=SC2016
+          nohup bash -c '
+            (
+              set -e
+              sudo -E env "PATH=$PATH" CGO_ENABLED=0 go build -tags embed_bpf -o /tmp/containarium ./cmd/containariumd
+              CGO_ENABLED=0 go build -o /tmp/scriptedagent ./test/e2e/agenttrace/scriptedagent
+              CGO_ENABLED=0 go build -o /tmp/fixtureengine ./test/e2e/guardrail/fixtureengine
+              CGO_ENABLED=0 go build -o /tmp/checktrace ./test/e2e/agenttrace/checktrace
+            ) >"$RUNNER_TEMP/build.log" 2>&1
+            echo $? >"$RUNNER_TEMP/build.rc"
+          ' >/dev/null 2>&1 &
 
       - name: Install ZFS
         run: |
@@ -162,26 +195,6 @@ jobs:
           sudo incus info | head -20
           sudo zfs list incus-local/containers >/dev/null
 
-      - name: Install eBPF toolchain
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev
-          BPFTOOL_VERSION=v7.6.0
-          BPFTOOL_SHA256=51ffd3dd4f46fdc46736433a971e828dc70835c6b18ad20cabffd10abcf00358
-          curl -sSfL -o /tmp/bpftool.tar.gz "https://github.com/libbpf/bpftool/releases/download/${BPFTOOL_VERSION}/bpftool-${BPFTOOL_VERSION}-amd64.tar.gz"
-          echo "${BPFTOOL_SHA256}  /tmp/bpftool.tar.gz" | sha256sum -c -
-          sudo tar -xzf /tmp/bpftool.tar.gz -C /usr/local/bin bpftool
-          sudo chmod 0755 /usr/local/bin/bpftool
-          echo "BPFTOOL=/usr/local/bin/bpftool" >> "$GITHUB_ENV"
-
-      - name: Compile the eBPF objects
-        run: |
-          set -euo pipefail
-          make build-bpf BPFTOOL="$BPFTOOL"
-          for o in netpolicy execwatch; do
-            test -s "internal/netbpf/$o.bpf.o" || { echo "::error::$o.bpf.o is missing or empty"; exit 1; }
-          done
-
       - name: Wait for Postgres
         run: |
           set -euo pipefail
@@ -198,13 +211,18 @@ jobs:
       # engine and the checker run in the box or on the runner, static too.
       # sudo -E with an explicit PATH keeps the build cache owned by the runner
       # user (#1614).
-      - name: Build the daemon, the scripted agent, the fixture engine and the checker
+      - name: Wait for the build
         run: |
           set -euo pipefail
-          sudo -E env "PATH=$PATH" CGO_ENABLED=0 go build -tags embed_bpf -o /tmp/containarium ./cmd/containariumd
-          CGO_ENABLED=0 go build -o /tmp/scriptedagent ./test/e2e/agenttrace/scriptedagent
-          CGO_ENABLED=0 go build -o /tmp/fixtureengine ./test/e2e/guardrail/fixtureengine
-          CGO_ENABLED=0 go build -o /tmp/checktrace ./test/e2e/agenttrace/checktrace
+          for _ in $(seq 1 300); do
+            if [ -e "$RUNNER_TEMP/build.rc" ]; then break; fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/build.log" || true
+          if [ "$(cat "$RUNNER_TEMP/build.rc" 2>/dev/null)" != 0 ]; then
+            echo "::error::the build failed or did not finish within 10 minutes"
+            exit 1
+          fi
           file /tmp/containarium | grep -q 'statically linked' || { echo "::error::the daemon is not statically linked"; exit 1; }
 
       - name: Run the agent trace scenario
