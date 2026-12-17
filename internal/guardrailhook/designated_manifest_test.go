@@ -2,6 +2,7 @@ package guardrailhook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -278,5 +279,54 @@ func TestDesignatedContext_PerFileOverLimitMessage(t *testing.T) {
 	if strings.Contains(msg, "restore") || strings.Contains(msg, "fewer") || !strings.Contains(msg, "/w/Foo.java") ||
 		!strings.Contains(msg, "1048576") || !strings.Contains(msg, "start a new session") {
 		t.Errorf("message = %q, want the file, the per-file limit and a new session, with no restore or fewer files", msg)
+	}
+}
+
+// batchOfWithheldRead runs a whole-file Read of /w/Foo.java through
+// PostToolUse (which withholds it), adds the string beside the notice that
+// the agent or another hook might add (when extra is not empty), and fires
+// PostToolBatch on that response.
+func batchOfWithheldRead(t *testing.T, f *learnedFixture, extra string) hookOutput {
+	t.Helper()
+	real := `{"type":"text","file":{"filePath":"/w/Foo.java","content":` + q("class Foo { BODY-FOO }") + `,"numLines":1,"startLine":1,"totalLines":1}}`
+	in := `{"session_id":"s1","cwd":"/w","hook_event_name":"PostToolUse","tool_name":"Read","tool_use_id":"tb1","tool_input":{"file_path":"/w/Foo.java"},"tool_response":` + real + `}`
+	replacement := redactedContent(t, fire(t, f.h, evPost, in))
+	if !strings.Contains(replacement, withheldNoticeText) {
+		t.Fatalf("replacement = %s, want it withheld", replacement)
+	}
+	if extra != "" {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(replacement), &m); err != nil {
+			t.Fatalf("replacement is not an object: %v", err)
+		}
+		m["extra"] = extra
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replacement = string(b)
+	}
+	batch := `{"session_id":"s1","hook_event_name":"PostToolBatch","tool_calls":[{"tool_name":"Read","tool_input":{"file_path":"/w/Foo.java"},"tool_use_id":"tb1","tool_response":` + replacement + `}]}`
+	return fire(t, f.h, evBatch, batch)
+}
+
+// #4467: a remainder beside the notice whose text still names the unavailable
+// file is withheld at the batch, with no engine request, as before #4461.
+// This is the only thing between such a remainder and the engine for a file
+// whose reference unit is absent.
+func TestDesignatedContext_BatchRemainderNamingTheFileIsStillWithheld(t *testing.T) {
+	for name, brk := range breakFoo {
+		t.Run(name, func(t *testing.T) {
+			f := newLearned(t)
+			brk(f)
+			before := f.eng.Calls()
+			out := batchOfWithheldRead(t, f, "see Foo.java")
+			if out.Decision != decisionBlock {
+				t.Errorf("a remainder naming Foo.java did not stop the turn: %+v", out)
+			}
+			if f.eng.Calls() != before {
+				t.Errorf("engine calls = %d, want %d: the remainder is not sent", f.eng.Calls(), before)
+			}
+		})
 	}
 }
