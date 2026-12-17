@@ -724,3 +724,41 @@ func TestTraceCollector_RetriedGapKeepsItsID(t *testing.T) {
 		t.Errorf("a later loss reused the id of the stored one: %v", sink.gaps)
 	}
 }
+
+// #4449: the first round after a daemon restart is a fresh read of the box, so
+// a loss found in the round after it is dated from it and not from the epoch.
+func TestTraceCollector_FirstLossAfterRestartStartsAtTheFirstRound(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{"alice": spoolOut(toolRow(rowID))}}
+	sink := &fakeSink{}
+	c := newTraceCollector(box, sink, hookOnBox(traceBox))
+	ctx := context.Background()
+	at := func(s time.Duration) { c.clock = func() time.Time { return traceNow.Add(s) } }
+	at(0)
+	c.tick(ctx) // the first round since the daemon started
+	box.reads["alice"] = "0 1 0 0\n"
+	at(30 * time.Second)
+	c.tick(ctx)
+	if len(sink.gaps) != 1 {
+		t.Fatalf("gaps = %v", sink.gaps)
+	}
+	g := sink.gaps[0]
+	if g.GetStartUnknown() || !g.GetStartedAt().AsTime().Equal(traceNow) {
+		t.Errorf("gap = %v, want a start of %v", g, traceNow)
+	}
+}
+
+// A first round that failed is no point to date a loss from.
+func TestTraceCollector_FailedFirstRoundDoesNotDateALoss(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{"alice": spoolOut(toolRow(rowID))}}
+	sink := &fakeSink{err: errors.New("database is down")}
+	c := newTraceCollector(box, sink, hookOnBox(traceBox))
+	ctx := context.Background()
+	c.tick(ctx)
+	sink.err = nil
+	box.reads["alice"] = "0 1 0 0\n"
+	c.clock = func() time.Time { return traceNow.Add(30 * time.Second) }
+	c.tick(ctx)
+	if len(sink.gaps) != 1 || !sink.gaps[0].GetStartUnknown() {
+		t.Errorf("gaps = %v, want one with an unknown start", sink.gaps)
+	}
+}

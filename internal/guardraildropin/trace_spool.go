@@ -157,8 +157,9 @@ type TraceCollector struct {
 	// Only then does the next round read the rows written since, and not a
 	// file an earlier round left behind.
 	clean map[string]bool
-	// collectedAt is the start of each box's last round with no error: rows
-	// a later round finds lost were lost since then.
+	// collectedAt is the start of each box's last round with no error that read
+	// fresh rows: the round after a clean one, or the first round the daemon
+	// made on the box. Rows a later round finds lost were lost since then.
 	collectedAt map[string]time.Time
 	// lostAt is, per box, the start of the latest round that read a loss. The
 	// loss stays pending, and every report to marks says "lost", until a report
@@ -270,12 +271,13 @@ func (c *TraceCollector) tick(ctx context.Context) {
 		}
 		st.LastError = strings.Join(errs, "; ")
 		c.mu.Lock()
-		wasClean := c.clean[b.Name]
+		wasClean, known := c.clean[b.Name]
 		c.clean[b.Name] = len(errs) == 0
 		// A round that only re-read a leftover file did not read the rows
 		// written since the last fresh read, so it is not a point a later
-		// loss can be dated from (#4446).
-		if len(errs) == 0 && wasClean {
+		// loss can be dated from (#4446). The first round after a restart has
+		// no earlier round to have left a leftover, so it is one (#4449).
+		if len(errs) == 0 && (wasClean || !known) {
 			c.collectedAt[b.Name] = now
 		}
 		if st.RowsLost {
@@ -321,7 +323,8 @@ func (c *TraceCollector) tick(ctx context.Context) {
 
 // collect reads one user's spool, stores its rows, records a loss as a trace
 // gap, and only then removes the file and the marker they came from. since is
-// the start of the box's last good round, zero when there was none.
+// the start of the box's last fresh read (the first round since the daemon
+// started counts), zero when there was none.
 func (c *TraceCollector) collect(ctx context.Context, container, tenant, user string, since time.Time, st *TraceSpoolStats, marks TraceMarks) error {
 	script := func(mode string) (string, int, error) {
 		return c.run.script(container, traceSpoolAsUserScript, user, traceSpoolScript, strconv.Itoa(maxTraceSpoolBytes), mode)
@@ -370,7 +373,7 @@ func (c *TraceCollector) collect(ctx context.Context, container, tenant, user st
 }
 
 // recordLoss records rows lost in the box since the last good round as a box
-// gap in the agent's records. With no good round before, the loss could be of
+// gap in the agent's records. With no fresh read before, the loss could be of
 // any time, and the gap says so.
 func (c *TraceCollector) recordLoss(ctx context.Context, container, user string, since time.Time) error {
 	gs, ok := c.sink.(TraceGapSink)

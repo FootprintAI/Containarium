@@ -817,8 +817,9 @@ A trace is known to be incomplete when the hook left `trace.dropped`, when the
 spool was not a file the daemon may read, or when it was larger than one read.
 The daemon records each such loss as a box gap (`HOOK_ROWS_LOST`, source
 agent) in the trace's coverage (#4385), dated from the start of the box's last
-good round, or from an unknown time when there was none since the daemon
-started. A read sets `trace.dropped` aside under the spool lock and removes it
+fresh read (a round with no error that read the rows written since the round
+before; the first round after the daemon started counts), or from an unknown
+time when there was none. A read sets `trace.dropped` aside under the spool lock and removes it
 only after the gap was recorded, so each drop is reported once.
 
 ### Prompt wrapper trace records (#4392)
