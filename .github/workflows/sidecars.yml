@@ -556,6 +556,13 @@ jobs:
           ignore-unfixed: 'true'
           exit-code: '1'
 
+      - name: Show findings (slides-agent)
+        if: failure()
+        run: |
+          # The scan writes its findings to SARIF; the job log shows none of them.
+          f=trivy-slides-agent-release-results.sarif
+          test -s "$f" && jq -r '.runs[].results[] | .ruleId + " | " + (.message.text | gsub("\n"; " | "))' "$f" | sort -u || echo "no findings file at $f"
+
       - name: Upload Trivy SARIF results
         if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v3
