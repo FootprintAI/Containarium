@@ -287,17 +287,6 @@ func run(in inputs) []result {
 		}
 		return nil
 	}())
-	// Every hook in the run fired and wrote its row (#4385): matching the
-	// kernel's hook starts to their rows, through the box's pid namespace, and
-	// PostToolUse rows to PreToolUse rows, must report no gap here.
-	add("no hook is reported as not having fired", func() error {
-		for _, reason := range []string{"hook_no_row", "pre_tool_use_missed"} {
-			if strings.Contains(in.text, reason) {
-				return fmt.Errorf("the Coverage section reports a %s gap in a run where every hook fired", reason)
-			}
-		}
-		return nil
-	}())
 	add("--prompt shows only that prompt's events, the late background process included", func() error {
 		r := in.prompt1
 		if len(r.Events) == 0 {

@@ -2,8 +2,6 @@ package guardraildropin
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"log"
 	"strconv"
@@ -119,29 +117,6 @@ type TraceGapSink interface {
 // TraceSink stores collected events. *trace.Store satisfies it.
 type TraceSink interface {
 	Insert(ctx context.Context, events []*pb.TraceEvent) error
-}
-
-// TraceToolCalls is what the PreToolUse check (#4385) asks the trace store.
-// *trace.Store satisfies it; a sink that does not makes no check.
-type TraceToolCalls interface {
-	// ToolCallsRecorded returns which of ids the box's session holds a
-	// TOOL_CALL event for.
-	ToolCallsRecorded(ctx context.Context, container, session string, ids []string) (map[string]bool, error)
-	// PromptRecordedAt is the time of the session's PROMPT event with id
-	// prompt, or with no prompt id the session's latest one, at or before
-	// before; ok false when none is stored.
-	PromptRecordedAt(ctx context.Context, container, session, prompt string, before time.Time) (at time.Time, ok bool, err error)
-	// HookRowsLostIn reports whether the box has a HOOK_ROWS_LOST gap
-	// overlapping [from, to].
-	HookRowsLostIn(ctx context.Context, container string, from, to time.Time) (bool, error)
-}
-
-// TraceRowsUnreadable may be implemented by a TraceMarks. It is told that a
-// round of the box skipped rows it could not use (malformed, too long), read
-// by readEnd: whatever they were, a hook start up to then may have left one
-// of them, so it is not judged to have left none (#4385).
-type TraceRowsUnreadable interface {
-	RowsUnreadable(container string, readEnd time.Time)
 }
 
 // TraceMarks is told what the hook rows of a box in one-session mode say, so
@@ -307,9 +282,6 @@ func (c *TraceCollector) tick(ctx context.Context) {
 		// then are the loss, so it is cleared only by a report past this time
 		// (#4451).
 		readEnd := c.clock()
-		if u, ok := marks.(TraceRowsUnreadable); ok && st.Skipped > was.Skipped {
-			u.RowsUnreadable(b.Name, readEnd)
-		}
 		c.mu.Lock()
 		wasClean, known := c.clean[b.Name]
 		c.clean[b.Name] = len(errs) == 0
@@ -401,24 +373,14 @@ func (c *TraceCollector) collect(ctx context.Context, container, tenant, user st
 		delete(c.gaps, container+"/"+user)
 		c.mu.Unlock()
 	}
-	var results []*pb.TraceEvent
-	skipped := 0
 	if h[2] == "1" {
-		if results, skipped, err = c.store(ctx, container, tenant, user, body, st, marks); err != nil {
+		if err := c.store(ctx, container, tenant, user, body, st, marks); err != nil {
 			return err
 		}
 	}
 	if lost {
 		if err := c.recordLoss(ctx, container, user, since); err != nil {
 			return err
-		}
-	}
-	// A round that lost or skipped rows may have lost the PreToolUse row of a
-	// call whose PostToolUse row it read: that loss is already a gap (or the
-	// row is there, unreadable), so the check does not run.
-	if !lost && skipped == 0 {
-		if err := c.checkPreToolUse(ctx, container, results); err != nil {
-			return fmt.Errorf("check the tool calls of %s: %w", user, err)
 		}
 	}
 	if h[2] != "1" && h[1] == "0" {
@@ -470,146 +432,48 @@ func (c *TraceCollector) recordLoss(ctx context.Context, container, user string,
 	return nil
 }
 
-// store parses and stores one spool's rows and hands them to marks. It
-// returns the PostToolUse rows, which are not stored, and how many rows it
-// skipped.
-func (c *TraceCollector) store(ctx context.Context, container, tenant, user, body string, st *TraceSpoolStats, marks TraceMarks) (results []*pb.TraceEvent, skipped int, err error) {
-	rows, skipped := parseTraceRows(body, container, tenant, c.clock())
-	events := make([]*pb.TraceEvent, 0, len(rows))
-	for _, r := range rows {
-		if r.ev.GetType() == pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_RESULT {
-			results = append(results, r.ev)
-		} else {
-			events = append(events, r.ev)
-		}
-	}
+// store parses and stores one spool's rows and hands them to marks.
+func (c *TraceCollector) store(ctx context.Context, container, tenant, user, body string, st *TraceSpoolStats, marks TraceMarks) error {
+	events, skipped := parseTraceSpool(body, container, tenant, c.clock())
 	for i := 0; i < len(events); i += traceInsertBatch {
 		if err := c.sink.Insert(ctx, events[i:min(i+traceInsertBatch, len(events))]); err != nil {
-			return nil, 0, fmt.Errorf("store the trace rows of %s: %w", user, err)
+			return fmt.Errorf("store the trace rows of %s: %w", user, err)
 		}
 	}
 	st.Stored += len(events)
 	if marks != nil {
-		for _, r := range rows {
-			ev := r.ev
-			marks.Hook(correlate.Mark{
-				Container: container, At: ev.GetOccurredAt().AsTime(), SessionID: ev.GetSessionId(), PromptID: ev.GetPromptId(),
-				HookPID: r.pid, ToolResult: ev.GetType() == pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_RESULT,
-			})
+		for _, ev := range events {
+			marks.Hook(correlate.Mark{Container: container, At: ev.GetOccurredAt().AsTime(), SessionID: ev.GetSessionId(), PromptID: ev.GetPromptId()})
 		}
 	}
 	st.Skipped += skipped
-	return results, skipped, nil
-}
-
-// checkPreToolUse records a gap for each PostToolUse row whose call has no
-// PreToolUse row in the box's trace (#4385). It is judged only where the
-// trace holds the row of the prompt the call belongs to: without it, the
-// trace switch may have come on during the call, after its PreToolUse ran.
-// Rows already recorded as lost in that period make no second gap. The gap
-// id is fixed by the call, so a round that reads the rows again records the
-// same gap.
-func (c *TraceCollector) checkPreToolUse(ctx context.Context, container string, results []*pb.TraceEvent) error {
-	if len(results) == 0 {
-		return nil
-	}
-	tc, ok := c.sink.(TraceToolCalls)
-	gs, ok2 := c.sink.(TraceGapSink)
-	if !ok || !ok2 {
-		return nil
-	}
-	bySession := map[string][]string{}
-	for _, r := range results {
-		if r.GetToolUseId() != "" {
-			bySession[r.GetSessionId()] = append(bySession[r.GetSessionId()], r.GetToolUseId())
-		}
-	}
-	have := map[string]map[string]bool{}
-	for session, ids := range bySession {
-		got, err := tc.ToolCallsRecorded(ctx, container, session, ids)
-		if err != nil {
-			return err
-		}
-		have[session] = got
-	}
-	for _, r := range results {
-		if r.GetToolUseId() == "" || have[r.GetSessionId()][r.GetToolUseId()] {
-			continue
-		}
-		end := r.GetOccurredAt().AsTime()
-		start, ok, err := tc.PromptRecordedAt(ctx, container, r.GetSessionId(), r.GetPromptId(), end)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		lost, err := tc.HookRowsLostIn(ctx, container, start, end)
-		if err != nil {
-			return err
-		}
-		if lost {
-			continue
-		}
-		one := uint64(1)
-		if err := gs.RecordGap(ctx, &pb.TraceGap{
-			GapId: container + "/pre-tool-use-missed/" + callKey(r.GetSessionId(), r.GetToolUseId()),
-			Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_BOX, ContainerName: container,
-			Sources:   []pb.TraceCoverageSource{pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_AGENT},
-			Reason:    pb.TraceGapReason_TRACE_GAP_REASON_PRE_TOOL_USE_MISSED,
-			StartedAt: timestamppb.New(start), EndedAt: timestamppb.New(end), LostCount: &one,
-		}); err != nil {
-			return err
-		}
-	}
 	return nil
-}
-
-// callKey names one tool call in a gap id without carrying the box-chosen ids
-// themselves.
-func callKey(session, toolUseID string) string {
-	sum := sha256.Sum256([]byte(session + "\x00" + toolUseID))
-	return hex.EncodeToString(sum[:16])
 }
 
 // ParseTraceSpool is the conversion a collection round applies to a box's
 // spool text, for a caller that read the spool itself: the end-to-end trace
 // test (#4384) runs the real hook and reads its file directly.
-// It returns the events a round stores: PostToolUse rows are left out.
 func ParseTraceSpool(body, container, tenant string, now time.Time) (events []*pb.TraceEvent, skipped int) {
-	rows, skipped := parseTraceRows(body, container, tenant, now)
-	for _, r := range rows {
-		if r.ev.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_RESULT {
-			events = append(events, r.ev)
-		}
-	}
-	return events, skipped
+	return parseTraceSpool(body, container, tenant, now)
 }
 
-// traceRow is one usable spool row: the event it makes, and the hook process
-// it names (0: none), which is not kept on the event.
-type traceRow struct {
-	ev  *pb.TraceEvent
-	pid uint32
-}
-
-// parseTraceRows turns spool text into rows for the box. A line that is not a
-// usable hook row is counted and skipped, as is a last line with no newline:
-// the hook writes whole rows, so that one was cut by the read bound.
-func parseTraceRows(body, container, tenant string, now time.Time) (rows []traceRow, skipped int) {
+// parseTraceSpool turns spool text into events for the box. A line that is
+// not a usable hook row is counted and skipped, as is a last line with no
+// newline: the hook writes whole rows, so that one was cut by the read bound.
+func parseTraceSpool(body, container, tenant string, now time.Time) (events []*pb.TraceEvent, skipped int) {
 	for body != "" {
 		line, rest, whole := strings.Cut(body, "\n")
 		body = rest
 		if line == "" && whole {
 			continue
 		}
-		if ev, pid := traceEventFromRow(line, container, tenant, now); whole && ev != nil {
-			rows = append(rows, traceRow{ev: ev, pid: pid})
+		if ev := traceEventFromRow(line, container, tenant, now); whole && ev != nil {
+			events = append(events, ev)
 		} else {
 			skipped++
 		}
 	}
-	return rows, skipped
+	return events, skipped
 }
 
 // isTraceRowID reports whether id is one the hook makes: 32 lower-case hex
@@ -618,55 +482,49 @@ func isTraceRowID(id string) bool {
 	return len(id) == 32 && strings.Trim(id, "0123456789abcdef") == ""
 }
 
-// traceEventFromRow builds the event from one spool row, or nil, and the
-// hook process the row names. Only what a hook or the prompt wrapper can know
-// is taken from the row: ids, the tool, the path, the command, the time,
-// which of the two wrote it and the hook's process id. Everything else is set
-// here. A PostToolUse row (TOOL_RESULT) is checked as strictly, and is not
-// for storing.
-func traceEventFromRow(line, container, tenant string, now time.Time) (*pb.TraceEvent, uint32) {
+// traceEventFromRow builds the event to store from one spool row, or nil.
+// Only what a hook or the prompt wrapper can know is taken from the row: ids,
+// the tool, the path, the command, the time and which of the two wrote it.
+// Everything else is set here.
+func traceEventFromRow(line, container, tenant string, now time.Time) *pb.TraceEvent {
 	if len(line) > maxTraceRowBytes {
-		return nil, 0
+		return nil
 	}
 	in := &pb.TraceEvent{}
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(line), in); err != nil {
-		return nil, 0
+		return nil
 	}
 	if !isTraceRowID(in.GetEventId()) || in.GetSessionId() == "" {
-		return nil, 0
+		return nil
 	}
-	switch in.GetType() {
-	case pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT, pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL, pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_RESULT:
-	default:
-		return nil, 0
+	if in.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT && in.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL {
+		return nil
 	}
 	// Two writers share the spool: the hook, and the `guardrail chat` prompt
 	// wrapper (#4392), which writes prompts only. A row may say it is the
 	// wrapper's, which shows where it came from and vouches for nothing more:
 	// both are box-reported. Any other source a row names is ignored.
 	source := pb.TraceEventSource_TRACE_EVENT_SOURCE_HOOK
-	pid := in.GetHookPid()
 	if in.GetSource() == pb.TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER {
 		if in.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT {
-			return nil, 0
+			return nil
 		}
 		source = pb.TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER
-		pid = 0 // the wrapper is not the hook
 	}
 	for _, id := range []string{in.GetSessionId(), in.GetPromptId(), in.GetToolUseId(), in.GetToolName()} {
 		if len(id) > maxTraceIDBytes {
-			return nil, 0
+			return nil
 		}
 	}
 	// Postgres cannot store a NUL, and one such row would fail its whole batch
 	// on every round.
 	for _, s := range append([]string{in.GetSessionId(), in.GetPromptId(), in.GetToolUseId(), in.GetToolName(), in.GetPath()}, in.GetArgv()...) {
 		if strings.ContainsRune(s, 0) {
-			return nil, 0
+			return nil
 		}
 	}
 	if in.GetOccurredAt() == nil || in.GetOccurredAt().CheckValid() != nil {
-		return nil, 0
+		return nil
 	}
 	at := in.GetOccurredAt()
 	if at.AsTime().After(now) {
@@ -688,12 +546,8 @@ func traceEventFromRow(line, container, tenant string, now time.Time) (*pb.Trace
 		IdentitySource: pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED,
 		OccurredAt:     at,
 	}
-	if ev.Type == pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_RESULT {
-		ev.Path, ev.Argv = "", nil // a result row names its call only
-		return ev, pid
-	}
 	if _, err := trace.Prepare(ev, now); err != nil {
-		return nil, 0
+		return nil
 	}
-	return ev, pid
+	return ev
 }

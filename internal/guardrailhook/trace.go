@@ -7,11 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math"
 	"os"
 	"path/filepath"
-	"strings"
-	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -54,22 +51,9 @@ func TraceSwitchedOn(path string) bool {
 
 var errTraceSpoolFull = errors.New("trace spool is full")
 
-// Bounds on the text a trace row carries, well inside the collector's bound
-// on a row (64 KiB): a row the collector skips for its size would leave a
-// tool call with a PostToolUse row and no PreToolUse row, which reads as a
-// hook that did not fire (#4385).
-const (
-	maxTraceCommandBytes = 16 << 10
-	maxTracePathBytes    = 4 << 10
-)
-
-// recordTrace appends the event to the trace spool: a prompt, a tool call
-// about to run, or a tool call that ran. Best effort: it never fails the
-// agent's call, and a row it cannot write leaves traceDroppedFile behind.
-//
-// Every row the hook writes names its own process (hook_pid, in the box's
-// pid namespace), so the daemon can tell a hook start the kernel saw that
-// left no row (#4385).
+// recordTrace appends the event to the trace spool: a prompt, or a tool call
+// about to run. Best effort: it never fails the agent's call, and a row it
+// cannot write leaves traceDroppedFile behind.
 func (c *call) recordTrace(ctx context.Context) {
 	ev := &pb.TraceEvent{
 		SessionId:      c.in.SessionID,
@@ -78,7 +62,6 @@ func (c *call) recordTrace(ctx context.Context) {
 		Attribution:    pb.TraceAttribution_TRACE_ATTRIBUTION_DIRECT,
 		IdentitySource: pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED,
 		OccurredAt:     timestamppb.New(c.h.cfg.Now()),
-		HookPid:        ownPID(),
 	}
 	switch c.ev {
 	case pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_USER_PROMPT_SUBMIT:
@@ -97,43 +80,14 @@ func (c *call) recordTrace(ctx context.Context) {
 		}
 		// An input of another shape leaves both empty; the call is still recorded.
 		_ = json.Unmarshal(c.in.ToolInput, &input)
-		ev.Path = traceText(redact.Command(cmp.Or(input.FilePath, input.NotebookPath, input.Path)), maxTracePathBytes)
+		ev.Path = redact.Command(cmp.Or(input.FilePath, input.NotebookPath, input.Path))
 		if input.Command != "" {
-			ev.Argv = []string{traceText(redact.Command(input.Command), maxTraceCommandBytes)}
+			ev.Argv = []string{redact.Command(input.Command)}
 		}
-	case pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_USE:
-		// Only which call ended: the daemon matches it to the call's
-		// PreToolUse row. The tool's input and output are not recorded.
-		ev.Type = pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_RESULT
-		ev.ToolName, ev.ToolUseId = c.in.ToolName, c.in.ToolUseID
 	default:
 		return
 	}
 	_ = recordTraceRow(ctx, c.h.cfg.StateDir, c.h.cfg.SpoolMaxBytes, ev)
-}
-
-// ownPID is the hook's process id as the box sees it.
-func ownPID() uint32 {
-	pid := os.Getpid()
-	if pid <= 0 || uint64(pid) > math.MaxUint32 {
-		return 0
-	}
-	return uint32(pid) // #nosec G115 -- range checked above
-}
-
-// traceText makes s storable and bounded: a NUL (which the trace store cannot
-// keep) becomes U+FFFD, and text past limit bytes is cut at a character
-// boundary and ends in "…".
-func traceText(s string, limit int) string {
-	s = strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
-	if len(s) <= limit {
-		return s
-	}
-	cut := limit - len("…")
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + "…"
 }
 
 // recordTraceRow appends ev to the trace spool in stateDir, or leaves

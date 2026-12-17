@@ -88,13 +88,6 @@ type Mark struct {
 	At        time.Time
 	SessionID string
 	PromptID  string
-	// HookPID is the process id, in the box's pid namespace, of the hook that
-	// wrote the row; 0 when the row names none (an older hook, the prompt
-	// wrapper). Hook does not use it (#4385).
-	HookPID uint32
-	// ToolResult: the row is a PostToolUse row, which says a tool call ended.
-	// It is evidence of the hook running, not of which prompt was open.
-	ToolResult bool
 }
 
 // Verdict is what to write on a kernel event. Empty ids are not known.
@@ -265,10 +258,9 @@ func (c *Correlator) LineageOf(container string, pid uint32, start uint64) Linea
 	return c.walk(b, pid, start)
 }
 
-// Hook records a collected hook row. A row with no session, and a PostToolUse
-// row, are ignored.
+// Hook records a collected hook row. A row with no session is ignored.
 func (c *Correlator) Hook(m Mark) {
-	if m.SessionID == "" || m.ToolResult {
+	if m.SessionID == "" {
 		return
 	}
 	c.mu.Lock()

@@ -96,8 +96,6 @@ type ExecTraceStats struct {
 	OverRate uint64 // execs not filed: over the per-minute bound
 	Overflow uint64 // execs not filed: too many were waiting
 	NoPrompt uint64 // events filed with no prompt: hook rows late or lost
-	// HookNoRow: hook starts that left no row (#4385), each a box gap.
-	HookNoRow uint64
 }
 
 type pendingExec struct {
@@ -122,8 +120,6 @@ type execTraceBox struct {
 	opens map[uint32][]openLineage
 	// left: when the box left the mode; zero while it is followed.
 	left time.Time
-	// hooks: the hook starts waiting for their rows (#4385).
-	hooks hookGaps
 }
 
 // openLineage is a process's lineage from at on. start names the process.
@@ -139,12 +135,9 @@ type openLineage struct {
 // follow (SetBoxes); the hook trace collector feeds it hook rows
 // (guardraildropin.TraceMarks).
 type ExecTraceRecorder struct {
-	sink    traceInserter
-	corr    *correlate.Correlator
-	parents correlate.Parents
-	// hookProcs reads a hook start's process from /proc (#4385); nil judges
-	// no hook start.
-	hookProcs  hookProcReader
+	sink       traceInserter
+	corr       *correlate.Correlator
+	parents    correlate.Parents
 	now        func() time.Time
 	maxPending int
 	ringLost   func() int64 // the kernel's dropped-record count; nil before the watcher is set
@@ -174,18 +167,13 @@ type ExecTraceRecorder struct {
 	done     chan struct{}
 }
 
-// NewExecTraceRecorder returns a recorder that follows no box yet. With
-// parents read from /proc, hook starts are read from the same /proc.
+// NewExecTraceRecorder returns a recorder that follows no box yet.
 func NewExecTraceRecorder(sink traceInserter, parents correlate.Parents) *ExecTraceRecorder {
-	r := &ExecTraceRecorder{
+	return &ExecTraceRecorder{
 		sink: sink, corr: correlate.New(parents), parents: parents, now: time.Now, maxPending: execTraceMaxPending,
 		queue: make(chan ExecEventRecord, execTraceQueue), boxes: map[string]*execTraceBox{}, leaving: map[string]*execTraceBox{},
 		stopCh: make(chan struct{}), done: make(chan struct{}),
 	}
-	if p, ok := parents.(procParents); ok {
-		r.hookProcs = procHookReader{root: p.root}
-	}
-	return r
 }
 
 // boxLossNoter notes records the daemon dropped for a box; *trace.BoxLosses
@@ -338,9 +326,8 @@ func (r *ExecTraceRecorder) Offer(rec ExecEventRecord) {
 func (r *ExecTraceRecorder) Hook(m correlate.Mark) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if b := r.boxes[m.Container]; b != nil {
+	if r.boxes[m.Container] != nil {
 		r.corr.Hook(m)
-		b.hooks.addRow(m.HookPID, m.At)
 	}
 }
 
@@ -356,7 +343,6 @@ func (r *ExecTraceRecorder) Collected(container string, through time.Time, lost 
 	if lost && through.After(b.lostThrough) {
 		b.lostThrough = through
 	}
-	r.judgeHooksLocked(container, b, through)
 }
 
 // Stats returns the box's counters.
@@ -384,15 +370,11 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 	if r.parents != nil {
 		_, start, _ = r.parents.Parent(rec.Event.HostPID) // 0 when it is already gone
 	}
-	hs, isHook := r.readHookStart(rec)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b := r.boxes[rec.Container]
 	if b == nil {
 		return // left the mode since it was queued
-	}
-	if isHook {
-		b.hooks.addStart(rec.Container, hs)
 	}
 	lin := r.corr.Exec(correlate.Exec{
 		Container: rec.Container, At: rec.At, PID: rec.Event.HostPID, PPID: rec.Event.PPID, Start: start, Hook: isHookExec(rec),
