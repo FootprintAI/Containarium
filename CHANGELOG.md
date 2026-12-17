@@ -7,6 +7,138 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.157.0] - 2026-12-17
+
+
+### Added
+
+- **Trace events can describe a file-open record** (#4377). A `FILE_OPEN`
+  trace event now carries the file's identity (mount, device, inode), the
+  last time it was opened, how many opens it stands for, and whether events
+  may be missing from its period. The daemon has a merger that folds repeated
+  opens into one record per 60 seconds, never across prompts, sessions or
+  processes. Nothing records workspace opens yet.
+- **Agent task trace storage and query API** (#4382). The daemon can store
+  trace events for a box and serves them at
+  `/v1/traces/{container_name}/sessions/{session_id}/events` (`audit:read`
+  plus access to the box). Command arguments are masked before storage
+  for known secret patterns only, and
+  records have their own retention class (`--task-trace`, default 90 days).
+  Nothing records events yet, and there is no CLI command yet.
+- **The guardrail hook can record a trace of an agent's prompts and tool
+  calls** (#4383): `containarium guardrail hook <event> --trace`, off by
+  default. It keeps the session, prompt and tool-call ids, the file path and
+  the masked command in the hook's state directory, never a prompt's text.
+  Nothing collects these records yet.
+- **`containarium audit trace`** (#4384): `containarium audit trace <box>
+  --session <id> [--prompt <id>]` lists one agent session's trace in time
+  order: prompts and tool calls from the guardrail hook, and process starts and
+  file opens observed for the session. Each event shows its attribution and
+  identity source; a process the agent started with no Bash tool call before
+  it in its prompt is flagged `no-tool-call`. A coverage section is always
+  printed, including what the trace cannot contain (records with no session,
+  network flows). `--json` gives the same as one document. Needs `audit:read`
+  and access to the box.
+  The platform MCP tool `audit_trace` returns the same as `--json`.
+- **The daemon collects the guardrail hook's trace records** (#4383): a daemon
+  with a database reads each hook-enabled box's `trace.jsonl` every 30 seconds
+  and stores the rows as trace events, filed under the box and tenant the
+  daemon knows, never the ones a row claims. The box needs no route to the
+  daemon. The managed drop-in does not pass `--trace` yet, and lost rows are
+  only logged, not reported by an API.
+- **`guardrail chat` sessions can be traced** (#4392):
+  `containarium guardrail chat --trace` (or the box's trace switch) records
+  each prompt it is given, a refused one included, with its session and prompt
+  ids and never its text, in the same spool the guardrail hook uses. The daemon
+  collects these rows as source `WRAPPER`, and a hook under that claude does
+  not record the same prompt a second time.
+- **Per-box agent task trace switch** (#4383): an admin switches a box's
+  trace on with `containarium guardrail dropin trace <box> --one-session` and
+  off with `--off` (`SetBoxTraceMode`, `PUT /v1/containers/{username}/trace-mode`).
+  On declares that the box runs one coding agent session at a time and makes
+  its guardrail hooks record each prompt (never its text) and tool call for
+  the daemon to collect. It is off by default, needs the guardrail hook on,
+  and goes off with it. The managed drop-in is not changed: the daemon keeps a
+  root-owned file beside the pinned hook binary, so a pinned binary older than
+  this release keeps working and records nothing. Kernel events are not yet
+  filed under the session.
+- **Workspace watch: record every file open under a path in a box** (#4377).
+  `containarium security workspace-watch set <box> [--prefix /workspace]` (and
+  `get`, `off`; MCP `security_workspace_watch_get` / `_set`) makes the daemon
+  store a trace record for opens under the prefix inside the box (not `O_PATH`
+  opens; a recorded open may still have been refused). The record holds the full path, the access mode, the process and the
+  file's identity, never contents, and an open does not show that data moved.
+  Repeated opens within 60 seconds are merged into one record with a count. When
+  the kernel drops opens, the records it is holding are marked incomplete; a record started just after
+  may not be.
+  `security sentry status` and `threat_sentry_watcher_events_lost_total` now
+  report the drop counts. The switch needs the daemon's database and is kept
+  across restarts. Records carry no session yet, and no API returns them yet.
+- **Exec events in the agent task trace** (#4383): for a box in one-session
+  mode (`containarium guardrail dropin trace <box> --one-session`) the daemon
+  files every program start in the box as a `PROCESS_EXEC` trace event, tied to
+  the session and prompt through the process tree and the hook's rows. A
+  background process stays with the prompt that started it, and an SSH user's
+  commands are `UNATTRIBUTED`. A box files at most 900 such events a minute;
+  what is over, or cannot be tied to a prompt, is marked `incomplete`. Needs
+  exec telemetry and a database.
+- **File opens in a session's trace** (#4383, #4377): for a box in one-session
+  mode with the workspace watch on, each `FILE_OPEN` record now carries the
+  session and prompt of the process that opened the file, so a session's trace
+  query returns it. Before, these records had no session and no query returned
+  them. A record that closes before the hook's rows were collected gets no
+  prompt and is marked `incomplete`.
+- **MCP tool for the per-box agent task trace switch** (#4383):
+  `guardrail_dropin_trace` (`container`, and `one_session` or `off`) does what
+  `containarium guardrail dropin trace <box> --one-session | --off` does. It
+  needs the `security:write` scope, and the daemon also requires the admin role.
+
+### Fixed
+
+- **Trace queries return bounded pages** (#4384): `QueryTraceEvents` keeps each
+  response under 2 MiB, so a large session trace no longer fails at the REST
+  gateway's 4 MiB gRPC limit. A page can hold fewer events than `limit`; follow
+  `next_offset` (0 at the end) for the rest. `total_count` is still the full
+  count. An event larger than 16 KiB is shortened in the response (long
+  arguments and paths first) and marked `truncated`; the stored event is
+  unchanged.
+- **File opens in a session's trace keep their attribution in two more cases** (#4383):
+  a process's lineage is taken when it opens the file. A process that is
+  reparented and starts another program before its record closes, or a forked
+  child that exits, keeps the prompt it had. The records of a one-session box
+  that stops are attributed for a grace period after the stop.
+
+### Security
+
+- **Audit and trace redaction covers more credential shapes** (#4383): prefixed
+  names such as `DB_PASSWORD=` or `GITHUB_TOKEN=`, and quoted values that
+  contain spaces. It is still pattern-based and does not catch every secret.
+- **`guardrail chat` no longer lets an `@`-mentioned file reach the model**
+  (#4394). Claude Code inlines such a file without a tool call, so it was sent
+  unredacted unless the machine already disabled file mentions. The wrapper now
+  disables them, and `@path` in a prompt is sent as those characters.
+- **Behaviour change: a token is no longer sent over plain `http://` to a remote
+  server** (#4400). Until now, writing `--server http://<host>:8080` was taken as
+  consent. CLI commands now refuse it, and so does `containarium login`, because
+  the server returns the token in that exchange. Loopback (`localhost`,
+  `127.0.0.0/8`, `::1`) and `https://` work as before.
+  - **Who is affected:** anyone who points the CLI at a remote `http://` address,
+    including scripts, CI and saved logins.
+  - **What to do:** use `https://`, or tunnel to the API
+    (`ssh -L 8080:127.0.0.1:8080 <host>`). To keep sending the token unencrypted,
+    set `CONTAINARIUM_ALLOW_PLAINTEXT_FALLBACK=1`.
+  - Also applies to the standalone `sentinel ssh-sessions ship` and to
+    `model-gateway revoke`. The MCP server (`CONTAINARIUM_MCP_ALLOW_INSECURE`),
+    the sentinel's own shipper and in-box callers are unchanged.
+
+### Documentation
+
+- **The guardrail page now says what kernel enforcement covers** (#2374).
+  No guardrail check is enforced below user space yet. The eBPF network
+  policy can back "the consumer reaches nothing else" only when an operator
+  arms it and sets an enforce policy for the box (IPv4 only); the guardrail
+  deploy gate neither installs nor checks one. Design follow-up: #4372.
+
 ## [0.156.0] - 2026-12-16
 
 
