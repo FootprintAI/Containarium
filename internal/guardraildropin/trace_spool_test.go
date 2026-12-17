@@ -762,3 +762,48 @@ func TestTraceCollector_FailedFirstRoundDoesNotDateALoss(t *testing.T) {
 		t.Errorf("gaps = %v, want one with an unknown start", sink.gaps)
 	}
 }
+
+// slowBox moves the clock on while it reads, as a read that takes a while does.
+type slowBox struct {
+	*spoolBox
+	advance func()
+}
+
+func (b slowBox) ExecWithExitCode(container string, c []string) (string, string, int, error) {
+	if len(c) == 12 && c[8] == "alice" && c[11] == "read" {
+		b.advance()
+	}
+	return b.spoolBox.ExecWithExitCode(container, c)
+}
+
+// #4451: the loss is pending until a report vouches past the time the marker
+// was read, not past the start of the round that read it.
+func TestTraceCollector_LossIsClearedPastTheMarkerReadNotTheRoundStart(t *testing.T) {
+	inner := &spoolBox{reads: map[string]string{"alice": spoolOut(toolRow(rowID))}}
+	marks := &fakeMarks{}
+	var now time.Time
+	var readTakes time.Duration
+	c := newTraceCollector(nil, &fakeSink{}, oneSessionBox(traceBox))
+	c.run.box = slowBox{inner, func() { now = now.Add(readTakes) }}
+	c.clock = func() time.Time { return now }
+	c.SetMarks(marks)
+	ctx := context.Background()
+	round := func(s time.Duration) { now = traceNow.Add(s); c.tick(ctx) }
+	round(0)
+	// The marker is read 20s into the round that starts at +30s.
+	inner.reads["alice"] = "0 1 0 0\n"
+	readTakes = 20 * time.Second
+	round(30 * time.Second) // reported through +15s
+	inner.reads["alice"] = spoolOut(toolRow(rowID))
+	readTakes = 0
+	round(60 * time.Second) // through +45s
+	round(90 * time.Second) // through +75s: past the read at +50s
+	round(120 * time.Second)
+	f := func(s time.Duration, lost bool) string {
+		return fmt.Sprintf("%s %s %v", traceBox, traceNow.Add(s).Format(time.RFC3339), lost)
+	}
+	want := []string{f(15*time.Second, true), f(45*time.Second, true), f(75*time.Second, true), f(105*time.Second, false)}
+	if strings.Join(marks.collected, "|") != strings.Join(want, "|") {
+		t.Errorf("collected %v, want %v", marks.collected, want)
+	}
+}

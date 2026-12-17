@@ -161,7 +161,8 @@ type TraceCollector struct {
 	// fresh rows: the round after a clean one, or the first round the daemon
 	// made on the box. Rows a later round finds lost were lost since then.
 	collectedAt map[string]time.Time
-	// lostAt is, per box, the start of the latest round that read a loss. The
+	// lostAt is, per box, the time the latest round that read a loss had read
+	// every spool and marker of the box. The
 	// loss stays pending, and every report to marks says "lost", until a report
 	// vouches for rows up to or past that time: the round that read the loss
 	// vouches only up to its start less traceRowSlack, and a round after a
@@ -270,6 +271,10 @@ func (c *TraceCollector) tick(ctx context.Context) {
 			}
 		}
 		st.LastError = strings.Join(errs, "; ")
+		// A marker was read some time after the round began; rows dropped up to
+		// then are the loss, so it is cleared only by a report past this time
+		// (#4451).
+		readEnd := c.clock()
 		c.mu.Lock()
 		wasClean, known := c.clean[b.Name]
 		c.clean[b.Name] = len(errs) == 0
@@ -281,7 +286,7 @@ func (c *TraceCollector) tick(ctx context.Context) {
 			c.collectedAt[b.Name] = now
 		}
 		if st.RowsLost {
-			c.lostAt[b.Name] = now
+			c.lostAt[b.Name] = readEnd
 		}
 		lostAt, pending := c.lostAt[b.Name]
 		c.mu.Unlock()
