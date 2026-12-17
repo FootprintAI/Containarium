@@ -320,7 +320,7 @@ func what(ev *pb.TraceEvent) string {
 // must not reach the reader's terminal with control sequences: every rune that
 // is not printable — C0, DEL, C1, bidirectional overrides and isolates, line
 // and paragraph separators, other format characters — is written as a Go-style
-// escape (\x1b, ‮), as is every byte that is not valid UTF-8. A backslash
+// escape (\x1b, \u202e), as is every byte that is not valid UTF-8. A backslash
 // is doubled so a literal "\x1b" in a path cannot pass for an escaped ESC. The
 // result is one line, so a table row cannot be split or rewritten.
 func escape(s string) string {
