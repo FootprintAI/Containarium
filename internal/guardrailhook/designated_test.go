@@ -3,6 +3,7 @@ package guardrailhook
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -185,5 +186,118 @@ func TestDesignated_StateFailuresFailClosed(t *testing.T) {
 	out := fire(t, h, evPost, readIn("s1", "/w/Foo.java", `,"limit":2`, "BODY-FOO tail"))
 	if got := redactedContent(t, out); strings.Contains(got, "BODY-FOO") || !strings.Contains(got, withheldNoticeText) {
 		t.Errorf("result = %s, want it withheld", got)
+	}
+}
+
+// A symlink to a file is the same file: a path learned by one name is denied
+// by the other, in both directions, on real files.
+func TestDesignated_WriteDenialFollowsFileSymlinks(t *testing.T) {
+	root := t.TempDir()
+	realFile := filepath.Join(root, "Foo.java")
+	if err := os.WriteFile(realFile, []byte("class Foo {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "Link.java")
+	if err := os.Symlink(realFile, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	dirLink := filepath.Join(t.TempDir(), "dirlink")
+	if err := os.Symlink(root, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(root, "Other.java")
+	if err := os.WriteFile(other, []byte("class Other {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, learn, write string }{
+		{"learned by real name, written through file symlink", realFile, link},
+		{"learned through file symlink, written by real name", link, realFile},
+		{"learned by real name, written through directory symlink", realFile, filepath.Join(dirLink, "Foo.java")},
+		{"learned through directory symlink, written by real name", filepath.Join(dirLink, "Foo.java"), realFile},
+		{"learned through file symlink, written through directory symlink", link, filepath.Join(dirLink, "Foo.java")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newHandler(t, func(c *Config) { c.Engine = designatedEngine(designatedMark("BODY-FOO", "Foo.run")) })
+			fire(t, h, evPost, readIn("s1", tc.learn, "", "BODY-FOO"))
+			in := preInputIn("s1", "Write", `{"file_path":`+q(tc.write)+`}`)
+			if !isDeny(fire(t, h, evPre, in)) {
+				t.Errorf("write to %s was not denied after learning %s", tc.write, tc.learn)
+			}
+			if isDeny(fire(t, h, evPre, preInputIn("s1", "Write", `{"file_path":`+q(other)+`}`))) {
+				t.Error("an unrelated file was denied")
+			}
+		})
+	}
+}
+
+// A file that does not exist yet is keyed by its resolved directory, so a
+// write through a directory symlink still matches.
+func TestDesignated_NewFileKeyedByResolvedDirectory(t *testing.T) {
+	root := t.TempDir()
+	dirLink := filepath.Join(t.TempDir(), "dirlink")
+	if err := os.Symlink(root, dirLink); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	h, _ := newHandler(t, func(c *Config) { c.Engine = designatedEngine(designatedMark("BODY-FOO", "Foo.run")) })
+	fire(t, h, evPost, readIn("s1", filepath.Join(root, "Gone.java"), "", "BODY-FOO"))
+	if !isDeny(fire(t, h, evPre, preInputIn("s1", "Write", `{"file_path":`+q(filepath.Join(dirLink, "Gone.java"))+`}`))) {
+		t.Error("write through a directory symlink to a not-yet-existing file was not denied")
+	}
+}
+
+// The deny reason is agent-facing: it says the path is designated and points
+// at the redacted view, and does not list ways around the check (the known
+// limit is stated for operators in the architecture doc and changelog).
+func TestDesignated_DenyReasonDoesNotListBypasses(t *testing.T) {
+	h, _ := newHandler(t, func(c *Config) { c.Engine = designatedEngine(designatedMark("BODY-FOO", "Foo.run")) })
+	fire(t, h, evPost, readIn("s1", "/w/Foo.java", "", "BODY-FOO"))
+	out := fire(t, h, evPre, preInputIn("s1", "Edit", `{"file_path":"/w/Foo.java"}`))
+	if !isDeny(out) {
+		t.Fatal("not denied")
+	}
+	reason := out.HookSpecificOutput.PermissionDecisionReason
+	for _, want := range []string{"designated source", "Nothing was written", "redacted"} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("deny reason %q lacks %q", reason, want)
+		}
+	}
+	for _, bad := range []string{"shell", "sed", "tee", "redirect", "hard link"} {
+		if strings.Contains(strings.ToLower(reason), bad) {
+			t.Errorf("deny reason %q mentions %q", reason, bad)
+		}
+	}
+}
+
+// A fragment read through the other name of a learned file (symlink vs real
+// name) gets its reference unit, in both directions.
+func TestDesignated_FragmentReadThroughOtherNameGetsReference(t *testing.T) {
+	root := t.TempDir()
+	realFile := filepath.Join(root, "Foo.java")
+	if err := os.WriteFile(realFile, []byte("class Foo {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "Link.java")
+	if err := os.Symlink(realFile, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, tc := range []struct{ name, learn, frag string }{
+		{"learned by real name, fragment through symlink", realFile, link},
+		{"learned through symlink, fragment by real name", link, realFile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := designatedEngine(designatedMark("BODY-FOO", "Foo.run"))
+			h, _ := newHandler(t, func(c *Config) {
+				c.Engine = eng
+				c.ReadFile = func(p string) ([]byte, error) { return []byte("whole " + p), nil }
+			})
+			fire(t, h, evPost, readIn("s1", tc.learn, "", "BODY-FOO"))
+			fire(t, h, evPost, readIn("s1", tc.frag, `,"limit":2`, "more"))
+			for _, u := range eng.LastRequest().GetUnits() {
+				if strings.HasPrefix(u.GetUnitId(), "ref:") {
+					return
+				}
+			}
+			t.Errorf("fragment read of %s after learning %s got no ref: unit", tc.frag, tc.learn)
+		})
 	}
 }
