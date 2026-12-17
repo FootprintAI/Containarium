@@ -44,8 +44,8 @@ const maxReferenceBytes = 1 << 20
 // maxContextBytes is the most the manifest and the reference units of one
 // request may add together: two files at the per-file limit. It stays under
 // gRPC's 4 MiB receive limit with room for the units of the result itself. A
-// file that does not fit is left out and stays out for the session (the record
-// of learned paths is append-only), so restoring it does not help; only a new
+// file that does not fit is left out while it is over the limit; learned paths
+// are not removed within a session, so restoring it does not help and a new
 // session does. A scan that needs a file left out is not sent in part: it is
 // not scanned.
 const maxContextBytes = 2 << 20

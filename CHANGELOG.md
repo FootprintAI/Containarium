@@ -112,6 +112,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   finding is sent as a reference unit on later reads, and `Edit`, `Write` and
   `NotebookEdit` on that path are denied for the session.
 
+### Changed
+
+- **The guardrail hook sends the designated-source path manifest and reference
+  units on every scan** (#4434): once a session has learned a path to hold
+  designated source units, each later scan of that session carries a
+  `manifest:paths` unit listing the learned paths and a `ref:<path>` unit with
+  each file's text, so a fragment from `grep`, a diff hunk or a compiler error
+  can be matched by the engine even when the tool names no path. Together they
+  are limited to 2 MiB per request. A learned file that is missing, unreadable
+  or does not fit is left out of the context and tried again on the next scan;
+  only the scans that read it or name it are withheld (the message names the
+  file and says to restore it or start a new session), and no request is made
+  for them. Other prompts and results are scanned as usual.
+  Known limit: while a learned file is unavailable, a fragment of it that names
+  no file (for example `grep -h` output) is not caught.
+
 ### Fixed
 
 - **Trace queries return bounded pages** (#4384): `QueryTraceEvents` keeps each
@@ -141,6 +157,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool now continue by offset when the daemon reports more events than it has
   returned. A read that still ends short below `--max` says the daemon
   returned no more instead of suggesting `--max`.
+- **Hook trace losses are reported** (#4385): rows the guardrail hook could not
+  write (its `trace.dropped` marker), an unreadable spool and an oversized one
+  are recorded as a box gap in the trace's coverage. The marker is no longer
+  sticky: each drop is reported once, so a box whose hook once dropped a row
+  gets prompts on its exec events again. `containarium audit trace` and the
+  `audit_trace` MCP tool print the daemon's coverage: trace status, each
+  source, and the recorded gaps.
+- **Guardrail hook write denial resolves the whole path** (#4443, follow-up to #4434): a designated source path is now keyed by its fully resolved path, the file's own symlink included, so editing a designated file through a symlink (or a symlink pointing at it) is denied. Known limit, tracked in #4441: the denial covers the `Edit`, `Write` and `NotebookEdit` tools only and does not cover shell writes (`sed -i`, redirects, `tee`), hard links, or a dangling final symlink.
+- **Hook trace losses are no longer hidden** (#4446): a lost-rows marker could be
+  acknowledged without the exec and file events of its last seconds, or of a
+  round that followed a failed one, being flagged `incomplete`; and a rejected
+  spool could be removed before its gap was stored. The loss now stays pending
+  until a round has vouched past the time it was read, and the marker is set
+  aside before a rejected spool is removed. A gap after a leftover-only round
+  also starts at the last fresh read.
+- **`audit trace` prints how far the trace was observed** (#4450): the text output now carries the coverage's `observed_through` (or says it is not recorded), as the JSON output already did.
 
 ### Security
 
