@@ -58,6 +58,9 @@ type scanned struct {
 	// notScanned says why the text was not scanned at all; "" for a full
 	// scan.
 	notScanned string
+	// userMessage tells the user why a result was withheld because a designated
+	// file was not available as context; it names the file, never its text.
+	userMessage string
 	// asked says what PostToolUse asked for about a result it
 	// could not scan: the replacement it requested and what that kept, or
 	// why it requested none. Empty on every other path.
@@ -152,21 +155,23 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		total += len(text)
 		req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: unitid.Build(i, mode.path), Text: text})
 	}
-	// A path learned to be designated goes along as a reference unit, so the
-	// engine can judge a fragment of it. When that cannot be arranged the
-	// text is not scanned.
-	var refErr error
-	if mode.path != "" {
-		key := c.pathKey(mode.path)
-		designated, err := c.state.isDesignated(c.in.SessionID, key)
-		if err == nil && designated {
-			var text string
-			if text, err = c.referenceText(mode.path); err == nil {
-				req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: unitid.BuildReference(mode.path), Text: text})
-			}
-		}
-		refErr = err
+	// The paths learned to be designated go along as one manifest unit and a
+	// reference unit each, whatever the text came from, so the engine can
+	// judge a fragment (a grep line, a diff hunk, a compiler error). When that
+	// cannot be arranged the text is not scanned.
+	ctxUnits, missing, refErr := c.designatedContext()
+	req.Units = append(req.Units, ctxUnits...)
+	var texts []string
+	for _, u := range units {
+		texts = append(texts, u.text())
 	}
+	keyPath := ""
+	if mode.path != "" {
+		keyPath = c.pathKey(mode.path)
+	}
+	// A scan that needs a file that is not available as context is not
+	// scanned, and no request is made for it; every other scan goes on.
+	needMsg := unavailableFor(missing, keyPath, texts)
 
 	var byUnit map[int][]span
 	var err error
@@ -180,7 +185,13 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		if mode.strict {
 			return nil, refErr
 		}
-		res.notScanned = "the designated-source context for this file was not available: " + refErr.Error()
+		res.notScanned = refErr.Error()
+	case needMsg != "":
+		if mode.strict {
+			return nil, errors.New(needMsg)
+		}
+		res.notScanned = needMsg
+		res.userMessage = needMsg
 	case total > c.h.cfg.FullScanMaxBytes && !mode.strict && !mode.rewrite && !mode.anySize:
 		// Only a scan that can change nothing is skipped for its size: one
 		// that can still refuse, withhold or stop the text asks the engine.
