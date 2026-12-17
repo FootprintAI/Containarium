@@ -130,6 +130,29 @@ message TraceFileIdentity {
   // The filesystem's device number (st_dev).
   uint64 device = 2;
   uint64 inode = 3;
+  // Whether device and inode name this one file (#4377). Unless it is
+  // COVERED, the record is keyed by its path as well, so two files are never
+  // merged into one record.
+  TraceFileIdentityStatus status = 4;
+}
+
+// TraceFileIdentityStatus is the result of the file policy's identity check
+// (#4055) on the mount a workspace file was opened through: whether the file
+// system reports for its files the device the mount has. Where it does not
+// (an overlay whose layers are on different file systems, a btrfs
+// subvolume), a device and inode can name more than one file, so file
+// identity is not covered there; the path is still recorded.
+enum TraceFileIdentityStatus {
+  // Recorded before the check existed: not known.
+  TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED = 0;
+  // The check passed for this mount: device and inode name one file.
+  TRACE_FILE_IDENTITY_STATUS_COVERED = 1;
+  // The check failed for this mount: device and inode may name another file
+  // too. The path is what the record names.
+  TRACE_FILE_IDENTITY_STATUS_NOT_COVERED = 2;
+  // The check has not been made for this mount yet (the file was gone, was
+  // not a regular file, or the mount could not be read). Not covered either.
+  TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED = 3;
 }
 
 message QueryTraceEventsRequest {
@@ -271,6 +294,12 @@ message TraceSourceCoverage {
   uint64 events = 3;
   // How many of them are marked incomplete.
   uint64 incomplete_events = 4;
+  // File source only (#4377): records whose file identity the check found
+  // not covered, and records whose identity was not checked (including
+  // records stored before the check existed). Neither changes status: no
+  // event is missing, and those records still carry their path.
+  uint64 identity_not_covered_events = 5;
+  uint64 identity_not_checked_events = 6;
 }
 
 // TraceCoverage is what a trace says about its own completeness.

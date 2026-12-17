@@ -138,3 +138,30 @@ func TestBuildCoverage_UnreadPeriod(t *testing.T) {
 		})
 	}
 }
+
+// #4377 Q6: file records whose identity is not covered, or was not checked,
+// are counted on the file source. They are not missing events, so the
+// source's status does not change.
+func TestBuildCoverage_FileIdentity(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	c := BuildCoverage([]TypeCount{
+		{Type: pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT, Events: 1, First: t0, Last: t0},
+		{Type: pb.TraceEventType_TRACE_EVENT_TYPE_PROCESS_EXEC, Events: 1, First: t0, Last: t0},
+		{Type: pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN, Events: 6, IdentityNotCovered: 2, IdentityNotChecked: 1, First: t0, Last: t0.Add(time.Second)},
+	}, nil, 0, t0.Add(time.Hour))
+	file := c.GetSources()[2]
+	if file.GetSource() != pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_FILE {
+		t.Fatalf("third source = %v, want file", file.GetSource())
+	}
+	if file.GetIdentityNotCoveredEvents() != 2 || file.GetIdentityNotCheckedEvents() != 1 {
+		t.Errorf("file identity counts = %d not covered, %d not checked; want 2, 1", file.GetIdentityNotCoveredEvents(), file.GetIdentityNotCheckedEvents())
+	}
+	if file.GetStatus() != pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_COMPLETE || c.GetStatus() != pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_COMPLETE {
+		t.Errorf("status = %v / file %v, want complete: no event is missing", c.GetStatus(), file.GetStatus())
+	}
+	for _, sc := range c.GetSources()[:2] {
+		if sc.GetIdentityNotCoveredEvents() != 0 || sc.GetIdentityNotCheckedEvents() != 0 {
+			t.Errorf("%v carries file identity counts", sc.GetSource())
+		}
+	}
+}

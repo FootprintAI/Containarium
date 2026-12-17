@@ -58,6 +58,7 @@ func newWorkspaceWatchGetCmd() *cobra.Command {
 				return err
 			}
 			workspacewatch.Render(cmd.OutOrStdout(), args[0], out.GetWatch())
+			workspacewatch.RenderFileIdentity(cmd.OutOrStdout(), out.GetFileIdentity())
 			return nil
 		},
 	}

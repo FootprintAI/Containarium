@@ -372,7 +372,20 @@ is neither recorded nor counted. Repeated opens of one file by
 one process in one mode within 60 seconds are one record with a first time, a
 last time and a count. Records merge by file identity, not path, and keep the
 first path seen: a file renamed and opened again in the window adds to the
-count under its old name. The box and its owner come from the daemon's own record
+count under its old name.
+
+File identity is only as good as the file system's: on an overlay whose
+layers are on different file systems, or on a btrfs subvolume, a device and
+inode can name more than one file (#4410). The daemon runs the file policy's
+identity check (does the file system report the device its mount has?) once
+per mount a box's records come through, on a regular file the kernel named,
+and stamps each record with the result: `COVERED`, `NOT_COVERED`, or
+`NOT_CHECKED` (the file was gone or was not a regular file; tried again after
+10 seconds). Records that are not `COVERED` merge by path as well, so two files
+are never one record. `workspace-watch get` prints the box's result
+(`file identity not covered: ...`), and the trace coverage counts the file
+records whose identity is not covered or not checked. Path records are kept
+either way. The box and its owner come from the daemon's own record
 of the box. Records carry no session yet (attribution `UNATTRIBUTED`), and the
 trace query API reads by session, so no API returns them yet: they are in the
 daemon database's `trace_events` table.

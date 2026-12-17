@@ -109,6 +109,10 @@
       "description": "TrafficService provides container traffic monitoring capabilities"
     },
     {
+      "name": "TraceService",
+      "description": "TraceService reads agent task traces."
+    },
+    {
       "name": "ThreatDetectionService",
       "description": "ThreatDetectionService serves the background security-sentry's status and\nfindings. GetSentryStatus ships with #1640 (background detection loop);\n*BadDestination* ships with #1641 (known-bad destination rule);\nListFindings/ResolveFinding ship with #1643 (findings delivery + triage);\nrule-config RPCs remain unimplemented — see\ndocs/architecture/continuous-threat-detection.md."
     },
@@ -147,10 +151,6 @@
     {
       "name": "TokensService",
       "description": "TokensService is the admin surface for JWT lifecycle.\n\nRevokeToken requires an admin role + tokens:write scope;\ntenants can't revoke other tenants' tokens. RefreshToken\nis open to any holder of a valid refresh token — that's\nthe whole point of the exchange flow."
-    },
-    {
-      "name": "TraceService",
-      "description": "TraceService reads agent task traces."
     },
     {
       "name": "TrackerService",
@@ -18684,6 +18684,10 @@
         "watch": {
           "$ref": "#/definitions/WorkspaceWatch",
           "description": "enabled is false when no watch is stored for the box."
+        },
+        "fileIdentity": {
+          "$ref": "#/definitions/TraceFileIdentityStatus",
+          "description": "Whether this daemon's workspace records of the box name each file by its\ndevice and inode (#4377): NOT_COVERED when the identity check failed for\nany mount the box's records were opened through since the daemon\nstarted, COVERED when it passed for every one, NOT_CHECKED otherwise\n(nothing recorded yet, or a check still to be made). UNSPECIFIED from a\ndaemon that does not record workspace opens."
         }
       }
     },
@@ -26367,9 +26371,24 @@
         "inode": {
           "type": "string",
           "format": "uint64"
+        },
+        "status": {
+          "$ref": "#/definitions/TraceFileIdentityStatus",
+          "description": "Whether device and inode name this one file (#4377). Unless it is\nCOVERED, the record is keyed by its path as well, so two files are never\nmerged into one record."
         }
       },
       "description": "TraceFileIdentity names a file by the filesystem it lives on and its inode.\nA zero inode means the identity is unknown."
+    },
+    "TraceFileIdentityStatus": {
+      "type": "string",
+      "enum": [
+        "TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED",
+        "TRACE_FILE_IDENTITY_STATUS_COVERED",
+        "TRACE_FILE_IDENTITY_STATUS_NOT_COVERED",
+        "TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED"
+      ],
+      "default": "TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED",
+      "description": "TraceFileIdentityStatus is the result of the file policy's identity check\n(#4055) on the mount a workspace file was opened through: whether the file\nsystem reports for its files the device the mount has. Where it does not\n(an overlay whose layers are on different file systems, a btrfs\nsubvolume), a device and inode can name more than one file, so file\nidentity is not covered there; the path is still recorded.\n\n - TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED: Recorded before the check existed: not known.\n - TRACE_FILE_IDENTITY_STATUS_COVERED: The check passed for this mount: device and inode name one file.\n - TRACE_FILE_IDENTITY_STATUS_NOT_COVERED: The check failed for this mount: device and inode may name another file\ntoo. The path is what the record names.\n - TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED: The check has not been made for this mount yet (the file was gone, was\nnot a regular file, or the mount could not be read). Not covered either."
     },
     "TraceGap": {
       "type": "object",
@@ -26488,6 +26507,15 @@
           "type": "string",
           "format": "uint64",
           "description": "How many of them are marked incomplete."
+        },
+        "identityNotCoveredEvents": {
+          "type": "string",
+          "format": "uint64",
+          "description": "File source only (#4377): records whose file identity the check found\nnot covered, and records whose identity was not checked (including\nrecords stored before the check existed). Neither changes status: no\nevent is missing, and those records still carry their path."
+        },
+        "identityNotCheckedEvents": {
+          "type": "string",
+          "format": "uint64"
         }
       },
       "description": "TraceSourceCoverage is one source's coverage of a trace."

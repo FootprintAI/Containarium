@@ -114,3 +114,32 @@ func TestWorkspaceLossInSentryStatusAndMetric(t *testing.T) {
 		"threat_sentry.watcher_events_lost{watcher=file_open_workspace_unresolved}": 4,
 	})
 }
+
+type fakeWorkspaceIdentitySource struct {
+	fakeFileOpenSource
+	identity map[string]pb.TraceFileIdentityStatus
+}
+
+func (f *fakeWorkspaceIdentitySource) WorkspaceFileIdentity(box string) pb.TraceFileIdentityStatus {
+	return f.identity[box]
+}
+
+// #4377 Q6: `workspace-watch get` says whether the box's records name each
+// file by device and inode, from the daemon's identity check; a box whose
+// watch is off reports nothing.
+func TestWorkspaceWatch_GetReportsFileIdentity(t *testing.T) {
+	s := NewThreatDetectionServer(nil, false, false, "")
+	s.SetWorkspaceWatchStore(&memWatchStore{m: map[string]string{"box1": "/workspace"}})
+	s.SetFileOpenTelemetry(&fakeWorkspaceIdentitySource{identity: map[string]pb.TraceFileIdentityStatus{
+		"box1": pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED,
+		"box2": pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED,
+	}})
+	got, err := s.GetWorkspaceWatch(adminReadCtx(), &pb.GetWorkspaceWatchRequest{Container: "box1"})
+	if err != nil || got.GetFileIdentity() != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED {
+		t.Fatalf("get box1 = %v, %v; want file identity not covered", got, err)
+	}
+	got, err = s.GetWorkspaceWatch(adminReadCtx(), &pb.GetWorkspaceWatchRequest{Container: "box2"})
+	if err != nil || got.GetFileIdentity() != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED {
+		t.Fatalf("get box2 (watch off) = %v, %v; want no identity", got, err)
+	}
+}
