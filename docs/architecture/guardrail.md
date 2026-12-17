@@ -1021,6 +1021,34 @@ who owns the machine.
     killed by a signal (`kill -TERM $$`): the trap never runs;
   - a background command, `PowerShell`, and every session that does not pass `--wrap-failed-commands`, which is the default. A box whose hook comes from the managed drop-in passes it only when the daemon runs with `--guardrail-hook-wrap-failed-commands`, and even then the drop-in grants no `Bash` allow (see "Managed hook drop-in").
 
+  What happens to a failing command's output in each permission mode, with
+  settings that allow all of Bash (the most favourable rules), and
+  `--wrap-failed-commands` on. "Rewritten" means the wrapper ran, the command
+  exited 0 with the status line, and `PostToolUse` replaced the value; "held"
+  means the output reached the model's batch unredacted by `PostToolUse`, so
+  a value in it stops the turn and holds the session. The table is
+  `TestFailingCommandOutput_PermissionModeMatrix`
+  (`internal/guardrailhook/wrap_modes_test.go`), which fails when a cell
+  changes (#4435).
+
+  | permission mode | foreground command | background command | command with its own `EXIT` trap |
+  |---|---|---|---|
+  | `bypassPermissions` | rewritten | held | held |
+  | `default` | rewritten | held | held |
+  | `acceptEdits` | rewritten | held | held |
+  | `dontAsk` | rewritten | held | held |
+  | `plan` | held | held | held |
+  | `auto` | held | held | held |
+  | absent or unknown | held | held | held |
+
+  The modes and cases that are not supported, then, are `plan`, `auto`, any
+  mode the hook does not know, every background command, and every command
+  that replaces the `EXIT` trap. Narrower rules than all of Bash, a `Bash`
+  ask rule, and `--allowedTools` allows move a `default`, `acceptEdits` or
+  `dontAsk` session to the held column too (the rows above assume the best
+  case). The wrapper is also a per-hook flag, so a daemon-wide setting
+  applies to every box alike: it cannot be turned on for one mode.
+
   The status line goes to the command's stdout, so a command that redirects
   its own stdout away (`exec >/dev/null`) hides it and the failure looks
   like a success. The prefix is POSIX shell; it was checked with `bash`,
