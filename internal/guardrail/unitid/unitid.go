@@ -8,6 +8,10 @@
 //   - A unit id "ref:<path>" is a reference unit: the engine returns no
 //     findings for it and may use it as context for the other units of the
 //     same request.
+//   - A unit id "manifest:<name>" is the path-manifest unit: file paths of the
+//     designated source units, no contents. It is handled like a reference
+//     unit: the engine returns no findings for it and may use it as context,
+//     and the hook rejects any finding that names it.
 //   - A finding of kind SECRET may carry the type "NAME:<label>"; the part
 //     before the first ":" is the marker type, the rest a display label.
 package unitid
@@ -20,6 +24,9 @@ import (
 
 // referencePrefix opens the id of a reference unit.
 const referencePrefix = "ref:"
+
+// manifestPrefix opens the id of the path-manifest unit.
+const manifestPrefix = "manifest:"
 
 // Build returns the id of the indexed unit at index. An empty path gives the
 // bare "<index>" form.
@@ -66,3 +73,25 @@ func SplitType(t string) (typ, label string) {
 	typ, label, _ = strings.Cut(t, ":")
 	return typ, label
 }
+
+// BuildManifest returns the id of the path-manifest unit called name.
+func BuildManifest(name string) string { return manifestPrefix + name }
+
+// ParseManifest returns the name of a manifest unit id, and false when id is
+// not one.
+func ParseManifest(id string) (name string, ok bool) {
+	if rest, found := strings.CutPrefix(id, manifestPrefix); found {
+		return rest, true
+	}
+	return "", false
+}
+
+// IsManifest reports whether id names a manifest unit.
+func IsManifest(id string) bool {
+	_, ok := ParseManifest(id)
+	return ok
+}
+
+// IsContextOnly reports whether id names a unit that is context for the
+// others and never has findings: a reference unit or a manifest unit.
+func IsContextOnly(id string) bool { return IsReference(id) || IsManifest(id) }

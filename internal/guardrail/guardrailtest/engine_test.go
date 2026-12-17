@@ -123,3 +123,21 @@ func TestEngine_ReturnsNoFindingsForAReferenceUnit(t *testing.T) {
 		t.Fatalf("gaps = %v", resp.GetGaps())
 	}
 }
+
+// A manifest unit ("manifest:<name>") is handled like a reference unit: no
+// findings and no gap, even under GapAll or when its text holds a mark.
+func TestEngine_ReturnsNoFindingsForAManifestUnit(t *testing.T) {
+	for _, gapAll := range []bool{false, true} {
+		e := &Engine{GapAll: gapAll, Marks: []Mark{{Literal: "TOKEN-A", Kind: secret, Type: "NAME:Foo"}}}
+		resp, err := e.Scan(context.Background(), &pb.GuardrailScanRequest{
+			Units: []*pb.GuardrailTextUnit{{UnitId: "manifest:paths", Text: "src/TOKEN-A.java"}},
+			Kinds: []pb.GuardrailKind{secret},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.GetFindings()) != 0 || len(resp.GetGaps()) != 0 {
+			t.Fatalf("gapAll=%v findings=%v gaps=%v, want none", gapAll, resp.GetFindings(), resp.GetGaps())
+		}
+	}
+}
