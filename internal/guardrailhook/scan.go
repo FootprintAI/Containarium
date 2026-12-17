@@ -104,10 +104,19 @@ type scanMode struct {
 	path  string
 	whole bool
 	// remainder says the text is what is left of a call's result once the
-	// withheld notice is taken out (scanRemainder): numbers, type tokens and
-	// the agent's framing, never the file's text. Such a scan does not need
-	// the file the call read, only the files its text names.
+	// withheld notice is taken out, and that the batch found it to be only the
+	// notice, numbers, keys and type tokens (onlyNotice): what the hook's own
+	// replacement keeps. Such a scan does not need the file the call read,
+	// only the files its text names. It is not a check that the text is not
+	// the file's: a string that is none of those keeps the need (the flag is
+	// not set), so the read of an unavailable file stops the turn.
 	remainder bool
+	// input is every string in the tool input of the call (toolInputStrings):
+	// the command and the path arguments. A scan whose input names an
+	// unavailable designated file needs that file, whether or not its result
+	// does. Empty for a prompt, and for the remainder of a result (which holds
+	// no file text and is matched by what it says).
+	input []string
 }
 
 // withheldNoticeText opens the notice that replaces text that could not be
@@ -179,7 +188,7 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 	}
 	// A scan that needs a file that is not available as context is not
 	// scanned, and no request is made for it; every other scan goes on.
-	needMsg := unavailableFor(missing, keyPath, texts)
+	needMsg := c.unavailableFor(missing, keyPath, mode.input, texts)
 
 	var byUnit map[int][]span
 	var err error

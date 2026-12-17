@@ -1057,20 +1057,45 @@ unit with the text of each learned file, so the engine can judge a fragment
 per request (1 MiB per file).
 
 A learned file that cannot be read, is over the per-file limit, or does not fit
-the 2 MiB limit is left out of the context and tried again on the next scan. A
-file that is readable again is used again. A file left out by a size limit is
-left out while it is over the limit: restoring it does not change that, and the
-learned paths are not removed within a session, so the withheld message tells
-the user to start a new session. Only the scans that need it are withheld, with
-no engine request: a read of that path, and a result or prompt whose text names
-the file (by its base name). Other prompts and results are scanned as usual.
+the 2 MiB limit (the manifest counts too, so two files of 1 MiB never both fit)
+is left out of the context of that scan and tried again on the next one. A file
+that is readable again, or that fits again (it got smaller, or the files before
+it in sort order did), is used again on the next scan; it is not left out for
+the rest of the session. What does not change within a session is the list of
+learned paths: none is removed, so each keeps counting against the limit. A new
+session starts with an empty list, but a file over the per-file limit is learned
+again at its first whole read and is left out again, so only making that file
+smaller helps. Only the scans that need a file left out are withheld, with
+no engine request: a read of that path, and a call whose input (the command or a
+path argument) names the file, or a result or prompt whose text names it. A name
+counts when it holds the file's base name, or when it is a symlink that resolves
+to the file (the learned path is the resolved one, so a link's own name is not
+the base name). Other prompts and results are scanned as usual.
 
-Known limit. While a learned file is unavailable, a fragment of it that names no
-file (for example `grep -h` output, or `cat` of a file through a pipe) cannot be
-matched and is not caught. The manifest still goes along for the engine, but the
-hook does not withhold such a fragment. If the file could not be read, restoring
-it closes the gap; if it was left out by a size limit, restoring does not, and
-a new session does (learned paths are not removed within a session).
+Known limit. While a learned file is unavailable, a fragment of it that names the
+file nowhere cannot be matched and is not caught: the call's input does not name
+it and neither does the text (for example `grep -h` output of a search over a
+directory, or `cat` of a file through a pipe from a script that hides the name).
+The manifest still goes along for the engine, but the hook does not withhold
+such a fragment. Symlink names are looked up for the first 512 distinct words of
+a scan, and in a result only for words that hold a "." or a "/"; a link named
+only past that, or a name built by the shell (a glob, a variable), is not
+resolved. If the file could not be read, restoring it closes the gap; if it was
+left out by a size limit, it is used again once it fits (see above).
+
+At the end of a batch, a withheld `Read` of an unavailable designated file is
+confirmed when what is about to be sent is only the call's notice, numbers, keys
+and type tokens (what the hook's own replacement keeps), and the turn is
+stopped when anything else sits beside the notice, whether or not that text
+names a file. Text that the batch finds to hold only those is sent without the
+file's reference unit.
+
+Open question (not measured). When the hook scans such a remainder, its units
+are labelled with the path of the file the call read (`<index>:<path>`) while
+that file's `ref:<path>` unit is absent. What a real engine does with units
+labelled with a path whose reference unit is missing (finds nothing, or fails
+the request) is not known: only the fake engine runs in the tests. Measure it
+against a real engine before relying on either outcome.
 
 ### Designated source write denial
 

@@ -42,12 +42,16 @@ const designatedMarkerType = "DESIGNATED_METHOD_BODY"
 const maxReferenceBytes = 1 << 20
 
 // maxContextBytes is the most the manifest and the reference units of one
-// request may add together: two files at the per-file limit. It stays under
-// gRPC's 4 MiB receive limit with room for the units of the result itself. A
-// file that does not fit is left out while it is over the limit; learned paths
-// are not removed within a session, so restoring it does not help and a new
-// session does. A scan that needs a file left out is not sent in part: it is
-// not scanned.
+// request may add together. The manifest counts too, so two files at the
+// per-file limit never both fit; a file is left out when it does not fit beside
+// the ones before it in sort order. It stays under gRPC's 4 MiB receive limit
+// with room for the units of the result itself. A file that does not fit is
+// left out of that scan only: it is tried again on the next scan and used again
+// once it fits (the file got smaller, or the files before it did). Learned
+// paths are not removed within a session, so they all keep counting; a new
+// session starts with none, but re-learns a file over the per-file limit at its
+// first whole read, and it is left out again. A scan that needs a file left out
+// is not sent in part: it is not scanned.
 const maxContextBytes = 2 << 20
 
 const designatedDir = "designated-paths"
@@ -232,18 +236,33 @@ func (c *call) designatedContext() ([]*pb.GuardrailTextUnit, []unavailablePath, 
 
 // unavailableFor returns a message when this scan needs a file that could not
 // be sent as context, "" when it does not. A scan needs it when it is a read
-// of that path, or when its text names the file (a grep line, a diff header
-// or a compiler error names it). A fragment that names no file cannot be
-// matched without the file, and is not caught here: the manifest still goes
-// along for the engine.
-func unavailableFor(missing []unavailablePath, scanPath string, texts []string) string {
+// of that path, or when the call's input or the result's text names the file:
+// by its base name (a grep line, a diff header, a compiler error, a command
+// line or a path argument), or by a symlink whose name resolves to it (the
+// learned path is the resolved one, so the link's own name is not the base
+// name). A fragment that names the file nowhere cannot be matched without the
+// file, and is not caught here: the manifest still goes along for the engine.
+func (c *call) unavailableFor(missing []unavailablePath, scanPath string, input, texts []string) string {
+	if len(missing) == 0 {
+		return ""
+	}
+	var links map[string]bool
 	for _, m := range missing {
 		hit := scanPath != "" && scanPath == m.path
-		for _, t := range texts {
-			if hit {
-				break
+		base := filepath.Base(m.path)
+		for _, group := range [][]string{input, texts} {
+			for _, t := range group {
+				if hit {
+					break
+				}
+				hit = strings.Contains(t, base)
 			}
-			hit = strings.Contains(t, filepath.Base(m.path))
+		}
+		if !hit {
+			if links == nil {
+				links = c.resolvedNames(input, texts)
+			}
+			hit = links[m.path]
 		}
 		if hit {
 			if !m.restorable {
@@ -257,6 +276,93 @@ func unavailableFor(missing []unavailablePath, scanPath string, texts []string) 
 		}
 	}
 	return ""
+}
+
+// maxResolvedNames bounds how many distinct names of one scan are resolved
+// through the file system (one lstat walk each). Names past it are not
+// resolved: a symlink named only there is not matched.
+const maxResolvedNames = 512
+
+// maxLinkHops bounds the links followed for one name, so a loop ends.
+const maxLinkHops = 40
+
+// resolveLink returns the key (the form learned paths are stored in) of what
+// the symlink at abs points to, following a chain of links one hop at a time.
+// A link whose final target does not exist (deleted) is keyed by its resolved
+// directory and its name, as pathKey keys a file that does not exist. false
+// when the chain loops, or runs past maxLinkHops, or cannot be read.
+func resolveLink(abs string) (string, bool) {
+	p := abs
+	for i := 0; i < maxLinkHops; i++ {
+		fi, err := os.Lstat(p)
+		switch {
+		case err == nil && fi.Mode()&os.ModeSymlink != 0:
+			t, err := os.Readlink(p)
+			if err != nil {
+				return "", false
+			}
+			if !filepath.IsAbs(t) {
+				t = filepath.Join(filepath.Dir(p), t)
+			}
+			p = filepath.Clean(t)
+		case err == nil:
+			full, err := filepath.EvalSymlinks(p)
+			return full, err == nil
+		case errors.Is(err, os.ErrNotExist):
+			dir, err := filepath.EvalSymlinks(filepath.Dir(p))
+			if err != nil {
+				return "", false
+			}
+			return filepath.Join(dir, filepath.Base(p)), true
+		default:
+			return "", false
+		}
+	}
+	return "", false
+}
+
+// resolvedNames returns the resolved path of every name in the call's input
+// and in the texts that is a symlink. A name is a run of text without white
+// space, quotes or ":=,;()<>|&" around it. Every word of the input counts (a
+// link may be named "current"); of a result only the words that look like a
+// path, holding a "." or a "/".
+func (c *call) resolvedNames(input, texts []string) map[string]bool {
+	out := map[string]bool{}
+	seen := map[string]bool{}
+	resolve := func(word string, anyWord bool) {
+		if word == "" || len(word) > 1024 || len(seen) >= maxResolvedNames || seen[word] {
+			return
+		}
+		if !anyWord && !strings.ContainsAny(word, "./") {
+			return
+		}
+		seen[word] = true
+		abs := c.absPath(word)
+		if fi, err := os.Lstat(abs); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			return
+		}
+		if full, ok := resolveLink(abs); ok {
+			out[full] = true
+		}
+	}
+	split := func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\n', '\r', '"', '\'', '`', ':', '=', ',', ';', '(', ')', '<', '>', '|', '&':
+			return true
+		}
+		return false
+	}
+	for _, t := range input {
+		for _, w := range strings.FieldsFunc(t, split) {
+			resolve(w, true)
+		}
+	}
+	for _, t := range texts {
+		for _, w := range strings.FieldsFunc(t, split) {
+			resolve(w, false)
+		}
+	}
+	return out
 }
 
 // errReferenceTooLarge is a designated file over the per-file limit.
