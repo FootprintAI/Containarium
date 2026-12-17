@@ -1060,15 +1060,22 @@ file that is readable again is used again. A file left out by a size limit is
 left out while it is over the limit: restoring it does not change that, and the
 learned paths are not removed within a session, so the withheld message tells
 the user to start a new session. Only the scans that need it are withheld, with
-no engine request: a read of that path, and a result or prompt whose text names
-the file (by its base name). Other prompts and results are scanned as usual.
+no engine request: a read of that path, and a call whose input (the command or a
+path argument) names the file, or a result or prompt whose text names it. A name
+counts when it holds the file's base name, or when it is a symlink that resolves
+to the file (the learned path is the resolved one, so a link's own name is not
+the base name). Other prompts and results are scanned as usual.
 
-Known limit. While a learned file is unavailable, a fragment of it that names no
-file (for example `grep -h` output, or `cat` of a file through a pipe) cannot be
-matched and is not caught. The manifest still goes along for the engine, but the
-hook does not withhold such a fragment. If the file could not be read, restoring
-it closes the gap; if it was left out by a size limit, restoring does not, and
-a new session does (learned paths are not removed within a session).
+Known limit. While a learned file is unavailable, a fragment of it that names the
+file nowhere cannot be matched and is not caught: the call's input does not name
+it and neither does the text (for example `grep -h` output of a search over a
+directory, or `cat` of a file through a pipe from a script that hides the name).
+The manifest still goes along for the engine, but the hook does not withhold
+such a fragment. Symlink names are looked up for the first 512 distinct words of
+a scan, and in a result only for words that hold a "." or a "/"; a link named
+only past that, or a name built by the shell (a glob, a variable), is not
+resolved. If the file could not be read, restoring it closes the gap; if it was
+left out by a size limit, it is used again once it fits (see above).
 
 ### Designated source write denial
 

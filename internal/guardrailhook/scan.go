@@ -108,6 +108,12 @@ type scanMode struct {
 	// the agent's framing, never the file's text. Such a scan does not need
 	// the file the call read, only the files its text names.
 	remainder bool
+	// input is every string in the tool input of the call (toolInputStrings):
+	// the command and the path arguments. A scan whose input names an
+	// unavailable designated file needs that file, whether or not its result
+	// does. Empty for a prompt, and for the remainder of a result (which holds
+	// no file text and is matched by what it says).
+	input []string
 }
 
 // withheldNoticeText opens the notice that replaces text that could not be
@@ -179,7 +185,7 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 	}
 	// A scan that needs a file that is not available as context is not
 	// scanned, and no request is made for it; every other scan goes on.
-	needMsg := unavailableFor(missing, keyPath, texts)
+	needMsg := c.unavailableFor(missing, keyPath, mode.input, texts)
 
 	var byUnit map[int][]span
 	var err error

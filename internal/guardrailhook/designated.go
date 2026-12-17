@@ -232,18 +232,33 @@ func (c *call) designatedContext() ([]*pb.GuardrailTextUnit, []unavailablePath, 
 
 // unavailableFor returns a message when this scan needs a file that could not
 // be sent as context, "" when it does not. A scan needs it when it is a read
-// of that path, or when its text names the file (a grep line, a diff header
-// or a compiler error names it). A fragment that names no file cannot be
-// matched without the file, and is not caught here: the manifest still goes
-// along for the engine.
-func unavailableFor(missing []unavailablePath, scanPath string, texts []string) string {
+// of that path, or when the call's input or the result's text names the file:
+// by its base name (a grep line, a diff header, a compiler error, a command
+// line or a path argument), or by a symlink whose name resolves to it (the
+// learned path is the resolved one, so the link's own name is not the base
+// name). A fragment that names the file nowhere cannot be matched without the
+// file, and is not caught here: the manifest still goes along for the engine.
+func (c *call) unavailableFor(missing []unavailablePath, scanPath string, input, texts []string) string {
+	if len(missing) == 0 {
+		return ""
+	}
+	var links map[string]bool
 	for _, m := range missing {
 		hit := scanPath != "" && scanPath == m.path
-		for _, t := range texts {
-			if hit {
-				break
+		base := filepath.Base(m.path)
+		for _, group := range [][]string{input, texts} {
+			for _, t := range group {
+				if hit {
+					break
+				}
+				hit = strings.Contains(t, base)
 			}
-			hit = strings.Contains(t, filepath.Base(m.path))
+		}
+		if !hit {
+			if links == nil {
+				links = c.resolvedNames(input, texts)
+			}
+			hit = links[m.path]
 		}
 		if hit {
 			if !m.restorable {
@@ -257,6 +272,55 @@ func unavailableFor(missing []unavailablePath, scanPath string, texts []string) 
 		}
 	}
 	return ""
+}
+
+// maxResolvedNames bounds how many distinct names of one scan are resolved
+// through the file system (one lstat walk each). Names past it are not
+// resolved: a symlink named only there is not matched.
+const maxResolvedNames = 512
+
+// resolvedNames returns the resolved path of every name in the call's input
+// and in the texts that is a symlink. A name is a run of text without white
+// space, quotes or ":=,;()<>|&" around it. Every word of the input counts (a
+// link may be named "current"); of a result only the words that look like a
+// path, holding a "." or a "/".
+func (c *call) resolvedNames(input, texts []string) map[string]bool {
+	out := map[string]bool{}
+	seen := map[string]bool{}
+	resolve := func(word string, anyWord bool) {
+		if word == "" || len(word) > 1024 || len(seen) >= maxResolvedNames || seen[word] {
+			return
+		}
+		if !anyWord && !strings.ContainsAny(word, "./") {
+			return
+		}
+		seen[word] = true
+		abs := c.absPath(word)
+		if fi, err := os.Lstat(abs); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			return
+		}
+		if full, err := filepath.EvalSymlinks(abs); err == nil {
+			out[full] = true
+		}
+	}
+	split := func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\n', '\r', '"', '\'', '`', ':', '=', ',', ';', '(', ')', '<', '>', '|', '&':
+			return true
+		}
+		return false
+	}
+	for _, t := range input {
+		for _, w := range strings.FieldsFunc(t, split) {
+			resolve(w, true)
+		}
+	}
+	for _, t := range texts {
+		for _, w := range strings.FieldsFunc(t, split) {
+			resolve(w, false)
+		}
+	}
+	return out
 }
 
 // errReferenceTooLarge is a designated file over the per-file limit.
