@@ -91,9 +91,13 @@ func (c *call) absPath(p string) string {
 }
 
 // pathKey is the form a path is stored and compared in: absolute, cleaned,
-// with symlinks in its directory resolved when they can be.
+// with every symlink resolved, the file's own included. A file that does not
+// exist (yet) is keyed by its resolved directory and its name.
 func (c *call) pathKey(p string) string {
 	abs := c.absPath(p)
+	if full, err := filepath.EvalSymlinks(abs); err == nil {
+		return full
+	}
 	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
 		return filepath.Join(dir, filepath.Base(abs))
 	}
@@ -172,7 +176,7 @@ func (c *call) designatedWriteDenial(tool string, fields map[string]json.RawMess
 			return "the record of designated source files could not be read, so this call was not run.", "designated path record unreadable"
 		}
 		if hit {
-			return "this path holds designated source code, which is not available to this session in full, so it cannot be edited or written from here. Nothing was written.", "designated path write denied"
+			return "this path holds designated source code, which is not available to this session in full, so it cannot be edited or written from here. Nothing was written. Use the redacted view of the file.", "designated path write denied"
 		}
 	}
 	return "", ""
