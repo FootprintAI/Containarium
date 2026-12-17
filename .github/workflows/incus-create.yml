@@ -623,3 +623,4 @@ jobs:
           sudo journalctl -u incus.service --no-pager -n 200 || true
           sudo zfs list -r -t all || true
           sudo dmesg | tail -50 || true
+# temporary: trigger this lane for a baseline timing run

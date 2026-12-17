@@ -255,3 +255,4 @@ jobs:
         run: |
           sudo pkill -KILL -f '/tmp/containarium daemon' || true
           sudo incus delete -f alice-container 2>/dev/null || true
+# temporary: trigger this lane for a baseline timing run
