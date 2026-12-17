@@ -1,0 +1,105 @@
+package unitid
+
+import "testing"
+
+func TestBuild(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		index int
+		path  string
+		want  string
+	}{
+		{"no path", 3, "", "3"},
+		{"path", 0, "src/A.java", "0:src/A.java"},
+		{"path with colon", 2, `C:\w\A.java`, `2:C:\w\A.java`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Build(c.index, c.path); got != c.want {
+				t.Fatalf("Build(%d, %q) = %q, want %q", c.index, c.path, got, c.want)
+			}
+		})
+	}
+}
+
+func TestParse(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		id       string
+		wantIdx  int
+		wantPath string
+		wantErr  bool
+	}{
+		{"index only", "7", 7, "", false},
+		{"path", "1:src/A.java", 1, "src/A.java", false},
+		{"path containing colon", `2:C:\w\A.java`, 2, `C:\w\A.java`, false},
+		{"empty path", "4:", 4, "", false},
+		{"index not a number", "x:src/A.java", 0, "", true},
+		{"bare non-number", "ready", 0, "", true},
+		{"negative index", "-1:a", 0, "", true},
+		{"empty id", "", 0, "", true},
+		{"reference id is not an indexed unit", "ref:src/A.java", 0, "", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			idx, path, err := Parse(c.id)
+			if (err != nil) != c.wantErr {
+				t.Fatalf("Parse(%q) err = %v, wantErr %v", c.id, err, c.wantErr)
+			}
+			if err == nil && (idx != c.wantIdx || path != c.wantPath) {
+				t.Fatalf("Parse(%q) = (%d, %q), want (%d, %q)", c.id, idx, path, c.wantIdx, c.wantPath)
+			}
+		})
+	}
+}
+
+func TestRoundTrip(t *testing.T) {
+	for _, p := range []string{"", "a", "a:b:c", "dir/with space/F.java"} {
+		idx, path, err := Parse(Build(5, p))
+		if err != nil || idx != 5 || path != p {
+			t.Fatalf("round trip %q = (%d, %q, %v)", p, idx, path, err)
+		}
+	}
+}
+
+func TestReference(t *testing.T) {
+	if got := BuildReference("src/A.java"); got != "ref:src/A.java" {
+		t.Fatalf("BuildReference = %q", got)
+	}
+	for _, c := range []struct {
+		id       string
+		wantPath string
+		wantOK   bool
+	}{
+		{"ref:src/A.java", "src/A.java", true},
+		{"ref:a:b", "a:b", true},
+		{"ref:", "", true},
+		{"0:src/A.java", "", false},
+		{"3", "", false},
+		{"reference:x", "", false},
+	} {
+		path, ok := ParseReference(c.id)
+		if ok != c.wantOK || path != c.wantPath {
+			t.Fatalf("ParseReference(%q) = (%q, %v), want (%q, %v)", c.id, path, ok, c.wantPath, c.wantOK)
+		}
+		if IsReference(c.id) != c.wantOK {
+			t.Fatalf("IsReference(%q) = %v", c.id, !c.wantOK)
+		}
+	}
+}
+
+func TestSplitType(t *testing.T) {
+	for _, c := range []struct {
+		in, wantType, wantLabel string
+	}{
+		{"API_KEY", "API_KEY", ""},
+		{"NAME:com.acme.Secret", "NAME", "com.acme.Secret"},
+		{"NAME:a:b", "NAME", "a:b"},
+		{"NAME:", "NAME", ""},
+		{":x", "", "x"},
+		{"", "", ""},
+	} {
+		typ, label := SplitType(c.in)
+		if typ != c.wantType || label != c.wantLabel {
+			t.Fatalf("SplitType(%q) = (%q, %q), want (%q, %q)", c.in, typ, label, c.wantType, c.wantLabel)
+		}
+	}
+}

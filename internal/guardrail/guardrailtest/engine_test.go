@@ -101,3 +101,25 @@ func TestEngine_HangWaitsForTheContext(t *testing.T) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
+
+// A reference unit ("ref:<path>") is context for the others: the engine
+// returns no findings for it, even when its text holds a mark.
+func TestEngine_ReturnsNoFindingsForAReferenceUnit(t *testing.T) {
+	e := &Engine{Marks: []Mark{{Literal: "TOKEN-A", Kind: secret, Type: "NAME:Foo"}}}
+	resp, err := e.Scan(context.Background(), &pb.GuardrailScanRequest{
+		Units: []*pb.GuardrailTextUnit{
+			{UnitId: "0:src/A.java", Text: "x TOKEN-A"},
+			{UnitId: "ref:src/B.java", Text: "TOKEN-A"},
+		},
+		Kinds: []pb.GuardrailKind{secret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(resp.GetFindings()); n != 1 || resp.GetFindings()[0].GetUnitId() != "0:src/A.java" {
+		t.Fatalf("findings = %v, want one, for 0:src/A.java", resp.GetFindings())
+	}
+	if len(resp.GetGaps()) != 0 {
+		t.Fatalf("gaps = %v", resp.GetGaps())
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/footprintai/containarium/internal/guardrail/unitid"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -92,6 +93,10 @@ func (e *Engine) Scan(ctx context.Context, req *pb.GuardrailScanRequest) (*pb.Gu
 		resp.EngineVersion = DefaultVersion
 	}
 	for _, u := range req.GetUnits() {
+		if unitid.IsReference(u.GetUnitId()) {
+			// A reference unit is context only: no findings, and not a gap.
+			continue
+		}
 		if e.GapAll {
 			resp.Gaps = append(resp.Gaps, &pb.GuardrailScanGap{UnitId: u.GetUnitId(), Detail: "scripted gap"})
 			continue

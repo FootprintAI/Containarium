@@ -1,0 +1,68 @@
+// Package unitid holds the conventions the guardrail hook and an engine
+// share on top of the opaque string fields of the engine contract
+// (guardrail.proto). They need no wire change; the proto only documents them.
+//
+//   - A unit id is "<index>" or "<index>:<path>", where path is the file the
+//     text came from. The id is split at the first ":" so a path may itself
+//     contain one.
+//   - A unit id "ref:<path>" is a reference unit: the engine returns no
+//     findings for it and may use it as context for the other units of the
+//     same request.
+//   - A finding of kind SECRET may carry the type "NAME:<label>"; the part
+//     before the first ":" is the marker type, the rest a display label.
+package unitid
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// referencePrefix opens the id of a reference unit.
+const referencePrefix = "ref:"
+
+// Build returns the id of the indexed unit at index. An empty path gives the
+// bare "<index>" form.
+func Build(index int, path string) string {
+	if path == "" {
+		return strconv.Itoa(index)
+	}
+	return strconv.Itoa(index) + ":" + path
+}
+
+// Parse splits an indexed unit id into its index and path. The path is "" for
+// the bare form and for "<index>:". A reference id, a negative or
+// non-numeric index, or an empty id is an error.
+func Parse(id string) (index int, path string, err error) {
+	head, path, _ := strings.Cut(id, ":")
+	index, err = strconv.Atoi(head)
+	if err != nil || index < 0 {
+		return 0, "", fmt.Errorf("unit id %q is not <index> or <index>:<path>", id)
+	}
+	return index, path, nil
+}
+
+// BuildReference returns the id of the reference unit for path.
+func BuildReference(path string) string { return referencePrefix + path }
+
+// ParseReference returns the path of a reference unit id, and false when id
+// is not one.
+func ParseReference(id string) (path string, ok bool) {
+	if rest, found := strings.CutPrefix(id, referencePrefix); found {
+		return rest, true
+	}
+	return "", false
+}
+
+// IsReference reports whether id names a reference unit.
+func IsReference(id string) bool {
+	_, ok := ParseReference(id)
+	return ok
+}
+
+// SplitType splits a finding type at its first ":" into the marker type and a
+// display label. A type with no ":" has an empty label.
+func SplitType(t string) (typ, label string) {
+	typ, label, _ = strings.Cut(t, ":")
+	return typ, label
+}
