@@ -44,7 +44,10 @@ const maxReferenceBytes = 1 << 20
 // maxContextBytes is the most the manifest and the reference units of one
 // request may add together: two files at the per-file limit. It stays under
 // gRPC's 4 MiB receive limit with room for the units of the result itself. A
-// scan whose context is over it is not sent in part: it is not scanned.
+// file that does not fit is left out and stays out for the session (the record
+// of learned paths is append-only), so restoring it does not help; only a new
+// session does. A scan that needs a file left out is not sent in part: it is
+// not scanned.
 const maxContextBytes = 2 << 20
 
 const designatedDir = "designated-paths"
@@ -248,7 +251,7 @@ func unavailableFor(missing []unavailablePath, scanPath string, texts []string) 
 				if why == "" {
 					why = fmt.Sprintf("the designated-file context is over its %d MiB limit", maxContextBytes>>20)
 				}
-				return fmt.Sprintf("the designated source file %s could not be used as context (%s), so text that reads or names it was not scanned and was withheld; start a new session or read fewer designated files", m.path, why)
+				return fmt.Sprintf("the designated source file %s could not be used as context (%s), so text that reads or names it was not scanned and was withheld; start a new session", m.path, why)
 			}
 			return fmt.Sprintf("the designated source file %s could not be used as context (%s), so text that reads or names it was not scanned and was withheld; restore the file at that path, or start a new session (the path is tried again on the next scan)", m.path, m.cause)
 		}

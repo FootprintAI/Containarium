@@ -100,6 +100,11 @@ type scanMode struct {
 	// whole file, not a fragment of it.
 	path  string
 	whole bool
+	// remainder says the text is what is left of a call's result once the
+	// withheld notice is taken out (scanRemainder): numbers, type tokens and
+	// the agent's framing, never the file's text. Such a scan does not need
+	// the file the call read, only the files its text names.
+	remainder bool
 }
 
 // withheldNoticeText opens the notice that replaces text that could not be
@@ -166,7 +171,7 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		texts = append(texts, u.text())
 	}
 	keyPath := ""
-	if mode.path != "" {
+	if mode.path != "" && !mode.remainder {
 		keyPath = c.pathKey(mode.path)
 	}
 	// A scan that needs a file that is not available as context is not
