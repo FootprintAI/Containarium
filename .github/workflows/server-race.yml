@@ -9,7 +9,7 @@ name: server-race
 # (#3564), because nothing else did at the time. The required gate does now:
 # proxyproto-e2e.yml's "Unit + default e2e" runs `go test -race` over every
 # package of the module on every PR, in the merge queue and on main, with
-# internal/server as a shard of its own. The second step was that same
+# internal/server split across shards of its own. The second step was that same
 # command a second time (~140s per run), so it is gone; the named tests stay.
 
 on:
