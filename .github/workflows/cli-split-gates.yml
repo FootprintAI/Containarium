@@ -83,16 +83,6 @@ jobs:
         if: steps.ro.outputs.release-only != 'true'
         run: ./scripts/test-cli-split-deps.sh
 
-      - name: Whole-tree client-tag vet and Windows build (#2864, #2886)
-        if: steps.ro.outputs.release-only != 'true'
-        # The build-both-binaries job checks ./cmd/containarium's graph only.
-        # This runs (here, because this job is otherwise ~30s and that one is
-        # the longest in the workflow)
-        # `go vet -tags containarium_client ./...` (tests included) and a
-        # Windows build of every package outside the Linux-only daemon set
-        # the script lists, so a broad local run stays green on main.
-        run: ./scripts/test-build-constraint-sets.sh
-
   old-binary-path-gate:
     name: Stale install-path gate (#1781)
     runs-on: ubuntu-latest
@@ -246,6 +236,14 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Whole-tree client-tag vet and Windows build (#2864, #2886)
+        if: steps.ro.outputs.release-only != 'true'
+        # The steps above check ./cmd/containarium's graph only. This runs
+        # `go vet -tags containarium_client ./...` (tests included) and a
+        # Windows build of every package outside the Linux-only daemon set
+        # the script lists, so a broad local run stays green on main.
+        run: ./scripts/test-build-constraint-sets.sh
 
   test-both-tag-sets:
     name: go test ./internal/cmd/... ./internal/coderun/... ./internal/sshconfig/... (both tag sets)
