@@ -141,7 +141,24 @@ message QueryTraceEventsRequest {
   string prompt_id = 3;
   // Default 500, at most 5000.
   int32 limit = 4;
+  // Pages by row position. Kept for clients that predate `after`: when rows
+  // are filed or removed between two requests, a page can repeat or skip
+  // events. Must be 0 when `after` is set.
   int32 offset = 5;
+  // Pages by position in the order events are returned: only events after
+  // this one. Pass the previous response's `next_after`. Unlike `offset`, it
+  // is not moved by rows filed or removed between requests. An event filed
+  // later at or before this position (a record filed late, such as a file
+  // open) is not returned by any later page; `total_count` still counts it.
+  TraceEventCursor after = 6;
+}
+
+// TraceEventCursor is a position in a session's trace, which is ordered by
+// occurred_at, then event_id. occurred_at is compared at microsecond
+// precision, the precision events are stored at.
+message TraceEventCursor {
+  google.protobuf.Timestamp occurred_at = 1;
+  string event_id = 2;
 }
 
 message QueryTraceEventsResponse {
@@ -151,7 +168,12 @@ message QueryTraceEventsResponse {
   // Every event that matches, not only this page's.
   int32 total_count = 2;
   // The offset to ask for the next page; 0 when this page reaches the end.
+  // Set only when paging by offset.
   int32 next_offset = 3;
+  // The last event of this page, to pass as `after` for the next page; unset
+  // when this page reaches the end. A daemon that predates it never sets it:
+  // a client then pages by `next_offset`.
+  TraceEventCursor next_after = 4;
 }
 
 // TraceService reads agent task traces.

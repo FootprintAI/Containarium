@@ -58,10 +58,15 @@ type Report struct {
 	// Max is the bound Fetch read under; a report with fewer events than
 	// Total was cut by it only if it holds Max events.
 	Max int
+	// ByCursor: the pages after the first were read by next_after, so an
+	// event filed meanwhile behind the point already read is not in Events.
+	ByCursor bool
 }
 
-// Fetch reads the session's events page by page, following next_offset, up to
-// q.Max events. A daemon from before next_offset (#4408) never sets it but
+// Fetch reads the session's events page by page, up to q.Max events. It
+// follows next_after when the daemon sets it (#4424): unlike an offset, it is
+// not moved by events filed or removed between pages. Otherwise it follows
+// next_offset. A daemon from before next_offset (#4408) never sets it but
 // honours limit and offset, so a page with no next_offset that leaves events
 // unread below the bound is followed by offset; an empty page ends the read.
 func Fetch(c Querier, q Query) (*Report, error) {
@@ -74,16 +79,28 @@ func Fetch(c Querier, q Query) (*Report, error) {
 	}
 	r := &Report{Container: q.Container, Session: q.Session, Prompt: q.Prompt, Max: limit}
 	offset := int32(0)
+	var after *pb.TraceEventCursor
 	for len(r.Events) < limit {
 		resp, err := c.QueryTraceEvents(&pb.QueryTraceEventsRequest{
 			ContainerName: q.Container, SessionId: q.Session, PromptId: q.Prompt,
 			Limit: int32(min(pageLimit, limit-len(r.Events))), Offset: offset, // #nosec G115 -- at most pageLimit
+			After: after,
 		})
 		if err != nil {
 			return nil, err
 		}
 		r.Total = int(resp.GetTotalCount())
 		r.Events = append(r.Events, resp.GetEvents()...)
+		if na := resp.GetNextAfter(); na != nil {
+			if len(resp.GetEvents()) == 0 || (after != nil && !cursorLess(after, na)) {
+				return nil, errors.New("the server's next page cursor does not move forward")
+			}
+			after, offset, r.ByCursor = na, 0, true
+			continue
+		}
+		if after != nil {
+			break
+		}
 		next := resp.GetNextOffset()
 		if next == 0 {
 			read := int(offset) + len(resp.GetEvents())
@@ -101,6 +118,15 @@ func Fetch(c Querier, q Query) (*Report, error) {
 		r.Events = r.Events[:limit]
 	}
 	return r, nil
+}
+
+// cursorLess reports whether a comes before b in the trace's order.
+func cursorLess(a, b *pb.TraceEventCursor) bool {
+	ta, tb := a.GetOccurredAt().AsTime(), b.GetOccurredAt().AsTime()
+	if !ta.Equal(tb) {
+		return ta.Before(tb)
+	}
+	return a.GetEventId() < b.GetEventId()
 }
 
 // Entry is one event as shown, with what the report derives about it.
@@ -206,6 +232,10 @@ func (r *Report) coverage(entries []Entry) Coverage {
 	case c.Shown >= r.Total:
 	case r.Max > 0 && c.Shown >= r.Max:
 		note("showing the first %d of %d events; raise --max to read the rest", c.Shown, r.Total)
+	case r.ByCursor:
+		late := r.Total - c.Shown
+		note("at least %d %s filed behind the point already read while the trace was read and %s not shown; run again to read %s",
+			late, plural(late, "event was", "events were"), plural(late, "is", "are"), plural(late, "it", "them"))
 	default:
 		note("showing %d of %d events: the daemon returned no more (events may have changed while they were read); run again to read the rest", c.Shown, r.Total)
 	}

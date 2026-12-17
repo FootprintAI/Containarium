@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -196,6 +197,141 @@ func (f *shortQuerier) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.Qu
 		return &pb.QueryTraceEventsResponse{TotalCount: f.total}, nil
 	}
 	return &pb.QueryTraceEventsResponse{Events: f.events, TotalCount: f.total}, nil
+}
+
+// keysetQuerier answers like a daemon with next_after: it pages by position in
+// (occurred_at, event_id) order and runs between after each request, so a
+// test can file or remove events between two pages.
+type keysetQuerier struct {
+	events  []*pb.TraceEvent
+	page    int
+	reqs    []*pb.QueryTraceEventsRequest
+	between func(q *keysetQuerier)
+}
+
+func keyLess(a, b *pb.TraceEvent) bool {
+	ta, tb := a.GetOccurredAt().AsTime(), b.GetOccurredAt().AsTime()
+	if !ta.Equal(tb) {
+		return ta.Before(tb)
+	}
+	return a.GetEventId() < b.GetEventId()
+}
+
+func (f *keysetQuerier) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
+	f.reqs = append(f.reqs, req)
+	defer func() {
+		if f.between != nil {
+			f.between(f)
+		}
+	}()
+	sorted := append([]*pb.TraceEvent(nil), f.events...)
+	sort.Slice(sorted, func(i, j int) bool { return keyLess(sorted[i], sorted[j]) })
+	start := int(req.GetOffset())
+	if a := req.GetAfter(); a != nil {
+		cur := &pb.TraceEvent{OccurredAt: a.GetOccurredAt(), EventId: a.GetEventId()}
+		start = sort.Search(len(sorted), func(i int) bool { return keyLess(cur, sorted[i]) })
+	}
+	start = min(start, len(sorted))
+	end := min(start+f.page, start+int(req.GetLimit()), len(sorted))
+	resp := &pb.QueryTraceEventsResponse{Events: sorted[start:end], TotalCount: int32(len(sorted))} // #nosec G115 -- a small test fixture
+	if end < len(sorted) {
+		last := sorted[end-1]
+		resp.NextAfter = &pb.TraceEventCursor{OccurredAt: last.GetOccurredAt(), EventId: last.GetEventId()}
+		if req.GetAfter() == nil {
+			resp.NextOffset = int32(end) // #nosec G115 -- a small test fixture
+		}
+	}
+	return resp, nil
+}
+
+func eventIDs(evs []*pb.TraceEvent) []string {
+	out := make([]string, 0, len(evs))
+	for _, e := range evs {
+		out = append(out, e.GetEventId())
+	}
+	return out
+}
+
+func tenExecs() []*pb.TraceEvent {
+	var evs []*pb.TraceEvent
+	for i := range 10 {
+		evs = append(evs, exec(fmt.Sprintf("e%02d", i), "pA", lin, i*10, "/bin/true"))
+	}
+	return evs
+}
+
+func TestFetch_PagesByCursorWhenTheDaemonOffersOne(t *testing.T) {
+	q := &keysetQuerier{events: tenExecs(), page: 4}
+	r, err := Fetch(q, Query{Container: "box-1", Session: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(eventIDs(r.Events), ","); got != strings.Join(eventIDs(tenExecs()), ",") {
+		t.Fatalf("events %s", got)
+	}
+	if len(q.reqs) != 3 {
+		t.Fatalf("%d requests, want 3", len(q.reqs))
+	}
+	if q.reqs[0].GetAfter() != nil {
+		t.Fatal("the first request carries a cursor")
+	}
+	for _, req := range q.reqs[1:] {
+		if req.GetAfter() == nil || req.GetOffset() != 0 {
+			t.Fatalf("a later page is not asked for by cursor alone: %v", req)
+		}
+	}
+}
+
+// An event filed between two pages at a time already read shifts later rows
+// by one: paging by offset would return a row twice. By cursor it repeats
+// nothing, and the coverage says the late event was not read.
+func TestFetch_InsertBetweenPagesRepeatsNothingAndIsReported(t *testing.T) {
+	q := &keysetQuerier{events: tenExecs(), page: 4}
+	q.between = func(q *keysetQuerier) {
+		if len(q.reqs) == 1 {
+			q.events = append(q.events, exec("late", "pA", lin, 15, "/bin/true"))
+		}
+	}
+	r, err := Fetch(q, Query{Container: "box-1", Session: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(eventIDs(r.Events), ","); got != strings.Join(eventIDs(tenExecs()), ",") {
+		t.Fatalf("events %s", got)
+	}
+	if r.Total != 11 {
+		t.Fatalf("total %d, want 11", r.Total)
+	}
+	var buf bytes.Buffer
+	if err := Render(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "1 event was filed behind the point already read while the trace was read and is not shown") {
+		t.Fatalf("the late event is not reported:\n%s", out)
+	}
+	if strings.Contains(out, "--max") {
+		t.Fatalf("a late event is not a --max problem:\n%s", out)
+	}
+}
+
+// Rows removed from a page already read shift later rows down: paging by
+// offset would skip rows that still exist. By cursor every remaining row is
+// read.
+func TestFetch_DeleteBetweenPagesSkipsNothing(t *testing.T) {
+	q := &keysetQuerier{events: tenExecs(), page: 4}
+	q.between = func(q *keysetQuerier) {
+		if len(q.reqs) == 1 {
+			q.events = q.events[2:] // retention removes the two oldest
+		}
+	}
+	r, err := Fetch(q, Query{Container: "box-1", Session: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(eventIDs(r.Events), ","), strings.Join(eventIDs(tenExecs()), ","); got != want {
+		t.Fatalf("events %s, want %s", got, want)
+	}
 }
 
 func TestFetch_RefusesAPageThatDoesNotMoveForward(t *testing.T) {

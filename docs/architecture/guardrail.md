@@ -936,8 +936,15 @@ agent, and what the trace cannot contain:
 
 The daemon keeps one response under 2 MiB and one event under 16 KiB (long
 path and arguments are cut first, and the event is marked `truncated`); the
-command follows `next_offset` until it has every event or `--max` (default
-10000). Arguments, paths and process names are masked when stored and masked
+command follows `next_after` until it has every event or `--max` (default
+10000). `next_after` is a cursor on (`occurred_at`, `event_id`), the order
+events are returned in, so events filed or removed between two pages do not
+make a page repeat or skip one (#4424). An event filed later behind the point
+already read (a late record such as a file open) is not returned by a later
+page; the coverage section counts it from `total_count`. A daemon that
+predates `next_after` is paged by `next_offset`, and one that predates
+`next_offset` by plain offsets (#4426). `offset` stays in the API for older
+clients. Arguments, paths and process names are masked when stored and masked
 again on output. The platform MCP tool `audit_trace` wraps the same functions and
 returns the `--json` form.
 

@@ -3984,9 +3984,10 @@ func (c *HTTPClient) ListAnonymousBoxes() (*pb.ListAnonymousBoxesResponse, error
 	return out, nil
 }
 
-// QueryTraceEvents reads one page of a session's agent task trace via HTTP
-// (#4384). Follow next_offset for the rest.
-func (c *HTTPClient) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
+// TraceEventsPath is the grpc-gateway path and query for req, shared with the
+// MCP server's client so the two cannot drift: prompt, limit, offset and the
+// after cursor as the after.* parameters the gateway maps onto the request.
+func TraceEventsPath(req *pb.QueryTraceEventsRequest) string {
 	q := url.Values{}
 	if req.GetPromptId() != "" {
 		q.Set("prompt_id", req.GetPromptId())
@@ -3997,10 +3998,22 @@ func (c *HTTPClient) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.Quer
 	if req.GetOffset() != 0 {
 		q.Set("offset", strconv.Itoa(int(req.GetOffset())))
 	}
+	if a := req.GetAfter(); a != nil {
+		q.Set("after.occurred_at", a.GetOccurredAt().AsTime().UTC().Format(time.RFC3339Nano))
+		q.Set("after.event_id", a.GetEventId())
+	}
 	path := "/v1/traces/" + url.PathEscape(req.GetContainerName()) + "/sessions/" + url.PathEscape(req.GetSessionId()) + "/events"
 	if enc := q.Encode(); enc != "" {
 		path += "?" + enc
 	}
+	return path
+}
+
+// QueryTraceEvents reads one page of a session's agent task trace via HTTP
+// (#4384). Follow next_after, or next_offset from an older daemon, for the
+// rest.
+func (c *HTTPClient) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
+	path := TraceEventsPath(req)
 	out := &pb.QueryTraceEventsResponse{}
 	if err := c.guardrailPolicyCall(http.MethodGet, path, nil, out, "query trace events"); err != nil {
 		return nil, err

@@ -73,8 +73,20 @@ func (s *memTraceStore) Query(_ context.Context, f trace.Filter) ([]*pb.TraceEve
 			out = append(out, ev)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].GetOccurredAt().AsTime().Before(out[j].GetOccurredAt().AsTime()) })
-	return out, len(out), nil
+	// The real store's order, cursor, offset and limit.
+	sort.Slice(out, func(i, j int) bool {
+		return traceKeyLess(out[i].GetOccurredAt().AsTime(), out[i].GetEventId(), out[j])
+	})
+	start := f.Offset
+	if f.After != nil {
+		start = sort.Search(len(out), func(i int) bool { return traceKeyLess(f.After.OccurredAt, f.After.EventID, out[i]) })
+	}
+	start = min(start, len(out))
+	end := len(out)
+	if f.Limit > 0 {
+		end = min(start+f.Limit, end)
+	}
+	return out[start:end], len(out), nil
 }
 
 func (s *memTraceStore) all() []*pb.TraceEvent {

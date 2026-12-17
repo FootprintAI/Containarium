@@ -9947,10 +9947,24 @@
           },
           {
             "name": "offset",
+            "description": "Pages by row position. Kept for clients that predate `after`: when rows\nare filed or removed between two requests, a page can repeat or skip\nevents. Must be 0 when `after` is set.",
             "in": "query",
             "required": false,
             "type": "integer",
             "format": "int32"
+          },
+          {
+            "name": "after.occurredAt",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "after.eventId",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -22040,7 +22054,11 @@
         "nextOffset": {
           "type": "integer",
           "format": "int32",
-          "description": "The offset to ask for the next page; 0 when this page reaches the end."
+          "description": "The offset to ask for the next page; 0 when this page reaches the end.\nSet only when paging by offset."
+        },
+        "nextAfter": {
+          "$ref": "#/definitions/TraceEventCursor",
+          "description": "The last event of this page, to pass as `after` for the next page; unset\nwhen this page reaches the end. A daemon that predates it never sets it:\na client then pages by `next_offset`."
         }
       }
     },
@@ -26222,6 +26240,19 @@
         }
       },
       "description": "TraceEvent is one observed action. A field with no evidence behind it is\nleft unset."
+    },
+    "TraceEventCursor": {
+      "type": "object",
+      "properties": {
+        "occurredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "eventId": {
+          "type": "string"
+        }
+      },
+      "description": "TraceEventCursor is a position in a session's trace, which is ordered by\noccurred_at, then event_id. occurred_at is compared at microsecond\nprecision, the precision events are stored at."
     },
     "TraceEventSource": {
       "type": "string",

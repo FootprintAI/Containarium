@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -45,5 +47,20 @@ func TestAuditTraceTool(t *testing.T) {
 		if _, err := handleAuditTrace(NewClient(srv.URL, "tok"), args); err == nil {
 			t.Errorf("%v accepted", args)
 		}
+	}
+}
+
+// The MCP backend sends a cursor like the CLI's client (#4424); one that drops
+// it would read the first page again.
+func TestQueryTraceEvents_SendsTheCursor(t *testing.T) {
+	resp, _ := protojson.Marshal(&pb.QueryTraceEventsResponse{TotalCount: 1})
+	srv, got := policyServer(t, resp)
+	_, err := NewClient(srv.URL, "tok").QueryTraceEvents(&pb.QueryTraceEventsRequest{ContainerName: "box1", SessionId: "s1",
+		After: &pb.TraceEventCursor{OccurredAt: timestamppb.New(time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)), EventId: "e1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.query, "after.event_id=e1") || !strings.Contains(got.query, "after.occurred_at=2026-12-16T08%3A00%3A00Z") {
+		t.Fatalf("query %s", got.query)
 	}
 }

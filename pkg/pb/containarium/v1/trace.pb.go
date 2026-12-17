@@ -699,8 +699,17 @@ type QueryTraceEventsRequest struct {
 	// Narrows to one prompt.
 	PromptId string `protobuf:"bytes,3,opt,name=prompt_id,json=promptId,proto3" json:"prompt_id,omitempty"`
 	// Default 500, at most 5000.
-	Limit         int32 `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
-	Offset        int32 `protobuf:"varint,5,opt,name=offset,proto3" json:"offset,omitempty"`
+	Limit int32 `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
+	// Pages by row position. Kept for clients that predate `after`: when rows
+	// are filed or removed between two requests, a page can repeat or skip
+	// events. Must be 0 when `after` is set.
+	Offset int32 `protobuf:"varint,5,opt,name=offset,proto3" json:"offset,omitempty"`
+	// Pages by position in the order events are returned: only events after
+	// this one. Pass the previous response's `next_after`. Unlike `offset`, it
+	// is not moved by rows filed or removed between requests. An event filed
+	// later at or before this position (a record filed late, such as a file
+	// open) is not returned by any later page; `total_count` still counts it.
+	After         *TraceEventCursor `protobuf:"bytes,6,opt,name=after,proto3" json:"after,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -770,6 +779,68 @@ func (x *QueryTraceEventsRequest) GetOffset() int32 {
 	return 0
 }
 
+func (x *QueryTraceEventsRequest) GetAfter() *TraceEventCursor {
+	if x != nil {
+		return x.After
+	}
+	return nil
+}
+
+// TraceEventCursor is a position in a session's trace, which is ordered by
+// occurred_at, then event_id. occurred_at is compared at microsecond
+// precision, the precision events are stored at.
+type TraceEventCursor struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OccurredAt    *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=occurred_at,json=occurredAt,proto3" json:"occurred_at,omitempty"`
+	EventId       string                 `protobuf:"bytes,2,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TraceEventCursor) Reset() {
+	*x = TraceEventCursor{}
+	mi := &file_containarium_v1_trace_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TraceEventCursor) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TraceEventCursor) ProtoMessage() {}
+
+func (x *TraceEventCursor) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_trace_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TraceEventCursor.ProtoReflect.Descriptor instead.
+func (*TraceEventCursor) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *TraceEventCursor) GetOccurredAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.OccurredAt
+	}
+	return nil
+}
+
+func (x *TraceEventCursor) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
 type QueryTraceEventsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Oldest first. A page can hold fewer than limit events: it is kept under a
@@ -778,14 +849,19 @@ type QueryTraceEventsResponse struct {
 	// Every event that matches, not only this page's.
 	TotalCount int32 `protobuf:"varint,2,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
 	// The offset to ask for the next page; 0 when this page reaches the end.
-	NextOffset    int32 `protobuf:"varint,3,opt,name=next_offset,json=nextOffset,proto3" json:"next_offset,omitempty"`
+	// Set only when paging by offset.
+	NextOffset int32 `protobuf:"varint,3,opt,name=next_offset,json=nextOffset,proto3" json:"next_offset,omitempty"`
+	// The last event of this page, to pass as `after` for the next page; unset
+	// when this page reaches the end. A daemon that predates it never sets it:
+	// a client then pages by `next_offset`.
+	NextAfter     *TraceEventCursor `protobuf:"bytes,4,opt,name=next_after,json=nextAfter,proto3" json:"next_after,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *QueryTraceEventsResponse) Reset() {
 	*x = QueryTraceEventsResponse{}
-	mi := &file_containarium_v1_trace_proto_msgTypes[4]
+	mi := &file_containarium_v1_trace_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -797,7 +873,7 @@ func (x *QueryTraceEventsResponse) String() string {
 func (*QueryTraceEventsResponse) ProtoMessage() {}
 
 func (x *QueryTraceEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_trace_proto_msgTypes[4]
+	mi := &file_containarium_v1_trace_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -810,7 +886,7 @@ func (x *QueryTraceEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryTraceEventsResponse.ProtoReflect.Descriptor instead.
 func (*QueryTraceEventsResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{4}
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *QueryTraceEventsResponse) GetEvents() []*TraceEvent {
@@ -832,6 +908,13 @@ func (x *QueryTraceEventsResponse) GetNextOffset() int32 {
 		return x.NextOffset
 	}
 	return 0
+}
+
+func (x *QueryTraceEventsResponse) GetNextAfter() *TraceEventCursor {
+	if x != nil {
+		return x.NextAfter
+	}
+	return nil
 }
 
 var File_containarium_v1_trace_proto protoreflect.FileDescriptor
@@ -882,20 +965,27 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\x11TraceFileIdentity\x12\x19\n" +
 	"\bmount_id\x18\x01 \x01(\rR\amountId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\x04R\x06device\x12\x14\n" +
-	"\x05inode\x18\x03 \x01(\x04R\x05inode\"\xaa\x01\n" +
+	"\x05inode\x18\x03 \x01(\x04R\x05inode\"\xe3\x01\n" +
 	"\x17QueryTraceEventsRequest\x12%\n" +
 	"\x0econtainer_name\x18\x01 \x01(\tR\rcontainerName\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x1b\n" +
 	"\tprompt_id\x18\x03 \x01(\tR\bpromptId\x12\x14\n" +
 	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x16\n" +
-	"\x06offset\x18\x05 \x01(\x05R\x06offset\"\x91\x01\n" +
+	"\x06offset\x18\x05 \x01(\x05R\x06offset\x127\n" +
+	"\x05after\x18\x06 \x01(\v2!.containarium.v1.TraceEventCursorR\x05after\"j\n" +
+	"\x10TraceEventCursor\x12;\n" +
+	"\voccurred_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"occurredAt\x12\x19\n" +
+	"\bevent_id\x18\x02 \x01(\tR\aeventId\"\xd3\x01\n" +
 	"\x18QueryTraceEventsResponse\x123\n" +
 	"\x06events\x18\x01 \x03(\v2\x1b.containarium.v1.TraceEventR\x06events\x12\x1f\n" +
 	"\vtotal_count\x18\x02 \x01(\x05R\n" +
 	"totalCount\x12\x1f\n" +
 	"\vnext_offset\x18\x03 \x01(\x05R\n" +
-	"nextOffset*\xb0\x01\n" +
+	"nextOffset\x12@\n" +
+	"\n" +
+	"next_after\x18\x04 \x01(\v2!.containarium.v1.TraceEventCursorR\tnextAfter*\xb0\x01\n" +
 	"\x10TraceEventSource\x12\"\n" +
 	"\x1eTRACE_EVENT_SOURCE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TRACE_EVENT_SOURCE_HOOK\x10\x01\x12\x1e\n" +
@@ -942,7 +1032,7 @@ func file_containarium_v1_trace_proto_rawDescGZIP() []byte {
 }
 
 var file_containarium_v1_trace_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_containarium_v1_trace_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_containarium_v1_trace_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_containarium_v1_trace_proto_goTypes = []any{
 	(TraceEventSource)(0),            // 0: containarium.v1.TraceEventSource
 	(TraceEventType)(0),              // 1: containarium.v1.TraceEventType
@@ -953,8 +1043,9 @@ var file_containarium_v1_trace_proto_goTypes = []any{
 	(*TraceEvent)(nil),               // 6: containarium.v1.TraceEvent
 	(*TraceFileIdentity)(nil),        // 7: containarium.v1.TraceFileIdentity
 	(*QueryTraceEventsRequest)(nil),  // 8: containarium.v1.QueryTraceEventsRequest
-	(*QueryTraceEventsResponse)(nil), // 9: containarium.v1.QueryTraceEventsResponse
-	(*timestamppb.Timestamp)(nil),    // 10: google.protobuf.Timestamp
+	(*TraceEventCursor)(nil),         // 9: containarium.v1.TraceEventCursor
+	(*QueryTraceEventsResponse)(nil), // 10: containarium.v1.QueryTraceEventsResponse
+	(*timestamppb.Timestamp)(nil),    // 11: google.protobuf.Timestamp
 }
 var file_containarium_v1_trace_proto_depIdxs = []int32{
 	5,  // 0: containarium.v1.TraceEvent.process:type_name -> containarium.v1.TraceProcess
@@ -962,19 +1053,22 @@ var file_containarium_v1_trace_proto_depIdxs = []int32{
 	1,  // 2: containarium.v1.TraceEvent.type:type_name -> containarium.v1.TraceEventType
 	2,  // 3: containarium.v1.TraceEvent.attribution:type_name -> containarium.v1.TraceAttribution
 	3,  // 4: containarium.v1.TraceEvent.identity_source:type_name -> containarium.v1.TraceIdentitySource
-	10, // 5: containarium.v1.TraceEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	10, // 6: containarium.v1.TraceEvent.observed_at:type_name -> google.protobuf.Timestamp
+	11, // 5: containarium.v1.TraceEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	11, // 6: containarium.v1.TraceEvent.observed_at:type_name -> google.protobuf.Timestamp
 	4,  // 7: containarium.v1.TraceEvent.access_mode:type_name -> containarium.v1.TraceAccessMode
 	7,  // 8: containarium.v1.TraceEvent.file:type_name -> containarium.v1.TraceFileIdentity
-	10, // 9: containarium.v1.TraceEvent.last_seen_at:type_name -> google.protobuf.Timestamp
-	6,  // 10: containarium.v1.QueryTraceEventsResponse.events:type_name -> containarium.v1.TraceEvent
-	8,  // 11: containarium.v1.TraceService.QueryTraceEvents:input_type -> containarium.v1.QueryTraceEventsRequest
-	9,  // 12: containarium.v1.TraceService.QueryTraceEvents:output_type -> containarium.v1.QueryTraceEventsResponse
-	12, // [12:13] is the sub-list for method output_type
-	11, // [11:12] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	11, // 9: containarium.v1.TraceEvent.last_seen_at:type_name -> google.protobuf.Timestamp
+	9,  // 10: containarium.v1.QueryTraceEventsRequest.after:type_name -> containarium.v1.TraceEventCursor
+	11, // 11: containarium.v1.TraceEventCursor.occurred_at:type_name -> google.protobuf.Timestamp
+	6,  // 12: containarium.v1.QueryTraceEventsResponse.events:type_name -> containarium.v1.TraceEvent
+	9,  // 13: containarium.v1.QueryTraceEventsResponse.next_after:type_name -> containarium.v1.TraceEventCursor
+	8,  // 14: containarium.v1.TraceService.QueryTraceEvents:input_type -> containarium.v1.QueryTraceEventsRequest
+	10, // 15: containarium.v1.TraceService.QueryTraceEvents:output_type -> containarium.v1.QueryTraceEventsResponse
+	15, // [15:16] is the sub-list for method output_type
+	14, // [14:15] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_trace_proto_init() }
@@ -988,7 +1082,7 @@ func file_containarium_v1_trace_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_trace_proto_rawDesc), len(file_containarium_v1_trace_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

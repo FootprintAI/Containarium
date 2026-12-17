@@ -78,7 +78,19 @@ type Filter struct {
 	SessionID     string
 	PromptID      string
 	Limit         int
-	Offset        int
+	// Offset is ignored when After is set.
+	Offset int
+	// After selects only events after this position, which rows filed or
+	// removed meanwhile do not move (#4424).
+	After *Cursor
+}
+
+// Cursor is a position in a session's trace, ordered by occurred_at, then
+// event_id. occurred_at is compared at microsecond precision, the precision
+// the column keeps: an event's own occurred_at can carry nanoseconds.
+type Cursor struct {
+	OccurredAt time.Time
+	EventID    string
 }
 
 // Query returns a page of events, oldest first, and the number that match.
@@ -89,8 +101,16 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]*pb.TraceEvent, int, err
 	if err := s.pool.QueryRow(ctx, `SELECT count(*)`+where, f.ContainerName, f.SessionID, f.PromptID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count trace events: %w", err)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT event`+where+` ORDER BY occurred_at, event_id LIMIT $4 OFFSET $5`,
-		f.ContainerName, f.SessionID, f.PromptID, f.Limit, f.Offset)
+	const order = ` ORDER BY occurred_at, event_id LIMIT $4`
+	var rows pgx.Rows
+	var err error
+	if f.After != nil {
+		rows, err = s.pool.Query(ctx, `SELECT event`+where+` AND (occurred_at, event_id) > ($5, $6)`+order,
+			f.ContainerName, f.SessionID, f.PromptID, f.Limit, f.After.OccurredAt.Truncate(time.Microsecond), f.After.EventID)
+	} else {
+		rows, err = s.pool.Query(ctx, `SELECT event`+where+order+` OFFSET $5`,
+			f.ContainerName, f.SessionID, f.PromptID, f.Limit, f.Offset)
+	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("query trace events: %w", err)
 	}

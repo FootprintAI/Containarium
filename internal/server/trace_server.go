@@ -73,6 +73,16 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 		limit = traceDefaultLimit
 	}
 	limit = min(limit, traceMaxLimit)
+	var after *trace.Cursor
+	if a := req.GetAfter(); a != nil {
+		if req.GetOffset() != 0 {
+			return nil, status.Error(codes.InvalidArgument, "after and offset cannot both be set")
+		}
+		if a.GetOccurredAt() == nil || a.GetEventId() == "" || a.GetOccurredAt().CheckValid() != nil {
+			return nil, status.Error(codes.InvalidArgument, "after needs a valid occurred_at and an event_id")
+		}
+		after = &trace.Cursor{OccurredAt: a.GetOccurredAt().AsTime(), EventID: a.GetEventId()}
+	}
 
 	s.mu.RLock()
 	store := s.store
@@ -81,10 +91,16 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 		return nil, status.Error(codes.FailedPrecondition,
 			"traces are not being recorded on this host (no database); an empty result would be misleading")
 	}
-	events, total, err := store.Query(ctx, trace.Filter{
+	f := trace.Filter{
 		ContainerName: req.GetContainerName(), SessionID: req.GetSessionId(), PromptID: req.GetPromptId(),
-		Limit: limit, Offset: int(req.GetOffset()),
-	})
+		Limit: limit, Offset: int(req.GetOffset()), After: after,
+	}
+	if after != nil {
+		// One more than the page, to tell whether another follows without
+		// a count that rows filed or removed meanwhile would make wrong.
+		f.Limit++
+	}
+	events, total, err := store.Query(ctx, f)
 	if err != nil {
 		log.Printf("trace query failed: %v", err)
 		return nil, status.Error(codes.Internal, "query trace events failed")
@@ -92,16 +108,28 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 	if total > math.MaxInt32 {
 		total = math.MaxInt32
 	}
-	page := boundTracePage(events)
+	page := boundTracePage(events[:min(len(events), limit)])
 	resp := &pb.QueryTraceEventsResponse{Events: page, TotalCount: int32(total)}
-	next := int(req.GetOffset()) + len(page)
-	if next > math.MaxInt32 {
-		next = math.MaxInt32
+	more := len(events) > len(page)
+	if after == nil {
+		next := int(req.GetOffset()) + len(page)
+		if next > math.MaxInt32 {
+			next = math.MaxInt32
+		}
+		more = next < total
+		if more {
+			resp.NextOffset = int32(next)
+		}
 	}
-	if next < total {
-		resp.NextOffset = int32(next)
+	if more && len(page) > 0 {
+		// From the stored event: a returned copy may have a shortened id.
+		resp.NextAfter = traceCursorOf(events[len(page)-1])
 	}
 	return resp, nil
+}
+
+func traceCursorOf(ev *pb.TraceEvent) *pb.TraceEventCursor {
+	return &pb.TraceEventCursor{OccurredAt: ev.GetOccurredAt(), EventId: ev.GetEventId()}
 }
 
 // boundTracePage caps each event and keeps the leading events that fit in
@@ -112,10 +140,12 @@ func boundTracePage(events []*pb.TraceEvent) []*pb.TraceEvent {
 	// Room for the response's other fields, total_count and next_offset.
 	size := 2 * (protowire.SizeTag(3) + protowire.SizeVarint(math.MaxInt32))
 	for _, ev := range events {
+		// next_after names this event if it ends the page.
+		cursor := protowire.SizeTag(4) + protowire.SizeBytes(proto.Size(traceCursorOf(ev)))
 		ev = capTraceEvent(ev)
 		// The repeated field's tag and length prefix.
 		n := 1 + protowire.SizeBytes(proto.Size(ev))
-		if len(out) > 0 && size+n > traceMaxPageBytes {
+		if len(out) > 0 && size+n+cursor > traceMaxPageBytes {
 			break
 		}
 		size += n
