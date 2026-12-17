@@ -12,6 +12,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -230,9 +232,9 @@ func plural(n int, one, many string) string {
 // Render writes the trace as a table in time order, then its coverage.
 func Render(w io.Writer, r *Report) error {
 	entries := r.Entries()
-	scope := fmt.Sprintf("session %s on %s", r.Session, r.Container)
+	scope := fmt.Sprintf("session %s on %s", escape(r.Session), escape(r.Container))
 	if r.Prompt != "" {
-		scope += ", prompt " + r.Prompt
+		scope += ", prompt " + escape(r.Prompt)
 	}
 	if _, err := fmt.Fprintf(w, "Trace of %s: %d %s\n\n", scope, r.Total, plural(r.Total, "event", "events")); err != nil {
 		return err
@@ -247,7 +249,7 @@ func Render(w io.Writer, r *Report) error {
 			enumName(ev.GetSource().String(), "TRACE_EVENT_SOURCE_"),
 			enumName(ev.GetAttribution().String(), "TRACE_ATTRIBUTION_"),
 			enumName(ev.GetIdentitySource().String(), "TRACE_IDENTITY_SOURCE_"),
-			dash(ev.GetPromptId()), what(ev), flags(e))
+			dash(escape(ev.GetPromptId())), what(ev), flags(e))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -310,14 +312,44 @@ func what(ev *pb.TraceEvent) string {
 		}
 		parts = append(parts, ev.GetArgv()...)
 	}
-	// One line per event: a newline or tab in a masked command must not
-	// break the table.
-	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' || r == '\r' {
-			return ' '
+	return escape(strings.Join(parts, " "))
+}
+
+// escape makes a recorded value safe to print to a terminal (#4425). Code in
+// the box chooses paths, arguments, process names and box-reported ids, so it
+// must not reach the reader's terminal with control sequences: every rune that
+// is not printable — C0, DEL, C1, bidirectional overrides and isolates, line
+// and paragraph separators, other format characters — is written as a Go-style
+// escape (\x1b, ‮), as is every byte that is not valid UTF-8. A backslash
+// is doubled so a literal "\x1b" in a path cannot pass for an escaped ESC. The
+// result is one line, so a table row cannot be split or rewritten.
+func escape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, `\x%02x`, s[i-1])
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case unicode.IsPrint(r):
+			b.WriteRune(r)
+		case r < 0x80:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case r <= 0xffff:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			fmt.Fprintf(&b, `\U%08x`, r)
 		}
-		return r
-	}, strings.Join(parts, " "))
+	}
+	return b.String()
 }
 
 func flags(e Entry) string {
