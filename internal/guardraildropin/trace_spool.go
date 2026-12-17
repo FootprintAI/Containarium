@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/guardrailhook"
@@ -70,7 +71,7 @@ exec runuser -u "$1" -- sh -c "$2" sh "$d" "$3" "$4"`
 //
 // "read" renames the spool aside under the hook's spool lock, unless an
 // earlier round's file is still there, and the hook's dropped marker likewise,
-// and prints one header line "<lost> <dropped> <present> <size>" followed by
+// and prints one header line "<lost> <dropped> <present> <size> <reused>" followed by
 // at most $2 bytes of that file. "ack" removes both.
 //
 // The directory and the file must belong to the user, and the file must be a
@@ -87,6 +88,8 @@ bad() { [ -L "$1" ] || { [ -e "$1" ] && { [ ! -f "$1" ] || [ ! -O "$1" ]; }; }; 
 exec 9>>` + guardrailhook.SpoolLockFileName + ` || exit 4
 flock -w 5 9 || exit 4
 lost=0
+reused=0
+if [ -e "$p" ] || [ -L "$p" ]; then reused=1; fi
 if bad "$p"; then seen; rm -rf -- "$p"; lost=1; fi
 s=` + guardrailhook.TraceSpoolFileName + `
 if [ ! -e "$p" ] && { [ -e "$s" ] || [ -L "$s" ]; }; then
@@ -100,9 +103,9 @@ fi
 exec 9>&-
 dropped=0
 if [ -e "$m" ] || [ -L "$m" ]; then dropped=1; fi
-if [ ! -f "$p" ]; then echo "$lost $dropped 0 0"; exit 0; fi
+if [ ! -f "$p" ]; then echo "$lost $dropped 0 0 $reused"; exit 0; fi
 size=$(wc -c <"$p") || exit 4
-echo "$lost $dropped 1 $size"
+echo "$lost $dropped 1 $size $reused"
 exec head -c "$2" -- "$p"`
 
 // TraceGapSink records a trace gap (#4385). *trace.Store satisfies it; a
@@ -138,6 +141,8 @@ type TraceSpoolStats struct {
 	RowsLost bool
 	// LastError is the last round's failure, empty after a good round.
 	LastError string
+
+	leftover bool // this round read a spool an earlier round had set aside
 }
 
 // TraceCollector moves hook trace rows from boxes into the trace store. It
@@ -157,15 +162,23 @@ type TraceCollector struct {
 	// Only then does the next round read the rows written since, and not a
 	// file an earlier round left behind.
 	clean map[string]bool
-	// collectedAt is the start of each box's last round with no error: rows
-	// a later round finds lost were lost since then.
+	// collectedAt is the start of each box's last round with no error that read
+	// fresh rows: the round after a clean one, or the first round the daemon
+	// made on the box if it did not reuse a leftover spool. Rows a later round finds lost were lost since then.
 	collectedAt map[string]time.Time
-	// lostAt is, per box, the start of the latest round that read a loss. The
+	// lostAt is, per box, the time the latest round that read a loss had read
+	// every spool and marker of the box. The
 	// loss stays pending, and every report to marks says "lost", until a report
 	// vouches for rows up to or past that time: the round that read the loss
 	// vouches only up to its start less traceRowSlack, and a round after a
 	// failed one reports nothing.
 	lostAt map[string]time.Time
+	// gaps holds, per box and user, the gap built for a loss whose store failed.
+	// The next round offers a gap with the same id and start, ending at that
+	// round, and the store keeps one row for the loss (#4448). It is dropped
+	// when a round reads no loss for the box. It is in memory only: a loss whose
+	// gap was not stored before the daemon restarted is offered anew.
+	gaps map[string]*pb.TraceGap
 
 	stopCh   chan struct{}
 	done     chan struct{}
@@ -179,6 +192,7 @@ func NewTraceCollector(inst Instances, box Box, sink TraceSink) *TraceCollector 
 		run:   runner{box: box, timeout: DefaultExecTimeout, grace: execGrace},
 		stats: map[string]TraceSpoolStats{},
 		clean: map[string]bool{}, collectedAt: map[string]time.Time{}, lostAt: map[string]time.Time{},
+		gaps:   map[string]*pb.TraceGap{},
 		stopCh: make(chan struct{}), done: make(chan struct{}),
 	}
 }
@@ -240,6 +254,7 @@ func (c *TraceCollector) tick(ctx context.Context) {
 		st := c.Stats(b.Name)
 		was := st
 		st.RowsLost = false // this round's losses, until merged below
+		st.leftover = false
 		var errs []string
 		var marks TraceMarks
 		if b.TraceMode == incus.TraceModeOneSession {
@@ -263,17 +278,23 @@ func (c *TraceCollector) tick(ctx context.Context) {
 			}
 		}
 		st.LastError = strings.Join(errs, "; ")
+		// A marker was read some time after the round began; rows dropped up to
+		// then are the loss, so it is cleared only by a report past this time
+		// (#4451).
+		readEnd := c.clock()
 		c.mu.Lock()
-		wasClean := c.clean[b.Name]
+		wasClean, known := c.clean[b.Name]
 		c.clean[b.Name] = len(errs) == 0
 		// A round that only re-read a leftover file did not read the rows
 		// written since the last fresh read, so it is not a point a later
-		// loss can be dated from (#4446).
-		if len(errs) == 0 && wasClean {
+		// loss can be dated from (#4446). The first round after a restart is one
+		// unless it reused a leftover file: that may be from before the restart,
+		// and then the rows written since were not read (#4449).
+		if len(errs) == 0 && (wasClean || (!known && !st.leftover)) {
 			c.collectedAt[b.Name] = now
 		}
 		if st.RowsLost {
-			c.lostAt[b.Name] = now
+			c.lostAt[b.Name] = readEnd
 		}
 		lostAt, pending := c.lostAt[b.Name]
 		c.mu.Unlock()
@@ -303,6 +324,11 @@ func (c *TraceCollector) tick(ctx context.Context) {
 			delete(c.clean, name)
 			delete(c.collectedAt, name)
 			delete(c.lostAt, name)
+			for k := range c.gaps {
+				if strings.HasPrefix(k, name+"/") {
+					delete(c.gaps, k)
+				}
+			}
 		}
 	}
 	c.mu.Unlock()
@@ -310,7 +336,8 @@ func (c *TraceCollector) tick(ctx context.Context) {
 
 // collect reads one user's spool, stores its rows, records a loss as a trace
 // gap, and only then removes the file and the marker they came from. since is
-// the start of the box's last good round, zero when there was none.
+// the start of the box's last fresh read (the first round since the daemon
+// started counts if it did not reuse a leftover spool), zero when there was none.
 func (c *TraceCollector) collect(ctx context.Context, container, tenant, user string, since time.Time, st *TraceSpoolStats, marks TraceMarks) error {
 	script := func(mode string) (string, int, error) {
 		return c.run.script(container, traceSpoolAsUserScript, user, traceSpoolScript, strconv.Itoa(maxTraceSpoolBytes), mode)
@@ -328,16 +355,23 @@ func (c *TraceCollector) collect(ctx context.Context, container, tenant, user st
 	}
 	header, body, _ := strings.Cut(out, "\n")
 	h := strings.Fields(header)
-	if len(h) != 4 {
+	if len(h) != 5 {
 		return fmt.Errorf("read the trace spool of %s: unexpected answer", user)
 	}
 	size, err := strconv.ParseInt(h[3], 10, 64)
 	if err != nil {
 		return fmt.Errorf("read the trace spool of %s: unexpected answer", user)
 	}
+	if h[4] != "0" {
+		st.leftover = true
+	}
 	lost := h[0] != "0" || h[1] != "0" || size > maxTraceSpoolBytes
 	if lost {
 		st.RowsLost = true
+	} else {
+		c.mu.Lock()
+		delete(c.gaps, container+"/"+user)
+		c.mu.Unlock()
 	}
 	if h[2] == "1" {
 		if err := c.store(ctx, container, tenant, user, body, st, marks); err != nil {
@@ -358,28 +392,43 @@ func (c *TraceCollector) collect(ctx context.Context, container, tenant, user st
 	return nil
 }
 
-// recordLoss records rows lost in the box since the last good round as a box
-// gap in the agent's records. With no good round before, the loss could be of
+// recordLoss records rows lost in the box since the last fresh read as a box
+// gap in the agent's records. With no fresh read before, the loss could be of
 // any time, and the gap says so.
 func (c *TraceCollector) recordLoss(ctx context.Context, container, user string, since time.Time) error {
 	gs, ok := c.sink.(TraceGapSink)
 	if !ok {
 		return nil
 	}
+	key := container + "/" + user
+	c.mu.Lock()
+	g := c.gaps[key]
+	c.mu.Unlock()
 	now := c.clock()
-	g := &pb.TraceGap{
-		GapId: fmt.Sprintf("%s/%s/hook-rows/%d", container, user, now.UnixNano()),
-		Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_BOX, ContainerName: container,
-		Sources:   []pb.TraceCoverageSource{pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_AGENT},
-		Reason:    pb.TraceGapReason_TRACE_GAP_REASON_HOOK_ROWS_LOST,
-		StartedAt: timestamppb.New(since), EndedAt: timestamppb.New(now),
-	}
-	if since.IsZero() || since.After(now) {
-		g.StartedAt, g.StartUnknown = timestamppb.New(time.Unix(0, 0)), true
+	if g != nil {
+		g = proto.Clone(g).(*pb.TraceGap)
+		g.EndedAt = timestamppb.New(now)
+	} else {
+		g = &pb.TraceGap{
+			GapId: fmt.Sprintf("%s/%s/hook-rows/%d", container, user, now.UnixNano()),
+			Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_BOX, ContainerName: container,
+			Sources:   []pb.TraceCoverageSource{pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_AGENT},
+			Reason:    pb.TraceGapReason_TRACE_GAP_REASON_HOOK_ROWS_LOST,
+			StartedAt: timestamppb.New(since), EndedAt: timestamppb.New(now),
+		}
+		if since.IsZero() || since.After(now) {
+			g.StartedAt, g.StartUnknown = timestamppb.New(time.Unix(0, 0)), true
+		}
 	}
 	if err := gs.RecordGap(ctx, g); err != nil {
+		c.mu.Lock()
+		c.gaps[key] = g
+		c.mu.Unlock()
 		return fmt.Errorf("record the lost trace rows of %s: %w", user, err)
 	}
+	c.mu.Lock()
+	delete(c.gaps, key)
+	c.mu.Unlock()
 	return nil
 }
 
