@@ -176,7 +176,7 @@ func (c *call) designatedWriteDenial(tool string, fields map[string]json.RawMess
 			return "the record of designated source files could not be read, so this call was not run.", "designated path record unreadable"
 		}
 		if hit {
-			return "this path holds designated source code, which is not available to this session in full, so it cannot be edited or written from here. Nothing was written. This check covers the Edit, Write and NotebookEdit tools only; it does not cover shell writes (sed -i, redirects, tee) or hard links.", "designated path write denied"
+			return "this path holds designated source code, which is not available to this session in full, so it cannot be edited or written from here. Nothing was written. Use the redacted view of the file.", "designated path write denied"
 		}
 	}
 	return "", ""

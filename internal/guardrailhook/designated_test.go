@@ -244,8 +244,10 @@ func TestDesignated_NewFileKeyedByResolvedDirectory(t *testing.T) {
 	}
 }
 
-// The deny message says what it does not cover: shell writes and hard links.
-func TestDesignated_DenyMessageStatesKnownLimit(t *testing.T) {
+// The deny reason is agent-facing: it says the path is designated and points
+// at the redacted view, and does not list ways around the check (the known
+// limit is stated for operators in the architecture doc and changelog).
+func TestDesignated_DenyReasonDoesNotListBypasses(t *testing.T) {
 	h, _ := newHandler(t, func(c *Config) { c.Engine = designatedEngine(designatedMark("BODY-FOO", "Foo.run")) })
 	fire(t, h, evPost, readIn("s1", "/w/Foo.java", "", "BODY-FOO"))
 	out := fire(t, h, evPre, preInputIn("s1", "Edit", `{"file_path":"/w/Foo.java"}`))
@@ -253,9 +255,48 @@ func TestDesignated_DenyMessageStatesKnownLimit(t *testing.T) {
 		t.Fatal("not denied")
 	}
 	reason := out.HookSpecificOutput.PermissionDecisionReason
-	for _, want := range []string{"designated source", "Nothing was written", "does not cover shell writes", "sed -i", "redirects", "tee", "hard links"} {
+	for _, want := range []string{"designated source", "Nothing was written", "redacted"} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("deny reason %q lacks %q", reason, want)
 		}
+	}
+	for _, bad := range []string{"shell", "sed", "tee", "redirect", "hard link"} {
+		if strings.Contains(strings.ToLower(reason), bad) {
+			t.Errorf("deny reason %q mentions %q", reason, bad)
+		}
+	}
+}
+
+// A fragment read through the other name of a learned file (symlink vs real
+// name) gets its reference unit, in both directions.
+func TestDesignated_FragmentReadThroughOtherNameGetsReference(t *testing.T) {
+	root := t.TempDir()
+	realFile := filepath.Join(root, "Foo.java")
+	if err := os.WriteFile(realFile, []byte("class Foo {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "Link.java")
+	if err := os.Symlink(realFile, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, tc := range []struct{ name, learn, frag string }{
+		{"learned by real name, fragment through symlink", realFile, link},
+		{"learned through symlink, fragment by real name", link, realFile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := designatedEngine(designatedMark("BODY-FOO", "Foo.run"))
+			h, _ := newHandler(t, func(c *Config) {
+				c.Engine = eng
+				c.ReadFile = func(p string) ([]byte, error) { return []byte("whole " + p), nil }
+			})
+			fire(t, h, evPost, readIn("s1", tc.learn, "", "BODY-FOO"))
+			fire(t, h, evPost, readIn("s1", tc.frag, `,"limit":2`, "more"))
+			for _, u := range eng.LastRequest().GetUnits() {
+				if strings.HasPrefix(u.GetUnitId(), "ref:") {
+					return
+				}
+			}
+			t.Errorf("fragment read of %s after learning %s got no ref: unit", tc.frag, tc.learn)
+		})
 	}
 }

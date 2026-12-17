@@ -1033,6 +1033,27 @@ whatever the caller's environment says. An `@`-mentioned file is otherwise
 inlined with no tool call: the wrapper redacts only the prompt's text, so the
 file would reach the model unredacted.
 
+### Designated source write denial
+
+Once a whole-file read has designated a source file, `PreToolUse` denies
+`Edit`, `Write` and `NotebookEdit` calls on it. The path is keyed by its
+fully resolved name (symlinks followed, the file's own included), so the real
+name and a symlink to it match each other. The deny reason the agent sees says
+only that the path is designated and to use the redacted view.
+
+Known limit (tracked in #4441). The denial is a check on three file tools, not
+a filesystem restriction. It does not cover:
+
+- **Shell writes**: `sed -i`, redirects, `tee` and the like.
+- **Hard links**: a hard link to a designated file has a different path and
+  resolves to nothing the hook can match.
+- **A dangling final symlink**: a symlink whose target does not exist cannot be
+  resolved, so it is keyed by its resolved directory plus its own name. A write
+  through it to a designated target is not matched.
+
+Do not rely on the hook as the only control for such files; use filesystem
+permissions or a mount that is read-only to the agent.
+
 ### What the hooks do not cover
 
 The hooks protect against **accidental disclosure by a cooperative agent**.
