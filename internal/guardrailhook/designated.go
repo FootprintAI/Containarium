@@ -42,12 +42,16 @@ const designatedMarkerType = "DESIGNATED_METHOD_BODY"
 const maxReferenceBytes = 1 << 20
 
 // maxContextBytes is the most the manifest and the reference units of one
-// request may add together: two files at the per-file limit. It stays under
-// gRPC's 4 MiB receive limit with room for the units of the result itself. A
-// file that does not fit is left out while it is over the limit; learned paths
-// are not removed within a session, so restoring it does not help and a new
-// session does. A scan that needs a file left out is not sent in part: it is
-// not scanned.
+// request may add together. The manifest counts too, so two files at the
+// per-file limit never both fit; a file is left out when it does not fit beside
+// the ones before it in sort order. It stays under gRPC's 4 MiB receive limit
+// with room for the units of the result itself. A file that does not fit is
+// left out of that scan only: it is tried again on the next scan and used again
+// once it fits (the file got smaller, or the files before it did). Learned
+// paths are not removed within a session, so they all keep counting; a new
+// session starts with none, but re-learns a file over the per-file limit at its
+// first whole read, and it is left out again. A scan that needs a file left out
+// is not sent in part: it is not scanned.
 const maxContextBytes = 2 << 20
 
 const designatedDir = "designated-paths"

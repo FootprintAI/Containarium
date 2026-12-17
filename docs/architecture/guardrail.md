@@ -1055,11 +1055,15 @@ unit with the text of each learned file, so the engine can judge a fragment
 per request (1 MiB per file).
 
 A learned file that cannot be read, is over the per-file limit, or does not fit
-the 2 MiB limit is left out of the context and tried again on the next scan. A
-file that is readable again is used again. A file left out by a size limit is
-left out while it is over the limit: restoring it does not change that, and the
-learned paths are not removed within a session, so the withheld message tells
-the user to start a new session. Only the scans that need it are withheld, with
+the 2 MiB limit (the manifest counts too, so two files of 1 MiB never both fit)
+is left out of the context of that scan and tried again on the next one. A file
+that is readable again, or that fits again (it got smaller, or the files before
+it in sort order did), is used again on the next scan; it is not left out for
+the rest of the session. What does not change within a session is the list of
+learned paths: none is removed, so each keeps counting against the limit. A new
+session starts with an empty list, but a file over the per-file limit is learned
+again at its first whole read and is left out again, so only making that file
+smaller helps. Only the scans that need a file left out are withheld, with
 no engine request: a read of that path, and a call whose input (the command or a
 path argument) names the file, or a result or prompt whose text names it. A name
 counts when it holds the file's base name, or when it is a symlink that resolves

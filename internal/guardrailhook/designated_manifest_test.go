@@ -359,3 +359,44 @@ func TestDesignatedContext_BatchStopsWhenTextSitsBesideTheNotice(t *testing.T) {
 		}
 	}
 }
+
+// #4468: a designated file left out by a size limit (over the per-file limit,
+// or past the shared budget) is used again on the next scan once it fits. It
+// is not left out for the rest of the session, though learned paths are not
+// removed.
+func TestDesignatedContext_FileLeftOutBySizeLimitIsUsedAgainOnceItFits(t *testing.T) {
+	cases := map[string]func(f *learnedFixture){
+		"over the per-file limit": func(f *learnedFixture) {
+			f.read = func(p string) ([]byte, error) {
+				if p == "/w/Foo.java" {
+					return []byte(strings.Repeat("x", maxReferenceBytes+1)), nil
+				}
+				return []byte("whole " + p), nil
+			}
+		},
+		"past the shared budget": breakFoo["over budget"],
+	}
+	for name, brk := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newLearned(t)
+			brk(f)
+			got := redactedContent(t, fire(t, f.h, evPost, shellIn("s1", "t2", "Foo.java:3: BODY-FOO")))
+			if !strings.Contains(got, withheldNoticeText) {
+				t.Fatalf("while it does not fit the result = %s, want it withheld", got)
+			}
+			// The file shrinks (and, for the budget, so does its neighbour).
+			f.read = func(p string) ([]byte, error) { return []byte("whole " + p), nil }
+			before := f.eng.Calls()
+			got = redactedContent(t, fire(t, f.h, evPost, shellIn("s1", "t3", "Foo.java:3: BODY-FOO")))
+			if strings.Contains(got, withheldNoticeText) || strings.Contains(got, "BODY-FOO") {
+				t.Errorf("once it fits the result = %s, want it scanned and marked", got)
+			}
+			if f.eng.Calls() != before+1 {
+				t.Errorf("engine calls = %d, want %d", f.eng.Calls(), before+1)
+			}
+			if _, ok := unitsOf(f.eng)["ref:/w/Foo.java"]; !ok {
+				t.Errorf("the request carries no reference unit for /w/Foo.java: %v", unitsOf(f.eng))
+			}
+		})
+	}
+}
