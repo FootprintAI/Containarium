@@ -674,7 +674,7 @@ func (c *call) recordFindings(findings []batchFinding, end batchEnd) {
 func (c *call) scanRemainder(ctx context.Context, tc toolCall, notice string) ([]hit, engineLabel, string) {
 	rest := bytes.ReplaceAll(tc.ToolResponse, []byte(notice), nil)
 	path, whole := resultPath(tc.ToolName, tc.ToolInput)
-	_, res, err := c.scanValue(ctx, tc.ToolName, rest, scanMode{anySize: true, path: path, whole: whole})
+	_, res, err := c.scanValue(ctx, tc.ToolName, rest, scanMode{anySize: true, path: path, whole: whole, remainder: true})
 	switch {
 	case err != nil:
 		return nil, engineLabel{}, "the text could not be read"

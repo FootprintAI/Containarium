@@ -1054,16 +1054,21 @@ unit with the text of each learned file, so the engine can judge a fragment
 (a grep line, a diff hunk, a compiler error). Together they are limited to 2 MiB
 per request (1 MiB per file).
 
-A learned file that cannot be read, or does not fit, is left out of the context
-and tried again on the next scan. Only the scans that need it are withheld, with
+A learned file that cannot be read, is over the per-file limit, or does not fit
+the 2 MiB limit is left out of the context and tried again on the next scan. A
+file that is readable again is used again. A file left out by a size limit is
+left out while it is over the limit: restoring it does not change that, and the
+learned paths are not removed within a session, so the withheld message tells
+the user to start a new session. Only the scans that need it are withheld, with
 no engine request: a read of that path, and a result or prompt whose text names
 the file (by its base name). Other prompts and results are scanned as usual.
 
 Known limit. While a learned file is unavailable, a fragment of it that names no
 file (for example `grep -h` output, or `cat` of a file through a pipe) cannot be
 matched and is not caught. The manifest still goes along for the engine, but the
-hook does not withhold such a fragment. Restore the file, or start a new session,
-to close the gap.
+hook does not withhold such a fragment. If the file could not be read, restoring
+it closes the gap; if it was left out by a size limit, restoring does not, and
+a new session does (learned paths are not removed within a session).
 
 ### Designated source write denial
 

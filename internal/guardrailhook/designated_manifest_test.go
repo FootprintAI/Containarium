@@ -229,7 +229,54 @@ func TestDesignatedContext_OverBudgetMessageDoesNotSayRestore(t *testing.T) {
 	out := fire(t, f.h, evPost, shellIn("s1", "t2", "Foo.java:3: BODY-FOO"))
 	msg := out.HookSpecificOutput.AdditionalContext
 	if strings.Contains(msg, "restore") || !strings.Contains(msg, "/w/Foo.java") ||
-		!strings.Contains(msg, "2 MiB") || !strings.Contains(msg, "start a new session") || !strings.Contains(msg, "fewer designated files") {
-		t.Errorf("message = %q, want the file, the 2 MiB limit, a new session or fewer designated files, and no restore", msg)
+		!strings.Contains(msg, "2 MiB") || !strings.Contains(msg, "start a new session") || strings.Contains(msg, "fewer") {
+		t.Errorf("message = %q, want the file, the 2 MiB limit, a new session, and neither restore nor fewer files", msg)
+	}
+}
+
+// B3: a Read of a learned file that was left out of the context is withheld
+// at PostToolUse, and PostToolBatch confirms that replacement (it keeps the
+// response's numeric fields) without stopping the turn or holding the
+// session: an unrelated prompt goes through afterwards.
+func TestDesignatedContext_BatchConfirmsTheWithheldReadWithoutHoldingTheSession(t *testing.T) {
+	for name, brk := range breakFoo {
+		t.Run(name, func(t *testing.T) {
+			f := newLearned(t)
+			brk(f)
+			real := `{"type":"text","file":{"filePath":"/w/Foo.java","content":` + q("class Foo { BODY-FOO }") + `,"numLines":1,"startLine":1,"totalLines":1}}`
+			in := `{"session_id":"s1","cwd":"/w","hook_event_name":"PostToolUse","tool_name":"Read","tool_use_id":"tb1","tool_input":{"file_path":"/w/Foo.java"},"tool_response":` + real + `}`
+			post := fire(t, f.h, evPost, in)
+			replacement := redactedContent(t, post)
+			if strings.Contains(replacement, "BODY-FOO") || !strings.Contains(replacement, withheldNoticeText) {
+				t.Fatalf("replacement = %s, want it withheld", replacement)
+			}
+			batch := `{"session_id":"s1","hook_event_name":"PostToolBatch","tool_calls":[{"tool_name":"Read","tool_input":{"file_path":"/w/Foo.java"},"tool_use_id":"tb1","tool_response":` + replacement + `}]}`
+			if out := fire(t, f.h, evBatch, batch); out.Decision != "" {
+				t.Fatalf("the batch stopped the turn: %+v", out)
+			}
+			// A held session refuses a prompt with a block output and no error,
+			// so the output is what is checked.
+			if out := fire(t, f.h, evPrompt, promptIn("s1", "fix the build please")); out.Decision != "" {
+				t.Fatalf("an unrelated prompt was refused after the batch: %+v", out)
+			}
+		})
+	}
+}
+
+// A file over the per-file limit is left out for good: the message names it,
+// says the limit, and says to start a new session; restoring it does not help.
+func TestDesignatedContext_PerFileOverLimitMessage(t *testing.T) {
+	f := newLearned(t)
+	f.read = func(p string) ([]byte, error) {
+		if p == "/w/Foo.java" {
+			return []byte(strings.Repeat("x", maxReferenceBytes+1)), nil
+		}
+		return []byte("whole " + p), nil
+	}
+	out := fire(t, f.h, evPost, shellIn("s1", "t2", "Foo.java:3: BODY-FOO"))
+	msg := out.HookSpecificOutput.AdditionalContext
+	if strings.Contains(msg, "restore") || strings.Contains(msg, "fewer") || !strings.Contains(msg, "/w/Foo.java") ||
+		!strings.Contains(msg, "1048576") || !strings.Contains(msg, "start a new session") {
+		t.Errorf("message = %q, want the file, the per-file limit and a new session, with no restore or fewer files", msg)
 	}
 }
