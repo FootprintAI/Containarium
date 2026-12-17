@@ -283,6 +283,44 @@ func (c *call) unavailableFor(missing []unavailablePath, scanPath string, input,
 // resolved: a symlink named only there is not matched.
 const maxResolvedNames = 512
 
+// maxLinkHops bounds the links followed for one name, so a loop ends.
+const maxLinkHops = 40
+
+// resolveLink returns the key (the form learned paths are stored in) of what
+// the symlink at abs points to, following a chain of links one hop at a time.
+// A link whose final target does not exist (deleted) is keyed by its resolved
+// directory and its name, as pathKey keys a file that does not exist. false
+// when the chain loops, or runs past maxLinkHops, or cannot be read.
+func resolveLink(abs string) (string, bool) {
+	p := abs
+	for i := 0; i < maxLinkHops; i++ {
+		fi, err := os.Lstat(p)
+		switch {
+		case err == nil && fi.Mode()&os.ModeSymlink != 0:
+			t, err := os.Readlink(p)
+			if err != nil {
+				return "", false
+			}
+			if !filepath.IsAbs(t) {
+				t = filepath.Join(filepath.Dir(p), t)
+			}
+			p = filepath.Clean(t)
+		case err == nil:
+			full, err := filepath.EvalSymlinks(p)
+			return full, err == nil
+		case errors.Is(err, os.ErrNotExist):
+			dir, err := filepath.EvalSymlinks(filepath.Dir(p))
+			if err != nil {
+				return "", false
+			}
+			return filepath.Join(dir, filepath.Base(p)), true
+		default:
+			return "", false
+		}
+	}
+	return "", false
+}
+
 // resolvedNames returns the resolved path of every name in the call's input
 // and in the texts that is a symlink. A name is a run of text without white
 // space, quotes or ":=,;()<>|&" around it. Every word of the input counts (a
@@ -303,7 +341,7 @@ func (c *call) resolvedNames(input, texts []string) map[string]bool {
 		if fi, err := os.Lstat(abs); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 			return
 		}
-		if full, err := filepath.EvalSymlinks(abs); err == nil {
+		if full, ok := resolveLink(abs); ok {
 			out[full] = true
 		}
 	}

@@ -103,7 +103,11 @@ func newSymlinkFixture(t *testing.T) *symlinkFixture {
 			t.Skipf("symlinks unavailable: %v", err)
 		}
 	}
-	f := &learnedFixture{eng: designatedEngine(designatedMark("BODY-FOO", "Foo.run"))}
+	bar := filepath.Join(dir, "Bar.java")
+	if err := os.WriteFile(bar, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &learnedFixture{eng: designatedEngine(designatedMark("BODY-FOO", "Foo.run"), designatedMark("BODY-BAR", "Bar.run"))}
 	f.read = func(p string) ([]byte, error) { return []byte("whole " + p), nil }
 	f.h, _ = newHandler(t, func(c *Config) {
 		c.Engine = f.eng
@@ -112,6 +116,7 @@ func newSymlinkFixture(t *testing.T) *symlinkFixture {
 	read := `{"session_id":"s1","cwd":` + q(dir) + `,"hook_event_name":"PostToolUse","tool_name":"Read","tool_use_id":"t1","tool_input":{"file_path":` + q(target) +
 		`},"tool_response":{"type":"text","file":{"content":"BODY-FOO"}}}`
 	fire(t, f.h, evPost, read)
+	fire(t, f.h, evPost, strings.ReplaceAll(strings.ReplaceAll(read, target, bar), "BODY-FOO", "BODY-BAR"))
 	return &symlinkFixture{learnedFixture: f, dir: dir, target: target}
 }
 
@@ -124,19 +129,27 @@ func TestDesignatedContext_SymlinkNameResolvingToTheFileIsWithheld(t *testing.T)
 		"result names link":         {`{"command":"grep -rn run ."}`, "link.java:3: void run() { BODY-FOO-FRAG }"},
 		"result names relative dot": {`{"command":"grep -rn run ."}`, "./link.java:3: void run() { BODY-FOO-FRAG }"},
 	}
-	breaks := map[string]func(f *learnedFixture, dir string){
-		"file deleted": func(f *learnedFixture, dir string) {
+	breaks := map[string]func(f *symlinkFixture){
+		// The target is really removed, so the links dangle.
+		"file deleted": func(f *symlinkFixture) {
+			if err := os.Remove(f.target); err != nil {
+				t.Fatal(err)
+			}
 			f.read = func(string) ([]byte, error) { return nil, os.ErrNotExist }
 		},
-		"over limit": func(f *learnedFixture, dir string) {
+		"over limit": func(f *symlinkFixture) {
 			f.read = func(string) ([]byte, error) { return []byte(strings.Repeat("x", maxReferenceBytes+1)), nil }
+		},
+		// Bar.java sorts first and takes the budget; Foo.java does not fit.
+		"over budget": func(f *symlinkFixture) {
+			f.read = func(string) ([]byte, error) { return []byte(strings.Repeat("x", maxReferenceBytes)), nil }
 		},
 	}
 	for bname, brk := range breaks {
 		for cname, c := range cases {
 			t.Run(bname+"/"+cname, func(t *testing.T) {
 				f := newSymlinkFixture(t)
-				brk(f.learnedFixture, f.dir)
+				brk(f)
 				before := f.eng.Calls()
 				got := redactedContent(t, fire(t, f.h, evPost, toolIn("s1", f.dir, "Bash", "t9", c.input, c.out)))
 				if strings.Contains(got, "BODY-FOO-FRAG") || !strings.Contains(got, withheldNoticeText) {
@@ -165,5 +178,20 @@ func TestDesignatedContext_SymlinkToAnotherFileIsScanned(t *testing.T) {
 	got := redactedContent(t, fire(t, f.h, evPost, toolIn("s1", f.dir, "Bash", "t9", `{"command":"cat otherlink.java"}`, "otherlink.java:1: BODY-FOO")))
 	if strings.Contains(got, withheldNoticeText) || f.eng.Calls() != before+1 {
 		t.Errorf("result = %s, engine calls = %d, want it scanned (%d)", got, f.eng.Calls(), before+1)
+	}
+}
+
+// A loop of links ends and names nothing.
+func TestResolveLink_LoopEnds(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	if err := os.Symlink(b, a); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink(a, b); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := resolveLink(a); ok {
+		t.Errorf("resolveLink of a loop = %q, true, want false", got)
 	}
 }
