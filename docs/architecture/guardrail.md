@@ -938,7 +938,8 @@ The daemon keeps one response under 2 MiB and one event under 16 KiB (long
 path and arguments are cut first, and the event is marked `truncated`); the
 command follows `next_offset` until it has every event or `--max` (default
 10000). Arguments, paths and process names are masked when stored and masked
-again on output.
+again on output. The platform MCP tool `audit_trace` wraps the same functions and
+returns the `--json` form.
 
 The `agent-trace-e2e` lane (`scripts/agent-trace-e2e.sh`) runs the whole path
 on a real box: the real daemon with its exec telemetry and Postgres, the hook

@@ -2033,6 +2033,7 @@ func (s *Server) registerTools() {
 	s.tools = append(s.tools, filePolicyTools()...)
 	s.tools = append(s.tools, workspaceWatchTools()...)
 	s.tools = append(s.tools, traceModeTools()...)
+	s.tools = append(s.tools, auditTraceTools()...)
 	s.tools = append(s.tools, minerSignatureTools()...)
 
 	// Tracker broker agent-facing verbs (#1922 step 7, tracker_tools.go)
@@ -2249,6 +2250,8 @@ func toolScopeAssignments() map[string]string {
 		"security_workspace_watch_set": auth.ScopeSecurityWrite,
 		// Agent task trace switch (#4383): the daemon's own gate (also admin).
 		"guardrail_dropin_trace": auth.ScopeSecurityWrite,
+		// Agent task trace (#4384): the daemon's own gate.
+		"audit_trace": auth.ScopeAuditRead,
 		// miner-signature list (#2763): list is a read; add/remove change what
 		// the miner rule matches.
 		"list_miner_signatures":  auth.ScopeSecurityRead,

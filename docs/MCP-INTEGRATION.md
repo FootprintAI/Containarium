@@ -455,6 +455,7 @@ Some tools need `admin` on the daemon whatever the scopes say, including
 | `agents:call` | `call_agent` |
 | `crews:read` | `list_crews` |
 | `crews:run` | `run_crew` |
+| `audit:read` | `audit_trace` |
 | `network-policy:read` | `get_network_policy`, `get_virtual_patch`, `get_waf_policy`, `get_waf_status`, `list_network_policies`, `list_virtual_patches`, `list_waf_policies` |
 | `network-policy:write` | `create_virtual_patch`, `delete_waf_policy`, `patch_tenant_access`, `remove_virtual_patch`, `set_waf_policy` |
 | `code-egress:read` | `code_egress_policy` |
