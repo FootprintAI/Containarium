@@ -11,7 +11,7 @@ import (
 // on whether the command is a background one or sets its own EXIT trap. This
 // matrix runs every cell end to end with the settings that allow all of Bash,
 // the most favourable rules, so a "held" cell is the mode's doing and not a
-// rule's. A cell ends one of two ways:
+// rule's. A cell ends one of three ways:
 //
 //   - rewritten: PreToolUse wrapped the command, the command exited 0 with
 //     the status line, and PostToolUse replaced the result with a marker; the
@@ -20,6 +20,11 @@ import (
 //     so the agent reported an error result that skips PostToolUse; the
 //     PostToolBatch scan found the value, stopped the turn and held the
 //     session.
+//   - not wrapped: a background command. PreToolUse leaves it alone, and the
+//     test stops there: the output is read later through another tool call,
+//     which PostToolUse sees on its own (events.go, wrapsCommand), so whether
+//     a value in it is held is not decided by this hook's wrapper and is not
+//     simulated here.
 //
 // The matrix fails when a mode's behaviour changes. Update it, and the limits
 // list in docs/architecture/guardrail.md ("failing command"), together.
@@ -27,8 +32,9 @@ import (
 type failOutcome string
 
 const (
-	outcomeRewritten failOutcome = "rewritten"
-	outcomeHeld      failOutcome = "held"
+	outcomeRewritten  failOutcome = "rewritten"
+	outcomeHeld       failOutcome = "held"
+	outcomeNotWrapped failOutcome = "not wrapped"
 )
 
 // failingCommand is one kind of failing command in the matrix.
@@ -50,14 +56,14 @@ var modeMatrix = []struct {
 	mode string
 	want [3]failOutcome
 }{
-	{"bypassPermissions", [3]failOutcome{outcomeRewritten, outcomeHeld, outcomeHeld}},
-	{"default", [3]failOutcome{outcomeRewritten, outcomeHeld, outcomeHeld}},
-	{"acceptEdits", [3]failOutcome{outcomeRewritten, outcomeHeld, outcomeHeld}},
-	{"dontAsk", [3]failOutcome{outcomeRewritten, outcomeHeld, outcomeHeld}},
-	{"plan", [3]failOutcome{outcomeHeld, outcomeHeld, outcomeHeld}},
-	{"auto", [3]failOutcome{outcomeHeld, outcomeHeld, outcomeHeld}},
-	{"", [3]failOutcome{outcomeHeld, outcomeHeld, outcomeHeld}},
-	{"someFutureMode", [3]failOutcome{outcomeHeld, outcomeHeld, outcomeHeld}},
+	{"bypassPermissions", [3]failOutcome{outcomeRewritten, outcomeNotWrapped, outcomeHeld}},
+	{"default", [3]failOutcome{outcomeRewritten, outcomeNotWrapped, outcomeHeld}},
+	{"acceptEdits", [3]failOutcome{outcomeRewritten, outcomeNotWrapped, outcomeHeld}},
+	{"dontAsk", [3]failOutcome{outcomeRewritten, outcomeNotWrapped, outcomeHeld}},
+	{"plan", [3]failOutcome{outcomeHeld, outcomeNotWrapped, outcomeHeld}},
+	{"auto", [3]failOutcome{outcomeHeld, outcomeNotWrapped, outcomeHeld}},
+	{"", [3]failOutcome{outcomeHeld, outcomeNotWrapped, outcomeHeld}},
+	{"someFutureMode", [3]failOutcome{outcomeHeld, outcomeNotWrapped, outcomeHeld}},
 }
 
 // failedCommandOutcome runs one failing command through the hook the way the
@@ -74,6 +80,14 @@ func failedCommandOutcome(t *testing.T, mode string, fc failingCommand) failOutc
 	pre := `{"session_id":"s1","cwd":"/w","hook_event_name":"PreToolUse","permission_mode":` + q(mode) +
 		`,"tool_name":"Bash","tool_use_id":"t1","tool_input":` + input + `}`
 	out := fire(t, h, evPre, pre)
+	if fc.background {
+		// Its result is read later through another tool call: nothing more
+		// of this command's path belongs to the wrapper.
+		if out.HookSpecificOutput != nil && len(out.HookSpecificOutput.UpdatedInput) != 0 {
+			t.Fatalf("a background command must not be wrapped: %+v", out.HookSpecificOutput.UpdatedInput)
+		}
+		return outcomeNotWrapped
+	}
 	command := fc.command
 	if out.HookSpecificOutput != nil {
 		var ok bool

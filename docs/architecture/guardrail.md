@@ -1026,20 +1026,24 @@ who owns the machine.
   `--wrap-failed-commands` on. "Rewritten" means the wrapper ran, the command
   exited 0 with the status line, and `PostToolUse` replaced the value; "held"
   means the output reached the model's batch unredacted by `PostToolUse`, so
-  a value in it stops the turn and holds the session. The table is
+  a value in it stops the turn and holds the session. "Not wrapped" is a
+  background command: `PreToolUse` leaves it alone and its output is read
+  later through another tool call, which `PostToolUse` sees on its own; the
+  test pins only that it is not wrapped, and does not claim what happens to
+  a value in that later read. The table is
   `TestFailingCommandOutput_PermissionModeMatrix`
   (`internal/guardrailhook/wrap_modes_test.go`), which fails when a cell
   changes (#4435).
 
   | permission mode | foreground command | background command | command with its own `EXIT` trap |
   |---|---|---|---|
-  | `bypassPermissions` | rewritten | held | held |
-  | `default` | rewritten | held | held |
-  | `acceptEdits` | rewritten | held | held |
-  | `dontAsk` | rewritten | held | held |
-  | `plan` | held | held | held |
-  | `auto` | held | held | held |
-  | absent or unknown | held | held | held |
+  | `bypassPermissions` | rewritten | not wrapped | held |
+  | `default` | rewritten | not wrapped | held |
+  | `acceptEdits` | rewritten | not wrapped | held |
+  | `dontAsk` | rewritten | not wrapped | held |
+  | `plan` | held | not wrapped | held |
+  | `auto` | held | not wrapped | held |
+  | absent or unknown | held | not wrapped | held |
 
   The modes and cases that are not supported, then, are `plan`, `auto`, any
   mode the hook does not know, every background command, and every command
