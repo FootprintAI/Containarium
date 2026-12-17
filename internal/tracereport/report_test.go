@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,89 @@ func TestFetch_StopsAtMaxAndSaysSo(t *testing.T) {
 	if !strings.Contains(buf.String(), "showing the first 10 of 25 events") {
 		t.Fatalf("a short read is not reported:\n%s", buf.String())
 	}
+}
+
+// oldDaemonQuerier answers like a daemon from before next_offset (#4408): it
+// honours limit and offset and returns total_count, and never sets next_offset.
+type oldDaemonQuerier struct {
+	events []*pb.TraceEvent
+	reqs   []*pb.QueryTraceEventsRequest
+}
+
+func (f *oldDaemonQuerier) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
+	f.reqs = append(f.reqs, req)
+	off := min(int(req.GetOffset()), len(f.events))
+	end := min(off+int(req.GetLimit()), len(f.events))
+	return &pb.QueryTraceEventsResponse{Events: f.events[off:end], TotalCount: int32(len(f.events))}, nil // #nosec G115 -- a small test fixture
+}
+
+func TestFetch_ContinuesByOffsetAgainstADaemonWithoutNextOffset(t *testing.T) {
+	var evs []*pb.TraceEvent
+	for i := range 1200 {
+		evs = append(evs, exec(fmt.Sprintf("e%04d", i), "pA", lin, i, "/bin/true"))
+	}
+	q := &oldDaemonQuerier{events: evs}
+	r, err := Fetch(q, Query{Container: "box-1", Session: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Events) != 1200 || r.Total != 1200 {
+		t.Fatalf("got %d of %d", len(r.Events), r.Total)
+	}
+	for i, ev := range r.Events {
+		if ev.GetEventId() != evs[i].GetEventId() {
+			t.Fatalf("event %d is %s, want %s", i, ev.GetEventId(), evs[i].GetEventId())
+		}
+	}
+	if len(q.reqs) != 3 {
+		t.Fatalf("%d requests, want 3", len(q.reqs))
+	}
+	var buf bytes.Buffer
+	if err := Render(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "--max") {
+		t.Fatalf("a complete read suggests --max:\n%s", buf.String())
+	}
+}
+
+// A daemon that reports more events than it returns, with no next_offset and
+// the limit not reached, is not a --max problem.
+func TestFetch_ShortReadBelowMaxDoesNotSuggestMax(t *testing.T) {
+	evs := []*pb.TraceEvent{exec("a", "pA", lin, 0, "/bin/true"), exec("b", "pA", lin, 1, "/bin/true")}
+	q := &shortQuerier{events: evs, total: 5}
+	r, err := Fetch(q, Query{Container: "box-1", Session: "s1", Max: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Events) != 2 || r.Total != 5 {
+		t.Fatalf("got %d of %d", len(r.Events), r.Total)
+	}
+	var buf bytes.Buffer
+	if err := Render(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if strings.Contains(out, "--max") {
+		t.Fatalf("a short read below --max suggests --max:\n%s", out)
+	}
+	if !strings.Contains(out, "showing 2 of 5 events: the daemon returned no more") {
+		t.Fatalf("a short read is not reported:\n%s", out)
+	}
+}
+
+// shortQuerier returns its events at offset 0, nothing after, and a
+// total_count larger than what it has, with no next_offset.
+type shortQuerier struct {
+	events []*pb.TraceEvent
+	total  int32
+}
+
+func (f *shortQuerier) QueryTraceEvents(req *pb.QueryTraceEventsRequest) (*pb.QueryTraceEventsResponse, error) {
+	if req.GetOffset() > 0 {
+		return &pb.QueryTraceEventsResponse{TotalCount: f.total}, nil
+	}
+	return &pb.QueryTraceEventsResponse{Events: f.events, TotalCount: f.total}, nil
 }
 
 func TestFetch_RefusesAPageThatDoesNotMoveForward(t *testing.T) {

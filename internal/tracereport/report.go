@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -54,10 +55,15 @@ type Report struct {
 	Prompt    string
 	Events    []*pb.TraceEvent
 	Total     int
+	// Max is the bound Fetch read under; a report with fewer events than
+	// Total was cut by it only if it holds Max events.
+	Max int
 }
 
 // Fetch reads the session's events page by page, following next_offset, up to
-// q.Max events.
+// q.Max events. A daemon from before next_offset (#4408) never sets it but
+// honours limit and offset, so a page with no next_offset that leaves events
+// unread below the bound is followed by offset; an empty page ends the read.
 func Fetch(c Querier, q Query) (*Report, error) {
 	if q.Container == "" || q.Session == "" {
 		return nil, errors.New("a box and a session id are required")
@@ -66,7 +72,7 @@ func Fetch(c Querier, q Query) (*Report, error) {
 	if limit <= 0 {
 		limit = DefaultMax
 	}
-	r := &Report{Container: q.Container, Session: q.Session, Prompt: q.Prompt}
+	r := &Report{Container: q.Container, Session: q.Session, Prompt: q.Prompt, Max: limit}
 	offset := int32(0)
 	for len(r.Events) < limit {
 		resp, err := c.QueryTraceEvents(&pb.QueryTraceEventsRequest{
@@ -80,7 +86,11 @@ func Fetch(c Querier, q Query) (*Report, error) {
 		r.Events = append(r.Events, resp.GetEvents()...)
 		next := resp.GetNextOffset()
 		if next == 0 {
-			break
+			read := int(offset) + len(resp.GetEvents())
+			if len(resp.GetEvents()) == 0 || read >= r.Total || read > math.MaxInt32 {
+				break
+			}
+			next = int32(read) // #nosec G115 -- checked against MaxInt32 above
 		}
 		if next <= offset || len(resp.GetEvents()) == 0 {
 			return nil, fmt.Errorf("the server's next page offset %d does not move past %d", next, offset)
@@ -192,8 +202,12 @@ func (r *Report) coverage(entries []Entry) Coverage {
 		}
 	}
 	note := func(format string, a ...any) { c.Notes = append(c.Notes, fmt.Sprintf(format, a...)) }
-	if c.Shown < r.Total {
+	switch {
+	case c.Shown >= r.Total:
+	case r.Max > 0 && c.Shown >= r.Max:
 		note("showing the first %d of %d events; raise --max to read the rest", c.Shown, r.Total)
+	default:
+		note("showing %d of %d events: the daemon returned no more (events may have changed while they were read); run again to read the rest", c.Shown, r.Total)
 	}
 	if c.Incomplete == 0 {
 		note("no event is marked incomplete")
