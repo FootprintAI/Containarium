@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -42,6 +43,15 @@ const gapSchema = `
 // stored one unless it ends earlier, so a gap is kept once and a gap that
 // grew (consecutive lossy ticks) is kept at its latest extent.
 func (s *Store) RecordGap(ctx context.Context, g *pb.TraceGap) error {
+	return recordGap(ctx, s.pool, g)
+}
+
+// execer is a pool or a transaction.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func recordGap(ctx context.Context, db execer, g *pb.TraceGap) error {
 	scope, container := gapScopeHost, ""
 	switch g.GetScope() {
 	case pb.TraceGapScope_TRACE_GAP_SCOPE_HOST:
@@ -67,7 +77,7 @@ func (s *Store) RecordGap(ctx context.Context, g *pb.TraceGap) error {
 	if err != nil {
 		return fmt.Errorf("encode trace gap: %w", err)
 	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO trace_gaps (gap_id, scope, container_name, started_at, ended_at, gap)
+	_, err = db.Exec(ctx, `INSERT INTO trace_gaps (gap_id, scope, container_name, started_at, ended_at, gap)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (gap_id) DO UPDATE SET ended_at = EXCLUDED.ended_at, gap = EXCLUDED.gap
 		WHERE EXCLUDED.ended_at >= trace_gaps.ended_at`,
@@ -78,9 +88,32 @@ func (s *Store) RecordGap(ctx context.Context, g *pb.TraceGap) error {
 	return nil
 }
 
+// SetMonitorHost names the host whose monitor run (its last heartbeat)
+// bounds how far Coverage may judge a trace complete: the daemon's own host,
+// whose kernel recorded the box's process and file events.
+func (s *Store) SetMonitorHost(host string) { s.monitorHost.Store(&host) }
+
+// observedThrough is the monitor host's last heartbeat: every loss up to it
+// has been read and stored. Zero when no host is set or no run is recorded.
+func (s *Store) observedThrough(ctx context.Context) (time.Time, error) {
+	host := s.monitorHost.Load()
+	if host == nil {
+		return time.Time{}, nil
+	}
+	var alive time.Time
+	err := s.pool.QueryRow(ctx, `SELECT alive_at FROM trace_monitor_runs WHERE host = $1`, *host).Scan(&alive)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read monitor heartbeat: %w", err)
+	}
+	return alive, nil
+}
+
 // Coverage judges the trace f selects (its limit, offset and cursor are
-// ignored): the events' per-type counts, and the host gaps and the box's own
-// gaps that overlap their window.
+// ignored): the events' per-type counts, the host gaps and the box's own
+// gaps that overlap their window, and how far the monitor has read.
 func (s *Store) Coverage(ctx context.Context, f Filter) (*pb.TraceCoverage, error) {
 	rows, err := s.pool.Query(ctx, `SELECT coalesce(event->>'type', ''), count(*),
 			count(*) FILTER (WHERE event->>'incomplete' = 'true'), min(occurred_at), max(occurred_at)
@@ -111,13 +144,19 @@ func (s *Store) Coverage(ctx context.Context, f Filter) (*pb.TraceCoverage, erro
 	}
 	start, end, ok := Window(counts)
 	if !ok {
-		return BuildCoverage(nil, nil, 0), nil
+		return BuildCoverage(nil, nil, 0, time.Time{}), nil
+	}
+	// Read before the gaps: a gap the monitor stores after this is dated
+	// after it, so the window is still judged unread past this point.
+	observed, err := s.observedThrough(ctx)
+	if err != nil {
+		return nil, err
 	}
 	gaps, total, err := s.gapsIn(ctx, f.ContainerName, start, end)
 	if err != nil {
 		return nil, err
 	}
-	return BuildCoverage(counts, gaps, total), nil
+	return BuildCoverage(counts, gaps, total, observed), nil
 }
 
 // gapsIn returns the first maxCoverageGaps gaps overlapping [start, end] that
@@ -157,12 +196,14 @@ type MonitorRun struct {
 	Stopped   bool // stopped cleanly; AliveAt is then the stop time
 }
 
-// StartMonitorRun records that run started on host at now and returns the
-// run before it, if any.
-func (s *Store) StartMonitorRun(ctx context.Context, host, run string, now time.Time) (*MonitorRun, error) {
+// StartMonitorRun records that run started on host at now. The previous
+// run's record is replaced in the same transaction that stores the gap
+// outage builds from it (nil for none), so that record is never lost before
+// its outage is stored: if either write fails, neither happens.
+func (s *Store) StartMonitorRun(ctx context.Context, host, run string, now time.Time, outage func(prev MonitorRun) *pb.TraceGap) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("start monitor run: %w", err)
+		return fmt.Errorf("start monitor run: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var (
@@ -173,22 +214,26 @@ func (s *Store) StartMonitorRun(ctx context.Context, host, run string, now time.
 		Scan(&prev.RunID, &prev.StartedAt, &prev.AliveAt, &stopped)
 	found := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("read monitor run: %w", err)
+		return fmt.Errorf("read monitor run: %w", err)
 	}
 	if stopped != nil {
 		prev.Stopped, prev.AliveAt = true, *stopped
 	}
+	if found && outage != nil {
+		if g := outage(prev); g != nil {
+			if err := recordGap(ctx, tx, g); err != nil {
+				return fmt.Errorf("record outage before run: %w", err)
+			}
+		}
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO trace_monitor_runs (host, run_id, started_at, alive_at) VALUES ($1, $2, $3, $3)
 		ON CONFLICT (host) DO UPDATE SET run_id = $2, started_at = $3, alive_at = $3, stopped_at = NULL`, host, run, now); err != nil {
-		return nil, fmt.Errorf("record monitor run: %w", err)
+		return fmt.Errorf("record monitor run: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("record monitor run: %w", err)
+		return fmt.Errorf("record monitor run: %w", err)
 	}
-	if !found {
-		return nil, nil
-	}
-	return &prev, nil
+	return nil
 }
 
 // MonitorAlive records that run on host was observing at now.

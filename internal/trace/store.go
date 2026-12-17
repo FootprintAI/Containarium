@@ -3,6 +3,7 @@ package trace
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,9 @@ import (
 // sweeper (class TASK_TRACE), not here.
 type Store struct {
 	pool *pgxpool.Pool
+	// monitorHost is the host whose monitor run decides how far coverage
+	// has been read (SetMonitorHost); unset, nothing has been.
+	monitorHost atomic.Pointer[string]
 }
 
 // NewStore creates the trace_events, trace_gaps and trace_monitor_runs

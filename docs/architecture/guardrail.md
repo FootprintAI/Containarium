@@ -981,6 +981,14 @@ the page):
   moment can still be on their way. At most 200 gaps are listed, with the
   total; a request whose coverage cannot be read fails rather than return
   events that could pass for a whole trace.
+- `observed_through`: the daemon's last heartbeat, the time up to which it
+  has read its loss counters and stored the gaps they showed. While the period
+  ends later, process and file are `INCOMPLETE`: a loss in the rest of the
+  period is not known yet, and a trace must not read `COMPLETE` and later turn
+  `INCOMPLETE` with no change to its events. With no daemon run recorded for
+  the host it is unset, and process and file are `INCOMPLETE` too. A trace
+  can therefore read `COMPLETE` only once the first reading after its period
+  ends is stored: three to three and a half minutes after its last event.
 
 A gap is a recorded period in which events may be missing, with its sources,
 its reason and, where the loss was counted, how many records were lost. A loss
@@ -995,11 +1003,15 @@ is reported at the scope it is measured, never divided among boxes or prompts:
   database apply each other's host gaps too, which over-reports rather than
   hides.
 - **Daemon outages.** Each daemon run leaves a heartbeat every 30 seconds and
-  a clean stop on shutdown. The next run records the time from the last
+  a clean stop on shutdown. A heartbeat is written only after every gap read
+  so far is stored, and a stop with gaps still unstored is not recorded as
+  clean, so a crash gap from the last heartbeat covers them. The next run records the time from the last
   heartbeat, or from the clean stop, to its own start as a host gap,
   `DAEMON_CRASHED` or `DAEMON_STOPPED`. It covers process and file events
   only: hook rows wait in the box's spool and are collected after the restart.
-  A crash gap can start up to 30 seconds before the crash.
+  A crash gap can start up to 30 seconds before the crash. The outage gap is
+  stored in the same transaction that replaces the previous run's record, so
+  that record is never lost before its gap is stored.
 
 Gaps are kept in `trace_gaps` and age out with the trace (retention class
 `TASK_TRACE`, by `ended_at`).

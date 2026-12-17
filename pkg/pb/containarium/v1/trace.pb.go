@@ -1362,9 +1362,14 @@ type TraceCoverage struct {
 	// box's own, oldest first, at most 200.
 	Gaps []*TraceGap `protobuf:"bytes,5,rep,name=gaps,proto3" json:"gaps,omitempty"`
 	// Every such gap, not only those listed.
-	GapCount      int32 `protobuf:"varint,6,opt,name=gap_count,json=gapCount,proto3" json:"gap_count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	GapCount int32 `protobuf:"varint,6,opt,name=gap_count,json=gapCount,proto3" json:"gap_count,omitempty"`
+	// The time up to which the daemon has read its loss counters and stored the
+	// gaps they showed. Process and file are INCOMPLETE while window_end is
+	// later: losses in the rest of the period are not known yet. Unset when no
+	// daemon run is recorded for this host, which leaves them INCOMPLETE too.
+	ObservedThrough *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=observed_through,json=observedThrough,proto3" json:"observed_through,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *TraceCoverage) Reset() {
@@ -1437,6 +1442,13 @@ func (x *TraceCoverage) GetGapCount() int32 {
 		return x.GapCount
 	}
 	return 0
+}
+
+func (x *TraceCoverage) GetObservedThrough() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ObservedThrough
+	}
+	return nil
 }
 
 var File_containarium_v1_trace_proto protoreflect.FileDescriptor
@@ -1525,7 +1537,7 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\x06source\x18\x01 \x01(\x0e2$.containarium.v1.TraceCoverageSourceR\x06source\x12<\n" +
 	"\x06status\x18\x02 \x01(\x0e2$.containarium.v1.TraceCoverageStatusR\x06status\x12\x16\n" +
 	"\x06events\x18\x03 \x01(\x04R\x06events\x12+\n" +
-	"\x11incomplete_events\x18\x04 \x01(\x04R\x10incompleteEvents\"\xd3\x02\n" +
+	"\x11incomplete_events\x18\x04 \x01(\x04R\x10incompleteEvents\"\x9a\x03\n" +
 	"\rTraceCoverage\x12<\n" +
 	"\x06status\x18\x01 \x01(\x0e2$.containarium.v1.TraceCoverageStatusR\x06status\x12>\n" +
 	"\asources\x18\x02 \x03(\v2$.containarium.v1.TraceSourceCoverageR\asources\x12=\n" +
@@ -1533,7 +1545,8 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\n" +
 	"window_end\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\twindowEnd\x12-\n" +
 	"\x04gaps\x18\x05 \x03(\v2\x19.containarium.v1.TraceGapR\x04gaps\x12\x1b\n" +
-	"\tgap_count\x18\x06 \x01(\x05R\bgapCount*\xb0\x01\n" +
+	"\tgap_count\x18\x06 \x01(\x05R\bgapCount\x12E\n" +
+	"\x10observed_through\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x0fobservedThrough*\xb0\x01\n" +
 	"\x10TraceEventSource\x12\"\n" +
 	"\x1eTRACE_EVENT_SOURCE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TRACE_EVENT_SOURCE_HOOK\x10\x01\x12\x1e\n" +
@@ -1653,13 +1666,14 @@ var file_containarium_v1_trace_proto_depIdxs = []int32{
 	18, // 24: containarium.v1.TraceCoverage.window_start:type_name -> google.protobuf.Timestamp
 	18, // 25: containarium.v1.TraceCoverage.window_end:type_name -> google.protobuf.Timestamp
 	15, // 26: containarium.v1.TraceCoverage.gaps:type_name -> containarium.v1.TraceGap
-	12, // 27: containarium.v1.TraceService.QueryTraceEvents:input_type -> containarium.v1.QueryTraceEventsRequest
-	14, // 28: containarium.v1.TraceService.QueryTraceEvents:output_type -> containarium.v1.QueryTraceEventsResponse
-	28, // [28:29] is the sub-list for method output_type
-	27, // [27:28] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	18, // 27: containarium.v1.TraceCoverage.observed_through:type_name -> google.protobuf.Timestamp
+	12, // 28: containarium.v1.TraceService.QueryTraceEvents:input_type -> containarium.v1.QueryTraceEventsRequest
+	14, // 29: containarium.v1.TraceService.QueryTraceEvents:output_type -> containarium.v1.QueryTraceEventsResponse
+	29, // [29:30] is the sub-list for method output_type
+	28, // [28:29] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_trace_proto_init() }

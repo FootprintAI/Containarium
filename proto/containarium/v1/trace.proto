@@ -278,6 +278,11 @@ message TraceCoverage {
   repeated TraceGap gaps = 5;
   // Every such gap, not only those listed.
   int32 gap_count = 6;
+  // The time up to which the daemon has read its loss counters and stored the
+  // gaps they showed. Process and file are INCOMPLETE while window_end is
+  // later: losses in the rest of the period are not known yet. Unset when no
+  // daemon run is recorded for this host, which leaves them INCOMPLETE too.
+  google.protobuf.Timestamp observed_through = 7;
 }
 
 // TraceService reads agent task traces.

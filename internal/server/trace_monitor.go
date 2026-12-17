@@ -66,8 +66,8 @@ func (w *FileOpenWatcher) workspaceCounters() (lost, unresolved uint64, err erro
 }
 
 // newTraceMonitorIfStore builds the daemon's trace monitor, or nil without a
-// database. The host name keys its heartbeat row; the run id is new for each
-// daemon start.
+// database. The host name keys its heartbeat row, which also bounds how far
+// the store judges a trace complete; the run id is new for each daemon start.
 func newTraceMonitorIfStore(store *trace.Store, exec *ExecWatcher, files *FileOpenWatcher) *trace.Monitor {
 	if store == nil {
 		return nil
@@ -76,6 +76,7 @@ func newTraceMonitorIfStore(store *trace.Store, exec *ExecWatcher, files *FileOp
 	if err != nil || host == "" {
 		host = "unknown-host"
 	}
+	store.SetMonitorHost(host)
 	run := fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())
 	return trace.NewMonitor(store, host, run, traceLossCounters(exec, files))
 }

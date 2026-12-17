@@ -34,6 +34,13 @@ var (
 	unrecordedSources = map[pb.TraceCoverageSource]bool{
 		pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_NETWORK: true,
 	}
+	// monitoredSources are those whose losses the monitor records: the kernel
+	// rings and the daemon's outages. A period it has not read yet may still
+	// hold a loss of theirs.
+	monitoredSources = map[pb.TraceCoverageSource]bool{
+		pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_PROCESS: true,
+		pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_FILE:    true,
+	}
 )
 
 // SourceOf is the coverage source an event type belongs to.
@@ -77,9 +84,13 @@ func Window(counts []TypeCount) (start, end time.Time, ok bool) {
 	return start, end.Add(CoverageTail), ok
 }
 
-// BuildCoverage judges a trace from its per-type counts and the gaps that
-// overlap its window (gapCount of them in all; gaps may hold fewer).
-func BuildCoverage(counts []TypeCount, gaps []*pb.TraceGap, gapCount int) *pb.TraceCoverage {
+// BuildCoverage judges a trace from its per-type counts, the gaps that
+// overlap its window (gapCount of them in all; gaps may hold fewer), and the
+// time the monitor has read and stored the host's losses through (zero when
+// no run is recorded). A window that ends after it is not judged complete for
+// the monitored sources: a loss still to be read would turn it incomplete
+// later with no change to its events.
+func BuildCoverage(counts []TypeCount, gaps []*pb.TraceGap, gapCount int, observedThrough time.Time) *pb.TraceCoverage {
 	start, end, ok := Window(counts)
 	if !ok {
 		return &pb.TraceCoverage{}
@@ -109,6 +120,11 @@ func BuildCoverage(counts []TypeCount, gaps []*pb.TraceGap, gapCount int) *pb.Tr
 			gapped[s] = true
 		}
 	}
+	if observedThrough.IsZero() || end.After(observedThrough) {
+		for s := range monitoredSources {
+			gapped[s] = true
+		}
+	}
 
 	out := &pb.TraceCoverage{
 		Status:      pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_COMPLETE,
@@ -116,6 +132,9 @@ func BuildCoverage(counts []TypeCount, gaps []*pb.TraceGap, gapCount int) *pb.Tr
 		WindowEnd:   timestamppb.New(end),
 		Gaps:        gaps,
 		GapCount:    clampInt32(gapCount),
+	}
+	if !observedThrough.IsZero() {
+		out.ObservedThrough = timestamppb.New(observedThrough)
 	}
 	for _, s := range coverageSources {
 		sc := bySource[s]

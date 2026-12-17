@@ -2,6 +2,7 @@ package trace
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -112,7 +113,16 @@ func TestStore_MonitorRuns(t *testing.T) {
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM trace_monitor_runs WHERE host = $1`, host) })
 	t0 := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
 
-	prev, err := s.StartMonitorRun(ctx, host, "r1", t0)
+	// start records the run and returns the previous one it was shown.
+	start := func(run string, at time.Time) (*MonitorRun, error) {
+		var seen *MonitorRun
+		err := s.StartMonitorRun(ctx, host, run, at, func(prev MonitorRun) *pb.TraceGap {
+			seen = &prev
+			return nil
+		})
+		return seen, err
+	}
+	prev, err := start("r1", t0)
 	if err != nil || prev != nil {
 		t.Fatalf("first run: prev %v err %v, want none", prev, err)
 	}
@@ -120,7 +130,7 @@ func TestStore_MonitorRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	// r1 crashed: r2 sees its last beat, not stopped.
-	prev, err = s.StartMonitorRun(ctx, host, "r2", t0.Add(time.Hour))
+	prev, err = start("r2", t0.Add(time.Hour))
 	if err != nil || prev == nil || prev.RunID != "r1" || prev.Stopped || !prev.AliveAt.Equal(t0.Add(time.Minute)) {
 		t.Fatalf("after a crash: prev %+v err %v", prev, err)
 	}
@@ -131,8 +141,119 @@ func TestStore_MonitorRuns(t *testing.T) {
 	if err := s.StopMonitorRun(ctx, host, "r2", t0.Add(90*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	prev, err = s.StartMonitorRun(ctx, host, "r3", t0.Add(3*time.Hour))
+	prev, err = start("r3", t0.Add(3*time.Hour))
 	if err != nil || prev == nil || prev.RunID != "r2" || !prev.Stopped || !prev.AliveAt.Equal(t0.Add(90*time.Minute)) {
 		t.Fatalf("after a clean stop: prev %+v err %v", prev, err)
 	}
+}
+
+// The outage gap is stored with the run row that replaces its evidence: when
+// the gap cannot be stored, the previous run's record survives for the next
+// start, and nothing of the new run is kept.
+func TestStore_StartMonitorRunKeepsPreviousWhenOutageFails(t *testing.T) {
+	s, pool, box := testStore(t)
+	ctx := context.Background()
+	host := box + "-host"
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM trace_monitor_runs WHERE host = $1`, host)
+		_, _ = pool.Exec(ctx, `DELETE FROM trace_gaps WHERE gap_id LIKE $1`, box+"%")
+	})
+	t0 := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	if err := s.StartMonitorRun(ctx, host, "r1", t0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MonitorAlive(ctx, host, "r1", t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	outage := func(prev MonitorRun) *pb.TraceGap {
+		return &pb.TraceGap{GapId: box + "/" + prev.RunID + "/outage", Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_HOST,
+			Sources:   outageSources,
+			Reason:    pb.TraceGapReason_TRACE_GAP_REASON_DAEMON_CRASHED,
+			StartedAt: timestamppb.New(prev.AliveAt), EndedAt: timestamppb.New(t0.Add(time.Hour))}
+	}
+	// The gap write fails (an invalid gap stands in for a failing insert).
+	err := s.StartMonitorRun(ctx, host, "r2", t0.Add(time.Hour), func(prev MonitorRun) *pb.TraceGap {
+		g := outage(prev)
+		g.GapId = ""
+		return g
+	})
+	if err == nil {
+		t.Fatal("start with a failing outage write succeeded")
+	}
+	var seen *MonitorRun
+	if err := s.StartMonitorRun(ctx, host, "r2", t0.Add(time.Hour), func(prev MonitorRun) *pb.TraceGap {
+		seen = &prev
+		return outage(prev)
+	}); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if seen == nil || seen.RunID != "r1" || !seen.AliveAt.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("retry saw %+v, want r1 alive at %v", seen, t0.Add(time.Minute))
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM trace_gaps WHERE gap_id = $1`, box+"/r1/outage").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("outage gaps stored = %d (%v), want 1", n, err)
+	}
+}
+
+// Coverage judges nothing complete past the monitor host's last heartbeat,
+// and with no run recorded nothing at all, for process and file.
+func TestStore_CoverageBoundedByHeartbeat(t *testing.T) {
+	s, pool, box := testStore(t)
+	ctx := context.Background()
+	host := box + "-host"
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM trace_monitor_runs WHERE host = $1`, host) })
+	// A period no other run uses: host gaps are shared by every box. Stored
+	// times are microseconds.
+	base := time.Unix(0, 0).UTC().Add(time.Duration(time.Now().UnixNano() % int64(1000*time.Hour))).Truncate(time.Microsecond)
+	var evs []*pb.TraceEvent
+	for i, typ := range []pb.TraceEventType{pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_CALL,
+		pb.TraceEventType_TRACE_EVENT_TYPE_PROCESS_EXEC, pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN} {
+		e := validEvent(box, fmt.Sprintf("e%d", i))
+		e.Type = typ
+		e.OccurredAt = timestamppb.New(base.Add(time.Duration(i) * time.Second))
+		evs = append(evs, e)
+	}
+	if err := s.Insert(ctx, evs); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	windowEnd := base.Add(2*time.Second + CoverageTail)
+	const (
+		complete   = pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_COMPLETE
+		incomplete = pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_INCOMPLETE
+	)
+	check := func(name string, status, monitored pb.TraceCoverageStatus, observed time.Time) {
+		t.Helper()
+		c, err := s.Coverage(ctx, Filter{ContainerName: box, SessionID: "s1"})
+		if err != nil {
+			t.Fatalf("%s: Coverage: %v", name, err)
+		}
+		if c.GetStatus() != status {
+			t.Errorf("%s: status = %v, want %v", name, c.GetStatus(), status)
+		}
+		src := c.GetSources()
+		if src[0].GetStatus() != complete || src[1].GetStatus() != monitored || src[2].GetStatus() != monitored {
+			t.Errorf("%s: agent/process/file = %v/%v/%v, want complete/%v/%v", name,
+				src[0].GetStatus(), src[1].GetStatus(), src[2].GetStatus(), monitored, monitored)
+		}
+		if got := c.GetObservedThrough(); (got == nil) != observed.IsZero() || (got != nil && !got.AsTime().Equal(observed)) {
+			t.Errorf("%s: observed_through = %v, want %v", name, got, observed)
+		}
+	}
+
+	check("no host set", incomplete, incomplete, time.Time{})
+	s.SetMonitorHost(host)
+	check("no run row", incomplete, incomplete, time.Time{})
+	if err := s.StartMonitorRun(ctx, host, "r1", base, nil); err != nil {
+		t.Fatal(err)
+	}
+	beat := windowEnd.Add(-time.Second)
+	if err := s.MonitorAlive(ctx, host, "r1", beat); err != nil {
+		t.Fatal(err)
+	}
+	check("window ends after the last heartbeat", incomplete, incomplete, beat)
+	if err := s.MonitorAlive(ctx, host, "r1", windowEnd); err != nil {
+		t.Fatal(err)
+	}
+	check("heartbeat covers the window", complete, complete, windowEnd)
 }

@@ -18,6 +18,7 @@ type fakeMonitorStore struct {
 	failGap bool
 	alive   []time.Time
 	stopped bool
+	starts  int
 }
 
 func (f *fakeMonitorStore) RecordGap(_ context.Context, g *pb.TraceGap) error {
@@ -27,8 +28,21 @@ func (f *fakeMonitorStore) RecordGap(_ context.Context, g *pb.TraceGap) error {
 	f.gaps[g.GetGapId()] = proto.Clone(g).(*pb.TraceGap)
 	return nil
 }
-func (f *fakeMonitorStore) StartMonitorRun(_ context.Context, _, _ string, _ time.Time) (*MonitorRun, error) {
-	return f.prev, nil
+
+// StartMonitorRun is one write, as the store's transaction is: when the
+// outage gap cannot be stored, the previous run is kept.
+func (f *fakeMonitorStore) StartMonitorRun(_ context.Context, _, run string, now time.Time, outage func(MonitorRun) *pb.TraceGap) error {
+	if f.prev != nil {
+		if g := outage(*f.prev); g != nil {
+			if f.failGap {
+				return errors.New("store down")
+			}
+			f.gaps[g.GetGapId()] = proto.Clone(g).(*pb.TraceGap)
+		}
+	}
+	f.starts++
+	f.prev = &MonitorRun{RunID: run, StartedAt: now, AliveAt: now}
+	return nil
 }
 func (f *fakeMonitorStore) MonitorAlive(_ context.Context, _, _ string, now time.Time) error {
 	f.alive = append(f.alive, now)
@@ -165,5 +179,60 @@ func TestMonitor_KeepsGapsWhileStoreFails(t *testing.T) {
 	}
 	if !st.stopped {
 		t.Error("Stop did not record a clean stop")
+	}
+}
+
+// The outage gap and the new run row are one write: while the gap cannot be
+// stored the run does not start, and the retry still sees the previous run.
+func TestMonitor_OutageKeptUntilStored(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	st := &fakeMonitorStore{prev: &MonitorRun{RunID: "run-1", AliveAt: t0}, gaps: map[string]*pb.TraceGap{}, failGap: true}
+	m, c := newTestMonitor(st)
+	ctx := context.Background()
+	m.Tick(ctx)
+	if st.starts != 0 || len(st.gaps) != 0 || st.prev.RunID != "run-1" {
+		t.Fatalf("after a failed start: starts %d, gaps %v, prev %+v; want run-1 kept", st.starts, st.gaps, st.prev)
+	}
+	st.failGap = false
+	c.t = c.t.Add(30 * time.Second)
+	m.Tick(ctx)
+	g := st.gaps["host-a/run-1/outage"]
+	if g == nil || !g.GetStartedAt().AsTime().Equal(t0) || !g.GetEndedAt().AsTime().Equal(c.t) {
+		t.Fatalf("outage gap = %v, want run-1's from %v to %v", g, t0, c.t)
+	}
+}
+
+// The heartbeat says every loss up to it is stored, so it is held while a gap
+// waits, and a stop with gaps waiting is not recorded as clean.
+func TestMonitor_HeartbeatHeldWhileGapsPending(t *testing.T) {
+	var lost uint64
+	ring := LossCounter{Name: "exec-ring", Reason: pb.TraceGapReason_TRACE_GAP_REASON_RING_OVERFLOW,
+		Sources: []pb.TraceCoverageSource{pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_PROCESS},
+		Read:    func() (uint64, error) { return lost, nil }}
+	st := &fakeMonitorStore{gaps: map[string]*pb.TraceGap{}}
+	m, c := newTestMonitor(st, ring)
+	ctx := context.Background()
+	m.Tick(ctx) // starts the run
+	c.t = c.t.Add(30 * time.Second)
+	m.Tick(ctx)
+	if len(st.alive) != 1 {
+		t.Fatalf("beats after a clean tick = %v, want 1", st.alive)
+	}
+	st.failGap = true
+	c.t, lost = c.t.Add(30*time.Second), 4
+	m.Tick(ctx)
+	if len(st.alive) != 1 {
+		t.Errorf("beat while a gap is pending: %v", st.alive)
+	}
+	c.t = c.t.Add(30 * time.Second)
+	m.Stop(ctx)
+	if st.stopped {
+		t.Error("clean stop recorded with a gap not stored")
+	}
+	st.failGap = false
+	c.t = c.t.Add(30 * time.Second)
+	m.Tick(ctx)
+	if len(st.gaps) != 1 || len(st.alive) != 2 || !st.alive[1].Equal(c.t) {
+		t.Errorf("after the store recovers: gaps %v, beats %v; want the gap stored, then a beat at %v", st.gaps, st.alive, c.t)
 	}
 }

@@ -26186,6 +26186,11 @@
           "type": "integer",
           "format": "int32",
           "description": "Every such gap, not only those listed."
+        },
+        "observedThrough": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The time up to which the daemon has read its loss counters and stored the\ngaps they showed. Process and file are INCOMPLETE while window_end is\nlater: losses in the rest of the period are not known yet. Unset when no\ndaemon run is recorded for this host, which leaves them INCOMPLETE too."
         }
       },
       "description": "TraceCoverage is what a trace says about its own completeness."

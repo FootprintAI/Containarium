@@ -45,7 +45,9 @@ var outageSources = []pb.TraceCoverageSource{
 // MonitorStore is what the monitor writes to.
 type MonitorStore interface {
 	RecordGap(ctx context.Context, g *pb.TraceGap) error
-	StartMonitorRun(ctx context.Context, host, run string, now time.Time) (*MonitorRun, error)
+	// StartMonitorRun replaces the previous run's record and stores the gap
+	// outage builds from it as one write: both or neither.
+	StartMonitorRun(ctx context.Context, host, run string, now time.Time, outage func(prev MonitorRun) *pb.TraceGap) error
 	MonitorAlive(ctx context.Context, host, run string, now time.Time) error
 	StopMonitorRun(ctx context.Context, host, run string, now time.Time) error
 }
@@ -87,17 +89,18 @@ func NewMonitor(store MonitorStore, host, run string, counters []LossCounter) *M
 		state: make([]counterState, len(counters)), pending: map[string]*pb.TraceGap{}}
 }
 
-// Tick beats, records counter increases since the last tick, and stores the
-// gaps still pending. The first successful tick also records the outage
-// before this run.
+// Tick records counter increases since the last tick, stores the gaps still
+// pending, and then beats. The beat says every loss up to now is stored, so
+// it is held while any gap is pending: coverage judges nothing complete past
+// it, and a crash is dated from it. The first successful tick also records
+// the outage before this run.
 func (m *Monitor) Tick(ctx context.Context) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
+	beat := m.begun
 	if !m.begun {
 		m.beginLocked(ctx, now)
-	} else if err := m.store.MonitorAlive(ctx, m.host, m.run, now); err != nil {
-		log.Printf("[trace-monitor] heartbeat: %v (a crash now would be dated from the last beat)", err)
 	}
 	from := m.lastAt
 	if from.IsZero() {
@@ -108,27 +111,34 @@ func (m *Monitor) Tick(ctx context.Context) {
 	}
 	m.lastAt = now
 	m.flushLocked(ctx)
+	if !beat || len(m.order) > 0 {
+		return
+	}
+	if err := m.store.MonitorAlive(ctx, m.host, m.run, now); err != nil {
+		log.Printf("[trace-monitor] heartbeat: %v (a crash now would be dated from the last beat)", err)
+	}
 }
 
 func (m *Monitor) beginLocked(ctx context.Context, now time.Time) {
-	prev, err := m.store.StartMonitorRun(ctx, m.host, m.run, now)
+	err := m.store.StartMonitorRun(ctx, m.host, m.run, now, func(prev MonitorRun) *pb.TraceGap {
+		if !now.After(prev.AliveAt) {
+			return nil
+		}
+		reason := pb.TraceGapReason_TRACE_GAP_REASON_DAEMON_CRASHED
+		if prev.Stopped {
+			reason = pb.TraceGapReason_TRACE_GAP_REASON_DAEMON_STOPPED
+		}
+		return &pb.TraceGap{
+			GapId: fmt.Sprintf("%s/%s/outage", m.host, prev.RunID), Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_HOST,
+			Sources: outageSources, Reason: reason,
+			StartedAt: timestamppb.New(prev.AliveAt), EndedAt: timestamppb.New(now),
+		}
+	})
 	if err != nil {
 		log.Printf("[trace-monitor] record run start: %v (retrying next tick)", err)
 		return
 	}
 	m.begun = true
-	if prev == nil || !now.After(prev.AliveAt) {
-		return
-	}
-	reason := pb.TraceGapReason_TRACE_GAP_REASON_DAEMON_CRASHED
-	if prev.Stopped {
-		reason = pb.TraceGapReason_TRACE_GAP_REASON_DAEMON_STOPPED
-	}
-	m.addLocked(&pb.TraceGap{
-		GapId: fmt.Sprintf("%s/%s/outage", m.host, prev.RunID), Scope: pb.TraceGapScope_TRACE_GAP_SCOPE_HOST,
-		Sources: outageSources, Reason: reason,
-		StartedAt: timestamppb.New(prev.AliveAt), EndedAt: timestamppb.New(now),
-	})
 }
 
 // readLocked records counter i's increase over [from, now]. A counter that
@@ -201,12 +211,18 @@ func (m *Monitor) flushLocked(ctx context.Context) {
 	}
 }
 
-// Stop takes a last reading and records a clean stop.
+// Stop takes a last reading and records a clean stop, unless gaps are still
+// pending: the next start then reports a crash from the last beat, which
+// covers them.
 func (m *Monitor) Stop(ctx context.Context) {
 	m.Tick(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.begun {
+		return
+	}
+	if len(m.order) > 0 {
+		log.Printf("[trace-monitor] %d gaps not stored at stop (the next start will report a crash from the last beat)", len(m.order))
 		return
 	}
 	if err := m.store.StopMonitorRun(ctx, m.host, m.run, m.now()); err != nil {
