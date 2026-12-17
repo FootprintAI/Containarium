@@ -26407,6 +26407,10 @@
           "type": "string",
           "format": "uint64",
           "description": "Records known to be lost in the period, at the gap's scope. Unset when the\nloss was not counted (a daemon outage, an unreadable counter), and for a\nhost gap when the caller has no host-level access: a host-wide count is\nnot returned to a tenant."
+        },
+        "startUnknown": {
+          "type": "boolean",
+          "description": "The loss happened at a time not known, before ended_at: started_at is\nthen the Unix epoch, so the gap overlaps every earlier trace of its scope."
         }
       },
       "description": "TraceGap is a recorded period in which events may be missing."
@@ -26419,10 +26423,11 @@
         "TRACE_GAP_REASON_PATH_UNRESOLVED",
         "TRACE_GAP_REASON_COUNTER_UNREADABLE",
         "TRACE_GAP_REASON_DAEMON_STOPPED",
-        "TRACE_GAP_REASON_DAEMON_CRASHED"
+        "TRACE_GAP_REASON_DAEMON_CRASHED",
+        "TRACE_GAP_REASON_HOOK_ROWS_LOST"
       ],
       "default": "TRACE_GAP_REASON_UNSPECIFIED",
-      "description": "TraceGapReason is why events may be missing.\n\n - TRACE_GAP_REASON_RING_OVERFLOW: A kernel ring buffer was full and dropped records.\n - TRACE_GAP_REASON_PATH_UNRESOLVED: The kernel saw workspace opens whose path it could not resolve.\n - TRACE_GAP_REASON_COUNTER_UNREADABLE: A loss counter could not be read, so whether records were lost is not\nknown.\n - TRACE_GAP_REASON_DAEMON_STOPPED: The daemon was stopped: nothing was observed until it started again.\n - TRACE_GAP_REASON_DAEMON_CRASHED: The daemon ended without a clean stop (a crash, a kill, a power loss).\nThe gap starts at its last heartbeat."
+      "description": "TraceGapReason is why events may be missing.\n\n - TRACE_GAP_REASON_RING_OVERFLOW: A kernel ring buffer was full and dropped records.\n - TRACE_GAP_REASON_PATH_UNRESOLVED: The kernel saw workspace opens whose path it could not resolve.\n - TRACE_GAP_REASON_COUNTER_UNREADABLE: A loss counter could not be read, so whether records were lost is not\nknown.\n - TRACE_GAP_REASON_DAEMON_STOPPED: The daemon was stopped: nothing was observed until it started again.\n - TRACE_GAP_REASON_DAEMON_CRASHED: The daemon ended without a clean stop (a crash, a kill, a power loss).\nThe gap starts at its last heartbeat.\n - TRACE_GAP_REASON_HOOK_ROWS_LOST: Hook or prompt wrapper rows were lost in the box: the hook could not\nwrite a row (it left its trace.dropped marker), or the spool was not a\nfile the daemon may read, or it was larger than one read. Box scope."
     },
     "TraceGapScope": {
       "type": "string",

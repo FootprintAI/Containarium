@@ -57,6 +57,16 @@ func (b *spoolBox) PushFile(string, string, io.ReadSeeker, string) error {
 type fakeSink struct {
 	events []*pb.TraceEvent
 	err    error
+	gaps   []*pb.TraceGap
+	gapErr error
+}
+
+func (s *fakeSink) RecordGap(_ context.Context, g *pb.TraceGap) error {
+	if s.gapErr != nil {
+		return s.gapErr
+	}
+	s.gaps = append(s.gaps, g)
+	return nil
 }
 
 func (s *fakeSink) Insert(_ context.Context, evs []*pb.TraceEvent) error {
@@ -311,7 +321,7 @@ func TestTraceSpoolScript(t *testing.T) {
 	collect := func() TraceSpoolStats {
 		t.Helper()
 		var st TraceSpoolStats
-		if err := c.collect(context.Background(), traceBox, "alice", "alice", &st, nil); err != nil && sink.err == nil {
+		if err := c.collect(context.Background(), traceBox, "alice", "alice", time.Time{}, &st, nil); err != nil && sink.err == nil && sink.gapErr == nil {
 			t.Fatalf("collect: %v", err)
 		}
 		return st
@@ -360,10 +370,21 @@ func TestTraceSpoolScript(t *testing.T) {
 		t.Fatalf("the link's target was touched or read: %v, %d events", err, len(sink.events))
 	}
 
-	// The hook's marker is reported and left for the next reader.
-	write(filepath.Join(dir, guardrailhook.TraceDroppedFileName), "")
-	if st := collect(); !st.RowsLost || !exists(filepath.Join(dir, guardrailhook.TraceDroppedFileName)) {
-		t.Fatalf("dropped marker: %+v", st)
+	// The hook's marker is reported once (#4385): it is set aside under the
+	// lock and removed only after the loss was recorded.
+	marker, seen := filepath.Join(dir, guardrailhook.TraceDroppedFileName), filepath.Join(dir, traceDroppedSeenFile)
+	write(marker, "")
+	sink.gapErr = errors.New("down")
+	if st := collect(); !st.RowsLost || exists(marker) || !exists(seen) {
+		t.Fatalf("dropped marker, gap not recorded: %+v, marker %v, set aside %v", st, exists(marker), exists(seen))
+	}
+	sink.gapErr = nil
+	write(marker, "") // dropped again meanwhile: still one report
+	if st := collect(); !st.RowsLost || exists(marker) || exists(seen) {
+		t.Fatalf("dropped marker, gap recorded: %+v, marker %v, set aside %v", st, exists(marker), exists(seen))
+	}
+	if st := collect(); st.RowsLost {
+		t.Fatalf("a drop reported twice: %+v", st)
 	}
 }
 
@@ -486,5 +507,54 @@ func TestTraceCollector_WrapperPromptRows(t *testing.T) {
 	}
 	if st := c.Stats(traceBox); st.Skipped != 1 {
 		t.Errorf("stats %+v, want the tool row skipped", st)
+	}
+}
+
+// #4385: rows lost in the box are a box gap in the agent's records, dated from
+// the start of the box's last good round; with none before, the start is not
+// known and the gap says so. A gap that cannot be recorded leaves the spool and
+// the marker for the next round.
+func TestTraceCollector_RecordsLostRowsAsABoxGap(t *testing.T) {
+	box := &spoolBox{reads: map[string]string{"alice": "0 1 0 0\n"}}
+	sink := &fakeSink{gapErr: errors.New("database is down")}
+	c := newTraceCollector(box, sink, hookOnBox(traceBox))
+	ctx := context.Background()
+
+	c.tick(ctx)
+	for _, call := range box.calls {
+		if strings.HasSuffix(call, " ack") {
+			t.Fatalf("acked although the loss was not recorded: %v", box.calls)
+		}
+	}
+	sink.gapErr = nil
+	c.tick(ctx)
+	if len(sink.gaps) != 1 {
+		t.Fatalf("gaps = %v, want 1", sink.gaps)
+	}
+	g := sink.gaps[0]
+	if g.GetScope() != pb.TraceGapScope_TRACE_GAP_SCOPE_BOX || g.GetContainerName() != traceBox ||
+		g.GetReason() != pb.TraceGapReason_TRACE_GAP_REASON_HOOK_ROWS_LOST ||
+		len(g.GetSources()) != 1 || g.GetSources()[0] != pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_AGENT {
+		t.Errorf("gap = %v", g)
+	}
+	if !g.GetStartUnknown() || g.GetStartedAt().AsTime().Unix() != 0 || !g.GetEndedAt().AsTime().Equal(traceNow) {
+		t.Errorf("first gap = %v, want an unknown start (epoch) ending now", g)
+	}
+	if !strings.Contains(strings.Join(box.calls, ","), traceBox+" alice ack") {
+		t.Errorf("the marker was not removed after the gap was recorded: %v", box.calls)
+	}
+
+	// After a good round the next loss is dated from that round.
+	box.reads["alice"] = spoolOut(toolRow(rowID))
+	c.tick(ctx)
+	later := traceNow.Add(time.Minute)
+	c.clock = func() time.Time { return later }
+	box.reads["alice"] = "0 1 0 0\n"
+	c.tick(ctx)
+	if len(sink.gaps) != 2 {
+		t.Fatalf("gaps = %d, want 2", len(sink.gaps))
+	}
+	if g := sink.gaps[1]; g.GetStartUnknown() || !g.GetStartedAt().AsTime().Equal(traceNow) || !g.GetEndedAt().AsTime().Equal(later) {
+		t.Errorf("second gap = %v, want %v..%v", g, traceNow, later)
 	}
 }
