@@ -10,10 +10,11 @@
 # The gate runs the whole module's unit tests under -race, and is as slow as
 # its slowest shard. The split follows measured wall time on hosted runners:
 #
-#   server-1, server-2  internal/server, which alone is ~5.5 minutes in one
+#   server-1..3         internal/server, which alone is ~5.5 minutes in one
 #                       job. Its test time is spread over ~3000 tests, so it
-#                       is split by test name: server-1 runs -run=$SERVER_SPLIT
-#                       and server-2 runs -skip= of the same pattern. A new
+#                       is split by test name: server-1 runs Test[A-C],
+#                       server-2 runs Test[D-R], and server-3 runs -skip= of
+#                       Test[A-R], i.e. whatever the first two do not. A new
 #                       test lands in exactly one of them whatever its name.
 #   waf                 internal/waf/... and internal/waflog, 100-200s each,
 #                       plus internal/boxlogs and internal/coderun
@@ -31,10 +32,14 @@
 # infrastructure the runner does not have, and fails closed without it.
 set -euo pipefail
 
-SHARDS=(server-1 server-2 waf slow pkg rest)
+SHARDS=(server-1 server-2 server-3 waf slow pkg rest)
 
-# Balances the two halves of internal/server by measured test time (49%/51%).
-SERVER_SPLIT='^Test[A-F]'
+# The last letter of each -run shard of internal/server; the final server
+# shard skips A through SERVER_2_TO. Balanced by measured test time
+# (35% / 31% / 34%).
+SERVER_1_TO=C
+SERVER_2_FROM=D
+SERVER_2_TO=R
 
 
 module="$(go list -m)"
@@ -64,8 +69,8 @@ all_packages() {
 
 packages_of() {
   local want="$1" pkg
-  # server-2 is the other half of server-1's tests: the same package.
-  [ "$want" = server-2 ] && want=server-1
+  # server-2 and server-3 run other tests of server-1's package.
+  case "$want" in server-2|server-3) want=server-1 ;; esac
   all_packages | while IFS= read -r pkg; do
     if [ "$(shard_of "$pkg")" = "$want" ]; then
       echo "$pkg"
@@ -75,8 +80,9 @@ packages_of() {
 
 test_flags_of() {
   case "$1" in
-    server-1) echo "-run=$SERVER_SPLIT" ;;
-    server-2) echo "-skip=$SERVER_SPLIT" ;;
+    server-1) echo "-run=^Test[A-$SERVER_1_TO]" ;;
+    server-2) echo "-run=^Test[$SERVER_2_FROM-$SERVER_2_TO]" ;;
+    server-3) echo "-skip=^Test[A-$SERVER_2_TO]" ;;
   esac
 }
 
@@ -92,19 +98,31 @@ case "${1:-}" in
     ;;
   --self-test)
     all="$(all_packages | sort)"
-    # server-2 is left out of the union because it repeats server-1's package
-    # by design; that the two run complementary tests is asserted below.
-    union="$(for s in "${SHARDS[@]}"; do [ "$s" = server-2 ] || packages_of "$s"; done | sort)"
-    if [ "$(packages_of server-1)" != "$module/internal/server" ] ||
-       [ "$(packages_of server-2)" != "$module/internal/server" ]; then
-      echo "unit-shard: server-1 and server-2 must both be exactly internal/server" >&2
-      exit 1
-    fi
-    run="$(test_flags_of server-1)" skip="$(test_flags_of server-2)"
-    if [ -z "${run#-run=}" ] || [ "${run#-run=}" = "$run" ] || [ "$skip" != "-skip=${run#-run=}" ]; then
-      echo "unit-shard: server-1 and server-2 are not -run/-skip of one pattern: '$run' '$skip'" >&2
-      exit 1
-    fi
+    # server-2 and server-3 are left out of the union because they repeat
+    # server-1's package by design; that the three split its tests with no
+    # gap is asserted below.
+    union="$(for s in "${SHARDS[@]}"; do case "$s" in server-2|server-3) ;; *) packages_of "$s" ;; esac; done | sort)"
+    for s in server-1 server-2 server-3; do
+      if [ "$(packages_of "$s")" != "$module/internal/server" ]; then
+        echo "unit-shard: $s must be exactly internal/server" >&2
+        exit 1
+      fi
+    done
+    # Every letter the last shard skips must be run by one of the first two.
+    letters=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    for ((i = 0; i < 26; i++)); do
+      name="Test${letters:i:1}x" hits=0
+      for s in server-1 server-2; do
+        f="$(test_flags_of "$s")"
+        [[ $name =~ ${f#-run=} ]] && hits=$((hits + 1))
+      done
+      f="$(test_flags_of server-3)"
+      [[ $name =~ ${f#-skip=} ]] || hits=$((hits + 1))
+      if [ "$hits" != 1 ]; then
+        echo "unit-shard: $name would run in $hits internal/server shards, want 1" >&2
+        exit 1
+      fi
+    done
     if [ "$all" != "$union" ]; then
       echo "unit-shard: the shards do not add up to the package list:" >&2
       diff <(echo "$all") <(echo "$union") >&2 || true

@@ -44,7 +44,7 @@ jobs:
         uses: ./.github/actions/release-only-diff
 
   # The required check "Unit + default e2e" runs the whole module's unit tests
-  # under -race, plus the Windows and Web UI build guards, on six runners side
+  # under -race, plus the Windows and Web UI build guards, on seven runners side
   # by side (scripts/ci/unit-shard.sh says what goes where, and why):
   #
   #   unit-and-default-e2e   shard server-1; this is the required job, and its
@@ -67,7 +67,7 @@ jobs:
       matrix:
         # Every shard but `server-1`, which is the required job below. The
         # list is checked against scripts/ci/unit-shard.sh by that job.
-        shard: [server-2, waf, slow, pkg, rest]
+        shard: [server-2, server-3, waf, slow, pkg, rest]
     permissions:
       contents: read
       actions: read   # the release-only detector lists this workflow's runs
@@ -254,7 +254,7 @@ jobs:
           go-version: '1.27.5'
           cache-name: unit-race
 
-      - name: Run unit tests (internal/server, first half)
+      - name: Run unit tests (internal/server, first third)
         if: steps.ro.outputs.release-only != 'true'
         run: |
           set -euo pipefail
