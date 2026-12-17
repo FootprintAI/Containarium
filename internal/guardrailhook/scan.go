@@ -152,21 +152,12 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		total += len(text)
 		req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: unitid.Build(i, mode.path), Text: text})
 	}
-	// A path learned to be designated goes along as a reference unit, so the
-	// engine can judge a fragment of it. When that cannot be arranged the
-	// text is not scanned.
-	var refErr error
-	if mode.path != "" {
-		key := c.pathKey(mode.path)
-		designated, err := c.state.isDesignated(c.in.SessionID, key)
-		if err == nil && designated {
-			var text string
-			if text, err = c.referenceText(mode.path); err == nil {
-				req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: unitid.BuildReference(mode.path), Text: text})
-			}
-		}
-		refErr = err
-	}
+	// The paths learned to be designated go along as one manifest unit and a
+	// reference unit each, whatever the text came from, so the engine can
+	// judge a fragment (a grep line, a diff hunk, a compiler error). When that
+	// cannot be arranged the text is not scanned.
+	ctxUnits, refErr := c.designatedContext()
+	req.Units = append(req.Units, ctxUnits...)
 
 	var byUnit map[int][]span
 	var err error

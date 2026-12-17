@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/footprintai/containarium/internal/guardrail"
@@ -39,6 +40,12 @@ const designatedMarkerType = "DESIGNATED_METHOD_BODY"
 // maxReferenceBytes is the largest file sent as a reference unit. A larger
 // designated file is not scanned (fail closed), never sent in part.
 const maxReferenceBytes = 1 << 20
+
+// maxContextBytes is the most the manifest and the reference units of one
+// request may add together: two files at the per-file limit. It stays under
+// gRPC's 4 MiB receive limit with room for the units of the result itself. A
+// scan whose context is over it is not sent in part: it is not scanned.
+const maxContextBytes = 2 << 20
 
 const designatedDir = "designated-paths"
 
@@ -141,6 +148,63 @@ func (s *state) isDesignated(session, key string) (bool, error) {
 		}
 	}
 	return false, sc.Err()
+}
+
+// learnedDesignated returns the paths learned to be designated in session,
+// sorted, once each. A store that exists and cannot be read is an error.
+func (s *state) learnedDesignated(session string) ([]string, error) {
+	f, err := os.Open(s.designatedPath(session)) // #nosec G304 -- a hash under the state directory
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	seen := map[string]bool{}
+	var paths []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for sc.Scan() {
+		if p := sc.Text(); p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	return paths, sc.Err()
+}
+
+// manifestName is the name of the path-manifest unit ("manifest:paths").
+const manifestName = "paths"
+
+// designatedContext returns the context units for a request: the path
+// manifest (the learned paths, one per line, no file text) and a reference
+// unit with the text of each. None when nothing was learned. An error when
+// the record cannot be read, a file cannot be read, or the units together are
+// over maxContextBytes: the caller does not scan then, it never sends part.
+func (c *call) designatedContext() ([]*pb.GuardrailTextUnit, error) {
+	paths, err := c.state.learnedDesignated(c.in.SessionID)
+	if err != nil {
+		return nil, fmt.Errorf("the record of designated source files could not be read: %w", err)
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	manifest := strings.Join(paths, "\n")
+	total := len(manifest)
+	units := []*pb.GuardrailTextUnit{{UnitId: unitid.BuildManifest(manifestName), Text: manifest}}
+	for _, p := range paths {
+		text, err := c.referenceText(p)
+		if err != nil {
+			return nil, err
+		}
+		if total += len(text); total > maxContextBytes {
+			return nil, fmt.Errorf("the designated-source context is over the %d byte limit", maxContextBytes)
+		}
+		units = append(units, &pb.GuardrailTextUnit{UnitId: unitid.BuildReference(p), Text: text})
+	}
+	return units, nil
 }
 
 // referenceText reads the designated file sent as a reference unit.
