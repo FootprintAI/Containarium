@@ -41,7 +41,7 @@ func sourcesPool(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS agent_tasks, agent_task_results, crew_runs, traffic_connections, traffic_aggregates, trace_events, retention_policy, retention_windows, retention_legal_holds, retention_mode`); err != nil {
+	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS agent_tasks, agent_task_results, crew_runs, traffic_connections, traffic_aggregates, trace_events, trace_gaps, retention_policy, retention_windows, retention_legal_holds, retention_mode`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	if _, err := server.NewPostgresAgentTaskQueue(ctx, pool); err != nil {
@@ -82,6 +82,8 @@ func seed(t *testing.T, pool *pgxpool.Pool) {
 			  VALUES ('box', '10.0.0.2', 443, $1, $1)`, []any{ts}},
 			{`INSERT INTO trace_events (container_name, event_id, tenant_id, session_id, prompt_id, occurred_at, observed_at, event)
 			  VALUES ('box', $1, 'alice', 's', 'p', $2, $2, '{}'::jsonb)`, []any{"e-" + id, ts}},
+			{`INSERT INTO trace_gaps (gap_id, scope, container_name, started_at, ended_at, gap)
+			  VALUES ($1, 'host', '', $2, $2, '{}'::jsonb)`, []any{"g-" + id, ts}},
 		} {
 			if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
 				t.Fatalf("seed %q: %v", q.sql, err)
@@ -93,7 +95,7 @@ func seed(t *testing.T, pool *pgxpool.Pool) {
 func rowCounts(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	t.Helper()
 	out := map[string]int{}
-	for _, tbl := range []string{"agent_tasks", "agent_task_results", "crew_runs", "traffic_connections", "traffic_aggregates", "trace_events"} {
+	for _, tbl := range []string{"agent_tasks", "agent_task_results", "crew_runs", "traffic_connections", "traffic_aggregates", "trace_events", "trace_gaps"} {
 		var n int
 		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM `+tbl).Scan(&n); err != nil {
 			t.Fatalf("count %s: %v", tbl, err)
@@ -110,8 +112,8 @@ func TestSources_CountExactlyTheOlderRowsAndDeleteNothing(t *testing.T) {
 	cutoff := time.Now().AddDate(0, 0, -sourceWindowDays)
 
 	srcs := pgstore.NewSources(pool)
-	if len(srcs) != 7 {
-		t.Fatalf("NewSources = %d sources, want 7 (agent_tasks, agent_task_results, crew_runs x2, traffic_connections, traffic_aggregates, trace_events)", len(srcs))
+	if len(srcs) != 8 {
+		t.Fatalf("NewSources = %d sources, want 8 (agent_tasks, agent_task_results, crew_runs x2, traffic_connections, traffic_aggregates, trace_events, trace_gaps)", len(srcs))
 	}
 	for _, src := range srcs {
 		got, err := src.Count(context.Background(), cutoff, nil)
@@ -185,8 +187,8 @@ func TestSweep_ReportThroughThePostgresStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
-	if len(rep.GetStores()) != 7 {
-		t.Fatalf("report has %d stores, want 7", len(rep.GetStores()))
+	if len(rep.GetStores()) != 8 {
+		t.Fatalf("report has %d stores, want 8", len(rep.GetStores()))
 	}
 	for _, s := range rep.GetStores() {
 		if s.GetStatus() != pb.RetentionSweepStatus_RETENTION_SWEEP_STATUS_COUNTED || s.GetOlderThanCutoff() != 2 || s.GetEligible() != 2 || s.GetHeld() != 0 {

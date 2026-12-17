@@ -174,6 +174,115 @@ message QueryTraceEventsResponse {
   // when this page reaches the end. A daemon that predates it never sets it:
   // a client then pages by `next_offset`.
   TraceEventCursor next_after = 4;
+  // What the whole trace (every matching event, not only this page) says
+  // about its own gaps (#4385).
+  TraceCoverage coverage = 5;
+}
+
+// TraceCoverageSource is one kind of evidence a trace is made of.
+enum TraceCoverageSource {
+  TRACE_COVERAGE_SOURCE_UNSPECIFIED = 0;
+  // Prompts and tool calls: the hook and the prompt wrapper.
+  TRACE_COVERAGE_SOURCE_AGENT = 1;
+  // Program starts.
+  TRACE_COVERAGE_SOURCE_PROCESS = 2;
+  // Workspace file opens.
+  TRACE_COVERAGE_SOURCE_FILE = 3;
+  // Network flows.
+  TRACE_COVERAGE_SOURCE_NETWORK = 4;
+}
+
+// TraceCoverageStatus says whether a trace holds everything a source saw.
+enum TraceCoverageStatus {
+  TRACE_COVERAGE_STATUS_UNSPECIFIED = 0;
+  // Nothing of this source is known to be missing from the trace's period.
+  TRACE_COVERAGE_STATUS_COMPLETE = 1;
+  // Events of this source may be missing: a gap overlaps the period, or an
+  // event is marked incomplete.
+  TRACE_COVERAGE_STATUS_INCOMPLETE = 2;
+  // The trace holds no event of this source, so it cannot tell whether the
+  // source was being recorded. Not complete.
+  TRACE_COVERAGE_STATUS_NOT_OBSERVED = 3;
+  // This source is not recorded into traces on this release.
+  TRACE_COVERAGE_STATUS_NOT_RECORDED = 4;
+}
+
+// TraceGapScope is where a loss was measured. A loss is reported at the scope
+// it was counted at and never divided among boxes, sessions or prompts.
+enum TraceGapScope {
+  TRACE_GAP_SCOPE_UNSPECIFIED = 0;
+  // The daemon's host: every box on it may be affected.
+  TRACE_GAP_SCOPE_HOST = 1;
+  // One box.
+  TRACE_GAP_SCOPE_BOX = 2;
+}
+
+// TraceGapReason is why events may be missing.
+enum TraceGapReason {
+  TRACE_GAP_REASON_UNSPECIFIED = 0;
+  // A kernel ring buffer was full and dropped records.
+  TRACE_GAP_REASON_RING_OVERFLOW = 1;
+  // The kernel saw workspace opens whose path it could not resolve.
+  TRACE_GAP_REASON_PATH_UNRESOLVED = 2;
+  // A loss counter could not be read, so whether records were lost is not
+  // known.
+  TRACE_GAP_REASON_COUNTER_UNREADABLE = 3;
+  // The daemon was stopped: nothing was observed until it started again.
+  TRACE_GAP_REASON_DAEMON_STOPPED = 4;
+  // The daemon ended without a clean stop (a crash, a kill, a power loss).
+  // The gap starts at its last heartbeat.
+  TRACE_GAP_REASON_DAEMON_CRASHED = 5;
+}
+
+// TraceGap is a recorded period in which events may be missing.
+message TraceGap {
+  // Unique; a gap recorded twice is stored once.
+  string gap_id = 1;
+  TraceGapScope scope = 2;
+  // Set for scope BOX only.
+  string container_name = 3;
+  // The sources that may be missing events.
+  repeated TraceCoverageSource sources = 4;
+  TraceGapReason reason = 5;
+  google.protobuf.Timestamp started_at = 6;
+  google.protobuf.Timestamp ended_at = 7;
+  // Records known to be lost in the period, at the gap's scope. Unset when the
+  // loss was not counted (a daemon outage, an unreadable counter).
+  optional uint64 lost_count = 8;
+}
+
+// TraceSourceCoverage is one source's coverage of a trace.
+message TraceSourceCoverage {
+  TraceCoverageSource source = 1;
+  TraceCoverageStatus status = 2;
+  // The trace's events of this source.
+  uint64 events = 3;
+  // How many of them are marked incomplete.
+  uint64 incomplete_events = 4;
+}
+
+// TraceCoverage is what a trace says about its own completeness.
+message TraceCoverage {
+  // COMPLETE only when every recorded source (agent, process, file) is
+  // COMPLETE; otherwise INCOMPLETE. Sources not recorded on this release
+  // (network) are listed in sources and do not change it. UNSPECIFIED when
+  // the trace has no events, so there is no period to judge.
+  TraceCoverageStatus status = 1;
+  repeated TraceSourceCoverage sources = 2;
+  // The period judged: the first event's time to the last event's time plus
+  // a margin for records still in flight.
+  google.protobuf.Timestamp window_start = 3;
+  google.protobuf.Timestamp window_end = 4;
+  // The gaps that overlap the period and apply to the box: host gaps and the
+  // box's own, oldest first, at most 200.
+  repeated TraceGap gaps = 5;
+  // Every such gap, not only those listed.
+  int32 gap_count = 6;
+  // The time up to which the daemon has read its loss counters and stored the
+  // gaps they showed. Process and file are INCOMPLETE while window_end is
+  // later: losses in the rest of the period are not known yet. Unset when no
+  // daemon run is recorded for this host, which leaves them INCOMPLETE too.
+  google.protobuf.Timestamp observed_through = 7;
 }
 
 // TraceService reads agent task traces.

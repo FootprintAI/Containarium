@@ -960,6 +960,62 @@ that started its chain, the other shell unattributed, no kernel event
 `DIRECT`, no prompt text or secret (nor in the database), and the coverage
 section. A live Claude Code session is not part of it.
 
+### Trace coverage and gaps (#4385)
+
+A trace says when it is incomplete. Every `QueryTraceEvents` response carries
+the whole trace's `coverage`, judged over every event that matches (not only
+the page):
+
+- One entry per source: `AGENT` (prompts and tool calls), `PROCESS`, `FILE`
+  and `NETWORK`, with its event count, how many are `incomplete`, and a status.
+  `COMPLETE` means the trace holds events of the source and nothing says some
+  are missing; `INCOMPLETE` means an event is marked `incomplete` or a gap
+  overlaps the period; `NOT_OBSERVED` means the trace holds no event of the
+  source, so it cannot tell whether the source was being recorded (a box
+  without the workspace watch has no file opens); `NOT_RECORDED` means the
+  source is not recorded on this release (network flows, #4378).
+- A trace status: `COMPLETE` only when agent, process and file are all
+  `COMPLETE`, otherwise `INCOMPLETE`. A trace with no events has no status.
+- The gaps that overlap its period and apply to its box. The period runs from
+  the first event to three minutes after the last, since records of that
+  moment can still be on their way. At most 200 gaps are listed, with the
+  total; a request whose coverage cannot be read fails rather than return
+  events that could pass for a whole trace.
+- `observed_through`: the daemon's last heartbeat, the time up to which it
+  has read its loss counters and stored the gaps they showed. While the period
+  ends later, process and file are `INCOMPLETE`: a loss in the rest of the
+  period is not known yet, and a trace must not read `COMPLETE` and later turn
+  `INCOMPLETE` with no change to its events. With no daemon run recorded for
+  the host it is unset, and process and file are `INCOMPLETE` too. A trace
+  can therefore read `COMPLETE` only once the first reading after its period
+  ends is stored: three to three and a half minutes after its last event.
+
+A gap is a recorded period in which events may be missing, with its sources,
+its reason and, where the loss was counted, how many records were lost. A loss
+is reported at the scope it is measured, never divided among boxes or prompts:
+
+- **Host gaps.** The kernel's exec and workspace rings, and the workspace
+  object's count of opens whose path could not be resolved, are host-wide. The
+  daemon reads them every 30 seconds and records each increase as a host gap
+  over the time since its last reading, with the count; consecutive lossy
+  readings extend one gap. A counter that cannot be read is a gap with no
+  count. A host gap applies to every box on the host. Daemons that share one
+  database apply each other's host gaps too, which over-reports rather than
+  hides.
+- **Daemon outages.** Each daemon run leaves a heartbeat every 30 seconds and
+  a clean stop on shutdown. A heartbeat is written only after every gap read
+  so far is stored, and a stop with gaps still unstored is not recorded as
+  clean, so a crash gap from the last heartbeat covers them. The next run records the time from the last
+  heartbeat, or from the clean stop, to its own start as a host gap,
+  `DAEMON_CRASHED` or `DAEMON_STOPPED`. It covers process and file events
+  only: hook rows wait in the box's spool and are collected after the restart.
+  A crash gap can start up to 30 seconds before the crash. The outage gap is
+  stored in the same transaction that replaces the previous run's record, so
+  that record is never lost before its gap is stored.
+
+Gaps are kept in `trace_gaps` and age out with the trace (retention class
+`TASK_TRACE`, by `ended_at`).
+
 ### File mentions in the prompt wrapper (#4394)
 
 `guardrail chat` runs `claude` with `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`,

@@ -22059,6 +22059,10 @@
         "nextAfter": {
           "$ref": "#/definitions/TraceEventCursor",
           "description": "The last event of this page, to pass as `after` for the next page; unset\nwhen this page reaches the end. A daemon that predates it never sets it:\na client then pages by `next_offset`."
+        },
+        "coverage": {
+          "$ref": "#/definitions/TraceCoverage",
+          "description": "What the whole trace (every matching event, not only this page) says\nabout its own gaps (#4385)."
         }
       }
     },
@@ -26147,6 +26151,74 @@
       "default": "TRACE_ATTRIBUTION_UNSPECIFIED",
       "description": "TraceAttribution is how strongly an event is tied to the session and prompt\nit carries. It is never stronger than the evidence.\n\n - TRACE_ATTRIBUTION_DIRECT: Named by a tool call.\n - TRACE_ATTRIBUTION_PROCESS_LINEAGE: The process descends from the agent's process.\n - TRACE_ATTRIBUTION_BOX_INFERRED: Inferred from the box running a single session.\n - TRACE_ATTRIBUTION_TEMPORAL: Tied by time only.\n - TRACE_ATTRIBUTION_UNATTRIBUTED: Observed, and not tied to the agent."
     },
+    "TraceCoverage": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/definitions/TraceCoverageStatus",
+          "description": "COMPLETE only when every recorded source (agent, process, file) is\nCOMPLETE; otherwise INCOMPLETE. Sources not recorded on this release\n(network) are listed in sources and do not change it. UNSPECIFIED when\nthe trace has no events, so there is no period to judge."
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/TraceSourceCoverage"
+          }
+        },
+        "windowStart": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The period judged: the first event's time to the last event's time plus\na margin for records still in flight."
+        },
+        "windowEnd": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/TraceGap"
+          },
+          "description": "The gaps that overlap the period and apply to the box: host gaps and the\nbox's own, oldest first, at most 200."
+        },
+        "gapCount": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Every such gap, not only those listed."
+        },
+        "observedThrough": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The time up to which the daemon has read its loss counters and stored the\ngaps they showed. Process and file are INCOMPLETE while window_end is\nlater: losses in the rest of the period are not known yet. Unset when no\ndaemon run is recorded for this host, which leaves them INCOMPLETE too."
+        }
+      },
+      "description": "TraceCoverage is what a trace says about its own completeness."
+    },
+    "TraceCoverageSource": {
+      "type": "string",
+      "enum": [
+        "TRACE_COVERAGE_SOURCE_UNSPECIFIED",
+        "TRACE_COVERAGE_SOURCE_AGENT",
+        "TRACE_COVERAGE_SOURCE_PROCESS",
+        "TRACE_COVERAGE_SOURCE_FILE",
+        "TRACE_COVERAGE_SOURCE_NETWORK"
+      ],
+      "default": "TRACE_COVERAGE_SOURCE_UNSPECIFIED",
+      "description": "TraceCoverageSource is one kind of evidence a trace is made of.\n\n - TRACE_COVERAGE_SOURCE_AGENT: Prompts and tool calls: the hook and the prompt wrapper.\n - TRACE_COVERAGE_SOURCE_PROCESS: Program starts.\n - TRACE_COVERAGE_SOURCE_FILE: Workspace file opens.\n - TRACE_COVERAGE_SOURCE_NETWORK: Network flows."
+    },
+    "TraceCoverageStatus": {
+      "type": "string",
+      "enum": [
+        "TRACE_COVERAGE_STATUS_UNSPECIFIED",
+        "TRACE_COVERAGE_STATUS_COMPLETE",
+        "TRACE_COVERAGE_STATUS_INCOMPLETE",
+        "TRACE_COVERAGE_STATUS_NOT_OBSERVED",
+        "TRACE_COVERAGE_STATUS_NOT_RECORDED"
+      ],
+      "default": "TRACE_COVERAGE_STATUS_UNSPECIFIED",
+      "description": "TraceCoverageStatus says whether a trace holds everything a source saw.\n\n - TRACE_COVERAGE_STATUS_COMPLETE: Nothing of this source is known to be missing from the trace's period.\n - TRACE_COVERAGE_STATUS_INCOMPLETE: Events of this source may be missing: a gap overlaps the period, or an\nevent is marked incomplete.\n - TRACE_COVERAGE_STATUS_NOT_OBSERVED: The trace holds no event of this source, so it cannot tell whether the\nsource was being recorded. Not complete.\n - TRACE_COVERAGE_STATUS_NOT_RECORDED: This source is not recorded into traces on this release."
+    },
     "TraceEvent": {
       "type": "object",
       "properties": {
@@ -26299,6 +26371,69 @@
       },
       "description": "TraceFileIdentity names a file by the filesystem it lives on and its inode.\nA zero inode means the identity is unknown."
     },
+    "TraceGap": {
+      "type": "object",
+      "properties": {
+        "gapId": {
+          "type": "string",
+          "description": "Unique; a gap recorded twice is stored once."
+        },
+        "scope": {
+          "$ref": "#/definitions/TraceGapScope"
+        },
+        "containerName": {
+          "type": "string",
+          "description": "Set for scope BOX only."
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/TraceCoverageSource"
+          },
+          "description": "The sources that may be missing events."
+        },
+        "reason": {
+          "$ref": "#/definitions/TraceGapReason"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lostCount": {
+          "type": "string",
+          "format": "uint64",
+          "description": "Records known to be lost in the period, at the gap's scope. Unset when the\nloss was not counted (a daemon outage, an unreadable counter)."
+        }
+      },
+      "description": "TraceGap is a recorded period in which events may be missing."
+    },
+    "TraceGapReason": {
+      "type": "string",
+      "enum": [
+        "TRACE_GAP_REASON_UNSPECIFIED",
+        "TRACE_GAP_REASON_RING_OVERFLOW",
+        "TRACE_GAP_REASON_PATH_UNRESOLVED",
+        "TRACE_GAP_REASON_COUNTER_UNREADABLE",
+        "TRACE_GAP_REASON_DAEMON_STOPPED",
+        "TRACE_GAP_REASON_DAEMON_CRASHED"
+      ],
+      "default": "TRACE_GAP_REASON_UNSPECIFIED",
+      "description": "TraceGapReason is why events may be missing.\n\n - TRACE_GAP_REASON_RING_OVERFLOW: A kernel ring buffer was full and dropped records.\n - TRACE_GAP_REASON_PATH_UNRESOLVED: The kernel saw workspace opens whose path it could not resolve.\n - TRACE_GAP_REASON_COUNTER_UNREADABLE: A loss counter could not be read, so whether records were lost is not\nknown.\n - TRACE_GAP_REASON_DAEMON_STOPPED: The daemon was stopped: nothing was observed until it started again.\n - TRACE_GAP_REASON_DAEMON_CRASHED: The daemon ended without a clean stop (a crash, a kill, a power loss).\nThe gap starts at its last heartbeat."
+    },
+    "TraceGapScope": {
+      "type": "string",
+      "enum": [
+        "TRACE_GAP_SCOPE_UNSPECIFIED",
+        "TRACE_GAP_SCOPE_HOST",
+        "TRACE_GAP_SCOPE_BOX"
+      ],
+      "default": "TRACE_GAP_SCOPE_UNSPECIFIED",
+      "description": "TraceGapScope is where a loss was measured. A loss is reported at the scope\nit was counted at and never divided among boxes, sessions or prompts.\n\n - TRACE_GAP_SCOPE_HOST: The daemon's host: every box on it may be affected.\n - TRACE_GAP_SCOPE_BOX: One box."
+    },
     "TraceIdentitySource": {
       "type": "string",
       "enum": [
@@ -26329,6 +26464,28 @@
         }
       },
       "description": "TraceProcess identifies a process. host_pid alone is reused by the kernel;\nhost_pid with start_ticks is not."
+    },
+    "TraceSourceCoverage": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/definitions/TraceCoverageSource"
+        },
+        "status": {
+          "$ref": "#/definitions/TraceCoverageStatus"
+        },
+        "events": {
+          "type": "string",
+          "format": "uint64",
+          "description": "The trace's events of this source."
+        },
+        "incompleteEvents": {
+          "type": "string",
+          "format": "uint64",
+          "description": "How many of them are marked incomplete."
+        }
+      },
+      "description": "TraceSourceCoverage is one source's coverage of a trace."
     },
     "TrackerChange": {
       "type": "object",

@@ -398,6 +398,11 @@ type DualServer struct {
 	// execTrace files the exec events of one-session boxes in the trace
 	// (#4383); nil without a database or without exec telemetry.
 	execTrace *ExecTraceRecorder
+	// traceMonitor records the daemon's outages and the kernel rings' drops
+	// as trace gaps (#4385); nil without a database. traceMonitorDone closes
+	// when it has recorded its clean stop.
+	traceMonitor     *trace.Monitor
+	traceMonitorDone chan struct{}
 }
 
 // containerEventKick returns a channel that receives a coalesced signal after
@@ -3221,6 +3226,7 @@ skipAppHosting:
 		guardrailHookServer:    guardrailHookServer,
 		traceStore:             traceStore,
 		execTrace:              execTrace,
+		traceMonitor:           newTraceMonitorIfStore(traceStore, execWatcher, fileOpenWatcher),
 		networkServer:          networkServer,
 		trafficServer:          trafficServer,
 		trafficCollector:       trafficCollector,
@@ -3875,6 +3881,13 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 			ds.traceCollector.Start(ctx)
 		}
 	}
+	if ds.traceMonitor != nil {
+		ds.traceMonitorDone = make(chan struct{})
+		go func() {
+			defer close(ds.traceMonitorDone)
+			ds.traceMonitor.Run(ctx)
+		}()
+	}
 
 	// Start TTL sweeper (#299 scaffold + this PR's wiring). Reads
 	// user.containarium.ttl_expires_at off each container's Incus
@@ -4328,6 +4341,14 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 			ds.traceCollector.Stop()
 			if ds.execTrace != nil {
 				ds.execTrace.Stop() // files what is still waiting
+			}
+		}
+		if ds.traceMonitorDone != nil {
+			// Its clean stop is what tells the next start this was not a crash.
+			select {
+			case <-ds.traceMonitorDone:
+			case <-time.After(15 * time.Second):
+				log.Printf("[trace-monitor] clean stop not recorded in time; the next start will report a crash")
 			}
 		}
 		if ds.ttlSweeperManager != nil {

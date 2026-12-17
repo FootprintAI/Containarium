@@ -35,6 +35,12 @@ type traceQuerier interface {
 	Query(ctx context.Context, f trace.Filter) ([]*pb.TraceEvent, int, error)
 }
 
+// traceCoverer is a store that can judge a trace's coverage (#4385). The
+// Postgres store is one; a store that is not returns events with no coverage.
+type traceCoverer interface {
+	Coverage(ctx context.Context, f trace.Filter) (*pb.TraceCoverage, error)
+}
+
 // TraceServer serves agent task traces (#4382). It has no store until the
 // daemon has a database.
 type TraceServer struct {
@@ -91,25 +97,36 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 		return nil, status.Error(codes.FailedPrecondition,
 			"traces are not being recorded on this host (no database); an empty result would be misleading")
 	}
-	f := trace.Filter{
+	filter := trace.Filter{
 		ContainerName: req.GetContainerName(), SessionID: req.GetSessionId(), PromptID: req.GetPromptId(),
 		Limit: limit, Offset: int(req.GetOffset()), After: after,
 	}
 	if after != nil {
 		// One more than the page, to tell whether another follows without
 		// a count that rows filed or removed meanwhile would make wrong.
-		f.Limit++
+		filter.Limit++
 	}
-	events, total, err := store.Query(ctx, f)
+	events, total, err := store.Query(ctx, filter)
 	if err != nil {
 		log.Printf("trace query failed: %v", err)
 		return nil, status.Error(codes.Internal, "query trace events failed")
 	}
+	// Events without their coverage could pass for a whole trace, so a
+	// coverage that cannot be read fails the request.
+	var coverage *pb.TraceCoverage
+	if c, ok := store.(traceCoverer); ok {
+		if coverage, err = c.Coverage(ctx, filter); err != nil {
+			log.Printf("trace coverage failed: %v", err)
+			return nil, status.Error(codes.Internal, "query trace coverage failed")
+		}
+	}
 	if total > math.MaxInt32 {
 		total = math.MaxInt32
 	}
-	page := boundTracePage(events[:min(len(events), limit)])
-	resp := &pb.QueryTraceEventsResponse{Events: page, TotalCount: int32(total)}
+	// The coverage (field 5, at most 200 gaps) shares the page's byte bound
+	// with the events, the counters and next_after.
+	page := boundTracePage(events[:min(len(events), limit)], protowire.SizeTag(5)+protowire.SizeBytes(proto.Size(coverage)))
+	resp := &pb.QueryTraceEventsResponse{Events: page, TotalCount: int32(total), Coverage: coverage}
 	more := len(events) > len(page)
 	if after == nil {
 		next := int(req.GetOffset()) + len(page)
@@ -134,11 +151,11 @@ func traceCursorOf(ev *pb.TraceEvent) *pb.TraceEventCursor {
 
 // boundTracePage caps each event and keeps the leading events that fit in
 // one page. The first event always fits, so a caller paging by next_offset
-// always moves forward.
-func boundTracePage(events []*pb.TraceEvent) []*pb.TraceEvent {
+// always moves forward. reserved is what the response's other messages take.
+func boundTracePage(events []*pb.TraceEvent, reserved int) []*pb.TraceEvent {
 	out := make([]*pb.TraceEvent, 0, len(events))
 	// Room for the response's other fields, total_count and next_offset.
-	size := 2 * (protowire.SizeTag(3) + protowire.SizeVarint(math.MaxInt32))
+	size := reserved + 2*(protowire.SizeTag(3)+protowire.SizeVarint(math.MaxInt32))
 	for _, ev := range events {
 		// next_after names this event if it ends the page.
 		cursor := protowire.SizeTag(4) + protowire.SizeBytes(proto.Size(traceCursorOf(ev)))
