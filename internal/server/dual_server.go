@@ -3866,6 +3866,11 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 			ds.guardrailHookManager = hookMgr
 			ds.guardrailHookServer.SetManager(hookMgr)
 			ds.containerServer.SetBoxStartedHook(hookMgr.BoxStarted)
+			if ds.execTrace != nil {
+				// Before a box's trace switch goes, its hook starts stop being
+				// checked for a row (#4385).
+				hookMgr.SetTraceOffHook(ds.execTrace.TraceSwitchingOff)
+			}
 			hookMgr.Start(ctx)
 			// The manager opens the binary it pins only when a box is
 			// switched on, so check it now (#3823): a daemon that can never

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -198,3 +199,55 @@ func TestAppendWrapperPrompt(t *testing.T) {
 }
 
 func isHexID(s string) bool { return len(s) == 32 && strings.Trim(s, "0123456789abcdef") == "" }
+
+// #4385: every row names the hook's own process, so the daemon can match the
+// kernel's record of the hook starting to it; PostToolUse leaves a row naming
+// the call that ended, and nothing of the tool's input or output.
+func TestTrace_RowsNameTheHookProcessAndPostToolUseIsRecorded(t *testing.T) {
+	h, dir := newHandler(t, func(c *Config) { c.Trace = true })
+	handle(t, h, evPrompt, `{"session_id":"s1","prompt_id":"p1","prompt":"hi"}`)
+	handle(t, h, evPre, `{"session_id":"s1","prompt_id":"p1","tool_use_id":"t1","tool_name":"Bash","tool_input":{"command":"ls"}}`)
+	handle(t, h, evPost, `{"session_id":"s1","prompt_id":"p1","tool_use_id":"t1","tool_name":"Bash","tool_input":{"command":"ls"},"tool_response":{"stdout":"a-result-body"}}`)
+	rows := traceRows(t, dir)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %v, want prompt, call and result", rows)
+	}
+	for _, r := range rows {
+		if r.GetHookPid() == 0 || int(r.GetHookPid()) != os.Getpid() {
+			t.Errorf("row names pid %d, want the hook's own %d: %v", r.GetHookPid(), os.Getpid(), r)
+		}
+	}
+	post := rows[2]
+	if post.GetType() != pb.TraceEventType_TRACE_EVENT_TYPE_TOOL_RESULT || post.GetToolUseId() != "t1" ||
+		post.GetToolName() != "Bash" || post.GetSessionId() != "s1" || post.GetPromptId() != "p1" ||
+		post.GetPath() != "" || len(post.GetArgv()) != 0 {
+		t.Errorf("result row = %v", post)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, traceSpoolFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("a-result-body")) {
+		t.Error("the tool's output is on disk")
+	}
+}
+
+// A command too long for one row is cut, and a NUL replaced, so the
+// collector never skips the call's row (which would read as a PreToolUse
+// that did not fire).
+func TestTrace_LongCommandIsCutToFitARow(t *testing.T) {
+	h, dir := newHandler(t, func(c *Config) { c.Trace = true })
+	long := strings.Repeat("é", 70<<10) // two bytes each
+	handle(t, h, evPre, `{"session_id":"s1","tool_use_id":"t1","tool_name":"Bash","tool_input":{"command":"echo `+long+`\u0000x"}}`)
+	rows := traceRows(t, dir)
+	if len(rows) != 1 || len(rows[0].GetArgv()) != 1 {
+		t.Fatalf("rows = %d", len(rows))
+	}
+	got := rows[0].GetArgv()[0]
+	if len(got) > maxTraceCommandBytes || !strings.HasSuffix(got, "…") || !utf8.ValidString(got) {
+		t.Errorf("command of %d bytes, valid %v, not cut with an ellipsis", len(got), utf8.ValidString(got))
+	}
+	if got := traceText("a\x00b", 10); got != "a�b" {
+		t.Errorf("traceText(NUL) = %q", got)
+	}
+}

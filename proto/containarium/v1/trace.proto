@@ -34,6 +34,11 @@ enum TraceEventType {
   // A file was opened. An open does not show that data was read or written.
   TRACE_EVENT_TYPE_FILE_OPEN = 4;
   TRACE_EVENT_TYPE_NETWORK_FLOW = 5;
+  // A tool call ended: the agent's client ran its PostToolUse hook (#4385).
+  // The hook writes it to its spool, and the daemon reads it as evidence
+  // that the call's PreToolUse hook fired (a coverage gap when it did not).
+  // It is not stored as a trace event on this release.
+  TRACE_EVENT_TYPE_TOOL_RESULT = 6;
 }
 
 // TraceAttribution is how strongly an event is tied to the session and prompt
@@ -120,6 +125,11 @@ message TraceEvent {
   // response: long text (command arguments first) was shortened or left out.
   // The stored event is unchanged.
   bool truncated = 24;
+  // The hook's own process id in the box's pid namespace, on the rows the
+  // hook writes to its spool (#4385). The daemon matches it to the kernel's
+  // record of the hook starting, so a hook that started and left no row is a
+  // coverage gap. It is box-reported, and it is not kept on stored events.
+  uint32 hook_pid = 25;
 }
 
 // TraceFileIdentity names a file by the filesystem it lives on and its inode.
@@ -254,6 +264,23 @@ enum TraceGapReason {
   // sources and scope cover every merged gap (host scope when they were of
   // more than one box); the count is set only when every one of them had one.
   TRACE_GAP_REASON_MERGED = 10;
+  // The managed hook binary started for a tool call (PreToolUse or
+  // PostToolUse) and left no row in the spool the daemon collects: it ended
+  // before writing one, or wrote it somewhere else. Judged only where the
+  // same client process, running the same hook binary, has left rows that
+  // name their process before (so an older hook, a hook started by hand or
+  // by an install check, and a box whose trace switch was not yet on are not
+  // counted), and only once the box's rows of that time were collected. Box
+  // scope; source agent; counted.
+  TRACE_GAP_REASON_HOOK_NO_ROW = 11;
+  // A tool call's PostToolUse hook wrote a row, and the box's trace holds no
+  // PreToolUse row for that call although it holds the row of the prompt the
+  // call belongs to (for a row with no prompt id, the session's latest prompt
+  // before it): PreToolUse did not fire, or fired and left no row. Not
+  // recorded where hook rows of that period were already recorded as lost
+  // (HOOK_ROWS_LOST). The gap starts at the prompt. Box scope; source agent;
+  // a count of 1. One missing PreToolUse row can also show as HOOK_NO_ROW.
+  TRACE_GAP_REASON_PRE_TOOL_USE_MISSED = 12;
 }
 
 // TraceGap is a recorded period in which events may be missing.

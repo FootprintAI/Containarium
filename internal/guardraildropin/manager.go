@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -186,9 +187,24 @@ type Manager struct {
 	// when to try again, and the last error logged (Manager.retireUnit).
 	retiring map[string]*retireState
 
+	// traceOff is told, before a box's trace switch file is removed (with the
+	// trace or with the hook), that its hook starts may rightly leave no rows
+	// from now on (#4385).
+	traceOff atomic.Pointer[func(container string)]
+
 	stopCh   chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
+}
+
+// SetTraceOffHook makes f be told of each box whose trace switch is about to
+// be removed. Call it before the manager is used.
+func (m *Manager) SetTraceOffHook(f func(container string)) { m.traceOff.Store(&f) }
+
+func (m *Manager) tellTraceOff(container string) {
+	if f := m.traceOff.Load(); f != nil && *f != nil {
+		(*f)(container)
+	}
 }
 
 // NewManager builds a manager over the daemon's Incus client.
@@ -607,6 +623,7 @@ func (m *Manager) SetEnabled(username string, enabled bool) (BoxCoverage, error)
 	}
 	// The trace goes off with the hook: its switch file is removed with the
 	// hook's directory, and switching the hook back on must not resume it.
+	m.tellTraceOff(b.Name)
 	if b.TraceMode != incus.TraceModeOff {
 		if err := m.inst.UnsetConfig(b.Name, incus.TraceModeKey); err != nil {
 			return BoxCoverage{}, err

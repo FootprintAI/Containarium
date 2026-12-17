@@ -804,8 +804,11 @@ The file is written by the box's users, so the daemon trusts none of it:
 - The box name and the tenant come from the daemon's record of the box. Every
   row is stored as identity `BOX_REPORTED` and source `HOOK`, except a prompt
   row that says it is the prompt wrapper's, stored as source `WRAPPER` (below).
-  Only the ids, the tool, the path, the command, the time and that source are
-  taken from the row, and only a prompt or a tool call is accepted.
+  Only the ids, the tool, the path, the command, the time, that source and
+  the hook's process id are taken from the row, and only a prompt, a tool call
+  or a tool result is accepted. A tool result (PostToolUse) row is evidence for
+  the PreToolUse check below and is not stored as a trace event; the process
+  id is used to match hook starts and is not kept on the stored event.
 - One read is at most 4 MiB and one row at most 64 KiB. A row that is
   malformed or too long is skipped and the rest are stored.
 
@@ -822,6 +825,58 @@ before; the first round after the daemon started counts only if the read
 script reported that it did not reuse a leftover `trace.collecting`, which may
 date from before the restart), or from an unknown time when there was none. A read sets `trace.dropped` aside under the spool lock and removes it
 only after the gap was recorded, so each drop is reported once.
+
+### A hook that did not fire (#4385)
+
+Two kinds of evidence, both from data the hook and the kernel already produce
+(the agent's own record of its tool calls, such as a session transcript, is
+not read):
+
+1. **A hook started and left no row** (`HOOK_NO_ROW`, box scope, source agent,
+   counted). Every row the hook writes names its own process id, as the box
+   sees it. For a box in one-session mode the exec recorder reads, as it
+   follows each start of the managed hook binary for `PreToolUse`,
+   `PostToolUse` or `UserPromptSubmit`, the process's pid in the box from
+   `/proc/<host pid>/status` (`NSpid`), with its parent and its executable's
+   identity. Once the box's rows up to the start's time plus 30 seconds have
+   been collected, a start with no row of that pid within 30 seconds of it is
+   noted in the box-loss ledger (stored like the recorder's other drops). It
+   is judged only when all of these hold, and otherwise is not reported:
+   - the process could still be read, sits one pid namespace below the daemon
+     (not in a namespace nested inside the box), has the parent the kernel
+     record names, and runs the managed hook binary;
+   - the event is `PreToolUse` or `PostToolUse`: with the trace on, the hook
+     writes a row for each. `UserPromptSubmit` writes none when the prompt
+     wrapper recorded the prompt, so its starts only prove a client; other
+     events (`SessionStart`, `PostToolBatch`, `InstructionsLoaded`, `--help`)
+     and other subcommands (`guardrail flush`) are not followed;
+   - the same client process, running the same hook binary (device, inode,
+     size and times), has a start matched to a row at or before this one since
+     the box was last followed afresh. This rules out a pinned hook too old to
+     write process ids or `PostToolUse` rows, a hook started by hand or by the
+     install's smoke test (their parent never left a matched row), a hook
+     whose rows go to a state directory the daemon does not read, and a start
+     before the trace switch file was written;
+   - the box's rows of that time are not known lost (`HOOK_ROWS_LOST`), no
+     round skipped rows it could not read up to that time, and the daemon has
+     not begun switching the box's trace or hook off (it tells the recorder
+     before it removes the switch file).
+2. **`PreToolUse` did not fire for a call that ran** (`PRE_TOOL_USE_MISSED`,
+   box scope, source agent, count 1). The hook also writes a `PostToolUse`
+   row naming the call. After a round has stored its rows, each `PostToolUse`
+   row whose call has no `TOOL_CALL` event in the box's session is a gap from
+   the call's prompt (its `PROMPT` event) to the result. It is not recorded
+   when the prompt's row is not in the trace (the trace switch may have come
+   on during the call), when the round lost or skipped rows, or when a
+   `HOOK_ROWS_LOST` gap of the box overlaps that period. The gap id is fixed
+   by the call, so a round that reads the rows again records it once. A
+   denied call (a `PreToolUse` row and no `PostToolUse` row) is not a gap.
+   This misses calls where neither hook fired.
+
+To keep a long command from making its `PreToolUse` row too long for the
+collector, the hook cuts the recorded command at 16 KiB and the path at 4 KiB
+(ending in "…") and replaces a NUL. One missing `PreToolUse` row can show
+under both reasons: each counts what it observed.
 
 ### Prompt wrapper trace records (#4392)
 
@@ -1027,6 +1082,9 @@ is reported at the scope it is measured, never divided among boxes or prompts:
   that record is never lost before its gap is stored.
 - **Box gaps.** Hook and prompt wrapper rows lost in a box (*Trace records*
   above) are a gap in that box's agent records, with no count.
+- **Hooks that did not fire.** A hook start with no row (`HOOK_NO_ROW`) and a
+  tool call with no `PreToolUse` row (`PRE_TOOL_USE_MISSED`) are box gaps in
+  the agent records (*A hook that did not fire* above).
 - **Daemon drops of a box's records.** Records the daemon itself drops for a
   known box are box gaps with the count, over the times of the records
   dropped: an exec over the box's per-minute bound (`RECORDER_OVER_RATE`), an

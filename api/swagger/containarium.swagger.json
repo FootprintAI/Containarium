@@ -26309,6 +26309,11 @@
         "truncated": {
           "type": "boolean",
           "description": "Set on a read when this event was larger than one event may be in a\nresponse: long text (command arguments first) was shortened or left out.\nThe stored event is unchanged."
+        },
+        "hookPid": {
+          "type": "integer",
+          "format": "int64",
+          "description": "The hook's own process id in the box's pid namespace, on the rows the\nhook writes to its spool (#4385). The daemon matches it to the kernel's\nrecord of the hook starting, so a hook that started and left no row is a\ncoverage gap. It is box-reported, and it is not kept on stored events."
         }
       },
       "description": "TraceEvent is one observed action. A field with no evidence behind it is\nleft unset."
@@ -26346,10 +26351,11 @@
         "TRACE_EVENT_TYPE_TOOL_CALL",
         "TRACE_EVENT_TYPE_PROCESS_EXEC",
         "TRACE_EVENT_TYPE_FILE_OPEN",
-        "TRACE_EVENT_TYPE_NETWORK_FLOW"
+        "TRACE_EVENT_TYPE_NETWORK_FLOW",
+        "TRACE_EVENT_TYPE_TOOL_RESULT"
       ],
       "default": "TRACE_EVENT_TYPE_UNSPECIFIED",
-      "description": "TraceEventType is what happened.\n\n - TRACE_EVENT_TYPE_FILE_OPEN: A file was opened. An open does not show that data was read or written."
+      "description": "TraceEventType is what happened.\n\n - TRACE_EVENT_TYPE_FILE_OPEN: A file was opened. An open does not show that data was read or written.\n - TRACE_EVENT_TYPE_TOOL_RESULT: A tool call ended: the agent's client ran its PostToolUse hook (#4385).\nThe hook writes it to its spool, and the daemon reads it as evidence\nthat the call's PreToolUse hook fired (a coverage gap when it did not).\nIt is not stored as a trace event on this release."
     },
     "TraceFileIdentity": {
       "type": "object",
@@ -26428,10 +26434,12 @@
         "TRACE_GAP_REASON_RECORDER_OVER_RATE",
         "TRACE_GAP_REASON_RECORDER_OVERFLOW",
         "TRACE_GAP_REASON_STORE_FAILING",
-        "TRACE_GAP_REASON_MERGED"
+        "TRACE_GAP_REASON_MERGED",
+        "TRACE_GAP_REASON_HOOK_NO_ROW",
+        "TRACE_GAP_REASON_PRE_TOOL_USE_MISSED"
       ],
       "default": "TRACE_GAP_REASON_UNSPECIFIED",
-      "description": "TraceGapReason is why events may be missing.\n\n - TRACE_GAP_REASON_RING_OVERFLOW: A kernel ring buffer was full and dropped records.\n - TRACE_GAP_REASON_PATH_UNRESOLVED: The kernel saw workspace opens whose path it could not resolve.\n - TRACE_GAP_REASON_COUNTER_UNREADABLE: A loss counter could not be read, so whether records were lost is not\nknown.\n - TRACE_GAP_REASON_DAEMON_STOPPED: The daemon was stopped: nothing was observed until it started again.\n - TRACE_GAP_REASON_DAEMON_CRASHED: The daemon ended without a clean stop (a crash, a kill, a power loss).\nThe gap starts at its last heartbeat.\n - TRACE_GAP_REASON_HOOK_ROWS_LOST: Hook or prompt wrapper rows were lost in the box: the hook could not\nwrite a row (it left its trace.dropped marker), or the spool was not a\nfile the daemon may read, or it was larger than one read. Box scope.\n - TRACE_GAP_REASON_RECORDER_OVER_RATE: The box started programs faster than the exec recorder files them (its\nper-minute bound): the programs over it were followed but not filed. Box\nscope.\n - TRACE_GAP_REASON_RECORDER_OVERFLOW: Records of the box were dropped because a bounded daemon queue was full:\nthe exec recorder's intake queue, or the box's events waiting for their\nhook rows. Box scope.\n - TRACE_GAP_REASON_STORE_FAILING: The trace store kept failing and the daemon's bounded retry buffer\ndropped the box's records: exec events, or workspace file records. Box\nscope.\n - TRACE_GAP_REASON_MERGED: Several gaps were merged into this one because more were waiting to be\nstored than the daemon keeps (the store kept failing). The period,\nsources and scope cover every merged gap; the count is set only when all\nof them had one at the same scope."
+      "description": "TraceGapReason is why events may be missing.\n\n - TRACE_GAP_REASON_RING_OVERFLOW: A kernel ring buffer was full and dropped records.\n - TRACE_GAP_REASON_PATH_UNRESOLVED: The kernel saw workspace opens whose path it could not resolve.\n - TRACE_GAP_REASON_COUNTER_UNREADABLE: A loss counter could not be read, so whether records were lost is not\nknown.\n - TRACE_GAP_REASON_DAEMON_STOPPED: The daemon was stopped: nothing was observed until it started again.\n - TRACE_GAP_REASON_DAEMON_CRASHED: The daemon ended without a clean stop (a crash, a kill, a power loss).\nThe gap starts at its last heartbeat.\n - TRACE_GAP_REASON_HOOK_ROWS_LOST: Hook or prompt wrapper rows were lost in the box: the hook could not\nwrite a row (it left its trace.dropped marker), or the spool was not a\nfile the daemon may read, or it was larger than one read. Box scope.\n - TRACE_GAP_REASON_RECORDER_OVER_RATE: The box started programs faster than the exec recorder files them (its\nper-minute bound): the programs over it were followed but not filed. Box\nscope.\n - TRACE_GAP_REASON_RECORDER_OVERFLOW: Records of the box were dropped because a bounded daemon queue was full:\nthe exec recorder's intake queue, or the box's events waiting for their\nhook rows. Box scope.\n - TRACE_GAP_REASON_STORE_FAILING: The trace store kept failing and the daemon's bounded retry buffer\ndropped the box's records: exec events, or workspace file records. Box\nscope.\n - TRACE_GAP_REASON_MERGED: Several gaps were merged into this one because more were waiting to be\nstored than the daemon keeps (the store kept failing). The period,\nsources and scope cover every merged gap (host scope when they were of\nmore than one box); the count is set only when every one of them had one.\n - TRACE_GAP_REASON_HOOK_NO_ROW: The managed hook binary started for a tool call (PreToolUse or\nPostToolUse) and left no row in the spool the daemon collects: it ended\nbefore writing one, or wrote it somewhere else. Judged only where the\nsame client process, running the same hook binary, has left rows that\nname their process before (so an older hook, a hook started by hand or\nby an install check, and a box whose trace switch was not yet on are not\ncounted), and only once the box's rows of that time were collected. Box\nscope; source agent; counted.\n - TRACE_GAP_REASON_PRE_TOOL_USE_MISSED: A tool call's PostToolUse hook wrote a row, and the box's trace holds no\nPreToolUse row for that call although it holds the row of the prompt the\ncall belongs to (for a row with no prompt id, the session's latest prompt\nbefore it): PreToolUse did not fire, or fired and left no row. Not\nrecorded where hook rows of that period were already recorded as lost\n(HOOK_ROWS_LOST). The gap starts at the prompt. Box scope; source agent;\na count of 1. One missing PreToolUse row can also show as HOOK_NO_ROW."
     },
     "TraceGapScope": {
       "type": "string",

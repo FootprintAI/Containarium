@@ -79,6 +79,7 @@ func (m *Manager) SetTraceMode(username string, oneSession bool) (BoxCoverage, e
 			return m.coverageOf(b), nil
 		}
 		want = incus.TraceModeRemoving
+		m.tellTraceOff(b.Name)
 	}
 	if err := m.inst.SetConfig(b.Name, incus.TraceModeKey, string(want)); err != nil {
 		return BoxCoverage{}, err
