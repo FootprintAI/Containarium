@@ -112,3 +112,47 @@ func TestRender_EscapesTheGapsBoxName(t *testing.T) {
 		t.Fatalf("the escaped box name is missing:\n%q", out.String())
 	}
 }
+
+// observed_through (#4450) says how far the daemon has read its loss
+// counters; the text and the JSON both carry it, and an unset one is said.
+func TestRender_ShowsObservedThrough(t *testing.T) {
+	cov := sampleCoverage()
+	cov.ObservedThrough = at(45)
+	var buf bytes.Buffer
+	if err := Render(&buf, &Report{Container: "box-1", Session: "s1", Coverage: cov}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "observed through 2026-12-16T08:00:45Z"; !strings.Contains(buf.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, buf.String())
+	}
+}
+
+func TestRender_SaysWhenNothingIsObserved(t *testing.T) {
+	var buf bytes.Buffer
+	if err := Render(&buf, &Report{Container: "box-1", Session: "s1", Coverage: sampleCoverage()}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "observed through: not recorded"; !strings.Contains(buf.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, buf.String())
+	}
+}
+
+func TestJSON_CarriesObservedThrough(t *testing.T) {
+	cov := sampleCoverage()
+	cov.ObservedThrough = at(45)
+	b, err := JSON(&Report{Container: "box-1", Session: "s1", Total: 1, Events: []*pb.TraceEvent{prompt("pA", 0)}, Coverage: cov})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		TraceCoverage struct {
+			ObservedThrough string `json:"observedThrough"`
+		} `json:"trace_coverage"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.TraceCoverage.ObservedThrough != "2026-12-16T08:00:45Z" {
+		t.Errorf("json lacks observedThrough:\n%s", b)
+	}
+}
