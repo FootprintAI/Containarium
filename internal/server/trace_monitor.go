@@ -49,20 +49,65 @@ func traceLossCounters(exec *ExecWatcher, files *FileOpenWatcher) []trace.LossCo
 	return out
 }
 
+// workspaceCount is the workspace counters as read when the object was freed.
+type workspaceCount struct {
+	lost, unresolved uint64
+	err              error
+}
+
 // workspaceCounters is WorkspaceLost with the read error kept: a counter that
-// failed to read must not look like a reset.
+// failed to read must not look like a reset. After Stop it is the last count
+// read before the object was freed. It reads under w.mu, which Stop holds to
+// unset the stats before freeing the object.
 func (w *FileOpenWatcher) workspaceCounters() (lost, unresolved uint64, err error) {
 	w.mu.Lock()
-	var stats func() (uint64, uint64, uint64, error)
-	if w.ws != nil {
-		stats = w.ws.stats
+	defer w.mu.Unlock()
+	if w.ws != nil && w.ws.stats != nil {
+		_, lost, unresolved, err = w.ws.stats()
+		return lost, unresolved, err
 	}
+	if f := w.wsFinal; f != nil {
+		return f.lost, f.unresolved, f.err
+	}
+	return 0, 0, errWorkspaceNotLoaded
+}
+
+// traceBacklog is the time of the oldest exec record the trace recorder
+// still holds and may yet drop. w.mu is taken first: a record is stamped and
+// offered under it, so none stamped before the time read here is still to be
+// offered.
+func (w *ExecWatcher) traceBacklog() (time.Time, bool) {
+	w.mu.Lock()
+	tr, now := w.trace, w.now()
 	w.mu.Unlock()
-	if stats == nil {
-		return 0, 0, errWorkspaceNotLoaded
+	if tr == nil {
+		return time.Time{}, false
 	}
-	_, lost, unresolved, err = stats()
-	return lost, unresolved, err
+	return tr.heldSince(now), true
+}
+
+// workspaceBacklog is the time of the oldest workspace record still held (in
+// the merge window, or in the retry buffer while the store fails), which may
+// yet be dropped. Records still in the kernel ring, or between the ring and
+// the merge window, are not seen here: that is the ring consumer's lag.
+func (w *FileOpenWatcher) workspaceBacklog() (time.Time, bool) {
+	w.mu.Lock()
+	ws := w.ws
+	w.mu.Unlock()
+	if ws == nil {
+		return time.Time{}, false
+	}
+	// flushMu also covers the records a flush took from the merge window
+	// and is storing.
+	ws.flushMu.Lock()
+	defer ws.flushMu.Unlock()
+	oldest, ok := ws.agg.Oldest()
+	for _, ev := range ws.retry {
+		if t := ev.GetOccurredAt().AsTime(); !ok || t.Before(oldest) {
+			oldest, ok = t, true
+		}
+	}
+	return oldest, ok
 }
 
 // newTraceMonitorIfStore builds the daemon's trace monitor, or nil without a
@@ -81,11 +126,19 @@ func newTraceMonitorIfStore(store *trace.Store, exec *ExecWatcher, files *FileOp
 	store.SetMonitorHost(host)
 	run := fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())
 	m := trace.NewMonitor(store, host, run, traceLossCounters(exec, files))
+	// The recorders' held records hold the beat: one dropped later is noted
+	// at its own time, which the beat must not have passed.
 	if rec != nil {
 		rec.SetBoxLosses(m.BoxLosses())
+		if exec != nil {
+			m.AddBacklog(exec.traceBacklog)
+		} else {
+			m.AddBacklog(func() (time.Time, bool) { return rec.heldSince(time.Now()), true })
+		}
 	}
 	if files != nil {
 		files.SetWorkspaceBoxLosses(m.BoxLosses())
+		m.AddBacklog(files.workspaceBacklog)
 	}
 	return m
 }

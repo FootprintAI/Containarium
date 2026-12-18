@@ -148,6 +148,13 @@ type ExecTraceRecorder struct {
 	enabled      atomic.Pointer[map[string]struct{}]
 	queue        chan ExecEventRecord
 	queueDropped atomic.Uint64
+	// intake counts the records offered and not yet followed (queued, or
+	// in observe); intakeLow is no later than the oldest of them. Records
+	// are stamped in time order by one consumer, and the queue keeps that
+	// order. Guarded by intakeMu.
+	intakeMu  sync.Mutex
+	intake    int
+	intakeLow time.Time
 
 	mu    sync.Mutex
 	boxes map[string]*execTraceBox
@@ -156,6 +163,7 @@ type ExecTraceRecorder struct {
 	// the grace ends.
 	leaving map[string]*execTraceBox
 	outbox  []*pb.TraceEvent // resolved, not yet stored
+	sending []*pb.TraceEvent // taken from the outbox by a flush that is storing them
 	seq     uint64
 	missed  uint64 // ringLost + queueDropped when last looked at
 	// outboxDropped counts events dropped because the store kept failing.
@@ -314,9 +322,16 @@ func (r *ExecTraceRecorder) Offer(rec ExecEventRecord) {
 	if !r.follows(rec.Container) {
 		return
 	}
+	r.intakeMu.Lock()
+	r.intake++
+	if r.intake == 1 {
+		r.intakeLow = rec.At
+	}
+	r.intakeMu.Unlock()
 	select {
 	case r.queue <- rec:
 	default:
+		r.intakeDone()
 		r.queueDropped.Add(1)
 		r.noteLoss(rec.Container, pb.TraceGapReason_TRACE_GAP_REASON_RECORDER_OVERFLOW, processSource, 1, rec.At, rec.At)
 	}
@@ -366,6 +381,13 @@ func isHookExec(rec ExecEventRecord) bool {
 // The correlation is only ever touched under r.mu and for a box in r.boxes,
 // so a box that left the mode leaves nothing behind there.
 func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
+	r.intakeMu.Lock()
+	if rec.At.After(r.intakeLow) {
+		r.intakeLow = rec.At
+	}
+	r.intakeMu.Unlock()
+	// Runs after r.mu is released: the record is then kept or noted.
+	defer r.intakeDone()
 	var start uint64
 	if r.parents != nil {
 		_, start, _ = r.parents.Parent(rec.Event.HostPID) // 0 when it is already gone
@@ -639,8 +661,13 @@ func (r *ExecTraceRecorder) flush(ctx context.Context, final bool) {
 	}
 	r.forgetLeftLocked(now)
 	out := r.outbox
-	r.outbox = nil
+	r.outbox, r.sending = nil, out
 	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.sending = nil
+		r.mu.Unlock()
+	}()
 
 	for len(out) > 0 {
 		n := min(execTraceInsertBatch, len(out))
@@ -667,6 +694,47 @@ func (r *ExecTraceRecorder) keep(unsent []*pb.TraceEvent, err error) {
 		log.Printf("[exec-trace] trace store failing: dropped %d exec events (%d in total)", over, r.outboxDropped)
 	}
 	log.Printf("[exec-trace] store %d exec events: %v (retrying)", len(r.outbox), err)
+}
+
+// intakeDone is one offered record followed, or dropped and noted.
+func (r *ExecTraceRecorder) intakeDone() {
+	r.intakeMu.Lock()
+	if r.intake > 0 {
+		r.intake--
+	}
+	r.intakeMu.Unlock()
+}
+
+// heldSince is the time of the oldest record the recorder still holds and
+// may yet drop (queued, waiting for hook rows, or not stored yet), or now
+// when it holds none: a loss it notes later is never dated before it. The
+// caller guarantees no record stamped before now is still to be offered.
+func (r *ExecTraceRecorder) heldSince(now time.Time) time.Time {
+	oldest := now
+	consider := func(t time.Time) {
+		if t.Before(oldest) {
+			oldest = t
+		}
+	}
+	// The intake first: a record that leaves it is already kept below.
+	r.intakeMu.Lock()
+	if r.intake > 0 {
+		consider(r.intakeLow)
+	}
+	r.intakeMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, b := range r.boxes {
+		for _, p := range b.pending {
+			consider(p.rec.At)
+		}
+	}
+	for _, evs := range [][]*pb.TraceEvent{r.outbox, r.sending} {
+		for _, ev := range evs {
+			consider(ev.GetOccurredAt().AsTime())
+		}
+	}
+	return oldest
 }
 
 // Start follows queued records and flushes on a timer until ctx is done or

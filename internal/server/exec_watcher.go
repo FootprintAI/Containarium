@@ -215,15 +215,25 @@ func (w *ExecWatcher) consume(ctx context.Context, rd execRingReader) {
 // "ok", so StreamExecEvents returns UNAVAILABLE rather than holding up the
 // gRPC server's GracefulStop) and forgets the attribution tables, so a
 // later Start re-registers every box in the new kernel map.
+//
+// The lost-record count is read one last time before the object is freed and
+// kept: the trace monitor takes its last reading after the watchers stop, and
+// a drop since its last periodic reading must still be a gap (#4385).
 func (w *ExecWatcher) Stop() {
 	w.mu.Lock()
 	cancel, watch := w.cancel, w.watch
-	w.cancel, w.watch, w.maps, w.lost = nil, nil, nil, nil
+	w.cancel, w.watch, w.maps = nil, nil, nil
 	w.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	w.wg.Wait()
+	w.mu.Lock()
+	if fn := w.lost; fn != nil {
+		final := fn()
+		w.lost = func() uint64 { return final }
+	}
+	w.mu.Unlock()
 	if watch != nil {
 		if err := watch.Close(); err != nil {
 			log.Printf("[exec-telemetry] close: %v", err)
@@ -268,15 +278,16 @@ func (w *ExecWatcher) Status() string {
 func (w *ExecWatcher) Running() bool { return w.Status() == execTelemetryOK }
 
 // Lost is the kernel's count of events dropped because the ring was full
-// (GetSentryStatus.exec_events_lost); 0 before Start.
+// (GetSentryStatus.exec_events_lost); 0 before Start, the last count after
+// Stop. The count is read under w.mu, so Stop cannot free the object during
+// a read.
 func (w *ExecWatcher) Lost() int64 {
 	w.mu.Lock()
-	fn := w.lost
-	w.mu.Unlock()
-	if fn == nil {
+	defer w.mu.Unlock()
+	if w.lost == nil {
 		return 0
 	}
-	v := fn()
+	v := w.lost()
 	if v > math.MaxInt64 {
 		return math.MaxInt64
 	}
@@ -572,11 +583,14 @@ func (w *ExecWatcher) OnExecEvent(_ context.Context, ev netbpf.ExecEvent) {
 		}
 	}
 	engine, tr := w.engine, w.trace
+	if tr != nil {
+		// Under w.mu, so a record is never stamped and not yet offered
+		// when traceBacklog looks (#4385). Never blocks; a box not in
+		// one-session mode is a map lookup.
+		tr.Offer(rec)
+	}
 	w.mu.Unlock()
 
-	if tr != nil {
-		tr.Offer(rec) // never blocks; a box not in one-session mode is a map lookup
-	}
 	if engine != nil {
 		engine(threatdetect.ExecEvent{
 			Container:     rec.Container,
