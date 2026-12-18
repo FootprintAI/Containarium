@@ -82,6 +82,23 @@ type workspaceRecorder struct {
 	statsErr                 string
 	retry                    []*pb.TraceEvent
 	storeDropped             uint64
+	// losses is where records the retry bound dropped are noted, to be
+	// stored as box gaps (#4385); nil until SetWorkspaceBoxLosses.
+	losses boxLossNoter
+}
+
+// SetWorkspaceBoxLosses makes records the retry bound drops box gaps. Call it
+// after SetWorkspaceRecording and before Start.
+func (w *FileOpenWatcher) SetWorkspaceBoxLosses(l boxLossNoter) {
+	w.mu.Lock()
+	ws := w.ws
+	w.mu.Unlock()
+	if ws == nil {
+		return
+	}
+	ws.flushMu.Lock()
+	ws.losses = l
+	ws.flushMu.Unlock()
 }
 
 // SetWorkspaceRecording turns the workspace watch on for this daemon: source
@@ -333,6 +350,11 @@ func (ws *workspaceRecorder) storeLocked(ctx context.Context, records []*pb.Trac
 		return
 	}
 	if over := len(batch) - workspaceRetryMax; over > 0 {
+		noteDropped(func(box string, reason pb.TraceGapReason, sources []pb.TraceCoverageSource, n uint64, from, to time.Time) {
+			if ws.losses == nil || !ws.losses.Note(box, reason, sources, n, from, to) {
+				log.Printf("[file-open-telemetry] %q: %d workspace records dropped not recorded as a trace gap", box, n)
+			}
+		}, batch[:over])
 		ws.storeDropped += uint64(over)
 		batch = batch[over:]
 		log.Printf("[file-open-telemetry] trace store failing: dropped %d workspace records (%d in total)", over, ws.storeDropped)

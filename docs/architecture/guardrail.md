@@ -1027,6 +1027,24 @@ is reported at the scope it is measured, never divided among boxes or prompts:
   that record is never lost before its gap is stored.
 - **Box gaps.** Hook and prompt wrapper rows lost in a box (*Trace records*
   above) are a gap in that box's agent records, with no count.
+- **Daemon drops of a box's records.** Records the daemon itself drops for a
+  known box are box gaps with the count, over the times of the records
+  dropped: an exec over the box's per-minute bound (`RECORDER_OVER_RATE`), an
+  exec over the box's waiting bound or dropped by the recorder's full intake
+  queue (`RECORDER_OVERFLOW`), and exec events or workspace file records a
+  retry buffer dropped while the trace store kept failing (`STORE_FAILING`).
+  This is in addition to the `incomplete` mark on the next event filed for
+  the box. Each drop is noted as it happens and stored on the monitor's next
+  reading, with the heartbeat held until it is. When more than 1024 boxes
+  have a loss waiting, a further box's loss is kept at host scope for its
+  reason, merged, never dropped. At shutdown the monitor stops after the exec
+  recorder and the file-open watcher have filed what they held; a drop
+  noted after the monitor has stopped is only logged.
+- **Bounded, merged, never dropped.** At most 256 gaps wait to be stored
+  while the store fails. Past that, the oldest two are merged into one gap,
+  `MERGED`, covering both periods and every source: at box scope when both
+  are of one box, otherwise at host scope, with a count only when both had
+  one. A merged gap gets a new id.
 
 A host gap is listed to every reader of a trace it overlaps, but only a caller
 with host-level access (the admin role) gets its detail. A tenant reading its

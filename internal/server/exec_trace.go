@@ -39,7 +39,8 @@ import (
 //     execTraceOtherPerMinute others a minute, and has at most
 //     execTraceMaxPending waiting. An exec over a bound is still followed, so
 //     later processes keep their lineage, but it is not filed. It is counted
-//     (Stats), logged, and the next event filed for the box is incomplete.
+//     (Stats), logged, noted as a box loss (a box gap with the count, #4385),
+//     and the next event filed for the box is incomplete.
 //   - The same goes for records the kernel ring or this recorder's queue
 //     dropped, for every box.
 const (
@@ -140,6 +141,9 @@ type ExecTraceRecorder struct {
 	now        func() time.Time
 	maxPending int
 	ringLost   func() int64 // the kernel's dropped-record count; nil before the watcher is set
+	// losses is where records dropped for a known box are noted, to be
+	// stored as box gaps (#4385); nil until SetBoxLosses.
+	losses atomic.Pointer[boxLossNoter]
 
 	enabled      atomic.Pointer[map[string]struct{}]
 	queue        chan ExecEventRecord
@@ -170,6 +174,33 @@ func NewExecTraceRecorder(sink traceInserter, parents correlate.Parents) *ExecTr
 		queue: make(chan ExecEventRecord, execTraceQueue), boxes: map[string]*execTraceBox{}, leaving: map[string]*execTraceBox{},
 		stopCh: make(chan struct{}), done: make(chan struct{}),
 	}
+}
+
+// boxLossNoter notes records the daemon dropped for a box; *trace.BoxLosses
+// implements it. Note returns false when the loss cannot be recorded.
+type boxLossNoter interface {
+	Note(box string, reason pb.TraceGapReason, sources []pb.TraceCoverageSource, n uint64, from, to time.Time) bool
+}
+
+var processSource = []pb.TraceCoverageSource{pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_PROCESS}
+
+// SetBoxLosses makes the recorder note what it drops for a box as box gaps.
+func (r *ExecTraceRecorder) SetBoxLosses(l boxLossNoter) {
+	if l == nil {
+		r.losses.Store(nil)
+		return
+	}
+	r.losses.Store(&l)
+}
+
+// noteLoss notes n records of box dropped over [from, to] for reason. A loss
+// that cannot be noted is logged: the next event's incomplete mark, and the
+// counters, still say it.
+func (r *ExecTraceRecorder) noteLoss(box string, reason pb.TraceGapReason, sources []pb.TraceCoverageSource, n uint64, from, to time.Time) {
+	if p := r.losses.Load(); p != nil && (*p).Note(box, reason, sources, n, from, to) {
+		return
+	}
+	log.Printf("[exec-trace] %q: %d records dropped (%v) not recorded as a trace gap", box, n, reason)
 }
 
 // SetTraceRecorder makes the watcher feed r. Call it before Start.
@@ -287,6 +318,7 @@ func (r *ExecTraceRecorder) Offer(rec ExecEventRecord) {
 	case r.queue <- rec:
 	default:
 		r.queueDropped.Add(1)
+		r.noteLoss(rec.Container, pb.TraceGapReason_TRACE_GAP_REASON_RECORDER_OVERFLOW, processSource, 1, rec.At, rec.At)
 	}
 }
 
@@ -359,10 +391,12 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 	case *rows >= limit:
 		b.stats.OverRate++
 		b.gap = true
+		r.noteLoss(rec.Container, pb.TraceGapReason_TRACE_GAP_REASON_RECORDER_OVER_RATE, processSource, 1, rec.At, rec.At)
 		return
 	case len(b.pending) >= r.maxPending:
 		b.stats.Overflow++
 		b.gap = true
+		r.noteLoss(rec.Container, pb.TraceGapReason_TRACE_GAP_REASON_RECORDER_OVERFLOW, processSource, 1, rec.At, rec.At)
 		return
 	}
 	*rows++
@@ -627,6 +661,7 @@ func (r *ExecTraceRecorder) keep(unsent []*pb.TraceEvent, err error) {
 	defer r.mu.Unlock()
 	r.outbox = append(unsent, r.outbox...)
 	if over := len(r.outbox) - execTraceOutboxMax; over > 0 {
+		noteDropped(r.noteLoss, r.outbox[:over])
 		r.outbox = r.outbox[over:]
 		r.outboxDropped += uint64(over)
 		log.Printf("[exec-trace] trace store failing: dropped %d exec events (%d in total)", over, r.outboxDropped)
@@ -664,4 +699,44 @@ func (r *ExecTraceRecorder) Start(ctx context.Context) {
 func (r *ExecTraceRecorder) Stop() {
 	r.stopOnce.Do(func() { close(r.stopCh) })
 	<-r.done
+}
+
+// noteDropped notes events a retry bound dropped while the store kept
+// failing, per box and source, over the periods they covered.
+func noteDropped(note func(box string, reason pb.TraceGapReason, sources []pb.TraceCoverageSource, n uint64, from, to time.Time), dropped []*pb.TraceEvent) {
+	type key struct {
+		box string
+		src pb.TraceCoverageSource
+	}
+	type span struct {
+		n        uint64
+		from, to time.Time
+	}
+	spans := map[key]*span{}
+	var order []key
+	for _, ev := range dropped {
+		from := ev.GetOccurredAt().AsTime()
+		to := from
+		if ev.GetLastSeenAt() != nil && ev.GetLastSeenAt().AsTime().After(to) {
+			to = ev.GetLastSeenAt().AsTime()
+		}
+		k := key{ev.GetContainerName(), trace.SourceOf(ev.GetType())}
+		sp := spans[k]
+		if sp == nil {
+			sp = &span{from: from, to: to}
+			spans[k] = sp
+			order = append(order, k)
+		}
+		sp.n++
+		if from.Before(sp.from) {
+			sp.from = from
+		}
+		if to.After(sp.to) {
+			sp.to = to
+		}
+	}
+	for _, k := range order {
+		sp := spans[k]
+		note(k.box, pb.TraceGapReason_TRACE_GAP_REASON_STORE_FAILING, []pb.TraceCoverageSource{k.src}, sp.n, sp.from, sp.to)
+	}
 }
