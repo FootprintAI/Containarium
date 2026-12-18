@@ -1,6 +1,7 @@
 package guardrailhook
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -166,10 +167,10 @@ func TestDesignated_WriteToolsDeniedOnLearnedPath(t *testing.T) {
 	}
 }
 
-// A path that could not be remembered fails the call, and an unreadable
-// record denies a write.
+// An unreadable record blocks writes and scans even when no path is named.
 func TestDesignated_StateFailuresFailClosed(t *testing.T) {
-	h, dir := newHandler(t, func(c *Config) { c.Engine = designatedEngine(designatedMark("BODY-FOO", "Foo.run")) })
+	eng := designatedEngine(designatedMark("BODY-FOO", "Foo.run"))
+	h, dir := newHandler(t, func(c *Config) { c.Engine = eng })
 	fire(t, h, evPost, readIn("s1", "/w/Foo.java", "", "BODY-FOO"))
 	entries, _ := os.ReadDir(dir + "/" + designatedDir)
 	if len(entries) != 1 {
@@ -186,6 +187,19 @@ func TestDesignated_StateFailuresFailClosed(t *testing.T) {
 	out := fire(t, h, evPost, readIn("s1", "/w/Foo.java", `,"limit":2`, "BODY-FOO tail"))
 	if got := redactedContent(t, out); strings.Contains(got, "BODY-FOO") || !strings.Contains(got, withheldNoticeText) {
 		t.Errorf("result = %s, want it withheld", got)
+	}
+
+	before := eng.Calls()
+	_, err := h.Handle(context.Background(), evPrompt, []byte(promptIn("s1", "fix the build please")))
+	if err == nil || !strings.Contains(err.Error(), "record of designated source files could not be read") {
+		t.Errorf("unrelated prompt error = %v, want unreadable designated source record", err)
+	}
+	in := `{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"t2","tool_input":{"command":"echo ready"},"tool_response":{"stdout":"ready"}}`
+	if got := redactedContent(t, fire(t, h, evPost, in)); strings.Contains(got, "ready") || !strings.Contains(got, withheldNoticeText) {
+		t.Errorf("pathless result = %s, want it withheld", got)
+	}
+	if got := eng.Calls(); got != before {
+		t.Errorf("engine calls = %d, want %d: neither scan should reach the engine", got, before)
 	}
 }
 

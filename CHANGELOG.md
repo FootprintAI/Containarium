@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Clarified and added regression tests for the guardrail hook’s existing
+  behavior when it cannot read the session’s designated path record (#4457).
+  The hook refuses even unrelated prompts and requests withholding of eligible
+  tool results, including pathless output, without calling the engine.
+
 ## [0.157.0] - 2026-12-17
 
 
