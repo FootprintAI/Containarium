@@ -189,6 +189,134 @@ func (x *GetBoxHookResponse) GetSha256() string {
 	return ""
 }
 
+type RefreshBoxHookRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The box's owner username.
+	Username string `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
+	// The release tag whose agent-box to install, e.g. "v0.152.1". A name,
+	// never a URL: the daemon fetches from its own configured artifact base.
+	Release string `protobuf:"bytes,2,opt,name=release,proto3" json:"release,omitempty"`
+	// Hex sha256 the downloaded agent-box must have. The daemon refuses to
+	// touch the box on a mismatch.
+	Sha256 string `protobuf:"bytes,3,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	// Allow installing a version below the one the box has now.
+	AllowDowngrade bool `protobuf:"varint,4,opt,name=allow_downgrade,json=allowDowngrade,proto3" json:"allow_downgrade,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RefreshBoxHookRequest) Reset() {
+	*x = RefreshBoxHookRequest{}
+	mi := &file_containarium_v1_box_hook_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefreshBoxHookRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefreshBoxHookRequest) ProtoMessage() {}
+
+func (x *RefreshBoxHookRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_box_hook_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefreshBoxHookRequest.ProtoReflect.Descriptor instead.
+func (*RefreshBoxHookRequest) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_box_hook_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *RefreshBoxHookRequest) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *RefreshBoxHookRequest) GetRelease() string {
+	if x != nil {
+		return x.Release
+	}
+	return ""
+}
+
+func (x *RefreshBoxHookRequest) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *RefreshBoxHookRequest) GetAllowDowngrade() bool {
+	if x != nil {
+		return x.AllowDowngrade
+	}
+	return false
+}
+
+type RefreshBoxHookResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// What GetBoxHook reported before the replacement.
+	Before *GetBoxHookResponse `protobuf:"bytes,1,opt,name=before,proto3" json:"before,omitempty"`
+	// What GetBoxHook reports after it.
+	After         *GetBoxHookResponse `protobuf:"bytes,2,opt,name=after,proto3" json:"after,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefreshBoxHookResponse) Reset() {
+	*x = RefreshBoxHookResponse{}
+	mi := &file_containarium_v1_box_hook_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefreshBoxHookResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefreshBoxHookResponse) ProtoMessage() {}
+
+func (x *RefreshBoxHookResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_box_hook_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefreshBoxHookResponse.ProtoReflect.Descriptor instead.
+func (*RefreshBoxHookResponse) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_box_hook_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *RefreshBoxHookResponse) GetBefore() *GetBoxHookResponse {
+	if x != nil {
+		return x.Before
+	}
+	return nil
+}
+
+func (x *RefreshBoxHookResponse) GetAfter() *GetBoxHookResponse {
+	if x != nil {
+		return x.After
+	}
+	return nil
+}
+
 var File_containarium_v1_box_hook_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_box_hook_proto_rawDesc = "" +
@@ -199,7 +327,15 @@ const file_containarium_v1_box_hook_proto_rawDesc = "" +
 	"\x12GetBoxHookResponse\x126\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x1e.containarium.v1.BoxHookStatusR\x06status\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x16\n" +
-	"\x06sha256\x18\x03 \x01(\tR\x06sha256*\xaf\x01\n" +
+	"\x06sha256\x18\x03 \x01(\tR\x06sha256\"\x8e\x01\n" +
+	"\x15RefreshBoxHookRequest\x12\x1a\n" +
+	"\busername\x18\x01 \x01(\tR\busername\x12\x18\n" +
+	"\arelease\x18\x02 \x01(\tR\arelease\x12\x16\n" +
+	"\x06sha256\x18\x03 \x01(\tR\x06sha256\x12'\n" +
+	"\x0fallow_downgrade\x18\x04 \x01(\bR\x0eallowDowngrade\"\x90\x01\n" +
+	"\x16RefreshBoxHookResponse\x12;\n" +
+	"\x06before\x18\x01 \x01(\v2#.containarium.v1.GetBoxHookResponseR\x06before\x129\n" +
+	"\x05after\x18\x02 \x01(\v2#.containarium.v1.GetBoxHookResponseR\x05after*\xaf\x01\n" +
 	"\rBoxHookStatus\x12\x1f\n" +
 	"\x1bBOX_HOOK_STATUS_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17BOX_HOOK_STATUS_PRESENT\x10\x01\x12!\n" +
@@ -220,19 +356,23 @@ func file_containarium_v1_box_hook_proto_rawDescGZIP() []byte {
 }
 
 var file_containarium_v1_box_hook_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_containarium_v1_box_hook_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_containarium_v1_box_hook_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_containarium_v1_box_hook_proto_goTypes = []any{
-	(BoxHookStatus)(0),         // 0: containarium.v1.BoxHookStatus
-	(*GetBoxHookRequest)(nil),  // 1: containarium.v1.GetBoxHookRequest
-	(*GetBoxHookResponse)(nil), // 2: containarium.v1.GetBoxHookResponse
+	(BoxHookStatus)(0),             // 0: containarium.v1.BoxHookStatus
+	(*GetBoxHookRequest)(nil),      // 1: containarium.v1.GetBoxHookRequest
+	(*GetBoxHookResponse)(nil),     // 2: containarium.v1.GetBoxHookResponse
+	(*RefreshBoxHookRequest)(nil),  // 3: containarium.v1.RefreshBoxHookRequest
+	(*RefreshBoxHookResponse)(nil), // 4: containarium.v1.RefreshBoxHookResponse
 }
 var file_containarium_v1_box_hook_proto_depIdxs = []int32{
 	0, // 0: containarium.v1.GetBoxHookResponse.status:type_name -> containarium.v1.BoxHookStatus
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	2, // 1: containarium.v1.RefreshBoxHookResponse.before:type_name -> containarium.v1.GetBoxHookResponse
+	2, // 2: containarium.v1.RefreshBoxHookResponse.after:type_name -> containarium.v1.GetBoxHookResponse
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_box_hook_proto_init() }
@@ -246,7 +386,7 @@ func file_containarium_v1_box_hook_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_box_hook_proto_rawDesc), len(file_containarium_v1_box_hook_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   2,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
