@@ -73,17 +73,18 @@ func (w *FileOpenWatcher) workspaceCounters() (lost, unresolved uint64, err erro
 }
 
 // traceBacklog is the time of the oldest exec record the trace recorder
-// still holds and may yet drop. w.mu is taken first: a record is stamped and
-// offered under it, so none stamped before the time read here is still to be
-// offered.
+// still holds and may yet drop. w.mu is taken first, as a barrier: a record
+// is stamped and offered under it, so every record stamped before this call
+// is counted by the recorder, and any stamped later is dated after the
+// monitor's reading of now.
 func (w *ExecWatcher) traceBacklog() (time.Time, bool) {
 	w.mu.Lock()
-	tr, now := w.trace, w.now()
+	tr := w.trace
 	w.mu.Unlock()
 	if tr == nil {
 		return time.Time{}, false
 	}
-	return tr.heldSince(now), true
+	return tr.heldSince()
 }
 
 // workspaceBacklog is the time of the oldest workspace record still held (in
@@ -133,7 +134,7 @@ func newTraceMonitorIfStore(store *trace.Store, exec *ExecWatcher, files *FileOp
 		if exec != nil {
 			m.AddBacklog(exec.traceBacklog)
 		} else {
-			m.AddBacklog(func() (time.Time, bool) { return rec.heldSince(time.Now()), true })
+			m.AddBacklog(rec.heldSince)
 		}
 	}
 	if files != nil {

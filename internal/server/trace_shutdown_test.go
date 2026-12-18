@@ -122,8 +122,8 @@ func TestExecTrace_BacklogIsTheOldestHeldRecord(t *testing.T) {
 
 	store.err = nil
 	g.r.flush(context.Background(), false)
-	if at, ok := g.w.traceBacklog(); ok && at.Before(g.now) {
-		t.Errorf("backlog after the store recovered = %v, want nothing before now (%v)", at, g.now)
+	if at, ok := g.w.traceBacklog(); ok {
+		t.Errorf("backlog after the store recovered = %v, want none", at)
 	}
 
 	// Queued, not followed yet.

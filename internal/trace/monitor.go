@@ -122,6 +122,17 @@ func (m *Monitor) AddBacklog(b Backlog) {
 	m.backlogs = append(m.backlogs, b)
 }
 
+// holdsRecordsLocked reports whether any producer still holds a record,
+// whatever its time.
+func (m *Monitor) holdsRecordsLocked() bool {
+	for _, b := range m.backlogs {
+		if _, ok := b(); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // heldThroughLocked is the latest time the beat may say: now, or the oldest
 // record a producer still holds. It is read before the ledger is taken, so a
 // held record dropped later is noted at or after it.
@@ -392,7 +403,7 @@ func (m *Monitor) Stop(ctx context.Context) {
 		log.Printf("[trace-monitor] %d gaps not stored at stop (the next start will report a crash from the last beat)", len(m.order))
 		return
 	}
-	if now := m.now(); m.heldThroughLocked(now).Before(now) {
+	if m.holdsRecordsLocked() {
 		log.Printf("[trace-monitor] records still held at stop were not stored (the next start will report a crash from the last beat)")
 		return
 	}

@@ -228,6 +228,12 @@ func (w *ExecWatcher) Stop() {
 		cancel()
 	}
 	w.wg.Wait()
+	if watch != nil {
+		// Detached first, so the count read next is final.
+		if err := watch.Detach(); err != nil {
+			log.Printf("[exec-telemetry] detach: %v", err)
+		}
+	}
 	w.mu.Lock()
 	if fn := w.lost; fn != nil {
 		final := fn()

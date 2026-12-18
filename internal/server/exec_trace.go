@@ -706,14 +706,12 @@ func (r *ExecTraceRecorder) intakeDone() {
 }
 
 // heldSince is the time of the oldest record the recorder still holds and
-// may yet drop (queued, waiting for hook rows, or not stored yet), or now
-// when it holds none: a loss it notes later is never dated before it. The
-// caller guarantees no record stamped before now is still to be offered.
-func (r *ExecTraceRecorder) heldSince(now time.Time) time.Time {
-	oldest := now
+// may yet drop (queued, waiting for hook rows, or not stored yet); held is
+// false when it holds none. A loss it notes later is never dated before it.
+func (r *ExecTraceRecorder) heldSince() (oldest time.Time, held bool) {
 	consider := func(t time.Time) {
-		if t.Before(oldest) {
-			oldest = t
+		if !held || t.Before(oldest) {
+			oldest, held = t, true
 		}
 	}
 	// The intake first: a record that leaves it is already kept below.
@@ -734,7 +732,7 @@ func (r *ExecTraceRecorder) heldSince(now time.Time) time.Time {
 			consider(ev.GetOccurredAt().AsTime())
 		}
 	}
-	return oldest
+	return oldest, held
 }
 
 // Start follows queued records and flushes on a timer until ctx is done or

@@ -320,6 +320,21 @@ func (w *ExecWatch) Lost() uint64 {
 	return lost
 }
 
+// Detach detaches the tracepoint and keeps the collection: the counters stay
+// readable and stop moving, so a last reading taken after it is final. Close
+// still frees the collection.
+func (w *ExecWatch) Detach() error {
+	if w.link == nil {
+		return nil
+	}
+	err := w.link.Close()
+	w.link = nil
+	if err != nil {
+		return fmt.Errorf("close tracepoint link: %w", err)
+	}
+	return nil
+}
+
 // Close detaches the tracepoint and frees the collection.
 func (w *ExecWatch) Close() error {
 	var errs []error

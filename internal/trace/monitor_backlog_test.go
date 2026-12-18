@@ -61,6 +61,17 @@ func TestMonitor_StopWithHeldRecordsIsNotClean(t *testing.T) {
 	if st.stopped {
 		t.Error("clean stop recorded while a producer still holds records")
 	}
+
+	// A record held at stop is held whatever its time: one dated at or
+	// after the stop's own reading of now still blocks a clean stop.
+	st2 := &fakeMonitorStore{gaps: map[string]*pb.TraceGap{}}
+	m2, c2 := newTestMonitor(st2)
+	m2.AddBacklog(func() (time.Time, bool) { return c2.t.Add(time.Hour), true })
+	m2.Tick(ctx)
+	m2.Stop(ctx)
+	if st2.stopped {
+		t.Error("clean stop recorded while a producer holds a record dated after now")
+	}
 	for _, b := range st.alive {
 		if b.After(held) {
 			t.Errorf("beat %v passed the held record at %v", b, held)

@@ -221,6 +221,12 @@ func (w *FileOpenWatcher) Stop() {
 		cancel()
 	}
 	w.wg.Wait()
+	if watch != nil {
+		// Detached first, so the counts read next are final.
+		if err := watch.Detach(); err != nil {
+			log.Printf("[file-open-telemetry] detach: %v", err)
+		}
+	}
 	w.mu.Lock()
 	if w.ws != nil && w.ws.stats != nil {
 		// Read the counters one last time and keep them: the trace monitor
