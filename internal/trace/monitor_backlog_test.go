@@ -118,3 +118,29 @@ func TestMonitor_MergeDoesNotRecountStoredPrefix(t *testing.T) {
 		t.Errorf("lost in all = %d, want %d: the stored prefix was counted twice", lost, want)
 	}
 }
+
+// A streak's end never moves back, even when the wall clock steps back: the
+// store refuses an earlier end, and the monitor's copy of the stored streak
+// must match what the store holds.
+func TestMonitor_StreakEndNeverMovesBack(t *testing.T) {
+	var v uint64
+	ring := LossCounter{Name: "exec-ring", Reason: pb.TraceGapReason_TRACE_GAP_REASON_RING_OVERFLOW, Sources: processOnly,
+		Read: func() (uint64, error) { return v, nil }}
+	st := &fakeMonitorStore{gaps: map[string]*pb.TraceGap{}}
+	m, c := newTestMonitor(st, ring)
+	ctx := context.Background()
+	m.Tick(ctx)
+	c.t, v = c.t.Add(60*time.Second), 2
+	m.Tick(ctx)
+	end := c.t
+	c.t, v = c.t.Add(-10*time.Second), 3 // the clock steps back
+	m.Tick(ctx)
+	for id, g := range st.gaps {
+		if g.GetEndedAt().AsTime().Before(end) {
+			t.Errorf("gap %s ends at %v, before its stored end %v", id, g.GetEndedAt().AsTime(), end)
+		}
+		if g.GetLostCount() != 3 {
+			t.Errorf("gap %s count = %d, want 3", id, g.GetLostCount())
+		}
+	}
+}

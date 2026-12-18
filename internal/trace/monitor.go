@@ -253,7 +253,11 @@ func (m *Monitor) readLocked(i int, c LossCounter, from, now time.Time) {
 		return
 	}
 	if g := st.streak; g != nil && g.GetReason() == reason {
-		g.EndedAt = timestamppb.New(now)
+		// Never moved back (a wall clock step): the store refuses an
+		// earlier end, and the stored copy kept for merges must match it.
+		if now.After(g.GetEndedAt().AsTime()) {
+			g.EndedAt = timestamppb.New(now)
+		}
 		if err == nil {
 			n := g.GetLostCount() + lost
 			g.LostCount = &n
