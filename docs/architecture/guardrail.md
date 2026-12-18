@@ -1050,9 +1050,17 @@ file would reach the model unredacted.
 
 ### Designated source context and its limits
 
-Once a session has learned a designated path, every later scan of the session
-sends a `manifest:paths` unit (the learned paths, no contents) and a `ref:<path>`
-unit with the text of each learned file, so the engine can judge a fragment
+If the session has no record of designated paths, it has learned no paths and
+scans proceed normally. If the record exists but cannot be read, the hook
+cannot tell which files need protection. Even text that names no path can
+contain designated source fragments. The hook therefore refuses prompts and
+requests that eligible tool results be withheld, including pathless results.
+Neither scan reaches the engine.
+
+When the record is readable, only scans that need an unavailable reference
+file are stopped. For each remaining scan, the hook sends the engine a
+`manifest:paths` unit (the learned paths, no contents) and a `ref:<path>` unit
+with the text of each available file so the engine can judge a fragment
 (a grep line, a diff hunk, a compiler error). Together they are limited to 2 MiB
 per request (1 MiB per file).
 
