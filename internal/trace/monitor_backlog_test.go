@@ -22,8 +22,11 @@ func TestMonitor_BeatNotPastHeldRecords(t *testing.T) {
 	m.Tick(ctx) // starts the run
 	c.t = c.t.Add(3 * time.Minute)
 	m.Tick(ctx)
-	if len(st.alive) != 1 || !st.alive[0].Equal(held) {
-		t.Fatalf("beats = %v, want one at the oldest held record %v", st.alive, held)
+	// Strictly before it: coverage reads a window ending at the beat as
+	// complete, and a gap at the held record's time would touch that end.
+	// A microsecond, so the store's microsecond timestamps keep it before.
+	if len(st.alive) != 1 || !st.alive[0].Before(held) || held.Sub(st.alive[0]) > time.Microsecond {
+		t.Fatalf("beats = %v, want one just before the oldest held record %v", st.alive, held)
 	}
 
 	// The held record is dropped while the store fails: its loss is dated
@@ -33,7 +36,7 @@ func TestMonitor_BeatNotPastHeldRecords(t *testing.T) {
 	st.failGap = true
 	c.t = c.t.Add(30 * time.Second)
 	m.Tick(ctx)
-	if last := st.alive[len(st.alive)-1]; last.After(held) {
+	if last := st.alive[len(st.alive)-1]; !last.Before(held) {
 		t.Errorf("beat %v passed the unstored loss at %v", last, held)
 	}
 
@@ -73,7 +76,7 @@ func TestMonitor_StopWithHeldRecordsIsNotClean(t *testing.T) {
 		t.Error("clean stop recorded while a producer holds a record dated after now")
 	}
 	for _, b := range st.alive {
-		if b.After(held) {
+		if !b.Before(held) {
 			t.Errorf("beat %v passed the held record at %v", b, held)
 		}
 	}

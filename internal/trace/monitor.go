@@ -133,14 +133,19 @@ func (m *Monitor) holdsRecordsLocked() bool {
 	return false
 }
 
-// heldThroughLocked is the latest time the beat may say: now, or the oldest
-// record a producer still holds. It is read before the ledger is taken, so a
-// held record dropped later is noted at or after it.
+// heldThroughLocked is the latest time the beat may say: now, or just before
+// the oldest record a producer still holds. It is read before the ledger is
+// taken, so a held record dropped later is noted after it. Strictly before:
+// coverage reads a window ending at the beat as complete, and a gap at the
+// record's time would touch that end. By a microsecond, the store's
+// timestamp precision, so storing it cannot round it up to the record.
 func (m *Monitor) heldThroughLocked(now time.Time) time.Time {
 	through := now
 	for _, b := range m.backlogs {
-		if t, ok := b(); ok && t.Before(through) {
-			through = t
+		if t, ok := b(); ok {
+			if t = t.Add(-time.Microsecond); t.Before(through) {
+				through = t
+			}
 		}
 	}
 	return through
