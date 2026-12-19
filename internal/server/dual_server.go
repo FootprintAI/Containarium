@@ -4374,8 +4374,11 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 		}
 		if ds.traceMonitorDone != nil {
 			// Stopped after the recorders above, which may still note box
-			// losses. Its clean stop is what tells the next start this was
-			// not a crash.
+			// losses. The stopped watchers keep their last kernel drop
+			// counts, so its last reading still sees every drop since its
+			// last periodic one. Its clean stop is what tells the next
+			// start this was not a crash; it is not recorded while a
+			// recorder still holds records it could not store.
 			ds.traceMonitorCancel()
 			select {
 			case <-ds.traceMonitorDone:

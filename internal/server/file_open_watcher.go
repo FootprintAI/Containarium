@@ -76,6 +76,9 @@ type FileOpenWatcher struct {
 	nextSub      int
 	unattributed uint64
 	subsDropped  uint64
+	// wsFinal is the workspace counters as last read when the object was
+	// freed: the trace monitor reads them after Stop (#4385).
+	wsFinal *workspaceCount
 
 	// engine is the threat-detection engine's file-open hook; nil = none.
 	engine func(threatdetect.FileOpenEvent)
@@ -159,6 +162,7 @@ func (w *FileOpenWatcher) Start(ctx context.Context, objValue string) error {
 	if wsRd != nil {
 		w.wsMaps = watch
 		ws.stats = watch.WorkspaceStats
+		w.wsFinal = nil
 	}
 	w.mu.Unlock()
 
@@ -218,6 +222,25 @@ func (w *FileOpenWatcher) Stop() {
 	}
 	w.wg.Wait()
 	if watch != nil {
+		// Detached first, so the counts read next are final.
+		if err := watch.Detach(); err != nil {
+			log.Printf("[file-open-telemetry] detach: %v", err)
+		}
+	}
+	w.mu.Lock()
+	if w.ws != nil && w.ws.stats != nil {
+		// Read the counters one last time and keep them: the trace monitor
+		// takes its last reading after the watchers stop. The object is
+		// freed only after its stats are unset, under w.mu, where
+		// workspaceCounters reads them.
+		_, lost, unresolved, err := w.ws.stats()
+		w.wsFinal = &workspaceCount{lost: lost, unresolved: unresolved, err: err}
+		w.ws.flushMu.Lock()
+		w.ws.stats = nil
+		w.ws.flushMu.Unlock()
+	}
+	w.mu.Unlock()
+	if watch != nil {
 		if err := watch.Close(); err != nil {
 			log.Printf("[file-open-telemetry] close: %v", err)
 		}
@@ -236,7 +259,6 @@ func (w *FileOpenWatcher) Stop() {
 		w.ws.applied = make(map[string]string)
 		w.ws.flushMu.Lock()
 		w.ws.lastLost, w.ws.lastUnresolved = 0, 0
-		w.ws.stats = nil // the object is closed
 		w.ws.flushMu.Unlock()
 	}
 	w.mu.Unlock()

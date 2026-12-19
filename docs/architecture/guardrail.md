@@ -1046,14 +1046,25 @@ is reported at the scope it is measured, never divided among boxes or prompts:
   the box. Each drop is noted as it happens and stored on the monitor's next
   reading, with the heartbeat held until it is. When more than 1024 boxes
   have a loss waiting, a further box's loss is kept at host scope for its
-  reason, merged, never dropped. At shutdown the monitor stops after the exec
-  recorder and the file-open watcher have filed what they held; a drop
-  noted after the monitor has stopped is only logged.
+  reason, merged, never dropped. A drop is dated at the dropped record's own
+  time, which can be minutes old (an exec waits for hook rows; a record waits
+  in a retry buffer while the store fails), so the heartbeat never passes the
+  oldest record a recorder still holds: a crash is then dated no later than
+  any loss still to be noted. One gap remains: workspace records still in the
+  kernel ring, or between the ring and the merge window, are not seen, so
+  the ring consumer's lag is not held back. At shutdown the monitor stops
+  after the exec recorder and the file-open watcher have filed what they
+  held; the stopped watchers keep their last kernel drop counts, so the
+  monitor's last reading still sees every drop since its last periodic one.
+  A stop with records still held is not recorded as clean. A drop noted
+  after the monitor has stopped is only logged.
 - **Bounded, merged, never dropped.** At most 256 gaps wait to be stored
   while the store fails. Past that, the oldest two are merged into one gap,
   `MERGED`, covering both periods and every source: at box scope when both
   are of one box, otherwise at host scope, with a count only when both had
-  one. A merged gap gets a new id.
+  one. A merged gap gets a new id. A counter gap already stored once and
+  extended since adds only its extension to a merge, so no loss is counted
+  twice.
 
 A host gap is listed to every reader of a trace it overlaps, but only a caller
 with host-level access (the admin role) gets its detail. A tenant reading its
