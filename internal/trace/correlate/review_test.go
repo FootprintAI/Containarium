@@ -150,3 +150,45 @@ func TestClientWithNoStartStillMatchesWhenNothingIsKnown(t *testing.T) {
 		t.Fatalf("child exec tie = %v, want TieAgent", got)
 	}
 }
+
+// vanishingParents reads the process tree like fakeParents, except that pid
+// exits after it has been read once, as between two reads of /proc.
+type vanishingParents struct {
+	fakeParents
+	pid  uint32
+	read bool
+}
+
+func (v *vanishingParents) Parent(pid uint32) (uint32, uint64, bool) {
+	if pid == v.pid {
+		if v.read {
+			return 0, 0, false
+		}
+		v.read = true
+	}
+	return v.fakeParents.Parent(pid)
+}
+
+// Once a read has shown that the pid's start cannot be matched to the client,
+// its exit before the next read does not make it the client again (#4412).
+func TestReusedPIDThatExitsMidWalkIsNotTheAgent(t *testing.T) {
+	cases := map[string]func(c *Correlator) Lineage{
+		"exec under it": func(c *Correlator) Lineage {
+			return c.Exec(Exec{Container: box, At: at(2), PID: 500, PPID: agentPID, Start: 91})
+		},
+		"file open by child": func(c *Correlator) Lineage { return c.LineageOf(box, 500, 91) },
+	}
+	for name, lineageOf := range cases {
+		t.Run(name, func(t *testing.T) {
+			live := &vanishingParents{fakeParents: fakeParents{}}
+			c := New(live)
+			c.Exec(Exec{Container: box, At: at(0), PID: 101, PPID: agentPID, Hook: true})
+			live.fakeParents[agentPID] = liveProc{ppid: sshPID, start: 90}
+			live.fakeParents[500] = liveProc{ppid: agentPID, start: 91}
+			live.pid = agentPID
+			if got := lineageOf(c).Tie; got != TieUnknown {
+				t.Fatalf("tie = %v, want TieUnknown", got)
+			}
+		})
+	}
+}

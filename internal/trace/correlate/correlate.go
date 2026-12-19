@@ -178,9 +178,14 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	case again:
 		lin = prev.lin
 	default:
-		if c.agentTie(b, e.PPID, 0) == TieAgent {
+		switch c.agentTie(b, e.PPID, 0) {
+		case TieAgent:
 			lin = Lineage{Tie: TieAgent, Anchor: e.At}
-		} else {
+		case TieUnknown:
+			// Not walked: the parent may be gone by the next read, which
+			// would then match it to the client.
+			lin = Lineage{Tie: TieUnknown}
+		default:
 			lin = c.walk(b, e.PPID, 0)
 			// An agent met further up is not this chain's start.
 		}
@@ -247,7 +252,13 @@ func (c *Correlator) walk(b *boxState, pid uint32, start uint64) Lineage {
 		if alive && !sameProcess(start, live) {
 			break // not the process that was asked about
 		}
-		switch c.agentTie(b, pid, start) {
+		// The start just read, so that a process that exits before the next
+		// read is still compared by it.
+		seen := start
+		if seen == 0 && alive {
+			seen = live
+		}
+		switch c.agentTie(b, pid, seen) {
 		case TieAgent:
 			return Lineage{Tie: TieAgent}
 		case TieUnknown:

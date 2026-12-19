@@ -380,6 +380,9 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 		Container: rec.Container, At: rec.At, PID: rec.Event.HostPID, PPID: rec.Event.PPID, Start: start, Hook: isHookExec(rec),
 	})
 	b.execOpener(rec.Event.HostPID, start, rec.At, lin)
+	if isHookExec(rec) {
+		r.clientReread(b, rec)
+	}
 	if rec.At.Sub(b.window) >= time.Minute {
 		b.window, b.agentRows, b.otherRows = rec.At, 0, 0
 	}
@@ -403,6 +406,26 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 	r.seq++
 	b.pending = append(b.pending, pendingExec{rec: rec, start: start, seq: r.seq, lin: lin, incomplete: b.gap})
 	b.gap = false
+}
+
+// clientReread replaces a lineage taken at the client's opens while the client
+// could not be told from a reused pid (#4412), once a later hook has read it.
+// It holds from this hook on. The caller holds r.mu.
+func (r *ExecTraceRecorder) clientReread(b *execTraceBox, rec ExecEventRecord) {
+	if r.parents == nil {
+		return
+	}
+	pid := rec.Event.PPID
+	_, start, ok := r.parents.Parent(pid)
+	if !ok {
+		return
+	}
+	if prior, taken := b.openLineageAt(pid, start, rec.At); !taken || prior.Tie == correlate.TieAgent {
+		return
+	}
+	if lin := r.corr.LineageOf(rec.Container, pid, start); lin.Tie == correlate.TieAgent {
+		b.execOpener(pid, start, rec.At, lin)
+	}
 }
 
 // drain follows every queued record.
@@ -507,8 +530,8 @@ func (r *ExecTraceRecorder) AttributeOpen(ev *pb.TraceEvent) bool {
 	return true
 }
 
-// execOpener updates the open-time lineages of a process that started a
-// program at at with lineage lin. A lineage taken at an open from at on was
+// execOpener updates the open-time lineages of a process whose lineage is lin
+// from at on, normally because it started a program then. A lineage taken at an open from at on was
 // taken before this exec was followed, so it is replaced.
 func (b *execTraceBox) execOpener(pid uint32, start uint64, at time.Time, lin correlate.Lineage) {
 	ls, ok := b.opens[pid]
