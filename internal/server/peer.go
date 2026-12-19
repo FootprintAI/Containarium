@@ -1283,6 +1283,17 @@ const installForwardTimeout = 20 * time.Minute
 // a failed operation.
 var errPeerRouteMissing = errors.New("peer has no such route (backend too old)")
 
+// longRunning is pc for a call that takes minutes: the HTTP client's overall
+// 30 s timeout is lifted, so the request's context alone bounds it.
+func (pc *PeerClient) longRunning() *PeerClient {
+	lc := *pc.client
+	lc.Timeout = 0
+	// Not a copy of *pc: the struct holds a mutex (cachedMu), and a copy
+	// would read the Cached* fields a refresh goroutine may be writing.
+	// ForwardRequestCtx needs only these three.
+	return &PeerClient{ID: pc.ID, Addr: pc.address(), scheme: pc.scheme, client: &lc}
+}
+
 // ForwardInstallClamav asks the peer that OWNS a box to install ClamAV inside it
 // (POST /v1/security/clamav-install, #2659) and returns the peer's typed answer
 // (#2683).
@@ -1296,14 +1307,7 @@ func (pc *PeerClient) ForwardInstallClamav(ctx context.Context, authToken, conta
 	if err != nil {
 		return nil, err
 	}
-	lc := *pc.client
-	lc.Timeout = 0
-	// Not a copy of *pc: the struct holds a mutex (cachedMu), and a copy
-	// would read the Cached* fields a refresh goroutine may be writing.
-	// ForwardRequestCtx needs only these three.
-	long := &PeerClient{ID: pc.ID, Addr: pc.address(), scheme: pc.scheme, client: &lc}
-
-	body, status, err := long.ForwardRequestCtx(ctx, "POST", "/v1/security/clamav-install", authToken, payload)
+	body, status, err := pc.longRunning().ForwardRequestCtx(ctx, "POST", "/v1/security/clamav-install", authToken, payload)
 	if err != nil {
 		return nil, fmt.Errorf("forward install to %s: %w", pc.ID, err)
 	}

@@ -151,7 +151,11 @@ type ContainerServer struct {
 	// boxRunExec replaces the container manager's exec, boxRunCollaborator
 	// the collaborator lookup, boxRunLogDir agent-box's log dir, and
 	// boxRunPoll the follow poll interval. Zero values mean production.
-	boxRunExec         boxScriptFunc
+	boxRunExec boxScriptFunc
+	// agentBoxBaseURL overrides where RefreshBoxHook downloads releases from
+	// (test seam; empty means $CONTAINARIUM_AGENT_BOX_BASE_URL, then the
+	// project's GitHub releases).
+	agentBoxBaseURL    string
 	boxRunCollaborator collaboratorCheckFunc
 	boxRunLogDir       string
 	// boxRunAuditDir is the box path of the run audit directory the command

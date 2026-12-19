@@ -22,3 +22,18 @@ func WriteBoxHook(w io.Writer, box string, r *pb.GetBoxHookResponse) error {
 	_, err := io.WriteString(w, out)
 	return err
 }
+
+// WriteBoxHookRefresh renders a RefreshBoxHook answer for `containarium code
+// hook refresh` and the code_hook_refresh tool (#4481).
+func WriteBoxHookRefresh(w io.Writer, box string, r *pb.RefreshBoxHookResponse) error {
+	_, err := fmt.Fprintf(w, "box:     %s\nbefore:  %s\nafter:   %s\n", box, boxHookSummary(r.GetBefore()), boxHookSummary(r.GetAfter()))
+	return err
+}
+
+func boxHookSummary(r *pb.GetBoxHookResponse) string {
+	status := strings.ToLower(strings.TrimPrefix(r.GetStatus().String(), "BOX_HOOK_STATUS_"))
+	if v := r.GetVersion(); v != "" {
+		return status + " " + v
+	}
+	return status
+}

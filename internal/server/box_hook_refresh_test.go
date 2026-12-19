@@ -15,9 +15,8 @@ import (
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// RefreshBoxHook is a contract-only stub (#4481): the gates are real, the
-// refresh is not implemented yet.
-func TestRefreshBoxHook_Stub(t *testing.T) {
+// RefreshBoxHook refuses a caller before it looks at any box (#4481).
+func TestRefreshBoxHook_Gates(t *testing.T) {
 	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	tests := []struct {
 		name string
@@ -25,8 +24,6 @@ func TestRefreshBoxHook_Stub(t *testing.T) {
 		req  *pb.RefreshBoxHookRequest
 		want codes.Code
 	}{
-		{"owner with containers:write", tenantWithScopes("alice", auth.ScopeContainersWrite),
-			&pb.RefreshBoxHookRequest{Username: "alice", Release: "v0.152.1", Sha256: digest}, codes.Unimplemented},
 		{"read scope is not enough", tenantWithScopes("alice", auth.ScopeContainersRead),
 			&pb.RefreshBoxHookRequest{Username: "alice", Release: "v0.152.1", Sha256: digest}, codes.PermissionDenied},
 		{"another tenant's box", tenantWithScopes("bob", auth.ScopeContainersWrite),

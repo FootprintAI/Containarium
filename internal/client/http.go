@@ -1629,6 +1629,38 @@ func (c *HTTPClient) GetBoxHook(username string) (*pb.GetBoxHookResponse, error)
 	return out, nil
 }
 
+// RefreshBoxHook replaces a box's agent-box with a release (#4481). The daemon
+// downloads the binary during the call, so it outlasts the default timeout.
+func (c *HTTPClient) RefreshBoxHook(req *pb.RefreshBoxHookRequest) (*pb.RefreshBoxHookResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), boxHookRefreshTimeout)
+	defer cancel()
+	payload, err := protojson.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	long := *c
+	hc := *c.httpClient
+	hc.Timeout = boxHookRefreshTimeout
+	long.httpClient = &hc
+	resp, err := long.doRequest(ctx, http.MethodPost, fmt.Sprintf("/v1/containers/%s/box-hook:refresh", url.PathEscape(req.GetUsername())), payload)
+	if err != nil {
+		return nil, fmt.Errorf("refresh box hook: %w", err)
+	}
+	defer drainClose(resp)
+	bodyBytes, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
+	if resp.StatusCode >= 400 {
+		return nil, httpError(bodyBytes, resp.StatusCode, "refresh box hook")
+	}
+	out := &pb.RefreshBoxHookResponse{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(bodyBytes, out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return out, nil
+}
+
+// boxHookRefreshTimeout outlasts the daemon's download plus a peer forward.
+const boxHookRefreshTimeout = 8 * time.Minute
+
 // ListBoxRuns lists a box's code-run records via HTTP (#2123).
 func (c *HTTPClient) ListBoxRuns(username string) ([]*pb.BoxRun, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

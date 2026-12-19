@@ -65,6 +65,7 @@ func toolAnnotationAssignments() map[string]ToolAnnotations {
 		"list_containers":      reads,
 		"get_container":        reads,
 		"code_hook":            reads,
+		"code_hook_refresh":    destroys,
 		"debug_container":      readsOpen, // returns sshd journal lines
 		"get_metrics":          reads,
 		"get_system_info":      reads,

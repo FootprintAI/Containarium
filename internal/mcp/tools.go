@@ -1297,6 +1297,22 @@ func (s *Server) registerTools() {
 			Handler: handleCodeHook,
 		},
 		{
+			Name: "code_hook_refresh",
+			Description: "Replace a running box's in-box agent-box with a named release, checked against its " +
+				"sha256 before the box is touched. No restart. Same function as `containarium code hook refresh`.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"box", "release", "sha256"},
+				"properties": map[string]interface{}{
+					"box":             map[string]interface{}{"type": "string", "description": "Box (owner username) to refresh."},
+					"release":         map[string]interface{}{"type": "string", "description": "Release tag to install, e.g. v1.2.3."},
+					"sha256":          map[string]interface{}{"type": "string", "description": "Hex sha256 of that release's agent-box-linux-amd64."},
+					"allow_downgrade": map[string]interface{}{"type": "boolean", "description": "Install even if older than the box's version."},
+				},
+			},
+			Handler: handleCodeHookRefresh,
+		},
+		{
 			Name: "code_runs",
 			Description: "List the code runs on a box (containarium code run) through the daemon API, " +
 				"no SSH needed: name, outcome (running, exited, or unknown when the run was killed " +
@@ -2151,6 +2167,7 @@ func toolScopeAssignments() map[string]string {
 		"list_containers":    auth.ScopeContainersRead,
 		"get_container":      auth.ScopeContainersRead,
 		"code_hook":          auth.ScopeContainersRead,
+		"code_hook_refresh":  auth.ScopeContainersWrite,
 		"debug_container":    auth.ScopeContainersRead,
 		"get_metrics":        auth.ScopeContainersRead,
 		"get_system_info":    auth.ScopeContainersRead,
@@ -3821,6 +3838,29 @@ func handleCodeRuns(client API, args map[string]interface{}) (string, error) {
 	}
 	var b strings.Builder
 	if err := runlog.WriteBoxRuns(&b, box, runs); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+// handleCodeHookRefresh is a thin wrapper over `containarium code hook
+// refresh`.
+func handleCodeHookRefresh(client API, args map[string]interface{}) (string, error) {
+	req := &pb.RefreshBoxHookRequest{
+		Username: strings.TrimSpace(getStringArg(args, "box", "")),
+		Release:  strings.TrimSpace(getStringArg(args, "release", "")),
+		Sha256:   strings.TrimSpace(getStringArg(args, "sha256", "")),
+	}
+	req.AllowDowngrade, _ = args["allow_downgrade"].(bool)
+	if req.Username == "" || req.Release == "" || req.Sha256 == "" {
+		return "", fmt.Errorf("`box`, `release` and `sha256` are required")
+	}
+	resp, err := client.RefreshBoxHook(req)
+	if err != nil {
+		return "", fmt.Errorf("refresh the agent-box of %s: %w", req.Username, err)
+	}
+	var b strings.Builder
+	if err := runlog.WriteBoxHookRefresh(&b, req.Username, resp); err != nil {
 		return "", err
 	}
 	return b.String(), nil
