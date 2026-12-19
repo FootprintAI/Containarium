@@ -1307,7 +1307,7 @@ func (s *Server) registerTools() {
 					"box":             map[string]interface{}{"type": "string", "description": "Box (owner username) to refresh."},
 					"release":         map[string]interface{}{"type": "string", "description": "Release tag to install, e.g. v1.2.3."},
 					"sha256":          map[string]interface{}{"type": "string", "description": "Hex sha256 of that release's agent-box-linux-amd64."},
-					"allow_downgrade": map[string]interface{}{"type": "boolean", "description": "Install even if older than the box's version."},
+					"allow_downgrade": map[string]interface{}{"type": "boolean", "description": "Install even if older than the box's version. Admin only."},
 				},
 			},
 			Handler: handleCodeHookRefresh,

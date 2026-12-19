@@ -63,6 +63,13 @@ func (s *ContainerServer) RefreshBoxHook(ctx context.Context, req *pb.RefreshBox
 	if err := auth.AuthorizeTenant(ctx, username); err != nil {
 		return nil, err
 	}
+	// An older agent-box may enforce less, so putting one back is an operator's
+	// decision, not the box owner's.
+	if req.GetAllowDowngrade() {
+		if err := auth.RequireRole(ctx, auth.RoleAdmin); err != nil {
+			return nil, err
+		}
+	}
 	if !agentBoxReleaseRe.MatchString(req.GetRelease()) {
 		return nil, status.Error(codes.InvalidArgument, "release must be a tag such as v1.2.3")
 	}
@@ -131,7 +138,7 @@ func (s *ContainerServer) RefreshBoxHook(ctx context.Context, req *pb.RefreshBox
 	}
 	if !req.GetAllowDowngrade() && before.GetStatus() == pb.BoxHookStatus_BOX_HOOK_STATUS_PRESENT &&
 		versionLess(got.GetVersion(), before.GetVersion()) {
-		return nil, status.Errorf(codes.FailedPrecondition, "box %q has agent-box %s, newer than %s; set allow_downgrade to replace it", username, before.GetVersion(), got.GetVersion())
+		return nil, status.Errorf(codes.FailedPrecondition, "box %q has agent-box %s, newer than %s; an admin can replace it with allow_downgrade", username, before.GetVersion(), got.GetVersion())
 	}
 
 	if _, err := exec(username+"-container", "mv -f "+shellSingleQuote(staged)+" "+shellSingleQuote(agentBoxSystemPath)); err != nil {

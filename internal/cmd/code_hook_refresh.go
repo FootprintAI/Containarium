@@ -24,7 +24,7 @@ finishes on the copy it started with.
 
 Refused: a stopped box (it is not started), a box whose agent-box is missing or
 not trusted (recreate that box), and an older version than the box has unless
---allow-downgrade is set.
+--allow-downgrade is set. --allow-downgrade needs the admin role.
 
 Take the sha256 from the release's SHA256SUMS.txt, after verifying its
 signature. Needs a token with the containers:write scope for the box.
@@ -52,7 +52,7 @@ func init() {
 	f := codeHookRefreshCmd.Flags()
 	f.StringVar(&codeHookRefreshFlags.release, "release", "", "release tag to install, e.g. v1.2.3")
 	f.StringVar(&codeHookRefreshFlags.sha256, "sha256", "", "sha256 of that release's agent-box-linux-amd64")
-	f.BoolVar(&codeHookRefreshFlags.allowDowngrade, "allow-downgrade", false, "install even if older than the box's version")
+	f.BoolVar(&codeHookRefreshFlags.allowDowngrade, "allow-downgrade", false, "install even if older than the box's version (admin only)")
 	_ = codeHookRefreshCmd.MarkFlagRequired("release")
 	_ = codeHookRefreshCmd.MarkFlagRequired("sha256")
 	codeHookCmd.AddCommand(codeHookRefreshCmd)

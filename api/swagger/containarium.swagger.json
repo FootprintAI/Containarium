@@ -3649,7 +3649,7 @@
     "/v1/containers/{username}/box-hook:refresh": {
       "post": {
         "summary": "Replace a box's in-box agent-box",
-        "description": "Replaces /usr/local/bin/agent-box on a running box with the named release, by rename, after checking the download against the given sha256. Refuses a box whose hook is not installed or untrusted, and a downgrade unless allow_downgrade is set; never starts a stopped box. A download that does not match answers DATA_LOSS and leaves the box untouched. Box owner or admin, containers:write scope.",
+        "description": "Replaces /usr/local/bin/agent-box on a running box with the named release, by rename, after checking the download against the given sha256. Refuses a box whose hook is not installed or untrusted, and a downgrade unless allow_downgrade is set; never starts a stopped box. A download that does not match answers DATA_LOSS and leaves the box untouched. Box owner or admin, containers:write scope; allow_downgrade needs the admin role.",
         "operationId": "ContainerService_RefreshBoxHook",
         "responses": {
           "200": {
@@ -22386,7 +22386,7 @@
         },
         "allowDowngrade": {
           "type": "boolean",
-          "description": "Allow installing a version below the one the box has now."
+          "description": "Allow installing a version below the one the box has now. Admin role only:\nan older agent-box may enforce less."
         }
       }
     },

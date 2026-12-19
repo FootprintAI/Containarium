@@ -82,7 +82,7 @@ func TestRefreshBoxHook_LocalBox(t *testing.T) {
 	for _, tc := range []struct {
 		name, current, newVersion, release, sha string
 		state                                   pb.ContainerState
-		downgrade                               bool
+		downgrade, admin                        bool
 		want                                    codes.Code
 		wantRenamed                             bool
 	}{
@@ -92,7 +92,8 @@ func TestRefreshBoxHook_LocalBox(t *testing.T) {
 		{name: "no such release", current: old, newVersion: "0.152.1", release: "v9.9.9", sha: digest, want: codes.Unavailable},
 		{name: "pushed file has no version", current: old, release: "v0.152.1", sha: digest, want: codes.FailedPrecondition},
 		{name: "downgrade refused", current: "present 0.160.0 " + strings.Repeat("a", 64), newVersion: "0.152.1", release: "v0.152.1", sha: digest, want: codes.FailedPrecondition},
-		{name: "downgrade allowed", current: "present 0.160.0 " + strings.Repeat("a", 64), newVersion: "0.152.1", release: "v0.152.1", sha: digest, downgrade: true, want: codes.OK, wantRenamed: true},
+		{name: "downgrade allowed", current: "present 0.160.0 " + strings.Repeat("a", 64), newVersion: "0.152.1", release: "v0.152.1", sha: digest, downgrade: true, admin: true, want: codes.OK, wantRenamed: true},
+		{name: "downgrade needs an admin", current: "present 0.160.0 " + strings.Repeat("a", 64), newVersion: "0.152.1", release: "v0.152.1", sha: digest, downgrade: true, want: codes.PermissionDenied},
 		{name: "not installed", current: "not_installed", newVersion: "0.152.1", release: "v0.152.1", sha: digest, want: codes.FailedPrecondition},
 		{name: "untrusted", current: "untrusted", newVersion: "0.152.1", release: "v0.152.1", sha: digest, want: codes.FailedPrecondition},
 		{name: "stopped box", current: old, release: "v0.152.1", sha: digest, state: pb.ContainerState_CONTAINER_STATE_STOPPED, want: codes.FailedPrecondition},
@@ -110,7 +111,11 @@ func TestRefreshBoxHook_LocalBox(t *testing.T) {
 				currentLine:       tc.current, newVersion: tc.newVersion, pushed: map[string][]byte{},
 			}
 			s := &ContainerServer{boxBackend: b, boxRunExec: b.run, agentBoxBaseURL: releases.URL}
-			resp, err := s.RefreshBoxHook(tenantCtx("alice"), &pb.RefreshBoxHookRequest{
+			ctx := tenantCtx("alice")
+			if tc.admin {
+				ctx = adminCtx()
+			}
+			resp, err := s.RefreshBoxHook(ctx, &pb.RefreshBoxHookRequest{
 				Username: "alice", Release: tc.release, Sha256: tc.sha, AllowDowngrade: tc.downgrade,
 			})
 			if got := status.Code(err); got != tc.want {
@@ -120,7 +125,7 @@ func TestRefreshBoxHook_LocalBox(t *testing.T) {
 				t.Fatalf("renamed = %v, want %v", b.renamed, tc.wantRenamed)
 			}
 			// A digest that does not match never reaches the box.
-			if (tc.want == codes.DataLoss || tc.want == codes.InvalidArgument) && len(b.pushed) != 0 {
+			if (tc.want == codes.DataLoss || tc.want == codes.InvalidArgument || tc.want == codes.PermissionDenied) && len(b.pushed) != 0 {
 				t.Fatalf("pushed %d files before refusing", len(b.pushed))
 			}
 			for path := range b.pushed {

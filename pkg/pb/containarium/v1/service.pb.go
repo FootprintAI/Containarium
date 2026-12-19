@@ -26,7 +26,7 @@ var File_containarium_v1_service_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_service_proto_rawDesc = "" +
 	"\n" +
-	"\x1dcontainarium/v1/service.proto\x12\x0fcontainarium.v1\x1a\x1fcontainarium/v1/container.proto\x1a\x1ccontainarium/v1/config.proto\x1a\x1bcontainarium/v1/alert.proto\x1a\x1dcontainarium/v1/secrets.proto\x1a\x1dcontainarium/v1/box_run.proto\x1a\x1econtainarium/v1/box_hook.proto\x1a\x1econtainarium/v1/box_logs.proto\x1a\x1cgoogle/api/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto2\u05fd\x02\n" +
+	"\x1dcontainarium/v1/service.proto\x12\x0fcontainarium.v1\x1a\x1fcontainarium/v1/container.proto\x1a\x1ccontainarium/v1/config.proto\x1a\x1bcontainarium/v1/alert.proto\x1a\x1dcontainarium/v1/secrets.proto\x1a\x1dcontainarium/v1/box_run.proto\x1a\x1econtainarium/v1/box_hook.proto\x1a\x1econtainarium/v1/box_logs.proto\x1a\x1cgoogle/api/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto2\xfd\xbd\x02\n" +
 	"\x10ContainerService\x12\xae\x02\n" +
 	"\x0fCreateContainer\x12'.containarium.v1.CreateContainerRequest\x1a(.containarium.v1.CreateContainerResponse\"\xc7\x01\x92A\xaa\x01\n" +
 	"\n" +
@@ -102,10 +102,10 @@ const file_containarium_v1_service_proto_rawDesc = "" +
 	"\n" +
 	"GetBoxHook\x12\".containarium.v1.GetBoxHookRequest\x1a#.containarium.v1.GetBoxHookResponse\"\xe2\x02\x92A\xb4\x02\n" +
 	"\n" +
-	"Containers\x12%Read a box's in-box agent-box version\x1a\xfe\x01Reports the agent-box a policed run on the box would use: its status, version and sha256. The value is diagnostic only, since the box's root user can replace the file. Not implemented yet: answers UNIMPLEMENTED. Box owner or admin, containers:read scope.\x82\xd3\xe4\x93\x02$\x12\"/v1/containers/{username}/box-hook\x12\xd7\x04\n" +
-	"\x0eRefreshBoxHook\x12&.containarium.v1.RefreshBoxHookRequest\x1a'.containarium.v1.RefreshBoxHookResponse\"\xf3\x03\x92A\xba\x03\n" +
+	"Containers\x12%Read a box's in-box agent-box version\x1a\xfe\x01Reports the agent-box a policed run on the box would use: its status, version and sha256. The value is diagnostic only, since the box's root user can replace the file. Not implemented yet: answers UNIMPLEMENTED. Box owner or admin, containers:read scope.\x82\xd3\xe4\x93\x02$\x12\"/v1/containers/{username}/box-hook\x12\xfd\x04\n" +
+	"\x0eRefreshBoxHook\x12&.containarium.v1.RefreshBoxHookRequest\x1a'.containarium.v1.RefreshBoxHookResponse\"\x99\x04\x92A\xe0\x03\n" +
 	"\n" +
-	"Containers\x12 Replace a box's in-box agent-box\x1a\x89\x03Replaces /usr/local/bin/agent-box on a running box with the named release, by rename, after checking the download against the given sha256. Refuses a box whose hook is not installed or untrusted, and a downgrade unless allow_downgrade is set; never starts a stopped box. A download that does not match answers DATA_LOSS and leaves the box untouched. Box owner or admin, containers:write scope.\x82\xd3\xe4\x93\x02/:\x01*\"*/v1/containers/{username}/box-hook:refresh\x12\x83\x05\n" +
+	"Containers\x12 Replace a box's in-box agent-box\x1a\xaf\x03Replaces /usr/local/bin/agent-box on a running box with the named release, by rename, after checking the download against the given sha256. Refuses a box whose hook is not installed or untrusted, and a downgrade unless allow_downgrade is set; never starts a stopped box. A download that does not match answers DATA_LOSS and leaves the box untouched. Box owner or admin, containers:write scope; allow_downgrade needs the admin role.\x82\xd3\xe4\x93\x02/:\x01*\"*/v1/containers/{username}/box-hook:refresh\x12\x83\x05\n" +
 	"\rTailBoxRunLog\x12%.containarium.v1.TailBoxRunLogRequest\x1a&.containarium.v1.TailBoxRunLogResponse\"\xa2\x04\x92A\xe4\x03\n" +
 	"\tCode Runs\x12\x19Tail a box code run's log\x1a\xbb\x03Returns one byte window of a code run's log plus the offset to resume from; ended once the run has an exit code and the log is read to its end. Framed logs are demuxed to stdout, with stderr_dropped set when stderr frames were skipped. stream=BOX_RUN_LOG_STREAM_STDERR reads a structured_output run's separate stderr log instead (capability box_run_stderr); a run without one is FAILED_PRECONDITION. Box owner or collaborator, ssh:write scope.\x82\xd3\xe4\x93\x024\x122/v1/containers/{username}/code-runs/{run_name}/log\x12\xe9\x05\n" +
 	"\vTailBoxLogs\x12#.containarium.v1.TailBoxLogsRequest\x1a$.containarium.v1.TailBoxLogsResponse\"\x8e\x05\x92A\xe4\x04\n" +
