@@ -163,3 +163,23 @@ func TestStartedKeepsTheBoundAcrossAReExec(t *testing.T) {
 		t.Fatalf("Started of an unknown pid is ok")
 	}
 }
+
+// A child of the short command whose exec is followed after the command's pid
+// was taken again is still the command's: the live holder started after the
+// child's exec, so it is not the child's parent (review of #4495).
+func TestChildFollowedAfterItsParentsPIDWasReusedKeepsTheChain(t *testing.T) {
+	c, live := shortCommand(t)
+	live[shortPID] = liveProc{ppid: sshPID, start: reuseStart}
+	l := c.Exec(Exec{Container: box, At: at(3), PID: 111, PPID: shortPID, StartBound: shortBound + 1})
+	if l.Tie != TieAgent {
+		t.Fatalf("child tie = %v, want TieAgent", l.Tie)
+	}
+	if got := c.Resolve(box, l, at(6)).PromptID; got != "pA" {
+		t.Fatalf("child prompt = %q, want pA", got)
+	}
+	// A child whose exec came after the later holder started is its child.
+	l = c.Exec(Exec{Container: box, At: at(7), PID: 112, PPID: shortPID, StartBound: reuseStart + 5})
+	if l.Tie == TieAgent {
+		t.Fatalf("child of the later holder tie = TieAgent")
+	}
+}

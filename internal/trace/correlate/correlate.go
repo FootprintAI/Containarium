@@ -205,7 +205,8 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	case again:
 		lin = prev.lin
 	default:
-		switch c.agentTie(b, e.PPID, 0) {
+		// The parent was there at the exec, so it started before its stamp.
+		switch c.agentTie(b, e.PPID, 0, e.StartBound) {
 		case TieAgent:
 			lin = Lineage{Tie: TieAgent, Anchor: e.At}
 		case TieUnknown:
@@ -213,7 +214,7 @@ func (c *Correlator) Exec(e Exec) Lineage {
 			// would then match it to the client.
 			lin = Lineage{Tie: TieUnknown}
 		default:
-			lin = c.walk(b, e.PPID, 0)
+			lin = c.walk(b, e.PPID, 0, e.StartBound)
 			// An agent met further up is not this chain's start.
 		}
 	}
@@ -257,14 +258,16 @@ func (c *Correlator) Started(container string, pid uint32) (start, bound uint64,
 // TieAgent when it is, TieNone when it is not, and TieUnknown when a client
 // recorded with no start time cannot be told from a later holder of its pid
 // (#4412). start is pid's start time when the caller has it, else 0; the live
-// one is used when the caller's is not known.
-func (c *Correlator) agentTie(b *boxState, pid uint32, start uint64) Tie {
+// one is used when the caller's is not known. bound is an upper bound for
+// pid's start, else 0: a live process that started after it is a later
+// holder of the pid and is not read.
+func (c *Correlator) agentTie(b *boxState, pid uint32, start, bound uint64) Tie {
 	recorded, ok := b.agents[pid]
 	if !ok {
 		return TieNone
 	}
 	if c.parents != nil {
-		if _, live, ok := c.parents.Parent(pid); ok {
+		if _, live, ok := c.parents.Parent(pid); ok && (bound == 0 || live <= bound) {
 			if !sameProcess(recorded, live) {
 				delete(b.agents, pid)
 				return TieNone
@@ -275,6 +278,8 @@ func (c *Correlator) agentTie(b *boxState, pid uint32, start uint64) Tie {
 		}
 	}
 	switch {
+	case start == 0 && bound != 0 && recorded > bound:
+		return TieNone // the client started after the process asked about
 	case start == 0:
 		return TieAgent // nothing tells them apart; the pid is the client's
 	case recorded == 0:
@@ -289,8 +294,11 @@ func (c *Correlator) agentTie(b *boxState, pid uint32, start uint64) Tie {
 // is remembered under a pid is used only while the live process there, if it
 // can be read, is the same one. An agent met this way gives no anchor: the
 // processes between were not seen starting, so when the chain began is not
-// known. start is pid's start time when the caller has it, else 0.
-func (c *Correlator) walk(b *boxState, pid uint32, start uint64) Lineage {
+// known. start is pid's start time when the caller has it, else 0; bound is
+// an upper bound for it, else 0. A live process at pid that started after the
+// bound is a later holder of the pid: pid is then taken as gone, as when an
+// exec's parent exited and its pid was reused before the exec was followed.
+func (c *Correlator) walk(b *boxState, pid uint32, start, bound uint64) Lineage {
 	for i := 0; i < maxWalk; i++ {
 		if pid <= 1 {
 			return Lineage{Tie: TieNone}
@@ -301,6 +309,9 @@ func (c *Correlator) walk(b *boxState, pid uint32, start uint64) Lineage {
 		if c.parents != nil {
 			next, live, alive = c.parents.Parent(pid)
 		}
+		if alive && bound != 0 && live > bound {
+			alive = false
+		}
 		if alive && !sameProcess(start, live) {
 			break // not the process that was asked about
 		}
@@ -310,20 +321,20 @@ func (c *Correlator) walk(b *boxState, pid uint32, start uint64) Lineage {
 		if seen == 0 && alive {
 			seen = live
 		}
-		switch c.agentTie(b, pid, seen) {
+		switch c.agentTie(b, pid, seen, bound) {
 		case TieAgent:
 			return Lineage{Tie: TieAgent}
 		case TieUnknown:
 			return Lineage{Tie: TieUnknown}
 		}
 		p, known := b.procs[pid]
-		if known && p.may(start) && (!alive || p.may(live)) {
+		if known && MayBeOne(p.start, p.bound, start, bound) && (!alive || p.may(live)) {
 			return p.lin
 		}
 		if !alive {
 			break
 		}
-		pid, start = next, 0
+		pid, start, bound = next, 0, 0
 	}
 	return Lineage{Tie: TieUnknown}
 }
@@ -338,7 +349,7 @@ func (c *Correlator) LineageOf(container string, pid uint32, start uint64) Linea
 	if b == nil {
 		b = &boxState{}
 	}
-	return c.walk(b, pid, start)
+	return c.walk(b, pid, start, 0)
 }
 
 // Hook records a collected hook row. A row with no session is ignored.
