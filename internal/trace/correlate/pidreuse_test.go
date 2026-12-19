@@ -114,3 +114,26 @@ func TestChildOfAShortAgentCommandKeepsItsLineage(t *testing.T) {
 		t.Fatalf("child file open tie = %v, want TieAgent", got)
 	}
 }
+
+func TestMayBeOne(t *testing.T) {
+	cases := []struct {
+		name                           string
+		aStart, aBound, bStart, bBound uint64
+		want                           bool
+	}{
+		{"both starts known, equal", 5, 0, 5, 0, true},
+		{"both starts known, differ", 5, 9, 6, 9, false},
+		{"nothing known", 0, 0, 0, 0, true},
+		{"a known, before b's bound", 5, 0, 0, 9, true},
+		{"a known, at b's bound", 9, 0, 0, 9, true},
+		{"a known, after b's bound", 10, 0, 0, 9, false},
+		{"b known, after a's bound", 0, 9, 10, 0, false},
+		{"b known, a's bound not known", 0, 0, 10, 0, true},
+		{"only bounds known", 0, 9, 0, 20, true},
+	}
+	for _, tc := range cases {
+		if got := MayBeOne(tc.aStart, tc.aBound, tc.bStart, tc.bBound); got != tc.want {
+			t.Errorf("%s: MayBeOne = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -837,3 +837,69 @@ func TestExecTrace_ReusedPIDOfAnExitedCommandIsNotItsLineage(t *testing.T) {
 		t.Errorf("open by a later holder of the pid: %v", reused)
 	}
 }
+
+// execGone sends a kernel exec record for a process that is not in the live
+// tree when the recorder follows it, at t0+sec.
+func (g *execTraceRig) execGone(sec int, pid, ppid uint32) {
+	g.now = execTraceT0.Add(time.Duration(sec) * time.Second)
+	g.w.OnExecEvent(context.Background(), netbpf.ExecEvent{
+		HostPID: pid, PPID: ppid, CgroupID: g.cgroup[g.box], Comm: "true", Filename: "/bin/true", Argv: []string{"/bin/true"},
+	})
+}
+
+// A later holder of the pid whose open was noted before a delayed exec of the
+// short command was followed keeps its own lineage: the exec does not replace
+// it with the command's (#4492, review of #4495).
+func TestExecTrace_DelayedExecDoesNotReplaceALaterHoldersOpenLineage(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	g.w.bootTicks = func() (threatdetect.ProcStartTicks, error) { return 2000, nil }
+	g.hook(0, 501, "s1", "pA")
+	g.execGone(1, 510, pidClient) // queued, not yet followed
+	g.tree[510] = [2]uint64{pidSSH, 2500}
+	reused := openRecord(g.box, 3, 510, 2500)
+	g.r.NoteOpen(reused)
+	delete(g.tree, 510)
+	g.r.drain()
+	g.collected(20, false)
+	if !g.r.AttributeOpen(reused) || reused.GetPromptId() != "" ||
+		reused.GetAttribution() == pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		t.Errorf("open by a later holder of the pid: %v", reused)
+	}
+	own := openRecord(g.box, 2, 510, 1990)
+	if !g.r.AttributeOpen(own) || own.GetPromptId() != "pA" ||
+		own.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		t.Errorf("open by the short command: %v", own)
+	}
+}
+
+// A start read after the exec's stamp is a later holder's, not the exec'd
+// process's: a second exec of the same short command keeps its chain's
+// prompt even when the pid has been taken again by the time it is followed
+// (review of #4495).
+func TestExecTrace_StartReadAfterTheStampIsNotTheExecs(t *testing.T) {
+	store := &memTraceStore{}
+	g := newExecTraceRig(t, store, "alice-container")
+	g.w.bootTicks = func() (threatdetect.ProcStartTicks, error) { return 2000, nil }
+	g.hook(0, 501, "s1", "pA")
+	g.execGone(1, 510, pidClient)
+	g.r.drain()
+	g.hook(5, 502, "s1", "pB")
+	g.execGone(6, 510, pidClient) // the same process, running another program
+	g.tree[510] = [2]uint64{pidSSH, 2500}
+	g.r.drain()
+	g.collected(20, false)
+	g.flushAt(30)
+	n := 0
+	for _, ev := range store.all() {
+		if ev.GetProcess().GetHostPid() != 510 {
+			continue
+		}
+		n++
+		if ev.GetPromptId() != "pA" || ev.GetProcess().GetStartTicks() != 0 {
+			t.Errorf("exec of the short command: %v", ev)
+		}
+	}
+	if n != 2 {
+		t.Fatalf("%d execs of pid 510 filed, want 2", n)
+	}
+}

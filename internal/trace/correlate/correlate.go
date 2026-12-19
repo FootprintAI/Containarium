@@ -118,17 +118,25 @@ type proc struct {
 	lin   Lineage
 }
 
-// may reports whether a process whose start time is start may be p. An
-// unknown start on either side rules nothing out, except that where only p's
-// bound is known, a start after it is a later holder of the pid (#4492).
-// The bound is stamped just after the exec, so it is that process's: only a
-// holder that started in the moment between its exec and the stamp, after it
-// exited, would pass.
-func (p proc) may(start uint64) bool {
-	if p.start != 0 {
-		return sameProcess(p.start, start)
+// may reports whether a process whose start time is start may be p.
+func (p proc) may(start uint64) bool { return MayBeOne(p.start, p.bound, start, 0) }
+
+// MayBeOne reports whether two processes that held one pid may be the same,
+// from each one's start time and upper bound for it (all in ticks, 0 when not
+// known). Known starts must be equal; a known start after the other's bound
+// is a later holder of the pid (#4492); nothing known rules nothing out. A
+// bound is stamped just after its exec, so only a holder that started in the
+// moment between that exec and the stamp, after the first exited, would pass.
+func MayBeOne(aStart, aBound, bStart, bBound uint64) bool {
+	switch {
+	case aStart != 0 && bStart != 0:
+		return aStart == bStart
+	case aStart != 0:
+		return bBound == 0 || aStart <= bBound
+	case bStart != 0:
+		return aBound == 0 || bStart <= aBound
 	}
-	return start == 0 || p.bound == 0 || start <= p.bound
+	return true
 }
 
 // sameProcess reports whether two start times may belong to one process. An
