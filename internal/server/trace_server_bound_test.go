@@ -55,3 +55,28 @@ func TestCapTraceEvent_ManyArguments(t *testing.T) {
 		t.Fatalf("size %d, truncated %v; want just within %d", n, got.GetTruncated(), traceMaxEventBytes)
 	}
 }
+
+// emptyPageTraceStore answers every query with no rows but a positive total,
+// as a store does when retention deletes rows between its count and its fetch.
+type emptyPageTraceStore struct{ total int }
+
+func (s emptyPageTraceStore) Query(context.Context, trace.Filter) ([]*pb.TraceEvent, int, error) {
+	return nil, s.total, nil
+}
+
+// An empty page must not repeat the requested offset as next_offset (#4422).
+func TestTraceServer_EmptyPageHasNoNextOffset(t *testing.T) {
+	srv := NewTraceServer()
+	srv.SetStore(emptyPageTraceStore{total: 10})
+	resp, err := srv.QueryTraceEvents(ctxWithScopes("alice", false, auth.ScopeAuditRead),
+		&pb.QueryTraceEventsRequest{ContainerName: "alice-container", SessionId: "s1", Offset: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.GetEvents()) != 0 {
+		t.Fatalf("got %d events, want none", len(resp.GetEvents()))
+	}
+	if got := resp.GetNextOffset(); got != 0 {
+		t.Fatalf("next_offset = %d on an empty page, want 0", got)
+	}
+}
