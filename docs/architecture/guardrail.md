@@ -877,7 +877,12 @@ the two from the process tree and the hook rows:
   the box and never to a host process. The command line plays no part, so
   a box process that runs the same commands is filed as before.
   Exceptions: a session in which the agent's client was seen (an agent
-  started with `incus exec`) stays `BOX_INFERRED`. A chain more than 32
+  started with `incus exec`) stays `BOX_INFERRED`, whether the client was
+  seen before or after the process started, and so does a process that
+  inherits from it. A process inherits this negative from a parent only
+  when both name the same session, or when the child names none and the
+  parent is still running and known to be its own: a child of a reused pid
+  does not inherit another session's negative. A chain more than 32
   processes deep, or a daemon outside the host's initial pid namespace,
   is not recognised.
 

@@ -105,3 +105,85 @@ func TestAgentEntriesOverTheBoundTrustNoEntry(t *testing.T) {
 		t.Fatalf("tie = %v, want TieUnknown", l.Tie)
 	}
 }
+
+// A negative that rests on an entry no client was seen in stops holding once
+// a client is seen there: the process, and a child that inherits from it, is
+// then BOX_INFERRED, as in the order where the hook came first.
+func TestEntryNegativeLiftedWhenAClientIsSeenInIt(t *testing.T) {
+	c := New(fakeParents{120: {ppid: 119}})
+	c.Hook(Mark{Container: box, At: at(1), SessionID: "s1", PromptID: "pA"})
+	if l := c.Exec(Exec{Container: box, At: at(2), PID: 120, PPID: 119, Entry: agentEntry}); l.Tie != TieNone {
+		t.Fatalf("before the hook: tie = %v, want TieNone", l.Tie)
+	}
+	c.Exec(Exec{Container: box, At: at(3), PID: 101, PPID: agentPID, Hook: true, Entry: agentEntry})
+	if l := c.LineageOf(box, 120, 0); l.Tie != TieUnknown {
+		t.Errorf("after the hook: lineage of 120 = %v, want TieUnknown", l.Tie)
+	}
+	l := c.Exec(Exec{Container: box, At: at(4), PID: 121, PPID: 120, Entry: agentEntry})
+	if l.Tie != TieUnknown {
+		t.Errorf("child: tie = %v, want TieUnknown", l.Tie)
+	}
+	if a := c.Resolve(box, l, at(4)).Attribution; a != boxInferred {
+		t.Errorf("child: attribution = %v, want BOX_INFERRED", a)
+	}
+}
+
+// Past the bound on agent entries no entry is trusted, so no negative that
+// rests on one still holds.
+func TestEntryNegativeLiftedPastTheBound(t *testing.T) {
+	c := New(fakeParents{})
+	c.maxProcs = 2
+	if l := c.Exec(Exec{Container: box, At: at(1), PID: 130, PPID: 129, Entry: daemonEntry}); l.Tie != TieNone {
+		t.Fatalf("tie = %v, want TieNone", l.Tie)
+	}
+	// One hook pid, so that 130 stays within the bound on processes.
+	for i := uint32(0); i < 3; i++ {
+		c.Exec(Exec{Container: box, At: at(2), PID: 101, PPID: agentPID, Hook: true, Entry: agentEntry + i})
+	}
+	if l := c.LineageOf(box, 130, 0); l.Tie != TieUnknown {
+		t.Errorf("lineage of 130 = %v, want TieUnknown", l.Tie)
+	}
+}
+
+// A negative found by following the ancestry does not rest on an entry and is
+// kept when a client is later seen in the process's entry.
+func TestAncestryNegativeKeptWhenAClientIsSeenInItsEntry(t *testing.T) {
+	c := newBox()
+	c.Hook(Mark{Container: box, At: at(1), SessionID: "s1", PromptID: "pA"})
+	if l := c.Exec(Exec{Container: box, At: at(2), PID: 200, PPID: sshPID, Entry: agentEntry}); l.Tie != TieNone {
+		t.Fatalf("tie = %v, want TieNone", l.Tie)
+	}
+	c.Exec(Exec{Container: box, At: at(3), PID: 102, PPID: agentPID, Hook: true, Entry: agentEntry})
+	if l := c.LineageOf(box, 200, 0); l.Tie != TieNone {
+		t.Errorf("lineage of 200 = %v, want TieNone", l.Tie)
+	}
+}
+
+// A daemon exec's pid is reused by a process that forks and exits without an
+// exec. Its child cannot inherit the old holder's entry negative when the
+// child's own entry says otherwise, or says nothing; a child of the same
+// session still does after its parent exited.
+func TestEntryNegativeNotInheritedAcrossPidReuse(t *testing.T) {
+	c := New(fakeParents{})
+	c.Exec(Exec{Container: box, At: at(0), PID: 101, PPID: agentPID, Hook: true, Entry: agentEntry})
+	c.Hook(Mark{Container: box, At: at(1), SessionID: "s1", PromptID: "pA"})
+	if l := c.Exec(Exec{Container: box, At: at(2), PID: daemonEntry, PPID: 880, Entry: daemonEntry}); l.Tie != TieNone {
+		t.Fatalf("daemon exec: tie = %v, want TieNone", l.Tie)
+	}
+	cases := []struct {
+		name  string
+		pid   uint32
+		entry uint32
+		want  Tie
+	}{
+		{"child in the agent's session", 960, agentEntry, TieUnknown},
+		{"child begun in the box", 961, 0, TieUnknown},
+		{"child of the same session", 962, daemonEntry, TieNone},
+	}
+	for _, tc := range cases {
+		l := c.Exec(Exec{Container: box, At: at(3), PID: tc.pid, PPID: daemonEntry, Entry: tc.entry})
+		if l.Tie != tc.want {
+			t.Errorf("%s: tie = %v, want %v", tc.name, l.Tie, tc.want)
+		}
+	}
+}
