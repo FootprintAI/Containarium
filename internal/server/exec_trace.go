@@ -399,7 +399,8 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 		return // left the mode since it was queued
 	}
 	lin := r.corr.Exec(correlate.Exec{
-		Container: rec.Container, At: rec.At, PID: rec.Event.HostPID, PPID: rec.Event.PPID, Start: start, Hook: isHookExec(rec),
+		Container: rec.Container, At: rec.At, PID: rec.Event.HostPID, PPID: rec.Event.PPID, Start: start,
+		StartBound: rec.StartBound, Hook: isHookExec(rec),
 	})
 	b.execOpener(rec.Event.HostPID, start, rec.At, lin)
 	if isHookExec(rec) {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/guardraildropin"
 	"github.com/footprintai/containarium/internal/netbpf"
+	"github.com/footprintai/containarium/internal/threatdetect"
 	"github.com/footprintai/containarium/internal/trace"
 	"github.com/footprintai/containarium/internal/trace/correlate"
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -804,5 +805,35 @@ func TestExecTrace_OpenLineageRecoversWhenTheClientIsReread(t *testing.T) {
 	if !g.r.AttributeOpen(after) || after.GetSessionId() != "s1" ||
 		after.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
 		t.Errorf("open after the client was read: %v", after)
+	}
+}
+
+// A short command the client ran that exited before its exec was followed
+// keeps its lineage on its own opens, and does not pass it to a later holder
+// of its pid (#4492). The exec's stamp bounds its start time.
+func TestExecTrace_ReusedPIDOfAnExitedCommandIsNotItsLineage(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	g.w.bootTicks = func() (threatdetect.ProcStartTicks, error) { return 2000, nil }
+	g.hook(0, 501, "s1", "pA")
+	// 510 is gone when its exec is followed: its start cannot be read.
+	g.now = execTraceT0.Add(time.Second)
+	g.w.OnExecEvent(context.Background(), netbpf.ExecEvent{
+		HostPID: 510, PPID: pidClient, CgroupID: g.cgroup[g.box], Comm: "true", Filename: "/bin/true", Argv: []string{"/bin/true"},
+	})
+	g.r.drain()
+	g.hook(10, 502, "s1", "pB")
+	g.collected(20, false)
+
+	own := openRecord(g.box, 2, 510, 1990)
+	if !g.r.AttributeOpen(own) || own.GetPromptId() != "pA" ||
+		own.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		t.Errorf("open by the short command: %v", own)
+	}
+	// An SSH user's process gets pid 510 later.
+	g.tree[510] = [2]uint64{pidSSH, 2500}
+	reused := openRecord(g.box, 12, 510, 2500)
+	if !g.r.AttributeOpen(reused) || reused.GetPromptId() != "" ||
+		reused.GetAttribution() == pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		t.Errorf("open by a later holder of the pid: %v", reused)
 	}
 }

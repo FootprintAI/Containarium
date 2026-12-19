@@ -76,6 +76,11 @@ type Exec struct {
 	PID, PPID uint32
 	// Start is the process's start time in ticks, 0 when not known.
 	Start uint64
+	// StartBound is an upper bound for the process's start time in ticks,
+	// taken when the exec was seen; 0 when not known. Where Start is not
+	// known it tells a later holder of the pid, which started after it, from
+	// this process (#4492).
+	StartBound uint64
 	// Hook: the program is the managed guardrail hook binary, which only the
 	// agent's client starts. Its parent is recorded as the agent.
 	Hook bool
@@ -109,7 +114,21 @@ type Resolver interface {
 type proc struct {
 	ppid  uint32
 	start uint64
+	bound uint64 // upper bound for start, used while start is 0; 0 when not known
 	lin   Lineage
+}
+
+// may reports whether a process whose start time is start may be p. An
+// unknown start on either side rules nothing out, except that where only p's
+// bound is known, a start after it is a later holder of the pid (#4492).
+// The bound is stamped just after the exec, so it is that process's: only a
+// holder that started in the moment between its exec and the stamp, after it
+// exited, would pass.
+func (p proc) may(start uint64) bool {
+	if p.start != 0 {
+		return sameProcess(p.start, start)
+	}
+	return start == 0 || p.bound == 0 || start <= p.bound
 }
 
 // sameProcess reports whether two start times may belong to one process. An
@@ -166,7 +185,7 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	prev, seen := b.procs[e.PID]
 	// The same process running another program keeps what it had, whether
 	// that was the agent's chain or not.
-	again := seen && prev.ppid == e.PPID && sameProcess(prev.start, e.Start)
+	again := seen && prev.ppid == e.PPID && prev.may(e.Start)
 	switch {
 	case e.Hook:
 		var agentStart uint64
@@ -197,7 +216,17 @@ func (c *Correlator) Exec(e Exec) Lineage {
 			b.order = b.order[1:]
 		}
 	}
-	b.procs[e.PID] = proc{ppid: e.PPID, start: e.Start, lin: lin}
+	start, bound := e.Start, e.StartBound
+	if again {
+		// The same process: keep what was read about its start before.
+		if start == 0 {
+			start = prev.start
+		}
+		if prev.bound != 0 && (bound == 0 || prev.bound < bound) {
+			bound = prev.bound
+		}
+	}
+	b.procs[e.PID] = proc{ppid: e.PPID, start: start, bound: bound, lin: lin}
 	return lin
 }
 
@@ -265,7 +294,7 @@ func (c *Correlator) walk(b *boxState, pid uint32, start uint64) Lineage {
 			return Lineage{Tie: TieUnknown}
 		}
 		p, known := b.procs[pid]
-		if known && sameProcess(p.start, start) && (!alive || sameProcess(p.start, live)) {
+		if known && p.may(start) && (!alive || p.may(live)) {
 			return p.lin
 		}
 		if !alive {

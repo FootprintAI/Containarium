@@ -1,0 +1,116 @@
+package correlate
+
+import "testing"
+
+// Regressions for #4492: a process remembered with no start time (it exited
+// before its start was read) must not pass its lineage to a later holder of
+// its pid, while its own events, followed after it exited, keep it.
+
+const (
+	shortPID   = 110 // a short agent command, gone before its exec is followed
+	shortStart = 40  // its real start, in ticks
+	shortBound = 50  // the exec's stamp: an upper bound for its start
+	reuseStart = 70  // a later holder of the pid, started after the bound
+)
+
+// shortCommand returns a correlator in which the agent ran a short command
+// under prompt pA that had exited when its exec was followed, and the live
+// tree it reads.
+func shortCommand(t *testing.T) (*Correlator, fakeParents) {
+	t.Helper()
+	live := fakeParents{agentPID: {ppid: 1, start: 3}, sshPID: {ppid: 1, start: 4}}
+	c := New(live)
+	c.Exec(Exec{Container: box, At: at(0), PID: 101, PPID: agentPID, Hook: true})
+	c.Hook(Mark{Container: box, At: at(1), SessionID: "s1", PromptID: "pA"})
+	l := c.Exec(Exec{Container: box, At: at(2), PID: shortPID, PPID: agentPID, StartBound: shortBound})
+	if l.Tie != TieAgent {
+		t.Fatalf("short command tie = %v, want TieAgent", l.Tie)
+	}
+	c.Hook(Mark{Container: box, At: at(5), SessionID: "s1", PromptID: "pB"})
+	return c, live
+}
+
+func TestLaterHolderOfARememberedPIDWithNoStartIsNotTheAgent(t *testing.T) {
+	cases := []struct {
+		name   string
+		reused map[uint32]liveProc // added to the live tree after the command exited
+		ask    func(c *Correlator) Lineage
+	}{
+		{"file open by an SSH user's process on the pid",
+			map[uint32]liveProc{shortPID: {ppid: sshPID, start: reuseStart}},
+			func(c *Correlator) Lineage { return c.LineageOf(box, shortPID, reuseStart) }},
+		{"file open by the later holder, gone before the lookup",
+			nil,
+			func(c *Correlator) Lineage { return c.LineageOf(box, shortPID, reuseStart) }},
+		{"file open by a child of the later holder",
+			map[uint32]liveProc{shortPID: {ppid: sshPID, start: reuseStart}, 111: {ppid: shortPID, start: reuseStart + 1}},
+			func(c *Correlator) Lineage { return c.LineageOf(box, 111, reuseStart+1) }},
+		{"exec under the later holder",
+			map[uint32]liveProc{shortPID: {ppid: sshPID, start: reuseStart}},
+			func(c *Correlator) Lineage {
+				return c.Exec(Exec{Container: box, At: at(6), PID: 500, PPID: shortPID, Start: reuseStart + 1})
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, live := shortCommand(t)
+			for pid, p := range tc.reused {
+				live[pid] = p
+			}
+			l := tc.ask(c)
+			if l.Tie == TieAgent {
+				t.Fatalf("tie = TieAgent, want not the agent")
+			}
+			if got := c.Resolve(box, l, at(6)).Attribution; got == lineage {
+				t.Fatalf("attribution = %v, must not be PROCESS_LINEAGE", got)
+			}
+		})
+	}
+}
+
+// A later holder that the agent itself started is the agent's, but a new
+// chain: it does not keep the short command's prompt.
+func TestLaterHolderUnderTheAgentStartsANewChain(t *testing.T) {
+	c, _ := shortCommand(t)
+	l := c.Exec(Exec{Container: box, At: at(6), PID: shortPID, PPID: agentPID, Start: reuseStart})
+	if got := c.Resolve(box, l, at(6)).PromptID; got != "pB" {
+		t.Fatalf("reused pid prompt = %q, want pB", got)
+	}
+}
+
+func TestShortAgentCommandKeepsItsLineageOnItsOwnOpens(t *testing.T) {
+	cases := []struct {
+		name string
+		pid  uint32
+		st   uint64
+	}{
+		{"its own file open", shortPID, shortStart},
+		{"its own file open, start at the bound", shortPID, shortBound},
+		{"its own file open, start not known", shortPID, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := shortCommand(t)
+			l := c.LineageOf(box, tc.pid, tc.st)
+			if l.Tie != TieAgent {
+				t.Fatalf("tie = %v, want TieAgent", l.Tie)
+			}
+			v := c.Resolve(box, l, at(3))
+			if v.Attribution != lineage || v.PromptID != "pA" {
+				t.Fatalf("verdict = %+v, want PROCESS_LINEAGE with pA", v)
+			}
+		})
+	}
+}
+
+// A child of the short command, followed after both exited, keeps the chain.
+func TestChildOfAShortAgentCommandKeepsItsLineage(t *testing.T) {
+	c, _ := shortCommand(t)
+	l := c.Exec(Exec{Container: box, At: at(3), PID: 111, PPID: shortPID, StartBound: shortBound + 1})
+	if l.Tie != TieAgent {
+		t.Fatalf("child tie = %v, want TieAgent", l.Tie)
+	}
+	if got := c.LineageOf(box, 111, shortStart+1).Tie; got != TieAgent {
+		t.Fatalf("child file open tie = %v, want TieAgent", got)
+	}
+}
