@@ -148,6 +148,13 @@ type ExecTraceRecorder struct {
 	enabled      atomic.Pointer[map[string]struct{}]
 	queue        chan ExecEventRecord
 	queueDropped atomic.Uint64
+	// intake counts the records offered and not yet followed (queued, or
+	// in observe); intakeLow is no later than the oldest of them. Records
+	// are stamped in time order by one consumer, and the queue keeps that
+	// order. Guarded by intakeMu.
+	intakeMu  sync.Mutex
+	intake    int
+	intakeLow time.Time
 
 	mu    sync.Mutex
 	boxes map[string]*execTraceBox
@@ -156,6 +163,7 @@ type ExecTraceRecorder struct {
 	// the grace ends.
 	leaving map[string]*execTraceBox
 	outbox  []*pb.TraceEvent // resolved, not yet stored
+	sending []*pb.TraceEvent // taken from the outbox by a flush that is storing them
 	seq     uint64
 	missed  uint64 // ringLost + queueDropped when last looked at
 	// outboxDropped counts events dropped because the store kept failing.
@@ -314,9 +322,16 @@ func (r *ExecTraceRecorder) Offer(rec ExecEventRecord) {
 	if !r.follows(rec.Container) {
 		return
 	}
+	r.intakeMu.Lock()
+	r.intake++
+	if r.intake == 1 {
+		r.intakeLow = rec.At
+	}
+	r.intakeMu.Unlock()
 	select {
 	case r.queue <- rec:
 	default:
+		r.intakeDone()
 		r.queueDropped.Add(1)
 		r.noteLoss(rec.Container, pb.TraceGapReason_TRACE_GAP_REASON_RECORDER_OVERFLOW, processSource, 1, rec.At, rec.At)
 	}
@@ -366,6 +381,13 @@ func isHookExec(rec ExecEventRecord) bool {
 // The correlation is only ever touched under r.mu and for a box in r.boxes,
 // so a box that left the mode leaves nothing behind there.
 func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
+	r.intakeMu.Lock()
+	if rec.At.After(r.intakeLow) {
+		r.intakeLow = rec.At
+	}
+	r.intakeMu.Unlock()
+	// Runs after r.mu is released: the record is then kept or noted.
+	defer r.intakeDone()
 	var start uint64
 	if r.parents != nil {
 		_, start, _ = r.parents.Parent(rec.Event.HostPID) // 0 when it is already gone
@@ -381,6 +403,9 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 		Entry: rec.Event.HostEntryPID,
 	})
 	b.execOpener(rec.Event.HostPID, start, rec.At, lin)
+	if isHookExec(rec) {
+		r.clientReread(b, rec)
+	}
 	if rec.At.Sub(b.window) >= time.Minute {
 		b.window, b.agentRows, b.otherRows = rec.At, 0, 0
 	}
@@ -404,6 +429,26 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 	r.seq++
 	b.pending = append(b.pending, pendingExec{rec: rec, start: start, seq: r.seq, lin: lin, incomplete: b.gap})
 	b.gap = false
+}
+
+// clientReread replaces a lineage taken at the client's opens while the client
+// could not be told from a reused pid (#4412), once a later hook has read it.
+// It holds from this hook on. The caller holds r.mu.
+func (r *ExecTraceRecorder) clientReread(b *execTraceBox, rec ExecEventRecord) {
+	if r.parents == nil {
+		return
+	}
+	pid := rec.Event.PPID
+	_, start, ok := r.parents.Parent(pid)
+	if !ok {
+		return
+	}
+	if prior, taken := b.openLineageAt(pid, start, rec.At); !taken || prior.Tie == correlate.TieAgent {
+		return
+	}
+	if lin := r.corr.LineageOf(rec.Container, pid, start); lin.Tie == correlate.TieAgent {
+		b.execOpener(pid, start, rec.At, lin)
+	}
 }
 
 // drain follows every queued record.
@@ -508,8 +553,8 @@ func (r *ExecTraceRecorder) AttributeOpen(ev *pb.TraceEvent) bool {
 	return true
 }
 
-// execOpener updates the open-time lineages of a process that started a
-// program at at with lineage lin. A lineage taken at an open from at on was
+// execOpener updates the open-time lineages of a process whose lineage is lin
+// from at on, normally because it started a program then. A lineage taken at an open from at on was
 // taken before this exec was followed, so it is replaced.
 func (b *execTraceBox) execOpener(pid uint32, start uint64, at time.Time, lin correlate.Lineage) {
 	ls, ok := b.opens[pid]
@@ -640,8 +685,13 @@ func (r *ExecTraceRecorder) flush(ctx context.Context, final bool) {
 	}
 	r.forgetLeftLocked(now)
 	out := r.outbox
-	r.outbox = nil
+	r.outbox, r.sending = nil, out
 	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.sending = nil
+		r.mu.Unlock()
+	}()
 
 	for len(out) > 0 {
 		n := min(execTraceInsertBatch, len(out))
@@ -668,6 +718,45 @@ func (r *ExecTraceRecorder) keep(unsent []*pb.TraceEvent, err error) {
 		log.Printf("[exec-trace] trace store failing: dropped %d exec events (%d in total)", over, r.outboxDropped)
 	}
 	log.Printf("[exec-trace] store %d exec events: %v (retrying)", len(r.outbox), err)
+}
+
+// intakeDone is one offered record followed, or dropped and noted.
+func (r *ExecTraceRecorder) intakeDone() {
+	r.intakeMu.Lock()
+	if r.intake > 0 {
+		r.intake--
+	}
+	r.intakeMu.Unlock()
+}
+
+// heldSince is the time of the oldest record the recorder still holds and
+// may yet drop (queued, waiting for hook rows, or not stored yet); held is
+// false when it holds none. A loss it notes later is never dated before it.
+func (r *ExecTraceRecorder) heldSince() (oldest time.Time, held bool) {
+	consider := func(t time.Time) {
+		if !held || t.Before(oldest) {
+			oldest, held = t, true
+		}
+	}
+	// The intake first: a record that leaves it is already kept below.
+	r.intakeMu.Lock()
+	if r.intake > 0 {
+		consider(r.intakeLow)
+	}
+	r.intakeMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, b := range r.boxes {
+		for _, p := range b.pending {
+			consider(p.rec.At)
+		}
+	}
+	for _, evs := range [][]*pb.TraceEvent{r.outbox, r.sending} {
+		for _, ev := range evs {
+			consider(ev.GetOccurredAt().AsTime())
+		}
+	}
+	return oldest, held
 }
 
 // Start follows queued records and flushes on a timer until ctx is done or

@@ -826,3 +826,28 @@ func TestExecTrace_DaemonExecRoundIsUnattributed(t *testing.T) {
 		t.Errorf("stats %+v, want all 7 execs stored", st)
 	}
 }
+
+// A client that could not be read at its first hook is BOX_INFERRED (#4412).
+// Once a later hook reads it, its opens from then on are the agent's again,
+// though it has been opening files all along; the earlier open stays as it was.
+func TestExecTrace_OpenLineageRecoversWhenTheClientIsReread(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	delete(g.tree, pidClient)
+	g.hook(0, 501, "s1", "pA")
+	g.tree[pidClient] = [2]uint64{pidInit, 50}
+	before := openRecord(g.box, 2, pidClient, 50)
+	g.r.NoteOpen(before)
+	g.hook(10, 502, "s1", "pB")
+	after := openRecord(g.box, 12, pidClient, 50)
+	after.EventId = "file-open-after"
+	g.r.NoteOpen(after)
+	g.collected(20, false)
+
+	if !g.r.AttributeOpen(before) || before.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_BOX_INFERRED {
+		t.Errorf("open before the client was read: %v", before)
+	}
+	if !g.r.AttributeOpen(after) || after.GetSessionId() != "s1" ||
+		after.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		t.Errorf("open after the client was read: %v", after)
+	}
+}

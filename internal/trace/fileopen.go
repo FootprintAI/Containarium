@@ -179,6 +179,24 @@ func (a *OpenAggregator) Drain(now time.Time) []*pb.TraceEvent {
 	return a.takeClosedLocked()
 }
 
+// Oldest is the first open of the oldest record held, open or closed and not
+// yet drained; ok is false when none is held.
+func (a *OpenAggregator) Oldest() (oldest time.Time, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range a.closed {
+		if !ok || r.first.Before(oldest) {
+			oldest, ok = r.first, true
+		}
+	}
+	for _, r := range a.pending {
+		if !ok || r.first.Before(oldest) {
+			oldest, ok = r.first, true
+		}
+	}
+	return oldest, ok
+}
+
 // Flush closes and returns every record, as on shutdown.
 func (a *OpenAggregator) Flush() []*pb.TraceEvent {
 	a.mu.Lock()
