@@ -125,6 +125,7 @@ type execTraceBox struct {
 // openLineage is a process's lineage from at on. start names the process.
 type openLineage struct {
 	start    uint64
+	bound    uint64 // upper bound for start, while start is 0; 0 when not known
 	at       time.Time
 	lin      correlate.Lineage
 	lastOpen time.Time
@@ -296,16 +297,18 @@ func (b *execTraceBox) pruneOpens(now time.Time) {
 // laterOf is the next lineage of the same process after ls[i], if any.
 func laterOf(ls []openLineage, i int) *openLineage {
 	for j := i + 1; j < len(ls); j++ {
-		if sameStart(ls[j].start, ls[i].start) {
+		if ls[j].names(ls[i].start, ls[i].bound) {
 			return &ls[j]
 		}
 	}
 	return nil
 }
 
-// sameStart reports whether two start times may name one process; an
-// unknown one rules nothing out.
-func sameStart(a, b uint64) bool { return a == 0 || b == 0 || a == b }
+// names reports whether l may be the lineage of the process with this start
+// time and upper bound for it (0 when not known).
+func (l openLineage) names(start, bound uint64) bool {
+	return correlate.MayBeOne(l.start, l.bound, start, bound)
+}
 
 func (r *ExecTraceRecorder) follows(container string) bool {
 	m := r.enabled.Load()
@@ -388,9 +391,18 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 	r.intakeMu.Unlock()
 	// Runs after r.mu is released: the record is then kept or noted.
 	defer r.intakeDone()
+	// The stamp bounds the exec'd process's start, give or take the clock
+	// skew the kill path allows for it.
+	bound := rec.StartBound
+	if bound != 0 {
+		bound += execStampSlackTicks
+	}
 	var start uint64
 	if r.parents != nil {
 		_, start, _ = r.parents.Parent(rec.Event.HostPID) // 0 when it is already gone
+		if bound != 0 && start > bound {
+			start = 0 // a later holder of the pid: the exec'd process started before the stamp
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -399,9 +411,16 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 		return // left the mode since it was queued
 	}
 	lin := r.corr.Exec(correlate.Exec{
-		Container: rec.Container, At: rec.At, PID: rec.Event.HostPID, PPID: rec.Event.PPID, Start: start, Hook: isHookExec(rec),
+		Container: rec.Container, At: rec.At, PID: rec.Event.HostPID, PPID: rec.Event.PPID, Start: start,
+		StartBound: bound, Hook: isHookExec(rec),
 	})
-	b.execOpener(rec.Event.HostPID, start, rec.At, lin)
+	// What the correlator keeps of the process's start, an earlier exec of it
+	// included, so that a re-exec with no stamp still keeps a bound.
+	if s, bd, ok := r.corr.Started(rec.Container, rec.Event.HostPID); ok {
+		b.execOpener(rec.Event.HostPID, s, bd, rec.At, lin)
+	} else {
+		b.execOpener(rec.Event.HostPID, start, bound, rec.At, lin)
+	}
 	if isHookExec(rec) {
 		r.clientReread(b, rec)
 	}
@@ -446,7 +465,7 @@ func (r *ExecTraceRecorder) clientReread(b *execTraceBox, rec ExecEventRecord) {
 		return
 	}
 	if lin := r.corr.LineageOf(rec.Container, pid, start); lin.Tie == correlate.TieAgent {
-		b.execOpener(pid, start, rec.At, lin)
+		b.execOpener(pid, start, 0, rec.At, lin)
 	}
 }
 
@@ -554,8 +573,10 @@ func (r *ExecTraceRecorder) AttributeOpen(ev *pb.TraceEvent) bool {
 
 // execOpener updates the open-time lineages of a process whose lineage is lin
 // from at on, normally because it started a program then. A lineage taken at an open from at on was
-// taken before this exec was followed, so it is replaced.
-func (b *execTraceBox) execOpener(pid uint32, start uint64, at time.Time, lin correlate.Lineage) {
+// taken before this exec was followed, so it is replaced. bound is an upper
+// bound for start, 0 when not known: a lineage of a later holder of the pid is
+// kept.
+func (b *execTraceBox) execOpener(pid uint32, start, bound uint64, at time.Time, lin correlate.Lineage) {
 	ls, ok := b.opens[pid]
 	if !ok {
 		return // it has not opened a watched file: its opens look it up afresh
@@ -563,7 +584,7 @@ func (b *execTraceBox) execOpener(pid uint32, start uint64, at time.Time, lin co
 	kept := ls[:0]
 	var last time.Time
 	for _, l := range ls {
-		if sameStart(l.start, start) && !l.at.Before(at) {
+		if l.names(start, bound) && !l.at.Before(at) {
 			if l.lastOpen.After(last) {
 				last = l.lastOpen
 			}
@@ -574,7 +595,7 @@ func (b *execTraceBox) execOpener(pid uint32, start uint64, at time.Time, lin co
 	if last.IsZero() {
 		last = at
 	}
-	b.opens[pid] = append(kept, openLineage{start: start, at: at, lin: lin, lastOpen: last})
+	b.opens[pid] = append(kept, openLineage{start: start, bound: bound, at: at, lin: lin, lastOpen: last})
 }
 
 // NoteOpen takes the lineage of the process that made one watched open, for
@@ -616,7 +637,7 @@ func (r *ExecTraceRecorder) NoteOpen(ev *pb.TraceEvent) {
 func (b *execTraceBox) openLineageAt(pid uint32, start uint64, at time.Time) (correlate.Lineage, bool) {
 	var best *openLineage
 	for i, l := range b.opens[pid] {
-		if !sameStart(l.start, start) || l.at.After(at) {
+		if !l.names(start, 0) || l.at.After(at) {
 			continue
 		}
 		if best == nil || !l.at.Before(best.at) {

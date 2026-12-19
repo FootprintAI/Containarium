@@ -69,6 +69,12 @@ type ExecEventRecord struct {
 	TenantID  string
 	At        time.Time
 	Event     netbpf.ExecEvent
+	// StartBound is the boot-clock stamp taken when the exec was seen: an
+	// upper bound for the process's start time, in /proc/<pid>/stat field 22
+	// units; 0 when the clock read failed. The trace recorder uses it to tell
+	// a process that exited before its start was read from a later holder of
+	// its pid (#4492).
+	StartBound uint64
 }
 
 type execSubscriber struct {
@@ -572,7 +578,7 @@ func (w *ExecWatcher) OnExecEvent(_ context.Context, ev netbpf.ExecEvent) {
 		w.mu.Unlock()
 		return
 	}
-	rec := ExecEventRecord{Container: target.Container, TenantID: target.TenantID, At: w.now(), Event: ev}
+	rec := ExecEventRecord{Container: target.Container, TenantID: target.TenantID, At: w.now(), Event: ev, StartBound: uint64(start)}
 	w.appendRingLocked(rec)
 	for id, s := range w.subs {
 		if s.container != "" && s.container != rec.Container {

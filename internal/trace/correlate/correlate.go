@@ -76,6 +76,11 @@ type Exec struct {
 	PID, PPID uint32
 	// Start is the process's start time in ticks, 0 when not known.
 	Start uint64
+	// StartBound is an upper bound for the process's start time in ticks,
+	// taken when the exec was seen; 0 when not known. Where Start is not
+	// known it tells a later holder of the pid, which started after it, from
+	// this process (#4492).
+	StartBound uint64
 	// Hook: the program is the managed guardrail hook binary, which only the
 	// agent's client starts. Its parent is recorded as the agent.
 	Hook bool
@@ -109,7 +114,29 @@ type Resolver interface {
 type proc struct {
 	ppid  uint32
 	start uint64
+	bound uint64 // upper bound for start, used while start is 0; 0 when not known
 	lin   Lineage
+}
+
+// may reports whether a process whose start time is start may be p.
+func (p proc) may(start uint64) bool { return MayBeOne(p.start, p.bound, start, 0) }
+
+// MayBeOne reports whether two processes that held one pid may be the same,
+// from each one's start time and upper bound for it (all in ticks, 0 when not
+// known). Known starts must be equal; a known start after the other's bound
+// is a later holder of the pid (#4492); nothing known rules nothing out. A
+// bound is stamped just after its exec, so only a holder that started in the
+// moment between that exec and the stamp, after the first exited, would pass.
+func MayBeOne(aStart, aBound, bStart, bBound uint64) bool {
+	switch {
+	case aStart != 0 && bStart != 0:
+		return aStart == bStart
+	case aStart != 0:
+		return bBound == 0 || aStart <= bBound
+	case bStart != 0:
+		return aBound == 0 || bStart <= aBound
+	}
+	return true
 }
 
 // sameProcess reports whether two start times may belong to one process. An
@@ -166,7 +193,7 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	prev, seen := b.procs[e.PID]
 	// The same process running another program keeps what it had, whether
 	// that was the agent's chain or not.
-	again := seen && prev.ppid == e.PPID && sameProcess(prev.start, e.Start)
+	again := seen && prev.ppid == e.PPID && MayBeOne(prev.start, prev.bound, e.Start, e.StartBound)
 	switch {
 	case e.Hook:
 		var agentStart uint64
@@ -178,7 +205,8 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	case again:
 		lin = prev.lin
 	default:
-		switch c.agentTie(b, e.PPID, 0) {
+		// The parent was there at the exec, so it started before its stamp.
+		switch c.agentTie(b, e.PPID, 0, e.StartBound) {
 		case TieAgent:
 			lin = Lineage{Tie: TieAgent, Anchor: e.At}
 		case TieUnknown:
@@ -186,7 +214,7 @@ func (c *Correlator) Exec(e Exec) Lineage {
 			// would then match it to the client.
 			lin = Lineage{Tie: TieUnknown}
 		default:
-			lin = c.walk(b, e.PPID, 0)
+			lin = c.walk(b, e.PPID, 0, e.StartBound)
 			// An agent met further up is not this chain's start.
 		}
 	}
@@ -197,22 +225,49 @@ func (c *Correlator) Exec(e Exec) Lineage {
 			b.order = b.order[1:]
 		}
 	}
-	b.procs[e.PID] = proc{ppid: e.PPID, start: e.Start, lin: lin}
+	start, bound := e.Start, e.StartBound
+	if again {
+		// The same process: keep what was read about its start before.
+		if start == 0 {
+			start = prev.start
+		}
+		if prev.bound != 0 && (bound == 0 || prev.bound < bound) {
+			bound = prev.bound
+		}
+	}
+	b.procs[e.PID] = proc{ppid: e.PPID, start: start, bound: bound, lin: lin}
 	return lin
+}
+
+// Started is what is known of the start of the process remembered under pid:
+// its start time and an upper bound for it, in ticks, 0 when not known. A
+// re-exec keeps what an earlier exec of the same process had. ok is false
+// when nothing is remembered under pid.
+func (c *Correlator) Started(container string, pid uint32) (start, bound uint64, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b := c.boxes[container]
+	if b == nil {
+		return 0, 0, false
+	}
+	p, ok := b.procs[pid]
+	return p.start, p.bound, ok
 }
 
 // agentTie reports whether pid is still the client process recorded under it:
 // TieAgent when it is, TieNone when it is not, and TieUnknown when a client
 // recorded with no start time cannot be told from a later holder of its pid
 // (#4412). start is pid's start time when the caller has it, else 0; the live
-// one is used when the caller's is not known.
-func (c *Correlator) agentTie(b *boxState, pid uint32, start uint64) Tie {
+// one is used when the caller's is not known. bound is an upper bound for
+// pid's start, else 0: a live process that started after it is a later
+// holder of the pid and is not read.
+func (c *Correlator) agentTie(b *boxState, pid uint32, start, bound uint64) Tie {
 	recorded, ok := b.agents[pid]
 	if !ok {
 		return TieNone
 	}
 	if c.parents != nil {
-		if _, live, ok := c.parents.Parent(pid); ok {
+		if _, live, ok := c.parents.Parent(pid); ok && (bound == 0 || live <= bound) {
 			if !sameProcess(recorded, live) {
 				delete(b.agents, pid)
 				return TieNone
@@ -223,6 +278,8 @@ func (c *Correlator) agentTie(b *boxState, pid uint32, start uint64) Tie {
 		}
 	}
 	switch {
+	case start == 0 && bound != 0 && recorded > bound:
+		return TieNone // the client started after the process asked about
 	case start == 0:
 		return TieAgent // nothing tells them apart; the pid is the client's
 	case recorded == 0:
@@ -237,8 +294,11 @@ func (c *Correlator) agentTie(b *boxState, pid uint32, start uint64) Tie {
 // is remembered under a pid is used only while the live process there, if it
 // can be read, is the same one. An agent met this way gives no anchor: the
 // processes between were not seen starting, so when the chain began is not
-// known. start is pid's start time when the caller has it, else 0.
-func (c *Correlator) walk(b *boxState, pid uint32, start uint64) Lineage {
+// known. start is pid's start time when the caller has it, else 0; bound is
+// an upper bound for it, else 0. A live process at pid that started after the
+// bound is a later holder of the pid: pid is then taken as gone, as when an
+// exec's parent exited and its pid was reused before the exec was followed.
+func (c *Correlator) walk(b *boxState, pid uint32, start, bound uint64) Lineage {
 	for i := 0; i < maxWalk; i++ {
 		if pid <= 1 {
 			return Lineage{Tie: TieNone}
@@ -249,6 +309,9 @@ func (c *Correlator) walk(b *boxState, pid uint32, start uint64) Lineage {
 		if c.parents != nil {
 			next, live, alive = c.parents.Parent(pid)
 		}
+		if alive && bound != 0 && live > bound {
+			alive = false
+		}
 		if alive && !sameProcess(start, live) {
 			break // not the process that was asked about
 		}
@@ -258,20 +321,20 @@ func (c *Correlator) walk(b *boxState, pid uint32, start uint64) Lineage {
 		if seen == 0 && alive {
 			seen = live
 		}
-		switch c.agentTie(b, pid, seen) {
+		switch c.agentTie(b, pid, seen, bound) {
 		case TieAgent:
 			return Lineage{Tie: TieAgent}
 		case TieUnknown:
 			return Lineage{Tie: TieUnknown}
 		}
 		p, known := b.procs[pid]
-		if known && sameProcess(p.start, start) && (!alive || sameProcess(p.start, live)) {
+		if known && MayBeOne(p.start, p.bound, start, bound) && (!alive || p.may(live)) {
 			return p.lin
 		}
 		if !alive {
 			break
 		}
-		pid, start = next, 0
+		pid, start, bound = next, 0, 0
 	}
 	return Lineage{Tie: TieUnknown}
 }
@@ -286,7 +349,7 @@ func (c *Correlator) LineageOf(container string, pid uint32, start uint64) Linea
 	if b == nil {
 		b = &boxState{}
 	}
-	return c.walk(b, pid, start)
+	return c.walk(b, pid, start, 0)
 }
 
 // Hook records a collected hook row. A row with no session is ignored.
