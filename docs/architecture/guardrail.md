@@ -890,11 +890,20 @@ collected: normally within a minute. What cannot be told is not guessed:
   queue dropped records.
 
 **File opens.** Where such a box also has the workspace watch on
-(`containarium security workspace-watch`), each `FILE_OPEN` record is tied to
-the session and prompt of the process that opened the file, by the same
-rules, when the record closes (a minute after its first open). Without
+(`containarium security workspace-watch`), each `FILE_OPEN` record gets the
+session ID when it closes (a minute after its first open). It also gets a
+prompt ID if the opening process's lineage identifies a prompt. Without
 one-session mode a file-open record carries no session and no query returns
-it. The opening process's lineage is taken when it opens the file, so a
+it.
+
+Claude Code's built-in Read, Edit and Write tools open files inside the
+long-lived client process. An open attributed directly to the client carries
+the session ID and `PROCESS_LINEAGE`. Even during an active prompt, the
+prompt ID is empty and `incomplete=false` under normal collection. An open
+from a worker thread gets `BOX_INFERRED` with no prompt ID because the kernel
+reports the thread's start time instead of the process's start time.
+
+The opening process's lineage is taken when it opens the file, so a
 process that is reparented and starts another program before the record
 closes, or exits, keeps the lineage it had then. A box that stops or leaves
 one-session mode is still answered for during a grace period (the merge window

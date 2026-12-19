@@ -598,6 +598,7 @@ func TestExecTrace_AttributeOpen(t *testing.T) {
 		incomplete bool
 	}{
 		"prompt A's process, opening during prompt B": {openRecord(g.box, 12, 510, 1510), "s1", "pA", lineage, false},
+		"Claude Code client opening during prompt B":  {openRecord(g.box, 12, pidClient, 50), "s1", "", lineage, false},
 		"the SSH user's shell":                        {openRecord(g.box, 12, pidSSH, 60), "s1", "", unattributed, false},
 		"an earlier holder of the SSH shell's pid":    {openRecord(g.box, 12, pidSSH, 59), "s1", "", inferred, false},
 		"a process never seen starting":               {openRecord(g.box, 12, 950, 7), "s1", "", inferred, false},
