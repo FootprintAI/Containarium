@@ -1,0 +1,1 @@
+- **An empty trace page no longer repeats the requested offset as `next_offset`** (#4422). When retention removes rows between the store counting and fetching them, the response now reports `next_offset` 0 instead of the same offset again.
