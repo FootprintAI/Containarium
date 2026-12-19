@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"math"
+	"sort"
 	"sync"
 	"time"
 
@@ -30,8 +31,10 @@ const (
 	workspaceFlushInterval = 5 * time.Second
 	// workspaceStoreTimeout bounds one store write.
 	workspaceStoreTimeout = 10 * time.Second
-	// workspaceRetryMax bounds the records held after a failed write; past it
-	// the oldest are dropped and counted.
+	// workspaceRetryMax bounds the records held after a failed write, over all
+	// boxes; past it the boxes holding the most lose their oldest first, so
+	// one busy box cannot push out another's records (#4490). Dropped records
+	// are counted.
 	workspaceRetryMax = 65536
 )
 
@@ -80,8 +83,9 @@ type workspaceRecorder struct {
 	flushMu                  sync.Mutex
 	lastLost, lastUnresolved uint64
 	statsErr                 string
-	retry                    []*pb.TraceEvent
+	retry                    map[string][]*pb.TraceEvent // box -> records a failed write left, oldest first
 	storeDropped             uint64
+	storeRejected            uint64
 	// losses is where records the retry bound dropped are noted, to be
 	// stored as box gaps (#4385); nil until SetWorkspaceBoxLosses.
 	losses boxLossNoter
@@ -337,30 +341,163 @@ func (ws *workspaceRecorder) noteLossLocked() {
 	}
 }
 
+// storeLocked writes records with those a failed write left. A record the
+// store cannot take is dropped and noted as a gap of its box rather than
+// rejecting the others (#4490). When the write fails, each box is written on
+// its own, so a box whose records the database refuses holds back only its
+// own; the boxes still failing are held for the next flush.
 func (ws *workspaceRecorder) storeLocked(ctx context.Context, records []*pb.TraceEvent) {
-	batch := append(ws.retry, records...)
+	held := ws.retry
 	ws.retry = nil
-	if len(batch) == 0 {
+	if held == nil {
+		held = make(map[string][]*pb.TraceEvent)
+	}
+	now := time.Now()
+	var rejected []*pb.TraceEvent
+	var firstErr error
+	for _, ev := range records {
+		if err := trace.Storable(ev, now); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			rejected = append(rejected, ev)
+			continue
+		}
+		box := ev.GetContainerName()
+		held[box] = append(held[box], ev)
+	}
+	if len(rejected) > 0 {
+		ws.noteLostLocked(rejected)
+		ws.storeRejected += uint64(len(rejected))
+		log.Printf("[file-open-telemetry] trace store cannot take %d workspace records, dropped (%d in total): %v", len(rejected), ws.storeRejected, firstErr)
+	}
+	if len(held) == 0 {
 		return
 	}
+	boxes := make([]string, 0, len(held))
+	var batch []*pb.TraceEvent
+	for box := range held {
+		boxes = append(boxes, box)
+	}
+	sort.Strings(boxes)
+	for _, box := range boxes {
+		batch = append(batch, held[box]...)
+	}
+	// One deadline for the whole write: a store that hangs is not waited on
+	// once per box.
 	sctx, cancel := context.WithTimeout(ctx, workspaceStoreTimeout)
+	defer cancel()
 	err := ws.sink.Insert(sctx, batch)
-	cancel()
 	if err == nil {
 		return
 	}
-	if over := len(batch) - workspaceRetryMax; over > 0 {
-		noteDropped(func(box string, reason pb.TraceGapReason, sources []pb.TraceCoverageSource, n uint64, from, to time.Time) {
-			if ws.losses == nil || !ws.losses.Note(box, reason, sources, n, from, to) {
-				log.Printf("[file-open-telemetry] %q: %d workspace records dropped not recorded as a trace gap", box, n)
+	failed := held
+	if len(boxes) > 1 {
+		failed = make(map[string][]*pb.TraceEvent)
+		for _, box := range boxes {
+			if berr := ws.sink.Insert(sctx, held[box]); berr != nil {
+				failed[box] = held[box]
+				err = berr
 			}
-		}, batch[:over])
+		}
+		if len(failed) == 0 {
+			return
+		}
+	}
+	ws.keepLocked(failed, err)
+}
+
+// keepLocked holds the records of a failed write for the next flush. Past
+// workspaceRetryMax the boxes holding the most lose their oldest records
+// until every box is within an even share of the bound.
+func (ws *workspaceRecorder) keepLocked(failed map[string][]*pb.TraceEvent, err error) {
+	counts := make(map[string]int, len(failed))
+	total := 0
+	for box, evs := range failed {
+		counts[box] = len(evs)
+		total += len(evs)
+	}
+	if over := total - workspaceRetryMax; over > 0 {
+		var dropped []*pb.TraceEvent
+		for box, n := range fairDrops(counts, over) {
+			dropped = append(dropped, failed[box][:n]...)
+			failed[box] = failed[box][n:]
+			if len(failed[box]) == 0 {
+				delete(failed, box)
+			}
+		}
+		ws.noteLostLocked(dropped)
 		ws.storeDropped += uint64(over)
-		batch = batch[over:]
+		total -= over
 		log.Printf("[file-open-telemetry] trace store failing: dropped %d workspace records (%d in total)", over, ws.storeDropped)
 	}
-	log.Printf("[file-open-telemetry] store %d workspace records: %v (retrying)", len(batch), err)
-	ws.retry = batch
+	log.Printf("[file-open-telemetry] store %d workspace records: %v (retrying)", total, err)
+	ws.retry = failed
+}
+
+// noteLostLocked notes records dropped before they were stored as gaps of
+// their boxes (#4385).
+func (ws *workspaceRecorder) noteLostLocked(dropped []*pb.TraceEvent) {
+	noteDropped(func(box string, reason pb.TraceGapReason, sources []pb.TraceCoverageSource, n uint64, from, to time.Time) {
+		if ws.losses == nil || !ws.losses.Note(box, reason, sources, n, from, to) {
+			log.Printf("[file-open-telemetry] %q: %d workspace records dropped not recorded as a trace gap", box, n)
+		}
+	}, dropped)
+}
+
+// fairDrops says how many records each box drops so that over records go in
+// all, taken from the boxes holding the most: the largest are cut down to the
+// next largest, and so on, and what remains is spread evenly over the boxes
+// at the top. over must be less than the sum of counts.
+func fairDrops(counts map[string]int, over int) map[string]int {
+	boxes := make([]string, 0, len(counts))
+	for box := range counts {
+		boxes = append(boxes, box)
+	}
+	sort.Slice(boxes, func(i, j int) bool {
+		if counts[boxes[i]] != counts[boxes[j]] {
+			return counts[boxes[i]] > counts[boxes[j]]
+		}
+		return boxes[i] < boxes[j]
+	})
+	left := make(map[string]int, len(counts))
+	for box, n := range counts {
+		left[box] = n
+	}
+	top := 1 // boxes[:top] all hold left[boxes[0]]
+	for over > 0 && len(boxes) > 0 {
+		level := left[boxes[0]]
+		for top < len(boxes) && left[boxes[top]] == level {
+			top++
+		}
+		next := 0
+		if top < len(boxes) {
+			next = left[boxes[top]]
+		}
+		if cut := (level - next) * top; cut <= over {
+			for _, box := range boxes[:top] {
+				left[box] = next
+			}
+			over -= cut
+			continue
+		}
+		per, extra := over/top, over%top
+		for i, box := range boxes[:top] {
+			d := per
+			if i < extra {
+				d++
+			}
+			left[box] -= d
+		}
+		over = 0
+	}
+	drops := make(map[string]int)
+	for box, n := range counts {
+		if d := n - left[box]; d > 0 {
+			drops[box] = d
+		}
+	}
+	return drops
 }
 
 // runWorkspace consumes the workspace ring and flushes on a timer until ctx

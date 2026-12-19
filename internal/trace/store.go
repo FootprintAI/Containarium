@@ -50,26 +50,23 @@ func NewStore(ctx context.Context, pool *pgxpool.Pool) (*Store, error) {
 	return &Store{pool: pool}, nil
 }
 
-// Insert prepares and stores events. One invalid event rejects the batch. An
+// Insert prepares and stores events. One event Storable rejects rejects the
+// batch, so a caller that must not lose the others checks each one first. An
 // event id already stored for the box is ignored.
 func (s *Store) Insert(ctx context.Context, events []*pb.TraceEvent) error {
 	now := time.Now()
 	batch := &pgx.Batch{}
 	for _, ev := range events {
-		p, err := Prepare(ev, now)
+		p, body, err := row(ev, now)
 		if err != nil {
 			return err
-		}
-		body, err := protojson.Marshal(p)
-		if err != nil {
-			return fmt.Errorf("encode trace event: %w", err)
 		}
 		batch.Queue(`INSERT INTO trace_events
 			(container_name, event_id, tenant_id, session_id, prompt_id, occurred_at, observed_at, event)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (container_name, event_id) DO NOTHING`,
 			p.ContainerName, p.EventId, p.TenantId, p.SessionId, p.PromptId,
-			p.OccurredAt.AsTime(), p.ObservedAt.AsTime(), string(body))
+			p.OccurredAt.AsTime(), p.ObservedAt.AsTime(), body)
 	}
 	if batch.Len() == 0 {
 		return nil
@@ -78,6 +75,27 @@ func (s *Store) Insert(ctx context.Context, events []*pb.TraceEvent) error {
 		return fmt.Errorf("store trace events: %w", err)
 	}
 	return nil
+}
+
+// Storable reports whether Insert can prepare and encode ev: nil, or the
+// reason, wrapping ErrInvalid (#4490). It does not reach the database, so a
+// record it passes can still fail to be stored there.
+func Storable(ev *pb.TraceEvent, now time.Time) error {
+	_, _, err := row(ev, now)
+	return err
+}
+
+// row is the prepared event and the JSON body Insert stores for it.
+func row(ev *pb.TraceEvent, now time.Time) (*pb.TraceEvent, string, error) {
+	p, err := Prepare(ev, now)
+	if err != nil {
+		return nil, "", err
+	}
+	body, err := protojson.Marshal(p)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: encode: %w", ErrInvalid, err)
+	}
+	return p, string(body), nil
 }
 
 // Filter selects one session's events on one box. PromptID is optional.
