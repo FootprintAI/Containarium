@@ -26,7 +26,9 @@ const defaultMaxPendingOpens = 65536
 // openKey is what two opens must share to be merged (#4377). Prompts,
 // sessions and runs are never merged with each other, and an open without a
 // session stays apart from an attributed one. The path is part of the key
-// only when the file identity is unknown, so two unknown files never merge.
+// when the file identity is unknown, and when the identity check found it not
+// covered or was not made (#4377): there one (mount, device, inode) can name
+// two files (#4410). Two such files never merge.
 type openKey struct {
 	container, tenant, run, session, prompt string
 	attribution                             pb.TraceAttribution
@@ -35,6 +37,7 @@ type openKey struct {
 	startTicks                              uint64
 	mountID                                 uint32
 	device, inode                           uint64
+	identity                                pb.TraceFileIdentityStatus
 	unknownPath                             string
 	access                                  pb.TraceAccessMode
 }
@@ -86,9 +89,11 @@ func keyOf(ev *pb.TraceEvent) openKey {
 		attribution: ev.GetAttribution(), identitySource: ev.GetIdentitySource(),
 		pid: ev.GetProcess().GetHostPid(), startTicks: ev.GetProcess().GetStartTicks(),
 		mountID: ev.GetFile().GetMountId(), device: ev.GetFile().GetDevice(), inode: ev.GetFile().GetInode(),
-		access: ev.GetAccessMode(),
+		identity: ev.GetFile().GetStatus(),
+		access:   ev.GetAccessMode(),
 	}
-	if k.inode == 0 {
+	if k.inode == 0 || k.identity == pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED ||
+		k.identity == pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED {
 		k.unknownPath = ev.GetPath()
 	}
 	return k
@@ -224,6 +229,14 @@ func recordID(k openKey, first time.Time, split uint32) string {
 		uint64(k.mountID), k.device, k.inode, uint64(k.access), uint64(first.UnixNano()), // #nosec G115 -- hashed, not interpreted
 	} {
 		binary.BigEndian.PutUint64(b[:], n)
+		h.Write(b[:])
+	}
+	// Records of one file can differ only in identity status (the check's
+	// result arrived between two opens), so a status is hashed when set; an
+	// unset one leaves the id as before the check existed.
+	if k.identity != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED {
+		binary.BigEndian.PutUint64(b[:], uint64(k.identity)) // #nosec G115 -- enum values are small and non-negative
+		h.Write([]byte("identity"))
 		h.Write(b[:])
 	}
 	if split > 0 {

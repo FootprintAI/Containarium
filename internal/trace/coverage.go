@@ -60,10 +60,13 @@ func SourceOf(t pb.TraceEventType) pb.TraceCoverageSource {
 
 // TypeCount is the trace's events of one type.
 type TypeCount struct {
-	Type        pb.TraceEventType
-	Events      uint64
-	Incomplete  uint64
-	First, Last time.Time
+	Type       pb.TraceEventType
+	Events     uint64
+	Incomplete uint64
+	// File opens only (#4377): records whose file identity the check found
+	// not covered, and records it was not made for.
+	IdentityNotCovered, IdentityNotChecked uint64
+	First, Last                            time.Time
 }
 
 // Window is the period a trace's coverage is judged over, or ok false when
@@ -106,6 +109,10 @@ func BuildCoverage(counts []TypeCount, gaps []*pb.TraceGap, gapCount int, observ
 		}
 		sc.Events += c.Events
 		sc.IncompleteEvents += c.Incomplete
+		if sc.Source == pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_FILE {
+			sc.IdentityNotCoveredEvents += c.IdentityNotCovered
+			sc.IdentityNotCheckedEvents += c.IdentityNotChecked
+		}
 	}
 	gapped := map[pb.TraceCoverageSource]bool{}
 	for _, g := range gaps {

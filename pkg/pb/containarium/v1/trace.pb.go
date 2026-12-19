@@ -311,6 +311,70 @@ func (TraceAccessMode) EnumDescriptor() ([]byte, []int) {
 	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{4}
 }
 
+// TraceFileIdentityStatus is the result of the file policy's identity check
+// (#4055) on the mount a workspace file was opened through: whether the file
+// system reports for its files the device the mount has. Where it does not
+// (an overlay whose layers are on different file systems, a btrfs
+// subvolume), a device and inode can name more than one file, so file
+// identity is not covered there; the path is still recorded.
+type TraceFileIdentityStatus int32
+
+const (
+	// Recorded before the check existed: not known.
+	TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED TraceFileIdentityStatus = 0
+	// The check passed for this mount: device and inode name one file.
+	TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED TraceFileIdentityStatus = 1
+	// The check failed for this mount: device and inode may name another file
+	// too. The path is what the record names.
+	TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED TraceFileIdentityStatus = 2
+	// The check has not been made for this mount yet (the file was gone, was
+	// not a regular file, or the mount could not be read). Not covered either.
+	TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED TraceFileIdentityStatus = 3
+)
+
+// Enum value maps for TraceFileIdentityStatus.
+var (
+	TraceFileIdentityStatus_name = map[int32]string{
+		0: "TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED",
+		1: "TRACE_FILE_IDENTITY_STATUS_COVERED",
+		2: "TRACE_FILE_IDENTITY_STATUS_NOT_COVERED",
+		3: "TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED",
+	}
+	TraceFileIdentityStatus_value = map[string]int32{
+		"TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED": 0,
+		"TRACE_FILE_IDENTITY_STATUS_COVERED":     1,
+		"TRACE_FILE_IDENTITY_STATUS_NOT_COVERED": 2,
+		"TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED": 3,
+	}
+)
+
+func (x TraceFileIdentityStatus) Enum() *TraceFileIdentityStatus {
+	p := new(TraceFileIdentityStatus)
+	*p = x
+	return p
+}
+
+func (x TraceFileIdentityStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TraceFileIdentityStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_trace_proto_enumTypes[5].Descriptor()
+}
+
+func (TraceFileIdentityStatus) Type() protoreflect.EnumType {
+	return &file_containarium_v1_trace_proto_enumTypes[5]
+}
+
+func (x TraceFileIdentityStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TraceFileIdentityStatus.Descriptor instead.
+func (TraceFileIdentityStatus) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{5}
+}
+
 // TraceCoverageSource is one kind of evidence a trace is made of.
 type TraceCoverageSource int32
 
@@ -355,11 +419,11 @@ func (x TraceCoverageSource) String() string {
 }
 
 func (TraceCoverageSource) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_trace_proto_enumTypes[5].Descriptor()
+	return file_containarium_v1_trace_proto_enumTypes[6].Descriptor()
 }
 
 func (TraceCoverageSource) Type() protoreflect.EnumType {
-	return &file_containarium_v1_trace_proto_enumTypes[5]
+	return &file_containarium_v1_trace_proto_enumTypes[6]
 }
 
 func (x TraceCoverageSource) Number() protoreflect.EnumNumber {
@@ -368,7 +432,7 @@ func (x TraceCoverageSource) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TraceCoverageSource.Descriptor instead.
 func (TraceCoverageSource) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{5}
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{6}
 }
 
 // TraceCoverageStatus says whether a trace holds everything a source saw.
@@ -417,11 +481,11 @@ func (x TraceCoverageStatus) String() string {
 }
 
 func (TraceCoverageStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_trace_proto_enumTypes[6].Descriptor()
+	return file_containarium_v1_trace_proto_enumTypes[7].Descriptor()
 }
 
 func (TraceCoverageStatus) Type() protoreflect.EnumType {
-	return &file_containarium_v1_trace_proto_enumTypes[6]
+	return &file_containarium_v1_trace_proto_enumTypes[7]
 }
 
 func (x TraceCoverageStatus) Number() protoreflect.EnumNumber {
@@ -430,7 +494,7 @@ func (x TraceCoverageStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TraceCoverageStatus.Descriptor instead.
 func (TraceCoverageStatus) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{6}
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{7}
 }
 
 // TraceGapScope is where a loss was measured. A loss is reported at the scope
@@ -471,11 +535,11 @@ func (x TraceGapScope) String() string {
 }
 
 func (TraceGapScope) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_trace_proto_enumTypes[7].Descriptor()
+	return file_containarium_v1_trace_proto_enumTypes[8].Descriptor()
 }
 
 func (TraceGapScope) Type() protoreflect.EnumType {
-	return &file_containarium_v1_trace_proto_enumTypes[7]
+	return &file_containarium_v1_trace_proto_enumTypes[8]
 }
 
 func (x TraceGapScope) Number() protoreflect.EnumNumber {
@@ -484,7 +548,7 @@ func (x TraceGapScope) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TraceGapScope.Descriptor instead.
 func (TraceGapScope) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{7}
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{8}
 }
 
 // TraceGapReason is why events may be missing.
@@ -568,11 +632,11 @@ func (x TraceGapReason) String() string {
 }
 
 func (TraceGapReason) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_trace_proto_enumTypes[8].Descriptor()
+	return file_containarium_v1_trace_proto_enumTypes[9].Descriptor()
 }
 
 func (TraceGapReason) Type() protoreflect.EnumType {
-	return &file_containarium_v1_trace_proto_enumTypes[8]
+	return &file_containarium_v1_trace_proto_enumTypes[9]
 }
 
 func (x TraceGapReason) Number() protoreflect.EnumNumber {
@@ -581,7 +645,7 @@ func (x TraceGapReason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TraceGapReason.Descriptor instead.
 func (TraceGapReason) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{8}
+	return file_containarium_v1_trace_proto_rawDescGZIP(), []int{9}
 }
 
 // TraceProcess identifies a process. host_pid alone is reused by the kernel;
@@ -906,8 +970,12 @@ type TraceFileIdentity struct {
 	// The mount the file was opened through.
 	MountId uint32 `protobuf:"varint,1,opt,name=mount_id,json=mountId,proto3" json:"mount_id,omitempty"`
 	// The filesystem's device number (st_dev).
-	Device        uint64 `protobuf:"varint,2,opt,name=device,proto3" json:"device,omitempty"`
-	Inode         uint64 `protobuf:"varint,3,opt,name=inode,proto3" json:"inode,omitempty"`
+	Device uint64 `protobuf:"varint,2,opt,name=device,proto3" json:"device,omitempty"`
+	Inode  uint64 `protobuf:"varint,3,opt,name=inode,proto3" json:"inode,omitempty"`
+	// Whether device and inode name this one file (#4377). Unless it is
+	// COVERED, the record is keyed by its path as well, so two files are never
+	// merged into one record.
+	Status        TraceFileIdentityStatus `protobuf:"varint,4,opt,name=status,proto3,enum=containarium.v1.TraceFileIdentityStatus" json:"status,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -961,6 +1029,13 @@ func (x *TraceFileIdentity) GetInode() uint64 {
 		return x.Inode
 	}
 	return 0
+}
+
+func (x *TraceFileIdentity) GetStatus() TraceFileIdentityStatus {
+	if x != nil {
+		return x.Status
+	}
+	return TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED
 }
 
 type QueryTraceEventsRequest struct {
@@ -1330,8 +1405,14 @@ type TraceSourceCoverage struct {
 	Events uint64 `protobuf:"varint,3,opt,name=events,proto3" json:"events,omitempty"`
 	// How many of them are marked incomplete.
 	IncompleteEvents uint64 `protobuf:"varint,4,opt,name=incomplete_events,json=incompleteEvents,proto3" json:"incomplete_events,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// File source only (#4377): records whose file identity the check found
+	// not covered, and records whose identity was not checked (including
+	// records stored before the check existed). Neither changes status: no
+	// event is missing, and those records still carry their path.
+	IdentityNotCoveredEvents uint64 `protobuf:"varint,5,opt,name=identity_not_covered_events,json=identityNotCoveredEvents,proto3" json:"identity_not_covered_events,omitempty"`
+	IdentityNotCheckedEvents uint64 `protobuf:"varint,6,opt,name=identity_not_checked_events,json=identityNotCheckedEvents,proto3" json:"identity_not_checked_events,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *TraceSourceCoverage) Reset() {
@@ -1388,6 +1469,20 @@ func (x *TraceSourceCoverage) GetEvents() uint64 {
 func (x *TraceSourceCoverage) GetIncompleteEvents() uint64 {
 	if x != nil {
 		return x.IncompleteEvents
+	}
+	return 0
+}
+
+func (x *TraceSourceCoverage) GetIdentityNotCoveredEvents() uint64 {
+	if x != nil {
+		return x.IdentityNotCoveredEvents
+	}
+	return 0
+}
+
+func (x *TraceSourceCoverage) GetIdentityNotCheckedEvents() uint64 {
+	if x != nil {
+		return x.IdentityNotCheckedEvents
 	}
 	return 0
 }
@@ -1542,11 +1637,12 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\n" +
 	"incomplete\x18\x17 \x01(\bR\n" +
 	"incomplete\x12\x1c\n" +
-	"\ttruncated\x18\x18 \x01(\bR\ttruncated\"\\\n" +
+	"\ttruncated\x18\x18 \x01(\bR\ttruncated\"\x9e\x01\n" +
 	"\x11TraceFileIdentity\x12\x19\n" +
 	"\bmount_id\x18\x01 \x01(\rR\amountId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\x04R\x06device\x12\x14\n" +
-	"\x05inode\x18\x03 \x01(\x04R\x05inode\"\xe3\x01\n" +
+	"\x05inode\x18\x03 \x01(\x04R\x05inode\x12@\n" +
+	"\x06status\x18\x04 \x01(\x0e2(.containarium.v1.TraceFileIdentityStatusR\x06status\"\xe3\x01\n" +
 	"\x17QueryTraceEventsRequest\x12%\n" +
 	"\x0econtainer_name\x18\x01 \x01(\tR\rcontainerName\x12\x1d\n" +
 	"\n" +
@@ -1580,12 +1676,14 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\n" +
 	"lost_count\x18\b \x01(\x04H\x00R\tlostCount\x88\x01\x01\x12#\n" +
 	"\rstart_unknown\x18\t \x01(\bR\fstartUnknownB\r\n" +
-	"\v_lost_count\"\xd6\x01\n" +
+	"\v_lost_count\"\xd4\x02\n" +
 	"\x13TraceSourceCoverage\x12<\n" +
 	"\x06source\x18\x01 \x01(\x0e2$.containarium.v1.TraceCoverageSourceR\x06source\x12<\n" +
 	"\x06status\x18\x02 \x01(\x0e2$.containarium.v1.TraceCoverageStatusR\x06status\x12\x16\n" +
 	"\x06events\x18\x03 \x01(\x04R\x06events\x12+\n" +
-	"\x11incomplete_events\x18\x04 \x01(\x04R\x10incompleteEvents\"\x9a\x03\n" +
+	"\x11incomplete_events\x18\x04 \x01(\x04R\x10incompleteEvents\x12=\n" +
+	"\x1bidentity_not_covered_events\x18\x05 \x01(\x04R\x18identityNotCoveredEvents\x12=\n" +
+	"\x1bidentity_not_checked_events\x18\x06 \x01(\x04R\x18identityNotCheckedEvents\"\x9a\x03\n" +
 	"\rTraceCoverage\x12<\n" +
 	"\x06status\x18\x01 \x01(\x0e2$.containarium.v1.TraceCoverageStatusR\x06status\x12>\n" +
 	"\asources\x18\x02 \x03(\v2$.containarium.v1.TraceSourceCoverageR\asources\x12=\n" +
@@ -1623,7 +1721,12 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\x1dTRACE_ACCESS_MODE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16TRACE_ACCESS_MODE_READ\x10\x01\x12\x1b\n" +
 	"\x17TRACE_ACCESS_MODE_WRITE\x10\x02\x12 \n" +
-	"\x1cTRACE_ACCESS_MODE_READ_WRITE\x10\x03*\xc3\x01\n" +
+	"\x1cTRACE_ACCESS_MODE_READ_WRITE\x10\x03*\xc5\x01\n" +
+	"\x17TraceFileIdentityStatus\x12*\n" +
+	"&TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED\x10\x00\x12&\n" +
+	"\"TRACE_FILE_IDENTITY_STATUS_COVERED\x10\x01\x12*\n" +
+	"&TRACE_FILE_IDENTITY_STATUS_NOT_COVERED\x10\x02\x12*\n" +
+	"&TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED\x10\x03*\xc3\x01\n" +
 	"\x13TraceCoverageSource\x12%\n" +
 	"!TRACE_COVERAGE_SOURCE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bTRACE_COVERAGE_SOURCE_AGENT\x10\x01\x12!\n" +
@@ -1669,7 +1772,7 @@ func file_containarium_v1_trace_proto_rawDescGZIP() []byte {
 	return file_containarium_v1_trace_proto_rawDescData
 }
 
-var file_containarium_v1_trace_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_containarium_v1_trace_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
 var file_containarium_v1_trace_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_containarium_v1_trace_proto_goTypes = []any{
 	(TraceEventSource)(0),            // 0: containarium.v1.TraceEventSource
@@ -1677,57 +1780,59 @@ var file_containarium_v1_trace_proto_goTypes = []any{
 	(TraceAttribution)(0),            // 2: containarium.v1.TraceAttribution
 	(TraceIdentitySource)(0),         // 3: containarium.v1.TraceIdentitySource
 	(TraceAccessMode)(0),             // 4: containarium.v1.TraceAccessMode
-	(TraceCoverageSource)(0),         // 5: containarium.v1.TraceCoverageSource
-	(TraceCoverageStatus)(0),         // 6: containarium.v1.TraceCoverageStatus
-	(TraceGapScope)(0),               // 7: containarium.v1.TraceGapScope
-	(TraceGapReason)(0),              // 8: containarium.v1.TraceGapReason
-	(*TraceProcess)(nil),             // 9: containarium.v1.TraceProcess
-	(*TraceEvent)(nil),               // 10: containarium.v1.TraceEvent
-	(*TraceFileIdentity)(nil),        // 11: containarium.v1.TraceFileIdentity
-	(*QueryTraceEventsRequest)(nil),  // 12: containarium.v1.QueryTraceEventsRequest
-	(*TraceEventCursor)(nil),         // 13: containarium.v1.TraceEventCursor
-	(*QueryTraceEventsResponse)(nil), // 14: containarium.v1.QueryTraceEventsResponse
-	(*TraceGap)(nil),                 // 15: containarium.v1.TraceGap
-	(*TraceSourceCoverage)(nil),      // 16: containarium.v1.TraceSourceCoverage
-	(*TraceCoverage)(nil),            // 17: containarium.v1.TraceCoverage
-	(*timestamppb.Timestamp)(nil),    // 18: google.protobuf.Timestamp
+	(TraceFileIdentityStatus)(0),     // 5: containarium.v1.TraceFileIdentityStatus
+	(TraceCoverageSource)(0),         // 6: containarium.v1.TraceCoverageSource
+	(TraceCoverageStatus)(0),         // 7: containarium.v1.TraceCoverageStatus
+	(TraceGapScope)(0),               // 8: containarium.v1.TraceGapScope
+	(TraceGapReason)(0),              // 9: containarium.v1.TraceGapReason
+	(*TraceProcess)(nil),             // 10: containarium.v1.TraceProcess
+	(*TraceEvent)(nil),               // 11: containarium.v1.TraceEvent
+	(*TraceFileIdentity)(nil),        // 12: containarium.v1.TraceFileIdentity
+	(*QueryTraceEventsRequest)(nil),  // 13: containarium.v1.QueryTraceEventsRequest
+	(*TraceEventCursor)(nil),         // 14: containarium.v1.TraceEventCursor
+	(*QueryTraceEventsResponse)(nil), // 15: containarium.v1.QueryTraceEventsResponse
+	(*TraceGap)(nil),                 // 16: containarium.v1.TraceGap
+	(*TraceSourceCoverage)(nil),      // 17: containarium.v1.TraceSourceCoverage
+	(*TraceCoverage)(nil),            // 18: containarium.v1.TraceCoverage
+	(*timestamppb.Timestamp)(nil),    // 19: google.protobuf.Timestamp
 }
 var file_containarium_v1_trace_proto_depIdxs = []int32{
-	9,  // 0: containarium.v1.TraceEvent.process:type_name -> containarium.v1.TraceProcess
+	10, // 0: containarium.v1.TraceEvent.process:type_name -> containarium.v1.TraceProcess
 	0,  // 1: containarium.v1.TraceEvent.source:type_name -> containarium.v1.TraceEventSource
 	1,  // 2: containarium.v1.TraceEvent.type:type_name -> containarium.v1.TraceEventType
 	2,  // 3: containarium.v1.TraceEvent.attribution:type_name -> containarium.v1.TraceAttribution
 	3,  // 4: containarium.v1.TraceEvent.identity_source:type_name -> containarium.v1.TraceIdentitySource
-	18, // 5: containarium.v1.TraceEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	18, // 6: containarium.v1.TraceEvent.observed_at:type_name -> google.protobuf.Timestamp
+	19, // 5: containarium.v1.TraceEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	19, // 6: containarium.v1.TraceEvent.observed_at:type_name -> google.protobuf.Timestamp
 	4,  // 7: containarium.v1.TraceEvent.access_mode:type_name -> containarium.v1.TraceAccessMode
-	11, // 8: containarium.v1.TraceEvent.file:type_name -> containarium.v1.TraceFileIdentity
-	18, // 9: containarium.v1.TraceEvent.last_seen_at:type_name -> google.protobuf.Timestamp
-	13, // 10: containarium.v1.QueryTraceEventsRequest.after:type_name -> containarium.v1.TraceEventCursor
-	18, // 11: containarium.v1.TraceEventCursor.occurred_at:type_name -> google.protobuf.Timestamp
-	10, // 12: containarium.v1.QueryTraceEventsResponse.events:type_name -> containarium.v1.TraceEvent
-	13, // 13: containarium.v1.QueryTraceEventsResponse.next_after:type_name -> containarium.v1.TraceEventCursor
-	17, // 14: containarium.v1.QueryTraceEventsResponse.coverage:type_name -> containarium.v1.TraceCoverage
-	7,  // 15: containarium.v1.TraceGap.scope:type_name -> containarium.v1.TraceGapScope
-	5,  // 16: containarium.v1.TraceGap.sources:type_name -> containarium.v1.TraceCoverageSource
-	8,  // 17: containarium.v1.TraceGap.reason:type_name -> containarium.v1.TraceGapReason
-	18, // 18: containarium.v1.TraceGap.started_at:type_name -> google.protobuf.Timestamp
-	18, // 19: containarium.v1.TraceGap.ended_at:type_name -> google.protobuf.Timestamp
-	5,  // 20: containarium.v1.TraceSourceCoverage.source:type_name -> containarium.v1.TraceCoverageSource
-	6,  // 21: containarium.v1.TraceSourceCoverage.status:type_name -> containarium.v1.TraceCoverageStatus
-	6,  // 22: containarium.v1.TraceCoverage.status:type_name -> containarium.v1.TraceCoverageStatus
-	16, // 23: containarium.v1.TraceCoverage.sources:type_name -> containarium.v1.TraceSourceCoverage
-	18, // 24: containarium.v1.TraceCoverage.window_start:type_name -> google.protobuf.Timestamp
-	18, // 25: containarium.v1.TraceCoverage.window_end:type_name -> google.protobuf.Timestamp
-	15, // 26: containarium.v1.TraceCoverage.gaps:type_name -> containarium.v1.TraceGap
-	18, // 27: containarium.v1.TraceCoverage.observed_through:type_name -> google.protobuf.Timestamp
-	12, // 28: containarium.v1.TraceService.QueryTraceEvents:input_type -> containarium.v1.QueryTraceEventsRequest
-	14, // 29: containarium.v1.TraceService.QueryTraceEvents:output_type -> containarium.v1.QueryTraceEventsResponse
-	29, // [29:30] is the sub-list for method output_type
-	28, // [28:29] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	12, // 8: containarium.v1.TraceEvent.file:type_name -> containarium.v1.TraceFileIdentity
+	19, // 9: containarium.v1.TraceEvent.last_seen_at:type_name -> google.protobuf.Timestamp
+	5,  // 10: containarium.v1.TraceFileIdentity.status:type_name -> containarium.v1.TraceFileIdentityStatus
+	14, // 11: containarium.v1.QueryTraceEventsRequest.after:type_name -> containarium.v1.TraceEventCursor
+	19, // 12: containarium.v1.TraceEventCursor.occurred_at:type_name -> google.protobuf.Timestamp
+	11, // 13: containarium.v1.QueryTraceEventsResponse.events:type_name -> containarium.v1.TraceEvent
+	14, // 14: containarium.v1.QueryTraceEventsResponse.next_after:type_name -> containarium.v1.TraceEventCursor
+	18, // 15: containarium.v1.QueryTraceEventsResponse.coverage:type_name -> containarium.v1.TraceCoverage
+	8,  // 16: containarium.v1.TraceGap.scope:type_name -> containarium.v1.TraceGapScope
+	6,  // 17: containarium.v1.TraceGap.sources:type_name -> containarium.v1.TraceCoverageSource
+	9,  // 18: containarium.v1.TraceGap.reason:type_name -> containarium.v1.TraceGapReason
+	19, // 19: containarium.v1.TraceGap.started_at:type_name -> google.protobuf.Timestamp
+	19, // 20: containarium.v1.TraceGap.ended_at:type_name -> google.protobuf.Timestamp
+	6,  // 21: containarium.v1.TraceSourceCoverage.source:type_name -> containarium.v1.TraceCoverageSource
+	7,  // 22: containarium.v1.TraceSourceCoverage.status:type_name -> containarium.v1.TraceCoverageStatus
+	7,  // 23: containarium.v1.TraceCoverage.status:type_name -> containarium.v1.TraceCoverageStatus
+	17, // 24: containarium.v1.TraceCoverage.sources:type_name -> containarium.v1.TraceSourceCoverage
+	19, // 25: containarium.v1.TraceCoverage.window_start:type_name -> google.protobuf.Timestamp
+	19, // 26: containarium.v1.TraceCoverage.window_end:type_name -> google.protobuf.Timestamp
+	16, // 27: containarium.v1.TraceCoverage.gaps:type_name -> containarium.v1.TraceGap
+	19, // 28: containarium.v1.TraceCoverage.observed_through:type_name -> google.protobuf.Timestamp
+	13, // 29: containarium.v1.TraceService.QueryTraceEvents:input_type -> containarium.v1.QueryTraceEventsRequest
+	15, // 30: containarium.v1.TraceService.QueryTraceEvents:output_type -> containarium.v1.QueryTraceEventsResponse
+	30, // [30:31] is the sub-list for method output_type
+	29, // [29:30] is the sub-list for method input_type
+	29, // [29:29] is the sub-list for extension type_name
+	29, // [29:29] is the sub-list for extension extendee
+	0,  // [0:29] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_trace_proto_init() }
@@ -1741,7 +1846,7 @@ func file_containarium_v1_trace_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_trace_proto_rawDesc), len(file_containarium_v1_trace_proto_rawDesc)),
-			NumEnums:      9,
+			NumEnums:      10,
 			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,

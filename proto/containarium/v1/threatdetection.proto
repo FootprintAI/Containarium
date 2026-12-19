@@ -6,6 +6,7 @@ import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "google/api/annotations.proto";
 import "protoc-gen-openapiv2/options/annotations.proto";
+import "containarium/v1/trace.proto";
 
 option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1";
 
@@ -603,6 +604,13 @@ message GetWorkspaceWatchRequest {
 message GetWorkspaceWatchResponse {
   // enabled is false when no watch is stored for the box.
   WorkspaceWatch watch = 1;
+  // Whether this daemon's workspace records of the box name each file by its
+  // device and inode (#4377): NOT_COVERED when the identity check failed for
+  // any mount the box's records were opened through since the daemon
+  // started, COVERED when it passed for every one, NOT_CHECKED otherwise
+  // (nothing recorded yet, or a check still to be made). UNSPECIFIED from a
+  // daemon that does not record workspace opens.
+  TraceFileIdentityStatus file_identity = 2;
 }
 
 message SetWorkspaceWatchRequest {
