@@ -420,7 +420,13 @@ func (ws *workspaceRecorder) keepLocked(failed map[string][]*pb.TraceEvent, err 
 	if over := total - workspaceRetryMax; over > 0 {
 		var dropped []*pb.TraceEvent
 		for box, n := range fairDrops(counts, over) {
-			dropped = append(dropped, failed[box][:n]...)
+			// Records arrive in no time order (the merge window drains a
+			// map): drop by time, not by position.
+			evs := failed[box]
+			sort.SliceStable(evs, func(i, j int) bool {
+				return evs[i].GetOccurredAt().AsTime().Before(evs[j].GetOccurredAt().AsTime())
+			})
+			dropped = append(dropped, evs[:n]...)
 			failed[box] = failed[box][n:]
 			if len(failed[box]) == 0 {
 				delete(failed, box)

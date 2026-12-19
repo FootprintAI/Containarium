@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -184,5 +185,27 @@ func TestFairDrops(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Records reach the retry buffer in no time order (the merge window drains a
+// map), so the bound drops by time, not by position.
+func TestFileOpenWorkspace_RetryBoundDropsTheOldestByTime(t *testing.T) {
+	h := newWSHarness(t, map[string]string{"box-a": "/workspace"})
+	losses := &fakeBoxLosses{}
+	h.w.SetWorkspaceBoxLosses(losses)
+	h.sink.err = errors.New("database down")
+
+	t0 := time.Unix(1_000_000, 0)
+	var held []*pb.TraceEvent
+	for i := 0; i < workspaceRetryMax; i++ {
+		held = append(held, wsRecord("box-a", fmt.Sprintf("r%d", i), t0.Add(time.Duration(i+1)*time.Second)))
+	}
+	storeWS(h, held)
+	// One record older than every held one arrives last.
+	storeWS(h, []*pb.TraceEvent{wsRecord("box-a", "oldest", t0)})
+
+	if n, from, to := losses.total("box-a", pb.TraceGapReason_TRACE_GAP_REASON_STORE_FAILING); n != 1 || !from.Equal(t0) || !to.Equal(t0) {
+		t.Errorf("box-a loss = %d %v..%v, want the one record at %v", n, from, to, t0)
 	}
 }
