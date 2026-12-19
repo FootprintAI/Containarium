@@ -59,8 +59,12 @@ func TestOpenAggregator_Separation(t *testing.T) {
 		records int
 	}{
 		{"same open repeated", func(*pb.TraceEvent) {}, func(*pb.TraceEvent) {}, 1},
-		{"hard link: other path, same file", func(*pb.TraceEvent) {}, func(e *pb.TraceEvent) { e.Path = "/workspace/link.go" }, 1},
-		{"renamed file", func(*pb.TraceEvent) {}, func(e *pb.TraceEvent) { e.Path = "/workspace/src/b.go" }, 1},
+		// #4410: every path stays its own record, even under one file identity.
+		// On an overlay across file systems (xino=off) a lower and an upper
+		// file can share (mount, device, inode), so the identity alone does
+		// not name one file. A hard link or a rename is two records too.
+		{"overlay across file systems: two files, same identity", func(*pb.TraceEvent) {}, func(e *pb.TraceEvent) { e.Path = "/workspace/src/lower.go" }, 2},
+		{"hard link: other path, same file", func(*pb.TraceEvent) {}, func(e *pb.TraceEvent) { e.Path = "/workspace/link.go" }, 2},
 		{"another prompt", withPrompt("s1", "p1"), withPrompt("s1", "p2"), 2},
 		{"attributed vs unattributed", func(*pb.TraceEvent) {}, withPrompt("s1", "p1"), 2},
 		{"another session", withPrompt("s1", "p1"), withPrompt("s2", "p1"), 2},
@@ -86,7 +90,7 @@ func TestOpenAggregator_Separation(t *testing.T) {
 
 func TestOpenAggregator_MergedRecord(t *testing.T) {
 	a := NewOpenAggregator(FileOpenWindow, 0)
-	got := drainAll(t, a, open(10*time.Second), open(2*time.Second), open(30*time.Second, func(e *pb.TraceEvent) { e.Path = "/workspace/renamed.go" }))
+	got := drainAll(t, a, open(10*time.Second), open(2*time.Second), open(30*time.Second))
 	if len(got) != 1 {
 		t.Fatalf("records = %d, want 1", len(got))
 	}
@@ -98,7 +102,7 @@ func TestOpenAggregator_MergedRecord(t *testing.T) {
 		t.Errorf("first/last = %v/%v", r.OccurredAt.AsTime(), r.LastSeenAt.AsTime())
 	}
 	if r.Path != "/workspace/src/a.go" {
-		t.Errorf("path = %q, want the first one seen", r.Path)
+		t.Errorf("path = %q, want the opened one", r.Path)
 	}
 	if r.Attribution != pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED {
 		t.Errorf("attribution = %v, want UNATTRIBUTED with no session", r.Attribution)
@@ -208,6 +212,27 @@ func TestOpenAggregator_NoSessionIsUnattributed(t *testing.T) {
 				t.Errorf("Add modified its input")
 			}
 		})
+	}
+}
+
+// Two files that share one identity (#4410) each keep their own path, count
+// and event id: Store.Insert drops a second record with the same id.
+func TestOpenAggregator_SharedIdentityKeepsEveryPath(t *testing.T) {
+	other := func(e *pb.TraceEvent) { e.Path = "/workspace/src/lower.go" }
+	got := drainAll(t, NewOpenAggregator(FileOpenWindow, 0),
+		open(0), open(0, other), open(time.Second, other))
+	if len(got) != 2 {
+		t.Fatalf("records = %d, want 2", len(got))
+	}
+	counts := map[string]uint64{}
+	for _, r := range got {
+		counts[r.Path] = r.Count
+	}
+	if counts["/workspace/src/a.go"] != 1 || counts["/workspace/src/lower.go"] != 2 {
+		t.Errorf("count by path = %v", counts)
+	}
+	if got[0].EventId == got[1].EventId {
+		t.Errorf("records share id %s: Store.Insert would drop one", got[0].EventId)
 	}
 }
 

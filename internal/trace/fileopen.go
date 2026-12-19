@@ -25,8 +25,9 @@ const defaultMaxPendingOpens = 65536
 
 // openKey is what two opens must share to be merged (#4377). Prompts,
 // sessions and runs are never merged with each other, and an open without a
-// session stays apart from an attributed one. The path is part of the key
-// only when the file identity is unknown, so two unknown files never merge.
+// session stays apart from an attributed one. The path is always part of the
+// key: one (mount, device, inode) can name two files, as on an overlay across
+// file systems (#4410), and a merged record keeps only one path.
 type openKey struct {
 	container, tenant, run, session, prompt string
 	attribution                             pb.TraceAttribution
@@ -35,7 +36,7 @@ type openKey struct {
 	startTicks                              uint64
 	mountID                                 uint32
 	device, inode                           uint64
-	unknownPath                             string
+	path                                    string
 	access                                  pb.TraceAccessMode
 }
 
@@ -80,18 +81,14 @@ func NewOpenAggregator(window time.Duration, maxPending int) *OpenAggregator {
 }
 
 func keyOf(ev *pb.TraceEvent) openKey {
-	k := openKey{
+	return openKey{
 		container: ev.GetContainerName(), tenant: ev.GetTenantId(), run: ev.GetRunId(),
 		session: ev.GetSessionId(), prompt: ev.GetPromptId(),
 		attribution: ev.GetAttribution(), identitySource: ev.GetIdentitySource(),
 		pid: ev.GetProcess().GetHostPid(), startTicks: ev.GetProcess().GetStartTicks(),
 		mountID: ev.GetFile().GetMountId(), device: ev.GetFile().GetDevice(), inode: ev.GetFile().GetInode(),
-		access: ev.GetAccessMode(),
+		path: ev.GetPath(), access: ev.GetAccessMode(),
 	}
-	if k.inode == 0 {
-		k.unknownPath = ev.GetPath()
-	}
-	return k
 }
 
 // Add merges one observed open. An open with no session is recorded as
@@ -212,10 +209,10 @@ func (r *openRecord) toEvent() *pb.TraceEvent {
 // recordID is derived from the record's key, first open and split ordinal, so
 // storing the same record twice stores it once while the halves of a record
 // the pending cap split are all stored. An unsplit record's id leaves the
-// ordinal out, so it is unchanged from before splits were numbered.
+// ordinal out.
 func recordID(k openKey, first time.Time, split uint32) string {
 	h := sha256.New()
-	for _, s := range []string{k.container, k.tenant, k.run, k.session, k.prompt, k.unknownPath} {
+	for _, s := range []string{k.container, k.tenant, k.run, k.session, k.prompt, k.path} {
 		_, _ = fmt.Fprintf(h, "%d:%s", len(s), s)
 	}
 	var b [8]byte
