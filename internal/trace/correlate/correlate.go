@@ -193,7 +193,7 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	prev, seen := b.procs[e.PID]
 	// The same process running another program keeps what it had, whether
 	// that was the agent's chain or not.
-	again := seen && prev.ppid == e.PPID && prev.may(e.Start)
+	again := seen && prev.ppid == e.PPID && MayBeOne(prev.start, prev.bound, e.Start, e.StartBound)
 	switch {
 	case e.Hook:
 		var agentStart uint64
@@ -236,6 +236,21 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	}
 	b.procs[e.PID] = proc{ppid: e.PPID, start: start, bound: bound, lin: lin}
 	return lin
+}
+
+// Started is what is known of the start of the process remembered under pid:
+// its start time and an upper bound for it, in ticks, 0 when not known. A
+// re-exec keeps what an earlier exec of the same process had. ok is false
+// when nothing is remembered under pid.
+func (c *Correlator) Started(container string, pid uint32) (start, bound uint64, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b := c.boxes[container]
+	if b == nil {
+		return 0, 0, false
+	}
+	p, ok := b.procs[pid]
+	return p.start, p.bound, ok
 }
 
 // agentTie reports whether pid is still the client process recorded under it:

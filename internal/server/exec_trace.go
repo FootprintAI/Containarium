@@ -391,10 +391,16 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 	r.intakeMu.Unlock()
 	// Runs after r.mu is released: the record is then kept or noted.
 	defer r.intakeDone()
+	// The stamp bounds the exec'd process's start, give or take the clock
+	// skew the kill path allows for it.
+	bound := rec.StartBound
+	if bound != 0 {
+		bound += execStampSlackTicks
+	}
 	var start uint64
 	if r.parents != nil {
 		_, start, _ = r.parents.Parent(rec.Event.HostPID) // 0 when it is already gone
-		if rec.StartBound != 0 && start > rec.StartBound {
+		if bound != 0 && start > bound {
 			start = 0 // a later holder of the pid: the exec'd process started before the stamp
 		}
 	}
@@ -406,9 +412,15 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 	}
 	lin := r.corr.Exec(correlate.Exec{
 		Container: rec.Container, At: rec.At, PID: rec.Event.HostPID, PPID: rec.Event.PPID, Start: start,
-		StartBound: rec.StartBound, Hook: isHookExec(rec),
+		StartBound: bound, Hook: isHookExec(rec),
 	})
-	b.execOpener(rec.Event.HostPID, start, rec.StartBound, rec.At, lin)
+	// What the correlator keeps of the process's start, an earlier exec of it
+	// included, so that a re-exec with no stamp still keeps a bound.
+	if s, bd, ok := r.corr.Started(rec.Container, rec.Event.HostPID); ok {
+		b.execOpener(rec.Event.HostPID, s, bd, rec.At, lin)
+	} else {
+		b.execOpener(rec.Event.HostPID, start, bound, rec.At, lin)
+	}
 	if isHookExec(rec) {
 		r.clientReread(b, rec)
 	}

@@ -137,3 +137,29 @@ func TestMayBeOne(t *testing.T) {
 		}
 	}
 }
+
+// An exec whose own start is not known is not the remembered process when
+// that one started after the exec's bound (review of #4495).
+func TestExecIsNotARememberedProcessThatStartedAfterItsBound(t *testing.T) {
+	c := newBox()
+	c.Hook(Mark{Container: box, At: at(1), SessionID: "s1", PromptID: "pA"})
+	c.Exec(Exec{Container: box, At: at(2), PID: shortPID, PPID: agentPID, Start: reuseStart})
+	c.Hook(Mark{Container: box, At: at(5), SessionID: "s1", PromptID: "pB"})
+	l := c.Exec(Exec{Container: box, At: at(6), PID: shortPID, PPID: agentPID, StartBound: shortBound})
+	if got := c.Resolve(box, l, at(6)).PromptID; got != "pB" {
+		t.Fatalf("prompt = %q, want pB", got)
+	}
+}
+
+// Started gives what is known of a remembered process's start, a re-exec
+// keeping what an earlier exec of it had.
+func TestStartedKeepsTheBoundAcrossAReExec(t *testing.T) {
+	c, _ := shortCommand(t)
+	c.Exec(Exec{Container: box, At: at(3), PID: shortPID, PPID: agentPID})
+	if start, bound, ok := c.Started(box, shortPID); !ok || start != 0 || bound != shortBound {
+		t.Fatalf("Started = %d, %d, %v; want 0, %d, true", start, bound, ok, shortBound)
+	}
+	if _, _, ok := c.Started(box, 999); ok {
+		t.Fatalf("Started of an unknown pid is ok")
+	}
+}

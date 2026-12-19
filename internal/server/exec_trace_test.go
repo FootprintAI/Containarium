@@ -903,3 +903,50 @@ func TestExecTrace_StartReadAfterTheStampIsNotTheExecs(t *testing.T) {
 		t.Fatalf("%d execs of pid 510 filed, want 2", n)
 	}
 }
+
+// A process whose start is one tick past the exec's stamp is still the exec'd
+// one: the stamp's documented clock skew applies here too (review of #4495).
+func TestExecTrace_StartOneTickPastTheStampIsKept(t *testing.T) {
+	store := &memTraceStore{}
+	g := newExecTraceRig(t, store, "alice-container")
+	g.w.bootTicks = func() (threatdetect.ProcStartTicks, error) { return 2000, nil }
+	g.hook(0, 501, "s1", "pA")
+	g.tree[510] = [2]uint64{pidClient, 2000 + execStampSlackTicks}
+	g.exec(g.box, 1, 510, pidClient, "/bin/true")
+	g.collected(20, false)
+	g.flushAt(30)
+	ev := execsByPID(t, store.all())[510]
+	if ev.GetProcess().GetStartTicks() != 2000+execStampSlackTicks {
+		t.Errorf("exec of 510: %v", ev)
+	}
+}
+
+// A re-exec whose stamp failed keeps the bound an earlier exec of the same
+// process had, so it does not replace a later holder's open-time lineage
+// (review of #4495).
+func TestExecTrace_ReExecWithNoStampKeepsTheEarlierBound(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	stamps := []threatdetect.ProcStartTicks{1000, 2000} // the hook's, then 510's
+	g.w.bootTicks = func() (threatdetect.ProcStartTicks, error) {
+		if len(stamps) == 0 {
+			return 0, errors.New("clock_gettime: EINVAL")
+		}
+		v := stamps[0]
+		stamps = stamps[1:]
+		return v, nil
+	}
+	g.hook(0, 501, "s1", "pA")
+	g.execGone(1, 510, pidClient)
+	g.r.drain()
+	g.execGone(3, 510, pidClient) // the same process again, no stamp; queued
+	g.tree[510] = [2]uint64{pidSSH, 2500}
+	reused := openRecord(g.box, 4, 510, 2500)
+	g.r.NoteOpen(reused)
+	delete(g.tree, 510)
+	g.r.drain()
+	g.collected(20, false)
+	if !g.r.AttributeOpen(reused) || reused.GetPromptId() != "" ||
+		reused.GetAttribution() == pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		t.Errorf("open by a later holder of the pid: %v", reused)
+	}
+}
