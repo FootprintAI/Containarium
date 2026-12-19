@@ -178,7 +178,7 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	case again:
 		lin = prev.lin
 	default:
-		if _, ok := b.agents[e.PPID]; ok && c.isAgent(b, e.PPID) {
+		if c.agentTie(b, e.PPID, 0) == TieAgent {
 			lin = Lineage{Tie: TieAgent, Anchor: e.At}
 		} else {
 			lin = c.walk(b, e.PPID, 0)
@@ -196,19 +196,36 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	return lin
 }
 
-// isAgent reports whether pid is still the client process recorded under it.
-func (c *Correlator) isAgent(b *boxState, pid uint32) bool {
-	start, ok := b.agents[pid]
+// agentTie reports whether pid is still the client process recorded under it:
+// TieAgent when it is, TieNone when it is not, and TieUnknown when a client
+// recorded with no start time cannot be told from a later holder of its pid
+// (#4412). start is pid's start time when the caller has it, else 0; the live
+// one is used when the caller's is not known.
+func (c *Correlator) agentTie(b *boxState, pid uint32, start uint64) Tie {
+	recorded, ok := b.agents[pid]
 	if !ok {
-		return false
+		return TieNone
 	}
 	if c.parents != nil {
-		if _, live, ok := c.parents.Parent(pid); ok && !sameProcess(start, live) {
-			delete(b.agents, pid)
-			return false
+		if _, live, ok := c.parents.Parent(pid); ok {
+			if !sameProcess(recorded, live) {
+				delete(b.agents, pid)
+				return TieNone
+			}
+			if start == 0 {
+				start = live
+			}
 		}
 	}
-	return true
+	switch {
+	case start == 0:
+		return TieAgent // nothing tells them apart; the pid is the client's
+	case recorded == 0:
+		return TieUnknown
+	case recorded != start:
+		return TieNone // an earlier or later holder of the pid
+	}
+	return TieAgent
 }
 
 // walk follows the tree up from pid until it meets a process it knows. What
@@ -230,8 +247,11 @@ func (c *Correlator) walk(b *boxState, pid uint32, start uint64) Lineage {
 		if alive && !sameProcess(start, live) {
 			break // not the process that was asked about
 		}
-		if c.isAgent(b, pid) {
+		switch c.agentTie(b, pid, start) {
+		case TieAgent:
 			return Lineage{Tie: TieAgent}
+		case TieUnknown:
+			return Lineage{Tie: TieUnknown}
 		}
 		p, known := b.procs[pid]
 		if known && sameProcess(p.start, start) && (!alive || sameProcess(p.start, live)) {

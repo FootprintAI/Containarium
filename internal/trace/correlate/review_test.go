@@ -85,3 +85,68 @@ func TestReusedAgentPIDIsNotTheAgent(t *testing.T) {
 		t.Fatalf("tie = %v, want TieNone", got)
 	}
 }
+
+// Regressions for #4412: a client recorded with no start time (its parent
+// could not be read when the hook ran) must not match a later process that
+// reuses its pid once that process's start time is known.
+
+func TestReusedPIDOfAClientWithNoStartIsNotTheAgent(t *testing.T) {
+	cases := []struct {
+		name string
+		live fakeParents // the tree after the client exited; nil: unreadable
+		pid  uint32
+		st   uint64
+		want Tie
+	}{
+		{"file open by the reused pid, live ancestry readable",
+			fakeParents{sshPID: {ppid: 1}, agentPID: {ppid: sshPID, start: 90}}, agentPID, 90, TieUnknown},
+		{"file open by the reused pid, nothing readable",
+			nil, agentPID, 90, TieUnknown},
+		{"file open by a child of the reused pid",
+			fakeParents{sshPID: {ppid: 1}, agentPID: {ppid: sshPID, start: 90}, 500: {ppid: agentPID, start: 91}}, 500, 91, TieUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			live := fakeParents{} // the client is not readable when its hook runs
+			c := New(live)
+			c.Exec(Exec{Container: box, At: at(0), PID: 101, PPID: agentPID, Hook: true})
+			c.Hook(Mark{Container: box, At: at(1), SessionID: "s1", PromptID: "pA"})
+			for pid, p := range tc.live {
+				live[pid] = p
+			}
+			l := c.LineageOf(box, tc.pid, tc.st)
+			if l.Tie != tc.want {
+				t.Fatalf("tie = %v, want %v", l.Tie, tc.want)
+			}
+			if got := c.Resolve(box, l, at(2)).Attribution; got == lineage {
+				t.Fatalf("attribution = %v, must not be PROCESS_LINEAGE", got)
+			}
+		})
+	}
+}
+
+func TestExecUnderAReusedPIDOfAClientWithNoStartIsNotTheAgent(t *testing.T) {
+	live := fakeParents{}
+	c := New(live)
+	c.Exec(Exec{Container: box, At: at(0), PID: 101, PPID: agentPID, Hook: true})
+	c.Hook(Mark{Container: box, At: at(1), SessionID: "s1", PromptID: "pA"})
+	live[sshPID] = liveProc{ppid: 1}
+	live[agentPID] = liveProc{ppid: sshPID, start: 90} // an SSH user's shell got the pid
+	l := c.Exec(Exec{Container: box, At: at(2), PID: 500, PPID: agentPID, Start: 91})
+	if l.Tie == TieAgent {
+		t.Fatalf("tie = TieAgent, want not the agent")
+	}
+}
+
+// The client itself, when its start time is not known on either side, still
+// matches: the fix does not drop a client whose start was never readable.
+func TestClientWithNoStartStillMatchesWhenNothingIsKnown(t *testing.T) {
+	c := New(fakeParents{})
+	c.Exec(Exec{Container: box, At: at(0), PID: 101, PPID: agentPID, Hook: true})
+	if got := c.LineageOf(box, agentPID, 0).Tie; got != TieAgent {
+		t.Fatalf("tie = %v, want TieAgent", got)
+	}
+	if got := exec(c, 1, 110, agentPID).Tie; got != TieAgent {
+		t.Fatalf("child exec tie = %v, want TieAgent", got)
+	}
+}
