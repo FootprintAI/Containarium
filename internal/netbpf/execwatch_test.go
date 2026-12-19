@@ -31,7 +31,8 @@ type execEventWire struct {
 	Filename      [execFilenameLen]byte
 	Argv          [execArgvLen]byte
 	ArgvTruncated uint8
-	_             [7]uint8
+	_             [3]uint8
+	HostEntryPID  uint32
 }
 
 // TestExecEventWireLayout pins the kernel ↔ daemon contract (#2637): the
@@ -56,6 +57,7 @@ func TestExecEventWireLayout(t *testing.T) {
 		{"filename", unsafe.Offsetof(w.Filename), execOffFilename},
 		{"argv", unsafe.Offsetof(w.Argv), execOffArgv},
 		{"argv_truncated", unsafe.Offsetof(w.ArgvTruncated), execOffArgvTruncated},
+		{"host_entry_pid", unsafe.Offsetof(w.HostEntryPID), execOffHostEntryPID},
 	}
 	for _, o := range offsets {
 		if o.got != o.want {
@@ -101,6 +103,20 @@ func TestParseExecEvent(t *testing.T) {
 			want: ExecEvent{HostPID: 7, PPID: 1, UID: 0, CgroupID: 9, Comm: "sh", Filename: "/bin/sh", Argv: []string{"sh", "-c", "true"}},
 		},
 		{
+			name: "host entry pid: the chain entered the box from the host (#4418)",
+			raw: func() []byte {
+				b := rawExecEvent(12, 11, 0, 9, "flock", "/usr/bin/flock", nul("flock"), false)
+				binary.NativeEndian.PutUint32(b[execOffHostEntryPID:], 900)
+				return b
+			}(),
+			want: ExecEvent{HostPID: 12, PPID: 11, CgroupID: 9, Comm: "flock", Filename: "/usr/bin/flock", Argv: []string{"flock"}, HostEntryPID: 900},
+		},
+		{
+			name: "a sample that ends before the host entry pid has none",
+			raw:  rawExecEvent(13, 1, 0, 9, "sh", "/bin/sh", nul("sh"), false)[:execEventMin],
+			want: ExecEvent{HostPID: 13, PPID: 1, CgroupID: 9, Comm: "sh", Filename: "/bin/sh", Argv: []string{"sh"}},
+		},
+		{
 			name: "truncated argv keeps the partial tail and sets the flag",
 			raw:  rawExecEvent(8, 1, 0, 9, "node", "/usr/bin/node", []byte("node\x00--url=stratum+tcp://poo"), true),
 			want: ExecEvent{HostPID: 8, PPID: 1, CgroupID: 9, Comm: "node", Filename: "/usr/bin/node", Argv: []string{"node", "--url=stratum+tcp://poo"}, ArgvTruncated: true},
@@ -139,7 +155,8 @@ func TestParseExecEvent(t *testing.T) {
 				t.Fatalf("ParseExecEvent: %v", err)
 			}
 			if got.HostPID != tc.want.HostPID || got.PPID != tc.want.PPID || got.UID != tc.want.UID || got.CgroupID != tc.want.CgroupID ||
-				got.Comm != tc.want.Comm || got.Filename != tc.want.Filename || got.ArgvTruncated != tc.want.ArgvTruncated {
+				got.Comm != tc.want.Comm || got.Filename != tc.want.Filename || got.ArgvTruncated != tc.want.ArgvTruncated ||
+				got.HostEntryPID != tc.want.HostEntryPID {
 				t.Errorf("scalar fields:\n got %+v\nwant %+v", got, tc.want)
 			}
 			if strings.Join(got.Argv, "|") != strings.Join(tc.want.Argv, "|") {

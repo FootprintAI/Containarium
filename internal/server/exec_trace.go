@@ -400,6 +400,7 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 	}
 	lin := r.corr.Exec(correlate.Exec{
 		Container: rec.Container, At: rec.At, PID: rec.Event.HostPID, PPID: rec.Event.PPID, Start: start, Hook: isHookExec(rec),
+		Entry: rec.Event.HostEntryPID,
 	})
 	b.execOpener(rec.Event.HostPID, start, rec.At, lin)
 	if isHookExec(rec) {
