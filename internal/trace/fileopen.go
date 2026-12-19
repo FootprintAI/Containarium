@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -203,6 +204,13 @@ func (r *openRecord) toEvent() *pb.TraceEvent {
 	ev.Count = r.count
 	ev.Incomplete = r.incomplete
 	ev.EventId = recordID(keyOf(ev), r.first, r.split)
+	// Path and comm are the box's bytes, and one string that is not UTF-8
+	// makes the store reject its whole batch. Cleaned after the id, which keeps
+	// records apart that clean to the same text.
+	ev.Path = strings.ToValidUTF8(ev.Path, "\uFFFD")
+	if p := ev.Process; p != nil {
+		p.Comm = strings.ToValidUTF8(p.Comm, "\uFFFD")
+	}
 	return ev
 }
 

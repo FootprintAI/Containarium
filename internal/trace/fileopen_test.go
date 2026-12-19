@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -271,6 +272,35 @@ func TestOpenAggregator_CapSplitIDs(t *testing.T) {
 	for i := range ids {
 		if again[i] != ids[i] {
 			t.Errorf("id %d not stable: %s vs %s", i, ids[i], again[i])
+		}
+	}
+}
+
+// Path and comm are whatever bytes the box used. The store encodes records as
+// protobuf JSON and rejects a whole batch for one string that is not UTF-8, and
+// cleaning the path must not merge two files or give them one id.
+func TestOpenAggregator_NonUTF8TextIsEncodableAndStaysSeparate(t *testing.T) {
+	a := NewOpenAggregator(time.Minute, 0)
+	var opens []*pb.TraceEvent
+	for _, path := range []string{"/workspace/a\xff", "/workspace/a\xfe"} {
+		ev := open(0)
+		ev.Path = path
+		ev.Process.Comm = "sh\xc3"
+		opens = append(opens, ev)
+	}
+	got := drainAll(t, a, opens...)
+	if len(got) != 2 {
+		t.Fatalf("records = %d, want 2", len(got))
+	}
+	if got[0].GetEventId() == got[1].GetEventId() {
+		t.Errorf("both records have event id %q", got[0].GetEventId())
+	}
+	for _, ev := range got {
+		if _, err := protojson.Marshal(ev); err != nil {
+			t.Errorf("record cannot be encoded: %v", err)
+		}
+		if want := "/workspace/a\uFFFD"; ev.GetPath() != want {
+			t.Errorf("path = %q, want %q", ev.GetPath(), want)
 		}
 	}
 }
