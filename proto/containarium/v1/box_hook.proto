@@ -39,7 +39,8 @@ message RefreshBoxHookRequest {
   // Hex sha256 the downloaded agent-box must have. The daemon refuses to
   // touch the box on a mismatch.
   string sha256 = 3;
-  // Allow installing a version below the one the box has now.
+  // Allow installing a version below the one the box has now. Admin role only:
+  // an older agent-box may enforce less.
   bool allow_downgrade = 4;
 }
 

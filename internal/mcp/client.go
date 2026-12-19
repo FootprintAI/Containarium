@@ -595,6 +595,26 @@ func (c *Client) GetBoxHook(username string) (*pb.GetBoxHookResponse, error) {
 	return out, nil
 }
 
+// RefreshBoxHook replaces a box's agent-box with a release (#4481). The daemon
+// downloads the binary during the call, so this uses a longer timeout than the
+// default client.
+func (c *Client) RefreshBoxHook(req *pb.RefreshBoxHookRequest) (*pb.RefreshBoxHookResponse, error) {
+	long := *c
+	hc := *c.httpClient
+	hc.Timeout = 8 * time.Minute
+	long.httpClient = &hc
+	respBody, err := long.doRequest("POST", "/v1/containers/"+url.PathEscape(req.GetUsername())+"/box-hook:refresh",
+		map[string]interface{}{"release": req.GetRelease(), "sha256": req.GetSha256(), "allow_downgrade": req.GetAllowDowngrade()})
+	if err != nil {
+		return nil, err
+	}
+	out := &pb.RefreshBoxHookResponse{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(respBody, out); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+	return out, nil
+}
+
 // TailBoxRunLog reads one window of a box run's log (#2123).
 func (c *Client) TailBoxRunLog(req *pb.TailBoxRunLogRequest) (*pb.TailBoxRunLogResponse, error) {
 	respBody, err := c.doRequest("GET", runlog.BoxQuery(req), nil)

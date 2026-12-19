@@ -74,6 +74,7 @@ type boxRunsAPI interface {
 	runlog.BoxLister
 	runlog.BoxTailer
 	boxHookAPI
+	boxHookRefreshAPI
 	Close() error
 }
 

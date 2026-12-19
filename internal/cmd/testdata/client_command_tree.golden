@@ -59,6 +59,7 @@ code egress-policy delete
 code egress-policy get
 code egress-policy set
 code hook
+code hook refresh
 code install
 code logs
 code pending
