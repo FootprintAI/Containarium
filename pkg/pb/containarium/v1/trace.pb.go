@@ -522,8 +522,8 @@ const (
 	TraceGapReason_TRACE_GAP_REASON_STORE_FAILING TraceGapReason = 9
 	// Several gaps were merged into this one because more were waiting to be
 	// stored than the daemon keeps (the store kept failing). The period,
-	// sources and scope cover every merged gap; the count is set only when all
-	// of them had one at the same scope.
+	// sources and scope cover every merged gap (host scope when they were of
+	// more than one box); the count is set only when every one of them had one.
 	TraceGapReason_TRACE_GAP_REASON_MERGED TraceGapReason = 10
 )
 

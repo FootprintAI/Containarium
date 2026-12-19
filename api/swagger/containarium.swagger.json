@@ -3646,6 +3646,47 @@
         ]
       }
     },
+    "/v1/containers/{username}/box-hook:refresh": {
+      "post": {
+        "summary": "Replace a box's in-box agent-box",
+        "description": "Replaces /usr/local/bin/agent-box on a running box with the named release, by rename, after checking the download against the given sha256. Refuses a box whose hook is not installed or untrusted, and a downgrade unless allow_downgrade is set; never starts a stopped box. Not implemented yet: answers UNIMPLEMENTED. Box owner or admin, containers:write scope.",
+        "operationId": "ContainerService_RefreshBoxHook",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/RefreshBoxHookResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "username",
+            "description": "The box's owner username.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/RefreshBoxHookBody"
+            }
+          }
+        ],
+        "tags": [
+          "Containers"
+        ]
+      }
+    },
     "/v1/containers/{username}/cleanup-disk": {
       "post": {
         "summary": "Clean up container disk space",
@@ -22332,6 +22373,36 @@
       },
       "description": "RedactBoxTextResponse is one of two answers, and neither holds an original\nvalue. A failure to redact is neither: it is an error status."
     },
+    "RefreshBoxHookBody": {
+      "type": "object",
+      "properties": {
+        "release": {
+          "type": "string",
+          "description": "The release tag whose agent-box to install, e.g. \"v0.152.1\". A name,\nnever a URL: the daemon fetches from its own configured artifact base."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Hex sha256 the downloaded agent-box must have. The daemon refuses to\ntouch the box on a mismatch."
+        },
+        "allowDowngrade": {
+          "type": "boolean",
+          "description": "Allow installing a version below the one the box has now."
+        }
+      }
+    },
+    "RefreshBoxHookResponse": {
+      "type": "object",
+      "properties": {
+        "before": {
+          "$ref": "#/definitions/GetBoxHookResponse",
+          "description": "What GetBoxHook reported before the replacement."
+        },
+        "after": {
+          "$ref": "#/definitions/GetBoxHookResponse",
+          "description": "What GetBoxHook reports after it."
+        }
+      }
+    },
     "RefreshSecretsBody": {
       "type": "object",
       "description": "RefreshSecretsRequest re-stamps the LXC's environment.\u003cNAME\u003e\nconfig keys from the current secret DB state for the tenant. Used\nafter rotation when the operator wants the next process exec'd in\nthe LXC to see the new value without restarting the container.\n\nRunning processes in the container do NOT pick up the new env\n(Linux environments are inherited at fork time, not refreshed).\nFor that, the tenant restarts the container or starts a new\nprocess."
@@ -26431,7 +26502,7 @@
         "TRACE_GAP_REASON_MERGED"
       ],
       "default": "TRACE_GAP_REASON_UNSPECIFIED",
-      "description": "TraceGapReason is why events may be missing.\n\n - TRACE_GAP_REASON_RING_OVERFLOW: A kernel ring buffer was full and dropped records.\n - TRACE_GAP_REASON_PATH_UNRESOLVED: The kernel saw workspace opens whose path it could not resolve.\n - TRACE_GAP_REASON_COUNTER_UNREADABLE: A loss counter could not be read, so whether records were lost is not\nknown.\n - TRACE_GAP_REASON_DAEMON_STOPPED: The daemon was stopped: nothing was observed until it started again.\n - TRACE_GAP_REASON_DAEMON_CRASHED: The daemon ended without a clean stop (a crash, a kill, a power loss).\nThe gap starts at its last heartbeat.\n - TRACE_GAP_REASON_HOOK_ROWS_LOST: Hook or prompt wrapper rows were lost in the box: the hook could not\nwrite a row (it left its trace.dropped marker), or the spool was not a\nfile the daemon may read, or it was larger than one read. Box scope.\n - TRACE_GAP_REASON_RECORDER_OVER_RATE: The box started programs faster than the exec recorder files them (its\nper-minute bound): the programs over it were followed but not filed. Box\nscope.\n - TRACE_GAP_REASON_RECORDER_OVERFLOW: Records of the box were dropped because a bounded daemon queue was full:\nthe exec recorder's intake queue, or the box's events waiting for their\nhook rows. Box scope.\n - TRACE_GAP_REASON_STORE_FAILING: The trace store kept failing and the daemon's bounded retry buffer\ndropped the box's records: exec events, or workspace file records. Box\nscope.\n - TRACE_GAP_REASON_MERGED: Several gaps were merged into this one because more were waiting to be\nstored than the daemon keeps (the store kept failing). The period,\nsources and scope cover every merged gap; the count is set only when all\nof them had one at the same scope."
+      "description": "TraceGapReason is why events may be missing.\n\n - TRACE_GAP_REASON_RING_OVERFLOW: A kernel ring buffer was full and dropped records.\n - TRACE_GAP_REASON_PATH_UNRESOLVED: The kernel saw workspace opens whose path it could not resolve.\n - TRACE_GAP_REASON_COUNTER_UNREADABLE: A loss counter could not be read, so whether records were lost is not\nknown.\n - TRACE_GAP_REASON_DAEMON_STOPPED: The daemon was stopped: nothing was observed until it started again.\n - TRACE_GAP_REASON_DAEMON_CRASHED: The daemon ended without a clean stop (a crash, a kill, a power loss).\nThe gap starts at its last heartbeat.\n - TRACE_GAP_REASON_HOOK_ROWS_LOST: Hook or prompt wrapper rows were lost in the box: the hook could not\nwrite a row (it left its trace.dropped marker), or the spool was not a\nfile the daemon may read, or it was larger than one read. Box scope.\n - TRACE_GAP_REASON_RECORDER_OVER_RATE: The box started programs faster than the exec recorder files them (its\nper-minute bound): the programs over it were followed but not filed. Box\nscope.\n - TRACE_GAP_REASON_RECORDER_OVERFLOW: Records of the box were dropped because a bounded daemon queue was full:\nthe exec recorder's intake queue, or the box's events waiting for their\nhook rows. Box scope.\n - TRACE_GAP_REASON_STORE_FAILING: The trace store kept failing and the daemon's bounded retry buffer\ndropped the box's records: exec events, or workspace file records. Box\nscope.\n - TRACE_GAP_REASON_MERGED: Several gaps were merged into this one because more were waiting to be\nstored than the daemon keeps (the store kept failing). The period,\nsources and scope cover every merged gap (host scope when they were of\nmore than one box); the count is set only when every one of them had one."
     },
     "TraceGapScope": {
       "type": "string",

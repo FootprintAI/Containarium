@@ -192,3 +192,19 @@ func peerBoxHookError(peerID string, httpCode int, body []byte) error {
 	}
 	return status.Errorf(e.Code, "backend %s could not read the box's agent-box", peerID)
 }
+
+// RefreshBoxHook will replace a box's in-box agent-box (#4481). The contract
+// lands first so clients can build against it; the gates are those of the
+// other box writes and are already enforced.
+func (s *ContainerServer) RefreshBoxHook(ctx context.Context, req *pb.RefreshBoxHookRequest) (*pb.RefreshBoxHookResponse, error) {
+	if err := auth.RequireScope(ctx, auth.ScopeContainersWrite); err != nil {
+		return nil, err
+	}
+	if req.GetUsername() == "" {
+		return nil, status.Error(codes.InvalidArgument, "username is required")
+	}
+	if err := auth.AuthorizeTenant(ctx, req.GetUsername()); err != nil {
+		return nil, err
+	}
+	return nil, status.Error(codes.Unimplemented, "refreshing a box's agent-box is not implemented yet")
+}
