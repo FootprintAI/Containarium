@@ -103,9 +103,11 @@ func (w *FileOpenWatcher) workspaceBacklog() (time.Time, bool) {
 	ws.flushMu.Lock()
 	defer ws.flushMu.Unlock()
 	oldest, ok := ws.agg.Oldest()
-	for _, ev := range ws.retry {
-		if t := ev.GetOccurredAt().AsTime(); !ok || t.Before(oldest) {
-			oldest, ok = t, true
+	for _, evs := range ws.retry {
+		for _, ev := range evs {
+			if t := ev.GetOccurredAt().AsTime(); !ok || t.Before(oldest) {
+				oldest, ok = t, true
+			}
 		}
 	}
 	return oldest, ok
