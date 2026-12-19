@@ -858,12 +858,28 @@ the two from the process tree and the hook rows:
   `PROCESS_LINEAGE` and carries the prompt whose hook row was the latest when
   the client started the top of its chain. A background process therefore
   stays with the prompt that started it, however long it runs.
-- A process whose ancestry leads to the box's init without meeting the client
-  (an SSH user's shell, a service, the daemon's own commands in the box) is
-  `UNATTRIBUTED`. It carries the session id only so that it shows beside the
+- A process whose ancestry leads to the box's init, or out of the box,
+  without meeting the client (an SSH user's shell, a service, the daemon's
+  own commands in the box) is `UNATTRIBUTED`. It carries the session id only so that it shows beside the
   session, and no prompt.
 - A process whose ancestry cannot be followed is `BOX_INFERRED`: it carries
-  the session only because the box runs one.
+  the session only because the box runs one. A short-lived process often
+  qualifies, since its parents may have exited before the daemon followed it.
+- A process started by an exec session from the host is `UNATTRIBUTED`, even
+  when its parents have exited (#4418). This covers the daemon's own commands
+  in the box, such as the trace collector's rounds, and an operator's
+  `incus exec`. The kernel records this when the program starts: the exec
+  telemetry walks up the process's ancestors to the one whose parent is in
+  the host's pid namespace. For a process the box started, that ancestor is
+  the box's init. For a process an exec session started, it is that
+  session's top process, whose host pid the record carries. A box process
+  cannot produce such a record, because an orphan goes to a reaper inside
+  the box and never to a host process. The command line plays no part, so
+  a box process that runs the same commands is filed as before.
+  Exceptions: a session in which the agent's client was seen (an agent
+  started with `incus exec`) stays `BOX_INFERRED`. A chain more than 32
+  processes deep, or a daemon outside the host's initial pid namespace,
+  is not recognised.
 
 No kernel event is `DIRECT`, and none is given a prompt on timing alone. The
 ids come from hook rows, so the identity source is `BOX_REPORTED`: a box user

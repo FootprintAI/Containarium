@@ -16,7 +16,11 @@
 //     no prompt is given.
 //   - UNATTRIBUTED: the process is known not to descend from the agent (an SSH
 //     user's shell, a system service), or no session is known. It carries the
-//     box's session id only so it shows up beside that session.
+//     box's session id only so it shows up beside that session. A process
+//     whose ancestry cannot be followed is known not to descend from the agent
+//     when the kernel saw, at its exec, that its chain entered the box from the
+//     host through an exec session the agent was not seen in (Exec.Entry,
+//     #4418): the daemon's own commands in the box, an operator's exec.
 //   - BOX_INFERRED: where the process came from is not known. It carries the
 //     session only because the box runs one.
 //
@@ -79,6 +83,11 @@ type Exec struct {
 	// Hook: the program is the managed guardrail hook binary, which only the
 	// agent's client starts. Its parent is recorded as the agent.
 	Hook bool
+	// Entry is the host pid of the process through which the program's chain
+	// entered the box from the host, as the kernel read it at the exec: the
+	// top of an exec session such as one of the daemon's own commands (#4418).
+	// 0 when the chain began in the box or the kernel did not say.
+	Entry uint32
 }
 
 // Mark is one collected hook row: at At, the box's session was SessionID and
@@ -126,6 +135,12 @@ type boxState struct {
 	pinned    map[time.Time]Mark
 	dropped   bool
 	collected time.Time
+
+	// agentEntries are the exec sessions from the host a client was seen in,
+	// by Exec.Entry. entriesFull: there were more than are remembered, so no
+	// entry is known not to be the agent's.
+	agentEntries map[uint32]struct{}
+	entriesFull  bool
 }
 
 // Correlator holds, per box, the processes seen starting and the hook rows
@@ -174,6 +189,7 @@ func (c *Correlator) Exec(e Exec) Lineage {
 			_, agentStart, _ = c.parents.Parent(e.PPID)
 		}
 		b.agents[e.PPID] = agentStart
+		b.noteAgentEntry(e.Entry, c.maxProcs)
 		lin = Lineage{Tie: TieAgent}
 	case again:
 		lin = prev.lin
@@ -185,6 +201,11 @@ func (c *Correlator) Exec(e Exec) Lineage {
 			// An agent met further up is not this chain's start.
 		}
 	}
+	if lin.Tie == TieUnknown && e.Entry != 0 && !b.agentEntered(e.Entry) {
+		// Its ancestry is gone, but the kernel saw it begin in a session from
+		// the host that no client was seen in, which no box process can join.
+		lin = Lineage{Tie: TieNone}
+	}
 	if !seen {
 		b.order = append(b.order, e.PID)
 		if len(b.order) > c.maxProcs {
@@ -194,6 +215,27 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	}
 	b.procs[e.PID] = proc{ppid: e.PPID, start: e.Start, lin: lin}
 	return lin
+}
+
+// noteAgentEntry records that a client runs in the exec session entry, if
+// any. Past limit sessions, none is trusted any more.
+func (b *boxState) noteAgentEntry(entry uint32, limit int) {
+	if entry == 0 || b.entriesFull {
+		return
+	}
+	if b.agentEntries == nil {
+		b.agentEntries = map[uint32]struct{}{}
+	}
+	b.agentEntries[entry] = struct{}{}
+	if len(b.agentEntries) > limit {
+		b.agentEntries, b.entriesFull = nil, true
+	}
+}
+
+// agentEntered reports whether a client may run in the exec session entry.
+func (b *boxState) agentEntered(entry uint32) bool {
+	_, ok := b.agentEntries[entry]
+	return ok || b.entriesFull
 }
 
 // isAgent reports whether pid is still the client process recorded under it.
