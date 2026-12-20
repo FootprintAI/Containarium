@@ -183,3 +183,14 @@ func TestChildFollowedAfterItsParentsPIDWasReusedKeepsTheChain(t *testing.T) {
 		t.Fatalf("child of the later holder tie = TieAgent")
 	}
 }
+
+// Two exited agent commands on one pid, neither start read: the second is
+// taken as a re-exec of the first, and its own open must still find the
+// agent's chain (review of #4495).
+func TestAmbiguousReExecKeepsTheLaterCommandsOpens(t *testing.T) {
+	c, _ := shortCommand(t)
+	c.Exec(Exec{Container: box, At: at(6), PID: shortPID, PPID: agentPID, StartBound: reuseStart + 5})
+	if got := c.LineageOf(box, shortPID, reuseStart).Tie; got != TieAgent {
+		t.Fatalf("second command's open tie = %v, want TieAgent", got)
+	}
+}

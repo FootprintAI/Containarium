@@ -231,7 +231,10 @@ func (c *Correlator) Exec(e Exec) Lineage {
 		if start == 0 {
 			start = prev.start
 		}
-		if prev.bound != 0 && (bound == 0 || prev.bound < bound) {
+		// The newer bound, when there is one: with neither start known this
+		// may be a later process on the pid, whose own events must still
+		// match. The earlier bound only when this exec has none.
+		if bound == 0 {
 			bound = prev.bound
 		}
 	}
