@@ -7,12 +7,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.158.0] - 2026-12-20
+
+
 ### Changed
 
 - Clarified and added regression tests for the guardrail hook’s existing
   behavior when it cannot read the session’s designated path record (#4457).
   The hook refuses even unrelated prompts and requests withholding of eligible
   tool results, including pathless output, without calling the engine.
+- **A designated file that could not be used as context now also withholds a call that names it** (#4456): while a learned designated file is missing, unreadable or left out by a size limit, a scan is withheld when the tool's command or path argument names the file, or a symlink name that resolves to it, not only when the result's text holds its base name. A fragment that names the file nowhere (for example `grep -h` output) is still not caught.
+
+### Added
+
+- **A guardrail finding can carry replacement text** (#4465). `GuardrailFinding` has a new optional `replacement` field. When an engine sets it, `guardrail apply` and the agent permission hook write that text in place of the span, followed by the usual marker inside a comment (`return 0; /* [[TYPE:...]] */`), so a method body can be rewritten into valid code instead of a bare marker. Without the field nothing changes; a caller that does not know it writes the marker. A span merged with another falls back to the marker. The hook's session context tells the agent that such a body is a stand-in whose value is not real.
+- **Workspace file records say when file identity is not covered** (#4377,
+  #4385). The daemon runs the file policy's identity check on each mount a
+  box's workspace records come through. On a mount where it fails (an overlay
+  whose layers are on different file systems, a btrfs subvolume), records are
+  marked `NOT_COVERED`, `security workspace-watch
+  get` prints `file identity not covered`, and `audit trace` counts those
+  records on the file line of its coverage.
+- **The daemon's own drops of a box's trace records are recorded as gaps**
+  (#4385). Execs over a box's per-minute or waiting bound, execs the full
+  recorder queue dropped, and exec or workspace records dropped while the
+  trace store kept failing are now box gaps with a count
+  (`RECORDER_OVER_RATE`, `RECORDER_OVERFLOW`, `STORE_FAILING`), so
+  `audit trace` lists them in its coverage. When more gaps wait to be stored
+  than the daemon keeps, the oldest are merged (`MERGED`) instead of one being
+  dropped.
+- **`containarium code hook refresh` (#4481).** Replaces the in-box `agent-box` of a running box with a named release, without a restart: the daemon downloads it, checks it against the sha256 you give, and renames it over the old file (`POST /v1/containers/{username}/box-hook:refresh`, and the `code_hook_refresh` MCP tool). Set `CONTAINARIUM_AGENT_BOX_BASE_URL` on a host that mirrors releases. Installing a version older than the box has needs `allow_downgrade` and the admin role.
+
+### Fixed
+
+- **The workspace watch no longer merges opens of different paths into one
+  record** (#4410). On an overlay whose layers sit on two file systems, two
+  different files can share a file identity, and one path dropped out of the
+  trace. Each path now has its own record and count, so a hard link or a
+  renamed file also shows as a second record.
+  A path or process name that is not valid UTF-8 no longer makes the store
+  reject the whole batch of records; the invalid bytes are stored as U+FFFD.
+- **The agent task trace no longer credits the agent with another process that reused the agent client's pid** (#4412): when the client's start time could not be read as its hook ran, a later process holding the same pid, such as an SSH user's shell, and that process's children were attributed `process_lineage`. Such a process is now `box_inferred` when its start time is known, since it cannot be told apart from the client.
+- **The daemon's own commands in a one-session box are filed `unattributed`, not `box_inferred`** (#4418): the trace collector's short-lived exec rounds were often filed `box_inferred` because their parents had exited before the daemon followed them. The exec telemetry now records, when each program starts, whether its process chain entered the box from the host through an exec session. Every program of such a session is filed `unattributed`, whether it is one of the daemon's commands or an operator's `incus exec`. The kernel takes this from the process tree, not from the command line, so a box process that runs the same commands is filed as before. No event is left out of the trace.
+- **A hook-loss trace gap keeps one id across retries** (#4448): when storing the gap failed and a later round tried again, each try used a new id, so one loss could be recorded several times. A retry now offers the same gap under the same id and start, ending at the round that stores it, and the cached gap is dropped once a round reads no loss for the box.
+- **The first hook-row loss after a daemon restart is dated from the first round** (#4449): a loss found in the second round after the daemon started was dated from the epoch, which over-reported its start. It now starts at the first round that read the box, unless that round reused a spool file an earlier round had set aside (the read script reports this); then the start stays unknown. The architecture doc and the collector's comments describe the rule.
+- **A pending hook-row loss is cleared past the time its marker was read** (#4451): the loss was cleared against the start of the round that read it, so rows dropped between that start and the read could be reported as complete. The time is now taken after the box was read.
+- **A withheld read of a designated file that could not be used as context no longer holds the session** (#4460): when a learned designated file was missing, over its size limit or past the context budget, reading it was withheld and then the end-of-batch check stopped the turn and refused every later prompt. The check now confirms the withheld replacement. A file left out by a size limit is used again on the next scan once it fits.
+- **A withheld read of an unavailable designated file keeps stopping the turn when other text sits beside the notice** (#4466): the end-of-batch check confirms the replacement only when it holds the notice, numbers, keys and type tokens. Any other text beside the notice, whether or not it names a file, stops the turn as before.
+- **Trace gaps for the daemon's own drops are no longer lost at shutdown or
+  after a crash** (#4385). Kernel drops since the monitor's last reading are
+  still recorded when the daemon stops, the heartbeat no longer passes a
+  record the daemon still holds (so a crash gap covers any loss still to be
+  noted), and merging waiting gaps no longer counts an already stored loss
+  twice.
+- **One box can no longer hold back or push out other boxes' workspace file
+  records** (#4490). A record the trace store cannot take is now dropped and
+  recorded as a trace gap of its own box, instead of rejecting every record
+  written with it. When the store refuses a write, each box's records are
+  written on their own, and while the store keeps failing the boxes holding
+  the most records lose their oldest first, so a busy box no longer uses up
+  the retry bound for all boxes.
+- **A later process that reuses a pid no longer inherits the agent's lineage
+  in the trace** (#4492). A short command that exited before its start time
+  was read was remembered with no start, which matched any later holder of
+  its pid. The exec's boot-clock stamp now bounds the remembered start, so a
+  process that started after it is told apart, while the command's own file
+  opens keep `process_lineage`.
+- **An empty trace page no longer repeats the requested offset as `next_offset`** (#4422). When retention removes rows between the store counting and fetching them, the response now reports `next_offset` 0 instead of the same offset again.
+
+### Upgrading
+
+- **The agent runtime installer checks `agent-box` before installing it (#4481).** `install-agent-runtime.sh` now requires a sha256 (`AGENT_BOX_SHA256`, else the release's `SHA256SUMS.txt`), installs by rename, and skips the download when the installed file already matches. A mirror set with `ARTIFACT_BASE_URL` must now serve `SHA256SUMS.txt`, or the install fails.
+
+### Documentation
+
+- **The designated-file context limits are described as the code behaves** (#4468): a learned designated file left out by a size limit is used again on the next scan once it fits, not left out for the rest of the session; a new session re-learns a file over the per-file limit at its first whole read. The size comment no longer says two files at the per-file limit fit, since the manifest counts too.
 
 ## [0.157.0] - 2026-12-17
 
