@@ -80,6 +80,12 @@ func TestStore_CoverageWithGaps(t *testing.T) {
 		t.Errorf("process coverage = %v, want 2 events, 1 incomplete", proc)
 	}
 
+	// #4377 Q6: the file record above predates the check (status unset), so
+	// it counts as not checked.
+	if file := c.GetSources()[2]; file.GetIdentityNotCheckedEvents() != 1 || file.GetIdentityNotCoveredEvents() != 0 {
+		t.Errorf("file identity = %v, want 1 not checked", file)
+	}
+
 	// An empty trace has nothing to judge.
 	c, err = s.Coverage(ctx, Filter{ContainerName: box, SessionID: "no-such-session"})
 	if err != nil || c.GetStatus() != pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_UNSPECIFIED {
@@ -256,4 +262,36 @@ func TestStore_CoverageBoundedByHeartbeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("heartbeat covers the window", complete, complete, windowEnd)
+}
+
+// #4377 Q6: Coverage counts file records by their identity status.
+func TestStore_CoverageCountsFileIdentity(t *testing.T) {
+	s, _, box := testStore(t)
+	ctx := context.Background()
+	base := time.Unix(0, 0).UTC().Add(time.Duration(time.Now().UnixNano() % int64(1000*time.Hour)))
+	var evs []*pb.TraceEvent
+	for i, st := range []pb.TraceFileIdentityStatus{
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED,
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED,
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED,
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED,
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED,
+	} {
+		e := validEvent(box, fmt.Sprintf("f%d", i))
+		e.Type = pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN
+		e.File = &pb.TraceFileIdentity{MountId: 3, Device: 9, Inode: uint64(100 + i), Status: st} // #nosec G115 -- small
+		e.OccurredAt = timestamppb.New(base.Add(time.Duration(i) * time.Second))
+		evs = append(evs, e)
+	}
+	if err := s.Insert(ctx, evs); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	c, err := s.Coverage(ctx, Filter{ContainerName: box, SessionID: "s1"})
+	if err != nil {
+		t.Fatalf("Coverage: %v", err)
+	}
+	file := c.GetSources()[2]
+	if file.GetEvents() != 5 || file.GetIdentityNotCoveredEvents() != 2 || file.GetIdentityNotCheckedEvents() != 2 {
+		t.Errorf("file coverage = %v, want 5 events, 2 not covered, 2 not checked", file)
+	}
 }

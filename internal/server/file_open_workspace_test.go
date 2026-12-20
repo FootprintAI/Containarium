@@ -398,3 +398,141 @@ func TestFileOpenWorkspace_OpensAreNotedWhenSeen(t *testing.T) {
 		t.Errorf("noted %v", noted)
 	}
 }
+
+// identityCalls records the identity checks the recorder made.
+type identityCalls struct {
+	mu     sync.Mutex
+	calls  []string
+	result map[string]pb.TraceFileIdentityStatus // path -> result; missing = not checked
+}
+
+func (c *identityCalls) check(_ string, pid uint32, path string, dev uint32, ino uint64) pb.TraceFileIdentityStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, fmt.Sprintf("%d:%s:%#x:%d", pid, path, dev, ino))
+	if st, ok := c.result[path]; ok {
+		return st
+	}
+	return pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED
+}
+
+func (c *identityCalls) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.calls)
+}
+
+// #4377 Q6: the file policy's identity check runs once per mount a box's
+// records come through. Where it fails (#4410: an overlay across file
+// systems gives two files one device and inode), the records say file
+// identity is not covered and keep the two paths apart; `workspace-watch get`
+// reports it for the box.
+func TestFileOpenWorkspace_IdentityNotCoveredKeepsPaths(t *testing.T) {
+	h := newWSHarness(t, map[string]string{"box-a": "/workspace", "box-b": "/workspace"})
+	calls := &identityCalls{result: map[string]pb.TraceFileIdentityStatus{
+		"/workspace/upper.go": pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED,
+	}}
+	h.w.ws.checkIdentity = calls.check
+	if got := h.w.WorkspaceFileIdentity("box-a"); got != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED {
+		t.Errorf("before any open = %v, want not checked", got)
+	}
+	// Two files, one (mount, device, inode), opened by one process.
+	h.open("box-a", 41, "/workspace/upper.go", 0, 7001, 499*time.Second)
+	h.open("box-a", 41, "/workspace/lower.go", 0, 7001, 499*time.Second+time.Millisecond)
+	if n := calls.count(); n != 1 {
+		t.Errorf("identity checks = %d (%v), want one for the mount", n, calls.calls)
+	}
+	if want := fmt.Sprintf("41:/workspace/upper.go:%#x:7001", 0x800001); calls.calls[0] != want {
+		t.Errorf("check = %q, want %q (the opener, its path, the kernel's device and inode)", calls.calls[0], want)
+	}
+	got := h.flushAfterWindow(t)
+	if len(got) != 2 {
+		t.Fatalf("records = %v, want two: one per path", got)
+	}
+	for _, r := range got {
+		if r.GetFile().GetStatus() != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED {
+			t.Errorf("%s: identity = %v, want not covered", r.GetPath(), r.GetFile().GetStatus())
+		}
+	}
+	if got := h.w.WorkspaceFileIdentity("box-a"); got != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED {
+		t.Errorf("box-a identity = %v, want not covered", got)
+	}
+	if got := h.w.WorkspaceFileIdentity("box-b"); got != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED {
+		t.Errorf("box-b identity = %v, want not checked: nothing recorded there", got)
+	}
+}
+
+// A passed check covers the mount: later opens are not checked again, and a
+// hard link (another path, same file) is still one record.
+func TestFileOpenWorkspace_IdentityCovered(t *testing.T) {
+	h := newWSHarness(t, map[string]string{"box-a": "/workspace"})
+	calls := &identityCalls{result: map[string]pb.TraceFileIdentityStatus{
+		"/workspace/a.go": pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED,
+	}}
+	h.w.ws.checkIdentity = calls.check
+	h.open("box-a", 41, "/workspace/a.go", 0, 7001, 499*time.Second)
+	h.open("box-a", 41, "/workspace/link.go", 0, 7001, 499*time.Second+time.Millisecond)
+	got := h.flushAfterWindow(t)
+	// Two paths are two records even with a covered identity (#4410); the
+	// check is made once for the mount.
+	if len(got) != 2 {
+		t.Fatalf("records = %v, want one per path", got)
+	}
+	for _, r := range got {
+		if r.GetFile().GetStatus() != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED {
+			t.Errorf("%s: identity = %v, want covered", r.GetPath(), r.GetFile().GetStatus())
+		}
+	}
+	if n := calls.count(); n != 1 {
+		t.Errorf("identity checks = %d, want 1", n)
+	}
+	if got := h.w.WorkspaceFileIdentity("box-a"); got != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED {
+		t.Errorf("box-a identity = %v, want covered", got)
+	}
+}
+
+// A check that cannot be made (the file is gone, a directory) leaves the
+// record not checked, keyed by path, and is tried again after a while, not
+// on every open.
+func TestFileOpenWorkspace_IdentityCheckRetried(t *testing.T) {
+	h := newWSHarness(t, map[string]string{"box-a": "/workspace"})
+	calls := &identityCalls{result: map[string]pb.TraceFileIdentityStatus{}}
+	h.w.ws.checkIdentity = calls.check
+	h.open("box-a", 41, "/workspace/gone.go", 0, 7001, 499*time.Second)
+	h.open("box-a", 41, "/workspace/other.go", 0, 7001, 499*time.Second)
+	if n := calls.count(); n != 1 {
+		t.Fatalf("identity checks = %d, want 1 until the retry interval passes", n)
+	}
+	got := h.flushAfterWindow(t) // moves the clock past the retry interval
+	if len(got) != 2 {
+		t.Fatalf("records = %v, want two: not checked keeps paths apart", got)
+	}
+	for _, r := range got {
+		if r.GetFile().GetStatus() != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED {
+			t.Errorf("%s: identity = %v, want not checked", r.GetPath(), r.GetFile().GetStatus())
+		}
+	}
+	calls.result["/workspace/b.go"] = pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED
+	h.open("box-a", 41, "/workspace/b.go", 0, 7002, time.Duration(h.bootNS))
+	if n := calls.count(); n != 2 {
+		t.Errorf("identity checks = %d, want a retry after the interval", n)
+	}
+	if got := h.w.WorkspaceFileIdentity("box-a"); got != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED {
+		t.Errorf("box-a identity = %v, want covered once the retry passed", got)
+	}
+}
+
+// A box whose watch goes off, or that stops, forgets its checks.
+func TestFileOpenWorkspace_IdentityForgottenWithTheWatch(t *testing.T) {
+	h := newWSHarness(t, map[string]string{"box-a": "/workspace"})
+	calls := &identityCalls{result: map[string]pb.TraceFileIdentityStatus{
+		"/workspace/a.go": pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED,
+	}}
+	h.w.ws.checkIdentity = calls.check
+	h.open("box-a", 41, "/workspace/a.go", 0, 7001, 499*time.Second)
+	h.src.watches = nil
+	h.w.Reconcile([]incus.ContainerInfo{running("box-a", 100), running("box-b", 200)})
+	if got := h.w.WorkspaceFileIdentity("box-a"); got != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED {
+		t.Errorf("after the watch went off = %v, want not checked", got)
+	}
+}

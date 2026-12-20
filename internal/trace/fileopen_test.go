@@ -42,6 +42,16 @@ func withPrompt(session, prompt string) func(*pb.TraceEvent) {
 	}
 }
 
+const (
+	covered    = pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED
+	notCovered = pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED
+	notChecked = pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED
+)
+
+func identity(st pb.TraceFileIdentityStatus) func(*pb.TraceEvent) {
+	return func(ev *pb.TraceEvent) { ev.File.Status = st }
+}
+
 func drainAll(t *testing.T, a *OpenAggregator, opens ...*pb.TraceEvent) []*pb.TraceEvent {
 	t.Helper()
 	for _, o := range opens {
@@ -77,6 +87,13 @@ func TestOpenAggregator_Separation(t *testing.T) {
 		{"same inode on another filesystem", func(*pb.TraceEvent) {}, func(e *pb.TraceEvent) { e.File.Device = 2049 }, 2},
 		{"same inode through another mount", func(*pb.TraceEvent) {}, func(e *pb.TraceEvent) { e.File.MountId = 8 }, 2},
 		{"identity unknown, other path", func(*pb.TraceEvent) {}, func(e *pb.TraceEvent) { e.File = nil; e.Path = "/workspace/x" }, 2},
+		// #4377 Q6: on a mount where the identity check failed (an overlay
+		// across file systems, #4410) or was not made, one (mount, device,
+		// inode) can name two files, so the path keeps them apart.
+		{"identity not covered, other path, same identity", identity(notCovered), func(e *pb.TraceEvent) { identity(notCovered)(e); e.Path = "/workspace/lower.go" }, 2},
+		{"identity not checked, other path, same identity", identity(notChecked), func(e *pb.TraceEvent) { identity(notChecked)(e); e.Path = "/workspace/lower.go" }, 2},
+		{"identity not covered, same path", identity(notCovered), identity(notCovered), 1},
+		{"identity covered: a hard link is still another path", identity(covered), func(e *pb.TraceEvent) { identity(covered)(e); e.Path = "/workspace/link.go" }, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

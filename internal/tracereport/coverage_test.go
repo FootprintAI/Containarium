@@ -156,3 +156,19 @@ func TestJSON_CarriesObservedThrough(t *testing.T) {
 		t.Errorf("json lacks observedThrough:\n%s", b)
 	}
 }
+
+// #4377 Q6: file records whose identity is not covered or not checked are
+// named on the file line; the path is what such a record names.
+func TestRenderTraceCoverage_FileIdentity(t *testing.T) {
+	c := sampleCoverage()
+	c.Sources[2] = &pb.TraceSourceCoverage{Source: pb.TraceCoverageSource_TRACE_COVERAGE_SOURCE_FILE,
+		Status: pb.TraceCoverageStatus_TRACE_COVERAGE_STATUS_COMPLETE, Events: 5, IdentityNotCoveredEvents: 3, IdentityNotCheckedEvents: 1}
+	var buf bytes.Buffer
+	if err := renderTraceCoverage(&buf, c); err != nil {
+		t.Fatal(err)
+	}
+	want := "file: complete (5 events; file identity not covered for 3, not checked for 1: those records name the file by path only)"
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, buf.String())
+	}
+}

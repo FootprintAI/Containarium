@@ -48,3 +48,20 @@ func Render(w io.Writer, container string, watch *pb.WorkspaceWatch) {
 	}
 	_, _ = fmt.Fprintf(w, "%s: workspace watch on, recording every open under %s\n", container, watch.GetPrefix())
 }
+
+// RenderFileIdentity prints whether the box's records name each file by
+// device and inode (#4377 Q6). It prints nothing when the daemon did not say.
+func RenderFileIdentity(w io.Writer, st pb.TraceFileIdentityStatus) {
+	var msg string
+	switch st {
+	case pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED:
+		msg = "file identity covered: device and inode name one file"
+	case pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED:
+		msg = "file identity not covered: the file system reports a device other than its mount's (for example an overlay across file systems or a btrfs subvolume), so device and inode can name more than one file; records name the file by path"
+	case pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED:
+		msg = "file identity not checked yet: the check has not been made for every mount the box's records came through since the daemon started; records name the file by path until it is"
+	default:
+		return
+	}
+	_, _ = fmt.Fprintln(w, msg)
+}

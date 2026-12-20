@@ -115,27 +115,36 @@ func (s *Store) observedThrough(ctx context.Context) (time.Time, error) {
 // ignored): the events' per-type counts, the host gaps and the box's own
 // gaps that overlap their window, and how far the monitor has read.
 func (s *Store) Coverage(ctx context.Context, f Filter) (*pb.TraceCoverage, error) {
+	// File identity (#4377): a record without a status predates the check,
+	// so it counts as not checked.
 	rows, err := s.pool.Query(ctx, `SELECT coalesce(event->>'type', ''), count(*),
-			count(*) FILTER (WHERE event->>'incomplete' = 'true'), min(occurred_at), max(occurred_at)
+			count(*) FILTER (WHERE event->>'incomplete' = 'true'),
+			count(*) FILTER (WHERE event->>'type' = $4 AND event->'file'->>'status' = $5),
+			count(*) FILTER (WHERE event->>'type' = $4 AND coalesce(event->'file'->>'status', '') NOT IN ($5, $6)),
+			min(occurred_at), max(occurred_at)
 		FROM trace_events
 		WHERE container_name = $1 AND session_id = $2 AND ($3 = '' OR prompt_id = $3)
-		GROUP BY 1`, f.ContainerName, f.SessionID, f.PromptID)
+		GROUP BY 1`, f.ContainerName, f.SessionID, f.PromptID,
+		pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN.String(),
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED.String(),
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED.String())
 	if err != nil {
 		return nil, fmt.Errorf("count trace coverage: %w", err)
 	}
 	var counts []TypeCount
 	for rows.Next() {
 		var (
-			typ           string
-			total, incomp int64
-			c             TypeCount
+			typ                                 string
+			total, incomp, idNotCov, idNotCheck int64
+			c                                   TypeCount
 		)
-		if err := rows.Scan(&typ, &total, &incomp, &c.First, &c.Last); err != nil {
+		if err := rows.Scan(&typ, &total, &incomp, &idNotCov, &idNotCheck, &c.First, &c.Last); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan trace coverage: %w", err)
 		}
 		c.Type = pb.TraceEventType(pb.TraceEventType_value[typ])
-		c.Events, c.Incomplete = uint64(max(total, 0)), uint64(max(incomp, 0)) // #nosec G115 -- not negative
+		c.Events, c.Incomplete = uint64(max(total, 0)), uint64(max(incomp, 0))                            // #nosec G115 -- not negative
+		c.IdentityNotCovered, c.IdentityNotChecked = uint64(max(idNotCov, 0)), uint64(max(idNotCheck, 0)) // #nosec G115 -- not negative
 		counts = append(counts, c)
 	}
 	rows.Close()

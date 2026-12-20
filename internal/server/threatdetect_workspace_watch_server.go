@@ -45,7 +45,17 @@ func (s *ThreatDetectionServer) GetWorkspaceWatch(ctx context.Context, req *pb.G
 		log.Printf("read workspace watch of %q: %v", req.GetContainer(), err)
 		return nil, status.Error(codes.Internal, "read workspace watch failed")
 	}
-	return &pb.GetWorkspaceWatchResponse{Watch: &pb.WorkspaceWatch{Enabled: ok, Prefix: prefix}}, nil
+	resp := &pb.GetWorkspaceWatchResponse{Watch: &pb.WorkspaceWatch{Enabled: ok, Prefix: prefix}}
+	if src, isWS := s.fileOpenTelemetry.(workspaceIdentitySource); ok && isWS {
+		resp.FileIdentity = src.WorkspaceFileIdentity(req.GetContainer())
+	}
+	return resp, nil
+}
+
+// workspaceIdentitySource is the file-open watcher's file identity check
+// per box (#4377 Q6).
+type workspaceIdentitySource interface {
+	WorkspaceFileIdentity(box string) pb.TraceFileIdentityStatus
 }
 
 // SetWorkspaceWatch turns a box's watch on (with a cleaned prefix, default

@@ -1017,6 +1017,12 @@ the page):
   source, so it cannot tell whether the source was being recorded (a box
   without the workspace watch has no file opens); `NOT_RECORDED` means the
   source is not recorded on this release (network flows, #4378).
+- For `FILE`, how many records have a file identity that is not covered
+  (the file policy's identity check failed for their mount: an overlay
+  across file systems, a btrfs subvolume) and how many were not checked
+  (including records stored before the check existed). Those records name
+  the file by its path only. This does not change the status: no event is
+  missing (#4377).
 - A trace status: `COMPLETE` only when agent, process and file are all
   `COMPLETE`, otherwise `INCOMPLETE`. A trace with no events has no status.
 - The gaps that overlap its period and apply to its box. The period runs from

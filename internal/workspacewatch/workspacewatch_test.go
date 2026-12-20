@@ -47,3 +47,19 @@ func TestPathEscapesTheName(t *testing.T) {
 		t.Fatalf("Path = %q", got)
 	}
 }
+
+// #4377 Q6: `workspace-watch get` says whether file identity is covered.
+func TestRenderFileIdentity(t *testing.T) {
+	for st, want := range map[pb.TraceFileIdentityStatus]string{
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED:     "file identity covered: device and inode name one file\n",
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED: "file identity not covered: the file system reports a device other than its mount's (for example an overlay across file systems or a btrfs subvolume), so device and inode can name more than one file; records name the file by path\n",
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED: "file identity not checked yet: the check has not been made for every mount the box's records came through since the daemon started; records name the file by path until it is\n",
+		pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED: "",
+	} {
+		var b bytes.Buffer
+		RenderFileIdentity(&b, st)
+		if b.String() != want {
+			t.Errorf("%v: got %q, want %q", st, b.String(), want)
+		}
+	}
+}

@@ -351,6 +351,9 @@ func renderTraceCoverage(w io.Writer, c *pb.TraceCoverage) error {
 		if sc.GetIncompleteEvents() > 0 {
 			l += fmt.Sprintf(", %d marked incomplete", sc.GetIncompleteEvents())
 		}
+		if nc, nk := sc.GetIdentityNotCoveredEvents(), sc.GetIdentityNotCheckedEvents(); nc > 0 || nk > 0 {
+			l += fmt.Sprintf("; file identity not covered for %d, not checked for %d: those records name the file by path only", nc, nk)
+		}
 		lines = append(lines, l+")")
 	}
 	if ot := c.GetObservedThrough(); ot != nil {

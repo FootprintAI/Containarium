@@ -4,7 +4,9 @@ import (
 	"context"
 	"log"
 	"math"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -36,6 +38,12 @@ const (
 	// one busy box cannot push out another's records (#4490). Dropped records
 	// are counted.
 	workspaceRetryMax = 65536
+	// workspaceIdentityRetry is how long a mount whose identity check could
+	// not be made waits before the next try (#4377).
+	workspaceIdentityRetry = 10 * time.Second
+	// workspaceIdentityMax bounds the mounts remembered across boxes. Past
+	// it a new mount is not checked, and its box reports not checked.
+	workspaceIdentityMax = 4096
 )
 
 // workspaceOpenMap is the workspace half of the openwatch object's maps.
@@ -65,19 +73,25 @@ type workspaceAttributor interface {
 
 // workspaceRecorder is the FileOpenWatcher's workspace state.
 type workspaceRecorder struct {
-	source  WorkspaceWatchSource
-	attr    workspaceAttributor // nil = no record is tied to a session
-	sink    traceInserter
-	agg     *trace.OpenAggregator
-	stats   func() (emitted, lost, unresolved uint64, err error)
-	bootNow func() (int64, error)
-	hz      uint64
+	source WorkspaceWatchSource
+	attr   workspaceAttributor // nil = no record is tied to a session
+	sink   traceInserter
+	agg    *trace.OpenAggregator
+	stats  func() (emitted, lost, unresolved uint64, err error)
+	// checkIdentity runs the file policy's identity check on one open file
+	// (#4377 Q6); workspaceFileIdentity unless a test replaces it.
+	checkIdentity func(procRoot string, pid uint32, path string, dev uint32, ino uint64) pb.TraceFileIdentityStatus
+	bootNow       func() (int64, error)
+	hz            uint64
 
 	// Guarded by FileOpenWatcher.mu.
 	index        map[string]uint32 // box -> its watched_cgroups index
 	applied      map[string]string // box -> prefix written to the kernel
 	unattributed uint64
 	sourceErr    string
+	identities   map[identityKey]identityState
+	// identitySkipped: boxes with a mount left unchecked at the bound.
+	identitySkipped map[string]bool
 
 	// Touched only by flushWorkspace, under flushMu.
 	flushMu                  sync.Mutex
@@ -121,7 +135,125 @@ func (w *FileOpenWatcher) SetWorkspaceRecording(source WorkspaceWatchSource, sin
 		agg:     trace.NewOpenAggregator(trace.FileOpenWindow, 0),
 		bootNow: bootClockNS, hz: userTickHZ(),
 		index: make(map[string]uint32), applied: make(map[string]string),
+		checkIdentity: workspaceFileIdentity,
+		identities:    make(map[identityKey]identityState), identitySkipped: make(map[string]bool),
 	}
+}
+
+// identityKey is one mount a box's workspace records came through, named by
+// the kernel's mount id and superblock device.
+type identityKey struct {
+	box     string
+	mountID uint32
+	dev     uint32
+}
+
+// identityState is a mount's identity check result. A result is kept; a
+// check that could not be made is tried again at retryAt.
+type identityState struct {
+	status  pb.TraceFileIdentityStatus
+	retryAt time.Time
+}
+
+// workspaceIdentity is the file identity status of the mount ev came
+// through, checking it when it is not known yet. The check runs outside w.mu.
+func (w *FileOpenWatcher) workspaceIdentity(ws *workspaceRecorder, box string, ev netbpf.WorkspaceOpenEvent, now time.Time) pb.TraceFileIdentityStatus {
+	k := identityKey{box: box, mountID: ev.MountID, dev: ev.Dev}
+	w.mu.Lock()
+	st, ok := ws.identities[k]
+	if ok && (st.status != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED || now.Before(st.retryAt)) {
+		w.mu.Unlock()
+		return st.status
+	}
+	if !ok && len(ws.identities) >= workspaceIdentityMax {
+		ws.identitySkipped[box] = true
+		w.mu.Unlock()
+		return pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED
+	}
+	procRoot := w.procRoot
+	w.mu.Unlock()
+	got := ws.checkIdentity(procRoot, ev.HostPID, ev.Path, ev.Dev, ev.Inode)
+	w.mu.Lock()
+	ws.identities[k] = identityState{status: got, retryAt: now.Add(workspaceIdentityRetry)}
+	w.mu.Unlock()
+	return got
+}
+
+// WorkspaceFileIdentity says whether box's workspace records name each file
+// by device and inode (#4377 Q6): NOT_COVERED when the check failed for any
+// mount its records came through since the daemon started, COVERED when it
+// passed for every one, NOT_CHECKED otherwise. UNSPECIFIED when this daemon
+// records no workspace opens.
+func (w *FileOpenWatcher) WorkspaceFileIdentity(box string) pb.TraceFileIdentityStatus {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ws == nil {
+		return pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED
+	}
+	covered, pending := false, w.ws.identitySkipped[box]
+	for k, st := range w.ws.identities {
+		if k.box != box {
+			continue
+		}
+		switch st.status {
+		case pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED:
+			return st.status
+		case pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED:
+			covered = true
+		default:
+			pending = true
+		}
+	}
+	if covered && !pending {
+		return pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED
+	}
+	return pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED
+}
+
+// forgetIdentitiesLocked drops the checks of boxes no longer watched.
+// Caller holds w.mu.
+func (ws *workspaceRecorder) forgetIdentitiesLocked(watched func(box string) bool) {
+	for k := range ws.identities {
+		if !watched(k.box) {
+			delete(ws.identities, k)
+		}
+	}
+	for box := range ws.identitySkipped {
+		if !watched(box) {
+			delete(ws.identitySkipped, box)
+		}
+	}
+}
+
+// workspaceFileIdentity runs the file policy's identity check (#4055) on the
+// file an open named, as the opener sees it: COVERED when the file system
+// reports the device its mount has, NOT_COVERED when it reports another (an
+// overlay across file systems, a btrfs subvolume). It claims neither unless
+// the file it reached is a regular file with the inode and mount device the
+// kernel recorded: a directory's device says nothing about its files on an
+// overlay, and a file renamed or replaced since is another file.
+func workspaceFileIdentity(procRoot string, pid uint32, path string, dev uint32, ino uint64) pb.TraceFileIdentityStatus {
+	const notChecked = pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED
+	f, err := openPathInBox(procRoot, int64(pid), path)
+	if err != nil {
+		return notChecked
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return notChecked
+	}
+	mountinfo := filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "mountinfo")
+	id, err := netbpf.FileIdentityOf(int(f.Fd()), mountinfo) // #nosec G115 -- an open descriptor
+	if err != nil || id.MountErr != nil || id.Ino != ino || id.MountDev != dev {
+		return notChecked
+	}
+	switch id.Match() {
+	case netbpf.FileMatchable:
+		return pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED
+	case netbpf.FileNotMatchable:
+		return pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED
+	}
+	return notChecked
 }
 
 // SetWorkspaceAttribution makes closed records of the boxes a follows carry
@@ -217,6 +349,10 @@ func (w *FileOpenWatcher) reconcileWorkspace() {
 			changes = append(changes, change{name: name, prefix: p, id: id, idx: ws.index[name]})
 		}
 	}
+	ws.forgetIdentitiesLocked(func(box string) bool {
+		_, running := w.byName[box]
+		return running && want[box] != ""
+	})
 	w.mu.Unlock()
 
 	for _, c := range changes {
@@ -256,7 +392,9 @@ func (w *FileOpenWatcher) onWorkspaceOpen(ev netbpf.WorkspaceOpenEvent) {
 	if ws == nil || !ok {
 		return
 	}
-	rec := ws.traceEvent(target, ev, w.now())
+	now := w.now()
+	rec := ws.traceEvent(target, ev, now)
+	rec.File.Status = w.workspaceIdentity(ws, target.Container, ev, now)
 	if ws.attr != nil {
 		ws.attr.NoteOpen(rec)
 	}

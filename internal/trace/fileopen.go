@@ -37,6 +37,7 @@ type openKey struct {
 	startTicks                              uint64
 	mountID                                 uint32
 	device, inode                           uint64
+	identity                                pb.TraceFileIdentityStatus
 	path                                    string
 	access                                  pb.TraceAccessMode
 }
@@ -89,6 +90,7 @@ func keyOf(ev *pb.TraceEvent) openKey {
 		pid: ev.GetProcess().GetHostPid(), startTicks: ev.GetProcess().GetStartTicks(),
 		mountID: ev.GetFile().GetMountId(), device: ev.GetFile().GetDevice(), inode: ev.GetFile().GetInode(),
 		path: ev.GetPath(), access: ev.GetAccessMode(),
+		identity: ev.GetFile().GetStatus(),
 	}
 }
 
@@ -247,6 +249,14 @@ func recordID(k openKey, first time.Time, split uint32) string {
 		uint64(k.mountID), k.device, k.inode, uint64(k.access), uint64(first.UnixNano()), // #nosec G115 -- hashed, not interpreted
 	} {
 		binary.BigEndian.PutUint64(b[:], n)
+		h.Write(b[:])
+	}
+	// Records of one file can differ only in identity status (the check's
+	// result arrived between two opens), so a status is hashed when set; an
+	// unset one leaves the id as before the check existed.
+	if k.identity != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_UNSPECIFIED {
+		binary.BigEndian.PutUint64(b[:], uint64(k.identity)) // #nosec G115 -- enum values are small and non-negative
+		h.Write([]byte("identity"))
 		h.Write(b[:])
 	}
 	if split > 0 {
