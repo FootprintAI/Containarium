@@ -274,6 +274,79 @@ func TestExecWatch_WatchedCgroupYieldsExactlyOneEvent(t *testing.T) {
 	}
 }
 
+// TestExecWatch_HostEntryTellsAnExecSessionFromTheBox (#4418): a program an
+// exec session from the host starts in a box, the way Incus's exec helper
+// runs the daemon's own commands, carries the host pid of that session's top
+// process in host_entry_pid, and so does every program under it. Programs the
+// box started itself carry 0, a nested pid namespace inside the box included.
+// The "box" is a new pid namespace in the watched cgroup; the session is
+// nsenter, which joins the namespace from the host and forks.
+func TestExecWatch_HostEntryTellsAnExecSessionFromTheBox(t *testing.T) {
+	w := loadAttached(t)
+	sink := startConsumer(t, w)
+	cg := newTestCgroup(t, "entry")
+	if err := w.WatchCgroup(cg.id, 1); err != nil {
+		t.Fatalf("WatchCgroup: %v", err)
+	}
+	waitFor := func(what string, done func([]ExecEvent) bool) []ExecEvent {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			got := sink.snapshot()
+			if done(got) {
+				return got
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("waiting for %s: have %+v", what, got)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+
+	box := exec.Command("/bin/sh", "-c", "/bin/true; unshare -p -f /bin/sh -c '/bin/true; /bin/true'; exec sleep 30") // #nosec G204 -- fixed test argv
+	box.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID, UseCgroupFD: true, CgroupFD: cg.fd}
+	if err := box.Start(); err != nil {
+		t.Fatalf("start the box: %v", err)
+	}
+	t.Cleanup(func() { _ = box.Process.Kill(); _ = box.Wait() })
+	inBox := waitFor("the box's own programs", func(evs []ExecEvent) bool {
+		return len(evs) > 0 && evs[len(evs)-1].Comm == "sleep"
+	})
+	for _, ev := range inBox {
+		t.Logf("box: pid=%d ppid=%d comm=%q host_entry_pid=%d", ev.HostPID, ev.PPID, ev.Comm, ev.HostEntryPID)
+		if ev.HostEntryPID != 0 {
+			t.Errorf("program %q started in the box has host_entry_pid %d, want 0", ev.Argv, ev.HostEntryPID)
+		}
+	}
+
+	runExec(t, cg, "nsenter", "-t", fmt.Sprint(box.Process.Pid), "-p", "--", "/bin/sh", "-c", "/bin/true; /bin/true")
+	all := waitFor("the session's programs", func(evs []ExecEvent) bool {
+		n := 0
+		for _, ev := range evs[len(inBox):] {
+			if ev.Comm == "true" {
+				n++
+			}
+		}
+		return n >= 2
+	})
+	var top uint32
+	for _, ev := range all[len(inBox):] {
+		t.Logf("session: pid=%d ppid=%d comm=%q host_entry_pid=%d", ev.HostPID, ev.PPID, ev.Comm, ev.HostEntryPID)
+		switch {
+		case ev.Comm == "nsenter":
+			if ev.HostEntryPID != 0 {
+				t.Errorf("nsenter, a host process, has host_entry_pid %d, want 0", ev.HostEntryPID)
+			}
+			continue
+		case ev.Comm == "sh" && top == 0:
+			top = ev.HostPID // nsenter's child: the session's top process
+		}
+		if top == 0 || ev.HostEntryPID != top {
+			t.Errorf("program %q of the session has host_entry_pid %d, want the session's top process %d", ev.Argv, ev.HostEntryPID, top)
+		}
+	}
+}
+
 // TestExecWatch_LongArgvIsCappedAndFlagged: an argv past 512 bytes arrives
 // truncated with the flag set, and never grows into the environment.
 func TestExecWatch_LongArgvIsCappedAndFlagged(t *testing.T) {

@@ -50,8 +50,10 @@ const (
 	execOffFilename      = 40
 	execOffArgv          = 296
 	execOffArgvTruncated = 808
-	// execEventMin is the shortest sample that carries every field; the C
-	// struct's tail padding brings sizeof to execEventSize. The parser accepts
+	execOffHostEntryPID  = 812
+	// execEventMin is the shortest sample that carries every field but
+	// host_entry_pid, which sits in what was the struct's tail padding (and is
+	// therefore zero from an object that predates it). The parser accepts
 	// anything from execEventMin up so a newer object that appends fields still
 	// decodes on this daemon.
 	execEventMin  = execOffArgvTruncated + 1
@@ -76,6 +78,14 @@ type ExecEvent struct {
 	// block was capped at 512 bytes and the last element may be partial.
 	Argv          []string
 	ArgvTruncated bool
+	// HostEntryPID is the host tgid of the process through which the task's
+	// chain entered its box from the host (#4418): the ancestor whose parent
+	// is in the host's pid namespace, when that ancestor is not the box's
+	// init. An `incus exec` session's top process, such as the daemon's own
+	// commands in the box, is one. 0 when the chain began in the box, when
+	// the walk up was longer than the program follows, or from an object that
+	// predates the field.
+	HostEntryPID uint32
 }
 
 // ArgvString joins Argv with single spaces, for logs and the CLI line.
@@ -102,6 +112,9 @@ func ParseExecEvent(raw []byte) (ExecEvent, error) {
 		Filename:      cString(raw[execOffFilename : execOffFilename+execFilenameLen]),
 		Argv:          splitArgv(raw[execOffArgv : execOffArgv+execArgvLen]),
 		ArgvTruncated: raw[execOffArgvTruncated] != 0,
+	}
+	if len(raw) >= execOffHostEntryPID+4 {
+		ev.HostEntryPID = b.Uint32(raw[execOffHostEntryPID:])
 	}
 	return ev, nil
 }
