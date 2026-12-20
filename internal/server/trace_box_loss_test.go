@@ -141,8 +141,10 @@ func TestFileOpenWorkspace_StoreDropIsABoxLoss(t *testing.T) {
 	t0 := time.Unix(1_000_000, 0)
 	var batch []*pb.TraceEvent
 	for i := 0; i < workspaceRetryMax+2; i++ {
-		batch = append(batch, &pb.TraceEvent{ContainerName: "box-a", Type: pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN,
-			OccurredAt: timestamppb.New(t0.Add(time.Duration(i) * time.Second)), LastSeenAt: timestamppb.New(t0.Add(time.Duration(i)*time.Second + 500*time.Millisecond))})
+		// Records the store can take: one it cannot is dropped, not held (#4490).
+		ev := wsRecord("box-a", fmt.Sprintf("r%d", i), t0.Add(time.Duration(i)*time.Second))
+		ev.LastSeenAt = timestamppb.New(t0.Add(time.Duration(i)*time.Second + 500*time.Millisecond))
+		batch = append(batch, ev)
 	}
 	h.w.ws.flushMu.Lock()
 	h.w.ws.storeLocked(context.Background(), batch)

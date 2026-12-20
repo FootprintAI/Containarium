@@ -412,7 +412,7 @@ func (r *ExecTraceRecorder) observe(rec ExecEventRecord) {
 	}
 	lin := r.corr.Exec(correlate.Exec{
 		Container: rec.Container, At: rec.At, PID: rec.Event.HostPID, PPID: rec.Event.PPID, Start: start,
-		StartBound: bound, Hook: isHookExec(rec),
+		StartBound: bound, Hook: isHookExec(rec), Entry: rec.Event.HostEntryPID,
 	})
 	// What the correlator keeps of the process's start, an earlier exec of it
 	// included, so that a re-exec with no stamp still keeps a bound.

@@ -16,7 +16,11 @@
 //     no prompt is given.
 //   - UNATTRIBUTED: the process is known not to descend from the agent (an SSH
 //     user's shell, a system service), or no session is known. It carries the
-//     box's session id only so it shows up beside that session.
+//     box's session id only so it shows up beside that session. A process
+//     whose ancestry cannot be followed is known not to descend from the agent
+//     when the kernel saw, at its exec, that its chain entered the box from the
+//     host through an exec session the agent was not seen in (Exec.Entry,
+//     #4418): the daemon's own commands in the box, an operator's exec.
 //   - BOX_INFERRED: where the process came from is not known. It carries the
 //     session only because the box runs one.
 //
@@ -84,6 +88,11 @@ type Exec struct {
 	// Hook: the program is the managed guardrail hook binary, which only the
 	// agent's client starts. Its parent is recorded as the agent.
 	Hook bool
+	// Entry is the host pid of the process through which the program's chain
+	// entered the box from the host, as the kernel read it at the exec: the
+	// top of an exec session such as one of the daemon's own commands (#4418).
+	// 0 when the chain began in the box or the kernel did not say.
+	Entry uint32
 }
 
 // Mark is one collected hook row: at At, the box's session was SessionID and
@@ -116,6 +125,19 @@ type proc struct {
 	start uint64
 	bound uint64 // upper bound for start, used while start is 0; 0 when not known
 	lin   Lineage
+	// entryNone, when not 0, is the exec session from the host that lin, a
+	// TieNone, rests on: no client was seen in it. Its ancestry was not
+	// followed to the top, so the negative stops holding once a client is.
+	entryNone uint32
+}
+
+// heldBy is what a walk's answer rests on, when it came from a remembered
+// process.
+type heldBy struct {
+	entryNone uint32 // that process's entryNone
+	// verified: the live process under that pid was read and is the one
+	// remembered, so the answer is not an earlier holder's.
+	verified bool
 }
 
 // may reports whether a process whose start time is start may be p.
@@ -153,6 +175,12 @@ type boxState struct {
 	pinned    map[time.Time]Mark
 	dropped   bool
 	collected time.Time
+
+	// agentEntries are the exec sessions from the host a client was seen in,
+	// by Exec.Entry. entriesFull: there were more than are remembered, so no
+	// entry is known not to be the agent's.
+	agentEntries map[uint32]struct{}
+	entriesFull  bool
 }
 
 // Correlator holds, per box, the processes seen starting and the hook rows
@@ -190,6 +218,7 @@ func (c *Correlator) Exec(e Exec) Lineage {
 	delete(b.agents, e.PID)
 
 	var lin Lineage
+	var from heldBy
 	prev, seen := b.procs[e.PID]
 	// The same process running another program keeps what it had, whether
 	// that was the agent's chain or not.
@@ -201,9 +230,10 @@ func (c *Correlator) Exec(e Exec) Lineage {
 			_, agentStart, _ = c.parents.Parent(e.PPID)
 		}
 		b.agents[e.PPID] = agentStart
+		b.noteAgentEntry(e.Entry, c.maxProcs)
 		lin = Lineage{Tie: TieAgent}
 	case again:
-		lin = prev.lin
+		lin, from = prev.lin, heldBy{entryNone: prev.entryNone, verified: true}
 	default:
 		// The parent was there at the exec, so it started before its stamp.
 		switch c.agentTie(b, e.PPID, 0, e.StartBound) {
@@ -214,9 +244,25 @@ func (c *Correlator) Exec(e Exec) Lineage {
 			// would then match it to the client.
 			lin = Lineage{Tie: TieUnknown}
 		default:
-			lin = c.walk(b, e.PPID, 0, e.StartBound)
+			lin, from = c.walk(b, e.PPID, 0, e.StartBound)
 			// An agent met further up is not this chain's start.
 		}
+	}
+	var entryNone uint32
+	if lin.Tie == TieNone && from.entryNone != 0 {
+		// The negative rests on the session the remembered process began in,
+		// not on its ancestry. It passes on within that session; to a child
+		// that names no session, only from a parent known to be its own.
+		if from.entryNone == e.Entry || (e.Entry == 0 && from.verified) {
+			entryNone = from.entryNone
+		} else {
+			lin = Lineage{Tie: TieUnknown}
+		}
+	}
+	if lin.Tie == TieUnknown && e.Entry != 0 && !b.agentEntered(e.Entry) {
+		// Its ancestry is gone, but the kernel saw it begin in a session from
+		// the host that no client was seen in, which no box process can join.
+		lin, entryNone = Lineage{Tie: TieNone}, e.Entry
 	}
 	if !seen {
 		b.order = append(b.order, e.PID)
@@ -238,7 +284,7 @@ func (c *Correlator) Exec(e Exec) Lineage {
 			bound = prev.bound
 		}
 	}
-	b.procs[e.PID] = proc{ppid: e.PPID, start: start, bound: bound, lin: lin}
+	b.procs[e.PID] = proc{ppid: e.PPID, start: start, bound: bound, lin: lin, entryNone: entryNone}
 	return lin
 }
 
@@ -255,6 +301,37 @@ func (c *Correlator) Started(container string, pid uint32) (start, bound uint64,
 	}
 	p, ok := b.procs[pid]
 	return p.start, p.bound, ok
+}
+
+// noteAgentEntry records that a client runs in the exec session entry, if
+// any. Past limit sessions, none is trusted any more. A negative that rested
+// on a session no longer trusted is lifted.
+func (b *boxState) noteAgentEntry(entry uint32, limit int) {
+	if entry == 0 || b.entriesFull {
+		return
+	}
+	if _, ok := b.agentEntries[entry]; ok {
+		return
+	}
+	if b.agentEntries == nil {
+		b.agentEntries = map[uint32]struct{}{}
+	}
+	b.agentEntries[entry] = struct{}{}
+	if len(b.agentEntries) > limit {
+		b.agentEntries, b.entriesFull = nil, true
+	}
+	for pid, p := range b.procs {
+		if p.entryNone != 0 && (b.entriesFull || p.entryNone == entry) {
+			p.lin, p.entryNone = Lineage{Tie: TieUnknown}, 0
+			b.procs[pid] = p
+		}
+	}
+}
+
+// agentEntered reports whether a client may run in the exec session entry.
+func (b *boxState) agentEntered(entry uint32) bool {
+	_, ok := b.agentEntries[entry]
+	return ok || b.entriesFull
 }
 
 // agentTie reports whether pid is still the client process recorded under it:
@@ -301,11 +378,11 @@ func (c *Correlator) agentTie(b *boxState, pid uint32, start, bound uint64) Tie 
 // an upper bound for it, else 0. A live process at pid, or at any ancestor
 // the walk moves to, that started after the bound is a later holder of the
 // pid: pid is then taken as gone, as when an exec's parent exited and its pid
-// was reused before the exec was followed.
-func (c *Correlator) walk(b *boxState, pid uint32, start, bound uint64) Lineage {
+// was reused before the exec was followed. from is what the answer rests on when a remembered process gave it.
+func (c *Correlator) walk(b *boxState, pid uint32, start, bound uint64) (lin Lineage, from heldBy) {
 	for i := 0; i < maxWalk; i++ {
 		if pid <= 1 {
-			return Lineage{Tie: TieNone}
+			return Lineage{Tie: TieNone}, heldBy{}
 		}
 		var next uint32
 		var live uint64
@@ -327,13 +404,13 @@ func (c *Correlator) walk(b *boxState, pid uint32, start, bound uint64) Lineage 
 		}
 		switch c.agentTie(b, pid, seen, bound) {
 		case TieAgent:
-			return Lineage{Tie: TieAgent}
+			return Lineage{Tie: TieAgent}, heldBy{}
 		case TieUnknown:
-			return Lineage{Tie: TieUnknown}
+			return Lineage{Tie: TieUnknown}, heldBy{}
 		}
 		p, known := b.procs[pid]
 		if known && MayBeOne(p.start, p.bound, start, bound) && (!alive || p.may(live)) {
-			return p.lin
+			return p.lin, heldBy{entryNone: p.entryNone, verified: alive && p.start != 0 && live != 0}
 		}
 		if !alive {
 			break
@@ -341,7 +418,7 @@ func (c *Correlator) walk(b *boxState, pid uint32, start, bound uint64) Lineage 
 		// The bound holds for the parent too: it started before its child.
 		pid, start = next, 0
 	}
-	return Lineage{Tie: TieUnknown}
+	return Lineage{Tie: TieUnknown}, heldBy{}
 }
 
 // LineageOf is the lineage of a process that some other event names, such as
@@ -354,7 +431,8 @@ func (c *Correlator) LineageOf(container string, pid uint32, start uint64) Linea
 	if b == nil {
 		b = &boxState{}
 	}
-	return c.walk(b, pid, start, 0)
+	lin, _ := c.walk(b, pid, start, 0)
+	return lin
 }
 
 // Hook records a collected hook row. A row with no session is ignored.

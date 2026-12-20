@@ -141,8 +141,9 @@ func TestFileOpenWorkspace_BacklogIsTheOldestHeldRecord(t *testing.T) {
 	h := newWSHarness(t, map[string]string{"box-a": "/workspace"})
 	t0 := time.Unix(1_000_000, 0)
 	at := t0.Add(-30 * time.Second)
-	if err := h.w.ws.agg.Add(&pb.TraceEvent{ContainerName: "box-a", Type: pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN,
-		OccurredAt: timestamppb.New(at), Path: "/workspace/a"}); err != nil {
+	// A record the store can take: one it cannot is dropped, not held (#4490).
+	if err := h.w.ws.agg.Add(&pb.TraceEvent{ContainerName: "box-a", TenantId: "t-box-a", Source: pb.TraceEventSource_TRACE_EVENT_SOURCE_EBPF,
+		Type: pb.TraceEventType_TRACE_EVENT_TYPE_FILE_OPEN, OccurredAt: timestamppb.New(at), Path: "/workspace/a"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, ok := h.w.workspaceBacklog(); !ok || !got.Equal(at) {
