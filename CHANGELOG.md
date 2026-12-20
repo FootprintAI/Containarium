@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.158.2] - 2026-12-20
+
+
+### Security
+
+- **The alert relay now requires authentication** (GHSA-cf82-xqrf-jcp3).
+  The daemon configures its own Alertmanager on restart. If your webhook URL
+  contains a credential, rotate it after upgrading.
+
 ## [0.158.1] - 2026-12-20
 
 
