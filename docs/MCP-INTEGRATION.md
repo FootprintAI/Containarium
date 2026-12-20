@@ -434,7 +434,7 @@ Some tools need `admin` on the daemon whatever the scopes say, including
 | Scope | MCP tools |
 |---|---|
 | `containers:read` | `check_for_updates`, `code_hook`, `compose_discover`, `compose_status`, `debug_container`, `get_backend`, `get_container`, `get_metrics_export`, `get_metrics`, `get_system_info`, `get_upgrade_status`, `list_backends`, `list_collaborators`, `list_containers`, `list_recipes`, `list_runners`, `network_tenant_capabilities` |
-| `containers:write` | `add_collaborator`, `apply_box_skill_sets`, `backend_validate_gpu`, `compose_disable`, `compose_enable`, `create_container`, `delete_container`, `deploy_recipe`, `move_container`, `provision_runners`, `remove_collaborator`, `remove_runner`, `resize_container`, `set_metrics_export`, `start_container`, `stop_container`, `toggle_auto_sleep`, `toggle_monitoring`, `upgrade_backend` |
+| `containers:write` | `add_collaborator`, `apply_box_skill_sets`, `backend_validate_gpu`, `code_hook_refresh`, `compose_disable`, `compose_enable`, `create_container`, `delete_container`, `deploy_recipe`, `move_container`, `provision_runners`, `remove_collaborator`, `remove_runner`, `resize_container`, `set_metrics_export`, `start_container`, `stop_container`, `toggle_auto_sleep`, `toggle_monitoring`, `upgrade_backend` |
 | `secrets:read` | `get_secret`, `list_secrets` |
 | `secrets:write` | `delete_secret`, `refresh_secrets`, `set_secret` |
 | `kms:admin` | `kms_envelope_coverage`, `kms_migrate_to_envelope`, `kms_status` |

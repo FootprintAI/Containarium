@@ -789,6 +789,13 @@ func (c *GRPCClient) GetBoxHook(username string) (*pb.GetBoxHookResponse, error)
 	return c.client.GetBoxHook(ctx, &pb.GetBoxHookRequest{Username: username})
 }
 
+// RefreshBoxHook replaces a box's agent-box with a release (#4481).
+func (c *GRPCClient) RefreshBoxHook(req *pb.RefreshBoxHookRequest) (*pb.RefreshBoxHookResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), boxHookRefreshTimeout)
+	defer cancel()
+	return c.client.RefreshBoxHook(ctx, req)
+}
+
 // GetBoxRunUserStatus reports, read-only, whether the unprivileged run user on a
 // box has a usable agent sign-in: the probe StartBoxRun refuses on, without
 // queueing a run (#3274). The error is returned UNWRAPPED so a daemon too old to

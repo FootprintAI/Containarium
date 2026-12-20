@@ -199,7 +199,8 @@ type RefreshBoxHookRequest struct {
 	// Hex sha256 the downloaded agent-box must have. The daemon refuses to
 	// touch the box on a mismatch.
 	Sha256 string `protobuf:"bytes,3,opt,name=sha256,proto3" json:"sha256,omitempty"`
-	// Allow installing a version below the one the box has now.
+	// Allow installing a version below the one the box has now. Admin role only:
+	// an older agent-box may enforce less.
 	AllowDowngrade bool `protobuf:"varint,4,opt,name=allow_downgrade,json=allowDowngrade,proto3" json:"allow_downgrade,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
