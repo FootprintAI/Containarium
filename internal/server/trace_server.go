@@ -163,7 +163,9 @@ func (s *TraceServer) QueryTraceEvents(ctx context.Context, req *pb.QueryTraceEv
 		if next > math.MaxInt32 {
 			next = math.MaxInt32
 		}
-		more = next < total
+		// An empty page (rows removed between the store's count and fetch)
+		// has nothing to continue from; repeating the offset would be wrong.
+		more = next < total && len(page) > 0
 		if more {
 			resp.NextOffset = int32(next)
 		}
