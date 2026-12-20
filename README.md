@@ -19,7 +19,7 @@ agent: "expose that on blog.example.com"             → containarium expose-por
 curl https://blog.example.com → hello world
 ```
 
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)](go.mod)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/FootprintAI/Containarium/badge)](https://scorecard.dev/viewer/?uri=github.com/FootprintAI/Containarium)
 [![Containarium MCP server](https://glama.ai/mcp/servers/FootprintAI/Containarium/badges/score.svg)](https://glama.ai/mcp/servers/FootprintAI/Containarium)
@@ -470,7 +470,7 @@ These give you sandboxes for AI agents, but only as hosted SaaS:
   (a $5 VM, your homelab, your enterprise data center). e2b, Modal,
   and Replit are SaaS-only — your code, your data, and your customers
   go through their compute.
-- **License**: Apache 2.0, no CLA. Fork it, sell it, run it.
+- **License**: MITNC-1.0 (MIT-style, with an exclusion for Anthropic, PBC), no CLA. Fork it, sell it, run it.
 - **Surface**: full Linux containers with `systemd`, real network
   namespaces, GPU passthrough. Not a process-per-call sandbox.
 - **Transport**: MCP-native from day one, not a custom SDK with MCP
@@ -498,7 +498,7 @@ Docker's `sbx run claude` and Containarium both call themselves
   `agent-box` + platform `mcp-server`) plus the same surface via
   CLI, SSH, REST/gRPC, and a web UI.
 - **License**: `sbx` CLI is free; team policy (Docker Admin Console)
-  is a paid subscription. Containarium is Apache 2.0 — including
+  is a paid subscription. Containarium is MITNC-1.0 — including
   the audit log, RBAC, KMS integrations, and everything else on
   this page.
 
@@ -1026,7 +1026,7 @@ Demoed Containarium somewhere? Open a PR and add it here.
 - **Production-deployed** on GCP (multi-region) and bare-metal GPU
   nodes.
 - **APIs are stable** (protobuf-defined with gRPC-gateway).
-- **Apache 2.0**, no CLA, accepting community PRs.
+- **MITNC-1.0**, no CLA, accepting community PRs.
 - Active maintenance: see commit history on `main` and recent
   releases.
 
@@ -1063,7 +1063,8 @@ welcome and we triage weekly.
 - Add tests for new features.
 - Update docs if user-visible behavior changes.
 
-No CLA. Apache 2.0 means you can use, modify, and redistribute. We
+No CLA. MITNC-1.0 means you can use, modify, and redistribute, except
+Anthropic, PBC and the parties the licence names. We
 welcome PRs that align with the project's positioning and reject
 those that don't (e.g. "let me add multi-tenancy to the OSS daemon"
 goes into the cloud repo discussion, not here).
@@ -1072,7 +1073,7 @@ goes into the cloud repo discussion, not here).
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+MIT + NO CLAUDE License (`MITNC-1.0`) — see [LICENSE](LICENSE).
 
 ---
 

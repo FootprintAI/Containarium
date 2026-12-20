@@ -2,7 +2,7 @@
   "name": "@modelcontextprotocol/server-containarium",
   "version": "0.1.0",
   "description": "MCP server for Containarium - Manage LXC containers directly from Claude Desktop using natural language",
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN https://github.com/footprintai/containarium/blob/main/LICENSE",
   "author": {
     "name": "FootprintAI",
     "url": "https://github.com/footprintai"
