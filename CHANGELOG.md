@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.158.1] - 2026-12-20
+
+
+### Security
+
+- **The release is published again after `v0.158.0` was tagged but never released.** The managed toolchain's `buf` 1.76.0 is built with a Go that has CVE-2026-97050 (`encoding/json` resource exhaustion) and no newer `buf` exists, so the release gate carries a time-limited exception for it, expiring 2027-01-19.
+
 ## [0.158.0] - 2026-12-20
 
 
