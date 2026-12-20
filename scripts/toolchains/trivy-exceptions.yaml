@@ -11,6 +11,26 @@
 # Remove an entry as soon as the pinned tool in tools.lock.json carries the fix.
 # See docs/MANAGED-TOOLCHAINS.md.
 vulnerabilities:
+  # Go's standard library inside the pinned buf 1.76.0 (tools.lock.json).
+  #
+  # Review of 2026-12-20. Short on purpose: expires 2027-01-19.
+  #
+  # Checked:
+  #   - buf 1.76.0 is the newest buf release. It predates Go 1.27.5 (released
+  #     2026-12-08), so no upstream buf carries the fix yet.
+  #   - Where buf runs: inside boxes, as whichever user invoked it, on that
+  #     user's own files. The daemon does not run it on the host.
+  #   - Not checked: whether buf reaches the affected encoding/json path. Assume
+  #     it can: the effect is a buf process using excessive CPU and memory.
+  - id: CVE-2026-97050
+    paths:
+      - "bin/buf"
+    statement: >-
+      Go encoding/json resource exhaustion, fixed in Go 1.27.5. The pinned buf
+      is built with Go 1.27.4 and no newer buf release exists. Denial of
+      service of the buf process in a box, on input the box user gave it.
+      Remove when tools.lock.json pins a buf built with Go 1.27.5 or later.
+    expired_at: 2027-01-19
   # npm's bundled node-tar 7.5.22, inside the pinned npm 12.2.1 (tools.lock.json).
   #
   # Review of 2026-12-08 (#3887). Renewed to 2027-03-31; retiring it is #4139.
