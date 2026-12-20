@@ -400,3 +400,39 @@ func TestChat_NoPromptOnDisk(t *testing.T) {
 		assertNoSampleValue(t, p, string(b))
 	}
 }
+
+// #4420: a session id claude refused as already in use never received the
+// prompt, so the trace holds no prompt row under it; the id the prompt did
+// reach gets the row. A prompt that never reached any session (the retry also
+// refused) leaves no row.
+func TestChat_AlreadyInUseLeavesNoPromptRowUnderTheRefusedID(t *testing.T) {
+	spool := func(stateDir string) string {
+		b, err := os.ReadFile(filepath.Join(stateDir, "trace.jsonl")) // #nosec G304 -- test temp dir
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	fc := &fakeClaude{replies: []fakeReply{{stderr: "Error: Session ID is already in use"}, {out: "fine"}}}
+	s, _, stateDir := chatTestSession(t, fc)
+	s.trace = true
+	must(t, s.turn(context.Background(), "hello"))
+	got := spool(stateDir)
+	if strings.Contains(got, chatID1) {
+		t.Errorf("a prompt row was written under the refused id: %s", got)
+	}
+	if strings.Count(got, chatID2) != 1 {
+		t.Errorf("want one prompt row under the id that received it: %s", got)
+	}
+
+	fc = &fakeClaude{replies: []fakeReply{{stderr: "already in use"}, {stderr: "already in use"}}}
+	s, _, stateDir = chatTestSession(t, fc)
+	s.trace = true
+	if err := s.turn(context.Background(), "hello"); !errors.Is(err, errChatStop) {
+		t.Fatalf("err = %v, want stop", err)
+	}
+	if got := spool(stateDir); strings.Contains(got, chatID1) || strings.Contains(got, chatID2) {
+		t.Errorf("a prompt row was written for a prompt no session received: %s", got)
+	}
+}

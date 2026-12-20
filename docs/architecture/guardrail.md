@@ -830,8 +830,8 @@ trace switch is) writes one row per prompt it is given to the same
 `trace.jsonl`: the session id, a prompt id the wrapper makes, and the time,
 never the prompt's text before or after redaction. A prompt the wrapper refuses
 never reaches Claude Code, so no hook can record it; the wrapper records it
-before the scan, so a refused prompt and one that could not be scanned have a
-row too. The daemon collects these rows with the hook's and stores them as
+before it goes to claude, so a refused prompt and one that could not be
+scanned have a row too. The daemon collects these rows with the hook's and stores them as
 source `WRAPPER`, still `BOX_REPORTED`: a box user can write such a row
 without the wrapper. A row that names the wrapper for anything but a prompt is
 skipped.
@@ -841,7 +841,11 @@ When the wrapper records, the claude it starts gets
 hook that sees its own session id there records no prompt row: the wrapper's
 row is the prompt, recorded once. Its other rows are unchanged. A wrapper that
 starts a new session id for the same prompt because claude said the first
-was already in use records the prompt under each id it was given to.
+was already in use records the prompt only under the id that received it
+(#4420): the refused id gets no row, since it never held the prompt. The row
+is written when the prompt's fate is known (refused, not scannable, or answered
+by claude), so a wrapper killed while claude is still working leaves no row for
+that prompt, and a prompt whose retry is also refused has none.
 
 ### Exec events in the trace (#4383)
 

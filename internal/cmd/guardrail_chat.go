@@ -207,22 +207,25 @@ func (c *chatSession) turn(ctx context.Context, prompt string) error {
 	}
 	promptID := uuid.NewString()
 	for attempt := 0; ; attempt++ {
-		// Before the scan, so a refused prompt is recorded too. A new session
-		// id below is a new session that is given the prompt, so it gets its
-		// own row.
-		c.recordPrompt(ctx, promptID)
+		// Taken before the scan; the row is written once the prompt's fate is
+		// known (#4420): refused, unscannable, or answered by claude. A
+		// session id claude refuses as already in use never received the
+		// prompt, so it gets no row; the id retried below does.
+		at := time.Now()
 		resp, err := guardrail.RedactTextInSession(ctx, c.engine, &pb.GuardrailRedactRequest{
 			Text:        prompt,
 			RedactKinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PII},
 			BlockKinds:  []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_SECRET},
 		}, c.stateDir, c.id)
 		if detail, blocked := guardrail.BlockedDetail(err); blocked {
+			c.recordPrompt(ctx, promptID, at)
 			for _, n := range detail.GetBlocked() {
 				c.record(pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_BLOCKED, n, "", "")
 			}
 			return &chatRefusedError{kinds: describeChatCounts(detail.GetBlocked())}
 		}
 		if err != nil {
+			c.recordPrompt(ctx, promptID, at)
 			return fmt.Errorf("guardrail chat: the prompt could not be scanned, nothing was sent: %w", err)
 		}
 		for _, n := range resp.GetRedacted() {
@@ -235,6 +238,7 @@ func (c *chatSession) turn(ctx context.Context, prompt string) error {
 		}
 		stdout, stderr, err := c.claude(ctx, chatClaudeArgs(c.id, c.started), env, resp.GetText())
 		if err == nil {
+			c.recordPrompt(ctx, promptID, at)
 			c.started = true
 			_, werr := fmt.Fprintln(c.out, strings.TrimRight(stdout, "\n"))
 			return werr
@@ -247,6 +251,7 @@ func (c *chatSession) turn(ctx context.Context, prompt string) error {
 			c.renew("claude reports that session id is already in use; starting a new session")
 			continue
 		}
+		c.recordPrompt(ctx, promptID, at)
 		return fmt.Errorf("guardrail chat: claude failed: %w: %s", err, firstLine(stderr))
 	}
 }
@@ -261,11 +266,11 @@ func (c *chatSession) renew(why string) {
 // recordPrompt writes the prompt's trace row when tracing is on: session,
 // prompt id and time, no text. A row that cannot be written is a warning and
 // leaves the spool's dropped mark, so the trace reads as incomplete.
-func (c *chatSession) recordPrompt(ctx context.Context, promptID string) {
+func (c *chatSession) recordPrompt(ctx context.Context, promptID string, at time.Time) {
 	if !c.trace {
 		return
 	}
-	if err := guardrailhook.AppendWrapperPrompt(ctx, c.stateDir, 0, c.id, promptID, time.Now()); err != nil {
+	if err := guardrailhook.AppendWrapperPrompt(ctx, c.stateDir, 0, c.id, promptID, at); err != nil {
 		fmt.Fprintln(c.errOut, "guardrail chat: warning: the prompt was not recorded in the trace: "+err.Error())
 	}
 }
