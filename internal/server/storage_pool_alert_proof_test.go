@@ -180,7 +180,7 @@ func TestStoragePoolAlertThresholdsMatchHostLevels(t *testing.T) {
 // the "no operator channel" state the runbook has the operator rule out.
 func TestStoragePoolAlertRoutesToOperatorWebhook(t *testing.T) {
 	cs := &CoreServices{}
-	cfg := cs.generateAlertmanagerConfig("https://hooks.example.com/ops")
+	cfg := cs.generateAlertmanagerConfig("https://hooks.example.com/ops", "")
 	if !strings.Contains(cfg, "route:\n  receiver: 'webhook'") {
 		t.Errorf("default route is not the webhook receiver:\n%s", cfg)
 	}
@@ -190,7 +190,7 @@ func TestStoragePoolAlertRoutesToOperatorWebhook(t *testing.T) {
 	if !strings.Contains(cfg, fmt.Sprintf("- url: '%s'", "https://hooks.example.com/ops")) {
 		t.Errorf("webhook receiver lacks the operator URL:\n%s", cfg)
 	}
-	if null := cs.generateAlertmanagerConfig(""); !strings.Contains(null, "receiver: 'null'") {
+	if null := cs.generateAlertmanagerConfig("", ""); !strings.Contains(null, "receiver: 'null'") {
 		t.Errorf("empty webhook should produce the null receiver:\n%s", null)
 	}
 }

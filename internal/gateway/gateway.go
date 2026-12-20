@@ -8,11 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -126,7 +128,8 @@ type GatewayServer struct {
 	// Alert relay (no auth — internal network only)
 	alertRelayMu     sync.RWMutex
 	alertRelayURL    string // external webhook URL to forward to
-	alertRelaySecret string // HMAC-SHA256 signing secret
+	alertRelaySecret string
+	alertRelayToken  string // bearer token Alertmanager must present // HMAC-SHA256 signing secret
 
 	// Callback to record relay delivery attempts (set by dual_server)
 	recordDeliveryFn func(ctx context.Context, alertName, source, webhookURL string, success bool, httpStatus int, errMsg string, payloadSize, durationMs int)
@@ -345,10 +348,17 @@ func (gs *GatewayServer) SetAlertRelayConfig(webhookURL, secret string) {
 
 // handleAlertRelay receives Alertmanager webhook POSTs (from the local VictoriaMetrics
 // container), signs them with HMAC-SHA256, and forwards them to the external webhook URL.
-// No JWT auth is required — this endpoint is only reachable from the local container network.
+// It is on the public listener (and behind the management route), so it requires the
+// bearer token from AlertRelayToken and fails closed without one.
 func (gs *GatewayServer) handleAlertRelay(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+
+	presented, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || gs.alertRelayToken == "" || !hmac.Equal([]byte(presented), []byte(gs.alertRelayToken)) {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
 
@@ -394,9 +404,15 @@ func (gs *GatewayServer) handleAlertRelay(w http.ResponseWriter, r *http.Request
 	resp, err := client.Do(fwdReq)
 	durationMs := int(time.Since(start).Milliseconds())
 	if err != nil {
-		log.Printf("Alert relay: failed to forward to %s: %v", webhookURL, err)
-		gs.recordRelayDelivery(r.Context(), alertName, webhookURL, false, 0, fmt.Sprintf("failed to forward: %v", err), len(body), durationMs)
-		http.Error(w, fmt.Sprintf(`{"error":"failed to forward: %v"}`, err), http.StatusBadGateway)
+		// *url.Error repeats the full URL, which may carry a credential.
+		cause := err
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			cause = urlErr.Err
+		}
+		log.Printf("Alert relay: failed to forward: %v", cause)
+		gs.recordRelayDelivery(r.Context(), alertName, webhookURL, false, 0, fmt.Sprintf("failed to forward: %v", cause), len(body), durationMs)
+		http.Error(w, `{"error":"failed to forward"}`, http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
@@ -408,9 +424,8 @@ func (gs *GatewayServer) handleAlertRelay(w http.ResponseWriter, r *http.Request
 	}
 	gs.recordRelayDelivery(r.Context(), alertName, webhookURL, success, resp.StatusCode, errMsg, len(body), durationMs)
 
-	// Mirror the upstream status code back to Alertmanager
+	// Mirror only the status code, which is what Alertmanager acts on.
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, 1<<20))
 }
 
 // extractAlertName extracts the first alert name from an Alertmanager webhook payload
@@ -967,7 +982,7 @@ func (gs *GatewayServer) Start(ctx context.Context) error {
 	// Web UI routes (no authentication required - auth handled client-side via tokens)
 	httpMux.HandleFunc("/webui/", ServeWebUI())
 
-	// Alert relay endpoint (no auth — internal network only, called by Alertmanager)
+	// Alert relay endpoint (called by Alertmanager; the handler requires the relay token)
 	httpMux.HandleFunc("/internal/alert-relay", gs.handleAlertRelay)
 
 	// Health check endpoint (no auth required)

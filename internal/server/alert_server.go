@@ -430,13 +430,13 @@ func (s *ContainerServer) UpdateAlertingConfig(ctx context.Context, req *pb.Upda
 	webhookURL := req.WebhookUrl
 	if webhookURL != "" || !req.GenerateWebhookSecret {
 		// Route through relay if a signing secret is configured
-		relayURL := webhookURL
+		relayURL, relayToken := webhookURL, ""
 		if s.alertWebhookSecret != "" && webhookURL != "" && s.hostRelayURL != "" {
-			relayURL = s.hostRelayURL
+			relayURL, relayToken = s.hostRelayURL, s.hostRelayToken
 		}
 
 		// Update alertmanager config in the container
-		if err := s.coreServices.UpdateAlertmanagerWebhook(ctx, relayURL); err != nil {
+		if err := s.coreServices.UpdateAlertmanagerWebhook(ctx, relayURL, relayToken); err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to update webhook: %v", err)
 		}
 
@@ -654,8 +654,9 @@ func (s *ContainerServer) ListWebhookDeliveries(ctx context.Context, req *pb.Lis
 
 // SetAlertRelayConfig sets the callback and relay URL used to update the gateway
 // relay config when the webhook URL or secret changes at runtime.
-func (s *ContainerServer) SetAlertRelayConfig(relayURL string, fn func(webhookURL, secret string)) {
+func (s *ContainerServer) SetAlertRelayConfig(relayURL, relayToken string, fn func(webhookURL, secret string)) {
 	s.hostRelayURL = relayURL
+	s.hostRelayToken = relayToken
 	s.alertRelayConfigFn = fn
 }
 
