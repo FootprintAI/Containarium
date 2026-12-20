@@ -131,7 +131,8 @@ check with a checksum for each download.
 | `scripts/bundle/download-deps.sh` | curl | Go, Node, pnpm, golangci-lint, runner tarballs for the offline bundle (buf excepted, it is checksum-pinned above) | version only |
 | `scripts/bundle/download-deps.sh` | wget | `wget` is listed as an apt package to bundle | not a build fetch |
 | `scripts/download-swagger-ui.sh` | curl | swagger-ui source tarball | version only (`SWAGGER_VERSION`) |
-| `scripts/install-agent-runtime.sh` | curl | agent-box, mcp-server and runtime bundle from a release tag | release tag; no checksum verification |
+| `scripts/install-agent-runtime.sh` | curl | agent-box and the release's `SHA256SUMS.txt` | release tag; agent-box checked against `AGENT_BOX_SHA256`, else the release's `SHA256SUMS.txt` (same release, so this catches a broken download or mirror, not a replaced release) |
+| `scripts/install-agent-runtime.sh` | curl | mcp-server and runtime bundle from a release tag | release tag; no checksum verification |
 | `internal/runner/install_script_payload.sh` | curl | runner installer payload: Go tarball, NodeSource setup script piped to bash, actions runner tarball | version only; the NodeSource script is unpinned |
 | `internal/runner/install_script_payload.sh` | npm install | `npm install -g pnpm@9` | major version range only |
 | `.github/workflows/distros-py-ci.yml` | pip install | `pip install --upgrade pip`, `pip install -e ".[dev]"` | unpinned |

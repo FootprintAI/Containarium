@@ -74,7 +74,8 @@ scripts/ci/tunnel-smoke.sh	curl	173ca4275450	curl -fsS --max-time 3 "http://$ADD
 scripts/download-swagger-ui.sh	curl	9221e5efaae7	curl -LO "https://github.com/swagger-api/swagger-ui/archive/refs/tags/
 scripts/engineer-crew-e2e.sh	curl	fcf8e5e02022	curl >/dev/null || fail "no curl"
 scripts/engineer-crew-e2e.sh	curl	51b9b7360ae9	curl -sSL -o /dev/null -w '%{http_code}' --max-time 60 -I "$BUNDLE_URL
-scripts/install-agent-runtime.sh	curl	2dc46195e36b	curl -fsSL "${ARTIFACT_BASE_URL}/agent-box-linux-amd64" -o "${PREFIX}/
+scripts/install-agent-runtime.sh	curl	2d16df43a455	curl -fsSL "${ARTIFACT_BASE_URL}/SHA256SUMS.txt" </dev/null)" || sums=
+scripts/install-agent-runtime.sh	curl	5a79f0709e40	curl -fsSL "${ARTIFACT_BASE_URL}/${asset}" -o "$tmp" </dev/null; then
 scripts/install-agent-runtime.sh	curl	a98178bf1782	curl -fsSL "${ARTIFACT_BASE_URL}/mcp-server-linux-amd64" -o "${MCP_TMP
 scripts/install-agent-runtime.sh	curl	df796b6e4b47	curl -fsSL "$1" -o "${tmp}" </dev/null
 scripts/install-agent-runtime.sh	npm ci	bdbe93167d9c	npm ci --omit=dev )

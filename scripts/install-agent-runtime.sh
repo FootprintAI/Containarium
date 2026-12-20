@@ -27,6 +27,10 @@
 #   REPO     default FootprintAI/Containarium
 #   RELEASE  required — the release tag to pull (e.g. v0.27.0)
 #   ARTIFACT_BASE_URL  optional — overrides the computed release base URL
+#   AGENT_BOX_SHA256   optional — the sha256 agent-box must have. Unset, it is
+#                      read from <base>/SHA256SUMS.txt. With neither, or on a
+#                      mismatch, the install fails and leaves any installed
+#                      agent-box as it was (#4481).
 set -euo pipefail
 
 # fetch_bundle URL: download URL to a fresh private temp file (mktemp, 0600)
@@ -37,6 +41,53 @@ fetch_bundle() {
   tmp="$(mktemp)"
   curl -fsSL "$1" -o "${tmp}" </dev/null
   printf '%s\n' "${tmp}"
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+# install_agent_box: agent-box enforces a run's command policy and this script
+# runs as root, so it goes to a temp file beside the target, is checked, and is
+# renamed over it: a failed or refused download never touches the installed one,
+# and a running agent-box keeps its inode. An installed file that already has
+# the digest is left alone.
+install_agent_box() {
+  local asset=agent-box-linux-amd64 target="${PREFIX}/agent-box" want="${AGENT_BOX_SHA256:-}" sums tmp
+  if [[ -z "$want" ]]; then
+    sums="$(curl -fsSL "${ARTIFACT_BASE_URL}/SHA256SUMS.txt" </dev/null)" || sums=""
+    want="$(printf '%s\n' "$sums" | awk -v n="$asset" '$2 == n || $2 == "*" n { print $1; exit }')"
+  fi
+  if [[ -z "$want" ]]; then
+    echo "install-agent-runtime: no sha256 for ${asset}: ${ARTIFACT_BASE_URL}/SHA256SUMS.txt does not list it and AGENT_BOX_SHA256 is unset" >&2
+    exit 1
+  fi
+  if ! [[ "$want" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "install-agent-runtime: the sha256 for ${asset} must be 64 lower-case hex characters" >&2
+    exit 1
+  fi
+  if [[ -f "$target" && "$(sha256_of "$target")" == "$want" ]]; then
+    chmod 0755 "$target"
+    echo "==> agent-box already matches ${want}; not downloaded"
+    return
+  fi
+  tmp="$(mktemp "${PREFIX}/.agent-box.XXXXXX")"
+  if ! curl -fsSL "${ARTIFACT_BASE_URL}/${asset}" -o "$tmp" </dev/null; then
+    rm -f "$tmp"
+    echo "install-agent-runtime: could not download agent-box from ${ARTIFACT_BASE_URL}/${asset}" >&2
+    exit 1
+  fi
+  if [[ "$(sha256_of "$tmp")" != "$want" ]]; then
+    rm -f "$tmp"
+    echo "install-agent-runtime: downloaded agent-box does not match sha256 ${want}; nothing was changed" >&2
+    exit 1
+  fi
+  chmod 0755 "$tmp"
+  mv -f "$tmp" "$target"
 }
 
 INSTALL_AGENT_RUNTIME=1
@@ -68,8 +119,7 @@ PREFIX="${PREFIX:-/usr/local/bin}"
 APP_DIR="${APP_DIR:-/opt/agent-runtime}"
 
 echo "==> installing agent-box from ${ARTIFACT_BASE_URL}"
-curl -fsSL "${ARTIFACT_BASE_URL}/agent-box-linux-amd64" -o "${PREFIX}/agent-box" </dev/null
-chmod +x "${PREFIX}/agent-box"
+install_agent_box
 
 # mcp-server is what agent-runtime spawns to give a tracker-bound run its
 # tracker_* tools (the daemon seeds that mount whether or not this binary
