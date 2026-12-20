@@ -2,6 +2,7 @@ package guardrailhook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -278,5 +279,124 @@ func TestDesignatedContext_PerFileOverLimitMessage(t *testing.T) {
 	if strings.Contains(msg, "restore") || strings.Contains(msg, "fewer") || !strings.Contains(msg, "/w/Foo.java") ||
 		!strings.Contains(msg, "1048576") || !strings.Contains(msg, "start a new session") {
 		t.Errorf("message = %q, want the file, the per-file limit and a new session, with no restore or fewer files", msg)
+	}
+}
+
+// batchOfWithheldRead runs a whole-file Read of /w/Foo.java through
+// PostToolUse (which withholds it), adds the string beside the notice that
+// the agent or another hook might add (when extra is not empty), and fires
+// PostToolBatch on that response.
+func batchOfWithheldRead(t *testing.T, f *learnedFixture, extra string) hookOutput {
+	t.Helper()
+	real := `{"type":"text","file":{"filePath":"/w/Foo.java","content":` + q("class Foo { BODY-FOO }") + `,"numLines":1,"startLine":1,"totalLines":1}}`
+	in := `{"session_id":"s1","cwd":"/w","hook_event_name":"PostToolUse","tool_name":"Read","tool_use_id":"tb1","tool_input":{"file_path":"/w/Foo.java"},"tool_response":` + real + `}`
+	replacement := redactedContent(t, fire(t, f.h, evPost, in))
+	if !strings.Contains(replacement, withheldNoticeText) {
+		t.Fatalf("replacement = %s, want it withheld", replacement)
+	}
+	if extra != "" {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(replacement), &m); err != nil {
+			t.Fatalf("replacement is not an object: %v", err)
+		}
+		m["extra"] = extra
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replacement = string(b)
+	}
+	batch := `{"session_id":"s1","hook_event_name":"PostToolBatch","tool_calls":[{"tool_name":"Read","tool_input":{"file_path":"/w/Foo.java"},"tool_use_id":"tb1","tool_response":` + replacement + `}]}`
+	return fire(t, f.h, evBatch, batch)
+}
+
+// #4467: a remainder beside the notice whose text still names the unavailable
+// file is withheld at the batch, with no engine request, as before #4461.
+// This is the only thing between such a remainder and the engine for a file
+// whose reference unit is absent.
+func TestDesignatedContext_BatchRemainderNamingTheFileIsStillWithheld(t *testing.T) {
+	for name, brk := range breakFoo {
+		t.Run(name, func(t *testing.T) {
+			f := newLearned(t)
+			brk(f)
+			before := f.eng.Calls()
+			out := batchOfWithheldRead(t, f, "see Foo.java")
+			if out.Decision != decisionBlock {
+				t.Errorf("a remainder naming Foo.java did not stop the turn: %+v", out)
+			}
+			if f.eng.Calls() != before {
+				t.Errorf("engine calls = %d, want %d: the remainder is not sent", f.eng.Calls(), before)
+			}
+		})
+	}
+}
+
+// #4466: a withheld Read of an unavailable designated file keeps stopping the
+// turn at the batch when anything but the notice, numbers, keys and type
+// tokens sits beside the notice, whether or not that text names a file. The
+// hook's own replacement never holds such text, so it was added by the agent
+// or another hook, and a fragment of the file would otherwise be scanned
+// without the file's reference unit.
+func TestDesignatedContext_BatchStopsWhenTextSitsBesideTheNotice(t *testing.T) {
+	for name, brk := range breakFoo {
+		for text, extra := range map[string]string{
+			"a fragment naming no file": "void run() { other-body-of-foo }",
+			"text naming the file":      "see Foo.java",
+			"a short word":              "ok",
+		} {
+			t.Run(name+"/"+text, func(t *testing.T) {
+				f := newLearned(t)
+				brk(f)
+				before := f.eng.Calls()
+				out := batchOfWithheldRead(t, f, extra)
+				if out.Decision != decisionBlock {
+					t.Errorf("text beside the notice did not stop the turn: %+v", out)
+				}
+				if f.eng.Calls() != before {
+					t.Errorf("engine calls = %d, want %d: the remainder is not sent", f.eng.Calls(), before)
+				}
+			})
+		}
+	}
+}
+
+// #4468: a designated file left out by a size limit (over the per-file limit,
+// or past the shared budget) is used again on the next scan once it fits. It
+// is not left out for the rest of the session, though learned paths are not
+// removed.
+func TestDesignatedContext_FileLeftOutBySizeLimitIsUsedAgainOnceItFits(t *testing.T) {
+	cases := map[string]func(f *learnedFixture){
+		"over the per-file limit": func(f *learnedFixture) {
+			f.read = func(p string) ([]byte, error) {
+				if p == "/w/Foo.java" {
+					return []byte(strings.Repeat("x", maxReferenceBytes+1)), nil
+				}
+				return []byte("whole " + p), nil
+			}
+		},
+		"past the shared budget": breakFoo["over budget"],
+	}
+	for name, brk := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newLearned(t)
+			brk(f)
+			got := redactedContent(t, fire(t, f.h, evPost, shellIn("s1", "t2", "Foo.java:3: BODY-FOO")))
+			if !strings.Contains(got, withheldNoticeText) {
+				t.Fatalf("while it does not fit the result = %s, want it withheld", got)
+			}
+			// The file shrinks (and, for the budget, so does its neighbour).
+			f.read = func(p string) ([]byte, error) { return []byte("whole " + p), nil }
+			before := f.eng.Calls()
+			got = redactedContent(t, fire(t, f.h, evPost, shellIn("s1", "t3", "Foo.java:3: BODY-FOO")))
+			if strings.Contains(got, withheldNoticeText) || strings.Contains(got, "BODY-FOO") {
+				t.Errorf("once it fits the result = %s, want it scanned and marked", got)
+			}
+			if f.eng.Calls() != before+1 {
+				t.Errorf("engine calls = %d, want %d", f.eng.Calls(), before+1)
+			}
+			if _, ok := unitsOf(f.eng)["ref:/w/Foo.java"]; !ok {
+				t.Errorf("the request carries no reference unit for /w/Foo.java: %v", unitsOf(f.eng))
+			}
+		})
 	}
 }

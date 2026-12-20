@@ -151,7 +151,11 @@ type ContainerServer struct {
 	// boxRunExec replaces the container manager's exec, boxRunCollaborator
 	// the collaborator lookup, boxRunLogDir agent-box's log dir, and
 	// boxRunPoll the follow poll interval. Zero values mean production.
-	boxRunExec         boxScriptFunc
+	boxRunExec boxScriptFunc
+	// agentBoxBaseURL overrides where RefreshBoxHook downloads releases from
+	// (test seam; empty means $CONTAINARIUM_AGENT_BOX_BASE_URL, then the
+	// project's GitHub releases).
+	agentBoxBaseURL    string
 	boxRunCollaborator collaboratorCheckFunc
 	boxRunLogDir       string
 	// boxRunAuditDir is the box path of the run audit directory the command
@@ -231,6 +235,7 @@ type ContainerServer struct {
 	boxBootstrapExec boxBootstrapExecFunc
 	// boxBootstrapLocks: one ApplyBoxBootstrap per box at a time.
 	boxBootstrapLocks sync.Map       // key: box name -> *sync.Mutex
+	boxHookLocks      sync.Map       // key: box name -> *sync.Mutex; one agent-box refresh at a time
 	boxSkillSetLocks  sync.Map       // key: box name -> *sync.RWMutex
 	boxGateHolders    boxGateHolders // who holds each box's gate (run starts, an apply), for a refused apply's reason and message (#3530, #3537)
 	// skillSetsApplyLease overrides the apply marker's lease

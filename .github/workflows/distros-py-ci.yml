@@ -19,13 +19,22 @@ on:
       - 'distros/py/**'
       - '.github/workflows/distros-py-ci.yml'
 
+# A newer push to a pull request cancels this workflow's older run on it. Every
+# other event (main, tags, schedule, merge queue) gets its own group, so those
+# runs are never cancelled or made to wait.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   test:
     name: pytest (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest is now 26.04, which has no Python 3.9 build for
+    # actions/setup-python. Move on once requires-python drops 3.9.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:

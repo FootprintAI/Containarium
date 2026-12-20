@@ -581,6 +581,24 @@ service ContainerService {
     };
   }
 
+  // RefreshBoxHook replaces the in-box agent-box on a running box with a
+  // named release, checked against a caller-supplied sha256 (#4481). A
+  // download that does not match answers DATA_LOSS; a hook that cannot be
+  // replaced (not installed, untrusted, a downgrade) answers
+  // FAILED_PRECONDITION. One refresh per box runs at a time; a second one
+  // answers ABORTED.
+  rpc RefreshBoxHook(RefreshBoxHookRequest) returns (RefreshBoxHookResponse) {
+    option (google.api.http) = {
+      post: "/v1/containers/{username}/box-hook:refresh"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Replace a box's in-box agent-box";
+      description: "Replaces /usr/local/bin/agent-box on a running box with the named release, by rename, after checking the download against the given sha256. Refuses a box whose hook is not installed or untrusted, and a downgrade unless allow_downgrade is set; never starts a stopped box. A download that does not match answers DATA_LOSS and leaves the box untouched. Box owner or admin, containers:write scope; allow_downgrade needs the admin role.";
+      tags: "Containers";
+    };
+  }
+
   // TailBoxRunLog reads one byte window of a box run's log (#2123), the
   // TailRunLog contract (#2096) for `code run` logs: resumable (pass
   // end_offset back as start_offset) and bounded (max_bytes,

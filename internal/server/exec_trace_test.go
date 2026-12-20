@@ -598,6 +598,7 @@ func TestExecTrace_AttributeOpen(t *testing.T) {
 		incomplete bool
 	}{
 		"prompt A's process, opening during prompt B": {openRecord(g.box, 12, 510, 1510), "s1", "pA", lineage, false},
+		"Claude Code client opening during prompt B":  {openRecord(g.box, 12, pidClient, 50), "s1", "", lineage, false},
 		"the SSH user's shell":                        {openRecord(g.box, 12, pidSSH, 60), "s1", "", unattributed, false},
 		"an earlier holder of the SSH shell's pid":    {openRecord(g.box, 12, pidSSH, 59), "s1", "", inferred, false},
 		"a process never seen starting":               {openRecord(g.box, 12, 950, 7), "s1", "", inferred, false},
@@ -778,5 +779,75 @@ func TestExecTrace_OpenLineagesAreForgotten(t *testing.T) {
 	g.flushAt(12 + int(execTraceLeaveGrace/time.Second) + 1)
 	if n := len(g.r.boxes[g.box].opens); n != 0 {
 		t.Errorf("%d processes kept after the grace period, want 0", n)
+	}
+}
+
+// #4418: the daemon's own commands in a box carry, in the kernel record, the
+// host pid of the exec session they entered the box through. Every process of
+// such a round is filed UNATTRIBUTED, even once all its parents are gone; the
+// same commands started in the box are filed as before. None is dropped.
+func TestExecTrace_DaemonExecRoundIsUnattributed(t *testing.T) {
+	store := &memTraceStore{}
+	g := newExecTraceRig(t, store, "alice-container")
+	g.hook(0, 501, "s1", "pA")
+	// gone sends a record for a process that exited, with its parents,
+	// before the recorder followed it.
+	gone := func(sec int, pid, ppid, entry uint32, argv ...string) {
+		g.now = execTraceT0.Add(time.Duration(sec) * time.Second)
+		g.w.OnExecEvent(context.Background(), netbpf.ExecEvent{
+			HostPID: pid, PPID: ppid, CgroupID: g.cgroup[g.box], Comm: filepath.Base(argv[0]), Filename: argv[0], Argv: argv, HostEntryPID: entry,
+		})
+		g.r.drain()
+	}
+	const entry = 800
+	gone(1, entry, 799, entry, "/usr/bin/timeout", "-k", "2", "10", "sh", "-c", "x")
+	gone(1, 801, entry, entry, "/bin/sh", "-c", "x")
+	gone(1, 803, 802, entry, "/usr/bin/getent", "passwd", "u") // 802: a subshell, never exec'd
+	gone(1, 804, 801, entry, "/usr/bin/flock", "-w", "5", "9")
+	// The same command lines started in the box, with no entry.
+	gone(2, 811, 810, 0, "/usr/bin/timeout", "-k", "2", "10", "sh", "-c", "x")
+	gone(2, 813, 812, 0, "/usr/bin/getent", "passwd", "u")
+	g.collected(5, false)
+	g.flushAt(6)
+
+	execs := execsByPID(t, store.all())
+	for _, pid := range []uint32{entry, 801, 803, 804} {
+		if ev := execs[pid]; ev == nil || ev.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED ||
+			ev.GetSessionId() != "s1" || ev.GetPromptId() != "" {
+			t.Errorf("daemon's process %d: %v", pid, ev)
+		}
+	}
+	for _, pid := range []uint32{811, 813} {
+		if ev := execs[pid]; ev == nil || ev.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_BOX_INFERRED {
+			t.Errorf("box's process %d: %v", pid, ev)
+		}
+	}
+	if st := g.r.Stats(g.box); st.Stored != 7 {
+		t.Errorf("stats %+v, want all 7 execs stored", st)
+	}
+}
+
+// A client that could not be read at its first hook is BOX_INFERRED (#4412).
+// Once a later hook reads it, its opens from then on are the agent's again,
+// though it has been opening files all along; the earlier open stays as it was.
+func TestExecTrace_OpenLineageRecoversWhenTheClientIsReread(t *testing.T) {
+	g := newExecTraceRig(t, &memTraceStore{}, "alice-container")
+	delete(g.tree, pidClient)
+	g.hook(0, 501, "s1", "pA")
+	g.tree[pidClient] = [2]uint64{pidInit, 50}
+	before := openRecord(g.box, 2, pidClient, 50)
+	g.r.NoteOpen(before)
+	g.hook(10, 502, "s1", "pB")
+	after := openRecord(g.box, 12, pidClient, 50)
+	after.EventId = "file-open-after"
+	g.r.NoteOpen(after)
+	g.collected(20, false)
+
+	if !g.r.AttributeOpen(before) || before.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_BOX_INFERRED {
+		t.Errorf("open before the client was read: %v", before)
+	}
+	if !g.r.AttributeOpen(after) || after.GetSessionId() != "s1" ||
+		after.GetAttribution() != pb.TraceAttribution_TRACE_ATTRIBUTION_PROCESS_LINEAGE {
+		t.Errorf("open after the client was read: %v", after)
 	}
 }

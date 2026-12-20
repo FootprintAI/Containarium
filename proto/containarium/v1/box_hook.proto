@@ -29,3 +29,24 @@ message GetBoxHookResponse {
   // Hex sha256 of the file. Set for PRESENT and UNREADABLE.
   string sha256 = 3;
 }
+
+message RefreshBoxHookRequest {
+  // The box's owner username.
+  string username = 1;
+  // The release tag whose agent-box to install, e.g. "v0.152.1". A name,
+  // never a URL: the daemon fetches from its own configured artifact base.
+  string release = 2;
+  // Hex sha256 the downloaded agent-box must have. The daemon refuses to
+  // touch the box on a mismatch.
+  string sha256 = 3;
+  // Allow installing a version below the one the box has now. Admin role only:
+  // an older agent-box may enforce less.
+  bool allow_downgrade = 4;
+}
+
+message RefreshBoxHookResponse {
+  // What GetBoxHook reported before the replacement.
+  GetBoxHookResponse before = 1;
+  // What GetBoxHook reports after it.
+  GetBoxHookResponse after = 2;
+}

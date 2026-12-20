@@ -55,7 +55,7 @@ func RenderFileIdentity(w io.Writer, st pb.TraceFileIdentityStatus) {
 	var msg string
 	switch st {
 	case pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED:
-		msg = "file identity covered: records name each file by device and inode"
+		msg = "file identity covered: device and inode name one file"
 	case pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED:
 		msg = "file identity not covered: the file system reports a device other than its mount's (for example an overlay across file systems or a btrfs subvolume), so device and inode can name more than one file; records name the file by path"
 	case pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED:

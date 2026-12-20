@@ -47,6 +47,8 @@
 #define EXEC_FILENAME_LEN  256
 #define EXEC_ARGV_LEN      512
 #define EXEC_CGROUP_LEVELS 12
+// Ancestors looked at for where a chain entered its box (host_entry).
+#define EXEC_ENTRY_DEPTH   32
 // 4 MiB (#2774 review): with the ring drained every 50 ms rather than per
 // record, the ring must absorb one interval of every watched box's execs.
 // 4 MiB holds ~5,090 records (816 bytes + the 8-byte ring header), i.e. a
@@ -81,8 +83,12 @@
 //       40   256  filename        resolved path from the tracepoint, NUL-terminated
 //      296   512  argv            NUL-separated argv bytes (not NUL-terminated when capped)
 //      808     1  argv_truncated  1 when argv exceeded EXEC_ARGV_LEN bytes
-//      809     7  (pad)           struct tail padding
+//      809     3  (pad)
+//      812     4  host_entry_pid  host tgid where the chain entered the box from the host, or 0 (#4418)
 //     sizeof = 816
+//
+// host_entry_pid took 4 of what was tail padding, so the size is unchanged
+// and an object that predates it sends 0 there.
 struct exec_event {
     __u32 host_pid;
     __u32 ppid;
@@ -93,7 +99,8 @@ struct exec_event {
     char  filename[EXEC_FILENAME_LEN];
     char  argv[EXEC_ARGV_LEN];
     __u8  argv_truncated;
-    __u8  pad1[7];
+    __u8  pad1[3];
+    __u32 host_entry_pid;
 };
 
 // watched_cgroups: cgroup id → container index. Userspace owns the contents;
@@ -167,6 +174,53 @@ static __always_inline __u64 watched_ancestor(void) {
     return 0;
 }
 
+// host_entry returns the host tgid of the process through which the exec'ing
+// task's chain entered its box from the host (#4418), or 0.
+//
+// It walks up real_parent to the first ancestor (or the task itself) whose
+// parent is in the host's initial pid namespace (level 0). For a process the
+// box started, that ancestor is the box's init: pid 1 in its namespace, so 0
+// is returned. For a process an exec session from the host started (Incus's
+// exec helper, which is how the daemon runs its own commands in a box, or an
+// operator's `incus exec`), it is that session's top process, and its tgid is
+// returned. A box process cannot make one: a process it starts has it as
+// parent, and an orphan is given to a reaper inside the box, never to a host
+// process, so every ancestor up to the box's init stays inside the box. Read
+// at the exec, while every ancestor is alive, so a chain whose processes exit
+// before userspace follows them is still told.
+//
+// Any read that fails, a walk longer than EXEC_ENTRY_DEPTH, or a task in the
+// host namespace itself gives 0: no claim.
+static __always_inline __u32 host_entry(struct task_struct *task) {
+    struct task_struct *cur = task;
+    unsigned int level = 0;
+    struct pid *pid = BPF_CORE_READ(cur, thread_pid);
+    if (!pid || bpf_core_read(&level, sizeof(level), &pid->level) || level == 0)
+        return 0;
+    for (int i = 0; i < EXEC_ENTRY_DEPTH; i++) {
+        struct task_struct *parent = BPF_CORE_READ(cur, real_parent);
+        if (!parent || parent == cur)
+            return 0;
+        pid = BPF_CORE_READ(parent, thread_pid);
+        if (!pid || bpf_core_read(&level, sizeof(level), &pid->level))
+            return 0;
+        if (level != 0) {
+            cur = parent;
+            continue;
+        }
+        // cur's parent is on the host: is cur the box's init?
+        pid = BPF_CORE_READ(cur, group_leader, thread_pid);
+        int nr = 0;
+        if (!pid || bpf_core_read(&level, sizeof(level), &pid->level) ||
+            bpf_core_read(&nr, sizeof(nr), &pid->numbers[level].nr))
+            return 0;
+        if (nr == 1)
+            return 0;
+        return (__u32)BPF_CORE_READ(cur, tgid);
+    }
+    return 0;
+}
+
 SEC("tp/sched/sched_process_exec")
 int execwatch(struct trace_event_raw_sched_process_exec *ctx) {
     __u64 cgroup_id = watched_ancestor();
@@ -189,6 +243,7 @@ int execwatch(struct trace_event_raw_sched_process_exec *ctx) {
     ev->ppid = (__u32)BPF_CORE_READ(task, real_parent, tgid);
     ev->uid = (__u32)bpf_get_current_uid_gid();
     ev->cgroup_id = cgroup_id;
+    ev->host_entry_pid = host_entry(task);
     bpf_get_current_comm(&ev->comm, sizeof(ev->comm));
 
     // filename is a __data_loc field: the low 16 bits are the offset of the

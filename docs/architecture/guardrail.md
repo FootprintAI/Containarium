@@ -817,8 +817,10 @@ A trace is known to be incomplete when the hook left `trace.dropped`, when the
 spool was not a file the daemon may read, or when it was larger than one read.
 The daemon records each such loss as a box gap (`HOOK_ROWS_LOST`, source
 agent) in the trace's coverage (#4385), dated from the start of the box's last
-good round, or from an unknown time when there was none since the daemon
-started. A read sets `trace.dropped` aside under the spool lock and removes it
+fresh read (a round with no error that read the rows written since the round
+before; the first round after the daemon started counts only if the read
+script reported that it did not reuse a leftover `trace.collecting`, which may
+date from before the restart), or from an unknown time when there was none. A read sets `trace.dropped` aside under the spool lock and removes it
 only after the gap was recorded, so each drop is reported once.
 
 ### Prompt wrapper trace records (#4392)
@@ -856,12 +858,33 @@ the two from the process tree and the hook rows:
   `PROCESS_LINEAGE` and carries the prompt whose hook row was the latest when
   the client started the top of its chain. A background process therefore
   stays with the prompt that started it, however long it runs.
-- A process whose ancestry leads to the box's init without meeting the client
-  (an SSH user's shell, a service, the daemon's own commands in the box) is
-  `UNATTRIBUTED`. It carries the session id only so that it shows beside the
+- A process whose ancestry leads to the box's init, or out of the box,
+  without meeting the client (an SSH user's shell, a service, the daemon's
+  own commands in the box) is `UNATTRIBUTED`. It carries the session id only so that it shows beside the
   session, and no prompt.
 - A process whose ancestry cannot be followed is `BOX_INFERRED`: it carries
-  the session only because the box runs one.
+  the session only because the box runs one. A short-lived process often
+  qualifies, since its parents may have exited before the daemon followed it.
+- A process started by an exec session from the host is `UNATTRIBUTED`, even
+  when its parents have exited (#4418). This covers the daemon's own commands
+  in the box, such as the trace collector's rounds, and an operator's
+  `incus exec`. The kernel records this when the program starts: the exec
+  telemetry walks up the process's ancestors to the one whose parent is in
+  the host's pid namespace. For a process the box started, that ancestor is
+  the box's init. For a process an exec session started, it is that
+  session's top process, whose host pid the record carries. A box process
+  cannot produce such a record, because an orphan goes to a reaper inside
+  the box and never to a host process. The command line plays no part, so
+  a box process that runs the same commands is filed as before.
+  Exceptions: a session in which the agent's client was seen (an agent
+  started with `incus exec`) stays `BOX_INFERRED`, whether the client was
+  seen before or after the process started, and so does a process that
+  inherits from it. A process inherits this negative from a parent only
+  when both name the same session, or when the child names none and the
+  parent is still running and known to be its own: a child of a reused pid
+  does not inherit another session's negative. A chain more than 32
+  processes deep, or a daemon outside the host's initial pid namespace,
+  is not recognised.
 
 No kernel event is `DIRECT`, and none is given a prompt on timing alone. The
 ids come from hook rows, so the identity source is `BOX_REPORTED`: a box user
@@ -888,11 +911,20 @@ collected: normally within a minute. What cannot be told is not guessed:
   queue dropped records.
 
 **File opens.** Where such a box also has the workspace watch on
-(`containarium security workspace-watch`), each `FILE_OPEN` record is tied to
-the session and prompt of the process that opened the file, by the same
-rules, when the record closes (a minute after its first open). Without
+(`containarium security workspace-watch`), each `FILE_OPEN` record gets the
+session ID when it closes (a minute after its first open). It also gets a
+prompt ID if the opening process's lineage identifies a prompt. Without
 one-session mode a file-open record carries no session and no query returns
-it. The opening process's lineage is taken when it opens the file, so a
+it.
+
+Claude Code's built-in Read, Edit and Write tools open files inside the
+long-lived client process. An open attributed directly to the client carries
+the session ID and `PROCESS_LINEAGE`. Even during an active prompt, the
+prompt ID is empty and `incomplete=false` under normal collection. An open
+from a worker thread gets `BOX_INFERRED` with no prompt ID because the kernel
+reports the thread's start time instead of the process's start time.
+
+The opening process's lineage is taken when it opens the file, so a
 process that is reparented and starts another program before the record
 closes, or exits, keeps the lineage it had then. A box that stops or leaves
 one-session mode is still answered for during a grace period (the merge window
@@ -1031,6 +1063,35 @@ is reported at the scope it is measured, never divided among boxes or prompts:
   that record is never lost before its gap is stored.
 - **Box gaps.** Hook and prompt wrapper rows lost in a box (*Trace records*
   above) are a gap in that box's agent records, with no count.
+- **Daemon drops of a box's records.** Records the daemon itself drops for a
+  known box are box gaps with the count, over the times of the records
+  dropped: an exec over the box's per-minute bound (`RECORDER_OVER_RATE`), an
+  exec over the box's waiting bound or dropped by the recorder's full intake
+  queue (`RECORDER_OVERFLOW`), and exec events or workspace file records a
+  retry buffer dropped while the trace store kept failing (`STORE_FAILING`).
+  This is in addition to the `incomplete` mark on the next event filed for
+  the box. Each drop is noted as it happens and stored on the monitor's next
+  reading, with the heartbeat held until it is. When more than 1024 boxes
+  have a loss waiting, a further box's loss is kept at host scope for its
+  reason, merged, never dropped. A drop is dated at the dropped record's own
+  time, which can be minutes old (an exec waits for hook rows; a record waits
+  in a retry buffer while the store fails), so the heartbeat never passes the
+  oldest record a recorder still holds: a crash is then dated no later than
+  any loss still to be noted. One gap remains: workspace records still in the
+  kernel ring, or between the ring and the merge window, are not seen, so
+  the ring consumer's lag is not held back. At shutdown the monitor stops
+  after the exec recorder and the file-open watcher have filed what they
+  held; the stopped watchers keep their last kernel drop counts, so the
+  monitor's last reading still sees every drop since its last periodic one.
+  A stop with records still held is not recorded as clean. A drop noted
+  after the monitor has stopped is only logged.
+- **Bounded, merged, never dropped.** At most 256 gaps wait to be stored
+  while the store fails. Past that, the oldest two are merged into one gap,
+  `MERGED`, covering both periods and every source: at box scope when both
+  are of one box, otherwise at host scope, with a count only when both had
+  one. A merged gap gets a new id. A counter gap already stored once and
+  extended since adds only its extension to a merge, so no loss is counted
+  twice.
 
 A host gap is listed to every reader of a trace it overlaps, but only a caller
 with host-level access (the admin role) gets its detail. A tenant reading its
@@ -1054,27 +1115,60 @@ file would reach the model unredacted.
 
 ### Designated source context and its limits
 
-Once a session has learned a designated path, every later scan of the session
-sends a `manifest:paths` unit (the learned paths, no contents) and a `ref:<path>`
-unit with the text of each learned file, so the engine can judge a fragment
+If the session has no record of designated paths, it has learned no paths and
+scans proceed normally. If the record exists but cannot be read, the hook
+cannot tell which files need protection. Even text that names no path can
+contain designated source fragments. The hook therefore refuses prompts and
+requests that eligible tool results be withheld, including pathless results.
+Neither scan reaches the engine.
+
+When the record is readable, only scans that need an unavailable reference
+file are stopped. For each remaining scan, the hook sends the engine a
+`manifest:paths` unit (the learned paths, no contents) and a `ref:<path>` unit
+with the text of each available file so the engine can judge a fragment
 (a grep line, a diff hunk, a compiler error). Together they are limited to 2 MiB
 per request (1 MiB per file).
 
 A learned file that cannot be read, is over the per-file limit, or does not fit
-the 2 MiB limit is left out of the context and tried again on the next scan. A
-file that is readable again is used again. A file left out by a size limit is
-left out while it is over the limit: restoring it does not change that, and the
-learned paths are not removed within a session, so the withheld message tells
-the user to start a new session. Only the scans that need it are withheld, with
-no engine request: a read of that path, and a result or prompt whose text names
-the file (by its base name). Other prompts and results are scanned as usual.
+the 2 MiB limit (the manifest counts too, so two files of 1 MiB never both fit)
+is left out of the context of that scan and tried again on the next one. A file
+that is readable again, or that fits again (it got smaller, or the files before
+it in sort order did), is used again on the next scan; it is not left out for
+the rest of the session. What does not change within a session is the list of
+learned paths: none is removed, so each keeps counting against the limit. A new
+session starts with an empty list, but a file over the per-file limit is learned
+again at its first whole read and is left out again, so only making that file
+smaller helps. Only the scans that need a file left out are withheld, with
+no engine request: a read of that path, and a call whose input (the command or a
+path argument) names the file, or a result or prompt whose text names it. A name
+counts when it holds the file's base name, or when it is a symlink that resolves
+to the file (the learned path is the resolved one, so a link's own name is not
+the base name). Other prompts and results are scanned as usual.
 
-Known limit. While a learned file is unavailable, a fragment of it that names no
-file (for example `grep -h` output, or `cat` of a file through a pipe) cannot be
-matched and is not caught. The manifest still goes along for the engine, but the
-hook does not withhold such a fragment. If the file could not be read, restoring
-it closes the gap; if it was left out by a size limit, restoring does not, and
-a new session does (learned paths are not removed within a session).
+Known limit. While a learned file is unavailable, a fragment of it that names the
+file nowhere cannot be matched and is not caught: the call's input does not name
+it and neither does the text (for example `grep -h` output of a search over a
+directory, or `cat` of a file through a pipe from a script that hides the name).
+The manifest still goes along for the engine, but the hook does not withhold
+such a fragment. Symlink names are looked up for the first 512 distinct words of
+a scan, and in a result only for words that hold a "." or a "/"; a link named
+only past that, or a name built by the shell (a glob, a variable), is not
+resolved. If the file could not be read, restoring it closes the gap; if it was
+left out by a size limit, it is used again once it fits (see above).
+
+At the end of a batch, a withheld `Read` of an unavailable designated file is
+confirmed when what is about to be sent is only the call's notice, numbers, keys
+and type tokens (what the hook's own replacement keeps), and the turn is
+stopped when anything else sits beside the notice, whether or not that text
+names a file. Text that the batch finds to hold only those is sent without the
+file's reference unit.
+
+Open question (not measured). When the hook scans such a remainder, its units
+are labelled with the path of the file the call read (`<index>:<path>`) while
+that file's `ref:<path>` unit is absent. What a real engine does with units
+labelled with a path whose reference unit is missing (finds nothing, or fails
+the request) is not known: only the fake engine runs in the tests. Measure it
+against a real engine before relying on either outcome.
 
 ### Designated source write denial
 

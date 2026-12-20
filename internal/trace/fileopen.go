@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,10 +26,9 @@ const defaultMaxPendingOpens = 65536
 
 // openKey is what two opens must share to be merged (#4377). Prompts,
 // sessions and runs are never merged with each other, and an open without a
-// session stays apart from an attributed one. The path is part of the key
-// when the file identity is unknown, and when the identity check found it not
-// covered or was not made (#4377): there one (mount, device, inode) can name
-// two files (#4410). Two such files never merge.
+// session stays apart from an attributed one. The path is always part of the
+// key: one (mount, device, inode) can name two files, as on an overlay across
+// file systems (#4410), and a merged record keeps only one path.
 type openKey struct {
 	container, tenant, run, session, prompt string
 	attribution                             pb.TraceAttribution
@@ -38,7 +38,7 @@ type openKey struct {
 	mountID                                 uint32
 	device, inode                           uint64
 	identity                                pb.TraceFileIdentityStatus
-	unknownPath                             string
+	path                                    string
 	access                                  pb.TraceAccessMode
 }
 
@@ -83,20 +83,15 @@ func NewOpenAggregator(window time.Duration, maxPending int) *OpenAggregator {
 }
 
 func keyOf(ev *pb.TraceEvent) openKey {
-	k := openKey{
+	return openKey{
 		container: ev.GetContainerName(), tenant: ev.GetTenantId(), run: ev.GetRunId(),
 		session: ev.GetSessionId(), prompt: ev.GetPromptId(),
 		attribution: ev.GetAttribution(), identitySource: ev.GetIdentitySource(),
 		pid: ev.GetProcess().GetHostPid(), startTicks: ev.GetProcess().GetStartTicks(),
 		mountID: ev.GetFile().GetMountId(), device: ev.GetFile().GetDevice(), inode: ev.GetFile().GetInode(),
+		path: ev.GetPath(), access: ev.GetAccessMode(),
 		identity: ev.GetFile().GetStatus(),
-		access:   ev.GetAccessMode(),
 	}
-	if k.inode == 0 || k.identity == pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_COVERED ||
-		k.identity == pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_NOT_CHECKED {
-		k.unknownPath = ev.GetPath()
-	}
-	return k
 }
 
 // Add merges one observed open. An open with no session is recorded as
@@ -184,6 +179,24 @@ func (a *OpenAggregator) Drain(now time.Time) []*pb.TraceEvent {
 	return a.takeClosedLocked()
 }
 
+// Oldest is the first open of the oldest record held, open or closed and not
+// yet drained; ok is false when none is held.
+func (a *OpenAggregator) Oldest() (oldest time.Time, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range a.closed {
+		if !ok || r.first.Before(oldest) {
+			oldest, ok = r.first, true
+		}
+	}
+	for _, r := range a.pending {
+		if !ok || r.first.Before(oldest) {
+			oldest, ok = r.first, true
+		}
+	}
+	return oldest, ok
+}
+
 // Flush closes and returns every record, as on shutdown.
 func (a *OpenAggregator) Flush() []*pb.TraceEvent {
 	a.mu.Lock()
@@ -211,16 +224,23 @@ func (r *openRecord) toEvent() *pb.TraceEvent {
 	ev.Count = r.count
 	ev.Incomplete = r.incomplete
 	ev.EventId = recordID(keyOf(ev), r.first, r.split)
+	// Path and comm are the box's bytes, and one string that is not UTF-8
+	// makes the store reject its whole batch. Cleaned after the id, which keeps
+	// records apart that clean to the same text.
+	ev.Path = strings.ToValidUTF8(ev.Path, "\uFFFD")
+	if p := ev.Process; p != nil {
+		p.Comm = strings.ToValidUTF8(p.Comm, "\uFFFD")
+	}
 	return ev
 }
 
 // recordID is derived from the record's key, first open and split ordinal, so
 // storing the same record twice stores it once while the halves of a record
 // the pending cap split are all stored. An unsplit record's id leaves the
-// ordinal out, so it is unchanged from before splits were numbered.
+// ordinal out.
 func recordID(k openKey, first time.Time, split uint32) string {
 	h := sha256.New()
-	for _, s := range []string{k.container, k.tenant, k.run, k.session, k.prompt, k.unknownPath} {
+	for _, s := range []string{k.container, k.tenant, k.run, k.session, k.prompt, k.path} {
 		_, _ = fmt.Fprintf(h, "%d:%s", len(s), s)
 	}
 	var b [8]byte

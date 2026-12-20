@@ -51,6 +51,7 @@ const (
 	ContainerService_GetBoxRunUserStatus_FullMethodName       = "/containarium.v1.ContainerService/GetBoxRunUserStatus"
 	ContainerService_ListBoxRuns_FullMethodName               = "/containarium.v1.ContainerService/ListBoxRuns"
 	ContainerService_GetBoxHook_FullMethodName                = "/containarium.v1.ContainerService/GetBoxHook"
+	ContainerService_RefreshBoxHook_FullMethodName            = "/containarium.v1.ContainerService/RefreshBoxHook"
 	ContainerService_TailBoxRunLog_FullMethodName             = "/containarium.v1.ContainerService/TailBoxRunLog"
 	ContainerService_TailBoxLogs_FullMethodName               = "/containarium.v1.ContainerService/TailBoxLogs"
 	ContainerService_StopBoxRun_FullMethodName                = "/containarium.v1.ContainerService/StopBoxRun"
@@ -298,6 +299,13 @@ type ContainerServiceClient interface {
 	// use (#4335). Contract only until the probe lands: it answers
 	// UNIMPLEMENTED.
 	GetBoxHook(ctx context.Context, in *GetBoxHookRequest, opts ...grpc.CallOption) (*GetBoxHookResponse, error)
+	// RefreshBoxHook replaces the in-box agent-box on a running box with a
+	// named release, checked against a caller-supplied sha256 (#4481). A
+	// download that does not match answers DATA_LOSS; a hook that cannot be
+	// replaced (not installed, untrusted, a downgrade) answers
+	// FAILED_PRECONDITION. One refresh per box runs at a time; a second one
+	// answers ABORTED.
+	RefreshBoxHook(ctx context.Context, in *RefreshBoxHookRequest, opts ...grpc.CallOption) (*RefreshBoxHookResponse, error)
 	// TailBoxRunLog reads one byte window of a box run's log (#2123), the
 	// TailRunLog contract (#2096) for `code run` logs: resumable (pass
 	// end_offset back as start_offset) and bounded (max_bytes,
@@ -842,6 +850,16 @@ func (c *containerServiceClient) GetBoxHook(ctx context.Context, in *GetBoxHookR
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetBoxHookResponse)
 	err := c.cc.Invoke(ctx, ContainerService_GetBoxHook_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *containerServiceClient) RefreshBoxHook(ctx context.Context, in *RefreshBoxHookRequest, opts ...grpc.CallOption) (*RefreshBoxHookResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RefreshBoxHookResponse)
+	err := c.cc.Invoke(ctx, ContainerService_RefreshBoxHook_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1555,6 +1573,13 @@ type ContainerServiceServer interface {
 	// use (#4335). Contract only until the probe lands: it answers
 	// UNIMPLEMENTED.
 	GetBoxHook(context.Context, *GetBoxHookRequest) (*GetBoxHookResponse, error)
+	// RefreshBoxHook replaces the in-box agent-box on a running box with a
+	// named release, checked against a caller-supplied sha256 (#4481). A
+	// download that does not match answers DATA_LOSS; a hook that cannot be
+	// replaced (not installed, untrusted, a downgrade) answers
+	// FAILED_PRECONDITION. One refresh per box runs at a time; a second one
+	// answers ABORTED.
+	RefreshBoxHook(context.Context, *RefreshBoxHookRequest) (*RefreshBoxHookResponse, error)
 	// TailBoxRunLog reads one byte window of a box run's log (#2123), the
 	// TailRunLog contract (#2096) for `code run` logs: resumable (pass
 	// end_offset back as start_offset) and bounded (max_bytes,
@@ -1880,6 +1905,9 @@ func (UnimplementedContainerServiceServer) ListBoxRuns(context.Context, *ListBox
 }
 func (UnimplementedContainerServiceServer) GetBoxHook(context.Context, *GetBoxHookRequest) (*GetBoxHookResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetBoxHook not implemented")
+}
+func (UnimplementedContainerServiceServer) RefreshBoxHook(context.Context, *RefreshBoxHookRequest) (*RefreshBoxHookResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RefreshBoxHook not implemented")
 }
 func (UnimplementedContainerServiceServer) TailBoxRunLog(context.Context, *TailBoxRunLogRequest) (*TailBoxRunLogResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TailBoxRunLog not implemented")
@@ -2627,6 +2655,24 @@ func _ContainerService_GetBoxHook_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ContainerServiceServer).GetBoxHook(ctx, req.(*GetBoxHookRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ContainerService_RefreshBoxHook_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RefreshBoxHookRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ContainerServiceServer).RefreshBoxHook(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ContainerService_RefreshBoxHook_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ContainerServiceServer).RefreshBoxHook(ctx, req.(*RefreshBoxHookRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -3672,6 +3718,10 @@ var ContainerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetBoxHook",
 			Handler:    _ContainerService_GetBoxHook_Handler,
+		},
+		{
+			MethodName: "RefreshBoxHook",
+			Handler:    _ContainerService_RefreshBoxHook_Handler,
 		},
 		{
 			MethodName: "TailBoxRunLog",

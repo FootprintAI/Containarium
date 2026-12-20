@@ -303,6 +303,18 @@ func (w *OpenWatch) Stats() (emitted, lost uint64, err error) {
 	return emitted, lost, nil
 }
 
+// Detach detaches the program and keeps the collection: the counters stay
+// readable and stop moving, so a last reading taken after it is final. Close
+// still frees the collection.
+func (w *OpenWatch) Detach() error {
+	if w.link == nil {
+		return nil
+	}
+	err := w.link.Close()
+	w.link = nil
+	return err
+}
+
 // Close detaches the program and frees the collection.
 func (w *OpenWatch) Close() error {
 	var first error

@@ -118,6 +118,37 @@ func toolInputFields(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	return fields, nil
 }
 
+// toolInputStrings returns every string value in a tool input, at any depth:
+// the command of a shell call and the path arguments of a file tool. An input
+// that is not JSON has none.
+func toolInputStrings(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var tree any
+	if json.Unmarshal(raw, &tree) != nil {
+		return nil
+	}
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case string:
+			out = append(out, t)
+		case map[string]any:
+			for _, e := range t {
+				walk(e)
+			}
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	walk(tree)
+	return out
+}
+
 // stringField returns fields[name] when it is a JSON string.
 func stringField(fields map[string]json.RawMessage, name string) (string, bool) {
 	var s string
@@ -378,7 +409,8 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	// the turn is stopped.
 	path, whole := resultPath(c.in.ToolName, c.in.ToolInput)
 	redacted, res, err := c.scanValue(ctx, c.in.ToolName, c.in.ToolResponse,
-		scanMode{rewrite: true, notice: c.withheldNotice(c.in.ToolUseID), path: path, whole: whole})
+		scanMode{rewrite: true, notice: c.withheldNotice(c.in.ToolUseID), path: path, whole: whole,
+			input: toolInputStrings(c.in.ToolInput)})
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +519,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 			continue
 		}
 		path, whole := resultPath(tc.ToolName, tc.ToolInput)
-		_, res, err := c.scanValue(ctx, tc.ToolName, tc.ToolResponse, scanMode{anySize: true, path: path, whole: whole})
+		_, res, err := c.scanValue(ctx, tc.ToolName, tc.ToolResponse, scanMode{anySize: true, path: path, whole: whole, input: toolInputStrings(tc.ToolInput)})
 		if err != nil {
 			// An earlier call of the batch already stops the turn: the
 			// error stops it too (exit 2), and the result is still in the
@@ -674,7 +706,12 @@ func (c *call) recordFindings(findings []batchFinding, end batchEnd) {
 func (c *call) scanRemainder(ctx context.Context, tc toolCall, notice string) ([]hit, engineLabel, string) {
 	rest := bytes.ReplaceAll(tc.ToolResponse, []byte(notice), nil)
 	path, whole := resultPath(tc.ToolName, tc.ToolInput)
-	_, res, err := c.scanValue(ctx, tc.ToolName, rest, scanMode{anySize: true, path: path, whole: whole, remainder: true})
+	// Only a remainder that is the notice, numbers, keys and type tokens
+	// (what the hook's own replacement keeps) drops the need for the file the
+	// call read. Anything else beside the notice came from the agent or
+	// another hook, may be a fragment of that file, and keeps the need.
+	structural := onlyNoticeAndNumbers(tc.ToolResponse, notice)
+	_, res, err := c.scanValue(ctx, tc.ToolName, rest, scanMode{anySize: true, path: path, whole: whole, remainder: structural})
 	switch {
 	case err != nil:
 		return nil, engineLabel{}, "the text could not be read"
@@ -687,8 +724,17 @@ func (c *call) scanRemainder(ctx context.Context, tc toolCall, notice string) ([
 // onlyNotice reports whether content, which carries notice, carries nothing
 // else that could be text of the result: every string in it is the notice
 // (repeated, with white space around it), empty, or a type token, there is
-// no number, and every object key is a field name (keyToken).
-func onlyNotice(content []byte, notice string) bool {
+// no number (unless numbers is true), and every object key is a field name
+// (keyToken).
+func onlyNotice(content []byte, notice string) bool { return onlyStructure(content, notice, false) }
+
+// onlyNoticeAndNumbers is onlyNotice but allows numbers: the replacement of a
+// withheld Read keeps its numeric fields (numLines, startLine, totalLines).
+func onlyNoticeAndNumbers(content []byte, notice string) bool {
+	return onlyStructure(content, notice, true)
+}
+
+func onlyStructure(content []byte, notice string, numbers bool) bool {
 	tree, err := decodeTree(content)
 	if err != nil {
 		return false
@@ -699,7 +745,7 @@ func onlyNotice(content []byte, notice string) bool {
 		case string:
 			return strings.TrimSpace(strings.ReplaceAll(t, notice, "")) == "" || structuralToken(key, t)
 		case json.Number:
-			return false
+			return numbers
 		case map[string]any:
 			for k, e := range t {
 				if !keyToken(k) || !only(e, k) {

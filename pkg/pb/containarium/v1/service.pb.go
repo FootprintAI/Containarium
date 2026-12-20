@@ -26,7 +26,7 @@ var File_containarium_v1_service_proto protoreflect.FileDescriptor
 
 const file_containarium_v1_service_proto_rawDesc = "" +
 	"\n" +
-	"\x1dcontainarium/v1/service.proto\x12\x0fcontainarium.v1\x1a\x1fcontainarium/v1/container.proto\x1a\x1ccontainarium/v1/config.proto\x1a\x1bcontainarium/v1/alert.proto\x1a\x1dcontainarium/v1/secrets.proto\x1a\x1dcontainarium/v1/box_run.proto\x1a\x1econtainarium/v1/box_hook.proto\x1a\x1econtainarium/v1/box_logs.proto\x1a\x1cgoogle/api/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto2\xfd\xb8\x02\n" +
+	"\x1dcontainarium/v1/service.proto\x12\x0fcontainarium.v1\x1a\x1fcontainarium/v1/container.proto\x1a\x1ccontainarium/v1/config.proto\x1a\x1bcontainarium/v1/alert.proto\x1a\x1dcontainarium/v1/secrets.proto\x1a\x1dcontainarium/v1/box_run.proto\x1a\x1econtainarium/v1/box_hook.proto\x1a\x1econtainarium/v1/box_logs.proto\x1a\x1cgoogle/api/annotations.proto\x1a.protoc-gen-openapiv2/options/annotations.proto2\xfd\xbd\x02\n" +
 	"\x10ContainerService\x12\xae\x02\n" +
 	"\x0fCreateContainer\x12'.containarium.v1.CreateContainerRequest\x1a(.containarium.v1.CreateContainerResponse\"\xc7\x01\x92A\xaa\x01\n" +
 	"\n" +
@@ -102,7 +102,10 @@ const file_containarium_v1_service_proto_rawDesc = "" +
 	"\n" +
 	"GetBoxHook\x12\".containarium.v1.GetBoxHookRequest\x1a#.containarium.v1.GetBoxHookResponse\"\xe2\x02\x92A\xb4\x02\n" +
 	"\n" +
-	"Containers\x12%Read a box's in-box agent-box version\x1a\xfe\x01Reports the agent-box a policed run on the box would use: its status, version and sha256. The value is diagnostic only, since the box's root user can replace the file. Not implemented yet: answers UNIMPLEMENTED. Box owner or admin, containers:read scope.\x82\xd3\xe4\x93\x02$\x12\"/v1/containers/{username}/box-hook\x12\x83\x05\n" +
+	"Containers\x12%Read a box's in-box agent-box version\x1a\xfe\x01Reports the agent-box a policed run on the box would use: its status, version and sha256. The value is diagnostic only, since the box's root user can replace the file. Not implemented yet: answers UNIMPLEMENTED. Box owner or admin, containers:read scope.\x82\xd3\xe4\x93\x02$\x12\"/v1/containers/{username}/box-hook\x12\xfd\x04\n" +
+	"\x0eRefreshBoxHook\x12&.containarium.v1.RefreshBoxHookRequest\x1a'.containarium.v1.RefreshBoxHookResponse\"\x99\x04\x92A\xe0\x03\n" +
+	"\n" +
+	"Containers\x12 Replace a box's in-box agent-box\x1a\xaf\x03Replaces /usr/local/bin/agent-box on a running box with the named release, by rename, after checking the download against the given sha256. Refuses a box whose hook is not installed or untrusted, and a downgrade unless allow_downgrade is set; never starts a stopped box. A download that does not match answers DATA_LOSS and leaves the box untouched. Box owner or admin, containers:write scope; allow_downgrade needs the admin role.\x82\xd3\xe4\x93\x02/:\x01*\"*/v1/containers/{username}/box-hook:refresh\x12\x83\x05\n" +
 	"\rTailBoxRunLog\x12%.containarium.v1.TailBoxRunLogRequest\x1a&.containarium.v1.TailBoxRunLogResponse\"\xa2\x04\x92A\xe4\x03\n" +
 	"\tCode Runs\x12\x19Tail a box code run's log\x1a\xbb\x03Returns one byte window of a code run's log plus the offset to resume from; ended once the run has an exit code and the log is read to its end. Framed logs are demuxed to stdout, with stderr_dropped set when stderr frames were skipped. stream=BOX_RUN_LOG_STREAM_STDERR reads a structured_output run's separate stderr log instead (capability box_run_stderr); a run without one is FAILED_PRECONDITION. Box owner or collaborator, ssh:write scope.\x82\xd3\xe4\x93\x024\x122/v1/containers/{username}/code-runs/{run_name}/log\x12\xe9\x05\n" +
 	"\vTailBoxLogs\x12#.containarium.v1.TailBoxLogsRequest\x1a$.containarium.v1.TailBoxLogsResponse\"\x8e\x05\x92A\xe4\x04\n" +
@@ -259,140 +262,142 @@ var file_containarium_v1_service_proto_goTypes = []any{
 	(*GetBoxRunUserStatusRequest)(nil),        // 29: containarium.v1.GetBoxRunUserStatusRequest
 	(*ListBoxRunsRequest)(nil),                // 30: containarium.v1.ListBoxRunsRequest
 	(*GetBoxHookRequest)(nil),                 // 31: containarium.v1.GetBoxHookRequest
-	(*TailBoxRunLogRequest)(nil),              // 32: containarium.v1.TailBoxRunLogRequest
-	(*TailBoxLogsRequest)(nil),                // 33: containarium.v1.TailBoxLogsRequest
-	(*StopBoxRunRequest)(nil),                 // 34: containarium.v1.StopBoxRunRequest
-	(*WriteBoxFileRequest)(nil),               // 35: containarium.v1.WriteBoxFileRequest
-	(*WriteBoxFileStreamRequest)(nil),         // 36: containarium.v1.WriteBoxFileStreamRequest
-	(*SweepBoxRunCheckoutsRequest)(nil),       // 37: containarium.v1.SweepBoxRunCheckoutsRequest
-	(*ApplyBoxSkillSetsRequest)(nil),          // 38: containarium.v1.ApplyBoxSkillSetsRequest
-	(*ApplyBoxBootstrapRequest)(nil),          // 39: containarium.v1.ApplyBoxBootstrapRequest
-	(*GetRunApprovalKeyRequest)(nil),          // 40: containarium.v1.GetRunApprovalKeyRequest
-	(*ListRunInputsRequest)(nil),              // 41: containarium.v1.ListRunInputsRequest
-	(*ListRunCommandEventsRequest)(nil),       // 42: containarium.v1.ListRunCommandEventsRequest
-	(*AnswerRunInputRequest)(nil),             // 43: containarium.v1.AnswerRunInputRequest
-	(*AddCollaboratorRequest)(nil),            // 44: containarium.v1.AddCollaboratorRequest
-	(*RemoveCollaboratorRequest)(nil),         // 45: containarium.v1.RemoveCollaboratorRequest
-	(*ListCollaboratorsRequest)(nil),          // 46: containarium.v1.ListCollaboratorsRequest
-	(*TerminateUserSessionsRequest)(nil),      // 47: containarium.v1.TerminateUserSessionsRequest
-	(*GetMetricsRequest)(nil),                 // 48: containarium.v1.GetMetricsRequest
-	(*CleanupDiskRequest)(nil),                // 49: containarium.v1.CleanupDiskRequest
-	(*InstallStackRequest)(nil),               // 50: containarium.v1.InstallStackRequest
-	(*ListStacksRequest)(nil),                 // 51: containarium.v1.ListStacksRequest
-	(*GetSystemInfoRequest)(nil),              // 52: containarium.v1.GetSystemInfoRequest
-	(*ListBackendsRequest)(nil),               // 53: containarium.v1.ListBackendsRequest
-	(*AdvertiseCapacityRequest)(nil),          // 54: containarium.v1.AdvertiseCapacityRequest
-	(*WithdrawCapacityRequest)(nil),           // 55: containarium.v1.WithdrawCapacityRequest
-	(*GetCapacityHeadroomRequest)(nil),        // 56: containarium.v1.GetCapacityHeadroomRequest
-	(*ProfileBackendRequest)(nil),             // 57: containarium.v1.ProfileBackendRequest
-	(*GetCapabilityProfileRequest)(nil),       // 58: containarium.v1.GetCapabilityProfileRequest
-	(*GetSelfMeasurementRequest)(nil),         // 59: containarium.v1.GetSelfMeasurementRequest
-	(*GetLatestReleaseRequest)(nil),           // 60: containarium.v1.GetLatestReleaseRequest
-	(*ValidateGPURequest)(nil),                // 61: containarium.v1.ValidateGPURequest
-	(*TriggerUpgradeRequest)(nil),             // 62: containarium.v1.TriggerUpgradeRequest
-	(*GetUpgradeStatusRequest)(nil),           // 63: containarium.v1.GetUpgradeStatusRequest
-	(*GetMonitoringInfoRequest)(nil),          // 64: containarium.v1.GetMonitoringInfoRequest
-	(*SetMetricsExportRequest)(nil),           // 65: containarium.v1.SetMetricsExportRequest
-	(*GetMetricsExportRequest)(nil),           // 66: containarium.v1.GetMetricsExportRequest
-	(*CreateAlertRuleRequest)(nil),            // 67: containarium.v1.CreateAlertRuleRequest
-	(*ListAlertRulesRequest)(nil),             // 68: containarium.v1.ListAlertRulesRequest
-	(*GetAlertRuleRequest)(nil),               // 69: containarium.v1.GetAlertRuleRequest
-	(*UpdateAlertRuleRequest)(nil),            // 70: containarium.v1.UpdateAlertRuleRequest
-	(*DeleteAlertRuleRequest)(nil),            // 71: containarium.v1.DeleteAlertRuleRequest
-	(*GetAlertingInfoRequest)(nil),            // 72: containarium.v1.GetAlertingInfoRequest
-	(*ListDefaultAlertRulesRequest)(nil),      // 73: containarium.v1.ListDefaultAlertRulesRequest
-	(*UpdateAlertingConfigRequest)(nil),       // 74: containarium.v1.UpdateAlertingConfigRequest
-	(*TestWebhookRequest)(nil),                // 75: containarium.v1.TestWebhookRequest
-	(*ListWebhookDeliveriesRequest)(nil),      // 76: containarium.v1.ListWebhookDeliveriesRequest
-	(*SetSecretRequest)(nil),                  // 77: containarium.v1.SetSecretRequest
-	(*GetSecretRequest)(nil),                  // 78: containarium.v1.GetSecretRequest
-	(*ListSecretsRequest)(nil),                // 79: containarium.v1.ListSecretsRequest
-	(*DeleteSecretRequest)(nil),               // 80: containarium.v1.DeleteSecretRequest
-	(*RefreshSecretsRequest)(nil),             // 81: containarium.v1.RefreshSecretsRequest
-	(*SetTenantKMSKeyRequest)(nil),            // 82: containarium.v1.SetTenantKMSKeyRequest
-	(*CreateContainerResponse)(nil),           // 83: containarium.v1.CreateContainerResponse
-	(*ListContainersResponse)(nil),            // 84: containarium.v1.ListContainersResponse
-	(*GetContainerResponse)(nil),              // 85: containarium.v1.GetContainerResponse
-	(*DebugContainerResponse)(nil),            // 86: containarium.v1.DebugContainerResponse
-	(*GetConsoleLogResponse)(nil),             // 87: containarium.v1.GetConsoleLogResponse
-	(*DeleteContainerResponse)(nil),           // 88: containarium.v1.DeleteContainerResponse
-	(*StartContainerResponse)(nil),            // 89: containarium.v1.StartContainerResponse
-	(*StopContainerResponse)(nil),             // 90: containarium.v1.StopContainerResponse
-	(*ResizeContainerResponse)(nil),           // 91: containarium.v1.ResizeContainerResponse
-	(*MoveContainerResponse)(nil),             // 92: containarium.v1.MoveContainerResponse
-	(*CreateContainerSnapshotResponse)(nil),   // 93: containarium.v1.CreateContainerSnapshotResponse
-	(*ListContainerSnapshotsResponse)(nil),    // 94: containarium.v1.ListContainerSnapshotsResponse
-	(*DeleteContainerSnapshotResponse)(nil),   // 95: containarium.v1.DeleteContainerSnapshotResponse
-	(*RollbackContainerSnapshotResponse)(nil), // 96: containarium.v1.RollbackContainerSnapshotResponse
-	(*DeleteTenantStorageResponse)(nil),       // 97: containarium.v1.DeleteTenantStorageResponse
-	(*RewrapContainerResponse)(nil),           // 98: containarium.v1.RewrapContainerResponse
-	(*PrepareEncryptedMigrationResponse)(nil), // 99: containarium.v1.PrepareEncryptedMigrationResponse
-	(*AdoptMigratedContainerResponse)(nil),    // 100: containarium.v1.AdoptMigratedContainerResponse
-	(*ToggleMonitoringResponse)(nil),          // 101: containarium.v1.ToggleMonitoringResponse
-	(*ToggleAutoSleepResponse)(nil),           // 102: containarium.v1.ToggleAutoSleepResponse
-	(*SetContainerTTLResponse)(nil),           // 103: containarium.v1.SetContainerTTLResponse
-	(*SetContainerDeletePolicyResponse)(nil),  // 104: containarium.v1.SetContainerDeletePolicyResponse
-	(*SetContainerToolAccessResponse)(nil),    // 105: containarium.v1.SetContainerToolAccessResponse
-	(*SetContainerAttributionResponse)(nil),   // 106: containarium.v1.SetContainerAttributionResponse
-	(*SetCodingAgentResponse)(nil),            // 107: containarium.v1.SetCodingAgentResponse
-	(*AddSSHKeyResponse)(nil),                 // 108: containarium.v1.AddSSHKeyResponse
-	(*SetSSHKeysResponse)(nil),                // 109: containarium.v1.SetSSHKeysResponse
-	(*RemoveSSHKeyResponse)(nil),              // 110: containarium.v1.RemoveSSHKeyResponse
-	(*StartBoxRunResponse)(nil),               // 111: containarium.v1.StartBoxRunResponse
-	(*GetBoxRunUserStatusResponse)(nil),       // 112: containarium.v1.GetBoxRunUserStatusResponse
-	(*ListBoxRunsResponse)(nil),               // 113: containarium.v1.ListBoxRunsResponse
-	(*GetBoxHookResponse)(nil),                // 114: containarium.v1.GetBoxHookResponse
-	(*TailBoxRunLogResponse)(nil),             // 115: containarium.v1.TailBoxRunLogResponse
-	(*TailBoxLogsResponse)(nil),               // 116: containarium.v1.TailBoxLogsResponse
-	(*StopBoxRunResponse)(nil),                // 117: containarium.v1.StopBoxRunResponse
-	(*WriteBoxFileResponse)(nil),              // 118: containarium.v1.WriteBoxFileResponse
-	(*WriteBoxFileStreamResponse)(nil),        // 119: containarium.v1.WriteBoxFileStreamResponse
-	(*SweepBoxRunCheckoutsResponse)(nil),      // 120: containarium.v1.SweepBoxRunCheckoutsResponse
-	(*ApplyBoxSkillSetsResponse)(nil),         // 121: containarium.v1.ApplyBoxSkillSetsResponse
-	(*ApplyBoxBootstrapResponse)(nil),         // 122: containarium.v1.ApplyBoxBootstrapResponse
-	(*GetRunApprovalKeyResponse)(nil),         // 123: containarium.v1.GetRunApprovalKeyResponse
-	(*ListRunInputsResponse)(nil),             // 124: containarium.v1.ListRunInputsResponse
-	(*ListRunCommandEventsResponse)(nil),      // 125: containarium.v1.ListRunCommandEventsResponse
-	(*AnswerRunInputResponse)(nil),            // 126: containarium.v1.AnswerRunInputResponse
-	(*AddCollaboratorResponse)(nil),           // 127: containarium.v1.AddCollaboratorResponse
-	(*RemoveCollaboratorResponse)(nil),        // 128: containarium.v1.RemoveCollaboratorResponse
-	(*ListCollaboratorsResponse)(nil),         // 129: containarium.v1.ListCollaboratorsResponse
-	(*TerminateUserSessionsResponse)(nil),     // 130: containarium.v1.TerminateUserSessionsResponse
-	(*GetMetricsResponse)(nil),                // 131: containarium.v1.GetMetricsResponse
-	(*CleanupDiskResponse)(nil),               // 132: containarium.v1.CleanupDiskResponse
-	(*InstallStackResponse)(nil),              // 133: containarium.v1.InstallStackResponse
-	(*ListStacksResponse)(nil),                // 134: containarium.v1.ListStacksResponse
-	(*GetSystemInfoResponse)(nil),             // 135: containarium.v1.GetSystemInfoResponse
-	(*ListBackendsResponse)(nil),              // 136: containarium.v1.ListBackendsResponse
-	(*AdvertiseCapacityResponse)(nil),         // 137: containarium.v1.AdvertiseCapacityResponse
-	(*WithdrawCapacityResponse)(nil),          // 138: containarium.v1.WithdrawCapacityResponse
-	(*GetCapacityHeadroomResponse)(nil),       // 139: containarium.v1.GetCapacityHeadroomResponse
-	(*ProfileBackendResponse)(nil),            // 140: containarium.v1.ProfileBackendResponse
-	(*GetCapabilityProfileResponse)(nil),      // 141: containarium.v1.GetCapabilityProfileResponse
-	(*GetSelfMeasurementResponse)(nil),        // 142: containarium.v1.GetSelfMeasurementResponse
-	(*GetLatestReleaseResponse)(nil),          // 143: containarium.v1.GetLatestReleaseResponse
-	(*ValidateGPUResponse)(nil),               // 144: containarium.v1.ValidateGPUResponse
-	(*TriggerUpgradeResponse)(nil),            // 145: containarium.v1.TriggerUpgradeResponse
-	(*GetUpgradeStatusResponse)(nil),          // 146: containarium.v1.GetUpgradeStatusResponse
-	(*GetMonitoringInfoResponse)(nil),         // 147: containarium.v1.GetMonitoringInfoResponse
-	(*SetMetricsExportResponse)(nil),          // 148: containarium.v1.SetMetricsExportResponse
-	(*GetMetricsExportResponse)(nil),          // 149: containarium.v1.GetMetricsExportResponse
-	(*CreateAlertRuleResponse)(nil),           // 150: containarium.v1.CreateAlertRuleResponse
-	(*ListAlertRulesResponse)(nil),            // 151: containarium.v1.ListAlertRulesResponse
-	(*GetAlertRuleResponse)(nil),              // 152: containarium.v1.GetAlertRuleResponse
-	(*UpdateAlertRuleResponse)(nil),           // 153: containarium.v1.UpdateAlertRuleResponse
-	(*DeleteAlertRuleResponse)(nil),           // 154: containarium.v1.DeleteAlertRuleResponse
-	(*GetAlertingInfoResponse)(nil),           // 155: containarium.v1.GetAlertingInfoResponse
-	(*ListDefaultAlertRulesResponse)(nil),     // 156: containarium.v1.ListDefaultAlertRulesResponse
-	(*UpdateAlertingConfigResponse)(nil),      // 157: containarium.v1.UpdateAlertingConfigResponse
-	(*TestWebhookResponse)(nil),               // 158: containarium.v1.TestWebhookResponse
-	(*ListWebhookDeliveriesResponse)(nil),     // 159: containarium.v1.ListWebhookDeliveriesResponse
-	(*SetSecretResponse)(nil),                 // 160: containarium.v1.SetSecretResponse
-	(*GetSecretResponse)(nil),                 // 161: containarium.v1.GetSecretResponse
-	(*ListSecretsResponse)(nil),               // 162: containarium.v1.ListSecretsResponse
-	(*DeleteSecretResponse)(nil),              // 163: containarium.v1.DeleteSecretResponse
-	(*RefreshSecretsResponse)(nil),            // 164: containarium.v1.RefreshSecretsResponse
-	(*SetTenantKMSKeyResponse)(nil),           // 165: containarium.v1.SetTenantKMSKeyResponse
+	(*RefreshBoxHookRequest)(nil),             // 32: containarium.v1.RefreshBoxHookRequest
+	(*TailBoxRunLogRequest)(nil),              // 33: containarium.v1.TailBoxRunLogRequest
+	(*TailBoxLogsRequest)(nil),                // 34: containarium.v1.TailBoxLogsRequest
+	(*StopBoxRunRequest)(nil),                 // 35: containarium.v1.StopBoxRunRequest
+	(*WriteBoxFileRequest)(nil),               // 36: containarium.v1.WriteBoxFileRequest
+	(*WriteBoxFileStreamRequest)(nil),         // 37: containarium.v1.WriteBoxFileStreamRequest
+	(*SweepBoxRunCheckoutsRequest)(nil),       // 38: containarium.v1.SweepBoxRunCheckoutsRequest
+	(*ApplyBoxSkillSetsRequest)(nil),          // 39: containarium.v1.ApplyBoxSkillSetsRequest
+	(*ApplyBoxBootstrapRequest)(nil),          // 40: containarium.v1.ApplyBoxBootstrapRequest
+	(*GetRunApprovalKeyRequest)(nil),          // 41: containarium.v1.GetRunApprovalKeyRequest
+	(*ListRunInputsRequest)(nil),              // 42: containarium.v1.ListRunInputsRequest
+	(*ListRunCommandEventsRequest)(nil),       // 43: containarium.v1.ListRunCommandEventsRequest
+	(*AnswerRunInputRequest)(nil),             // 44: containarium.v1.AnswerRunInputRequest
+	(*AddCollaboratorRequest)(nil),            // 45: containarium.v1.AddCollaboratorRequest
+	(*RemoveCollaboratorRequest)(nil),         // 46: containarium.v1.RemoveCollaboratorRequest
+	(*ListCollaboratorsRequest)(nil),          // 47: containarium.v1.ListCollaboratorsRequest
+	(*TerminateUserSessionsRequest)(nil),      // 48: containarium.v1.TerminateUserSessionsRequest
+	(*GetMetricsRequest)(nil),                 // 49: containarium.v1.GetMetricsRequest
+	(*CleanupDiskRequest)(nil),                // 50: containarium.v1.CleanupDiskRequest
+	(*InstallStackRequest)(nil),               // 51: containarium.v1.InstallStackRequest
+	(*ListStacksRequest)(nil),                 // 52: containarium.v1.ListStacksRequest
+	(*GetSystemInfoRequest)(nil),              // 53: containarium.v1.GetSystemInfoRequest
+	(*ListBackendsRequest)(nil),               // 54: containarium.v1.ListBackendsRequest
+	(*AdvertiseCapacityRequest)(nil),          // 55: containarium.v1.AdvertiseCapacityRequest
+	(*WithdrawCapacityRequest)(nil),           // 56: containarium.v1.WithdrawCapacityRequest
+	(*GetCapacityHeadroomRequest)(nil),        // 57: containarium.v1.GetCapacityHeadroomRequest
+	(*ProfileBackendRequest)(nil),             // 58: containarium.v1.ProfileBackendRequest
+	(*GetCapabilityProfileRequest)(nil),       // 59: containarium.v1.GetCapabilityProfileRequest
+	(*GetSelfMeasurementRequest)(nil),         // 60: containarium.v1.GetSelfMeasurementRequest
+	(*GetLatestReleaseRequest)(nil),           // 61: containarium.v1.GetLatestReleaseRequest
+	(*ValidateGPURequest)(nil),                // 62: containarium.v1.ValidateGPURequest
+	(*TriggerUpgradeRequest)(nil),             // 63: containarium.v1.TriggerUpgradeRequest
+	(*GetUpgradeStatusRequest)(nil),           // 64: containarium.v1.GetUpgradeStatusRequest
+	(*GetMonitoringInfoRequest)(nil),          // 65: containarium.v1.GetMonitoringInfoRequest
+	(*SetMetricsExportRequest)(nil),           // 66: containarium.v1.SetMetricsExportRequest
+	(*GetMetricsExportRequest)(nil),           // 67: containarium.v1.GetMetricsExportRequest
+	(*CreateAlertRuleRequest)(nil),            // 68: containarium.v1.CreateAlertRuleRequest
+	(*ListAlertRulesRequest)(nil),             // 69: containarium.v1.ListAlertRulesRequest
+	(*GetAlertRuleRequest)(nil),               // 70: containarium.v1.GetAlertRuleRequest
+	(*UpdateAlertRuleRequest)(nil),            // 71: containarium.v1.UpdateAlertRuleRequest
+	(*DeleteAlertRuleRequest)(nil),            // 72: containarium.v1.DeleteAlertRuleRequest
+	(*GetAlertingInfoRequest)(nil),            // 73: containarium.v1.GetAlertingInfoRequest
+	(*ListDefaultAlertRulesRequest)(nil),      // 74: containarium.v1.ListDefaultAlertRulesRequest
+	(*UpdateAlertingConfigRequest)(nil),       // 75: containarium.v1.UpdateAlertingConfigRequest
+	(*TestWebhookRequest)(nil),                // 76: containarium.v1.TestWebhookRequest
+	(*ListWebhookDeliveriesRequest)(nil),      // 77: containarium.v1.ListWebhookDeliveriesRequest
+	(*SetSecretRequest)(nil),                  // 78: containarium.v1.SetSecretRequest
+	(*GetSecretRequest)(nil),                  // 79: containarium.v1.GetSecretRequest
+	(*ListSecretsRequest)(nil),                // 80: containarium.v1.ListSecretsRequest
+	(*DeleteSecretRequest)(nil),               // 81: containarium.v1.DeleteSecretRequest
+	(*RefreshSecretsRequest)(nil),             // 82: containarium.v1.RefreshSecretsRequest
+	(*SetTenantKMSKeyRequest)(nil),            // 83: containarium.v1.SetTenantKMSKeyRequest
+	(*CreateContainerResponse)(nil),           // 84: containarium.v1.CreateContainerResponse
+	(*ListContainersResponse)(nil),            // 85: containarium.v1.ListContainersResponse
+	(*GetContainerResponse)(nil),              // 86: containarium.v1.GetContainerResponse
+	(*DebugContainerResponse)(nil),            // 87: containarium.v1.DebugContainerResponse
+	(*GetConsoleLogResponse)(nil),             // 88: containarium.v1.GetConsoleLogResponse
+	(*DeleteContainerResponse)(nil),           // 89: containarium.v1.DeleteContainerResponse
+	(*StartContainerResponse)(nil),            // 90: containarium.v1.StartContainerResponse
+	(*StopContainerResponse)(nil),             // 91: containarium.v1.StopContainerResponse
+	(*ResizeContainerResponse)(nil),           // 92: containarium.v1.ResizeContainerResponse
+	(*MoveContainerResponse)(nil),             // 93: containarium.v1.MoveContainerResponse
+	(*CreateContainerSnapshotResponse)(nil),   // 94: containarium.v1.CreateContainerSnapshotResponse
+	(*ListContainerSnapshotsResponse)(nil),    // 95: containarium.v1.ListContainerSnapshotsResponse
+	(*DeleteContainerSnapshotResponse)(nil),   // 96: containarium.v1.DeleteContainerSnapshotResponse
+	(*RollbackContainerSnapshotResponse)(nil), // 97: containarium.v1.RollbackContainerSnapshotResponse
+	(*DeleteTenantStorageResponse)(nil),       // 98: containarium.v1.DeleteTenantStorageResponse
+	(*RewrapContainerResponse)(nil),           // 99: containarium.v1.RewrapContainerResponse
+	(*PrepareEncryptedMigrationResponse)(nil), // 100: containarium.v1.PrepareEncryptedMigrationResponse
+	(*AdoptMigratedContainerResponse)(nil),    // 101: containarium.v1.AdoptMigratedContainerResponse
+	(*ToggleMonitoringResponse)(nil),          // 102: containarium.v1.ToggleMonitoringResponse
+	(*ToggleAutoSleepResponse)(nil),           // 103: containarium.v1.ToggleAutoSleepResponse
+	(*SetContainerTTLResponse)(nil),           // 104: containarium.v1.SetContainerTTLResponse
+	(*SetContainerDeletePolicyResponse)(nil),  // 105: containarium.v1.SetContainerDeletePolicyResponse
+	(*SetContainerToolAccessResponse)(nil),    // 106: containarium.v1.SetContainerToolAccessResponse
+	(*SetContainerAttributionResponse)(nil),   // 107: containarium.v1.SetContainerAttributionResponse
+	(*SetCodingAgentResponse)(nil),            // 108: containarium.v1.SetCodingAgentResponse
+	(*AddSSHKeyResponse)(nil),                 // 109: containarium.v1.AddSSHKeyResponse
+	(*SetSSHKeysResponse)(nil),                // 110: containarium.v1.SetSSHKeysResponse
+	(*RemoveSSHKeyResponse)(nil),              // 111: containarium.v1.RemoveSSHKeyResponse
+	(*StartBoxRunResponse)(nil),               // 112: containarium.v1.StartBoxRunResponse
+	(*GetBoxRunUserStatusResponse)(nil),       // 113: containarium.v1.GetBoxRunUserStatusResponse
+	(*ListBoxRunsResponse)(nil),               // 114: containarium.v1.ListBoxRunsResponse
+	(*GetBoxHookResponse)(nil),                // 115: containarium.v1.GetBoxHookResponse
+	(*RefreshBoxHookResponse)(nil),            // 116: containarium.v1.RefreshBoxHookResponse
+	(*TailBoxRunLogResponse)(nil),             // 117: containarium.v1.TailBoxRunLogResponse
+	(*TailBoxLogsResponse)(nil),               // 118: containarium.v1.TailBoxLogsResponse
+	(*StopBoxRunResponse)(nil),                // 119: containarium.v1.StopBoxRunResponse
+	(*WriteBoxFileResponse)(nil),              // 120: containarium.v1.WriteBoxFileResponse
+	(*WriteBoxFileStreamResponse)(nil),        // 121: containarium.v1.WriteBoxFileStreamResponse
+	(*SweepBoxRunCheckoutsResponse)(nil),      // 122: containarium.v1.SweepBoxRunCheckoutsResponse
+	(*ApplyBoxSkillSetsResponse)(nil),         // 123: containarium.v1.ApplyBoxSkillSetsResponse
+	(*ApplyBoxBootstrapResponse)(nil),         // 124: containarium.v1.ApplyBoxBootstrapResponse
+	(*GetRunApprovalKeyResponse)(nil),         // 125: containarium.v1.GetRunApprovalKeyResponse
+	(*ListRunInputsResponse)(nil),             // 126: containarium.v1.ListRunInputsResponse
+	(*ListRunCommandEventsResponse)(nil),      // 127: containarium.v1.ListRunCommandEventsResponse
+	(*AnswerRunInputResponse)(nil),            // 128: containarium.v1.AnswerRunInputResponse
+	(*AddCollaboratorResponse)(nil),           // 129: containarium.v1.AddCollaboratorResponse
+	(*RemoveCollaboratorResponse)(nil),        // 130: containarium.v1.RemoveCollaboratorResponse
+	(*ListCollaboratorsResponse)(nil),         // 131: containarium.v1.ListCollaboratorsResponse
+	(*TerminateUserSessionsResponse)(nil),     // 132: containarium.v1.TerminateUserSessionsResponse
+	(*GetMetricsResponse)(nil),                // 133: containarium.v1.GetMetricsResponse
+	(*CleanupDiskResponse)(nil),               // 134: containarium.v1.CleanupDiskResponse
+	(*InstallStackResponse)(nil),              // 135: containarium.v1.InstallStackResponse
+	(*ListStacksResponse)(nil),                // 136: containarium.v1.ListStacksResponse
+	(*GetSystemInfoResponse)(nil),             // 137: containarium.v1.GetSystemInfoResponse
+	(*ListBackendsResponse)(nil),              // 138: containarium.v1.ListBackendsResponse
+	(*AdvertiseCapacityResponse)(nil),         // 139: containarium.v1.AdvertiseCapacityResponse
+	(*WithdrawCapacityResponse)(nil),          // 140: containarium.v1.WithdrawCapacityResponse
+	(*GetCapacityHeadroomResponse)(nil),       // 141: containarium.v1.GetCapacityHeadroomResponse
+	(*ProfileBackendResponse)(nil),            // 142: containarium.v1.ProfileBackendResponse
+	(*GetCapabilityProfileResponse)(nil),      // 143: containarium.v1.GetCapabilityProfileResponse
+	(*GetSelfMeasurementResponse)(nil),        // 144: containarium.v1.GetSelfMeasurementResponse
+	(*GetLatestReleaseResponse)(nil),          // 145: containarium.v1.GetLatestReleaseResponse
+	(*ValidateGPUResponse)(nil),               // 146: containarium.v1.ValidateGPUResponse
+	(*TriggerUpgradeResponse)(nil),            // 147: containarium.v1.TriggerUpgradeResponse
+	(*GetUpgradeStatusResponse)(nil),          // 148: containarium.v1.GetUpgradeStatusResponse
+	(*GetMonitoringInfoResponse)(nil),         // 149: containarium.v1.GetMonitoringInfoResponse
+	(*SetMetricsExportResponse)(nil),          // 150: containarium.v1.SetMetricsExportResponse
+	(*GetMetricsExportResponse)(nil),          // 151: containarium.v1.GetMetricsExportResponse
+	(*CreateAlertRuleResponse)(nil),           // 152: containarium.v1.CreateAlertRuleResponse
+	(*ListAlertRulesResponse)(nil),            // 153: containarium.v1.ListAlertRulesResponse
+	(*GetAlertRuleResponse)(nil),              // 154: containarium.v1.GetAlertRuleResponse
+	(*UpdateAlertRuleResponse)(nil),           // 155: containarium.v1.UpdateAlertRuleResponse
+	(*DeleteAlertRuleResponse)(nil),           // 156: containarium.v1.DeleteAlertRuleResponse
+	(*GetAlertingInfoResponse)(nil),           // 157: containarium.v1.GetAlertingInfoResponse
+	(*ListDefaultAlertRulesResponse)(nil),     // 158: containarium.v1.ListDefaultAlertRulesResponse
+	(*UpdateAlertingConfigResponse)(nil),      // 159: containarium.v1.UpdateAlertingConfigResponse
+	(*TestWebhookResponse)(nil),               // 160: containarium.v1.TestWebhookResponse
+	(*ListWebhookDeliveriesResponse)(nil),     // 161: containarium.v1.ListWebhookDeliveriesResponse
+	(*SetSecretResponse)(nil),                 // 162: containarium.v1.SetSecretResponse
+	(*GetSecretResponse)(nil),                 // 163: containarium.v1.GetSecretResponse
+	(*ListSecretsResponse)(nil),               // 164: containarium.v1.ListSecretsResponse
+	(*DeleteSecretResponse)(nil),              // 165: containarium.v1.DeleteSecretResponse
+	(*RefreshSecretsResponse)(nil),            // 166: containarium.v1.RefreshSecretsResponse
+	(*SetTenantKMSKeyResponse)(nil),           // 167: containarium.v1.SetTenantKMSKeyResponse
 }
 var file_containarium_v1_service_proto_depIdxs = []int32{
 	0,   // 0: containarium.v1.ContainerService.CreateContainer:input_type -> containarium.v1.CreateContainerRequest
@@ -427,142 +432,144 @@ var file_containarium_v1_service_proto_depIdxs = []int32{
 	29,  // 29: containarium.v1.ContainerService.GetBoxRunUserStatus:input_type -> containarium.v1.GetBoxRunUserStatusRequest
 	30,  // 30: containarium.v1.ContainerService.ListBoxRuns:input_type -> containarium.v1.ListBoxRunsRequest
 	31,  // 31: containarium.v1.ContainerService.GetBoxHook:input_type -> containarium.v1.GetBoxHookRequest
-	32,  // 32: containarium.v1.ContainerService.TailBoxRunLog:input_type -> containarium.v1.TailBoxRunLogRequest
-	33,  // 33: containarium.v1.ContainerService.TailBoxLogs:input_type -> containarium.v1.TailBoxLogsRequest
-	34,  // 34: containarium.v1.ContainerService.StopBoxRun:input_type -> containarium.v1.StopBoxRunRequest
-	35,  // 35: containarium.v1.ContainerService.WriteBoxFile:input_type -> containarium.v1.WriteBoxFileRequest
-	36,  // 36: containarium.v1.ContainerService.WriteBoxFileStream:input_type -> containarium.v1.WriteBoxFileStreamRequest
-	37,  // 37: containarium.v1.ContainerService.SweepBoxRunCheckouts:input_type -> containarium.v1.SweepBoxRunCheckoutsRequest
-	38,  // 38: containarium.v1.ContainerService.ApplyBoxSkillSets:input_type -> containarium.v1.ApplyBoxSkillSetsRequest
-	39,  // 39: containarium.v1.ContainerService.ApplyBoxBootstrap:input_type -> containarium.v1.ApplyBoxBootstrapRequest
-	40,  // 40: containarium.v1.ContainerService.GetRunApprovalKey:input_type -> containarium.v1.GetRunApprovalKeyRequest
-	41,  // 41: containarium.v1.ContainerService.ListRunInputs:input_type -> containarium.v1.ListRunInputsRequest
-	42,  // 42: containarium.v1.ContainerService.ListRunCommandEvents:input_type -> containarium.v1.ListRunCommandEventsRequest
-	43,  // 43: containarium.v1.ContainerService.AnswerRunInput:input_type -> containarium.v1.AnswerRunInputRequest
-	44,  // 44: containarium.v1.ContainerService.AddCollaborator:input_type -> containarium.v1.AddCollaboratorRequest
-	45,  // 45: containarium.v1.ContainerService.RemoveCollaborator:input_type -> containarium.v1.RemoveCollaboratorRequest
-	46,  // 46: containarium.v1.ContainerService.ListCollaborators:input_type -> containarium.v1.ListCollaboratorsRequest
-	47,  // 47: containarium.v1.ContainerService.TerminateUserSessions:input_type -> containarium.v1.TerminateUserSessionsRequest
-	48,  // 48: containarium.v1.ContainerService.GetMetrics:input_type -> containarium.v1.GetMetricsRequest
-	49,  // 49: containarium.v1.ContainerService.CleanupDisk:input_type -> containarium.v1.CleanupDiskRequest
-	50,  // 50: containarium.v1.ContainerService.InstallStack:input_type -> containarium.v1.InstallStackRequest
-	51,  // 51: containarium.v1.ContainerService.ListStacks:input_type -> containarium.v1.ListStacksRequest
-	52,  // 52: containarium.v1.ContainerService.GetSystemInfo:input_type -> containarium.v1.GetSystemInfoRequest
-	53,  // 53: containarium.v1.ContainerService.ListBackends:input_type -> containarium.v1.ListBackendsRequest
-	54,  // 54: containarium.v1.ContainerService.AdvertiseCapacity:input_type -> containarium.v1.AdvertiseCapacityRequest
-	55,  // 55: containarium.v1.ContainerService.WithdrawCapacity:input_type -> containarium.v1.WithdrawCapacityRequest
-	56,  // 56: containarium.v1.ContainerService.GetCapacityHeadroom:input_type -> containarium.v1.GetCapacityHeadroomRequest
-	57,  // 57: containarium.v1.ContainerService.ProfileBackend:input_type -> containarium.v1.ProfileBackendRequest
-	58,  // 58: containarium.v1.ContainerService.GetCapabilityProfile:input_type -> containarium.v1.GetCapabilityProfileRequest
-	59,  // 59: containarium.v1.ContainerService.GetSelfMeasurement:input_type -> containarium.v1.GetSelfMeasurementRequest
-	60,  // 60: containarium.v1.ContainerService.GetLatestRelease:input_type -> containarium.v1.GetLatestReleaseRequest
-	61,  // 61: containarium.v1.ContainerService.ValidateGPU:input_type -> containarium.v1.ValidateGPURequest
-	62,  // 62: containarium.v1.ContainerService.TriggerUpgrade:input_type -> containarium.v1.TriggerUpgradeRequest
-	63,  // 63: containarium.v1.ContainerService.GetUpgradeStatus:input_type -> containarium.v1.GetUpgradeStatusRequest
-	64,  // 64: containarium.v1.ContainerService.GetMonitoringInfo:input_type -> containarium.v1.GetMonitoringInfoRequest
-	65,  // 65: containarium.v1.ContainerService.SetMetricsExport:input_type -> containarium.v1.SetMetricsExportRequest
-	66,  // 66: containarium.v1.ContainerService.GetMetricsExport:input_type -> containarium.v1.GetMetricsExportRequest
-	67,  // 67: containarium.v1.ContainerService.CreateAlertRule:input_type -> containarium.v1.CreateAlertRuleRequest
-	68,  // 68: containarium.v1.ContainerService.ListAlertRules:input_type -> containarium.v1.ListAlertRulesRequest
-	69,  // 69: containarium.v1.ContainerService.GetAlertRule:input_type -> containarium.v1.GetAlertRuleRequest
-	70,  // 70: containarium.v1.ContainerService.UpdateAlertRule:input_type -> containarium.v1.UpdateAlertRuleRequest
-	71,  // 71: containarium.v1.ContainerService.DeleteAlertRule:input_type -> containarium.v1.DeleteAlertRuleRequest
-	72,  // 72: containarium.v1.ContainerService.GetAlertingInfo:input_type -> containarium.v1.GetAlertingInfoRequest
-	73,  // 73: containarium.v1.ContainerService.ListDefaultAlertRules:input_type -> containarium.v1.ListDefaultAlertRulesRequest
-	74,  // 74: containarium.v1.ContainerService.UpdateAlertingConfig:input_type -> containarium.v1.UpdateAlertingConfigRequest
-	75,  // 75: containarium.v1.ContainerService.TestWebhook:input_type -> containarium.v1.TestWebhookRequest
-	76,  // 76: containarium.v1.ContainerService.ListWebhookDeliveries:input_type -> containarium.v1.ListWebhookDeliveriesRequest
-	77,  // 77: containarium.v1.ContainerService.SetSecret:input_type -> containarium.v1.SetSecretRequest
-	78,  // 78: containarium.v1.ContainerService.GetSecret:input_type -> containarium.v1.GetSecretRequest
-	79,  // 79: containarium.v1.ContainerService.ListSecrets:input_type -> containarium.v1.ListSecretsRequest
-	80,  // 80: containarium.v1.ContainerService.DeleteSecret:input_type -> containarium.v1.DeleteSecretRequest
-	81,  // 81: containarium.v1.ContainerService.RefreshSecrets:input_type -> containarium.v1.RefreshSecretsRequest
-	82,  // 82: containarium.v1.ContainerService.SetTenantKMSKey:input_type -> containarium.v1.SetTenantKMSKeyRequest
-	83,  // 83: containarium.v1.ContainerService.CreateContainer:output_type -> containarium.v1.CreateContainerResponse
-	84,  // 84: containarium.v1.ContainerService.ListContainers:output_type -> containarium.v1.ListContainersResponse
-	85,  // 85: containarium.v1.ContainerService.GetContainer:output_type -> containarium.v1.GetContainerResponse
-	86,  // 86: containarium.v1.ContainerService.DebugContainer:output_type -> containarium.v1.DebugContainerResponse
-	87,  // 87: containarium.v1.ContainerService.GetConsoleLog:output_type -> containarium.v1.GetConsoleLogResponse
-	88,  // 88: containarium.v1.ContainerService.DeleteContainer:output_type -> containarium.v1.DeleteContainerResponse
-	89,  // 89: containarium.v1.ContainerService.StartContainer:output_type -> containarium.v1.StartContainerResponse
-	90,  // 90: containarium.v1.ContainerService.StopContainer:output_type -> containarium.v1.StopContainerResponse
-	91,  // 91: containarium.v1.ContainerService.ResizeContainer:output_type -> containarium.v1.ResizeContainerResponse
-	92,  // 92: containarium.v1.ContainerService.MoveContainer:output_type -> containarium.v1.MoveContainerResponse
-	93,  // 93: containarium.v1.ContainerService.CreateContainerSnapshot:output_type -> containarium.v1.CreateContainerSnapshotResponse
-	94,  // 94: containarium.v1.ContainerService.ListContainerSnapshots:output_type -> containarium.v1.ListContainerSnapshotsResponse
-	95,  // 95: containarium.v1.ContainerService.DeleteContainerSnapshot:output_type -> containarium.v1.DeleteContainerSnapshotResponse
-	96,  // 96: containarium.v1.ContainerService.RollbackContainerSnapshot:output_type -> containarium.v1.RollbackContainerSnapshotResponse
-	97,  // 97: containarium.v1.ContainerService.DeleteTenantStorage:output_type -> containarium.v1.DeleteTenantStorageResponse
-	98,  // 98: containarium.v1.ContainerService.RewrapContainer:output_type -> containarium.v1.RewrapContainerResponse
-	99,  // 99: containarium.v1.ContainerService.PrepareEncryptedMigration:output_type -> containarium.v1.PrepareEncryptedMigrationResponse
-	100, // 100: containarium.v1.ContainerService.AdoptMigratedContainer:output_type -> containarium.v1.AdoptMigratedContainerResponse
-	101, // 101: containarium.v1.ContainerService.ToggleMonitoring:output_type -> containarium.v1.ToggleMonitoringResponse
-	102, // 102: containarium.v1.ContainerService.ToggleAutoSleep:output_type -> containarium.v1.ToggleAutoSleepResponse
-	103, // 103: containarium.v1.ContainerService.SetContainerTTL:output_type -> containarium.v1.SetContainerTTLResponse
-	104, // 104: containarium.v1.ContainerService.SetContainerDeletePolicy:output_type -> containarium.v1.SetContainerDeletePolicyResponse
-	105, // 105: containarium.v1.ContainerService.SetContainerToolAccess:output_type -> containarium.v1.SetContainerToolAccessResponse
-	106, // 106: containarium.v1.ContainerService.SetContainerAttribution:output_type -> containarium.v1.SetContainerAttributionResponse
-	107, // 107: containarium.v1.ContainerService.SetCodingAgent:output_type -> containarium.v1.SetCodingAgentResponse
-	108, // 108: containarium.v1.ContainerService.AddSSHKey:output_type -> containarium.v1.AddSSHKeyResponse
-	109, // 109: containarium.v1.ContainerService.SetSSHKeys:output_type -> containarium.v1.SetSSHKeysResponse
-	110, // 110: containarium.v1.ContainerService.RemoveSSHKey:output_type -> containarium.v1.RemoveSSHKeyResponse
-	111, // 111: containarium.v1.ContainerService.StartBoxRun:output_type -> containarium.v1.StartBoxRunResponse
-	112, // 112: containarium.v1.ContainerService.GetBoxRunUserStatus:output_type -> containarium.v1.GetBoxRunUserStatusResponse
-	113, // 113: containarium.v1.ContainerService.ListBoxRuns:output_type -> containarium.v1.ListBoxRunsResponse
-	114, // 114: containarium.v1.ContainerService.GetBoxHook:output_type -> containarium.v1.GetBoxHookResponse
-	115, // 115: containarium.v1.ContainerService.TailBoxRunLog:output_type -> containarium.v1.TailBoxRunLogResponse
-	116, // 116: containarium.v1.ContainerService.TailBoxLogs:output_type -> containarium.v1.TailBoxLogsResponse
-	117, // 117: containarium.v1.ContainerService.StopBoxRun:output_type -> containarium.v1.StopBoxRunResponse
-	118, // 118: containarium.v1.ContainerService.WriteBoxFile:output_type -> containarium.v1.WriteBoxFileResponse
-	119, // 119: containarium.v1.ContainerService.WriteBoxFileStream:output_type -> containarium.v1.WriteBoxFileStreamResponse
-	120, // 120: containarium.v1.ContainerService.SweepBoxRunCheckouts:output_type -> containarium.v1.SweepBoxRunCheckoutsResponse
-	121, // 121: containarium.v1.ContainerService.ApplyBoxSkillSets:output_type -> containarium.v1.ApplyBoxSkillSetsResponse
-	122, // 122: containarium.v1.ContainerService.ApplyBoxBootstrap:output_type -> containarium.v1.ApplyBoxBootstrapResponse
-	123, // 123: containarium.v1.ContainerService.GetRunApprovalKey:output_type -> containarium.v1.GetRunApprovalKeyResponse
-	124, // 124: containarium.v1.ContainerService.ListRunInputs:output_type -> containarium.v1.ListRunInputsResponse
-	125, // 125: containarium.v1.ContainerService.ListRunCommandEvents:output_type -> containarium.v1.ListRunCommandEventsResponse
-	126, // 126: containarium.v1.ContainerService.AnswerRunInput:output_type -> containarium.v1.AnswerRunInputResponse
-	127, // 127: containarium.v1.ContainerService.AddCollaborator:output_type -> containarium.v1.AddCollaboratorResponse
-	128, // 128: containarium.v1.ContainerService.RemoveCollaborator:output_type -> containarium.v1.RemoveCollaboratorResponse
-	129, // 129: containarium.v1.ContainerService.ListCollaborators:output_type -> containarium.v1.ListCollaboratorsResponse
-	130, // 130: containarium.v1.ContainerService.TerminateUserSessions:output_type -> containarium.v1.TerminateUserSessionsResponse
-	131, // 131: containarium.v1.ContainerService.GetMetrics:output_type -> containarium.v1.GetMetricsResponse
-	132, // 132: containarium.v1.ContainerService.CleanupDisk:output_type -> containarium.v1.CleanupDiskResponse
-	133, // 133: containarium.v1.ContainerService.InstallStack:output_type -> containarium.v1.InstallStackResponse
-	134, // 134: containarium.v1.ContainerService.ListStacks:output_type -> containarium.v1.ListStacksResponse
-	135, // 135: containarium.v1.ContainerService.GetSystemInfo:output_type -> containarium.v1.GetSystemInfoResponse
-	136, // 136: containarium.v1.ContainerService.ListBackends:output_type -> containarium.v1.ListBackendsResponse
-	137, // 137: containarium.v1.ContainerService.AdvertiseCapacity:output_type -> containarium.v1.AdvertiseCapacityResponse
-	138, // 138: containarium.v1.ContainerService.WithdrawCapacity:output_type -> containarium.v1.WithdrawCapacityResponse
-	139, // 139: containarium.v1.ContainerService.GetCapacityHeadroom:output_type -> containarium.v1.GetCapacityHeadroomResponse
-	140, // 140: containarium.v1.ContainerService.ProfileBackend:output_type -> containarium.v1.ProfileBackendResponse
-	141, // 141: containarium.v1.ContainerService.GetCapabilityProfile:output_type -> containarium.v1.GetCapabilityProfileResponse
-	142, // 142: containarium.v1.ContainerService.GetSelfMeasurement:output_type -> containarium.v1.GetSelfMeasurementResponse
-	143, // 143: containarium.v1.ContainerService.GetLatestRelease:output_type -> containarium.v1.GetLatestReleaseResponse
-	144, // 144: containarium.v1.ContainerService.ValidateGPU:output_type -> containarium.v1.ValidateGPUResponse
-	145, // 145: containarium.v1.ContainerService.TriggerUpgrade:output_type -> containarium.v1.TriggerUpgradeResponse
-	146, // 146: containarium.v1.ContainerService.GetUpgradeStatus:output_type -> containarium.v1.GetUpgradeStatusResponse
-	147, // 147: containarium.v1.ContainerService.GetMonitoringInfo:output_type -> containarium.v1.GetMonitoringInfoResponse
-	148, // 148: containarium.v1.ContainerService.SetMetricsExport:output_type -> containarium.v1.SetMetricsExportResponse
-	149, // 149: containarium.v1.ContainerService.GetMetricsExport:output_type -> containarium.v1.GetMetricsExportResponse
-	150, // 150: containarium.v1.ContainerService.CreateAlertRule:output_type -> containarium.v1.CreateAlertRuleResponse
-	151, // 151: containarium.v1.ContainerService.ListAlertRules:output_type -> containarium.v1.ListAlertRulesResponse
-	152, // 152: containarium.v1.ContainerService.GetAlertRule:output_type -> containarium.v1.GetAlertRuleResponse
-	153, // 153: containarium.v1.ContainerService.UpdateAlertRule:output_type -> containarium.v1.UpdateAlertRuleResponse
-	154, // 154: containarium.v1.ContainerService.DeleteAlertRule:output_type -> containarium.v1.DeleteAlertRuleResponse
-	155, // 155: containarium.v1.ContainerService.GetAlertingInfo:output_type -> containarium.v1.GetAlertingInfoResponse
-	156, // 156: containarium.v1.ContainerService.ListDefaultAlertRules:output_type -> containarium.v1.ListDefaultAlertRulesResponse
-	157, // 157: containarium.v1.ContainerService.UpdateAlertingConfig:output_type -> containarium.v1.UpdateAlertingConfigResponse
-	158, // 158: containarium.v1.ContainerService.TestWebhook:output_type -> containarium.v1.TestWebhookResponse
-	159, // 159: containarium.v1.ContainerService.ListWebhookDeliveries:output_type -> containarium.v1.ListWebhookDeliveriesResponse
-	160, // 160: containarium.v1.ContainerService.SetSecret:output_type -> containarium.v1.SetSecretResponse
-	161, // 161: containarium.v1.ContainerService.GetSecret:output_type -> containarium.v1.GetSecretResponse
-	162, // 162: containarium.v1.ContainerService.ListSecrets:output_type -> containarium.v1.ListSecretsResponse
-	163, // 163: containarium.v1.ContainerService.DeleteSecret:output_type -> containarium.v1.DeleteSecretResponse
-	164, // 164: containarium.v1.ContainerService.RefreshSecrets:output_type -> containarium.v1.RefreshSecretsResponse
-	165, // 165: containarium.v1.ContainerService.SetTenantKMSKey:output_type -> containarium.v1.SetTenantKMSKeyResponse
-	83,  // [83:166] is the sub-list for method output_type
-	0,   // [0:83] is the sub-list for method input_type
+	32,  // 32: containarium.v1.ContainerService.RefreshBoxHook:input_type -> containarium.v1.RefreshBoxHookRequest
+	33,  // 33: containarium.v1.ContainerService.TailBoxRunLog:input_type -> containarium.v1.TailBoxRunLogRequest
+	34,  // 34: containarium.v1.ContainerService.TailBoxLogs:input_type -> containarium.v1.TailBoxLogsRequest
+	35,  // 35: containarium.v1.ContainerService.StopBoxRun:input_type -> containarium.v1.StopBoxRunRequest
+	36,  // 36: containarium.v1.ContainerService.WriteBoxFile:input_type -> containarium.v1.WriteBoxFileRequest
+	37,  // 37: containarium.v1.ContainerService.WriteBoxFileStream:input_type -> containarium.v1.WriteBoxFileStreamRequest
+	38,  // 38: containarium.v1.ContainerService.SweepBoxRunCheckouts:input_type -> containarium.v1.SweepBoxRunCheckoutsRequest
+	39,  // 39: containarium.v1.ContainerService.ApplyBoxSkillSets:input_type -> containarium.v1.ApplyBoxSkillSetsRequest
+	40,  // 40: containarium.v1.ContainerService.ApplyBoxBootstrap:input_type -> containarium.v1.ApplyBoxBootstrapRequest
+	41,  // 41: containarium.v1.ContainerService.GetRunApprovalKey:input_type -> containarium.v1.GetRunApprovalKeyRequest
+	42,  // 42: containarium.v1.ContainerService.ListRunInputs:input_type -> containarium.v1.ListRunInputsRequest
+	43,  // 43: containarium.v1.ContainerService.ListRunCommandEvents:input_type -> containarium.v1.ListRunCommandEventsRequest
+	44,  // 44: containarium.v1.ContainerService.AnswerRunInput:input_type -> containarium.v1.AnswerRunInputRequest
+	45,  // 45: containarium.v1.ContainerService.AddCollaborator:input_type -> containarium.v1.AddCollaboratorRequest
+	46,  // 46: containarium.v1.ContainerService.RemoveCollaborator:input_type -> containarium.v1.RemoveCollaboratorRequest
+	47,  // 47: containarium.v1.ContainerService.ListCollaborators:input_type -> containarium.v1.ListCollaboratorsRequest
+	48,  // 48: containarium.v1.ContainerService.TerminateUserSessions:input_type -> containarium.v1.TerminateUserSessionsRequest
+	49,  // 49: containarium.v1.ContainerService.GetMetrics:input_type -> containarium.v1.GetMetricsRequest
+	50,  // 50: containarium.v1.ContainerService.CleanupDisk:input_type -> containarium.v1.CleanupDiskRequest
+	51,  // 51: containarium.v1.ContainerService.InstallStack:input_type -> containarium.v1.InstallStackRequest
+	52,  // 52: containarium.v1.ContainerService.ListStacks:input_type -> containarium.v1.ListStacksRequest
+	53,  // 53: containarium.v1.ContainerService.GetSystemInfo:input_type -> containarium.v1.GetSystemInfoRequest
+	54,  // 54: containarium.v1.ContainerService.ListBackends:input_type -> containarium.v1.ListBackendsRequest
+	55,  // 55: containarium.v1.ContainerService.AdvertiseCapacity:input_type -> containarium.v1.AdvertiseCapacityRequest
+	56,  // 56: containarium.v1.ContainerService.WithdrawCapacity:input_type -> containarium.v1.WithdrawCapacityRequest
+	57,  // 57: containarium.v1.ContainerService.GetCapacityHeadroom:input_type -> containarium.v1.GetCapacityHeadroomRequest
+	58,  // 58: containarium.v1.ContainerService.ProfileBackend:input_type -> containarium.v1.ProfileBackendRequest
+	59,  // 59: containarium.v1.ContainerService.GetCapabilityProfile:input_type -> containarium.v1.GetCapabilityProfileRequest
+	60,  // 60: containarium.v1.ContainerService.GetSelfMeasurement:input_type -> containarium.v1.GetSelfMeasurementRequest
+	61,  // 61: containarium.v1.ContainerService.GetLatestRelease:input_type -> containarium.v1.GetLatestReleaseRequest
+	62,  // 62: containarium.v1.ContainerService.ValidateGPU:input_type -> containarium.v1.ValidateGPURequest
+	63,  // 63: containarium.v1.ContainerService.TriggerUpgrade:input_type -> containarium.v1.TriggerUpgradeRequest
+	64,  // 64: containarium.v1.ContainerService.GetUpgradeStatus:input_type -> containarium.v1.GetUpgradeStatusRequest
+	65,  // 65: containarium.v1.ContainerService.GetMonitoringInfo:input_type -> containarium.v1.GetMonitoringInfoRequest
+	66,  // 66: containarium.v1.ContainerService.SetMetricsExport:input_type -> containarium.v1.SetMetricsExportRequest
+	67,  // 67: containarium.v1.ContainerService.GetMetricsExport:input_type -> containarium.v1.GetMetricsExportRequest
+	68,  // 68: containarium.v1.ContainerService.CreateAlertRule:input_type -> containarium.v1.CreateAlertRuleRequest
+	69,  // 69: containarium.v1.ContainerService.ListAlertRules:input_type -> containarium.v1.ListAlertRulesRequest
+	70,  // 70: containarium.v1.ContainerService.GetAlertRule:input_type -> containarium.v1.GetAlertRuleRequest
+	71,  // 71: containarium.v1.ContainerService.UpdateAlertRule:input_type -> containarium.v1.UpdateAlertRuleRequest
+	72,  // 72: containarium.v1.ContainerService.DeleteAlertRule:input_type -> containarium.v1.DeleteAlertRuleRequest
+	73,  // 73: containarium.v1.ContainerService.GetAlertingInfo:input_type -> containarium.v1.GetAlertingInfoRequest
+	74,  // 74: containarium.v1.ContainerService.ListDefaultAlertRules:input_type -> containarium.v1.ListDefaultAlertRulesRequest
+	75,  // 75: containarium.v1.ContainerService.UpdateAlertingConfig:input_type -> containarium.v1.UpdateAlertingConfigRequest
+	76,  // 76: containarium.v1.ContainerService.TestWebhook:input_type -> containarium.v1.TestWebhookRequest
+	77,  // 77: containarium.v1.ContainerService.ListWebhookDeliveries:input_type -> containarium.v1.ListWebhookDeliveriesRequest
+	78,  // 78: containarium.v1.ContainerService.SetSecret:input_type -> containarium.v1.SetSecretRequest
+	79,  // 79: containarium.v1.ContainerService.GetSecret:input_type -> containarium.v1.GetSecretRequest
+	80,  // 80: containarium.v1.ContainerService.ListSecrets:input_type -> containarium.v1.ListSecretsRequest
+	81,  // 81: containarium.v1.ContainerService.DeleteSecret:input_type -> containarium.v1.DeleteSecretRequest
+	82,  // 82: containarium.v1.ContainerService.RefreshSecrets:input_type -> containarium.v1.RefreshSecretsRequest
+	83,  // 83: containarium.v1.ContainerService.SetTenantKMSKey:input_type -> containarium.v1.SetTenantKMSKeyRequest
+	84,  // 84: containarium.v1.ContainerService.CreateContainer:output_type -> containarium.v1.CreateContainerResponse
+	85,  // 85: containarium.v1.ContainerService.ListContainers:output_type -> containarium.v1.ListContainersResponse
+	86,  // 86: containarium.v1.ContainerService.GetContainer:output_type -> containarium.v1.GetContainerResponse
+	87,  // 87: containarium.v1.ContainerService.DebugContainer:output_type -> containarium.v1.DebugContainerResponse
+	88,  // 88: containarium.v1.ContainerService.GetConsoleLog:output_type -> containarium.v1.GetConsoleLogResponse
+	89,  // 89: containarium.v1.ContainerService.DeleteContainer:output_type -> containarium.v1.DeleteContainerResponse
+	90,  // 90: containarium.v1.ContainerService.StartContainer:output_type -> containarium.v1.StartContainerResponse
+	91,  // 91: containarium.v1.ContainerService.StopContainer:output_type -> containarium.v1.StopContainerResponse
+	92,  // 92: containarium.v1.ContainerService.ResizeContainer:output_type -> containarium.v1.ResizeContainerResponse
+	93,  // 93: containarium.v1.ContainerService.MoveContainer:output_type -> containarium.v1.MoveContainerResponse
+	94,  // 94: containarium.v1.ContainerService.CreateContainerSnapshot:output_type -> containarium.v1.CreateContainerSnapshotResponse
+	95,  // 95: containarium.v1.ContainerService.ListContainerSnapshots:output_type -> containarium.v1.ListContainerSnapshotsResponse
+	96,  // 96: containarium.v1.ContainerService.DeleteContainerSnapshot:output_type -> containarium.v1.DeleteContainerSnapshotResponse
+	97,  // 97: containarium.v1.ContainerService.RollbackContainerSnapshot:output_type -> containarium.v1.RollbackContainerSnapshotResponse
+	98,  // 98: containarium.v1.ContainerService.DeleteTenantStorage:output_type -> containarium.v1.DeleteTenantStorageResponse
+	99,  // 99: containarium.v1.ContainerService.RewrapContainer:output_type -> containarium.v1.RewrapContainerResponse
+	100, // 100: containarium.v1.ContainerService.PrepareEncryptedMigration:output_type -> containarium.v1.PrepareEncryptedMigrationResponse
+	101, // 101: containarium.v1.ContainerService.AdoptMigratedContainer:output_type -> containarium.v1.AdoptMigratedContainerResponse
+	102, // 102: containarium.v1.ContainerService.ToggleMonitoring:output_type -> containarium.v1.ToggleMonitoringResponse
+	103, // 103: containarium.v1.ContainerService.ToggleAutoSleep:output_type -> containarium.v1.ToggleAutoSleepResponse
+	104, // 104: containarium.v1.ContainerService.SetContainerTTL:output_type -> containarium.v1.SetContainerTTLResponse
+	105, // 105: containarium.v1.ContainerService.SetContainerDeletePolicy:output_type -> containarium.v1.SetContainerDeletePolicyResponse
+	106, // 106: containarium.v1.ContainerService.SetContainerToolAccess:output_type -> containarium.v1.SetContainerToolAccessResponse
+	107, // 107: containarium.v1.ContainerService.SetContainerAttribution:output_type -> containarium.v1.SetContainerAttributionResponse
+	108, // 108: containarium.v1.ContainerService.SetCodingAgent:output_type -> containarium.v1.SetCodingAgentResponse
+	109, // 109: containarium.v1.ContainerService.AddSSHKey:output_type -> containarium.v1.AddSSHKeyResponse
+	110, // 110: containarium.v1.ContainerService.SetSSHKeys:output_type -> containarium.v1.SetSSHKeysResponse
+	111, // 111: containarium.v1.ContainerService.RemoveSSHKey:output_type -> containarium.v1.RemoveSSHKeyResponse
+	112, // 112: containarium.v1.ContainerService.StartBoxRun:output_type -> containarium.v1.StartBoxRunResponse
+	113, // 113: containarium.v1.ContainerService.GetBoxRunUserStatus:output_type -> containarium.v1.GetBoxRunUserStatusResponse
+	114, // 114: containarium.v1.ContainerService.ListBoxRuns:output_type -> containarium.v1.ListBoxRunsResponse
+	115, // 115: containarium.v1.ContainerService.GetBoxHook:output_type -> containarium.v1.GetBoxHookResponse
+	116, // 116: containarium.v1.ContainerService.RefreshBoxHook:output_type -> containarium.v1.RefreshBoxHookResponse
+	117, // 117: containarium.v1.ContainerService.TailBoxRunLog:output_type -> containarium.v1.TailBoxRunLogResponse
+	118, // 118: containarium.v1.ContainerService.TailBoxLogs:output_type -> containarium.v1.TailBoxLogsResponse
+	119, // 119: containarium.v1.ContainerService.StopBoxRun:output_type -> containarium.v1.StopBoxRunResponse
+	120, // 120: containarium.v1.ContainerService.WriteBoxFile:output_type -> containarium.v1.WriteBoxFileResponse
+	121, // 121: containarium.v1.ContainerService.WriteBoxFileStream:output_type -> containarium.v1.WriteBoxFileStreamResponse
+	122, // 122: containarium.v1.ContainerService.SweepBoxRunCheckouts:output_type -> containarium.v1.SweepBoxRunCheckoutsResponse
+	123, // 123: containarium.v1.ContainerService.ApplyBoxSkillSets:output_type -> containarium.v1.ApplyBoxSkillSetsResponse
+	124, // 124: containarium.v1.ContainerService.ApplyBoxBootstrap:output_type -> containarium.v1.ApplyBoxBootstrapResponse
+	125, // 125: containarium.v1.ContainerService.GetRunApprovalKey:output_type -> containarium.v1.GetRunApprovalKeyResponse
+	126, // 126: containarium.v1.ContainerService.ListRunInputs:output_type -> containarium.v1.ListRunInputsResponse
+	127, // 127: containarium.v1.ContainerService.ListRunCommandEvents:output_type -> containarium.v1.ListRunCommandEventsResponse
+	128, // 128: containarium.v1.ContainerService.AnswerRunInput:output_type -> containarium.v1.AnswerRunInputResponse
+	129, // 129: containarium.v1.ContainerService.AddCollaborator:output_type -> containarium.v1.AddCollaboratorResponse
+	130, // 130: containarium.v1.ContainerService.RemoveCollaborator:output_type -> containarium.v1.RemoveCollaboratorResponse
+	131, // 131: containarium.v1.ContainerService.ListCollaborators:output_type -> containarium.v1.ListCollaboratorsResponse
+	132, // 132: containarium.v1.ContainerService.TerminateUserSessions:output_type -> containarium.v1.TerminateUserSessionsResponse
+	133, // 133: containarium.v1.ContainerService.GetMetrics:output_type -> containarium.v1.GetMetricsResponse
+	134, // 134: containarium.v1.ContainerService.CleanupDisk:output_type -> containarium.v1.CleanupDiskResponse
+	135, // 135: containarium.v1.ContainerService.InstallStack:output_type -> containarium.v1.InstallStackResponse
+	136, // 136: containarium.v1.ContainerService.ListStacks:output_type -> containarium.v1.ListStacksResponse
+	137, // 137: containarium.v1.ContainerService.GetSystemInfo:output_type -> containarium.v1.GetSystemInfoResponse
+	138, // 138: containarium.v1.ContainerService.ListBackends:output_type -> containarium.v1.ListBackendsResponse
+	139, // 139: containarium.v1.ContainerService.AdvertiseCapacity:output_type -> containarium.v1.AdvertiseCapacityResponse
+	140, // 140: containarium.v1.ContainerService.WithdrawCapacity:output_type -> containarium.v1.WithdrawCapacityResponse
+	141, // 141: containarium.v1.ContainerService.GetCapacityHeadroom:output_type -> containarium.v1.GetCapacityHeadroomResponse
+	142, // 142: containarium.v1.ContainerService.ProfileBackend:output_type -> containarium.v1.ProfileBackendResponse
+	143, // 143: containarium.v1.ContainerService.GetCapabilityProfile:output_type -> containarium.v1.GetCapabilityProfileResponse
+	144, // 144: containarium.v1.ContainerService.GetSelfMeasurement:output_type -> containarium.v1.GetSelfMeasurementResponse
+	145, // 145: containarium.v1.ContainerService.GetLatestRelease:output_type -> containarium.v1.GetLatestReleaseResponse
+	146, // 146: containarium.v1.ContainerService.ValidateGPU:output_type -> containarium.v1.ValidateGPUResponse
+	147, // 147: containarium.v1.ContainerService.TriggerUpgrade:output_type -> containarium.v1.TriggerUpgradeResponse
+	148, // 148: containarium.v1.ContainerService.GetUpgradeStatus:output_type -> containarium.v1.GetUpgradeStatusResponse
+	149, // 149: containarium.v1.ContainerService.GetMonitoringInfo:output_type -> containarium.v1.GetMonitoringInfoResponse
+	150, // 150: containarium.v1.ContainerService.SetMetricsExport:output_type -> containarium.v1.SetMetricsExportResponse
+	151, // 151: containarium.v1.ContainerService.GetMetricsExport:output_type -> containarium.v1.GetMetricsExportResponse
+	152, // 152: containarium.v1.ContainerService.CreateAlertRule:output_type -> containarium.v1.CreateAlertRuleResponse
+	153, // 153: containarium.v1.ContainerService.ListAlertRules:output_type -> containarium.v1.ListAlertRulesResponse
+	154, // 154: containarium.v1.ContainerService.GetAlertRule:output_type -> containarium.v1.GetAlertRuleResponse
+	155, // 155: containarium.v1.ContainerService.UpdateAlertRule:output_type -> containarium.v1.UpdateAlertRuleResponse
+	156, // 156: containarium.v1.ContainerService.DeleteAlertRule:output_type -> containarium.v1.DeleteAlertRuleResponse
+	157, // 157: containarium.v1.ContainerService.GetAlertingInfo:output_type -> containarium.v1.GetAlertingInfoResponse
+	158, // 158: containarium.v1.ContainerService.ListDefaultAlertRules:output_type -> containarium.v1.ListDefaultAlertRulesResponse
+	159, // 159: containarium.v1.ContainerService.UpdateAlertingConfig:output_type -> containarium.v1.UpdateAlertingConfigResponse
+	160, // 160: containarium.v1.ContainerService.TestWebhook:output_type -> containarium.v1.TestWebhookResponse
+	161, // 161: containarium.v1.ContainerService.ListWebhookDeliveries:output_type -> containarium.v1.ListWebhookDeliveriesResponse
+	162, // 162: containarium.v1.ContainerService.SetSecret:output_type -> containarium.v1.SetSecretResponse
+	163, // 163: containarium.v1.ContainerService.GetSecret:output_type -> containarium.v1.GetSecretResponse
+	164, // 164: containarium.v1.ContainerService.ListSecrets:output_type -> containarium.v1.ListSecretsResponse
+	165, // 165: containarium.v1.ContainerService.DeleteSecret:output_type -> containarium.v1.DeleteSecretResponse
+	166, // 166: containarium.v1.ContainerService.RefreshSecrets:output_type -> containarium.v1.RefreshSecretsResponse
+	167, // 167: containarium.v1.ContainerService.SetTenantKMSKey:output_type -> containarium.v1.SetTenantKMSKeyResponse
+	84,  // [84:168] is the sub-list for method output_type
+	0,   // [0:84] is the sub-list for method input_type
 	0,   // [0:0] is the sub-list for extension type_name
 	0,   // [0:0] is the sub-list for extension extendee
 	0,   // [0:0] is the sub-list for field type_name

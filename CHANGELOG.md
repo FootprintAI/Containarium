@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Clarified and added regression tests for the guardrail hook’s existing
+  behavior when it cannot read the session’s designated path record (#4457).
+  The hook refuses even unrelated prompts and requests withholding of eligible
+  tool results, including pathless output, without calling the engine.
+
 ## [0.157.0] - 2026-12-17
 
 
@@ -84,10 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exec telemetry and a database.
 - **File opens in a session's trace** (#4383, #4377): for a box in one-session
   mode with the workspace watch on, each `FILE_OPEN` record now carries the
-  session and prompt of the process that opened the file, so a session's trace
-  query returns it. Before, these records had no session and no query returned
-  them. A record that closes before the hook's rows were collected gets no
-  prompt and is marked `incomplete`.
+  session ID and appears in the session's trace. It carries a prompt ID when
+  the opening process's lineage identifies one. Opens attributed directly to
+  Claude Code's long-lived client have no prompt ID even when collection is
+  complete. A record that closes before the hook rows are collected has no
+  prompt ID and is marked `incomplete`.
 - **MCP tool for the per-box agent task trace switch** (#4383):
   `guardrail_dropin_trace` (`container`, and `one_session` or `off`) does what
   `containarium guardrail dropin trace <box> --one-session | --off` does. It

@@ -473,8 +473,15 @@ func TestFileOpenWorkspace_IdentityCovered(t *testing.T) {
 	h.open("box-a", 41, "/workspace/a.go", 0, 7001, 499*time.Second)
 	h.open("box-a", 41, "/workspace/link.go", 0, 7001, 499*time.Second+time.Millisecond)
 	got := h.flushAfterWindow(t)
-	if len(got) != 1 || got[0].GetFile().GetStatus() != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED {
-		t.Fatalf("records = %v, want one covered record", got)
+	// Two paths are two records even with a covered identity (#4410); the
+	// check is made once for the mount.
+	if len(got) != 2 {
+		t.Fatalf("records = %v, want one per path", got)
+	}
+	for _, r := range got {
+		if r.GetFile().GetStatus() != pb.TraceFileIdentityStatus_TRACE_FILE_IDENTITY_STATUS_COVERED {
+			t.Errorf("%s: identity = %v, want covered", r.GetPath(), r.GetFile().GetStatus())
+		}
 	}
 	if n := calls.count(); n != 1 {
 		t.Errorf("identity checks = %d, want 1", n)

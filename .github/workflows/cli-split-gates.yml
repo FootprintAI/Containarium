@@ -53,43 +53,34 @@ concurrency:
 jobs:
   # Release-PR fast path (.github/actions/release-only-diff): on a diff that
   # only cuts a release on top of a main commit that already passed this
-  # workflow, the heavy jobs below skip. Any doubt runs them.
-  changes:
-    name: Release-only diff?
+  # workflow, the heavy steps below skip. Any doubt runs them. Each heavy job
+  # decides in a step of its own: a separate detector job in front cost every
+  # one of them a second wait for a runner (~1 minute on the critical path).
+  dependency-graph:
+    name: Dependency-graph gate (containarium_client)
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
-    outputs:
-      release-only: ${{ steps.diff.outputs.release-only }}
+      actions: read   # the release-only detector lists this workflow's runs
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 2
+          fetch-depth: 2   # the detector compares HEAD with HEAD^1
 
-      - name: Decide
-        id: diff
+      - name: Release-only diff?
+        id: ro
         uses: ./.github/actions/release-only-diff
 
-  dependency-graph:
-    name: Dependency-graph gate (containarium_client)
-    needs: changes
-    # !cancelled(): a failed detector leaves the output empty and this job
-    # RUNS. Without it the job would skip, and a skipped required check passes.
-    if: ${{ !cancelled() && needs.changes.outputs.release-only != 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
       - name: Set up Go
+        if: steps.ro.outputs.release-only != 'true'
         uses: ./.github/actions/setup-go-cached
         with:
           go-version: '1.27.5'
           cache-name: shared
 
       - name: Run test-cli-split-deps.sh
+        if: steps.ro.outputs.release-only != 'true'
         run: ./scripts/test-cli-split-deps.sh
 
   old-binary-path-gate:
@@ -134,23 +125,31 @@ jobs:
 
   release-artifacts:
     name: Release-artifact gate (#1784)
-    needs: changes
-    # !cancelled(): a failed detector leaves the output empty and this job
-    # RUNS. Without it the job would skip, and a skipped required check passes.
     # Long tier: not run on PR pushes; runs in the merge queue and on push to main.
-    if: ${{ !cancelled() && needs.changes.outputs.release-only != 'true' && github.event_name != 'pull_request' }}
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # the release-only detector lists this workflow's runs
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2   # the detector compares HEAD with HEAD^1
+
+      - name: Release-only diff?
+        id: ro
+        uses: ./.github/actions/release-only-diff
 
       - name: Set up Go
+        if: steps.ro.outputs.release-only != 'true'
         uses: ./.github/actions/setup-go-cached
         with:
           go-version: '1.27.5'
           cache-name: build-all
 
       - name: Build release binaries (make build-all)
+        if: steps.ro.outputs.release-only != 'true'
         # The real release recipe, minus its proto/web-ui/swagger-ui
         # prerequisites (-o marks them up to date): pkg/pb is committed, and
         # this gate is about which package/tags/cgo each artifact is built
@@ -158,32 +157,42 @@ jobs:
         run: make -o proto -o web-ui -o swagger-ui build-all
 
       - name: Run test-release-artifacts.sh
+        if: steps.ro.outputs.release-only != 'true'
         run: ./scripts/test-release-artifacts.sh bin
 
   build-both-binaries:
     name: Build both binaries (containarium client + containariumd)
-    needs: changes
-    # !cancelled(): a failed detector leaves the output empty and this job
-    # RUNS. Without it the job would skip, and a skipped required check passes.
-    if: ${{ !cancelled() && needs.changes.outputs.release-only != 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # the release-only detector lists this workflow's runs
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2   # the detector compares HEAD with HEAD^1
+
+      - name: Release-only diff?
+        id: ro
+        uses: ./.github/actions/release-only-diff
 
       - name: Set up Go
+        if: steps.ro.outputs.release-only != 'true'
         uses: ./.github/actions/setup-go-cached
         with:
           go-version: '1.27.5'
           cache-name: cli-binaries
 
       - name: Build containarium (client)
+        if: steps.ro.outputs.release-only != 'true'
         run: CGO_ENABLED=0 go build -tags containarium_client -o /dev/null ./cmd/containarium
 
       - name: Build containariumd (server, today's binary)
+        if: steps.ro.outputs.release-only != 'true'
         run: go build -o /dev/null ./cmd/containariumd
 
       - name: Untagged cmd/containarium must fail to build
+        if: steps.ro.outputs.release-only != 'true'
         # Pins #1773's other half: a bare `go build ./cmd/containarium`
         # (no tag) must fail with "build constraints exclude all Go
         # files", not silently produce a full-surface binary under the
@@ -198,15 +207,19 @@ jobs:
           }
 
       - name: Windows cross-compile (client)
+        if: steps.ro.outputs.release-only != 'true'
         run: GOOS=windows GOARCH=amd64 go build -tags containarium_client -o /dev/null ./cmd/containarium
 
       - name: Windows cross-compile hostcheck
+        if: steps.ro.outputs.release-only != 'true'
         run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./internal/hostcheck/
 
       - name: Test hostcheck and agent-box packages
+        if: steps.ro.outputs.release-only != 'true'
         run: go test ./internal/hostcheck/ ./internal/agentbox/ ./internal/sandbox/dialer/
 
       - name: macOS cross-compile (client and agent-box)
+        if: steps.ro.outputs.release-only != 'true'
         run: |
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -tags containarium_client -o /dev/null ./cmd/containarium/
@@ -214,6 +227,7 @@ jobs:
           done
 
       - name: Keep agent-box excluded from Windows
+        if: steps.ro.outputs.release-only != 'true'
         run: |
           for pkg in ./internal/agentbox/ ./cmd/agent-box/; do
             count=$(GOOS=windows GOARCH=amd64 go list -e -f '{{len .GoFiles}}' "$pkg")
@@ -224,6 +238,7 @@ jobs:
           done
 
       - name: Whole-tree client-tag vet and Windows build (#2864, #2886)
+        if: steps.ro.outputs.release-only != 'true'
         # The steps above check ./cmd/containarium's graph only. This runs
         # `go vet -tags containarium_client ./...` (tests included) and a
         # Windows build of every package outside the Linux-only daemon set
@@ -232,16 +247,22 @@ jobs:
 
   test-both-tag-sets:
     name: go test ./internal/cmd/... ./internal/coderun/... ./internal/sshconfig/... (both tag sets)
-    needs: changes
-    # !cancelled(): a failed detector leaves the output empty and this job
-    # RUNS. Without it the job would skip, and a skipped required check passes.
-    if: ${{ !cancelled() && needs.changes.outputs.release-only != 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # the release-only detector lists this workflow's runs
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2   # the detector compares HEAD with HEAD^1
+
+      - name: Release-only diff?
+        id: ro
+        uses: ./.github/actions/release-only-diff
 
       - name: Set up Go
+        if: steps.ro.outputs.release-only != 'true'
         uses: ./.github/actions/setup-go-cached
         with:
           go-version: '1.27.5'
@@ -258,6 +279,7 @@ jobs:
       # default-tags only, so it now lives entirely in the full-tree run.
       # The job name above is left unchanged so a required-check name stays put.
       - name: Test containarium client (containarium_client tag)
+        if: steps.ro.outputs.release-only != 'true'
         # Includes TestClientCommandTree_MatchesGoldenAllowList — the
         # command-tree allow-list gate — and TestHybridCommands_
         # NoServer_NeverReachRealLocalMode / TestMovedServerCommands_
