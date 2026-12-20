@@ -368,12 +368,14 @@ start time) and the file's identity (mount, device, inode), never contents. An
 open does not show that data was read or written. It does not show that the
 open succeeded either: the record is made on entry to the check, so a security
 module can still refuse the open. An `O_PATH` open never reaches the check and
-is neither recorded nor counted. Repeated opens of one file by
+is neither recorded nor counted. Repeated opens of one path by
 one process in one mode within 60 seconds are one record with a first time, a
-last time and a count. Records merge by file identity, not path, and keep the
-first path seen: a file renamed and opened again in the window adds to the
-count under its old name. The box and its owner come from the daemon's own record
-of the box. Records carry no session yet (attribution `UNATTRIBUTED`), and the
+last time and a count. Different paths are never merged, even when they name
+one file identity: a hard link, or a file renamed and opened again, is a second
+record. On an overlay whose layers sit on two file systems, two different files
+can carry the same identity. Bytes in a path or process name that are not
+valid UTF-8 are stored as U+FFFD, so two records can show the same text. The box and its owner come from the daemon's own
+record of the box. Records carry no session yet (attribution `UNATTRIBUTED`), and the
 trace query API reads by session, so no API returns them yet: they are in the
 daemon database's `trace_events` table.
 
