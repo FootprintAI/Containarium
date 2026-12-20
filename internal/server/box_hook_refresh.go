@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -90,6 +91,16 @@ func (s *ContainerServer) RefreshBoxHook(ctx context.Context, req *pb.RefreshBox
 	if !ok || exec == nil {
 		return nil, status.Error(codes.Unimplemented, "this backend cannot replace a file in a box")
 	}
+
+	// One refresh per box at a time, from the first probe to the last: the
+	// downgrade rule compares against the version read here, and a second
+	// refresh renaming in between would make that comparison stale.
+	mu, _ := s.boxHookLocks.LoadOrStore(username, &sync.Mutex{})
+	lock := mu.(*sync.Mutex)
+	if !lock.TryLock() {
+		return nil, status.Errorf(codes.Aborted, "another refresh is running on box %q; retry once it has returned", username)
+	}
+	defer lock.Unlock()
 
 	before, err := probeAgentBox(exec, username, agentBoxSystemPath)
 	if err != nil {

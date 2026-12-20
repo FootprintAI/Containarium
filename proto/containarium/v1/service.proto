@@ -585,7 +585,8 @@ service ContainerService {
   // named release, checked against a caller-supplied sha256 (#4481). A
   // download that does not match answers DATA_LOSS; a hook that cannot be
   // replaced (not installed, untrusted, a downgrade) answers
-  // FAILED_PRECONDITION.
+  // FAILED_PRECONDITION. One refresh per box runs at a time; a second one
+  // answers ABORTED.
   rpc RefreshBoxHook(RefreshBoxHookRequest) returns (RefreshBoxHookResponse) {
     option (google.api.http) = {
       post: "/v1/containers/{username}/box-hook:refresh"

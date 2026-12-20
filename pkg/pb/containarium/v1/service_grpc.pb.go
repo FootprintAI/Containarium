@@ -303,7 +303,8 @@ type ContainerServiceClient interface {
 	// named release, checked against a caller-supplied sha256 (#4481). A
 	// download that does not match answers DATA_LOSS; a hook that cannot be
 	// replaced (not installed, untrusted, a downgrade) answers
-	// FAILED_PRECONDITION.
+	// FAILED_PRECONDITION. One refresh per box runs at a time; a second one
+	// answers ABORTED.
 	RefreshBoxHook(ctx context.Context, in *RefreshBoxHookRequest, opts ...grpc.CallOption) (*RefreshBoxHookResponse, error)
 	// TailBoxRunLog reads one byte window of a box run's log (#2123), the
 	// TailRunLog contract (#2096) for `code run` logs: resumable (pass
@@ -1576,7 +1577,8 @@ type ContainerServiceServer interface {
 	// named release, checked against a caller-supplied sha256 (#4481). A
 	// download that does not match answers DATA_LOSS; a hook that cannot be
 	// replaced (not installed, untrusted, a downgrade) answers
-	// FAILED_PRECONDITION.
+	// FAILED_PRECONDITION. One refresh per box runs at a time; a second one
+	// answers ABORTED.
 	RefreshBoxHook(context.Context, *RefreshBoxHookRequest) (*RefreshBoxHookResponse, error)
 	// TailBoxRunLog reads one byte window of a box run's log (#2123), the
 	// TailRunLog contract (#2096) for `code run` logs: resumable (pass

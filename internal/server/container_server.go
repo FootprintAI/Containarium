@@ -235,6 +235,7 @@ type ContainerServer struct {
 	boxBootstrapExec boxBootstrapExecFunc
 	// boxBootstrapLocks: one ApplyBoxBootstrap per box at a time.
 	boxBootstrapLocks sync.Map       // key: box name -> *sync.Mutex
+	boxHookLocks      sync.Map       // key: box name -> *sync.Mutex; one agent-box refresh at a time
 	boxSkillSetLocks  sync.Map       // key: box name -> *sync.RWMutex
 	boxGateHolders    boxGateHolders // who holds each box's gate (run starts, an apply), for a refused apply's reason and message (#3530, #3537)
 	// skillSetsApplyLease overrides the apply marker's lease

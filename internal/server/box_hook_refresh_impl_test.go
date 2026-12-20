@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -192,5 +193,39 @@ func TestRefreshBoxHook_BoxOnAPeer(t *testing.T) {
 func TestDaemonCapabilities_BoxHookRefresh(t *testing.T) {
 	if !slices.Contains(daemonCapabilities(), DaemonCapBoxHookRefresh) || DaemonCapBoxHookRefresh != "box_hook_refresh" {
 		t.Fatalf("box_hook_refresh is not advertised: %v", daemonCapabilities())
+	}
+}
+
+// Two refreshes of one box would both compare against the same old version, and
+// the later rename could put an older build over a newer one.
+func TestRefreshBoxHook_OneAtATimePerBox(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	b := &refreshBox{
+		fakeGetBoxBackend: fakeGetBoxBackend{state: pb.ContainerState_CONTAINER_STATE_RUNNING},
+		currentLine:       "not_installed", pushed: map[string][]byte{},
+	}
+	var paused atomic.Bool
+	s := &ContainerServer{boxBackend: b, boxRunExec: func(box, script string) (string, error) {
+		if paused.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+		return b.run(box, script)
+	}}
+	req := &pb.RefreshBoxHookRequest{Username: "alice", Release: "v0.152.1", Sha256: strings.Repeat("a", 64)}
+
+	first := make(chan error, 1)
+	go func() { _, err := s.RefreshBoxHook(tenantCtx("alice"), req); first <- err }()
+	<-entered
+	if _, err := s.RefreshBoxHook(tenantCtx("alice"), req); status.Code(err) != codes.Aborted {
+		t.Fatalf("overlapping refresh: %v, want Aborted", err)
+	}
+	close(release)
+	if err := <-first; status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("first refresh: %v", err)
+	}
+	// The lock is released when a refresh ends, however it ends.
+	if _, err := s.RefreshBoxHook(tenantCtx("alice"), req); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("a later refresh: %v", err)
 	}
 }
