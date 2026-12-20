@@ -1410,7 +1410,7 @@ func (cs *CoreServices) GetGuacamoleIP() string {
 // container. It writes default rules, configures Alertmanager with the
 // webhook URL, creates systemd services, and starts both.
 // Idempotent: if vmalert is already running, it only updates rules and config.
-func (cs *CoreServices) SetupAlerting(ctx context.Context, webhookURL string) error {
+func (cs *CoreServices) SetupAlerting(ctx context.Context, webhookURL, bearerToken string) error {
 	// Auto-detect VictoriaMetrics IP if not already set
 	if cs.victoriaMetricsIP == "" {
 		info, err := cs.incusClient.GetContainer(CoreVictoriaMetricsContainer)
@@ -1487,7 +1487,7 @@ func (cs *CoreServices) SetupAlerting(ctx context.Context, webhookURL string) er
 	}
 
 	// Write Alertmanager config
-	amConfig := cs.generateAlertmanagerConfig(webhookURL)
+	amConfig := cs.generateAlertmanagerConfig(webhookURL, bearerToken)
 	if err := cs.incusClient.WriteFile(CoreVictoriaMetricsContainer, "/etc/alertmanager/alertmanager.yml", []byte(amConfig), "0644"); err != nil {
 		return fmt.Errorf("failed to write alertmanager config: %w", err)
 	}
@@ -1570,7 +1570,7 @@ WantedBy=multi-user.target
 }
 
 // generateAlertmanagerConfig creates the Alertmanager YAML configuration
-func (cs *CoreServices) generateAlertmanagerConfig(webhookURL string) string {
+func (cs *CoreServices) generateAlertmanagerConfig(webhookURL, bearerToken string) string {
 	if webhookURL == "" {
 		// No webhook configured — use a null receiver
 		return `global:
@@ -1586,6 +1586,15 @@ route:
 receivers:
   - name: 'null'
 `
+	}
+
+	// Only the daemon's relay takes a token; external webhooks get none.
+	auth := ""
+	if bearerToken != "" {
+		auth = fmt.Sprintf(`        http_config:
+          authorization:
+            credentials: '%s'
+`, bearerToken)
 	}
 
 	return fmt.Sprintf(`global:
@@ -1608,13 +1617,13 @@ receivers:
     webhook_configs:
       - url: '%s'
         send_resolved: true
-`, webhookURL)
+%s`, webhookURL, auth)
 }
 
 // UpdateAlertmanagerWebhook regenerates the Alertmanager config with a new webhook URL
 // and restarts Alertmanager to apply the change.
-func (cs *CoreServices) UpdateAlertmanagerWebhook(ctx context.Context, webhookURL string) error {
-	amConfig := cs.generateAlertmanagerConfig(webhookURL)
+func (cs *CoreServices) UpdateAlertmanagerWebhook(ctx context.Context, webhookURL, bearerToken string) error {
+	amConfig := cs.generateAlertmanagerConfig(webhookURL, bearerToken)
 
 	// Write updated config to container
 	if err := cs.incusClient.WriteFile(

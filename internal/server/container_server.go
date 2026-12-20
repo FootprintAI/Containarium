@@ -269,6 +269,7 @@ type ContainerServer struct {
 	alertWebhookURL    string
 	alertWebhookSecret string
 	hostRelayURL       string                          // e.g. "http://10.100.0.1:8080/internal/alert-relay"
+	hostRelayToken     string                          // bearer token for hostRelayURL
 	alertRelayConfigFn func(webhookURL, secret string) // callback to update gateway relay config
 	coreServices       *CoreServices
 	hostAddr           HostAddressResolver // host-known box addresses for the source-IP map (#3774)

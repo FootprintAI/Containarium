@@ -1060,11 +1060,12 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 				}
 				// If a signing secret is configured, route Alertmanager through the
 				// daemon's relay endpoint so payloads get HMAC-signed before forwarding.
-				alertTargetURL := config.AlertWebhookURL
+				alertTargetURL, alertToken := config.AlertWebhookURL, ""
 				if config.AlertWebhookSecret != "" && config.AlertWebhookURL != "" && config.HostIP != "" {
 					alertTargetURL = fmt.Sprintf("http://%s:%d/internal/alert-relay", config.HostIP, config.HTTPPort)
+					alertToken = gateway.AlertRelayToken([]byte(config.JWTSecret))
 				}
-				if err := coreServices.SetupAlerting(context.Background(), alertTargetURL); err != nil {
+				if err := coreServices.SetupAlerting(context.Background(), alertTargetURL, alertToken); err != nil {
 					log.Printf("Warning: Failed to setup alerting: %v. Alerting disabled.", err)
 				} else {
 					log.Printf("Alerting ready (vmalert + Alertmanager)")
@@ -3122,6 +3123,7 @@ skipAppHosting:
 		}
 
 		// Wire alert relay config for HMAC signing
+		gatewayServer.SetAlertRelayToken(gateway.AlertRelayToken([]byte(config.JWTSecret)))
 		if config.AlertWebhookURL != "" {
 			gatewayServer.SetAlertRelayConfig(config.AlertWebhookURL, config.AlertWebhookSecret)
 		}
@@ -3138,7 +3140,7 @@ skipAppHosting:
 	// UpdateAlertingConfig can update the gateway relay config dynamically.
 	if gatewayServer != nil && config.HostIP != "" {
 		relayURL := fmt.Sprintf("http://%s:%d/internal/alert-relay", config.HostIP, config.HTTPPort)
-		containerServer.SetAlertRelayConfig(relayURL, func(webhookURL, secret string) {
+		containerServer.SetAlertRelayConfig(relayURL, gateway.AlertRelayToken([]byte(config.JWTSecret)), func(webhookURL, secret string) {
 			gatewayServer.SetAlertRelayConfig(webhookURL, secret)
 		})
 	}

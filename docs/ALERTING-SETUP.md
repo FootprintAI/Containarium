@@ -10,6 +10,8 @@ VictoriaMetrics ──→ vmalert ──→ Alertmanager ──→ daemon /inter
                                   throttling)     records deliveries to DB)
 ```
 
+The relay accepts only requests that carry the daemon's relay token. The daemon writes that token into the Alertmanager config it generates; no setup is needed.
+
 **Why the daemon relay?** It records every webhook attempt to PostgreSQL (`webhook_deliveries` table), masks credentials in API responses, and lets us swap webhook destinations without restarting Alertmanager.
 
 ## Built-in Alert Rules
