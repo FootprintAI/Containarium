@@ -194,3 +194,19 @@ func TestAmbiguousReExecKeepsTheLaterCommandsOpens(t *testing.T) {
 		t.Fatalf("second command's open tie = %v, want TieAgent", got)
 	}
 }
+
+// The walk keeps the exec's bound as it moves up: an ancestor started before
+// its descendant, so a live holder of an ancestor's pid that started after
+// the bound is a later holder, and the remembered ancestor is used. Here the
+// intermediate parent's exec was not followed, and the short command's pid
+// was taken again between reading the parent and reading the command
+// (review of #4495).
+func TestWalkKeepsTheBoundAboveAnUnseenParent(t *testing.T) {
+	c, live := shortCommand(t)
+	live[shortPID] = liveProc{ppid: sshPID, start: reuseStart}
+	live[120] = liveProc{ppid: shortPID, start: shortStart + 1}
+	l := c.Exec(Exec{Container: box, At: at(3), PID: 121, PPID: 120, StartBound: shortBound + 2})
+	if l.Tie != TieAgent {
+		t.Fatalf("grandchild tie = %v, want TieAgent", l.Tie)
+	}
+}

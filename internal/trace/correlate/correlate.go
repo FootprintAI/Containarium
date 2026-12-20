@@ -298,9 +298,10 @@ func (c *Correlator) agentTie(b *boxState, pid uint32, start, bound uint64) Tie 
 // can be read, is the same one. An agent met this way gives no anchor: the
 // processes between were not seen starting, so when the chain began is not
 // known. start is pid's start time when the caller has it, else 0; bound is
-// an upper bound for it, else 0. A live process at pid that started after the
-// bound is a later holder of the pid: pid is then taken as gone, as when an
-// exec's parent exited and its pid was reused before the exec was followed.
+// an upper bound for it, else 0. A live process at pid, or at any ancestor
+// the walk moves to, that started after the bound is a later holder of the
+// pid: pid is then taken as gone, as when an exec's parent exited and its pid
+// was reused before the exec was followed.
 func (c *Correlator) walk(b *boxState, pid uint32, start, bound uint64) Lineage {
 	for i := 0; i < maxWalk; i++ {
 		if pid <= 1 {
@@ -337,7 +338,8 @@ func (c *Correlator) walk(b *boxState, pid uint32, start, bound uint64) Lineage 
 		if !alive {
 			break
 		}
-		pid, start, bound = next, 0, 0
+		// The bound holds for the parent too: it started before its child.
+		pid, start = next, 0
 	}
 	return Lineage{Tie: TieUnknown}
 }
