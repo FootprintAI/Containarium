@@ -1,6 +1,8 @@
 package recipes
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,6 +59,8 @@ func runInstallScript(t *testing.T, withMCPServer bool, bundleHelpers ...string)
 
 		t.Fatalf("tar: %v\n%s", err, out)
 	}
+
+	writeSums(t, art)
 
 	stubs := t.TempDir()
 	if err := os.WriteFile(filepath.Join(stubs, "npm"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
@@ -120,6 +124,7 @@ func TestInstallAgentRuntime_NoAgentRuntimeFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	writeSums(t, art)
 	// No bundle in the artifact dir: if the script tried to fetch it, it fails.
 	prefix, appDir := t.TempDir(), filepath.Join(t.TempDir(), "app")
 	cmd := exec.Command("bash", "../../../scripts/install-agent-runtime.sh", "--no-agent-runtime") //nolint:gosec // test-only, fixed path
@@ -165,5 +170,109 @@ func TestInstallAgentRuntime_InstallsBundledHelpers(t *testing.T) {
 		if fi.Mode()&0o111 == 0 {
 			t.Errorf("%s is not executable (mode %v)", h, fi.Mode())
 		}
+	}
+}
+
+// writeSums writes the SHA256SUMS.txt a release publishes, over what is in art.
+func writeSums(t *testing.T, art string) {
+	t.Helper()
+	entries, err := os.ReadDir(art)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, e := range entries {
+		body, err := os.ReadFile(filepath.Join(art, e.Name())) //nolint:gosec // test temp dir
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.WriteString(sha256Hex(body) + "  " + e.Name() + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(art, "SHA256SUMS.txt"), []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// agent-box is the hook that enforces a run's command policy, and the installer
+// runs as root: it is installed only once its digest is checked, by rename, and
+// a refused download leaves the installed file alone (#4481).
+func TestInstallAgentRuntime_ChecksAgentBoxDigest(t *testing.T) {
+	const old, next = "#!/bin/sh\necho old\n", "#!/bin/sh\necho next\n"
+	digest := sha256Hex([]byte(next))
+	for _, tc := range []struct {
+		name      string
+		asset     string // "" is no agent-box asset
+		installed string // "" is a fresh box
+		sums      bool   // publish SHA256SUMS.txt for the asset
+		envDigest string
+		tamper    bool // change the asset after its sum is published
+		wantErr   string
+		want      string
+	}{
+		{name: "digest from SHA256SUMS.txt", asset: next, installed: old, sums: true, want: next},
+		{name: "digest from the environment", asset: next, installed: old, envDigest: digest, want: next},
+		{name: "environment wins over the release file", asset: next, installed: old, sums: true, envDigest: strings.Repeat("0", 64), wantErr: "does not match", want: old},
+		{name: "tampered download", asset: next, installed: old, sums: true, tamper: true, wantErr: "does not match", want: old},
+		{name: "tampered download on a fresh box", asset: next, sums: true, tamper: true, wantErr: "does not match"},
+		{name: "no digest anywhere", asset: next, installed: old, wantErr: "no sha256", want: old},
+		{name: "malformed digest", asset: next, installed: old, envDigest: "abc", wantErr: "64 lower-case hex", want: old},
+		{name: "current box downloads nothing", installed: next, envDigest: digest, want: next},
+		{name: "failed download", installed: old, envDigest: digest, wantErr: "agent-box", want: old},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, tool := range []string{"bash", "curl"} {
+				if _, err := exec.LookPath(tool); err != nil {
+					t.Skipf("%s not available", tool)
+				}
+			}
+			art, prefix := t.TempDir(), t.TempDir()
+			write := func(path, body string) {
+				if err := os.WriteFile(path, []byte(body), 0o755); err != nil { //nolint:gosec // test stand-in
+					t.Fatal(err)
+				}
+			}
+			if tc.asset != "" {
+				write(filepath.Join(art, "agent-box-linux-amd64"), tc.asset)
+			}
+			if tc.sums {
+				writeSums(t, art)
+			}
+			if tc.tamper {
+				write(filepath.Join(art, "agent-box-linux-amd64"), tc.asset+"# changed\n")
+			}
+			installed := filepath.Join(prefix, "agent-box")
+			if tc.installed != "" {
+				write(installed, tc.installed)
+			}
+			cmd := exec.Command("bash", "../../../scripts/install-agent-runtime.sh", "--no-agent-runtime") //nolint:gosec // test-only, fixed path
+			cmd.Env = append(os.Environ(), "ARTIFACT_BASE_URL=file://"+art, "PREFIX="+prefix, "AGENT_BOX_SHA256="+tc.envDigest)
+			out, err := cmd.CombinedOutput()
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("install failed: %v\n%s", err, out)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(string(out), tc.wantErr)) {
+				t.Fatalf("err = %v, want failure mentioning %q\n%s", err, tc.wantErr, out)
+			}
+			got, readErr := os.ReadFile(installed) //nolint:gosec // test temp dir
+			if tc.want == "" {
+				if readErr == nil {
+					t.Fatalf("installed %q on a refusal", got)
+				}
+			} else if string(got) != tc.want {
+				t.Fatalf("agent-box = %q, want %q", got, tc.want)
+			}
+			if fi, err := os.Stat(installed); err == nil && fi.Mode().Perm() != 0o755 {
+				t.Errorf("mode = %v, want 0755", fi.Mode())
+			}
+			leftovers, _ := filepath.Glob(filepath.Join(prefix, ".agent-box.*"))
+			if len(leftovers) != 0 {
+				t.Errorf("left behind %v", leftovers)
+			}
+		})
 	}
 }
