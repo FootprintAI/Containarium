@@ -373,10 +373,11 @@ func TestReconcileStoppedAutostart(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			b := newHoldTestBox("alice", tc.state, tc.cfg)
 			if tc.stopReason != pb.StopReason_STOP_REASON_UNSPECIFIED {
-				b.mock.Containers[b.name].StopReason = tc.stopReason.String()
+				tc.cfg[incus.StopReasonKey] = tc.stopReason.String()
 			}
+			b := newHoldTestBox("alice", tc.state, tc.cfg)
+			mirrorStopKeys(b)
 			b.server().ReconcileStoppedAutostart()
 			wantBoxAutostart(t, b, "after the pass", tc.wantAutostart)
 			if got := b.cfg[incus.StopPrevAutostartKey]; got != tc.wantRecord {
@@ -387,6 +388,75 @@ func TestReconcileStoppedAutostart(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mirrorStopKeys copies the stop keys from the box's config into its listed
+// info, the way the real client derives them when it lists instances.
+func mirrorStopKeys(b *holdTestBox) {
+	info := b.mock.Containers[b.name]
+	info.StopReason = b.cfg[incus.StopReasonKey]
+	info.StopPrevAutostart = b.cfg[incus.StopPrevAutostartKey]
+}
+
+// A box started outside the daemon (the SSH wake wrapper and the Incus CLI
+// start the instance directly) keeps boot.autostart off and its stop record.
+// The periodic restore pass puts the value back; it never backfills, so a
+// stopped box is not touched by it.
+func TestRestoreAutostartOfStartedBoxes(t *testing.T) {
+	woken := newHoldTestBox("alice", "Running", map[string]string{
+		incus.BootAutostartKey:     "false",
+		incus.StopPrevAutostartKey: "true",
+	})
+	mirrorStopKeys(woken)
+	logs := captureLogs(t)
+	woken.server().RestoreAutostartOfStartedBoxes()
+	wantBoxAutostart(t, woken, "woken outside the daemon", "true")
+	if rec, ok := woken.cfg[incus.StopPrevAutostartKey]; ok {
+		t.Errorf("%s = %q, want it cleared", incus.StopPrevAutostartKey, rec)
+	}
+	if !strings.Contains(logs.String(), `[autostart] restored box="alice" value=true`) {
+		t.Errorf("restore not logged:\n%s", logs.String())
+	}
+
+	stopped := newHoldTestBox("alice", "Stopped", map[string]string{
+		incus.BootAutostartKey: "true",
+		incus.StopReasonKey:    pb.StopReason_STOP_REASON_API_REQUEST.String(),
+	})
+	mirrorStopKeys(stopped)
+	writes := countConfigWrites(stopped)
+	stopped.server().RestoreAutostartOfStartedBoxes()
+	if *writes != 0 {
+		t.Errorf("the periodic pass made %d write(s) on a stopped box; the backfill is for daemon start only", *writes)
+	}
+}
+
+// The key-unload hook of an encrypted box runs before the autostart
+// bookkeeping, so the config writes cannot use up the time it has.
+func TestStopContainer_AutostartWrittenAfterPostStop(t *testing.T) {
+	b := newHoldTestBox("alice", "Running", map[string]string{incus.BootAutostartKey: "true"})
+	s := b.server()
+	z := newZFSFake()
+	hooks := failingPreStartHooks(t)
+	hooks.zfs = zfscrypt.NewManager(z)
+	s.encryption = hooks
+	callsAtFirstWrite := -1
+	set := b.mock.SetConfigFunc
+	b.mock.SetConfigFunc = func(c, k, v string) error {
+		if (k == incus.StopPrevAutostartKey || k == incus.BootAutostartKey) && callsAtFirstWrite < 0 {
+			callsAtFirstWrite = len(z.calls)
+		}
+		return set(c, k, v)
+	}
+	if _, err := s.StopContainer(testCtx(), &pb.StopContainerRequest{Username: "alice"}); err != nil {
+		t.Fatalf("StopContainer: %v", err)
+	}
+	if len(z.calls) == 0 {
+		t.Fatal("precondition: the post-stop hook made no zfs call, so the order cannot be observed")
+	}
+	if callsAtFirstWrite != len(z.calls) {
+		t.Errorf("autostart was written after %d of %d zfs call(s); want it after the post-stop hook finished", callsAtFirstWrite, len(z.calls))
+	}
+	wantBoxAutostart(t, b, "after stop", "false")
 }
 
 // k8sLifecycleBoxes is a Kubernetes-runtime box backend that only knows how
@@ -418,8 +488,11 @@ func (k *k8sLifecycleBoxes) Get(_ context.Context, ref box.BoxRef) (*box.BoxStat
 func TestStopStart_KubernetesRuntimeWritesNoAutostart(t *testing.T) {
 	// The incus-side mock stands in for the unavailable LXC surface; any
 	// write to it is a failure.
-	b := newHoldTestBox("alice", "Stopped", map[string]string{incus.BootAutostartKey: "true"})
-	b.mock.Containers[b.name].StopReason = pb.StopReason_STOP_REASON_API_REQUEST.String()
+	b := newHoldTestBox("alice", "Stopped", map[string]string{
+		incus.BootAutostartKey: "true",
+		incus.StopReasonKey:    pb.StopReason_STOP_REASON_API_REQUEST.String(),
+	})
+	mirrorStopKeys(b)
 	writes := countConfigWrites(b)
 	k := &k8sLifecycleBoxes{state: pb.ContainerState_CONTAINER_STATE_RUNNING}
 	s := b.server()

@@ -3839,11 +3839,12 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 	// Then the stopped-box pass (#4311): boot.autostart goes off on boxes
 	// stopped before this daemon knew to do it, and back on running boxes
 	// that still carry a stop record. It skips held boxes, so it runs after
-	// the holds are settled.
+	// the holds are settled, and it keeps restoring for boxes started
+	// outside the daemon until ctx is done.
 	if ds.containerServer != nil {
 		go func() {
 			ds.containerServer.ReconcileHolds()
-			ds.containerServer.ReconcileStoppedAutostart()
+			ds.containerServer.RunStoppedAutostartReconciler(ctx)
 		}()
 	}
 

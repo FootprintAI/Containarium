@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"log"
+	"time"
 
 	"github.com/footprintai/containarium/pkg/core/container"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -68,5 +70,53 @@ func (s *ContainerServer) ReconcileStoppedAutostart() {
 	}
 	if err := s.manager.ReconcileStopAutostart(stopAutostartBackfillReasons); err != nil {
 		log.Printf("[autostart] WARNING: startup reconciliation incomplete: %v", err)
+	}
+}
+
+// autostartOffAfterStop is autostartOffStoppedBox for a stop with the given
+// recorded reason. A hold stop is skipped: the hold has turned autostart off
+// already, with its own record.
+func (s *ContainerServer) autostartOffAfterStop(username string, reason pb.StopReason) {
+	if why, ok := autostartOffReasonFor(reason); ok {
+		s.autostartOffStoppedBox(username, why)
+	}
+}
+
+// stoppedAutostartRestoreInterval is how often the daemon looks for boxes
+// that were started outside it and still have boot.autostart turned off by
+// their last stop. It bounds how long such a box would fail to come back
+// after a host restart.
+const stoppedAutostartRestoreInterval = time.Minute
+
+// RestoreAutostartOfStartedBoxes puts boot.autostart back on running boxes
+// that still carry a stop record (#4311). Every start made by the daemon
+// restores it on the way; this is for the starts that do not pass through the
+// daemon: the SSH wake wrapper, the recovery command and the Incus CLI start
+// the instance directly. Restore-only: it never turns autostart off.
+func (s *ContainerServer) RestoreAutostartOfStartedBoxes() {
+	if s.manager == nil {
+		return
+	}
+	if _, isK8s := s.k8sBoxes(); isK8s {
+		return
+	}
+	if err := s.manager.ReconcileStopAutostart(nil); err != nil {
+		log.Printf("[autostart] WARNING: restore pass incomplete: %v", err)
+	}
+}
+
+// RunStoppedAutostartReconciler runs the daemon-start pass once and then the
+// restore pass every stoppedAutostartRestoreInterval until ctx is done.
+func (s *ContainerServer) RunStoppedAutostartReconciler(ctx context.Context) {
+	s.ReconcileStoppedAutostart()
+	t := time.NewTicker(stoppedAutostartRestoreInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.RestoreAutostartOfStartedBoxes()
+		}
 	}
 }

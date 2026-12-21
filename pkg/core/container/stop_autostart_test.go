@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/incus/incustest"
@@ -471,6 +472,8 @@ func TestReconcileStopAutostart(t *testing.T) {
 			Held:       c.cfg[incus.HoldKey] == "true",
 			Role:       incus.Role(c.cfg[incus.RoleKey]),
 			StopReason: c.cfg[incus.StopReasonKey],
+
+			StopPrevAutostart: c.cfg[incus.StopPrevAutostartKey],
 		}
 	}
 	// An instance that is not a box at all (no "-container" suffix).
@@ -522,5 +525,99 @@ func TestReconcileStopAutostart(t *testing.T) {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log is missing %q:\n%s", want, logs.String())
 		}
+	}
+}
+
+// A stop's autostart step and a start of the same box are serialized: the
+// stop step waits for a start in progress and then sees a running box, so it
+// cannot write "false" over the value the start just restored.
+func TestAutostartOffForStop_WaitsForAStartInProgress(t *testing.T) {
+	b := newAutostartBox("Stopped", map[string]string{incus.BootAutostartKey: "false", incus.StopPrevAutostartKey: "true"})
+	m := b.manager()
+	inStart, finishStart := make(chan struct{}), make(chan struct{})
+	b.mock.StartContainerFunc = func(string) error {
+		close(inStart)
+		<-finishStart
+		b.info.State = "Running"
+		return nil
+	}
+	startDone := make(chan error, 1)
+	go func() { startDone <- m.Start("alice") }()
+	<-inStart
+
+	offDone := make(chan bool, 1)
+	go func() {
+		changed, _ := m.AutostartOffForStop("alice", AutostartOffStop)
+		offDone <- changed
+	}()
+	select {
+	case <-offDone:
+		t.Fatal("the stop step ran while a start of the same box was in progress")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(finishStart)
+	if err := <-startDone; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if changed := <-offDone; changed {
+		t.Error("the stop step turned autostart off on a box that had been started")
+	}
+	b.wantAutostart(t, "after the start won", "true")
+	b.wantNoRecord(t, "after the start won")
+}
+
+// The daemon-start pass decides from the state it reads under the box's
+// lock, not from the list taken earlier: a box that was stopped in between
+// keeps autostart off and its record.
+func TestReconcileStopAutostart_RereadsStateBeforeRestoring(t *testing.T) {
+	b := newAutostartBox("Stopped", map[string]string{incus.BootAutostartKey: "false", incus.StopPrevAutostartKey: "true"})
+	b.mock.ListContainersFunc = func() ([]incus.ContainerInfo, error) {
+		stale := *b.info
+		stale.State = "Running"
+		stale.StopPrevAutostart = "true"
+		return []incus.ContainerInfo{stale}, nil
+	}
+	if err := b.manager().ReconcileStopAutostart(nil); err != nil {
+		t.Fatalf("ReconcileStopAutostart: %v", err)
+	}
+	if b.writes != 0 {
+		t.Errorf("%d config write(s) on a box that is stopped now; config = %v", b.writes, b.cfg)
+	}
+}
+
+// With no backfill reasons the pass only restores: this is the periodic run
+// that picks up a box started outside the daemon (wake-on-SSH, the Incus
+// CLI). A running box with no record costs no config read.
+func TestReconcileStopAutostart_RestoreOnly(t *testing.T) {
+	woken := newAutostartBox("Running", map[string]string{incus.BootAutostartKey: "false", incus.StopPrevAutostartKey: "true"})
+	woken.info.StopPrevAutostart = "true"
+	if err := woken.manager().ReconcileStopAutostart(nil); err != nil {
+		t.Fatalf("ReconcileStopAutostart: %v", err)
+	}
+	woken.wantAutostart(t, "woken outside the daemon", "true")
+	woken.wantNoRecord(t, "woken outside the daemon")
+
+	stopped := newAutostartBox("Stopped", map[string]string{
+		incus.BootAutostartKey: "true",
+		incus.StopReasonKey:    pb.StopReason_STOP_REASON_API_REQUEST.String(),
+	})
+	stopped.info.StopReason = pb.StopReason_STOP_REASON_API_REQUEST.String()
+	if err := stopped.manager().ReconcileStopAutostart(nil); err != nil {
+		t.Fatalf("ReconcileStopAutostart: %v", err)
+	}
+	if stopped.writes != 0 {
+		t.Errorf("restore-only pass made %d write(s) on a stopped box", stopped.writes)
+	}
+
+	plain := newAutostartBox("Running", map[string]string{incus.BootAutostartKey: "true"})
+	reads := 0
+	raw := plain.mock.GetRawInstanceFunc
+	plain.mock.GetRawInstanceFunc = func(n string) (map[string]string, string, error) { reads++; return raw(n) }
+	if err := plain.manager().ReconcileStopAutostart(nil); err != nil {
+		t.Fatalf("ReconcileStopAutostart: %v", err)
+	}
+	if reads != 0 {
+		t.Errorf("a running box with no stop record cost %d config read(s), want 0", reads)
 	}
 }

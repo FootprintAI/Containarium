@@ -650,6 +650,11 @@ type ContainerInfo struct {
 	// maps it to the typed enum.
 	StopReason string
 
+	// StopPrevAutostart mirrors user.containarium.stop_prev_autostart
+	// (#4311): non-empty while an ordinary stop has boot.autostart turned
+	// off for this box.
+	StopPrevAutostart string
+
 	// DeleteAfterStoppedSeconds mirrors
 	// user.containarium.delete_after_stopped_seconds — the per-box
 	// stopped→delete window (#525). 0 = never delete on stop. Independent of
@@ -1479,6 +1484,7 @@ func containerInfoFromInstance(inst *api.Instance) ContainerInfo {
 			TTLExpiresAt:              parseTTLExpiresAt(inst.Config),
 			StoppedAt:                 parseStoppedAt(inst.Config),
 			StopReason:                inst.Config[StopReasonKey],
+			StopPrevAutostart:         inst.Config[StopPrevAutostartKey],
 			DeleteAfterStoppedSeconds: parseDeleteAfterStoppedSeconds(inst.Config),
 			DeletePolicy:              inst.Config[DeletePolicyKey],
 			ToolAccess:                inst.Config[ToolAccessKey],
@@ -1564,6 +1570,7 @@ func (c *Client) GetContainer(name string) (*ContainerInfo, error) {
 		TTLExpiresAt:         parseTTLExpiresAt(inst.Config),
 		StoppedAt:            parseStoppedAt(inst.Config),
 		StopReason:           inst.Config[StopReasonKey],
+		StopPrevAutostart:    inst.Config[StopPrevAutostartKey],
 		DeletePolicy:         inst.Config[DeletePolicyKey],
 		ToolAccess:           inst.Config[ToolAccessKey],
 		PostStartPending:     postStartPendingFromConfig(inst.Config),

@@ -2281,15 +2281,9 @@ func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContain
 		alreadyStopped = true
 	}
 
-	// The box is down on this backend: turn boot.autostart off so a host or
-	// Incus restart does not start it again (#4311). After the stop, never
-	// before, so a failed stop leaves a running box that still comes back.
-	// A hold stop is skipped: the hold has done it, with its own record.
-	if why, ok := autostartOffReasonFor(reason); ok {
-		s.autostartOffStoppedBox(req.Username, why)
-	}
-
 	if alreadyStopped {
+		// Already down: still make sure a restart does not start it (#4311).
+		s.autostartOffAfterStop(req.Username, reason)
 		info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username})
 		if err != nil {
 			return nil, fmt.Errorf("container already stopped but failed to get info: %w", err)
@@ -2313,6 +2307,12 @@ func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContain
 	// learns from the log, and "key still in use" (a co-tenant still
 	// running under the same encryptionroot) is the expected case.
 	s.encryption.PostStop(ctx, req.Username+"-container")
+
+	// The box is down on this backend: turn boot.autostart off so a host or
+	// Incus restart does not start it again (#4311). After the stop, never
+	// before, so a failed stop leaves a running box that still comes back;
+	// and after the key unload above, which must not wait on bookkeeping.
+	s.autostartOffAfterStop(req.Username, reason)
 
 	info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username})
 	if err != nil {
