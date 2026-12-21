@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -59,5 +60,26 @@ func TestPrintProvisioningError(t *testing.T) {
 	}
 	if strings.Contains(out, "\x1b") {
 		t.Errorf("a control sequence reached the terminal: %q", out)
+	}
+}
+
+// CodeRabbit on PR #4532: a box whose create failed has no instance to
+// delete, so `create --force` must not try (the delete would fail and stop
+// the replacement create). Any other box that answers is replaced.
+func TestExistsForForce(t *testing.T) {
+	for _, tc := range []struct {
+		info *incus.ContainerInfo
+		err  error
+		want bool
+	}{
+		{&incus.ContainerInfo{State: "CONTAINER_STATE_RUNNING"}, nil, true},
+		{&incus.ContainerInfo{State: "CONTAINER_STATE_STOPPED"}, nil, true},
+		{&incus.ContainerInfo{State: "CONTAINER_STATE_CREATING"}, nil, true},
+		{&incus.ContainerInfo{State: "CONTAINER_STATE_ERROR", ProvisioningError: createFailure}, nil, false},
+		{nil, errors.New("container not found"), false},
+	} {
+		if got := existsForForce(tc.info, tc.err); got != tc.want {
+			t.Errorf("existsForForce(%+v, %v) = %v, want %v", tc.info, tc.err, got, tc.want)
+		}
 	}
 }

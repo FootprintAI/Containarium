@@ -865,9 +865,12 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			}
 			// The peer provisions an async create in the background; remember
 			// where, so GetContainer can report how it ends (#4250).
+			// A settled answer clears the record an earlier create left.
 			switch respBody.GetContainer().GetState() {
 			case pb.ContainerState_CONTAINER_STATE_CREATING, pb.ContainerState_CONTAINER_STATE_PROVISIONING:
 				s.recordForwardedCreation(req.Username, peer.ID)
+			default:
+				s.forgetForwardedCreation(req.Username, s.loadForwardedCreation(req.Username))
 			}
 			return respBody, nil
 		}
@@ -1689,12 +1692,7 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 	// Try to get from Incus
 	info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username})
 	if err != nil || info == nil {
-		// Not found locally. A create this daemon forwarded is read from the
-		// peer it went to, which alone still reports it once it has failed
-		// (#4250); any other box is looked up across the peers' lists.
-		if c, ok := s.forwardedCreationState(ctx, req.Username); ok {
-			return &pb.GetContainerResponse{Container: c}, nil
-		}
+		// Not found locally — try peers
 		if s.peerPool != nil {
 			authToken := extractAuthToken(ctx)
 			peerContainers, _ := s.peerPool.ListContainers(authToken)
@@ -1705,11 +1703,22 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 					proto := toProtoContainer(&st)
 					proto.Pool = s.resolvePool(proto.BackendId)
 					proto.SshHost = s.sshHost
+					// The box listed on another backend is the current one;
+					// a create remembered elsewhere is past (#4250).
+					if rec := s.loadForwardedCreation(req.Username); rec != nil && rec.backendID != proto.BackendId {
+						s.forgetForwardedCreation(req.Username, rec)
+					}
 					return &pb.GetContainerResponse{
 						Container: proto,
 					}, nil
 				}
 			}
+		}
+		// No peer lists it. A create this daemon forwarded is read from the
+		// peer it went to, which alone still reports it once it has failed
+		// (#4250).
+		if c, ok := s.forwardedCreationState(ctx, req.Username); ok {
+			return &pb.GetContainerResponse{Container: c}, nil
 		}
 
 		// If we had a pending creation that completed, clean it up
@@ -1768,10 +1777,12 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 	defer func() {
 		s.platformStats.RecordProvisionAttempt(platformstats.OperationDelete, err == nil, time.Since(provisionStart))
 	}()
+	// A deleted box has no forwarded create left to report (#4250). Only
+	// the record read here is dropped, not one a create stores meanwhile.
+	fwdRec := s.loadForwardedCreation(req.Username)
 	defer func() {
-		// A deleted box has no forwarded create left to report (#4250).
 		if err == nil {
-			s.forgetForwardedCreation(req.Username)
+			s.forgetForwardedCreation(req.Username, fwdRec)
 		}
 	}()
 

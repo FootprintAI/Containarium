@@ -28,32 +28,53 @@ import (
 // the same budget ForwardRequest gives a GET.
 const forwardedCreationReadTimeout = 5 * time.Second
 
-// recordForwardedCreation remembers that username's create went to backendID
-// and is still in flight there.
-func (s *ContainerServer) recordForwardedCreation(username, backendID string) {
-	s.forwardedCreations.Store(username, backendID)
+// forwardedCreation is one forwarded create's record. Each create stores a
+// new one, and a record is dropped by identity, so an operation that read an
+// older record never drops a newer create's.
+type forwardedCreation struct {
+	backendID string
 }
 
-// forgetForwardedCreation drops username's record, if any.
-func (s *ContainerServer) forgetForwardedCreation(username string) {
-	s.forwardedCreations.Delete(username)
+// recordForwardedCreation remembers that username's create went to backendID
+// and is still in flight there, replacing any earlier record.
+func (s *ContainerServer) recordForwardedCreation(username, backendID string) *forwardedCreation {
+	rec := &forwardedCreation{backendID: backendID}
+	s.forwardedCreations.Store(username, rec)
+	return rec
+}
+
+// loadForwardedCreation returns username's record, or nil.
+func (s *ContainerServer) loadForwardedCreation(username string) *forwardedCreation {
+	v, ok := s.forwardedCreations.Load(username)
+	if !ok {
+		return nil
+	}
+	rec, _ := v.(*forwardedCreation)
+	return rec
+}
+
+// forgetForwardedCreation drops username's record if it is still rec.
+func (s *ContainerServer) forgetForwardedCreation(username string, rec *forwardedCreation) {
+	if rec != nil {
+		s.forwardedCreations.CompareAndDelete(username, rec)
+	}
 }
 
 // forwardedCreationState asks the peer a create for username was forwarded
 // to for the box, and reports false when there is no record or the peer gives
-// no usable answer (the caller then looks the box up by listing). The record
-// is dropped once the box has settled (the list lookup finds a settled box)
-// or the peer no longer has it; a failed create keeps it, so every poll reads
-// the cause.
+// no usable answer. GetContainer calls it only when no peer lists the box,
+// which is what a failed create looks like. The record is dropped once the
+// box has settled or the peer no longer has it; a failed create keeps it, so
+// every poll reads the cause.
 func (s *ContainerServer) forwardedCreationState(ctx context.Context, username string) (*pb.Container, bool) {
-	v, ok := s.forwardedCreations.Load(username)
-	if !ok || s.peerPool == nil {
+	rec := s.loadForwardedCreation(username)
+	if rec == nil || s.peerPool == nil {
 		return nil, false
 	}
-	backendID, _ := v.(string)
-	peer := s.peerPool.Get(backendID)
+	// A peer missing from the pool may be reconnecting (a tunnel drop
+	// removes it until discovery adds it back): keep the record.
+	peer := s.peerPool.Get(rec.backendID)
 	if peer == nil {
-		s.forgetForwardedCreation(username)
 		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, forwardedCreationReadTimeout)
@@ -64,7 +85,7 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 		return nil, false
 	}
 	if code == http.StatusNotFound {
-		s.forgetForwardedCreation(username)
+		s.forgetForwardedCreation(username, rec)
 		return nil, false
 	}
 	if code != http.StatusOK {
@@ -81,7 +102,7 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 		c.ProvisioningError = ""
 	default:
 		c.ProvisioningError = ""
-		s.forgetForwardedCreation(username)
+		s.forgetForwardedCreation(username, rec)
 	}
 	c.BackendId = peer.ID
 	c.Pool = s.resolvePool(c.BackendId)
