@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -147,7 +148,7 @@ func (ks *KeyStore) Sync(backendID, backendIP string, httpPort int) error {
 
 	ks.mu.Lock()
 	bk := ks.ensureBackendLocked(backendID, backendIP)
-	bk.users = keysResp.Keys
+	bk.users = filterValidUsers(keysResp.Keys)
 	bk.sshPort = keysResp.SSHPort
 	bk.lastSync = time.Now()
 	bk.lastErr = nil
@@ -226,6 +227,10 @@ func (ks *KeyStore) Apply() error {
 	for _, id := range backendIDs {
 		bk := ks.backends[id]
 		for _, u := range bk.users {
+			if !validSyncedUsername(u.Username) {
+				log.Printf("[keysync] ignoring invalid username %q from backend %q", u.Username, id)
+				continue
+			}
 			if seen[u.Username] {
 				continue // first backend to claim a user wins
 			}
@@ -649,4 +654,22 @@ func (ks *KeyStore) LastSyncErr() error {
 		}
 	}
 	return nil
+}
+
+// syncedUsernameRE bounds what a backend may name a login. The name becomes a
+// directory under /etc/sshpiper/users and a YAML value, so it must never carry
+// a path separator, a leading dot, whitespace or control characters.
+var syncedUsernameRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@+-]{0,127}$`)
+
+func validSyncedUsername(name string) bool { return syncedUsernameRE.MatchString(name) }
+
+// filterValidUsers drops entries whose username fails validSyncedUsername.
+func filterValidUsers(in []gateway.UserKeys) []gateway.UserKeys {
+	out := make([]gateway.UserKeys, 0, len(in))
+	for _, u := range in {
+		if validSyncedUsername(u.Username) {
+			out = append(out, u)
+		}
+	}
+	return out
 }

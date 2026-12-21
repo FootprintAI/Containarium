@@ -447,3 +447,22 @@ func TestWriteCATrustBundleFile(t *testing.T) {
 		}
 	})
 }
+
+func TestSyncedUsernameRejectsPathAndYAMLTricks(t *testing.T) {
+	bad := []string{"", "..", ".", "../../../root/.ssh", "a/b", `a\b`, ".hidden", "a b", "a\nb", "a\x00b", "x: y\n- z", strings.Repeat("a", 129)}
+	for _, n := range bad {
+		if validSyncedUsername(n) {
+			t.Errorf("username %q must be rejected", n)
+		}
+	}
+	for _, n := range []string{"alice", "bob.smith", "a_b-c", "dev@example.com", "9lives"} {
+		if !validSyncedUsername(n) {
+			t.Errorf("username %q must be accepted", n)
+		}
+	}
+	// A hostile backend's entry is dropped before it can reach the filesystem.
+	got := filterValidUsers([]gateway.UserKeys{{Username: "../../../root/.ssh", AuthorizedKeys: "k"}, {Username: "ok", AuthorizedKeys: "k"}})
+	if len(got) != 1 || got[0].Username != "ok" {
+		t.Fatalf("filterValidUsers = %+v", got)
+	}
+}
