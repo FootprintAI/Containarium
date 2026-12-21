@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -829,8 +830,14 @@ func (s *RecipeServer) rerunPendingPostStart(ctx context.Context, recipeID, name
 // own; the exit status decides. It is tolerated only when it is the only
 // problem: the exec path joins a wait/transport error with the cap error and
 // reports exit 0 then, so errors.Is alone would hide a timeout (#3545).
+//
+// The one thing read from the output is recipeGatewaySkippedMarker, which is
+// answered with a fixed daemon log line (#4248).
 func runPostStart(boxes recipeBoxes, containerName, script string) error {
-	_, _, code, err := boxes.ExecWithExitCode(containerName, []string{"bash", "-c", script})
+	_, stderr, code, err := boxes.ExecWithExitCode(containerName, []string{"bash", "-c", script})
+	if slices.Contains(strings.Split(stderr, "\n"), recipeGatewaySkippedMarker) {
+		log.Printf("[recipe] model-gateway setup skipped on %q: the gateway host could not be resolved in the box; gateway env not exported", containerName)
+	}
 	if err != nil && !onlyOutputCapErr(err) {
 		return err
 	}

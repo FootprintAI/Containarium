@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,6 +69,71 @@ func TestBuildPostStartScript_GatewayHostLookupIsFailOpen(t *testing.T) {
 			}
 			if got := stderr.String(); got != tc.wantStderr {
 				t.Errorf("stderr = %q, want %q", got, tc.wantStderr)
+			}
+		})
+	}
+}
+
+// bashBoxes runs the post_start command for real, under bash on the given PATH.
+type bashBoxes struct {
+	recipeBoxes
+	path string
+}
+
+func (b bashBoxes) ExecWithExitCode(_ string, command []string) (string, string, int, error) {
+	cmd := exec.Command(command[0], command[1:]...) //nolint:gosec // test-built script
+	cmd.Env = []string{"PATH=" + b.path}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return stdout.String(), stderr.String(), exit.ExitCode(), nil
+	}
+	return stdout.String(), stderr.String(), 0, err
+}
+
+// TestRunPostStart_LogsSkippedGatewaySetup: post_start output is discarded, so
+// the daemon writes its own line when the script reports that it skipped the
+// model-gateway setup, and copies none of the output into it (#4248).
+func TestRunPostStart_LogsSkippedGatewaySetup(t *testing.T) {
+	awk, err := exec.LookPath("awk")
+	if err != nil {
+		t.Fatalf("awk: %v", err)
+	}
+	const want = `[recipe] model-gateway setup skipped on "alice-container": ` +
+		"the gateway host could not be resolved in the box; gateway env not exported\n"
+	for _, tc := range []struct {
+		name    string
+		ip      string // body of the fake `ip`; "" = no `ip` on PATH
+		lastCmd string
+		wantLog string
+		wantErr bool
+	}{
+		{"skipped, post_start succeeds", "", "true", want, false},
+		{"skipped, post_start then fails", "", "false", want, true},
+		{"gateway env exported", "echo 'default via 192.0.2.1 dev eth0'", "true", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			if err := os.Symlink(awk, filepath.Join(bin, "awk")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.ip != "" {
+				if err := os.WriteFile(filepath.Join(bin, "ip"), []byte("#!/bin/sh\n"+tc.ip+"\n"), 0o700); err != nil { //nolint:gosec // test fake must be executable
+					t.Fatal(err)
+				}
+			}
+			recipe := &pb.Recipe{Id: "r", PostStart: []string{`echo output-secret; echo error-secret >&2`, tc.lastCmd}}
+			script := buildPostStartScript(recipe, nil, gatewayRecipeEnvExports("anthropic", 8080, "tok-abc"), recipeWorkspace{})
+
+			logs := capturePostStartLog(t)
+			err := runPostStart(bashBoxes{path: bin}, "alice-container", script)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if got := logs.String(); got != tc.wantLog {
+				t.Errorf("daemon log = %q, want %q", got, tc.wantLog)
 			}
 		})
 	}

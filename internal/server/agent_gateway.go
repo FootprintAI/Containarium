@@ -245,6 +245,12 @@ func gatewayEnvScript(provider string, httpPort int, token, seedDir string) (str
 	return b.String(), nil
 }
 
+// recipeGatewaySkippedMarker is the stderr line gatewayRecipeEnvExports prints
+// when it exports nothing. runPostStart looks for it, because post_start output
+// is otherwise discarded (#4248). It must stay free of single quotes: the
+// script prints it single-quoted.
+const recipeGatewaySkippedMarker = "model-gateway: could not resolve host from default route; gateway env not exported"
+
 // gatewayRecipeEnvExports returns shell lines that resolve the daemon host from
 // the box's default route and EXPORT the managed model-gateway contract into the
 // post_start environment (not a file): CONTAINARIUM_MODEL_GATEWAY_URL, pointing
@@ -262,7 +268,7 @@ func gatewayRecipeEnvExports(provider string, httpPort int, token string) string
 	// (#4248). An unresolved host exports neither variable.
 	b.WriteString("__ctn_host=\"$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')\" || true\n")
 	b.WriteString("if [ -z \"$__ctn_host\" ]; then\n")
-	b.WriteString("echo 'model-gateway: could not resolve host from default route; gateway env not exported' >&2\n")
+	fmt.Fprintf(&b, "echo '%s' >&2\n", recipeGatewaySkippedMarker)
 	b.WriteString("else\n")
 	fmt.Fprintf(&b, "export CONTAINARIUM_MODEL_GATEWAY_URL=\"http://$__ctn_host:%d/v1/model/%s\"\n", httpPort, provider)
 	fmt.Fprintf(&b, "export CONTAINARIUM_GATEWAY_TOKEN=%s\n", shellSingleQuote(token))
