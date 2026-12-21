@@ -603,6 +603,11 @@ type ContainerInfo struct {
 	// get or list can report them (#4200).
 	ProvisioningWarnings []string
 
+	// ProvisioningError is why the box's async create failed (#4250), as the
+	// daemon reports it with state ERROR. Set only on a client's read of a
+	// remote daemon; empty for every other box.
+	ProvisioningError string
+
 	// PodmanEnabled mirrors user.containarium.podman_enabled: whether the box
 	// was created with podman support. True for boxes that predate the key.
 	PodmanEnabled bool

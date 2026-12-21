@@ -15045,6 +15045,10 @@
             "type": "string"
           },
           "description": "Provisioning steps that failed without failing the box's last successful\ncreate (a stack's pre- or post-install step, #4171), so the person who\ncreated it can read them after an async create settles (#4200). The same\nlines CreateContainerResponse.warnings returns, kept in the\nuser.containarium.provisioning_warnings Incus config key: at most 8\nentries of at most 1024 bytes each; a longer line is cut, and past 8 the\nlast entry says how many more were left out (the daemon log has them\nall). Empty when every step succeeded, and on a box created before this\nfield existed. Read-only; a new create starts with none."
+        },
+        "provisioningError": {
+          "type": "string",
+          "description": "Why the box's async create failed (#4250): the error the create returned\nwhen it ran synchronously, such as an image pull failure or a refused\nnetwork guard. Set only while state is ERROR after a failed create, on\nthe daemon that ran it and on a daemon that forwarded the create to it.\nEmpty in every other state, and from a daemon that predates the field\n(ERROR then carries no cause). Read-only; held in memory by the daemon\nthat ran the create, so a daemon restart forgets it."
         }
       }
     },

@@ -762,6 +762,11 @@ func waitForContainerReady(getFn func(string) (*incus.ContainerInfo, error), use
 			case "RUNNING", "STOPPED":
 				return info, nil
 			case "ERROR":
+				// The daemon says why (#4250); one that predates the
+				// field does not, and its log is the only place left.
+				if info.ProvisioningError != "" {
+					return nil, fmt.Errorf("provisioning failed for %s: %s", username, escapeControl(info.ProvisioningError))
+				}
 				return nil, fmt.Errorf("provisioning failed for %s: daemon reports ERROR (see the daemon log for the cause)", username)
 			}
 		}

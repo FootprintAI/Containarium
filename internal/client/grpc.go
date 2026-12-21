@@ -2410,6 +2410,8 @@ func applyProtoLifecycle(info *incus.ContainerInfo, c *pb.Container) {
 	}
 	// Kept from the box's create (#4200), so `containarium get` shows them.
 	info.ProvisioningWarnings = c.ProvisioningWarnings
+	// Why a failed async create failed (#4250).
+	info.ProvisioningError = c.ProvisioningError
 }
 
 // QueryTraceEvents reads one page of a session's agent task trace via gRPC

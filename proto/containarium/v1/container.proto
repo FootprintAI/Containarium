@@ -405,6 +405,15 @@ message Container {
   // all). Empty when every step succeeded, and on a box created before this
   // field existed. Read-only; a new create starts with none.
   repeated string provisioning_warnings = 36;
+
+  // Why the box's async create failed (#4250): the error the create returned
+  // when it ran synchronously, such as an image pull failure or a refused
+  // network guard. Set only while state is ERROR after a failed create, on
+  // the daemon that ran it and on a daemon that forwarded the create to it.
+  // Empty in every other state, and from a daemon that predates the field
+  // (ERROR then carries no cause). Read-only; held in memory by the daemon
+  // that ran the create, so a daemon restart forgets it.
+  string provisioning_error = 37;
 }
 
 // StopReason says why a box last stopped (#3977). The daemon names a reason
