@@ -1150,13 +1150,19 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// line that describes what happened. Reporting it as a failure
 			// is what let cleanup deletes masquerade as independent
 			// confirmations of a create bug during cloud#920.
+			//
+			// A failure is recorded now. A success is not: the entry stays
+			// in flight until the publish steps below have run, so
+			// GetContainer/ListContainers keep answering CREATING or
+			// PROVISIONING until the box is as usable as a sync create's
+			// answer says it is (#4251).
 			s.pendingMu.Lock()
 			pending, exists := s.pendingCreations[req.Username]
 			cancelled := exists && pending.Cancelled
 			switch {
 			case cancelled:
 				delete(s.pendingCreations, req.Username)
-			case exists:
+			case exists && (err != nil || info == nil):
 				pending.Done = true
 				pending.Error = err
 			}
@@ -1204,6 +1210,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// secrets, events, the sentinel push, host-side SSH access — so
 			// an async box is the same box a sync create returns (#4236).
 			s.publishCreatedBox(bg, req, info)
+			s.finishPublishedCreation(req.Username, pending)
 		}()
 
 		// Return immediately with CREATING state
@@ -1846,6 +1853,26 @@ func (s *ContainerServer) retirePendingCreation(username string, read *PendingCr
 	if cur, ok := s.pendingCreations[username]; ok && cur == read {
 		delete(s.pendingCreations, username)
 	}
+}
+
+// finishPublishedCreation ends an async creation whose box is published, so
+// GetContainer and ListContainers report the box itself from now on (#4251).
+// It acts only on the entry the creation recorded. A delete that landed
+// during the publish steps cancelled it; the delete removed the box, which
+// existed by then, so the entry is dropped and nothing is left to reap.
+func (s *ContainerServer) finishPublishedCreation(username string, read *PendingCreation) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	cur, ok := s.pendingCreations[username]
+	if !ok || cur != read {
+		return
+	}
+	if cur.Cancelled {
+		delete(s.pendingCreations, username)
+		log.Printf("Async container creation for %q cancelled by delete request while it was being published", username)
+		return
+	}
+	cur.Done = true
 }
 
 // cancelPendingCreation flags an in-flight async creation for this user as
