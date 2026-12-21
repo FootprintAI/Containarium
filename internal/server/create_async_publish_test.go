@@ -85,9 +85,23 @@ func TestAsyncCreate_NotRunningUntilPublishStepsFinish(t *testing.T) {
 		t.Errorf("state while the sentinel push is held = %v, want CREATING or PROVISIONING", st)
 	}
 
+	// Poll while the creation finishes, as `create --wait` does, until the
+	// box reads RUNNING: each poll reads the entry the creating goroutine is
+	// finishing, which the race detector checks (#4251 review).
 	release()
-	if p := waitPendingDone(t, s, "alice"); p.Error != nil {
-		t.Fatalf("async create recorded an error: %v", p.Error)
+	ctx := asyncCreateCtx(context.Background())
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := s.GetContainer(ctx, &pb.GetContainerRequest{Username: "alice"})
+		if err != nil {
+			t.Fatalf("GetContainer while finishing: %v", err)
+		}
+		if got.GetContainer().GetState() == pb.ContainerState_CONTAINER_STATE_RUNNING {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("box never read RUNNING after publishing; last state %v", got.GetContainer().GetState())
+		}
 	}
 	if st := getState(t, s); st != pb.ContainerState_CONTAINER_STATE_RUNNING {
 		t.Errorf("state after publishing = %v, want RUNNING", st)

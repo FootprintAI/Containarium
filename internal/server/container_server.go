@@ -1636,14 +1636,21 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 	}
 
 	// Check if there's a pending async creation
+	// The creating goroutine writes the entry's fields under pendingMu, so
+	// they are read from a copy taken under the lock; the pointer is kept
+	// only for retirePendingCreation's identity check (#4251).
 	s.pendingMu.RLock()
 	pending, hasPending := s.pendingCreations[req.Username]
+	var snap PendingCreation
+	if hasPending {
+		snap = *pending
+	}
 	s.pendingMu.RUnlock()
 
-	if pending.active() {
+	if hasPending && snap.active() {
 		// Determine if creating or provisioning
 		state := pb.ContainerState_CONTAINER_STATE_CREATING
-		if pending.Provisioning {
+		if snap.Provisioning {
 			state = pb.ContainerState_CONTAINER_STATE_PROVISIONING
 		}
 		return &pb.GetContainerResponse{
@@ -1655,9 +1662,9 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		}, nil
 	}
 
-	if hasPending && pending.Done && pending.Error != nil {
+	if hasPending && snap.Done && snap.Error != nil {
 		// Creation failed - return ERROR state with error details
-		log.Printf("Async creation failed for %q: %v", req.Username, pending.Error)
+		log.Printf("Async creation failed for %q: %v", req.Username, snap.Error)
 		return &pb.GetContainerResponse{
 			Container: &pb.Container{
 				Name:     fmt.Sprintf("%s-container", req.Username),
@@ -1689,7 +1696,7 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		}
 
 		// If we had a pending creation that completed, clean it up
-		if hasPending && pending.Done {
+		if hasPending && snap.Done {
 			s.retirePendingCreation(req.Username, pending)
 		}
 		if err == nil {
@@ -1702,7 +1709,7 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 	// in flight stays: the creating goroutine drops it once it returns, and
 	// if the delete that cancelled it fails, uncancelPendingCreation needs
 	// it back, or the box reads RUNNING before it is published (#4251).
-	if hasPending && pending.Done {
+	if hasPending && snap.Done {
 		s.retirePendingCreation(req.Username, pending)
 	}
 
