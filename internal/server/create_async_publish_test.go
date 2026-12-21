@@ -144,3 +144,47 @@ func TestAsyncCreate_DeleteDuringPublishDropsTheCreation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 	}
 }
+
+// A delete that cancels the creation during publishing and then fails hands
+// the creation back (uncancelPendingCreation). A GetContainer read in between
+// must not have retired the in-flight entry, or the box reads RUNNING before
+// it is published.
+func TestAsyncCreate_FailedDeleteDuringPublishKeepsTheCreationInFlight(t *testing.T) {
+	jump := stubJumpAccounts(t)
+	url, entered, release := heldSentinel(t)
+	boxes := &slowBoxes{release: make(chan struct{})}
+	s := asyncTestServer(boxes)
+	s.peerPool = NewPeerPool("backend-a", url, nil, "pool-a")
+
+	if _, err := s.CreateContainer(asyncCreateCtx(context.Background()), &pb.CreateContainerRequest{Username: "alice", Async: true}); err != nil {
+		t.Fatalf("async create: %v", err)
+	}
+	close(boxes.release)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the async create never pushed the new key to the sentinel")
+	}
+
+	cancelled := s.cancelPendingCreation("alice")
+	if !cancelled {
+		t.Fatal("a delete during the publish steps found no in-flight creation to cancel")
+	}
+	_ = getState(t, s) // a poll while the delete is under way
+	s.uncancelPendingCreation("alice", cancelled)
+
+	switch st := getState(t, s); st {
+	case pb.ContainerState_CONTAINER_STATE_CREATING, pb.ContainerState_CONTAINER_STATE_PROVISIONING:
+	default:
+		t.Errorf("state after the failed delete, publish still held = %v, want CREATING or PROVISIONING", st)
+	}
+
+	release()
+	if p := waitPendingDone(t, s, "alice"); p.Error != nil {
+		t.Fatalf("async create recorded an error: %v", p.Error)
+	}
+	select {
+	case <-jump:
+	case <-time.After(5 * time.Second):
+	}
+}

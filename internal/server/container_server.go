@@ -1698,8 +1698,11 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		return nil, fmt.Errorf("failed to get container: %w", err)
 	}
 
-	// Clean up pending creation if exists.
-	if hasPending {
+	// Clean up a finished pending creation. A cancelled one that is still
+	// in flight stays: the creating goroutine drops it once it returns, and
+	// if the delete that cancelled it fails, uncancelPendingCreation needs
+	// it back, or the box reads RUNNING before it is published (#4251).
+	if hasPending && pending.Done {
 		s.retirePendingCreation(req.Username, pending)
 	}
 
