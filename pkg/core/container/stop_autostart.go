@@ -127,7 +127,21 @@ func (m *Manager) autostartOff(name string, cfg map[string]string, reason Autost
 	return true, nil
 }
 
-// restoreAutostart puts back the boot.autostart value recorded by an ordinary
+// restoreAutostartIfRunning restores the recorded value on a box that is
+// running now: the case of a start request that found the box already up
+// with the record still on it. The state is read under the lock because the
+// caller's own reading may be stale: a stop that landed since has turned
+// autostart off again, and that box must keep it off.
+func (m *Manager) restoreAutostartIfRunning(name string) bool {
+	defer m.lockBox(name)()
+	info, err := m.incus.GetContainer(name)
+	if err != nil || info == nil || info.State != "Running" {
+		return false
+	}
+	return m.restoreAutostartLocked(name)
+}
+
+// restoreAutostartLocked puts back the boot.autostart value recorded by an ordinary
 // stop and clears the record. It reports whether it restored anything. A box
 // with no record is left exactly as it is, which is how a box created with
 // autostart off keeps it off. A held or core box is never written.
@@ -135,13 +149,8 @@ func (m *Manager) autostartOff(name string, cfg map[string]string, reason Autost
 // Best-effort by design: a start must not fail because this write did. The
 // record is cleared only after the value is back, so a failure leaves it for
 // the next start or for the daemon-start pass.
-func (m *Manager) restoreAutostart(name string) bool {
-	defer m.lockBox(name)()
-	return m.restoreAutostartLocked(name)
-}
-
-// restoreAutostartLocked is restoreAutostart for a caller that already holds
-// the box's lock.
+//
+// The caller holds the box's lock.
 func (m *Manager) restoreAutostartLocked(name string) bool {
 	cfg, _, err := m.incus.GetRawInstance(name)
 	if err != nil {

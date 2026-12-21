@@ -1429,7 +1429,7 @@ func (m *Manager) StartIfStopped(username string) (changed bool, err error) {
 	name := username + "-container"
 	changed, err = m.ensureState(name, "Running", m.startInstance)
 	if err == nil && !changed {
-		m.restoreAutostart(name)
+		m.restoreAutostartIfRunning(name)
 	}
 	return changed, err
 }

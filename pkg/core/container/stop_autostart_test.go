@@ -621,3 +621,28 @@ func TestReconcileStopAutostart_RestoreOnly(t *testing.T) {
 		t.Errorf("a running box with no stop record cost %d config read(s), want 0", reads)
 	}
 }
+
+// StartIfStopped sees a running box and skips the start; a stop then brings
+// the box down and turns autostart off before StartIfStopped gets to its
+// leftover-record restore. That restore must look at the box again under the
+// lock, or it would hand a stopped box its autostart back.
+func TestStartIfStopped_DoesNotRestoreABoxStoppedMeanwhile(t *testing.T) {
+	b := newAutostartBox("Stopped", map[string]string{incus.BootAutostartKey: "false", incus.StopPrevAutostartKey: "true"})
+	reads := 0
+	b.mock.GetContainerFunc = func(string) (*incus.ContainerInfo, error) {
+		reads++
+		c := *b.info
+		if reads == 1 {
+			c.State = "Running" // what StartIfStopped saw before the stop landed
+		}
+		return &c, nil
+	}
+	changed, err := b.manager().StartIfStopped("alice")
+	if err != nil || changed {
+		t.Fatalf("StartIfStopped = %v, %v; want false, nil", changed, err)
+	}
+	if b.writes != 0 {
+		t.Errorf("%d config write(s) on a box that is stopped; config = %v", b.writes, b.cfg)
+	}
+	b.wantAutostart(t, "stopped meanwhile", "false")
+}
