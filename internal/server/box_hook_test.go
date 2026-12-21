@@ -212,10 +212,10 @@ func TestGetBoxHook_BoxOnAPeer(t *testing.T) {
 		body string
 		want codes.Code
 	}{
-		"peer without the route":   {404, `{"code":5,"message":"Not Found"}`, codes.Unimplemented},
-		"peer with only the stub":  {501, `{"code":12,"message":"not implemented"}`, codes.Unimplemented},
-		"box stopped on the peer":  {400, `{"code":9,"message":"stopped"}`, codes.FailedPrecondition},
-		"box gone from the peer":   {404, `{"code":5,"message":"box alice not found"}`, codes.NotFound},
+		"peer without the route":   {404, `{"error":"rpc error: code = NotFound desc = Not Found","code":404,"message":"Not Found"}`, codes.Unimplemented},
+		"peer with only the stub":  {501, `{"error":"rpc error: code = Unimplemented desc = not implemented","code":501,"message":"not implemented"}`, codes.Unimplemented},
+		"box stopped on the peer":  {400, `{"error":"rpc error: code = FailedPrecondition desc = stopped","code":400,"message":"stopped"}`, codes.FailedPrecondition},
+		"box gone from the peer":   {404, `{"error":"rpc error: code = NotFound desc = box alice not found","code":404,"message":"box alice not found"}`, codes.NotFound},
 		"peer proxy is failing":    {502, `bad gateway`, codes.Unavailable},
 		"peer answers not as JSON": {200, `<html>`, codes.Unavailable},
 	} {
