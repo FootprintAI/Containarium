@@ -26,13 +26,13 @@ func resetPrivilegedPolicy(t *testing.T) {
 	privilegedPolicyOnce = sync.Once{}
 }
 
-// TestPrivilegedPolicy_DefaultIsAll preserves the backwards-compatible default
-// when the policy variable is genuinely absent.
-func TestPrivilegedPolicy_DefaultIsAll(t *testing.T) {
+// TestPrivilegedPolicy_DefaultIsAdminOnly pins the secure default when the
+// policy variable is genuinely absent.
+func TestPrivilegedPolicy_DefaultIsAdminOnly(t *testing.T) {
 	unsetPrivilegedPolicyEnv(t)
 	resetPrivilegedPolicy(t)
-	if got := loadPrivilegedPolicy(); got != PrivilegedPolicyAll {
-		t.Fatalf("policy = %v, want PrivilegedPolicyAll (backwards-compat default)", got)
+	if got := loadPrivilegedPolicy(); got != PrivilegedPolicyAdminOnly {
+		t.Fatalf("policy = %v, want PrivilegedPolicyAdminOnly (secure default)", got)
 	}
 }
 
@@ -181,7 +181,7 @@ func TestParsePrivilegedPolicy_ValidAndUnset(t *testing.T) {
 		set  bool
 		want PrivilegedPolicy
 	}{
-		{"unset keeps the backwards-compat default", "", false, PrivilegedPolicyAll},
+		{"unset selects the admin-only default", "", false, PrivilegedPolicyAdminOnly},
 		{"all", "all", true, PrivilegedPolicyAll},
 		{"admin-only", "admin-only", true, PrivilegedPolicyAdminOnly},
 		{"disabled", "disabled", true, PrivilegedPolicyDisabled},
@@ -316,14 +316,22 @@ func TestAuthorizePrivilegedPodman_MalformedNeverPrivileged(t *testing.T) {
 	}
 }
 
-// TestAuthorizePrivilegedPodman_UnsetStaysAll preserves privileged access for an
-// unrestricted caller when the policy variable is genuinely absent.
-func TestAuthorizePrivilegedPodman_UnsetStaysAll(t *testing.T) {
+// TestAuthorizePrivilegedPodman_UnsetIsAdminOnly pins the secure default: with
+// the variable absent, a tenant cannot get a privileged container, while the
+// system identity (the local `containarium create` path) still can.
+func TestAuthorizePrivilegedPodman_UnsetIsAdminOnly(t *testing.T) {
 	unsetPrivilegedPolicyEnv(t)
 	resetPrivilegedPolicy(t)
-	allowed, err := AuthorizePrivilegedPodman(context.Background())
-	if err != nil || !allowed {
-		t.Fatalf("unset policy = (%v, %v), want (true, nil) — unset behaviour is unchanged", allowed, err)
+	tenant := auth.ContextWithTestSubject(context.Background(), "alice", "user")
+	if allowed, err := AuthorizePrivilegedPodman(tenant); allowed || err == nil {
+		t.Fatalf("tenant under unset policy = (%v, %v), want (false, PermissionDenied)", allowed, err)
+	}
+	if allowed, err := AuthorizePrivilegedPodman(context.Background()); allowed || err == nil {
+		t.Fatalf("anonymous under unset policy = (%v, %v), want denied", allowed, err)
+	}
+	system := auth.ContextWithSystemIdentity(context.Background())
+	if allowed, err := AuthorizePrivilegedPodman(system); err != nil || !allowed {
+		t.Fatalf("system identity under unset policy = (%v, %v), want (true, nil)", allowed, err)
 	}
 }
 

@@ -27,10 +27,11 @@ import (
 //
 //   CONTAINARIUM_PRIVILEGED_PODMAN_POLICY = all | admin-only | disabled
 //
-//   all         (default when unset) — pre-Phase-3 behavior: any
-//                caller that requests podman gets a privileged
-//                container. Backwards-compatible.
-//   admin-only  — only callers with the admin role get privileged
+//   all         — pre-Phase-3 behavior: any caller that requests
+//                podman gets a privileged container. Must be set
+//                explicitly; only for deployments where every
+//                caller is trusted.
+//   admin-only  (default when unset) — only callers with the admin role get privileged
 //                podman; non-admin requests are rejected with
 //                PermissionDenied. Recommended for multi-tenant
 //                deployments.
@@ -38,13 +39,14 @@ import (
 //                admins. Podman falls back to unprivileged mode
 //                (limited functionality). For paranoid setups.
 //
-// The default stays `all` for backwards compat during rollout.
-// Operators set the env var to `admin-only` once they've
-// verified that no non-admin workflow requires privileged Podman.
+// The default is `admin-only`: a deployment that never set the variable
+// must not hand a privileged, AppArmor-unconfined container to every
+// tenant. Operators whose non-admin workflows need privileged Podman
+// opt back in with `all`.
 //
 // The value is normalised before matching (surrounding whitespace
 // trimmed, lower-cased), so `ALL`, `Admin-Only` and `disabled ` select
-// their policy. Only an unset variable keeps the `all` default. A value
+// their policy. An unset variable selects the `admin-only` default. A value
 // that is set but blank or still unrecognised after normalisation
 // (`none`, `off`, `admin_only`, a typo) fails closed (#2299, #2345):
 // the daemon refuses to start (validatePrivilegedPolicyEnv,
@@ -61,7 +63,7 @@ const privilegedPolicyEnv = "CONTAINARIUM_PRIVILEGED_PODMAN_POLICY"
 type PrivilegedPolicy int
 
 const (
-	PrivilegedPolicyAll PrivilegedPolicy = iota // pre-Phase-3 default
+	PrivilegedPolicyAll PrivilegedPolicy = iota // explicit opt-in only; no longer the default
 	PrivilegedPolicyAdminOnly
 	PrivilegedPolicyDisabled
 )
@@ -95,13 +97,13 @@ var (
 // parsePrivilegedPolicy maps the raw env value to a policy. set reports
 // whether the variable is present in the environment at all. The value is
 // trimmed and lower-cased first. Only an unset variable yields the
-// backwards-compatible `all`. A set value, including a blank one, that
+// default, `admin-only`. A set value, including a blank one, that
 // matches none of the three spellings returns an error AND PrivilegedPolicyDisabled,
 // so a caller that ignores the error still fails closed.
 func parsePrivilegedPolicy(raw string, set bool) (PrivilegedPolicy, error) {
 	norm := strings.ToLower(strings.TrimSpace(raw))
 	if !set {
-		return PrivilegedPolicyAll, nil
+		return PrivilegedPolicyAdminOnly, nil
 	}
 	switch norm {
 	case privilegedPolicyValueAll:
