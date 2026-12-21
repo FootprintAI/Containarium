@@ -696,6 +696,23 @@ const HoldPrevAutostartKey = "user.containarium.hold_prev_autostart"
 // the host or Incus itself restarts.
 const BootAutostartKey = "boot.autostart"
 
+// StopPrevAutostartKey records the boot.autostart value a box had when an
+// ordinary stop (a user's stop, auto-sleep) turned it off, so the next start
+// restores it (#4311). StopPrevAutostartUnset stands for "the box had no
+// boot.autostart key". Absent on a box whose autostart was not turned off by
+// a stop. Separate from HoldPrevAutostartKey: a hold placed on a stopped box
+// records the "false" written here, and the two restores run in turn.
+const StopPrevAutostartKey = "user.containarium.stop_prev_autostart"
+
+// StopPrevAutostartUnset is the StopPrevAutostartKey value for a box that had
+// no boot.autostart key before the stop.
+const StopPrevAutostartUnset = "unset"
+
+// LastPowerStateKey is the key Incus itself maintains with the instance's
+// last power state ("RUNNING" or "STOPPED"). It still reads RUNNING for an
+// instance Incus has yet to bring back after a host restart.
+const LastPowerStateKey = "volatile.last_state.power"
+
 // GuardrailHookKey is the Incus config key storing the per-box switch of the
 // managed guardrail hook drop-in (#3762; internal/guardraildropin).
 const GuardrailHookKey = "user.containarium.guardrail_hook"

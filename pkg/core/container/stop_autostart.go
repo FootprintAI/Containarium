@@ -1,0 +1,250 @@
+package container
+
+import (
+	"fmt"
+	"log"
+	"strings"
+
+	"github.com/footprintai/containarium/internal/boxlifecycle"
+	"github.com/footprintai/containarium/pkg/core/incus"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// A stopped box stays stopped across a host or Incus restart (#4311).
+//
+// Incus starts every instance that has boot.autostart=true when it comes up,
+// whatever state the instance was left in. So an ordinary stop turns the flag
+// off and records the value the box had, and every start puts that value
+// back. Nothing here refuses a start: it only changes what happens at boot.
+//
+// The operator hold (#3721) writes the same flag with its own record. The
+// two compose because each restores only what it recorded, and because this
+// file never writes a held box: the hold owns boot.autostart while it lasts.
+
+// AutostartOffReason says why boot.autostart was turned off; it is the
+// reason= field of the "[autostart] off" log line.
+type AutostartOffReason string
+
+const (
+	// AutostartOffStop is a stop asked for through the API.
+	AutostartOffStop AutostartOffReason = "stop"
+	// AutostartOffAutoSleep is a stop made by the auto-sleep ticker.
+	AutostartOffAutoSleep AutostartOffReason = "auto-sleep"
+	// AutostartOffStartFailed is a start that did not bring the box up.
+	AutostartOffStartFailed AutostartOffReason = "start-failed"
+	// AutostartOffBackfill is the daemon-start pass finding a box that was
+	// stopped before this behaviour existed.
+	AutostartOffBackfill AutostartOffReason = "backfill"
+)
+
+const stoppedState = "Stopped"
+
+// autostartIsOff reports whether v is a boot.autostart value Incus reads as
+// "do not start at boot". Incus accepts the usual boolean spellings.
+func autostartIsOff(v string) bool {
+	switch strings.ToLower(v) {
+	case "false", "0", "no", "off":
+		return true
+	}
+	return false
+}
+
+func boxLogName(containerName string) string {
+	return strings.TrimSuffix(containerName, "-container")
+}
+
+// AutostartOffForStop turns boot.autostart off on a stopped box and records
+// the value it had, so the box is not started by the next host or Incus
+// restart (#4311). changed is false, with no write made, when there is
+// nothing to do: the box is missing or not stopped, it is held (the hold
+// already turned autostart off and owns the flag), it is a core service
+// container, or autostart is already off. That last case is what makes a
+// repeated stop keep the first record instead of recording "false".
+//
+// It is called once the box is down, never before: a stop that fails or is
+// interrupted then leaves a running box with autostart still on.
+func (m *Manager) AutostartOffForStop(username string, reason AutostartOffReason) (changed bool, err error) {
+	name := username + "-container"
+	info, err := m.incus.GetContainer(name)
+	if err != nil {
+		if incus.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read state of %s: %w", name, err)
+	}
+	if info == nil || info.State != stoppedState {
+		return false, nil
+	}
+	cfg, _, err := m.incus.GetRawInstance(name)
+	if err != nil {
+		return false, fmt.Errorf("read config of %s: %w", name, err)
+	}
+	return m.autostartOff(name, cfg, reason)
+}
+
+// autostartOff is AutostartOffForStop for a box already known to be stopped,
+// given its config. The record is written before boot.autostart, so an
+// interrupted call leaves a record next to the unchanged value and the next
+// start restores that same value.
+func (m *Manager) autostartOff(name string, cfg map[string]string, reason AutostartOffReason) (bool, error) {
+	if cfg[incus.HoldKey] == "true" || incus.Role(cfg[incus.RoleKey]).IsCoreRole() {
+		return false, nil
+	}
+	cur := cfg[incus.BootAutostartKey]
+	if autostartIsOff(cur) {
+		return false, nil
+	}
+	record := cur
+	if record == "" {
+		record = incus.StopPrevAutostartUnset
+	}
+	if err := m.incus.SetConfig(name, incus.StopPrevAutostartKey, record); err != nil {
+		return false, fmt.Errorf("record %s of %s: %w", incus.BootAutostartKey, name, err)
+	}
+	if err := m.incus.SetConfig(name, incus.BootAutostartKey, "false"); err != nil {
+		return false, fmt.Errorf("set %s=false on %s: %w", incus.BootAutostartKey, name, err)
+	}
+	log.Printf("[autostart] off box=%q reason=%s previous=%s", boxLogName(name), reason, record)
+	return true, nil
+}
+
+// restoreAutostart puts back the boot.autostart value recorded by an ordinary
+// stop and clears the record. It reports whether it restored anything. A box
+// with no record is left exactly as it is, which is how a box created with
+// autostart off keeps it off. A held or core box is never written.
+//
+// Best-effort by design: a start must not fail because this write did. The
+// record is cleared only after the value is back, so a failure leaves it for
+// the next start or for the daemon-start pass.
+func (m *Manager) restoreAutostart(name string) bool {
+	cfg, _, err := m.incus.GetRawInstance(name)
+	if err != nil {
+		if !incus.IsNotFound(err) {
+			log.Printf("[autostart] WARNING: box=%q: cannot read config to restore %s: %v", boxLogName(name), incus.BootAutostartKey, err)
+		}
+		return false
+	}
+	return m.restoreAutostartFrom(name, cfg)
+}
+
+func (m *Manager) restoreAutostartFrom(name string, cfg map[string]string) bool {
+	record := cfg[incus.StopPrevAutostartKey]
+	if record == "" || cfg[incus.HoldKey] == "true" || incus.Role(cfg[incus.RoleKey]).IsCoreRole() {
+		return false
+	}
+	var err error
+	if record == incus.StopPrevAutostartUnset {
+		err = m.incus.UnsetConfig(name, incus.BootAutostartKey)
+	} else {
+		err = m.incus.SetConfig(name, incus.BootAutostartKey, record)
+	}
+	if err != nil {
+		log.Printf("[autostart] WARNING: box=%q: restore %s=%s failed: %v (record kept; retried at the next start or daemon start)",
+			boxLogName(name), incus.BootAutostartKey, record, err)
+		return false
+	}
+	if err := m.incus.UnsetConfig(name, incus.StopPrevAutostartKey); err != nil {
+		log.Printf("[autostart] WARNING: box=%q: clear %s failed: %v", boxLogName(name), incus.StopPrevAutostartKey, err)
+	}
+	log.Printf("[autostart] restored box=%q value=%s", boxLogName(name), record)
+	return true
+}
+
+// startInstance is the one way the manager starts an existing box: restore
+// the recorded boot.autostart, start, and if the start did not bring the box
+// up, leave it as an ordinary stop would (autostart off, value on record).
+//
+// The value goes back BEFORE the start so that a host crash while the box is
+// coming up, or just after, finds autostart on and the box returns. The price
+// is the opposite window: a crash between the restore and a start that never
+// happens leaves a stopped box that is started at the next restart, which is
+// the behaviour before #4311 and the safer of the two mistakes.
+func (m *Manager) startInstance(name string) error {
+	m.restoreAutostart(name)
+	startErr := m.incus.StartContainer(name)
+	if startErr == nil {
+		return nil
+	}
+	// Only when the box is really down: a start refused because another one
+	// won the race leaves it running, and that box must keep its value.
+	info, err := m.incus.GetContainer(name)
+	if err != nil || info == nil || info.State != stoppedState {
+		return startErr
+	}
+	cfg, _, err := m.incus.GetRawInstance(name)
+	if err == nil {
+		_, err = m.autostartOff(name, cfg, AutostartOffStartFailed)
+	}
+	if err != nil {
+		log.Printf("[autostart] WARNING: box=%q: start failed and %s could not be turned off again: %v (the box may start at the next host or Incus restart)",
+			boxLogName(name), incus.BootAutostartKey, err)
+	}
+	return startErr
+}
+
+// ReconcileStopAutostart is the daemon-start pass (#4311). It touches only
+// tenant boxes that are not held; held boxes belong to ReassertHolds.
+//
+//   - A running box that still carries a stop record gets its value back. This
+//     closes the window where the daemon died between a start and the record
+//     being cleared, and covers a box started outside the daemon.
+//   - A stopped box whose boot.autostart is still on and whose stored stop
+//     reason is one of backfill is turned off. These are boxes stopped by a
+//     release from before this behaviour, or by a stop the daemon did not
+//     finish. A box with no stored reason (stopped outside the daemon) is
+//     left alone, and so is a box with no boot.autostart key, which Incus
+//     does not start at boot once it has been stopped.
+//
+// When the daemon comes up after a host restart Incus may still be starting
+// instances. Such a box reads Stopped and can carry a stale stop reason (a
+// boot-time start does not clear it), so the backfill also requires that
+// Incus did not record the box as running last.
+//
+// A box that cannot be read or written is skipped; the first such failure is
+// returned once the pass has covered the rest.
+func (m *Manager) ReconcileStopAutostart(backfill []pb.StopReason) error {
+	all, err := m.incus.ListContainers()
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, c := range all {
+		if c.Held || c.Role.IsCoreRole() || !strings.HasSuffix(c.Name, "-container") {
+			continue
+		}
+		running := c.State == "Running"
+		if !running && (c.State != stoppedState || !stopReasonIn(c.StopReason, backfill)) {
+			continue
+		}
+		cfg, _, err := m.incus.GetRawInstance(c.Name)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("read config of %s: %w", c.Name, err)
+			}
+			continue
+		}
+		if running {
+			m.restoreAutostartFrom(c.Name, cfg)
+			continue
+		}
+		if cfg[incus.BootAutostartKey] == "" || cfg[incus.LastPowerStateKey] == "RUNNING" {
+			continue
+		}
+		if _, err := m.autostartOff(c.Name, cfg, AutostartOffBackfill); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// stopReasonIn reports whether the stored stop reason of a stopped box is one
+// of reasons.
+func stopReasonIn(stored string, reasons []pb.StopReason) bool {
+	got := boxlifecycle.Reported(true, stored)
+	for _, r := range reasons {
+		if r == got {
+			return true
+		}
+	}
+	return false
+}

@@ -1395,10 +1395,10 @@ func (m *Manager) Stop(username string, force bool) error {
 	return m.incus.StopContainer(containerName, force)
 }
 
-// Start starts a stopped container
+// Start starts a stopped container. The boot.autostart value an ordinary stop
+// recorded is restored on the way (#4311); see startInstance.
 func (m *Manager) Start(username string) error {
-	containerName := username + "-container"
-	return m.incus.StartContainer(containerName)
+	return m.startInstance(username + "-container")
 }
 
 // StopIfRunning stops the container unless it is already stopped (#3242). A
@@ -1416,8 +1416,17 @@ func (m *Manager) StopIfRunning(username string, force bool) (changed bool, err 
 
 // StartIfStopped is the start counterpart of StopIfRunning: an instance that is
 // already Running is success with changed=false (#3242).
+//
+// Like Start it restores the boot.autostart value an ordinary stop recorded
+// (#4311), including on a box found already running with the record still on
+// it (started outside the daemon, or by a start that lost a race).
 func (m *Manager) StartIfStopped(username string) (changed bool, err error) {
-	return m.ensureState(username+"-container", "Running", m.incus.StartContainer)
+	name := username + "-container"
+	changed, err = m.ensureState(name, "Running", m.startInstance)
+	if err == nil && !changed {
+		m.restoreAutostart(name)
+	}
+	return changed, err
 }
 
 func (m *Manager) ensureState(containerName, want string, act func(string) error) (bool, error) {
