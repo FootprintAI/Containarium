@@ -252,13 +252,21 @@ func gatewayEnvScript(provider string, httpPort int, token, seedDir string) (str
 // CONTAINARIUM_GATEWAY_TOKEN. A recipe's post_start reads these to point its
 // in-box app at the gateway, appending any upstream sub-path. The URL is
 // resolved IN-BOX so it works regardless of the bridge subnet (same approach as
-// gatewayEnvScript). Pure: returns the snippet for the given provider/port/token.
+// gatewayEnvScript). When the host cannot be resolved the snippet logs a warning,
+// exports nothing and lets post_start continue. Pure: returns the snippet for the
+// given provider/port/token.
 func gatewayRecipeEnvExports(provider string, httpPort int, token string) string {
 	var b strings.Builder
-	b.WriteString("__ctn_host=\"$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')\"\n")
-	b.WriteString("if [ -z \"$__ctn_host\" ]; then echo 'model-gateway: could not resolve host from default route' >&2; fi\n")
+	// `|| true` as in gatewayEnvScript: post_start runs under `set -euo
+	// pipefail`, and a box without `ip` must still run the recipe's own lines
+	// (#4248). An unresolved host exports neither variable.
+	b.WriteString("__ctn_host=\"$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')\" || true\n")
+	b.WriteString("if [ -z \"$__ctn_host\" ]; then\n")
+	b.WriteString("echo 'model-gateway: could not resolve host from default route; gateway env not exported' >&2\n")
+	b.WriteString("else\n")
 	fmt.Fprintf(&b, "export CONTAINARIUM_MODEL_GATEWAY_URL=\"http://$__ctn_host:%d/v1/model/%s\"\n", httpPort, provider)
 	fmt.Fprintf(&b, "export CONTAINARIUM_GATEWAY_TOKEN=%s\n", shellSingleQuote(token))
+	b.WriteString("fi\n")
 	return b.String()
 }
 
