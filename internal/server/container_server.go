@@ -1683,9 +1683,7 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 
 		// If we had a pending creation that completed, clean it up
 		if hasPending && pending.Done {
-			s.pendingMu.Lock()
-			delete(s.pendingCreations, req.Username)
-			s.pendingMu.Unlock()
+			s.retirePendingCreation(req.Username, pending)
 		}
 		if err == nil {
 			err = fmt.Errorf("container not found")
@@ -1693,14 +1691,9 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		return nil, fmt.Errorf("failed to get container: %w", err)
 	}
 
-	// Clean up pending creation if exists, only if it is still the entry
-	// read above: a new create for the same user may have replaced it since.
+	// Clean up pending creation if exists.
 	if hasPending {
-		s.pendingMu.Lock()
-		if cur, ok := s.pendingCreations[req.Username]; ok && cur == pending {
-			delete(s.pendingCreations, req.Username)
-		}
-		s.pendingMu.Unlock()
+		s.retirePendingCreation(req.Username, pending)
 	}
 
 	protoInfo := toProtoContainer(info)
@@ -1842,6 +1835,17 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 		Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 		ContainerName: containerName,
 	}, nil
+}
+
+// retirePendingCreation drops the user's pending-creation entry, but only if it
+// is still the one the caller read: a new create for the same user may have
+// replaced it since (#4271).
+func (s *ContainerServer) retirePendingCreation(username string, read *PendingCreation) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if cur, ok := s.pendingCreations[username]; ok && cur == read {
+		delete(s.pendingCreations, username)
+	}
 }
 
 // cancelPendingCreation flags an in-flight async creation for this user as
