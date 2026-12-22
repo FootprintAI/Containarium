@@ -174,21 +174,42 @@ func (s *ContainerServer) boxHookFromPeer(ctx context.Context, username string) 
 	return resp, nil
 }
 
-// peerBoxHookError keeps the peer's gRPC code. The peer was just found to hold
-// the box, so a bare "Not Found" means it has no such route.
+// peerGatewayError is the daemon's own error body (gateway.ErrorHandler):
+// "code" is the HTTP status and the gRPC code is only in "error", which reads
+// "rpc error: code = X desc = ...". It is the same shape the REST client reads
+// for box files (#3548).
+var peerGatewayError = regexp.MustCompile(`^rpc error: code = ([A-Za-z]+) desc = `)
+
+// peerGRPCCodes maps codes.Code.String() back to the code.
+var peerGRPCCodes = func() map[string]codes.Code {
+	m := map[string]codes.Code{}
+	for c := codes.Canceled; c <= codes.Unauthenticated; c++ { // OK is never an error
+		m[c.String()] = c
+	}
+	return m
+}()
+
+// peerBoxHookError gives back the gRPC code a peer's reply carried, read from
+// the daemon's error text, never from "code" (an HTTP status). The peer was
+// just found to hold the box, so a bare "Not Found" means it has no such
+// route. A body that is not the daemon's shape says nothing about the RPC, so
+// it is a transport failure.
 func peerBoxHookError(peerID string, httpCode int, body []byte) error {
 	var e struct {
-		Code    codes.Code `json:"code"`
-		Message string     `json:"message"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
 	}
-	if json.Unmarshal(body, &e) != nil || e.Code == codes.OK {
-		if httpCode != http.StatusNotFound {
-			return status.Errorf(codes.Unavailable, "backend %s returned status %d", peerID, httpCode)
+	_ = json.Unmarshal(body, &e)
+	if m := peerGatewayError.FindStringSubmatch(e.Error); m != nil {
+		if code, known := peerGRPCCodes[m[1]]; known {
+			if code == codes.NotFound && (e.Message == http.StatusText(http.StatusNotFound) || e.Message == "") {
+				code = codes.Unimplemented
+			}
+			return status.Errorf(code, "backend %s could not read the box's agent-box", peerID)
 		}
-		e.Code, e.Message = codes.NotFound, http.StatusText(http.StatusNotFound)
 	}
-	if e.Code == codes.NotFound && e.Message == http.StatusText(http.StatusNotFound) {
-		e.Code = codes.Unimplemented
+	if httpCode == http.StatusNotFound {
+		return status.Errorf(codes.Unimplemented, "backend %s could not read the box's agent-box", peerID)
 	}
-	return status.Errorf(e.Code, "backend %s could not read the box's agent-box", peerID)
+	return status.Errorf(codes.Unavailable, "backend %s returned status %d", peerID, httpCode)
 }

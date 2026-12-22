@@ -180,8 +180,8 @@ func TestRefreshBoxHook_BoxOnAPeer(t *testing.T) {
 		body string
 		want codes.Code
 	}{
-		"peer without the route": {404, `{"code":5,"message":"Not Found"}`, codes.Unimplemented},
-		"digest mismatch there":  {500, `{"code":15,"message":"mismatch"}`, codes.DataLoss},
+		"peer without the route": {404, `{"error":"rpc error: code = NotFound desc = Not Found","code":404,"message":"Not Found"}`, codes.Unimplemented},
+		"digest mismatch there":  {500, `{"error":"rpc error: code = DataLoss desc = mismatch","code":500,"message":"mismatch"}`, codes.DataLoss},
 		"peer proxy is failing":  {502, `bad gateway`, codes.Unavailable},
 	} {
 		if _, err := peerServer(peer(t, tc.code, tc.body)).RefreshBoxHook(tenantCtx("alice"), req); status.Code(err) != tc.want {

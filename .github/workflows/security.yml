@@ -144,7 +144,7 @@ jobs:
 
       - name: Run gosec
         if: steps.reuse.outputs.reused != 'true'
-        uses: securego/gosec@4d3f35919d6561487c5a1f528f3086c8f35c34b3 # master
+        uses: securego/gosec@69fbb8caa186ff4bf9b96fe4c9f580aef2bffa5e # master
         env:
           # Paths as the container sees them (see "Resolve the gosec Go cache").
           GOCACHE: /github/home/gosec-go/build
