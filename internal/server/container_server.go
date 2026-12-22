@@ -2044,6 +2044,9 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 		// boots. A failure stops the start — a container whose storage
 		// is unreadable is worse than one that refused to come up.
 		if err := s.encryption.PreStart(ctx, req.Username+"-container"); err != nil {
+			// The box stays stopped. If a hold was just released its
+			// boot.autostart is back on: turn it off as a stop would (#4311).
+			s.autostartOffStoppedBox(req.Username, container.AutostartOffStartFailed)
 			return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
 		}
 		if c, err := s.manager.StartIfStopped(req.Username); err == nil {
@@ -2320,6 +2323,8 @@ func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContain
 	}
 
 	if alreadyStopped {
+		// Already down: still make sure a restart does not start it (#4311).
+		s.autostartOffAfterStop(req.Username, reason)
 		info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username})
 		if err != nil {
 			return nil, fmt.Errorf("container already stopped but failed to get info: %w", err)
@@ -2343,6 +2348,12 @@ func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContain
 	// learns from the log, and "key still in use" (a co-tenant still
 	// running under the same encryptionroot) is the expected case.
 	s.encryption.PostStop(ctx, req.Username+"-container")
+
+	// The box is down on this backend: turn boot.autostart off so a host or
+	// Incus restart does not start it again (#4311). After the stop, never
+	// before, so a failed stop leaves a running box that still comes back;
+	// and after the key unload above, which must not wait on bookkeeping.
+	s.autostartOffAfterStop(req.Username, reason)
 
 	info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username})
 	if err != nil {

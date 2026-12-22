@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -48,6 +49,10 @@ type Manager struct {
 	// default, production) uses the real constant; a test seam so a test
 	// exercising staleness doesn't need to sleep the real TTL.
 	nameCacheTTL time.Duration
+	// autostartLocks serializes, per box, everything that writes
+	// boot.autostart or its records: the ordinary-stop step, a start, the
+	// hold, and the reconcile passes. See lockBox in stop_autostart.go.
+	autostartLocks sync.Map // container name -> *sync.Mutex
 }
 
 // defaultCloudInitWait is installPackages' production wait when cloud-init
@@ -1395,10 +1400,10 @@ func (m *Manager) Stop(username string, force bool) error {
 	return m.incus.StopContainer(containerName, force)
 }
 
-// Start starts a stopped container
+// Start starts a stopped container. The boot.autostart value an ordinary stop
+// recorded is restored on the way (#4311); see startInstance.
 func (m *Manager) Start(username string) error {
-	containerName := username + "-container"
-	return m.incus.StartContainer(containerName)
+	return m.startInstance(username + "-container")
 }
 
 // StopIfRunning stops the container unless it is already stopped (#3242). A
@@ -1416,8 +1421,17 @@ func (m *Manager) StopIfRunning(username string, force bool) (changed bool, err 
 
 // StartIfStopped is the start counterpart of StopIfRunning: an instance that is
 // already Running is success with changed=false (#3242).
+//
+// Like Start it restores the boot.autostart value an ordinary stop recorded
+// (#4311), including on a box found already running with the record still on
+// it (started outside the daemon, or by a start that lost a race).
 func (m *Manager) StartIfStopped(username string) (changed bool, err error) {
-	return m.ensureState(username+"-container", "Running", m.incus.StartContainer)
+	name := username + "-container"
+	changed, err = m.ensureState(name, "Running", m.startInstance)
+	if err == nil && !changed {
+		m.restoreAutostartIfRunning(name)
+	}
+	return changed, err
 }
 
 func (m *Manager) ensureState(containerName, want string, act func(string) error) (bool, error) {
@@ -1884,6 +1898,7 @@ func (m *Manager) markSSHDPolicy(containerName string) {
 // and ReassertHolds finishes the job at the next daemon start.
 func (m *Manager) Hold(username string) error {
 	name := username + "-container"
+	defer m.lockBox(name)()
 	cfg, _, err := m.incus.GetRawInstance(name)
 	if err != nil {
 		return fmt.Errorf("read config of %s: %w", name, err)
@@ -1914,6 +1929,7 @@ func (m *Manager) Hold(username string) error {
 // the box held and can be retried.
 func (m *Manager) Release(username string) (released bool, err error) {
 	name := username + "-container"
+	defer m.lockBox(name)()
 	cfg, _, err := m.incus.GetRawInstance(name)
 	if err != nil {
 		return false, fmt.Errorf("read config of %s: %w", name, err)
@@ -1953,10 +1969,16 @@ func (m *Manager) ReassertHolds() ([]incus.ContainerInfo, error) {
 			continue
 		}
 		held = append(held, c)
-		cfg, _, err := m.incus.GetRawInstance(c.Name)
-		if err == nil && cfg[incus.BootAutostartKey] != "false" {
-			err = m.incus.SetConfig(c.Name, incus.BootAutostartKey, "false")
-		}
+		err := func() error {
+			defer m.lockBox(c.Name)()
+			cfg, _, err := m.incus.GetRawInstance(c.Name)
+			// Read under the lock: a release that finished since the list
+			// was taken must not get boot.autostart turned off again.
+			if err == nil && cfg[incus.HoldKey] == "true" && cfg[incus.BootAutostartKey] != "false" {
+				err = m.incus.SetConfig(c.Name, incus.BootAutostartKey, "false")
+			}
+			return err
+		}()
 		if err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("re-assert %s=false on %s: %w", incus.BootAutostartKey, c.Name, err)
 		}
