@@ -149,6 +149,10 @@
       "description": "SentinelSSHUpstreamService is private to the local operator's Unix socket.\nIt is never registered on public gRPC or REST listeners."
     },
     {
+      "name": "LocalBoxWakeService",
+      "description": "LocalBoxWakeService is served only on a Unix socket on a backend host, for\nthe SSH login wrapper (#4530). It is never registered on the public gRPC or\nREST listeners.\n\nThe caller is identified by the socket's peer credentials, never by\nanything it sends: a login can wake only its own box, and a collaborator\nlogin only the box of the owner who added it."
+    },
+    {
       "name": "TokensService",
       "description": "TokensService is the admin surface for JWT lifecycle.\n\nRevokeToken requires an admin role + tokens:write scope;\ntenants can't revoke other tenants' tokens. RefreshToken\nis open to any holder of a valid refresh token — that's\nthe whole point of the exchange flow."
     },

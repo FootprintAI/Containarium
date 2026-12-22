@@ -226,6 +226,10 @@ CONTAINER="${USERNAME}-container"
 
 Install with: `sudo bash scripts/setup-ssh-container-proxy.sh`
 
+If the box is stopped, the wrapper runs `containariumd ssh-wake`, which asks the local daemon to start it over `/run/containarium-wake/wake.sock`. The daemon identifies the login from the socket's peer credentials and wakes only that login's box (a collaborator: the owner's box). A box on an operator hold stays stopped. If the daemon does not answer, the session is refused; there is no fallback to `incus start`. Sessions to a running box do not use the daemon.
+
+A daemon upgrade does not update an installed wrapper. Re-run the script after upgrading, then `sudo systemctl restart containarium` if it reports that the wake socket is not served yet.
+
 This replaces `/usr/sbin/nologin` for containarium users. The daemon auto-detects the wrapper at startup — if present, new users get `containarium-shell`; otherwise they get `nologin` (for legacy ProxyJump setups).
 
 ### SSH Config (Client)
