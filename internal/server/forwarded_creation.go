@@ -119,7 +119,7 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 func (s *ContainerServer) deleteForwardedCreation(rec *forwardedCreation, req *pb.DeleteContainerRequest, authToken string) error {
 	peer := s.peerPool.Get(rec.backendID)
 	if peer == nil {
-		return fmt.Errorf("cannot confirm delete for %q: backend %s, which its create was sent to, is not connected", req.Username, rec.backendID)
+		return fmt.Errorf("cannot confirm delete for %q: backend %q, which its create was sent to, is not connected", req.Username, rec.backendID)
 	}
 	return forwardDelete(peer, req, authToken)
 }
@@ -132,10 +132,10 @@ func forwardDelete(peer *PeerClient, req *pb.DeleteContainerRequest, authToken s
 	}
 	_, statusCode, err := peer.ForwardRequest(http.MethodDelete, path, authToken, nil)
 	if err != nil {
-		return fmt.Errorf("failed to delete container on peer %s: %w", peer.ID, err)
+		return fmt.Errorf("failed to delete container on peer %q: %w", peer.ID, err)
 	}
 	if statusCode >= 400 {
-		return fmt.Errorf("peer %s returned status %d for delete", peer.ID, statusCode)
+		return fmt.Errorf("peer %q returned status %d for delete", peer.ID, statusCode)
 	}
 	return nil
 }

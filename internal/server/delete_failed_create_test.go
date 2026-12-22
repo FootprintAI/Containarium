@@ -307,3 +307,42 @@ func TestDeleteContainer_ForwardedCreateOnAnAbsentPeerIsNotDeleted(t *testing.T)
 		t.Error("the record was dropped by a delete that failed")
 	}
 }
+
+// Judgment B1 on PR #4546: a create forwarded earlier has no say in the
+// delete of a later create that failed on this daemon and left nothing,
+// whether the peer it went to is gone or has nothing for the user.
+func TestDeleteContainer_LocalFailedCreateIgnoresAnOlderForwardedOne(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		then func(t *testing.T, s *ContainerServer, peer *failedCreateHost)
+	}{
+		{"recorded peer absent", func(_ *testing.T, s *ContainerServer, _ *failedCreateHost) {
+			s.peerPool.mu.Lock()
+			defer s.peerPool.mu.Unlock()
+			delete(s.peerPool.peers, "remote")
+		}},
+		{"recorded peer has nothing", func(t *testing.T, _ *ContainerServer, peer *failedCreateHost) {
+			if err := deleteAlice(peer.s); err != nil {
+				t.Fatalf("clearing the peer: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := newFailedCreateHost(t, false)
+			s := servePeer(t, peer)
+			createAlice(t, s, "remote")
+			waitPendingDone(t, peer.s, "alice")
+			tc.then(t, s, peer)
+
+			createAlice(t, s, "")
+			waitPendingDone(t, s, "alice")
+			wantFailedCreate(t, s, "after the local create")
+			if err := deleteAlice(s); err != nil {
+				t.Fatalf("deleting the local failed create: %v", err)
+			}
+			if st, ok := aliceState(s); ok {
+				t.Errorf("still reports %v after the delete", st)
+			}
+		})
+	}
+}

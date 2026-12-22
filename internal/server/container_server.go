@@ -1106,6 +1106,10 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			}
 		}
 
+		// Read before this create is tracked: a record another create stores
+		// meanwhile is not this one's to clear.
+		priorForward := s.loadForwardedCreation(req.Username)
+
 		// Check if already creating
 		s.pendingMu.Lock()
 		if pending, exists := s.pendingCreations[req.Username]; exists && !pending.Done {
@@ -1119,6 +1123,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			StartedAt: time.Now(),
 		}
 		s.pendingMu.Unlock()
+		// The user's create now runs here, so one forwarded earlier no longer
+		// decides what GetContainer or DeleteContainer answers (#4535).
+		s.forgetForwardedCreation(req.Username, priorForward)
 
 		// Set provisioning callback
 		spec.OnProvisioning = func() {
