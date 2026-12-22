@@ -389,6 +389,20 @@ message GetSSHTrustBundleResponse {
   string krl_spec = 4;
 
   google.protobuf.Timestamp generated_at = 5;
+
+  // The exact TrustedUserCAKeys file the signature covers. When set, a host
+  // relays it verbatim instead of rendering ca_keys itself, so signer and
+  // verifier never disagree about bytes.
+  string trusted_user_ca_keys_file = 6;
+
+  // Ed25519 signature over SSHTrustSigningPayload(version, generated_at,
+  // trusted_user_ca_keys_file), made with a bundle-signing key that is
+  // never an SSH CA key. Empty on a cloud that does not sign yet.
+  bytes signature = 7;
+
+  // Names the signing key, so a verifier can hold more than one during a
+  // signer rotation.
+  string signing_key_id = 8;
 }
 
 service ActuationService {

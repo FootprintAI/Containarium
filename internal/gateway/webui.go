@@ -19,6 +19,7 @@ func ServeWebUI() http.HandlerFunc {
 		path := strings.TrimPrefix(r.URL.Path, "/webui")
 		path = strings.TrimPrefix(path, "/")
 		path = strings.TrimSuffix(path, "/") // Remove trailing slash to avoid double slashes
+		path = cleanRelPath(path)            // never let ".." escape the web UI root
 
 		// Default to index.html for root path
 		if path == "" {

@@ -18359,6 +18359,19 @@
         "generatedAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "trustedUserCaKeysFile": {
+          "type": "string",
+          "description": "The exact TrustedUserCAKeys file the signature covers. When set, a host\nrelays it verbatim instead of rendering ca_keys itself, so signer and\nverifier never disagree about bytes."
+        },
+        "signature": {
+          "type": "string",
+          "format": "byte",
+          "description": "Ed25519 signature over SSHTrustSigningPayload(version, generated_at,\ntrusted_user_ca_keys_file), made with a bundle-signing key that is\nnever an SSH CA key. Empty on a cloud that does not sign yet."
+        },
+        "signingKeyId": {
+          "type": "string",
+          "description": "Names the signing key, so a verifier can hold more than one during a\nsigner rotation."
         }
       }
     },

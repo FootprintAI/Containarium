@@ -202,6 +202,39 @@ else
     echo "✓ incusbr0 bridge already exists"
 fi
 
+# Block tenant containers from the GCE metadata server. The VM's startup
+# script (JWT / sentinel secrets) and its service-account token are served
+# there, and anything inside an Incus container can otherwise fetch both.
+# Only FORWARDED traffic from the container bridge is dropped; the host's own
+# OUTPUT (guest agent, gcloud) is untouched. Idempotent; re-applied every boot.
+block_metadata_from_containers() {
+    local subnet="10.0.3.0/24"
+    command -v iptables >/dev/null 2>&1 || { echo "⚠ iptables missing; metadata block NOT applied"; return 1; }
+    iptables -C FORWARD -s "$subnet" -d 169.254.169.254 -j DROP 2>/dev/null \
+        || iptables -I FORWARD 1 -s "$subnet" -d 169.254.169.254 -j DROP
+    if [ ! -f /etc/systemd/system/containarium-block-metadata.service ]; then
+        cat > /etc/systemd/system/containarium-block-metadata.service <<'UNIT'
+[Unit]
+Description=Block container bridge traffic to the cloud metadata server
+After=network-pre.target incus.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -C FORWARD -s 10.0.3.0/24 -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I FORWARD 1 -s 10.0.3.0/24 -d 169.254.169.254 -j DROP'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+        systemctl daemon-reload || true
+        systemctl enable containarium-block-metadata.service || true
+    fi
+    echo "✓ Container access to the cloud metadata server is blocked"
+}
+
+block_metadata_from_containers || echo "⚠ metadata block failed; fix before running untrusted tenants"
+
 # Load kernel modules for Docker support in containers
 echo "==> Loading kernel modules for Docker support..."
 MODULES=(

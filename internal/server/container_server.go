@@ -1150,13 +1150,19 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// line that describes what happened. Reporting it as a failure
 			// is what let cleanup deletes masquerade as independent
 			// confirmations of a create bug during cloud#920.
+			//
+			// A failure is recorded now. A success is not: the entry stays
+			// in flight until the publish steps below have run, so
+			// GetContainer/ListContainers keep answering CREATING or
+			// PROVISIONING until the box is as usable as a sync create's
+			// answer says it is (#4251).
 			s.pendingMu.Lock()
 			pending, exists := s.pendingCreations[req.Username]
 			cancelled := exists && pending.Cancelled
 			switch {
 			case cancelled:
 				delete(s.pendingCreations, req.Username)
-			case exists:
+			case exists && (err != nil || info == nil):
 				pending.Done = true
 				pending.Error = err
 			}
@@ -1204,6 +1210,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// secrets, events, the sentinel push, host-side SSH access — so
 			// an async box is the same box a sync create returns (#4236).
 			s.publishCreatedBox(bg, req, info)
+			s.finishPublishedCreation(req.Username, pending)
 		}()
 
 		// Return immediately with CREATING state
@@ -1629,14 +1636,21 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 	}
 
 	// Check if there's a pending async creation
+	// The creating goroutine writes the entry's fields under pendingMu, so
+	// they are read from a copy taken under the lock; the pointer is kept
+	// only for retirePendingCreation's identity check (#4251).
 	s.pendingMu.RLock()
 	pending, hasPending := s.pendingCreations[req.Username]
+	var snap PendingCreation
+	if hasPending {
+		snap = *pending
+	}
 	s.pendingMu.RUnlock()
 
-	if pending.active() {
+	if hasPending && snap.active() {
 		// Determine if creating or provisioning
 		state := pb.ContainerState_CONTAINER_STATE_CREATING
-		if pending.Provisioning {
+		if snap.Provisioning {
 			state = pb.ContainerState_CONTAINER_STATE_PROVISIONING
 		}
 		return &pb.GetContainerResponse{
@@ -1648,9 +1662,9 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		}, nil
 	}
 
-	if hasPending && pending.Done && pending.Error != nil {
+	if hasPending && snap.Done && snap.Error != nil {
 		// Creation failed - return ERROR state with error details
-		log.Printf("Async creation failed for %q: %v", req.Username, pending.Error)
+		log.Printf("Async creation failed for %q: %v", req.Username, snap.Error)
 		return &pb.GetContainerResponse{
 			Container: &pb.Container{
 				Name:     fmt.Sprintf("%s-container", req.Username),
@@ -1682,10 +1696,8 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		}
 
 		// If we had a pending creation that completed, clean it up
-		if hasPending && pending.Done {
-			s.pendingMu.Lock()
-			delete(s.pendingCreations, req.Username)
-			s.pendingMu.Unlock()
+		if hasPending && snap.Done {
+			s.retirePendingCreation(req.Username, pending)
 		}
 		if err == nil {
 			err = fmt.Errorf("container not found")
@@ -1693,14 +1705,12 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		return nil, fmt.Errorf("failed to get container: %w", err)
 	}
 
-	// Clean up pending creation if exists, only if it is still the entry
-	// read above: a new create for the same user may have replaced it since.
-	if hasPending {
-		s.pendingMu.Lock()
-		if cur, ok := s.pendingCreations[req.Username]; ok && cur == pending {
-			delete(s.pendingCreations, req.Username)
-		}
-		s.pendingMu.Unlock()
+	// Clean up a finished pending creation. A cancelled one that is still
+	// in flight stays: the creating goroutine drops it once it returns, and
+	// if the delete that cancelled it fails, uncancelPendingCreation needs
+	// it back, or the box reads RUNNING before it is published (#4251).
+	if hasPending && snap.Done {
+		s.retirePendingCreation(req.Username, pending)
 	}
 
 	protoInfo := toProtoContainer(info)
@@ -1842,6 +1852,37 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 		Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 		ContainerName: containerName,
 	}, nil
+}
+
+// retirePendingCreation drops the user's pending-creation entry, but only if it
+// is still the one the caller read: a new create for the same user may have
+// replaced it since (#4271).
+func (s *ContainerServer) retirePendingCreation(username string, read *PendingCreation) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if cur, ok := s.pendingCreations[username]; ok && cur == read {
+		delete(s.pendingCreations, username)
+	}
+}
+
+// finishPublishedCreation ends an async creation whose box is published, so
+// GetContainer and ListContainers report the box itself from now on (#4251).
+// It acts only on the entry the creation recorded. A delete that landed
+// during the publish steps cancelled it; the delete removed the box, which
+// existed by then, so the entry is dropped and nothing is left to reap.
+func (s *ContainerServer) finishPublishedCreation(username string, read *PendingCreation) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	cur, ok := s.pendingCreations[username]
+	if !ok || cur != read {
+		return
+	}
+	if cur.Cancelled {
+		delete(s.pendingCreations, username)
+		log.Printf("Async container creation for %q cancelled by delete request while it was being published", username)
+		return
+	}
+	cur.Done = true
 }
 
 // cancelPendingCreation flags an in-flight async creation for this user as

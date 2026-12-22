@@ -17,6 +17,7 @@ func ServeSwaggerUI(swaggerDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Get the requested path
 		path := strings.TrimPrefix(r.URL.Path, "/")
+		path = cleanRelPath(path) // never let ".." escape the swagger UI root
 		if path == "" || path == "/" {
 			path = "index.html"
 		}
