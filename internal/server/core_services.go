@@ -180,6 +180,11 @@ const (
 	coreSetupComplete coreSetupState = "complete"
 )
 
+// rawInstanceReader reads an instance's config.
+type rawInstanceReader interface {
+	GetRawInstance(name string) (map[string]string, string, error)
+}
+
 // setupPending reports whether an existing core container still needs its
 // first-time setup: it was created with the pending marker and setup never
 // marked it complete. A container without the key predates the marker and
@@ -187,7 +192,11 @@ const (
 // error means the marker could not be read; callers must not report the
 // service ready on it.
 func (cs *CoreServices) setupPending(containerName string) (bool, error) {
-	cfg, _, err := cs.incusClient.GetRawInstance(containerName)
+	return coreSetupUnfinished(cs.incusClient, containerName)
+}
+
+func coreSetupUnfinished(backend rawInstanceReader, containerName string) (bool, error) {
+	cfg, _, err := backend.GetRawInstance(containerName)
 	if err != nil {
 		return false, fmt.Errorf("read setup state of %q: %w", containerName, err)
 	}
