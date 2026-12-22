@@ -106,6 +106,7 @@ type GatewayServer struct {
 	// the response never carries one. Wired from dual_server to
 	// cloud.Client.SSHTrustedUserCAKeys when the host is cloud-enrolled.
 	trustBundleProvider TrustBundleProvider
+	trustSigProvider    TrustSignatureProvider
 
 	// authorizedKeysHandler overrides the default home-dir-walking
 	// /authorized-keys handler. The K8s runtime installs a lister-backed
@@ -308,6 +309,12 @@ func (gs *GatewayServer) SetContainerExistsFn(fn func(username string) bool) {
 // before this existed.
 func (gs *GatewayServer) SetTrustBundleProvider(p TrustBundleProvider) {
 	gs.trustBundleProvider = p
+}
+
+// SetTrustSignatureProvider wires /authorized-keys to relay the cloud's
+// signature for the advertised bundle.
+func (gs *GatewayServer) SetTrustSignatureProvider(p TrustSignatureProvider) {
+	gs.trustSigProvider = p
 }
 
 // SetBackendsHandler sets the handler for the /v1/backends endpoint.
@@ -1054,7 +1061,7 @@ func (gs *GatewayServer) Start(ctx context.Context) error {
 	httpMux.Handle("/certs", sentinelVerifier.Middleware(ServeCerts(gs.caddyCertDir)))
 	authorizedKeysHandler := gs.authorizedKeysHandler
 	if authorizedKeysHandler == nil {
-		authorizedKeysHandler = ServeAuthorizedKeys("", gs.containerExistsFn, gs.trustBundleProvider)
+		authorizedKeysHandler = ServeAuthorizedKeys("", gs.containerExistsFn, gs.trustBundleProvider, WithTrustSignature(gs.trustSigProvider))
 	}
 	httpMux.Handle("/authorized-keys", sentinelVerifier.Middleware(authorizedKeysHandler))
 	sentinelKeyHandler := gs.sentinelKeyHandler
