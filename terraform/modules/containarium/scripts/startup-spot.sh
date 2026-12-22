@@ -22,6 +22,8 @@ ADMIN_USERS="${join(",", admin_users)}"
 ENABLE_MONITORING="${enable_monitoring}"
 USE_PERSISTENT_DISK="${use_persistent_disk}"
 FAIL2BAN_WHITELIST="${fail2ban_whitelist_cidr}"
+# Empty by default (secrets_in_startup_script = false): an existing
+# /etc/containarium/jwt.secret is kept, and one is generated if absent.
 JWT_SECRET="${jwt_secret}"
 SSH_AUTHZ_KEYS_COMMAND="${ssh_authz_keys_command}"
 SSH_AUTHZ_KEYS_ENFORCE="${ssh_authz_keys_enforce}"
@@ -809,17 +811,28 @@ fi
 # `ps`, container introspection, or `systemctl cat`. The matching
 # value is written on the sentinel by startup-sentinel.sh; both
 # come from the same terraform variable so they always agree.
+# An empty value (the default; see secrets_in_startup_script) never touches an
+# existing file: a rebuilt or rebooted host keeps the secret already on disk.
 SENTINEL_AUTH_SECRET="${sentinel_auth_secret}"
+# Set one KEY=value line in /etc/containarium/env.secrets, leaving every other
+# line (and the 0600 mode) intact. Never called with an empty value.
+upsert_env_secret() {
+    local f=/etc/containarium/env.secrets tmp
+    tmp=$(mktemp /etc/containarium/.env.secrets.XXXXXX)
+    if [ -f "$f" ]; then grep -v "^$1=" "$f" > "$tmp" || true; fi
+    printf '%s=%s\n' "$1" "$2" >> "$tmp"
+    chmod 0600 "$tmp"
+    mv "$tmp" "$f"
+}
+
 if [ -n "$SENTINEL_AUTH_SECRET" ]; then
     umask 077
-    cat > /etc/containarium/env.secrets <<EOF
-CONTAINARIUM_SENTINEL_AUTH_SECRET=$SENTINEL_AUTH_SECRET
-EOF
-    chmod 0600 /etc/containarium/env.secrets
-    echo "✓ /etc/containarium/env.secrets written (Phase 0.4/0.6 enabled)"
+    upsert_env_secret CONTAINARIUM_SENTINEL_AUTH_SECRET "$SENTINEL_AUTH_SECRET"
+    echo "✓ /etc/containarium/env.secrets updated (Phase 0.4/0.6 enabled)"
+elif [ -f /etc/containarium/env.secrets ]; then
+    echo "✓ /etc/containarium/env.secrets kept as is (no sentinel secret supplied via terraform)"
 else
-    rm -f /etc/containarium/env.secrets
-    echo "⚠ sentinel_auth_secret terraform var is empty — daemon will accept unsigned /sentinel/peers responses with a warning (audit C-CRIT-2 still open)"
+    echo "⚠ /etc/containarium/env.secrets is absent and no sentinel secret was supplied via terraform — daemon will accept unsigned /sentinel/peers responses with a warning (audit C-CRIT-2 still open). Write CONTAINARIUM_SENTINEL_AUTH_SECRET there (root-only, mode 0600) or set secrets_in_startup_script = true"
 fi
 
 # Phase 0.5: tell the daemon where the sentinel's HTTPS binary
@@ -829,6 +842,10 @@ fi
 # port below (8889 by default). Daemons without this var set
 # stay on plain HTTP — backwards-compatible rollout.
 %{ if enable_peer_mtls && sentinel_internal_ip != "" ~}
+# The file may be kept across boots: drop earlier copies of the keys appended below.
+if [ -f /etc/containarium/env.secrets ]; then
+    sed -i -e '/^CONTAINARIUM_SENTINEL_URL=/d' -e '/^CONTAINARIUM_SENTINEL_CA_FILE=/d' /etc/containarium/env.secrets
+fi
 cat >> /etc/containarium/env.secrets <<EOF
 CONTAINARIUM_SENTINEL_URL=https://${sentinel_internal_ip}:8889
 EOF

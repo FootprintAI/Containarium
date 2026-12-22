@@ -263,6 +263,23 @@ variable "jwt_secret" {
   default     = ""
 }
 
+# `secrets_in_startup_script` controls whether jwt_secret, sentinel_auth_secret
+# and sentinel_admin_secret are written into the startup script. The startup
+# script is stored in instance metadata, which is readable by anything that can
+# reach the metadata server from the VM and by any principal holding
+# compute.instances.get on the instance; values placed there are also kept in
+# Terraform state. With the default (false) the scripts never see the values:
+# they keep an existing /etc/containarium/jwt.secret and
+# /etc/containarium/env.secrets, generate a JWT secret if none exists, and warn
+# if the sentinel env file is absent. The operator then places the sentinel
+# secrets on each host out of band (root-only, mode 0600). Set to true to keep
+# the previous behaviour of rendering the values into the script on every boot.
+variable "secrets_in_startup_script" {
+  description = "Render jwt_secret, sentinel_auth_secret and sentinel_admin_secret into the startup script (instance metadata). Default false: the scripts keep existing secret files on the host and never delete them. true restores the old behaviour, which exposes the values to anything able to read instance metadata."
+  type        = bool
+  default     = false
+}
+
 # -----------------------------------------------------------------------------
 # Phase 0.4 / 0.5 — sentinel↔daemon authentication and peer-CA
 # -----------------------------------------------------------------------------
@@ -402,6 +419,18 @@ variable "enable_monitoring" {
 
 variable "service_account_email" {
   description = "Service account email for the instance (uses default if null)"
+  type        = string
+  default     = null
+}
+
+variable "service_account_scopes" {
+  description = "OAuth scopes for the instances' service account. The default keeps the historical broad scope; narrow it (and the account's IAM roles) if the VMs do not need all of it."
+  type        = list(string)
+  default     = ["cloud-platform"]
+}
+
+variable "sentinel_service_account_email" {
+  description = "Service account email for the sentinel instance only. null = use service_account_email."
   type        = string
   default     = null
 }

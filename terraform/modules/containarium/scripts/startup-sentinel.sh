@@ -487,20 +487,32 @@ SENTINEL_AUTH_SECRET="${sentinel_auth_secret}"
 # see variables.tf's sentinel_admin_secret doc comment. Separate secret from
 # CONTAINARIUM_SENTINEL_AUTH_SECRET on purpose (bigger capability).
 SENTINEL_ADMIN_SECRET="${sentinel_admin_secret}"
+# Set one KEY=value line in /etc/containarium/env.secrets, leaving every other
+# line (and the 0600 mode) intact. Never called with an empty value.
+upsert_env_secret() {
+    local f=/etc/containarium/env.secrets tmp
+    tmp=$(mktemp /etc/containarium/.env.secrets.XXXXXX)
+    if [ -f "$f" ]; then grep -v "^$1=" "$f" > "$tmp" || true; fi
+    printf '%s=%s\n' "$1" "$2" >> "$tmp"
+    chmod 0600 "$tmp"
+    mv "$tmp" "$f"
+}
+
+# Empty values (the default; see secrets_in_startup_script) never touch an
+# existing file: a rebuilt or rebooted host keeps the secrets already on disk.
 if [ -n "$SENTINEL_AUTH_SECRET" ] || [ -n "$SENTINEL_ADMIN_SECRET" ]; then
     umask 077
-    : > /etc/containarium/env.secrets
     if [ -n "$SENTINEL_AUTH_SECRET" ]; then
-        echo "CONTAINARIUM_SENTINEL_AUTH_SECRET=$SENTINEL_AUTH_SECRET" >> /etc/containarium/env.secrets
+        upsert_env_secret CONTAINARIUM_SENTINEL_AUTH_SECRET "$SENTINEL_AUTH_SECRET"
     fi
     if [ -n "$SENTINEL_ADMIN_SECRET" ]; then
-        echo "CONTAINARIUM_SENTINEL_ADMIN_SECRET=$SENTINEL_ADMIN_SECRET" >> /etc/containarium/env.secrets
+        upsert_env_secret CONTAINARIUM_SENTINEL_ADMIN_SECRET "$SENTINEL_ADMIN_SECRET"
     fi
-    chmod 0600 /etc/containarium/env.secrets
-    echo "✓ /etc/containarium/env.secrets written from terraform vars"
+    echo "✓ /etc/containarium/env.secrets updated from terraform vars"
+elif [ -f /etc/containarium/env.secrets ]; then
+    echo "✓ /etc/containarium/env.secrets kept as is (no sentinel secrets supplied via terraform)"
 else
-    rm -f /etc/containarium/env.secrets
-    echo "⚠ sentinel_auth_secret and sentinel_admin_secret terraform vars are both empty — Phase 0.4/0.6 disabled (sentinel endpoints return 401/unsigned) AND /sentinel/tunnel-tokens is disabled (dynamic BYOC join-token registration will not work — Containarium#935/#936)"
+    echo "⚠ /etc/containarium/env.secrets is absent and no sentinel secrets were supplied via terraform — Phase 0.4/0.6 disabled (sentinel endpoints return 401/unsigned) AND /sentinel/tunnel-tokens is disabled (dynamic BYOC join-token registration will not work — Containarium#935/#936). Write CONTAINARIUM_SENTINEL_AUTH_SECRET / CONTAINARIUM_SENTINEL_ADMIN_SECRET there (root-only, mode 0600) or set secrets_in_startup_script = true"
 fi
 
 # Peer-CA private key (Phase 0.5). Auto-generated on first boot if
