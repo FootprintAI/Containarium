@@ -7,9 +7,111 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.159.0] - 2026-12-22
+
+
 ### Security
 
 - Verify that a Guacamole connection belongs to a box before removing it, and make the label that records it administrator-only (GHSA-8pp3-f7rf-hvp2).
+- **Privileged Podman is now limited to administrators by default** (GHSA-9gqw-j65f-xr6q).
+- **The web UI and Swagger UI static file handlers reject paths outside their directory** (GHSA-h8w9-2prj-8326).
+- **The sentinel rejects unsafe login names relayed by backends** (GHSA-gpq2-w7vc-qjpm).
+- **The SSH CA trust bundle can be signature-checked. Without signature checking, it is tied to the backend that supplied it and revoked when that backend is removed** (GHSA-fvx8-fr8h-r9vc).
+- **Tracker change submission accepts only plain HTTP(S) remote URLs** (GHSA-7gfx-h875-h447).
+- **The Terraform module blocks container access to the cloud metadata server** (GHSA-h9c7-8cxw-6v36).
+- **Admin-only labels stay protected when a request body is malformed** (GHSA-fhw7-95r9-v8q3).
+- **Guacamole session tokens are no longer included in errors when a request to Guacamole fails to connect.**
+
+### Changed
+
+- **A stopped box stays stopped when the host or Incus restarts** (#4311).
+  Stopping a box (`containarium stop`, the `StopContainer` API, or
+  auto-sleep) now turns its `boot.autostart` off and records the value it
+  had; every start (`containarium wake`, `StartContainer`, wake-on-HTTP, a
+  skill run reusing its box) puts that value back. Before, a restart started
+  every stopped box at once. Running boxes come back as before, wake-on-HTTP
+  and explicit starts are unchanged, and a box created with autostart off
+  keeps it off. A start that fails leaves the box stopped with autostart off.
+  A box started outside the daemon (wake-on-SSH, the recovery command, the
+  Incus CLI) gets its value back from a pass the daemon runs every minute.
+  The autostart writes are best-effort and never fail a stop or a start:
+  if the write after a stop fails, the box is stopped but can still start
+  at the next host or Incus restart, and if the write at a start fails the
+  box runs with autostart still off until a later pass or start restores
+  it. Both cases log an `[autostart] WARNING` line naming the box.
+  Operator holds (`stop --hold`) work as before; core service containers and
+  the Kubernetes runtime are not affected. Each change is logged as
+  `[autostart] off box="<box>" reason=<stop|auto-sleep|start-failed|backfill>`
+  or `[autostart] restored box="<box>" value=<value>`.
+  **Upgrade:** at daemon start a pass turns `boot.autostart` off on boxes
+  that are stopped at that moment, are not held, and were stopped through
+  the API or by auto-sleep. Boxes stopped some other way (from inside the
+  box, or with the Incus CLI; reported as stop reason `UNKNOWN`) are left as
+  they are and still start at a restart until they are next stopped through
+  the daemon. One exception: the stop reason is stored when the daemon stops
+  a box and is not cleared by a start made outside it, so a box that was
+  stopped through the API on the old release and then started and stopped
+  again outside the daemon still carries the API reason and is turned off
+  too. After the upgrade, look for `[autostart] off ... reason=backfill`
+  lines and set `boot.autostart` back on any box that should not be there.
+  If the upgrade comes with a host restart, Incus starts the old
+  stopped boxes before the new daemon runs; those boxes are then running and
+  are left alone, so stop them again (or let auto-sleep do it) for them to
+  stay stopped at later restarts.
+  **Downgrade:** an older daemon does not restore the value. Before going
+  back to an earlier release, check `boot.autostart` on every box that
+  should come back at boot (`incus config get <instance> boot.autostart`)
+  and set it to `true` by hand where it is not. Starting a box is not
+  enough on its own: a box started outside the daemon gets its value back
+  only at the next restore pass, and a box whose value was off before the
+  stop keeps it off.
+- **Terraform module no longer puts secrets in instance metadata by default (#4534).** `jwt_secret`, `sentinel_auth_secret` and `sentinel_admin_secret` are no longer rendered into the startup script unless `secrets_in_startup_script = true`. The startup scripts keep an existing `env.secrets` / `jwt.secret` instead of deleting or overwriting it when the value is empty, and warn when the file is absent. New `service_account_scopes` and `sentinel_service_account_email` variables (defaults unchanged). Upgrading: deployments that relied on Terraform seeding these files must set `secrets_in_startup_script = true` or write the files on the hosts.
+
+### Fixed
+
+- **A recipe using the model gateway no longer fails post_start in a box without `ip`**
+  (#4248). When the gateway host cannot be resolved from the default route,
+  the recipe's post_start still runs, `CONTAINARIUM_MODEL_GATEWAY_URL` and
+  `CONTAINARIUM_GATEWAY_TOKEN` are left unset, and the daemon logs a warning
+  naming the box.
+  Previously a missing `ip` binary stopped post_start, and a missing default
+  route exported a URL with an empty host.
+- **A failed async create now says why** (#4250). `GetContainer` answers a
+  create that failed in the background with state `ERROR` and the new
+  `Container.provisioning_error` field, which holds the error a synchronous
+  create would have returned. The cause is shown only to a token with
+  `containers:write`; a read-only token still sees `ERROR` alone.
+  `containarium create --wait` prints the cause and exits non-zero, and
+  `containarium get` shows it. A create forwarded to a peer backend
+  (`--pool` / `--backend-id`) that fails there is now reported as failed,
+  with the peer's cause, by the daemon that forwarded it; before, that
+  daemon reported it as still provisioning. A daemon that predates the field
+  still reports `ERROR` without a cause. `create --force` still stops if it
+  cannot delete the existing box. When that box is a failed create, the
+  error says the create may have left nothing to delete, and tells you to
+  check with `containarium get` and then create without `--force`.
+- **An async create no longer reports `RUNNING` before its publish steps
+  have run** (#4251). `GetContainer` and `ListContainers` now keep answering
+  `CREATING`/`PROVISIONING` until the create has attempted to deliver the
+  tenant's secrets and to push the new SSH key to the sentinel, as a
+  synchronous create does before it answers. Both steps stay best-effort, so
+  a failed delivery or push is logged and does not fail the create. A delete
+  that lands during those steps cancels the creation, as it does earlier in
+  the create.
+- **A `get` no longer drops a newer create's tracking** (#4271). Looking up
+  a box whose previous create had finished could delete the tracking entry
+  of a create for the same user started during that lookup, so the new one
+  stopped reporting `CREATING`, accepted a duplicate create and lost its
+  failure.
+- **A box on a peer host now reports the right error for `code hook` and `code hook refresh` (#4511).** The peer's reply was read as if its `code` field were a gRPC code, but that field is the HTTP status, so refusals such as "box not running", a digest mismatch or an old peer arrived as unrelated codes. The code is now read from the error text, as the box-file client already does.
+
+### Upgrading
+
+- **Privileged Podman:** if non-admin users create boxes with Podman enabled,
+  those requests are now refused. To keep the old behaviour, which is only
+  safe when every caller is trusted, set
+  `CONTAINARIUM_PRIVILEGED_PODMAN_POLICY=all` before upgrading.
+- **Terraform module:** see the #4534 entry if Terraform seeds your secret files.
 
 ## [0.158.2] - 2026-12-20
 
