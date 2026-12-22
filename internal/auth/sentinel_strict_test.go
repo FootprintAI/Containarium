@@ -12,16 +12,33 @@ import (
 
 const strictSecret = "0123456789abcdef0123456789abcdef"
 
+// The default is read from the environment, so the test sets the variable
+// itself: an operator shell with CONTAINARIUM_SENTINEL_REQUIRE_V2=0 exported
+// must not change what this asserts.
 func TestRequireV2IsTheDefault(t *testing.T) {
-	if !sentinelRequireV2.Load() {
-		t.Fatal("v2 signatures must be required by default")
+	cases := []struct {
+		env  string
+		want bool
+	}{
+		{"", true},
+		{"  ", true},
+		{"not-a-bool", true},
+		{"1", true},
+		{"0", false},
+		{"false", false},
+	}
+	for _, c := range cases {
+		t.Setenv("CONTAINARIUM_SENTINEL_REQUIRE_V2", c.env)
+		if got := sentinelRequireV2FromEnv(); got != c.want {
+			t.Errorf("CONTAINARIUM_SENTINEL_REQUIRE_V2=%q: require-v2 = %v, want %v", c.env, got, c.want)
+		}
 	}
 }
 
 // Removing the v2 header from a signed request must not leave a request that
 // still verifies on the v1 signature.
 func TestStrippedV2HeaderIsRefusedByDefault(t *testing.T) {
-	SetSentinelRequireV2(true)
+	requireV2(t, true)
 	req := httptest.NewRequest(http.MethodPost, "http://d/authorized-keys", strings.NewReader(`{"a":1}`))
 	SignSentinelRequest(req, []byte(strictSecret))
 	v := NewSentinelVerifier(nil, []byte(strictSecret))
@@ -35,6 +52,7 @@ func TestStrippedV2HeaderIsRefusedByDefault(t *testing.T) {
 }
 
 func TestHMACNotAcceptedOnceEd25519IsConfigured(t *testing.T) {
+	t.Setenv("CONTAINARIUM_SENTINEL_ALLOW_HMAC", "")
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	v := NewSentinelVerifier(pub, []byte(strictSecret))
 	if v.hasHMAC() {
