@@ -859,6 +859,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			}
 			// Forward to peer — extract auth token from context
 			authToken := extractAuthToken(ctx)
+			// Read before the call: a record another create stores while
+			// this one is in flight is not this create's to clear.
+			prior := s.loadForwardedCreation(req.Username)
 			respBody, err := peer.ForwardCreateContainer(authToken, req)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create container on backend %q: %w", req.BackendId, err)
@@ -870,7 +873,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			case pb.ContainerState_CONTAINER_STATE_CREATING, pb.ContainerState_CONTAINER_STATE_PROVISIONING:
 				s.recordForwardedCreation(req.Username, peer.ID)
 			default:
-				s.forgetForwardedCreation(req.Username, s.loadForwardedCreation(req.Username))
+				s.forgetForwardedCreation(req.Username, prior)
 			}
 			return respBody, nil
 		}
@@ -1692,7 +1695,9 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 	// Try to get from Incus
 	info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username})
 	if err != nil || info == nil {
-		// Not found locally — try peers
+		// Not found locally — try peers. The forwarded-create record is read
+		// before the lists, so one stored during the call is kept (#4250).
+		fwdRec := s.loadForwardedCreation(req.Username)
 		if s.peerPool != nil {
 			authToken := extractAuthToken(ctx)
 			peerContainers, _ := s.peerPool.ListContainers(authToken)
@@ -1705,8 +1710,8 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 					proto.SshHost = s.sshHost
 					// The box listed on another backend is the current one;
 					// a create remembered elsewhere is past (#4250).
-					if rec := s.loadForwardedCreation(req.Username); rec != nil && rec.backendID != proto.BackendId {
-						s.forgetForwardedCreation(req.Username, rec)
+					if fwdRec != nil && fwdRec.backendID != proto.BackendId {
+						s.forgetForwardedCreation(req.Username, fwdRec)
 					}
 					return &pb.GetContainerResponse{
 						Container: proto,

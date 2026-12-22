@@ -72,6 +72,7 @@ type peerScript struct {
 	createState pb.ContainerState        // UNSPECIFIED: CREATING
 	list        string                   // "": no containers
 	id          string                   // "": "remote"
+	onCreate    func()                   // runs while the create is in flight
 }
 
 func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
@@ -91,6 +92,9 @@ func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/containers":
+			if sc.onCreate != nil {
+				sc.onCreate()
+			}
 			body, _ := protojson.Marshal(&pb.CreateContainerResponse{Container: &pb.Container{
 				Name: "alice-container", Username: "alice", State: sc.createState,
 			}})
@@ -277,5 +281,25 @@ func TestCreateContainer_SettledForwardedCreateClearsAnEarlierRecord(t *testing.
 	}
 	if rec := s.loadForwardedCreation("alice"); rec != nil {
 		t.Errorf("record = %+v, want the earlier failure's record cleared", rec)
+	}
+}
+
+// A record another forwarded create stores while this one is in flight is
+// not this create's to clear, even when this one settles (CodeRabbit on PR
+// #4532, round 2).
+func TestCreateContainer_SettledForwardedCreateKeepsARecordStoredMeanwhile(t *testing.T) {
+	s := asyncTestServer(&slowBoxes{release: make(chan struct{})})
+	var concurrent *forwardedCreation
+	pool, _ := fakePeerWith(t, peerScript{
+		createState: pb.ContainerState_CONTAINER_STATE_RUNNING,
+		onCreate:    func() { concurrent = s.recordForwardedCreation("alice", "other-peer") },
+	})
+	s.peerPool = pool
+
+	if _, err := s.CreateContainer(asyncCreateCtx(context.Background()), &pb.CreateContainerRequest{Username: "alice", BackendId: "remote"}); err != nil {
+		t.Fatalf("forwarded create: %v", err)
+	}
+	if got := s.loadForwardedCreation("alice"); got == nil || got != concurrent {
+		t.Errorf("record = %+v, want the one stored during the call kept", got)
 	}
 }

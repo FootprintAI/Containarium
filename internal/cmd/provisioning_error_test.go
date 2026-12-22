@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -63,23 +64,41 @@ func TestPrintProvisioningError(t *testing.T) {
 	}
 }
 
-// CodeRabbit on PR #4532: a box whose create failed has no instance to
-// delete, so `create --force` must not try (the delete would fail and stop
-// the replacement create). Any other box that answers is replaced.
+// CodeRabbit on PR #4532: `create --force` deletes every box that answers,
+// a failed create's included (its instance can remain). A failed create may
+// also have no instance, so its delete failing does not stop the
+// replacement create; any other box's failed delete does.
 func TestExistsForForce(t *testing.T) {
 	for _, tc := range []struct {
-		info *incus.ContainerInfo
-		err  error
-		want bool
+		info               *incus.ContainerInfo
+		err                error
+		exists, failedOnly bool
 	}{
-		{&incus.ContainerInfo{State: "CONTAINER_STATE_RUNNING"}, nil, true},
-		{&incus.ContainerInfo{State: "CONTAINER_STATE_STOPPED"}, nil, true},
-		{&incus.ContainerInfo{State: "CONTAINER_STATE_CREATING"}, nil, true},
-		{&incus.ContainerInfo{State: "CONTAINER_STATE_ERROR", ProvisioningError: createFailure}, nil, false},
-		{nil, errors.New("container not found"), false},
+		{&incus.ContainerInfo{State: "CONTAINER_STATE_RUNNING"}, nil, true, false},
+		{&incus.ContainerInfo{State: "CONTAINER_STATE_CREATING"}, nil, true, false},
+		{&incus.ContainerInfo{State: "CONTAINER_STATE_ERROR", ProvisioningError: createFailure}, nil, true, true},
+		{nil, errors.New("container not found"), false, false},
 	} {
-		if got := existsForForce(tc.info, tc.err); got != tc.want {
-			t.Errorf("existsForForce(%+v, %v) = %v, want %v", tc.info, tc.err, got, tc.want)
+		exists, failed := existsForForce(tc.info, tc.err)
+		if exists != tc.exists || failed != tc.failedOnly {
+			t.Errorf("existsForForce(%+v, %v) = %v, %v; want %v, %v", tc.info, tc.err, exists, failed, tc.exists, tc.failedOnly)
 		}
+	}
+}
+
+func TestForceDeleteErr(t *testing.T) {
+	deleteErr := errors.New("container not found")
+	if err := forceDeleteErr(io.Discard, false, deleteErr); err == nil {
+		t.Error("a failed delete of a live box did not stop --force")
+	}
+	var note bytes.Buffer
+	if err := forceDeleteErr(&note, true, deleteErr); err != nil {
+		t.Errorf("a failed delete of a failed create stopped --force: %v", err)
+	}
+	if !strings.Contains(note.String(), deleteErr.Error()) {
+		t.Errorf("note %q does not say what the delete answered", note.String())
+	}
+	if err := forceDeleteErr(io.Discard, true, nil); err != nil {
+		t.Errorf("a successful delete returned %v", err)
 	}
 }
