@@ -5,6 +5,7 @@ package boxwake
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -47,13 +48,18 @@ func (f *fakeWaker) calls() []string {
 // the kernel reported is stored in gotUID.
 func serve(t *testing.T, w Waker, login string, lookupErr error) (path string, gotUID *atomic.Int64) {
 	t.Helper()
+	return serveWithLimits(t, w, login, lookupErr, defaultLimits)
+}
+
+func serveWithLimits(t *testing.T, w Waker, login string, lookupErr error, lim limits) (path string, gotUID *atomic.Int64) {
+	t.Helper()
 	gotUID = &atomic.Int64{}
 	gotUID.Store(-1)
 	path = filepath.Join(t.TempDir(), "wake", "wake.sock")
 	stop, err := listen(path, w, func(uid uint32) (string, error) {
 		gotUID.Store(int64(uid))
 		return login, lookupErr
-	})
+	}, lim)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -213,7 +219,7 @@ func TestListen_ReplacesStaleSocketOnly(t *testing.T) {
 	t.Run("stale socket", func(t *testing.T) {
 		path := filepath.Join(privateDir(t), "wake.sock")
 		leaveStaleSocket(t, path)
-		stop, err := listen(path, &fakeWaker{}, lookup)
+		stop, err := listen(path, &fakeWaker{}, lookup, defaultLimits)
 		if err != nil {
 			t.Fatalf("listen over a stale socket: %v", err)
 		}
@@ -224,7 +230,7 @@ func TestListen_ReplacesStaleSocketOnly(t *testing.T) {
 	})
 	t.Run("live socket", func(t *testing.T) {
 		path, _ := serve(t, &fakeWaker{}, "alice", nil)
-		if stop, err := listen(path, &fakeWaker{}, lookup); err == nil {
+		if stop, err := listen(path, &fakeWaker{}, lookup, defaultLimits); err == nil {
 			stop()
 			t.Error("took over a socket another process is serving")
 		}
@@ -234,7 +240,7 @@ func TestListen_ReplacesStaleSocketOnly(t *testing.T) {
 		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if stop, err := listen(path, &fakeWaker{}, lookup); err == nil {
+		if stop, err := listen(path, &fakeWaker{}, lookup, defaultLimits); err == nil {
 			stop()
 			t.Error("replaced a file that is not a socket")
 		} else if !strings.Contains(err.Error(), "non-socket") {
@@ -246,9 +252,96 @@ func TestListen_ReplacesStaleSocketOnly(t *testing.T) {
 		if err := os.Chmod(dir, 0o777); err != nil { // #nosec G302 -- the unsafe mode is the case under test
 			t.Fatal(err)
 		}
-		if stop, err := listen(filepath.Join(dir, "wake.sock"), &fakeWaker{}, lookup); err == nil {
+		if stop, err := listen(filepath.Join(dir, "wake.sock"), &fakeWaker{}, lookup, defaultLimits); err == nil {
 			stop()
 			t.Error("listened in a directory another login could replace the socket in")
 		}
 	})
+}
+
+// idleClient completes the HTTP/2 preface and then does nothing.
+func idleClient(t *testing.T, path string) net.Conn {
+	t.Helper()
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	emptySettings := "\x00\x00\x00\x04\x00\x00\x00\x00\x00"
+	if _, err := c.Write([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + emptySettings)); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// closedByServer reports whether the server closes c within the wait.
+func closedByServer(t *testing.T, c net.Conn, wait time.Duration) bool {
+	t.Helper()
+	if err := c.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := io.Copy(io.Discard, c)
+	return !errors.Is(err, os.ErrDeadlineExceeded)
+}
+
+func TestLimits_IdleConnectionIsClosed(t *testing.T) {
+	path, _ := serveWithLimits(t, &fakeWaker{}, "alice", nil, limits{idle: 50 * time.Millisecond, perLogin: 4})
+	if !closedByServer(t, idleClient(t, path), 20*time.Second) {
+		t.Error("an idle connection was left open")
+	}
+}
+
+// The idle limit does not cut off a caller waiting for a slow start.
+func TestLimits_SlowWakeIsNotIdle(t *testing.T) {
+	w := &fakeWaker{hold: make(chan struct{})}
+	path, _ := serveWithLimits(t, w, "alice", nil, limits{idle: 50 * time.Millisecond, perLogin: 4})
+	time.AfterFunc(500*time.Millisecond, func() { close(w.hold) })
+	if _, err := Wake(context.Background(), path); err != nil {
+		t.Errorf("Wake: %v", err)
+	}
+}
+
+// A login at its cap is refused until one of its connections closes.
+func TestLimits_ConnectionsPerLoginAreCapped(t *testing.T) {
+	w := &fakeWaker{}
+	path, _ := serveWithLimits(t, w, "alice", nil, limits{idle: time.Minute, perLogin: 2})
+	first := idleClient(t, path)
+	idleClient(t, path)
+
+	if _, err := Wake(context.Background(), path); status.Code(err) != codes.Unavailable {
+		t.Fatalf("err = %v over the cap, want Unavailable", err)
+	}
+	if got := w.calls(); len(got) != 0 {
+		t.Errorf("woken owners = %v over the cap, want none", got)
+	}
+
+	_ = first.Close()
+	var err error
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err = Wake(context.Background(), path); err == nil {
+			return
+		}
+	}
+	t.Errorf("still refused after a connection closed: %v", err)
+}
+
+// One login at its cap does not take slots from another.
+func TestConnSlots_ArePerUID(t *testing.T) {
+	s := connSlots{max: 1, open: map[uint32]int{}}
+	if !s.acquire(1) || s.acquire(1) {
+		t.Error("uid 1: want one slot")
+	}
+	if !s.acquire(2) {
+		t.Error("uid 2 was refused because of uid 1")
+	}
+	s.release(1)
+	if !s.acquire(1) {
+		t.Error("uid 1: slot not returned")
+	}
+}
+
+func TestDefaultLimitsAreSet(t *testing.T) {
+	if defaultLimits.idle <= 0 || defaultLimits.idle > time.Minute || defaultLimits.perLogin <= 0 {
+		t.Errorf("defaultLimits = %+v", defaultLimits)
+	}
 }

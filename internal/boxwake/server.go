@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
@@ -52,10 +53,10 @@ func Listen(path string, w Waker) (stop func(), err error) {
 			return "", err
 		}
 		return u.Username, nil
-	})
+	}, defaultLimits)
 }
 
-func listen(path string, w Waker, loginOf func(uid uint32) (string, error)) (func(), error) {
+func listen(path string, w Waker, loginOf func(uid uint32) (string, error), lim limits) (func(), error) {
 	if !peerCredSupported {
 		return nil, errors.New("socket peer credentials are not supported on this platform")
 	}
@@ -65,7 +66,7 @@ func listen(path string, w Waker, loginOf func(uid uint32) (string, error)) (fun
 	if err := removeStaleSocket(path); err != nil {
 		return nil, err
 	}
-	l, err := net.Listen("unix", path)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return nil, err
 	}
@@ -78,11 +79,13 @@ func listen(path string, w Waker, loginOf func(uid uint32) (string, error)) (fun
 		grpc.Creds(peerCreds{}),
 		grpc.ChainUnaryInterceptor(grpcrecover.Unary()),
 		grpc.ConnectionTimeout(5*time.Second),
+		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: lim.idle}),
 		grpc.MaxConcurrentStreams(1),
 		grpc.MaxRecvMsgSize(4<<10),
 	)
 	pb.RegisterLocalBoxWakeServiceServer(s, &service{waker: w, loginOf: loginOf})
-	go func() { _ = s.Serve(l) }()
+	limited := &limitListener{UnixListener: l, slots: &connSlots{max: lim.perLogin, open: map[uint32]int{}}}
+	go func() { _ = s.Serve(limited) }()
 	var once sync.Once
 	return func() { once.Do(s.Stop) }, nil
 }

@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,11 +24,19 @@ func TestSSHWake_NoDaemonFails(t *testing.T) {
 }
 
 // The socket's directory is the one systemd creates for the daemon, in new
-// units and in the drop-in the wrapper's installer writes for older ones.
+// units, in the shipped copy of the unit, and in the drop-in the wrapper's
+// installer writes for older ones.
 func TestWakeSocketDirectoryIsProvidedBySystemd(t *testing.T) {
 	want := "\nRuntimeDirectory=" + strings.TrimPrefix(filepath.Dir(boxwake.SocketPath), "/run/") + "\nRuntimeDirectoryMode=0755\n"
 	if !strings.Contains(systemdServiceTemplate, want) {
 		t.Errorf("the daemon unit lacks %q", want)
+	}
+	shipped, err := os.ReadFile(filepath.Join("..", "..", "scripts", "containarium.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(shipped), want) {
+		t.Errorf("scripts/containarium.service lacks %q", want)
 	}
 	script := readSSHProxyScript(t)
 	if !strings.Contains(script, want) {
