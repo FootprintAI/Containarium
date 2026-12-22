@@ -1378,7 +1378,9 @@ recipes:
           model-gateway. Leave empty on a platform that brokers models — the
           gateway token is injected instead and no real key enters the box.
           REQUIRED when there is no gateway: mem0 constructs its embedder at
-          import, so a keyless box never finishes starting.
+          import, so a keyless box never finishes starting. NOT used when the
+          platform has a gateway the box cannot resolve: the deploy then
+          returns a warning and mem0 has no model provider.
         type: password
         default: ""
       - name: llm_model
@@ -1470,6 +1472,15 @@ recipes:
         if [ -n "${CONTAINARIUM_MODEL_GATEWAY_URL:-}" ] && [ -n "${CONTAINARIUM_GATEWAY_TOKEN:-}" ]; then
           KEY="$CONTAINARIUM_GATEWAY_TOKEN"
           BASE="${CONTAINARIUM_MODEL_GATEWAY_URL}/v1"
+        elif [ -n "${CONTAINARIUM_MODEL_GATEWAY_UNRESOLVED:-}" ]; then
+          # The daemon brokers this provider but the box could not resolve the
+          # gateway host. Calling the provider directly would bypass metering,
+          # even with openai_api_key set, so leave it unconfigured (#4529).
+          # The server needs a non-empty key to start (see below); the base
+          # URL is a closed loopback port, so model calls fail inside the box.
+          KEY="unconfigured"
+          BASE="http://127.0.0.1:9/v1"
+          echo "mem0: the managed model-gateway host could not be resolved; no model provider is configured" >&2
         else
           KEY="${CONTAINARIUM_PARAM_OPENAI_API_KEY}"
           BASE="https://api.openai.com/v1"
