@@ -1366,7 +1366,7 @@ func (s *ContainerServer) publishCreatedBox(ctx context.Context, req *pb.CreateC
 			connID := s.registerGuacamoleConnection(info.Ref.Name, info.IPAddress, "Administrator", rdpPassword)
 			if connID != "" {
 				// Store connection ID as a label for cleanup on delete
-				_ = s.manager.AddLabel(req.Username, guacamoleConnectionIDLabel, connID)
+				_ = s.manager.AddLabel(req.Username, container.GuacamoleConnectionIDLabelKey, connID)
 			}
 		}()
 	} else {
@@ -5703,9 +5703,6 @@ func (s *ContainerServer) GetMonitoringInfo(ctx context.Context, req *pb.GetMoni
 	}, nil
 }
 
-// guacamoleConnectionIDLabel is the Incus label key for storing the Guacamole connection ID.
-const guacamoleConnectionIDLabel = "guacamole-connection-id"
-
 // SetGuacamoleClient sets the Guacamole client for Windows VM RDP registration.
 func (s *ContainerServer) SetGuacamoleClient(client *guacamole.Client, adminUser, adminPass string) {
 	s.guacamoleClient = client
@@ -5754,7 +5751,7 @@ func (s *ContainerServer) deregisterGuacamoleConnection(username string) {
 		return
 	}
 
-	connID, ok := info.Labels[guacamoleConnectionIDLabel]
+	connID, ok := info.Labels[container.GuacamoleConnectionIDLabelKey]
 	if !ok || connID == "" {
 		return
 	}
@@ -5762,6 +5759,18 @@ func (s *ContainerServer) deregisterGuacamoleConnection(username string) {
 	token, err := s.guacamoleClient.Authenticate(s.guacamoleUser, s.guacamolePass)
 	if err != nil {
 		log.Printf("Warning: Guacamole auth failed during deregistration: %v", err)
+		return
+	}
+
+	// The stored ID is only a hint. Remove the connection only if Guacamole
+	// says it is the one registered for this box.
+	name, err := s.guacamoleClient.ConnectionName(token, connID)
+	if err != nil {
+		log.Printf("Warning: Leaving Guacamole connection %q in place: %v", connID, err)
+		return
+	}
+	if name != info.Ref.Name {
+		log.Printf("Warning: Leaving Guacamole connection %s in place: it is not named for %q", connID, info.Ref.Name)
 		return
 	}
 

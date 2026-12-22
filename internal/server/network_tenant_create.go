@@ -83,6 +83,9 @@ func authorizeNetworkTenantLabels(ctx context.Context, labels map[string]string)
 		if (k == incus.CloudOrgIDLabel || k == container.CloudContainerIDLabelKey) && !admin {
 			return status.Error(codes.PermissionDenied, "cloud attribution requires administrator authority")
 		}
+		if k == container.GuacamoleConnectionIDLabelKey && !admin {
+			return status.Error(codes.PermissionDenied, "system-managed labels require administrator authority")
+		}
 	}
 	return nil
 }

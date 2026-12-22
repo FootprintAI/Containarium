@@ -41,7 +41,8 @@ func guardLabelRoute(authMW func(http.Handler) http.Handler, requiredScope strin
 		}
 		// Labels feed tenant resolution (cloud_org_id) and telemetry
 		// attribution (cloud_container_id, #3690): only an admin may write or
-		// remove those keys, even on a box they own.
+		// remove those keys, even on a box they own. The same holds for the
+		// Guacamole connection ID, which the daemon acts on at delete.
 		if !auth.HasRole(roles, auth.RoleAdmin) {
 			keys, err := labelKeysTouched(r)
 			if err != nil {
@@ -49,7 +50,7 @@ func guardLabelRoute(authMW func(http.Handler) http.Handler, requiredScope strin
 				return
 			}
 			for _, k := range keys {
-				if k == incus.CloudOrgIDLabel || k == container.CloudContainerIDLabelKey {
+				if k == incus.CloudOrgIDLabel || k == container.CloudContainerIDLabelKey || k == container.GuacamoleConnectionIDLabelKey {
 					http.Error(w, `{"error": "forbidden: label `+k+` requires administrator authority", "code": 403}`, http.StatusForbidden)
 					return
 				}

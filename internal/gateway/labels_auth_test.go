@@ -196,3 +196,34 @@ func TestGuardLabelRoute_BodyIsRestoredForTheHandler(t *testing.T) {
 		t.Fatalf("handler saw %q", seen)
 	}
 }
+
+// GHSA-8pp3-f7rf-hvp2: the daemon acts on this label with its own Guacamole
+// credentials when a box is deleted, so a tenant may not write or remove it.
+func TestGuardLabelRoute_GuacamoleConnectionIDIsAdminOnly(t *testing.T) {
+	tm, h, reached := labelGuardFixture(t)
+	mk := func(user string, roles []string) string {
+		tok, err := tm.GenerateAccessToken(user, roles, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	owner, admin := mk("bob", []string{"user"}), mk("ops", []string{auth.RoleAdmin})
+	for _, c := range []struct {
+		name, method, path, body, tok string
+		wantReached                   bool
+	}{
+		{"owner sets", "PUT", "/v1/containers/bob/labels", `{"labels":{"guacamole-connection-id":"42"}}`, owner, false},
+		{"owner removes", "DELETE", "/v1/containers/bob/labels/guacamole-connection-id", "", owner, false},
+		{"admin sets", "PUT", "/v1/containers/bob/labels", `{"labels":{"guacamole-connection-id":"42"}}`, admin, true},
+	} {
+		*reached = false
+		r := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+		r.Header.Set("Authorization", "Bearer "+c.tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if *reached != c.wantReached || (!c.wantReached && rec.Code != http.StatusForbidden) {
+			t.Errorf("%s: reached=%v code=%d want reached=%v", c.name, *reached, rec.Code, c.wantReached)
+		}
+	}
+}
