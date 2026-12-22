@@ -17,6 +17,9 @@ type fakeSecretsBox struct {
 	writes []string
 	envs   []string
 	state  string // "" means GetInfo fails (state unknown)
+
+	envFileErr error // returned by WriteEnvFile
+	envFiles   int   // WriteEnvFile calls
 }
 
 func (f *fakeSecretsBox) GetInfo(string) (*incus.ContainerInfo, error) {
@@ -44,7 +47,8 @@ func (f *fakeSecretsBox) SetEnv(_, k, _ string) error {
 	return nil
 }
 func (f *fakeSecretsBox) WriteEnvFile(_ string, _ container.EnvFile, _ map[string]string) error {
-	return nil
+	f.envFiles++
+	return f.envFileErr
 }
 func (f *fakeSecretsBox) RemoveEnvFile(_ string, _ container.EnvFile) error { return nil }
 
@@ -56,7 +60,7 @@ func TestDeliverSecretsToLXC_PrepareFailure(t *testing.T) {
 
 	t.Run("both prep attempts fail: error, nothing written", func(t *testing.T) {
 		box := &fakeSecretsBox{failOn: func(string) error { return &incus.ExitError{Code: 1} }}
-		n, err := deliverSecretsToLXC(box, "alice-container", "alice", fileRows)
+		res, err := deliverSecretsToLXC(box, "alice-container", "alice", fileRows)
 		if err == nil || !strings.Contains(err.Error(), `"alice-container"`) {
 			t.Fatalf("err = %v, want the prepare failure naming the box", err)
 		}
@@ -64,8 +68,8 @@ func TestDeliverSecretsToLXC_PrepareFailure(t *testing.T) {
 		if !errors.As(err, &exitErr) {
 			t.Errorf("err = %v, want it to wrap the exit error", err)
 		}
-		if n != 0 || len(box.writes) != 0 {
-			t.Errorf("stamped = %d, writes = %v, want none", n, box.writes)
+		if res.Delivered != 0 || len(box.writes) != 0 {
+			t.Errorf("stamped = %d, writes = %v, want none", res.Delivered, box.writes)
 		}
 	})
 
@@ -76,9 +80,9 @@ func TestDeliverSecretsToLXC_PrepareFailure(t *testing.T) {
 			}
 			return nil
 		}}
-		n, err := deliverSecretsToLXC(box, "alice-container", "alice", fileRows)
-		if err != nil || n != 1 {
-			t.Fatalf("n, err = %d, %v, want 1, nil", n, err)
+		res, err := deliverSecretsToLXC(box, "alice-container", "alice", fileRows)
+		if err != nil || res.Delivered != 1 {
+			t.Fatalf("res, err = %+v, %v, want 1 delivered, nil", res, err)
 		}
 	})
 }
@@ -91,12 +95,12 @@ func TestDeliverSecretsToLXC_StoppedBox(t *testing.T) {
 		"API":   {Value: "v", Delivery: secrets.DeliveryEnv},
 	}
 	box := &fakeSecretsBox{state: "Stopped", failOn: func(string) error { return &incus.ExitError{Code: 1} }}
-	n, err := deliverSecretsToLXC(box, "alice-container", "alice", rows)
+	res, err := deliverSecretsToLXC(box, "alice-container", "alice", rows)
 	if err != nil {
 		t.Fatalf("err = %v, want nil for a stopped box", err)
 	}
-	if n != 1 || len(box.envs) != 1 || box.envs[0] != "API" {
-		t.Errorf("n = %d, envs = %v, want only the env row stamped", n, box.envs)
+	if res.Delivered != 1 || len(box.envs) != 1 || box.envs[0] != "API" {
+		t.Errorf("n = %d, envs = %v, want only the env row stamped", res.Delivered, box.envs)
 	}
 	if len(box.execs) != 0 || len(box.writes) != 0 {
 		t.Errorf("execs = %v, writes = %v, want none on a stopped box", box.execs, box.writes)
@@ -111,11 +115,67 @@ func TestDeliverSecretsToLXC_CountsDeliveredBesideError(t *testing.T) {
 		"API":   {Value: "v", Delivery: secrets.DeliveryEnv},
 	}
 	box := &fakeSecretsBox{state: "Running", failOn: func(string) error { return &incus.ExitError{Code: 1} }}
-	n, err := deliverSecretsToLXC(box, "alice-container", "alice", rows)
+	res, err := deliverSecretsToLXC(box, "alice-container", "alice", rows)
 	if err == nil {
 		t.Fatal("err = nil, want the prepare failure on a running box")
 	}
-	if n != 1 {
-		t.Errorf("n = %d, want the env row counted next to the error", n)
+	if res.Delivered != 1 {
+		t.Errorf("n = %d, want the env row counted next to the error", res.Delivered)
+	}
+}
+
+// #4246: a box that is not running defers file and compose rows. The result
+// counts them apart from the delivered env rows, and attempts neither write.
+func TestDeliverSecretsToLXC_NotRunningDefers(t *testing.T) {
+	rows := map[string]secrets.SecretValue{
+		"TOKEN": {Value: "v", Delivery: secrets.DeliveryFile},
+		"DB":    {Value: "v", Delivery: secrets.DeliveryCompose},
+		"API":   {Value: "v", Delivery: secrets.DeliveryEnv},
+	}
+	for _, state := range []string{"Stopped", "Frozen"} {
+		t.Run(state, func(t *testing.T) {
+			box := &fakeSecretsBox{state: state}
+			res, err := deliverSecretsToLXC(box, "alice-container", "alice", rows)
+			if err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			want := stampResult{Delivered: 1, Deferred: 2, BoxState: state}
+			if res != want {
+				t.Errorf("result = %+v, want %+v", res, want)
+			}
+			if len(box.execs) != 0 || len(box.writes) != 0 || box.envFiles != 0 {
+				t.Errorf("execs = %v, writes = %v, env files = %d, want none", box.execs, box.writes, box.envFiles)
+			}
+		})
+	}
+}
+
+// #4246: compose rows are delivered only when the dotenv file was written.
+func TestDeliverSecretsToLXC_ComposeCountedOnlyWhenWritten(t *testing.T) {
+	rows := map[string]secrets.SecretValue{
+		"DB":  {Value: "v", Delivery: secrets.DeliveryCompose},
+		"DB2": {Value: "v", Delivery: secrets.DeliveryCompose},
+		"API": {Value: "v", Delivery: secrets.DeliveryEnv},
+	}
+	for _, tc := range []struct {
+		name      string
+		state     string
+		writeErr  error
+		delivered int
+	}{
+		{"written", "Running", nil, 3},
+		{"write fails", "Running", errors.New("disk full"), 1},
+		{"write fails, state unknown", "", errors.New("no exec"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			box := &fakeSecretsBox{state: tc.state, envFileErr: tc.writeErr}
+			res, err := deliverSecretsToLXC(box, "alice-container", "alice", rows)
+			if err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			if res.Delivered != tc.delivered || res.Deferred != 0 {
+				t.Errorf("result = %+v, want %d delivered, 0 deferred", res, tc.delivered)
+			}
+		})
 	}
 }

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/footprintai/containarium/internal/safecast"
 	"github.com/footprintai/containarium/internal/secrets"
 	"github.com/footprintai/containarium/pkg/core/box"
 	"github.com/footprintai/containarium/pkg/core/container"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 // Choosing how a tenant's secrets reach their box (#1190).
@@ -36,14 +38,15 @@ type tenantSecretApplier interface {
 //
 // The LXC implementation is unchanged and still reached directly by name in
 // the paths that are LXC-only.
-func (s *ContainerServer) stampSecrets(ctx context.Context, username string) (int, error) {
+func (s *ContainerServer) stampSecrets(ctx context.Context, username string) (stampResult, error) {
 	if s.boxes().Kind() == box.KindK8s {
 		applier, ok := s.boxes().(tenantSecretApplier)
 		if !ok {
-			return 0, fmt.Errorf("secrets: the K8s box backend cannot materialize secrets; " +
+			return stampResult{}, fmt.Errorf("secrets: the K8s box backend cannot materialize secrets; " +
 				"they would be stored and never delivered")
 		}
-		return s.deliverSecretsToK8s(ctx, applier, username)
+		n, err := s.deliverSecretsToK8s(ctx, applier, username)
+		return stampResult{Delivered: n}, err
 	}
 	return s.stampSecretsOnLXC(ctx, username)
 }
@@ -114,19 +117,52 @@ func pathBase(p string) string {
 	return p
 }
 
+// stampResult is what one delivery pass did with a tenant's secrets.
+type stampResult struct {
+	// Delivered counts the rows that reached the box.
+	Delivered int
+	// Deferred counts the file and compose rows left unwritten because the
+	// box is not running (#4246). Env rows are never deferred: they are
+	// instance config, settable in any state.
+	Deferred int
+	// BoxState is the box's state when Deferred is non-zero.
+	BoxState string
+}
+
+// refreshSecretsResponse reports a refresh to the caller.
+func refreshSecretsResponse(kind box.BackendKind, username string, res stampResult) *pb.RefreshSecretsResponse {
+	return &pb.RefreshSecretsResponse{
+		Message:  refreshSecretsMessage(kind, username, res),
+		Stamped:  safecast.I32(res.Delivered),
+		Deferred: safecast.I32(res.Deferred),
+	}
+}
+
 // refreshSecretsMessage describes what a refresh actually did on the backend
 // it ran on.
 //
 // The old wording named `<username>-container` and "re-stamped", which is the
 // LXC mechanism and an object that does not exist on K8s. An operator there
 // would be told their secrets landed somewhere they could not find (#1190).
-func refreshSecretsMessage(kind box.BackendKind, username string, delivered int) string {
+func refreshSecretsMessage(kind box.BackendKind, username string, res stampResult) string {
 	if kind == box.KindK8s {
 		return fmt.Sprintf(
 			"delivered %d secret(s) to %s's box; the mount refreshes within about a minute, "+
-				"and new sessions see the updated values", delivered, username)
+				"and new sessions see the updated values", res.Delivered, username)
 	}
-	return fmt.Sprintf(
+	msg := fmt.Sprintf(
 		"re-stamped %d secret(s) on %s-container; new execs will see updated values",
-		delivered, username)
+		res.Delivered, username)
+	if res.Deferred == 0 {
+		return msg
+	}
+	msg += fmt.Sprintf("; %d secret(s) deferred because the box is not running (%s): ",
+		res.Deferred, strings.ToLower(res.BoxState))
+	// Unfreezing is not a start. The reconciler re-delivers to a running box,
+	// but only for tenants that own at least one file-mode secret.
+	if res.BoxState == "Frozen" {
+		return msg + "once it is running again, run refresh again to deliver them " +
+			"(if any are file-mode, the reconciler's next pass also delivers them)"
+	}
+	return msg + "they are delivered at its next start"
 }
