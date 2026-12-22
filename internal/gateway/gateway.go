@@ -156,10 +156,10 @@ func authorizeTenantWSAccess(claims *auth.Claims, requestedUsername string) erro
 	}
 	if claims.Scopes == nil {
 		if auth.StrictScopesEnabled() {
-			return fmt.Errorf("scope required: %s", auth.ScopeContainersWrite)
+			return fmt.Errorf("scope required: %q", auth.ScopeContainersWrite)
 		}
 	} else if !auth.HasScope(claims.Scopes, auth.ScopeContainersWrite) {
-		return fmt.Errorf("scope required: %s", auth.ScopeContainersWrite)
+		return fmt.Errorf("scope required: %q", auth.ScopeContainersWrite)
 	}
 	if auth.HasRole(claims.Roles, auth.RoleAdmin) {
 		return nil
