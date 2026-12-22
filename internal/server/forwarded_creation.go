@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -110,6 +111,33 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 	c.Pool = s.resolvePool(c.BackendId)
 	c.SshHost = s.sshHost
 	return c, true
+}
+
+// deleteForwardedCreation sends the delete of a box no peer lists to the peer
+// its create was forwarded to: that peer removes what a failed create left, or
+// clears its ERROR when it left nothing (#4535).
+func (s *ContainerServer) deleteForwardedCreation(rec *forwardedCreation, req *pb.DeleteContainerRequest, authToken string) error {
+	peer := s.peerPool.Get(rec.backendID)
+	if peer == nil {
+		return fmt.Errorf("cannot confirm delete for %q: backend %s, which its create was sent to, is not connected", req.Username, rec.backendID)
+	}
+	return forwardDelete(peer, req, authToken)
+}
+
+// forwardDelete asks peer to delete the box.
+func forwardDelete(peer *PeerClient, req *pb.DeleteContainerRequest, authToken string) error {
+	path := "/v1/containers/" + url.PathEscape(req.Username)
+	if req.Force {
+		path += "?force=true"
+	}
+	_, statusCode, err := peer.ForwardRequest(http.MethodDelete, path, authToken, nil)
+	if err != nil {
+		return fmt.Errorf("failed to delete container on peer %s: %w", peer.ID, err)
+	}
+	if statusCode >= 400 {
+		return fmt.Errorf("peer %s returned status %d for delete", peer.ID, statusCode)
+	}
+	return nil
 }
 
 // provisioningErrorFor returns cause for a caller allowed to create boxes
