@@ -36,7 +36,7 @@ func socksGreet(t *testing.T, addr string, methods ...byte) (net.Conn, []byte) {
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
-	_, _ = c.Write(append([]byte{0x05, byte(len(methods))}, methods...))
+	_, _ = c.Write(append([]byte{0x05, byte(len(methods))}, methods...)) //nolint:gosec // G115: test inputs are short fixed strings and a port
 	rep := make([]byte, 2)
 	if _, err := io.ReadFull(c, rep); err != nil {
 		t.Fatalf("greeting reply: %v", err)
@@ -45,9 +45,9 @@ func socksGreet(t *testing.T, addr string, methods ...byte) (net.Conn, []byte) {
 }
 
 func socksLogin(c net.Conn, user, pass string) []byte {
-	b := []byte{0x01, byte(len(user))}
+	b := []byte{0x01, byte(len(user))} //nolint:gosec // G115: test inputs are short fixed strings and a port
 	b = append(b, user...)
-	b = append(b, byte(len(pass)))
+	b = append(b, byte(len(pass))) //nolint:gosec // G115: test inputs are short fixed strings and a port
 	b = append(b, pass...)
 	_, _ = c.Write(b)
 	rep := make([]byte, 2)
@@ -83,8 +83,8 @@ func TestSOCKS5Auth(t *testing.T) {
 	if r := socksLogin(c, "u", "secret"); r[1] != 0x00 {
 		t.Fatalf("right credentials refused: %v", r)
 	}
-	req := append([]byte{0x05, 0x01, 0x00, 0x03, byte(len(host))}, host...)
-	req = append(req, byte(port>>8), byte(port))
+	req := append([]byte{0x05, 0x01, 0x00, 0x03, byte(len(host))}, host...) //nolint:gosec // G115: test inputs are short fixed strings and a port
+	req = append(req, byte(port>>8), byte(port))                            //nolint:gosec // G115: test inputs are short fixed strings and a port
 	_, _ = c.Write(req)
 	resp := make([]byte, 10)
 	if _, err := io.ReadFull(c, resp); err != nil || resp[1] != 0x00 {
