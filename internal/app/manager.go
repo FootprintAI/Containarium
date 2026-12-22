@@ -104,6 +104,13 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 		subdomain = fmt.Sprintf("%s-%s", req.Username, req.AppName)
 	}
 
+	if err := ValidateAppSubdomain(subdomain); err != nil {
+		return nil, nil, fmt.Errorf("invalid subdomain: %w", err)
+	}
+	if err := checkSubdomainFree(ctx, m.store, subdomain, req.Username, req.AppName); err != nil {
+		return nil, nil, err
+	}
+
 	// Default port
 	port := req.Port
 	if port == 0 {
