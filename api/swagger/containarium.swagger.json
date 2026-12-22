@@ -22471,7 +22471,12 @@
         "stamped": {
           "type": "integer",
           "format": "int32",
-          "description": "Count of env vars actually stamped (matches the number of\nsecrets owned by the tenant at refresh time)."
+          "description": "Count of secrets delivered to the box. Rows that were deferred or\nfailed to write are not counted."
+        },
+        "deferred": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Count of file- and compose-delivery secrets not written because the\nbox is not running; message says how they arrive. Env-delivery\nsecrets are instance config and are never deferred."
         }
       }
     },

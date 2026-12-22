@@ -1347,10 +1347,10 @@ func (s *ContainerServer) publishCreatedBox(ctx context.Context, req *pb.CreateC
 	// which on K8s matters: the Secret lands in the tenant namespace, and
 	// that namespace is created with the box.
 	if s.loadSecretsStore() != nil {
-		if n, err := s.stampSecrets(ctx, req.Username); err != nil {
+		if res, err := s.stampSecrets(ctx, req.Username); err != nil {
 			log.Printf("[secrets] failed to stamp on %q: %v (continuing)", info.Ref.Name, err)
-		} else if n > 0 {
-			log.Printf("[secrets] stamped %d secret(s) on %q at create time", n, info.Ref.Name)
+		} else if res.Delivered > 0 {
+			log.Printf("[secrets] stamped %d secret(s) on %q at create time", res.Delivered, info.Ref.Name)
 		}
 	}
 
@@ -2228,10 +2228,10 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 		// processes won't see the change (POSIX inherit-at-fork), but new
 		// execs and new sessions will.
 		if s.loadSecretsStore() != nil {
-			if n, err := s.stampSecrets(ctx, req.Username); err != nil {
+			if res, err := s.stampSecrets(ctx, req.Username); err != nil {
 				log.Printf("[secrets] failed to re-deliver on start of %q's box: %v (continuing)", req.Username, err)
-			} else if n > 0 {
-				log.Printf("[secrets] re-delivered %d secret(s) to %q's box at start time", n, req.Username)
+			} else if res.Delivered > 0 {
+				log.Printf("[secrets] re-delivered %d secret(s) to %q's box at start time", res.Delivered, req.Username)
 			}
 		}
 	}

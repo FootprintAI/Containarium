@@ -7,7 +7,6 @@ import (
 	"log"
 
 	"github.com/footprintai/containarium/internal/auth"
-	"github.com/footprintai/containarium/internal/safecast"
 	"github.com/footprintai/containarium/internal/secrets"
 	"github.com/footprintai/containarium/pkg/core/container"
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -192,16 +191,13 @@ func (s *ContainerServer) RefreshSecrets(ctx context.Context, req *pb.RefreshSec
 		return nil, err
 	}
 
-	stamped, err := s.stampSecrets(ctx, req.Username)
+	res, err := s.stampSecrets(ctx, req.Username)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "refresh secrets: %v", err)
 	}
 
-	log.Printf("[secrets] refresh %q: stamped=%d", req.Username, stamped)
-	return &pb.RefreshSecretsResponse{
-		Message: refreshSecretsMessage(s.boxes().Kind(), req.Username, stamped),
-		Stamped: safecast.I32(stamped),
-	}, nil
+	log.Printf("[secrets] refresh %q: stamped=%d deferred=%d", req.Username, res.Delivered, res.Deferred)
+	return refreshSecretsResponse(s.boxes().Kind(), req.Username, res), nil
 }
 
 // SetTenantKMSKey sets or clears a tenant's per-tenant KEK for secrets
@@ -272,9 +268,9 @@ func (s *ContainerServer) SetTenantKMSKey(ctx context.Context, req *pb.SetTenant
 // one stamp fails (e.g. container doesn't exist), the rest still
 // proceed. The exception is preparing /run/secrets for file-mode rows
 // (#4195): when that fails the error is returned alongside the count
-// of rows that were delivered. A stopped box is not an error: its
-// file-mode rows are skipped because they are delivered at start
-// (#4209). Returns the count of successfully-stamped secrets.
+// of rows that were delivered. A box that is not running is not an
+// error: its file and compose rows cannot be written, so they are
+// counted as deferred (#4209, #4246).
 //
 // Phase 4.3 — dispatches per-secret based on the delivery
 // mode. "env" rows stamp via incus config (as before); "file"
@@ -288,14 +284,14 @@ func (s *ContainerServer) SetTenantKMSKey(ctx context.Context, req *pb.SetTenant
 // start (since the tmpfs file doesn't survive a stop/start),
 // which the daemon already does at CreateContainer +
 // StartContainer + RefreshSecrets call sites.
-func (s *ContainerServer) stampSecretsOnLXC(ctx context.Context, username string) (int, error) {
+func (s *ContainerServer) stampSecretsOnLXC(ctx context.Context, username string) (stampResult, error) {
 	store := s.loadSecretsStore()
 	if store == nil {
-		return 0, errors.New("secrets store not configured")
+		return stampResult{}, errors.New("secrets store not configured")
 	}
 	secretMap, err := store.LoadAllForUserWithDelivery(ctx, username)
 	if err != nil {
-		return 0, fmt.Errorf("load secrets: %w", err)
+		return stampResult{}, fmt.Errorf("load secrets: %w", err)
 	}
 
 	return deliverSecretsToLXC(s.manager, username+"-container", username, secretMap)
@@ -312,11 +308,11 @@ type lxcSecretsBox interface {
 }
 
 // deliverSecretsToLXC writes the decrypted secrets into the box. It returns
-// the count delivered; the error is non-nil when /run/secrets could not be
-// prepared even in root-only mode, so the file-mode rows could not be
-// delivered at all (#4195). The count still reports the rows that were.
-func deliverSecretsToLXC(box lxcSecretsBox, containerName, username string, secretMap map[string]secrets.SecretValue) (int, error) {
-	stamped := 0
+// what was delivered and deferred; the error is non-nil when /run/secrets
+// could not be prepared even in root-only mode, so the file-mode rows could
+// not be delivered at all (#4195). The result still reports the other rows.
+func deliverSecretsToLXC(box lxcSecretsBox, containerName, username string, secretMap map[string]secrets.SecretValue) (stampResult, error) {
+	var res stampResult
 	var prepErr error
 
 	// File mode needs the /run/secrets directory present and
@@ -325,20 +321,25 @@ func deliverSecretsToLXC(box lxcSecretsBox, containerName, username string, secr
 	// fatal for THIS pass (any file-mode write below would
 	// fail anyway), so we surface and count those rows as
 	// not stamped.
-	hasFileMode := false
+	hasFileMode, hasCompose := false, false
 	for _, v := range secretMap {
-		if v.Delivery == secrets.DeliveryFile {
+		switch v.Delivery {
+		case secrets.DeliveryFile:
 			hasFileMode = true
-			break
+		case secrets.DeliveryCompose:
+			hasCompose = true
 		}
 	}
-	// A stopped box cannot exec, so file rows cannot be written now. They
-	// are delivered when the box starts (#4209). An unknown state falls
-	// through to the attempt, so a real failure is still reported.
-	if hasFileMode {
+	// A box that is not running cannot exec, so file and compose rows cannot
+	// be written now (#4209, #4246). An unknown state falls through to the
+	// attempt, so a real failure is still reported.
+	notRunning := false
+	if hasFileMode || hasCompose {
 		if info, err := box.GetInfo(containerName); err == nil && info != nil && info.State != "Running" {
-			log.Printf("[secrets] %q is %s: file-mode secrets are delivered at start", containerName, info.State)
+			log.Printf("[secrets] %q is not running (%s): file-mode and compose secrets are deferred", containerName, info.State)
+			notRunning = true
 			hasFileMode = false
+			res.BoxState = info.State
 		}
 	}
 	if hasFileMode {
@@ -384,8 +385,17 @@ func deliverSecretsToLXC(box lxcSecretsBox, containerName, username string, secr
 	for k, sv := range secretMap {
 		switch sv.Delivery {
 		case secrets.DeliveryCompose:
+			if notRunning {
+				res.Deferred++
+				continue
+			}
+			// Counted below, once the dotenv file is written.
 			composeEnv[k] = sv.Value
+			continue
 		case secrets.DeliveryFile:
+			if notRunning {
+				res.Deferred++
+			}
 			if !hasFileMode {
 				continue
 			}
@@ -420,7 +430,7 @@ func deliverSecretsToLXC(box lxcSecretsBox, containerName, username string, secr
 				continue
 			}
 		}
-		stamped++
+		res.Delivered++
 	}
 
 	// Deliver (or tear down) the compose dotenv file once for the whole
@@ -430,12 +440,16 @@ func deliverSecretsToLXC(box lxcSecretsBox, containerName, username string, secr
 	if len(composeEnv) > 0 {
 		if err := box.WriteEnvFile(containerName, container.SecretsEnvFile, composeEnv); err != nil {
 			log.Printf("[secrets] failed to write compose env_file on %q: %v", containerName, err)
+		} else {
+			res.Delivered += len(composeEnv)
 		}
-	} else if err := box.RemoveEnvFile(containerName, container.SecretsEnvFile); err != nil {
-		log.Printf("[secrets] failed to remove compose env_file on %q: %v (best-effort)", containerName, err)
+	} else if !hasCompose {
+		if err := box.RemoveEnvFile(containerName, container.SecretsEnvFile); err != nil {
+			log.Printf("[secrets] failed to remove compose env_file on %q: %v (best-effort)", containerName, err)
+		}
 	}
 
-	return stamped, prepErr
+	return res, prepErr
 }
 
 // mapSecretError maps store errors to gRPC status codes. Centralized
