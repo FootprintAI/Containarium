@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"errors"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -86,19 +85,30 @@ func TestExistsForForce(t *testing.T) {
 	}
 }
 
+// Maintainer decision on #4250 (option b): a failed delete stops
+// `create --force` for every box, a failed create's included, as before
+// #4250; the error says why and what to do. A successful delete still lets
+// --force replace the box.
 func TestForceDeleteErr(t *testing.T) {
 	deleteErr := errors.New("container not found")
-	if err := forceDeleteErr(io.Discard, false, deleteErr); err == nil {
-		t.Error("a failed delete of a live box did not stop --force")
+
+	err := forceDeleteErr("alice", true, deleteErr)
+	if err == nil {
+		t.Fatal("a failed delete of a failed create did not stop --force")
 	}
-	var note bytes.Buffer
-	if err := forceDeleteErr(&note, true, deleteErr); err != nil {
-		t.Errorf("a failed delete of a failed create stopped --force: %v", err)
+	for _, want := range []string{"failed to delete existing container", deleteErr.Error(), "failed create", "containarium create alice"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
 	}
-	if !strings.Contains(note.String(), deleteErr.Error()) {
-		t.Errorf("note %q does not say what the delete answered", note.String())
+
+	if err := forceDeleteErr("alice", false, deleteErr); err == nil || !strings.Contains(err.Error(), deleteErr.Error()) {
+		t.Errorf("a failed delete of a live box: err = %v, want it to stop --force with the delete's error", err)
 	}
-	if err := forceDeleteErr(io.Discard, true, nil); err != nil {
-		t.Errorf("a successful delete returned %v", err)
+
+	for _, failed := range []bool{true, false} {
+		if err := forceDeleteErr("alice", failed, nil); err != nil {
+			t.Errorf("a successful delete (failed create %v) stopped --force: %v", failed, err)
+		}
 	}
 }

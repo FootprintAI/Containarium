@@ -10,8 +10,8 @@ import (
 
 // existsForForce reads the daemon's GetContainer answer for `create --force`:
 // whether there is a box to delete first, and whether it is a failed create
-// (ERROR). A failed create's instance can remain, so it is deleted too; but
-// it may also be gone, and then the delete fails (see forceDeleteErr).
+// (ERROR). A failed create's instance can remain, so it is deleted like any
+// other box.
 func existsForForce(info *incus.ContainerInfo, err error) (exists, failedCreate bool) {
 	if err != nil || info == nil {
 		return false, false
@@ -19,16 +19,23 @@ func existsForForce(info *incus.ContainerInfo, err error) (exists, failedCreate 
 	return true, strings.TrimPrefix(info.State, "CONTAINER_STATE_") == "ERROR"
 }
 
-// forceDeleteErr is the delete error that stops `create --force`. A failed
-// create may have no instance left to delete, so its failed delete is noted
-// on w and the replacement create goes ahead: if an instance does remain,
-// that create says so.
-func forceDeleteErr(w io.Writer, failedCreate bool, err error) error {
-	if err == nil || !failedCreate {
-		return err
+// forceDeleteErr is the error that stops `create --force` when deleting the
+// existing box failed, nil when the delete succeeded. A failed delete always
+// stops the replacement create, a failed create's box included: the delete
+// may have failed because nothing is left, or because a remnant could not be
+// removed, and the CLI cannot tell which (#4250). For a failed create the
+// error says so, and that a create without --force replaces a box that left
+// nothing behind.
+func forceDeleteErr(username string, failedCreate bool, err error) error {
+	if err == nil {
+		return nil
 	}
-	_, _ = fmt.Fprintf(w, "The failed create left nothing the delete could remove (%s); creating the replacement.\n", escapeControl(err.Error()))
-	return nil
+	if failedCreate {
+		return fmt.Errorf("failed to delete existing container: %w\n"+
+			"The box is a failed create; it may have left nothing to delete. If 'containarium get %s' shows nothing is left, "+
+			"run 'containarium create %s' without --force to replace it", err, username, username)
+	}
+	return fmt.Errorf("failed to delete existing container: %w", err)
 }
 
 // printProvisioningError shows, in get, why the box's async create failed

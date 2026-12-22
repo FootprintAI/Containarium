@@ -441,8 +441,8 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 				defer func() { _ = httpClient.Close() }()
 
-				if err := forceDeleteErr(os.Stderr, failedCreate, httpClient.DeleteContainer(username, true)); err != nil {
-					return fmt.Errorf("failed to delete existing container: %w", err)
+				if err := forceDeleteErr(username, failedCreate, httpClient.DeleteContainer(username, true)); err != nil {
+					return err
 				}
 			} else if serverAddr != "" {
 				// Remote mode via gRPC
@@ -452,8 +452,8 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 				defer func() { _ = grpcClient.Close() }()
 
-				if err := forceDeleteErr(os.Stderr, failedCreate, grpcClient.DeleteContainer(username, true)); err != nil {
-					return fmt.Errorf("failed to delete existing container: %w", err)
+				if err := forceDeleteErr(username, failedCreate, grpcClient.DeleteContainer(username, true)); err != nil {
+					return err
 				}
 			} else {
 				// Local mode via Incus
