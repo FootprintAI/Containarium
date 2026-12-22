@@ -603,6 +603,11 @@ type ContainerInfo struct {
 	// get or list can report them (#4200).
 	ProvisioningWarnings []string
 
+	// ProvisioningError is why the box's async create failed (#4250), as the
+	// daemon reports it with state ERROR. Set only on a client's read of a
+	// remote daemon; empty for every other box.
+	ProvisioningError string
+
 	// PodmanEnabled mirrors user.containarium.podman_enabled: whether the box
 	// was created with podman support. True for boxes that predate the key.
 	PodmanEnabled bool
@@ -650,6 +655,11 @@ type ContainerInfo struct {
 	// maps it to the typed enum.
 	StopReason string
 
+	// StopPrevAutostart mirrors user.containarium.stop_prev_autostart
+	// (#4311): non-empty while an ordinary stop has boot.autostart turned
+	// off for this box.
+	StopPrevAutostart string
+
 	// DeleteAfterStoppedSeconds mirrors
 	// user.containarium.delete_after_stopped_seconds — the per-box
 	// stopped→delete window (#525). 0 = never delete on stop. Independent of
@@ -695,6 +705,23 @@ const HoldPrevAutostartKey = "user.containarium.hold_prev_autostart"
 // BootAutostartKey is the Incus key that makes Incus start an instance when
 // the host or Incus itself restarts.
 const BootAutostartKey = "boot.autostart"
+
+// StopPrevAutostartKey records the boot.autostart value a box had when an
+// ordinary stop (a user's stop, auto-sleep) turned it off, so the next start
+// restores it (#4311). StopPrevAutostartUnset stands for "the box had no
+// boot.autostart key". Absent on a box whose autostart was not turned off by
+// a stop. Separate from HoldPrevAutostartKey: a hold placed on a stopped box
+// records the "false" written here, and the two restores run in turn.
+const StopPrevAutostartKey = "user.containarium.stop_prev_autostart"
+
+// StopPrevAutostartUnset is the StopPrevAutostartKey value for a box that had
+// no boot.autostart key before the stop.
+const StopPrevAutostartUnset = "unset"
+
+// LastPowerStateKey is the key Incus itself maintains with the instance's
+// last power state ("RUNNING" or "STOPPED"). It still reads RUNNING for an
+// instance Incus has yet to bring back after a host restart.
+const LastPowerStateKey = "volatile.last_state.power"
 
 // GuardrailHookKey is the Incus config key storing the per-box switch of the
 // managed guardrail hook drop-in (#3762; internal/guardraildropin).
@@ -1462,6 +1489,7 @@ func containerInfoFromInstance(inst *api.Instance) ContainerInfo {
 			TTLExpiresAt:              parseTTLExpiresAt(inst.Config),
 			StoppedAt:                 parseStoppedAt(inst.Config),
 			StopReason:                inst.Config[StopReasonKey],
+			StopPrevAutostart:         inst.Config[StopPrevAutostartKey],
 			DeleteAfterStoppedSeconds: parseDeleteAfterStoppedSeconds(inst.Config),
 			DeletePolicy:              inst.Config[DeletePolicyKey],
 			ToolAccess:                inst.Config[ToolAccessKey],
@@ -1547,6 +1575,7 @@ func (c *Client) GetContainer(name string) (*ContainerInfo, error) {
 		TTLExpiresAt:         parseTTLExpiresAt(inst.Config),
 		StoppedAt:            parseStoppedAt(inst.Config),
 		StopReason:           inst.Config[StopReasonKey],
+		StopPrevAutostart:    inst.Config[StopPrevAutostartKey],
 		DeletePolicy:         inst.Config[DeletePolicyKey],
 		ToolAccess:           inst.Config[ToolAccessKey],
 		PostStartPending:     postStartPendingFromConfig(inst.Config),

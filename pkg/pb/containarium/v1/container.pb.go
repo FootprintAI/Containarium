@@ -1117,8 +1117,17 @@ type Container struct {
 	// all). Empty when every step succeeded, and on a box created before this
 	// field existed. Read-only; a new create starts with none.
 	ProvisioningWarnings []string `protobuf:"bytes,36,rep,name=provisioning_warnings,json=provisioningWarnings,proto3" json:"provisioning_warnings,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Why the box's async create failed (#4250): the error the create returned
+	// when it ran synchronously, such as an image pull failure or a refused
+	// network guard. Set only while state is ERROR after a failed create, on
+	// the daemon that ran it and on a daemon that forwarded the create to it.
+	// Empty in every other state, to a caller without containers:write (the
+	// scope a create needs), and from a daemon that predates the field (ERROR
+	// then carries no cause). Read-only; held in memory by the daemon
+	// that ran the create, so a daemon restart forgets it.
+	ProvisioningError string `protobuf:"bytes,37,opt,name=provisioning_error,json=provisioningError,proto3" json:"provisioning_error,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Container) Reset() {
@@ -1401,6 +1410,13 @@ func (x *Container) GetProvisioningWarnings() []string {
 		return x.ProvisioningWarnings
 	}
 	return nil
+}
+
+func (x *Container) GetProvisioningError() string {
+	if x != nil {
+		return x.ProvisioningError
+	}
+	return ""
 }
 
 // ContainerMetrics contains runtime metrics for a container
@@ -7205,7 +7221,7 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\vmac_address\x18\x02 \x01(\tR\n" +
 	"macAddress\x12\x1c\n" +
 	"\tinterface\x18\x03 \x01(\tR\tinterface\x12\x16\n" +
-	"\x06bridge\x18\x04 \x01(\tR\x06bridge\"\xd5\r\n" +
+	"\x06bridge\x18\x04 \x01(\tR\x06bridge\"\x84\x0e\n" +
 	"\tContainer\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x125\n" +
@@ -7252,7 +7268,8 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\x04held\x18! \x01(\bR\x04held\x12E\n" +
 	"\x10last_stop_reason\x18\" \x01(\x0e2\x1b.containarium.v1.StopReasonR\x0elastStopReason\x122\n" +
 	"\x15ttl_remaining_seconds\x18# \x01(\x03R\x13ttlRemainingSeconds\x123\n" +
-	"\x15provisioning_warnings\x18$ \x03(\tR\x14provisioningWarnings\x1a9\n" +
+	"\x15provisioning_warnings\x18$ \x03(\tR\x14provisioningWarnings\x12-\n" +
+	"\x12provisioning_error\x18% \x01(\tR\x11provisioningError\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcd\x03\n" +

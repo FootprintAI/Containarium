@@ -98,6 +98,12 @@ func extractTestLabels(config map[string]string) map[string]string {
 	return labels
 }
 
+// GetRawInstance reports an instance with no config: Manager.Start reads it
+// to restore boot.autostart (#4311) and finds nothing to restore.
+func (b *fakeSandboxBackend) GetRawInstance(string) (map[string]string, string, error) {
+	return map[string]string{}, "", nil
+}
+
 func (b *fakeSandboxBackend) StartContainer(name string) error {
 	if b.startErr != nil {
 		return b.startErr

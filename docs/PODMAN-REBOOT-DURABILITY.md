@@ -25,7 +25,9 @@ containers created with a **restart policy** — that part is yours to set.
 At create time the daemon wires up both podman runtimes (see issue #387):
 
 - **LXC autostart** — `boot.autostart=true` on the tenant container, so it
-  comes back on host boot.
+  comes back on host boot. This holds for a box that was running: a box that
+  was stopped (`containarium stop`, or auto-sleep) has autostart turned off
+  until its next start, so it stays stopped across the boot.
 - **Rootful** — the **system** `podman-restart.service` is enabled. On boot it
   restarts every root-owned container created with
   `--restart=always|unless-stopped`.

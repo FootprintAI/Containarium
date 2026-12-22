@@ -259,6 +259,9 @@ type ContainerServer struct {
 	emitter          *events.Emitter
 	pendingCreations map[string]*PendingCreation
 	pendingMu        sync.RWMutex
+	// forwardedCreations: username -> backend id of a create forwarded to a
+	// peer and still in flight there (#4250). See forwarded_creation.go.
+	forwardedCreations sync.Map
 	// Monitoring URLs (set by DualServer after setup)
 	victoriaMetricsURL string
 	grafanaURL         string
@@ -856,9 +859,21 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			}
 			// Forward to peer — extract auth token from context
 			authToken := extractAuthToken(ctx)
+			// Read before the call: a record another create stores while
+			// this one is in flight is not this create's to clear.
+			prior := s.loadForwardedCreation(req.Username)
 			respBody, err := peer.ForwardCreateContainer(authToken, req)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create container on backend %q: %w", req.BackendId, err)
+			}
+			// The peer provisions an async create in the background; remember
+			// where, so GetContainer can report how it ends (#4250).
+			// A settled answer clears the record an earlier create left.
+			switch respBody.GetContainer().GetState() {
+			case pb.ContainerState_CONTAINER_STATE_CREATING, pb.ContainerState_CONTAINER_STATE_PROVISIONING:
+				s.recordForwardedCreation(req.Username, peer.ID)
+			default:
+				s.forgetForwardedCreation(req.Username, prior)
 			}
 			return respBody, nil
 		}
@@ -1670,6 +1685,9 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 				Name:     fmt.Sprintf("%s-container", req.Username),
 				Username: req.Username,
 				State:    pb.ContainerState_CONTAINER_STATE_ERROR,
+				// The caller polling an async create learns why it failed,
+				// as a synchronous create's caller does (#4250).
+				ProvisioningError: provisioningErrorFor(ctx, snap.Error.Error()),
 			},
 		}, nil
 	}
@@ -1677,7 +1695,9 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 	// Try to get from Incus
 	info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username})
 	if err != nil || info == nil {
-		// Not found locally — try peers
+		// Not found locally — try peers. The forwarded-create record is read
+		// before the lists, so one stored during the call is kept (#4250).
+		fwdRec := s.loadForwardedCreation(req.Username)
 		if s.peerPool != nil {
 			authToken := extractAuthToken(ctx)
 			peerContainers, _ := s.peerPool.ListContainers(authToken)
@@ -1688,11 +1708,22 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 					proto := toProtoContainer(&st)
 					proto.Pool = s.resolvePool(proto.BackendId)
 					proto.SshHost = s.sshHost
+					// The box listed on another backend is the current one;
+					// a create remembered elsewhere is past (#4250).
+					if fwdRec != nil && fwdRec.backendID != proto.BackendId {
+						s.forgetForwardedCreation(req.Username, fwdRec)
+					}
 					return &pb.GetContainerResponse{
 						Container: proto,
 					}, nil
 				}
 			}
+		}
+		// No peer lists it. A create this daemon forwarded is read from the
+		// peer it went to, which alone still reports it once it has failed
+		// (#4250).
+		if c, ok := s.forwardedCreationState(ctx, req.Username); ok {
+			return &pb.GetContainerResponse{Container: c}, nil
 		}
 
 		// If we had a pending creation that completed, clean it up
@@ -1750,6 +1781,14 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 	provisionStart := time.Now()
 	defer func() {
 		s.platformStats.RecordProvisionAttempt(platformstats.OperationDelete, err == nil, time.Since(provisionStart))
+	}()
+	// A deleted box has no forwarded create left to report (#4250). Only
+	// the record read here is dropped, not one a create stores meanwhile.
+	fwdRec := s.loadForwardedCreation(req.Username)
+	defer func() {
+		if err == nil {
+			s.forgetForwardedCreation(req.Username, fwdRec)
+		}
 	}()
 
 	// Claim any in-flight async creation before touching the instance (#1035).
@@ -2044,6 +2083,9 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 		// boots. A failure stops the start — a container whose storage
 		// is unreadable is worse than one that refused to come up.
 		if err := s.encryption.PreStart(ctx, req.Username+"-container"); err != nil {
+			// The box stays stopped. If a hold was just released its
+			// boot.autostart is back on: turn it off as a stop would (#4311).
+			s.autostartOffStoppedBox(req.Username, container.AutostartOffStartFailed)
 			return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
 		}
 		if c, err := s.manager.StartIfStopped(req.Username); err == nil {
@@ -2320,6 +2362,8 @@ func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContain
 	}
 
 	if alreadyStopped {
+		// Already down: still make sure a restart does not start it (#4311).
+		s.autostartOffAfterStop(req.Username, reason)
 		info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username})
 		if err != nil {
 			return nil, fmt.Errorf("container already stopped but failed to get info: %w", err)
@@ -2343,6 +2387,12 @@ func (s *ContainerServer) stopContainer(ctx context.Context, req *pb.StopContain
 	// learns from the log, and "key still in use" (a co-tenant still
 	// running under the same encryptionroot) is the expected case.
 	s.encryption.PostStop(ctx, req.Username+"-container")
+
+	// The box is down on this backend: turn boot.autostart off so a host or
+	// Incus restart does not start it again (#4311). After the stop, never
+	// before, so a failed stop leaves a running box that still comes back;
+	// and after the key unload above, which must not wait on bookkeeping.
+	s.autostartOffAfterStop(req.Username, reason)
 
 	info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: req.Username})
 	if err != nil {
