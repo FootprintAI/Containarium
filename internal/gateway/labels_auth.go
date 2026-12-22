@@ -41,7 +41,8 @@ func guardLabelRoute(authMW func(http.Handler) http.Handler, requiredScope strin
 		}
 		// Labels feed tenant resolution (cloud_org_id) and telemetry
 		// attribution (cloud_container_id, #3690): only an admin may write or
-		// remove those keys, even on a box they own.
+		// remove those keys, even on a box they own. The same holds for the
+		// Guacamole connection ID, which the daemon acts on at delete.
 		if !auth.HasRole(roles, auth.RoleAdmin) {
 			keys, err := labelKeysTouched(r)
 			if err != nil {
@@ -49,7 +50,7 @@ func guardLabelRoute(authMW func(http.Handler) http.Handler, requiredScope strin
 				return
 			}
 			for _, k := range keys {
-				if k == incus.CloudOrgIDLabel || k == container.CloudContainerIDLabelKey {
+				if k == incus.CloudOrgIDLabel || k == container.CloudContainerIDLabelKey || k == container.GuacamoleConnectionIDLabelKey {
 					http.Error(w, `{"error": "forbidden: label `+k+` requires administrator authority", "code": 403}`, http.StatusForbidden)
 					return
 				}
@@ -80,10 +81,15 @@ func labelKeysTouched(r *http.Request) ([]string, error) {
 			return nil, fmt.Errorf("label body unreadable or too large")
 		}
 		r.Body = io.NopCloser(bytes.NewReader(b))
+		// An empty body names no key, and the handler rejects it.
+		if len(b) == 0 {
+			return nil, nil
+		}
 		var req SetLabelsRequest
 		if err := json.Unmarshal(b, &req); err != nil {
-			// Let the handler produce its own 400 for malformed JSON.
-			return nil, nil
+			// Fail closed: the handler's streaming decoder accepts some bodies
+			// that cannot be inspected here.
+			return nil, fmt.Errorf("label body is not valid JSON")
 		}
 		keys := make([]string, 0, len(req.Labels))
 		for k := range req.Labels {

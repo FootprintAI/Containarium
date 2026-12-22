@@ -143,8 +143,8 @@ resource "google_compute_instance" "jump_server" {
       enable_monitoring       = var.enable_monitoring
       containarium_version    = var.containarium_version
       containarium_binary_url = var.containarium_binary_url
-      jwt_secret              = var.jwt_secret
-      sentinel_auth_secret    = var.sentinel_auth_secret
+      jwt_secret              = local.startup_jwt_secret
+      sentinel_auth_secret    = local.startup_sentinel_auth_secret
       fail2ban_whitelist_cidr = var.fail2ban_whitelist_cidr
       ssh_authz_keys_command  = var.ssh_authz_keys_command
       ssh_authz_keys_enforce  = var.ssh_authz_keys_enforce
@@ -153,7 +153,7 @@ resource "google_compute_instance" "jump_server" {
 
   service_account {
     email  = var.service_account_email
-    scopes = ["cloud-platform"]
+    scopes = var.service_account_scopes
   }
 
   labels = merge(

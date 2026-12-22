@@ -96,6 +96,44 @@ omitting them will not error `plan`. Two need a closer read:
   with a clear message instead of coming up broken. (This is why the module now
   requires Terraform >= 1.2.)
 
+### Secrets and instance metadata
+
+By default (`secrets_in_startup_script = false`) the module does **not** render
+`jwt_secret`, `sentinel_auth_secret` or `sentinel_admin_secret` into the startup
+script. The script is stored in instance metadata, which anything on the VM
+that can reach the metadata server, and any principal with
+`compute.instances.get`, can read; the values would also sit in Terraform state.
+Instead the startup scripts:
+
+- keep an existing `/etc/containarium/env.secrets` and `/etc/containarium/jwt.secret`
+  untouched on every boot (an empty value never deletes or overwrites a file),
+- generate a JWT secret only when `jwt.secret` is absent,
+- log a warning when `env.secrets` is absent and no sentinel secret was supplied.
+
+You then place the sentinel secrets on each host yourself (root-only, mode
+`0600`, `CONTAINARIUM_SENTINEL_AUTH_SECRET=...` and, on the sentinel,
+`CONTAINARIUM_SENTINEL_ADMIN_SECRET=...`), then restart the services that
+read it (`systemctl restart containarium` on a backend,
+`systemctl restart containarium-sentinel` on the sentinel): they read the file
+once at start-up, so writing it does not change a running process. Trade-off: a rebuilt VM no longer
+re-seeds these files from Terraform, so keep the values in your secret store.
+Set `secrets_in_startup_script = true` to restore the old behaviour (values
+rendered into the script and written by the full startup path; an
+already-initialized spot instance takes the `.setup_complete` fast path on
+reboot, which exits before the secret writes, so a changed value only reaches
+such a host through a first boot or a re-run of the full path; the `enable_peer_mtls`
+precondition on `sentinel_auth_secret` applies again). Existing deployments
+that rely on the old behaviour must set it when upgrading.
+
+### Service account
+
+`service_account_scopes` (default `["cloud-platform"]`, unchanged) sets the
+OAuth scopes of all instances, and `sentinel_service_account_email` (default
+`null`, meaning `service_account_email`) lets the sentinel run as a different,
+narrower account than the backend.
+
+Tests: `bash scripts/test-startup-secrets.sh` (needs `terraform`).
+
 [#341]: https://github.com/FootprintAI/Containarium/issues/341
 
 ## Upgrading the daemon (`containarium_version`)

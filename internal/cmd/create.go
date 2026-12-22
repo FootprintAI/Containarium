@@ -390,7 +390,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		}
 
 		// Check if container exists
-		var containerExists bool
+		var containerExists, failedCreate bool
 		if httpMode && serverAddr != "" {
 			// Remote mode via HTTP
 			httpClient, err := client.NewHTTPClient(serverAddr, authToken)
@@ -399,8 +399,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 			}
 			defer func() { _ = httpClient.Close() }()
 
-			_, err = httpClient.GetContainer(username)
-			containerExists = (err == nil)
+			containerExists, failedCreate = existsForForce(httpClient.GetContainer(username))
 		} else if serverAddr != "" {
 			// Remote mode via gRPC
 			grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
@@ -409,8 +408,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 			}
 			defer func() { _ = grpcClient.Close() }()
 
-			_, err = grpcClient.GetContainer(username)
-			containerExists = (err == nil)
+			containerExists, failedCreate = existsForForce(grpcClient.GetContainer(username))
 		} else {
 			// Local mode via Incus
 			var existsErr error
@@ -443,8 +441,8 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 				defer func() { _ = httpClient.Close() }()
 
-				if err := httpClient.DeleteContainer(username, true); err != nil {
-					return fmt.Errorf("failed to delete existing container: %w", err)
+				if err := forceDeleteErr(username, failedCreate, httpClient.DeleteContainer(username, true)); err != nil {
+					return err
 				}
 			} else if serverAddr != "" {
 				// Remote mode via gRPC
@@ -454,8 +452,8 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 				defer func() { _ = grpcClient.Close() }()
 
-				if err := grpcClient.DeleteContainer(username, true); err != nil {
-					return fmt.Errorf("failed to delete existing container: %w", err)
+				if err := forceDeleteErr(username, failedCreate, grpcClient.DeleteContainer(username, true)); err != nil {
+					return err
 				}
 			} else {
 				// Local mode via Incus
@@ -762,6 +760,11 @@ func waitForContainerReady(getFn func(string) (*incus.ContainerInfo, error), use
 			case "RUNNING", "STOPPED":
 				return info, nil
 			case "ERROR":
+				// The daemon says why (#4250); one that predates the
+				// field does not, and its log is the only place left.
+				if info.ProvisioningError != "" {
+					return nil, fmt.Errorf("provisioning failed for %s: %s", username, escapeControl(info.ProvisioningError))
+				}
 				return nil, fmt.Errorf("provisioning failed for %s: daemon reports ERROR (see the daemon log for the cause)", username)
 			}
 		}
