@@ -195,6 +195,11 @@ func sentinelAllowHMACWithEd25519() bool {
 // hasEd25519 reports whether an ed25519 public key is configured.
 func (v SentinelVerifier) hasEd25519() bool { return len(v.pub) == ed25519.PublicKeySize }
 
+// HasEd25519 reports whether an ed25519 public key is configured. A host that
+// has one does not accept the shared secret by default, so an HMAC-signed
+// answer there is unverifiable and must be refused rather than skipped.
+func (v SentinelVerifier) HasEd25519() bool { return v.hasEd25519() }
+
 // hasHMAC reports whether a usable legacy HMAC secret is configured.
 func (v SentinelVerifier) hasHMAC() bool { return len(v.secret) >= SentinelMinSecretLen }
 

@@ -142,19 +142,24 @@ From your laptop (or any host that can reach `containarium.<your-base-domain>`):
 SECRET="$CONTAINARIUM_SENTINEL_AUTH_SECRET"   # from the sentinel's own env
 TS=$(date +%s)
 SIG=$(printf 'GET\n/sentinel/peers\n%s' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
+SIG2=$(printf 'v2\nGET\n/sentinel/peers\n\n%s\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
 curl -s https://containarium.<your-base-domain>/sentinel/peers \
   -H "X-Containarium-Sentinel-Ts: $TS" -H "X-Containarium-Sentinel-Sig: $SIG" \
+  -H "X-Containarium-Sentinel-Sig-V2: $SIG2" \
   | jq '.peers[] | select(.id == "tunnel-<demo-backend>-spot")'
 
 # Primary registry — HMAC-gated (same secret as key resync / certs), so the
-# request must be signed:
-#   X-Containarium-Sentinel-Ts:  <unix seconds>
-#   X-Containarium-Sentinel-Sig: hex(HMAC-SHA256(secret, "GET\n/sentinel/primaries\n<ts>"))
+# request must be signed. v2 is required by default (#4567):
+#   X-Containarium-Sentinel-Ts:     <unix seconds>
+#   X-Containarium-Sentinel-Sig:    hex(HMAC-SHA256(secret, "GET\n/sentinel/primaries\n<ts>"))  (v1, older receivers)
+#   X-Containarium-Sentinel-Sig-V2: hex(HMAC-SHA256(secret, "v2\nGET\n/sentinel/primaries\n\n<ts>\n<sha256 of empty body>"))
 SECRET="$CONTAINARIUM_SENTINEL_AUTH_SECRET"   # from the sentinel's own env
 TS=$(date +%s)
 SIG=$(printf 'GET\n/sentinel/primaries\n%s' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
+SIG2=$(printf 'v2\nGET\n/sentinel/primaries\n\n%s\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
 curl -s https://containarium.<your-base-domain>/sentinel/primaries \
   -H "X-Containarium-Sentinel-Ts: $TS" -H "X-Containarium-Sentinel-Sig: $SIG" \
+  -H "X-Containarium-Sentinel-Sig-V2: $SIG2" \
   | jq '.primaries[] | select(.pool == "demo")'
 ```
 
