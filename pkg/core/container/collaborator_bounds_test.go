@@ -1,0 +1,179 @@
+package container
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/footprintai/containarium/internal/collaborator"
+)
+
+// hangingBackend is accountBackend with one call that does not return until
+// release is closed: the command named hang, or the file push when hang is
+// "WriteFile". A hung adduser has created the account before it hangs.
+type hangingBackend struct {
+	*accountBackend
+	hang    string
+	release chan struct{}
+	once    sync.Once
+}
+
+func newHangingBackend(t *testing.T, hang string) *hangingBackend {
+	f := &hangingBackend{accountBackend: newAccountBackend(), hang: hang, release: make(chan struct{})}
+	t.Cleanup(f.resume)
+	return f
+}
+
+// resume lets the hung call, and every later one, return.
+func (f *hangingBackend) resume() { f.once.Do(func() { close(f.release) }) }
+
+func (f *hangingBackend) Exec(c string, command []string) error {
+	err := f.accountBackend.Exec(c, command)
+	if command[0] == f.hang {
+		<-f.release
+	}
+	return err
+}
+
+func (f *hangingBackend) WriteFile(c, path string, content []byte, mode string) error {
+	if f.hang == "WriteFile" {
+		<-f.release
+	}
+	return f.accountBackend.WriteFile(c, path, content, mode)
+}
+
+func (f *hangingBackend) hasAccount(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.accounts[name]
+}
+
+func shrinkCollaboratorBounds(t *testing.T, steps, rollback, remove time.Duration) {
+	t.Helper()
+	ps, pr, pm := addStepsTimeout, addRollbackTimeout, removeStepsTimeout
+	addStepsTimeout, addRollbackTimeout, removeStepsTimeout = steps, rollback, remove
+	t.Cleanup(func() { addStepsTimeout, addRollbackTimeout, removeStepsTimeout = ps, pr, pm })
+}
+
+// The bounds the maintainer set for #4264.
+func TestCollaboratorBounds_Production(t *testing.T) {
+	if got := addStepsTimeout + addRollbackTimeout; got != 2*time.Minute {
+		t.Errorf("an add's in-box commands, rollback included, are bounded by %s, want 2m", got)
+	}
+	if removeSlotWait != 5*time.Second {
+		t.Errorf("a remove waits %s for a slot, want 5s", removeSlotWait)
+	}
+	if collaborator.MaxLockConnsPerBox != 2 {
+		t.Errorf("slots per box = %d, want 2", collaborator.MaxLockConnsPerBox)
+	}
+}
+
+// #4264: an add whose in-box command does not return fails within its bound,
+// gives the account lock (and so its slot) back, and leaves nothing that blocks
+// a retry.
+func TestAddCollaborator_HungInBoxCommandFailsWithinBound(t *testing.T) {
+	for _, hang := range []string{"adduser", "WriteFile", "mkdir", "chmod", "usermod", "/bin/sh"} {
+		t.Run(hang, func(t *testing.T) {
+			shrinkCollaboratorBounds(t, 100*time.Millisecond, 5*time.Second, 5*time.Second)
+			stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+			fake := newHangingBackend(t, hang)
+			rows := newRowTable()
+			unlocked := 0
+			cm := &CollaboratorManager{manager: &Manager{incus: fake}, getRow: rows.get, addRow: rows.add,
+				lockAccount: func(context.Context, string, string) (func(), error) {
+					return func() { unlocked++ }, nil
+				}}
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := cm.AddCollaborator(rbOwner, "alice", []string{rbKey}, false, true)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("err = %v, want a deadline error", err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("the add did not return within its bound")
+			}
+			if unlocked != 1 {
+				t.Errorf("account lock released %d times, want 1", unlocked)
+			}
+			if fake.hasAccount(rbAccount) {
+				t.Error("the failed add left its account behind")
+			}
+			if _, err := rows.get(context.Background(), rbBox, "alice"); !errors.Is(err, collaborator.ErrNotFound) {
+				t.Errorf("the failed add left a row: %v", err)
+			}
+
+			fake.resume()
+			addStepsTimeout = 10 * time.Second
+			if _, err := cm.AddCollaborator(rbOwner, "alice", []string{rbKey}, false, true); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+		})
+	}
+}
+
+// A create that times out may have failed on an account that was there before.
+// The cleanup must keep to the leftover rule: a live collaborator's account
+// (it has a row) and a foreign account are not touched.
+func TestCreateCollaboratorUser_TimedOutCreateSparesAccountsNotOurs(t *testing.T) {
+	cases := []struct {
+		name, gecos string
+		rows        []string
+		locked      bool
+	}{
+		{"live collaborator", "Collaborator " + rbAccount, []string{"alice"}, true},
+		{"foreign account", "Someone Else", nil, true},
+		{"no account lock", "Collaborator " + rbAccount, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			shrinkCollaboratorBounds(t, 50*time.Millisecond, 5*time.Second, 5*time.Second)
+			fake := newHangingBackend(t, "adduser")
+			fake.accounts[rbAccount] = true
+			fake.gecos[rbAccount] = tc.gecos
+			cm := &CollaboratorManager{manager: &Manager{incus: fake}, getRow: rowsFor(tc.rows...)}
+
+			err := cm.createCollaboratorUser(rbBox, rbOwner, rbAccount, nil, false, false, tc.locked)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want a deadline error", err)
+			}
+			if !fake.hasAccount(rbAccount) {
+				t.Error("an account that is not provably ours was removed")
+			}
+		})
+	}
+}
+
+// A remove holds a slot too, so its in-box commands are bounded as well. The
+// host-side revocation and the row removal still happen.
+func TestRemoveCollaborator_HungInBoxCommandStillRevokes(t *testing.T) {
+	shrinkCollaboratorBounds(t, 5*time.Second, 5*time.Second, 100*time.Millisecond)
+	jumpDeleted, rowRemoved, unlocked := 0, 0, 0
+	prev := deleteJumpServerAccountFn
+	deleteJumpServerAccountFn = func(string, bool) error { jumpDeleted++; return nil }
+	t.Cleanup(func() { deleteJumpServerAccountFn = prev })
+	fake := newHangingBackend(t, "userdel")
+	cm := &CollaboratorManager{manager: &Manager{incus: fake},
+		removeRow:   func(context.Context, string, string) error { rowRemoved++; return nil },
+		lockAccount: func(context.Context, string, string) (func(), error) { return func() { unlocked++ }, nil }}
+
+	done := make(chan error, 1)
+	go func() { done <- cm.RemoveCollaborator(rbOwner, "alice") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the remove did not return within its bound")
+	}
+	if jumpDeleted != 1 || rowRemoved != 1 || unlocked != 1 {
+		t.Errorf("jump account deletions, row removals, unlocks = %d, %d, %d; want 1 each", jumpDeleted, rowRemoved, unlocked)
+	}
+}

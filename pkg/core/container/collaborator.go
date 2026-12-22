@@ -22,6 +22,25 @@ const userdelNoSuchUser = 6
 // collaborator account to finish.
 const accountLockWait = 30 * time.Second
 
+// removeSlotWait bounds a remove's wait for a free lock connection slot
+// (#4264). A remove runs without the lock when it cannot have it, so waiting
+// longer only delays the revocation behind other adds.
+const removeSlotWait = 5 * time.Second
+
+// An add or remove holds its account lock, and with it one of a few connection
+// slots, while it runs commands inside the box, and the box decides how long
+// those take. These bounds make the slot come back whatever the box does
+// (#4264). vars, not consts, so tests can shrink them.
+var (
+	// addStepsTimeout and addRollbackTimeout together allow one add two
+	// minutes of in-box commands: the steps that create the account, and the
+	// part kept back to undo them when a step fails or time runs out.
+	addStepsTimeout    = 90 * time.Second
+	addRollbackTimeout = 30 * time.Second
+	// removeStepsTimeout bounds a remove's in-box commands.
+	removeStepsTimeout = 2 * time.Minute
+)
+
 // CollaboratorManager handles collaborator operations for containers
 type CollaboratorManager struct {
 	manager *Manager
@@ -35,25 +54,37 @@ type CollaboratorManager struct {
 	// removeRow deletes a collaborator row; nil means store.Remove.
 	removeRow func(ctx context.Context, containerName, collaboratorUsername string) error
 	// lockAccount takes the per-account lock that serialises adds and removes;
-	// nil means store.LockAccount.
+	// nil means the store's lock.
 	lockAccount func(ctx context.Context, containerName, collaboratorUsername string) (unlock func(), err error)
 }
 
 // lockAccountFor takes the lock on one collaborator account (#4205). Adds and
 // removes hold it from start to finish, so while it is held no other add or
 // remove of the account is part-way through, in this process or in any other
-// process that uses the same database.
-func (cm *CollaboratorManager) lockAccountFor(containerName, collaboratorUsername string) (func(), error) {
+// process that uses the same database. slotWait, when positive, is the longest
+// to wait for a lock connection slot.
+func (cm *CollaboratorManager) lockAccountFor(containerName, collaboratorUsername string, slotWait time.Duration) (func(), error) {
 	lock := cm.lockAccount
 	if lock == nil {
 		if cm.store == nil {
 			return nil, errors.New("lock collaborator account: no collaborator store")
 		}
-		lock = cm.store.LockAccount
+		lock = func(ctx context.Context, containerName, collaboratorUsername string) (func(), error) {
+			return cm.store.LockAccountSlotWait(ctx, slotWait, containerName, collaboratorUsername)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), accountLockWait)
 	defer cancel()
 	return lock(ctx, containerName, collaboratorUsername)
+}
+
+// inBox returns a copy of cm whose calls into the box all end within d of now,
+// and the function that releases its timer. Database calls are not affected.
+func (cm *CollaboratorManager) inBox(d time.Duration) (*CollaboratorManager, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	bounded := *cm
+	bounded.manager = &Manager{incus: &deadlineBackend{Backend: cm.manager.incus, ctx: ctx}}
+	return &bounded, cancel
 }
 
 // NewCollaboratorManager creates a new collaborator manager
@@ -122,7 +153,7 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	// Hold the account lock through step 3. A second add of the same
 	// collaborator waits here, and then finds the first add's row instead of
 	// taking its account for a leftover.
-	unlock, err := cm.lockAccountFor(containerName, collaboratorUsername)
+	unlock, err := cm.lockAccountFor(containerName, collaboratorUsername, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +209,9 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 // without a trace (#4244); cause stays in the returned error's chain.
 func (cm *CollaboratorManager) rollbackAdd(containerName, accountName string, jumpAccount bool, cause error) error {
 	errs := []error{cause}
-	if err := cm.removeCollaboratorUser(containerName, accountName); err != nil {
+	box, cancel := cm.inBox(addRollbackTimeout)
+	defer cancel()
+	if err := box.removeCollaboratorUser(containerName, accountName); err != nil {
 		log.Printf("Warning: roll back account %q on %q after a failed add: %v", accountName, containerName, err)
 		errs = append(errs, fmt.Errorf("roll back account %q: %w", accountName, err))
 	}
@@ -238,15 +271,21 @@ func (cm *CollaboratorManager) clearOwnLeftoverAccount(containerName, accountNam
 // this call did not create (adduser itself failed) is never touched, except
 // that a caller holding the account lock may pass mayClearLeftover to clear the
 // platform's own leftover (clearOwnLeftoverAccount) and retry once.
+//
+// The in-box steps share addStepsTimeout, and undoing them has
+// addRollbackTimeout of its own (#4264).
 func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUsername, accountName string, sshPublicKeys []string, grantSudo, grantContainerRuntime, mayClearLeftover bool) (retErr error) {
+	steps, cancelSteps := cm.inBox(addStepsTimeout)
+	defer cancelSteps()
+
 	// Detect OS family from container labels or by probing
-	info, err := cm.manager.incus.GetContainer(containerName)
+	info, err := steps.manager.incus.GetContainer(containerName)
 	family := ostype.Debian
 	if err == nil {
 		if osLabel, ok := info.Labels[ostype.OSTypeLabelKey]; ok {
 			family = ostype.FamilyFromLabel(osLabel)
 		} else {
-			family = ostype.DetectFamily(cm.manager.incus, containerName)
+			family = ostype.DetectFamily(steps.manager.incus, containerName)
 		}
 	}
 	pkgMgr := ospkg.ForFamily(family)
@@ -254,22 +293,31 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 	// Create user (OS-aware: adduser on Debian, useradd on RHEL)
 	gecos := fmt.Sprintf("Collaborator %s", accountName)
 	createCmd := pkgMgr.CreateUserCmd(accountName, gecos)
-	if err := cm.manager.incus.Exec(containerName, createCmd); err != nil {
-		// A removal whose userdel failed can leave the account behind (#4205).
-		// Clear it and retry once, but only under the account lock and only
-		// when it is provably the platform's.
-		if !mayClearLeftover || !cm.clearOwnLeftoverAccount(containerName, accountName, gecos) {
-			return fmt.Errorf("failed to create user: %w", err)
+	// A removal whose userdel failed can leave the account behind (#4205).
+	// Clear it and retry once, but only under the account lock and only when it
+	// is provably the platform's.
+	err = steps.manager.incus.Exec(containerName, createCmd)
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) && mayClearLeftover &&
+		steps.clearOwnLeftoverAccount(containerName, accountName, gecos) {
+		err = steps.manager.incus.Exec(containerName, createCmd)
+	}
+	if err != nil {
+		// A create that ran out of time may have made the account all the same.
+		// One that finishes later still is cleared by the next add.
+		if mayClearLeftover && errors.Is(err, context.DeadlineExceeded) {
+			box, cancel := cm.inBox(addRollbackTimeout)
+			defer cancel()
+			box.clearOwnLeftoverAccount(containerName, accountName, gecos)
 		}
-		if err := cm.manager.incus.Exec(containerName, createCmd); err != nil {
-			return fmt.Errorf("failed to create user: %w", err)
-		}
+		return fmt.Errorf("failed to create user: %w", err)
 	}
 	defer func() {
 		if retErr == nil {
 			return
 		}
-		if rbErr := cm.removeCollaboratorUser(containerName, accountName); rbErr != nil {
+		box, cancel := cm.inBox(addRollbackTimeout)
+		defer cancel()
+		if rbErr := box.removeCollaboratorUser(containerName, accountName); rbErr != nil {
 			log.Printf("Warning: roll back account %q on %q after a failed create: %v", accountName, containerName, rbErr)
 		}
 	}()
@@ -283,16 +331,16 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 	}
 	sudoersPath := fmt.Sprintf("/etc/sudoers.d/%s", accountName)
 
-	if err := cm.manager.incus.WriteFile(containerName, sudoersPath, []byte(sudoersContent), "0440"); err != nil {
+	if err := steps.manager.incus.WriteFile(containerName, sudoersPath, []byte(sudoersContent), "0440"); err != nil {
 		return fmt.Errorf("failed to configure sudoers: %w", err)
 	}
 
 	// Create sudo I/O log directory
 	logDir := fmt.Sprintf("/var/log/sudo-io/%s", accountName)
-	if err := cm.manager.incus.Exec(containerName, []string{"mkdir", "-p", logDir}); err != nil {
+	if err := steps.manager.incus.Exec(containerName, []string{"mkdir", "-p", logDir}); err != nil {
 		return fmt.Errorf("failed to create log directory: %w", err)
 	}
-	if err := cm.manager.incus.Exec(containerName, []string{"chmod", "750", logDir}); err != nil {
+	if err := steps.manager.incus.Exec(containerName, []string{"chmod", "750", logDir}); err != nil {
 		return fmt.Errorf("failed to set log directory permissions: %w", err)
 	}
 
@@ -301,14 +349,14 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 		// Add to docker group (if it exists)
 		// A missing group makes usermod exit 6; that is logged, not fatal.
 		for _, group := range []string{"docker", "podman"} {
-			if err := cm.manager.incus.Exec(containerName, []string{"usermod", "-aG", group, accountName}); err != nil {
+			if err := steps.manager.incus.Exec(containerName, []string{"usermod", "-aG", group, accountName}); err != nil {
 				log.Printf("Warning: add %q to the %s group on %q: %v", accountName, group, containerName, err)
 			}
 		}
 	}
 
 	// Setup SSH keys — all of the collaborator's keys (#369).
-	if err := cm.manager.addSSHKeys(containerName, accountName, sshPublicKeys); err != nil {
+	if err := steps.manager.addSSHKeys(containerName, accountName, sshPublicKeys); err != nil {
 		return fmt.Errorf("failed to add SSH keys: %w", err)
 	}
 
@@ -375,14 +423,16 @@ func (cm *CollaboratorManager) RemoveCollaborator(ownerUsername, collaboratorUse
 
 	// Wait for an add of the same account to finish. Without the lock the
 	// removal still runs: revoking access must not depend on the database.
-	if unlock, err := cm.lockAccountFor(containerName, collaboratorUsername); err != nil {
+	if unlock, err := cm.lockAccountFor(containerName, collaboratorUsername, removeSlotWait); err != nil {
 		log.Printf("Warning: removing %q on %q without the account lock: %v", accountName, containerName, err)
 	} else {
 		defer unlock()
 	}
 
 	// Remove user from container (best effort)
-	if err := cm.removeCollaboratorUser(containerName, accountName); err != nil {
+	box, cancel := cm.inBox(removeStepsTimeout)
+	defer cancel()
+	if err := box.removeCollaboratorUser(containerName, accountName); err != nil {
 		fmt.Printf("Warning: failed to remove user from container: %v\n", err)
 	}
 
