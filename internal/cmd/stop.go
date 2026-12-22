@@ -19,6 +19,10 @@ var stopCmd = &cobra.Command{
 	Short: "Stop a box; --hold keeps it stopped until it is started explicitly",
 	Long: `Stop a box.
 
+A stopped box stays stopped when the host or Incus restarts: the stop turns
+its boot autostart off, and the next start ('containarium wake <box>', or the
+first HTTP request to an auto-slept box) puts the earlier setting back.
+
 With --hold the box is put on an operator hold: the daemon will not start it
 on its own (not when the host or Incus restarts, not for an HTTP request to
 one of its routes, not for a skill or crew run) until it is started

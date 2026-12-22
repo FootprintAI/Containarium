@@ -1,0 +1,50 @@
+package cmd
+
+import (
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/footprintai/containarium/pkg/core/incus"
+)
+
+// existsForForce reads the daemon's GetContainer answer for `create --force`:
+// whether there is a box to delete first, and whether it is a failed create
+// (ERROR). A failed create's instance can remain, so it is deleted like any
+// other box.
+func existsForForce(info *incus.ContainerInfo, err error) (exists, failedCreate bool) {
+	if err != nil || info == nil {
+		return false, false
+	}
+	return true, strings.TrimPrefix(info.State, "CONTAINER_STATE_") == "ERROR"
+}
+
+// forceDeleteErr is the error that stops `create --force` when deleting the
+// existing box failed, nil when the delete succeeded. A failed delete always
+// stops the replacement create, a failed create's box included: the delete
+// may have failed because nothing is left, or because a remnant could not be
+// removed, and the CLI cannot tell which (#4250). For a failed create the
+// error says so, and that a create without --force replaces a box that left
+// nothing behind.
+func forceDeleteErr(username string, failedCreate bool, err error) error {
+	if err == nil {
+		return nil
+	}
+	if failedCreate {
+		return fmt.Errorf("failed to delete existing container: %w\n"+
+			"The box is a failed create; it may have left nothing to delete. If 'containarium get %s' shows nothing is left, "+
+			"run 'containarium create %s' without --force to replace it", err, username, username)
+	}
+	return fmt.Errorf("failed to delete existing container: %w", err)
+}
+
+// printProvisioningError shows, in get, why the box's async create failed
+// (#4250). Nothing for a box without a failure. The cause is the daemon's
+// error text, which can quote a step's output: control characters are
+// escaped before they reach the terminal.
+func printProvisioningError(w io.Writer, info *incus.ContainerInfo) {
+	if info.ProvisioningError == "" {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "Provisioning failed: %s\n", escapeControl(info.ProvisioningError))
+}

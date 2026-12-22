@@ -265,6 +265,8 @@ type containerResponse struct {
 	LastStopReason boxlifecycle.JSONStopReason `json:"lastStopReason"`
 	// Provisioning warnings kept from the box's create (#4200).
 	ProvisioningWarnings []string `json:"provisioningWarnings"`
+	// Why a failed async create failed (#4250).
+	ProvisioningError string `json:"provisioningError"`
 }
 
 type resourceLimits struct {
@@ -341,6 +343,7 @@ func containerToIncusInfo(c *containerResponse) incus.ContainerInfo {
 		info.StopReason = v
 	}
 	info.ProvisioningWarnings = c.ProvisioningWarnings
+	info.ProvisioningError = c.ProvisioningError
 
 	return info
 }

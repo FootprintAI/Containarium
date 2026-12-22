@@ -3837,8 +3837,16 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 
 	// Operator holds (#3721) live on the instances; log the held boxes and
 	// re-assert boot.autostart=false on them. Never starts or stops a box.
+	// Then the stopped-box pass (#4311): boot.autostart goes off on boxes
+	// stopped before this daemon knew to do it, and back on running boxes
+	// that still carry a stop record. It skips held boxes, so it runs after
+	// the holds are settled, and it keeps restoring for boxes started
+	// outside the daemon until ctx is done.
 	if ds.containerServer != nil {
-		go ds.containerServer.ReconcileHolds()
+		go func() {
+			ds.containerServer.ReconcileHolds()
+			ds.containerServer.RunStoppedAutostartReconciler(ctx)
+		}()
 	}
 
 	// Start auto-sleep ticker. Always-on by daemon policy; per-container
