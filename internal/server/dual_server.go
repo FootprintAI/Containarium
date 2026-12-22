@@ -3041,6 +3041,7 @@ skipAppHosting:
 		// SetTrustBundleProvider(nil) is the same as not calling it.
 		if cloudClient != nil {
 			gatewayServer.SetTrustBundleProvider(cloudClient.SSHTrustedUserCAKeys)
+			gatewayServer.SetTrustSignatureProvider(cloudClient.SSHTrustSignature)
 		}
 
 		// On the K8s runtime, boxes have no /home on the node — serve

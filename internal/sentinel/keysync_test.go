@@ -1,7 +1,14 @@
 package sentinel
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"time"
+
 	"encoding/json"
+	"github.com/footprintai/containarium/internal/sshtrust"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -464,5 +471,173 @@ func TestSyncedUsernameRejectsPathAndYAMLTricks(t *testing.T) {
 	got := filterValidUsers([]gateway.UserKeys{{Username: "../../../root/.ssh", AuthorizedKeys: "k"}, {Username: "ok", AuthorizedKeys: "k"}})
 	if len(got) != 1 || got[0].Username != "ok" {
 		t.Fatalf("filterValidUsers = %+v", got)
+	}
+}
+
+func TestCABundleSource_FirstSupplierIsPinned(t *testing.T) {
+	t.Setenv(caSourceEnv, "")
+	ks := NewKeyStore()
+	ks.ensureBackendLocked("good", "10.0.0.1")
+	ks.ensureBackendLocked("rogue", "10.0.0.2")
+	if ok, _ := ks.acceptCABundleLocked("good"); !ok {
+		t.Fatal("first supplier must be accepted")
+	}
+	ks.caTrustSource = "good"
+	if ok, _ := ks.acceptCABundleLocked("rogue"); ok {
+		t.Fatal("a second live backend must not overwrite the pinned bundle")
+	}
+	if ok, _ := ks.acceptCABundleLocked("good"); !ok {
+		t.Fatal("the pinned source must still be able to rotate its bundle")
+	}
+}
+
+func TestCABundleSource_EnvNamesTheOnlySource(t *testing.T) {
+	t.Setenv(caSourceEnv, "cloud-host")
+	ks := NewKeyStore()
+	if ok, _ := ks.acceptCABundleLocked("other"); ok {
+		t.Fatal("non-designated backend accepted")
+	}
+	if ok, _ := ks.acceptCABundleLocked("cloud-host"); !ok {
+		t.Fatal("designated backend refused")
+	}
+}
+
+func TestRemoveBackend_RevokesItsCABundle(t *testing.T) {
+	t.Setenv(caSourceEnv, "")
+	ks := NewKeyStore()
+	ks.ensureBackendLocked("a", "10.0.0.1")
+	ks.caTrustContent, ks.caTrustVersion, ks.caTrustSource = "ssh-ed25519 AAAA ca", "v1", "a"
+	ks.RemoveBackend("b") // unrelated removal changes nothing
+	if ks.caTrustVersion != "v1" || ks.caTrustRevoke {
+		t.Fatal("removing another backend must not touch the bundle")
+	}
+	ks.RemoveBackend("a")
+	if ks.caTrustContent != "" || ks.caTrustVersion != "" || !ks.caTrustRevoke {
+		t.Fatalf("source removal must revoke: %+v", ks)
+	}
+	// After the source is gone a new backend can take over.
+	ks.ensureBackendLocked("c", "10.0.0.3")
+	if ok, _ := ks.acceptCABundleLocked("c"); !ok {
+		t.Fatal("a new backend must be able to supply once the source is gone")
+	}
+}
+
+func TestRemoveManagedCATrustFile_OnlyDeletesWhatWeWrote(t *testing.T) {
+	dir := t.TempDir()
+	ours := filepath.Join(dir, "ours")
+	if err := writeCATrustBundleFile(ours, "ssh-ed25519 AAAA ca\n", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeManagedCATrustFile(ours); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ours); !os.IsNotExist(err) {
+		t.Fatal("managed CA file should be removed")
+	}
+	operator := filepath.Join(dir, "operator")
+	if err := os.WriteFile(operator, []byte("ssh-ed25519 AAAA op\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeManagedCATrustFile(operator); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(operator); err != nil {
+		t.Fatal("operator-installed CA file must be left alone")
+	}
+}
+
+func signedResp(priv ed25519.PrivateKey, kid, version string, at time.Time, file string) *gateway.KeysResponse {
+	sig := ed25519.Sign(priv, sshtrust.SigningPayload(version, at, file))
+	return &gateway.KeysResponse{
+		TrustedUserCAKeys: file, SSHTrustVersion: version,
+		SSHTrustSignature: base64.StdEncoding.EncodeToString(sig), SSHTrustKeyID: kid,
+		SSHTrustIssuedAt: at.UTC().Format(time.RFC3339),
+	}
+}
+
+const caFile = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ca\n"
+const rogueFile = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZm rogue\n"
+
+func TestCABundle_EnforceModeIgnoresTheCourier(t *testing.T) {
+	t.Setenv(caSourceEnv, "")
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	_, rogueKey, _ := ed25519.GenerateKey(rand.Reader)
+	ks := NewKeyStore()
+	ks.signersLoader = func() (sshtrust.Signers, error) { return sshtrust.Signers{"k1": pub}, nil }
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// A rogue backend arrives first with an unsigned, then a wrongly-signed bundle.
+	ks.considerCABundleLocked("rogue", &gateway.KeysResponse{TrustedUserCAKeys: rogueFile, SSHTrustVersion: "evil"})
+	ks.considerCABundleLocked("rogue", signedResp(rogueKey, "k1", "evil", now, rogueFile))
+	if ks.caTrustContent != "" {
+		t.Fatal("rogue CA was applied")
+	}
+	if got := ks.CATrustRejected(); got["unsigned"] != 1 || got["bad_signature"] != 1 {
+		t.Fatalf("rejections = %v", got)
+	}
+
+	// A different backend relays the genuine bundle; that is accepted regardless of courier.
+	ks.considerCABundleLocked("any-backend", signedResp(priv, "k1", "v1", now, caFile))
+	if ks.caTrustContent != caFile || ks.caTrustSource != "" {
+		t.Fatalf("genuine bundle not applied: %q src=%q", ks.caTrustContent, ks.caTrustSource)
+	}
+
+	// Replay of an older, validly signed bundle is refused.
+	ks.considerCABundleLocked("rogue", signedResp(priv, "k1", "v0", now.Add(-time.Hour), rogueFile))
+	if ks.caTrustContent != caFile {
+		t.Fatal("older signed bundle replaced the current one")
+	}
+	if ks.CATrustRejected()["stale"] != 1 {
+		t.Fatalf("rejections = %v", ks.CATrustRejected())
+	}
+
+	// Removing any backend leaves a signed bundle alone.
+	ks.RemoveBackend("any-backend")
+	if ks.caTrustContent != caFile || ks.caTrustRevoke {
+		t.Fatal("removing a courier changed a cloud-signed bundle")
+	}
+}
+
+func TestCABundle_BrokenSignersFileNeverFallsBackToLegacy(t *testing.T) {
+	t.Setenv(caSourceEnv, "")
+	ks := NewKeyStore()
+	ks.signersLoader = func() (sshtrust.Signers, error) { return nil, errors.New("corrupt") }
+	ks.considerCABundleLocked("b", &gateway.KeysResponse{TrustedUserCAKeys: rogueFile, SSHTrustVersion: "v"})
+	if ks.caTrustContent != "" || ks.CATrustRejected()["signers_unusable"] != 1 {
+		t.Fatal("a broken signers file must refuse bundles, not accept them")
+	}
+}
+
+func TestCABundle_LegacyModeStillAcceptsPinnedSource(t *testing.T) {
+	t.Setenv(caSourceEnv, "")
+	ks := NewKeyStore()
+	ks.signersLoader = func() (sshtrust.Signers, error) { return nil, nil }
+	ks.ensureBackendLocked("a", "10.0.0.1")
+	ks.considerCABundleLocked("a", &gateway.KeysResponse{TrustedUserCAKeys: caFile, SSHTrustVersion: "v1"})
+	if ks.caTrustContent != caFile || ks.caTrustSource != "a" {
+		t.Fatal("legacy mode regressed")
+	}
+}
+
+func TestCABundle_ReplayFloorSurvivesARestart(t *testing.T) {
+	t.Setenv(caSourceEnv, "")
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signers := func() (sshtrust.Signers, error) { return sshtrust.Signers{"k1": pub}, nil }
+	floor := filepath.Join(t.TempDir(), "ca.floor")
+	now := time.Now().UTC().Truncate(time.Second)
+
+	before := NewKeyStore()
+	before.signersLoader, before.floorPath = signers, floor
+	before.considerCABundleLocked("b", signedResp(priv, "k1", "v2", now, caFile))
+	if before.caTrustContent != caFile {
+		t.Fatal("genuine bundle not applied")
+	}
+
+	// New process: nothing in memory, only the floor file.
+	after := NewKeyStore()
+	after.signersLoader, after.floorPath = signers, floor
+	after.considerCABundleLocked("rogue", signedResp(priv, "k1", "v1", now.Add(-time.Hour), rogueFile))
+	if after.caTrustContent != "" || after.CATrustRejected()["stale"] != 1 {
+		t.Fatalf("an older signed bundle was accepted after a restart: %q %v", after.caTrustContent, after.CATrustRejected())
 	}
 }
