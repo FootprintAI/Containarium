@@ -28,6 +28,8 @@ check() { # description, condition-exit-status
   if [ "$2" -eq 0 ]; then echo "ok   - $1"; else echo "FAIL - $1"; fail=1; fi
 }
 
+# run_case sets SB (sandbox dir) and is called directly, not in a command
+# substitution, so its failures reach the parent shell.
 # render <script> <start-regex> <end-regex> <jwt> <auth> <admin> <sandbox>
 # Extracts the block between the two marker lines, substitutes the template
 # variables and points /etc/containarium at the sandbox.
@@ -47,8 +49,8 @@ run_case() { # name script start end jwt auth admin  (env.secrets seeded with KE
   printf 'CONTAINARIUM_SENTINEL_AUTH_SECRET=existing-do-not-use\nOTHER_KEY=keep-me\n' >"$sb/env.secrets"
   printf 'existing-jwt-do-not-use\n' >"$sb/jwt.secret"
   render "$script" "$start" "$end" "$jwt" "$auth" "$admin" "$sb" >"$work/$name.sh"
-  bash "$work/$name.sh" >"$work/$name.log" 2>&1 || { echo "block failed:"; cat "$work/$name.log"; fail=1; }
-  echo "$sb"
+  SB="$sb"
+  bash "$work/$name.sh" >"$work/$name.log" 2>&1 || { echo "FAIL - $name: block exited nonzero:"; cat "$work/$name.log"; fail=1; }
 }
 
 spot="$module/scripts/startup-spot.sh"
@@ -61,7 +63,7 @@ sent_end='^# Peer-CA private key'
 for which in spot sentinel; do
   if [ "$which" = spot ]; then script=$spot s=$spot_start e=$spot_end; else script=$sentinel s=$sent_start e=$sent_end; fi
 
-  sb=$(run_case "$which-empty" "$script" "$s" "$e" "" "" "" | tail -1)
+  run_case "$which-empty" "$script" "$s" "$e" "" "" ""; sb="$SB"
   [ -f "$sb/env.secrets" ]; check "$which: empty value keeps existing env.secrets" $?
   grep -q '^OTHER_KEY=keep-me$' "$sb/env.secrets" && grep -q '^CONTAINARIUM_SENTINEL_AUTH_SECRET=existing-do-not-use$' "$sb/env.secrets"; check "$which: empty value leaves env.secrets content unchanged" $?
   grep -q kept "$work/$which-empty.log"; check "$which: log says the file is kept" $?
@@ -79,9 +81,10 @@ for which in spot sentinel; do
   fi
 
   # Non-empty value is written and other keys survive.
-  sb=$(run_case "$which-set" "$script" "$s" "$e" "" "test-secret-do-not-use-new" "" | tail -1)
+  run_case "$which-set" "$script" "$s" "$e" "" "test-secret-do-not-use-new" ""; sb="$SB"
   grep -q '^CONTAINARIUM_SENTINEL_AUTH_SECRET=test-secret-do-not-use-new$' "$sb/env.secrets" && grep -q '^OTHER_KEY=keep-me$' "$sb/env.secrets" && [ "$(grep -c '^CONTAINARIUM_SENTINEL_AUTH_SECRET=' "$sb/env.secrets")" = 1 ]; check "$which: a provided value replaces only its own line" $?
-  [ "$(stat -f %Lp "$sb/env.secrets" 2>/dev/null || stat -c %a "$sb/env.secrets")" = 600 ]; check "$which: env.secrets is 0600" $?
+  mode=$(stat -c %a "$sb/env.secrets" 2>/dev/null) || mode=$(stat -f %Lp "$sb/env.secrets" 2>/dev/null) || mode=unknown
+  [ "$mode" = 600 ]; check "$which: env.secrets is 0600" $?
 done
 
 exit "$fail"

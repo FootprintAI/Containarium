@@ -490,9 +490,15 @@ SENTINEL_ADMIN_SECRET="${sentinel_admin_secret}"
 # Set one KEY=value line in /etc/containarium/env.secrets, leaving every other
 # line (and the 0600 mode) intact. Never called with an empty value.
 upsert_env_secret() {
-    local f=/etc/containarium/env.secrets tmp
+    local f=/etc/containarium/env.secrets tmp rc
     tmp=$(mktemp /etc/containarium/.env.secrets.XXXXXX)
-    if [ -f "$f" ]; then grep -v "^$1=" "$f" > "$tmp" || true; fi
+    if [ -f "$f" ]; then
+        # grep exits 1 when no line is left (fine); anything above 1 is a read or
+        # write error and must not replace the real file with a partial copy.
+        rc=0
+        grep -v "^$1=" "$f" > "$tmp" || rc=$?
+        if [ "$rc" -gt 1 ]; then rm -f "$tmp"; return 1; fi
+    fi
     printf '%s=%s\n' "$1" "$2" >> "$tmp"
     chmod 0600 "$tmp"
     mv "$tmp" "$f"
@@ -503,10 +509,10 @@ upsert_env_secret() {
 if [ -n "$SENTINEL_AUTH_SECRET" ] || [ -n "$SENTINEL_ADMIN_SECRET" ]; then
     umask 077
     if [ -n "$SENTINEL_AUTH_SECRET" ]; then
-        upsert_env_secret CONTAINARIUM_SENTINEL_AUTH_SECRET "$SENTINEL_AUTH_SECRET"
+        upsert_env_secret CONTAINARIUM_SENTINEL_AUTH_SECRET "$SENTINEL_AUTH_SECRET" || echo "⚠ could not update /etc/containarium/env.secrets; the existing file was left untouched"
     fi
     if [ -n "$SENTINEL_ADMIN_SECRET" ]; then
-        upsert_env_secret CONTAINARIUM_SENTINEL_ADMIN_SECRET "$SENTINEL_ADMIN_SECRET"
+        upsert_env_secret CONTAINARIUM_SENTINEL_ADMIN_SECRET "$SENTINEL_ADMIN_SECRET" || echo "⚠ could not update /etc/containarium/env.secrets; the existing file was left untouched"
     fi
     echo "✓ /etc/containarium/env.secrets updated from terraform vars"
 elif [ -f /etc/containarium/env.secrets ]; then

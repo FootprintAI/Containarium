@@ -112,10 +112,16 @@ Instead the startup scripts:
 
 You then place the sentinel secrets on each host yourself (root-only, mode
 `0600`, `CONTAINARIUM_SENTINEL_AUTH_SECRET=...` and, on the sentinel,
-`CONTAINARIUM_SENTINEL_ADMIN_SECRET=...`). Trade-off: a rebuilt VM no longer
+`CONTAINARIUM_SENTINEL_ADMIN_SECRET=...`), then restart the services that
+read it (`systemctl restart containarium` on a backend,
+`systemctl restart containarium-sentinel` on the sentinel): they read the file
+once at start-up, so writing it does not change a running process. Trade-off: a rebuilt VM no longer
 re-seeds these files from Terraform, so keep the values in your secret store.
 Set `secrets_in_startup_script = true` to restore the old behaviour (values
-rendered into the script, written on every boot; the `enable_peer_mtls`
+rendered into the script and written by the full startup path; an
+already-initialized spot instance takes the `.setup_complete` fast path on
+reboot, which exits before the secret writes, so a changed value only reaches
+such a host through a first boot or a re-run of the full path; the `enable_peer_mtls`
 precondition on `sentinel_auth_secret` applies again). Existing deployments
 that rely on the old behaviour must set it when upgrading.
 
