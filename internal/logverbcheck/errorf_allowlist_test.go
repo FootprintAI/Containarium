@@ -27,7 +27,7 @@ var errorfAllowlist = map[string]ErrorfAllowance{
 	"internal/server/cluster_caps.go:g.Size.Memory":                             {1, "operator-set: configuration, environment, cluster spec or the operator's own services"},
 	"internal/server/cluster_reconciler.go:act.Name":                            {3, "operator-set: configuration, environment, cluster spec or the operator's own services"},
 	"internal/server/cluster_reconciler.go:key":                                 {2, "operator-set: configuration, environment, cluster spec or the operator's own services"},
-	"internal/server/container_server.go:peer.ID":                               {12, "operator-set: the operator's own peer id"},
+	"internal/server/container_server.go:peer.ID":                               {10, "operator-set: the operator's own peer id"},
 	"internal/server/container_server.go:res.Detail":                            {1, "internal: constant, enum, number or daemon-generated"},
 	"internal/server/core_services.go:info.State":                               {1, "internal: constant, enum, number or daemon-generated"},
 	"internal/server/core_services.go:mod":                                      {1, "operator-set: configuration, environment, cluster spec or the operator's own services"},
