@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Verify that a Guacamole connection belongs to a box before removing it, and make the label that records it administrator-only (GHSA-8pp3-f7rf-hvp2).
+
 ## [0.158.2] - 2026-12-20
 
 

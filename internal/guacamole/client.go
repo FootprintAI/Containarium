@@ -3,10 +3,12 @@ package guacamole
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/footprintai/containarium/internal/limitio"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -24,6 +26,16 @@ func New(baseURL string) *Client {
 			Timeout: 10 * time.Second,
 		},
 	}
+}
+
+// withoutURL drops the request URL, which carries the session token, from a
+// transport error.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 // authResponse is the response from POST /api/tokens.
@@ -122,7 +134,7 @@ func (c *Client) CreateConnection(authToken string, config ConnectionConfig) (st
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("guacamole create connection failed: %w", err)
+		return "", fmt.Errorf("guacamole create connection failed: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -139,6 +151,35 @@ func (c *Client) CreateConnection(authToken string, config ConnectionConfig) (st
 	return connResp.Identifier, nil
 }
 
+// ConnectionName returns the name of an existing connection. connectionID must
+// be a plain number, so that it cannot change which resource the URL names.
+func (c *Client) ConnectionName(authToken, connectionID string) (string, error) {
+	if _, err := strconv.ParseUint(connectionID, 10, 64); err != nil {
+		return "", fmt.Errorf("invalid guacamole connection id %q", connectionID)
+	}
+	reqURL := fmt.Sprintf("%s/api/session/data/postgresql/connections/%s?token=%s", c.baseURL, connectionID, authToken)
+	resp, err := c.httpClient.Get(reqURL)
+	if err != nil {
+		return "", fmt.Errorf("guacamole get connection failed: %w", withoutURL(err))
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
+		return "", fmt.Errorf("guacamole get connection failed (status %d): %s", resp.StatusCode, body)
+	}
+
+	body, err := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
+	if err != nil {
+		return "", fmt.Errorf("guacamole get connection failed: %w", err)
+	}
+	var conn connectionResponse
+	if err := json.Unmarshal(body, &conn); err != nil {
+		return "", fmt.Errorf("failed to decode connection response: %w", err)
+	}
+	return conn.Name, nil
+}
+
 // DeleteConnection removes a connection from Guacamole.
 func (c *Client) DeleteConnection(authToken, connectionID string) error {
 	reqURL := fmt.Sprintf("%s/api/session/data/postgresql/connections/%s?token=%s", c.baseURL, connectionID, authToken)
@@ -149,7 +190,7 @@ func (c *Client) DeleteConnection(authToken, connectionID string) error {
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("guacamole delete connection failed: %w", err)
+		return fmt.Errorf("guacamole delete connection failed: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 

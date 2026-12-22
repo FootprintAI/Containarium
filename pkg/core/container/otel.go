@@ -94,6 +94,11 @@ func otelEnvVars(opts CreateOptions, containerName string) map[string]string {
 // match. See issue #893.
 const CloudContainerIDLabelKey = "cloud_container_id"
 
+// GuacamoleConnectionIDLabelKey is the label under which the daemon records a
+// box's Guacamole connection. The daemon acts on it with its own Guacamole
+// credentials, so only an admin may write it.
+const GuacamoleConnectionIDLabelKey = "guacamole-connection-id"
+
 // OTelContainerID picks the identity to stamp as container.id /
 // CONTAINARIUM_CONTAINER_ID. Cloud-managed containers carry the real
 // cloud UUID in labels[CloudContainerIDLabelKey]; everything else
