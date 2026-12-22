@@ -307,13 +307,32 @@ func desiredFrom(c *clusterstore.Cluster) clustercore.Desired {
 		Cluster:  c.Name,
 		Deleting: c.State == clusterstore.StateDeleting,
 	}
+	// A record stored before the node-count bounds existed (or written some
+	// other way) must not make Decide plan an unbounded number of actions:
+	// clamp each group to the per-group limit, and the pool to the total.
+	remaining := clusterstore.MaxNodesTotal
 	for _, g := range c.NodeGroups {
+		max := int(g.MaxNodes)
+		if max > clusterstore.MaxNodesPerGroup {
+			max = clusterstore.MaxNodesPerGroup
+		}
+		if max > remaining {
+			max = remaining
+		}
+		if max < 0 {
+			max = 0
+		}
+		remaining -= max
 		// Decide's Min is the CREATION target: the autoscaler-owned
 		// target size clamped into [min, max] (#1415). Decide itself
 		// stays scale-up-only; explicit removals go through the CA
 		// provider's DeleteNodes.
+		min := int(g.EffectiveTarget())
+		if min > max {
+			min = max
+		}
 		d.Groups = append(d.Groups, clustercore.DesiredGroup{
-			Name: g.Name, Min: int(g.EffectiveTarget()), Max: int(g.MaxNodes),
+			Name: g.Name, Min: min, Max: max,
 			CPU: g.Size.CPU, Memory: g.Size.Memory, Disk: g.Size.Disk,
 		})
 	}
