@@ -181,10 +181,10 @@ type jumpAccountSteps struct {
 
 var newAccountSteps = jumpAccountSteps{unlock: ensureAccountUnlocked, sshKey: setupUserSSHKey, sudoers: writeJumpSudoers}
 
+// writeJumpSudoers installs the scoped sudoers entry for a new account (see
+// installTenantSudoers): validated with visudo before it is renamed into place.
 func writeJumpSudoers(username string) error {
-	sudoersEntry := fmt.Sprintf("%s ALL=(root) NOPASSWD: /usr/bin/incus\n", username)
-	sudoersPath := fmt.Sprintf("/etc/sudoers.d/containarium-%s", username)
-	if err := os.WriteFile(sudoersPath, []byte(sudoersEntry), 0440); err != nil { // #nosec G306 -- sudoers requires 0440
+	if err := installTenantSudoers(username, true); err != nil {
 		return fmt.Errorf("failed to write sudoers: %w", err)
 	}
 	return nil
@@ -396,9 +396,7 @@ func ensureJumpAccountState(username string) error {
 	}
 
 	// Sudoers entry for incus access (containarium-shell needs it)
-	sudoersEntry := fmt.Sprintf("%s ALL=(root) NOPASSWD: /usr/bin/incus\n", username)
-	sudoersPath := fmt.Sprintf("/etc/sudoers.d/containarium-%s", username)
-	if err := os.WriteFile(sudoersPath, []byte(sudoersEntry), 0440); err != nil { // #nosec G306 -- sudoers requires 0440
+	if err := installTenantSudoers(username, false); err != nil {
 		return fmt.Errorf("failed to write sudoers: %w", err)
 	}
 
