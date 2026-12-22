@@ -1831,6 +1831,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 			return nil, fmt.Errorf("failed to delete container: %w", err)
 		}
 		s.cascadeContainerCleanup(ctx, containerName, req.Username)
+		s.removeCollaboratorGrants(req.Username)
 		s.emitter.EmitContainerDeleted(containerName)
 		// Retire the box's sshpiper pipe now, not on the next tick — see
 		// the LXC delete path below for why (cloud #971).
@@ -1907,6 +1908,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 	// succeeded, and partial-cascade is better than telling the caller
 	// "delete failed" when the container is in fact gone.
 	s.cascadeContainerCleanup(ctx, containerName, req.Username)
+	s.removeCollaboratorGrants(req.Username)
 
 	// Emit container deleted event
 	s.emitter.EmitContainerDeleted(containerName)
@@ -2066,6 +2068,23 @@ func (s *ContainerServer) cascadeContainerCleanup(ctx context.Context, container
 	} else {
 		log.Printf("[delete-cascade] removed host user %q", username)
 	}
+}
+
+// removeCollaboratorGrants drops every collaborator grant on a deleted box,
+// with their host accounts, so a box later created under the same name does
+// not inherit the old box's collaborators. It runs on delete only: a move
+// keeps its grants. Best-effort like the rest of the cascade; a failure is
+// logged with what to clean up by hand.
+func (s *ContainerServer) removeCollaboratorGrants(owner string) {
+	cm := s.loadCollaboratorManager()
+	if cm == nil {
+		return
+	}
+	if err := cm.RemoveAllCollaborators(owner); err != nil {
+		log.Printf("[delete-cascade] remove collaborator grants for %q failed: %v (grants on this box name remain until removed by hand)", owner, err)
+		return
+	}
+	log.Printf("[delete-cascade] removed collaborator grants for %q", owner)
 }
 
 // lifecycleError wraps a start/stop failure with a gRPC code so the gateway

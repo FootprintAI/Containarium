@@ -66,36 +66,109 @@ type Manager struct {
 // NewManager constructs a Manager.
 func NewManager(r Runner) *Manager { return &Manager{run: r} }
 
+// tenantSep separates the tenant from the volume name in the stored Incus
+// volume name. Incus volumes are host-wide, so the tenant is part of the name
+// and every operation is confined to the caller's own prefix.
+const tenantSep = "--"
+
 // IncusBackend adapts the existing CephFS Manager to the runtime-neutral
-// shared-volume service. Incus volumes are host-scoped, so tenant is ignored.
+// shared-volume service. Incus volumes are host-wide, so each volume is
+// stored as "<tenant>--<name>" and a tenant only sees and acts on its own.
 type IncusBackend struct{ Manager *Manager }
+
+func storedName(tenant, name string) (string, error) {
+	if tenant == "" {
+		return "", fmt.Errorf("a tenant is required for shared volumes")
+	}
+	if name == "" {
+		return "", fmt.Errorf("volume name is required")
+	}
+	if strings.Contains(name, tenantSep) {
+		return "", fmt.Errorf("volume name must not contain %q", tenantSep)
+	}
+	return tenant + tenantSep + name, nil
+}
+
+// ownName returns the tenant-visible name of a stored volume, or false when
+// the stored volume belongs to someone else (or predates tenant scoping).
+func ownName(tenant, stored string) (string, bool) {
+	rest, ok := strings.CutPrefix(stored, tenant+tenantSep)
+	if !ok || rest == "" || strings.Contains(rest, tenantSep) {
+		return "", false
+	}
+	return rest, true
+}
 
 func (b IncusBackend) SharedVolumesSupported(_ context.Context, _ string) (string, bool, string) {
 	return b.Manager.SharedVolumesSupported()
 }
 
-func (b IncusBackend) CreateVolume(_ context.Context, _ string, name string, sizeBytes int64, pool string) (*Volume, error) {
-	return b.Manager.Create(name, sizeBytes, pool)
+func (b IncusBackend) CreateVolume(_ context.Context, tenant, name string, sizeBytes int64, pool string) (*Volume, error) {
+	sn, err := storedName(tenant, name)
+	if err != nil {
+		return nil, err
+	}
+	v, err := b.Manager.Create(sn, sizeBytes, pool)
+	if err != nil {
+		return nil, err
+	}
+	v.Name = name
+	return v, nil
 }
 
-func (b IncusBackend) ListVolumes(_ context.Context, _ string, pool string) ([]Volume, error) {
-	return b.Manager.List(pool)
+func (b IncusBackend) ListVolumes(_ context.Context, tenant, pool string) ([]Volume, error) {
+	if tenant == "" {
+		return nil, fmt.Errorf("a tenant is required for shared volumes")
+	}
+	all, err := b.Manager.List(pool)
+	if err != nil {
+		return nil, err
+	}
+	var out []Volume
+	for _, v := range all {
+		if n, ok := ownName(tenant, v.Name); ok {
+			v.Name = n
+			out = append(out, v)
+		}
+	}
+	return out, nil
 }
 
-func (b IncusBackend) GetVolume(_ context.Context, _ string, name, pool string) (*Volume, error) {
-	return b.Manager.Get(name, pool)
+func (b IncusBackend) GetVolume(_ context.Context, tenant, name, pool string) (*Volume, error) {
+	sn, err := storedName(tenant, name)
+	if err != nil {
+		return nil, err
+	}
+	v, err := b.Manager.Get(sn, pool)
+	if err != nil {
+		return nil, fmt.Errorf("volume %q not found", name)
+	}
+	v.Name = name
+	return v, nil
 }
 
-func (b IncusBackend) DeleteVolume(_ context.Context, _ string, name, pool string, force bool) error {
-	return b.Manager.Delete(name, pool, force)
+func (b IncusBackend) DeleteVolume(_ context.Context, tenant, name, pool string, force bool) error {
+	sn, err := storedName(tenant, name)
+	if err != nil {
+		return err
+	}
+	return b.Manager.Delete(sn, pool, force)
 }
 
-func (b IncusBackend) AttachVolume(_ context.Context, _ string, name, pool, container, mountPath string, readOnly bool) error {
-	return b.Manager.Attach(name, pool, container, mountPath, readOnly)
+func (b IncusBackend) AttachVolume(_ context.Context, tenant, name, pool, container, mountPath string, readOnly bool) error {
+	sn, err := storedName(tenant, name)
+	if err != nil {
+		return err
+	}
+	return b.Manager.Attach(sn, pool, container, mountPath, readOnly)
 }
 
-func (b IncusBackend) DetachVolume(_ context.Context, _ string, name, container string) error {
-	return b.Manager.Detach(name, container)
+func (b IncusBackend) DetachVolume(_ context.Context, tenant, name, container string) error {
+	sn, err := storedName(tenant, name)
+	if err != nil {
+		return err
+	}
+	return b.Manager.Detach(sn, container)
 }
 
 // CephfsPools returns the names of cephfs-backed storage pools on this host.
