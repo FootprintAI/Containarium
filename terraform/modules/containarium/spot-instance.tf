@@ -168,8 +168,8 @@ resource "google_compute_instance" "jump_server_spot" {
       containarium_version         = var.containarium_version
       containarium_binary_url      = var.containarium_binary_url
       sentinel_binary_url          = local.use_sentinel ? "http://${google_compute_instance.sentinel[0].network_interface[0].network_ip}:8888/containarium" : ""
-      jwt_secret                   = var.jwt_secret
-      sentinel_auth_secret         = var.sentinel_auth_secret
+      jwt_secret                   = local.startup_jwt_secret
+      sentinel_auth_secret         = local.startup_sentinel_auth_secret
       enable_peer_mtls             = var.enable_peer_mtls
       sentinel_ca_cert_pem         = trimspace(var.sentinel_ca_cert_pem)
       sentinel_internal_ip         = local.use_sentinel ? google_compute_instance.sentinel[0].network_interface[0].network_ip : ""
@@ -187,7 +187,7 @@ resource "google_compute_instance" "jump_server_spot" {
 
   service_account {
     email  = var.service_account_email
-    scopes = ["cloud-platform"]
+    scopes = var.service_account_scopes
   }
 
   labels = merge(

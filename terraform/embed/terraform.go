@@ -34,6 +34,7 @@ func AllFiles() map[string]string {
 		"main.tf",
 		"sentinel.tf",
 		"spot-instance.tf",
+		"startup-secrets.tf",
 		"variables.tf",
 		"outputs.tf",
 	}
@@ -80,6 +81,7 @@ func TerraformFiles() map[string]string {
 		"main.tf",
 		"sentinel.tf",
 		"spot-instance.tf",
+		"startup-secrets.tf",
 		"variables.tf",
 		"outputs.tf",
 	}
