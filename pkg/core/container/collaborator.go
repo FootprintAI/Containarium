@@ -371,7 +371,8 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
     create 640 root adm
 }
 `
-	_ = cm.manager.incus.WriteFile(containerName, "/etc/logrotate.d/sudo-io", []byte(logrotateConfig), "0644")
+	// Best effort, but bounded like every other step: the account lock is held.
+	_ = steps.manager.incus.WriteFile(containerName, "/etc/logrotate.d/sudo-io", []byte(logrotateConfig), "0644")
 
 	return nil
 }

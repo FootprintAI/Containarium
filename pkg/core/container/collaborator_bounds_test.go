@@ -11,8 +11,8 @@ import (
 )
 
 // hangingBackend is accountBackend with one call that does not return until
-// release is closed: the command named hang, or the file push when hang is
-// "WriteFile". A hung adduser has created the account before it hangs.
+// release is closed: the command named hang, every file push when hang is
+// "WriteFile", or the push of one file when hang is its path. A hung adduser has created the account before it hangs.
 type hangingBackend struct {
 	*accountBackend
 	hang    string
@@ -38,7 +38,7 @@ func (f *hangingBackend) Exec(c string, command []string) error {
 }
 
 func (f *hangingBackend) WriteFile(c, path string, content []byte, mode string) error {
-	if f.hang == "WriteFile" {
+	if f.hang == "WriteFile" || f.hang == path {
 		<-f.release
 	}
 	return f.accountBackend.WriteFile(c, path, content, mode)
@@ -115,6 +115,40 @@ func TestAddCollaborator_HungInBoxCommandFailsWithinBound(t *testing.T) {
 				t.Fatalf("retry: %v", err)
 			}
 		})
+	}
+}
+
+// The last in-box step, the logrotate push, is best effort: when it does not
+// return, the add stops waiting for it within the bound and still succeeds.
+func TestAddCollaborator_HungLogrotatePushDoesNotHoldTheLock(t *testing.T) {
+	shrinkCollaboratorBounds(t, 500*time.Millisecond, 5*time.Second, 5*time.Second)
+	stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+	fake := newHangingBackend(t, "/etc/logrotate.d/sudo-io")
+	rows := newRowTable()
+	unlocked := make(chan struct{})
+	cm := &CollaboratorManager{manager: &Manager{incus: fake}, getRow: rows.get, addRow: rows.add,
+		lockAccount: func(context.Context, string, string) (func(), error) {
+			return func() { close(unlocked) }, nil
+		}}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := cm.AddCollaborator(rbOwner, "alice", []string{rbKey}, false, false)
+		done <- err
+	}()
+	select {
+	case <-unlocked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the account lock was not released within the bound")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("a hung best-effort push must not fail the add: %v", err)
+	}
+	if !fake.hasAccount(rbAccount) {
+		t.Error("the account is missing after a successful add")
+	}
+	if _, err := rows.get(context.Background(), rbBox, "alice"); err != nil {
+		t.Errorf("the row is missing after a successful add: %v", err)
 	}
 }
 
