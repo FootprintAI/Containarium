@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -174,9 +175,21 @@ func NewSentinelVerifier(pub ed25519.PublicKey, hmacSecret []byte) SentinelVerif
 		v.pub = pub
 	}
 	if len(hmacSecret) >= SentinelMinSecretLen {
-		v.secret = hmacSecret
+		// Once an ed25519 key is configured the shared secret is not also
+		// accepted: every host that holds it could forge a request, which is
+		// what moving to ed25519 removes. CONTAINARIUM_SENTINEL_ALLOW_HMAC=1
+		// keeps it for a migration window.
+		if v.pub == nil || sentinelAllowHMACWithEd25519() {
+			v.secret = hmacSecret
+		}
 	}
 	return v
+}
+
+// sentinelAllowHMACWithEd25519 reports the migration opt-in.
+func sentinelAllowHMACWithEd25519() bool {
+	on, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("CONTAINARIUM_SENTINEL_ALLOW_HMAC")))
+	return on
 }
 
 // hasEd25519 reports whether an ed25519 public key is configured.
