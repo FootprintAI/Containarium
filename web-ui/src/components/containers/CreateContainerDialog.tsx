@@ -91,7 +91,7 @@ export default function CreateContainerDialog({ open, onClose, onSubmit, network
   const [stackParamValues, setStackParamValues] = useState<Record<string, string>>({});
   const [gpu, setGpu] = useState('');
   const [backendId, setBackendId] = useState('');
-  const [enablePodman, setEnablePodman] = useState(true);
+  const [enablePodman, setEnablePodman] = useState(false);
   const [staticIp, setStaticIp] = useState('');
   const [staticIpError, setStaticIpError] = useState<string | null>(null);
   const [labelsText, setLabelsText] = useState('');
@@ -142,7 +142,7 @@ export default function CreateContainerDialog({ open, onClose, onSubmit, network
 
   const resetForm = () => {
     setUsername(''); setImage('images:ubuntu/24.04'); setCpu('4'); setMemory('4GB'); setDisk('50GB');
-    setStack(''); setStackParamValues({}); setGpu(''); setBackendId(''); setEnablePodman(true);
+    setStack(''); setStackParamValues({}); setGpu(''); setBackendId(''); setEnablePodman(false);
     setStaticIp(''); setStaticIpError(null); setLabelsText(''); setAutoGenerateKey(true);
     setSshPublicKey(''); setSubmitting(false); setError(null); setSuccess(false);
     setGeneratedKeyPair(null); setProgress(null);
