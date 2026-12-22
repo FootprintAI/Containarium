@@ -181,6 +181,20 @@ func (s *ModelGatewayServer) keyStore() GatewayKeyStore {
 	return s.keys
 }
 
+// requireGatewayAdmin authorizes the provider-key admin RPCs. These store,
+// read the status of and delete the upstream keys every tenant's gateway
+// traffic uses, so a token with no scopes claim (which RequireScope treats as
+// unrestricted) is accepted only from an admin. A scoped token needs
+// gateway:admin as before.
+func requireGatewayAdmin(ctx context.Context) error {
+	if _, present := auth.ScopesFromGRPCContext(ctx); !present {
+		if _, _, ok := auth.SubjectFromGRPCContext(ctx); ok {
+			return auth.RequireRole(ctx, auth.RoleAdmin)
+		}
+	}
+	return auth.RequireScope(ctx, auth.ScopeGatewayAdmin)
+}
+
 // validateKeyOwnerArg turns a malformed key_owner into InvalidArgument. The rule
 // itself lives in modelgateway (one definition, shared by the mint path and the
 // store) — this only maps it to a gRPC code.
@@ -193,7 +207,7 @@ func validateKeyOwnerArg(keyOwner string) error {
 
 // SetTenantProviderKey stores or rotates one key owner's real upstream key.
 func (s *ModelGatewayServer) SetTenantProviderKey(ctx context.Context, req *pb.SetTenantProviderKeyRequest) (*pb.SetTenantProviderKeyResponse, error) {
-	if err := auth.RequireScope(ctx, auth.ScopeGatewayAdmin); err != nil {
+	if err := requireGatewayAdmin(ctx); err != nil {
 		return nil, err
 	}
 	keys := s.keyStore()
@@ -233,7 +247,7 @@ func (s *ModelGatewayServer) SetTenantProviderKey(ctx context.Context, req *pb.S
 // DeleteTenantProviderKey removes one owner's key and revokes the tokens issued
 // against it.
 func (s *ModelGatewayServer) DeleteTenantProviderKey(ctx context.Context, req *pb.DeleteTenantProviderKeyRequest) (*pb.DeleteTenantProviderKeyResponse, error) {
-	if err := auth.RequireScope(ctx, auth.ScopeGatewayAdmin); err != nil {
+	if err := requireGatewayAdmin(ctx); err != nil {
 		return nil, err
 	}
 	keys := s.keyStore()
@@ -269,7 +283,7 @@ func (s *ModelGatewayServer) DeleteTenantProviderKey(ctx context.Context, req *p
 // GetTenantProviderKeyStatus reports the metadata of one owner's key. Never the
 // key.
 func (s *ModelGatewayServer) GetTenantProviderKeyStatus(ctx context.Context, req *pb.GetTenantProviderKeyStatusRequest) (*pb.GetTenantProviderKeyStatusResponse, error) {
-	if err := auth.RequireScope(ctx, auth.ScopeGatewayAdmin); err != nil {
+	if err := requireGatewayAdmin(ctx); err != nil {
 		return nil, err
 	}
 	keys := s.keyStore()

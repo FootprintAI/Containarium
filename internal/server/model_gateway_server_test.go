@@ -923,3 +923,23 @@ func mgResponseContains(haystack, needle string) bool {
 	}
 	return false
 }
+
+// A token with no scopes claim reads as unrestricted to RequireScope, so the
+// provider-key admin RPCs accept it only from an admin.
+func TestModelGateway_AdminRPCsRefuseUnscopedNonAdmin(t *testing.T) {
+	h := newModelGatewayHarness(t)
+	req := &pb.GetTenantProviderKeyStatusRequest{KeyOwner: modelgateway.UserKeyOwner("alice"), Provider: pb.GatewayProvider_GATEWAY_PROVIDER_KAFEIDO}
+
+	_, err := h.srv.GetTenantProviderKeyStatus(ctxWithScopes("mallory", false), req)
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("unscoped non-admin: code = %v, want PermissionDenied", status.Code(err))
+	}
+	_, err = h.srv.GetTenantProviderKeyStatus(ctxWithScopes("operator", true), req)
+	if status.Code(err) == codes.PermissionDenied || status.Code(err) == codes.Unauthenticated {
+		t.Fatalf("unscoped admin was refused: %v", err)
+	}
+	_, err = h.srv.GetTenantProviderKeyStatus(ctxWithScopes("svc", false, auth.ScopeGatewayAdmin), req)
+	if status.Code(err) == codes.PermissionDenied || status.Code(err) == codes.Unauthenticated {
+		t.Fatalf("scoped gateway:admin was refused: %v", err)
+	}
+}

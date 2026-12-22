@@ -147,6 +147,20 @@ func authorizeTenantWSAccess(claims *auth.Claims, requestedUsername string) erro
 	if claims == nil {
 		return fmt.Errorf("no authenticated subject")
 	}
+	// A shell is container write access: the token must be allowed to write
+	// containers, and a token minted for one skill run never opens a shell.
+	// A token with no scopes claim is the legacy unrestricted shape, which
+	// strict-scope mode refuses everywhere else too.
+	if claims.RunID != "" {
+		return fmt.Errorf("a run token cannot open a shell")
+	}
+	if claims.Scopes == nil {
+		if auth.StrictScopesEnabled() {
+			return fmt.Errorf("scope required: %s", auth.ScopeContainersWrite)
+		}
+	} else if !auth.HasScope(claims.Scopes, auth.ScopeContainersWrite) {
+		return fmt.Errorf("scope required: %s", auth.ScopeContainersWrite)
+	}
 	if auth.HasRole(claims.Roles, auth.RoleAdmin) {
 		return nil
 	}
