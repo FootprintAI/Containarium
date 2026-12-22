@@ -251,6 +251,12 @@ func gatewayEnvScript(provider string, httpPort int, token, seedDir string) (str
 // script prints it single-quoted.
 const recipeGatewaySkippedMarker = "model-gateway: could not resolve host from default route; gateway env not exported"
 
+// recipeGatewayUnresolvedPath is the box file gatewayRecipeEnvExports leaves
+// non-empty when it exports nothing. The deploy result is decided by it and not
+// by recipeGatewaySkippedMarker, because the exec path can return before stderr
+// has fully arrived (#4529).
+const recipeGatewayUnresolvedPath = "/run/containarium-model-gateway-unresolved"
+
 // gatewayRecipeEnvExports returns shell lines that resolve the daemon host from
 // the box's default route and EXPORT the managed model-gateway contract into the
 // post_start environment (not a file): CONTAINARIUM_MODEL_GATEWAY_URL, pointing
@@ -259,16 +265,22 @@ const recipeGatewaySkippedMarker = "model-gateway: could not resolve host from d
 // in-box app at the gateway, appending any upstream sub-path. The URL is
 // resolved IN-BOX so it works regardless of the bridge subnet (same approach as
 // gatewayEnvScript). When the host cannot be resolved the snippet logs a warning,
-// exports nothing and lets post_start continue. Pure: returns the snippet for the
-// given provider/port/token.
+// exports neither and lets post_start continue with
+// CONTAINARIUM_MODEL_GATEWAY_UNRESOLVED=1, which a recipe with a fallback reads
+// to tell this from a daemon with no gateway, where none of the three is set
+// (#4529). Pure: returns the snippet for the given provider/port/token.
 func gatewayRecipeEnvExports(provider string, httpPort int, token string) string {
 	var b strings.Builder
 	// `|| true` as in gatewayEnvScript: post_start runs under `set -euo
 	// pipefail`, and a box without `ip` must still run the recipe's own lines
 	// (#4248). An unresolved host exports neither variable.
 	b.WriteString("__ctn_host=\"$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')\" || true\n")
+	// Emptied first: a re-run in the same box must not keep an earlier mark.
+	fmt.Fprintf(&b, "{ : > %s; } 2>/dev/null || true\n", recipeGatewayUnresolvedPath)
 	b.WriteString("if [ -z \"$__ctn_host\" ]; then\n")
 	fmt.Fprintf(&b, "echo '%s' >&2\n", recipeGatewaySkippedMarker)
+	fmt.Fprintf(&b, "{ echo 1 > %s; } 2>/dev/null || true\n", recipeGatewayUnresolvedPath)
+	b.WriteString("export CONTAINARIUM_MODEL_GATEWAY_UNRESOLVED=1\n")
 	b.WriteString("else\n")
 	fmt.Fprintf(&b, "export CONTAINARIUM_MODEL_GATEWAY_URL=\"http://$__ctn_host:%d/v1/model/%s\"\n", httpPort, provider)
 	fmt.Fprintf(&b, "export CONTAINARIUM_GATEWAY_TOKEN=%s\n", shellSingleQuote(token))

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,6 +177,7 @@ func runRecipeDeploy(cmd *cobra.Command, args []string) error {
 	if resp.Container != nil {
 		fmt.Printf("  Container: %s (%s)\n", resp.Container.Name, resp.Container.State)
 	}
+	printRecipeDeployWarnings(os.Stderr, resp.Warnings)
 	return nil
 }
 
@@ -190,4 +192,12 @@ func parseKeyValues(pairs []string) (map[string]string, error) {
 		out[k] = v
 	}
 	return out, nil
+}
+
+// printRecipeDeployWarnings shows what a successful deploy could not set up
+// (#4529). Nothing when there are none.
+func printRecipeDeployWarnings(w io.Writer, warnings []*pb.RecipeDeployWarning) {
+	for _, warning := range warnings {
+		_, _ = fmt.Fprintf(w, "WARNING: %s (%s)\n", escapeControl(warning.GetMessage()), warning.GetCode())
+	}
 }

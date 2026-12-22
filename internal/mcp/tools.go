@@ -3573,6 +3573,9 @@ func handleDeployRecipe(client API, args map[string]interface{}) (string, error)
 	if resp.Container != nil {
 		out += fmt.Sprintf("Container: %s (%s)\n", resp.Container.Name, resp.Container.State)
 	}
+	for _, w := range resp.Warnings {
+		out += fmt.Sprintf("⚠️ %s (%s)\n", w.GetMessage(), w.GetCode())
+	}
 	return out, nil
 }
 

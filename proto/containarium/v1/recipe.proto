@@ -291,6 +291,22 @@ message DeployRecipeRequest {
   BoxToolAccess tool_access = 12;
 }
 
+// RecipeDeployWarningCode names what a successful deploy could not set up.
+enum RecipeDeployWarningCode {
+  RECIPE_DEPLOY_WARNING_CODE_UNSPECIFIED = 0;
+  // The daemon brokers the recipe's model provider, but the box could not
+  // resolve the model-gateway host, so the recipe ran without the gateway.
+  RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED = 1;
+}
+
+// RecipeDeployWarning is one thing a successful deploy could not set up.
+message RecipeDeployWarning {
+  RecipeDeployWarningCode code = 1;
+
+  // Human-readable explanation, including how to recover.
+  string message = 2;
+}
+
 // DeployRecipeResponse is the result of a recipe deployment.
 message DeployRecipeResponse {
   // The created container.
@@ -308,6 +324,11 @@ message DeployRecipeResponse {
   // home (e.g. /home/ubuntu/slides). Empty for a recipe with no workspace.
   // Set on an async deploy too: the path is resolved before post_start runs.
   string workspace_path = 4;
+
+  // What the deploy could not set up although it succeeded. Empty is a full
+  // success, except on an async deploy: that response is sent before
+  // post_start runs, so its warnings are only in the daemon log.
+  repeated RecipeDeployWarning warnings = 5;
 }
 
 // GetWorkspaceAccessRequest fetches a zero-click access URL for an
