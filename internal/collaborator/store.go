@@ -41,6 +41,9 @@ type Store struct {
 	// ownsPool: Close closes pool (NewStore), not a shared one
 	// (NewStoreOnPool).
 	ownsPool bool
+	// accounts keeps callers of this store that work on one account apart, also
+	// when a remove goes on without the database lock (LockAccountForRemove).
+	accounts accountTurns
 }
 
 // NewStore creates a new collaborator store connected to PostgreSQL
@@ -61,7 +64,7 @@ func NewStore(ctx context.Context, connectionString string) (*Store, error) {
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 
-	store := &Store{pool: pool, ownsPool: true}
+	store := &Store{pool: pool, ownsPool: true, accounts: newAccountTurns()}
 
 	// Initialize schema
 	if err := store.initSchema(ctx); err != nil {
@@ -79,7 +82,7 @@ func NewStoreOnPool(ctx context.Context, pool *pgxpool.Pool) (*Store, error) {
 	if pool == nil {
 		return nil, errors.New("nil pool")
 	}
-	store := &Store{pool: pool}
+	store := &Store{pool: pool, accounts: newAccountTurns()}
 	if err := store.initSchema(ctx); err != nil {
 		return nil, fmt.Errorf("failed to initialize schema: %w", err)
 	}

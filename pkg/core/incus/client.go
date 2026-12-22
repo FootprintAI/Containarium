@@ -1771,6 +1771,12 @@ func exitStatus(op incus.Operation) error {
 // ExecOperationTimeout (#3470) — see ExecWithTimeout for a caller that needs
 // a tighter deadline.
 func (c *Client) Exec(containerName string, command []string) error {
+	return c.ExecContext(context.Background(), containerName, command)
+}
+
+// ExecContext is Exec bounded by ctx. When ctx ends first, only the wait stops:
+// the command is not killed and may still finish inside the container.
+func (c *Client) ExecContext(ctx context.Context, containerName string, command []string) error {
 	req := api.InstanceExecPost{
 		Command:     command,
 		WaitForWS:   true,
@@ -1781,7 +1787,7 @@ func (c *Client) Exec(containerName string, command []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to execute command: %w", err)
 		}
-		if err := waitOp(context.Background(), "exec "+containerName, op, execOpTimeout); err != nil {
+		if err := waitOp(ctx, "exec "+containerName, op, execOpTimeout); err != nil {
 			return fmt.Errorf("command execution failed: %w", err)
 		}
 		return exitStatus(op)
@@ -3194,6 +3200,12 @@ func (c *Client) ReadFileStream(containerName, filePath string) (io.ReadCloser, 
 // the call then returns the kept prefix with an error matching
 // limitio.ErrTooLarge (joined with the command's own error, if any).
 func (c *Client) ExecWithOutput(containerName string, command []string) (string, string, error) {
+	return c.ExecWithOutputContext(context.Background(), containerName, command)
+}
+
+// ExecWithOutputContext is ExecWithOutput bounded by ctx, as ExecContext is; it
+// returns no output when ctx ended first.
+func (c *Client) ExecWithOutputContext(ctx context.Context, containerName string, command []string) (string, string, error) {
 	stdout := limitio.NewBuffer(limitio.MaxExecOutputBytes)
 	stderr := limitio.NewBuffer(limitio.MaxExecOutputBytes)
 
@@ -3216,13 +3228,17 @@ func (c *Client) ExecWithOutput(containerName string, command []string) (string,
 		if err != nil {
 			return fmt.Errorf("failed to execute command: %w", err)
 		}
-		if err := waitOp(context.Background(), "exec "+containerName, op, execOpTimeout); err != nil {
+		if err := waitOp(ctx, "exec "+containerName, op, execOpTimeout); err != nil {
 			return fmt.Errorf("command execution failed: %w", err)
 		}
 		// A non-zero exit is a genuine command failure, not the transient
 		// PID race — return it so execWithRetry does NOT retry it.
 		return exitStatus(op)
 	})
+	if ctx.Err() != nil && err != nil {
+		// The command may still be writing to the buffers: leave them alone.
+		return "", "", err
+	}
 	if capErr := execOutputErr(stdout, stderr); capErr != nil {
 		err = errors.Join(err, capErr)
 	}
@@ -3259,6 +3275,12 @@ func execOutputErr(stdout, stderr *limitio.Buffer) error {
 // Output is capped per stream exactly as in ExecWithOutput (#3469); over the
 // cap, err matches limitio.ErrTooLarge and exitCode is still reported.
 func (c *Client) ExecWithExitCode(containerName string, command []string) (stdout, stderr string, exitCode int, err error) {
+	return c.ExecWithExitCodeContext(context.Background(), containerName, command)
+}
+
+// ExecWithExitCodeContext is ExecWithExitCode bounded by ctx, as ExecContext is;
+// it returns no output when ctx ended first.
+func (c *Client) ExecWithExitCodeContext(ctx context.Context, containerName string, command []string) (stdout, stderr string, exitCode int, err error) {
 	stdoutBuf := limitio.NewBuffer(limitio.MaxExecOutputBytes)
 	stderrBuf := limitio.NewBuffer(limitio.MaxExecOutputBytes)
 
@@ -3278,7 +3300,7 @@ func (c *Client) ExecWithExitCode(containerName string, command []string) (stdou
 		if opErr != nil {
 			return fmt.Errorf("failed to execute command: %w", opErr)
 		}
-		if opErr := waitOp(context.Background(), "exec "+containerName, op, execOpTimeout); opErr != nil {
+		if opErr := waitOp(ctx, "exec "+containerName, op, execOpTimeout); opErr != nil {
 			return fmt.Errorf("command execution failed: %w", opErr)
 		}
 		if opMeta := op.Get(); opMeta.Metadata != nil {
@@ -3288,6 +3310,10 @@ func (c *Client) ExecWithExitCode(containerName string, command []string) (stdou
 		}
 		return nil
 	})
+	if ctx.Err() != nil && err != nil {
+		// The command may still be writing to the buffers: leave them alone.
+		return "", "", 0, err
+	}
 	if capErr := execOutputErr(stdoutBuf, stderrBuf); capErr != nil {
 		err = errors.Join(err, capErr)
 	}
