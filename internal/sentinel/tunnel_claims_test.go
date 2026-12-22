@@ -78,8 +78,8 @@ func TestTokenOwner_SharedByHostTokens(t *testing.T) {
 func TestRevokeToken_ClosesSession(t *testing.T) {
 	stubAliases(t)
 	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
+	defer func() { _ = a.Close() }()
+	defer func() { _ = b.Close() }()
 	srv, err := yamux.Server(b, nil)
 	if err != nil {
 		t.Fatal(err)
