@@ -116,6 +116,33 @@ func (r *PrimaryRegistry) Register(p Primary) *Primary {
 	return &stored
 }
 
+// ClaimConflict returns the first public name in p (hostname, aliases, base
+// domains) that a primary of a different pool already holds, or "". A pool may
+// re-declare its own names; no pool may take another's.
+func (r *PrimaryRegistry) ClaimConflict(p Primary) string {
+	mine := claimNames(p.Hostname, p.Aliases, p.BaseDomains)
+	if len(mine) == 0 {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for pool, other := range r.primaries {
+		if pool == p.Pool {
+			continue
+		}
+		held := map[string]bool{}
+		for _, n := range claimNames(other.Hostname, other.Aliases, other.BaseDomains) {
+			held[n] = true
+		}
+		for _, n := range mine {
+			if held[n] {
+				return n
+			}
+		}
+	}
+	return ""
+}
+
 // SetAliasHealth records the latest reachability probe results for pool's
 // Hostname/Aliases (see Manager.checkTunnelPrimaries), scoped to the
 // declaration revision (rev) the probe actually ran against — the Primary

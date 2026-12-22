@@ -409,6 +409,7 @@ func runSentinel(cmd *cobra.Command, args []string) error {
 				return err
 			}
 			tunnelServer.OnConnect = manager.OnTunnelConnect
+			tunnelServer.ClaimCheck = manager.TunnelClaimConflict
 			tunnelServer.OnDisconnect = manager.OnTunnelDisconnect
 			manager.SetTunnelRegistry(registry)
 			manager.InitBYOCRoutes(sentinel.DefaultBYOCRouteStorePath)
@@ -518,6 +519,7 @@ func runSentinel(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		tunnelServer.OnConnect = manager.OnTunnelConnect
+		tunnelServer.ClaimCheck = manager.TunnelClaimConflict
 		tunnelServer.OnDisconnect = manager.OnTunnelDisconnect
 		manager.SetTunnelRegistry(registry)
 		manager.InitBYOCRoutes(sentinel.DefaultBYOCRouteStorePath)

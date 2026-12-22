@@ -860,6 +860,10 @@ func (m *Manager) PrimariesHandler() http.HandlerFunc {
 				http.Error(w, `{"error":"pool, hostname, port required (ip optional, inferred from RemoteAddr)"}`, http.StatusBadRequest)
 				return
 			}
+			if name := m.primaries.ClaimConflict(p); name != "" {
+				http.Error(w, `{"error":"a public name in this registration is already held by another pool"}`, http.StatusConflict)
+				return
+			}
 			stored := m.primaries.Register(p)
 			// Only reachable behind daemonAuthGate: the request authenticated,
 			// so its pool may now be tied to its source address (#2892).
@@ -2096,6 +2100,19 @@ func (m *Manager) cleanup() {
 }
 
 // --- Tunnel callbacks ---
+
+// TunnelClaimConflict is the tunnel server's check, before a session is
+// registered, that the public names its handshake claims are not already held
+// by another pool's primary.
+func (m *Manager) TunnelClaimConflict(hs *TunnelHandshake) error {
+	if m.primaries == nil || hs.PublicHostname == "" {
+		return nil
+	}
+	if name := m.primaries.ClaimConflict(Primary{Pool: hs.Pool, Hostname: hs.PublicHostname, Aliases: hs.PublicAliases, BaseDomains: hs.PublicBaseDomains}); name != "" {
+		return fmt.Errorf("public name %q is already claimed by another pool", name)
+	}
+	return nil
+}
 
 // OnTunnelConnect is called when a remote spot connects via tunnel.
 func (m *Manager) OnTunnelConnect(spot *TunnelSpot) {

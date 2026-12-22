@@ -177,6 +177,7 @@ func (m *Manager) TunnelTokenDeregisterHandler() http.HandlerFunc {
 
 		if req.TokenPrefix != "" {
 			m.tunnelPolicy.DenyPrefix(req.TokenPrefix)
+			m.endRevokedTunnelSessions("", strings.TrimSuffix(req.TokenPrefix, "."))
 			// Same "safe direction, report failure as retryable" reasoning
 			// as the exact-token path below.
 			if err := m.unpersistTunnelTokensByPrefix(req.TokenPrefix); err != nil {
@@ -189,6 +190,7 @@ func (m *Manager) TunnelTokenDeregisterHandler() http.HandlerFunc {
 		}
 
 		m.tunnelPolicy.Deny(req.Token)
+		m.endRevokedTunnelSessions(tunnelTokenID(req.Token), "")
 		// The in-memory Deny above stays applied even on a persist failure
 		// below — that's the safe direction, and undoing it would put a
 		// token BACK in effect that the caller just asked to revoke.
@@ -207,5 +209,17 @@ func (m *Manager) TunnelTokenDeregisterHandler() http.HandlerFunc {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// endRevokedTunnelSessions closes the live tunnel sessions opened by a token
+// (or every token of a host) that was just revoked, so revocation takes effect
+// now and not at the session's next reconnect.
+func (m *Manager) endRevokedTunnelSessions(tokenID, ownerHost string) {
+	if m.tunnelRegistry == nil {
+		return
+	}
+	if n := m.tunnelRegistry.RevokeToken(tokenID, ownerHost); n > 0 {
+		log.Printf("[sentinel] closed %d tunnel session(s) opened by a revoked token", n)
 	}
 }

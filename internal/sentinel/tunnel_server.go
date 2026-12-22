@@ -55,7 +55,10 @@ type TunnelServer struct {
 	tlsConfig *tls.Config
 
 	// Callbacks for Manager integration
-	OnConnect    func(spot *TunnelSpot)
+	OnConnect func(spot *TunnelSpot)
+	// ClaimCheck, when set, can refuse a validated handshake whose public
+	// names are held elsewhere, before anything is registered.
+	ClaimCheck   func(hs *TunnelHandshake) error
 	OnDisconnect func(spot *TunnelSpot)
 
 	// Active proxy listeners per spot. Keyed by spotID and tagged with the
@@ -238,6 +241,15 @@ func (ts *TunnelServer) handleConnection(ctx context.Context, conn net.Conn) {
 		_ = writeHandshakeResponse(conn, &TunnelHandshakeResponse{OK: false, Error: err.Error()})
 		_ = conn.Close()
 		return
+	}
+
+	if ts.ClaimCheck != nil {
+		if err := ts.ClaimCheck(hs); err != nil {
+			log.Printf("[tunnel-server] handshake refused from %s: %v", remoteAddr, err)
+			_ = writeHandshakeResponse(conn, &TunnelHandshakeResponse{OK: false, Error: err.Error()})
+			_ = conn.Close()
+			return
+		}
 	}
 
 	// Clear deadline after successful handshake validation

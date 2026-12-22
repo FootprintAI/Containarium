@@ -56,6 +56,24 @@ type TunnelSpot struct {
 	// tell "my registration" from "the one that replaced me", that stale
 	// watcher tears down the fresh one — see UnregisterIfCurrent (#769).
 	Generation uint64
+
+	// owner and tokenID identify the token that authenticated this session.
+	// owner stops another token holder taking over the spot id; tokenID and
+	// owner let a revoked token end the session it opened.
+	owner   string
+	tokenID string
+}
+
+// claimNames returns the normalized public names this spot claims.
+func claimNames(host string, aliases, bases []string) []string {
+	var out []string
+	for _, n := range append(append([]string{host}, aliases...), bases...) {
+		n = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(n)), ".")
+		if n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // The indirection seams over the `ip addr` calls. Configuring a loopback
@@ -139,6 +157,31 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 
 	spotID := hs.SpotID
 
+	// A spot id belongs to the token owner that first registered it. A
+	// different owner naming the same id is refused while the first is live,
+	// so one host cannot replace another host's backend.
+	if old, ok := r.spots[spotID]; ok && old.owner != "" && old.owner != hs.owner {
+		return "", 0, fmt.Errorf("spot_id %q is already in use by another host", spotID)
+	}
+	// Public names (hostname, aliases, base domains) held by a live spot in
+	// another pool cannot be claimed.
+	if mine := claimNames(hs.PublicHostname, hs.PublicAliases, hs.PublicBaseDomains); len(mine) > 0 {
+		for id, other := range r.spots {
+			if id == spotID || other.Pool == hs.Pool {
+				continue
+			}
+			held := map[string]bool{}
+			for _, n := range claimNames(other.PublicHostname, other.PublicAliases, other.PublicBaseDomains) {
+				held[n] = true
+			}
+			for _, n := range mine {
+				if held[n] {
+					return "", 0, fmt.Errorf("public name %q is already claimed by another pool", n)
+				}
+			}
+		}
+	}
+
 	// If this spotID is already registered, reuse its loopback IP
 	// This prevents sshpiper config from going stale during reconnects
 	var localIP string
@@ -206,6 +249,8 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 		Connected:         time.Now(),
 		Transport:         transport,
 		Generation:        gen,
+		owner:             hs.owner,
+		tokenID:           hs.tokenID,
 	}
 	r.spots[spotID] = spot
 
@@ -243,6 +288,27 @@ func (r *TunnelRegistry) UnregisterIfCurrent(spotID string, gen uint64) *TunnelS
 	}
 	r.unregisterLocked(spotID)
 	return spot
+}
+
+// RevokeToken ends the live sessions a revoked credential opened. byOwner
+// selects every session of a host ("<host-id>." prefix revocation); otherwise
+// only sessions opened with the token whose id is tokenID are closed. Closing
+// the session makes the server's monitor unregister the spot and its routes.
+func (r *TunnelRegistry) RevokeToken(tokenID, ownerHost string) int {
+	r.mu.RLock()
+	var sessions []*yamux.Session
+	for _, s := range r.spots {
+		if (tokenID != "" && s.tokenID == tokenID) || (ownerHost != "" && s.owner == "host:"+ownerHost) {
+			if s.Session != nil {
+				sessions = append(sessions, s.Session)
+			}
+		}
+	}
+	r.mu.RUnlock()
+	for _, sess := range sessions {
+		_ = sess.Close()
+	}
+	return len(sessions)
 }
 
 // UnregisterAll iterates every registered spot and unregisters it.
