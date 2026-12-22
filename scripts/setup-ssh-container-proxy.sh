@@ -15,6 +15,11 @@
 #   2. Sudoers for passwordless incus exec/info
 #   3. sshd config to suppress host MOTD for containarium users
 #   4. Containarium MOTD banner
+#   5. The daemon's runtime directory for the wake socket: the wrapper asks
+#      the daemon to start a stopped box (containariumd ssh-wake)
+#
+# Run it again after upgrading the daemon: an installed wrapper is not updated
+# by a daemon upgrade.
 #
 set -e
 
@@ -54,21 +59,19 @@ fi
 STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
 if [ "$STATE" != "RUNNING" ]; then
     # wake-on-SSH (#539/#593): transparently start an auto-slept box on an
-    # inbound SSH connection, parity with wake-on-HTTP. This wrapper IS the
-    # daemon-local SSH router, so it starts the box directly and stamps the
-    # same bookkeeping the daemon's StartContainer does:
-    #   - last_started_at  → autosleep anti-thrash (don't re-sleep for 2x the
-    #                        idle window right after a start)
-    #   - clear stopped_at → two-phase reaping (reset the stopped->delete timer)
-    # Then it waits (bounded, ~30s like wake-on-HTTP) for the box to be RUNNING
+    # inbound SSH connection, parity with wake-on-HTTP. The daemon starts it,
+    # never this wrapper (#4530), so an operator hold, boot.autostart, the
+    # stop bookkeeping and the storage unlock are handled in one place.
+    # ssh-wake takes no box name: the daemon knows the login from the socket
+    # and wakes only that login's box. If the daemon refuses or does not
+    # answer, the session is refused; there is no fallback.
+    # Then wait (bounded, ~30s like wake-on-HTTP) for the box to be RUNNING
     # and exec-ready before proceeding.
     echo "Waking $CONTAINER (was: $STATE)..." >&2
-    if ! sudo incus start "$CONTAINER" >/dev/null 2>&1; then
-        echo "Error: failed to start $CONTAINER" >&2
+    if ! /usr/local/bin/containariumd ssh-wake >&2; then
+        echo "Error: $CONTAINER is stopped and was not started" >&2
         exit 1
     fi
-    sudo incus config set "$CONTAINER" user.containarium.last_started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >/dev/null 2>&1 || true
-    sudo incus config unset "$CONTAINER" user.containarium.stopped_at >/dev/null 2>&1 || true
     READY=
     for _ in $(seq 1 30); do
         STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
@@ -274,6 +277,30 @@ cat > /etc/motd << MOTDEOF
 
 MOTDEOF
 echo "  Created /etc/motd"
+
+# ============================================================
+# 5. Wake socket directory
+# ============================================================
+# The daemon's unit is ProtectSystem=strict, so it can only create the wake
+# socket in a directory systemd makes for it. New units have this setting; the
+# drop-in covers a unit installed by an earlier version.
+WAKE_SOCKET="/run/containarium-wake/wake.sock"
+if systemctl cat containarium.service &>/dev/null; then
+    mkdir -p /etc/systemd/system/containarium.service.d
+    cat > /etc/systemd/system/containarium.service.d/50-containarium-ssh-wake.conf << 'WAKEEOF'
+# Directory of the socket SSH logins use to wake their own box (#4530).
+[Service]
+RuntimeDirectory=containarium-wake
+RuntimeDirectoryMode=0755
+WAKEEOF
+    systemctl daemon-reload
+    echo "  Created the wake socket directory setting for containarium.service"
+fi
+if [ ! -S "$WAKE_SOCKET" ]; then
+    echo "  NOTE: the daemon is not serving $WAKE_SOCKET yet." >&2
+    echo "        Until it does, SSH to a stopped box is refused. Running boxes are not affected." >&2
+    echo "        Upgrade the daemon if needed, then: systemctl restart containarium" >&2
+fi
 
 echo ""
 echo "==> SSH container proxy setup complete!"

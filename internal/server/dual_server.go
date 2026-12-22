@@ -28,6 +28,7 @@ import (
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/internal/autosleep"
+	"github.com/footprintai/containarium/internal/boxwake"
 	"github.com/footprintai/containarium/internal/cloud"
 	clusterstore "github.com/footprintai/containarium/internal/cluster"
 	"github.com/footprintai/containarium/internal/codeegress"
@@ -4023,6 +4024,18 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 			ttlsweeper.Options{},
 		)
 		ds.sandboxTTLSweeperManager.Start(ctx)
+	}
+
+	// Wake-on-SSH (#4530): the login wrapper asks for a wake over a local
+	// socket. Without the socket, SSH to a stopped box is refused; running
+	// boxes are unaffected, so the daemon still comes up.
+	if ds.containerServer != nil && ds.containerServer.boxes().Kind() != box.KindK8s {
+		if stopWake, werr := boxwake.Listen(boxwake.SocketPath, ds.containerServer); werr != nil {
+			log.Printf("[wake] SSH wake disabled, SSH to a stopped box is refused: %v", werr)
+		} else {
+			defer stopWake()
+			log.Printf("[wake] SSH wake enabled on %s", boxwake.SocketPath)
+		}
 	}
 
 	// Orphan reaper (#835): periodically userdel host accounts whose
