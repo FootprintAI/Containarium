@@ -16,11 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Privileged Podman is now limited to administrators by default** (GHSA-9gqw-j65f-xr6q).
 - **The web UI and Swagger UI static file handlers reject paths outside their directory** (GHSA-h8w9-2prj-8326).
 - **The sentinel rejects unsafe login names relayed by backends** (GHSA-gpq2-w7vc-qjpm).
-- **The SSH CA trust bundle is tied to its supplier, revoked when that backend is removed, and can be signature-checked** (GHSA-fvx8-fr8h-r9vc).
+- **The SSH CA trust bundle can be signature-checked. Without signature checking, it is tied to the backend that supplied it and revoked when that backend is removed** (GHSA-fvx8-fr8h-r9vc).
 - **Tracker change submission accepts only plain HTTP(S) remote URLs** (GHSA-7gfx-h875-h447).
 - **The Terraform module blocks container access to the cloud metadata server** (GHSA-h9c7-8cxw-6v36).
 - **Admin-only labels stay protected when a request body is malformed** (GHSA-fhw7-95r9-v8q3).
-- **Guacamole session tokens are no longer included in connection error messages.**
+- **Guacamole session tokens are no longer included in errors when a request to Guacamole fails to connect.**
 
 ### Changed
 
