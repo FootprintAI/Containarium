@@ -23,42 +23,67 @@ import (
 // GetContainer asks that peer for the box directly: its answer carries the
 // ERROR state and the cause.
 //
-// The record lives in memory (s.forwardedCreations, username -> backend id):
+// The record lives in memory (s.forwardedCreations, keyed by username):
 // a restart forgets it, and GetContainer then falls back to the list lookup.
 
 // forwardedCreationReadTimeout bounds the one read of a forwarded create,
 // the same budget ForwardRequest gives a GET.
 const forwardedCreationReadTimeout = 5 * time.Second
 
-// forwardedCreation is one forwarded create's record. Each create stores a
-// new one, and a record is dropped by identity, so an operation that read an
-// older record never drops a newer create's.
+// Creates of one username can overlap, and answer in any order. Each takes a
+// sequence number before it is sent, and only an answer newer than the last
+// one applied changes the record (#4536).
+
+// forwardedCreation is what the newest answered create of a username left.
+// Each answer stores a new one, and a record is dropped by identity, so an
+// operation that read an older record never drops a newer create's.
 type forwardedCreation struct {
+	// backendID is the peer the create is in flight on; "" when none is. Such
+	// an entry is kept for its seq, so that an older answer arriving later is
+	// still recognised as older.
 	backendID string
+	seq       uint64
 }
 
-// recordForwardedCreation remembers that username's create went to backendID
-// and is still in flight there, replacing any earlier record.
-func (s *ContainerServer) recordForwardedCreation(username, backendID string) *forwardedCreation {
-	rec := &forwardedCreation{backendID: backendID}
-	s.forwardedCreations.Store(username, rec)
-	return rec
+// nextForwardedCreationSeq orders a create among this daemon's creates.
+func (s *ContainerServer) nextForwardedCreationSeq() uint64 {
+	return s.forwardedSeq.Add(1)
 }
 
-// loadForwardedCreation returns username's record, or nil.
-func (s *ContainerServer) loadForwardedCreation(username string) *forwardedCreation {
-	v, ok := s.forwardedCreations.Load(username)
-	if !ok {
+// applyForwardedCreation records how the create numbered seq was accepted: in
+// flight on backendID, or, with "", leaving nothing to track here. It does
+// nothing and returns nil if a newer create of username has been applied.
+func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, backendID string) *forwardedCreation {
+	s.forwardedMu.Lock()
+	defer s.forwardedMu.Unlock()
+	if cur := s.forwardedCreations[username]; cur != nil && cur.seq > seq {
 		return nil
 	}
-	rec, _ := v.(*forwardedCreation)
+	if s.forwardedCreations == nil {
+		s.forwardedCreations = map[string]*forwardedCreation{}
+	}
+	rec := &forwardedCreation{backendID: backendID, seq: seq}
+	s.forwardedCreations[username] = rec
 	return rec
+}
+
+// loadForwardedCreation returns username's record of a create in flight on a
+// peer, or nil.
+func (s *ContainerServer) loadForwardedCreation(username string) *forwardedCreation {
+	s.forwardedMu.Lock()
+	defer s.forwardedMu.Unlock()
+	if rec := s.forwardedCreations[username]; rec != nil && rec.backendID != "" {
+		return rec
+	}
+	return nil
 }
 
 // forgetForwardedCreation drops username's record if it is still rec.
 func (s *ContainerServer) forgetForwardedCreation(username string, rec *forwardedCreation) {
-	if rec != nil {
-		s.forwardedCreations.CompareAndDelete(username, rec)
+	s.forwardedMu.Lock()
+	defer s.forwardedMu.Unlock()
+	if rec != nil && s.forwardedCreations[username] == rec {
+		s.forwardedCreations[username] = &forwardedCreation{seq: rec.seq}
 	}
 }
 
