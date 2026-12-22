@@ -125,9 +125,9 @@ func TestLockSlots_NothingLeftBehind(t *testing.T) {
 
 func assertNoSlotsHeld(t *testing.T, s *lockSlots) {
 	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.process) != 0 || len(s.boxes) != 0 {
-		t.Errorf("left behind: %d process slots, %d box entries; want none", len(s.process), len(s.boxes))
+	s.boxes.mu.Lock()
+	defer s.boxes.mu.Unlock()
+	if len(s.process) != 0 || len(s.boxes.inUse) != 0 {
+		t.Errorf("left behind: %d process slots, %d box entries; want none", len(s.process), len(s.boxes.inUse))
 	}
 }

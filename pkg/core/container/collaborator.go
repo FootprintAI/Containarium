@@ -23,8 +23,9 @@ const userdelNoSuchUser = 6
 const accountLockWait = 30 * time.Second
 
 // removeSlotWait bounds a remove's wait for a free lock connection slot
-// (#4264). A remove runs without the lock when it cannot have it, so waiting
-// longer only delays the revocation behind other adds.
+// (#4264). Unless the account itself is busy, a remove goes on without the
+// database lock then, so waiting longer only delays the revocation behind adds
+// of other accounts.
 const removeSlotWait = 5 * time.Second
 
 // An add or remove holds its account lock, and with it one of a few connection
@@ -40,6 +41,8 @@ var (
 	// removeStepsTimeout bounds a remove's in-box commands.
 	removeStepsTimeout = 2 * time.Minute
 )
+
+var errNoStore = errors.New("lock collaborator account: no collaborator store")
 
 // CollaboratorManager handles collaborator operations for containers
 type CollaboratorManager struct {
@@ -58,22 +61,37 @@ type CollaboratorManager struct {
 	lockAccount func(ctx context.Context, containerName, collaboratorUsername string) (unlock func(), err error)
 }
 
-// lockAccountFor takes the lock on one collaborator account (#4205). Adds and
+// lockForAdd takes the lock on one collaborator account (#4205). Adds and
 // removes hold it from start to finish, so while it is held no other add or
 // remove of the account is part-way through, in this process or in any other
-// process that uses the same database. slotWait, when positive, is the longest
-// to wait for a lock connection slot.
-func (cm *CollaboratorManager) lockAccountFor(containerName, collaboratorUsername string, slotWait time.Duration) (func(), error) {
+// process that uses the same database.
+func (cm *CollaboratorManager) lockForAdd(containerName, collaboratorUsername string) (func(), error) {
 	lock := cm.lockAccount
 	if lock == nil {
 		if cm.store == nil {
-			return nil, errors.New("lock collaborator account: no collaborator store")
+			return nil, errNoStore
 		}
-		lock = func(ctx context.Context, containerName, collaboratorUsername string) (func(), error) {
-			return cm.store.LockAccountSlotWait(ctx, slotWait, containerName, collaboratorUsername)
-		}
+		lock = cm.store.LockAccount
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), accountLockWait)
+	defer cancel()
+	return lock(ctx, containerName, collaboratorUsername)
+}
+
+// lockForRemove is lockForAdd for a remove; see Store.LockAccountForRemove for
+// its results. It waits for a running add of the account for as long as that
+// add may take: its own wait for the lock and its in-box commands.
+func (cm *CollaboratorManager) lockForRemove(containerName, collaboratorUsername string) (func(), error) {
+	lock := cm.lockAccount
+	if lock == nil {
+		if cm.store == nil {
+			return nil, errNoStore
+		}
+		lock = func(ctx context.Context, containerName, collaboratorUsername string) (func(), error) {
+			return cm.store.LockAccountForRemove(ctx, removeSlotWait, containerName, collaboratorUsername)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), accountLockWait+addStepsTimeout+addRollbackTimeout)
 	defer cancel()
 	return lock(ctx, containerName, collaboratorUsername)
 }
@@ -153,7 +171,7 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	// Hold the account lock through step 3. A second add of the same
 	// collaborator waits here, and then finds the first add's row instead of
 	// taking its account for a leftover.
-	unlock, err := cm.lockAccountFor(containerName, collaboratorUsername, 0)
+	unlock, err := cm.lockForAdd(containerName, collaboratorUsername)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +243,7 @@ func (cm *CollaboratorManager) rollbackAdd(containerName, accountName string, ju
 }
 
 // clearOwnLeftoverAccount removes an in-box account that blocks a create, and
-// reports whether it did. The caller must hold the account lock (lockAccountFor),
+// reports whether it did. The caller must hold the account lock (lockForAdd),
 // so no add or remove of the account is in flight, and the account must meet
 // both conditions: its GECOS is exactly the one this platform gives collaborator
 // accounts, and the database has no collaborator row for it, read now, under the
@@ -422,11 +440,18 @@ func (cm *CollaboratorManager) RemoveCollaborator(ownerUsername, collaboratorUse
 	containerName := ownerUsername + "-container"
 	accountName := containerName + "-" + collaboratorUsername
 
-	// Wait for an add of the same account to finish. Without the lock the
-	// removal still runs: revoking access must not depend on the database.
-	if unlock, err := cm.lockAccountFor(containerName, collaboratorUsername, removeSlotWait); err != nil {
+	// Wait for an add of the same account to finish, and never run beside one:
+	// the add would finish after the remove and leave the access in place. In
+	// every other case the removal runs without the lock too: revoking access
+	// must not depend on the database.
+	unlock, err := cm.lockForRemove(containerName, collaboratorUsername)
+	if errors.Is(err, collaborator.ErrAccountBusy) {
+		return fmt.Errorf("nothing was removed, try again: %w", err)
+	}
+	if err != nil {
 		log.Printf("Warning: removing %q on %q without the account lock: %v", accountName, containerName, err)
-	} else {
+	}
+	if unlock != nil {
 		defer unlock()
 	}
 

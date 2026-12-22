@@ -4,6 +4,7 @@ package container
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/collaborator"
+	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
 func lockShareStore(t *testing.T) *collaborator.Store {
@@ -149,5 +151,87 @@ func TestRemoveCollaborator_AllSlotsTakenRevokesQuickly(t *testing.T) {
 	}
 	for b := 0; b < boxes; b++ {
 		_, _ = store.RemoveByContainer(context.Background(), fmt.Sprintf("%s%c-container", prefix, 'a'+b))
+	}
+}
+
+func (f *hangingBackend) accountCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.accounts)
+}
+
+// #4264: a remove waits for an add of the same account that is in progress,
+// also when the box's two slots are both busy, and never runs beside it. When
+// both have returned, the account is gone from the box and from the database.
+func TestRemoveCollaborator_WaitsForAddOfSameAccount(t *testing.T) {
+	cases := []struct {
+		name string
+		// hold makes every add of owner's box stop part-way, and returns the
+		// backend, a wait for n adds to have stopped, and the release.
+		hold func(t *testing.T, owner string) (incus.Backend, func(n int), func())
+	}{
+		{"add held in adduser", func(t *testing.T, owner string) (incus.Backend, func(int), func()) {
+			stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+			fake := newHangingBackend(t, "adduser")
+			return fake, func(n int) {
+				deadline := time.Now().Add(20 * time.Second)
+				for fake.accountCount() < n {
+					if time.Now().After(deadline) {
+						t.Fatalf("only %d/%d adds reached adduser", fake.accountCount(), n)
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}, fake.resume
+		}},
+		{"add held in the jump-server step", func(t *testing.T, owner string) (incus.Backend, func(int), func()) {
+			arrived, release := holdInStep2(t, owner)
+			return newAccountBackend(), func(n int) { waitArrivals(t, arrived, n) }, release
+		}},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := lockShareStore(t)
+			owner := fmt.Sprintf("w%d%c", time.Now().UnixNano()%1_000_000, 'a'+i)
+			backend, waitHeld, release := tc.hold(t, owner)
+			cm := &CollaboratorManager{manager: &Manager{incus: backend}, store: store}
+
+			adds := make(chan error, 2)
+			for _, user := range []string{"alice", "bob"} {
+				go func() {
+					_, err := cm.AddCollaborator(owner, user, []string{rbKey}, false, false)
+					adds <- err
+				}()
+			}
+			waitHeld(2) // both of the box's slots are busy
+
+			removed := make(chan error, 1)
+			go func() { removed <- cm.RemoveCollaborator(owner, "alice") }()
+			select {
+			case err := <-removed:
+				t.Errorf("the remove returned beside a running add of the same account: %v", err)
+				removed <- err
+			case <-time.After(removeSlotWait + 2*time.Second):
+			}
+
+			release()
+			for i := 0; i < 2; i++ {
+				if err := <-adds; err != nil {
+					t.Errorf("add: %v", err)
+				}
+			}
+			if err := <-removed; err != nil {
+				t.Errorf("remove: %v", err)
+			}
+			account := owner + "-container-alice"
+			if out, _, err := backend.ExecWithOutput("", []string{"getent", "passwd", account}); err == nil {
+				t.Errorf("the account is still in the box after the remove: %s", out)
+			}
+			if _, err := store.Get(context.Background(), owner+"-container", "alice"); !errors.Is(err, collaborator.ErrNotFound) {
+				t.Errorf("the row is still there after the remove: err = %v", err)
+			}
+			if _, err := store.RemoveByContainer(context.Background(), owner+"-container"); err != nil {
+				t.Errorf("clean up: %v", err)
+			}
+		})
 	}
 }

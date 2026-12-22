@@ -211,3 +211,39 @@ func TestRemoveCollaborator_HungInBoxCommandStillRevokes(t *testing.T) {
 		t.Errorf("jump account deletions, row removals, unlocks = %d, %d, %d; want 1 each", jumpDeleted, rowRemoved, unlocked)
 	}
 }
+
+// A remove waits for a running add of the same account for as long as that add
+// may take: its own wait for the lock plus its in-box commands. If the account
+// is still busy then, the remove fails and touches nothing, rather than run
+// beside the add.
+func TestRemoveCollaborator_BusyAccountIsNotTouched(t *testing.T) {
+	prev := deleteJumpServerAccountFn
+	deleteJumpServerAccountFn = func(string, bool) error {
+		t.Error("jump-server account deleted beside a running add")
+		return nil
+	}
+	t.Cleanup(func() { deleteJumpServerAccountFn = prev })
+	fake := newAccountBackend()
+	fake.accounts[rbAccount] = true
+	var wait time.Duration
+	cm := &CollaboratorManager{manager: &Manager{incus: fake},
+		removeRow: func(context.Context, string, string) error {
+			t.Error("row removed beside a running add")
+			return nil
+		},
+		lockAccount: func(ctx context.Context, _, _ string) (func(), error) {
+			deadline, _ := ctx.Deadline()
+			wait = time.Until(deadline)
+			return nil, collaborator.ErrAccountBusy
+		}}
+
+	if err := cm.RemoveCollaborator(rbOwner, "alice"); !errors.Is(err, collaborator.ErrAccountBusy) {
+		t.Fatalf("err = %v, want ErrAccountBusy", err)
+	}
+	if fake.userdels != 0 {
+		t.Error("in-box account deleted beside a running add")
+	}
+	if want := accountLockWait + 2*time.Minute; wait > want || wait < want-10*time.Second {
+		t.Errorf("remove waits up to %s for the account, want %s", wait, want)
+	}
+}

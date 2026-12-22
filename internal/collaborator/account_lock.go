@@ -2,6 +2,7 @@ package collaborator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"sync"
@@ -9,6 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 )
+
+// ErrAccountBusy is returned when the wait for a collaborator account ends while
+// another add or remove still has it.
+var ErrAccountBusy = errors.New("another add or remove of this collaborator is still running")
 
 // LockAccount takes an exclusive lock on one collaborator account and returns
 // the function that releases it (#4205). Adds and removes of the account hold it
@@ -39,20 +44,94 @@ import (
 // opened. That waiter holds no pool connection, and a holder never waits for a
 // slot again (its row calls go through the pool), so the cap cannot bring back
 // the pool deadlock described above.
+//
+// Callers of one store first take turns on the account in the process, holding
+// no connection and no slot while they wait. A wait that ends because another
+// add or remove still has the account returns ErrAccountBusy.
 func (s *Store) LockAccount(ctx context.Context, containerName, collaboratorUsername string) (func(), error) {
-	return s.LockAccountSlotWait(ctx, 0, containerName, collaboratorUsername)
+	key := accountLockKey(containerName, collaboratorUsername)
+	return s.accounts.lockAccount(ctx, key, func(ctx context.Context) (func(), error) {
+		return lockConnSlots.lock(ctx, 0, containerName, func(ctx context.Context) (func(), error) {
+			return s.lockOnOwnConn(ctx, key)
+		})
+	})
 }
 
-// LockAccountSlotWait is LockAccount for a caller that would rather go without
-// the lock than wait long for a connection slot (#4264): it gives up after
-// slotWait when no slot is free. With a slot in hand, the wait for the account
-// lock itself is bounded by ctx, as in LockAccount. A slotWait of zero or less
-// means ctx bounds the slot wait too.
-func (s *Store) LockAccountSlotWait(ctx context.Context, slotWait time.Duration, containerName, collaboratorUsername string) (func(), error) {
+// LockAccountForRemove is LockAccount for a remove, which must revoke access
+// even when the database lock cannot be had, but must never run beside an add
+// of the same account (#4264). ctx bounds the wait for such an add. There are
+// three outcomes:
+//
+//   - err is nil: the lock is held until unlock is called.
+//   - err matches ErrAccountBusy: another add or remove still has the account.
+//     unlock is nil and the caller must not touch the account.
+//   - any other err: there was no connection slot within slotWait, or the
+//     database failed. unlock is set and still keeps other callers of this
+//     store off the account, so the caller may go on, and must call unlock.
+//
+// Without a slot, it asks the database whether another process has the account
+// and, if so, waits for it. An add that another process starts after that
+// question is not kept out.
+func (s *Store) LockAccountForRemove(ctx context.Context, slotWait time.Duration, containerName, collaboratorUsername string) (func(), error) {
 	key := accountLockKey(containerName, collaboratorUsername)
-	return lockConnSlots.lock(ctx, slotWait, containerName, func(ctx context.Context) (func(), error) {
-		return s.lockOnOwnConn(ctx, key)
+	var withoutLock error
+	unlock, err := s.accounts.lockAccount(ctx, key, func(ctx context.Context) (func(), error) {
+		unlock, err := s.lockConnForRemove(ctx, slotWait, containerName, key)
+		if err != nil && !errors.Is(err, ErrAccountBusy) {
+			withoutLock = err
+			return func() {}, nil
+		}
+		return unlock, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return unlock, withoutLock
+}
+
+// lockConnForRemove takes a slot and the database lock key. When no slot comes
+// free within slotWait it gives up, unless the lock is held elsewhere: then it
+// waits for a slot and the lock as long as ctx allows.
+func (s *Store) lockConnForRemove(ctx context.Context, slotWait time.Duration, containerName string, key int64) (func(), error) {
+	gotSlot := false
+	take := func(slotWait time.Duration) (func(), error) {
+		return lockConnSlots.lock(ctx, slotWait, containerName, func(ctx context.Context) (func(), error) {
+			gotSlot = true
+			return s.lockOnOwnConn(ctx, key)
+		})
+	}
+	unlock, err := take(slotWait)
+	if err == nil || gotSlot {
+		return unlock, err
+	}
+	if held, heldErr := s.accountLockHeld(ctx, key); heldErr != nil || !held {
+		return nil, errors.Join(err, heldErr)
+	}
+	unlock, err = take(0)
+	if err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("%w: %w", ErrAccountBusy, err)
+	}
+	return unlock, err
+}
+
+// accountLockHeld reports whether any session holds the advisory lock key. It
+// reads through the pool and takes no lock.
+func (s *Store) accountLockHeld(ctx context.Context, key int64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// Postgres shows a bigint key as its high and low halves, with objsubid 1.
+	var held bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_locks
+			WHERE locktype = 'advisory' AND granted AND objsubid = 1
+			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			  AND classid::bigint = (($1::bigint >> 32) & 4294967295)
+			  AND objid::bigint = ($1::bigint & 4294967295))`, key).Scan(&held)
+	if err != nil {
+		return false, fmt.Errorf("look up the collaborator account lock: %w", err)
+	}
+	return held, nil
 }
 
 // MaxLockConns is how many account lock connections one process holds open at
@@ -83,21 +162,11 @@ var lockConnSlots = newLockSlots(MaxLockConns, MaxLockConnsPerBox)
 // of which one box may hold only its share.
 type lockSlots struct {
 	process chan struct{} // one token per slot in use
-	perBox  int
-
-	mu    sync.Mutex
-	boxes map[string]*boxSlots // boxes with a holder or a waiter
-}
-
-// boxSlots is one box's share. refs counts its holders and waiters; at zero the
-// entry is dropped, so the map does not grow with every box ever seen.
-type boxSlots struct {
-	slots chan struct{}
-	refs  int
+	boxes   *keyedSlots[string]
 }
 
 func newLockSlots(process, perBox int) *lockSlots {
-	return &lockSlots{process: make(chan struct{}, process), perBox: perBox, boxes: map[string]*boxSlots{}}
+	return &lockSlots{process: make(chan struct{}, process), boxes: newKeyedSlots[string](perBox)}
 }
 
 // lock takes a slot of box's share, then a process slot, then runs fn under
@@ -110,18 +179,62 @@ func (l *lockSlots) lock(ctx context.Context, slotWait time.Duration, box string
 		slotCtx, cancel = context.WithTimeout(ctx, slotWait)
 		defer cancel()
 	}
-	share := l.retain(box)
-	held := false
-	defer func() {
-		if !held {
-			l.release(box)
-		}
-	}()
-	unlock, err := lockWithSlot(slotCtx, share, func(context.Context) (func(), error) {
+	return l.boxes.lock(slotCtx, box, func(context.Context) (func(), error) {
 		return lockWithSlot(slotCtx, l.process, func(context.Context) (func(), error) {
 			return fn(ctx)
 		})
 	})
+}
+
+// accountTurns lets one caller at a time work on an account, keyed by its
+// advisory lock key.
+type accountTurns struct{ turns *keyedSlots[int64] }
+
+func newAccountTurns() accountTurns { return accountTurns{newKeyedSlots[int64](1)} }
+
+// lockAccount waits for the account's turn, then runs fn and keeps the turn
+// until the returned unlock is called.
+func (a accountTurns) lockAccount(ctx context.Context, key int64, fn func(context.Context) (func(), error)) (func(), error) {
+	gotTurn := false
+	unlock, err := a.turns.lock(ctx, key, func(ctx context.Context) (func(), error) {
+		gotTurn = true
+		return fn(ctx)
+	})
+	if err != nil && !gotTurn {
+		return nil, fmt.Errorf("%w: %w", ErrAccountBusy, ctx.Err())
+	}
+	return unlock, err
+}
+
+// keyedSlots is a set of slots per key.
+type keyedSlots[K comparable] struct {
+	perKey int
+
+	mu    sync.Mutex
+	inUse map[K]*keySlots // keys with a holder or a waiter
+}
+
+// keySlots is one key's slots. refs counts its holders and waiters; at zero the
+// entry is dropped, so the map does not grow with every key ever seen.
+type keySlots struct {
+	slots chan struct{}
+	refs  int
+}
+
+func newKeyedSlots[K comparable](perKey int) *keyedSlots[K] {
+	return &keyedSlots[K]{perKey: perKey, inUse: map[K]*keySlots{}}
+}
+
+// lock is lockWithSlot on key's slots.
+func (k *keyedSlots[K]) lock(ctx context.Context, key K, fn func(context.Context) (func(), error)) (func(), error) {
+	slots := k.retain(key)
+	held := false
+	defer func() {
+		if !held {
+			k.release(key)
+		}
+	}()
+	unlock, err := lockWithSlot(ctx, slots, fn)
 	if err != nil {
 		return nil, err
 	}
@@ -130,30 +243,30 @@ func (l *lockSlots) lock(ctx context.Context, slotWait time.Duration, box string
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			defer l.release(box)
+			defer k.release(key)
 			unlock()
 		})
 	}, nil
 }
 
-func (l *lockSlots) retain(box string) chan struct{} {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	b := l.boxes[box]
-	if b == nil {
-		b = &boxSlots{slots: make(chan struct{}, l.perBox)}
-		l.boxes[box] = b
+func (k *keyedSlots[K]) retain(key K) chan struct{} {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	e := k.inUse[key]
+	if e == nil {
+		e = &keySlots{slots: make(chan struct{}, k.perKey)}
+		k.inUse[key] = e
 	}
-	b.refs++
-	return b.slots
+	e.refs++
+	return e.slots
 }
 
-func (l *lockSlots) release(box string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	b := l.boxes[box]
-	if b.refs--; b.refs == 0 {
-		delete(l.boxes, box)
+func (k *keyedSlots[K]) release(key K) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	e := k.inUse[key]
+	if e.refs--; e.refs == 0 {
+		delete(k.inUse, key)
 	}
 }
 
@@ -188,10 +301,16 @@ func lockWithSlot(ctx context.Context, slots chan struct{}, lock func(context.Co
 	}, nil
 }
 
+// lockConnectWait bounds opening a lock connection, so that a database that
+// does not answer is not taken for an account that is busy.
+const lockConnectWait = 30 * time.Second
+
 // lockOnOwnConn opens a connection with the pool's settings and takes the
 // advisory lock key on it. Closing the connection releases the lock.
 func (s *Store) lockOnOwnConn(ctx context.Context, key int64) (func(), error) {
-	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
+	connCtx, cancel := context.WithTimeout(ctx, lockConnectWait)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(connCtx, s.pool.Config().ConnConfig.Copy())
 	if err != nil {
 		return nil, fmt.Errorf("lock collaborator account: %w", err)
 	}
@@ -199,6 +318,9 @@ func (s *Store) lockOnOwnConn(ctx context.Context, key int64) (func(), error) {
 		// The wait may have been cut off after the server granted the lock;
 		// ending the session releases it either way.
 		closeLockConn(conn)
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("%w: %w", ErrAccountBusy, err)
+		}
 		return nil, fmt.Errorf("lock collaborator account: %w", err)
 	}
 	return func() { closeLockConn(conn) }, nil
