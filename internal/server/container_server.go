@@ -259,9 +259,13 @@ type ContainerServer struct {
 	emitter          *events.Emitter
 	pendingCreations map[string]*PendingCreation
 	pendingMu        sync.RWMutex
-	// forwardedCreations: username -> backend id of a create forwarded to a
-	// peer and still in flight there (#4250). See forwarded_creation.go.
-	forwardedCreations sync.Map
+	// forwardedCreations: username -> the create forwarded to a peer and
+	// still in flight there (#4250), guarded by forwardedMu. forwardedSeq
+	// numbers creates so an older answer cannot replace a newer one (#4536).
+	// See forwarded_creation.go.
+	forwardedCreations map[string]*forwardedCreation
+	forwardedMu        sync.Mutex
+	forwardedSeq       atomic.Uint64
 	// Monitoring URLs (set by DualServer after setup)
 	victoriaMetricsURL string
 	grafanaURL         string
@@ -859,9 +863,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			}
 			// Forward to peer — extract auth token from context
 			authToken := extractAuthToken(ctx)
-			// Read before the call: a record another create stores while
-			// this one is in flight is not this create's to clear.
-			prior := s.loadForwardedCreation(req.Username)
+			// Numbered before the call: a create of this user sent while
+			// this one is in flight is newer, whichever answers first.
+			seq := s.nextForwardedCreationSeq()
 			respBody, err := peer.ForwardCreateContainer(authToken, req)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create container on backend %q: %w", req.BackendId, err)
@@ -871,9 +875,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// A settled answer clears the record an earlier create left.
 			switch respBody.GetContainer().GetState() {
 			case pb.ContainerState_CONTAINER_STATE_CREATING, pb.ContainerState_CONTAINER_STATE_PROVISIONING:
-				s.recordForwardedCreation(req.Username, peer.ID)
+				s.applyForwardedCreation(req.Username, seq, peer.ID)
 			default:
-				s.forgetForwardedCreation(req.Username, prior)
+				s.applyForwardedCreation(req.Username, seq, "")
 			}
 			return respBody, nil
 		}
@@ -1106,10 +1110,6 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			}
 		}
 
-		// Read before this create is tracked: a record another create stores
-		// meanwhile is not this one's to clear.
-		priorForward := s.loadForwardedCreation(req.Username)
-
 		// Check if already creating
 		s.pendingMu.Lock()
 		if pending, exists := s.pendingCreations[req.Username]; exists && !pending.Done {
@@ -1125,7 +1125,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		s.pendingMu.Unlock()
 		// The user's create now runs here, so one forwarded earlier no longer
 		// decides what GetContainer or DeleteContainer answers (#4535).
-		s.forgetForwardedCreation(req.Username, priorForward)
+		s.applyForwardedCreation(req.Username, s.nextForwardedCreationSeq(), "")
 
 		// Set provisioning callback
 		spec.OnProvisioning = func() {
