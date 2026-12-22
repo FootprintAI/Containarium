@@ -79,8 +79,8 @@ resource "google_compute_instance" "sentinel" {
       zone                    = var.zone
       project_id              = var.project_id
       enable_proxy_protocol   = var.enable_proxy_protocol
-      sentinel_auth_secret    = var.sentinel_auth_secret
-      sentinel_admin_secret   = var.sentinel_admin_secret
+      sentinel_auth_secret    = local.startup_sentinel_auth_secret
+      sentinel_admin_secret   = local.startup_sentinel_admin_secret
       enable_peer_mtls        = var.enable_peer_mtls
       backend_insecure_http   = var.sentinel_backend_insecure_http != null ? var.sentinel_backend_insecure_http : !(var.enable_peer_mtls && var.sentinel_ca_cert_pem != "")
 
@@ -90,8 +90,8 @@ resource "google_compute_instance" "sentinel" {
   }
 
   service_account {
-    email  = var.service_account_email
-    scopes = ["cloud-platform"]
+    email  = local.sentinel_service_account_email
+    scopes = var.service_account_scopes
   }
 
   labels = merge(
@@ -121,8 +121,8 @@ resource "google_compute_instance" "sentinel" {
     # lockout described in issue #341). 32 bytes matches the daemon's
     # auth.SentinelMinSecretLen.
     precondition {
-      condition     = !var.enable_peer_mtls || length(var.sentinel_auth_secret) >= 32
-      error_message = "enable_peer_mtls = true requires sentinel_auth_secret to be a 32+ byte shared secret (currently ${length(var.sentinel_auth_secret)} bytes). An empty/short secret silently 401s every sentinel↔daemon sync — see issue #341."
+      condition     = !var.enable_peer_mtls || !var.secrets_in_startup_script || length(var.sentinel_auth_secret) >= 32
+      error_message = "enable_peer_mtls = true with secrets_in_startup_script = true requires sentinel_auth_secret to be a 32+ byte shared secret (currently ${length(var.sentinel_auth_secret)} bytes). An empty/short secret silently 401s every sentinel↔daemon sync — see issue #341."
     }
   }
 }
