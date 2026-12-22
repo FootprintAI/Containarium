@@ -241,3 +241,21 @@ func TestGetChange_NoStatusesIsNoneVerdict(t *testing.T) {
 		t.Errorf("CIVerdict = %v, want NONE (no CI configured — total_count 0)", change.CIVerdict)
 	}
 }
+
+// A success body larger than the response cap is not decoded whole.
+func TestGetIssue_OversizedResponseIsNotDecoded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"title":"`))
+		chunk := []byte(strings.Repeat("a", 1<<20))
+		for i := 0; i < 20; i++ { // 20 MiB, above the 16 MiB cap
+			_, _ = w.Write(chunk)
+		}
+		_, _ = w.Write([]byte(`"}`))
+	}))
+	defer srv.Close()
+
+	a := New(nil)
+	if _, err := a.GetIssue(context.Background(), tracker.Conn{BaseURL: srv.URL, Project: "acme/widgets"}, 1); err == nil {
+		t.Fatal("an oversized response must fail to decode")
+	}
+}

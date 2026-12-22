@@ -200,6 +200,13 @@ func ValidateName(name string) error {
 	return nil
 }
 
+// MaxNodesPerGroup and MaxNodesTotal bound a node-group request, so one request
+// cannot make the reconciler plan an unbounded number of actions.
+const (
+	MaxNodesPerGroup = 1000
+	MaxNodesTotal    = 5000
+)
+
 // ValidateNodeGroups checks a replacement set of node groups: at least
 // one group, unique label-valid names, positive integer CPU, parseable
 // memory/disk, 0 <= min <= max per group, and at least one schedulable
@@ -227,6 +234,9 @@ func ValidateNodeGroups(groups []NodeGroup) error {
 		if !sizeRE.MatchString(g.Size.Disk) {
 			return fmt.Errorf("node group %q: disk must look like \"80GB\", got %q", g.Name, g.Size.Disk)
 		}
+		if g.MaxNodes > MaxNodesPerGroup {
+			return fmt.Errorf("node group %q: max_nodes (%d) must be <= %d", g.Name, g.MaxNodes, MaxNodesPerGroup)
+		}
 		if g.MinNodes < 0 {
 			return fmt.Errorf("node group %q: min_nodes must be >= 0, got %d", g.Name, g.MinNodes)
 		}
@@ -234,6 +244,9 @@ func ValidateNodeGroups(groups []NodeGroup) error {
 			return fmt.Errorf("node group %q: max_nodes (%d) must be >= min_nodes (%d)", g.Name, g.MaxNodes, g.MinNodes)
 		}
 		totalMax += int64(g.MaxNodes)
+		if totalMax > MaxNodesTotal {
+			return fmt.Errorf("the pool allows at most %d nodes in total", MaxNodesTotal)
+		}
 	}
 	if totalMax < 1 {
 		return errors.New("node pool must allow at least one node (sum of max_nodes >= 1)")

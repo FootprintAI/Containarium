@@ -428,6 +428,14 @@ func (m *Manager) podmanContainerName(app *v1.App) string {
 	return fmt.Sprintf("app-%s-%s", app.Username, app.Name)
 }
 
+// Limits on a source tarball the daemon reads (entry count, one entry name,
+// total expanded size).
+const (
+	maxSourceEntries       = 50000
+	maxSourceNameBytes     = 4096
+	maxSourceExpandedBytes = 2 << 30
+)
+
 func (m *Manager) extractSourceFiles(tarball []byte) ([]string, error) {
 	var files []string
 
@@ -437,7 +445,10 @@ func (m *Manager) extractSourceFiles(tarball []byte) ([]string, error) {
 	}
 	defer func() { _ = gzr.Close() }()
 
-	tr := tar.NewReader(gzr)
+	// Bound what the daemon decompresses and lists: a small gzip can expand
+	// to a very large stream, and a tarball can hold millions of entries.
+	tr := tar.NewReader(io.LimitReader(gzr, maxSourceExpandedBytes+1))
+	var expanded int64
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
@@ -445,6 +456,16 @@ func (m *Manager) extractSourceFiles(tarball []byte) ([]string, error) {
 		}
 		if err != nil {
 			return nil, fmt.Errorf("error reading tarball: %w", err)
+		}
+		if len(files) >= maxSourceEntries {
+			return nil, fmt.Errorf("source tarball has more than %d files", maxSourceEntries)
+		}
+		if len(header.Name) > maxSourceNameBytes {
+			return nil, fmt.Errorf("source tarball entry name is longer than %d bytes", maxSourceNameBytes)
+		}
+		expanded += header.Size
+		if expanded > maxSourceExpandedBytes {
+			return nil, fmt.Errorf("source tarball expands to more than %d bytes", maxSourceExpandedBytes)
 		}
 
 		// Clean and normalize path
