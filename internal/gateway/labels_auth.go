@@ -81,10 +81,15 @@ func labelKeysTouched(r *http.Request) ([]string, error) {
 			return nil, fmt.Errorf("label body unreadable or too large")
 		}
 		r.Body = io.NopCloser(bytes.NewReader(b))
+		// An empty body names no key, and the handler rejects it.
+		if len(b) == 0 {
+			return nil, nil
+		}
 		var req SetLabelsRequest
 		if err := json.Unmarshal(b, &req); err != nil {
-			// Let the handler produce its own 400 for malformed JSON.
-			return nil, nil
+			// Fail closed: the handler's streaming decoder accepts some bodies
+			// that cannot be inspected here.
+			return nil, fmt.Errorf("label body is not valid JSON")
 		}
 		keys := make([]string, 0, len(req.Labels))
 		for k := range req.Labels {

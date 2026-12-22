@@ -3,6 +3,7 @@ package guacamole
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/footprintai/containarium/internal/limitio"
 	"net/http"
@@ -25,6 +26,16 @@ func New(baseURL string) *Client {
 			Timeout: 10 * time.Second,
 		},
 	}
+}
+
+// withoutURL drops the request URL, which carries the session token, from a
+// transport error.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 // authResponse is the response from POST /api/tokens.
@@ -123,7 +134,7 @@ func (c *Client) CreateConnection(authToken string, config ConnectionConfig) (st
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("guacamole create connection failed: %w", err)
+		return "", fmt.Errorf("guacamole create connection failed: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -149,7 +160,7 @@ func (c *Client) ConnectionName(authToken, connectionID string) (string, error) 
 	reqURL := fmt.Sprintf("%s/api/session/data/postgresql/connections/%s?token=%s", c.baseURL, connectionID, authToken)
 	resp, err := c.httpClient.Get(reqURL)
 	if err != nil {
-		return "", fmt.Errorf("guacamole get connection failed: %w", err)
+		return "", fmt.Errorf("guacamole get connection failed: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -179,7 +190,7 @@ func (c *Client) DeleteConnection(authToken, connectionID string) error {
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("guacamole delete connection failed: %w", err)
+		return fmt.Errorf("guacamole delete connection failed: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 
