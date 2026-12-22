@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"strings"
 
@@ -83,6 +84,9 @@ func (s *ContainerServer) resolveSubmitConn(ctx context.Context, username, conne
 		return nil, tracker.Conn{}, "", status.Errorf(codes.FailedPrecondition, "resolve broker credential: %v", err)
 	}
 	remoteURL := remoteURLFor(trackerConn.Provider, trackerConn.BaseURL, trackerConn.Project)
+	if err := validateSubmitRemoteURL(remoteURL); err != nil {
+		return nil, tracker.Conn{}, "", status.Errorf(codes.FailedPrecondition, "tracker connection: %v", err)
+	}
 	return provider, tracker.Conn{
 		BaseURL:    trackerConn.BaseURL,
 		Project:    trackerConn.Project,
@@ -290,4 +294,19 @@ func (s *ContainerServer) SubmitTrackerChange(ctx context.Context, req *pb.Submi
 	})
 
 	return &pb.SubmitTrackerChangeResponse{Change: toProtoChange(change)}, nil
+}
+
+// validateSubmitRemoteURL refuses a push target that git could read as an
+// option (leading "-") or run as a transport helper ("ext::", "fd::"). A
+// connection's base_url is tenant-controlled, so only a plain http(s) URL
+// with a host may reach `git fetch` / `git push`.
+func validateSubmitRemoteURL(raw string) error {
+	if strings.HasPrefix(raw, "-") || strings.ContainsAny(raw, " \t\r\n\x00") {
+		return fmt.Errorf("remote URL is not a plain http(s) URL")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return fmt.Errorf("remote URL must be an http(s) URL with a host")
+	}
+	return nil
 }

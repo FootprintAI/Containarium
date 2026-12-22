@@ -236,8 +236,11 @@ type Client struct {
 	// gateway's /authorized-keys handler, on the sentinel-facing side) does
 	// so on every sentinel poll, independent of heartbeat timing.
 	sshTrustMu      sync.Mutex
-	sshTrustVersion string // last version successfully cached; "" = none yet
-	sshTrustFile    string // rendered TrustedUserCAKeys file content for sshTrustVersion
+	sshTrustVersion string    // last version successfully cached; "" = none yet
+	sshTrustFile    string    // rendered TrustedUserCAKeys file content for sshTrustVersion
+	sshTrustSig     []byte    // the cloud's signature over sshTrustFile; nil = unsigned
+	sshTrustKeyID   string    // key id that made sshTrustSig
+	sshTrustIssued  time.Time // the cloud's issue time for the signed bundle
 }
 
 // New builds a client from a validated config. deps are optional collaborators
@@ -608,10 +611,21 @@ func (c *Client) refreshSSHTrustBundleIfStale(ctx context.Context, wantVersion s
 		return
 	}
 
-	file := renderTrustedUserCAKeysFile(resp.GetCaKeys())
+	// A signed bundle is relayed byte-for-byte as the cloud rendered it, so
+	// the signature stays valid; an unsigned one is rendered here as before.
+	file := resp.GetTrustedUserCaKeysFile()
+	var sig []byte
+	var issued time.Time
+	if file != "" && len(resp.GetSignature()) > 0 {
+		sig = resp.GetSignature()
+		issued = resp.GetGeneratedAt().AsTime()
+	} else {
+		file = renderTrustedUserCAKeysFile(resp.GetCaKeys())
+	}
 	c.sshTrustMu.Lock()
 	c.sshTrustFile = file
 	c.sshTrustVersion = resp.GetVersion()
+	c.sshTrustSig, c.sshTrustKeyID, c.sshTrustIssued = sig, resp.GetSigningKeyId(), issued
 	c.sshTrustMu.Unlock()
 	log.Printf("[cloud] ssh trust bundle updated: version=%s keys=%d", resp.GetVersion(), len(resp.GetCaKeys()))
 }
@@ -630,6 +644,15 @@ func (c *Client) SSHTrustedUserCAKeys() (content, version string, ok bool) {
 	c.sshTrustMu.Lock()
 	defer c.sshTrustMu.Unlock()
 	return c.sshTrustFile, c.sshTrustVersion, c.sshTrustVersion != ""
+}
+
+// SSHTrustSignature returns the cloud's signature over the bundle
+// SSHTrustedUserCAKeys currently returns. ok is false when that bundle is
+// unsigned. Relayed verbatim to the sentinel; the host never verifies it.
+func (c *Client) SSHTrustSignature() (sig []byte, keyID string, issuedAt time.Time, ok bool) {
+	c.sshTrustMu.Lock()
+	defer c.sshTrustMu.Unlock()
+	return c.sshTrustSig, c.sshTrustKeyID, c.sshTrustIssued, len(c.sshTrustSig) > 0
 }
 
 // renderTrustedUserCAKeysFile renders CA keys as sshd's TrustedUserCAKeys

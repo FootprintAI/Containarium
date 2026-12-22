@@ -1514,8 +1514,19 @@ type GetSSHTrustBundleResponse struct {
 	// `ssh-keygen -k` input, which the host compiles into the binary KRL that
 	// sshd's RevokedKeys reads. Never empty when `unchanged` is false — a KRL
 	// that revokes nothing is sent as an explicit comment line.
-	KrlSpec       string                 `protobuf:"bytes,4,opt,name=krl_spec,json=krlSpec,proto3" json:"krl_spec,omitempty"`
-	GeneratedAt   *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=generated_at,json=generatedAt,proto3" json:"generated_at,omitempty"`
+	KrlSpec     string                 `protobuf:"bytes,4,opt,name=krl_spec,json=krlSpec,proto3" json:"krl_spec,omitempty"`
+	GeneratedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=generated_at,json=generatedAt,proto3" json:"generated_at,omitempty"`
+	// The exact TrustedUserCAKeys file the signature covers. When set, a host
+	// relays it verbatim instead of rendering ca_keys itself, so signer and
+	// verifier never disagree about bytes.
+	TrustedUserCaKeysFile string `protobuf:"bytes,6,opt,name=trusted_user_ca_keys_file,json=trustedUserCaKeysFile,proto3" json:"trusted_user_ca_keys_file,omitempty"`
+	// Ed25519 signature over SSHTrustSigningPayload(version, generated_at,
+	// trusted_user_ca_keys_file), made with a bundle-signing key that is
+	// never an SSH CA key. Empty on a cloud that does not sign yet.
+	Signature []byte `protobuf:"bytes,7,opt,name=signature,proto3" json:"signature,omitempty"`
+	// Names the signing key, so a verifier can hold more than one during a
+	// signer rotation.
+	SigningKeyId  string `protobuf:"bytes,8,opt,name=signing_key_id,json=signingKeyId,proto3" json:"signing_key_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1583,6 +1594,27 @@ func (x *GetSSHTrustBundleResponse) GetGeneratedAt() *timestamppb.Timestamp {
 		return x.GeneratedAt
 	}
 	return nil
+}
+
+func (x *GetSSHTrustBundleResponse) GetTrustedUserCaKeysFile() string {
+	if x != nil {
+		return x.TrustedUserCaKeysFile
+	}
+	return ""
+}
+
+func (x *GetSSHTrustBundleResponse) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *GetSSHTrustBundleResponse) GetSigningKeyId() string {
+	if x != nil {
+		return x.SigningKeyId
+	}
+	return ""
 }
 
 var File_containarium_cloud_v1_actuation_service_proto protoreflect.FileDescriptor
@@ -1687,13 +1719,16 @@ const file_containarium_cloud_v1_actuation_service_proto_rawDesc = "" +
 	"public_key\x18\x02 \x01(\tR\tpublicKey\x12\x16\n" +
 	"\x06active\x18\x03 \x01(\bR\x06active\"?\n" +
 	"\x18GetSSHTrustBundleRequest\x12#\n" +
-	"\rknown_version\x18\x01 \x01(\tR\fknownVersion\"\xe7\x01\n" +
+	"\rknown_version\x18\x01 \x01(\tR\fknownVersion\"\xe5\x02\n" +
 	"\x19GetSSHTrustBundleResponse\x12\x1c\n" +
 	"\tunchanged\x18\x01 \x01(\bR\tunchanged\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x128\n" +
 	"\aca_keys\x18\x03 \x03(\v2\x1f.containarium.cloud.v1.SSHCAKeyR\x06caKeys\x12\x19\n" +
 	"\bkrl_spec\x18\x04 \x01(\tR\akrlSpec\x12=\n" +
-	"\fgenerated_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\vgeneratedAt*}\n" +
+	"\fgenerated_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\vgeneratedAt\x128\n" +
+	"\x19trusted_user_ca_keys_file\x18\x06 \x01(\tR\x15trustedUserCaKeysFile\x12\x1c\n" +
+	"\tsignature\x18\a \x01(\fR\tsignature\x12$\n" +
+	"\x0esigning_key_id\x18\b \x01(\tR\fsigningKeyId*}\n" +
 	"\x0eAssignmentKind\x12\x1f\n" +
 	"\x1bASSIGNMENT_KIND_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19ASSIGNMENT_KIND_CONTAINER\x10\x01\x12+\n" +

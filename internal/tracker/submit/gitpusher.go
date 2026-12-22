@@ -291,6 +291,8 @@ func hardenedEnv(home, credential string) []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0",
+		// Never run a transport helper (ext::, fd::) named by a remote URL.
+		"GIT_ALLOW_PROTOCOL=https:http:file",
 		"GIT_CONFIG_COUNT=3",
 		"GIT_CONFIG_KEY_0=core.hooksPath",
 		"GIT_CONFIG_VALUE_0=/dev/null",

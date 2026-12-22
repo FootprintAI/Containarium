@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/footprintai/containarium/pkg/core/container"
 )
@@ -45,6 +47,29 @@ type KeysResponse struct {
 	// the sentinel can skip rewriting the file + reapplying sshpiper's
 	// config when it already matches (cheap, frequent polling stays cheap).
 	SSHTrustVersion string `json:"ssh_trust_version,omitempty"`
+
+	// SSHTrustSignature, SSHTrustKeyID and SSHTrustIssuedAt are the cloud's
+	// signature over this bundle, relayed verbatim. A backend is only a
+	// courier: it never produces or interprets them. The sentinel verifies
+	// them against keys it was provisioned with. Absent = the cloud did not
+	// sign (older cloud).
+	SSHTrustSignature string `json:"ssh_trust_signature,omitempty"` // base64
+	SSHTrustKeyID     string `json:"ssh_trust_key_id,omitempty"`
+	SSHTrustIssuedAt  string `json:"ssh_trust_issued_at,omitempty"` // RFC3339
+}
+
+// TrustSignatureProvider returns the cloud's signature for the bundle the
+// TrustBundleProvider currently advertises. ok=false when there is none.
+type TrustSignatureProvider func() (signature []byte, keyID string, issuedAt time.Time, ok bool)
+
+// KeysOption tunes ServeAuthorizedKeys.
+type KeysOption func(*keysOptions)
+
+type keysOptions struct{ trustSig TrustSignatureProvider }
+
+// WithTrustSignature makes /authorized-keys relay the bundle's signature.
+func WithTrustSignature(p TrustSignatureProvider) KeysOption {
+	return func(o *keysOptions) { o.trustSig = p }
 }
 
 // TrustBundleProvider returns the most recently cached SSH CA trust-bundle
@@ -152,7 +177,11 @@ func ServeAuthorizedKeysFromLister(lister ClientKeyLister, sshPort func() int) h
 // resulting "Container <name>-container not found" inside the SSH
 // session was the user-facing symptom in #343). Pass nil to disable
 // the filter (back-compat / tests).
-func ServeAuthorizedKeys(homeRoot string, containerExistsFn func(username string) bool, trustBundle TrustBundleProvider) http.HandlerFunc {
+func ServeAuthorizedKeys(homeRoot string, containerExistsFn func(username string) bool, trustBundle TrustBundleProvider, opts ...KeysOption) http.HandlerFunc {
+	var o keysOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if homeRoot == "" {
 		homeRoot = "/home"
 	}
@@ -221,6 +250,13 @@ func ServeAuthorizedKeys(homeRoot string, containerExistsFn func(username string
 			if content, version, ok := trustBundle(); ok {
 				resp.TrustedUserCAKeys = content
 				resp.SSHTrustVersion = version
+				if o.trustSig != nil {
+					if sig, kid, at, ok := o.trustSig(); ok {
+						resp.SSHTrustSignature = base64.StdEncoding.EncodeToString(sig)
+						resp.SSHTrustKeyID = kid
+						resp.SSHTrustIssuedAt = at.UTC().Format(time.RFC3339)
+					}
+				}
 			}
 		}
 

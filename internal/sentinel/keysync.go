@@ -3,18 +3,21 @@ package sentinel
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/footprintai/containarium/internal/gateway"
+	"github.com/footprintai/containarium/internal/sshtrust"
 )
 
 const (
@@ -73,6 +76,24 @@ type KeyStore struct {
 	// trusted_user_ca_keys file untouched in that case.
 	caTrustContent string
 	caTrustVersion string
+	// caTrustSource is the backend that supplied caTrustContent. A bundle is
+	// only ever replaced by that backend (or the one named by
+	// caSourceEnv), and removing it revokes the bundle (see acceptCABundleLocked,
+	// RemoveBackend). caTrustRevoke asks the next Apply to delete the file
+	// this sentinel wrote for it.
+	caTrustSource string
+	caTrustRevoke bool
+	// caTrustIssued is the cloud's issue time of the applied signed bundle:
+	// the replay floor. Zero in legacy mode.
+	caTrustIssued time.Time
+	// caRejected counts refused signed bundles by reason (sshtrust.Err*).
+	caRejected map[string]int
+	// signersLoader returns the pinned verification keys; nil result = legacy
+	// mode. Replaceable in tests.
+	signersLoader func() (sshtrust.Signers, error)
+	// floorPath persists caTrustIssued across restarts (a restart must not
+	// reopen the replay window). Empty = sshpiperTrustedUserCAKeys + ".floor".
+	floorPath string
 
 	// transport carries the /authorized-keys calls (#3515); nil means
 	// plain http with a warning.
@@ -147,7 +168,7 @@ func (ks *KeyStore) Sync(backendID, backendIP string, httpPort int) error {
 
 	ks.mu.Lock()
 	bk := ks.ensureBackendLocked(backendID, backendIP)
-	bk.users = keysResp.Keys
+	bk.users = filterValidUsers(keysResp.Keys)
 	bk.sshPort = keysResp.SSHPort
 	bk.lastSync = time.Now()
 	bk.lastErr = nil
@@ -158,8 +179,7 @@ func (ks *KeyStore) Sync(backendID, backendIP string, httpPort int) error {
 	// also a no-op — cheapest path, and keeps caTrustContent from being
 	// reassigned (same string) on every poll.
 	if keysResp.TrustedUserCAKeys != "" && keysResp.SSHTrustVersion != ks.caTrustVersion {
-		ks.caTrustContent = keysResp.TrustedUserCAKeys
-		ks.caTrustVersion = keysResp.SSHTrustVersion
+		ks.considerCABundleLocked(backendID, &keysResp)
 	}
 	ks.mu.Unlock()
 
@@ -202,7 +222,135 @@ func (ks *KeyStore) SyncLegacy(backendIP string, httpPort int) error {
 func (ks *KeyStore) RemoveBackend(backendID string) {
 	ks.mu.Lock()
 	delete(ks.backends, backendID)
+	if ks.caTrustSource == backendID {
+		// The backend that vouched for the CA is gone: its CA must not stay
+		// trusted. Key-based logins are unaffected; certificate logins resume
+		// when a backend supplies a bundle again.
+		log.Printf("[keysync] backend %q supplied the ssh ca trust bundle and was removed; revoking it", backendID)
+		ks.caTrustContent, ks.caTrustVersion, ks.caTrustSource = "", "", ""
+		ks.caTrustRevoke = true
+	}
 	ks.mu.Unlock()
+}
+
+// sshTrustSignersFile holds the verification keys this sentinel was
+// provisioned with. Its presence is what turns enforcement on; nothing a
+// backend sends can.
+var sshTrustSignersFile = "/etc/sshpiper/ssh_trust_signers"
+
+// considerCABundleLocked applies the relayed bundle if it may be applied.
+// Caller holds ks.mu.
+//
+// Enforce mode (signers file present): the bundle must carry the cloud's
+// signature, and which backend relayed it is irrelevant. Legacy mode (no
+// file): the pinned-source rule in acceptCABundleLocked.
+func (ks *KeyStore) considerCABundleLocked(backendID string, resp *gateway.KeysResponse) {
+	load := ks.signersLoader
+	if load == nil {
+		load = func() (sshtrust.Signers, error) { return sshtrust.LoadSigners(sshTrustSignersFile) }
+	}
+	signers, err := load()
+	if err != nil {
+		// A broken signers file must never degrade to legacy trust.
+		log.Printf("[keysync] ssh trust signers unusable, refusing relayed ca bundle from backend %q: %v", backendID, err)
+		ks.countCARejectedLocked("signers_unusable")
+		return
+	}
+	if signers != nil {
+		b := sshtrust.Bundle{Version: resp.SSHTrustVersion, File: resp.TrustedUserCAKeys, KeyID: resp.SSHTrustKeyID}
+		b.Signature, _ = base64.StdEncoding.DecodeString(resp.SSHTrustSignature)
+		b.IssuedAt, _ = time.Parse(time.RFC3339, resp.SSHTrustIssuedAt)
+		if ks.caTrustIssued.IsZero() {
+			ks.caTrustIssued = readCAFloor(ks.caFloorPath())
+		}
+		if err := signers.Verify(b, ks.caTrustIssued, time.Now()); err != nil {
+			log.Printf("[keysync] refusing ssh ca trust bundle relayed by backend %q: %v (key id %q)", backendID, err, resp.SSHTrustKeyID)
+			ks.countCARejectedLocked(err.Error())
+			return
+		}
+		ks.caTrustContent, ks.caTrustVersion = resp.TrustedUserCAKeys, resp.SSHTrustVersion
+		ks.caTrustIssued = b.IssuedAt
+		if err := writeCAFloor(ks.caFloorPath(), b.IssuedAt); err != nil {
+			log.Printf("[keysync] ssh ca trust: persist replay floor: %v", err)
+		}
+		ks.caTrustSource, ks.caTrustRevoke = "", false // the cloud vouches, not the courier
+		return
+	}
+	log.Printf("[keysync] WARNING ssh ca trust is in legacy unsigned mode: a relayed bundle is trusted without proof it came from the cloud (provision %s)", sshTrustSignersFile)
+	if ok, reason := ks.acceptCABundleLocked(backendID); ok {
+		ks.caTrustContent, ks.caTrustVersion = resp.TrustedUserCAKeys, resp.SSHTrustVersion
+		ks.caTrustSource, ks.caTrustRevoke = backendID, false
+	} else {
+		log.Printf("[keysync] ignoring ssh ca trust bundle from backend %q: %s", backendID, reason)
+	}
+}
+
+func (ks *KeyStore) caFloorPath() string {
+	if ks.floorPath != "" {
+		return ks.floorPath
+	}
+	return sshpiperTrustedUserCAKeys + ".floor"
+}
+
+// readCAFloor returns the persisted issue time of the last applied signed
+// bundle, or the zero time when there is none or it is unreadable.
+func readCAFloor(path string) time.Time {
+	raw, err := os.ReadFile(path) // #nosec G304 -- fixed path under /etc/sshpiper (or a test temp dir)
+	if err != nil {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(raw)))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func writeCAFloor(path string, t time.Time) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { // #nosec G301 -- same directory as the CA file
+		return err
+	}
+	return os.WriteFile(path, []byte(t.UTC().Format(time.RFC3339)+"\n"), 0o600)
+}
+
+func (ks *KeyStore) countCARejectedLocked(reason string) {
+	if ks.caRejected == nil {
+		ks.caRejected = map[string]int{}
+	}
+	ks.caRejected[reason]++
+}
+
+// CATrustRejected returns how many relayed CA bundles were refused, by reason.
+func (ks *KeyStore) CATrustRejected() map[string]int {
+	ks.mu.RLock()
+	defer ks.mu.RUnlock()
+	out := make(map[string]int, len(ks.caRejected))
+	for k, v := range ks.caRejected {
+		out[k] = v
+	}
+	return out
+}
+
+// caSourceEnv names the one backend allowed to supply the SSH CA trust
+// bundle. Unset: the first backend to supply one is pinned until it is
+// removed (a later backend can no longer overwrite it).
+const caSourceEnv = "CONTAINARIUM_SENTINEL_SSH_CA_SOURCE"
+
+// acceptCABundleLocked decides whether backendID may set or replace the
+// relayed CA trust bundle. Caller holds ks.mu.
+func (ks *KeyStore) acceptCABundleLocked(backendID string) (bool, string) {
+	if want := strings.TrimSpace(os.Getenv(caSourceEnv)); want != "" {
+		if backendID != want {
+			return false, fmt.Sprintf("only backend %q may supply it (%s)", want, caSourceEnv)
+		}
+		return true, ""
+	}
+	if ks.caTrustSource != "" && ks.caTrustSource != backendID {
+		if _, live := ks.backends[ks.caTrustSource]; live {
+			return false, fmt.Sprintf("already supplied by backend %q; set %s to choose the source explicitly", ks.caTrustSource, caSourceEnv)
+		}
+	}
+	return true, ""
 }
 
 // Apply writes the sshpiper YAML config with per-user routing.
@@ -226,6 +374,10 @@ func (ks *KeyStore) Apply() error {
 	for _, id := range backendIDs {
 		bk := ks.backends[id]
 		for _, u := range bk.users {
+			if !validSyncedUsername(u.Username) {
+				log.Printf("[keysync] ignoring invalid username %q from backend %q", u.Username, id)
+				continue
+			}
 			if seen[u.Username] {
 				continue // first backend to claim a user wins
 			}
@@ -301,6 +453,9 @@ func (ks *KeyStore) Apply() error {
 	// this same Apply() pass renders, not one cycle later. Best-effort: a
 	// write failure here must not block the users/routes config update that
 	// follows, which is why this ONLY logs rather than returning an error.
+	if err := ks.revokeCATrustIfRequested(); err != nil {
+		log.Printf("[keysync] ssh ca trust revoke failed: %v", err)
+	}
 	if err := ks.applyCATrustBundle(); err != nil {
 		log.Printf("[keysync] ssh ca trust bundle apply failed: %v", err)
 	}
@@ -528,6 +683,40 @@ func (ks *KeyStore) applyCATrustBundle() error {
 	return writeCATrustBundleFile(sshpiperTrustedUserCAKeys, content, version)
 }
 
+// revokeCATrustIfRequested deletes the CA trust file this sentinel wrote when
+// the backend that supplied it was removed. An operator-installed file (no
+// managed marker) is never deleted.
+func (ks *KeyStore) revokeCATrustIfRequested() error {
+	ks.mu.RLock()
+	revoke := ks.caTrustRevoke
+	ks.mu.RUnlock()
+	if !revoke {
+		return nil
+	}
+	if err := removeManagedCATrustFile(sshpiperTrustedUserCAKeys); err != nil {
+		return err
+	}
+	ks.mu.Lock()
+	ks.caTrustRevoke = false
+	ks.mu.Unlock()
+	return nil
+}
+
+// managedMarker sits next to the CA file once this sentinel has written it.
+func managedMarker(path string) string { return path + ".managed" }
+
+func removeManagedCATrustFile(path string) error {
+	if _, err := os.Stat(managedMarker(path)); err != nil {
+		return nil // not ours: leave it alone
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("ssh ca trust: remove %s: %w", path, err)
+	}
+	_ = os.Remove(managedMarker(path))
+	log.Printf("[keysync] ssh ca trust bundle revoked: %s removed", path)
+	return nil
+}
+
 // writeCATrustBundleFile does the actual atomic write for applyCATrustBundle,
 // taking the target path as a parameter so it's directly testable against a
 // temp file instead of the real /etc/sshpiper (which a test can't write to).
@@ -572,6 +761,9 @@ func writeCATrustBundleFile(path, content, version string) error {
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("ssh ca trust: rename into place: %w", err)
+	}
+	if err := os.WriteFile(managedMarker(path), []byte(version+"\n"), 0600); err != nil {
+		log.Printf("[keysync] ssh ca trust: write managed marker: %v", err)
 	}
 	log.Printf("[keysync] ssh ca trust bundle applied: version=%q", version)
 	return nil
@@ -649,4 +841,22 @@ func (ks *KeyStore) LastSyncErr() error {
 		}
 	}
 	return nil
+}
+
+// syncedUsernameRE bounds what a backend may name a login. The name becomes a
+// directory under /etc/sshpiper/users and a YAML value, so it must never carry
+// a path separator, a leading dot, whitespace or control characters.
+var syncedUsernameRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@+-]{0,127}$`)
+
+func validSyncedUsername(name string) bool { return syncedUsernameRE.MatchString(name) }
+
+// filterValidUsers drops entries whose username fails validSyncedUsername.
+func filterValidUsers(in []gateway.UserKeys) []gateway.UserKeys {
+	out := make([]gateway.UserKeys, 0, len(in))
+	for _, u := range in {
+		if validSyncedUsername(u.Username) {
+			out = append(out, u)
+		}
+	}
+	return out
 }
