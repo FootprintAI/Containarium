@@ -646,3 +646,48 @@ func TestStartIfStopped_DoesNotRestoreABoxStoppedMeanwhile(t *testing.T) {
 	}
 	b.wantAutostart(t, "stopped meanwhile", "false")
 }
+
+// The start failed and the state read that follows fails too, so the manager
+// cannot tell whether the box is down. It must not leave the value it just
+// restored in place with the record gone: it puts back exactly what it took
+// (autostart off, same record). If the box turns out to be running, the
+// restore pass gives the value back; if it is down, it stays down at boot.
+func TestStart_FailedStartWithUnreadableStateKeepsAutostartOff(t *testing.T) {
+	for _, record := range []string{"true", incus.StopPrevAutostartUnset} {
+		t.Run("record "+record, func(t *testing.T) {
+			b := newAutostartBox("Stopped", map[string]string{
+				incus.BootAutostartKey:     "false",
+				incus.StopPrevAutostartKey: record,
+			})
+			boom := errors.New("incus exploded")
+			b.mock.StartContainerFunc = func(string) error { return boom }
+			b.mock.GetContainerFunc = func(string) (*incus.ContainerInfo, error) {
+				return nil, errors.New("incus is not answering")
+			}
+			logs := captureAutostartLog(t)
+			if err := b.manager().Start("alice"); !errors.Is(err, boom) {
+				t.Fatalf("Start error = %v, want the backend's error unchanged", err)
+			}
+			b.wantAutostart(t, "after failed start, state unknown", "false")
+			if got := b.cfg[incus.StopPrevAutostartKey]; got != record {
+				t.Errorf("%s = %q, want %q kept for the next start", incus.StopPrevAutostartKey, got, record)
+			}
+			if !strings.Contains(logs.String(), `[autostart] off box="alice" reason=start-failed`) {
+				t.Errorf("not logged:\n%s", logs.String())
+			}
+		})
+	}
+
+	// Nothing was restored, so nothing is put back: the box is left as found.
+	t.Run("no record", func(t *testing.T) {
+		b := newAutostartBox("Stopped", map[string]string{incus.BootAutostartKey: "true"})
+		b.mock.StartContainerFunc = func(string) error { return errors.New("incus exploded") }
+		b.mock.GetContainerFunc = func(string) (*incus.ContainerInfo, error) {
+			return nil, errors.New("incus is not answering")
+		}
+		_ = b.manager().Start("alice")
+		if b.writes != 0 {
+			t.Errorf("%d config write(s) on a box whose state is unknown and that had no record; config = %v", b.writes, b.cfg)
+		}
+	})
+}

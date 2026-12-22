@@ -132,17 +132,18 @@ func (m *Manager) autostartOff(name string, cfg map[string]string, reason Autost
 // with the record still on it. The state is read under the lock because the
 // caller's own reading may be stale: a stop that landed since has turned
 // autostart off again, and that box must keep it off.
-func (m *Manager) restoreAutostartIfRunning(name string) bool {
+func (m *Manager) restoreAutostartIfRunning(name string) {
 	defer m.lockBox(name)()
 	info, err := m.incus.GetContainer(name)
 	if err != nil || info == nil || info.State != "Running" {
-		return false
+		return
 	}
-	return m.restoreAutostartLocked(name)
+	m.restoreAutostartLocked(name)
 }
 
 // restoreAutostartLocked puts back the boot.autostart value recorded by an ordinary
-// stop and clears the record. It reports whether it restored anything. A box
+// stop and clears the record. It returns the record it restored, "" when it
+// restored nothing. A box
 // with no record is left exactly as it is, which is how a box created with
 // autostart off keeps it off. A held or core box is never written.
 //
@@ -151,21 +152,21 @@ func (m *Manager) restoreAutostartIfRunning(name string) bool {
 // the next start or for the daemon-start pass.
 //
 // The caller holds the box's lock.
-func (m *Manager) restoreAutostartLocked(name string) bool {
+func (m *Manager) restoreAutostartLocked(name string) (restored string) {
 	cfg, _, err := m.incus.GetRawInstance(name)
 	if err != nil {
 		if !incus.IsNotFound(err) {
 			log.Printf("[autostart] WARNING: box=%q: cannot read config to restore %s: %v", boxLogName(name), incus.BootAutostartKey, err)
 		}
-		return false
+		return ""
 	}
 	return m.restoreAutostartFrom(name, cfg)
 }
 
-func (m *Manager) restoreAutostartFrom(name string, cfg map[string]string) bool {
+func (m *Manager) restoreAutostartFrom(name string, cfg map[string]string) (restored string) {
 	record := cfg[incus.StopPrevAutostartKey]
 	if record == "" || cfg[incus.HoldKey] == "true" || incus.Role(cfg[incus.RoleKey]).IsCoreRole() {
-		return false
+		return ""
 	}
 	var err error
 	if record == incus.StopPrevAutostartUnset {
@@ -176,13 +177,13 @@ func (m *Manager) restoreAutostartFrom(name string, cfg map[string]string) bool 
 	if err != nil {
 		log.Printf("[autostart] WARNING: box=%q: restore %s=%s failed: %v (record kept; retried at the next start or daemon start)",
 			boxLogName(name), incus.BootAutostartKey, record, err)
-		return false
+		return ""
 	}
 	if err := m.incus.UnsetConfig(name, incus.StopPrevAutostartKey); err != nil {
 		log.Printf("[autostart] WARNING: box=%q: clear %s failed: %v", boxLogName(name), incus.StopPrevAutostartKey, err)
 	}
 	log.Printf("[autostart] restored box=%q value=%s", boxLogName(name), record)
-	return true
+	return record
 }
 
 // startInstance is the one way the manager starts an existing box: restore
@@ -196,15 +197,28 @@ func (m *Manager) restoreAutostartFrom(name string, cfg map[string]string) bool 
 // the behaviour before #4311 and the safer of the two mistakes.
 func (m *Manager) startInstance(name string) error {
 	defer m.lockBox(name)()
-	m.restoreAutostartLocked(name)
+	restored := m.restoreAutostartLocked(name)
 	startErr := m.incus.StartContainer(name)
 	if startErr == nil {
 		return nil
 	}
-	// Only when the box is really down: a start refused because another one
-	// won the race leaves it running, and that box must keep its value.
 	info, err := m.incus.GetContainer(name)
-	if err != nil || info == nil || info.State != stoppedState {
+	switch {
+	case err != nil && !incus.IsNotFound(err):
+		// The state cannot be read, so whether the box is down is unknown.
+		// Leaving the restored value with the record gone would let a box
+		// that is down start at the next restart with nothing to show why.
+		// Put back exactly what was taken. If the box is in fact running
+		// (a start outside the daemon won), the restore pass returns the
+		// value; if it is down, it stays down at boot. A box that had no
+		// record is left as it was found.
+		if restored != "" {
+			m.putBackStopRecord(name, restored)
+		}
+		return startErr
+	case err != nil || info == nil || info.State != stoppedState:
+		// Gone, or up: a start refused because another one won the race
+		// leaves the box running, and that box must keep its value.
 		return startErr
 	}
 	cfg, _, err := m.incus.GetRawInstance(name)
@@ -216,6 +230,22 @@ func (m *Manager) startInstance(name string) error {
 			boxLogName(name), incus.BootAutostartKey, err)
 	}
 	return startErr
+}
+
+// putBackStopRecord undoes a restore: it writes the stop record back and
+// turns boot.autostart off, without reading the instance. For the failed
+// start whose outcome cannot be read.
+func (m *Manager) putBackStopRecord(name, record string) {
+	err := m.incus.SetConfig(name, incus.StopPrevAutostartKey, record)
+	if err == nil {
+		err = m.incus.SetConfig(name, incus.BootAutostartKey, "false")
+	}
+	if err != nil {
+		log.Printf("[autostart] WARNING: box=%q: start failed, its state could not be read, and %s could not be turned off again: %v (the box may start at the next host or Incus restart)",
+			boxLogName(name), incus.BootAutostartKey, err)
+		return
+	}
+	log.Printf("[autostart] off box=%q reason=%s previous=%s (state unknown after the failed start)", boxLogName(name), AutostartOffStartFailed, record)
 }
 
 // ReconcileStopAutostart is the reconcile pass (#4311). It touches only
