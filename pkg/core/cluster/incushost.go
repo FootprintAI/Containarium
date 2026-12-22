@@ -151,8 +151,14 @@ func (h *IncusHost) Read(name, path string) ([]byte, error) {
 	return h.client.ReadFile(name, path)
 }
 
+// execTimeout bounds one command the cluster reconciler runs. The reconciler
+// is a single loop over every tenant's clusters, so a command that never
+// returns must not hold it for the client's day-long default. The longest
+// legitimate command here is the k3s bootstrap.
+const execTimeout = 30 * time.Minute
+
 func (h *IncusHost) Exec(name string, cmd []string) (string, error) {
-	stdout, stderr, err := h.client.ExecWithOutput(name, cmd)
+	stdout, stderr, err := h.client.ExecWithOutputTimeout(name, cmd, execTimeout)
 	if err != nil {
 		return stdout, fmt.Errorf("%w (stderr: %s)", err, strings.TrimSpace(stderr))
 	}

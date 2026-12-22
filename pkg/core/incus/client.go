@@ -3194,6 +3194,13 @@ func (c *Client) ReadFileStream(containerName, filePath string) (io.ReadCloser, 
 // the call then returns the kept prefix with an error matching
 // limitio.ErrTooLarge (joined with the command's own error, if any).
 func (c *Client) ExecWithOutput(containerName string, command []string) (string, string, error) {
+	return c.ExecWithOutputTimeout(containerName, command, execOpTimeout)
+}
+
+// ExecWithOutputTimeout is ExecWithOutput with a caller-chosen deadline in
+// place of the day-long default, for callers that run on a shared loop and
+// must not be held by one wedged or runaway command.
+func (c *Client) ExecWithOutputTimeout(containerName string, command []string, timeout time.Duration) (string, string, error) {
 	stdout := limitio.NewBuffer(limitio.MaxExecOutputBytes)
 	stderr := limitio.NewBuffer(limitio.MaxExecOutputBytes)
 
@@ -3216,7 +3223,7 @@ func (c *Client) ExecWithOutput(containerName string, command []string) (string,
 		if err != nil {
 			return fmt.Errorf("failed to execute command: %w", err)
 		}
-		if err := waitOp(context.Background(), "exec "+containerName, op, execOpTimeout); err != nil {
+		if err := waitOp(context.Background(), "exec "+containerName, op, timeout); err != nil {
 			return fmt.Errorf("command execution failed: %w", err)
 		}
 		// A non-zero exit is a genuine command failure, not the transient

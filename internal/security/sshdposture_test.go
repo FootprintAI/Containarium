@@ -3,6 +3,7 @@ package security
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -365,5 +366,19 @@ func TestReconcileAll_CountsMarkFailureAndStillTalliesOutcome(t *testing.T) {
 	s := NewSSHDPostureReconciler(m, &fakeSink{}, 0).ReconcileAll(context.Background())
 	if s.Errors != 1 || s.Remediated != 1 || s.Findings != 1 || s.Backfilled != 0 {
 		t.Fatalf("summary = %s", s)
+	}
+}
+
+// A box's own user can create files in the drop-in directory; the reconciler
+// reads at most maxDropIns of them.
+func TestReadDropIns_BoundedCount(t *testing.T) {
+	files := map[string]string{}
+	for i := 0; i < maxDropIns+50; i++ {
+		files[sshdpolicy.DropInDir+"/"+strings.Repeat("x", 3)+strconv.Itoa(i)+".conf"] = "# x\n"
+	}
+	box := newFakeBox(files, true)
+	r := NewSSHDPostureReconciler(box.backend(), nil, 0)
+	if got := len(r.readDropIns("alice-container")); got != maxDropIns {
+		t.Fatalf("read %d drop-ins, want %d", got, maxDropIns)
 	}
 }

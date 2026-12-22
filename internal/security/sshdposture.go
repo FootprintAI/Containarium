@@ -269,6 +269,9 @@ func (r *SSHDPostureReconciler) ReconcileBox(ctx context.Context, name string) (
 	return out, markErr
 }
 
+// maxDropIns bounds the drop-in files read from one box.
+const maxDropIns = 256
+
 // readDropIns returns every *.conf under DropInDir that could be read. A
 // missing directory is an empty set — the write path creates it.
 func (r *SSHDPostureReconciler) readDropIns(name string) []sshdpolicy.DropIn {
@@ -280,6 +283,12 @@ func (r *SSHDPostureReconciler) readDropIns(name string) []sshdpolicy.DropIn {
 	for _, e := range entries {
 		if !strings.HasSuffix(e, ".conf") || strings.Contains(e, "/") {
 			continue
+		}
+		// A box's own user can create files here, so bound how many the
+		// daemon reads and holds. Each read is already capped in size.
+		if len(out) >= maxDropIns {
+			log.Printf("[sshd-posture] %s: more than %d drop-ins; ignoring the rest", name, maxDropIns)
+			break
 		}
 		content, rerr := r.incus.ReadFile(name, sshdpolicy.DropInDir+"/"+e)
 		if rerr != nil {

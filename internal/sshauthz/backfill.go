@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -108,10 +109,21 @@ func scanAccount(home, username string, now time.Time) ([]KeyRecord, error) {
 
 	var out []KeyRecord
 	skipNext := false
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	br := bufio.NewReaderSize(f, 64*1024)
+	for {
+		raw, tooLong, rerr := readBoundedLine(br, maxAuthorizedKeysLine)
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+		// A line past the bound cannot be a key. Skip it and go on, so one
+		// account's oversized line cannot make the account unreadable.
+		if tooLong {
+			continue
+		}
+		line := strings.TrimSpace(string(raw))
 		if line == "" {
 			continue
 		}
@@ -132,10 +144,41 @@ func scanAccount(home, username string, now time.Time) ([]KeyRecord, error) {
 		}
 		out = append(out, rec)
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
 	return out, nil
+}
+
+// maxAuthorizedKeysLine is the longest authorized_keys line read. A key line
+// is a few kilobytes at most.
+const maxAuthorizedKeysLine = 64 * 1024
+
+// readBoundedLine reads one line, without its newline. A line longer than max
+// is consumed to its end and reported as tooLong with no content. It returns
+// io.EOF only when no more data is left; a final line with no newline is
+// returned first.
+func readBoundedLine(r *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
+	for {
+		chunk, isPrefix, rerr := r.ReadLine()
+		if rerr != nil {
+			if len(line) > 0 && rerr == io.EOF {
+				return line, tooLong, nil
+			}
+			return nil, false, rerr
+		}
+		if !tooLong {
+			if len(line)+len(chunk) > max {
+				tooLong = true
+				line = nil
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if !isPrefix {
+			if tooLong {
+				return nil, true, nil
+			}
+			return line, false, nil
+		}
+	}
 }
 
 // Backfill registers every key found under homeRoot that the registry has no
