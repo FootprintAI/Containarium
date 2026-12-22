@@ -6,7 +6,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/footprintai/containarium/internal/client"
+	"github.com/footprintai/containarium/internal/egressproxy"
 	"github.com/footprintai/containarium/internal/sshkey"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -45,6 +48,7 @@ const (
 var (
 	sshAuthzKeysTokenFile string
 	sshAuthzKeysDaemonURL string
+	sshAuthzKeysDaemonUID int
 	sshAuthzKeysTimeout   time.Duration
 	sshAuthzKeysEnforce   bool
 )
@@ -82,7 +86,7 @@ run with --ssh-authz-keys-command to accept it.`,
 			Key:         args[3],
 			Enforce:     sshAuthzKeysEnforce,
 			Timeout:     sshAuthzKeysTimeout,
-			Authorize:   httpSSHAuthorizer(sshAuthzKeysDaemonURL, sshAuthzKeysTokenFile),
+			Authorize:   httpSSHAuthorizer(sshAuthzKeysDaemonURL, sshAuthzKeysTokenFile, sshAuthzKeysDaemonUID),
 		}, os.Stdout, os.Stderr)
 		if code != 0 {
 			os.Exit(code)
@@ -94,6 +98,7 @@ run with --ssh-authz-keys-command to accept it.`,
 func init() {
 	sshAuthzKeysCmd.Flags().StringVar(&sshAuthzKeysTokenFile, "token-file", DefaultSSHAuthzKeysTokenFile, "file holding the ssh:authorize JWT")
 	sshAuthzKeysCmd.Flags().StringVar(&sshAuthzKeysDaemonURL, "daemon-url", DefaultSSHAuthzKeysDaemonURL, "local daemon REST URL")
+	sshAuthzKeysCmd.Flags().IntVar(&sshAuthzKeysDaemonUID, "daemon-uid", 0, "uid the daemon's listener must run as; the call is refused if another account owns the loopback port (-1 disables the check)")
 	sshAuthzKeysCmd.Flags().DurationVar(&sshAuthzKeysTimeout, "timeout", defaultSSHAuthzKeysTimeout, "how long to wait for the daemon's decision")
 	sshAuthzKeysCmd.Flags().BoolVar(&sshAuthzKeysEnforce, "enforce", false, "exit 1 (not 0) when the daemon cannot be asked")
 	rootCmd.AddCommand(sshAuthzKeysCmd)
@@ -162,8 +167,14 @@ func runSSHAuthzKeys(ctx context.Context, o sshAuthzKeysOptions, stdout, stderr 
 // httpSSHAuthorizer calls the daemon's REST gateway with the token in
 // tokenFile, read per call so a re-minted token takes effect without
 // touching sshd.
-func httpSSHAuthorizer(daemonURL, tokenFile string) sshAuthorizer {
+func httpSSHAuthorizer(daemonURL, tokenFile string, daemonUID int) sshAuthorizer {
 	return func(ctx context.Context, req *pb.AuthorizeSSHRequest) (*pb.AuthorizeSSHResponse, error) {
+		// Before the token is read or sent: on a shared host any account
+		// with an ssh -R listener can bind a loopback port, so make sure the
+		// daemon is what is listening on this one.
+		if err := verifyDaemonListener(egressproxy.LoopbackOwner{}, daemonURL, daemonUID); err != nil {
+			return nil, err
+		}
 		// #nosec G304 -- operator-configured path from the sshd drop-in.
 		raw, err := os.ReadFile(tokenFile)
 		if err != nil {
@@ -180,4 +191,39 @@ func httpSSHAuthorizer(daemonURL, tokenFile string) sshAuthorizer {
 		defer func() { _ = c.Close() }()
 		return c.AuthorizeSSH(ctx, req)
 	}
+}
+
+// verifyDaemonListener refuses a loopback daemon URL whose port is served by a
+// socket not owned by daemonUID. A tenant's `ssh -R` listener on that port
+// would otherwise receive the bearer token and could answer ALLOW for any key.
+// A URL that is not loopback, or daemonUID < 0, is not checked.
+func verifyDaemonListener(o egressproxy.LoopbackOwner, daemonURL string, daemonUID int) error {
+	if daemonUID < 0 {
+		return nil
+	}
+	u, err := url.Parse(daemonURL)
+	if err != nil {
+		return fmt.Errorf("parse daemon url: %w", err)
+	}
+	switch u.Hostname() {
+	case "127.0.0.1", "localhost", "::1":
+	default:
+		return nil
+	}
+	p := u.Port()
+	if p == "" {
+		if u.Scheme == "https" {
+			p = "443"
+		} else {
+			p = "80"
+		}
+	}
+	port, err := strconv.ParseUint(p, 10, 16)
+	if err != nil {
+		return fmt.Errorf("daemon url port %q: %w", p, err)
+	}
+	if _, err := o.VerifyListener(uint16(port), uint32(daemonUID)); err != nil { // #nosec G115 -- daemonUID >= 0 checked above
+		return fmt.Errorf("refusing to call the daemon on %s: %w", daemonURL, err)
+	}
+	return nil
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/footprintai/containarium/internal/hostharden"
 )
 
 // Note: As of Go 1.20, rand is automatically seeded
@@ -62,6 +64,7 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 		if err := ensureAccountUnlocked(username); err != nil {
 			return err
 		}
+		joinTenantGroup(username)
 		return updateUserSSHKey(username, sshPublicKey, verbose)
 	}
 
@@ -99,11 +102,28 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 		return fmt.Errorf("failed to write sudoers: %w", err)
 	}
 
+	joinTenantGroup(username)
+
 	if verbose {
 		fmt.Printf("  ✓ Jump server account created: %s\n", username)
 	}
 
 	return nil
+}
+
+// joinTenantGroup puts a tenant account in hostharden.TenantGroup, the group
+// the optional loopback block (`hostharden block-tenant-loopback`) names.
+// Harmless when that block is not applied. Best effort: an account that
+// cannot join the group still works, it is only not covered by the block.
+func joinTenantGroup(username string) {
+	if !isValidUsername(username) {
+		return
+	}
+	_ = exec.Command("groupadd", "-f", hostharden.TenantGroup).Run()
+	// #nosec G204 -- username validated by isValidUsername above; the group is a constant
+	if err := exec.Command("usermod", "-aG", hostharden.TenantGroup, username).Run(); err != nil {
+		fmt.Printf("  warning: could not add %s to group %s: %v\n", username, hostharden.TenantGroup, err)
+	}
 }
 
 // DeleteJumpServerAccount removes a user account from the jump server
@@ -233,6 +253,7 @@ func ensureJumpAccountState(username string) error {
 	if err := ensureAccountUnlocked(username); err != nil {
 		return err
 	}
+	joinTenantGroup(username)
 
 	// Set home dir permissions (sshd requires 755 or stricter).
 	_ = os.Chmod(fmt.Sprintf("/home/%s", username), 0755) // #nosec G302 -- sshd requires home dir to be world-readable

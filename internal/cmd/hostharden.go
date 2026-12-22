@@ -42,11 +42,50 @@ itself runs this command WITHOUT --persist.`,
 	RunE: runHostHardenBlockMetadata,
 }
 
+var hostHardenBlockTenantLoopbackCmd = &cobra.Command{
+	Use:   "block-tenant-loopback",
+	Short: "Reject connections a tenant account opens to the host's loopback (SSH port forwarding)",
+	Long: `Puts every tenant SSH account on this host in the ` + hostharden.TenantGroup + ` group and
+inserts an OUTPUT rule rejecting loopback connections owned by that group, for
+IPv4 and IPv6. A tenant can only open such a connection through SSH port
+forwarding (-L), and the host's loopback holds services that are not meant for
+tenants. ProxyJump to container addresses and a tenant's own ssh -R listener
+are not affected.
+
+Not run by enrollment: apply it on a host you can reach another way, then check
+that tenants can still connect. --persist also installs the boot unit.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		detail, err := hostharden.BlockTenantLoopback()
+		for _, d := range detail {
+			fmt.Fprintln(cmd.OutOrStdout(), "✓", d)
+		}
+		if err != nil {
+			return err
+		}
+		if !hostHardenPersist {
+			return nil
+		}
+		bin, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("resolve this binary's path for the boot unit: %w", err)
+		}
+		if err := hostharden.InstallTenantLoopbackUnit(bin); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "✓ boot unit %s installed and enabled\n", hostharden.TenantLoopbackUnitPath)
+		return nil
+	},
+}
+
 var hostHardenPersist bool
 
 func init() {
 	rootCmd.AddCommand(hostHardenCmd)
 	hostHardenCmd.AddCommand(hostHardenBlockMetadataCmd)
+	hostHardenCmd.AddCommand(hostHardenBlockTenantLoopbackCmd)
+	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
+		"also install and enable the boot unit that re-applies the rule after a reboot")
 	hostHardenBlockMetadataCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
 		"also install and enable the boot unit that re-applies the rule after a reboot")
 }
