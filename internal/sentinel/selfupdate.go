@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -69,6 +70,11 @@ func fetchReleaseHandler(binaryPath string) http.Handler {
 			tag = "v" + tag
 		}
 
+		if err := validateReleaseTag(tag); err != nil {
+			http.Error(w, fmt.Sprintf(`{"error":"%v"}`, err), http.StatusBadRequest)
+			return
+		}
+
 		log.Printf("[sentinel-selfupdate] operator requested upgrade to %s", tag)
 
 		if err := fetchAndInstallRelease(ctx, tag, binaryPath); err != nil {
@@ -97,11 +103,28 @@ func fetchReleaseHandler(binaryPath string) http.Handler {
 	})
 }
 
+// releaseTagRE is a release tag such as v0.48.0 or v0.48.0-rc.1.
+var releaseTagRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$`)
+
+// validateReleaseTag rejects anything that is not a plain release tag: no
+// slashes, dot segments, query or fragment characters.
+func validateReleaseTag(tag string) error {
+	if len(tag) > 64 || !releaseTagRE.MatchString(tag) {
+		return fmt.Errorf("invalid release tag %q", tag)
+	}
+	return nil
+}
+
 // fetchAndInstallRelease downloads the containarium-linux-amd64 binary for
 // the given tag from GitHub Releases, verifies it against SHA256SUMS.txt,
 // smoke-tests it with `version`, and atomically swaps the sentinel binary.
 // Callers restart the sentinel service after this returns nil.
 func fetchAndInstallRelease(ctx context.Context, tag, binaryPath string) error {
+	// The tag becomes a path segment of the download URL, so it must not be
+	// able to climb out of the project's release path.
+	if err := validateReleaseTag(tag); err != nil {
+		return err
+	}
 	base := githubReleaseBaseURL + "/" + tag
 	binURL := base + "/" + releaseBinaryName
 	sumsURL := base + "/SHA256SUMS.txt"

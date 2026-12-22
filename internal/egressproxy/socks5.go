@@ -1,7 +1,9 @@
 package egressproxy
 
 import (
+	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -20,6 +22,20 @@ import (
 // enough for an HTTP(S) browser. It is meant to be bound to loopback and
 // exposed to the box exclusively through the authenticated ssh -R tunnel.
 func ServeSOCKS5(ctx context.Context, listenAddr string, logf func(string, ...any)) (string, error) {
+	return ServeSOCKS5Auth(ctx, listenAddr, nil, logf)
+}
+
+// SOCKS5Auth is the username and password (RFC 1929) a client must present.
+type SOCKS5Auth struct {
+	Username string
+	Password string
+}
+
+// ServeSOCKS5Auth is ServeSOCKS5 that, when auth is not nil, refuses a client
+// that does not present those credentials. The proxy is reached through an
+// ssh -R listener on a host other tenants share, so without credentials any
+// of them could use it to egress from the operator's machine.
+func ServeSOCKS5Auth(ctx context.Context, listenAddr string, auth *SOCKS5Auth, logf func(string, ...any)) (string, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
@@ -37,14 +53,14 @@ func ServeSOCKS5(ctx context.Context, listenAddr string, logf func(string, ...an
 			if err != nil {
 				return
 			}
-			go socksHandle(c)
+			go socksHandle(c, auth)
 		}
 	}()
 	logf("socks5 listening on %s", ln.Addr())
 	return ln.Addr().String(), nil
 }
 
-func socksHandle(c net.Conn) {
+func socksHandle(c net.Conn, auth *SOCKS5Auth) {
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
 
@@ -53,11 +69,25 @@ func socksHandle(c net.Conn) {
 	if _, err := io.ReadFull(c, hdr); err != nil || hdr[0] != 0x05 {
 		return
 	}
-	if _, err := io.ReadFull(c, make([]byte, int(hdr[1]))); err != nil {
+	methods := make([]byte, int(hdr[1]))
+	if _, err := io.ReadFull(c, methods); err != nil {
 		return
 	}
-	if _, err := c.Write([]byte{0x05, 0x00}); err != nil { // no-auth
-		return
+	if auth == nil {
+		if _, err := c.Write([]byte{0x05, 0x00}); err != nil { // no-auth
+			return
+		}
+	} else {
+		if !bytes.Contains(methods, []byte{0x02}) {
+			_, _ = c.Write([]byte{0x05, 0xFF}) // no acceptable method
+			return
+		}
+		if _, err := c.Write([]byte{0x05, 0x02}); err != nil {
+			return
+		}
+		if !socksCheckPassword(c, auth) {
+			return
+		}
 	}
 
 	// Request: VER, CMD, RSV, ATYP
@@ -112,4 +142,39 @@ func socksHandle(c net.Conn) {
 	go func() { _, _ = io.Copy(up, c); done <- struct{}{} }()
 	go func() { _, _ = io.Copy(c, up); done <- struct{}{} }()
 	<-done
+}
+
+// socksCheckPassword runs the RFC 1929 sub-negotiation and reports whether the
+// client presented the expected credentials.
+func socksCheckPassword(c net.Conn, auth *SOCKS5Auth) bool {
+	v := make([]byte, 2)
+	if _, err := io.ReadFull(c, v[:1]); err != nil || v[0] != 0x01 {
+		return false
+	}
+	read := func() ([]byte, bool) {
+		if _, err := io.ReadFull(c, v[1:2]); err != nil {
+			return nil, false
+		}
+		b := make([]byte, int(v[1]))
+		if _, err := io.ReadFull(c, b); err != nil {
+			return nil, false
+		}
+		return b, true
+	}
+	user, ok := read()
+	if !ok {
+		return false
+	}
+	pass, ok := read()
+	if !ok {
+		return false
+	}
+	okUser := subtle.ConstantTimeCompare(user, []byte(auth.Username))
+	okPass := subtle.ConstantTimeCompare(pass, []byte(auth.Password))
+	if okUser&okPass != 1 {
+		_, _ = c.Write([]byte{0x01, 0x01})
+		return false
+	}
+	_, err := c.Write([]byte{0x01, 0x00})
+	return err == nil
 }

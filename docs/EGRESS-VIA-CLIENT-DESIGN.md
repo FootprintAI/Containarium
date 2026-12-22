@@ -63,6 +63,10 @@ containarium egress-via-client <box> [--socks-port 1080] [--show]
 - Runs on the operator's machine. Starts a local SOCKS (or `--socks host:port`
   to reuse one), opens the egress channel to the CP, and prints the in-box proxy
   address to point apps at (`socks5://127.0.0.1:P`).
+- The local SOCKS asks for a random per-session username and password, which
+  the command prints as `socks5://user:password@addr`. Pass `--socks-no-auth` for
+  clients that cannot send SOCKS credentials (Chrome); anyone who can reach the
+  box host's loopback can then use the proxy.
 - `--show` reveals the live stream count; Ctrl-C tears everything down.
 - MCP `egress_via_client` wraps the same Go function (thin).
 
