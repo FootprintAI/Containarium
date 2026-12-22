@@ -1121,8 +1121,9 @@ type Container struct {
 	// when it ran synchronously, such as an image pull failure or a refused
 	// network guard. Set only while state is ERROR after a failed create, on
 	// the daemon that ran it and on a daemon that forwarded the create to it.
-	// Empty in every other state, and from a daemon that predates the field
-	// (ERROR then carries no cause). Read-only; held in memory by the daemon
+	// Empty in every other state, to a caller without containers:write (the
+	// scope a create needs), and from a daemon that predates the field (ERROR
+	// then carries no cause). Read-only; held in memory by the daemon
 	// that ran the create, so a daemon restart forgets it.
 	ProvisioningError string `protobuf:"bytes,37,opt,name=provisioning_error,json=provisioningError,proto3" json:"provisioning_error,omitempty"`
 	unknownFields     protoimpl.UnknownFields

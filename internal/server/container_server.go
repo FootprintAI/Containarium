@@ -1687,7 +1687,7 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 				State:    pb.ContainerState_CONTAINER_STATE_ERROR,
 				// The caller polling an async create learns why it failed,
 				// as a synchronous create's caller does (#4250).
-				ProvisioningError: snap.Error.Error(),
+				ProvisioningError: provisioningErrorFor(ctx, snap.Error.Error()),
 			},
 		}, nil
 	}

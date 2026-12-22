@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/footprintai/containarium/internal/auth"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -98,6 +99,7 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 	c := resp.GetContainer()
 	switch c.GetState() {
 	case pb.ContainerState_CONTAINER_STATE_ERROR:
+		c.ProvisioningError = provisioningErrorFor(ctx, c.ProvisioningError)
 	case pb.ContainerState_CONTAINER_STATE_CREATING, pb.ContainerState_CONTAINER_STATE_PROVISIONING:
 		c.ProvisioningError = ""
 	default:
@@ -108,4 +110,16 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 	c.Pool = s.resolvePool(c.BackendId)
 	c.SshHost = s.sshHost
 	return c, true
+}
+
+// provisioningErrorFor returns cause for a caller allowed to create boxes
+// (containers:write) and "" for any other. The cause is the create's error
+// text, which can quote a failed step's output: a synchronous create returned
+// it only to a caller with create authority, and a read-only token keeps
+// seeing ERROR without it (#4250).
+func provisioningErrorFor(ctx context.Context, cause string) string {
+	if auth.RequireScope(ctx, auth.ScopeContainersWrite) != nil {
+		return ""
+	}
+	return cause
 }

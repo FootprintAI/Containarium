@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/pkg/core/box"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -301,5 +302,31 @@ func TestCreateContainer_SettledForwardedCreateKeepsARecordStoredMeanwhile(t *te
 	}
 	if got := s.loadForwardedCreation("alice"); got == nil || got != concurrent {
 		t.Errorf("record = %+v, want the one stored during the call kept", got)
+	}
+}
+
+// The cause is the create's error, which a synchronous create returned only
+// to a caller allowed to create: a reader without containers:write gets the
+// ERROR state without it (CodeRabbit on PR #4532, round 3).
+func TestGetContainer_FailureCauseNeedsCreateAuthority(t *testing.T) {
+	stubJumpAccounts(t)
+	boxes := &failingBoxes{err: errors.New(pullFailure)}
+	s := asyncTestServer(&boxes.slowBoxes)
+	s.boxBackend = boxes
+	if _, err := s.CreateContainer(asyncCreateCtx(context.Background()), &pb.CreateContainerRequest{Username: "alice", Async: true}); err != nil {
+		t.Fatalf("async create: %v", err)
+	}
+	waitPendingDone(t, s, "alice")
+
+	readOnly := auth.ContextWithTestSubjectScopes(context.Background(), "alice", nil, []string{auth.ScopeContainersRead})
+	got, err := s.GetContainer(readOnly, &pb.GetContainerRequest{Username: "alice"})
+	if err != nil {
+		t.Fatalf("GetContainer: %v", err)
+	}
+	if got.GetContainer().GetState() != pb.ContainerState_CONTAINER_STATE_ERROR {
+		t.Fatalf("state = %v, want ERROR", got.GetContainer().GetState())
+	}
+	if e := got.GetContainer().GetProvisioningError(); e != "" {
+		t.Errorf("a read-only caller got the cause %q", e)
 	}
 }
