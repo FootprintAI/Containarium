@@ -90,7 +90,8 @@ func (x *VolumeAttachment) GetReadOnly() bool {
 // Volume is a CephFS custom (filesystem) volume.
 type Volume struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Volume name (unique within the pool).
+	// Volume name, unique per tenant. On Incus: letters, digits, '-' and '_',
+	// starting and ending with a letter or digit; '.' is refused.
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// CephFS storage pool backing the volume.
 	Pool string `protobuf:"bytes,2,opt,name=pool,proto3" json:"pool,omitempty"`
@@ -171,7 +172,8 @@ func (x *Volume) GetAttachments() []*VolumeAttachment {
 
 type CreateVolumeRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Volume name.
+	// Volume name, unique per tenant (see Volume.name for the allowed
+	// characters). A refused name is INVALID_ARGUMENT.
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// Quota in bytes. Required (> 0) so a shared scratch space can't grow
 	// unbounded on the cluster.
@@ -601,7 +603,8 @@ type AttachVolumeRequest struct {
 	Volume string `protobuf:"bytes,1,opt,name=volume,proto3" json:"volume,omitempty"`
 	// CephFS pool. Empty = detected default.
 	Pool string `protobuf:"bytes,2,opt,name=pool,proto3" json:"pool,omitempty"`
-	// Container (tenant) to attach into.
+	// Box to attach into. On Incus it must be the caller's own box, named as
+	// "<tenant>" or "<tenant>-container"; any other is PERMISSION_DENIED.
 	Container string `protobuf:"bytes,3,opt,name=container,proto3" json:"container,omitempty"`
 	// Mount path inside the container.
 	MountPath string `protobuf:"bytes,4,opt,name=mount_path,json=mountPath,proto3" json:"mount_path,omitempty"`
@@ -721,9 +724,10 @@ func (x *AttachVolumeResponse) GetMessage() string {
 }
 
 type DetachVolumeRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Volume        string                 `protobuf:"bytes,1,opt,name=volume,proto3" json:"volume,omitempty"`
-	Container     string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Volume string                 `protobuf:"bytes,1,opt,name=volume,proto3" json:"volume,omitempty"`
+	// Box to detach from; the same rule as AttachVolumeRequest.container.
+	Container     string `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
