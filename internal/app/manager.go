@@ -296,7 +296,9 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 // the route is kept too: in one daemon process that cannot happen (this app's
 // row holds the label and the app lock keeps it there), and with a second
 // daemon on the same apps database and proxy the route this deploy appended
-// stays behind the holder's — this rollback does not protect that topology.
+// is kept next to the holder's (which of the two comes first in the route list
+// depends on the order they were added) — this rollback does not protect that
+// topology.
 // When the holders cannot be read the route is kept and logged.
 func (m *Manager) rollbackRoute(ctx context.Context, app *v1.App) {
 	holders, err := m.store.SubdomainHolders(ctx, appHostForms(app.Subdomain, m.baseDomain))
@@ -410,8 +412,9 @@ func (m *Manager) RestartApp(ctx context.Context, username, appName string) (*v1
 
 // DeleteApp deletes an application
 func (m *Manager) DeleteApp(ctx context.Context, username, appName string, removeData bool) error {
-	// A deploy of this app holds its lock until its final save (#4542 B4).
-	// Refuse at once instead of waiting behind a build of unknown length.
+	// A deploy of this app holds its lock until its final save (#4542 B4),
+	// and another delete holds it while it runs. Refuse at once instead of
+	// waiting behind a build of unknown length.
 	if err := ctx.Err(); err != nil {
 		return err
 	}

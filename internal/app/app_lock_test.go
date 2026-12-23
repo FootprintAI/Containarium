@@ -23,6 +23,9 @@ func TestAppLocks(t *testing.T) {
 		}
 		done <- err
 	}()
+	// Cancel only once the caller is waiting, so the wait path is the one
+	// that ends (not the up-front check).
+	waitForLockRefs(t, &l, "alice/web", 2)
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled lock = %v, want context.Canceled", err)
@@ -56,10 +59,41 @@ func TestAppLocks(t *testing.T) {
 		}
 	}
 
+	// A context that ends while the lock is granted: the grant is given back
+	// and the caller gets the context error (the lock does not rely on the
+	// caller's next step honouring the context).
+	if r, err := l.lock(&endsAfterFirstCheck{Context: context.Background()}, "alice", "web"); err == nil {
+		r()
+		t.Error("a caller whose context ended at the grant kept the lock")
+	} else if !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want context.Canceled", err)
+	}
+	if r, ok := l.tryLock("alice", "web"); !ok {
+		t.Error("lock not given back after the post-grant check")
+	} else {
+		r()
+	}
+
 	l.mu.Lock()
 	n := len(l.locks)
 	l.mu.Unlock()
 	if n != 0 {
 		t.Errorf("%d lock entries left, want 0", n)
 	}
+}
+
+// endsAfterFirstCheck reports no error on its first Err call and
+// context.Canceled afterwards; its Done channel never closes. It stands for a
+// context that ends exactly when the lock is granted.
+type endsAfterFirstCheck struct {
+	context.Context
+	calls int
+}
+
+func (c *endsAfterFirstCheck) Err() error {
+	c.calls++
+	if c.calls == 1 {
+		return nil
+	}
+	return context.Canceled
 }

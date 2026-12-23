@@ -20,8 +20,9 @@ var (
 	// ErrSubdomainChange: a redeploy asked for a label other than the one
 	// the app already has.
 	ErrSubdomainChange = errors.New("a redeploy cannot change an app's subdomain")
-	// ErrAppBusy: another operation on the app (a deploy) is in progress.
-	ErrAppBusy = errors.New("a deploy of this app is in progress; retry when it has finished")
+	// ErrAppBusy: another operation on the app (a deploy or a delete) is in
+	// progress.
+	ErrAppBusy = errors.New("another operation on this app (a deploy or a delete) is in progress; retry when it has finished")
 )
 
 // AppRef names an app by its owner and name.

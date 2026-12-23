@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -385,8 +386,10 @@ func TestDeployApp_RollbackKeepsAnotherAppsRoute(t *testing.T) {
 		if a.State != v1.AppState_APP_STATE_RUNNING {
 			return false
 		}
-		// Between the label check and the final save, another tenant came
-		// to hold the label (for example through another daemon).
+		// Between the label check and the final save, this app's row was
+		// deleted and another tenant came to hold the label (possible only
+		// with another daemon), so the other app is the only holder.
+		delete(store.apps, a.Username+"/"+a.Name)
 		store.apps["bob/x"] = &v1.App{Id: "id-bob", Username: "bob", Name: "x", Subdomain: "shop"}
 		return true
 	}
@@ -426,14 +429,15 @@ func TestDeployApp_DeleteDuringBuildIsRefused(t *testing.T) {
 	ctx := context.Background()
 
 	firstDone := make(chan error, 1)
-	go func() { _, _, err := m.DeployApp(ctx, deployReq(t, "first")); firstDone <- err }()
-	<-building
+	firstReq, secondReq := deployReq(t, "first"), deployReq(t, "second")
+	go func() { _, _, err := m.DeployApp(ctx, firstReq); firstDone <- err }()
+	awaitBuild(t, building, firstDone)
 
 	if err := m.DeleteApp(ctx, "alice", "web", false); !errors.Is(err, ErrAppBusy) {
 		t.Errorf("DeleteApp during the build = %v, want ErrAppBusy", err)
 	}
 	secondDone := make(chan error, 1)
-	go func() { _, _, err := m.DeployApp(ctx, deployReq(t, "second")); secondDone <- err }()
+	go func() { _, _, err := m.DeployApp(ctx, secondReq); secondDone <- err }()
 
 	close(unblock)
 	if err := <-firstDone; err != nil {
@@ -469,8 +473,10 @@ func TestDeployApp_CancelledCallersNeverRunLater(t *testing.T) {
 	ctx := context.Background()
 
 	firstDone := make(chan error, 1)
-	go func() { _, _, err := m.DeployApp(ctx, deployReq(t, "first")); firstDone <- err }()
-	<-building
+	firstReq := deployReq(t, "first")
+	waitReq := &v1.DeployAppRequest{Username: "alice", AppName: "web", SourceTarball: dockerfileTarball(t)}
+	go func() { _, _, err := m.DeployApp(ctx, firstReq); firstDone <- err }()
+	awaitBuild(t, building, firstDone)
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -482,7 +488,7 @@ func TestDeployApp_CancelledCallersNeverRunLater(t *testing.T) {
 	waitCtx, stopWaiting := context.WithCancel(ctx)
 	secondDone := make(chan error, 1)
 	go func() {
-		_, _, err := m.DeployApp(waitCtx, &v1.DeployAppRequest{Username: "alice", AppName: "web", SourceTarball: dockerfileTarball(t)})
+		_, _, err := m.DeployApp(waitCtx, waitReq)
 		secondDone <- err
 	}()
 	waitForLockRefs(t, &m.locks, "alice/web", 2)
@@ -511,9 +517,24 @@ func TestDeployApp_CancelledCallersNeverRunLater(t *testing.T) {
 	release()
 }
 
-// waitForLockRefs waits until key has want holders and waiters.
+// awaitBuild waits for the first deploy to reach its build, and fails the
+// test if that deploy ends first or nothing happens within a bound.
+func awaitBuild(t *testing.T, building <-chan struct{}, deployDone <-chan error) {
+	t.Helper()
+	select {
+	case <-building:
+	case err := <-deployDone:
+		t.Fatalf("first DeployApp ended before its build: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("first DeployApp never reached its build")
+	}
+}
+
+// waitForLockRefs waits, for at most 10 s, until key has want holders and
+// waiters.
 func waitForLockRefs(t *testing.T, l *appLocks, key string, want int) {
 	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		l.mu.Lock()
 		e := l.locks[key]
@@ -524,6 +545,9 @@ func waitForLockRefs(t *testing.T, l *appLocks, key string, want int) {
 		l.mu.Unlock()
 		if n >= want {
 			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("lock %s has %d holders and waiters, want %d", key, n, want)
 		}
 		runtime.Gosched()
 	}
@@ -580,5 +604,26 @@ func TestAppHostForms(t *testing.T) {
 		if got := appHostForms(tt.in, "example.com"); !slices.Equal(got, tt.want) {
 			t.Errorf("appHostForms(%q) = %v, want %v", tt.in, got, tt.want)
 		}
+	}
+}
+
+// A delete while another operation (here a delete) holds the app is refused
+// with ErrAppBusy, whose text does not claim a deploy is running.
+func TestDeleteApp_RefusedWhileAnotherOperationHoldsTheApp(t *testing.T) {
+	m, store, _ := newDeployManager(t, &v1.App{Id: "id-1", Username: "alice", Name: "web", Subdomain: "shop"})
+	release, ok := m.locks.tryLock("alice", "web")
+	if !ok {
+		t.Fatal("tryLock")
+	}
+	err := m.DeleteApp(context.Background(), "alice", "web", false)
+	release()
+	if !errors.Is(err, ErrAppBusy) {
+		t.Fatalf("DeleteApp = %v, want ErrAppBusy", err)
+	}
+	if !strings.Contains(err.Error(), "another operation on this app") {
+		t.Errorf("message %q does not say another operation is in progress", err)
+	}
+	if got := store.subdomains(); !slices.Equal(got, []string{"shop"}) {
+		t.Errorf("stored = %v, the refused delete must not run", got)
 	}
 }

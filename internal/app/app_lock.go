@@ -53,7 +53,8 @@ func (l *appLocks) releaser(key string, e *appLock) func() {
 }
 
 // lock waits for the lock of username/name until ctx ends. It returns the
-// release function, or ctx's error, in which case the lock was not taken.
+// release function, or ctx's error, in which case the lock is not held: a
+// context that ends at the moment the lock is granted gives the lock back.
 func (l *appLocks) lock(ctx context.Context, username, name string) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -62,7 +63,12 @@ func (l *appLocks) lock(ctx context.Context, username, name string) (func(), err
 	e := l.entry(key)
 	select {
 	case e.held <- struct{}{}:
-		return l.releaser(key, e), nil
+		release := l.releaser(key, e)
+		if err := ctx.Err(); err != nil {
+			release()
+			return nil, err
+		}
+		return release, nil
 	case <-ctx.Done():
 		l.unref(key, e)
 		return nil, ctx.Err()
