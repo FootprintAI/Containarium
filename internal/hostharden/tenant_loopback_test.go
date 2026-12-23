@@ -34,7 +34,7 @@ func noSleep(time.Duration) {}
 
 func block(t *testing.T, run runner, ipv6Up bool) (BlockResult, error) {
 	t.Helper()
-	return blockTenantLoopback(run, noSleep, writePasswd(t), procWithIPv6(t, ipv6Up))
+	return blockTenantLoopback(run, noSleep, writePasswd(t), procWithIPv6(t, ipv6Up), DefaultXtablesWait)
 }
 
 func detailText(r BlockResult) string {
@@ -297,7 +297,7 @@ func TestInstallTenantLoopbackUnit(t *testing.T) {
 	}
 	unit := string(data)
 	for _, want := range []string{
-		"ExecStart=/usr/local/bin/containariumd hostharden block-tenant-loopback\n",
+		"ExecStart=/usr/local/bin/containariumd hostharden block-tenant-loopback --xtables-wait 30\n",
 		// Applied before sshd accepts logins after a reboot; ordering only,
 		// so a failed unit never keeps sshd down.
 		"Before=ssh.service sshd.service\n",
@@ -343,6 +343,9 @@ func TestJoinTenantGroup(t *testing.T) {
 		check2      bool   // both -C exit 2 (a bad parameter: the group name does not resolve)
 		groupExists bool   // getent finds the group
 		listed      string // iptables -S OUTPUT output
+		listed6     string // ip6tables -S OUTPUT output
+		listErr     error  // both -S OUTPUT fail
+		getentErr   error  // getent fails this way (default: exit 2, no group)
 		wantErr     bool
 		wantActive  bool
 	}{
@@ -363,13 +366,21 @@ func TestJoinTenantGroup(t *testing.T) {
 		// The group was deleted after the rule went in: the rule holds the
 		// numeric gid, so it is still there and the block is active.
 		{name: "groupadd fails, group deleted under a live rule", fail: "groupadd", check2: true, wantErr: true, wantActive: true,
-			listed: "-P OUTPUT ACCEPT\n-A OUTPUT -o lo -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -m owner --gid-owner 1005 --suppl-groups -j REJECT --reject-with tcp-reset\n"},
+			listed: "-P OUTPUT ACCEPT\n" + realRuleLine + "\n"},
+		// Fail-closed side of the exit-2 exception (S17).
+		{name: "groupadd fails, no group, exit 2, listing fails", fail: "groupadd", check2: true, listErr: exitCode(4), wantErr: true, wantActive: true},
+		{name: "groupadd fails, getent exit 1, rule check exit 2", fail: "groupadd", check2: true, getentErr: exitCode(1), wantErr: true, wantActive: true},
+		{name: "groupadd fails, getent non-exit error, rule check exit 2", fail: "groupadd", check2: true, getentErr: errors.New("getent: executable file not found"), wantErr: true, wantActive: true},
+		{name: "groupadd fails, rule only in the ip6tables listing", fail: "groupadd", check2: true, listed6: "-P OUTPUT ACCEPT\n" + realRuleLine + "\n", wantErr: true, wantActive: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := func(name string, args ...string) ([]byte, error) {
 				line := name + " " + strings.Join(args, " ")
 				switch {
 				case name == "getent":
+					if tt.getentErr != nil {
+						return nil, tt.getentErr
+					}
 					if tt.groupExists {
 						return nil, nil
 					}
@@ -377,6 +388,12 @@ func TestJoinTenantGroup(t *testing.T) {
 				case tt.fail != "" && strings.Contains(line, tt.fail+" "):
 					return []byte("boom"), errors.New("exit 1")
 				case strings.HasSuffix(line, " -S OUTPUT"):
+					if tt.listErr != nil {
+						return []byte("Another app is currently holding the xtables lock"), tt.listErr
+					}
+					if name == "ip6tables" {
+						return []byte(tt.listed6), nil
+					}
 					return []byte(tt.listed), nil
 				case tt.check2 && (line == ruleCheck || line == rule6Check):
 					return []byte("iptables v1.8.10 (legacy): owner: Bad value"), exitCode(2)
@@ -499,5 +516,73 @@ func TestEnsureGroup_UnderAccountLock(t *testing.T) {
 	}
 	if len(adds) != 2 || adds[1] != "flock -w 30 "+AccountLockFile+" groupadd -f "+TenantGroup {
 		t.Fatalf("groupadd calls = %q", adds)
+	}
+}
+
+// realRuleLine is the tenant rule as `iptables -S OUTPUT` prints it: --syn
+// expanded to --tcp-flags, an implicit -m tcp, and the group as a number.
+const realRuleLine = "-A OUTPUT -o lo -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -m owner --gid-owner 1005 --suppl-groups -j REJECT --reject-with tcp-reset"
+
+func TestListsTenantRule(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"real -S shape, numeric gid", realRuleLine, true},
+		// -S prints a number, so the deleted group's gid cannot be told
+		// from another group's: any gid matches, which is the safe side.
+		{"another numeric gid", strings.Replace(realRuleLine, "1005", "2042", 1), true},
+		{"group printed by name", strings.Replace(realRuleLine, "1005", TenantGroup, 1), true},
+		{"no --suppl-groups", strings.Replace(realRuleLine, " --suppl-groups", "", 1), false},
+		{"uid-owner reject on lo", "-A OUTPUT -o lo -m owner --uid-owner 1001 -j REJECT --reject-with icmp-port-unreachable", false},
+		{"IMDS rule", "-A FORWARD -s 10.0.3.0/24 -d 169.254.169.254/32 -j DROP", false},
+		{"plain reject on lo", "-A OUTPUT -o lo -j REJECT --reject-with tcp-reset", false},
+		{"same shape in another chain", strings.Replace(realRuleLine, "-A OUTPUT", "-A INPUT", 1), false},
+		{"other interface", strings.Replace(realRuleLine, "-o lo", "-o eth0", 1), false},
+		{"drop, not reject", strings.Replace(realRuleLine, "-j REJECT --reject-with tcp-reset", "-j DROP", 1), false},
+		{"udp", strings.Replace(realRuleLine, "-p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN", "-p udp", 1), false},
+		{"policy line", "-P OUTPUT ACCEPT", false},
+		{"empty", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			listing := "-P OUTPUT ACCEPT\n" + tt.line + "\n"
+			if got := listsTenantRule(listing); got != tt.want {
+				t.Errorf("listsTenantRule(%q) = %v, want %v", tt.line, got, tt.want)
+			}
+		})
+	}
+}
+
+// The command path waits at most 5 s for the xtables lock; the boot unit
+// passes a longer wait so a lock held at boot does not leave sshd up
+// without the rule.
+func TestXtablesWait_CommandAndBootUnit(t *testing.T) {
+	var lines []string
+	run := func(name string, args ...string) ([]byte, error) {
+		lines = append(lines, name+" "+strings.Join(args, " "))
+		if (name == "iptables" || name == "ip6tables") && len(args) > 2 && args[2] == "-C" {
+			return nil, exitCode(1)
+		}
+		return nil, nil
+	}
+	if _, err := blockTenantLoopback(run, noSleep, writePasswd(t), procWithIPv6(t, false), BootXtablesWait); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "iptables -w 30 -I "+wantRule) {
+		t.Errorf("boot wait not used:\n%s", strings.Join(lines, "\n"))
+	}
+	if DefaultXtablesWait != 5 || BootXtablesWait != 30 {
+		t.Errorf("waits = %d / %d, want 5 (command) / 30 (boot)", DefaultXtablesWait, BootXtablesWait)
+	}
+	unitPath := filepath.Join(t.TempDir(), "u.service")
+	var calls []call
+	frun := fakeRunner(t, &calls, map[string]result{"systemctl": {}})
+	if err := installTenantLoopbackUnit(frun, unitPath, "/usr/local/bin/containariumd"); err != nil {
+		t.Fatal(err)
+	}
+	unit, _ := os.ReadFile(unitPath) // #nosec G304 -- test-owned temp path
+	if !strings.Contains(string(unit), "ExecStart=/usr/local/bin/containariumd hostharden block-tenant-loopback --xtables-wait 30\n") {
+		t.Errorf("unit does not pass the boot wait:\n%s", unit)
 	}
 }

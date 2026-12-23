@@ -64,7 +64,8 @@ IPv6 on lo that cannot be covered is a WARNING and a non-zero exit.
 rule is in place.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runBlockTenantLoopback(cmd.OutOrStdout(), hostHardenPersist, hostharden.BlockTenantLoopback, func() error {
+		block := func() (hostharden.BlockResult, error) { return hostharden.BlockTenantLoopback(hostHardenXtablesWait) }
+		return runBlockTenantLoopback(cmd.OutOrStdout(), hostHardenPersist, block, func() error {
 			bin, err := os.Executable()
 			if err != nil {
 				return fmt.Errorf("resolve this binary's path for the boot unit: %w", err)
@@ -99,7 +100,10 @@ func runBlockTenantLoopback(out io.Writer, persist bool, block func() (hostharde
 	return err
 }
 
-var hostHardenPersist bool
+var (
+	hostHardenPersist     bool
+	hostHardenXtablesWait int
+)
 
 func init() {
 	rootCmd.AddCommand(hostHardenCmd)
@@ -107,6 +111,8 @@ func init() {
 	hostHardenCmd.AddCommand(hostHardenBlockTenantLoopbackCmd)
 	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
 		"also install and enable the boot unit that re-applies the rule after a reboot")
+	hostHardenBlockTenantLoopbackCmd.Flags().IntVar(&hostHardenXtablesWait, "xtables-wait", hostharden.DefaultXtablesWait,
+		"seconds each iptables call waits for the xtables lock (the boot unit passes a longer wait)")
 	hostHardenBlockMetadataCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
 		"also install and enable the boot unit that re-applies the rule after a reboot")
 }

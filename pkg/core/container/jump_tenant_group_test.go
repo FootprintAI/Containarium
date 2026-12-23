@@ -179,25 +179,30 @@ func TestFinishNewJumpAccount_RollsBackEveryFailedStep(t *testing.T) {
 	boom := errors.New("boom")
 	for _, failAt := range []string{"unlock", "sshkey", "sudoers", "join"} {
 		t.Run(failAt, func(t *testing.T) {
-			removed := false
+			removals := 0
+			var ran []string
 			stubTenantGroup(t,
 				func(string) (bool, error) {
+					ran = append(ran, "join")
 					if failAt == "join" {
 						return true, boom
 					}
 					return false, nil
 				},
-				func(string) error { removed = true; return errors.New("userdel: cannot lock /etc/passwd") })
+				func(string) error { removals++; return errors.New("userdel: cannot lock /etc/passwd") })
 			prev := newAccountSteps
 			newAccountSteps = jumpAccountSteps{
-				unlock:  func(string) error { return errIf(failAt == "unlock", boom) },
-				sshKey:  func(string, string, bool) error { return errIf(failAt == "sshkey", boom) },
-				sudoers: func(string) error { return errIf(failAt == "sudoers", boom) },
+				unlock:  func(string) error { ran = append(ran, "unlock"); return errIf(failAt == "unlock", boom) },
+				sshKey:  func(string, string, bool) error { ran = append(ran, "sshkey"); return errIf(failAt == "sshkey", boom) },
+				sudoers: func(string) error { ran = append(ran, "sudoers"); return errIf(failAt == "sudoers", boom) },
 			}
 			t.Cleanup(func() { newAccountSteps = prev })
 			err := finishNewJumpAccount("alice", testSSHKey, false)
-			if err == nil || !removed {
-				t.Fatalf("err = %v removed = %v, want an error and the account removed", err, removed)
+			if !errors.Is(err, boom) || removals != 1 {
+				t.Fatalf("err = %v removals = %d, want the step's error and exactly one rollback", err, removals)
+			}
+			if ran[len(ran)-1] != failAt {
+				t.Errorf("steps run = %v: a step ran after %q failed", ran, failAt)
 			}
 			if !strings.Contains(err.Error(), "rollback FAILED") {
 				t.Errorf("a failed rollback is not in the error: %v", err)

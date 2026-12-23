@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,6 +75,15 @@ type BlockResult struct {
 	RuleInPlace bool
 }
 
+// xtables lock waits, in seconds. The command and the daemon's check wait at
+// most DefaultXtablesWait, so the check cannot hold the account lock for
+// long; the boot unit passes BootXtablesWait, so a lock held at boot does not
+// leave sshd up without the rule (the unit's TimeoutStartSec still bounds it).
+const (
+	DefaultXtablesWait = 5
+	BootXtablesWait    = 30
+)
+
 // AccountLockFile is the flock the daemon's account changes (useradd, and the
 // group join here) serialize on across processes.
 const AccountLockFile = "/var/lock/containarium-useradd.lock"
@@ -84,11 +94,15 @@ const AccountLockFile = "/var/lock/containarium-useradd.lock"
 // loop never delays it. IPv6 loopback that is up but cannot be covered is an
 // error. Idempotent. It is not applied by enrollment: run it on a host you can
 // reach another way if it goes wrong.
-func BlockTenantLoopback() (BlockResult, error) {
-	return blockTenantLoopback(defaultRunner, time.Sleep, "/etc/passwd", "/proc")
+//
+// xtWait is how long each iptables call waits for the xtables lock, in
+// seconds (DefaultXtablesWait from the command line, BootXtablesWait from
+// the boot unit).
+func BlockTenantLoopback(xtWait int) (BlockResult, error) {
+	return blockTenantLoopback(defaultRunner, time.Sleep, "/etc/passwd", "/proc", xtWait)
 }
 
-func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, procRoot string) (BlockResult, error) {
+func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, procRoot string, xtWait int) (BlockResult, error) {
 	var res BlockResult
 	add := func(k DetailKind, format string, a ...any) {
 		res.Details = append(res.Details, Detail{Kind: k, Text: fmt.Sprintf(format, a...)})
@@ -106,11 +120,11 @@ func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, proc
 	rule := tenantLoopbackRule()
 	ruleText := strings.Join(rule, " ")
 	insert := func(tool string) error {
-		if _, err := run(tool, xtArgs("-C")...); err == nil {
+		if _, err := run(tool, xtArgs(xtWait, "-C")...); err == nil {
 			add(DetailDone, "already present: %s %s", tool, ruleText)
 			return nil
 		}
-		if out, err := run(tool, xtArgs("-I")...); err != nil {
+		if out, err := run(tool, xtArgs(xtWait, "-I")...); err != nil {
 			return fmt.Errorf("%s -I %s: %w: %s", tool, ruleText, err, strings.TrimSpace(string(out)))
 		}
 		add(DetailDone, "inserted: %s -I %s", tool, ruleText)
@@ -162,12 +176,11 @@ func ipv6LoopbackUp(procRoot string) bool {
 }
 
 // xtArgs is the iptables/ip6tables argument list for op on the tenant rule.
-// -w 5 waits up to 5 seconds for the xtables lock instead of failing at once
-// when another process holds it, and never longer, so the daemon's check
-// cannot hold the account lock indefinitely (a timeout exits non-1 and is
-// read as "cannot answer").
-func xtArgs(op string) []string {
-	return append([]string{"-w", "5", op}, tenantLoopbackRule()...)
+// -w <wait> waits that many seconds for the xtables lock instead of failing
+// at once when another process holds it, and never longer (a timeout exits
+// non-1 and is read as "cannot answer").
+func xtArgs(wait int, op string) []string {
+	return append([]string{"-w", strconv.Itoa(wait), op}, tenantLoopbackRule()...)
 }
 
 // joinAccount runs `usermod -aG TenantGroup <user>` under the account lock.
@@ -232,7 +245,7 @@ func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bo
 	groupMissing := groupAbsent(run, TenantGroup)
 	var unknown []error
 	for _, tool := range []string{"iptables", "ip6tables"} {
-		out, cerr := run(tool, xtArgs("-C")...)
+		out, cerr := run(tool, xtArgs(DefaultXtablesWait, "-C")...)
 		if cerr == nil {
 			return true, err
 		}
@@ -242,7 +255,7 @@ func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bo
 		}
 		hasExit := errors.As(cerr, &exit)
 		if hasExit && exit.ExitCode() == 2 && groupMissing {
-			listed, lerr := run(tool, "-w", "5", "-S", "OUTPUT")
+			listed, lerr := run(tool, "-w", strconv.Itoa(DefaultXtablesWait), "-S", "OUTPUT")
 			if lerr == nil && !listsTenantRule(string(listed)) {
 				continue
 			}
@@ -271,15 +284,36 @@ func ensureGroup(run runner, sleep func(time.Duration), group string) error {
 }
 
 // listsTenantRule reports whether an `iptables -S OUTPUT` listing holds the
-// tenant loopback rule, whatever its group is printed as.
+// tenant loopback rule's shape: an OUTPUT rule on lo for TCP with an owner
+// group match including supplementary groups, rejected with a TCP reset.
+// The group is not compared: -S prints a number, and a deleted group's gid
+// cannot be told from another's, so any gid counts (the fail-closed side).
 func listsTenantRule(listing string) bool {
 	for _, l := range strings.Split(listing, "\n") {
-		if strings.Contains(l, "-o lo ") && strings.Contains(l, "-p tcp ") && strings.Contains(l, "--gid-owner ") &&
-			strings.Contains(l, "--suppl-groups") && strings.Contains(l, "-j REJECT --reject-with tcp-reset") {
+		f := strings.Fields(l)
+		if len(f) < 2 || f[0] != "-A" || f[1] != "OUTPUT" {
+			continue
+		}
+		if hasPair(f, "-o", "lo") && hasPair(f, "-p", "tcp") && hasValue(f, "--gid-owner") &&
+			slices.Contains(f, "--suppl-groups") && hasPair(f, "-j", "REJECT") && hasPair(f, "--reject-with", "tcp-reset") {
 			return true
 		}
 	}
 	return false
+}
+
+func hasPair(f []string, opt, val string) bool {
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == opt && f[i+1] == val {
+			return true
+		}
+	}
+	return false
+}
+
+func hasValue(f []string, opt string) bool {
+	i := slices.Index(f, opt)
+	return i >= 0 && i+1 < len(f)
 }
 
 // groupAbsent reports whether getent says the group does not exist (exit 2,
@@ -341,13 +375,13 @@ After=netfilter-persistent.service firewalld.service ufw.service
 
 [Service]
 Type=oneshot
-ExecStart=%s hostharden block-tenant-loopback
+ExecStart=%s hostharden block-tenant-loopback --xtables-wait %d
 RemainAfterExit=yes
 TimeoutStartSec=60
 
 [Install]
 WantedBy=multi-user.target
-`, containariumBin)
+`, containariumBin, BootXtablesWait)
 	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil { // #nosec G306 -- a systemd unit is world-readable and holds no secret
 		return fmt.Errorf("write %s: %w", unitPath, err)
 	}

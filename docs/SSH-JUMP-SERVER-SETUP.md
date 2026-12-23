@@ -433,17 +433,19 @@ retry on a passwd/group lock error. The `useradd` of the SSH-key create path
 takes the same locks; the `useradd` of the box-create path does not, so a
 join can still overlap with it (the retry covers the resulting lock error).
 When the rule is in place and an account cannot be added, account setup
-fails. A rule check that cannot answer (for example the firewall lock is held
-past five seconds, or the daemon is not root) counts as the rule being in
-place. The one exception is a host where the `containarium-tenants` group was
-never created: if the check fails only because the group name does not
-resolve and the chain holds no tenant rule, the block counts as not applied.
-An account created by that call is then removed again (under the same
+fails. An account created by that call is then removed again (under the same
 locks), and so is a new account whose earlier setup steps failed, on both
 creation paths, so no tenant is left outside the block without notice. If
 that removal itself fails, the error says so and names the account, which
 may still be able to log in. Creating the group also runs under the account
-locks. Every host gets the
+locks.
+
+To decide whether the rule is in place, a rule check that cannot answer (for
+example the firewall lock is held past five seconds, or the daemon is not
+root) counts as the rule being in place. The one exception is a host where
+the `containarium-tenants` group was never created: if the check fails only
+because the group name does not resolve and the chain holds no tenant rule,
+the block counts as not applied. Every host gets the
 `containarium-tenants` group and its tenant accounts are added to it whether
 or not the block is applied; the group does nothing on its own.
 
@@ -452,6 +454,11 @@ Limits:
 - Enrollment does not run it. Apply it on a host you can reach another way,
   then check that tenants can still connect and that `ssh -R` forwards still
   work.
+- The rule names the group's numeric id. If the `containarium-tenants` group
+  is deleted and created again, it gets a new id and the rule no longer
+  matches anyone until the command is run again.
+- The boot unit waits up to 30 seconds for the firewall lock on each rule
+  call; run by hand, the command waits up to 5 (`--xtables-wait`).
 - IPv6 is checked when the command runs. If IPv6 is enabled on `lo` later,
   there is no IPv6 rule until the command runs again.
 - A session that logged in before its account joined the group keeps its
