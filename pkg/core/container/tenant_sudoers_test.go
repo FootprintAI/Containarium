@@ -127,3 +127,22 @@ func TestTenantSudoersContent_ParsesWithRealVisudo(t *testing.T) {
 		t.Fatalf("visudo rejected the entry: %v: %s", err, out)
 	}
 }
+
+// A new account's sudoers step (newAccountSteps) writes the scoped entry, not
+// a bare sudo grant on incus.
+func TestNewAccountSudoersStep_WritesScopedEntry(t *testing.T) {
+	dir := useTempSudoers(t, func(string) error { return nil })
+	if err := newAccountSteps.sudoers("alice"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "containarium-alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != tenantSudoersContent("alice") {
+		t.Errorf("entry = %q, want the scoped content %q", b, tenantSudoersContent("alice"))
+	}
+	if strings.Contains(string(b), "/usr/bin/incus\n") {
+		t.Errorf("entry still grants the bare incus binary: %q", b)
+	}
+}
