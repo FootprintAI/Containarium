@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -428,7 +429,34 @@ func (m *Manager) podmanContainerName(app *v1.App) string {
 	return fmt.Sprintf("app-%s-%s", app.Username, app.Name)
 }
 
+// sourceLimits bounds a source tarball the daemon reads: how many tar entries
+// of any type (files, directories, links), how long one entry name may be,
+// and how many bytes the gzip stream may expand to (the whole tar stream:
+// headers, file data and padding).
+type sourceLimits struct {
+	entries       int
+	nameBytes     int
+	expandedBytes int64
+}
+
+// Errors a source tarball over one of its limits is refused with.
+var (
+	errSourceTooManyEntries = errors.New("source tarball has too many entries")
+	errSourceNameTooLong    = errors.New("source tarball entry name is too long")
+	errSourceTooLarge       = errors.New("source tarball expands to too many bytes")
+)
+
+var defaultSourceLimits = sourceLimits{
+	entries:       50000,
+	nameBytes:     4096,
+	expandedBytes: 2 << 30,
+}
+
 func (m *Manager) extractSourceFiles(tarball []byte) ([]string, error) {
+	return extractSourceFilesWithin(tarball, defaultSourceLimits)
+}
+
+func extractSourceFilesWithin(tarball []byte, lim sourceLimits) ([]string, error) {
 	var files []string
 
 	gzr, err := gzip.NewReader(bytes.NewReader(tarball))
@@ -437,14 +465,46 @@ func (m *Manager) extractSourceFiles(tarball []byte) ([]string, error) {
 	}
 	defer func() { _ = gzr.Close() }()
 
-	tr := tar.NewReader(gzr)
+	// Bound what the daemon decompresses and lists: a small gzip can expand
+	// to a very large stream, and a tarball can hold millions of entries.
+	//
+	// The reader allows one byte past the limit, so a stream of exactly the
+	// limit is read whole and a longer one uses the reader up. Running out is
+	// checked explicitly on every exit: archive/tar reports a stream that
+	// ends on a header boundary, or inside the padding after an entry, as a
+	// clean io.EOF, and treating that as the end of the archive would return
+	// a partial file list with no error.
+	lr := &io.LimitedReader{R: gzr, N: lim.expandedBytes + 1}
+	tooLarge := func() error {
+		return fmt.Errorf("%w: more than %d bytes", errSourceTooLarge, lim.expandedBytes)
+	}
+	tr := tar.NewReader(lr)
+	var entries int
+	var declared int64
 	for {
 		header, err := tr.Next()
+		if lr.N == 0 {
+			return nil, tooLarge()
+		}
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
 			return nil, fmt.Errorf("error reading tarball: %w", err)
+		}
+		// Every entry counts, whatever its type: directories and links cost
+		// the reader as much as files do.
+		entries++
+		if entries > lim.entries {
+			return nil, fmt.Errorf("%w: more than %d", errSourceTooManyEntries, lim.entries)
+		}
+		if len(header.Name) > lim.nameBytes {
+			return nil, fmt.Errorf("%w: longer than %d bytes", errSourceNameTooLong, lim.nameBytes)
+		}
+		// Refuse early on what the headers declare, before reading the data.
+		declared += header.Size
+		if declared > lim.expandedBytes {
+			return nil, tooLarge()
 		}
 
 		// Clean and normalize path

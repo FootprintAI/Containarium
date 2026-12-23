@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/footprintai/containarium/internal/limitio"
 	"github.com/footprintai/containarium/internal/tracker"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -195,5 +196,80 @@ func TestGetChange_ProjectPathURLEscaped(t *testing.T) {
 	}
 	if gotPath != "/api/v4/projects/group%2Fsubgroup%2Fwidgets/merge_requests/1" {
 		t.Errorf("path = %q, want the fully URL-escaped nested project path", gotPath)
+	}
+}
+
+// paddedJSON is the JSON object fields+`"pad":"aaa..."` exactly n bytes long,
+// valid JSON so an uncapped decoder would accept it.
+func paddedJSON(fields string, n int64) []byte {
+	head := "{" + fields + `,"pad":"`
+	const tail = `"}`
+	return []byte(head + strings.Repeat("a", int(n)-len(head)-len(tail)) + tail)
+}
+
+// Every GitLab success-body decode goes through the response cap: exactly the
+// cap decodes, one byte over is refused.
+func TestGetIssue_SuccessBodyIsCapped(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		size    int64
+		wantErr bool
+	}{
+		{"exactly the cap", limitio.MaxHTTPResponseBytes, false},
+		{"one byte over the cap", limitio.MaxHTTPResponseBytes + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := paddedJSON(`"iid":1,"title":"t","state":"opened"`, tc.size)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.EscapedPath(), "/notes") {
+					_, _ = w.Write([]byte(`[]`))
+					return
+				}
+				_, _ = w.Write(body)
+			}))
+			defer srv.Close()
+
+			_, err := New(nil).GetIssue(context.Background(), tracker.Conn{BaseURL: srv.URL, Project: "acme/widgets", Credential: "glpat-x"}, 1)
+			if tc.wantErr {
+				if !errors.Is(err, limitio.ErrTooLarge) {
+					t.Fatalf("err = %v, want ErrTooLarge", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("a body of exactly the cap must decode: %v", err)
+			}
+		})
+	}
+}
+
+func TestDescribeCredential_OversizedSelfBodyIsRefused(t *testing.T) {
+	srv := gitlabFixtureServer(t,
+		string(paddedJSON(`"active":true,"revoked":false,"scopes":["api"]`, limitio.MaxHTTPResponseBytes+1)), http.StatusOK,
+		`{"username":"alice","bot":false}`, http.StatusOK,
+	)
+	defer srv.Close()
+
+	_, err := New(nil).DescribeCredential(context.Background(), tracker.Conn{BaseURL: srv.URL, Credential: "glpat-x"})
+	if !errors.Is(err, limitio.ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+}
+
+// classifyBreadth is best-effort, so an oversized /user body leaves breadth
+// unknown instead of being decoded whole.
+func TestDescribeCredential_OversizedUserBodyLeavesBreadthUnknown(t *testing.T) {
+	srv := gitlabFixtureServer(t,
+		`{"active":true,"revoked":false,"scopes":["api"]}`, http.StatusOK,
+		string(paddedJSON(`"username":"project_1_bot_x","bot":true`, limitio.MaxHTTPResponseBytes+1)), http.StatusOK,
+	)
+	defer srv.Close()
+
+	info, err := New(nil).DescribeCredential(context.Background(), tracker.Conn{BaseURL: srv.URL, Credential: "glpat-x"})
+	if err != nil {
+		t.Fatalf("DescribeCredential: %v", err)
+	}
+	if info.Breadth != tracker.BreadthUnspecified || info.Kind != tracker.KindUnspecified {
+		t.Fatalf("breadth/kind = %v/%v, want unspecified for an oversized /user body", info.Breadth, info.Kind)
 	}
 }

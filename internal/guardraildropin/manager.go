@@ -551,6 +551,7 @@ func (m *Manager) finishRemoval(container string) error {
 }
 
 func (m *Manager) setResult(container string, r Result) {
+	r = withCause(r)
 	m.mu.Lock()
 	m.results[container] = r
 	m.mu.Unlock()

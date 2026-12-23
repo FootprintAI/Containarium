@@ -7,9 +7,12 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/footprintai/containarium/internal/hostharden"
 )
 
 // Note: As of Go 1.20, rand is automatically seeded
@@ -27,6 +30,24 @@ import (
 // many CI jobs are provisioning boxes concurrently. The cross-process
 // case still relies on the existing flock + stale-lock cleanup.
 var useraddMu sync.Mutex
+
+// Host-account steps of CreateJumpServerAccount, vars so tests can run it
+// without touching /etc/passwd.
+var (
+	jumpUserExists = userExists
+	jumpUseradd    = retryUseraddWithLockWait
+	jumpSelfHeal   = selfHealJumpAccount
+)
+
+// selfHealJumpAccount fixes an existing jump account's shell and lock state.
+func selfHealJumpAccount(username string, verbose bool) error {
+	// Ensure shell is set to nologin (in case it was created with wrong shell)
+	if err := ensureProxyOnlyShell(username, verbose); err != nil {
+		return fmt.Errorf("failed to ensure proxy-only shell: %w", err)
+	}
+	// Self-heal a previously-locked account (created before this unlock fix).
+	return ensureAccountUnlocked(username)
+}
 
 // CreateJumpServerAccount creates a proxy-only user account on the jump server
 // The account is configured with /usr/sbin/nologin shell, preventing direct shell access
@@ -50,53 +71,36 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 	}
 
 	// Check if user already exists
-	if userExists(username) {
+	if jumpUserExists(username) {
 		if verbose {
 			fmt.Printf("  Jump server account %s already exists, updating SSH key and shell\n", username)
 		}
-		// Ensure shell is set to nologin (in case it was created with wrong shell)
-		if err := ensureProxyOnlyShell(username, verbose); err != nil {
-			return fmt.Errorf("failed to ensure proxy-only shell: %w", err)
-		}
-		// Self-heal a previously-locked account (created before this unlock fix).
-		if err := ensureAccountUnlocked(username); err != nil {
+		if err := jumpSelfHeal(username, verbose); err != nil {
 			return err
 		}
-		return updateUserSSHKey(username, sshPublicKey, verbose)
+		// updateUserSSHKey applies the cap after its already-present check,
+		// so re-seeding a stored value is a no-op whatever its length.
+		if err := updateUserSSHKey(username, sshPublicKey, verbose); err != nil {
+			return err
+		}
+		return joinTenantGroupOrRollBack(username, false)
+	}
+
+	// Refuse an over-cap line before the account is created (#4550). The
+	// value may be a stored collaborator set joined by newlines, so the cap
+	// is per line.
+	if err := checkAuthorizedKeyLines(strings.TrimSpace(sshPublicKey)); err != nil {
+		return fmt.Errorf("invalid SSH public key: %w", err)
 	}
 
 	// Create user with nologin shell (proxy-only, no shell access)
 	// Wait for lock files to clear and retry useradd if needed
-	if err := retryUseraddWithLockWait(username, verbose); err != nil {
+	if err := jumpUseradd(username, verbose); err != nil {
 		return err
 	}
 
-	// Unlock: useradd creates locked ("!") accounts, and sshd with UsePAM=no
-	// (the hardened jump/BYOC-host setting) refuses a locked account even for
-	// public-key auth — the box accepts the client key but the sentinel->host
-	// upstream hop dies with "account is locked" (#687/#808). The Manager
-	// creates boxes through THIS function (manager.go), so the unlock must live
-	// here too; EnsureJumpServerAccount only covered the other create path.
-	if err := ensureAccountUnlocked(username); err != nil {
-		_ = exec.Command("userdel", "-r", username).Run()
+	if err := finishNewJumpAccount(username, sshPublicKey, verbose); err != nil {
 		return err
-	}
-
-	// Setup SSH key
-	if err := setupUserSSHKey(username, sshPublicKey, verbose); err != nil {
-		// Cleanup on failure
-		_ = exec.Command("userdel", "-r", username).Run()
-		return err
-	}
-
-	// Sudoers entry for incus access. Required when the user's login shell is
-	// containarium-shell (proxies into the container via `sudo incus exec`).
-	// Harmless when the shell is nologin (no login = no sudo).
-	sudoersEntry := fmt.Sprintf("%s ALL=(root) NOPASSWD: /usr/bin/incus\n", username)
-	sudoersPath := fmt.Sprintf("/etc/sudoers.d/containarium-%s", username)
-	if err := os.WriteFile(sudoersPath, []byte(sudoersEntry), 0440); err != nil { // #nosec G306 -- sudoers requires 0440
-		_ = exec.Command("userdel", "-r", username).Run()
-		return fmt.Errorf("failed to write sudoers: %w", err)
 	}
 
 	if verbose {
@@ -104,6 +108,148 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 	}
 
 	return nil
+}
+
+// joinTenantGroup puts a tenant account in hostharden.TenantGroup, the group
+// the optional loopback block (`hostharden block-tenant-loopback`) names.
+// When the block is in place on this host, an account that cannot join would
+// be outside it, so that is an error. When it is not, the account works the
+// same either way and the failure is only printed.
+func joinTenantGroup(username string) error {
+	if !isValidUsername(username) {
+		// Not a name this package creates; nothing to add to the group.
+		fmt.Fprintf(os.Stderr, "  warning: %q not added to group %s: not a valid tenant username\n", username, hostharden.TenantGroup)
+		return nil
+	}
+	// usermod -aG takes the same passwd/group locks as useradd: serialize
+	// with it inside the daemon (hostharden also takes the cross-process
+	// flock and retries a lock error).
+	useraddMu.Lock()
+	active, err := joinTenantGroupFn(username)
+	useraddMu.Unlock()
+	if err == nil {
+		return nil
+	}
+	if active {
+		return fmt.Errorf("tenant loopback block is active but %s could not join group %s: %w", username, hostharden.TenantGroup, err)
+	}
+	fmt.Fprintf(os.Stderr, "  warning: could not add %s to group %s (the loopback block is not applied on this host): %v\n", username, hostharden.TenantGroup, err)
+	return nil
+}
+
+// Seams for tests: the host-side group join and the removal of an account
+// this call just created.
+var (
+	joinTenantGroupFn      = hostharden.JoinTenantGroup
+	removeNewJumpAccountFn = removeNewJumpAccount
+)
+
+// joinTenantGroupOrRollBack runs the group join as the last step of account
+// setup, so a failure never leaves an account without its .ssh or sudoers
+// entry. If the block is active and the join fails, an account created by this
+// call is removed again, so no tenant account sits outside the block; an
+// account that already existed (it may be serving a box) is left as it is and
+// the error is returned for the caller to retry. created must be true only
+// for an account this call's own useradd made.
+func joinTenantGroupOrRollBack(username string, created bool) error {
+	err := joinTenantGroup(username)
+	if err != nil && created {
+		return rollBackNewAccount(username, err)
+	}
+	return err
+}
+
+// rollBackNewAccount removes an account this call created after setup failed
+// with cause. A removal that fails is reported in the returned error and on
+// stderr: the account may still be able to log in.
+func rollBackNewAccount(username string, cause error) error {
+	rerr := removeNewJumpAccountFn(username)
+	if rerr == nil {
+		return cause
+	}
+	fmt.Fprintf(os.Stderr, "  ERROR: rollback of new account %s FAILED; it may still exist and log in (outside the tenant loopback block, if applied): %v\n", username, rerr)
+	return fmt.Errorf("%w; rollback FAILED, account %s may still exist and log in (outside the tenant loopback block, if applied): %v", cause, username, rerr)
+}
+
+// jumpAccountSteps are the steps after CreateJumpServerAccount's own useradd;
+// a seam so tests can fail each one.
+type jumpAccountSteps struct {
+	unlock  func(username string) error
+	sshKey  func(username, key string, verbose bool) error
+	sudoers func(username string) error
+}
+
+var newAccountSteps = jumpAccountSteps{unlock: ensureAccountUnlocked, sshKey: setupUserSSHKey, sudoers: writeJumpSudoers}
+
+func writeJumpSudoers(username string) error {
+	sudoersEntry := fmt.Sprintf("%s ALL=(root) NOPASSWD: /usr/bin/incus\n", username)
+	sudoersPath := fmt.Sprintf("/etc/sudoers.d/containarium-%s", username)
+	if err := os.WriteFile(sudoersPath, []byte(sudoersEntry), 0440); err != nil { // #nosec G306 -- sudoers requires 0440
+		return fmt.Errorf("failed to write sudoers: %w", err)
+	}
+	return nil
+}
+
+// finishNewJumpAccount runs the steps after CreateJumpServerAccount's own
+// useradd. Any failure removes the new account through rollBackNewAccount
+// (locked, error-checked, loud), never a bare userdel.
+//
+// Unlock: useradd creates locked ("!") accounts, and sshd with UsePAM=no
+// (the hardened jump/BYOC-host setting) refuses a locked account even for
+// public-key auth (#687/#808). The Manager creates boxes through
+// CreateJumpServerAccount, so the unlock lives here too.
+//
+// Sudoers entry for incus access: required when the login shell is
+// containarium-shell (`sudo incus exec`); harmless with nologin.
+func finishNewJumpAccount(username, sshPublicKey string, verbose bool) error {
+	if err := newAccountSteps.unlock(username); err != nil {
+		return rollBackNewAccount(username, err)
+	}
+	if err := newAccountSteps.sshKey(username, sshPublicKey, verbose); err != nil {
+		return rollBackNewAccount(username, err)
+	}
+	if err := newAccountSteps.sudoers(username); err != nil {
+		return rollBackNewAccount(username, err)
+	}
+	return joinTenantGroupOrRollBack(username, true)
+}
+
+// Seams for tests.
+var (
+	accountLockRunFn         = hostharden.RunUnderAccountLock
+	sudoersDir               = "/etc/sudoers.d"
+	ensureJumpAccountStateFn = ensureJumpAccountState
+)
+
+// completeJumpAccount finishes EnsureJumpServerAccount: the idempotent account
+// state, then the group join. If the state step fails for an account this
+// call created, the account is removed again rather than left unlocked and
+// outside the group.
+func completeJumpAccount(username string, created bool) error {
+	if err := ensureJumpAccountStateFn(username); err != nil {
+		if created {
+			return rollBackNewAccount(username, err)
+		}
+		return err
+	}
+	return joinTenantGroupOrRollBack(username, created)
+}
+
+// removeNewJumpAccount undoes an account this package just created: userdel
+// under useraddMu and the account flock with the lock-error retry (the join
+// that just failed most likely hit the same lock), then its sudoers entry.
+// Both failures are returned.
+func removeNewJumpAccount(username string) error {
+	if !isValidUsername(username) {
+		return fmt.Errorf("not removing %q: not a valid tenant username", username)
+	}
+	useraddMu.Lock()
+	err := accountLockRunFn("userdel", "-r", username)
+	useraddMu.Unlock()
+	if rerr := os.Remove(filepath.Join(sudoersDir, "containarium-"+username)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		err = errors.Join(err, fmt.Errorf("remove sudoers entry: %w", rerr))
+	}
+	return err
 }
 
 // DeleteJumpServerAccount removes a user account from the jump server
@@ -191,6 +337,7 @@ func EnsureJumpServerAccount(username string) error {
 
 	shellPath := "/usr/local/bin/containarium-shell"
 
+	created := false
 	if userExists(username) {
 		// Ensure shell is containarium-shell
 		// #nosec G204 -- username validated by isValidUsername above (alphanumeric, dash, underscore only)
@@ -216,6 +363,7 @@ func EnsureJumpServerAccount(username string) error {
 			username).Run(); err != nil {
 			return fmt.Errorf("useradd failed: %w", err)
 		}
+		created = true
 	}
 
 	// Everything below is idempotent and runs on BOTH the freshly-created and
@@ -223,7 +371,7 @@ func EnsureJumpServerAccount(username string) error {
 	// the shell and returned — so an account left in a bad state (most
 	// importantly: locked) never self-healed. Ensuring full state every call
 	// makes a misprovisioned account recover on the next create/reconcile.
-	return ensureJumpAccountState(username)
+	return completeJumpAccount(username, created)
 }
 
 // ensureJumpAccountState applies the idempotent host-side state a jump account
@@ -486,6 +634,9 @@ func setupUserSSHKey(username, sshPublicKey string, verbose bool) error {
 
 	// Clean up SSH key (remove extra whitespace, ensure newline)
 	cleanKey := strings.TrimSpace(sshPublicKey)
+	if err := checkAuthorizedKeyLines(cleanKey); err != nil {
+		return fmt.Errorf("invalid public key: %w", err)
+	}
 
 	// Write SSH key, refusing a symlink at authorized_keys.
 	if err := writeFileNoFollow(sshFd, "authorized_keys", []byte(cleanKey+"\n"), 0600); err != nil {
@@ -536,6 +687,9 @@ func updateUserSSHKey(username, sshPublicKey string, verbose bool) error {
 			fmt.Printf("  SSH key already exists for %s\n", username)
 		}
 		return nil // Key already present
+	}
+	if err := checkAuthorizedKeyLines(cleanKey); err != nil {
+		return fmt.Errorf("invalid public key: %w", err)
 	}
 
 	// Append new key, refusing a symlink at authorized_keys.
@@ -946,6 +1100,11 @@ func AddAuthorizedKey(username, pubKey string) error {
 		if strings.TrimSpace(line) == pubKey {
 			return nil
 		}
+	}
+	// The cap applies to what is written, so an already-present key above is
+	// a no-op whatever its length.
+	if err := checkAuthorizedKeyLength(pubKey); err != nil {
+		return fmt.Errorf("invalid public key: %w", err)
 	}
 
 	// Append + ensure trailing newline.

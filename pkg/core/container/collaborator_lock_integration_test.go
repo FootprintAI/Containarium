@@ -55,13 +55,18 @@ func TestAddCollaborator_PoolSizedConcurrentAddsAllReturn(t *testing.T) {
 		return nil
 	})
 
-	// A fresh owner per run, so rows from an earlier run never collide.
-	owner := fmt.Sprintf("p%d", time.Now().UnixNano()%1_000_000_000)
+	// A fresh set of owners per run, so rows from an earlier run never collide.
+	// One box may hold only MaxLockConnsPerBox locks at once (#4264), so the
+	// adds are spread over as many boxes as it takes to hold maxConns locks.
+	run := time.Now().UnixNano() % 1_000_000_000
+	ownerOf := func(i int) string {
+		return fmt.Sprintf("p%d%c", run, 'a'+i/collaborator.MaxLockConnsPerBox)
+	}
 	cm := &CollaboratorManager{manager: &Manager{incus: newAccountBackend()}, store: store}
 
 	done := make(chan error, maxConns)
 	for i := 0; i < maxConns; i++ {
-		user := fmt.Sprintf("c%d", i)
+		owner, user := ownerOf(i), fmt.Sprintf("c%d", i)
 		go func() {
 			_, err := cm.AddCollaborator(owner, user, []string{rbKey}, false, false)
 			done <- err
@@ -93,14 +98,18 @@ func TestAddCollaborator_PoolSizedConcurrentAddsAllReturn(t *testing.T) {
 	// The pool still serves other readers once the adds are done.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	list, err := store.List(ctx, owner+"-container")
-	if err != nil {
-		t.Fatalf("list after the adds: %v", err)
+	rows := 0
+	for i := 0; i < maxConns; i += collaborator.MaxLockConnsPerBox {
+		list, err := store.List(ctx, ownerOf(i)+"-container")
+		if err != nil {
+			t.Fatalf("list after the adds: %v", err)
+		}
+		rows += len(list)
 	}
-	if len(list) != maxConns {
-		t.Errorf("rows after the adds = %d, want %d", len(list), maxConns)
+	if rows != maxConns {
+		t.Errorf("rows after the adds = %d, want %d", rows, maxConns)
 	}
 	for i := 0; i < maxConns; i++ {
-		_ = store.Remove(context.Background(), owner+"-container", fmt.Sprintf("c%d", i))
+		_ = store.Remove(context.Background(), ownerOf(i)+"-container", fmt.Sprintf("c%d", i))
 	}
 }

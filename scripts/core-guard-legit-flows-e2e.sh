@@ -21,6 +21,7 @@
 # Expected results (any deviation is a FAIL, exit 1):
 #   host gateway     -> core-postgres:5432          ok    (daemon pool)
 #   victoriametrics  -> core-postgres:5432          ok    (grafana datastore)
+#   otelcollector    -> core-victoriametrics:8428   ok    (OTLP export of tenant telemetry, #4570)
 #   tenant           -> core-caddy:443              ok    (platform API in-bridge)
 #   tenant           -> core-otelcollector:4318     ok    (tenant OTLP push)
 #   tenant           -> core-postgres:5432          DROP
@@ -116,6 +117,11 @@ if [ -n "$VM" ]; then
   expect ok "containarium-core-victoriametrics" "victoriametrics -> postgres:5432" "$PG" 5432
 else
   echo "SKIP  victoriametrics -> postgres:5432: victoriametrics not deployed"
+fi
+if [ -n "$OTEL" ] && [ -n "$VM" ]; then
+  expect ok "containarium-core-otelcollector" "otelcollector -> victoriametrics:8428" "$VM" 8428
+else
+  echo "SKIP  otelcollector -> victoriametrics:8428: otelcollector or victoriametrics not deployed"
 fi
 expect ok "$TENANT" "tenant -> caddy:443"                           "$CADDY" 443
 expect ok "$TENANT" "tenant -> otelcollector:4318"                  "$OTEL"  4318

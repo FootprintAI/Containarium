@@ -52,13 +52,14 @@ func TestCompute_RoleTable(t *testing.T) {
 		cp     = "10.100.0.200/32"
 		caddy  = "10.100.0.241/32"
 		vm     = "10.100.0.243/32"
+		otel   = "10.100.0.244/32"
 	)
 	tests := []struct {
 		role incus.Role
 		want []rule
 	}{
 		{incus.RolePostgres, []rule{{host, "5432"}, {vm, "5432"}}},
-		{incus.RoleVictoriaMetrics, []rule{{host, "3000"}, {caddy, "3000"}, {host, "8428,8880,9093,9094"}, {cp, "8428,8880,9093,9094"}}},
+		{incus.RoleVictoriaMetrics, []rule{{host, "3000"}, {caddy, "3000"}, {host, "8428,8880,9093,9094"}, {cp, "8428,8880,9093,9094"}, {otel, "8428"}}},
 		{incus.RoleOTelCollector, []rule{{host, "13133,8888"}, {bridge, "4317,4318"}}},
 		{incus.RoleCaddy, []rule{{host, "2019"}, {bridge, "80,443"}}},
 		{incus.RoleSecurity, []rule{}},
@@ -239,6 +240,30 @@ func TestCompute_MissingPeerOmitsRule(t *testing.T) {
 		for _, r := range rulesOf(pol.ACLs[incus.RoleVictoriaMetrics]) {
 			if r.ports == "3000" && r.src != "10.100.0.1/32" {
 				t.Errorf("grafana rule %v with no caddy present", r)
+			}
+		}
+	})
+	t.Run("no otelcollector → victoriametrics has no collector rule, and the write port keeps only host and control plane", func(t *testing.T) {
+		in := fullInputs()
+		delete(in.Core, incus.RoleOTelCollector)
+		pol, err := Compute(in)
+		if err != nil {
+			t.Fatalf("Compute: %v", err)
+		}
+		for _, r := range rulesOf(pol.ACLs[incus.RoleVictoriaMetrics]) {
+			if r.src == "10.100.0.244/32" {
+				t.Errorf("collector rule %v rendered with no collector present", r)
+			}
+		}
+	})
+	t.Run("the collector reaches only the write port, never alertmanager or grafana", func(t *testing.T) {
+		pol, err := Compute(fullInputs())
+		if err != nil {
+			t.Fatalf("Compute: %v", err)
+		}
+		for _, r := range rulesOf(pol.ACLs[incus.RoleVictoriaMetrics]) {
+			if r.src == "10.100.0.244/32" && r.ports != "8428" {
+				t.Errorf("collector admitted to %q, want only 8428", r.ports)
 			}
 		}
 	})

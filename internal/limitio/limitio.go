@@ -13,6 +13,7 @@ package limitio
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -83,6 +84,32 @@ func ReadAll(r io.Reader, limit int64) ([]byte, error) {
 		return data[:limit], &TooLargeError{Limit: limit}
 	}
 	return data, err
+}
+
+// DecodeJSON decodes one JSON value from r into v, reading at most limit
+// bytes. A value that does not end within the limit is reported as a
+// *TooLargeError (errors.Is(err, ErrTooLarge)), not as the decoder's
+// "unexpected EOF", so the caller can tell an oversized body from a malformed
+// one. A body of exactly limit bytes decodes. A negative limit is treated as
+// zero.
+func DecodeJSON(r io.Reader, limit int64, v any) error {
+	if limit < 0 {
+		limit = 0
+	}
+	lr := &io.LimitedReader{R: r, N: limit}
+	if err := json.NewDecoder(lr).Decode(v); err != nil {
+		if lr.N == 0 {
+			// The decoder used up the limit. If the source has more,
+			// the value is longer than limit bytes; if not, the body
+			// itself was malformed and the decode error stands.
+			var probe [1]byte
+			if n, _ := io.ReadFull(r, probe[:]); n > 0 {
+				return &TooLargeError{Limit: limit}
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // Buffer is an io.Writer that keeps the first limit bytes written to it and

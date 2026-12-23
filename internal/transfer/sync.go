@@ -181,16 +181,14 @@ func conditional(cond bool, s string) string {
 	return ""
 }
 
-// readRemoteManifest ssh's to the container and runs a manifest script.
-// The script is small enough to embed; no remote install needed beyond
-// the standard sha256sum and find that come with every distro we target.
-func readRemoteManifest(opt SyncOptions) (*manifest, error) {
-	script := fmt.Sprintf(`
+// remoteManifestScript is what readRemoteManifest runs in the container.
+// It creates a missing remotePath, which then lists as empty. It must not call
+// "exit": in a login shell that runs ~/.bash_logout, whose failure would become
+// the script's status under "set -e" (#4576).
+func remoteManifestScript(remotePath string) string {
+	return fmt.Sprintf(`
 		set -e
-		if [ ! -d %s ]; then
-			mkdir -p %s
-			exit 0
-		fi
+		mkdir -p %s
 		cd %s
 		find . -type f -printf '%%m %%p\n' 2>/dev/null \
 			| while IFS=' ' read -r mode path; do
@@ -201,10 +199,16 @@ func readRemoteManifest(opt SyncOptions) (*manifest, error) {
 				fi
 			done
 	`,
-		shQuote(opt.RemotePath),
-		shQuote(opt.RemotePath),
-		shQuote(opt.RemotePath),
+		shQuote(remotePath),
+		shQuote(remotePath),
 	)
+}
+
+// readRemoteManifest ssh's to the container and runs a manifest script.
+// The script is small enough to embed; no remote install needed beyond
+// the standard sha256sum and find that come with every distro we target.
+func readRemoteManifest(opt SyncOptions) (*manifest, error) {
+	script := remoteManifestScript(opt.RemotePath)
 
 	args := append(opt.sshBaseArgs(), opt.sshTarget(), script)
 	var out bytes.Buffer

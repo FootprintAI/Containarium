@@ -104,6 +104,7 @@ control-plane container `/32`, or the bridge CIDR (only where tenants are
 |-----------|---------|-----------------|-----|
 | `core-postgres` | tcp/5432 | host gateway; `core-victoriametrics` | daemon connection pool; Grafana's datastore. Matches the live `pg_stat_activity` client set observed during the incident. |
 | `core-victoriametrics` | tcp/8428 (VM), 8880, 9093–9094 (alertmanager) | host gateway; `core-controlplane` (if present) | daemon + control plane write/query metrics |
+| `core-victoriametrics` | tcp/8428 (VM write) | `core-otelcollector` | the collector exports tenant OTLP to VM (`buildOTelCollectorConfig`: `otlphttp` to `:8428/opentelemetry`); the write port only, not alertmanager |
 | `core-victoriametrics` | tcp/3000 (Grafana) | host gateway; `core-caddy` | dashboards are fronted by Caddy; never tenants |
 | `core-otelcollector` | tcp/4317, 4318 | **bridge CIDR** | tenants with `monitoring=true` push OTLP by design (`core_otel_collector.go`) |
 | `core-otelcollector` | tcp/13133, 8888 | host gateway | health + self-metrics |
@@ -291,7 +292,8 @@ Fake embeds `*incus.UnavailableBackend`, overrides only `ListContainers`,
   victoriametrics 8428/8880/9093, otelcollector 13133/8888.
 - New `scripts/core-guard-legit-flows-e2e.sh` (the positive path — a guard
   that breaks the platform is not a fix): host → postgres:5432 **ok**;
-  victoriametrics → postgres:5432 **ok**; tenant → caddy:443 **ok**;
+  victoriametrics → postgres:5432 **ok**; otelcollector → victoriametrics:8428
+  **ok**; tenant → caddy:443 **ok**;
   tenant → otelcollector:4318 **ok**; tenant → postgres:5432 **drop**;
   tenant → victoriametrics:3000 **drop**; tenant → caddy:2019 **drop**;
   and a kernel-log line for each drop (proves `logged=true` works).

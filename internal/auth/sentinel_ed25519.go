@@ -5,9 +5,12 @@ import (
 	"crypto/hmac"
 	"encoding/base64"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -174,13 +177,51 @@ func NewSentinelVerifier(pub ed25519.PublicKey, hmacSecret []byte) SentinelVerif
 		v.pub = pub
 	}
 	if len(hmacSecret) >= SentinelMinSecretLen {
-		v.secret = hmacSecret
+		// Once an ed25519 key is configured the shared secret is not also
+		// accepted: every host that holds it could forge a request, which is
+		// what moving to ed25519 removes. CONTAINARIUM_SENTINEL_ALLOW_HMAC=1
+		// keeps it for a migration window.
+		if v.pub == nil || sentinelAllowHMACWithEd25519() {
+			v.secret = hmacSecret
+		} else {
+			logHMACIgnored.Do(func() {
+				log.Printf("[sentinel-sig] shared HMAC secret ignored for sentinel signatures because an ed25519 public key is configured; set CONTAINARIUM_SENTINEL_ALLOW_HMAC=1 while the sentinel still signs with HMAC")
+			})
+		}
 	}
 	return v
 }
 
+// logHMACIgnored keeps the "secret ignored" notice to one line per process;
+// verifiers are built on every peer-discovery call.
+var logHMACIgnored sync.Once
+
+// sentinelAllowHMACWithEd25519 reports the migration opt-in. A value that is
+// not a boolean leaves it off and is logged once.
+func sentinelAllowHMACWithEd25519() bool {
+	raw := strings.TrimSpace(os.Getenv("CONTAINARIUM_SENTINEL_ALLOW_HMAC"))
+	if raw == "" {
+		return false
+	}
+	on, err := strconv.ParseBool(raw)
+	if err != nil {
+		allowHMACWarned.Do(func() {
+			log.Printf("[sentinel-sig] CONTAINARIUM_SENTINEL_ALLOW_HMAC=%q is not a boolean; the HMAC opt-in stays off (use 1 or true)", raw)
+		})
+		return false
+	}
+	return on
+}
+
+var allowHMACWarned sync.Once
+
 // hasEd25519 reports whether an ed25519 public key is configured.
 func (v SentinelVerifier) hasEd25519() bool { return len(v.pub) == ed25519.PublicKeySize }
+
+// HasEd25519 reports whether an ed25519 public key is configured. A host that
+// has one does not accept the shared secret by default, so an HMAC-signed
+// answer there is unverifiable and must be refused rather than skipped.
+func (v SentinelVerifier) HasEd25519() bool { return v.hasEd25519() }
 
 // hasHMAC reports whether a usable legacy HMAC secret is configured.
 func (v SentinelVerifier) hasHMAC() bool { return len(v.secret) >= SentinelMinSecretLen }
