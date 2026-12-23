@@ -56,9 +56,12 @@ func (s abortSignatureSigner) Sign(io.Reader, []byte) (*ssh.Signature, error) {
 	return nil, errors.New("synthetic downstream abort before signature")
 }
 
-// TestIntegrationGuardedSSHAbandonedClientRisk characterizes the pinned API limit.
+// TestIntegrationGuardedSSHAbandonedClientRisk covers abandoned key probes.
 // A key probe can reach the backend before downstream signature verification;
 // without a typed backend-ready event an aborted setup retains uncertain risk.
+// One source may hold only its share of the backend's budget, so a second
+// abandoned probe from the same address is refused before it reaches the
+// backend, and another client of the same backend is still admitted.
 func TestIntegrationGuardedSSHAbandonedClientRisk(t *testing.T) {
 	backend := retryUnusedAddress(t)
 	_, socket := guardedControl(t, backend, 10*time.Minute)
@@ -72,16 +75,16 @@ func TestIntegrationGuardedSSHAbandonedClientRisk(t *testing.T) {
 			time.Sleep(1300 * time.Millisecond)
 		}
 	}
+	if got := len(f.attempts(t)); got != 1 {
+		t.Fatalf("one source's abandoned key probes made %d backend dials, want one: its share of the budget is a single setup", got)
+	}
+	// The backend still has budget, so a different client reaches it. The
+	// handshake itself fails (nothing serves the backend); what matters is the
+	// dial.
+	_ = retryHandshake(f.addr, "127.0.0.3", f.keys[0])
 	if got := len(f.attempts(t)); got != 2 {
-		t.Fatalf("abandoned key probes made %d backend dials, want two", got)
+		t.Fatalf("a second client made %d backend dials in total, want two: one source used up the whole budget", got)
 	}
-	if err := retryHandshake(f.addr, "127.0.0.3", f.keys[0]); err == nil {
-		t.Fatal("unknown post-dial aborts were refunded without backend outcome proof")
-	}
-	if got := len(f.attempts(t)); got != 2 {
-		t.Fatal("exhausted uncertain risk admitted another backend dial")
-	}
-	t.Log("confirmed review item 7: two unsigned key-probe aborts retain two risk units; a typed pre-signature backend-ready callback is required to refund safely")
 }
 
 // wrongSignatureSigner offers an allowed public key without possessing its secret.
