@@ -14,8 +14,8 @@ import (
 )
 
 // hostharden is internal plumbing (#1103 fix 3), not a documented top-level
-// workflow: `cloud enroll` and `pool join` invoke BlockMetadataFromBridge
-// directly, and the persistent systemd unit InstallPersistentUnit writes
+// workflow: `cloud enroll`, `cloud login`, `pool join` and `service install`
+// invoke BlockMetadataFromBridge directly, and the persistent systemd unit InstallPersistentUnit writes
 // shells out to THIS subcommand (rather than duplicating the iptables/incus
 // invocation inline) so the unit and the enrollment-time call can never
 // drift apart. Hidden from `containarium --help`; still fully usable if an

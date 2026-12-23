@@ -11,8 +11,14 @@ import (
 	"github.com/footprintai/containarium/internal/hostharden"
 )
 
-// applyMetadataBlock is the #1103 fix-3 mitigation shared by `cloud enroll`
-// and `pool join`: block the container bridge's FORWARDED traffic to the
+// metadataBlock is what every command that makes this host run other
+// people's containers calls (`cloud enroll`, `cloud login`, `pool join` and
+// `service install`). A var only so tests can see the call without touching
+// the host's firewall.
+var metadataBlock = applyMetadataBlock
+
+// applyMetadataBlock is the #1103 fix-3 mitigation shared by `cloud enroll`,
+// `cloud login`, `pool join` and `service install`: block the container bridge's FORWARDED traffic to the
 // cloud metadata endpoint, then install a systemd unit so the rule survives
 // a reboot.
 //
