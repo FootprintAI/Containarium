@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/footprintai/containarium/internal/secrets"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
@@ -924,22 +926,88 @@ func mgResponseContains(haystack, needle string) bool {
 	return false
 }
 
-// A token with no scopes claim reads as unrestricted to RequireScope, so the
-// provider-key admin RPCs accept it only from an admin.
-func TestModelGateway_AdminRPCsRefuseUnscopedNonAdmin(t *testing.T) {
-	h := newModelGatewayHarness(t)
-	req := &pb.GetTenantProviderKeyStatusRequest{KeyOwner: modelgateway.UserKeyOwner("alice"), Provider: pb.GatewayProvider_GATEWAY_PROVIDER_KAFEIDO}
+// The three provider-key admin RPCs, each run against a fresh key so that
+// Delete has something to remove. A test that walks all three fails when any
+// one call site goes back to plain RequireScope.
+func providerKeyAdminCalls(h *mgHarness) map[string]func(ctx context.Context) error {
+	owner := modelgateway.UserKeyOwner("alice")
+	seed := func() { h.keys.keys[h.keys.k(owner, "kafeido")] = "sk-alice" }
+	return map[string]func(ctx context.Context) error{
+		"Set": func(ctx context.Context) error {
+			seed()
+			_, err := h.srv.SetTenantProviderKey(ctx, &pb.SetTenantProviderKeyRequest{KeyOwner: owner, Provider: pb.GatewayProvider_GATEWAY_PROVIDER_KAFEIDO, ApiKey: "sk-new"})
+			return err
+		},
+		"Delete": func(ctx context.Context) error {
+			seed()
+			_, err := h.srv.DeleteTenantProviderKey(ctx, &pb.DeleteTenantProviderKeyRequest{KeyOwner: owner, Provider: pb.GatewayProvider_GATEWAY_PROVIDER_KAFEIDO})
+			return err
+		},
+		"Status": func(ctx context.Context) error {
+			seed()
+			_, err := h.srv.GetTenantProviderKeyStatus(ctx, &pb.GetTenantProviderKeyStatusRequest{KeyOwner: owner, Provider: pb.GatewayProvider_GATEWAY_PROVIDER_KAFEIDO})
+			return err
+		},
+	}
+}
 
-	_, err := h.srv.GetTenantProviderKeyStatus(ctxWithScopes("mallory", false), req)
-	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("unscoped non-admin: code = %v, want PermissionDenied", status.Code(err))
+// mdCtx builds the context the REST path produces: grpc-gateway forwards the
+// caller's claims as incoming gRPC metadata, not as a context value. scopes
+// nil means the token carried no scopes claim (no metadata key at all).
+func mdCtx(username string, admin bool, scopes []string) context.Context {
+	pairs := []string{auth.MDKeyUsername, username}
+	if admin {
+		pairs = append(pairs, auth.MDKeyRoles, auth.RoleAdmin)
+	} else {
+		pairs = append(pairs, auth.MDKeyRoles, "user")
 	}
-	_, err = h.srv.GetTenantProviderKeyStatus(ctxWithScopes("operator", true), req)
-	if status.Code(err) == codes.PermissionDenied || status.Code(err) == codes.Unauthenticated {
-		t.Fatalf("unscoped admin was refused: %v", err)
+	if scopes != nil {
+		pairs = append(pairs, auth.MDKeyScopes, strings.Join(scopes, " "))
 	}
-	_, err = h.srv.GetTenantProviderKeyStatus(ctxWithScopes("svc", false, auth.ScopeGatewayAdmin), req)
-	if status.Code(err) == codes.PermissionDenied || status.Code(err) == codes.Unauthenticated {
-		t.Fatalf("scoped gateway:admin was refused: %v", err)
+	return metadata.NewIncomingContext(context.Background(), metadata.Pairs(pairs...))
+}
+
+// A token with no scopes claim reads as unrestricted to RequireScope, so the
+// provider-key admin RPCs accept it only from an admin, and only where
+// RequireScope itself lets an unscoped token through (strict mode off). The
+// unscoped call is counted either way.
+func TestModelGateway_AdminRPCsUnscopedCallers(t *testing.T) {
+	cases := []struct {
+		name        string
+		strict      bool
+		ctx         func() context.Context
+		wantCode    codes.Code // codes.OK = must succeed with a nil error
+		wantCounted bool
+	}{
+		{"unscoped non-admin", false, func() context.Context { return ctxWithScopes("mallory", false) }, codes.PermissionDenied, true},
+		{"unscoped admin", false, func() context.Context { return ctxWithScopes("operator", true) }, codes.OK, true},
+		{"scoped gateway:admin", false, func() context.Context { return ctxWithScopes("svc", false, auth.ScopeGatewayAdmin) }, codes.OK, false},
+		{"scoped admin without gateway:admin", false, func() context.Context { return ctxWithScopes("operator", true, auth.ScopeContainersWrite) }, codes.PermissionDenied, false},
+		{"strict: unscoped admin", true, func() context.Context { return ctxWithScopes("operator", true) }, codes.PermissionDenied, true},
+		{"strict: unscoped non-admin", true, func() context.Context { return ctxWithScopes("mallory", false) }, codes.PermissionDenied, true},
+		{"strict: scoped gateway:admin", true, func() context.Context { return ctxWithScopes("svc", false, auth.ScopeGatewayAdmin) }, codes.OK, false},
+		{"metadata: unscoped non-admin", false, func() context.Context { return mdCtx("mallory", false, nil) }, codes.PermissionDenied, true},
+		{"metadata: unscoped admin", false, func() context.Context { return mdCtx("operator", true, nil) }, codes.OK, true},
+		{"metadata: strict unscoped admin", true, func() context.Context { return mdCtx("operator", true, nil) }, codes.PermissionDenied, true},
+		{"metadata: scoped gateway:admin", false, func() context.Context { return mdCtx("svc", false, []string{auth.ScopeGatewayAdmin}) }, codes.OK, false},
+	}
+	h := newModelGatewayHarness(t)
+	t.Cleanup(func() { auth.SetStrictScopes(false); auth.ResetUnscopedTokenCallsForTest() })
+	for _, c := range cases {
+		for rpc, call := range providerKeyAdminCalls(h) {
+			auth.SetStrictScopes(c.strict)
+			auth.ResetUnscopedTokenCallsForTest()
+			err := call(c.ctx())
+			if c.wantCode == codes.OK {
+				if err != nil {
+					t.Errorf("%s / %s: unexpected error: %v", c.name, rpc, err)
+				}
+			} else if status.Code(err) != c.wantCode {
+				t.Errorf("%s / %s: code = %v (%v), want %v", c.name, rpc, status.Code(err), err, c.wantCode)
+			}
+			if counted := auth.UnscopedTokenCalls().Count > 0; counted != c.wantCounted {
+				t.Errorf("%s / %s: unscoped call counted = %v, want %v", c.name, rpc, counted, c.wantCounted)
+			}
+		}
 	}
 }

@@ -183,16 +183,23 @@ func (s *ModelGatewayServer) keyStore() GatewayKeyStore {
 
 // requireGatewayAdmin authorizes the provider-key admin RPCs. These store,
 // read the status of and delete the upstream keys every tenant's gateway
-// traffic uses, so a token with no scopes claim (which RequireScope treats as
-// unrestricted) is accepted only from an admin. A scoped token needs
-// gateway:admin as before.
+// traffic uses. RequireScope runs first, so a token with no scopes claim is
+// counted for `containarium token unscoped-report`, refused under strict
+// scopes, and refused outright when run-bound, exactly as before. What
+// RequireScope then lets through unscoped (the legacy unrestricted shape) is
+// accepted only from an admin. A scoped token needs gateway:admin, as before.
+//
+// auth.RequireRoleOrScopeNarrowed is not used here: it deliberately skips
+// strict mode and the unscoped-call counter, so an unscoped admin would pass
+// with strict scopes armed.
 func requireGatewayAdmin(ctx context.Context) error {
-	if _, present := auth.ScopesFromGRPCContext(ctx); !present {
-		if _, _, ok := auth.SubjectFromGRPCContext(ctx); ok {
-			return auth.RequireRole(ctx, auth.RoleAdmin)
-		}
+	if err := auth.RequireScope(ctx, auth.ScopeGatewayAdmin); err != nil {
+		return err
 	}
-	return auth.RequireScope(ctx, auth.ScopeGatewayAdmin)
+	if _, present := auth.ScopesFromGRPCContext(ctx); !present {
+		return auth.RequireRole(ctx, auth.RoleAdmin)
+	}
+	return nil
 }
 
 // validateKeyOwnerArg turns a malformed key_owner into InvalidArgument. The rule

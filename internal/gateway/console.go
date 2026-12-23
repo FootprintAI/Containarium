@@ -60,8 +60,8 @@ func parseConsoleUsername(path string) string {
 
 // HandleConsole upgrades the request to a WebSocket and relays raw bytes
 // between the caller and the instance's serial console. Callers must
-// already be authenticated and tenant-authorized (see
-// authorizeTenantWSAccess in gateway.go) — matching TerminalHandler's
+// already be authenticated and scope- and tenant-authorized (see
+// authorizeShellAccess in gateway.go) — matching TerminalHandler's
 // contract, that check happens in the route registration closure, not
 // here.
 func (ch *ConsoleHandler) HandleConsole(w http.ResponseWriter, r *http.Request) {
