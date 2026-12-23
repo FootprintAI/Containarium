@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package containarium.v1;
+
+option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1";
+
+// LocalBoxWakeService is served only on a Unix socket on a backend host, for
+// the SSH login wrapper (#4530). It is never registered on the public gRPC or
+// REST listeners.
+//
+// The caller is identified by the socket's peer credentials, never by
+// anything it sends: a login can wake only its own box, and a collaborator
+// login only the box of the owner who added it.
+service LocalBoxWakeService {
+  // Start the caller's box if it is stopped. A box on an operator hold is not
+  // started: the call fails with FAILED_PRECONDITION and the hold stays.
+  rpc WakeOwnBox(WakeOwnBoxRequest) returns (WakeOwnBoxResponse);
+}
+
+// WakeOwnBoxRequest is empty on purpose: which box to wake follows from who
+// is calling.
+message WakeOwnBoxRequest {}
+
+// WakeOwnBoxResponse reports a box that is running.
+message WakeOwnBoxResponse {
+  // Name of the box's instance.
+  string container_name = 1;
+
+  // True when the box was already running and nothing was started.
+  bool already_running = 2;
+}

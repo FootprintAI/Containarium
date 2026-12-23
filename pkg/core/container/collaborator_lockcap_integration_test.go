@@ -28,6 +28,9 @@ func TestAddCollaborator_BurstOfAddsStaysWithinLockConnCap(t *testing.T) {
 		maxConns = 4
 		lockCap  = collaborator.MaxLockConns
 		adds     = 5 * lockCap
+		// One box may hold only its share of the cap (#4264): spread the burst
+		// over enough boxes that together they ask for more than the cap.
+		boxes = lockCap
 	)
 	dsn := os.Getenv("CONTAINARIUM_TEST_DSN")
 	if dsn == "" {
@@ -65,7 +68,8 @@ func TestAddCollaborator_BurstOfAddsStaysWithinLockConnCap(t *testing.T) {
 		return nil
 	})
 
-	owner := fmt.Sprintf("q%d", time.Now().UnixNano()%1_000_000_000)
+	run := time.Now().UnixNano() % 1_000_000_000
+	ownerOf := func(i int) string { return fmt.Sprintf("q%d%c", run, 'a'+i%boxes) }
 	cm := &CollaboratorManager{manager: &Manager{incus: newAccountBackend()}, store: store}
 
 	burstDone := make(chan struct{})
@@ -108,7 +112,7 @@ func TestAddCollaborator_BurstOfAddsStaysWithinLockConnCap(t *testing.T) {
 		defer samplerWG.Done()
 		for {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_, err := store.List(ctx, owner+"-container")
+			_, err := store.List(ctx, ownerOf(0)+"-container")
 			cancel()
 			reads.Add(1)
 			if err != nil {
@@ -125,7 +129,7 @@ func TestAddCollaborator_BurstOfAddsStaysWithinLockConnCap(t *testing.T) {
 
 	done := make(chan error, adds)
 	for i := 0; i < adds; i++ {
-		user := fmt.Sprintf("c%d", i)
+		owner, user := ownerOf(i), fmt.Sprintf("c%d", i)
 		go func() {
 			_, err := cm.AddCollaborator(owner, user, []string{rbKey}, false, false)
 			done <- err
@@ -164,17 +168,21 @@ func TestAddCollaborator_BurstOfAddsStaysWithinLockConnCap(t *testing.T) {
 	// Every add either succeeded with its row, or failed and left no row.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	list, err := store.List(ctx, owner+"-container")
-	if err != nil {
-		t.Fatalf("list after the burst: %v", err)
+	rows := 0
+	for b := 0; b < boxes; b++ {
+		list, err := store.List(ctx, ownerOf(b)+"-container")
+		if err != nil {
+			t.Fatalf("list after the burst: %v", err)
+		}
+		rows += len(list)
 	}
-	if want := adds - len(failed); len(list) != want {
-		t.Errorf("rows after the burst = %d, want %d (%d adds failed)", len(list), want, len(failed))
+	if want := adds - len(failed); rows != want {
+		t.Errorf("rows after the burst = %d, want %d (%d adds failed)", rows, want, len(failed))
 	}
 	for _, err := range failed {
 		t.Errorf("add failed under the cap: %v", err)
 	}
 	for i := 0; i < adds; i++ {
-		_ = store.Remove(context.Background(), owner+"-container", fmt.Sprintf("c%d", i))
+		_ = store.Remove(context.Background(), ownerOf(i)+"-container", fmt.Sprintf("c%d", i))
 	}
 }

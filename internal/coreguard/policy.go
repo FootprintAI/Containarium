@@ -96,6 +96,12 @@ var table = map[incus.Role][]listener{
 	incus.RoleVictoriaMetrics: {
 		// VictoriaMetrics + alertmanager: daemon and control plane write/query.
 		{ports: "8428,8880,9093,9094", from: []source{{kind: fromHost}, {kind: fromControlPlane}}},
+		// The OTel collector exports the OTLP it receives from tenants to VictoriaMetrics'
+		// write endpoint (buildOTelCollectorConfig: otlphttp to :8428/opentelemetry). Only
+		// that port: the collector has no business with alertmanager. Without this row the
+		// collector runs, passes its health check and every export is dropped.
+		// TestOTelCollectorExportDestinationIsAdmittedByCoreGuard ties it to the config.
+		{ports: "8428", from: []source{{kind: fromCore, role: incus.RoleOTelCollector}}},
 		// Grafana is fronted by Caddy; never reachable from tenants directly.
 		{ports: "3000", from: []source{{kind: fromHost}, {kind: fromCore, role: incus.RoleCaddy}}},
 	},

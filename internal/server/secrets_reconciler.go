@@ -60,14 +60,14 @@ type secretsReconciler struct {
 	// installed after a degraded start (#3327) is picked up; nil skips.
 	store    func() *secrets.Store
 	incus    *incus.Client
-	stamp    func(ctx context.Context, username string) (int, error)
+	stamp    func(ctx context.Context, username string) (stampResult, error)
 	interval time.Duration
 	stopCh   chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
 }
 
-func newSecretsReconciler(store func() *secrets.Store, ic *incus.Client, stamp func(ctx context.Context, username string) (int, error), interval time.Duration) *secretsReconciler {
+func newSecretsReconciler(store func() *secrets.Store, ic *incus.Client, stamp func(ctx context.Context, username string) (stampResult, error), interval time.Duration) *secretsReconciler {
 	if interval <= 0 {
 		interval = defaultReconcileInterval
 	}

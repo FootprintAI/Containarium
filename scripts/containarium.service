@@ -92,6 +92,12 @@ ReadWritePaths=-/var/lib/containarium /var/lib/incus /etc/containarium /etc /hom
 StateDirectory=containarium
 StateDirectoryMode=0750
 
+# RuntimeDirectory= creates /run/containarium-wake for the socket SSH logins use
+# to wake their own box (#4530). ProtectSystem=strict makes /run read-only, so
+# the daemon cannot create it. 0755: every box login must reach the socket.
+RuntimeDirectory=containarium-wake
+RuntimeDirectoryMode=0755
+
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=containarium

@@ -71,6 +71,55 @@ func (RecipePortRole) EnumDescriptor() ([]byte, []int) {
 	return file_containarium_v1_recipe_proto_rawDescGZIP(), []int{0}
 }
 
+// RecipeDeployWarningCode names what a successful deploy could not set up.
+type RecipeDeployWarningCode int32
+
+const (
+	RecipeDeployWarningCode_RECIPE_DEPLOY_WARNING_CODE_UNSPECIFIED RecipeDeployWarningCode = 0
+	// The daemon brokers the recipe's model provider, but the box could not
+	// resolve the model-gateway host, so the recipe ran without the gateway.
+	RecipeDeployWarningCode_RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED RecipeDeployWarningCode = 1
+)
+
+// Enum value maps for RecipeDeployWarningCode.
+var (
+	RecipeDeployWarningCode_name = map[int32]string{
+		0: "RECIPE_DEPLOY_WARNING_CODE_UNSPECIFIED",
+		1: "RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED",
+	}
+	RecipeDeployWarningCode_value = map[string]int32{
+		"RECIPE_DEPLOY_WARNING_CODE_UNSPECIFIED":              0,
+		"RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED": 1,
+	}
+)
+
+func (x RecipeDeployWarningCode) Enum() *RecipeDeployWarningCode {
+	p := new(RecipeDeployWarningCode)
+	*p = x
+	return p
+}
+
+func (x RecipeDeployWarningCode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RecipeDeployWarningCode) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_recipe_proto_enumTypes[1].Descriptor()
+}
+
+func (RecipeDeployWarningCode) Type() protoreflect.EnumType {
+	return &file_containarium_v1_recipe_proto_enumTypes[1]
+}
+
+func (x RecipeDeployWarningCode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RecipeDeployWarningCode.Descriptor instead.
+func (RecipeDeployWarningCode) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_recipe_proto_rawDescGZIP(), []int{1}
+}
+
 // RecipeResources holds default resource limits for a recipe's container.
 type RecipeResources struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1094,6 +1143,60 @@ func (x *DeployRecipeRequest) GetToolAccess() BoxToolAccess {
 	return BoxToolAccess_BOX_TOOL_ACCESS_UNSPECIFIED
 }
 
+// RecipeDeployWarning is one thing a successful deploy could not set up.
+type RecipeDeployWarning struct {
+	state protoimpl.MessageState  `protogen:"open.v1"`
+	Code  RecipeDeployWarningCode `protobuf:"varint,1,opt,name=code,proto3,enum=containarium.v1.RecipeDeployWarningCode" json:"code,omitempty"`
+	// Human-readable explanation, including how to recover.
+	Message       string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecipeDeployWarning) Reset() {
+	*x = RecipeDeployWarning{}
+	mi := &file_containarium_v1_recipe_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecipeDeployWarning) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecipeDeployWarning) ProtoMessage() {}
+
+func (x *RecipeDeployWarning) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_recipe_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecipeDeployWarning.ProtoReflect.Descriptor instead.
+func (*RecipeDeployWarning) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_recipe_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *RecipeDeployWarning) GetCode() RecipeDeployWarningCode {
+	if x != nil {
+		return x.Code
+	}
+	return RecipeDeployWarningCode_RECIPE_DEPLOY_WARNING_CODE_UNSPECIFIED
+}
+
+func (x *RecipeDeployWarning) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
 // DeployRecipeResponse is the result of a recipe deployment.
 type DeployRecipeResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1109,13 +1212,17 @@ type DeployRecipeResponse struct {
 	// home (e.g. /home/ubuntu/slides). Empty for a recipe with no workspace.
 	// Set on an async deploy too: the path is resolved before post_start runs.
 	WorkspacePath string `protobuf:"bytes,4,opt,name=workspace_path,json=workspacePath,proto3" json:"workspace_path,omitempty"`
+	// What the deploy could not set up although it succeeded. Empty is a full
+	// success, except on an async deploy: that response is sent before
+	// post_start runs, so its warnings are only in the daemon log.
+	Warnings      []*RecipeDeployWarning `protobuf:"bytes,5,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DeployRecipeResponse) Reset() {
 	*x = DeployRecipeResponse{}
-	mi := &file_containarium_v1_recipe_proto_msgTypes[13]
+	mi := &file_containarium_v1_recipe_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1127,7 +1234,7 @@ func (x *DeployRecipeResponse) String() string {
 func (*DeployRecipeResponse) ProtoMessage() {}
 
 func (x *DeployRecipeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_recipe_proto_msgTypes[13]
+	mi := &file_containarium_v1_recipe_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1140,7 +1247,7 @@ func (x *DeployRecipeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeployRecipeResponse.ProtoReflect.Descriptor instead.
 func (*DeployRecipeResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_recipe_proto_rawDescGZIP(), []int{13}
+	return file_containarium_v1_recipe_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *DeployRecipeResponse) GetContainer() *Container {
@@ -1171,6 +1278,13 @@ func (x *DeployRecipeResponse) GetWorkspacePath() string {
 	return ""
 }
 
+func (x *DeployRecipeResponse) GetWarnings() []*RecipeDeployWarning {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
+}
+
 // GetWorkspaceAccessRequest fetches a zero-click access URL for an
 // agent-workspace box.
 type GetWorkspaceAccessRequest struct {
@@ -1184,7 +1298,7 @@ type GetWorkspaceAccessRequest struct {
 
 func (x *GetWorkspaceAccessRequest) Reset() {
 	*x = GetWorkspaceAccessRequest{}
-	mi := &file_containarium_v1_recipe_proto_msgTypes[14]
+	mi := &file_containarium_v1_recipe_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1196,7 +1310,7 @@ func (x *GetWorkspaceAccessRequest) String() string {
 func (*GetWorkspaceAccessRequest) ProtoMessage() {}
 
 func (x *GetWorkspaceAccessRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_recipe_proto_msgTypes[14]
+	mi := &file_containarium_v1_recipe_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1209,7 +1323,7 @@ func (x *GetWorkspaceAccessRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWorkspaceAccessRequest.ProtoReflect.Descriptor instead.
 func (*GetWorkspaceAccessRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_recipe_proto_rawDescGZIP(), []int{14}
+	return file_containarium_v1_recipe_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GetWorkspaceAccessRequest) GetName() string {
@@ -1239,7 +1353,7 @@ type GetWorkspaceAccessResponse struct {
 
 func (x *GetWorkspaceAccessResponse) Reset() {
 	*x = GetWorkspaceAccessResponse{}
-	mi := &file_containarium_v1_recipe_proto_msgTypes[15]
+	mi := &file_containarium_v1_recipe_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1251,7 +1365,7 @@ func (x *GetWorkspaceAccessResponse) String() string {
 func (*GetWorkspaceAccessResponse) ProtoMessage() {}
 
 func (x *GetWorkspaceAccessResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_recipe_proto_msgTypes[15]
+	mi := &file_containarium_v1_recipe_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1264,7 +1378,7 @@ func (x *GetWorkspaceAccessResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWorkspaceAccessResponse.ProtoReflect.Descriptor instead.
 func (*GetWorkspaceAccessResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_recipe_proto_rawDescGZIP(), []int{15}
+	return file_containarium_v1_recipe_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *GetWorkspaceAccessResponse) GetToken() string {
@@ -1369,12 +1483,16 @@ const file_containarium_v1_recipe_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa3\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"m\n" +
+	"\x13RecipeDeployWarning\x12<\n" +
+	"\x04code\x18\x01 \x01(\x0e2(.containarium.v1.RecipeDeployWarningCodeR\x04code\x12\x18\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xe5\x01\n" +
 	"\x14DeployRecipeResponse\x128\n" +
 	"\tcontainer\x18\x01 \x01(\v2\x1a.containarium.v1.ContainerR\tcontainer\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12%\n" +
-	"\x0eworkspace_path\x18\x04 \x01(\tR\rworkspacePath\"/\n" +
+	"\x0eworkspace_path\x18\x04 \x01(\tR\rworkspacePath\x12@\n" +
+	"\bwarnings\x18\x05 \x03(\v2$.containarium.v1.RecipeDeployWarningR\bwarnings\"/\n" +
 	"\x19GetWorkspaceAccessRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"D\n" +
 	"\x1aGetWorkspaceAccessResponse\x12\x14\n" +
@@ -1382,7 +1500,10 @@ const file_containarium_v1_recipe_proto_rawDesc = "" +
 	"\x03url\x18\x02 \x01(\tR\x03url*S\n" +
 	"\x0eRecipePortRole\x12 \n" +
 	"\x1cRECIPE_PORT_ROLE_UNSPECIFIED\x10\x00\x12\x1f\n" +
-	"\x1bRECIPE_PORT_ROLE_AUTH_PROXY\x10\x012\xda\b\n" +
+	"\x1bRECIPE_PORT_ROLE_AUTH_PROXY\x10\x01*~\n" +
+	"\x17RecipeDeployWarningCode\x12*\n" +
+	"&RECIPE_DEPLOY_WARNING_CODE_UNSPECIFIED\x10\x00\x127\n" +
+	"3RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED\x10\x012\xda\b\n" +
 	"\rRecipeService\x12\xd1\x02\n" +
 	"\x12GetWorkspaceAccess\x12*.containarium.v1.GetWorkspaceAccessRequest\x1a+.containarium.v1.GetWorkspaceAccessResponse\"\xe1\x01\x92A\xb2\x01\n" +
 	"\aRecipes\x12\x18Get workspace access URL\x1a\x8c\x01Returns a zero-click bootstrap URL for an agent-workspace box, embeddable in the console to authenticate the in-box workspace UI seamlessly.\x82\xd3\xe4\x93\x02%\x12#/v1/recipes/workspace/{name}/access\x12\xd3\x01\n" +
@@ -1406,68 +1527,72 @@ func file_containarium_v1_recipe_proto_rawDescGZIP() []byte {
 	return file_containarium_v1_recipe_proto_rawDescData
 }
 
-var file_containarium_v1_recipe_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_containarium_v1_recipe_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_containarium_v1_recipe_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_containarium_v1_recipe_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_containarium_v1_recipe_proto_goTypes = []any{
 	(RecipePortRole)(0),                // 0: containarium.v1.RecipePortRole
-	(*RecipeResources)(nil),            // 1: containarium.v1.RecipeResources
-	(*RecipePort)(nil),                 // 2: containarium.v1.RecipePort
-	(*RecipeVolume)(nil),               // 3: containarium.v1.RecipeVolume
-	(*RecipeParam)(nil),                // 4: containarium.v1.RecipeParam
-	(*Recipe)(nil),                     // 5: containarium.v1.Recipe
-	(*RecipeContext)(nil),              // 6: containarium.v1.RecipeContext
-	(*GuardrailGate)(nil),              // 7: containarium.v1.GuardrailGate
-	(*GuardrailGateInput)(nil),         // 8: containarium.v1.GuardrailGateInput
-	(*ListRecipesRequest)(nil),         // 9: containarium.v1.ListRecipesRequest
-	(*ListRecipesResponse)(nil),        // 10: containarium.v1.ListRecipesResponse
-	(*GetRecipeRequest)(nil),           // 11: containarium.v1.GetRecipeRequest
-	(*GetRecipeResponse)(nil),          // 12: containarium.v1.GetRecipeResponse
-	(*DeployRecipeRequest)(nil),        // 13: containarium.v1.DeployRecipeRequest
-	(*DeployRecipeResponse)(nil),       // 14: containarium.v1.DeployRecipeResponse
-	(*GetWorkspaceAccessRequest)(nil),  // 15: containarium.v1.GetWorkspaceAccessRequest
-	(*GetWorkspaceAccessResponse)(nil), // 16: containarium.v1.GetWorkspaceAccessResponse
-	nil,                                // 17: containarium.v1.Recipe.EnvEntry
-	nil,                                // 18: containarium.v1.DeployRecipeRequest.ParametersEntry
-	nil,                                // 19: containarium.v1.DeployRecipeRequest.LabelsEntry
-	(RouteProtocol)(0),                 // 20: containarium.v1.RouteProtocol
-	(GuardrailKind)(0),                 // 21: containarium.v1.GuardrailKind
-	(*GuardrailAttestation)(nil),       // 22: containarium.v1.GuardrailAttestation
-	(BoxToolAccess)(0),                 // 23: containarium.v1.BoxToolAccess
-	(*Container)(nil),                  // 24: containarium.v1.Container
+	(RecipeDeployWarningCode)(0),       // 1: containarium.v1.RecipeDeployWarningCode
+	(*RecipeResources)(nil),            // 2: containarium.v1.RecipeResources
+	(*RecipePort)(nil),                 // 3: containarium.v1.RecipePort
+	(*RecipeVolume)(nil),               // 4: containarium.v1.RecipeVolume
+	(*RecipeParam)(nil),                // 5: containarium.v1.RecipeParam
+	(*Recipe)(nil),                     // 6: containarium.v1.Recipe
+	(*RecipeContext)(nil),              // 7: containarium.v1.RecipeContext
+	(*GuardrailGate)(nil),              // 8: containarium.v1.GuardrailGate
+	(*GuardrailGateInput)(nil),         // 9: containarium.v1.GuardrailGateInput
+	(*ListRecipesRequest)(nil),         // 10: containarium.v1.ListRecipesRequest
+	(*ListRecipesResponse)(nil),        // 11: containarium.v1.ListRecipesResponse
+	(*GetRecipeRequest)(nil),           // 12: containarium.v1.GetRecipeRequest
+	(*GetRecipeResponse)(nil),          // 13: containarium.v1.GetRecipeResponse
+	(*DeployRecipeRequest)(nil),        // 14: containarium.v1.DeployRecipeRequest
+	(*RecipeDeployWarning)(nil),        // 15: containarium.v1.RecipeDeployWarning
+	(*DeployRecipeResponse)(nil),       // 16: containarium.v1.DeployRecipeResponse
+	(*GetWorkspaceAccessRequest)(nil),  // 17: containarium.v1.GetWorkspaceAccessRequest
+	(*GetWorkspaceAccessResponse)(nil), // 18: containarium.v1.GetWorkspaceAccessResponse
+	nil,                                // 19: containarium.v1.Recipe.EnvEntry
+	nil,                                // 20: containarium.v1.DeployRecipeRequest.ParametersEntry
+	nil,                                // 21: containarium.v1.DeployRecipeRequest.LabelsEntry
+	(RouteProtocol)(0),                 // 22: containarium.v1.RouteProtocol
+	(GuardrailKind)(0),                 // 23: containarium.v1.GuardrailKind
+	(*GuardrailAttestation)(nil),       // 24: containarium.v1.GuardrailAttestation
+	(BoxToolAccess)(0),                 // 25: containarium.v1.BoxToolAccess
+	(*Container)(nil),                  // 26: containarium.v1.Container
 }
 var file_containarium_v1_recipe_proto_depIdxs = []int32{
-	20, // 0: containarium.v1.RecipePort.protocol:type_name -> containarium.v1.RouteProtocol
+	22, // 0: containarium.v1.RecipePort.protocol:type_name -> containarium.v1.RouteProtocol
 	0,  // 1: containarium.v1.RecipePort.role:type_name -> containarium.v1.RecipePortRole
-	1,  // 2: containarium.v1.Recipe.resources:type_name -> containarium.v1.RecipeResources
-	2,  // 3: containarium.v1.Recipe.ports:type_name -> containarium.v1.RecipePort
-	3,  // 4: containarium.v1.Recipe.volumes:type_name -> containarium.v1.RecipeVolume
-	17, // 5: containarium.v1.Recipe.env:type_name -> containarium.v1.Recipe.EnvEntry
-	4,  // 6: containarium.v1.Recipe.parameters:type_name -> containarium.v1.RecipeParam
-	7,  // 7: containarium.v1.Recipe.guardrail_gate:type_name -> containarium.v1.GuardrailGate
-	6,  // 8: containarium.v1.Recipe.context:type_name -> containarium.v1.RecipeContext
-	21, // 9: containarium.v1.GuardrailGate.require_kinds:type_name -> containarium.v1.GuardrailKind
-	22, // 10: containarium.v1.GuardrailGateInput.attestation:type_name -> containarium.v1.GuardrailAttestation
-	5,  // 11: containarium.v1.ListRecipesResponse.recipes:type_name -> containarium.v1.Recipe
-	5,  // 12: containarium.v1.GetRecipeResponse.recipe:type_name -> containarium.v1.Recipe
-	18, // 13: containarium.v1.DeployRecipeRequest.parameters:type_name -> containarium.v1.DeployRecipeRequest.ParametersEntry
-	1,  // 14: containarium.v1.DeployRecipeRequest.resource_overrides:type_name -> containarium.v1.RecipeResources
-	19, // 15: containarium.v1.DeployRecipeRequest.labels:type_name -> containarium.v1.DeployRecipeRequest.LabelsEntry
-	8,  // 16: containarium.v1.DeployRecipeRequest.guardrail_input:type_name -> containarium.v1.GuardrailGateInput
-	23, // 17: containarium.v1.DeployRecipeRequest.tool_access:type_name -> containarium.v1.BoxToolAccess
-	24, // 18: containarium.v1.DeployRecipeResponse.container:type_name -> containarium.v1.Container
-	15, // 19: containarium.v1.RecipeService.GetWorkspaceAccess:input_type -> containarium.v1.GetWorkspaceAccessRequest
-	9,  // 20: containarium.v1.RecipeService.ListRecipes:input_type -> containarium.v1.ListRecipesRequest
-	11, // 21: containarium.v1.RecipeService.GetRecipe:input_type -> containarium.v1.GetRecipeRequest
-	13, // 22: containarium.v1.RecipeService.DeployRecipe:input_type -> containarium.v1.DeployRecipeRequest
-	16, // 23: containarium.v1.RecipeService.GetWorkspaceAccess:output_type -> containarium.v1.GetWorkspaceAccessResponse
-	10, // 24: containarium.v1.RecipeService.ListRecipes:output_type -> containarium.v1.ListRecipesResponse
-	12, // 25: containarium.v1.RecipeService.GetRecipe:output_type -> containarium.v1.GetRecipeResponse
-	14, // 26: containarium.v1.RecipeService.DeployRecipe:output_type -> containarium.v1.DeployRecipeResponse
-	23, // [23:27] is the sub-list for method output_type
-	19, // [19:23] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	2,  // 2: containarium.v1.Recipe.resources:type_name -> containarium.v1.RecipeResources
+	3,  // 3: containarium.v1.Recipe.ports:type_name -> containarium.v1.RecipePort
+	4,  // 4: containarium.v1.Recipe.volumes:type_name -> containarium.v1.RecipeVolume
+	19, // 5: containarium.v1.Recipe.env:type_name -> containarium.v1.Recipe.EnvEntry
+	5,  // 6: containarium.v1.Recipe.parameters:type_name -> containarium.v1.RecipeParam
+	8,  // 7: containarium.v1.Recipe.guardrail_gate:type_name -> containarium.v1.GuardrailGate
+	7,  // 8: containarium.v1.Recipe.context:type_name -> containarium.v1.RecipeContext
+	23, // 9: containarium.v1.GuardrailGate.require_kinds:type_name -> containarium.v1.GuardrailKind
+	24, // 10: containarium.v1.GuardrailGateInput.attestation:type_name -> containarium.v1.GuardrailAttestation
+	6,  // 11: containarium.v1.ListRecipesResponse.recipes:type_name -> containarium.v1.Recipe
+	6,  // 12: containarium.v1.GetRecipeResponse.recipe:type_name -> containarium.v1.Recipe
+	20, // 13: containarium.v1.DeployRecipeRequest.parameters:type_name -> containarium.v1.DeployRecipeRequest.ParametersEntry
+	2,  // 14: containarium.v1.DeployRecipeRequest.resource_overrides:type_name -> containarium.v1.RecipeResources
+	21, // 15: containarium.v1.DeployRecipeRequest.labels:type_name -> containarium.v1.DeployRecipeRequest.LabelsEntry
+	9,  // 16: containarium.v1.DeployRecipeRequest.guardrail_input:type_name -> containarium.v1.GuardrailGateInput
+	25, // 17: containarium.v1.DeployRecipeRequest.tool_access:type_name -> containarium.v1.BoxToolAccess
+	1,  // 18: containarium.v1.RecipeDeployWarning.code:type_name -> containarium.v1.RecipeDeployWarningCode
+	26, // 19: containarium.v1.DeployRecipeResponse.container:type_name -> containarium.v1.Container
+	15, // 20: containarium.v1.DeployRecipeResponse.warnings:type_name -> containarium.v1.RecipeDeployWarning
+	17, // 21: containarium.v1.RecipeService.GetWorkspaceAccess:input_type -> containarium.v1.GetWorkspaceAccessRequest
+	10, // 22: containarium.v1.RecipeService.ListRecipes:input_type -> containarium.v1.ListRecipesRequest
+	12, // 23: containarium.v1.RecipeService.GetRecipe:input_type -> containarium.v1.GetRecipeRequest
+	14, // 24: containarium.v1.RecipeService.DeployRecipe:input_type -> containarium.v1.DeployRecipeRequest
+	18, // 25: containarium.v1.RecipeService.GetWorkspaceAccess:output_type -> containarium.v1.GetWorkspaceAccessResponse
+	11, // 26: containarium.v1.RecipeService.ListRecipes:output_type -> containarium.v1.ListRecipesResponse
+	13, // 27: containarium.v1.RecipeService.GetRecipe:output_type -> containarium.v1.GetRecipeResponse
+	16, // 28: containarium.v1.RecipeService.DeployRecipe:output_type -> containarium.v1.DeployRecipeResponse
+	25, // [25:29] is the sub-list for method output_type
+	21, // [21:25] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_recipe_proto_init() }
@@ -1483,8 +1608,8 @@ func file_containarium_v1_recipe_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_recipe_proto_rawDesc), len(file_containarium_v1_recipe_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   19,
+			NumEnums:      2,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

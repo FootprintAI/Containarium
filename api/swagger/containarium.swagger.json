@@ -149,6 +149,10 @@
       "description": "SentinelSSHUpstreamService is private to the local operator's Unix socket.\nIt is never registered on public gRPC or REST listeners."
     },
     {
+      "name": "LocalBoxWakeService",
+      "description": "LocalBoxWakeService is served only on a Unix socket on a backend host, for\nthe SSH login wrapper (#4530). It is never registered on the public gRPC or\nREST listeners.\n\nThe caller is identified by the socket's peer credentials, never by\nanything it sends: a login can wake only its own box, and a collaborator\nlogin only the box of the owner who added it."
+    },
+    {
       "name": "TokensService",
       "description": "TokensService is the admin surface for JWT lifecycle.\n\nRevokeToken requires an admin role + tokens:write scope;\ntenants can't revoke other tenants' tokens. RefreshToken\nis open to any holder of a valid refresh token — that's\nthe whole point of the exchange flow."
     },
@@ -16205,6 +16209,14 @@
         "workspacePath": {
           "type": "string",
           "description": "Absolute path on the box of the recipe's workspace (Recipe.workspace_dir),\nso a caller can name it in the agent's authoring contract: under the run\nuser's home when a run user is configured, else under the box user's\nhome (e.g. /home/ubuntu/slides). Empty for a recipe with no workspace.\nSet on an async deploy too: the path is resolved before post_start runs."
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/RecipeDeployWarning"
+          },
+          "description": "What the deploy could not set up although it succeeded. Empty is a full\nsuccess, except on an async deploy: that response is sent before\npost_start runs, so its warnings are only in the daemon log."
         }
       },
       "description": "DeployRecipeResponse is the result of a recipe deployment."
@@ -22257,6 +22269,28 @@
       },
       "description": "RecipeContext declares the files a recipe's app publishes as live context.\nThe files are app-defined JSON written with write-to-temp-then-rename; the\ndirectory is created empty and consumers must re-read them on every use."
     },
+    "RecipeDeployWarning": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/RecipeDeployWarningCode"
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable explanation, including how to recover."
+        }
+      },
+      "description": "RecipeDeployWarning is one thing a successful deploy could not set up."
+    },
+    "RecipeDeployWarningCode": {
+      "type": "string",
+      "enum": [
+        "RECIPE_DEPLOY_WARNING_CODE_UNSPECIFIED",
+        "RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED"
+      ],
+      "default": "RECIPE_DEPLOY_WARNING_CODE_UNSPECIFIED",
+      "description": "RecipeDeployWarningCode names what a successful deploy could not set up.\n\n - RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED: The daemon brokers the recipe's model provider, but the box could not\nresolve the model-gateway host, so the recipe ran without the gateway."
+    },
     "RecipeParam": {
       "type": "object",
       "properties": {
@@ -22437,7 +22471,12 @@
         "stamped": {
           "type": "integer",
           "format": "int32",
-          "description": "Count of env vars actually stamped (matches the number of\nsecrets owned by the tenant at refresh time)."
+          "description": "Count of secrets delivered to the box. Rows that were deferred or\nfailed to write are not counted."
+        },
+        "deferred": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Count of file- and compose-delivery secrets not written because the\nbox is not running; message says how they arrive. Env-delivery\nsecrets are instance config and are never deferred."
         }
       }
     },
