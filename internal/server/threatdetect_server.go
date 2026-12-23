@@ -489,11 +489,12 @@ func flowLogProtocol(p uint8) pb.FlowProtocol {
 	return pb.FlowProtocol_FLOW_PROTOCOL_UNSPECIFIED
 }
 
-// ResolveFinding transitions an open finding to resolved. Any authenticated
-// caller with security:write may resolve any finding — findings aren't
-// filtered per-tenant here the way ListFindings is, since resolving one is
-// an operator/on-call action, not a tenant self-service one (matches
-// RemediateSecurityFinding's scoping, the closest existing precedent).
+// ResolveFinding transitions an open finding to resolved. Scoped like
+// ListFindings: an admin may resolve any finding, any other caller only a
+// finding of their own tenant. A finding that is not theirs (another tenant's,
+// or a host-level one with no tenant) is reported as not found, exactly as an
+// id that does not exist, so the call reveals nothing about it and the store
+// is never asked to change it.
 func (s *ThreatDetectionServer) ResolveFinding(ctx context.Context, req *pb.ResolveFindingRequest) (*pb.ResolveFindingResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeSecurityWrite); err != nil {
 		return nil, err
@@ -503,6 +504,21 @@ func (s *ThreatDetectionServer) ResolveFinding(ctx context.Context, req *pb.Reso
 	}
 	if req.GetId() <= 0 {
 		return nil, status.Errorf(codes.InvalidArgument, "id is required")
+	}
+	subject, roles, ok := auth.SubjectFromGRPCContext(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "no authenticated subject")
+	}
+	if !auth.HasRole(roles, auth.RoleAdmin) {
+		existing, err := s.store.Get(ctx, req.GetId())
+		switch {
+		case err == nil && existing != nil && existing.TenantID == subject:
+			// Their own finding: carry on.
+		case err == nil || errors.Is(err, threatdetect.ErrFindingNotFound):
+			return nil, status.Errorf(codes.NotFound, "%v", threatdetect.ErrFindingNotFound)
+		default:
+			return nil, status.Errorf(codes.Internal, "resolve finding: %v", err)
+		}
 	}
 	f, err := s.store.Resolve(ctx, req.GetId())
 	if err != nil {
