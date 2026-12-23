@@ -46,7 +46,8 @@ never delivered to any box.
 Write-only: there is no verb, here or on the API, that reads a registered key
 back. "status" reports a fingerprint and when it was set.
 
-Requires the gateway:admin scope.`,
+Requires the gateway:admin scope. A token with no scopes claim also needs the
+admin role, and is refused when the daemon runs in strict-scope mode.`,
 }
 
 var (

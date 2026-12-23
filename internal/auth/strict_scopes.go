@@ -61,6 +61,11 @@ var unscopedCalls struct {
 	since time.Time
 }
 
+// RecordUnscopedCall counts one call whose token carries no scopes claim, for
+// a route that checks scopes by hand instead of through RequireScope (the
+// gateway's WebSocket shell routes). Same counter RequireScope feeds.
+func RecordUnscopedCall() { recordUnscopedCall() }
+
 func recordUnscopedCall() {
 	unscopedCalls.mu.Lock()
 	defer unscopedCalls.mu.Unlock()

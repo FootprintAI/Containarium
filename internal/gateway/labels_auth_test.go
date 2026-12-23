@@ -88,6 +88,46 @@ func TestGuardLabelRoute_StrictScopes(t *testing.T) {
 	}
 }
 
+// In strict-scope mode a correctly scoped caller still reaches the label
+// handler: the guard runs only its own method-specific scope check, never the
+// shell rule (which demands containers:write of every request).
+func TestGuardLabelRoute_StrictScopesScopedCallersReach(t *testing.T) {
+	tm, err := auth.NewTokenManager("label-guard-test-secret-at-least-32-bytes", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(user string, roles []string, scopes ...string) string {
+		tok, err := tm.GenerateAccessToken(user, roles, time.Hour, scopes...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	auth.SetStrictScopes(true)
+	t.Cleanup(func() { auth.SetStrictScopes(false) })
+	cases := []struct {
+		name, method, path, body, scope, tok string
+	}{
+		{"owner reads with containers:read", "GET", "/v1/containers/bob/labels", "", auth.ScopeContainersRead, mk("bob", []string{"user"}, auth.ScopeContainersRead)},
+		{"owner sets with containers:write", "PUT", "/v1/containers/bob/labels", `{"labels":{"team":"x"}}`, auth.ScopeContainersWrite, mk("bob", []string{"user"}, auth.ScopeContainersWrite)},
+		{"owner removes with containers:write", "DELETE", "/v1/containers/bob/labels/team", "", auth.ScopeContainersWrite, mk("bob", []string{"user"}, auth.ScopeContainersWrite)},
+		{"admin sets with containers:write", "PUT", "/v1/containers/bob/labels", `{"labels":{"cloud_org_id":"x"}}`, auth.ScopeContainersWrite, mk("ops", []string{auth.RoleAdmin}, auth.ScopeContainersWrite)},
+		{"admin removes with containers:write", "DELETE", "/v1/containers/bob/labels/cloud_org_id", "", auth.ScopeContainersWrite, mk("ops", []string{auth.RoleAdmin}, auth.ScopeContainersWrite)},
+	}
+	for _, c := range cases {
+		reached := false
+		h := guardLabelRoute(auth.NewAuthMiddleware(tm).HTTPMiddleware, c.scope,
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached = true }))
+		r := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+		r.Header.Set("Authorization", "Bearer "+c.tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if !reached {
+			t.Errorf("%s: code=%d body=%q, want the handler reached", c.name, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestIsLabelRoute(t *testing.T) {
 	for path, want := range map[string]bool{
 		"/v1/containers/bob/labels":       true,

@@ -857,14 +857,14 @@ const file_containarium_v1_model_gateway_proto_rawDesc = "" +
 	"\x17GATEWAY_PROVIDER_OPENAI\x10\x02\x12\x1b\n" +
 	"\x17GATEWAY_PROVIDER_GEMINI\x10\x03\x12\"\n" +
 	"\x1eGATEWAY_PROVIDER_GEMINI_OPENAI\x10\x04\x12\x1c\n" +
-	"\x18GATEWAY_PROVIDER_KAFEIDO\x10\x052\xb5\x0e\n" +
-	"\x13ModelGatewayService\x12\x8c\x03\n" +
-	"\x14SetTenantProviderKey\x12,.containarium.v1.SetTenantProviderKeyRequest\x1a-.containarium.v1.SetTenantProviderKeyResponse\"\x96\x02\x92A\xda\x01\n" +
-	"\fModelGateway\x12\x1eSet a key owner's provider key\x1a\xa9\x01Stores (or rotates) the real upstream API key one key owner spends for one provider. Requires the gateway:admin scope. The response carries a fingerprint, never the key.\x82\xd3\xe4\x93\x022:\x01*\x1a-/v1/model-gateway/keys/{key_owner}/{provider}\x12\xd0\x02\n" +
-	"\x17DeleteTenantProviderKey\x12/.containarium.v1.DeleteTenantProviderKeyRequest\x1a0.containarium.v1.DeleteTenantProviderKeyResponse\"\xd1\x01\x92A\x98\x01\n" +
-	"\fModelGateway\x12!Delete a key owner's provider key\x1aeRemoves the stored key and revokes the owner's live gateway tokens. Requires the gateway:admin scope.\x82\xd3\xe4\x93\x02/*-/v1/model-gateway/keys/{key_owner}/{provider}\x12\xde\x02\n" +
-	"\x1aGetTenantProviderKeyStatus\x122.containarium.v1.GetTenantProviderKeyStatusRequest\x1a3.containarium.v1.GetTenantProviderKeyStatusResponse\"\xd6\x01\x92A\x9d\x01\n" +
-	"\fModelGateway\x12%Get a key owner's provider key status\x1afReturns set/unset, a fingerprint, and set_at. Never returns the key. Requires the gateway:admin scope.\x82\xd3\xe4\x93\x02/\x12-/v1/model-gateway/keys/{key_owner}/{provider}\x12\x94\x03\n" +
+	"\x18GATEWAY_PROVIDER_KAFEIDO\x10\x052\xd1\x10\n" +
+	"\x13ModelGatewayService\x12\xea\x03\n" +
+	"\x14SetTenantProviderKey\x12,.containarium.v1.SetTenantProviderKeyRequest\x1a-.containarium.v1.SetTenantProviderKeyResponse\"\xf4\x02\x92A\xb8\x02\n" +
+	"\fModelGateway\x12\x1eSet a key owner's provider key\x1a\x87\x02Stores (or rotates) the real upstream API key one key owner spends for one provider. Requires the gateway:admin scope; a token with no scopes claim also needs the admin role (and is refused in strict-scope mode). The response carries a fingerprint, never the key.\x82\xd3\xe4\x93\x022:\x01*\x1a-/v1/model-gateway/keys/{key_owner}/{provider}\x12\xaf\x03\n" +
+	"\x17DeleteTenantProviderKey\x12/.containarium.v1.DeleteTenantProviderKeyRequest\x1a0.containarium.v1.DeleteTenantProviderKeyResponse\"\xb0\x02\x92A\xf7\x01\n" +
+	"\fModelGateway\x12!Delete a key owner's provider key\x1a\xc3\x01Removes the stored key and revokes the owner's live gateway tokens. Requires the gateway:admin scope; a token with no scopes claim also needs the admin role (and is refused in strict-scope mode).\x82\xd3\xe4\x93\x02/*-/v1/model-gateway/keys/{key_owner}/{provider}\x12\xbd\x03\n" +
+	"\x1aGetTenantProviderKeyStatus\x122.containarium.v1.GetTenantProviderKeyStatusRequest\x1a3.containarium.v1.GetTenantProviderKeyStatusResponse\"\xb5\x02\x92A\xfc\x01\n" +
+	"\fModelGateway\x12%Get a key owner's provider key status\x1a\xc4\x01Returns set/unset, a fingerprint, and set_at. Never returns the key. Requires the gateway:admin scope; a token with no scopes claim also needs the admin role (and is refused in strict-scope mode).\x82\xd3\xe4\x93\x02/\x12-/v1/model-gateway/keys/{key_owner}/{provider}\x12\x94\x03\n" +
 	"\x10MintGatewayToken\x12(.containarium.v1.MintGatewayTokenRequest\x1a).containarium.v1.MintGatewayTokenResponse\"\xaa\x02\x92A\x83\x02\n" +
 	"\fModelGateway\x12\x1eMint a gateway token for a box\x1a\xd2\x01Issues a short-lived scoped token the box presents to the model gateway instead of a real provider key. Requires the gateway:mint scope and ownership of the box. dry_run validates everything and issues nothing.\x82\xd3\xe4\x93\x02\x1d:\x01*\"\x18/v1/model-gateway/tokens\x12\xc3\x02\n" +
 	"\x11ListGatewayModels\x12).containarium.v1.ListGatewayModelsRequest\x1a*.containarium.v1.ListGatewayModelsResponse\"\xd6\x01\x92A\xa7\x01\n" +
