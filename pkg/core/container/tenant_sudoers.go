@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/naming"
 )
 
@@ -62,15 +63,34 @@ func tenantSudoersContent(login string) string {
 	return fmt.Sprintf("%s ALL=(root) NOPASSWD: %s info %s, %s exec %s *\n", login, incusSudoPath, c, incusSudoPath, c)
 }
 
-// oldWrapperCall matches a non-comment line of a containarium-shell that runs
-// `incus start` or `incus config` itself, as the wrapper installed by v0.159.0
-// and earlier does. The current wrapper asks the daemon to wake the box.
-var oldWrapperCall = regexp.MustCompile(`(?m)^[^#\n]*(?:^|[^A-Za-z0-9_-])incus[ \t]+(?:start|config)(?:[^A-Za-z0-9_-]|$)`)
+// wrapperIncusCall finds each `incus <subcommand> [<arg>]` in a line of the
+// wrapper, and wrapperContainerSet each assignment to CONTAINER.
+var (
+	wrapperIncusCall    = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])incus[ \t]+([^ \t]+)(?:[ \t]+([^ \t]+))?`)
+	wrapperContainerSet = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])CONTAINER=("[^"]*"|[^ \t;]+)`)
+)
+
+// The only forms a current wrapper uses: `info` and `exec` on "$CONTAINER",
+// and CONTAINER set to the login's box or, for a collaborator, the owner's.
+var (
+	currentWrapperSubcommands   = map[string]bool{"info": true, "exec": true}
+	currentWrapperContainerArgs = map[string]bool{
+		`"$CONTAINER"`: true, `$CONTAINER`: true, `"${CONTAINER}"`: true, `${CONTAINER}`: true,
+	}
+	currentWrapperContainerValues = map[string]bool{
+		`"${USERNAME}-container"`:              true,
+		`"${USERNAME%-container-*}-container"`: true,
+	}
+)
 
 // tenantWrapperNeedsBroadEntry reports whether the installed login wrapper
-// still needs the old broad entry, and why. No wrapper needs nothing; one
-// that cannot be read is treated as old, so a session is never broken on a
-// guess.
+// may need more than the narrow entry, and why. No wrapper needs nothing.
+// The wrapper is read as current only when every incus call outside a
+// comment is `info` or `exec` on "$CONTAINER", and CONTAINER is only ever the
+// login's or the owner's box. Anything else (the v0.159.0 wrapper that starts
+// and reconfigures the box, the older peer wrapper that probes
+// "<login>-container" before the owner's box, an operator's edit, a file that
+// cannot be read) keeps the old entry: a session is never broken on a guess.
 func tenantWrapperNeedsBroadEntry(path string) (bool, string) {
 	b, err := os.ReadFile(path) // #nosec G304 -- fixed wrapper path
 	if errors.Is(err, fs.ErrNotExist) {
@@ -79,8 +99,29 @@ func tenantWrapperNeedsBroadEntry(path string) (bool, string) {
 	if err != nil {
 		return true, fmt.Sprintf("%s cannot be read (%v)", path, err)
 	}
-	if oldWrapperCall.Match(b) {
-		return true, fmt.Sprintf("%s still runs `incus start` or `incus config` itself", path)
+	calls := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		code := strings.TrimSpace(line)
+		if strings.HasPrefix(code, "#") {
+			continue
+		}
+		if i := strings.Index(code, " #"); i >= 0 {
+			code = code[:i]
+		}
+		for _, m := range wrapperIncusCall.FindAllStringSubmatch(code, -1) {
+			calls++
+			if !currentWrapperSubcommands[m[1]] || !currentWrapperContainerArgs[m[2]] {
+				return true, fmt.Sprintf("%s runs `%s`, not only `incus info`/`incus exec` on its container", path, strings.TrimSpace(m[0]))
+			}
+		}
+		for _, m := range wrapperContainerSet.FindAllStringSubmatch(code, -1) {
+			if !currentWrapperContainerValues[m[1]] {
+				return true, fmt.Sprintf("%s sets CONTAINER=%s, not the login's or the owner's box", path, m[1])
+			}
+		}
+	}
+	if calls == 0 {
+		return true, fmt.Sprintf("%s runs no `incus` call the daemon recognises", path)
 	}
 	return false, ""
 }
@@ -97,7 +138,44 @@ const (
 	sudoersWritten                                      // the entry was (re)written
 	sudoersKeptForOldWrapper                            // the old wrapper needs the broad entry
 	sudoersLeftUnknown                                  // a file of another shape, left alone
+	sudoersSkippedOtherOwner                            // the login may be a legacy owner (see tenantLoginMapsToOtherBox)
 )
+
+// tenantBoxExists reports whether an instance of that name exists; a
+// variable so tests need no Incus.
+var tenantBoxExists = func(name string) (bool, error) {
+	c, err := incus.New()
+	if err != nil {
+		return false, err
+	}
+	if _, err := c.GetContainer(name); err != nil {
+		if incus.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// tenantLoginMapsToOtherBox reports whether the entry for login would name a
+// box that may not be its own. A login with the "-container-" infix maps to
+// "<owner>-container" (naming.BoxOwnerForLogin), which is right for a
+// collaborator account; but an owner named before the naming rule may carry
+// the infix too, and then its box is "<login>-container". If that box exists,
+// or the lookup fails, the answer is yes and no entry is written.
+func tenantLoginMapsToOtherBox(login string) (bool, string) {
+	if naming.BoxOwnerForLogin(login) == login {
+		return false, ""
+	}
+	exists, err := tenantBoxExists(login + "-container")
+	if err != nil {
+		return true, fmt.Sprintf("cannot check whether %s-container exists: %v", login, err)
+	}
+	if exists {
+		return true, fmt.Sprintf("%s-container exists, so %s is an owner and its entry would name %s-container", login, login, naming.BoxOwnerForLogin(login))
+	}
+	return false, ""
+}
 
 // ensureTenantSudoers brings a tenant account's sudoers entry to the right
 // state. created says the account was made by this call: it then always gets
@@ -119,6 +197,13 @@ func ensureTenantSudoers(login string, created bool) (tenantSudoersResult, error
 		return 0, errReservedTenantLogin
 	}
 	final := filepath.Join(sudoersDir, "containarium-"+login)
+	if other, why := tenantLoginMapsToOtherBox(login); other {
+		if created {
+			return 0, fmt.Errorf("no sudoers entry for new account %s: %s", login, why)
+		}
+		log.Printf("[sudoers] %s left as it is: %s", final, why)
+		return sudoersSkippedOtherOwner, nil
+	}
 	narrow := tenantSudoersContent(login)
 	legacy := legacyTenantSudoersContent(login)
 	broad, reason := tenantWrapperNeedsBroadEntry(tenantWrapperPath)
@@ -203,6 +288,7 @@ type tenantSudoersReport struct {
 	KeptForOldWrapper []string
 	Unknown           []string
 	Failed            []string
+	SkippedOtherOwner []string
 	OldWrapper        string // why the wrapper needs the broad entry, if it does
 }
 
@@ -237,6 +323,11 @@ func narrowTenantSudoers() tenantSudoersReport {
 		case broad:
 			rep.KeptForOldWrapper = append(rep.KeptForOldWrapper, login)
 		default:
+			if other, why := tenantLoginMapsToOtherBox(login); other {
+				log.Printf("[sudoers] %s left as it is: %s", final, why)
+				rep.SkippedOtherOwner = append(rep.SkippedOtherOwner, login)
+				continue
+			}
 			if err := writeSudoersFile(final, tenantSudoersContent(login)); err != nil {
 				log.Printf("[sudoers] WARNING: could not narrow %s: %v", final, err)
 				rep.Failed = append(rep.Failed, login)
@@ -265,6 +356,9 @@ func NarrowTenantSudoers() {
 	}
 	if len(rep.Unknown) > 0 {
 		log.Printf("[sudoers] left %d tenant entr(y/ies) alone: their content is not a line the daemon wrote: %q", len(rep.Unknown), rep.Unknown)
+	}
+	if len(rep.SkippedOtherOwner) > 0 {
+		log.Printf("[sudoers] WARNING: left the old entry of %q: the login may be an owner whose name contains \"-container-\", so the narrow entry would name another box", rep.SkippedOtherOwner)
 	}
 	if len(rep.Failed) > 0 {
 		log.Printf("[sudoers] WARNING: could not check or narrow the entry of %q", rep.Failed)

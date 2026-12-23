@@ -269,7 +269,9 @@ func DeleteJumpServerAccount(username string, verbose bool) error {
 		if verbose {
 			fmt.Printf("  Jump server account %s does not exist, skipping\n", username)
 		}
-		return nil // Already deleted or never existed
+		// Already deleted or never existed; an entry left from an earlier
+		// attempt still goes.
+		return removeTenantSudoers(username)
 	}
 
 	if verbose {

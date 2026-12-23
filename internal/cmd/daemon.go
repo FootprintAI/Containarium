@@ -852,15 +852,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	// manual `sync-accounts`; run it automatically on startup instead.
 	// Best-effort, non-blocking, never fatal; only meaningful for the LXC
 	// runtime (k8s has no host jump-server accounts).
-	if runtime != server.RuntimeK8s {
-		// #4544: narrow every tenant host account's old `sudo incus` entry
-		// to incus info/exec on its own container, including accounts whose
-		// box is not created or started again. Only files that are exactly
-		// the old daemon-written line are touched; with a login wrapper that
-		// still starts boxes itself, nothing is and a warning names the fix.
-		container.NarrowTenantSudoers()
-		go recoverJumpServerAccounts()
-	}
+	startHostAccounts(runtime)
 
 	err = dualServer.Start(ctx)
 	if errors.Is(err, server.ErrRestartForPostgresRecovery) {
@@ -870,6 +862,29 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		os.Exit(server.ExitCodePostgresRecovered)
 	}
 	return err
+}
+
+// Seams for TestDaemonStartHostAccounts.
+var (
+	narrowTenantSudoersFn       = container.NarrowTenantSudoers
+	recoverJumpServerAccountsFn = recoverJumpServerAccounts
+)
+
+// startHostAccounts runs the host-account work of daemon start on the LXC
+// runtime (k8s has no host jump-server accounts).
+//
+// #4544: first narrow every tenant host account's old `sudo incus` entry to
+// incus info/exec on its own container, including accounts whose box is not
+// created or started again. Only files that are exactly the old
+// daemon-written line are touched; with a login wrapper the daemon does not
+// recognise as current, nothing is and a warning names the fix. Then the
+// spot boot-disk account recovery, in the background.
+func startHostAccounts(runtime string) {
+	if runtime == server.RuntimeK8s {
+		return
+	}
+	narrowTenantSudoersFn()
+	go recoverJumpServerAccountsFn()
 }
 
 // recoverJumpServerAccounts re-provisions any missing host jump-server accounts

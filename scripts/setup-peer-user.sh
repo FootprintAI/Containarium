@@ -33,29 +33,77 @@ refuse_symlink() {
 }
 
 # BEGIN write_tenant_sudoers
+# valid_tenant_login LOGIN: the daemon's isValidUsername rule (letters,
+# digits, '-', '_', at most 32), so the login is safe in a sudoers line and a
+# file name.
+valid_tenant_login() {
+    [[ "$1" =~ ^[A-Za-z0-9_-]{1,32}$ ]]
+}
+
+# tenant_wrapper_is_current WRAPPER: succeeds only when every incus call
+# outside a comment is `info` or `exec` on "$CONTAINER" and CONTAINER is only
+# ever the login's or the owner's box; the same rule as the daemon's
+# tenantWrapperNeedsBroadEntry. Anything else, or a file that cannot be read,
+# fails: the wrapper may need more than the narrow entry.
+tenant_wrapper_is_current() {
+    awk '
+    function ok_arg(a) {
+        return a == "\"$CONTAINER\"" || a == "$CONTAINER" || a == "\"${CONTAINER}\"" || a == "${CONTAINER}"
+    }
+    {
+        line = $0
+        sub(/^[ \t]+/, "", line)
+        if (substr(line, 1, 1) == "#") next
+        i = index(line, " #"); if (i > 0) line = substr(line, 1, i - 1)
+        rest = line
+        while (match(rest, /(^|[^A-Za-z0-9_-])incus[ \t]+[^ \t]+/)) {
+            cmd = substr(rest, RSTART, RLENGTH)
+            rest = substr(rest, RSTART + RLENGTH)
+            sub(/^[^i]*incus[ \t]+/, "", cmd)
+            arg = rest
+            sub(/^[ \t]+/, "", arg)
+            if (match(arg, /^[^ \t]+/)) arg = substr(arg, 1, RLENGTH); else arg = ""
+            calls++
+            if ((cmd != "info" && cmd != "exec") || !ok_arg(arg)) bad = 1
+        }
+        rest = line
+        while (match(rest, /(^|[^A-Za-z0-9_])CONTAINER=("[^"]*"|[^ \t;]+)/)) {
+            val = substr(rest, RSTART, RLENGTH)
+            rest = substr(rest, RSTART + RLENGTH)
+            sub(/^[^C]*CONTAINER=/, "", val)
+            if (val != "\"${USERNAME}-container\"" && val != "\"${USERNAME%-container-*}-container\"") bad = 1
+        }
+    }
+    END { exit (bad || calls == 0) ? 1 : 0 }
+    ' "$1" 2>/dev/null
+}
+
 # write_tenant_sudoers USERNAME CONTAINER WRAPPER SUDOERS_DIR
 #
 # Writes SUDOERS_DIR/containarium-USERNAME with the same line the daemon
 # writes (#4544): `incus info` and `incus exec` on CONTAINER only. If WRAPPER
-# still runs `incus start` or `incus config` itself (installed by v0.159.0 or
-# earlier), or cannot be read, the broad `incus` entry it needs is written
-# instead, with a warning. The entry goes to a dot-named temp file (sudo skips
+# is not recognised as current (it starts or reconfigures the box itself, as
+# the v0.159.0 wrapper does; probes another name first, as this script's
+# wrapper before #4555 does; was edited; or cannot be read), the broad
+# `incus` entry it may need is written instead, with a warning. The entry goes to a dot-named temp file (sudo skips
 # it), is checked with visudo -cf, and only then replaces the old file; a
 # rejected entry leaves the old file in place.
 write_tenant_sudoers() {
     local user="$1" container="$2" wrapper="$3" dir="$4"
-    local final="$dir/containarium-$user" entry tmp old=0 rc=0
+    local final="$dir/containarium-$user" entry tmp old=0
+    if ! valid_tenant_login "$user"; then
+        echo "Error: invalid username '$user': letters, digits, '-' and '_' only, at most 32" >&2
+        return 1
+    fi
     if [[ "$user" == "incus" ]]; then
         echo "Error: the login 'incus' is reserved: its sudoers file would replace the shared containarium-incus rule" >&2
         return 1
     fi
-    if [[ -e "$wrapper" ]]; then
-        grep -Eq '^[^#]*(^|[^A-Za-z0-9_-])incus[[:space:]]+(start|config)([^A-Za-z0-9_-]|$)' "$wrapper" 2>/dev/null || rc=$?
-        # 0: an old call found; 2: cannot be read. Either way keep the broad entry.
-        if [[ $rc -ne 1 ]]; then old=1; fi
+    if [[ -e "$wrapper" ]] && ! tenant_wrapper_is_current "$wrapper"; then
+        old=1
     fi
     if [[ $old -eq 1 ]]; then
-        echo "WARNING: $wrapper still runs 'incus start' or 'incus config' (or cannot be read); keeping the broad sudo entry for $user. Rerun scripts/setup-ssh-container-proxy.sh, then restart the daemon." >&2
+        echo "WARNING: $wrapper is not a wrapper this script recognises as current (it may run more than 'incus info'/'incus exec' on its container, or cannot be read); keeping the broad sudo entry for $user. Rerun scripts/setup-ssh-container-proxy.sh, then restart the daemon." >&2
         entry="$user ALL=(root) NOPASSWD: /usr/bin/incus"
     else
         entry="$user ALL=(root) NOPASSWD: /usr/bin/incus info $container, /usr/bin/incus exec $container *"
@@ -75,6 +123,11 @@ write_tenant_sudoers() {
 if [[ -z "$USERNAME" ]]; then
     echo "Usage: sudo $0 <username> [sentinel_pubkey]"
     echo "Example: sudo $0 <tenant-username>"
+    exit 1
+fi
+
+if ! valid_tenant_login "$USERNAME"; then
+    echo "Error: invalid username '$USERNAME': letters, digits, '-' and '_' only, at most 32" >&2
     exit 1
 fi
 
