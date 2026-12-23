@@ -200,6 +200,96 @@ func ValidateName(name string) error {
 	return nil
 }
 
+// MaxNodesPerGroup and MaxNodesTotal bound a node-group request, so one request
+// cannot make the reconciler plan an unbounded number of actions.
+// ValidateNodeGroups refuses max_nodes above MaxNodesPerGroup in one group, or
+// a sum of max_nodes above MaxNodesTotal; BoundedGroups clamps a record stored
+// before the bounds existed.
+const (
+	MaxNodesPerGroup = 1000
+	MaxNodesTotal    = 5000
+)
+
+// Errors ValidateNodeGroups wraps when a request is over the node bounds.
+var (
+	ErrNodeGroupTooLarge = errors.New("node group max_nodes is over the per-group limit")
+	ErrNodePoolTooLarge  = errors.New("node pool max_nodes is over the total limit")
+)
+
+// BoundedGroups returns the node groups the platform acts on for a stored
+// record: a copy of groups clamped to the node bounds, and whether anything
+// was clamped. A record written before the bounds existed can hold values far
+// above them; the reconciler, the readiness count and the autoscaler provider
+// all read through this one function so they agree on what the cluster is.
+//
+// Per group, max_nodes is cut to MaxNodesPerGroup and min_nodes to the result.
+// Then, if the groups' effective targets (the creation targets the reconciler
+// acts on) add up to more than MaxNodesTotal, targets are cut, in group order,
+// until they fit. A group whose target was at least one keeps at least one: a
+// clamp never takes a group's last node away. (Only a record with more than
+// MaxNodesTotal non-empty groups can still exceed the total; that is not one
+// a request could have produced either before or after the bounds.)
+//
+// The input is not modified. Groups within the bounds come back unchanged.
+func BoundedGroups(groups []NodeGroup) ([]NodeGroup, bool) {
+	out := append([]NodeGroup(nil), groups...)
+	clamped := false
+	var total, nonEmpty int64
+	for i := range out {
+		g := &out[i]
+		if g.MaxNodes > MaxNodesPerGroup {
+			g.MaxNodes = MaxNodesPerGroup
+			clamped = true
+		}
+		if g.MaxNodes < 0 {
+			g.MaxNodes = 0
+			clamped = true
+		}
+		if g.MinNodes > g.MaxNodes {
+			g.MinNodes = g.MaxNodes
+			clamped = true
+		}
+		if g.TargetNodes > g.MaxNodes {
+			g.TargetNodes = g.MaxNodes
+		}
+		t := int64(g.EffectiveTarget())
+		total += t
+		if t > 0 {
+			nonEmpty++
+		}
+	}
+	if total <= MaxNodesTotal {
+		return out, clamped
+	}
+	// Every non-empty group keeps one node; the rest of the total is shared
+	// out in group order.
+	spare := MaxNodesTotal - nonEmpty
+	if spare < 0 {
+		spare = 0
+	}
+	for i := range out {
+		g := &out[i]
+		t := int64(g.EffectiveTarget())
+		if t == 0 {
+			continue
+		}
+		extra := t - 1
+		if extra > spare {
+			extra = spare
+		}
+		spare -= extra
+		nt := int32(1 + extra) //nolint:gosec // bounded by MaxNodesPerGroup
+		if nt != g.EffectiveTarget() {
+			g.TargetNodes = nt
+			if g.MinNodes > nt {
+				g.MinNodes = nt
+			}
+			clamped = true
+		}
+	}
+	return out, clamped
+}
+
 // ValidateNodeGroups checks a replacement set of node groups: at least
 // one group, unique label-valid names, positive integer CPU, parseable
 // memory/disk, 0 <= min <= max per group, and at least one schedulable
@@ -227,6 +317,9 @@ func ValidateNodeGroups(groups []NodeGroup) error {
 		if !sizeRE.MatchString(g.Size.Disk) {
 			return fmt.Errorf("node group %q: disk must look like \"80GB\", got %q", g.Name, g.Size.Disk)
 		}
+		if g.MaxNodes > MaxNodesPerGroup {
+			return fmt.Errorf("node group %q: %w: max_nodes (%d) must be <= %d", g.Name, ErrNodeGroupTooLarge, g.MaxNodes, MaxNodesPerGroup)
+		}
 		if g.MinNodes < 0 {
 			return fmt.Errorf("node group %q: min_nodes must be >= 0, got %d", g.Name, g.MinNodes)
 		}
@@ -234,6 +327,9 @@ func ValidateNodeGroups(groups []NodeGroup) error {
 			return fmt.Errorf("node group %q: max_nodes (%d) must be >= min_nodes (%d)", g.Name, g.MaxNodes, g.MinNodes)
 		}
 		totalMax += int64(g.MaxNodes)
+		if totalMax > MaxNodesTotal {
+			return fmt.Errorf("%w: the pool allows at most %d nodes in total (sum of max_nodes)", ErrNodePoolTooLarge, MaxNodesTotal)
+		}
 	}
 	if totalMax < 1 {
 		return errors.New("node pool must allow at least one node (sum of max_nodes >= 1)")

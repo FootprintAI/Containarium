@@ -185,3 +185,33 @@ func TestBuffer_ResetClearsTruncation(t *testing.T) {
 		t.Fatalf("after Reset + write: %q truncated=%v", b.String(), b.Truncated())
 	}
 }
+
+func TestDecodeJSON(t *testing.T) {
+	type v struct {
+		A string `json:"a"`
+	}
+	body := `{"a":"xyz"}` // 11 bytes
+	var got v
+	if err := DecodeJSON(strings.NewReader(body), int64(len(body)), &got); err != nil || got.A != "xyz" {
+		t.Fatalf("exactly the limit: %+v %v", got, err)
+	}
+	err := DecodeJSON(strings.NewReader(body), int64(len(body))-1, &got)
+	var tl *TooLargeError
+	if !errors.As(err, &tl) || tl.Limit != int64(len(body))-1 {
+		t.Fatalf("one byte over: err = %v, want *TooLargeError{Limit: %d}", err, len(body)-1)
+	}
+	// A malformed body within the limit is a decode error, not ErrTooLarge.
+	if err := DecodeJSON(strings.NewReader(`{"a":`), 100, &got); err == nil || errors.Is(err, ErrTooLarge) {
+		t.Fatalf("malformed body: err = %v, want a plain decode error", err)
+	}
+}
+
+// A malformed body that is exactly the limit long is a decode error: nothing
+// was cut off.
+func TestDecodeJSON_MalformedAtExactlyTheLimitIsNotTooLarge(t *testing.T) {
+	var got struct{}
+	body := `{"a":`
+	if err := DecodeJSON(strings.NewReader(body), int64(len(body)), &got); err == nil || errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v, want a plain decode error", err)
+	}
+}

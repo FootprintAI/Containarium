@@ -46,22 +46,28 @@ var (
 	sentinelV1Accepted atomic.Int64
 )
 
-func init() {
+func init() { sentinelRequireV2.Store(sentinelRequireV2FromEnv()) }
+
+// sentinelRequireV2FromEnv reads CONTAINARIUM_SENTINEL_REQUIRE_V2. v2 is
+// required unless an operator mid-rollout turns it off with
+// CONTAINARIUM_SENTINEL_REQUIRE_V2=0. Accepting v1 lets a request lose its v2
+// header and still verify, so the weaker signature is opt-in.
+func sentinelRequireV2FromEnv() bool {
 	raw := strings.TrimSpace(os.Getenv("CONTAINARIUM_SENTINEL_REQUIRE_V2"))
 	if raw == "" {
-		return
+		return true
 	}
 	on, err := strconv.ParseBool(raw)
 	if err != nil {
-		log.Printf("[sentinel-sig] CONTAINARIUM_SENTINEL_REQUIRE_V2=%q is not a boolean; v1 stays accepted", raw)
-		return
+		log.Printf("[sentinel-sig] CONTAINARIUM_SENTINEL_REQUIRE_V2=%q is not a boolean; v2 stays required", raw)
+		return true
 	}
-	sentinelRequireV2.Store(on)
 	log.Printf("[sentinel-sig] require-v2 = %v", on)
+	return on
 }
 
-// SetSentinelRequireV2 makes receivers reject requests that carry no valid v2
-// signature. Release 2 of the rollout defaults this on.
+// SetSentinelRequireV2 sets whether receivers reject requests that carry no
+// valid v2 signature. It is on by default.
 func SetSentinelRequireV2(on bool) { sentinelRequireV2.Store(on) }
 
 // SentinelV1Accepted counts requests accepted on the v1 signature alone. The

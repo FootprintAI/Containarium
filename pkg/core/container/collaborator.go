@@ -140,6 +140,13 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("at least one SSH public key is required")
 	}
+	// Every key goes into the host jump account: refuse an over-cap one now,
+	// before any user or account is made (#4550).
+	for i, k := range keys {
+		if err := checkAuthorizedKeyLength(k); err != nil {
+			return nil, fmt.Errorf("ssh key %d: %w", i, err)
+		}
+	}
 
 	// Validate owner username (same rules — prevents sudoers injection)
 	if !isValidCollaboratorUsername(ownerUsername) {
