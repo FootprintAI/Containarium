@@ -3,9 +3,13 @@ package security
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/footprintai/containarium/internal/threatdetect"
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -44,7 +48,8 @@ func (b *fakeBox) backend() *incustest.MockBackend {
 	m.ReadFileFunc = func(_, path string) ([]byte, error) {
 		c, ok := b.files[path]
 		if !ok {
-			return nil, errors.New("not found")
+			// What the Incus file API answers for a missing path.
+			return nil, api.StatusErrorf(http.StatusNotFound, "not found")
 		}
 		return []byte(c), nil
 	}
@@ -56,7 +61,8 @@ func (b *fakeBox) backend() *incustest.MockBackend {
 			}
 		}
 		if len(out) == 0 {
-			return nil, errors.New("no such directory")
+			// What the Incus file API answers for a missing path.
+			return nil, api.StatusErrorf(http.StatusNotFound, "not found")
 		}
 		return out, nil
 	}
@@ -365,5 +371,274 @@ func TestReconcileAll_CountsMarkFailureAndStillTalliesOutcome(t *testing.T) {
 	s := NewSSHDPostureReconciler(m, &fakeSink{}, 0).ReconcileAll(context.Background())
 	if s.Errors != 1 || s.Remediated != 1 || s.Findings != 1 || s.Backfilled != 0 {
 		t.Fatalf("summary = %s", s)
+	}
+}
+
+// A box's own user can create files in the drop-in directory; the reconciler
+// reads at most maxDropIns of them, in name order, and says when it stopped.
+func TestReadDropIns_BoundedCount(t *testing.T) {
+	tests := []struct {
+		name         string
+		n            int
+		wantRead     int
+		wantComplete bool
+	}{
+		{"exactly the bound is read whole", maxDropIns, maxDropIns, true},
+		{"one past the bound is cut", maxDropIns + 1, maxDropIns, false},
+		{"far past the bound is cut", maxDropIns + 50, maxDropIns, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{}
+			for i := 0; i < tt.n; i++ {
+				files[sshdpolicy.DropInDir+"/"+fmt.Sprintf("50-%04d.conf", i)] = "# x\n"
+			}
+			box := newFakeBox(files, true)
+			r := NewSSHDPostureReconciler(box.backend(), nil, 0)
+			got, complete := r.readDropIns("alice-container")
+			if len(got) != tt.wantRead || complete != tt.wantComplete {
+				t.Fatalf("read %d complete=%v, want %d complete=%v", len(got), complete, tt.wantRead, tt.wantComplete)
+			}
+			// The cut keeps the files sshd reads first.
+			for i, d := range got {
+				if want := fmt.Sprintf("50-%04d.conf", i); d.Name != want {
+					t.Fatalf("drop-in %d = %s, want %s (name order)", i, d.Name, want)
+				}
+			}
+		})
+	}
+}
+
+// The managed drop-in is always read, even when the directory is cut before
+// it: whether it is intact must not depend on how many files sort first.
+func TestReadDropIns_AlwaysReadsManagedDropIn(t *testing.T) {
+	files := map[string]string{sshdpolicy.DropInPath: managed}
+	for i := 0; i < maxDropIns+10; i++ {
+		files[sshdpolicy.DropInDir+"/"+fmt.Sprintf("00-%04d.conf", i)] = "# x\n"
+	}
+	box := newFakeBox(files, true)
+	got, complete := NewSSHDPostureReconciler(box.backend(), nil, 0).readDropIns("alice-container")
+	if complete {
+		t.Fatal("cut directory reported complete")
+	}
+	if !sshdpolicy.ManagedDropInIntact(got) {
+		t.Fatalf("managed drop-in not among the %d read", len(got))
+	}
+	if len(got) > maxDropIns {
+		t.Fatalf("read %d drop-ins, bound is %d", len(got), maxDropIns)
+	}
+}
+
+// The bound counts read attempts, not successes: entries whose read fails
+// still cost an Incus round trip each.
+func TestReadDropIns_FailedReadsCountTowardTheBound(t *testing.T) {
+	var names []string
+	for i := 0; i < maxDropIns+100; i++ {
+		names = append(names, fmt.Sprintf("50-%04d.conf", i))
+	}
+	m := incustest.NewMockBackend()
+	m.ListDirFunc = func(string, string) ([]string, error) { return names, nil }
+	reads := 0
+	m.ReadFileFunc = func(string, string) ([]byte, error) {
+		reads++
+		return nil, errors.New("is a directory")
+	}
+	got, complete := NewSSHDPostureReconciler(m, nil, 0).readDropIns("alice-container")
+	if reads > maxDropIns {
+		t.Fatalf("%d ReadFile calls, bound is %d", reads, maxDropIns)
+	}
+	if len(got) != 0 || complete {
+		t.Fatalf("got %d drop-ins complete=%v, want 0 and incomplete", len(got), complete)
+	}
+}
+
+// A box with more drop-ins than the reconciler reads cannot be judged
+// compliant: a file past the cut, or a file the cut moved past the managed
+// one, may be what sshd honours. Fail closed with a finding, whichever side
+// of the cut the permissive file is on.
+func TestReconcileBox_TooManyDropInsIsNotCompliant(t *testing.T) {
+	tests := []struct {
+		name  string
+		files func() map[string]string
+	}{
+		{"permissive file sorts before the managed one", func() map[string]string {
+			f := map[string]string{
+				sshdpolicy.MainConfigPath:           imageDefaultMain,
+				sshdpolicy.DropInPath:               managed,
+				sshdpolicy.DropInDir + "/00-a.conf": "PasswordAuthentication yes\n",
+			}
+			for i := 0; i < maxDropIns+10; i++ {
+				f[sshdpolicy.DropInDir+"/"+fmt.Sprintf("90-%04d.conf", i)] = "# x\n"
+			}
+			return f
+		}},
+		{"permissive file is past the cut", func() map[string]string {
+			f := map[string]string{
+				sshdpolicy.MainConfigPath:              imageDefaultMain,
+				sshdpolicy.DropInPath:                  managed,
+				sshdpolicy.DropInDir + "/99-perm.conf": "PasswordAuthentication yes\n",
+			}
+			for i := 0; i < maxDropIns+10; i++ {
+				f[sshdpolicy.DropInDir+"/"+fmt.Sprintf("10-%04d.conf", i)] = "# x\n"
+			}
+			return f
+		}},
+		{"only comment files, still past the bound", func() map[string]string {
+			f := map[string]string{
+				sshdpolicy.MainConfigPath: imageDefaultMain,
+				sshdpolicy.DropInPath:     managed,
+			}
+			for i := 0; i < maxDropIns+10; i++ {
+				f[sshdpolicy.DropInDir+"/"+fmt.Sprintf("10-%04d.conf", i)] = "# x\n"
+			}
+			return f
+		}},
+	}
+	for _, tt := range tests {
+		for _, marked := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/marked=%v", tt.name, marked), func(t *testing.T) {
+				box := newFakeBox(tt.files(), marked)
+				sink := &fakeSink{}
+				out, err := NewSSHDPostureReconciler(box.backend(), sink, 0).ReconcileBox(context.Background(), "alice-container")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if out.Compliant || out.Backfilled || out.Finding == nil {
+					t.Fatalf("want a non-compliant finding, got %+v", out)
+				}
+				if out.Finding.Severity != pb.ThreatSeverity_THREAT_SEVERITY_HIGH {
+					t.Errorf("severity = %v, want HIGH", out.Finding.Severity)
+				}
+				var sawCount bool
+				for _, c := range out.Finding.Evidence.Configs {
+					if c.Directive == dropInCountDirective && c.Path == sshdpolicy.DropInDir && !c.Remediated {
+						sawCount = true
+					}
+				}
+				if !sawCount {
+					t.Errorf("finding does not say the directory was not fully read: %+v", out.Finding.Evidence.Configs)
+				}
+			})
+		}
+	}
+}
+
+// A set is only complete when every listed drop-in was read and the
+// directory itself was either listed or does not exist. Anything else may
+// hide the file sshd honours, so the box is never judged compliant (S5).
+func TestReadDropIns_UnreadEntryOrDirectoryIsIncomplete(t *testing.T) {
+	tests := []struct {
+		name         string
+		listErr      error
+		names        []string
+		unreadable   string
+		wantComplete bool
+	}{
+		{"every drop-in read", nil, []string{sshdpolicy.DropInName, "50-a.conf"}, "", true},
+		{"missing directory is an empty, complete set", api.StatusErrorf(http.StatusNotFound, "not found"), nil, "", true},
+		{"directory is not a directory (a symlink)", errors.New("failed to list: not a directory"), nil, "", false},
+		{"directory list fails otherwise", api.StatusErrorf(http.StatusInternalServerError, "boom"), nil, "", false},
+		{"one drop-in cannot be read", nil, []string{sshdpolicy.DropInName, "00-a.conf"}, "00-a.conf", false},
+		{"an unreadable non-.conf entry does not count", nil, []string{sshdpolicy.DropInName, "README"}, "README", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := incustest.NewMockBackend()
+			m.ListDirFunc = func(string, string) ([]string, error) { return tt.names, tt.listErr }
+			m.ReadFileFunc = func(_, path string) ([]byte, error) {
+				if strings.HasSuffix(path, "/"+tt.unreadable) && tt.unreadable != "" {
+					return nil, errors.New("file too large")
+				}
+				return []byte(managed), nil
+			}
+			_, complete := NewSSHDPostureReconciler(m, nil, 0).readDropIns("alice-container")
+			if complete != tt.wantComplete {
+				t.Fatalf("complete = %v, want %v", complete, tt.wantComplete)
+			}
+		})
+	}
+}
+
+// A permissive drop-in the reconciler cannot read (for example one padded
+// past the per-read cap) must not leave the box looking compliant.
+func TestReconcileBox_UnreadableDropInIsNotCompliant(t *testing.T) {
+	box := newFakeBox(map[string]string{
+		sshdpolicy.MainConfigPath:           imageDefaultMain,
+		sshdpolicy.DropInPath:               managed,
+		sshdpolicy.DropInDir + "/00-a.conf": "PasswordAuthentication yes\n",
+	}, true)
+	m := box.backend()
+	read := m.ReadFileFunc
+	m.ReadFileFunc = func(name, path string) ([]byte, error) {
+		if path == sshdpolicy.DropInDir+"/00-a.conf" {
+			return nil, errors.New("file too large")
+		}
+		return read(name, path)
+	}
+	out, err := NewSSHDPostureReconciler(m, &fakeSink{}, 0).ReconcileBox(context.Background(), "alice-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Compliant || out.Finding == nil {
+		t.Fatalf("want a non-compliant finding, got %+v", out)
+	}
+}
+
+// A main sshd_config that exists but cannot be read (for example one padded
+// past the per-read cap) is not "no OpenSSH server": the box is judged not
+// compliant with a HIGH finding, not skipped. Only a missing file skips.
+func TestReconcileBox_UnreadableMainConfigIsNotCompliant(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("marked=%v", marked), func(t *testing.T) {
+			box := newFakeBox(map[string]string{sshdpolicy.DropInPath: managed}, marked)
+			m := box.backend()
+			read := m.ReadFileFunc
+			m.ReadFileFunc = func(name, path string) ([]byte, error) {
+				if path == sshdpolicy.MainConfigPath {
+					return nil, errors.New("failed to read file: file too large")
+				}
+				return read(name, path)
+			}
+			sink := &fakeSink{}
+			out, err := NewSSHDPostureReconciler(m, sink, 0).ReconcileBox(context.Background(), "alice-container")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Skipped != "" || out.Compliant || out.Backfilled || out.Finding == nil {
+				t.Fatalf("want a non-compliant finding, got %+v", out)
+			}
+			if out.Finding.Severity != pb.ThreatSeverity_THREAT_SEVERITY_HIGH {
+				t.Errorf("severity = %v, want HIGH", out.Finding.Severity)
+			}
+			var saw bool
+			for _, c := range out.Finding.Evidence.Configs {
+				if c.Path == sshdpolicy.MainConfigPath && c.Directive == mainConfigDirective {
+					saw = true
+				}
+			}
+			if !saw {
+				t.Errorf("finding does not name the unreadable main config: %+v", out.Finding.Evidence.Configs)
+			}
+		})
+	}
+}
+
+// A drop-in directory that exists but cannot be listed fails the whole box
+// closed through ReconcileBox, not only in readDropIns.
+func TestReconcileBox_FailedDropInListingIsNotCompliant(t *testing.T) {
+	box := newFakeBox(map[string]string{
+		sshdpolicy.MainConfigPath: imageDefaultMain,
+		sshdpolicy.DropInPath:     managed,
+	}, true)
+	m := box.backend()
+	m.ListDirFunc = func(string, string) ([]string, error) {
+		return nil, errors.New("failed to list /etc/ssh/sshd_config.d: not a directory")
+	}
+	out, err := NewSSHDPostureReconciler(m, &fakeSink{}, 0).ReconcileBox(context.Background(), "alice-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Compliant || out.Finding == nil {
+		t.Fatalf("want a non-compliant finding, got %+v", out)
 	}
 }

@@ -21,10 +21,18 @@ var ErrVMsUnsupported = errors.New("this backend cannot run virtual machines (KV
 // that matter are in Manager and tested against a fake.
 type IncusHost struct {
 	client *incus.Client
+	// exec runs Exec's commands; the client itself outside tests.
+	exec outputExecer
+}
+
+// outputExecer is the one client call Exec makes, so a test can see the
+// deadline it passes.
+type outputExecer interface {
+	ExecWithOutputTimeout(name string, cmd []string, timeout time.Duration) (string, string, error)
 }
 
 // NewIncusHost wraps an incus client.
-func NewIncusHost(c *incus.Client) *IncusHost { return &IncusHost{client: c} }
+func NewIncusHost(c *incus.Client) *IncusHost { return &IncusHost{client: c, exec: c} }
 
 func (h *IncusHost) VMCapable() error {
 	info, err := h.client.GetServerInfo()
@@ -151,8 +159,16 @@ func (h *IncusHost) Read(name, path string) ([]byte, error) {
 	return h.client.ReadFile(name, path)
 }
 
+// execTimeout bounds one command the cluster manager runs in a node, on
+// every path (reconcile, provisioning, CA deploy). The reconciler is a single
+// loop over every tenant's clusters, so a command that never returns must not
+// hold it for the client's day-long default. The longest legitimate command
+// here is the k3s bootstrap. A bootstrap that times out goes through
+// Manager.abandon, which deletes the node, so the next pass recreates it.
+const execTimeout = 30 * time.Minute
+
 func (h *IncusHost) Exec(name string, cmd []string) (string, error) {
-	stdout, stderr, err := h.client.ExecWithOutput(name, cmd)
+	stdout, stderr, err := h.exec.ExecWithOutputTimeout(name, cmd, execTimeout)
 	if err != nil {
 		return stdout, fmt.Errorf("%w (stderr: %s)", err, strings.TrimSpace(stderr))
 	}

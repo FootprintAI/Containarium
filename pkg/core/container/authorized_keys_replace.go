@@ -91,10 +91,7 @@ func canonicalKeyLine(key string) (line, material string, err error) {
 // into a key it does not own.
 func ValidateStrictSSHPublicKey(key string) error {
 	key = strings.TrimSpace(key)
-	if len(key) > MaxAuthorizedKeyBytes {
-		return fmt.Errorf("key is %d bytes, over the %d byte limit", len(key), MaxAuthorizedKeyBytes)
-	}
-	if err := ValidateSSHPublicKey(key); err != nil {
+	if err := ValidateHostSSHPublicKey(key); err != nil {
 		return err
 	}
 	_, _, opts, _, err := ssh.ParseAuthorizedKey([]byte(key))
@@ -245,4 +242,40 @@ func ReplaceAuthorizedKeys(username string, keys []string, hooks ReplaceHooks) (
 		}
 	}
 	return removed, nil
+}
+
+// checkAuthorizedKeyLength refuses a key line longer than
+// MaxAuthorizedKeyBytes. Every path that writes a caller's key into a host
+// authorized_keys applies it: a longer line is one the host key scan skips,
+// which leaves the account not fully read and makes every other account's
+// key removal on the host fail closed (#4550).
+func checkAuthorizedKeyLength(key string) error {
+	if len(key) > MaxAuthorizedKeyBytes {
+		return fmt.Errorf("key is %d bytes, over the %d byte limit", len(key), MaxAuthorizedKeyBytes)
+	}
+	return nil
+}
+
+// checkAuthorizedKeyLines applies checkAuthorizedKeyLength to each line of a
+// value that may hold several keys joined by newlines (a stored
+// collaborator's keys): the cap is per authorized_keys line, not per value.
+// It measures each line as the seed writers write it, untrimmed, so padding
+// around a key and a whitespace-only line count too.
+func checkAuthorizedKeyLines(value string) error {
+	for i, line := range strings.Split(value, "\n") {
+		if err := checkAuthorizedKeyLength(line); err != nil {
+			return fmt.Errorf("line %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+// ValidateHostSSHPublicKey is ValidateSSHPublicKey plus the
+// MaxAuthorizedKeyBytes cap, for a caller whose keys are written into a host
+// authorized_keys, so an over-cap key is refused before anything is created.
+func ValidateHostSSHPublicKey(key string) error {
+	if err := checkAuthorizedKeyLength(strings.TrimSpace(key)); err != nil {
+		return err
+	}
+	return ValidateSSHPublicKey(key)
 }

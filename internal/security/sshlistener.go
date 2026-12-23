@@ -286,7 +286,10 @@ func hasConfigOverride(cmdline string) bool {
 func (r *SSHDPostureReconciler) ReconcileListeners(ctx context.Context, name string) (int, error) {
 	ports := []int{sshdpolicy.DefaultPort}
 	if main, err := r.incus.ReadFile(name, sshdpolicy.MainConfigPath); err == nil {
-		ports = sshdpolicy.Ports(sshdpolicy.Merge(string(main), r.readDropIns(name)))
+		// An incomplete drop-in set can miss a Port line. ReconcileBox
+		// raises a HIGH finding for such a box whatever this probe sees.
+		dropIns, _ := r.readDropIns(name)
+		ports = sshdpolicy.Ports(sshdpolicy.Merge(string(main), dropIns))
 	}
 
 	out, err := r.probe(ctx, name)
