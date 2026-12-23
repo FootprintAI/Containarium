@@ -148,6 +148,8 @@ type BoxStatus struct {
 // Box is a Containarium agent-box on Kubernetes: the daemon reconciles it into
 // an agent-sandbox Sandbox plus the gateway routing (Pipe), authorized-keys
 // Secret, and NetworkPolicy that make it SSH-reachable and MCP-native.
+//
+// +kubebuilder:validation:XValidation:rule="(has(self.spec) && has(self.spec.tenant) && size(self.spec.tenant) > 0 ? self.spec.tenant : self.metadata.name) == (has(oldSelf.spec) && has(oldSelf.spec.tenant) && size(oldSelf.spec.tenant) > 0 ? oldSelf.spec.tenant : oldSelf.metadata.name)",message="the tenant (spec.tenant, or the name when it is empty) is immutable: delete the Box and create a new one to change it"
 type Box struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
