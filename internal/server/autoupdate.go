@@ -91,7 +91,11 @@ var sha256HexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // authenticate decides whether a sentinel response body may be trusted.
 //   - signature present and verifiable: must be valid, else refused
 //   - signature present but this host holds no key for its algorithm:
-//     "unverifiable" - refused when requireSigned, else warned and allowed
+//     "unverifiable" - refused when requireSigned or when this host holds an
+//     ed25519 key (it does not accept the shared secret by default, #4567, so
+//     an HMAC-shaped header there is one anyone could stamp); otherwise
+//     (keyless, or HMAC-only while the sentinel moves to ed25519) warned and
+//     allowed
 //   - no signature: refused when requireSigned OR when this host has a key
 //     (an attacker can strip headers, so a host that can verify must insist);
 //     only a host with no key at all is warned and allowed
@@ -99,6 +103,9 @@ func (u *AutoUpdater) authenticate(resp *http.Response, body []byte) error {
 	sig := resp.Header.Get(auth.SentinelHeaderSignature)
 	if sig != "" {
 		if !u.verifier.CanVerify(sig) {
+			if u.verifier.HasEd25519() {
+				return fmt.Errorf("sentinel response is signed with an algorithm this host does not accept; refusing")
+			}
 			if u.requireSigned {
 				return fmt.Errorf("sentinel response is signed but this host has no key to verify it")
 			}

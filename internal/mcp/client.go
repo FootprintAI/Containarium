@@ -312,6 +312,8 @@ type DeployRecipeResponse struct {
 	URL       string                 `json:"url"`
 	Message   string                 `json:"message"`
 	Container *DeployRecipeContainer `json:"container"`
+	// Warnings is what a successful deploy could not set up.
+	Warnings []*pb.RecipeDeployWarning `json:"warnings,omitempty"`
 }
 
 // DeployRecipe wraps the CLI's typed HTTP client, retaining MCP's TLS
@@ -339,7 +341,7 @@ func (c *Client) DeployRecipe(req DeployRecipeRequest) (*DeployRecipeResponse, e
 	if err != nil {
 		return nil, err
 	}
-	out := &DeployRecipeResponse{URL: resp.GetUrl(), Message: resp.GetMessage()}
+	out := &DeployRecipeResponse{URL: resp.GetUrl(), Message: resp.GetMessage(), Warnings: resp.GetWarnings()}
 	if container := resp.GetContainer(); container != nil {
 		out.Container = &DeployRecipeContainer{Name: container.GetName(), State: container.GetState().String()}
 	}

@@ -21,9 +21,10 @@ func existsForForce(info *incus.ContainerInfo, err error) (exists, failedCreate 
 
 // forceDeleteErr is the error that stops `create --force` when deleting the
 // existing box failed, nil when the delete succeeded. A failed delete always
-// stops the replacement create, a failed create's box included: the delete
-// may have failed because nothing is left, or because a remnant could not be
-// removed, and the CLI cannot tell which (#4250). For a failed create the
+// stops the replacement create, a failed create's box included. A daemon
+// deletes a failed create that left nothing (#4535), but an older one answers
+// "not found" for it, which the CLI cannot tell from a remnant that could not
+// be removed (#4250). For a failed create the
 // error says so, and that a create without --force replaces a box that left
 // nothing behind.
 func forceDeleteErr(username string, failedCreate bool, err error) error {

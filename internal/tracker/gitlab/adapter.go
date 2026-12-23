@@ -5,7 +5,6 @@ package gitlab
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"github.com/footprintai/containarium/internal/limitio"
 	"net/http"
@@ -106,7 +105,7 @@ func (a *Adapter) describeSelf(ctx context.Context, apiBase, token string) (trac
 	switch resp.StatusCode {
 	case http.StatusOK:
 		var parsed patSelfResponse
-		if derr := json.NewDecoder(resp.Body).Decode(&parsed); derr != nil {
+		if derr := limitio.DecodeJSON(resp.Body, limitio.MaxHTTPResponseBytes, &parsed); derr != nil {
 			return tracker.CredentialInfo{}, fmt.Errorf("decode personal_access_tokens/self: %w", derr)
 		}
 		if parsed.Revoked || !parsed.Active {
@@ -164,7 +163,7 @@ func (a *Adapter) classifyBreadth(ctx context.Context, apiBase, token string) (t
 	}
 
 	var parsed userResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := limitio.DecodeJSON(resp.Body, limitio.MaxHTTPResponseBytes, &parsed); err != nil {
 		return tracker.BreadthUnspecified, tracker.KindUnspecified
 	}
 	if !parsed.Bot {

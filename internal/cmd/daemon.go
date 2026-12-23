@@ -528,16 +528,14 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 
 	// Auto-detect PostgreSQL container IP if still unset (incus-only).
 	if postgresConnString == "" && incusClient != nil {
-		if pgInfo, err := incusClient.FindContainerByRole(incus.RolePostgres); err == nil && pgInfo.IPAddress != "" {
+		if ip := detectReadyCorePostgres(incusClient); ip != "" {
 			password, pwSource, perr := server.ResolvePostgresPassword()
 			if perr != nil {
 				return fmt.Errorf("resolve postgres password: %w", perr)
 			}
 			postgresConnString = server.PostgresDSN(server.DefaultPostgresUser, password,
-				pgInfo.IPAddress, server.DefaultPostgresPort, server.DefaultPostgresDB)
-			log.Printf("Detected PostgreSQL at: %s (password source: %s)", pgInfo.IPAddress, pwSource)
-		} else {
-			log.Printf("PostgreSQL auto-detect: no core-postgres container found or has no IP")
+				ip, server.DefaultPostgresPort, server.DefaultPostgresDB)
+			log.Printf("Detected PostgreSQL at: %s (password source: %s)", ip, pwSource)
 		}
 	}
 

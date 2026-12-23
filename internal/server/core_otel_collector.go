@@ -108,29 +108,38 @@ func (cs *CoreServices) EnsureOTelCollector(ctx context.Context, victoriaMetrics
 	if err == nil {
 		cs.backfillConfig(CoreOTelCollectorContainer, incus.RoleOTelCollector, "75")
 
-		if info.State == "Running" {
-			cs.otelCollectorIP = info.IPAddress
-			log.Printf("OTel collector container already running at %s", cs.otelCollectorIP)
-			// Always refresh config on re-run so VM IP or operator
-			// drop-label changes propagate without a recreate.
-			if err := cs.applyOTelCollectorConfig(victoriaMetricsIP, merged); err != nil {
-				log.Printf("Warning: failed to refresh OTel collector config: %v", err)
+		ip := info.IPAddress
+		if info.State != "Running" {
+			log.Printf("Starting existing OTel collector container...")
+			if err := cs.incusClient.StartContainer(CoreOTelCollectorContainer); err != nil {
+				return "", fmt.Errorf("failed to start otel collector: %w", err)
 			}
-			return cs.otelCollectorIP, nil
+			started, err := cs.incusClient.WaitForNetwork(CoreOTelCollectorContainer, 60*time.Second)
+			if err != nil {
+				return "", fmt.Errorf("failed to get otel collector IP: %w", err)
+			}
+			ip = started
+		} else {
+			log.Printf("OTel collector container already running at %s", ip)
 		}
 
-		log.Printf("Starting existing OTel collector container...")
-		if err := cs.incusClient.StartContainer(CoreOTelCollectorContainer); err != nil {
-			return "", fmt.Errorf("failed to start otel collector: %w", err)
+		// A container that exists is not a collector that works (#4569): the install runs only when
+		// the container is created, so one whose first install failed would otherwise be refreshed
+		// and reported ready on every start while nothing listens.
+		if err := cs.ensureOTelCollectorInstalled(ctx, victoriaMetricsIP, merged); err != nil {
+			return "", err
 		}
-		ip, err := cs.incusClient.WaitForNetwork(CoreOTelCollectorContainer, 60*time.Second)
-		if err != nil {
-			return "", fmt.Errorf("failed to get otel collector IP: %w", err)
-		}
-		cs.otelCollectorIP = ip
+		// Always refresh config on re-run so VM IP or operator
+		// drop-label changes propagate without a recreate.
 		if err := cs.applyOTelCollectorConfig(victoriaMetricsIP, merged); err != nil {
 			log.Printf("Warning: failed to refresh OTel collector config: %v", err)
 		}
+		// Ready means it answers, not that a reload command was sent. Bounded so a dead collector
+		// cannot hold up daemon startup for long.
+		if err := cs.waitForOTelCollectorFor(ctx, otelExistingHealthAttempts); err != nil {
+			return "", fmt.Errorf("otel collector is installed but does not answer its health endpoint (:13133): %w", err)
+		}
+		cs.otelCollectorIP = ip
 		return cs.otelCollectorIP, nil
 	}
 
@@ -180,10 +189,58 @@ func (cs *CoreServices) EnsureOTelCollector(ctx context.Context, victoriaMetrics
 // installOTelCollector installs otelcol-contrib and writes the initial
 // config. Runs only on first-time create; later restarts go through
 // applyOTelCollectorConfig.
+// otelExistingHealthAttempts bounds the health wait on an existing container (attempts x otelHealthPoll).
+// A fresh install waits longer (waitForOTelCollector) because it has just started the service.
+const otelExistingHealthAttempts = 5
+
+// otelCollectorInstalled reports whether the collector binary and its systemd unit are both in the
+// container. A command that ran and exited non-zero means "not installed"; any other error means the
+// container could not be asked, which says nothing about the collector, so it is returned.
+func (cs *CoreServices) otelCollectorInstalled() (bool, error) {
+	err := cs.incusClient.Exec(CoreOTelCollectorContainer, []string{
+		"bash", "-c", "test -x /usr/local/bin/otelcol-contrib && test -f /etc/systemd/system/otelcol-contrib.service",
+	})
+	if err == nil {
+		return true, nil
+	}
+	var exit *incus.ExitError
+	if errors.As(err, &exit) {
+		return false, nil
+	}
+	return false, fmt.Errorf("could not check whether otelcol-contrib is installed: %w", err)
+}
+
+// ensureOTelCollectorInstalled installs the collector into an existing container that lacks it, the
+// same steps a fresh container gets (#4569). A collector that is installed is left alone here; whether
+// it is healthy is the caller's check.
+func (cs *CoreServices) ensureOTelCollectorInstalled(ctx context.Context, vmIP string, dropLabels []string) error {
+	ok, err := cs.otelCollectorInstalled()
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
+	}
+	log.Printf("OTel collector container exists but otelcol-contrib is not installed in it (an earlier install did not finish); installing")
+	if err := cs.installOTelCollector(ctx, vmIP, dropLabels); err != nil {
+		return fmt.Errorf("failed to repair otel collector: %w", err)
+	}
+	cs.applyBaseScripts(CoreOTelCollectorContainer, "ubuntu")
+	return nil
+}
+
+// Timing knobs, vars only so tests do not really sleep.
+var (
+	// otelInstallSettle is how long a fresh container gets to bring its network and apt up before the install begins.
+	otelInstallSettle = 5 * time.Second
+	// otelHealthPoll is the gap between health-endpoint polls while waiting for the collector.
+	otelHealthPoll = 2 * time.Second
+)
+
 func (cs *CoreServices) installOTelCollector(ctx context.Context, vmIP string, dropLabels []string) error {
 	log.Printf("Installing otelcol-contrib %s...", otelCollectorVersion)
 
-	time.Sleep(5 * time.Second)
+	time.Sleep(otelInstallSettle)
 
 	prep := [][]string{
 		{"apt-get", "update"},
@@ -381,8 +438,13 @@ func (cs *CoreServices) GetOTelCollectorEndpoint() string {
 
 // waitForOTelCollector polls the collector's internal healthcheck.
 func (cs *CoreServices) waitForOTelCollector(ctx context.Context) error {
+	return cs.waitForOTelCollectorFor(ctx, 30)
+}
+
+// waitForOTelCollectorFor polls the health endpoint up to attempts times, otelHealthPoll apart.
+func (cs *CoreServices) waitForOTelCollectorFor(ctx context.Context, attempts int) error {
 	log.Printf("Waiting for otelcol-contrib to be ready...")
-	for i := 0; i < 30; i++ {
+	for i := 0; i < attempts; i++ {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -395,7 +457,7 @@ func (cs *CoreServices) waitForOTelCollector(ctx context.Context) error {
 			log.Printf("otelcol-contrib is ready")
 			return nil
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(otelHealthPoll)
 	}
 	return fmt.Errorf("timeout waiting for otelcol-contrib")
 }

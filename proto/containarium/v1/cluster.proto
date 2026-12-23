@@ -194,7 +194,9 @@ message NodeGroup {
   // Nodes the reconciler keeps at minimum (>= 0).
   int32 min_nodes = 3;
   // Hard ceiling the autoscaler may not exceed (>= min_nodes, >= 1
-  // across the pool).
+  // across the pool). At most 1,000 per group, and the sum of max_nodes
+  // across the pool at most 5,000; a request above either is refused
+  // with INVALID_ARGUMENT.
   int32 max_nodes = 4;
 }
 

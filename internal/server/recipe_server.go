@@ -650,6 +650,7 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 
 	// 2. Run the recipe's post_start commands inside the container, with env
 	//    and parameters exported. Same trust level as a stack's post_install.
+	var deployWarnings []*pb.RecipeDeployWarning
 	if len(recipe.PostStart) > 0 {
 		script := buildPostStartScript(recipe, params, gatewayEnv, workspace)
 		if err := completePostStart(s.boxOps(), containerName, script); err != nil {
@@ -657,6 +658,13 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 				return nil, status.Errorf(codes.Internal, "post_start failed on %s: %v; %s", containerName, err, unmarkedNote(containerName, markErr))
 			}
 			return nil, status.Errorf(codes.Internal, "post_start failed on %s: %v", containerName, err)
+		}
+		if gatewayEnv != "" && gatewayUnresolved(s.boxOps(), containerName) {
+			deployWarnings = append(deployWarnings, &pb.RecipeDeployWarning{
+				Code: pb.RecipeDeployWarningCode_RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED,
+				Message: fmt.Sprintf("the model gateway was not set up on %s: its host could not be resolved from the box's default route, so the recipe ran without it; fix the route, then delete the box and deploy again",
+					containerName),
+			})
 		}
 	}
 
@@ -681,7 +689,7 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 		st := boxlxc.StatusFromInfo(info)
 		container = toProtoContainer(&st)
 	}
-	return &pb.DeployRecipeResponse{Container: container, Url: url, Message: msg, WorkspacePath: workspace.path}, nil
+	return &pb.DeployRecipeResponse{Container: container, Url: url, Message: msg, WorkspacePath: workspace.path, Warnings: deployWarnings}, nil
 }
 
 // markPostStartPending sets the post_start-pending mark on a box (#3546). A
@@ -845,6 +853,18 @@ func runPostStart(boxes recipeBoxes, containerName, script string) error {
 		return fmt.Errorf("exit status %d", code)
 	}
 	return nil
+}
+
+// gatewayUnresolved reports whether the post_start that just ran in the box
+// skipped the model-gateway setup (#4529). It reads an exit status, never
+// output. A failed check is logged and does not fail the deploy.
+func gatewayUnresolved(boxes recipeBoxes, containerName string) bool {
+	_, _, code, err := boxes.ExecWithExitCode(containerName, []string{"test", "-s", recipeGatewayUnresolvedPath})
+	if err != nil {
+		log.Printf("[recipe] could not check the model-gateway setup on %q: %v", containerName, err)
+		return false
+	}
+	return code == 0
 }
 
 // onlyOutputCapErr reports whether every leaf of err (descending through

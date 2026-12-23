@@ -366,6 +366,107 @@ still listed in an `authorized_keys` file is therefore accepted on a direct
 login whatever the daemon answers; the command decides for keys that are not
 in the file.
 
+**Who answers on the daemon port.** Before it reads the token or sends
+anything, `ssh-authz-keys` checks that the loopback port in `--daemon-url`
+is served by a socket owned by `--daemon-uid` (default `0`, root). On a host
+several tenants share, any tenant account with an `ssh -R` forward can bind
+a free loopback port; without the check that listener would receive the
+token and could answer ALLOW for any key. After the daemon answers, the
+command checks again that the same listener still holds the port and
+discards the answer if it does not (the token has already been sent by
+then; the second check only stops a forged answer from being used).
+
+- If the daemon runs as another user, set `--daemon-uid <uid>` in the sshd
+  drop-in. `--daemon-uid -1` turns the check off.
+- Only a `--daemon-url` with the literal host `127.0.0.1` can be checked.
+  `localhost`, `::1`, other loopback addresses, the unspecified addresses
+  `0.0.0.0` and `[::]` (which dial the local host), and host names that
+  resolve to any of these are refused, because the connection could reach a
+  socket the check did not look at; use
+  `http://127.0.0.1:<port>` (the default) instead. A URL whose host is not
+  loopback is not checked.
+
+### 7. Blocking Tenant Connections to the Host Loopback (opt-in)
+
+```bash
+sudo containarium hostharden block-tenant-loopback [--persist]
+```
+
+A tenant can open a connection to the jump host's own loopback through SSH
+port forwarding (`ssh -L`), because sshd opens it as the tenant's account.
+The loopback holds services that are not meant for tenants (the daemon, the
+proxy admin API). This command:
+
+- creates the `containarium-tenants` group and adds every tenant account to
+  it: accounts with a regular uid, a home under `/home`, and either the
+  `containarium-shell` shell or a `nologin` shell with the comment
+  `Containarium user - <name>` that the daemon writes. An operator login or
+  a service account is not added;
+- inserts an `OUTPUT` rule for IPv4 and, when IPv6 is enabled on `lo`,
+  IPv6, that rejects a TCP connection attempt to the loopback made by a
+  process in that group:
+
+  ```
+  -o lo -p tcp --syn -m owner --gid-owner containarium-tenants --suppl-groups -j REJECT --reject-with tcp-reset
+  ```
+
+  Only connection attempts (a SYN without ACK) match. Replies sent from a
+  tenant's own listener (an `ssh -R` forward that the daemon connects to for
+  egress-via-client), UDP, and connections to container addresses
+  (ProxyJump) are not affected. Traffic to any of the host's own addresses
+  (for example the bridge address) also leaves through `lo`, so it is covered
+  too. The rule goes in before the accounts are added;
+- if IPv6 is enabled on `lo` but `ip6tables` is missing or fails, the
+  command prints a `WARNING` and exits non-zero: IPv6 loopback (`[::1]`) is
+  not covered on that host. With IPv6 off on `lo` it notes that no IPv6 rule
+  is needed;
+- with `--persist`, installs and enables
+  `containarium-tenant-loopback-block.service`, a oneshot unit ordered after
+  `netfilter-persistent`, `firewalld` and `ufw` (when present) and before
+  sshd, that re-applies the rule at boot. The unit is installed whenever the
+  IPv4 rule is in place, even if adding an account failed.
+
+The daemon adds each tenant account it creates to the group, as the last
+step of account setup. On both account-creation paths the join runs under
+the daemon's account lock and the cross-process account lock file, with a
+retry on a passwd/group lock error. The `useradd` of the SSH-key create path
+takes the same locks; the `useradd` of the box-create path does not, so a
+join can still overlap with it (the retry covers the resulting lock error).
+When the rule is in place and an account cannot be added, account setup
+fails. An account created by that call is then removed again (under the same
+locks), and so is a new account whose earlier setup steps failed, on both
+creation paths, so no tenant is left outside the block without notice. If
+that removal itself fails, the error says so and names the account, which
+may still be able to log in. Creating the group also runs under the account
+locks.
+
+To decide whether the rule is in place, a rule check that cannot answer (for
+example the firewall lock is held past five seconds, or the daemon is not
+root) counts as the rule being in place. The one exception is a host where
+the `containarium-tenants` group was never created: if the check fails only
+because the group name does not resolve and the chain holds no tenant rule,
+the block counts as not applied. Every host gets the
+`containarium-tenants` group and its tenant accounts are added to it whether
+or not the block is applied; the group does nothing on its own.
+
+Limits:
+
+- Enrollment does not run it. Apply it on a host you can reach another way,
+  then check that tenants can still connect and that `ssh -R` forwards still
+  work.
+- The rule names the group's numeric id. If the `containarium-tenants` group
+  is deleted and created again, it gets a new id and the rule no longer
+  matches anyone until the command is run again.
+- The boot unit waits up to 30 seconds for the firewall lock on each rule
+  call; run by hand, the command waits up to 5 (`--xtables-wait`).
+- IPv6 is checked when the command runs. If IPv6 is enabled on `lo` later,
+  there is no IPv6 rule until the command runs again.
+- A session that logged in before its account joined the group keeps its
+  old groups until it reconnects.
+- The rule is runtime state. Anything that flushes `OUTPUT` removes it until
+  the command runs again (or the next boot with `--persist`).
+- Unix-socket forwarding (`streamlocal`) is not covered by an IP rule.
+
 ---
 
 ## Automated Setup with Containarium CLI

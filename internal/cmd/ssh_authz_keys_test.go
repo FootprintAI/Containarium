@@ -156,7 +156,7 @@ func TestSSHAuthzKeys_HTTPAuthorizerSendsTokenToDaemon(t *testing.T) {
 	fp, kt, k := sshdArgs(t)
 	out, code := runKeys(t, sshAuthzKeysOptions{
 		Login: "alice", Fingerprint: fp, KeyType: kt, Key: k,
-		Authorize: httpSSHAuthorizer(daemon.URL, tokenFile),
+		Authorize: httpSSHAuthorizer(daemon.URL, tokenFile, -1),
 	})
 	if code != 0 || out != kt+" "+k+"\n" {
 		t.Fatalf("code = %d stdout = %q, want the key line", code, out)
@@ -178,8 +178,8 @@ func TestSSHAuthzKeys_HTTPAuthorizerFailuresAreNoDecision(t *testing.T) {
 	}
 	fp, kt, k := sshdArgs(t)
 	for name, authz := range map[string]sshAuthorizer{
-		"401 from daemon":    httpSSHAuthorizer(refusing.URL, tokenFile),
-		"missing token file": httpSSHAuthorizer(refusing.URL, filepath.Join(t.TempDir(), "absent")),
+		"401 from daemon":    httpSSHAuthorizer(refusing.URL, tokenFile, -1),
+		"missing token file": httpSSHAuthorizer(refusing.URL, filepath.Join(t.TempDir(), "absent"), -1),
 	} {
 		out, code := runKeys(t, sshAuthzKeysOptions{
 			Login: "alice", Fingerprint: fp, KeyType: kt, Key: k, Enforce: true, Authorize: authz,

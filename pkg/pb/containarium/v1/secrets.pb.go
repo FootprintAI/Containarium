@@ -728,9 +728,13 @@ func (x *RefreshSecretsRequest) GetUsername() string {
 type RefreshSecretsResponse struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Message string                 `protobuf:"bytes,1,opt,name=message,proto3" json:"message,omitempty"`
-	// Count of env vars actually stamped (matches the number of
-	// secrets owned by the tenant at refresh time).
-	Stamped       int32 `protobuf:"varint,2,opt,name=stamped,proto3" json:"stamped,omitempty"`
+	// Count of secrets delivered to the box. Rows that were deferred or
+	// failed to write are not counted.
+	Stamped int32 `protobuf:"varint,2,opt,name=stamped,proto3" json:"stamped,omitempty"`
+	// Count of file- and compose-delivery secrets not written because the
+	// box is not running; message says how they arrive. Env-delivery
+	// secrets are instance config and are never deferred.
+	Deferred      int32 `protobuf:"varint,3,opt,name=deferred,proto3" json:"deferred,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -775,6 +779,13 @@ func (x *RefreshSecretsResponse) GetMessage() string {
 func (x *RefreshSecretsResponse) GetStamped() int32 {
 	if x != nil {
 		return x.Stamped
+	}
+	return 0
+}
+
+func (x *RefreshSecretsResponse) GetDeferred() int32 {
+	if x != nil {
+		return x.Deferred
 	}
 	return 0
 }
@@ -946,10 +957,11 @@ const file_containarium_v1_secrets_proto_rawDesc = "" +
 	"\x14DeleteSecretResponse\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\"3\n" +
 	"\x15RefreshSecretsRequest\x12\x1a\n" +
-	"\busername\x18\x01 \x01(\tR\busername\"L\n" +
+	"\busername\x18\x01 \x01(\tR\busername\"h\n" +
 	"\x16RefreshSecretsResponse\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x18\n" +
-	"\astamped\x18\x02 \x01(\x05R\astamped\"`\n" +
+	"\astamped\x18\x02 \x01(\x05R\astamped\x12\x1a\n" +
+	"\bdeferred\x18\x03 \x01(\x05R\bdeferred\"`\n" +
 	"\x16SetTenantKMSKeyRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12*\n" +
 	"\x11kek_resource_name\x18\x02 \x01(\tR\x0fkekResourceName\"Y\n" +

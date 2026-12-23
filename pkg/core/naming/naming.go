@@ -47,6 +47,16 @@ func ValidateTenantName(name string) error {
 	return nil
 }
 
+// BoxOwnerForLogin returns the owner whose box an SSH login reaches: the
+// owner of "<owner>-container-<collaborator>", or the login itself. It splits
+// at the last infix, as the containarium-shell login wrapper does.
+func BoxOwnerForLogin(login string) string {
+	if i := strings.LastIndex(login, reservedInfix); i >= 0 {
+		return login[:i]
+	}
+	return login
+}
+
 // AuditNames reports existing names that break the rule, plus collaborator
 // account names that more than one (owner, collaborator) pair derives. It is
 // pure: it reads its arguments and changes nothing.
