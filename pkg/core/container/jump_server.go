@@ -43,6 +43,10 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 	if sshPublicKey == "" {
 		return fmt.Errorf("SSH public key cannot be empty")
 	}
+	// Refuse an over-cap key before the account is created or changed.
+	if err := checkAuthorizedKeyLength(strings.TrimSpace(sshPublicKey)); err != nil {
+		return fmt.Errorf("invalid SSH public key: %w", err)
+	}
 
 	// Sanitize username (allow only alphanumeric, dash, underscore)
 	if !isValidUsername(username) {
@@ -486,6 +490,9 @@ func setupUserSSHKey(username, sshPublicKey string, verbose bool) error {
 
 	// Clean up SSH key (remove extra whitespace, ensure newline)
 	cleanKey := strings.TrimSpace(sshPublicKey)
+	if err := checkAuthorizedKeyLength(cleanKey); err != nil {
+		return fmt.Errorf("invalid public key: %w", err)
+	}
 
 	// Write SSH key, refusing a symlink at authorized_keys.
 	if err := writeFileNoFollow(sshFd, "authorized_keys", []byte(cleanKey+"\n"), 0600); err != nil {
@@ -536,6 +543,9 @@ func updateUserSSHKey(username, sshPublicKey string, verbose bool) error {
 			fmt.Printf("  SSH key already exists for %s\n", username)
 		}
 		return nil // Key already present
+	}
+	if err := checkAuthorizedKeyLength(cleanKey); err != nil {
+		return fmt.Errorf("invalid public key: %w", err)
 	}
 
 	// Append new key, refusing a symlink at authorized_keys.
@@ -917,12 +927,6 @@ func AddAuthorizedKey(username, pubKey string) error {
 	if pubKey == "" {
 		return fmt.Errorf("empty public key")
 	}
-	// Same cap as the replace path: a line the host's key scan cannot read
-	// leaves the account not fully read, which makes every other account's
-	// key removal on the host fail closed (#4550).
-	if len(pubKey) > MaxAuthorizedKeyBytes {
-		return fmt.Errorf("invalid public key: key is %d bytes, over the %d byte limit", len(pubKey), MaxAuthorizedKeyBytes)
-	}
 	if err := ValidateSSHPublicKey(pubKey); err != nil {
 		return fmt.Errorf("invalid public key: %w", err)
 	}
@@ -952,6 +956,11 @@ func AddAuthorizedKey(username, pubKey string) error {
 		if strings.TrimSpace(line) == pubKey {
 			return nil
 		}
+	}
+	// The cap applies to what is written, so an already-present key above is
+	// a no-op whatever its length.
+	if err := checkAuthorizedKeyLength(pubKey); err != nil {
+		return fmt.Errorf("invalid public key: %w", err)
 	}
 
 	// Append + ensure trailing newline.

@@ -91,10 +91,7 @@ func canonicalKeyLine(key string) (line, material string, err error) {
 // into a key it does not own.
 func ValidateStrictSSHPublicKey(key string) error {
 	key = strings.TrimSpace(key)
-	if len(key) > MaxAuthorizedKeyBytes {
-		return fmt.Errorf("key is %d bytes, over the %d byte limit", len(key), MaxAuthorizedKeyBytes)
-	}
-	if err := ValidateSSHPublicKey(key); err != nil {
+	if err := ValidateHostSSHPublicKey(key); err != nil {
 		return err
 	}
 	_, _, opts, _, err := ssh.ParseAuthorizedKey([]byte(key))
@@ -245,4 +242,27 @@ func ReplaceAuthorizedKeys(username string, keys []string, hooks ReplaceHooks) (
 		}
 	}
 	return removed, nil
+}
+
+// checkAuthorizedKeyLength refuses a key line longer than
+// MaxAuthorizedKeyBytes. Every path that writes a caller's key into a host
+// authorized_keys applies it: a longer line is one the host key scan skips,
+// which leaves the account not fully read and makes every other account's
+// key removal on the host fail closed (#4550).
+func checkAuthorizedKeyLength(key string) error {
+	if len(key) > MaxAuthorizedKeyBytes {
+		return fmt.Errorf("key is %d bytes, over the %d byte limit", len(key), MaxAuthorizedKeyBytes)
+	}
+	return nil
+}
+
+// ValidateHostSSHPublicKey is ValidateSSHPublicKey plus the
+// MaxAuthorizedKeyBytes cap, for an API boundary whose keys are written into
+// a host authorized_keys (container create, collaborators), so an over-cap
+// key is refused before any account or box is created.
+func ValidateHostSSHPublicKey(key string) error {
+	if err := checkAuthorizedKeyLength(strings.TrimSpace(key)); err != nil {
+		return err
+	}
+	return ValidateSSHPublicKey(key)
 }

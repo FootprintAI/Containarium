@@ -283,3 +283,100 @@ func TestAddAuthorizedKey_CapsLineLength(t *testing.T) {
 		})
 	}
 }
+
+// padKey returns validTestKey1 with a comment padded to exactly n bytes.
+func padKey(n int) string {
+	key := validTestKey1 + " "
+	return key + strings.Repeat("c", n-len(key))
+}
+
+// Re-adding a key that is already a line is a no-op, whatever its length:
+// the cap applies to what would be written, and nothing is.
+func TestAddAuthorizedKey_ReAddingStoredOverCapKeyIsNoOp(t *testing.T) {
+	tmp := t.TempDir()
+	withTestHomeRoot(t, tmp, func(string) bool { return true })
+	big := padKey(MaxAuthorizedKeyBytes + 100)
+	dir := filepath.Join(tmp, "alice", ".ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "authorized_keys"), []byte(big+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddAuthorizedKey("alice", big); err != nil {
+		t.Fatalf("re-adding a stored key: %v, want no-op", err)
+	}
+}
+
+// The jump-account seed writers (create and collaborator paths) apply the
+// same cap as AddAuthorizedKey, so no platform path writes a line the host
+// key scan skips (#4550).
+func TestSeedWriters_CapLineLength(t *testing.T) {
+	writers := map[string]func(user, key string) error{
+		"setupUserSSHKey":  func(u, k string) error { return setupUserSSHKey(u, k, false) },
+		"updateUserSSHKey": func(u, k string) error { return updateUserSSHKey(u, k, false) },
+	}
+	tests := []struct {
+		name    string
+		n       int
+		wantErr bool
+	}{
+		{"exactly the cap is written", MaxAuthorizedKeyBytes, false},
+		{"one byte over the cap is refused", MaxAuthorizedKeyBytes + 1, true},
+		{"far over the cap is refused", 128 * 1024, true},
+	}
+	for wname, write := range writers {
+		for _, tt := range tests {
+			t.Run(wname+"/"+tt.name, func(t *testing.T) {
+				tmp := t.TempDir()
+				withTestHomeRoot(t, tmp, func(string) bool { return true })
+				if err := os.MkdirAll(filepath.Join(tmp, "alice"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				key := padKey(tt.n)
+				err := write("alice", key)
+				if (err != nil) != tt.wantErr {
+					t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+				}
+				content, _ := os.ReadFile(filepath.Join(tmp, "alice", ".ssh", "authorized_keys"))
+				if got := strings.Contains(string(content), key); got == tt.wantErr {
+					t.Errorf("key written = %v, want %v", got, !tt.wantErr)
+				}
+			})
+		}
+	}
+}
+
+// The create and collaborator RPCs validate with ValidateHostSSHPublicKey, so
+// an over-cap key is refused at the boundary, before any account or box.
+func TestValidateHostSSHPublicKey_Cap(t *testing.T) {
+	if err := ValidateHostSSHPublicKey(padKey(MaxAuthorizedKeyBytes)); err != nil {
+		t.Fatalf("exactly the cap: %v", err)
+	}
+	err := ValidateHostSSHPublicKey(padKey(MaxAuthorizedKeyBytes + 1))
+	if err == nil || !strings.Contains(err.Error(), "byte limit") {
+		t.Fatalf("over the cap: %v, want a byte-limit error", err)
+	}
+	if err := ValidateHostSSHPublicKey("your_key_here"); err == nil {
+		t.Fatal("placeholder accepted; the usual validation must still run")
+	}
+}
+
+// CreateJumpServerAccount refuses an over-cap key in its input checks, before
+// it looks up or creates the host account.
+func TestCreateJumpServerAccount_RefusesOverCapKeyFirst(t *testing.T) {
+	err := CreateJumpServerAccount("cap-test-user", padKey(MaxAuthorizedKeyBytes+1), false)
+	if err == nil || !strings.Contains(err.Error(), "byte limit") {
+		t.Fatalf("err = %v, want a byte-limit error", err)
+	}
+}
+
+// AddCollaborator refuses an over-cap key in its input checks, before any
+// user, jump account or record is made (a nil manager would panic past them).
+func TestAddCollaborator_RefusesOverCapKeyFirst(t *testing.T) {
+	var cm *CollaboratorManager
+	_, err := cm.AddCollaborator("alice", "bob", []string{validTestKey1, padKey(MaxAuthorizedKeyBytes + 1)}, false, false)
+	if err == nil || !strings.Contains(err.Error(), "byte limit") {
+		t.Fatalf("err = %v, want a byte-limit error", err)
+	}
+}
