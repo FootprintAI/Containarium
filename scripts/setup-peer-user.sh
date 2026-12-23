@@ -8,7 +8,9 @@
 #   1. containarium-shell script (if not already installed)
 #   2. Host-level user with containarium-shell as login shell
 #   3. Authorized keys (sentinel upstream key + user key from container)
-#   4. Sudoers entry for passwordless incus access
+#   4. Sudoers entry: passwordless `incus info` and `incus exec` on the
+#      user's own container (the broad `incus` entry only while an older
+#      wrapper that starts the box itself is installed, #4544)
 #
 
 set -euo pipefail
@@ -30,6 +32,46 @@ refuse_symlink() {
     fi
 }
 
+# BEGIN write_tenant_sudoers
+# write_tenant_sudoers USERNAME CONTAINER WRAPPER SUDOERS_DIR
+#
+# Writes SUDOERS_DIR/containarium-USERNAME with the same line the daemon
+# writes (#4544): `incus info` and `incus exec` on CONTAINER only. If WRAPPER
+# still runs `incus start` or `incus config` itself (installed by v0.159.0 or
+# earlier), or cannot be read, the broad `incus` entry it needs is written
+# instead, with a warning. The entry goes to a dot-named temp file (sudo skips
+# it), is checked with visudo -cf, and only then replaces the old file; a
+# rejected entry leaves the old file in place.
+write_tenant_sudoers() {
+    local user="$1" container="$2" wrapper="$3" dir="$4"
+    local final="$dir/containarium-$user" entry tmp old=0 rc=0
+    if [[ "$user" == "incus" ]]; then
+        echo "Error: the login 'incus' is reserved: its sudoers file would replace the shared containarium-incus rule" >&2
+        return 1
+    fi
+    if [[ -e "$wrapper" ]]; then
+        grep -Eq '^[^#]*(^|[^A-Za-z0-9_-])incus[[:space:]]+(start|config)([^A-Za-z0-9_-]|$)' "$wrapper" 2>/dev/null || rc=$?
+        # 0: an old call found; 2: cannot be read. Either way keep the broad entry.
+        if [[ $rc -ne 1 ]]; then old=1; fi
+    fi
+    if [[ $old -eq 1 ]]; then
+        echo "WARNING: $wrapper still runs 'incus start' or 'incus config' (or cannot be read); keeping the broad sudo entry for $user. Rerun scripts/setup-ssh-container-proxy.sh, then restart the daemon." >&2
+        entry="$user ALL=(root) NOPASSWD: /usr/bin/incus"
+    else
+        entry="$user ALL=(root) NOPASSWD: /usr/bin/incus info $container, /usr/bin/incus exec $container *"
+    fi
+    tmp=$(mktemp "$dir/.containarium-$user.XXXXXX")
+    printf '%s\n' "$entry" > "$tmp"
+    chmod 440 "$tmp"
+    if ! visudo -cf "$tmp" >/dev/null; then
+        rm -f -- "$tmp"
+        echo "Error: visudo rejected the sudoers entry for $user; the existing entry is unchanged" >&2
+        return 1
+    fi
+    mv -f -- "$tmp" "$final"
+}
+# END write_tenant_sudoers
+
 if [[ -z "$USERNAME" ]]; then
     echo "Usage: sudo $0 <username> [sentinel_pubkey]"
     echo "Example: sudo $0 <tenant-username>"
@@ -46,7 +88,17 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+if [[ "$USERNAME" == "incus" ]]; then
+    echo "Error: the login 'incus' is reserved (its sudoers file is the shared containarium-incus rule)" >&2
+    exit 1
+fi
+
+# A collaborator login "<owner>-container-<collaborator>" reaches the owner's
+# container, as containarium-shell resolves it.
 CONTAINER="${USERNAME}-container"
+case "$USERNAME" in
+    *-container-*) CONTAINER="${USERNAME%-container-*}-container" ;;
+esac
 
 # 1. Install containarium-shell if missing
 if [[ ! -f /usr/local/bin/containarium-shell ]]; then
@@ -57,14 +109,12 @@ if [[ ! -f /usr/local/bin/containarium-shell ]]; then
 USERNAME="$(whoami)"
 CONTAINER="${USERNAME}-container"
 
-# Collaborator accounts use the pattern <owner>-container-<collaborator>.
-# If the derived container doesn't exist, try stripping the collaborator suffix.
-if ! sudo incus info "$CONTAINER" &>/dev/null; then
-    STRIPPED="${USERNAME%-*}"
-    if [ "$STRIPPED" != "$USERNAME" ] && sudo incus info "$STRIPPED" &>/dev/null; then
-        CONTAINER="$STRIPPED"
-    fi
-fi
+# Collaborator accounts are "<owner>-container-<collaborator>" and reach the
+# owner's container. Resolved from the name, never by probing another
+# container: the sudo entry allows info/exec on this one only.
+case "$USERNAME" in
+    *-container-*) CONTAINER="${USERNAME%-container-*}-container" ;;
+esac
 
 if ! sudo incus info "$CONTAINER" &>/dev/null; then
     echo "Error: Container $CONTAINER not found" >&2
@@ -149,8 +199,7 @@ chmod 600 "/home/$USERNAME/.ssh/authorized_keys"
 
 # 4. Sudoers for incus access
 echo "==> Setting up sudoers..."
-echo "$USERNAME ALL=(root) NOPASSWD: /usr/bin/incus" > "/etc/sudoers.d/containarium-$USERNAME"
-chmod 440 "/etc/sudoers.d/containarium-$USERNAME"
+write_tenant_sudoers "$USERNAME" "$CONTAINER" /usr/local/bin/containarium-shell /etc/sudoers.d
 
 echo ""
 echo "=== Done ==="
