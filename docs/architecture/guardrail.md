@@ -1699,8 +1699,9 @@ carry them, the table does not.
   unchecked box has none.
 - `surfaces_seen` says which `claude` processes were running at the check, by
   owner: `AGENT_RUN` (the agent's run user), `INTERACTIVE` (the box user) or
-  `NONE_SEEN`. It is empty when the process list was not read, or when the
-  only such processes belong to other users.
+  `NONE_SEEN`. It is filled whenever the process list was read, also when a
+  later step left the coverage `UNKNOWN`. It is empty when the list was not
+  read, or when the only such processes belong to other users.
 
 The process list asks for pid, elapsed time, owner and process name, never a
 command line. For a client past the grace period the check also reads that

@@ -214,11 +214,21 @@ func (c *checker) stat(container string, paths ...string) ([]node, error) {
 // reads; it never writes into the box.
 func (c *checker) check(container, user string, prev installed) Result {
 	// One process list serves the firing check and the surfaces.
-	procs := sync.OnceValues(func() ([]clientProcess, error) { return c.clientProcesses(container) })
+	var running []clientProcess
+	listed := false
+	procs := sync.OnceValues(func() ([]clientProcess, error) {
+		out, err := c.clientProcesses(container)
+		running, listed = out, err == nil
+		return out, err
+	})
 	r := c.evaluate(container, user, prev, procs)
-	// A box that did not answer is not asked again.
-	if !r.stale && r.Coverage != pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN {
-		if running, err := procs(); err == nil {
+	if !r.stale {
+		// A box that did not answer is not asked again: an UNKNOWN result
+		// reports only a list that was already read (#4587).
+		if r.Coverage != pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN {
+			_, _ = procs() // a failed list leaves listed false
+		}
+		if listed {
 			r.Surfaces = surfacesSeen(running, user)
 		}
 	}
