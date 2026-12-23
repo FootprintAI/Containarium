@@ -594,6 +594,36 @@ enum GuardrailHookCoverage {
   GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_ENGINE_NOT_CONFIGURED = 9;
 }
 
+// AgentTrafficCoverageCause says why a checked box's coding agent is not
+// covered (#4578). It refines `coverage` and never replaces it.
+enum AgentTrafficCoverageCause {
+  // Covered, or the box was not checked.
+  AGENT_TRAFFIC_COVERAGE_CAUSE_UNSPECIFIED = 0;
+  // A server-managed Claude Code setting appears to hide the managed
+  // drop-in: it is in place and unchanged, and a client process past the
+  // grace period has no hook stamp at all. Inferred, not read from the
+  // client. Comes with HOOKS_NOT_FIRING.
+  AGENT_TRAFFIC_COVERAGE_CAUSE_SERVER_MANAGED_SETTINGS_SHADOW = 1;
+  // A client process has only a hook stamp older than its own start. Comes
+  // with HOOKS_NOT_FIRING.
+  AGENT_TRAFFIC_COVERAGE_CAUSE_HOOK_RUNNER_STALE = 2;
+  // Not covered, and the check cannot tell why from the two causes above;
+  // `coverage` and `detail` say what it found.
+  AGENT_TRAFFIC_COVERAGE_CAUSE_UNDETERMINED = 3;
+}
+
+// AgentTrafficSurface is a kind of client process the check saw, told apart
+// by the user that owns it (#4578).
+enum AgentTrafficSurface {
+  AGENT_TRAFFIC_SURFACE_UNSPECIFIED = 0;
+  // A client process of the agent run user.
+  AGENT_TRAFFIC_SURFACE_AGENT_RUN = 1;
+  // A client process of the box's login user.
+  AGENT_TRAFFIC_SURFACE_INTERACTIVE = 2;
+  // No client process at check time.
+  AGENT_TRAFFIC_SURFACE_NONE_SEEN = 3;
+}
+
 // GuardrailHookBoxCoverage is one box's switch and last coverage result.
 message GuardrailHookBoxCoverage {
   string username = 1;
@@ -619,6 +649,13 @@ message GuardrailHookBoxCoverage {
   // Whether the box's hooks and kernel events are recorded for the agent
   // task trace (#4383). OFF for a box that never had it switched on.
   BoxTraceMode trace_mode = 9;
+  // Why the box is not covered. UNSPECIFIED for a covered box and for one
+  // that was not checked.
+  AgentTrafficCoverageCause cause = 10;
+  // The client processes running at the last check, each value once. Empty
+  // when the process list was not read, and when the only client processes
+  // belong to other users. Only process names and owners are read.
+  repeated AgentTrafficSurface surfaces_seen = 11;
 }
 
 // BoxTraceMode is a box's agent task trace switch (#4383).
