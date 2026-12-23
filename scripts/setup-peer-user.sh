@@ -78,6 +78,36 @@ tenant_wrapper_is_current() {
     ' "$1" 2>/dev/null
 }
 
+# tenant_login_maps_to_other_box LOGIN: succeeds (and says why on stderr) when
+# the box this script would use for LOGIN may not be its own; the same rule as
+# the daemon's tenantLoginMapsToOtherBox. A login with the "-container-" infix
+# maps to "<owner>-container", which is right for a collaborator account. An
+# owner named before the naming rule may carry the infix too, and then its box
+# is "<login>-container" and the mapped one is another tenant's. If
+# "<login>-container" exists, or the lookup fails, the answer is yes. The
+# lookup is bounded where `timeout` is installed.
+tenant_login_maps_to_other_box() {
+    local login="$1" own names
+    case "$login" in
+        *-container-*) ;;
+        *) return 1 ;;
+    esac
+    own="${login}-container"
+    local -a lookup=(incus list --format csv --columns n)
+    if command -v timeout >/dev/null 2>&1; then
+        lookup=(timeout 15 "${lookup[@]}")
+    fi
+    if ! names=$("${lookup[@]}" 2>/dev/null); then
+        echo "Error: cannot check whether $own exists (incus list failed); refusing to guess which container $login belongs to" >&2
+        return 0
+    fi
+    if grep -Fxq -- "$own" <<< "$names"; then
+        echo "Error: $own exists, so $login is an owner named before the naming rule, and this script would map it to ${login%-container-*}-container, another account's container" >&2
+        return 0
+    fi
+    return 1
+}
+
 # write_tenant_sudoers USERNAME CONTAINER WRAPPER SUDOERS_DIR
 #
 # Writes SUDOERS_DIR/containarium-USERNAME with the same line the daemon
@@ -143,6 +173,15 @@ fi
 
 if [[ "$USERNAME" == "incus" ]]; then
     echo "Error: the login 'incus' is reserved (its sudoers file is the shared containarium-incus rule)" >&2
+    exit 1
+fi
+
+# A login with the "-container-" infix is mapped to the owner's container
+# below, and step 3 copies authorized_keys out of that container. For a legacy
+# owner carrying the infix that container is another tenant's, so stop here,
+# before any account file is changed.
+if tenant_login_maps_to_other_box "$USERNAME"; then
+    echo "Error: not setting up $USERNAME: nothing was changed. Set this account up by hand, with its own ${USERNAME}-container." >&2
     exit 1
 fi
 

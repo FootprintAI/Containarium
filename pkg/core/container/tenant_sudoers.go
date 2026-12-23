@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/naming"
@@ -141,10 +142,26 @@ const (
 	sudoersSkippedOtherOwner                            // the login may be a legacy owner (see tenantLoginMapsToOtherBox)
 )
 
+// tenantBoxLookupSocket and tenantBoxLookupTimeout are the Incus socket and
+// the bound on one lookUpTenantBox call; variables so a test can point the
+// lookup at a socket that never answers.
+var (
+	tenantBoxLookupSocket  = incus.DefaultSocketPath
+	tenantBoxLookupTimeout = 15 * time.Second
+)
+
 // tenantBoxExists reports whether an instance of that name exists; a
 // variable so tests need no Incus.
-var tenantBoxExists = func(name string) (bool, error) {
-	c, err := incus.New()
+var tenantBoxExists = lookUpTenantBox
+
+// lookUpTenantBox asks Incus whether an instance of that name exists. The
+// client is bounded: the start-time pass (narrowTenantSudoers) calls this
+// before the daemon serves, and the shared client has no per-call timeout,
+// so an Incus that accepts the connection and never answers would hold
+// daemon start. A timeout is an error like any other lookup failure: the
+// caller keeps the existing entry and logs it.
+func lookUpTenantBox(name string) (bool, error) {
+	c, err := incus.NewWithSocketAndTimeout(tenantBoxLookupSocket, tenantBoxLookupTimeout)
 	if err != nil {
 		return false, err
 	}

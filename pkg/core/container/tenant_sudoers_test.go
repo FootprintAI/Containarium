@@ -2,12 +2,14 @@ package container
 
 import (
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // currentWrapper and oldWrapper are trimmed copies of the two containarium-shell
@@ -630,5 +632,135 @@ func TestSetupPeerUserScript_RejectsInvalidLogin(t *testing.T) {
 		if err == nil || !strings.Contains(string(out), "invalid username") {
 			t.Errorf("login %q: err %v, output %q; want an invalid-username refusal", login, err, out)
 		}
+	}
+}
+
+// setup-peer-user.sh maps a "-container-" login to the owner's box and then
+// copies authorized_keys out of that box. For an owner named before the
+// naming rule ("x-container-y", box "x-container-y-container") that box is
+// another tenant's, so the script applies the daemon's
+// tenantLoginMapsToOtherBox rule: refuse when "<login>-container" exists or
+// cannot be looked up.
+func TestSetupPeerUserScript_LegacyOwnerWithInfixIsRefused(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "setup-peer-user.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)# BEGIN write_tenant_sudoers\n(.*?)# END write_tenant_sudoers\n`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("write_tenant_sudoers block not found in setup-peer-user.sh")
+	}
+	// run reports whether the guard refuses login. incus is the body of a
+	// stub `incus`; it records that it was called.
+	run := func(t *testing.T, login, incus string) (refused bool, stderr string, called bool) {
+		t.Helper()
+		bin := t.TempDir()
+		mark := filepath.Join(bin, "called")
+		stub := "#!/bin/bash\n: > " + mark + "\n" + incus + "\n"
+		if err := os.WriteFile(filepath.Join(bin, "incus"), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := "set -euo pipefail\n" + string(m[1]) + "\ntenant_login_maps_to_other_box \"$1\"\n"
+		cmd := exec.Command(bash, "-c", script, "bash", login)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		var errOut strings.Builder
+		cmd.Stderr = &errOut
+		runErr := cmd.Run()
+		var exitErr *exec.ExitError
+		if runErr != nil && (!errors.As(runErr, &exitErr) || exitErr.ExitCode() != 1) {
+			t.Fatalf("guard failed to run: %v: %s", runErr, errOut.String())
+		}
+		_, statErr := os.Stat(mark)
+		return runErr == nil, errOut.String(), statErr == nil
+	}
+	const others = "printf '%s\\n' x-container alice-container x-container-y-container-2"
+
+	t.Run("plain login needs no lookup", func(t *testing.T) {
+		if refused, _, called := run(t, "alice", "exit 1"); refused || called {
+			t.Errorf("refused %v, incus called %v; want neither", refused, called)
+		}
+	})
+	t.Run("collaborator login with no box of its own is allowed", func(t *testing.T) {
+		if refused, stderr, _ := run(t, "x-container-y", others); refused {
+			t.Errorf("refused: %s", stderr)
+		}
+	})
+	t.Run("legacy owner whose own box exists is refused", func(t *testing.T) {
+		refused, stderr, _ := run(t, "x-container-y", others+" x-container-y-container")
+		if !refused || !strings.Contains(stderr, "x-container-y-container exists") {
+			t.Errorf("refused %v, stderr %q; want a refusal that names the box", refused, stderr)
+		}
+	})
+	t.Run("lookup failure is a refusal, not a guess", func(t *testing.T) {
+		refused, stderr, _ := run(t, "x-container-y", "echo 'Error: cannot connect' >&2\nexit 1")
+		if !refused || !strings.Contains(stderr, "cannot check") {
+			t.Errorf("refused %v, stderr %q; want a refusal that says the lookup failed", refused, stderr)
+		}
+	})
+
+	// The guard must run before the script touches the account: refusing at
+	// the sudoers step is too late, the keys are already copied.
+	body := string(b)
+	guard := strings.Index(body, "\nif tenant_login_maps_to_other_box \"$USERNAME\"; then")
+	if guard < 0 {
+		t.Fatal("setup-peer-user.sh does not call tenant_login_maps_to_other_box \"$USERNAME\"")
+	}
+	for _, step := range []string{"# 1. Install containarium-shell", "useradd ", "usermod ", "passwd -d", "authorized_keys\"\n", "incus exec \"$CONTAINER\" -- cat"} {
+		i := strings.Index(body[strings.Index(body, "# END write_tenant_sudoers"):], step)
+		if i < 0 {
+			t.Fatalf("step %q not found in setup-peer-user.sh", step)
+		}
+		if i += strings.Index(body, "# END write_tenant_sudoers"); i < guard {
+			t.Errorf("step %q comes before the legacy-owner guard", step)
+		}
+	}
+}
+
+// The lookup behind tenantLoginMapsToOtherBox runs synchronously at daemon
+// start (startHostAccounts), so it must give up on an Incus that accepts the
+// connection and never answers.
+func TestTenantBoxExists_UnresponsiveIncusTimesOut(t *testing.T) {
+	dir, err := os.MkdirTemp("", "tbx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skipf("cannot listen on a unix socket: %v", err)
+	}
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop); ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { <-stop; conn.Close() }() // accept, never answer
+		}
+	}()
+
+	oldSock, oldTimeout := tenantBoxLookupSocket, tenantBoxLookupTimeout
+	tenantBoxLookupSocket, tenantBoxLookupTimeout = sock, 200*time.Millisecond
+	t.Cleanup(func() { tenantBoxLookupSocket, tenantBoxLookupTimeout = oldSock, oldTimeout })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := lookUpTenantBox("x-container-y-container")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("want an error from an Incus that never answers")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the lookup did not give up: an unresponsive Incus would stall daemon start")
 	}
 }
