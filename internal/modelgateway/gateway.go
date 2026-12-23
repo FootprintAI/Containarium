@@ -293,9 +293,11 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Only calls an agent needs to run a model go upstream. Refused here, ahead
-	// of the key lookup, so a refused call never touches the real key.
+	// of the key lookup, so a refused call never touches the real key. The
+	// refusal is logged and counted on its own: it is not an authentication
+	// denial, so it stays out of the auth-failure signal (RecordDenial).
 	if prov.allow != nil && !prov.allow.permits(r.Method, upstreamPath) {
-		g.policy.RecordDenial(claims.Tenant)
+		g.policy.RecordPathRefusal(claims.Tenant)
 		g.cfg.Logger.Printf("model-gateway: REFUSED tenant=%q skill=%q provider=%s method=%s path=%q",
 			claims.Tenant, claims.SkillID, provName, r.Method, upstreamPath)
 		http.Error(w, "this call is not available through the model gateway", http.StatusForbidden)

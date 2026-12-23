@@ -1,8 +1,13 @@
 package server
 
 import (
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/internal/modelgateway"
 )
@@ -64,14 +69,78 @@ func TestGatewayEnvScript_OpenAICodexKey(t *testing.T) {
 	if strings.Contains(s, "OPENAI_API_KEY") {
 		t.Errorf("box-side script must not export OPENAI_API_KEY (#2256: insufficient for a headless codex run without `codex login`):\n%s", s)
 	}
+	// The base carries the provider's own /v1: an OpenAI client appends
+	// /responses or /chat/completions to it, and the gateway forwards only
+	// /v1/... for this provider.
 	for _, want := range []string{
 		"OPENAI_BASE_URL",
-		"http://$__ctn_host:8080/v1/model/openai",
+		`"http://$__ctn_host:8080/v1/model/openai/v1"`,
 		"tok-codex",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("script missing %q\n%s", want, s)
 		}
+	}
+}
+
+// The base URL each engine is handed must lead to a call the gateway forwards:
+// the path an SDK appends to its exported base, sent through a real gateway
+// with the default providers, reaches the upstream.
+func TestExportedBaseURLsReachTheUpstream(t *testing.T) {
+	cases := []struct {
+		provider string
+		appended string // what the engine's SDK adds to its base URL
+		upstream string // the path the provider must see
+	}{
+		{"anthropic", "/v1/messages", "/v1/messages"},
+		{"openai", "/responses", "/v1/responses"},
+		{"openai", "/chat/completions", "/v1/chat/completions"},
+	}
+	for _, c := range cases {
+		t.Run(c.provider+c.appended, func(t *testing.T) {
+			var seen []string
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen = append(seen, r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"model":"m","usage":{"input_tokens":1,"output_tokens":1}}`)
+			}))
+			defer up.Close()
+			secret := []byte("test-shared-secret")
+			providers := modelgateway.DefaultProviders()
+			providers[c.provider].UpstreamURL = up.URL
+			gw := modelgateway.New(modelgateway.Config{
+				Secret:       secret,
+				Providers:    providers,
+				ProviderKeys: map[string]string{c.provider: "REAL-KEY"},
+				Logger:       log.New(io.Discard, "", 0),
+			})
+			srv := httptest.NewServer(gw.Handler())
+			defer srv.Close()
+			tok, err := modelgateway.MintToken(secret, modelgateway.GatewayClaims{Tenant: "acme", SkillID: "s1", Provider: c.provider}, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			base := srv.URL + gatewayProviderEnvs[c.provider].urlSuffix
+			req, err := http.NewRequest(http.MethodPost, base+c.appended, strings.NewReader(`{"model":"m"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			_, _ = io.Copy(io.Discard, resp.Body)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("POST <base>%s: status %d, want 200", c.appended, resp.StatusCode)
+			}
+			if len(seen) != 1 || seen[0] != c.upstream {
+				t.Errorf("upstream saw %v, want [%s]", seen, c.upstream)
+			}
+		})
 	}
 }
 

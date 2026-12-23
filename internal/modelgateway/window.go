@@ -43,6 +43,14 @@ type counts struct {
 	// which raises its anomaly score, which escalates it further, until a
 	// budget overrun had been laundered into "this token is being probed".
 	policyDenials int64
+
+	// pathRefusals are requests for a call outside the provider's allow list
+	// (allow.go). The token was valid and the provider was its own; the call
+	// is simply not one the gateway forwards. A separate counter for the same
+	// reason as policyDenials: an agent CLI that makes background calls the
+	// list does not carry would otherwise raise its own tenant's auth-failure
+	// ratio, and be throttled or cut off, while doing nothing hostile.
+	pathRefusals int64
 }
 
 func (c *counts) add(o counts) {
@@ -52,6 +60,7 @@ func (c *counts) add(o counts) {
 	c.cachedTokens += o.cachedTokens
 	c.authDenials += o.authDenials
 	c.policyDenials += o.policyDenials
+	c.pathRefusals += o.pathRefusals
 }
 
 // totalTokens is what a token budget is spent against. Cached tokens are

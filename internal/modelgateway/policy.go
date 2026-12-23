@@ -526,6 +526,21 @@ func (p *Policy) RecordDenial(tenant string) {
 	ts.rateWindow.add(now, counts{authDenials: 1})
 }
 
+// RecordPathRefusal records a request refused because its method and path are
+// not on the provider's allow list. Counted for the ops readout only: it is
+// not an authentication failure and does not feed the auth-failure-ratio
+// signal or any other part of the anomaly score.
+func (p *Policy) RecordPathRefusal(tenant string) {
+	if tenant == "" {
+		return
+	}
+	now := p.cfg.Now()
+	ts := p.state(tenant)
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.rateWindow.add(now, counts{pathRefusals: 1})
+}
+
 // Revoke puts a tenant on the sticky rung until Clear. The operator escape
 // hatch behind the issue's "instantly revocable" requirement: it takes effect on
 // the tenant's next call with no token re-issue and no box restart.
@@ -570,8 +585,12 @@ type TenantStatus struct {
 	// AuthDenials are token-authorization failures; PolicyDenials are this
 	// ladder's own refusals. Reported apart because conflating them is what
 	// made enforcement self-amplifying — see counts in window.go.
+	//
+	// PathRefusals are calls outside a provider's allow list. They are reported
+	// only: no signal reads them.
 	AuthDenials   int64    `json:"auth_denials_in_window"`
 	PolicyDenials int64    `json:"policy_denials_in_window"`
+	PathRefusals  int64    `json:"path_refusals_in_window"`
 	Baseline      float64  `json:"baseline_tokens_per_sec"`
 	Samples       int      `json:"baseline_samples"`
 	Models        []string `json:"models,omitempty"`
@@ -607,6 +626,7 @@ func (p *Policy) Status() []TenantStatus {
 			Tokens:        w.totalTokens(),
 			AuthDenials:   w.authDenials,
 			PolicyDenials: w.policyDenials,
+			PathRefusals:  w.pathRefusals,
 			Baseline:      base,
 			Samples:       samples,
 			Models:        ts.models.values(now),

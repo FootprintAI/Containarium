@@ -12,6 +12,15 @@ import (
 // tenants created (files, batches, stored responses, tuned models, caches).
 // A built-in provider therefore forwards only the calls an agent needs to run
 // a model: generate, count tokens, embed, and read the model list.
+//
+// The list is by method and path only. A forwarded model call can still name,
+// in its body, an object stored on the same key by id. Listing is refused, so
+// that needs an id the caller could not have learned through the gateway; it
+// is what remains of sharing one key.
+//
+// A refused call is logged and counted as a path refusal, apart from the
+// authentication denials: an agent CLI that makes background calls outside the
+// list has not shown that its token is being probed.
 
 // allowRule is one permitted method and path template. A template segment is
 // literal text, "{}" for any one non-empty segment, or "{}:verb" for a segment

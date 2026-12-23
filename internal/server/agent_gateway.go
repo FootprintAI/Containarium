@@ -68,6 +68,12 @@ type modelLister interface {
 // gatewayProviderEnv is the per-provider env contract the agent-runtime engines
 // read. urlSuffix is appended to the daemon HTTP base to form the SDK base URL;
 // gemini takes the BARE base (its engine appends the /v1/model/gemini path).
+//
+// The suffix must end where the SDK starts appending, because the gateway
+// forwards only listed calls for a built-in provider (modelgateway/allow.go):
+// the Anthropic SDK appends /v1/messages, so its base stops at the provider;
+// an OpenAI client appends /responses or /chat/completions, so its base
+// carries the provider's own /v1.
 type gatewayProviderEnv struct {
 	urlVar    string
 	tokenVar  string
@@ -87,7 +93,7 @@ var gatewayProviderEnvs = map[string]gatewayProviderEnv{
 	// real key, read once at daemon startup) is a different, unrelated
 	// variable and is unaffected by this — this is only the name exported
 	// INTO the box's gateway.env.
-	"openai": {urlVar: "OPENAI_BASE_URL", tokenVar: "CODEX_API_KEY", urlSuffix: "/v1/model/openai"},             // #nosec G101 -- env var names, not credential values
+	"openai": {urlVar: "OPENAI_BASE_URL", tokenVar: "CODEX_API_KEY", urlSuffix: "/v1/model/openai/v1"},          // #nosec G101 -- env var names, not credential values
 	"gemini": {urlVar: "CONTAINARIUM_MODEL_GATEWAY_URL", tokenVar: "CONTAINARIUM_GATEWAY_TOKEN", urlSuffix: ""}, // #nosec G101 -- env var names, not credential values
 }
 
