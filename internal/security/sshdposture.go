@@ -209,12 +209,21 @@ func (r *SSHDPostureReconciler) ReconcileAll(ctx context.Context) Summary {
 // policy before (marker set) or is still permissive afterwards.
 func (r *SSHDPostureReconciler) ReconcileBox(ctx context.Context, name string) (BoxOutcome, error) {
 	main, err := r.incus.ReadFile(name, sshdpolicy.MainConfigPath)
+	mainRead := err == nil
 	if err != nil {
-		// No OpenSSH server in this box (minimal image, or sshd removed):
-		// nothing listens for passwords, nothing to assert.
-		return BoxOutcome{Skipped: "no " + sshdpolicy.MainConfigPath}, nil
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			// No OpenSSH server in this box (minimal image, or sshd
+			// removed): nothing listens for passwords, nothing to assert.
+			return BoxOutcome{Skipped: "no " + sshdpolicy.MainConfigPath}, nil
+		}
+		// The file is there but could not be read (for example over the
+		// per-read cap): sshd may still read it, so fail closed like an
+		// unread drop-in.
+		log.Printf("[sshd-posture] %s: read %s: %v; the box cannot be judged compliant", name, sshdpolicy.MainConfigPath, err)
+		main = nil
 	}
-	dropIns, complete := r.readDropIns(name)
+	dropIns, dropInsComplete := r.readDropIns(name)
+	complete := dropInsComplete && mainRead
 	before := sshdpolicy.Evaluate(sshdpolicy.Merge(string(main), dropIns))
 	intact := sshdpolicy.ManagedDropInIntact(dropIns)
 
@@ -260,7 +269,7 @@ func (r *SSHDPostureReconciler) ReconcileBox(ctx context.Context, name string) (
 		// image default. The error is returned so the pass counts it.
 	}
 
-	f := r.buildFinding(name, string(main), observed, before, intact, complete, out.Remediated, out.Compliant)
+	f := r.buildFinding(name, string(main), observed, before, intact, mainRead, dropInsComplete, out.Remediated, out.Compliant)
 	out.Finding = f
 	if r.sink == nil {
 		log.Printf("[sshd-posture] %s: %s (no finding sink configured)", name, describe(f))
@@ -281,6 +290,10 @@ const maxDropIns = 256
 // the reconciler could not read in full: more files than it reads, a
 // drop-in whose read failed, or a directory it could not list.
 const dropInCountDirective = "DropInCount"
+
+// mainConfigDirective is the evidence directive for a main sshd_config that
+// exists but could not be read.
+const mainConfigDirective = "MainConfig"
 
 // readDropIns returns the *.conf files under DropInDir that could be read,
 // and whether that is every one of them. A box's own user can create files
@@ -377,7 +390,7 @@ func withManagedDropIn(dropIns []sshdpolicy.DropIn) []sshdpolicy.DropIn {
 // re-assert (something of the tenant's outranks the managed drop-in) and
 // MEDIUM when the pass closed it (tampering that is now undone).
 func (r *SSHDPostureReconciler) buildFinding(name, main string, dropIns []sshdpolicy.DropIn,
-	before sshdpolicy.Result, intact, complete, remediated, compliantNow bool) *threatdetect.Finding {
+	before sshdpolicy.Result, intact, mainRead, complete, remediated, compliantNow bool) *threatdetect.Finding {
 	var ev []threatdetect.ConfigEvidence
 	for _, v := range before.Violations {
 		ev = append(ev, threatdetect.ConfigEvidence{
@@ -400,6 +413,14 @@ func (r *SSHDPostureReconciler) buildFinding(name, main string, dropIns []sshdpo
 			Value:      "absent",
 			Remediated: remediated,
 			Note:       note,
+		})
+	}
+	if !mainRead {
+		ev = append(ev, threatdetect.ConfigEvidence{
+			Path:      sshdpolicy.MainConfigPath,
+			Directive: mainConfigDirective,
+			Value:     "unreadable",
+			Note:      "main sshd configuration exists but could not be read; it may set what sshd uses",
 		})
 	}
 	if !complete {

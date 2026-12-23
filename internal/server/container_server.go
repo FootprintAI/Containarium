@@ -883,10 +883,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		}
 	}
 
-	// Validate SSH keys at the API boundary to reject placeholder strings and
-	// over-cap lines (#4550) before any jump account or box is created.
+	// Validate SSH keys at the API boundary to reject placeholder strings early
 	for i, key := range req.SshKeys {
-		if err := container.ValidateHostSSHPublicKey(key); err != nil {
+		if err := container.ValidateSSHPublicKey(key); err != nil {
 			return nil, fmt.Errorf("ssh_keys[%d]: %w", i, err)
 		}
 	}

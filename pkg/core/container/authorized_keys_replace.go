@@ -257,9 +257,8 @@ func checkAuthorizedKeyLength(key string) error {
 }
 
 // ValidateHostSSHPublicKey is ValidateSSHPublicKey plus the
-// MaxAuthorizedKeyBytes cap, for an API boundary whose keys are written into
-// a host authorized_keys (container create, collaborators), so an over-cap
-// key is refused before any account or box is created.
+// MaxAuthorizedKeyBytes cap, for a caller whose keys are written into a host
+// authorized_keys, so an over-cap key is refused before anything is created.
 func ValidateHostSSHPublicKey(key string) error {
 	if err := checkAuthorizedKeyLength(strings.TrimSpace(key)); err != nil {
 		return err

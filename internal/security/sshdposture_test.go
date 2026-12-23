@@ -48,7 +48,8 @@ func (b *fakeBox) backend() *incustest.MockBackend {
 	m.ReadFileFunc = func(_, path string) ([]byte, error) {
 		c, ok := b.files[path]
 		if !ok {
-			return nil, errors.New("not found")
+			// What the Incus file API answers for a missing path.
+			return nil, api.StatusErrorf(http.StatusNotFound, "not found")
 		}
 		return []byte(c), nil
 	}
@@ -573,6 +574,65 @@ func TestReconcileBox_UnreadableDropInIsNotCompliant(t *testing.T) {
 			return nil, errors.New("file too large")
 		}
 		return read(name, path)
+	}
+	out, err := NewSSHDPostureReconciler(m, &fakeSink{}, 0).ReconcileBox(context.Background(), "alice-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Compliant || out.Finding == nil {
+		t.Fatalf("want a non-compliant finding, got %+v", out)
+	}
+}
+
+// A main sshd_config that exists but cannot be read (for example one padded
+// past the per-read cap) is not "no OpenSSH server": the box is judged not
+// compliant with a HIGH finding, not skipped. Only a missing file skips.
+func TestReconcileBox_UnreadableMainConfigIsNotCompliant(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("marked=%v", marked), func(t *testing.T) {
+			box := newFakeBox(map[string]string{sshdpolicy.DropInPath: managed}, marked)
+			m := box.backend()
+			read := m.ReadFileFunc
+			m.ReadFileFunc = func(name, path string) ([]byte, error) {
+				if path == sshdpolicy.MainConfigPath {
+					return nil, errors.New("failed to read file: file too large")
+				}
+				return read(name, path)
+			}
+			sink := &fakeSink{}
+			out, err := NewSSHDPostureReconciler(m, sink, 0).ReconcileBox(context.Background(), "alice-container")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Skipped != "" || out.Compliant || out.Backfilled || out.Finding == nil {
+				t.Fatalf("want a non-compliant finding, got %+v", out)
+			}
+			if out.Finding.Severity != pb.ThreatSeverity_THREAT_SEVERITY_HIGH {
+				t.Errorf("severity = %v, want HIGH", out.Finding.Severity)
+			}
+			var saw bool
+			for _, c := range out.Finding.Evidence.Configs {
+				if c.Path == sshdpolicy.MainConfigPath && c.Directive == mainConfigDirective {
+					saw = true
+				}
+			}
+			if !saw {
+				t.Errorf("finding does not name the unreadable main config: %+v", out.Finding.Evidence.Configs)
+			}
+		})
+	}
+}
+
+// A drop-in directory that exists but cannot be listed fails the whole box
+// closed through ReconcileBox, not only in readDropIns.
+func TestReconcileBox_FailedDropInListingIsNotCompliant(t *testing.T) {
+	box := newFakeBox(map[string]string{
+		sshdpolicy.MainConfigPath: imageDefaultMain,
+		sshdpolicy.DropInPath:     managed,
+	}, true)
+	m := box.backend()
+	m.ListDirFunc = func(string, string) ([]string, error) {
+		return nil, errors.New("failed to list /etc/ssh/sshd_config.d: not a directory")
 	}
 	out, err := NewSSHDPostureReconciler(m, &fakeSink{}, 0).ReconcileBox(context.Background(), "alice-container")
 	if err != nil {

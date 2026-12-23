@@ -347,8 +347,8 @@ func TestSeedWriters_CapLineLength(t *testing.T) {
 	}
 }
 
-// The create and collaborator RPCs validate with ValidateHostSSHPublicKey, so
-// an over-cap key is refused at the boundary, before any account or box.
+// ValidateHostSSHPublicKey (used by the strict replace-path validator) adds
+// the cap to the usual checks.
 func TestValidateHostSSHPublicKey_Cap(t *testing.T) {
 	if err := ValidateHostSSHPublicKey(padKey(MaxAuthorizedKeyBytes)); err != nil {
 		t.Fatalf("exactly the cap: %v", err)
