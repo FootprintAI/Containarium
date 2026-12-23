@@ -136,6 +136,25 @@ containarium app deploy myapp --source . \
 
 Your app will be accessible at `my-custom-app.containarium.dev`.
 
+Rules for the subdomain of a **new** app (the default `<username>-<appname>`
+included):
+
+- It must be one DNS label: lowercase letters, digits and inner hyphens, at
+  most 63 characters. Dots are refused, so a value such as `shop.example.org`
+  can no longer name a host outside the platform's base domain.
+- A few labels are reserved for the platform: `www`, `api`, `admin`,
+  `console`, `auth`, `app`, `caddy`, `sentinel`, `grafana`, `vm`.
+- A label another app already holds is refused (case is ignored). The error
+  does not say who holds it.
+
+The subdomain is fixed when the app is first deployed. A redeploy keeps it:
+leave `--subdomain` out, or pass the same value; a different value is refused.
+To move an app to another subdomain, delete the app and deploy it again.
+
+Apps deployed before these rules existed keep their subdomain and keep
+redeploying under it, even if it would not pass the rules today (for example a
+label ending in a hyphen, longer than 63 characters, reserved, or dotted).
+
 ## Ports
 
 The default port is 3000. Specify a different port with `--port`:
