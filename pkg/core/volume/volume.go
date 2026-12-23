@@ -13,7 +13,11 @@ package volume
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -66,37 +70,110 @@ type Manager struct {
 // NewManager constructs a Manager.
 func NewManager(r Runner) *Manager { return &Manager{run: r} }
 
-// tenantSep separates the tenant from the volume name in the stored Incus
-// volume name. Incus volumes are host-wide, so the tenant is part of the name
-// and every operation is confined to the caller's own prefix.
-const tenantSep = "--"
+// Tenant scoping of Incus shared volumes (#4565).
+//
+// Incus custom volumes are host-wide, so the tenant is carried in two places:
+//
+//   - the stored name is "<tenant>.<name>". Neither part may contain ".", so a
+//     stored name splits at its only dot and no two (tenant, name) pairs give
+//     the same stored name. Tenant names may contain "-" and "_" (and may end
+//     in "-"), which is why the separator is a character neither part may hold
+//     rather than a run of dashes;
+//   - the volume carries the config key OwnerConfigKey = tenant, written at
+//     create. A volume is the tenant's only when both agree. A volume made
+//     before scoping (or by hand) has no key, so it belongs to no tenant even
+//     when its name happens to have the "<tenant>.<name>" shape: nothing is
+//     adopted by name alone. An operator hands one over explicitly by renaming
+//     it and setting the key (see the changelog).
+const (
+	// tenantSep separates the tenant from the visible name in a stored name.
+	tenantSep = "."
+	// OwnerConfigKey is the Incus volume config key that records the owning
+	// tenant.
+	OwnerConfigKey = "user.containarium.tenant"
+	// maxStoredName keeps "vol-<stored>" within Incus's 64-character device
+	// name limit (and the stored name within the volume name limit).
+	maxStoredName = 64 - len("vol-")
+)
+
+var (
+	// ErrInvalidName marks a tenant or volume name that cannot be scoped. The
+	// gRPC layer answers it with InvalidArgument.
+	ErrInvalidName = errors.New("invalid shared volume name")
+	// ErrNotFound marks a volume the tenant does not own (absent, another
+	// tenant's, or unowned). The gRPC layer answers it with NotFound.
+	ErrNotFound = errors.New("shared volume not found")
+
+	tenantRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+	nameRe   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?$`)
+)
 
 // IncusBackend adapts the existing CephFS Manager to the runtime-neutral
-// shared-volume service. Incus volumes are host-wide, so each volume is
-// stored as "<tenant>--<name>" and a tenant only sees and acts on its own.
+// shared-volume service. Each volume is stored as "<tenant>.<name>" with
+// OwnerConfigKey set, and a tenant only sees and acts on its own.
 type IncusBackend struct{ Manager *Manager }
 
-func storedName(tenant, name string) (string, error) {
-	if tenant == "" {
-		return "", fmt.Errorf("a tenant is required for shared volumes")
+// StoredName returns the Incus volume name for tenant's volume name, or an
+// error wrapping ErrInvalidName.
+func StoredName(tenant, name string) (string, error) {
+	if !tenantRe.MatchString(tenant) {
+		return "", fmt.Errorf("%w: tenant %q cannot own shared volumes (letters, digits, '-' and '_' only, starting with a letter or digit)", ErrInvalidName, tenant)
 	}
-	if name == "" {
-		return "", fmt.Errorf("volume name is required")
+	if !nameRe.MatchString(name) {
+		return "", fmt.Errorf("%w: volume name %q must be letters, digits, '-' and '_', starting and ending with a letter or digit", ErrInvalidName, name)
 	}
-	if strings.Contains(name, tenantSep) {
-		return "", fmt.Errorf("volume name must not contain %q", tenantSep)
+	sn := tenant + tenantSep + name
+	if len(sn) > maxStoredName {
+		return "", fmt.Errorf("%w: volume name %q is too long (tenant and name together at most %d characters)", ErrInvalidName, name, maxStoredName-len(tenantSep))
 	}
-	return tenant + tenantSep + name, nil
+	return sn, nil
 }
 
-// ownName returns the tenant-visible name of a stored volume, or false when
-// the stored volume belongs to someone else (or predates tenant scoping).
-func ownName(tenant, stored string) (string, bool) {
-	rest, ok := strings.CutPrefix(stored, tenant+tenantSep)
-	if !ok || rest == "" || strings.Contains(rest, tenantSep) {
+// splitStoredName is StoredName's inverse; ok is false for a name StoredName
+// cannot produce.
+func splitStoredName(stored string) (tenant, name string, ok bool) {
+	tenant, name, found := strings.Cut(stored, tenantSep)
+	if !found || len(stored) > maxStoredName || !tenantRe.MatchString(tenant) || !nameRe.MatchString(name) {
+		return "", "", false
+	}
+	return tenant, name, true
+}
+
+// ownedName returns the tenant-visible name of v, or false when v is not
+// tenant's: its name does not split to tenant, or OwnerConfigKey is absent or
+// names someone else.
+func ownedName(tenant string, v storedVolume) (string, bool) {
+	if v.Type != "custom" {
 		return "", false
 	}
-	return rest, true
+	t, n, ok := splitStoredName(v.Name)
+	if !ok || t != tenant || v.Config[OwnerConfigKey] != tenant {
+		return "", false
+	}
+	return n, true
+}
+
+// owned returns tenant's volume name, looked up in pool, as stored. The
+// lookup's own error is returned as is; a volume tenant does not own is
+// ErrNotFound.
+func (b IncusBackend) owned(tenant, name, pool string) (*Volume, string, error) {
+	sn, err := StoredName(tenant, name)
+	if err != nil {
+		return nil, "", err
+	}
+	vols, p, err := b.Manager.listStored(pool)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, v := range vols {
+		if v.Name != sn {
+			continue
+		}
+		if _, ok := ownedName(tenant, v); ok {
+			return v.toVolume(name, p), sn, nil
+		}
+	}
+	return nil, "", fmt.Errorf("%w: %q", ErrNotFound, name)
 }
 
 func (b IncusBackend) SharedVolumesSupported(_ context.Context, _ string) (string, bool, string) {
@@ -104,11 +181,11 @@ func (b IncusBackend) SharedVolumesSupported(_ context.Context, _ string) (strin
 }
 
 func (b IncusBackend) CreateVolume(_ context.Context, tenant, name string, sizeBytes int64, pool string) (*Volume, error) {
-	sn, err := storedName(tenant, name)
+	sn, err := StoredName(tenant, name)
 	if err != nil {
 		return nil, err
 	}
-	v, err := b.Manager.Create(sn, sizeBytes, pool)
+	v, err := b.Manager.create(sn, sizeBytes, pool, OwnerConfigKey+"="+tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -117,58 +194,54 @@ func (b IncusBackend) CreateVolume(_ context.Context, tenant, name string, sizeB
 }
 
 func (b IncusBackend) ListVolumes(_ context.Context, tenant, pool string) ([]Volume, error) {
-	if tenant == "" {
-		return nil, fmt.Errorf("a tenant is required for shared volumes")
+	if !tenantRe.MatchString(tenant) {
+		return nil, fmt.Errorf("%w: tenant %q cannot own shared volumes", ErrInvalidName, tenant)
 	}
-	all, err := b.Manager.List(pool)
+	vols, p, err := b.Manager.listStored(pool)
 	if err != nil {
 		return nil, err
 	}
 	var out []Volume
-	for _, v := range all {
-		if n, ok := ownName(tenant, v.Name); ok {
-			v.Name = n
-			out = append(out, v)
+	for _, v := range vols {
+		if n, ok := ownedName(tenant, v); ok {
+			out = append(out, *v.toVolume(n, p))
 		}
 	}
 	return out, nil
 }
 
 func (b IncusBackend) GetVolume(_ context.Context, tenant, name, pool string) (*Volume, error) {
-	sn, err := storedName(tenant, name)
-	if err != nil {
-		return nil, err
-	}
-	v, err := b.Manager.Get(sn, pool)
-	if err != nil {
-		return nil, fmt.Errorf("volume %q not found", name)
-	}
-	v.Name = name
-	return v, nil
+	v, _, err := b.owned(tenant, name, pool)
+	return v, err
 }
 
 func (b IncusBackend) DeleteVolume(_ context.Context, tenant, name, pool string, force bool) error {
-	sn, err := storedName(tenant, name)
+	v, sn, err := b.owned(tenant, name, pool)
 	if err != nil {
 		return err
 	}
-	return b.Manager.Delete(sn, pool, force)
+	return b.Manager.Delete(sn, v.Pool, force)
 }
 
 func (b IncusBackend) AttachVolume(_ context.Context, tenant, name, pool, container, mountPath string, readOnly bool) error {
-	sn, err := storedName(tenant, name)
+	v, sn, err := b.owned(tenant, name, pool)
 	if err != nil {
 		return err
 	}
-	return b.Manager.Attach(sn, pool, container, mountPath, readOnly)
+	return b.Manager.Attach(sn, v.Pool, container, mountPath, readOnly)
 }
 
+// DetachVolume removes tenant's volume from container. It needs no ownership
+// lookup: the caller's own box is the one changed (the server checks that),
+// and it only loses a mount. It removes whichever disk device mounts the
+// volume, so a mount made before scoping (device "vol-<old name>", renamed by
+// an operator since) is found as well as "vol-<stored name>".
 func (b IncusBackend) DetachVolume(_ context.Context, tenant, name, container string) error {
-	sn, err := storedName(tenant, name)
+	sn, err := StoredName(tenant, name)
 	if err != nil {
 		return err
 	}
-	return b.Manager.Detach(sn, container)
+	return b.Manager.DetachSource(sn, container)
 }
 
 // CephfsPools returns the names of cephfs-backed storage pools on this host.
@@ -209,6 +282,11 @@ func (m *Manager) resolvePool(requested string) (string, error) {
 
 // Create provisions a CephFS custom filesystem volume with a quota.
 func (m *Manager) Create(name string, sizeBytes int64, pool string) (*Volume, error) {
+	return m.create(name, sizeBytes, pool)
+}
+
+// create is Create with extra "key=value" volume config.
+func (m *Manager) create(name string, sizeBytes int64, pool string, config ...string) (*Volume, error) {
 	if name == "" {
 		return nil, fmt.Errorf("volume name is required")
 	}
@@ -219,7 +297,7 @@ func (m *Manager) Create(name string, sizeBytes int64, pool string) (*Volume, er
 	if err != nil {
 		return nil, err
 	}
-	if _, err := m.run.Run(createVolumeArgs(p, name, sizeBytes)...); err != nil {
+	if _, err := m.run.Run(append(createVolumeArgs(p, name, sizeBytes), config...)...); err != nil {
 		return nil, fmt.Errorf("create volume: %w", err)
 	}
 	return &Volume{Name: name, Pool: p, SizeBytes: sizeBytes, ContentType: ContentTypeFilesystem}, nil
@@ -236,6 +314,46 @@ func (m *Manager) List(pool string) ([]Volume, error) {
 		return nil, fmt.Errorf("list volumes: %w", err)
 	}
 	return parseVolumeList(out, p), nil
+}
+
+// storedVolume is one entry of `incus storage volume list <pool> --format
+// json`: the fields tenant scoping reads.
+type storedVolume struct {
+	Name        string            `json:"name"`
+	Type        string            `json:"type"`
+	ContentType string            `json:"content_type"`
+	Config      map[string]string `json:"config"`
+	UsedBy      []string          `json:"used_by"`
+}
+
+// toVolume returns v under the visible name, in pool.
+func (v storedVolume) toVolume(name, pool string) *Volume {
+	out := &Volume{Name: name, Pool: pool, ContentType: v.ContentType}
+	if out.ContentType == "" {
+		out.ContentType = ContentTypeFilesystem
+	}
+	if q, err := strconv.ParseInt(v.Config["size"], 10, 64); err == nil {
+		out.SizeBytes = q
+	}
+	return out
+}
+
+// listStored returns every volume in the pool (or detected default) with its
+// config, and the pool it read.
+func (m *Manager) listStored(pool string) ([]storedVolume, string, error) {
+	p, err := m.resolvePool(pool)
+	if err != nil {
+		return nil, "", err
+	}
+	out, err := m.run.Run("storage", "volume", "list", p, "--format", "json")
+	if err != nil {
+		return nil, "", fmt.Errorf("list volumes: %w", err)
+	}
+	var vols []storedVolume
+	if err := json.Unmarshal([]byte(out), &vols); err != nil {
+		return nil, "", fmt.Errorf("list volumes: parse incus output: %w", err)
+	}
+	return vols, p, nil
 }
 
 // Get returns a single volume by name.
@@ -299,6 +417,46 @@ func (m *Manager) Detach(volume, container string) error {
 	}
 	if _, err := m.run.Run("config", "device", "remove", container, DeviceName(volume)); err != nil {
 		return fmt.Errorf("detach volume: %w", err)
+	}
+	return nil
+}
+
+// instanceDevices is the part of `incus query /1.0/instances/<name>` that
+// DetachSource reads: the instance's own devices.
+type instanceDevices struct {
+	Devices map[string]map[string]string `json:"devices"`
+}
+
+// DetachSource removes every disk device of container that mounts the custom
+// volume named source, whatever the device is called: a mount made before
+// tenant scoping is "vol-<old name>" even after the volume was renamed. When
+// the instance cannot be read it falls back to the deterministic device name.
+func (m *Manager) DetachSource(source, container string) error {
+	if source == "" || container == "" {
+		return fmt.Errorf("volume and container are required")
+	}
+	out, err := m.run.Run("query", "/1.0/instances/"+container)
+	if err != nil {
+		return m.Detach(source, container)
+	}
+	var inst instanceDevices
+	if err := json.Unmarshal([]byte(out), &inst); err != nil {
+		return m.Detach(source, container)
+	}
+	var devices []string
+	for name, d := range inst.Devices {
+		if d["type"] == "disk" && d["pool"] != "" && d["source"] == source {
+			devices = append(devices, name)
+		}
+	}
+	if len(devices) == 0 {
+		return fmt.Errorf("%w: volume is not attached to %q", ErrNotFound, container)
+	}
+	sort.Strings(devices)
+	for _, dev := range devices {
+		if _, err := m.run.Run("config", "device", "remove", container, dev); err != nil {
+			return fmt.Errorf("detach volume: %w", err)
+		}
 	}
 	return nil
 }
