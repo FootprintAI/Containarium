@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -38,6 +39,10 @@ func setLoginFlags(t *testing.T, tokenFile string) {
 func TestCloudLogin_AppliesMetadataBlock(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	if runtime.GOOS == "windows" {
+		// os.UserHomeDir, which cloud.DefaultPath uses, reads USERPROFILE there.
+		t.Setenv("USERPROFILE", home)
+	}
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("secret-token\n"), 0o600); err != nil {
 		t.Fatal(err)

@@ -208,10 +208,13 @@ connections it is inspecting. The daemon does the same when it starts, so
 binary-only upgrades need no extra step. To keep the process off a host, mask
 the unit (before the first install, if it must never run).
 
-It also blocks containers' forwarded traffic to the cloud metadata endpoint and
-installs the unit that re-applies the block at boot, as enrollment does. A
-failure there (no iptables, bridge not yet created) is a warning, not a failed
-install; re-run ` + "`containarium hostharden block-metadata incusbr0 --persist`" + ` after fixing it.
+It also blocks containers' forwarded traffic to the cloud metadata endpoint
+(IPv4, 169.254.169.254) and installs the unit that re-applies the block at boot,
+as enrollment does. There is no opt-out: after an install, no container on this
+host reaches that address, including on a single-tenant host. The rule is IPv4
+only. A failure there (no iptables, bridge not yet created) is a warning, not a
+failed install; re-run ` + "`containarium hostharden block-metadata incusbr0 --persist`" + ` as
+root after fixing it. Upgrading the binary alone does not apply the block.
 
 Requires root privileges.`,
 	RunE: runServiceInstall,
