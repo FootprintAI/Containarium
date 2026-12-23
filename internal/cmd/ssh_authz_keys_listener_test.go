@@ -70,6 +70,8 @@ func TestVerifyDaemonListener_RefusesUnverifiableLoopbackSpellings(t *testing.T)
 	owner := fakeProc(t, 8080, 0) // the daemon owns 127.0.0.1:8080
 	for _, host := range []string{
 		"localhost", "LOCALHOST", "localhost.", "[::1]", "127.0.0.2", "[::ffff:127.0.0.1]",
+		// Go dials an unspecified address as the local system.
+		"0.0.0.0", "[::]",
 	} {
 		t.Run(host, func(t *testing.T) {
 			_, _, err := verifyDaemonListener(context.Background(), owner, "http://"+host+":8080", 0)

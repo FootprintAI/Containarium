@@ -227,9 +227,9 @@ func httpSSHAuthorizerWith(o daemonListenerChecker, daemonURL, tokenFile string,
 //
 // Only the literal host 127.0.0.1 can be checked: the kernel table lookup
 // covers the sockets a connection to 127.0.0.1 reaches. Any other name for the
-// loopback (localhost, ::1, 127.0.0.2, ::ffff:127.0.0.1, or a host name that
-// resolves to one) may reach a different socket, so it is refused rather than
-// passed unchecked. A URL that is not loopback, or daemonUID < 0, is not
+// loopback (localhost, ::1, 127.0.0.2, ::ffff:127.0.0.1, the unspecified
+// 0.0.0.0 and ::, or a host name that resolves to one) may reach a different
+// socket, so it is refused rather than passed unchecked. A URL that is not loopback, or daemonUID < 0, is not
 // checked; checked reports whether l holds a verified listener.
 func verifyDaemonListener(ctx context.Context, o daemonListenerChecker, daemonURL string, daemonUID int) (l egressproxy.Listener, checked bool, err error) {
 	if daemonUID < 0 {
@@ -279,7 +279,10 @@ func classifyDaemonHost(ctx context.Context, host string) (loopback, literal boo
 		if a.Is4() && a == netip.AddrFrom4([4]byte{127, 0, 0, 1}) {
 			return true, true, nil
 		}
-		return a.Unmap().IsLoopback(), false, nil
+		// Go dials an unspecified address (0.0.0.0, ::) as the local
+		// system, so it reaches the loopback too.
+		a = a.Unmap()
+		return a.IsLoopback() || a.IsUnspecified(), false, nil
 	}
 	// A host name: the dial will resolve it, so resolve it the same way and
 	// refuse one that lands on the loopback (also catches inet_aton forms
@@ -289,7 +292,7 @@ func classifyDaemonHost(ctx context.Context, host string) (loopback, literal boo
 		return false, false, fmt.Errorf("resolve daemon host %q: %w", host, lerr)
 	}
 	for _, a := range addrs {
-		if a.Unmap().IsLoopback() {
+		if a = a.Unmap(); a.IsLoopback() || a.IsUnspecified() {
 			return true, false, nil
 		}
 	}

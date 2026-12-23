@@ -3,7 +3,9 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -47,9 +49,9 @@ var hostHardenBlockTenantLoopbackCmd = &cobra.Command{
 	Short: "Reject connections a tenant account opens to the host's loopback (SSH port forwarding)",
 	Long: `Puts every tenant SSH account on this host in the ` + hostharden.TenantGroup + ` group and
 inserts an OUTPUT rule rejecting new TCP connections to the loopback opened by
-that group, for IPv4 and IPv6. A tenant can only open such a connection through
+that group, for IPv4 and (when IPv6 is on for lo) IPv6. A tenant can only open such a connection through
 SSH port forwarding (-L), and the host's loopback holds services that are not
-meant for tenants. Only connection attempts match (a SYN on a NEW flow), so the
+meant for tenants. Only connection attempts match (a SYN without ACK), so the
 replies a tenant's own ssh -R listener sends to a connection the daemon opened
 still flow; UDP and ProxyJump to container addresses are not affected.
 Unix-socket forwarding (streamlocal) is outside an IP rule and not covered.
@@ -57,29 +59,44 @@ Unix-socket forwarding (streamlocal) is outside an IP rule and not covered.
 Sessions that logged in before their account joined the group are covered once
 they reconnect. Not run by enrollment: apply it on a host you can reach another
 way, then check that tenants can still connect and ssh -R forwards still work.
---persist also installs a boot unit ordered before sshd.`,
+IPv6 on lo that cannot be covered is a WARNING and a non-zero exit.
+--persist also installs a boot unit ordered before sshd, whenever the IPv4
+rule is in place.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		detail, err := hostharden.BlockTenantLoopback()
-		for _, d := range detail {
-			fmt.Fprintln(cmd.OutOrStdout(), "✓", d)
-		}
-		if err != nil {
-			return err
-		}
-		if !hostHardenPersist {
-			return nil
-		}
-		bin, err := os.Executable()
-		if err != nil {
-			return fmt.Errorf("resolve this binary's path for the boot unit: %w", err)
-		}
-		if err := hostharden.InstallTenantLoopbackUnit(bin); err != nil {
-			return err
-		}
-		fmt.Fprintf(cmd.OutOrStdout(), "✓ boot unit %s installed and enabled\n", hostharden.TenantLoopbackUnitPath)
-		return nil
+		return runBlockTenantLoopback(cmd.OutOrStdout(), hostHardenPersist, hostharden.BlockTenantLoopback, func() error {
+			bin, err := os.Executable()
+			if err != nil {
+				return fmt.Errorf("resolve this binary's path for the boot unit: %w", err)
+			}
+			return hostharden.InstallTenantLoopbackUnit(bin)
+		})
 	},
+}
+
+// runBlockTenantLoopback prints the report (a check mark only for a step that
+// was done) and, with persist, installs the boot unit whenever the IPv4 rule is
+// in place, even if a later step failed, so the rule that is there now is
+// also there after a reboot. The failure is still returned.
+func runBlockTenantLoopback(out io.Writer, persist bool, block func() (hostharden.BlockResult, error), install func() error) error {
+	res, err := block()
+	for _, d := range res.Details {
+		switch d.Kind {
+		case hostharden.DetailDone:
+			fmt.Fprintln(out, "✓", d.Text)
+		case hostharden.DetailWarning:
+			fmt.Fprintln(out, "WARNING:", d.Text)
+		default:
+			fmt.Fprintln(out, "note:", d.Text)
+		}
+	}
+	if persist && res.RuleInPlace {
+		if ierr := install(); ierr != nil {
+			return errors.Join(err, ierr)
+		}
+		fmt.Fprintf(out, "✓ boot unit %s installed and enabled\n", hostharden.TenantLoopbackUnitPath)
+	}
+	return err
 }
 
 var hostHardenPersist bool

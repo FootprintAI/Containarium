@@ -7,7 +7,42 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// procWithIPv6 returns a proc root whose lo has IPv6 on (up=true), off
+// (up=false, disable_ipv6=1).
+func procWithIPv6(t *testing.T, up bool) string {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "sys", "net", "ipv6", "conf", "lo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	v := "1\n"
+	if up {
+		v = "0\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "disable_ipv6"), []byte(v), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func noSleep(time.Duration) {}
+
+func block(t *testing.T, run runner, ipv6Up bool) (BlockResult, error) {
+	t.Helper()
+	return blockTenantLoopback(run, noSleep, writePasswd(t), procWithIPv6(t, ipv6Up))
+}
+
+func detailText(r BlockResult) string {
+	var b strings.Builder
+	for _, d := range r.Details {
+		b.WriteString(d.Text + "\n")
+	}
+	return b.String()
+}
 
 func writePasswd(t *testing.T) string {
 	t.Helper()
@@ -39,10 +74,12 @@ func TestTenantAccounts_OnlyContainariumAccounts(t *testing.T) {
 }
 
 // wantRule is the whole rule, pinned: only a connection attempt (a SYN with no
-// ACK, conntrack NEW) is rejected, so the SYN-ACK and data a tenant-owned
-// listener sends back to a connection someone else opened (the daemon's
-// relay to a tenant's ssh -R listener) still flow, and so does UDP.
-const wantRule = "OUTPUT -o lo -p tcp --syn -m conntrack --ctstate NEW -m owner --gid-owner " + TenantGroup + " --suppl-groups -j REJECT --reject-with tcp-reset"
+// ACK) is rejected, so the SYN-ACK and data a tenant-owned listener sends back
+// to a connection someone else opened (the daemon's relay to a tenant's ssh -R
+// listener) still flow, and so does UDP. No conntrack match: on a host whose
+// loopback is not tracked a NEW match would never fire while -C still found
+// the rule.
+const wantRule = "OUTPUT -o lo -p tcp --syn -m owner --gid-owner " + TenantGroup + " --suppl-groups -j REJECT --reject-with tcp-reset"
 
 func TestTenantLoopbackRule_OnlyNewTCPConnections(t *testing.T) {
 	if got := strings.Join(tenantLoopbackRule(), " "); got != wantRule {
@@ -69,7 +106,7 @@ func TestBlockTenantLoopback_AppliesOnceAndIsIdempotent(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if _, err := blockTenantLoopback(run, writePasswd(t)); err != nil {
+	if _, err := block(t, run, true); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(calls, "\n")
@@ -91,7 +128,7 @@ func TestBlockTenantLoopback_AppliesOnceAndIsIdempotent(t *testing.T) {
 		t.Error("an operator or root account was added to the tenant group")
 	}
 	calls = nil
-	if _, err := blockTenantLoopback(run, writePasswd(t)); err != nil {
+	if _, err := block(t, run, true); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(strings.Join(calls, "\n"), " -I ") {
@@ -99,8 +136,48 @@ func TestBlockTenantLoopback_AppliesOnceAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestBlockTenantLoopback_NoIP6TablesIsNotFatal(t *testing.T) {
+// IPv6 loopback that is up but cannot be covered is a failure, not a detail
+// line: a daemon on the wildcard address is reachable at [::1]. The IPv4 rule
+// is still inserted.
+func TestBlockTenantLoopback_IPv6UpButNotCoveredFails(t *testing.T) {
+	for name, v6err := range map[string]error{
+		"ip6tables missing": exec.ErrNotFound,
+		"ip6tables fails":   errors.New("exit 3"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls []string
+			run := func(name string, args ...string) ([]byte, error) {
+				calls = append(calls, name+" "+strings.Join(args, " "))
+				if name == "ip6tables" {
+					return nil, v6err
+				}
+				if name == "iptables" && args[0] == "-C" {
+					return nil, errors.New("absent")
+				}
+				return nil, nil
+			}
+			res, err := block(t, run, true)
+			if err == nil || !strings.Contains(err.Error(), "IPv6") {
+				t.Fatalf("err = %v, want a failure naming IPv6", err)
+			}
+			if !res.RuleInPlace || !strings.Contains(strings.Join(calls, "\n"), "iptables -I "+wantRule) {
+				t.Errorf("IPv4 rule not in place: RuleInPlace=%v calls:\n%s", res.RuleInPlace, strings.Join(calls, "\n"))
+			}
+			for _, d := range res.Details {
+				if strings.Contains(d.Text, "IPv6") && d.Kind == DetailDone {
+					t.Errorf("IPv6 gap reported as done: %q", d.Text)
+				}
+			}
+		})
+	}
+}
+
+// With IPv6 off on lo there is nothing to cover: ip6tables is not needed and
+// the command succeeds, saying so without a check mark.
+func TestBlockTenantLoopback_IPv6OffSkipsIP6Tables(t *testing.T) {
+	var calls []string
 	run := func(name string, args ...string) ([]byte, error) {
+		calls = append(calls, name)
 		if name == "ip6tables" {
 			return nil, exec.ErrNotFound
 		}
@@ -109,12 +186,43 @@ func TestBlockTenantLoopback_NoIP6TablesIsNotFatal(t *testing.T) {
 		}
 		return nil, nil
 	}
-	detail, err := blockTenantLoopback(run, writePasswd(t))
+	res, err := block(t, run, false)
 	if err != nil {
-		t.Fatalf("a host without ip6tables must not fail: %v", err)
+		t.Fatalf("IPv6 off must not fail: %v", err)
 	}
-	if !strings.Contains(strings.Join(detail, "\n"), "IPv6 loopback not covered") {
-		t.Errorf("the IPv6 gap is not reported: %v", detail)
+	if strings.Contains(strings.Join(calls, " "), "ip6tables") {
+		t.Error("ip6tables called with IPv6 off on lo")
+	}
+	if !strings.Contains(detailText(res), "IPv6") {
+		t.Errorf("IPv6 state not reported: %v", res.Details)
+	}
+}
+
+// The rule goes in before the per-account loop, so a slow or stuck loop (the
+// boot unit has a start timeout) never leaves sshd starting with no rule.
+func TestBlockTenantLoopback_RuleBeforeAccountLoop(t *testing.T) {
+	var calls []string
+	run := func(name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if (name == "iptables" || name == "ip6tables") && args[0] == "-C" {
+			return nil, errors.New("absent")
+		}
+		return nil, nil
+	}
+	if _, err := block(t, run, true); err != nil {
+		t.Fatal(err)
+	}
+	rule, join := -1, -1
+	for i, c := range calls {
+		if rule < 0 && strings.HasPrefix(c, "iptables -I ") {
+			rule = i
+		}
+		if join < 0 && strings.Contains(c, "usermod -aG") {
+			join = i
+		}
+	}
+	if rule < 0 || join < 0 || rule > join {
+		t.Fatalf("rule at %d, first join at %d; want the rule first:\n%s", rule, join, strings.Join(calls, "\n"))
 	}
 }
 
@@ -125,22 +233,24 @@ func TestBlockTenantLoopback_FailedJoinStillInsertsRule(t *testing.T) {
 	run := func(name string, args ...string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		switch {
-		case name == "usermod" && args[len(args)-1] == "alice":
+		case strings.Contains(strings.Join(args, " "), "usermod") && args[len(args)-1] == "alice":
 			return []byte("usermod: user is busy"), errors.New("exit 8")
 		case (name == "iptables" || name == "ip6tables") && args[0] == "-C":
 			return nil, errors.New("absent")
 		}
 		return nil, nil
 	}
-	detail, err := blockTenantLoopback(run, writePasswd(t))
+	res, err := block(t, run, true)
 	if err == nil || !strings.Contains(err.Error(), "alice") {
 		t.Fatalf("err = %v, want a failure naming alice", err)
+	}
+	if !res.RuleInPlace {
+		t.Error("RuleInPlace = false with the rule inserted")
 	}
 	joined := strings.Join(calls, "\n")
 	if !strings.Contains(joined, "iptables -I "+wantRule) || !strings.Contains(joined, "usermod -aG "+TenantGroup+" bob") {
 		t.Errorf("rule or the other account skipped after one failed join:\n%s", joined)
 	}
-	_ = detail
 }
 
 // Sessions that logged in before an account joined the group keep their old
@@ -152,12 +262,21 @@ func TestBlockTenantLoopback_ReportsReconnectCaveat(t *testing.T) {
 		}
 		return nil, nil
 	}
-	detail, err := blockTenantLoopback(run, writePasswd(t))
+	res, err := block(t, run, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(detail, "\n"), "reconnect") {
-		t.Errorf("no reconnect caveat in %v", detail)
+	found := false
+	for _, d := range res.Details {
+		if strings.Contains(d.Text, "reconnect") {
+			found = true
+			if d.Kind == DetailDone {
+				t.Errorf("caveat printed as done: %q", d.Text)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no reconnect caveat in %v", res.Details)
 	}
 }
 
@@ -181,6 +300,8 @@ func TestInstallTenantLoopbackUnit(t *testing.T) {
 		// Applied before sshd accepts logins after a reboot; ordering only,
 		// so a failed unit never keeps sshd down.
 		"Before=ssh.service sshd.service\n",
+		// After whatever restores or flushes the filter table at boot.
+		"After=netfilter-persistent.service firewalld.service ufw.service\n",
 		// A hung run must not hold sshd's start forever.
 		"TimeoutStartSec=",
 		"Type=oneshot\n",
@@ -211,10 +332,12 @@ func TestInstallTenantLoopbackUnit_EnableFails(t *testing.T) {
 
 func TestJoinTenantGroup(t *testing.T) {
 	ruleCheck := "iptables -C " + wantRule
+	rule6Check := "ip6tables -C " + wantRule
 	for _, tt := range []struct {
 		name       string
 		fail       string // command prefix that fails
 		active     bool   // the loopback rule is in place
+		active6    bool   // only the IPv6 rule is in place
 		wantErr    bool
 		wantActive bool
 	}{
@@ -222,6 +345,7 @@ func TestJoinTenantGroup(t *testing.T) {
 		{name: "groupadd fails is surfaced", fail: "groupadd", wantErr: true},
 		{name: "usermod fails, block off", fail: "usermod", wantErr: true, wantActive: false},
 		{name: "usermod fails, block on", fail: "usermod", active: true, wantErr: true, wantActive: true},
+		{name: "usermod fails, only the IPv6 rule left", fail: "usermod", active6: true, wantErr: true, wantActive: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := func(name string, args ...string) ([]byte, error) {
@@ -229,17 +353,22 @@ func TestJoinTenantGroup(t *testing.T) {
 				switch {
 				case name == "getent":
 					return nil, errors.New("absent")
-				case tt.fail != "" && strings.HasPrefix(line, tt.fail):
+				case tt.fail != "" && strings.Contains(line, tt.fail+" "):
 					return []byte("boom"), errors.New("exit 1")
 				case line == ruleCheck:
 					if tt.active {
 						return nil, nil
 					}
 					return nil, errors.New("absent")
+				case line == rule6Check:
+					if tt.active6 {
+						return nil, nil
+					}
+					return nil, errors.New("absent")
 				}
 				return nil, nil
 			}
-			active, err := joinTenantGroup(run, "alice")
+			active, err := joinTenantGroup(run, noSleep, "alice")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -247,5 +376,52 @@ func TestJoinTenantGroup(t *testing.T) {
 				t.Errorf("active = %v, want %v", active, tt.wantActive)
 			}
 		})
+	}
+}
+
+// usermod -aG takes the same passwd/group locks as useradd: it runs under the
+// same flock and a lock error is retried, not taken as final.
+func TestJoinTenantGroup_LockErrorIsRetriedUnderFlock(t *testing.T) {
+	var joins []string
+	fails := 2
+	run := func(name string, args ...string) ([]byte, error) {
+		line := name + " " + strings.Join(args, " ")
+		if strings.Contains(line, "usermod -aG") {
+			joins = append(joins, line)
+			if fails > 0 {
+				fails--
+				return []byte("usermod: cannot lock /etc/group; try again later."), errors.New("exit 10")
+			}
+		}
+		return nil, nil
+	}
+	if _, err := joinTenantGroup(run, noSleep, "alice"); err != nil {
+		t.Fatalf("a transient lock error was final: %v", err)
+	}
+	if len(joins) != 3 {
+		t.Fatalf("joins = %d, want 3 (two lock errors, then success): %v", len(joins), joins)
+	}
+	if !strings.HasPrefix(joins[0], "flock -w 30 "+AccountLockFile+" usermod -aG "+TenantGroup+" alice") {
+		t.Errorf("join not under the account flock: %q", joins[0])
+	}
+}
+
+func TestJoinTenantGroup_NonLockErrorIsNotRetried(t *testing.T) {
+	n := 0
+	run := func(name string, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), "usermod -aG") {
+			n++
+			return []byte("usermod: user 'alice' does not exist"), errors.New("exit 6")
+		}
+		if name == "iptables" || name == "ip6tables" {
+			return nil, errors.New("absent")
+		}
+		return nil, nil
+	}
+	if _, err := joinTenantGroup(run, noSleep, "alice"); err == nil {
+		t.Fatal("expected an error")
+	}
+	if n != 1 {
+		t.Fatalf("usermod attempts = %d, want 1", n)
 	}
 }

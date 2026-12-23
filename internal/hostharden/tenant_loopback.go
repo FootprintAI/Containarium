@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // TenantGroup is the host group every tenant SSH account belongs to. It exists
@@ -24,8 +25,8 @@ const TenantLoopbackUnitPath = "/etc/systemd/system/containarium-tenant-loopback
 // account, and the host's loopback holds services that are not for tenants
 // (the proxy admin API, the daemon).
 //
-// Only a connection attempt is matched: a TCP SYN without ACK (--syn) on a
-// conntrack NEW flow. The owner match looks at the socket that sends a packet,
+// Only a connection attempt is matched: a TCP SYN without ACK (--syn). The
+// owner match looks at the socket that sends a packet,
 // and the kernel attributes a SYN-ACK to the listening socket, so without this
 // restriction the rule would also reject the replies a tenant's own `ssh -R`
 // listener sends to a connection the daemon opened to it (egress-via-client).
@@ -33,86 +34,178 @@ const TenantLoopbackUnitPath = "/etc/systemd/system/containarium-tenant-loopback
 // against a loopback stub resolver), are not matched. Connections to container
 // addresses go out another interface and are not affected either, so ProxyJump
 // keeps working. tcp-reset gives a refused client an immediate, clean error.
+// There is deliberately no conntrack match: --syn needs no connection
+// tracking, and on a host whose loopback is not tracked a NEW match would
+// never fire while `iptables -C` still found the rule.
 func tenantLoopbackRule() []string {
 	return []string{
 		"OUTPUT", "-o", "lo",
 		"-p", "tcp", "--syn",
-		"-m", "conntrack", "--ctstate", "NEW",
 		"-m", "owner", "--gid-owner", TenantGroup, "--suppl-groups",
 		"-j", "REJECT", "--reject-with", "tcp-reset",
 	}
 }
 
-// BlockTenantLoopback makes sure TenantGroup exists, adds every tenant account
-// on the host to it, and inserts the loopback rule for IPv4 and (when
-// ip6tables is present) IPv6. Idempotent. It is not applied by enrollment:
-// run it on a host you can reach another way if it goes wrong.
-func BlockTenantLoopback() (detail []string, err error) {
-	return blockTenantLoopback(defaultRunner, "/etc/passwd")
+// DetailKind says how a line of BlockTenantLoopback's report should be read.
+type DetailKind int
+
+const (
+	// DetailDone is a step that was carried out or found already in place.
+	DetailDone DetailKind = iota
+	// DetailNote is information the operator should read: a caveat, or a
+	// step that was not needed.
+	DetailNote
+	// DetailWarning is a gap in what the block covers.
+	DetailWarning
+)
+
+// Detail is one line of BlockTenantLoopback's report.
+type Detail struct {
+	Kind DetailKind
+	Text string
 }
 
-func blockTenantLoopback(run runner, passwdPath string) ([]string, error) {
-	var detail []string
+// BlockResult is what BlockTenantLoopback did. RuleInPlace is true once the
+// IPv4 rule is present, even when a later step failed, so a caller can still
+// install the boot unit that re-applies it.
+type BlockResult struct {
+	Details     []Detail
+	RuleInPlace bool
+}
+
+// AccountLockFile is the flock the daemon's account changes (useradd, and the
+// group join here) serialize on across processes.
+const AccountLockFile = "/var/lock/containarium-useradd.lock"
+
+// BlockTenantLoopback makes sure TenantGroup exists, inserts the loopback rule
+// for IPv4 and, when IPv6 is up on lo, IPv6, then adds every tenant account on
+// the host to the group. The rule goes in before the per-account loop so a slow
+// loop never delays it. IPv6 loopback that is up but cannot be covered is an
+// error. Idempotent. It is not applied by enrollment: run it on a host you can
+// reach another way if it goes wrong.
+func BlockTenantLoopback() (BlockResult, error) {
+	return blockTenantLoopback(defaultRunner, time.Sleep, "/etc/passwd", "/proc")
+}
+
+func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, procRoot string) (BlockResult, error) {
+	var res BlockResult
+	add := func(k DetailKind, format string, a ...any) {
+		res.Details = append(res.Details, Detail{Kind: k, Text: fmt.Sprintf(format, a...)})
+	}
+	// The owner match resolves the group name when the rule is inserted, so
+	// the group comes first.
 	if err := ensureGroup(run, TenantGroup); err != nil {
-		return nil, err
+		return res, err
 	}
 	users, err := tenantAccounts(passwdPath)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
-	// One account that cannot join must not leave the host with no rule at
-	// all: carry on, insert the rule, and fail at the end naming the account.
-	var joinErrs []error
-	for _, u := range users {
-		if out, err := run("usermod", "-aG", TenantGroup, u); err != nil {
-			joinErrs = append(joinErrs, fmt.Errorf("usermod -aG %s %s: %w: %s", TenantGroup, u, err, strings.TrimSpace(string(out))))
-		}
-	}
-	detail = append(detail,
-		fmt.Sprintf("%d of %d tenant account(s) in group %s", len(users)-len(joinErrs), len(users), TenantGroup),
-		"sessions that logged in before their account joined the group keep their old groups and are not covered until they reconnect")
 
 	rule := tenantLoopbackRule()
-	for _, tool := range []string{"iptables", "ip6tables"} {
+	ruleText := strings.Join(rule, " ")
+	insert := func(tool string) error {
 		if _, err := run(tool, append([]string{"-C"}, rule...)...); err == nil {
-			detail = append(detail, fmt.Sprintf("already present: %s %s", tool, strings.Join(rule, " ")))
-			continue
+			add(DetailDone, "already present: %s %s", tool, ruleText)
+			return nil
 		}
 		if out, err := run(tool, append([]string{"-I"}, rule...)...); err != nil {
-			if tool == "ip6tables" && errors.Is(err, exec.ErrNotFound) {
-				detail = append(detail, "ip6tables not installed: IPv6 loopback not covered")
-				continue
-			}
-			return detail, fmt.Errorf("%s -I %s: %w: %s", tool, strings.Join(rule, " "), err, strings.TrimSpace(string(out)))
+			return fmt.Errorf("%s -I %s: %w: %s", tool, ruleText, err, strings.TrimSpace(string(out)))
 		}
-		detail = append(detail, fmt.Sprintf("inserted: %s -I %s", tool, strings.Join(rule, " ")))
+		add(DetailDone, "inserted: %s -I %s", tool, ruleText)
+		return nil
 	}
+	if err := insert("iptables"); err != nil {
+		return res, err
+	}
+	res.RuleInPlace = true
+
+	var errs []error
+	if ipv6LoopbackUp(procRoot) {
+		if err := insert("ip6tables"); err != nil {
+			add(DetailWarning, "IPv6 loopback is up but NOT covered: tenants can still reach [::1]")
+			errs = append(errs, fmt.Errorf("IPv6 loopback is up but not covered: %w", err))
+		}
+	} else {
+		add(DetailNote, "IPv6 is off on lo: no IPv6 rule needed")
+	}
+
+	// One account that cannot join must not stop the others: carry on and
+	// fail at the end naming the account.
+	var joinErrs []error
+	for _, u := range users {
+		if err := joinAccount(run, sleep, u); err != nil {
+			joinErrs = append(joinErrs, err)
+		}
+	}
+	kind := DetailDone
 	if len(joinErrs) > 0 {
-		return detail, fmt.Errorf("rule in place, but these accounts are not covered: %w", errors.Join(joinErrs...))
+		kind = DetailWarning
 	}
-	return detail, nil
+	add(kind, "%d of %d tenant account(s) in group %s", len(users)-len(joinErrs), len(users), TenantGroup)
+	add(DetailNote, "sessions that logged in before their account joined the group keep their old groups and are not covered until they reconnect")
+	if len(joinErrs) > 0 {
+		errs = append(errs, fmt.Errorf("rule in place, but these accounts are not covered: %w", errors.Join(joinErrs...)))
+	}
+	return res, errors.Join(errs...)
+}
+
+// ipv6LoopbackUp reports whether IPv6 is enabled on lo. A kernel without IPv6
+// has no conf directory for it.
+func ipv6LoopbackUp(procRoot string) bool {
+	b, err := os.ReadFile(filepath.Join(procRoot, "sys", "net", "ipv6", "conf", "lo", "disable_ipv6")) // #nosec G304 -- fixed kernel path under the proc root
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(b)) == "0"
+}
+
+// joinAccount runs `usermod -aG TenantGroup <user>` under the account flock
+// and retries a passwd/group lock error, the same way useradd is run.
+func joinAccount(run runner, sleep func(time.Duration), username string) error {
+	const attempts = 5
+	delay := 500 * time.Millisecond
+	var out []byte
+	var err error
+	for i := 0; i < attempts; i++ {
+		if i > 0 {
+			sleep(delay)
+			delay *= 2
+		}
+		out, err = run("flock", "-w", "30", AccountLockFile, "usermod", "-aG", TenantGroup, username)
+		if err == nil {
+			return nil
+		}
+		msg := string(out)
+		if !strings.Contains(msg, "cannot lock") && !strings.Contains(msg, "try again later") {
+			break
+		}
+	}
+	return fmt.Errorf("usermod -aG %s %s: %w: %s", TenantGroup, username, err, strings.TrimSpace(string(out)))
 }
 
 // JoinTenantGroup puts a tenant account in TenantGroup, the group the
-// loopback rule names. It reports whether the rule is in place on this host,
-// so a caller can fail account setup when an account would be left outside an
-// active block, and only warn when the block is not applied.
+// loopback rule names. It reports whether the rule (IPv4 or IPv6) is in place
+// on this host, so a caller can fail account setup when an account would be
+// left outside an active block, and only warn when the block is not applied.
 func JoinTenantGroup(username string) (blockActive bool, err error) {
-	return joinTenantGroup(defaultRunner, username)
+	return joinTenantGroup(defaultRunner, time.Sleep, username)
 }
 
-func joinTenantGroup(run runner, username string) (bool, error) {
+func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bool, error) {
 	err := ensureGroup(run, TenantGroup)
 	if err == nil {
-		if out, uerr := run("usermod", "-aG", TenantGroup, username); uerr != nil {
-			err = fmt.Errorf("usermod -aG %s %s: %w: %s", TenantGroup, username, uerr, strings.TrimSpace(string(out)))
-		}
+		err = joinAccount(run, sleep, username)
 	}
 	if err == nil {
 		return false, nil
 	}
-	_, cerr := run("iptables", append([]string{"-C"}, tenantLoopbackRule()...)...)
-	return cerr == nil, err
+	for _, tool := range []string{"iptables", "ip6tables"} {
+		if _, cerr := run(tool, append([]string{"-C"}, tenantLoopbackRule()...)...); cerr == nil {
+			return true, err
+		}
+	}
+	return false, err
 }
 
 func ensureGroup(run runner, group string) error {
@@ -172,6 +265,7 @@ func installTenantLoopbackUnit(run runner, unitPath, containariumBin string) err
 	unit := fmt.Sprintf(`[Unit]
 Description=Re-apply the tenant loopback block after reboot
 Before=ssh.service sshd.service
+After=netfilter-persistent.service firewalld.service ufw.service
 
 [Service]
 Type=oneshot

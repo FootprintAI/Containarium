@@ -400,24 +400,37 @@ proxy admin API). This command:
   `containarium-shell` shell or a `nologin` shell with the comment
   `Containarium user - <name>` that the daemon writes. An operator login or
   a service account is not added;
-- inserts an `OUTPUT` rule, for IPv4 and (when `ip6tables` is installed)
-  IPv6, that rejects a new TCP connection to the loopback opened by a
+- inserts an `OUTPUT` rule for IPv4 and, when IPv6 is enabled on `lo`,
+  IPv6, that rejects a TCP connection attempt to the loopback made by a
   process in that group:
 
   ```
-  -o lo -p tcp --syn -m conntrack --ctstate NEW -m owner --gid-owner containarium-tenants --suppl-groups -j REJECT --reject-with tcp-reset
+  -o lo -p tcp --syn -m owner --gid-owner containarium-tenants --suppl-groups -j REJECT --reject-with tcp-reset
   ```
 
-  Only connection attempts match. Replies sent from a tenant's own listener
-  (an `ssh -R` forward that the daemon connects to for egress-via-client),
-  UDP, and connections to container addresses (ProxyJump) are not affected;
+  Only connection attempts (a SYN without ACK) match. Replies sent from a
+  tenant's own listener (an `ssh -R` forward that the daemon connects to for
+  egress-via-client), UDP, and connections to container addresses
+  (ProxyJump) are not affected. Traffic to any of the host's own addresses
+  (for example the bridge address) also leaves through `lo`, so it is covered
+  too. The rule goes in before the accounts are added;
+- if IPv6 is enabled on `lo` but `ip6tables` is missing or fails, the
+  command prints a `WARNING` and exits non-zero: IPv6 loopback (`[::1]`) is
+  not covered on that host. With IPv6 off on `lo` it notes that no IPv6 rule
+  is needed;
 - with `--persist`, installs and enables
-  `containarium-tenant-loopback-block.service`, a oneshot unit ordered
-  before sshd that re-applies the rule at boot.
+  `containarium-tenant-loopback-block.service`, a oneshot unit ordered after
+  `netfilter-persistent`, `firewalld` and `ufw` (when present) and before
+  sshd, that re-applies the rule at boot. The unit is installed whenever the
+  IPv4 rule is in place, even if adding an account failed.
 
-The daemon adds each tenant account it creates to the group. When the rule
-is in place and an account cannot be added, account setup fails, so no
-tenant is left outside the block without notice.
+The daemon adds each tenant account it creates to the group, as the last
+step of account setup, under the same lock as `useradd` and with a retry on
+a lock error. When the rule is in place and an account cannot be added,
+account setup fails, and an account created by that call is removed again,
+so no tenant is left outside the block without notice. Every host gets the
+`containarium-tenants` group and its tenant accounts are added to it whether
+or not the block is applied; the group does nothing on its own.
 
 Limits:
 

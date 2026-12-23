@@ -64,10 +64,10 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 		if err := ensureAccountUnlocked(username); err != nil {
 			return err
 		}
-		if err := joinTenantGroup(username); err != nil {
+		if err := updateUserSSHKey(username, sshPublicKey, verbose); err != nil {
 			return err
 		}
-		return updateUserSSHKey(username, sshPublicKey, verbose)
+		return joinTenantGroupOrRollBack(username, false)
 	}
 
 	// Create user with nologin shell (proxy-only, no shell access)
@@ -104,7 +104,7 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 		return fmt.Errorf("failed to write sudoers: %w", err)
 	}
 
-	if err := joinTenantGroup(username); err != nil {
+	if err := joinTenantGroupOrRollBack(username, true); err != nil {
 		return err
 	}
 
@@ -126,7 +126,12 @@ func joinTenantGroup(username string) error {
 		fmt.Fprintf(os.Stderr, "  warning: %q not added to group %s: not a valid tenant username\n", username, hostharden.TenantGroup)
 		return nil
 	}
-	active, err := hostharden.JoinTenantGroup(username)
+	// usermod -aG takes the same passwd/group locks as useradd: serialize
+	// with it inside the daemon (hostharden also takes the cross-process
+	// flock and retries a lock error).
+	useraddMu.Lock()
+	active, err := joinTenantGroupFn(username)
+	useraddMu.Unlock()
 	if err == nil {
 		return nil
 	}
@@ -135,6 +140,37 @@ func joinTenantGroup(username string) error {
 	}
 	fmt.Fprintf(os.Stderr, "  warning: could not add %s to group %s (the loopback block is not applied on this host): %v\n", username, hostharden.TenantGroup, err)
 	return nil
+}
+
+// Seams for tests: the host-side group join and the removal of an account
+// this call just created.
+var (
+	joinTenantGroupFn      = hostharden.JoinTenantGroup
+	removeNewJumpAccountFn = removeNewJumpAccount
+)
+
+// joinTenantGroupOrRollBack runs the group join as the last step of account
+// setup, so a failure never leaves an account without its .ssh or sudoers
+// entry. If the block is active and the join fails, an account created by this
+// call is removed again, so no tenant account sits outside the block; an
+// account that already existed (it may be serving a box) is left as it is and
+// the error is returned for the caller to retry.
+func joinTenantGroupOrRollBack(username string, created bool) error {
+	err := joinTenantGroup(username)
+	if err != nil && created {
+		removeNewJumpAccountFn(username)
+	}
+	return err
+}
+
+// removeNewJumpAccount undoes an account this package just created.
+func removeNewJumpAccount(username string) {
+	if !isValidUsername(username) {
+		return
+	}
+	// #nosec G204 -- username validated by isValidUsername above
+	_ = exec.Command("userdel", "-r", username).Run()
+	_ = os.Remove(fmt.Sprintf("/etc/sudoers.d/containarium-%s", username))
 }
 
 // DeleteJumpServerAccount removes a user account from the jump server
@@ -222,6 +258,7 @@ func EnsureJumpServerAccount(username string) error {
 
 	shellPath := "/usr/local/bin/containarium-shell"
 
+	created := false
 	if userExists(username) {
 		// Ensure shell is containarium-shell
 		// #nosec G204 -- username validated by isValidUsername above (alphanumeric, dash, underscore only)
@@ -247,6 +284,7 @@ func EnsureJumpServerAccount(username string) error {
 			username).Run(); err != nil {
 			return fmt.Errorf("useradd failed: %w", err)
 		}
+		created = true
 	}
 
 	// Everything below is idempotent and runs on BOTH the freshly-created and
@@ -254,7 +292,10 @@ func EnsureJumpServerAccount(username string) error {
 	// the shell and returned — so an account left in a bad state (most
 	// importantly: locked) never self-healed. Ensuring full state every call
 	// makes a misprovisioned account recover on the next create/reconcile.
-	return ensureJumpAccountState(username)
+	if err := ensureJumpAccountState(username); err != nil {
+		return err
+	}
+	return joinTenantGroupOrRollBack(username, created)
 }
 
 // ensureJumpAccountState applies the idempotent host-side state a jump account
@@ -262,9 +303,6 @@ func EnsureJumpServerAccount(username string) error {
 // owned .ssh dir, and the incus sudoers entry. Safe to re-run.
 func ensureJumpAccountState(username string) error {
 	if err := ensureAccountUnlocked(username); err != nil {
-		return err
-	}
-	if err := joinTenantGroup(username); err != nil {
 		return err
 	}
 
