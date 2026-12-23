@@ -17,6 +17,8 @@ type fakeForceDaemon struct {
 	mu           sync.Mutex
 	calls        []string
 	rejectDryRun bool
+	state        string // alice's state; "" is RUNNING
+	failDelete   bool
 	srv          *httptest.Server
 }
 
@@ -30,7 +32,11 @@ func newFakeForceDaemon(t *testing.T) *fakeForceDaemon {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/containers/alice":
 			d.calls = append(d.calls, "GET")
-			_, _ = w.Write([]byte(`{"container":{"name":"alice-container","username":"alice","state":"CONTAINER_STATE_RUNNING"}}`))
+			state := d.state
+			if state == "" {
+				state = "CONTAINER_STATE_RUNNING"
+			}
+			_, _ = w.Write([]byte(`{"container":{"name":"alice-container","username":"alice","state":"` + state + `"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/containers":
 			raw, _ := io.ReadAll(r.Body)
 			var body struct {
@@ -51,6 +57,11 @@ func newFakeForceDaemon(t *testing.T) *fakeForceDaemon {
 			_, _ = w.Write([]byte(`{"dryRun":true,"message":"Dry run: accepted. Nothing was created."}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/containers/alice":
 			d.calls = append(d.calls, "DELETE")
+			if d.failDelete {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"instance is busy"}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{}`))
 		default:
 			d.calls = append(d.calls, "UNEXPECTED "+r.Method+" "+r.URL.Path)
@@ -102,6 +113,31 @@ func TestRunCreate_ForceDeletesAndCreatesOnlyAfterTheDaemonAcceptsThePreflight(t
 	}
 	if got := d.sequence(); got != "GET,DRYRUN,DELETE,CREATE" {
 		t.Fatalf("daemon saw %q, want GET,DRYRUN,DELETE,CREATE", got)
+	}
+}
+
+// #4535: --force replaces a failed create once the daemon has deleted it,
+// whether or not it left an instance (the daemon's side is pinned in
+// internal/server), and stops when the daemon could not.
+func TestRunCreate_ForceReplacesAFailedCreate(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		failDelete bool
+		want       string
+	}{
+		{"deleted", false, "GET,DRYRUN,DELETE,CREATE"},
+		{"delete fails", true, "GET,DRYRUN,DELETE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newFakeForceDaemon(t)
+			d.state, d.failDelete = "CONTAINER_STATE_ERROR", tc.failDelete
+			if err := forceCreateAgainst(t, d); (err != nil) != tc.failDelete {
+				t.Fatalf("runCreate = %v, want an error: %v", err, tc.failDelete)
+			}
+			if got := d.sequence(); got != tc.want {
+				t.Fatalf("daemon saw %q, want %s", got, tc.want)
+			}
+		})
 	}
 }
 

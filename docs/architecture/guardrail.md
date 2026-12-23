@@ -702,6 +702,7 @@ content about to be sent to the model. It scans each one with the engine, whatev
 | it carries this call's notice and more that the engine cannot scan, or finds a value in | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
 | the engine cannot scan it and it does not carry this call's notice: a result no replacement was requested for, a result `PostToolUse` never saw, an error result, another call's notice, or anything else | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
 | the engine scans it and finds a value, and `PostToolUse` did not scan this result (it could not, it did not run, or its note for the call is missing, cannot be read or says neither) | **turn stopped, session held**, with a healthy engine too | `UNREDACTED_AT_BATCH`, detail says stopped; `NOT_SCANNED_TURN_STOPPED` too if what is sent carries this call's notice or `PostToolUse` recorded that it could not scan the result. A result `PostToolUse` never ran on gets the `UNREDACTED_AT_BATCH` row only |
+| `PostToolUse` returned a replacement adding markers, none of them is in what is about to be sent, and the engine finds a value: the agent did not use the replacement | **turn stopped, session held**, with no flag | `UNREDACTED_AT_BATCH`, detail says stopped |
 | the engine scans it and finds a value in a result `PostToolUse` scanned | sent; with `--block-on-batch-finding`, **turn stopped, session held** | `UNREDACTED_AT_BATCH`; when the flag stopped the turn, its detail says so |
 
 When the turn is stopped, for any call of the batch or by
@@ -1212,7 +1213,8 @@ who owns the machine.
   per session id and is removed after 30 days unused; `/clear` starts a new one.
 - **A value the engine finds at `PostToolBatch`** in a result `PostToolUse`
   scanned is recorded; `--block-on-batch-finding` (off by default) stops the
-  turn. One in a result `PostToolUse` did not scan,
+  turn. One in a result whose replacement the agent did not use, or that
+  `PostToolUse` did not scan,
   or never saw, stops the turn without the flag.
 - **What a withholding replacement keeps** (numbers, object keys, type
   tokens) and what the agent writes around it reach the model. They are
@@ -1681,6 +1683,25 @@ on, as root from outside the box user's control. It reports one
 | `NOT_COVERED_ENGINE_NOT_CONFIGURED` | The daemon names no engine address (#3952): guardrails are not configured. For a checked box: the drop-in and binary are in place, nothing has been changed, the client meets the minimum version (a client below it reports `NOT_COVERED_CLIENT_TOO_OLD` instead), and no long-running client process is without a hook stamp (that reports `NOT_COVERED_HOOKS_NOT_FIRING`, as with an engine; the hooks write stamps with no engine too). The firing check runs even when the client lookup finds no client, since it can miss one the process list still shows. The client fields are filled. The detail says only what is known, in this order: hooks seen firing (each one that runs denies the tool call or refuses the prompt); else no client found and none running long enough to tell; else no client session long enough yet to show they fire. For a box that is stopped or not checked yet, the daemon reports this value without looking into the box: no check time, client not known (the coverage table's CLIENT column says `not checked`). The default, and the state of a box upgraded from the built-in engine. Not repaired: configure an engine. Separately from this value, every box the daemon reports carries `engine_not_configured` while no engine is configured, whatever its coverage; `guardrail dropin enable` warns from it. |
 | `NOT_COVERED_HOOKS_NOT_FIRING` | A `claude` process has run for more than a few minutes with no hook stamp since it started. Every hook invocation touches a stamp for its client process under the box user's `$XDG_STATE_HOME/containarium-guardrail/stamps/`; the daemon compares them with process start times from `ps`. This catches what the file checks cannot, such as a higher-ranked managed settings source that makes the client skip the drop-in. |
 | `UNKNOWN` | With an engine configured: not checked yet, or the box is stopped. Either way: the check could not run. A failure after the client step keeps the client fields it found. With no engine configured, also the once-per-run re-check of the hook binary when its run could not complete: the drop-in stays in place, the retired unit is still removed, and the re-check is retried with backoff (one interval, then doubling up to an hour or the interval if longer); after 3 such checks the detail starts "could not verify for N checks". |
+
+Two more fields refine that value (#4578); the `--json` output and the API
+carry them, the table does not.
+
+- `cause` says why a checked box is not covered.
+  `SERVER_MANAGED_SETTINGS_SHADOW`: the hooks are not firing and the process
+  has no stamp at all, so a server-managed setting appears to hide the
+  drop-in (inferred; the client's settings source is not read).
+  `HOOK_RUNNER_STALE`: the hooks are not firing and there is only a stamp
+  older than the process. Any other not-covered result is `UNDETERMINED`. A
+  covered or unchecked box has none.
+- `surfaces_seen` says which `claude` processes were running at the check, by
+  owner: `AGENT_RUN` (the agent's run user), `INTERACTIVE` (the box user) or
+  `NONE_SEEN`. It is empty when the process list was not read, or when the
+  only such processes belong to other users.
+
+The process list asks for pid, elapsed time, owner and process name, never a
+command line. For a client past the grace period the check also reads that
+process's environment to find its stamp; no environment value is returned.
 
 The `dropin coverage` table's CLIENT column shows the client version found
 (`-` when a client was found but its version not read). It shows `unlocated`

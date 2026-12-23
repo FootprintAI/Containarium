@@ -364,3 +364,14 @@ func TestApprovalStatusJournalOfExactlyTheLimitIsComplete(t *testing.T) {
 		t.Errorf("summary wrong:\n%.300s", out)
 	}
 }
+
+// A request ID repeated in the journal is reported once, not once per line.
+func TestSummarizeApprovals_DuplicateRequestReportedOnce(t *testing.T) {
+	var ev []InputEvent
+	for i := 0; i < 1000; i++ {
+		ev = append(ev, InputEvent{Kind: KindInputRequest, RequestID: "r1"})
+	}
+	if got := len(SummarizeApprovals(ev).Open); got != 1 {
+		t.Fatalf("open = %d, want 1", got)
+	}
+}

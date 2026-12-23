@@ -147,8 +147,8 @@ func keysOf(m map[string][]byte) []string {
 // happened. Naming the LXC mechanism and an object that does not exist on
 // K8s would tell them their secrets landed somewhere they cannot find.
 func TestRefreshMessage_DescribesTheBackendItRanOn(t *testing.T) {
-	k8s := refreshSecretsMessage(box.KindK8s, "alice", 3)
-	lxc := refreshSecretsMessage(box.KindLXC, "alice", 3)
+	k8s := refreshSecretsMessage(box.KindK8s, "alice", stampResult{Delivered: 3})
+	lxc := refreshSecretsMessage(box.KindLXC, "alice", stampResult{Delivered: 3})
 
 	if strings.Contains(k8s, "alice-container") {
 		t.Errorf("the K8s message names a container that does not exist there: %q", k8s)
@@ -164,4 +164,42 @@ func TestRefreshMessage_DescribesTheBackendItRanOn(t *testing.T) {
 			t.Errorf("%s message does not say how many secrets were delivered: %q", name, msg)
 		}
 	}
+}
+
+// #4246: the response says how many rows were deferred, why, and how they
+// arrive. A frozen box is not restarted by unfreezing it, so its wording must
+// not promise delivery at start.
+func TestRefreshResponse_ReportsDeferredRows(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		want  []string
+		not   []string
+	}{
+		{"Stopped", []string{"2 secret(s) deferred", "not running (stopped)", "next start"}, []string{"reconciler"}},
+		{"Frozen", []string{"2 secret(s) deferred", "not running (frozen)", "run refresh again", "reconciler"}, []string{"at start", "next start"}},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			resp := refreshSecretsResponse(box.KindLXC, "alice", stampResult{Delivered: 1, Deferred: 2, BoxState: tc.state})
+			if resp.Stamped != 1 || resp.Deferred != 2 {
+				t.Errorf("stamped, deferred = %d, %d, want 1, 2", resp.Stamped, resp.Deferred)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(resp.Message, w) {
+					t.Errorf("message %q does not contain %q", resp.Message, w)
+				}
+			}
+			for _, w := range tc.not {
+				if strings.Contains(resp.Message, w) {
+					t.Errorf("message %q contains %q", resp.Message, w)
+				}
+			}
+		})
+	}
+
+	t.Run("nothing deferred", func(t *testing.T) {
+		resp := refreshSecretsResponse(box.KindLXC, "alice", stampResult{Delivered: 1})
+		if strings.Contains(resp.Message, "deferred") || resp.Deferred != 0 {
+			t.Errorf("response = %v, want no deferral", resp)
+		}
+	})
 }

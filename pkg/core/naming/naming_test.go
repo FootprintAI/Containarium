@@ -63,3 +63,22 @@ func TestAuditNames(t *testing.T) {
 		t.Errorf("valid owner flagged: %+v", got)
 	}
 }
+
+func TestBoxOwnerForLogin(t *testing.T) {
+	tests := []struct{ login, want string }{
+		{"alice", "alice"},
+		{"alice-container-bob", "alice"},
+		{"team-a-container-bob", "team-a"},
+		{"alice-container-bob-smith", "alice"},
+		{"container-a", "container-a"},
+		// The last infix separates, as in the SSH login wrapper.
+		{"o-container-b-container-c", "o-container-b"},
+		{"-container-bob", ""},
+		{"", ""},
+	}
+	for _, tc := range tests {
+		if got := BoxOwnerForLogin(tc.login); got != tc.want {
+			t.Errorf("BoxOwnerForLogin(%q) = %q, want %q", tc.login, got, tc.want)
+		}
+	}
+}

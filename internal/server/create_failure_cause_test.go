@@ -21,6 +21,12 @@ import (
 
 const pullFailure = `image pull failed: remote "images" has no image "ubuntu/99.04"`
 
+// recordForwardedCreation stores the record a forwarded create sent now and
+// accepted by backendID leaves.
+func (s *ContainerServer) recordForwardedCreation(username, backendID string) *forwardedCreation {
+	return s.applyForwardedCreation(username, s.nextForwardedCreationSeq(), backendID)
+}
+
 // failingBoxes is a box backend whose Create fails with err.
 type failingBoxes struct {
 	slowBoxes
@@ -74,6 +80,7 @@ type peerScript struct {
 	list        string                   // "": no containers
 	id          string                   // "": "remote"
 	onCreate    func()                   // runs while the create is in flight
+	onGet       func()                   // runs while the GetContainer is in flight
 }
 
 func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
@@ -104,6 +111,9 @@ func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
 			_, _ = w.Write([]byte(sc.list))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/containers/alice":
 			atomic.AddInt32(&gets, 1)
+			if sc.onGet != nil {
+				sc.onGet()
+			}
 			if get == nil {
 				http.Error(w, `{"code":5,"message":"container not found"}`, http.StatusNotFound)
 				return

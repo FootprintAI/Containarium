@@ -157,7 +157,7 @@ func TestReconciler_StampErrorContinuesLoop(t *testing.T) {
 // is plenty.
 func TestReconciler_LiveLoopRespectsStopChannel(t *testing.T) {
 	r := &secretsReconciler{
-		stamp:    func(ctx context.Context, _ string) (int, error) { return 0, nil },
+		stamp:    func(ctx context.Context, _ string) (stampResult, error) { return stampResult{}, nil },
 		interval: 20 * time.Millisecond,
 		stopCh:   make(chan struct{}),
 		done:     make(chan struct{}),

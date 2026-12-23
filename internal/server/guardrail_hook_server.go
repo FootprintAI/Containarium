@@ -94,6 +94,7 @@ func toProtoGuardrailHookBox(b guardraildropin.BoxCoverage) *pb.GuardrailHookBox
 	out := &pb.GuardrailHookBoxCoverage{
 		Username: b.Username, Enabled: b.Enabled, Coverage: b.Coverage, Detail: b.Detail, ClientVersion: b.ClientVersion,
 		ClientInstalled: b.ClientInstalled, EngineNotConfigured: b.EngineNotConfigured, TraceMode: b.TraceMode,
+		Cause: b.Cause, SurfacesSeen: b.Surfaces,
 	}
 	if !b.CheckedAt.IsZero() {
 		out.CheckedAt = timestamppb.New(b.CheckedAt)
