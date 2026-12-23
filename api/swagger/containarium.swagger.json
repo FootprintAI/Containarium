@@ -13277,7 +13277,7 @@
         },
         "container": {
           "type": "string",
-          "description": "Container (tenant) to attach into."
+          "description": "Box to attach into. On Incus it must be the caller's own box, named as\n\"\u003ctenant\u003e\" or \"\u003ctenant\u003e-container\"; any other is PERMISSION_DENIED."
         },
         "mountPath": {
           "type": "string",
@@ -15607,7 +15607,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "Volume name."
+          "description": "Volume name, unique per tenant (see Volume.name for the allowed\ncharacters). A refused name is INVALID_ARGUMENT."
         },
         "sizeBytes": {
           "type": "string",
@@ -16267,7 +16267,8 @@
       "type": "object",
       "properties": {
         "container": {
-          "type": "string"
+          "type": "string",
+          "description": "Box to detach from; the same rule as AttachVolumeRequest.container."
         }
       }
     },
@@ -27745,7 +27746,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "Volume name (unique within the pool)."
+          "description": "Volume name, unique per tenant. On Incus: letters, digits, '-' and '_',\nstarting and ending with a letter or digit; '.' is refused."
         },
         "pool": {
           "type": "string",

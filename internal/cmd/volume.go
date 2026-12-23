@@ -27,6 +27,11 @@ Only a CephFS-backed backend can serve these (CephFS coordinates concurrent
 writers; a block device on ZFS/ext4 cannot). On a single-node ZFS host the
 daemon reports the capability as unsupported and rejects create/attach.
 
+Volumes belong to the caller: names are unique per tenant, a tenant sees and
+acts only on its own, and on Incus a volume attaches only to the caller's own
+box (<user> or <user>-container). A name is letters, digits, '-' and '_',
+starting and ending with a letter or digit ('.' is refused).
+
   containarium volume list --server <host>
   containarium volume create dataset --size 50GB --server <host>
   containarium volume attach dataset alice --path /mnt/shared --server <host>

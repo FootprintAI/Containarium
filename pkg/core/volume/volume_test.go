@@ -11,7 +11,10 @@ import (
 type fakeRunner struct {
 	calls   [][]string
 	storage string // output for `storage list`
-	volList string // output for `storage volume list`
+	volList string // output for `storage volume list` (csv)
+	volJSON string // output for `storage volume list --format json`
+	inst    string // output for `query /1.0/instances/...`
+	listErr error  // error for `storage volume list`
 	err     error
 }
 
@@ -25,7 +28,15 @@ func (f *fakeRunner) Run(args ...string) (string, error) {
 	case strings.HasPrefix(joined, "storage list"):
 		return f.storage, nil
 	case strings.HasPrefix(joined, "storage volume list"):
+		if f.listErr != nil {
+			return "", f.listErr
+		}
+		if strings.HasSuffix(joined, "json") {
+			return f.volJSON, nil
+		}
 		return f.volList, nil
+	case strings.HasPrefix(joined, "query "):
+		return f.inst, nil
 	}
 	return "", nil
 }
