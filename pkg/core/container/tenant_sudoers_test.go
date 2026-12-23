@@ -728,21 +728,21 @@ func TestTenantBoxExists_UnresponsiveIncusTimesOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "s")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Skipf("cannot listen on a unix socket: %v", err)
 	}
 	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop); ln.Close() })
+	t.Cleanup(func() { close(stop); _ = ln.Close() })
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go func() { <-stop; conn.Close() }() // accept, never answer
+			go func() { <-stop; _ = conn.Close() }() // accept, never answer
 		}
 	}()
 
