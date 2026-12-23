@@ -98,19 +98,6 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 		return nil, nil, fmt.Errorf("user container is not running")
 	}
 
-	// Generate subdomain if not provided
-	subdomain := req.Subdomain
-	if subdomain == "" {
-		subdomain = fmt.Sprintf("%s-%s", req.Username, req.AppName)
-	}
-
-	if err := ValidateAppSubdomain(subdomain); err != nil {
-		return nil, nil, fmt.Errorf("invalid subdomain: %w", err)
-	}
-	if err := checkSubdomainFree(ctx, m.store, subdomain, req.Username, req.AppName); err != nil {
-		return nil, nil, err
-	}
-
 	// Default port
 	port := req.Port
 	if port == 0 {
@@ -120,8 +107,19 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	// Check if app already exists
 	existingApp, err := m.store.GetByName(ctx, req.Username, req.AppName)
 	var app *v1.App
+	var subdomain string
 
 	if err == nil && existingApp != nil {
+		// A redeploy keeps the app's stored subdomain: the route is programmed
+		// from it, and a request for a different one is refused, so the
+		// routed label is always the one the record holds. The stored label
+		// is not re-validated, so apps created before validation keep
+		// deploying.
+		subdomain = existingApp.Subdomain
+		if req.Subdomain != "" && !strings.EqualFold(req.Subdomain, subdomain) {
+			return nil, nil, fmt.Errorf("%w: app %q already uses subdomain %q; delete the app and deploy it again to use another one",
+				ErrSubdomainChange, req.AppName, subdomain)
+		}
 		// Update existing app
 		app = existingApp
 		app.Port = port
@@ -130,6 +128,18 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 		app.UpdatedAt = timestamppb.Now()
 		app.ErrorMessage = ""
 	} else {
+		// Generate subdomain if not provided
+		subdomain = req.Subdomain
+		if subdomain == "" {
+			subdomain = fmt.Sprintf("%s-%s", req.Username, req.AppName)
+		}
+		if err := ValidateAppSubdomain(subdomain); err != nil {
+			return nil, nil, err
+		}
+		if err := checkSubdomainFree(ctx, m.store, m.baseDomain, subdomain, req.Username, req.AppName); err != nil {
+			return nil, nil, err
+		}
+
 		// Create new app
 		app = &v1.App{
 			Id:            uuid.New().String(),

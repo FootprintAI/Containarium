@@ -1099,8 +1099,17 @@ func (p *ProxyManager) RemoveRoute(domain string) error {
 
 	// The route ID becomes a path segment of the Caddy admin API, so it must
 	// not be able to change the path or query.
-	if routeID == "" || strings.ContainsAny(routeID, "/?#%\\ \t\r\n") || strings.Contains(routeID, "..") {
+	if strings.ContainsAny(routeID, "/?#%\\ \t\r\n") || strings.Contains(routeID, "..") {
 		return fmt.Errorf("invalid route id %q", routeID)
+	}
+	if routeID == "" {
+		if domain == "" {
+			return fmt.Errorf("invalid route id %q", routeID)
+		}
+		// The route whose host is the base domain itself has no ID; remove
+		// it by host (the route sync and the management-route cleanup rely
+		// on this).
+		return p.removeRouteByDomain(domain)
 	}
 
 	// First try to delete by ID (for routes created via our API)

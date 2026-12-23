@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"google.golang.org/grpc/codes"
@@ -62,7 +63,7 @@ func (s *AppServer) DeployApp(ctx context.Context, req *pb.DeployAppRequest) (*p
 	// Deploy the app
 	deployedApp, detectedLang, err := s.manager.DeployApp(ctx, req)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "deployment failed: %v", err)
+		return nil, deployAppErrorStatus(err)
 	}
 
 	// Emit app deployed event
@@ -73,6 +74,19 @@ func (s *AppServer) DeployApp(ctx context.Context, req *pb.DeployAppRequest) (*p
 		Message:          fmt.Sprintf("Application %s deployed successfully at https://%s", req.AppName, deployedApp.FullDomain),
 		DetectedLanguage: detectedLang,
 	}, nil
+}
+
+// deployAppErrorStatus maps a DeployApp error to a gRPC status: a refused
+// subdomain is InvalidArgument or AlreadyExists, anything else Internal.
+func deployAppErrorStatus(err error) error {
+	switch {
+	case errors.Is(err, app.ErrInvalidSubdomain), errors.Is(err, app.ErrSubdomainChange):
+		return status.Errorf(codes.InvalidArgument, "deployment refused: %v", err)
+	case errors.Is(err, app.ErrSubdomainTaken):
+		return status.Errorf(codes.AlreadyExists, "deployment refused: %v", err)
+	default:
+		return status.Errorf(codes.Internal, "deployment failed: %v", err)
+	}
 }
 
 // ListApps lists all applications for a user

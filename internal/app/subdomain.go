@@ -2,11 +2,31 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
-
-	v1 "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+	"strings"
 )
+
+// Errors DeployApp returns for a subdomain it refuses. The gRPC layer maps
+// ErrInvalidSubdomain and ErrSubdomainChange to InvalidArgument and
+// ErrSubdomainTaken to AlreadyExists.
+var (
+	// ErrInvalidSubdomain: a new app's label is not one DNS label, or is
+	// reserved.
+	ErrInvalidSubdomain = errors.New("invalid subdomain")
+	// ErrSubdomainTaken: another app already holds the label.
+	ErrSubdomainTaken = errors.New("subdomain is already in use")
+	// ErrSubdomainChange: a redeploy asked for a label other than the one
+	// the app already has.
+	ErrSubdomainChange = errors.New("a redeploy cannot change an app's subdomain")
+)
+
+// AppRef names an app by its owner and name.
+type AppRef struct {
+	Username string
+	Name     string
+}
 
 // appSubdomainRegex is a single DNS label: lowercase letters, digits and
 // inner hyphens, at most 63 characters, no dots.
@@ -19,29 +39,40 @@ var reservedAppSubdomains = map[string]bool{
 	"app": true, "caddy": true, "sentinel": true, "grafana": true, "vm": true,
 }
 
-// ValidateAppSubdomain checks a tenant-supplied app subdomain. It accepts one
-// DNS label only: no dots (so no other host or wildcard), no slashes or other
-// characters that would change a Caddy admin API path.
+// ValidateAppSubdomain checks the label of a new app. It accepts one DNS label
+// only: no dots (so no other host or wildcard), no slashes or other characters
+// that would change a Caddy admin API path. Labels already stored for an
+// existing app are not re-validated (they are grandfathered).
 func ValidateAppSubdomain(s string) error {
 	if !appSubdomainRegex.MatchString(s) {
-		return fmt.Errorf("subdomain %q must be one DNS label (lowercase letters, digits, hyphens; max 63)", s)
+		return fmt.Errorf("%w: %q must be one DNS label (lowercase letters, digits and inner hyphens, at most 63 characters)", ErrInvalidSubdomain, s)
 	}
 	if reservedAppSubdomains[s] {
-		return fmt.Errorf("subdomain %q is reserved", s)
+		return fmt.Errorf("%w: %q is reserved", ErrInvalidSubdomain, s)
 	}
 	return nil
 }
 
-// checkSubdomainFree returns an error if another app already holds subdomain.
-// An app is the same app when both username and name match.
-func checkSubdomainFree(ctx context.Context, store AppStore, subdomain, username, appName string) error {
-	apps, err := store.List(ctx, "", v1.AppState_APP_STATE_UNSPECIFIED)
+// checkSubdomainFree returns ErrSubdomainTaken if an app other than
+// username/appName already holds subdomain. Stored values are compared
+// case-insensitively, and a legacy value stored with the base domain appended
+// counts as the same host. The error does not name the holder.
+//
+// The store's UNIQUE constraint on the subdomain column stays the arbiter for
+// two concurrent deploys; this check gives the early, clear answer.
+func checkSubdomainFree(ctx context.Context, store AppStore, baseDomain, subdomain, username, appName string) error {
+	label := strings.ToLower(subdomain)
+	hosts := []string{label}
+	if baseDomain != "" {
+		hosts = append(hosts, label+"."+strings.ToLower(baseDomain))
+	}
+	holders, err := store.SubdomainHolders(ctx, hosts)
 	if err != nil {
 		return fmt.Errorf("check subdomain: %w", err)
 	}
-	for _, a := range apps {
-		if a.Subdomain == subdomain && (a.Username != username || a.Name != appName) {
-			return fmt.Errorf("subdomain %q is already in use", subdomain)
+	for _, h := range holders {
+		if h.Username != username || h.Name != appName {
+			return fmt.Errorf("%w: %q", ErrSubdomainTaken, subdomain)
 		}
 	}
 	return nil
