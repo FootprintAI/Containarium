@@ -151,6 +151,9 @@ The subdomain is fixed when the app is first deployed. A redeploy keeps it:
 leave `--subdomain` out, or pass the same value; a different value is refused.
 To move an app to another subdomain, delete the app and deploy it again.
 
+A delete of an app while a deploy of the same app is still running is refused
+with a retry error; run it again once the deploy has finished.
+
 Apps deployed before these rules existed keep their subdomain and keep
 redeploying under it, even if it would not pass the rules today (for example a
 label ending in a hyphen, longer than 63 characters, reserved, or dotted). A
@@ -163,8 +166,11 @@ limits: a stored value equal to the base domain, or ending in the base-domain
 string without a dot before it, keeps working and on delete can remove the
 base-domain route or another app's route; two legacy apps naming one host in
 different forms (`<label>` and `<label>.<base-domain>`, or different case) both
-keep routing it. Operators can list such rows in the daemon's Postgres
-(replace `example.com` with the base domain):
+keep routing it. Operators can list such rows in the daemon's Postgres with
+the two queries below. Replace `example.com` with the base domain, typed in
+lowercase, and in the second query keep a backslash before each dot of it. The
+first query also lists every ordinary legacy `<label>.<base-domain>` row, so
+its output is a list to read, not a list of faults.
 
 ```sql
 -- Dotted, mixed-case, base-domain or dot-less-suffix values
