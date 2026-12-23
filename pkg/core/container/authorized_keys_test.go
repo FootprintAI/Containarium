@@ -400,6 +400,17 @@ func TestSeedWriters_CapIsPerLine(t *testing.T) {
 			if err := write("alice", oneOver); err == nil || !strings.Contains(err.Error(), "byte limit") {
 				t.Fatalf("set with one over-cap line: %v, want a byte-limit error", err)
 			}
+			// The cap measures what is written: interior lines are written
+			// untrimmed, so padding around a key and a whitespace-only line
+			// count too.
+			for name, v := range map[string]string{
+				"interior line padded with spaces": validTestKey1 + strings.Repeat(" ", 70000) + "\n" + validTestKey2,
+				"whitespace-only interior line":    validTestKey1 + "\n" + strings.Repeat(" ", MaxAuthorizedKeyBytes+1) + "\n" + validTestKey2,
+			} {
+				if err := write("alice", v); err == nil || !strings.Contains(err.Error(), "byte limit") {
+					t.Fatalf("%s: %v, want a byte-limit error", name, err)
+				}
+			}
 		})
 	}
 }

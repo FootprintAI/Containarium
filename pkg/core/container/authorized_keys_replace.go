@@ -259,12 +259,10 @@ func checkAuthorizedKeyLength(key string) error {
 // checkAuthorizedKeyLines applies checkAuthorizedKeyLength to each line of a
 // value that may hold several keys joined by newlines (a stored
 // collaborator's keys): the cap is per authorized_keys line, not per value.
+// It measures each line as the seed writers write it, untrimmed, so padding
+// around a key and a whitespace-only line count too.
 func checkAuthorizedKeyLines(value string) error {
 	for i, line := range strings.Split(value, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
 		if err := checkAuthorizedKeyLength(line); err != nil {
 			return fmt.Errorf("line %d: %w", i+1, err)
 		}

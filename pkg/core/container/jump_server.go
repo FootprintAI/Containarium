@@ -28,9 +28,6 @@ import (
 // case still relies on the existing flock + stale-lock cleanup.
 var useraddMu sync.Mutex
 
-// CreateJumpServerAccount creates a proxy-only user account on the jump server
-// The account is configured with /usr/sbin/nologin shell, preventing direct shell access
-// while still allowing SSH ProxyJump to work for accessing containers.
 // Host-account steps of CreateJumpServerAccount, vars so tests can run it
 // without touching /etc/passwd.
 var (
@@ -49,6 +46,9 @@ func selfHealJumpAccount(username string, verbose bool) error {
 	return ensureAccountUnlocked(username)
 }
 
+// CreateJumpServerAccount creates a proxy-only user account on the jump server
+// The account is configured with /usr/sbin/nologin shell, preventing direct shell access
+// while still allowing SSH ProxyJump to work for accessing containers.
 func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool) error {
 	if verbose {
 		fmt.Printf("  Creating jump server account: %s (proxy-only)\n", username)
@@ -83,7 +83,7 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 	// Refuse an over-cap line before the account is created (#4550). The
 	// value may be a stored collaborator set joined by newlines, so the cap
 	// is per line.
-	if err := checkAuthorizedKeyLines(sshPublicKey); err != nil {
+	if err := checkAuthorizedKeyLines(strings.TrimSpace(sshPublicKey)); err != nil {
 		return fmt.Errorf("invalid SSH public key: %w", err)
 	}
 
