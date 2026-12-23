@@ -25225,7 +25225,7 @@
       "properties": {
         "socksAddress": {
           "type": "string",
-          "description": "SOCKS address reachable from inside the box, e.g. \"10.100.0.1:18080\".\nPoint the box's apps at socks5://\u003csocks_address\u003e (Chrome:\n--proxy-server=socks5://\u003csocks_address\u003e)."
+          "description": "SOCKS address reachable from inside the box, e.g. \"10.100.0.1:18080\".\nThis is an address only. The relay forwards bytes to the proxy the caller\nopened; when that proxy asks for a username and password (the one\n`containarium egress-via-client` starts does unless --socks-no-auth), the\ncaller holds them and the box's apps use\nsocks5://\u003cuser\u003e:\u003cpassword\u003e@\u003csocks_address\u003e. Without credentials on the\nproxy, apps use socks5://\u003csocks_address\u003e (Chrome:\n--proxy-server=socks5://\u003csocks_address\u003e)."
         }
       },
       "description": "StartEgressProxyResponse returns the in-box SOCKS address to point apps at."

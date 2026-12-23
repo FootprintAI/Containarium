@@ -25,6 +25,7 @@ var (
 	evcSSH       string
 	evcIdentity  string
 	evcSocksPort int
+	evcNoAuth    bool
 	evcSSHFlags  []string
 )
 
@@ -47,8 +48,10 @@ Example:
     --server <daemon-host:50051> \
     --ssh cld-abcd1234@asia-east1.containarium.dev -i ~/.containarium/keys/cld-abcd1234
 
-  # then, inside the box: point apps at the printed socks5://<addr>
-  # (Chrome: --proxy-server=socks5://<addr>)`,
+  # then, inside the box: point apps at the printed socks5://<user>:<password>@<addr>
+  # (curl: --proxy socks5h://<user>:<password>@<addr>)
+  # Chrome cannot send SOCKS credentials: add --socks-no-auth and use
+  # --proxy-server=socks5://<addr>`,
 	Args: cobra.ExactArgs(1),
 	RunE: runEgressViaClient,
 }
@@ -59,6 +62,7 @@ func init() {
 	egressViaClientCmd.Flags().StringVar(&evcSSH, "ssh", "", "the box's SSH target user@host (required), e.g. cld-abcd1234@asia-east1.containarium.dev")
 	egressViaClientCmd.Flags().StringVarP(&evcIdentity, "identity", "i", "", "SSH private key for the box")
 	egressViaClientCmd.Flags().IntVar(&evcSocksPort, "socks-port", 0, "local SOCKS port (0 = pick a free one)")
+	egressViaClientCmd.Flags().BoolVar(&evcNoAuth, "socks-no-auth", false, "do not require a password on the SOCKS proxy (needed for Chrome, which cannot send SOCKS credentials; any other user of the box's host can then use it)")
 	egressViaClientCmd.Flags().StringArrayVar(&evcSSHFlags, "ssh-flag", nil, "extra flag passed to ssh (repeatable)")
 }
 
@@ -74,7 +78,14 @@ func runEgressViaClient(cmd *cobra.Command, args []string) error {
 	defer stop()
 
 	// 1. Local SOCKS5 (egresses via this machine).
-	socksAddr, err := egressproxy.ServeSOCKS5(ctx, fmt.Sprintf("127.0.0.1:%d", evcSocksPort), cmd.Printf)
+	// The proxy is exposed on the box host's loopback, which other tenants of
+	// that host can reach, so it asks for a random per-session password
+	// unless --socks-no-auth.
+	socksAuth, err := evcSOCKSAuth(evcNoAuth)
+	if err != nil {
+		return err
+	}
+	socksAddr, err := egressproxy.ServeSOCKS5Auth(ctx, fmt.Sprintf("127.0.0.1:%d", evcSocksPort), socksAuth, cmd.Printf)
 	if err != nil {
 		return err
 	}
@@ -129,11 +140,26 @@ func runEgressViaClient(cmd *cobra.Command, args []string) error {
 	}
 	defer func() { _ = ctrl.StopEgressProxy(box) }()
 
-	cmd.Printf("\n✅ egress wired. Inside the box, point apps at:\n    socks5://%s\n    (Chrome: --proxy-server=socks5://%s)\n\nCtrl-C to tear down.\n", inBox, inBox)
+	if socksAuth != nil {
+		cmd.Printf("\n✅ egress wired. Inside the box, point apps at:\n    socks5://%s:%s@%s\n    (curl: --proxy socks5h://%s:%s@%s)\n\nCtrl-C to tear down.\n",
+			socksAuth.Username, socksAuth.Password, inBox, socksAuth.Username, socksAuth.Password, inBox)
+	} else {
+		cmd.Printf("\n✅ egress wired (no SOCKS password: anyone who can reach the box host's loopback can use it). Inside the box, point apps at:\n    socks5://%s\n    (Chrome: --proxy-server=socks5://%s)\n\nCtrl-C to tear down.\n", inBox, inBox)
+	}
 
 	<-ctx.Done()
 	cmd.Printf("\ntearing down egress for %s...\n", box)
 	return nil
+}
+
+// evcSOCKSAuth returns the credentials the local SOCKS proxy asks for: a fresh
+// random password for this session, or nil (no credentials asked for) only
+// when the operator passed --socks-no-auth.
+func evcSOCKSAuth(noAuth bool) (*egressproxy.SOCKS5Auth, error) {
+	if noAuth {
+		return nil, nil
+	}
+	return egressproxy.NewSessionAuth()
 }
 
 // egressControlClient is the control surface egress-via-client needs. Both
