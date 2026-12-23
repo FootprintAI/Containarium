@@ -962,7 +962,7 @@ func mdCtx(username string, admin bool, scopes []string) context.Context {
 		pairs = append(pairs, auth.MDKeyRoles, "user")
 	}
 	if scopes != nil {
-		pairs = append(pairs, auth.MDKeyScopes, strings.Join(scopes, " "))
+		pairs = append(pairs, auth.MDKeyScopes, strings.Join(scopes, ","))
 	}
 	return metadata.NewIncomingContext(context.Background(), metadata.Pairs(pairs...))
 }
@@ -989,6 +989,11 @@ func TestModelGateway_AdminRPCsUnscopedCallers(t *testing.T) {
 		{"metadata: unscoped non-admin", false, func() context.Context { return mdCtx("mallory", false, nil) }, codes.PermissionDenied, true},
 		{"metadata: unscoped admin", false, func() context.Context { return mdCtx("operator", true, nil) }, codes.OK, true},
 		{"metadata: strict unscoped admin", true, func() context.Context { return mdCtx("operator", true, nil) }, codes.PermissionDenied, true},
+		{"run-bound unscoped admin", false, func() context.Context { return auth.ContextWithTestRunID(ctxWithScopes("operator", true), "run-1") }, codes.PermissionDenied, false},
+		{"metadata: run-bound unscoped admin", false, func() context.Context { return auth.ContextWithTestRunID(mdCtx("operator", true, nil), "run-1") }, codes.PermissionDenied, false},
+		{"metadata: scoped gateway:admin + mint (two scopes)", false, func() context.Context {
+			return mdCtx("svc", false, []string{auth.ScopeGatewayMint, auth.ScopeGatewayAdmin})
+		}, codes.OK, false},
 		{"metadata: scoped gateway:admin", false, func() context.Context { return mdCtx("svc", false, []string{auth.ScopeGatewayAdmin}) }, codes.OK, false},
 	}
 	h := newModelGatewayHarness(t)
@@ -1005,8 +1010,12 @@ func TestModelGateway_AdminRPCsUnscopedCallers(t *testing.T) {
 			} else if status.Code(err) != c.wantCode {
 				t.Errorf("%s / %s: code = %v (%v), want %v", c.name, rpc, status.Code(err), err, c.wantCode)
 			}
-			if counted := auth.UnscopedTokenCalls().Count > 0; counted != c.wantCounted {
-				t.Errorf("%s / %s: unscoped call counted = %v, want %v", c.name, rpc, counted, c.wantCounted)
+			want := int64(0)
+			if c.wantCounted {
+				want = 1
+			}
+			if got := auth.UnscopedTokenCalls().Count; got != want {
+				t.Errorf("%s / %s: unscoped calls counted = %d, want %d", c.name, rpc, got, want)
 			}
 		}
 	}

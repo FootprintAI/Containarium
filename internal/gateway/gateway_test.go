@@ -110,6 +110,9 @@ func TestAuthorizeShellAccessUnscoped(t *testing.T) {
 		if (err != nil) != c.wantErr {
 			t.Errorf("%s: err = %v, wantErr %v", c.name, err, c.wantErr)
 		}
+		if c.strict && !auth.IsStrictScopesDenial(err) {
+			t.Errorf("%s: err = %v, want a strict-scope denial (IsStrictScopesDenial)", c.name, err)
+		}
 		if got := auth.UnscopedTokenCalls().Count; got != 1 {
 			t.Errorf("%s: unscoped calls counted = %d, want 1", c.name, got)
 		}
@@ -119,5 +122,17 @@ func TestAuthorizeShellAccessUnscoped(t *testing.T) {
 	_ = authorizeShellAccess(&auth.Claims{Username: "alice", Scopes: []string{auth.ScopeContainersWrite}}, "alice")
 	if got := auth.UnscopedTokenCalls().Count; got != 0 {
 		t.Errorf("scoped token counted as unscoped: %d", got)
+	}
+	// A run-bound token with no scopes claim is refused before it is counted,
+	// in both modes, as RequireScope does.
+	for _, strict := range []bool{false, true} {
+		auth.SetStrictScopes(strict)
+		auth.ResetUnscopedTokenCallsForTest()
+		if err := authorizeShellAccess(&auth.Claims{Username: "alice", RunID: "run-1"}, "alice"); err == nil {
+			t.Errorf("strict=%v: run-bound unscoped token opened a shell", strict)
+		}
+		if got := auth.UnscopedTokenCalls().Count; got != 0 {
+			t.Errorf("strict=%v: run-bound unscoped token counted: %d", strict, got)
+		}
 	}
 }

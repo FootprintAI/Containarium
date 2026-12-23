@@ -173,7 +173,7 @@ func authorizeShellAccess(claims *auth.Claims, requestedUsername string) error {
 	if claims.Scopes == nil {
 		auth.RecordUnscopedCall()
 		if auth.StrictScopesEnabled() {
-			return fmt.Errorf("scope required: %q", auth.ScopeContainersWrite)
+			return fmt.Errorf("strict scope mode: unscoped token rejected (scope required: %q)", auth.ScopeContainersWrite)
 		}
 	} else if !auth.HasScope(claims.Scopes, auth.ScopeContainersWrite) {
 		return fmt.Errorf("scope required: %q", auth.ScopeContainersWrite)
