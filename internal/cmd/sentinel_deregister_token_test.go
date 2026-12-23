@@ -24,6 +24,7 @@ func resetSentinelDeregisterTokenFlags() {
 	sentinelDeregisterTokenToken = ""
 	sentinelDeregisterTokenTokenPrefix = ""
 	sentinelDeregisterTokenSecret = ""
+	sentinelDeregisterTokenRelease = false
 }
 
 func newSentinelDeregisterTokenTestCmd() *cobra.Command {

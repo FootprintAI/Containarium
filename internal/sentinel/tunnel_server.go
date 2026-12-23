@@ -56,8 +56,9 @@ type TunnelServer struct {
 
 	// Callbacks for Manager integration
 	OnConnect func(spot *TunnelSpot)
-	// ClaimCheck, when set, can refuse a validated handshake whose public
-	// names are held elsewhere, before anything is registered.
+	// ClaimCheck, when set, can refuse a validated handshake before anything
+	// is registered. The Manager uses it to keep a second owner from
+	// replacing a pool's live primary.
 	ClaimCheck   func(hs *TunnelHandshake) error
 	OnDisconnect func(spot *TunnelSpot)
 
@@ -243,6 +244,16 @@ func (ts *TunnelServer) handleConnection(ctx context.Context, conn net.Conn) {
 		return
 	}
 
+	// Every claim below is keyed on the owner of the token whose proof
+	// matched. A handshake that reached here without one is refused, so a
+	// validator that stops setting it cannot switch the checks off.
+	if hs.owner == "" {
+		log.Printf("[tunnel-server] handshake from %s has no token owner; refusing", remoteAddr)
+		_ = writeHandshakeResponse(conn, &TunnelHandshakeResponse{OK: false, Error: "handshake has no token owner"})
+		_ = conn.Close()
+		return
+	}
+
 	if ts.ClaimCheck != nil {
 		if err := ts.ClaimCheck(hs); err != nil {
 			log.Printf("[tunnel-server] handshake refused from %s: %v", remoteAddr, err)
@@ -276,6 +287,19 @@ func (ts *TunnelServer) handleConnection(ctx context.Context, conn net.Conn) {
 	if err != nil {
 		log.Printf("[tunnel-server] registration failed for %q: %v", hs.SpotID, err)
 		_ = writeHandshakeResponse(conn, &TunnelHandshakeResponse{OK: false, Error: err.Error()})
+		_ = session.Close()
+		return
+	}
+
+	// The token may have been revoked after its proof was checked above and
+	// before the session was in the registry, where the revocation's sweep
+	// (TunnelRegistry.RevokeToken) could not see it yet. A revocation removes
+	// the token from the policy first and sweeps second, so asking the policy
+	// again now, with the session registered, leaves no gap between the two.
+	if !ts.policy.HasTokenID(hs.tokenID) {
+		log.Printf("[tunnel-server] token for %q was revoked during the handshake; closing", hs.SpotID)
+		_ = writeHandshakeResponse(conn, &TunnelHandshakeResponse{OK: false, Error: "invalid token"})
+		ts.registry.UnregisterIfCurrent(hs.SpotID, gen)
 		_ = session.Close()
 		return
 	}

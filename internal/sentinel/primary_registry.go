@@ -1,6 +1,7 @@
 package sentinel
 
 import (
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,9 @@ type Primary struct {
 	// attributed to the new declaration — SetAliasHealth discards a rev
 	// that no longer matches. Not exposed via JSON; internal bookkeeping.
 	rev uint64
+	// owner is who registered this primary through RegisterOwned ("" for a
+	// plain Register). Not exposed via JSON.
+	owner string
 }
 
 // AliasHealth records one hostname's most recent reachability probe
@@ -83,7 +87,13 @@ func NewPrimaryRegistry() *PrimaryRegistry {
 func (r *PrimaryRegistry) Register(p Primary) *Primary {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	stored := r.registerLocked(p)
+	stored.owner = ""
+	return stored
+}
 
+// registerLocked is Register's body; the caller holds mu and sets the owner.
+func (r *PrimaryRegistry) registerLocked(p Primary) *Primary {
 	now := r.now()
 	r.nextRev++
 	rev := r.nextRev
@@ -116,31 +126,35 @@ func (r *PrimaryRegistry) Register(p Primary) *Primary {
 	return &stored
 }
 
-// ClaimConflict returns the first public name in p (hostname, aliases, base
-// domains) that a primary of a different pool already holds, or "". A pool may
-// re-declare its own names; no pool may take another's.
-func (r *PrimaryRegistry) ClaimConflict(p Primary) string {
-	mine := claimNames(p.Hostname, p.Aliases, p.BaseDomains)
-	if len(mine) == 0 {
-		return ""
+// ErrPrimaryHeldByAnotherOwner is returned when a pool already has a live
+// primary registered by a different owner.
+var ErrPrimaryHeldByAnotherOwner = errors.New("this pool's primary is held by another owner")
+
+// RegisterOwned is Register for an authenticated owner (a tunnel token's
+// owner, or poolOwner for an HTTP registration). A pool has one primary, so a
+// different owner may not replace a pool's live primary: that would take the
+// pool's routing away from whoever holds it. The check and the write are one
+// step under the registry lock. A stale primary does not hold its pool.
+func (r *PrimaryRegistry) RegisterOwned(p Primary, owner string) (*Primary, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if existing, ok := r.primaries[p.Pool]; ok && !r.isStale(existing, r.now()) &&
+		existing.owner != "" && existing.owner != owner {
+		return nil, ErrPrimaryHeldByAnotherOwner
 	}
+	stored := r.registerLocked(p)
+	stored.owner = owner
+	return stored, nil
+}
+
+// OwnerConflict reports whether owner would be refused by RegisterOwned for
+// pool right now. It is a preview for an early, clean refusal; RegisterOwned
+// is what decides.
+func (r *PrimaryRegistry) OwnerConflict(pool Pool, owner string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	for pool, other := range r.primaries {
-		if pool == p.Pool {
-			continue
-		}
-		held := map[string]bool{}
-		for _, n := range claimNames(other.Hostname, other.Aliases, other.BaseDomains) {
-			held[n] = true
-		}
-		for _, n := range mine {
-			if held[n] {
-				return n
-			}
-		}
-	}
-	return ""
+	existing, ok := r.primaries[pool]
+	return ok && !r.isStale(existing, r.now()) && existing.owner != "" && existing.owner != owner
 }
 
 // SetAliasHealth records the latest reachability probe results for pool's

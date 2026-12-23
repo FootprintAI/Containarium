@@ -136,15 +136,33 @@ func (tp *TokenPolicy) Deny(token string) {
 // literal (dot included) so "abc" cannot accidentally match "abcd.xyz". A
 // prefix matching nothing is a no-op, not an error, for the same reason
 // Deny's no-match case is a no-op.
-func (tp *TokenPolicy) DenyPrefix(prefix string) {
+//
+// It returns the ids (tunnelTokenID) of the tokens it removed, so the caller
+// can end the sessions those tokens opened.
+func (tp *TokenPolicy) DenyPrefix(prefix string) []string {
 	tp.mu.Lock()
 	defer tp.mu.Unlock()
+	var ids []string
 	for token := range tp.rules {
 		if strings.HasPrefix(token, prefix) {
 			delete(tp.rules, token)
 			tp.unindexLocked(token)
+			ids = append(ids, tunnelTokenID(token))
 		}
 	}
+	return ids
+}
+
+// HasTokenID reports whether a token with this id is registered. The tunnel
+// server asks it again once a session is in the registry, so a token revoked
+// between the proof check and the registration does not keep its session.
+func (tp *TokenPolicy) HasTokenID(tokenID string) bool {
+	if tp == nil {
+		return false
+	}
+	tp.mu.RLock()
+	defer tp.mu.RUnlock()
+	return len(tp.byID[tokenID]) > 0
 }
 
 // PolicyFromCLI builds a TokenPolicy from a single back-compat token (any
@@ -200,13 +218,23 @@ func (tp *TokenPolicy) ValidateProof(tokenID, proof string, ekm []byte, pool Poo
 
 // tokenOwner is who a token belongs to: the "<host-id>" part of a
 // "<host-id>.<secret>" token, so a host's original and reissued tokens share
-// one owner, or the token's own id for a token without that shape.
+// one owner, or the token's own id for a token without that shape. The
+// secret is the part after the LAST dot: a host id may itself contain dots,
+// and two such hosts must not become one owner.
 func tokenOwner(token string) string {
-	if i := strings.Index(token, "."); i > 0 {
-		return "host:" + token[:i]
+	if i := strings.LastIndex(token, "."); i > 0 {
+		return hostOwner(token[:i])
 	}
 	return "token:" + tunnelTokenID(token)
 }
+
+// hostOwner is the owner of every token minted for hostID.
+func hostOwner(hostID string) string { return "host:" + hostID }
+
+// poolOwner is the owner of the names a pool's primary registers over HTTP,
+// where the caller is authenticated as a cluster daemon and not by a tunnel
+// token.
+func poolOwner(pool Pool) string { return "pool:" + string(pool) }
 
 // ValidateProofOwner is ValidateProof that also returns the owner of the
 // token whose proof matched, which a registry uses to keep one host from

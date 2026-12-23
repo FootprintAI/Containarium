@@ -19,6 +19,7 @@ var (
 	sentinelDeregisterTokenSecret      string
 	sentinelDeregisterTokenKind        = sentinelTokenKindTunnelJoin
 	sentinelDeregisterTokenBackend     string
+	sentinelDeregisterTokenRelease     bool
 )
 
 var sentinelDeregisterTokenCmd = &cobra.Command{
@@ -49,6 +50,11 @@ removed, is success, not an error — a decommission caller cannot know in
 advance whether registration ever landed, and the end state is identical
 either way.
 
+Revoking a token or a prefix also closes the live tunnel sessions it opened.
+The host's spot id and public names stay bound to it, so no other host can
+claim them, until they are released: pass --release-claims with --token-prefix
+when decommissioning a host, or use "sentinel tunnel-claims release".
+
 The request is authenticated with the same admin secret as register-token:
 CONTAINARIUM_SENTINEL_ADMIN_SECRET.
 
@@ -76,6 +82,8 @@ func init() {
 
 	sentinelDeregisterTokenCmd.Flags().Var(&sentinelDeregisterTokenKind, "kind", `Which credential to remove: "tunnel-join" (default) or "audit-ingest" (a backend's SSH session shipper token, #2415)`)
 	sentinelDeregisterTokenCmd.Flags().StringVar(&sentinelDeregisterTokenBackend, "backend", "", "Backend id whose audit-ingest token to remove (required for --kind audit-ingest)")
+
+	sentinelDeregisterTokenCmd.Flags().BoolVar(&sentinelDeregisterTokenRelease, "release-claims", false, "With --token-prefix: also release the spot ids and public names bound to that host id, so another host can claim them (see `sentinel tunnel-claims`)")
 
 	_ = sentinelDeregisterTokenCmd.MarkFlagRequired("url")
 }
@@ -110,10 +118,14 @@ func runSentinelDeregisterToken(cmd *cobra.Command, args []string) error {
 		if sentinelDeregisterTokenToken != "" && sentinelDeregisterTokenTokenPrefix != "" {
 			return fmt.Errorf("pass exactly one of --token or --token-prefix, not both")
 		}
+		if sentinelDeregisterTokenRelease && sentinelDeregisterTokenTokenPrefix == "" {
+			return fmt.Errorf("--release-claims applies only with --token-prefix")
+		}
 		endpoint = sentinelDeregisterTokenSentinelURL + "/sentinel/tunnel-tokens"
 		body, err = json.Marshal(sentinel.TunnelTokenDeregisterRequest{
-			Token:       sentinelDeregisterTokenToken,
-			TokenPrefix: sentinelDeregisterTokenTokenPrefix,
+			Token:         sentinelDeregisterTokenToken,
+			TokenPrefix:   sentinelDeregisterTokenTokenPrefix,
+			ReleaseClaims: sentinelDeregisterTokenRelease,
 		})
 	}
 	if err != nil {
