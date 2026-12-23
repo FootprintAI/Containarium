@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/footprintai/containarium/internal/limitio"
 	"github.com/footprintai/containarium/internal/tracker"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -242,20 +243,44 @@ func TestGetChange_NoStatusesIsNoneVerdict(t *testing.T) {
 	}
 }
 
-// A success body larger than the response cap is not decoded whole.
-func TestGetIssue_OversizedResponseIsNotDecoded(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"title":"`))
-		chunk := []byte(strings.Repeat("a", 1<<20))
-		for i := 0; i < 20; i++ { // 20 MiB, above the 16 MiB cap
-			_, _ = w.Write(chunk)
-		}
-		_, _ = w.Write([]byte(`"}`))
-	}))
-	defer srv.Close()
+// jsonBodyOfSize is a valid JSON issue object exactly n bytes long.
+func jsonBodyOfSize(n int64) []byte {
+	const head, tail = `{"title":"`, `"}`
+	return []byte(head + strings.Repeat("a", int(n)-len(head)-len(tail)) + tail)
+}
 
-	a := New(nil)
-	if _, err := a.GetIssue(context.Background(), tracker.Conn{BaseURL: srv.URL, Project: "acme/widgets"}, 1); err == nil {
-		t.Fatal("an oversized response must fail to decode")
+// A success body is decoded through the response cap: exactly the cap
+// decodes, one byte over is refused with ErrTooLarge.
+func TestGetIssue_SuccessBodyIsCapped(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		size    int64
+		wantErr bool
+	}{
+		{"exactly the cap", limitio.MaxHTTPResponseBytes, false},
+		{"one byte over the cap", limitio.MaxHTTPResponseBytes + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := jsonBodyOfSize(tc.size)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/comments") {
+					_, _ = w.Write([]byte(`[]`))
+					return
+				}
+				_, _ = w.Write(body)
+			}))
+			defer srv.Close()
+
+			_, err := New(nil).GetIssue(context.Background(), tracker.Conn{BaseURL: srv.URL, Project: "acme/widgets"}, 1)
+			if tc.wantErr {
+				if !errors.Is(err, limitio.ErrTooLarge) {
+					t.Fatalf("err = %v, want ErrTooLarge", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("a body of exactly the cap must decode: %v", err)
+			}
+		})
 	}
 }

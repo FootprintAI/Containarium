@@ -305,7 +305,7 @@ func (a *Adapter) doWithHeaderClient(ctx context.Context, client *http.Client, m
 		if out == nil {
 			return resp.Header, nil
 		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, limitio.MaxHTTPResponseBytes)).Decode(out); err != nil {
+		if err := limitio.DecodeJSON(resp.Body, limitio.MaxHTTPResponseBytes, out); err != nil {
 			return nil, fmt.Errorf("decode response: %w", err)
 		}
 		return resp.Header, nil
