@@ -26,6 +26,10 @@ type AppStore interface {
 	// DeleteByName removes an app by username and name
 	DeleteByName(ctx context.Context, username, name string) error
 
+	// SubdomainHolders returns the apps whose stored subdomain equals one of
+	// hosts, compared case-insensitively. hosts must be lowercase.
+	SubdomainHolders(ctx context.Context, hosts []string) ([]AppRef, error)
+
 	// Count returns the total number of apps
 	Count(ctx context.Context, username string, stateFilter v1.AppState) (int32, error)
 

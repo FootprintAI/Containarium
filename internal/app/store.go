@@ -22,6 +22,10 @@ var (
 	ErrAlreadyExists = errors.New("app already exists")
 )
 
+// appsSubdomainConstraint is the name Postgres gives the UNIQUE constraint on
+// apps.subdomain declared inline in initSchema.
+const appsSubdomainConstraint = "apps_subdomain_key"
+
 // Store handles persistent storage of applications using PostgreSQL
 type Store struct {
 	pool *pgxpool.Pool
@@ -97,6 +101,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 		CREATE INDEX IF NOT EXISTS idx_apps_username ON apps(username);
 		CREATE INDEX IF NOT EXISTS idx_apps_state ON apps(state);
 		CREATE INDEX IF NOT EXISTS idx_apps_subdomain ON apps(subdomain);
+		CREATE INDEX IF NOT EXISTS idx_apps_subdomain_lower ON apps(lower(subdomain));
 		CREATE INDEX IF NOT EXISTS idx_apps_username_name ON apps(username, name);
 	`
 
@@ -150,6 +155,9 @@ func (s *Store) Save(ctx context.Context, app *v1.App) error {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
 			if pgErr.Code == "23505" { // unique_violation
+				if pgErr.ConstraintName == appsSubdomainConstraint {
+					return fmt.Errorf("%w: %q (%w)", ErrSubdomainTaken, app.Subdomain, ErrAlreadyExists)
+				}
 				return ErrAlreadyExists
 			}
 		}
@@ -316,4 +324,29 @@ func (s *Store) Count(ctx context.Context, username string, stateFilter v1.AppSt
 	}
 
 	return count, nil
+}
+
+// SubdomainHolders returns the apps whose subdomain column equals one of
+// hosts, compared case-insensitively (hosts must be lowercase). It reads only
+// the indexed columns, never the JSON data, so a row this daemon cannot decode
+// does not block the answer.
+func (s *Store) SubdomainHolders(ctx context.Context, hosts []string) ([]AppRef, error) {
+	rows, err := s.pool.Query(ctx, "SELECT username, name FROM apps WHERE lower(subdomain) = ANY($1)", hosts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up subdomain: %w", err)
+	}
+	defer rows.Close()
+
+	var out []AppRef
+	for rows.Next() {
+		var ref AppRef
+		if err := rows.Scan(&ref.Username, &ref.Name); err != nil {
+			return nil, fmt.Errorf("failed to scan row: %w", err)
+		}
+		out = append(out, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %w", err)
+	}
+	return out, nil
 }

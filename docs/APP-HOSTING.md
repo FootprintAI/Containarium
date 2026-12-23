@@ -136,6 +136,57 @@ containarium app deploy myapp --source . \
 
 Your app will be accessible at `my-custom-app.containarium.dev`.
 
+Rules for the subdomain of a **new** app (the default `<username>-<appname>`
+included):
+
+- It must be one DNS label: lowercase letters, digits and inner hyphens, at
+  most 63 characters. Dots are refused, so a value such as `shop.example.org`
+  can no longer name a host outside the platform's base domain.
+- A few labels are reserved for the platform: `www`, `api`, `admin`,
+  `console`, `auth`, `app`, `caddy`, `sentinel`, `grafana`, `vm`.
+- A label another app already holds is refused (case is ignored). The error
+  does not say who holds it.
+
+The subdomain is fixed when the app is first deployed. A redeploy keeps it:
+leave `--subdomain` out, or pass the same value; a different value is refused.
+To move an app to another subdomain, delete the app and deploy it again.
+
+A delete of an app while a deploy or another delete of the same app is still
+running is refused with the retry error "another operation on this app (a
+deploy or a delete) is in progress; retry when it has finished"; run it again
+once that operation has finished.
+
+Apps deployed before these rules existed keep their subdomain and keep
+redeploying under it, even if it would not pass the rules today (for example a
+label ending in a hyphen, longer than 63 characters, reserved, or dotted). A
+legacy app stored as `<label>.<base-domain>` may be redeployed with
+`--subdomain <label>`, since that names the same host.
+
+Grandfathering keeps such values as they are, including ones that already
+collide or reach other routes; none of them can be created any more. Known
+limits: a stored value equal to the base domain, or ending in the base-domain
+string without a dot before it, keeps working and on delete can remove the
+base-domain route or another app's route; two legacy apps naming one host in
+different forms (`<label>` and `<label>.<base-domain>`, or different case) both
+keep routing it. Operators can list such rows in the daemon's Postgres with
+the two queries below. Replace `example.com` with the base domain, typed in
+lowercase, and in the second query keep a backslash before each dot of it. The
+first query also lists every ordinary legacy `<label>.<base-domain>` row, so
+its output is a list to read, not a list of faults.
+
+```sql
+-- Dotted, mixed-case, base-domain or dot-less-suffix values
+SELECT username, name, subdomain FROM apps
+WHERE subdomain LIKE '%.%' OR subdomain <> lower(subdomain)
+   OR lower(subdomain) = 'example.com'
+   OR (lower(subdomain) LIKE '%example.com' AND lower(subdomain) NOT LIKE '%.example.com');
+
+-- Rows naming the same host in different forms
+SELECT regexp_replace(lower(subdomain), '\.example\.com$', '') AS host,
+       array_agg(username || '/' || name) AS apps
+FROM apps GROUP BY 1 HAVING count(*) > 1;
+```
+
 ## Ports
 
 The default port is 3000. Specify a different port with `--port`:
