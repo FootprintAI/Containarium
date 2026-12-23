@@ -654,7 +654,7 @@ message GuardrailHookBoxCoverage {
   AgentTrafficCoverageCause cause = 10;
   // The client processes running at the last check, each value once. Empty
   // when the process list was not read, and when the only client processes
-  // belong to other users. Only process names and owners are read.
+  // belong to other users. The process list holds no command line.
   repeated AgentTrafficSurface surfaces_seen = 11;
 }
 

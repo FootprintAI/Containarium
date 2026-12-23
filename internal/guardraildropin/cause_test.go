@@ -112,3 +112,15 @@ func TestStampScriptExitCodes(t *testing.T) {
 		})
 	}
 }
+
+// The process list asks for pid, elapsed time, owner and process name and
+// nothing else: a command line can carry prompt text.
+func TestCheck_ProcessListReadsNoCommandLine(t *testing.T) {
+	c, box := newTestChecker(t)
+	box.ps = "41 900 alice claude\n"
+	c.check(testBox, testUser, mustCurrent(t, c))
+	want := []string{"ps", "-eo", "pid=,etimes=,user:32=,comm="}
+	if len(box.psArgs) != 1 || !slices.Equal(box.psArgs[0], want) {
+		t.Fatalf("ps runs = %q, want one run of %q", box.psArgs, want)
+	}
+}

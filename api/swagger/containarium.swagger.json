@@ -19104,7 +19104,7 @@
           "items": {
             "$ref": "#/definitions/AgentTrafficSurface"
           },
-          "description": "The client processes running at the last check, each value once. Empty\nwhen the process list was not read, and when the only client processes\nbelong to other users. Only process names and owners are read."
+          "description": "The client processes running at the last check, each value once. Empty\nwhen the process list was not read, and when the only client processes\nbelong to other users. The process list holds no command line."
         }
       },
       "description": "GuardrailHookBoxCoverage is one box's switch and last coverage result."
