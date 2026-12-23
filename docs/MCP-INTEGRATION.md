@@ -467,6 +467,17 @@ Some tools need `admin` on the daemon whatever the scopes say, including
 
 `box_logs` also accepts `ssh:write`.
 
+Routes outside the MCP tool list:
+
+- The web terminal (`/v1/containers/<user>/terminal`) and the VM serial
+  console (`/v1/containers/<user>/console-attach`) need `containers:write`.
+  `ssh:write` alone does not open them, and a run token never does.
+- The model-gateway provider-key RPCs (`containarium gateway key set|delete|status`)
+  need `gateway:admin`. A token with no scopes claim also needs the `admin`
+  role.
+
+In strict-scope mode a token with no scopes claim is refused on all of these.
+
 ### Expiry and rotation
 
 The daemon caps token lifetime at 720h (30 days) by default, and

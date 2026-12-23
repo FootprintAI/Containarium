@@ -44,7 +44,7 @@ service ModelGatewayService {
     };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Set a key owner's provider key";
-      description: "Stores (or rotates) the real upstream API key one key owner spends for one provider. Requires the gateway:admin scope. The response carries a fingerprint, never the key.";
+      description: "Stores (or rotates) the real upstream API key one key owner spends for one provider. Requires the gateway:admin scope; a token with no scopes claim also needs the admin role (and is refused in strict-scope mode). The response carries a fingerprint, never the key.";
       tags: "ModelGateway";
     };
   }
@@ -57,7 +57,7 @@ service ModelGatewayService {
     option (google.api.http) = {delete: "/v1/model-gateway/keys/{key_owner}/{provider}"};
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Delete a key owner's provider key";
-      description: "Removes the stored key and revokes the owner's live gateway tokens. Requires the gateway:admin scope.";
+      description: "Removes the stored key and revokes the owner's live gateway tokens. Requires the gateway:admin scope; a token with no scopes claim also needs the admin role (and is refused in strict-scope mode).";
       tags: "ModelGateway";
     };
   }
@@ -69,7 +69,7 @@ service ModelGatewayService {
     option (google.api.http) = {get: "/v1/model-gateway/keys/{key_owner}/{provider}"};
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Get a key owner's provider key status";
-      description: "Returns set/unset, a fingerprint, and set_at. Never returns the key. Requires the gateway:admin scope.";
+      description: "Returns set/unset, a fingerprint, and set_at. Never returns the key. Requires the gateway:admin scope; a token with no scopes claim also needs the admin role (and is refused in strict-scope mode).";
       tags: "ModelGateway";
     };
   }
