@@ -49,9 +49,13 @@ var hostHardenBlockTenantLoopbackCmd = &cobra.Command{
 	Short: "Reject connections a tenant account opens to the host's loopback (SSH port forwarding)",
 	Long: `Puts every tenant SSH account on this host in the ` + hostharden.TenantGroup + ` group and
 inserts an OUTPUT rule rejecting new TCP connections to the loopback opened by
-that group, for IPv4 and (when IPv6 is on for lo) IPv6. A tenant can only open such a connection through
-SSH port forwarding (-L), and the host's loopback holds services that are not
-meant for tenants. Only connection attempts match (a SYN without ACK), so the
+that group, for IPv4 and (when IPv6 is on for lo) IPv6, and a second rule
+rejecting new TCP connections by that group to the cloud metadata address
+169.254.169.254 (IPv4). A tenant can only open such a connection through
+SSH port forwarding (-L), and the host's loopback and metadata endpoint hold
+services and credentials that are not meant for tenants. The existing
+block-metadata command covers traffic from containers; this covers a
+forward opened by sshd on the host. Only connection attempts match (a SYN without ACK), so the
 replies a tenant's own ssh -R listener sends to a connection the daemon opened
 still flow; UDP and ProxyJump to container addresses are not affected.
 Unix-socket forwarding (streamlocal) is outside an IP rule and not covered.

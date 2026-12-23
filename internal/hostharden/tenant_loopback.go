@@ -48,6 +48,28 @@ func tenantLoopbackRule() []string {
 	}
 }
 
+// MetadataAddress is the link-local address cloud providers serve instance
+// metadata and credentials on.
+const MetadataAddress = "169.254.169.254"
+
+// tenantMetadataRule rejects connections that a tenant account's own process
+// opens to the cloud metadata address. It is the host-side counterpart of the
+// bridge FORWARD rule (which covers traffic from containers): a tenant's SSH
+// port forward (-L) is opened by sshd on the host as that account, so it
+// leaves through OUTPUT, not through the bridge. Unlike the loopback rule it
+// has no -o match, since the route to the address depends on the host. The
+// SYN-only match and the REJECT are explained on tenantLoopbackRule; the
+// host's own tooling (guest agent, cloud CLI) runs as other accounts and is
+// untouched.
+func tenantMetadataRule() []string {
+	return []string{
+		"OUTPUT", "-d", MetadataAddress,
+		"-p", "tcp", "--syn",
+		"-m", "owner", "--gid-owner", TenantGroup, "--suppl-groups",
+		"-j", "REJECT", "--reject-with", "tcp-reset",
+	}
+}
+
 // DetailKind says how a line of BlockTenantLoopback's report should be read.
 type DetailKind int
 
@@ -117,18 +139,8 @@ func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, proc
 		return res, err
 	}
 
-	rule := tenantLoopbackRule()
-	ruleText := strings.Join(rule, " ")
 	insert := func(tool string) error {
-		if _, err := run(tool, xtArgs(xtWait, "-C")...); err == nil {
-			add(DetailDone, "already present: %s %s", tool, ruleText)
-			return nil
-		}
-		if out, err := run(tool, xtArgs(xtWait, "-I")...); err != nil {
-			return fmt.Errorf("%s -I %s: %w: %s", tool, ruleText, err, strings.TrimSpace(string(out)))
-		}
-		add(DetailDone, "inserted: %s -I %s", tool, ruleText)
-		return nil
+		return insertRule(run, tool, tenantLoopbackRule(), xtWait, add)
 	}
 	if err := insert("iptables"); err != nil {
 		return res, err
@@ -136,6 +148,13 @@ func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, proc
 	res.RuleInPlace = true
 
 	var errs []error
+	// The metadata rule is IPv4 only: the metadata address is IPv4. A failure
+	// is reported and returned, and the account loop still runs, so the
+	// loopback block that is in place covers every account.
+	if err := insertRule(run, "iptables", tenantMetadataRule(), xtWait, add); err != nil {
+		add(DetailWarning, "the tenant block on %s is NOT in place", MetadataAddress)
+		errs = append(errs, err)
+	}
 	if ipv6LoopbackUp(procRoot) {
 		if err := insert("ip6tables"); err != nil {
 			add(DetailWarning, "IPv6 loopback is up but NOT covered: tenants can still reach [::1]")
@@ -180,7 +199,26 @@ func ipv6LoopbackUp(procRoot string) bool {
 // at once when another process holds it, and never longer (a timeout exits
 // non-1 and is read as "cannot answer").
 func xtArgs(wait int, op string) []string {
-	return append([]string{"-w", strconv.Itoa(wait), op}, tenantLoopbackRule()...)
+	return xtArgsFor(tenantLoopbackRule(), wait, op)
+}
+
+func xtArgsFor(rule []string, wait int, op string) []string {
+	return append([]string{"-w", strconv.Itoa(wait), op}, rule...)
+}
+
+// insertRule inserts rule with tool unless `-C` already finds it, and
+// reports which it did through add.
+func insertRule(run runner, tool string, rule []string, xtWait int, add func(DetailKind, string, ...any)) error {
+	ruleText := strings.Join(rule, " ")
+	if _, err := run(tool, xtArgsFor(rule, xtWait, "-C")...); err == nil {
+		add(DetailDone, "already present: %s %s", tool, ruleText)
+		return nil
+	}
+	if out, err := run(tool, xtArgsFor(rule, xtWait, "-I")...); err != nil {
+		return fmt.Errorf("%s -I %s: %w: %s", tool, ruleText, err, strings.TrimSpace(string(out)))
+	}
+	add(DetailDone, "inserted: %s -I %s", tool, ruleText)
+	return nil
 }
 
 // joinAccount runs `usermod -aG TenantGroup <user>` under the account lock.
