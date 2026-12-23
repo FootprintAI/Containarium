@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/footprintai/containarium/internal/threatdetect"
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -57,7 +60,8 @@ func (b *fakeBox) backend() *incustest.MockBackend {
 			}
 		}
 		if len(out) == 0 {
-			return nil, errors.New("no such directory")
+			// What the Incus file API answers for a missing path.
+			return nil, api.StatusErrorf(http.StatusNotFound, "not found")
 		}
 		return out, nil
 	}
@@ -515,5 +519,66 @@ func TestReconcileBox_TooManyDropInsIsNotCompliant(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A set is only complete when every listed drop-in was read and the
+// directory itself was either listed or does not exist. Anything else may
+// hide the file sshd honours, so the box is never judged compliant (S5).
+func TestReadDropIns_UnreadEntryOrDirectoryIsIncomplete(t *testing.T) {
+	tests := []struct {
+		name         string
+		listErr      error
+		names        []string
+		unreadable   string
+		wantComplete bool
+	}{
+		{"every drop-in read", nil, []string{sshdpolicy.DropInName, "50-a.conf"}, "", true},
+		{"missing directory is an empty, complete set", api.StatusErrorf(http.StatusNotFound, "not found"), nil, "", true},
+		{"directory is not a directory (a symlink)", errors.New("failed to list: not a directory"), nil, "", false},
+		{"directory list fails otherwise", api.StatusErrorf(http.StatusInternalServerError, "boom"), nil, "", false},
+		{"one drop-in cannot be read", nil, []string{sshdpolicy.DropInName, "00-a.conf"}, "00-a.conf", false},
+		{"an unreadable non-.conf entry does not count", nil, []string{sshdpolicy.DropInName, "README"}, "README", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := incustest.NewMockBackend()
+			m.ListDirFunc = func(string, string) ([]string, error) { return tt.names, tt.listErr }
+			m.ReadFileFunc = func(_, path string) ([]byte, error) {
+				if strings.HasSuffix(path, "/"+tt.unreadable) && tt.unreadable != "" {
+					return nil, errors.New("file too large")
+				}
+				return []byte(managed), nil
+			}
+			_, complete := NewSSHDPostureReconciler(m, nil, 0).readDropIns("alice-container")
+			if complete != tt.wantComplete {
+				t.Fatalf("complete = %v, want %v", complete, tt.wantComplete)
+			}
+		})
+	}
+}
+
+// A permissive drop-in the reconciler cannot read (for example one padded
+// past the per-read cap) must not leave the box looking compliant.
+func TestReconcileBox_UnreadableDropInIsNotCompliant(t *testing.T) {
+	box := newFakeBox(map[string]string{
+		sshdpolicy.MainConfigPath:           imageDefaultMain,
+		sshdpolicy.DropInPath:               managed,
+		sshdpolicy.DropInDir + "/00-a.conf": "PasswordAuthentication yes\n",
+	}, true)
+	m := box.backend()
+	read := m.ReadFileFunc
+	m.ReadFileFunc = func(name, path string) ([]byte, error) {
+		if path == sshdpolicy.DropInDir+"/00-a.conf" {
+			return nil, errors.New("file too large")
+		}
+		return read(name, path)
+	}
+	out, err := NewSSHDPostureReconciler(m, &fakeSink{}, 0).ReconcileBox(context.Background(), "alice-container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Compliant || out.Finding == nil {
+		t.Fatalf("want a non-compliant finding, got %+v", out)
 	}
 }

@@ -286,8 +286,8 @@ func hasConfigOverride(cmdline string) bool {
 func (r *SSHDPostureReconciler) ReconcileListeners(ctx context.Context, name string) (int, error) {
 	ports := []int{sshdpolicy.DefaultPort}
 	if main, err := r.incus.ReadFile(name, sshdpolicy.MainConfigPath); err == nil {
-		// A cut drop-in set can only miss a Port the stock sshd listens on,
-		// which reports that listener as rogue: louder, never quieter.
+		// An incomplete drop-in set can miss a Port line. ReconcileBox
+		// raises a HIGH finding for such a box whatever this probe sees.
 		dropIns, _ := r.readDropIns(name)
 		ports = sshdpolicy.Ports(sshdpolicy.Merge(string(main), dropIns))
 	}

@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lxc/incus/v7/shared/api"
 
 	"github.com/footprintai/containarium/internal/threatdetect"
 	"github.com/footprintai/containarium/pkg/core/incus"
@@ -275,20 +278,29 @@ func (r *SSHDPostureReconciler) ReconcileBox(ctx context.Context, name string) (
 const maxDropIns = 256
 
 // dropInCountDirective is the evidence directive for a drop-in directory
-// with more files than the reconciler reads.
+// the reconciler could not read in full: more files than it reads, a
+// drop-in whose read failed, or a directory it could not list.
 const dropInCountDirective = "DropInCount"
 
 // readDropIns returns the *.conf files under DropInDir that could be read,
 // and whether that is every one of them. A box's own user can create files
 // there, so at most maxDropIns are read: the managed drop-in first, then the
 // rest in name order, which is the order sshd includes them in. complete is
-// false when entries were left unread; the caller must then not judge the
-// box compliant, because a file past the cut may be what sshd honours. A
-// missing directory is an empty, complete set: the write path creates it.
+// false when a listed drop-in was left unread (past the cut, or its read
+// failed: sshd may still load a file the file API refuses, such as one over
+// the per-read cap) and when the directory could not be listed for any
+// reason but not existing (a symlink sshd follows is reported as not a
+// directory). The caller must then not judge the box compliant, because an
+// unread file may be what sshd honours. A missing directory is an empty,
+// complete set: the write path creates it.
 func (r *SSHDPostureReconciler) readDropIns(name string) (dropIns []sshdpolicy.DropIn, complete bool) {
 	entries, err := r.incus.ListDir(name, sshdpolicy.DropInDir)
 	if err != nil {
-		return nil, true
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			return nil, true
+		}
+		log.Printf("[sshd-posture] %s: list %s: %v; the box cannot be judged compliant", name, sshdpolicy.DropInDir, err)
+		return nil, false
 	}
 	var names []string
 	managedPresent := false
@@ -314,6 +326,8 @@ func (r *SSHDPostureReconciler) readDropIns(name string) (dropIns []sshdpolicy.D
 	for _, e := range names {
 		content, rerr := r.incus.ReadFile(name, sshdpolicy.DropInDir+"/"+e)
 		if rerr != nil {
+			log.Printf("[sshd-posture] %s: read drop-in %s: %v; the box cannot be judged compliant", name, e, rerr)
+			complete = false
 			continue
 		}
 		dropIns = append(dropIns, sshdpolicy.DropIn{Name: e, Content: string(content)})
@@ -392,8 +406,8 @@ func (r *SSHDPostureReconciler) buildFinding(name, main string, dropIns []sshdpo
 		ev = append(ev, threatdetect.ConfigEvidence{
 			Path:      sshdpolicy.DropInDir,
 			Directive: dropInCountDirective,
-			Value:     fmt.Sprintf("more than %d", maxDropIns),
-			Note:      "drop-in directory not fully evaluated; a file past the cut may set what sshd uses",
+			Value:     "not every drop-in read",
+			Note:      fmt.Sprintf("drop-in directory not fully evaluated (more than %d files, a drop-in that could not be read, or a directory that could not be listed); an unread file may set what sshd uses", maxDropIns),
 		})
 	}
 	sev := pb.ThreatSeverity_THREAT_SEVERITY_MEDIUM

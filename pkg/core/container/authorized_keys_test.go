@@ -249,3 +249,37 @@ func TestCountAuthorizedKeys(t *testing.T) {
 		t.Errorf("expected 1 after remove, got %d", n)
 	}
 }
+
+// AddAuthorizedKey never writes a line longer than MaxAuthorizedKeyBytes, the
+// cap the replace path already applies. A longer line is one the host's key
+// scan skips, which leaves the account "not fully read" and makes every other
+// account's key removal on the host fail closed (#4550).
+func TestAddAuthorizedKey_CapsLineLength(t *testing.T) {
+	pad := func(n int) string {
+		key := validTestKey1 + " "
+		return key + strings.Repeat("c", n-len(key))
+	}
+	tests := []struct {
+		name    string
+		key     string
+		wantErr bool
+	}{
+		{"exactly the cap is written", pad(MaxAuthorizedKeyBytes), false},
+		{"one byte over the cap is refused", pad(MaxAuthorizedKeyBytes + 1), true},
+		{"far over the cap is refused", pad(128 * 1024), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			withTestHomeRoot(t, tmp, func(string) bool { return true })
+			err := AddAuthorizedKey("alice", tt.key)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("AddAuthorizedKey err = %v, wantErr %v", err, tt.wantErr)
+			}
+			content, _ := os.ReadFile(filepath.Join(tmp, "alice", ".ssh", "authorized_keys"))
+			if got := strings.Contains(string(content), tt.key); got == tt.wantErr {
+				t.Errorf("key written = %v, want %v", got, !tt.wantErr)
+			}
+		})
+	}
+}

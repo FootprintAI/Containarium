@@ -64,6 +64,11 @@ func TestScanAuthorizedKeys_LineBoundary(t *testing.T) {
 		{"one byte past the bound is skipped", maxAuthorizedKeysLine + 1, false, 1, true},
 		{"exactly the bound, final line, no newline", maxAuthorizedKeysLine, true, 2, false},
 		{"past the bound, final line, no newline", maxAuthorizedKeysLine + 1, true, 1, true},
+		// The reader hands lines over in 64 KiB chunks: a final line that is
+		// an exact multiple ends on a chunk boundary, then a bare EOF.
+		{"twice the bound, final line, no newline", 2 * maxAuthorizedKeysLine, true, 1, true},
+		{"three times the bound, final line, no newline", 3 * maxAuthorizedKeysLine, true, 1, true},
+		{"twice the bound, with newline", 2 * maxAuthorizedKeysLine, false, 1, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -186,8 +186,14 @@ func readBoundedLine(r *bufio.Reader, max int) (line []byte, tooLong bool, err e
 	for {
 		chunk, isPrefix, rerr := r.ReadLine()
 		if rerr != nil {
-			if len(line) > 0 && rerr == io.EOF {
-				return line, tooLong, nil
+			// End of file ends a final line with no newline. A skipped
+			// line has no content kept, so check tooLong too: a final
+			// line that ends on a chunk boundary is followed by a bare EOF.
+			if rerr == io.EOF && tooLong {
+				return nil, true, nil
+			}
+			if rerr == io.EOF && len(line) > 0 {
+				return line, false, nil
 			}
 			return nil, false, rerr
 		}

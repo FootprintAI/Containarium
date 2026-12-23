@@ -917,6 +917,12 @@ func AddAuthorizedKey(username, pubKey string) error {
 	if pubKey == "" {
 		return fmt.Errorf("empty public key")
 	}
+	// Same cap as the replace path: a line the host's key scan cannot read
+	// leaves the account not fully read, which makes every other account's
+	// key removal on the host fail closed (#4550).
+	if len(pubKey) > MaxAuthorizedKeyBytes {
+		return fmt.Errorf("invalid public key: key is %d bytes, over the %d byte limit", len(pubKey), MaxAuthorizedKeyBytes)
+	}
 	if err := ValidateSSHPublicKey(pubKey); err != nil {
 		return fmt.Errorf("invalid public key: %w", err)
 	}
