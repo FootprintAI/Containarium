@@ -91,9 +91,10 @@ func deployAppErrorStatus(err error) error {
 	}
 }
 
-// deleteAppErrorStatus maps a DeleteApp error to a gRPC status: a deploy of the
-// app in progress is Aborted (retry later), a caller that gave up gets its own
-// context code, anything else Internal.
+// deleteAppErrorStatus maps a DeleteApp error to a gRPC status: another
+// operation on the app in progress (a deploy or a delete) is Aborted (retry
+// later), a caller that gave up gets its own context code, anything else
+// Internal.
 func deleteAppErrorStatus(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

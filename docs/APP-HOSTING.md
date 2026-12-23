@@ -152,8 +152,9 @@ leave `--subdomain` out, or pass the same value; a different value is refused.
 To move an app to another subdomain, delete the app and deploy it again.
 
 A delete of an app while a deploy or another delete of the same app is still
-running is refused with a retry error ("another operation on this app is in
-progress"); run it again once that operation has finished.
+running is refused with the retry error "another operation on this app (a
+deploy or a delete) is in progress; retry when it has finished"; run it again
+once that operation has finished.
 
 Apps deployed before these rules existed keep their subdomain and keep
 redeploying under it, even if it would not pass the rules today (for example a

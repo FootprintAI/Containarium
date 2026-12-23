@@ -27,7 +27,11 @@ func TestAppLocks(t *testing.T) {
 	// that ends (not the up-front check).
 	waitForLockRefs(t, &l, "alice/web", 2)
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
+	err, ok := recvErr(t, done, "cancelled lock")
+	if !ok {
+		return
+	}
+	if !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled lock = %v, want context.Canceled", err)
 	}
 

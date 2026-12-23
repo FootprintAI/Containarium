@@ -401,6 +401,11 @@ func TestDeployApp_RollbackKeepsAnotherAppsRoute(t *testing.T) {
 			t.Errorf("rollback removed a route another app holds: %s", w)
 		}
 	}
+	// The route must still be there: a deploy whose AddRoute failed would
+	// otherwise pass this test without reaching the rollback.
+	if got := routeHosts(t, f); !slices.Equal(got, []string{"shop.example.com"}) {
+		t.Errorf("routes = %v, want the route kept", got)
+	}
 }
 
 // blockingBuild makes the first `podman build` signal on building and wait for
@@ -440,10 +445,17 @@ func TestDeployApp_DeleteDuringBuildIsRefused(t *testing.T) {
 	go func() { _, _, err := m.DeployApp(ctx, secondReq); secondDone <- err }()
 
 	close(unblock)
-	if err := <-firstDone; err != nil {
+	err, ok := recvErr(t, firstDone, "first DeployApp")
+	if !ok {
+		return
+	}
+	if err != nil {
 		t.Fatalf("first DeployApp: %v", err)
 	}
-	if err := <-secondDone; !errors.Is(err, ErrSubdomainChange) {
+	if err, ok = recvErr(t, secondDone, "second DeployApp"); !ok {
+		return
+	}
+	if !errors.Is(err, ErrSubdomainChange) {
 		t.Errorf("second DeployApp = %v, want ErrSubdomainChange (it ran after the first)", err)
 	}
 	if got := store.subdomains(); !slices.Equal(got, []string{"first"}) {
@@ -493,12 +505,19 @@ func TestDeployApp_CancelledCallersNeverRunLater(t *testing.T) {
 	}()
 	waitForLockRefs(t, &m.locks, "alice/web", 2)
 	stopWaiting()
-	if err := <-secondDone; !errors.Is(err, context.Canceled) {
+	err, ok := recvErr(t, secondDone, "waiting DeployApp")
+	if !ok {
+		return
+	}
+	if !errors.Is(err, context.Canceled) {
 		t.Errorf("waiting DeployApp = %v, want context.Canceled", err)
 	}
 
 	close(unblock)
-	if err := <-firstDone; err != nil {
+	if err, ok = recvErr(t, firstDone, "first DeployApp"); !ok {
+		return
+	}
+	if err != nil {
 		t.Fatalf("first DeployApp: %v", err)
 	}
 	if n := builds.Load(); n != 1 {
@@ -515,6 +534,19 @@ func TestDeployApp_CancelledCallersNeverRunLater(t *testing.T) {
 		t.Fatal("lock still held after the deploy ended")
 	}
 	release()
+}
+
+// recvErr receives from ch for at most 10 s. On timeout it reports an error
+// and returns false; the caller then returns.
+func recvErr(t *testing.T, ch <-chan error, what string) (error, bool) {
+	t.Helper()
+	select {
+	case err := <-ch:
+		return err, true
+	case <-time.After(10 * time.Second):
+		t.Errorf("%s did not return within 10 s", what)
+		return nil, false
+	}
 }
 
 // awaitBuild waits for the first deploy to reach its build, and fails the

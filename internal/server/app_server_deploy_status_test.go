@@ -36,8 +36,9 @@ func TestDeployAppErrorStatus(t *testing.T) {
 	}
 }
 
-// A delete refused because a deploy of the app is in progress is Aborted
-// (retry), and a caller that gave up gets its own context code, not Internal.
+// A delete refused because another operation on the app (a deploy or a delete)
+// is in progress is Aborted (retry), and a caller that gave up gets its own
+// context code, not Internal.
 func TestDeleteAppErrorStatus(t *testing.T) {
 	tests := []struct {
 		err  error

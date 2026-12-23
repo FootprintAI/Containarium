@@ -64,6 +64,13 @@ func (l *appLocks) lock(ctx context.Context, username, name string) (func(), err
 	select {
 	case e.held <- struct{}{}:
 		release := l.releaser(key, e)
+		// The context may have ended at the instant of the grant (both select
+		// cases ready). Give the lock back. Until it is given back, a
+		// concurrent tryLock (a delete) is refused with ErrAppBusy although
+		// nothing runs; that refusal is transient and harmless (the caller
+		// retries), and avoiding it would need tryLock to wait. The up-front
+		// check above already keeps an ended context from taking the token
+		// in every other case.
 		if err := ctx.Err(); err != nil {
 			release()
 			return nil, err
