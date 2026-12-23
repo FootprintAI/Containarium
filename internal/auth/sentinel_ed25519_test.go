@@ -125,6 +125,8 @@ func TestVerifyRequest_Ed25519_Tampering(t *testing.T) {
 // accepts ONLY an algorithm it has a key for, and a verifier that holds only
 // the ed25519 public key cannot be used to forge anything.
 func TestVerifier_AlgorithmIsolation(t *testing.T) {
+	// The dual verifier is the migration window, which is opt-in.
+	t.Setenv("CONTAINARIUM_SENTINEL_ALLOW_HMAC", "1")
 	pub, priv := mustKeypair(t)
 
 	ed25519Only := NewSentinelVerifier(pub, nil)

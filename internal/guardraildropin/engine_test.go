@@ -372,7 +372,7 @@ func TestNoEngineCoverageKeepsTheClientState(t *testing.T) {
 	t.Run("no client found, long-running process with no stamp", func(t *testing.T) {
 		c, box := newNoEngineChecker(t)
 		box.claudeStat = ""
-		box.ps = "41 9960 claude\n"
+		box.ps = "41 9960 alice claude\n"
 		if r := c.check(testBox, testUser, mustCurrent(t, c)); r.Coverage != notFiring || r.ClientInstalled {
 			t.Fatalf("got %+v", r)
 		}
@@ -380,7 +380,7 @@ func TestNoEngineCoverageKeepsTheClientState(t *testing.T) {
 	t.Run("no client found, long-running process with a stamp", func(t *testing.T) {
 		c, box := newNoEngineChecker(t)
 		box.claudeStat = ""
-		box.ps = "41 900 claude\n"
+		box.ps = "41 900 alice claude\n"
 		box.stamps["41"] = epoch(-10 * time.Minute)
 		if r := c.check(testBox, testUser, mustCurrent(t, c)); r.Coverage != notConfigured || !strings.Contains(r.Detail, "seen firing") {
 			t.Fatalf("got %+v", r)
@@ -388,7 +388,7 @@ func TestNoEngineCoverageKeepsTheClientState(t *testing.T) {
 	})
 	t.Run("current client, no session long enough to judge", func(t *testing.T) {
 		c, box := newNoEngineChecker(t)
-		box.ps = "41 30 claude\n"
+		box.ps = "41 30 alice claude\n"
 		r := c.check(testBox, testUser, mustCurrent(t, c))
 		if r.Coverage != notConfigured || !r.ClientInstalled || r.ClientVersion != "2.1.326" || !strings.Contains(r.Detail, "no client session has run long enough") {
 			t.Fatalf("got %+v", r)
@@ -396,7 +396,7 @@ func TestNoEngineCoverageKeepsTheClientState(t *testing.T) {
 	})
 	t.Run("current client, long-running with no hook stamp", func(t *testing.T) {
 		c, box := newNoEngineChecker(t)
-		box.ps = "41 9960 claude\n"
+		box.ps = "41 9960 alice claude\n"
 		r := c.check(testBox, testUser, mustCurrent(t, c))
 		if r.Coverage != notFiring || !r.ClientInstalled || r.ClientVersion != "2.1.326" {
 			t.Fatalf("got %+v", r)
@@ -404,7 +404,7 @@ func TestNoEngineCoverageKeepsTheClientState(t *testing.T) {
 	})
 	t.Run("current client, long-running with a hook stamp", func(t *testing.T) {
 		c, box := newNoEngineChecker(t)
-		box.ps = "41 900 claude\n"
+		box.ps = "41 900 alice claude\n"
 		box.stamps["41"] = epoch(-10 * time.Minute)
 		r := c.check(testBox, testUser, mustCurrent(t, c))
 		if r.Coverage != notConfigured || !r.ClientInstalled || !strings.Contains(r.Detail, "seen firing") {
@@ -579,7 +579,7 @@ func TestFailureAfterTheClientStepKeepsTheClient(t *testing.T) {
 		cases = append(cases,
 			tc{"ps, " + name, opts, func(b *fakeBox) { b.psErr = errors.New("ps failed") }},
 			tc{"stamp read, " + name, opts, func(b *fakeBox) {
-				b.ps = "41 900 claude\n"
+				b.ps = "41 900 alice claude\n"
 				b.stampErr = errors.New("stamp read failed")
 			}})
 	}
