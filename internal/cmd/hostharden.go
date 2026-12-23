@@ -46,14 +46,18 @@ var hostHardenBlockTenantLoopbackCmd = &cobra.Command{
 	Use:   "block-tenant-loopback",
 	Short: "Reject connections a tenant account opens to the host's loopback (SSH port forwarding)",
 	Long: `Puts every tenant SSH account on this host in the ` + hostharden.TenantGroup + ` group and
-inserts an OUTPUT rule rejecting loopback connections owned by that group, for
-IPv4 and IPv6. A tenant can only open such a connection through SSH port
-forwarding (-L), and the host's loopback holds services that are not meant for
-tenants. ProxyJump to container addresses and a tenant's own ssh -R listener
-are not affected.
+inserts an OUTPUT rule rejecting new TCP connections to the loopback opened by
+that group, for IPv4 and IPv6. A tenant can only open such a connection through
+SSH port forwarding (-L), and the host's loopback holds services that are not
+meant for tenants. Only connection attempts match (a SYN on a NEW flow), so the
+replies a tenant's own ssh -R listener sends to a connection the daemon opened
+still flow; UDP and ProxyJump to container addresses are not affected.
+Unix-socket forwarding (streamlocal) is outside an IP rule and not covered.
 
-Not run by enrollment: apply it on a host you can reach another way, then check
-that tenants can still connect. --persist also installs the boot unit.`,
+Sessions that logged in before their account joined the group are covered once
+they reconnect. Not run by enrollment: apply it on a host you can reach another
+way, then check that tenants can still connect and ssh -R forwards still work.
+--persist also installs a boot unit ordered before sshd.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		detail, err := hostharden.BlockTenantLoopback()

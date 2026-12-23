@@ -366,6 +366,70 @@ still listed in an `authorized_keys` file is therefore accepted on a direct
 login whatever the daemon answers; the command decides for keys that are not
 in the file.
 
+**Who answers on the daemon port.** Before it reads the token or sends
+anything, `ssh-authz-keys` checks that the loopback port in `--daemon-url`
+is served by a socket owned by `--daemon-uid` (default `0`, root). On a host
+several tenants share, any tenant account with an `ssh -R` forward can bind
+a free loopback port; without the check that listener would receive the
+token and could answer ALLOW for any key. After the daemon answers, the
+command checks again that the same listener still holds the port and
+discards the answer if it does not (the token has already been sent by
+then; the second check only stops a forged answer from being used).
+
+- If the daemon runs as another user, set `--daemon-uid <uid>` in the sshd
+  drop-in. `--daemon-uid -1` turns the check off.
+- Only a `--daemon-url` with the literal host `127.0.0.1` can be checked.
+  `localhost`, `::1` and other loopback addresses are refused, because the
+  connection could reach a socket the check did not look at; use
+  `http://127.0.0.1:<port>` (the default) instead. A URL whose host is not
+  loopback is not checked.
+
+### 7. Blocking Tenant Connections to the Host Loopback (opt-in)
+
+```bash
+sudo containarium hostharden block-tenant-loopback [--persist]
+```
+
+A tenant can open a connection to the jump host's own loopback through SSH
+port forwarding (`ssh -L`), because sshd opens it as the tenant's account.
+The loopback holds services that are not meant for tenants (the daemon, the
+proxy admin API). This command:
+
+- creates the `containarium-tenants` group and adds every tenant account to
+  it: accounts with a regular uid, a home under `/home`, and either the
+  `containarium-shell` shell or a `nologin` shell with the comment
+  `Containarium user - <name>` that the daemon writes. An operator login or
+  a service account is not added;
+- inserts an `OUTPUT` rule, for IPv4 and (when `ip6tables` is installed)
+  IPv6, that rejects a new TCP connection to the loopback opened by a
+  process in that group:
+
+  ```
+  -o lo -p tcp --syn -m conntrack --ctstate NEW -m owner --gid-owner containarium-tenants --suppl-groups -j REJECT --reject-with tcp-reset
+  ```
+
+  Only connection attempts match. Replies sent from a tenant's own listener
+  (an `ssh -R` forward that the daemon connects to for egress-via-client),
+  UDP, and connections to container addresses (ProxyJump) are not affected;
+- with `--persist`, installs and enables
+  `containarium-tenant-loopback-block.service`, a oneshot unit ordered
+  before sshd that re-applies the rule at boot.
+
+The daemon adds each tenant account it creates to the group. When the rule
+is in place and an account cannot be added, account setup fails, so no
+tenant is left outside the block without notice.
+
+Limits:
+
+- Enrollment does not run it. Apply it on a host you can reach another way,
+  then check that tenants can still connect and that `ssh -R` forwards still
+  work.
+- A session that logged in before its account joined the group keeps its
+  old groups until it reconnects.
+- The rule is runtime state. Anything that flushes `OUTPUT` removes it until
+  the command runs again (or the next boot with `--persist`).
+- Unix-socket forwarding (`streamlocal`) is not covered by an IP rule.
+
 ---
 
 ## Automated Setup with Containarium CLI

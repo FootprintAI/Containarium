@@ -64,7 +64,9 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 		if err := ensureAccountUnlocked(username); err != nil {
 			return err
 		}
-		joinTenantGroup(username)
+		if err := joinTenantGroup(username); err != nil {
+			return err
+		}
 		return updateUserSSHKey(username, sshPublicKey, verbose)
 	}
 
@@ -102,7 +104,9 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 		return fmt.Errorf("failed to write sudoers: %w", err)
 	}
 
-	joinTenantGroup(username)
+	if err := joinTenantGroup(username); err != nil {
+		return err
+	}
 
 	if verbose {
 		fmt.Printf("  ✓ Jump server account created: %s\n", username)
@@ -113,17 +117,24 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 
 // joinTenantGroup puts a tenant account in hostharden.TenantGroup, the group
 // the optional loopback block (`hostharden block-tenant-loopback`) names.
-// Harmless when that block is not applied. Best effort: an account that
-// cannot join the group still works, it is only not covered by the block.
-func joinTenantGroup(username string) {
+// When the block is in place on this host, an account that cannot join would
+// be outside it, so that is an error. When it is not, the account works the
+// same either way and the failure is only printed.
+func joinTenantGroup(username string) error {
 	if !isValidUsername(username) {
-		return
+		// Not a name this package creates; nothing to add to the group.
+		fmt.Fprintf(os.Stderr, "  warning: %q not added to group %s: not a valid tenant username\n", username, hostharden.TenantGroup)
+		return nil
 	}
-	_ = exec.Command("groupadd", "-f", hostharden.TenantGroup).Run()
-	// #nosec G204 -- username validated by isValidUsername above; the group is a constant
-	if err := exec.Command("usermod", "-aG", hostharden.TenantGroup, username).Run(); err != nil {
-		fmt.Printf("  warning: could not add %s to group %s: %v\n", username, hostharden.TenantGroup, err)
+	active, err := hostharden.JoinTenantGroup(username)
+	if err == nil {
+		return nil
 	}
+	if active {
+		return fmt.Errorf("tenant loopback block is active but %s could not join group %s: %w", username, hostharden.TenantGroup, err)
+	}
+	fmt.Fprintf(os.Stderr, "  warning: could not add %s to group %s (the loopback block is not applied on this host): %v\n", username, hostharden.TenantGroup, err)
+	return nil
 }
 
 // DeleteJumpServerAccount removes a user account from the jump server
@@ -253,7 +264,9 @@ func ensureJumpAccountState(username string) error {
 	if err := ensureAccountUnlocked(username); err != nil {
 		return err
 	}
-	joinTenantGroup(username)
+	if err := joinTenantGroup(username); err != nil {
+		return err
+	}
 
 	// Set home dir permissions (sshd requires 755 or stricter).
 	_ = os.Chmod(fmt.Sprintf("/home/%s", username), 0755) // #nosec G302 -- sshd requires home dir to be world-readable

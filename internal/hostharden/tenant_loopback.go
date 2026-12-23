@@ -22,11 +22,25 @@ const TenantLoopbackUnitPath = "/etc/systemd/system/containarium-tenant-loopback
 // opens to the host's loopback. A tenant reaches the host's loopback only
 // through SSH port forwarding (-L), where sshd opens the connection as that
 // account, and the host's loopback holds services that are not for tenants
-// (the proxy admin API, the daemon). Connections to container addresses go
-// out another interface and are not affected, so ProxyJump keeps working, and
-// so does a tenant's own `ssh -R` listener (it only accepts connections).
+// (the proxy admin API, the daemon).
+//
+// Only a connection attempt is matched: a TCP SYN without ACK (--syn) on a
+// conntrack NEW flow. The owner match looks at the socket that sends a packet,
+// and the kernel attributes a SYN-ACK to the listening socket, so without this
+// restriction the rule would also reject the replies a tenant's own `ssh -R`
+// listener sends to a connection the daemon opened to it (egress-via-client).
+// Established and related traffic, and UDP (a forward target's name lookup
+// against a loopback stub resolver), are not matched. Connections to container
+// addresses go out another interface and are not affected either, so ProxyJump
+// keeps working. tcp-reset gives a refused client an immediate, clean error.
 func tenantLoopbackRule() []string {
-	return []string{"OUTPUT", "-o", "lo", "-m", "owner", "--gid-owner", TenantGroup, "--suppl-groups", "-j", "REJECT"}
+	return []string{
+		"OUTPUT", "-o", "lo",
+		"-p", "tcp", "--syn",
+		"-m", "conntrack", "--ctstate", "NEW",
+		"-m", "owner", "--gid-owner", TenantGroup, "--suppl-groups",
+		"-j", "REJECT", "--reject-with", "tcp-reset",
+	}
 }
 
 // BlockTenantLoopback makes sure TenantGroup exists, adds every tenant account
@@ -46,17 +60,22 @@ func blockTenantLoopback(run runner, passwdPath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One account that cannot join must not leave the host with no rule at
+	// all: carry on, insert the rule, and fail at the end naming the account.
+	var joinErrs []error
 	for _, u := range users {
 		if out, err := run("usermod", "-aG", TenantGroup, u); err != nil {
-			return detail, fmt.Errorf("usermod -aG %s %s: %w: %s", TenantGroup, u, err, strings.TrimSpace(string(out)))
+			joinErrs = append(joinErrs, fmt.Errorf("usermod -aG %s %s: %w: %s", TenantGroup, u, err, strings.TrimSpace(string(out))))
 		}
 	}
-	detail = append(detail, fmt.Sprintf("%d tenant account(s) in group %s", len(users), TenantGroup))
+	detail = append(detail,
+		fmt.Sprintf("%d of %d tenant account(s) in group %s", len(users)-len(joinErrs), len(users), TenantGroup),
+		"sessions that logged in before their account joined the group keep their old groups and are not covered until they reconnect")
 
 	rule := tenantLoopbackRule()
 	for _, tool := range []string{"iptables", "ip6tables"} {
 		if _, err := run(tool, append([]string{"-C"}, rule...)...); err == nil {
-			detail = append(detail, fmt.Sprintf("already present: %s -A %s", tool, strings.Join(rule, " ")))
+			detail = append(detail, fmt.Sprintf("already present: %s %s", tool, strings.Join(rule, " ")))
 			continue
 		}
 		if out, err := run(tool, append([]string{"-I"}, rule...)...); err != nil {
@@ -68,7 +87,32 @@ func blockTenantLoopback(run runner, passwdPath string) ([]string, error) {
 		}
 		detail = append(detail, fmt.Sprintf("inserted: %s -I %s", tool, strings.Join(rule, " ")))
 	}
+	if len(joinErrs) > 0 {
+		return detail, fmt.Errorf("rule in place, but these accounts are not covered: %w", errors.Join(joinErrs...))
+	}
 	return detail, nil
+}
+
+// JoinTenantGroup puts a tenant account in TenantGroup, the group the
+// loopback rule names. It reports whether the rule is in place on this host,
+// so a caller can fail account setup when an account would be left outside an
+// active block, and only warn when the block is not applied.
+func JoinTenantGroup(username string) (blockActive bool, err error) {
+	return joinTenantGroup(defaultRunner, username)
+}
+
+func joinTenantGroup(run runner, username string) (bool, error) {
+	err := ensureGroup(run, TenantGroup)
+	if err == nil {
+		if out, uerr := run("usermod", "-aG", TenantGroup, username); uerr != nil {
+			err = fmt.Errorf("usermod -aG %s %s: %w: %s", TenantGroup, username, uerr, strings.TrimSpace(string(out)))
+		}
+	}
+	if err == nil {
+		return false, nil
+	}
+	_, cerr := run("iptables", append([]string{"-C"}, tenantLoopbackRule()...)...)
+	return cerr == nil, err
 }
 
 func ensureGroup(run runner, group string) error {
@@ -82,9 +126,11 @@ func ensureGroup(run runner, group string) error {
 }
 
 // tenantAccounts lists the accounts Containarium creates for tenants: a
-// regular uid, a home under /home, and the containarium-shell or nologin
-// shell. Nothing else is touched, so an operator's own login account is not
-// subject to the rule.
+// regular uid, a home under /home, and either the containarium-shell shell
+// (every tenant account, including peer accounts set up by script) or a
+// nologin shell together with the comment the daemon writes on the accounts it
+// creates ("Containarium user - <name>"). A service or CI account with a /home
+// and nologin, and an operator's own login, are not touched.
 func tenantAccounts(passwdPath string) ([]string, error) {
 	f, err := os.Open(passwdPath) // #nosec G304 -- fixed path /etc/passwd, or a test file
 	if err != nil {
@@ -106,7 +152,10 @@ func tenantAccounts(passwdPath string) ([]string, error) {
 			continue
 		}
 		shell := p[6]
-		if shell == "/usr/local/bin/containarium-shell" || strings.HasSuffix(shell, "/nologin") {
+		switch {
+		case shell == "/usr/local/bin/containarium-shell":
+			out = append(out, p[0])
+		case strings.HasSuffix(shell, "/nologin") && strings.HasPrefix(p[4], "Containarium user - "):
 			out = append(out, p[0])
 		}
 	}
@@ -122,12 +171,13 @@ func InstallTenantLoopbackUnit(containariumBin string) error {
 func installTenantLoopbackUnit(run runner, unitPath, containariumBin string) error {
 	unit := fmt.Sprintf(`[Unit]
 Description=Re-apply the tenant loopback block after reboot
-After=network-online.target
+Before=ssh.service sshd.service
 
 [Service]
 Type=oneshot
 ExecStart=%s hostharden block-tenant-loopback
 RemainAfterExit=yes
+TimeoutStartSec=60
 
 [Install]
 WantedBy=multi-user.target

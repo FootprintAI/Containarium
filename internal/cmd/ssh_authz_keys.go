@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -168,11 +170,23 @@ func runSSHAuthzKeys(ctx context.Context, o sshAuthzKeysOptions, stdout, stderr 
 // tokenFile, read per call so a re-minted token takes effect without
 // touching sshd.
 func httpSSHAuthorizer(daemonURL, tokenFile string, daemonUID int) sshAuthorizer {
+	return httpSSHAuthorizerWith(egressproxy.LoopbackOwner{}, daemonURL, tokenFile, daemonUID)
+}
+
+// daemonListenerChecker is the part of egressproxy.LoopbackOwner the
+// authorizer uses; tests pass one reading a fake socket table.
+type daemonListenerChecker interface {
+	VerifyListener(port uint16, uid uint32) (egressproxy.Listener, error)
+	VerifyUnchanged(l egressproxy.Listener) error
+}
+
+func httpSSHAuthorizerWith(o daemonListenerChecker, daemonURL, tokenFile string, daemonUID int) sshAuthorizer {
 	return func(ctx context.Context, req *pb.AuthorizeSSHRequest) (*pb.AuthorizeSSHResponse, error) {
 		// Before the token is read or sent: on a shared host any account
 		// with an ssh -R listener can bind a loopback port, so make sure the
 		// daemon is what is listening on this one.
-		if err := verifyDaemonListener(egressproxy.LoopbackOwner{}, daemonURL, daemonUID); err != nil {
+		l, checked, err := verifyDaemonListener(ctx, o, daemonURL, daemonUID)
+		if err != nil {
 			return nil, err
 		}
 		// #nosec G304 -- operator-configured path from the sshd drop-in.
@@ -189,26 +203,52 @@ func httpSSHAuthorizer(daemonURL, tokenFile string, daemonUID int) sshAuthorizer
 			return nil, err
 		}
 		defer func() { _ = c.Close() }()
-		return c.AuthorizeSSH(ctx, req)
+		resp, err := c.AuthorizeSSH(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		// The check above and the dial are separate steps: if the daemon
+		// exited in between (a restart), another account could have taken
+		// the port. A listener that is not the one checked means the answer
+		// may be forged, so it is not used. This cannot take back the token,
+		// which has been sent by now; it only stops a forged ALLOW.
+		if checked {
+			if err := o.VerifyUnchanged(l); err != nil {
+				return nil, fmt.Errorf("daemon listener on %s changed during the call, answer discarded: %w", daemonURL, err)
+			}
+		}
+		return resp, nil
 	}
 }
 
 // verifyDaemonListener refuses a loopback daemon URL whose port is served by a
 // socket not owned by daemonUID. A tenant's `ssh -R` listener on that port
 // would otherwise receive the bearer token and could answer ALLOW for any key.
-// A URL that is not loopback, or daemonUID < 0, is not checked.
-func verifyDaemonListener(o egressproxy.LoopbackOwner, daemonURL string, daemonUID int) error {
+//
+// Only the literal host 127.0.0.1 can be checked: the kernel table lookup
+// covers the sockets a connection to 127.0.0.1 reaches. Any other name for the
+// loopback (localhost, ::1, 127.0.0.2, ::ffff:127.0.0.1, or a host name that
+// resolves to one) may reach a different socket, so it is refused rather than
+// passed unchecked. A URL that is not loopback, or daemonUID < 0, is not
+// checked; checked reports whether l holds a verified listener.
+func verifyDaemonListener(ctx context.Context, o daemonListenerChecker, daemonURL string, daemonUID int) (l egressproxy.Listener, checked bool, err error) {
 	if daemonUID < 0 {
-		return nil
+		return egressproxy.Listener{}, false, nil
 	}
 	u, err := url.Parse(daemonURL)
 	if err != nil {
-		return fmt.Errorf("parse daemon url: %w", err)
+		return egressproxy.Listener{}, false, fmt.Errorf("parse daemon url: %w", err)
 	}
-	switch u.Hostname() {
-	case "127.0.0.1", "localhost", "::1":
-	default:
-		return nil
+	loopback, literal, err := classifyDaemonHost(ctx, u.Hostname())
+	if err != nil {
+		return egressproxy.Listener{}, false, err
+	}
+	if !loopback {
+		return egressproxy.Listener{}, false, nil
+	}
+	if !literal {
+		return egressproxy.Listener{}, false, fmt.Errorf(
+			"refusing to call the daemon on %s: only a 127.0.0.1 URL can be checked for who is listening; use http://127.0.0.1:<port>, or --daemon-uid -1 to turn the check off", daemonURL)
 	}
 	p := u.Port()
 	if p == "" {
@@ -220,10 +260,38 @@ func verifyDaemonListener(o egressproxy.LoopbackOwner, daemonURL string, daemonU
 	}
 	port, err := strconv.ParseUint(p, 10, 16)
 	if err != nil {
-		return fmt.Errorf("daemon url port %q: %w", p, err)
+		return egressproxy.Listener{}, false, fmt.Errorf("daemon url port %q: %w", p, err)
 	}
-	if _, err := o.VerifyListener(uint16(port), uint32(daemonUID)); err != nil { // #nosec G115 -- daemonUID >= 0 checked above
-		return fmt.Errorf("refusing to call the daemon on %s: %w", daemonURL, err)
+	l, err = o.VerifyListener(uint16(port), uint32(daemonUID)) // #nosec G115 -- daemonUID >= 0 checked above
+	if err != nil {
+		return egressproxy.Listener{}, false, fmt.Errorf("refusing to call the daemon on %s: %w", daemonURL, err)
 	}
-	return nil
+	return l, true, nil
+}
+
+// classifyDaemonHost reports whether host names the loopback, and if so
+// whether it is the one checkable spelling, the IPv4 literal 127.0.0.1.
+func classifyDaemonHost(ctx context.Context, host string) (loopback, literal bool, err error) {
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		return true, false, nil
+	}
+	if a, perr := netip.ParseAddr(host); perr == nil {
+		if a.Is4() && a == netip.AddrFrom4([4]byte{127, 0, 0, 1}) {
+			return true, true, nil
+		}
+		return a.Unmap().IsLoopback(), false, nil
+	}
+	// A host name: the dial will resolve it, so resolve it the same way and
+	// refuse one that lands on the loopback (also catches inet_aton forms
+	// such as 127.1 that a system resolver accepts).
+	addrs, lerr := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if lerr != nil {
+		return false, false, fmt.Errorf("resolve daemon host %q: %w", host, lerr)
+	}
+	for _, a := range addrs {
+		if a.Unmap().IsLoopback() {
+			return true, false, nil
+		}
+	}
+	return false, false, nil
 }
