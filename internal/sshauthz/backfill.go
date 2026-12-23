@@ -28,16 +28,19 @@ type BackfillStore interface {
 }
 
 // UnreadableAccount is an account whose authorized_keys the scan could not
-// read as a plain file: a symlinked home, .ssh or authorized_keys, or an
-// open or read error other than "does not exist". What keys it holds is
-// unknown, so a caller must not treat it as holding none (#3241).
+// read in full: a symlinked home, .ssh or authorized_keys, an open or read
+// error other than "does not exist", or a line too long to read
+// (ErrLineTooLong). What keys it holds is unknown, so a caller must not
+// treat it as holding none (#3241).
 type UnreadableAccount struct {
 	Username string
 	Err      error
 }
 
 // ScanResult is what ScanAuthorizedKeys found. One bad account is reported in
-// Unreadable and never fails the scan, so the other accounts stay usable.
+// Unreadable and never fails the scan, so the other accounts stay usable. An
+// account listed only because of ErrLineTooLong still has the keys from its
+// other lines in Records.
 type ScanResult struct {
 	Records    []KeyRecord
 	Unreadable []UnreadableAccount
@@ -48,8 +51,9 @@ type ScanResult struct {
 // unparseable lines and the sentinel's marked block are skipped. An account
 // with no authorized_keys holds nothing; an account whose home, .ssh or
 // authorized_keys is a symlink, or cannot be opened or read, is listed in
-// Unreadable and contributes no records. Only an unreadable homeRoot is an
-// error.
+// Unreadable and contributes no records. An account with a line longer than
+// maxAuthorizedKeysLine is listed in Unreadable too, but keeps the records
+// of its other lines. Only an unreadable homeRoot is an error.
 func ScanAuthorizedKeys(homeRoot string, now time.Time) (ScanResult, error) {
 	entries, err := os.ReadDir(homeRoot)
 	if err != nil {
@@ -68,6 +72,13 @@ func ScanAuthorizedKeys(homeRoot string, now time.Time) (ScanResult, error) {
 			continue
 		}
 		recs, err := scanAccount(filepath.Join(homeRoot, username), username, now)
+		if errors.Is(err, ErrLineTooLong) {
+			// Partly read: its other keys are real, but what the skipped
+			// line holds is unknown, so it is not "fully read" either.
+			res.Records = append(res.Records, recs...)
+			res.Unreadable = append(res.Unreadable, UnreadableAccount{username, err})
+			continue
+		}
 		if err != nil {
 			res.Unreadable = append(res.Unreadable, UnreadableAccount{username, err})
 			continue
@@ -79,8 +90,15 @@ func ScanAuthorizedKeys(homeRoot string, now time.Time) (ScanResult, error) {
 
 var errSymlink = errors.New("is a symlink")
 
+// ErrLineTooLong is the Unreadable error of an account whose authorized_keys
+// has a line longer than maxAuthorizedKeysLine. The keys on its other lines
+// are still returned, but what the skipped line holds is unknown.
+var ErrLineTooLong = errors.New("authorized_keys has a line too long to read")
+
 // scanAccount reads one account's authorized_keys. A missing .ssh or file is
-// no keys; a symlink on the way, or any other error, is returned.
+// no keys; a symlink on the way, or any other error, is returned. A line
+// longer than maxAuthorizedKeysLine is skipped and the keys of the other
+// lines are returned together with ErrLineTooLong.
 func scanAccount(home, username string, now time.Time) ([]KeyRecord, error) {
 	sshDir := filepath.Join(home, ".ssh")
 	path := filepath.Join(sshDir, "authorized_keys")
@@ -109,6 +127,7 @@ func scanAccount(home, username string, now time.Time) ([]KeyRecord, error) {
 
 	var out []KeyRecord
 	skipNext := false
+	skipped := 0
 	br := bufio.NewReaderSize(f, 64*1024)
 	for {
 		raw, tooLong, rerr := readBoundedLine(br, maxAuthorizedKeysLine)
@@ -118,9 +137,14 @@ func scanAccount(home, username string, now time.Time) ([]KeyRecord, error) {
 		if rerr != nil {
 			return nil, rerr
 		}
-		// A line past the bound cannot be a key. Skip it and go on, so one
-		// account's oversized line cannot make the account unreadable.
+		// Skip a line past the bound and go on, so one oversized line does
+		// not hide the account's other keys from the backfill. It may still
+		// carry a key (options and comments are free-form), so the account
+		// is reported as not fully read. A skipped line right after the
+		// sentinel marker is the sentinel's line and consumes the skip.
 		if tooLong {
+			skipped++
+			skipNext = false
 			continue
 		}
 		line := strings.TrimSpace(string(raw))
@@ -143,6 +167,9 @@ func scanAccount(home, username string, now time.Time) ([]KeyRecord, error) {
 			continue
 		}
 		out = append(out, rec)
+	}
+	if skipped > 0 {
+		return out, fmt.Errorf("%w: %d line(s) over %d bytes skipped", ErrLineTooLong, skipped, maxAuthorizedKeysLine)
 	}
 	return out, nil
 }
@@ -194,8 +221,10 @@ func Backfill(ctx context.Context, store BackfillStore, homeRoot string, now tim
 	// An unreadable account is skipped, not fatal: one tenant's bad home must
 	// not stop the registry for everyone. Its keys stay unregistered, so the
 	// decider refuses them until the home is fixed and the daemon restarts.
+	// A partly read account (ErrLineTooLong) has the keys it could read
+	// registered below; only the skipped line's key, if any, stays out.
 	for _, u := range res.Unreadable {
-		log.Printf("[ssh-keys] backfill skipped account %q: %v (#3241)", u.Username, u.Err)
+		log.Printf("[ssh-keys] backfill could not fully read account %q: %v (#3241)", u.Username, u.Err)
 	}
 	added := 0
 	for _, rec := range res.Records {

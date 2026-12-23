@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -3200,9 +3201,13 @@ func (c *Client) ExecWithOutput(containerName string, command []string) (string,
 // ExecWithOutputTimeout is ExecWithOutput with a caller-chosen deadline in
 // place of the day-long default, for callers that run on a shared loop and
 // must not be held by one wedged or runaway command.
+//
+// On timeout the command may still be running and the Incus client may
+// still be copying its output: the capture is frozen before it is read, and
+// later output is dropped.
 func (c *Client) ExecWithOutputTimeout(containerName string, command []string, timeout time.Duration) (string, string, error) {
-	stdout := limitio.NewBuffer(limitio.MaxExecOutputBytes)
-	stderr := limitio.NewBuffer(limitio.MaxExecOutputBytes)
+	stdout := newExecCapture(limitio.MaxExecOutputBytes)
+	stderr := newExecCapture(limitio.MaxExecOutputBytes)
 
 	req := api.InstanceExecPost{
 		Command:     command,
@@ -3230,10 +3235,51 @@ func (c *Client) ExecWithOutputTimeout(containerName string, command []string, t
 		// PID race — return it so execWithRetry does NOT retry it.
 		return exitStatus(op)
 	})
-	if capErr := execOutputErr(stdout, stderr); capErr != nil {
+	outBuf, errBuf := stdout.freeze(), stderr.freeze()
+	if capErr := execOutputErr(outBuf, errBuf); capErr != nil {
 		err = errors.Join(err, capErr)
 	}
-	return stdout.String(), stderr.String(), err
+	return outBuf.String(), errBuf.String(), err
+}
+
+// execCapture is a capped exec output buffer that is safe to write from the
+// Incus client's stream goroutines while the caller resets or freezes it. A
+// timed-out wait leaves those goroutines running, so the caller freezes the
+// capture before reading it: writes after that are dropped.
+type execCapture struct {
+	mu     sync.Mutex
+	buf    *limitio.Buffer
+	frozen bool
+}
+
+func newExecCapture(limit int64) *execCapture {
+	return &execCapture{buf: limitio.NewBuffer(limit)}
+}
+
+// Write implements io.Writer. It never fails, like limitio.Buffer.
+func (c *execCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.frozen {
+		return len(p), nil
+	}
+	return c.buf.Write(p)
+}
+
+// Reset empties the capture for another attempt.
+func (c *execCapture) Reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.buf.Reset()
+}
+
+// freeze stops further writes and returns the buffer, which no writer
+// touches from then on.
+func (c *execCapture) freeze() *limitio.Buffer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.frozen = true
+	return c.buf
 }
 
 // execOutputErr reports which captured exec stream, if any, hit its cap. Nil

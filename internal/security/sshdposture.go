@@ -211,7 +211,7 @@ func (r *SSHDPostureReconciler) ReconcileBox(ctx context.Context, name string) (
 		// nothing listens for passwords, nothing to assert.
 		return BoxOutcome{Skipped: "no " + sshdpolicy.MainConfigPath}, nil
 	}
-	dropIns := r.readDropIns(name)
+	dropIns, complete := r.readDropIns(name)
 	before := sshdpolicy.Evaluate(sshdpolicy.Merge(string(main), dropIns))
 	intact := sshdpolicy.ManagedDropInIntact(dropIns)
 
@@ -221,7 +221,7 @@ func (r *SSHDPostureReconciler) ReconcileBox(ctx context.Context, name string) (
 	}
 	marked := cfg[sshdpolicy.MarkerKey] == sshdpolicy.MarkerValue
 
-	if intact && before.Compliant() {
+	if complete && intact && before.Compliant() {
 		if !marked {
 			if err := r.mark(name); err != nil {
 				return BoxOutcome{Compliant: true}, err
@@ -240,7 +240,8 @@ func (r *SSHDPostureReconciler) ReconcileBox(ctx context.Context, name string) (
 		dropIns = withManagedDropIn(dropIns)
 	}
 	after := sshdpolicy.Evaluate(sshdpolicy.Merge(string(main), dropIns))
-	out.Compliant = after.Compliant()
+	// Fail closed: a verdict over a cut set of drop-ins is not a verdict.
+	out.Compliant = complete && after.Compliant()
 
 	var markErr error
 	if !marked {
@@ -256,7 +257,7 @@ func (r *SSHDPostureReconciler) ReconcileBox(ctx context.Context, name string) (
 		// image default. The error is returned so the pass counts it.
 	}
 
-	f := r.buildFinding(name, string(main), observed, before, intact, out.Remediated, out.Compliant)
+	f := r.buildFinding(name, string(main), observed, before, intact, complete, out.Remediated, out.Compliant)
 	out.Finding = f
 	if r.sink == nil {
 		log.Printf("[sshd-posture] %s: %s (no finding sink configured)", name, describe(f))
@@ -269,34 +270,55 @@ func (r *SSHDPostureReconciler) ReconcileBox(ctx context.Context, name string) (
 	return out, markErr
 }
 
-// maxDropIns bounds the drop-in files read from one box.
+// maxDropIns bounds the drop-in files read from one box: read attempts, not
+// successes, so entries whose read fails cost no more round trips.
 const maxDropIns = 256
 
-// readDropIns returns every *.conf under DropInDir that could be read. A
-// missing directory is an empty set — the write path creates it.
-func (r *SSHDPostureReconciler) readDropIns(name string) []sshdpolicy.DropIn {
+// dropInCountDirective is the evidence directive for a drop-in directory
+// with more files than the reconciler reads.
+const dropInCountDirective = "DropInCount"
+
+// readDropIns returns the *.conf files under DropInDir that could be read,
+// and whether that is every one of them. A box's own user can create files
+// there, so at most maxDropIns are read: the managed drop-in first, then the
+// rest in name order, which is the order sshd includes them in. complete is
+// false when entries were left unread; the caller must then not judge the
+// box compliant, because a file past the cut may be what sshd honours. A
+// missing directory is an empty, complete set: the write path creates it.
+func (r *SSHDPostureReconciler) readDropIns(name string) (dropIns []sshdpolicy.DropIn, complete bool) {
 	entries, err := r.incus.ListDir(name, sshdpolicy.DropInDir)
 	if err != nil {
-		return nil
+		return nil, true
 	}
-	var out []sshdpolicy.DropIn
+	var names []string
+	managedPresent := false
 	for _, e := range entries {
 		if !strings.HasSuffix(e, ".conf") || strings.Contains(e, "/") {
 			continue
 		}
-		// A box's own user can create files here, so bound how many the
-		// daemon reads and holds. Each read is already capped in size.
-		if len(out) >= maxDropIns {
-			log.Printf("[sshd-posture] %s: more than %d drop-ins; ignoring the rest", name, maxDropIns)
-			break
+		if e == sshdpolicy.DropInName {
+			managedPresent = true
+			continue
 		}
+		names = append(names, e)
+	}
+	sort.Strings(names)
+	if managedPresent {
+		names = append([]string{sshdpolicy.DropInName}, names...)
+	}
+	complete = true
+	if len(names) > maxDropIns {
+		log.Printf("[sshd-posture] %s: %d drop-ins, more than the %d read; the box cannot be judged compliant", name, len(names), maxDropIns)
+		names, complete = names[:maxDropIns], false
+	}
+	for _, e := range names {
 		content, rerr := r.incus.ReadFile(name, sshdpolicy.DropInDir+"/"+e)
 		if rerr != nil {
 			continue
 		}
-		out = append(out, sshdpolicy.DropIn{Name: e, Content: string(content)})
+		dropIns = append(dropIns, sshdpolicy.DropIn{Name: e, Content: string(content)})
 	}
-	return out
+	return dropIns, complete
 }
 
 func (r *SSHDPostureReconciler) writeDropIn(name string) error {
@@ -341,7 +363,7 @@ func withManagedDropIn(dropIns []sshdpolicy.DropIn) []sshdpolicy.DropIn {
 // re-assert (something of the tenant's outranks the managed drop-in) and
 // MEDIUM when the pass closed it (tampering that is now undone).
 func (r *SSHDPostureReconciler) buildFinding(name, main string, dropIns []sshdpolicy.DropIn,
-	before sshdpolicy.Result, intact, remediated, compliantNow bool) *threatdetect.Finding {
+	before sshdpolicy.Result, intact, complete, remediated, compliantNow bool) *threatdetect.Finding {
 	var ev []threatdetect.ConfigEvidence
 	for _, v := range before.Violations {
 		ev = append(ev, threatdetect.ConfigEvidence{
@@ -364,6 +386,14 @@ func (r *SSHDPostureReconciler) buildFinding(name, main string, dropIns []sshdpo
 			Value:      "absent",
 			Remediated: remediated,
 			Note:       note,
+		})
+	}
+	if !complete {
+		ev = append(ev, threatdetect.ConfigEvidence{
+			Path:      sshdpolicy.DropInDir,
+			Directive: dropInCountDirective,
+			Value:     fmt.Sprintf("more than %d", maxDropIns),
+			Note:      "drop-in directory not fully evaluated; a file past the cut may set what sshd uses",
 		})
 	}
 	sev := pb.ThreatSeverity_THREAT_SEVERITY_MEDIUM

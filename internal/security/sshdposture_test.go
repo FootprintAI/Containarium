@@ -3,7 +3,7 @@ package security
 import (
 	"context"
 	"errors"
-	"strconv"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -370,15 +370,150 @@ func TestReconcileAll_CountsMarkFailureAndStillTalliesOutcome(t *testing.T) {
 }
 
 // A box's own user can create files in the drop-in directory; the reconciler
-// reads at most maxDropIns of them.
+// reads at most maxDropIns of them, in name order, and says when it stopped.
 func TestReadDropIns_BoundedCount(t *testing.T) {
-	files := map[string]string{}
-	for i := 0; i < maxDropIns+50; i++ {
-		files[sshdpolicy.DropInDir+"/"+strings.Repeat("x", 3)+strconv.Itoa(i)+".conf"] = "# x\n"
+	tests := []struct {
+		name         string
+		n            int
+		wantRead     int
+		wantComplete bool
+	}{
+		{"exactly the bound is read whole", maxDropIns, maxDropIns, true},
+		{"one past the bound is cut", maxDropIns + 1, maxDropIns, false},
+		{"far past the bound is cut", maxDropIns + 50, maxDropIns, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{}
+			for i := 0; i < tt.n; i++ {
+				files[sshdpolicy.DropInDir+"/"+fmt.Sprintf("50-%04d.conf", i)] = "# x\n"
+			}
+			box := newFakeBox(files, true)
+			r := NewSSHDPostureReconciler(box.backend(), nil, 0)
+			got, complete := r.readDropIns("alice-container")
+			if len(got) != tt.wantRead || complete != tt.wantComplete {
+				t.Fatalf("read %d complete=%v, want %d complete=%v", len(got), complete, tt.wantRead, tt.wantComplete)
+			}
+			// The cut keeps the files sshd reads first.
+			for i, d := range got {
+				if want := fmt.Sprintf("50-%04d.conf", i); d.Name != want {
+					t.Fatalf("drop-in %d = %s, want %s (name order)", i, d.Name, want)
+				}
+			}
+		})
+	}
+}
+
+// The managed drop-in is always read, even when the directory is cut before
+// it: whether it is intact must not depend on how many files sort first.
+func TestReadDropIns_AlwaysReadsManagedDropIn(t *testing.T) {
+	files := map[string]string{sshdpolicy.DropInPath: managed}
+	for i := 0; i < maxDropIns+10; i++ {
+		files[sshdpolicy.DropInDir+"/"+fmt.Sprintf("00-%04d.conf", i)] = "# x\n"
 	}
 	box := newFakeBox(files, true)
-	r := NewSSHDPostureReconciler(box.backend(), nil, 0)
-	if got := len(r.readDropIns("alice-container")); got != maxDropIns {
-		t.Fatalf("read %d drop-ins, want %d", got, maxDropIns)
+	got, complete := NewSSHDPostureReconciler(box.backend(), nil, 0).readDropIns("alice-container")
+	if complete {
+		t.Fatal("cut directory reported complete")
+	}
+	if !sshdpolicy.ManagedDropInIntact(got) {
+		t.Fatalf("managed drop-in not among the %d read", len(got))
+	}
+	if len(got) > maxDropIns {
+		t.Fatalf("read %d drop-ins, bound is %d", len(got), maxDropIns)
+	}
+}
+
+// The bound counts read attempts, not successes: entries whose read fails
+// still cost an Incus round trip each.
+func TestReadDropIns_FailedReadsCountTowardTheBound(t *testing.T) {
+	var names []string
+	for i := 0; i < maxDropIns+100; i++ {
+		names = append(names, fmt.Sprintf("50-%04d.conf", i))
+	}
+	m := incustest.NewMockBackend()
+	m.ListDirFunc = func(string, string) ([]string, error) { return names, nil }
+	reads := 0
+	m.ReadFileFunc = func(string, string) ([]byte, error) {
+		reads++
+		return nil, errors.New("is a directory")
+	}
+	got, complete := NewSSHDPostureReconciler(m, nil, 0).readDropIns("alice-container")
+	if reads > maxDropIns {
+		t.Fatalf("%d ReadFile calls, bound is %d", reads, maxDropIns)
+	}
+	if len(got) != 0 || complete {
+		t.Fatalf("got %d drop-ins complete=%v, want 0 and incomplete", len(got), complete)
+	}
+}
+
+// A box with more drop-ins than the reconciler reads cannot be judged
+// compliant: a file past the cut, or a file the cut moved past the managed
+// one, may be what sshd honours. Fail closed with a finding, whichever side
+// of the cut the permissive file is on.
+func TestReconcileBox_TooManyDropInsIsNotCompliant(t *testing.T) {
+	tests := []struct {
+		name  string
+		files func() map[string]string
+	}{
+		{"permissive file sorts before the managed one", func() map[string]string {
+			f := map[string]string{
+				sshdpolicy.MainConfigPath:           imageDefaultMain,
+				sshdpolicy.DropInPath:               managed,
+				sshdpolicy.DropInDir + "/00-a.conf": "PasswordAuthentication yes\n",
+			}
+			for i := 0; i < maxDropIns+10; i++ {
+				f[sshdpolicy.DropInDir+"/"+fmt.Sprintf("90-%04d.conf", i)] = "# x\n"
+			}
+			return f
+		}},
+		{"permissive file is past the cut", func() map[string]string {
+			f := map[string]string{
+				sshdpolicy.MainConfigPath:              imageDefaultMain,
+				sshdpolicy.DropInPath:                  managed,
+				sshdpolicy.DropInDir + "/99-perm.conf": "PasswordAuthentication yes\n",
+			}
+			for i := 0; i < maxDropIns+10; i++ {
+				f[sshdpolicy.DropInDir+"/"+fmt.Sprintf("10-%04d.conf", i)] = "# x\n"
+			}
+			return f
+		}},
+		{"only comment files, still past the bound", func() map[string]string {
+			f := map[string]string{
+				sshdpolicy.MainConfigPath: imageDefaultMain,
+				sshdpolicy.DropInPath:     managed,
+			}
+			for i := 0; i < maxDropIns+10; i++ {
+				f[sshdpolicy.DropInDir+"/"+fmt.Sprintf("10-%04d.conf", i)] = "# x\n"
+			}
+			return f
+		}},
+	}
+	for _, tt := range tests {
+		for _, marked := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/marked=%v", tt.name, marked), func(t *testing.T) {
+				box := newFakeBox(tt.files(), marked)
+				sink := &fakeSink{}
+				out, err := NewSSHDPostureReconciler(box.backend(), sink, 0).ReconcileBox(context.Background(), "alice-container")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if out.Compliant || out.Backfilled || out.Finding == nil {
+					t.Fatalf("want a non-compliant finding, got %+v", out)
+				}
+				if out.Finding.Severity != pb.ThreatSeverity_THREAT_SEVERITY_HIGH {
+					t.Errorf("severity = %v, want HIGH", out.Finding.Severity)
+				}
+				var sawCount bool
+				for _, c := range out.Finding.Evidence.Configs {
+					if c.Directive == dropInCountDirective && c.Path == sshdpolicy.DropInDir && !c.Remediated {
+						sawCount = true
+					}
+				}
+				if !sawCount {
+					t.Errorf("finding does not say the directory was not fully read: %+v", out.Finding.Evidence.Configs)
+				}
+			})
+		}
 	}
 }
