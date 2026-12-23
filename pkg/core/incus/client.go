@@ -1772,6 +1772,12 @@ func exitStatus(op incus.Operation) error {
 // ExecOperationTimeout (#3470) — see ExecWithTimeout for a caller that needs
 // a tighter deadline.
 func (c *Client) Exec(containerName string, command []string) error {
+	return c.ExecContext(context.Background(), containerName, command)
+}
+
+// ExecContext is Exec bounded by ctx. When ctx ends first, only the wait stops:
+// the command is not killed and may still finish inside the container.
+func (c *Client) ExecContext(ctx context.Context, containerName string, command []string) error {
 	req := api.InstanceExecPost{
 		Command:     command,
 		WaitForWS:   true,
@@ -1782,7 +1788,7 @@ func (c *Client) Exec(containerName string, command []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to execute command: %w", err)
 		}
-		if err := waitOp(context.Background(), "exec "+containerName, op, execOpTimeout); err != nil {
+		if err := waitOp(ctx, "exec "+containerName, op, execOpTimeout); err != nil {
 			return fmt.Errorf("command execution failed: %w", err)
 		}
 		return exitStatus(op)
@@ -3195,17 +3201,27 @@ func (c *Client) ReadFileStream(containerName, filePath string) (io.ReadCloser, 
 // the call then returns the kept prefix with an error matching
 // limitio.ErrTooLarge (joined with the command's own error, if any).
 func (c *Client) ExecWithOutput(containerName string, command []string) (string, string, error) {
-	return c.ExecWithOutputTimeout(containerName, command, execOpTimeout)
+	return c.ExecWithOutputContext(context.Background(), containerName, command)
+}
+
+// ExecWithOutputContext is ExecWithOutput bounded by ctx, as ExecContext is; it
+// returns no output when ctx ended first.
+func (c *Client) ExecWithOutputContext(ctx context.Context, containerName string, command []string) (string, string, error) {
+	return c.execWithOutput(ctx, containerName, command, execOpTimeout)
 }
 
 // ExecWithOutputTimeout is ExecWithOutput with a caller-chosen deadline in
 // place of the day-long default, for callers that run on a shared loop and
 // must not be held by one wedged or runaway command.
-//
-// On timeout the command may still be running and the Incus client may
-// still be copying its output: the capture is frozen before it is read, and
-// later output is dropped.
 func (c *Client) ExecWithOutputTimeout(containerName string, command []string, timeout time.Duration) (string, string, error) {
+	return c.execWithOutput(context.Background(), containerName, command, timeout)
+}
+
+// execWithOutput runs command, waiting until ctx's deadline or, without one,
+// for fallback. On a timeout the command may still be running and the Incus
+// client may still be copying its output: the capture is frozen before it is
+// read, and later output is dropped.
+func (c *Client) execWithOutput(ctx context.Context, containerName string, command []string, fallback time.Duration) (string, string, error) {
 	stdout := newExecCapture(limitio.MaxExecOutputBytes)
 	stderr := newExecCapture(limitio.MaxExecOutputBytes)
 
@@ -3228,7 +3244,7 @@ func (c *Client) ExecWithOutputTimeout(containerName string, command []string, t
 		if err != nil {
 			return fmt.Errorf("failed to execute command: %w", err)
 		}
-		if err := waitOp(context.Background(), "exec "+containerName, op, timeout); err != nil {
+		if err := waitOp(ctx, "exec "+containerName, op, fallback); err != nil {
 			return fmt.Errorf("command execution failed: %w", err)
 		}
 		// A non-zero exit is a genuine command failure, not the transient
@@ -3236,6 +3252,9 @@ func (c *Client) ExecWithOutputTimeout(containerName string, command []string, t
 		return exitStatus(op)
 	})
 	outBuf, errBuf := stdout.freeze(), stderr.freeze()
+	if ctx.Err() != nil && err != nil {
+		return "", "", err
+	}
 	if capErr := execOutputErr(outBuf, errBuf); capErr != nil {
 		err = errors.Join(err, capErr)
 	}
@@ -3312,6 +3331,12 @@ func execOutputErr(stdout, stderr *limitio.Buffer) error {
 // Output is capped per stream exactly as in ExecWithOutput (#3469); over the
 // cap, err matches limitio.ErrTooLarge and exitCode is still reported.
 func (c *Client) ExecWithExitCode(containerName string, command []string) (stdout, stderr string, exitCode int, err error) {
+	return c.ExecWithExitCodeContext(context.Background(), containerName, command)
+}
+
+// ExecWithExitCodeContext is ExecWithExitCode bounded by ctx, as ExecContext is;
+// it returns no output when ctx ended first.
+func (c *Client) ExecWithExitCodeContext(ctx context.Context, containerName string, command []string) (stdout, stderr string, exitCode int, err error) {
 	stdoutBuf := limitio.NewBuffer(limitio.MaxExecOutputBytes)
 	stderrBuf := limitio.NewBuffer(limitio.MaxExecOutputBytes)
 
@@ -3331,7 +3356,7 @@ func (c *Client) ExecWithExitCode(containerName string, command []string) (stdou
 		if opErr != nil {
 			return fmt.Errorf("failed to execute command: %w", opErr)
 		}
-		if opErr := waitOp(context.Background(), "exec "+containerName, op, execOpTimeout); opErr != nil {
+		if opErr := waitOp(ctx, "exec "+containerName, op, execOpTimeout); opErr != nil {
 			return fmt.Errorf("command execution failed: %w", opErr)
 		}
 		if opMeta := op.Get(); opMeta.Metadata != nil {
@@ -3341,6 +3366,10 @@ func (c *Client) ExecWithExitCode(containerName string, command []string) (stdou
 		}
 		return nil
 	})
+	if ctx.Err() != nil && err != nil {
+		// The command may still be writing to the buffers: leave them alone.
+		return "", "", 0, err
+	}
 	if capErr := execOutputErr(stdoutBuf, stderrBuf); capErr != nil {
 		err = errors.Join(err, capErr)
 	}

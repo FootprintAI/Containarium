@@ -259,9 +259,13 @@ type ContainerServer struct {
 	emitter          *events.Emitter
 	pendingCreations map[string]*PendingCreation
 	pendingMu        sync.RWMutex
-	// forwardedCreations: username -> backend id of a create forwarded to a
-	// peer and still in flight there (#4250). See forwarded_creation.go.
-	forwardedCreations sync.Map
+	// forwardedCreations: username -> the create forwarded to a peer and
+	// still in flight there (#4250), guarded by forwardedMu. forwardedSeq
+	// numbers creates so an older answer cannot replace a newer one (#4536).
+	// See forwarded_creation.go.
+	forwardedCreations map[string]*forwardedCreation
+	forwardedMu        sync.Mutex
+	forwardedSeq       atomic.Uint64
 	// Monitoring URLs (set by DualServer after setup)
 	victoriaMetricsURL string
 	grafanaURL         string
@@ -859,9 +863,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			}
 			// Forward to peer — extract auth token from context
 			authToken := extractAuthToken(ctx)
-			// Read before the call: a record another create stores while
-			// this one is in flight is not this create's to clear.
-			prior := s.loadForwardedCreation(req.Username)
+			// Numbered before the call: a create of this user sent while
+			// this one is in flight is newer, whichever answers first.
+			seq := s.nextForwardedCreationSeq()
 			respBody, err := peer.ForwardCreateContainer(authToken, req)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create container on backend %q: %w", req.BackendId, err)
@@ -871,9 +875,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// A settled answer clears the record an earlier create left.
 			switch respBody.GetContainer().GetState() {
 			case pb.ContainerState_CONTAINER_STATE_CREATING, pb.ContainerState_CONTAINER_STATE_PROVISIONING:
-				s.recordForwardedCreation(req.Username, peer.ID)
+				s.applyForwardedCreation(req.Username, seq, peer.ID)
 			default:
-				s.forgetForwardedCreation(req.Username, prior)
+				s.applyForwardedCreation(req.Username, seq, "")
 			}
 			return respBody, nil
 		}
@@ -1119,6 +1123,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			StartedAt: time.Now(),
 		}
 		s.pendingMu.Unlock()
+		// The user's create now runs here, so one forwarded earlier no longer
+		// decides what GetContainer or DeleteContainer answers (#4535).
+		s.applyForwardedCreation(req.Username, s.nextForwardedCreationSeq(), "")
 
 		// Set provisioning callback
 		spec.OnProvisioning = func() {
@@ -1340,10 +1347,10 @@ func (s *ContainerServer) publishCreatedBox(ctx context.Context, req *pb.CreateC
 	// which on K8s matters: the Secret lands in the tenant namespace, and
 	// that namespace is created with the box.
 	if s.loadSecretsStore() != nil {
-		if n, err := s.stampSecrets(ctx, req.Username); err != nil {
+		if res, err := s.stampSecrets(ctx, req.Username); err != nil {
 			log.Printf("[secrets] failed to stamp on %q: %v (continuing)", info.Ref.Name, err)
-		} else if n > 0 {
-			log.Printf("[secrets] stamped %d secret(s) on %q at create time", n, info.Ref.Name)
+		} else if res.Delivered > 0 {
+			log.Printf("[secrets] stamped %d secret(s) on %q at create time", res.Delivered, info.Ref.Name)
 		}
 	}
 
@@ -1802,6 +1809,16 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 		log.Printf("Delete for %q arrived while its creation was still provisioning; cancelling the create", req.Username)
 	}
 
+	// A failed create's ERROR ends with the box (#4535). Read after the cancel
+	// above, so a create that failed just before it is seen here.
+	failedCreate := s.loadFailedCreation(req.Username)
+	instanceMayRemain := false
+	defer func() {
+		if err == nil && failedCreate != nil && !instanceMayRemain {
+			s.retirePendingCreation(req.Username, failedCreate)
+		}
+	}()
+
 	// Before deleting, deregister Guacamole connection if this is a Windows VM
 	s.deregisterGuacamoleConnection(req.Username)
 
@@ -1826,38 +1843,56 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 
 	err = s.manager.Delete(req.Username, req.Force)
 	if err != nil {
+		noInstance := incus.IsNotFound(err)
+		instanceMayRemain = !noInstance
+		leftNothing := noInstance && failedCreate != nil
 		// Not found locally — try peers
 		if s.peerPool != nil {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 			if peer != nil {
-				forceParam := ""
-				if req.Force {
-					forceParam = "?force=true"
-				}
-				_, statusCode, fwdErr := peer.ForwardRequest("DELETE", fmt.Sprintf("/v1/containers/%s%s", req.Username, forceParam), authToken, nil)
-				if fwdErr != nil {
+				if fwdErr := forwardDelete(peer, req, authToken); fwdErr != nil {
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
-					return nil, fmt.Errorf("failed to delete container on peer %s: %w", peer.ID, fwdErr)
-				}
-				if statusCode >= 400 {
-					s.uncancelPendingCreation(req.Username, cancelledCreate)
-					return nil, fmt.Errorf("peer %s returned status %d for delete", peer.ID, statusCode)
+					return nil, fwdErr
 				}
 				return &pb.DeleteContainerResponse{
 					Message:       fmt.Sprintf("Container for user %s deleted on backend %s", req.Username, peer.ID),
 					ContainerName: containerName,
 				}, nil
 			}
+			// No peer lists it. A create this daemon forwarded may have failed
+			// on the peer it went to, which alone knows, so that peer answers
+			// for the delete (#4535).
+			if noInstance && fwdRec != nil {
+				if fwdErr := s.deleteForwardedCreation(fwdRec, req, authToken); fwdErr != nil {
+					s.uncancelPendingCreation(req.Username, cancelledCreate)
+					return nil, fwdErr
+				}
+				return &pb.DeleteContainerResponse{
+					Message:       fmt.Sprintf("Failed create for user %s deleted on backend %s", req.Username, fwdRec.backendID),
+					ContainerName: containerName,
+				}, nil
+			}
 			// #1905: the container may genuinely be nowhere, or it may be
 			// sitting on one of these unreachable backends — reporting
 			// "deleted"/"not found" here would be a false positive/negative
-			// on a real container.
-			if len(unreachablePeers) > 0 {
+			// on a real container. A failed create of this daemon's own is
+			// not in doubt: it ran here.
+			if len(unreachablePeers) > 0 && !leftNothing {
 				s.uncancelPendingCreation(req.Username, cancelledCreate)
 				return nil, fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
 			}
+		}
+		// The create failed and left no instance: clearing its ERROR is all
+		// there is to delete (#4535). No cascade: the create's rollback removes
+		// the host account it made, and one that existed before is not this
+		// box's to remove.
+		if leftNothing {
+			return &pb.DeleteContainerResponse{
+				Message:       fmt.Sprintf("Failed create for user %s cleared; it left no container", req.Username),
+				ContainerName: containerName,
+			}, nil
 		}
 		s.uncancelPendingCreation(req.Username, cancelledCreate)
 		return nil, fmt.Errorf("failed to delete container: %w", err)
@@ -1891,6 +1926,17 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 		Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 		ContainerName: containerName,
 	}, nil
+}
+
+// loadFailedCreation returns the user's pending entry if its create failed, or
+// nil (#4535).
+func (s *ContainerServer) loadFailedCreation(username string) *PendingCreation {
+	s.pendingMu.RLock()
+	defer s.pendingMu.RUnlock()
+	if p := s.pendingCreations[username]; p != nil && p.Done && p.Error != nil {
+		return p
+	}
+	return nil
 }
 
 // retirePendingCreation drops the user's pending-creation entry, but only if it
@@ -2182,10 +2228,10 @@ func (s *ContainerServer) StartContainer(ctx context.Context, req *pb.StartConta
 		// processes won't see the change (POSIX inherit-at-fork), but new
 		// execs and new sessions will.
 		if s.loadSecretsStore() != nil {
-			if n, err := s.stampSecrets(ctx, req.Username); err != nil {
+			if res, err := s.stampSecrets(ctx, req.Username); err != nil {
 				log.Printf("[secrets] failed to re-deliver on start of %q's box: %v (continuing)", req.Username, err)
-			} else if n > 0 {
-				log.Printf("[secrets] re-delivered %d secret(s) to %q's box at start time", n, req.Username)
+			} else if res.Delivered > 0 {
+				log.Printf("[secrets] re-delivered %d secret(s) to %q's box at start time", res.Delivered, req.Username)
 			}
 		}
 	}

@@ -28,6 +28,7 @@ import (
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/internal/autosleep"
+	"github.com/footprintai/containarium/internal/boxwake"
 	"github.com/footprintai/containarium/internal/cloud"
 	clusterstore "github.com/footprintai/containarium/internal/cluster"
 	"github.com/footprintai/containarium/internal/codeegress"
@@ -1275,49 +1276,24 @@ skipAppHosting:
 		if envPG := os.Getenv("CONTAINARIUM_POSTGRES_URL"); envPG != "" {
 			postgresConnString = envPG
 		} else {
-			// Try to auto-detect existing postgres container first
+			// Use this host's core Postgres: the existing one when its setup
+			// finished, else provision it or finish setting it up.
 			if incusClient, err := incus.New(); err == nil {
-				if pgInfo, err := incusClient.FindContainerByRole(incus.RolePostgres); err == nil && pgInfo.IPAddress != "" {
-					// The same password the app-hosting path resolves (secret
-					// file, env, then the dev default), not the compiled-in
-					// default unconditionally (#2091).
-					pgPassword, _, pwErr := ResolvePostgresPassword()
-					if pwErr != nil {
-						log.Printf("ERROR: %v — using the compiled-in default for the detected Postgres", pwErr)
-						pgPassword = DefaultPostgresPassword
-					}
-					postgresConnString = PostgresDSN(DefaultPostgresUser, pgPassword,
-						pgInfo.IPAddress, DefaultPostgresPort, DefaultPostgresDB)
-					log.Printf("Detected existing PostgreSQL at: %s", pgInfo.IPAddress)
-					// Re-apply the systemd Restart=on-failure override even
-					// for pre-existing containers. The non-app-hosting code
-					// path doesn't go through EnsurePostgres (which would
-					// normally apply this), so containers provisioned before
-					// the restart-policy code existed — or rebuilt from a
-					// template that pre-dates it — will silently lack
-					// auto-restart on OOM. Idempotent.
-					cs := NewCoreServices(incusClient, CoreServicesConfig{})
-					cs.ensurePostgresRestartPolicy()
+				networkCIDR := "10.100.0.0/24"
+				if subnet, err := incusClient.GetNetworkSubnet("incusbr0"); err == nil {
+					networkCIDR = subnet
+				}
+				cs := NewCoreServices(incusClient, CoreServicesConfig{
+					NetworkCIDR: networkCIDR,
+				})
+				connString, setupRan, err := cs.localPostgres(context.Background(), incusClient)
+				if err != nil {
+					log.Printf("Warning: Failed to provision core-postgres: %v. DB-dependent features disabled.", err)
 				} else {
-					// No postgres container found — provision one
-					log.Printf("Provisioning core-postgres for local security scanning...")
-					networkCIDR := "10.100.0.0/24"
-					if subnet, err := incusClient.GetNetworkSubnet("incusbr0"); err == nil {
-						networkCIDR = subnet
-					}
-					cs := NewCoreServices(incusClient, CoreServicesConfig{
-						NetworkCIDR: networkCIDR,
-					})
-					connString, err := cs.EnsurePostgres(context.Background())
-					if err != nil {
-						log.Printf("Warning: Failed to provision core-postgres: %v. DB-dependent features disabled.", err)
-					} else {
-						postgresConnString = connString
-						log.Printf("Core PostgreSQL ready: %s", cs.GetPostgresIP())
-						// Keep coreServices reference for security container provisioning
-						if coreServices == nil {
-							coreServices = cs
-						}
+					postgresConnString = connString
+					// Keep coreServices reference for security container provisioning
+					if setupRan && coreServices == nil {
+						coreServices = cs
 					}
 				}
 			}
@@ -4023,6 +3999,18 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 			ttlsweeper.Options{},
 		)
 		ds.sandboxTTLSweeperManager.Start(ctx)
+	}
+
+	// Wake-on-SSH (#4530): the login wrapper asks for a wake over a local
+	// socket. Without the socket, SSH to a stopped box is refused; running
+	// boxes are unaffected, so the daemon still comes up.
+	if ds.containerServer != nil && ds.containerServer.boxes().Kind() != box.KindK8s {
+		if stopWake, werr := boxwake.Listen(boxwake.SocketPath, ds.containerServer); werr != nil {
+			log.Printf("[wake] SSH wake disabled, SSH to a stopped box is refused: %v", werr)
+		} else {
+			defer stopWake()
+			log.Printf("[wake] SSH wake enabled on %s", boxwake.SocketPath)
+		}
 	}
 
 	// Orphan reaper (#835): periodically userdel host accounts whose
