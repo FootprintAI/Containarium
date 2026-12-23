@@ -27,6 +27,8 @@ type Manager struct {
 	proxy       *ProxyManager
 	incusClient incus.Backend
 	baseDomain  string
+	// locks serialises DeployApp and DeleteApp of one app (#4542 B4).
+	locks appLocks
 }
 
 // ManagerConfig holds configuration for the manager
@@ -98,6 +100,11 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 		return nil, nil, fmt.Errorf("user container is not running")
 	}
 
+	// Hold the app's lock until the final save, so a delete of this app
+	// cannot remove its row while the build runs and leave the route added
+	// below held by no record.
+	defer m.locks.lock(req.Username, req.AppName)()
+
 	// Default port
 	port := req.Port
 	if port == 0 {
@@ -116,7 +123,7 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 		// is not re-validated, so apps created before validation keep
 		// deploying.
 		subdomain = existingApp.Subdomain
-		if req.Subdomain != "" && !strings.EqualFold(req.Subdomain, subdomain) {
+		if req.Subdomain != "" && !sameAppHost(req.Subdomain, subdomain, m.baseDomain) {
 			return nil, nil, fmt.Errorf("%w: app %q already uses subdomain %q; delete the app and deploy it again to use another one",
 				ErrSubdomainChange, req.AppName, subdomain)
 		}
@@ -253,9 +260,12 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	}
 
 	// Configure reverse proxy
+	routeAdded := false
 	if err := m.proxy.AddRoute(subdomain, containerInfo.IPAddress, int(port)); err != nil {
 		// Log but don't fail - app is running, just not publicly accessible
 		app.ErrorMessage = fmt.Sprintf("warning: proxy configuration failed: %v", err)
+	} else {
+		routeAdded = true
 	}
 
 	// Update final state
@@ -263,10 +273,39 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	app.DeployedAt = timestamppb.Now()
 	app.UpdatedAt = timestamppb.Now()
 	if err := m.store.Save(ctx, app); err != nil {
+		if routeAdded {
+			m.rollbackRoute(ctx, app)
+		}
 		return nil, nil, fmt.Errorf("failed to save final state: %w", err)
 	}
 
 	return app, detectedLang, nil
+}
+
+// rollbackRoute removes the route DeployApp just added for app when its final
+// save failed, so that no route is left for a label the record may not hold.
+// It leaves the route alone when another app holds the label (its route
+// shares the id), or when that cannot be established.
+func (m *Manager) rollbackRoute(ctx context.Context, app *v1.App) {
+	label := strings.ToLower(app.Subdomain)
+	hosts := []string{label}
+	if m.baseDomain != "" {
+		hosts = append(hosts, strings.TrimSuffix(label, "."+strings.ToLower(m.baseDomain))+"."+strings.ToLower(m.baseDomain))
+	}
+	holders, err := m.store.SubdomainHolders(ctx, hosts)
+	if err != nil {
+		log.Printf("[Manager] DeployApp: final save failed and the holder of %q cannot be read, route kept: %v", app.Subdomain, err)
+		return
+	}
+	for _, h := range holders {
+		if h.Username != app.Username || h.Name != app.Name {
+			log.Printf("[Manager] DeployApp: final save failed; %q is held by another app, route kept", app.Subdomain)
+			return
+		}
+	}
+	if err := m.proxy.RemoveRoute(app.Subdomain); err != nil {
+		log.Printf("[Manager] DeployApp: final save failed and removing the route for %q failed: %v", app.Subdomain, err)
+	}
 }
 
 // StopApp stops a running application
@@ -366,6 +405,9 @@ func (m *Manager) RestartApp(ctx context.Context, username, appName string) (*v1
 
 // DeleteApp deletes an application
 func (m *Manager) DeleteApp(ctx context.Context, username, appName string, removeData bool) error {
+	// Wait for a deploy of this app to reach its final save (#4542 B4).
+	defer m.locks.lock(username, appName)()
+
 	app, err := m.store.GetByName(ctx, username, appName)
 	if err != nil {
 		return fmt.Errorf("app not found: %w", err)

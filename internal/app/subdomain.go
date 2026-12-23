@@ -77,3 +77,16 @@ func checkSubdomainFree(ctx context.Context, store AppStore, baseDomain, subdoma
 	}
 	return nil
 }
+
+// sameAppHost reports whether a requested label and a stored subdomain name
+// the same host: case is ignored, and a legacy stored value of
+// "<label>.<base>" equals "<label>".
+func sameAppHost(requested, stored, baseDomain string) bool {
+	r, st := strings.ToLower(requested), strings.ToLower(stored)
+	if baseDomain != "" {
+		suffix := "." + strings.ToLower(baseDomain)
+		r = strings.TrimSuffix(r, suffix)
+		st = strings.TrimSuffix(st, suffix)
+	}
+	return r == st
+}

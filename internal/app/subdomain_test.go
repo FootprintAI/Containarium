@@ -11,8 +11,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/incus/incustest"
@@ -45,11 +49,15 @@ func TestValidateAppSubdomain(t *testing.T) {
 }
 
 // memAppStore is an in-memory AppStore keyed by username/name. Its holder
-// lookup compares case-insensitively, like the Postgres store.
+// lookup compares case-insensitively, and a save of a different id under a
+// held username/name fails, like the Postgres store.
 type memAppStore struct {
 	AppStore
+	mu    sync.Mutex
 	apps  map[string]*v1.App
 	saves int
+	// failSave, when set, makes Save fail for the app states it returns true for.
+	failSave func(*v1.App) bool
 }
 
 func newMemAppStore(apps ...*v1.App) *memAppStore {
@@ -61,16 +69,51 @@ func newMemAppStore(apps ...*v1.App) *memAppStore {
 }
 
 func (s *memAppStore) GetByName(_ context.Context, username, name string) (*v1.App, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if a, ok := s.apps[username+"/"+name]; ok {
-		return a, nil
+		return proto.Clone(a).(*v1.App), nil
 	}
 	return nil, ErrNotFound
 }
 
 func (s *memAppStore) Save(_ context.Context, a *v1.App) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failSave != nil && s.failSave(a) {
+		return errors.New("save failed")
+	}
+	key := a.Username + "/" + a.Name
+	if old, ok := s.apps[key]; ok && old.Id != a.Id {
+		return ErrAlreadyExists
+	}
 	s.saves++
-	s.apps[a.Username+"/"+a.Name] = a
+	s.apps[key] = proto.Clone(a).(*v1.App)
 	return nil
+}
+
+func (s *memAppStore) Delete(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, a := range s.apps {
+		if a.Id == id {
+			delete(s.apps, k)
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+// subdomains returns the held subdomains, sorted.
+func (s *memAppStore) subdomains() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, a := range s.apps {
+		out = append(out, a.Subdomain)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (s *memAppStore) List(context.Context, string, v1.AppState) ([]*v1.App, error) {
@@ -78,6 +121,8 @@ func (s *memAppStore) List(context.Context, string, v1.AppState) ([]*v1.App, err
 }
 
 func (s *memAppStore) SubdomainHolders(_ context.Context, hosts []string) ([]AppRef, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var out []AppRef
 	for _, a := range s.apps {
 		if slices.Contains(hosts, strings.ToLower(a.Subdomain)) {
@@ -132,7 +177,7 @@ func TestRemoveRouteRejectsPathChanging(t *testing.T) {
 	}))
 	defer srv.Close()
 	p := NewProxyManager(srv.URL, "")
-	for _, bad := range []string{"", "a/b", "a?x", "../x", "a%2fb", "a#b", "a b"} {
+	for _, bad := range []string{"", "a/b", "a?x", "../x", "a..b", "a%2fb", "a#b", "a b", `a\b`, "a\tb", "a\rb", "a\nb"} {
 		if err := p.RemoveRoute(bad); err == nil {
 			t.Errorf("RemoveRoute(%q) should fail", bad)
 		}
@@ -189,13 +234,18 @@ func dockerfileTarball(t *testing.T) []byte {
 }
 
 func newDeployManager(t *testing.T, apps ...*v1.App) (*Manager, *memAppStore, *fakeCaddyAdmin) {
+	m, store, f, _ := newDeployManagerWithBackend(t, apps...)
+	return m, store, f
+}
+
+func newDeployManagerWithBackend(t *testing.T, apps ...*v1.App) (*Manager, *memAppStore, *fakeCaddyAdmin, *incustest.MockBackend) {
 	t.Helper()
 	f, p := newFakeCaddyAdmin(t, "reverse_proxy")
 	backend := incustest.NewMockBackend()
 	backend.Containers["alice-container"] = &incus.ContainerInfo{Name: "alice-container", State: "Running", IPAddress: "10.0.0.9"}
 	store := newMemAppStore(apps...)
 	m := NewManager(store, backend, ManagerConfig{BaseDomain: "example.com", Proxy: p})
-	return m, store, f
+	return m, store, f, backend
 }
 
 func routeHosts(t *testing.T, f *fakeCaddyAdmin) []string {
@@ -313,5 +363,136 @@ func TestDeployApp_GrandfathersStoredLabels(t *testing.T) {
 				t.Errorf("routes = %v, want [%s]", got, tt.host)
 			}
 		})
+	}
+}
+
+// A redeploy of a legacy app stored as "<label>.<base>" may pass --subdomain
+// <label>: it names the same host, so it is not a change.
+func TestDeployApp_RedeployLegacyDottedWithBareLabel(t *testing.T) {
+	m, _, f := newDeployManager(t, &v1.App{Id: "id-1", Username: "alice", Name: "web", Subdomain: "legacy.example.com"})
+	if _, _, err := m.DeployApp(context.Background(), deployReq(t, "legacy")); err != nil {
+		t.Fatalf("DeployApp: %v", err)
+	}
+	if got := routeHosts(t, f); !slices.Equal(got, []string{"legacy.example.com"}) {
+		t.Errorf("routes = %v, want the stored host", got)
+	}
+}
+
+// B4: the app is deleted, and deployed again under another label, while its
+// first deploy is still building. When everything has finished, every routed
+// host must be held by a stored app.
+func TestDeployApp_DeleteDuringBuildLeavesNoOrphanRoute(t *testing.T) {
+	m, store, f, backend := newDeployManagerWithBackend(t)
+	var first atomic.Bool
+	var wg sync.WaitGroup
+	backend.ExecWithOutputFunc = func(_ string, cmd []string) (string, string, error) {
+		if len(cmd) > 1 && cmd[0] == "podman" && cmd[1] == "build" && first.CompareAndSwap(false, true) {
+			func() {
+				done := make(chan struct{})
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer close(done)
+					if err := m.DeleteApp(context.Background(), "alice", "web", false); err != nil {
+						t.Errorf("DeleteApp: %v", err)
+					}
+					if _, _, err := m.DeployApp(context.Background(), deployReq(t, "second")); err != nil {
+						t.Errorf("second DeployApp: %v", err)
+					}
+				}()
+				// Let the delete and the second deploy run now if nothing
+				// holds them back.
+				select {
+				case <-done:
+				case <-time.After(300 * time.Millisecond):
+				}
+			}()
+		}
+		return "", "", nil
+	}
+
+	_, _, firstErr := m.DeployApp(context.Background(), deployReq(t, "first"))
+	wg.Wait()
+	t.Logf("first DeployApp: %v", firstErr)
+
+	held := map[string]bool{}
+	for _, sd := range store.subdomains() {
+		held[sd+".example.com"] = true
+	}
+	for _, h := range routeHosts(t, f) {
+		if !held[h] {
+			t.Errorf("route %s is held by no stored app (held: %v)", h, store.subdomains())
+		}
+	}
+}
+
+// A final save that fails takes the route it just added back out.
+func TestDeployApp_FailedFinalSaveRemovesRoute(t *testing.T) {
+	m, store, f := newDeployManager(t)
+	store.failSave = func(a *v1.App) bool { return a.State == v1.AppState_APP_STATE_RUNNING }
+	if _, _, err := m.DeployApp(context.Background(), deployReq(t, "shop")); err == nil {
+		t.Fatal("DeployApp succeeded, want the final save error")
+	}
+	if got := routeHosts(t, f); len(got) != 0 {
+		t.Errorf("routes = %v, want none after a failed final save", got)
+	}
+}
+
+// The rollback never removes a route for a label another app holds.
+func TestDeployApp_RollbackKeepsAnotherAppsRoute(t *testing.T) {
+	m, store, f := newDeployManager(t)
+	store.failSave = func(a *v1.App) bool {
+		if a.State != v1.AppState_APP_STATE_RUNNING {
+			return false
+		}
+		// Between the label check and the final save, another tenant came
+		// to hold the label (for example through another daemon).
+		store.apps["bob/x"] = &v1.App{Id: "id-bob", Username: "bob", Name: "x", Subdomain: "shop"}
+		return true
+	}
+	if _, _, err := m.DeployApp(context.Background(), deployReq(t, "shop")); err == nil {
+		t.Fatal("DeployApp succeeded, want the final save error")
+	}
+	for _, w := range f.takeWrites() {
+		if strings.HasPrefix(w, "DELETE") {
+			t.Errorf("rollback removed a route another app holds: %s", w)
+		}
+	}
+}
+
+// A delete issued while the deploy builds wins once both have finished: no
+// row and no route are left (without the per-app lock the deploy's final save
+// re-inserts the deleted row and keeps its route).
+func TestDeployApp_DeleteDuringBuildWins(t *testing.T) {
+	m, store, f, backend := newDeployManagerWithBackend(t)
+	var first atomic.Bool
+	var wg sync.WaitGroup
+	backend.ExecWithOutputFunc = func(_ string, cmd []string) (string, string, error) {
+		if len(cmd) > 1 && cmd[0] == "podman" && cmd[1] == "build" && first.CompareAndSwap(false, true) {
+			done := make(chan struct{})
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer close(done)
+				if err := m.DeleteApp(context.Background(), "alice", "web", false); err != nil {
+					t.Errorf("DeleteApp: %v", err)
+				}
+			}()
+			select {
+			case <-done:
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		return "", "", nil
+	}
+	if _, _, err := m.DeployApp(context.Background(), deployReq(t, "first")); err != nil {
+		t.Logf("DeployApp: %v", err)
+	}
+	wg.Wait()
+	if got := store.subdomains(); len(got) != 0 {
+		t.Errorf("stored apps = %v, want none after the delete", got)
+	}
+	if got := routeHosts(t, f); len(got) != 0 {
+		t.Errorf("routes = %v, want none after the delete", got)
 	}
 }
