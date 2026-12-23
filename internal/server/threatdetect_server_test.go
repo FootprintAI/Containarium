@@ -336,9 +336,16 @@ type fakeFindingReader struct {
 	lastFilter threatdetect.ListFilter
 	resolved   *threatdetect.Finding
 	resolveErr error
+	// byID, when it holds the id, is what Get returns; otherwise Get reports
+	// the finding as not found. resolveCalls counts Resolve calls.
+	byID         map[int64]*threatdetect.Finding
+	resolveCalls int
 }
 
 func (f *fakeFindingReader) Get(ctx context.Context, id int64) (*threatdetect.Finding, error) {
+	if fd, ok := f.byID[id]; ok {
+		return fd, nil
+	}
 	return nil, threatdetect.ErrFindingNotFound
 }
 
@@ -348,6 +355,7 @@ func (f *fakeFindingReader) List(ctx context.Context, filter threatdetect.ListFi
 }
 
 func (f *fakeFindingReader) Resolve(ctx context.Context, id int64) (*threatdetect.Finding, error) {
+	f.resolveCalls++
 	if f.resolveErr != nil {
 		return nil, f.resolveErr
 	}
@@ -506,5 +514,84 @@ func TestProcessResponderDegradedReason(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// A non-admin caller resolves only findings of their own tenant. Another
+// tenant's finding looks exactly like a missing one, so the id reveals
+// nothing, and the store is never asked to resolve it.
+func TestResolveFinding_NonAdmin_OtherTenantsFinding_LooksMissing(t *testing.T) {
+	store := &fakeFindingReader{
+		byID:     map[int64]*threatdetect.Finding{7: {ID: 7, TenantID: "bob", State: threatdetect.FindingStateOpen}},
+		resolved: &threatdetect.Finding{ID: 7, TenantID: "bob", State: threatdetect.FindingStateResolved},
+	}
+	s := NewThreatDetectionServer(nil, false, false, "")
+	s.SetFindingStore(store)
+	ctx := auth.ContextWithTestSubject(context.Background(), "alice", "member")
+
+	resp, err := s.ResolveFinding(ctx, &pb.ResolveFindingRequest{Id: 7})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("code = %v (err %v), want NotFound", status.Code(err), err)
+	}
+	if resp != nil {
+		t.Error("the other tenant's finding was returned")
+	}
+	if store.resolveCalls != 0 {
+		t.Error("the store was asked to resolve another tenant's finding")
+	}
+	// Same answer as an id that does not exist.
+	_, err2 := s.ResolveFinding(ctx, &pb.ResolveFindingRequest{Id: 8})
+	if status.Code(err2) != status.Code(err) || status.Convert(err2).Message() != status.Convert(err).Message() {
+		t.Errorf("missing id answers %v / %q, other tenant's answers %v / %q: they must match",
+			status.Code(err2), status.Convert(err2).Message(), status.Code(err), status.Convert(err).Message())
+	}
+}
+
+// A finding with no tenant (a host-level finding) is not any tenant's to close.
+func TestResolveFinding_NonAdmin_HostLevelFinding_LooksMissing(t *testing.T) {
+	store := &fakeFindingReader{
+		byID: map[int64]*threatdetect.Finding{3: {ID: 3, TenantID: "", State: threatdetect.FindingStateOpen}},
+	}
+	s := NewThreatDetectionServer(nil, false, false, "")
+	s.SetFindingStore(store)
+	ctx := auth.ContextWithTestSubject(context.Background(), "alice", "member")
+	if _, err := s.ResolveFinding(ctx, &pb.ResolveFindingRequest{Id: 3}); status.Code(err) != codes.NotFound {
+		t.Fatalf("code = %v, want NotFound", status.Code(err))
+	}
+	if store.resolveCalls != 0 {
+		t.Error("the store was asked to resolve a host-level finding for a tenant")
+	}
+}
+
+func TestResolveFinding_NonAdmin_OwnFinding_Resolves(t *testing.T) {
+	store := &fakeFindingReader{
+		byID:     map[int64]*threatdetect.Finding{5: {ID: 5, TenantID: "alice", State: threatdetect.FindingStateOpen}},
+		resolved: &threatdetect.Finding{ID: 5, TenantID: "alice", State: threatdetect.FindingStateResolved},
+	}
+	s := NewThreatDetectionServer(nil, false, false, "")
+	s.SetFindingStore(store)
+	ctx := auth.ContextWithTestSubject(context.Background(), "alice", "member")
+	resp, err := s.ResolveFinding(ctx, &pb.ResolveFindingRequest{Id: 5})
+	if err != nil {
+		t.Fatalf("ResolveFinding: %v", err)
+	}
+	if resp.Finding.State != pb.FindingState_FINDING_STATE_RESOLVED || store.resolveCalls != 1 {
+		t.Errorf("state = %v, resolve calls = %d, want RESOLVED and 1", resp.Finding.State, store.resolveCalls)
+	}
+}
+
+// An admin resolves any tenant's finding, as before, without a lookup first.
+func TestResolveFinding_Admin_AnyTenant(t *testing.T) {
+	store := &fakeFindingReader{
+		resolved: &threatdetect.Finding{ID: 7, TenantID: "bob", State: threatdetect.FindingStateResolved},
+	}
+	s := NewThreatDetectionServer(nil, false, false, "")
+	s.SetFindingStore(store)
+	ctx := auth.ContextWithTestSubject(context.Background(), "ops", auth.RoleAdmin)
+	if _, err := s.ResolveFinding(ctx, &pb.ResolveFindingRequest{Id: 7}); err != nil {
+		t.Fatalf("ResolveFinding: %v", err)
+	}
+	if store.resolveCalls != 1 {
+		t.Errorf("resolve calls = %d, want 1", store.resolveCalls)
 	}
 }
