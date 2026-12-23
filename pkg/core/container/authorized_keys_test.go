@@ -422,6 +422,11 @@ func stubJumpHostSteps(t *testing.T, exists bool) (useradd, healed *bool) {
 	t.Helper()
 	prevExists, prevAdd, prevHeal := jumpUserExists, jumpUseradd, jumpSelfHeal
 	t.Cleanup(func() { jumpUserExists, jumpUseradd, jumpSelfHeal = prevExists, prevAdd, prevHeal })
+	// The tenant-group join (#4554) runs after the key step on both paths;
+	// keep it off the host as well.
+	prevJoin := joinTenantGroupFn
+	t.Cleanup(func() { joinTenantGroupFn = prevJoin })
+	joinTenantGroupFn = func(string) (bool, error) { return false, nil }
 	var added, heal bool
 	jumpUserExists = func(string) bool { return exists }
 	jumpUseradd = func(string, bool) error { added = true; return errors.New("stub: no useradd in tests") }
