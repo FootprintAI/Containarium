@@ -331,7 +331,9 @@ type NodeGroup struct {
 	// Nodes the reconciler keeps at minimum (>= 0).
 	MinNodes int32 `protobuf:"varint,3,opt,name=min_nodes,json=minNodes,proto3" json:"min_nodes,omitempty"`
 	// Hard ceiling the autoscaler may not exceed (>= min_nodes, >= 1
-	// across the pool).
+	// across the pool). At most 1,000 per group, and the sum of max_nodes
+	// across the pool at most 5,000; a request above either is refused
+	// with INVALID_ARGUMENT.
 	MaxNodes      int32 `protobuf:"varint,4,opt,name=max_nodes,json=maxNodes,proto3" json:"max_nodes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

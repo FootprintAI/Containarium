@@ -167,6 +167,16 @@ route, rows, and minted tokens.
 | Remove a node | cluster-autoscaler | sustained low commitment (requests/allocatable) with all pods relocatable |
 | Refuse any of the above | daemon | per-group `min/max_nodes`, `CONTAINARIUM_CLUSTER_MAX_*`, and the host CPU-admission gate — every refusal recorded as a `ScaleEvent` |
 
+**Node bounds.** `CreateCluster` and `UpdateClusterNodePool` refuse a
+node group with `max_nodes` above 1,000, or a pool whose `max_nodes` add
+up to more than 5,000, with `INVALID_ARGUMENT`. A cluster stored before
+these bounds existed is not rewritten: the reconciler, the readiness
+count and the autoscaler provider all read its groups clamped to 1,000
+per group, and its creation targets cut to 5,000 in total, in group
+order, never below one node for a group that had any. The daemon logs a
+warning once per clamped cluster, and refuses (and records) an
+autoscaler increase that would take the pool over the total.
+
 Two ratios, two jobs. The **node commitment ratio** (Σ pod requests /
 node allocatable — the scheduler's currency) is what creates and
 resolves scaling pressure. The **host overcommit ratio** (committed

@@ -20976,7 +20976,7 @@
         "maxNodes": {
           "type": "integer",
           "format": "int32",
-          "description": "Hard ceiling the autoscaler may not exceed (\u003e= min_nodes, \u003e= 1\nacross the pool)."
+          "description": "Hard ceiling the autoscaler may not exceed (\u003e= min_nodes, \u003e= 1\nacross the pool). At most 1,000 per group, and the sum of max_nodes\nacross the pool at most 5,000; a request above either is refused\nwith INVALID_ARGUMENT."
         }
       },
       "description": "NodeGroup is a typed worker size class. The autoscaler advertises one\nnode group per class and picks the class whose template fits pending\npods; the template it advertises MUST equal `size` (truthfulness the\nfit simulation depends on)."
