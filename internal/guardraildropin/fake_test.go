@@ -68,6 +68,7 @@ type fakeBox struct {
 	runUserDenied bool
 	ps            string
 	psErr         error             // when set, the process listing fails
+	stampExit     int               // when set, the stamp script's exit status
 	stampErr      error             // when set, reading a hook stamp fails
 	systemctlErr  error             // when set, the engine is-active check fails
 	socketErr     error             // when set, the engine socket test fails
@@ -341,6 +342,9 @@ func (f *fakeBox) script(script string, args []string) (string, string, int, err
 		}
 		return f.claudeStat + "\n" + fakeClientPath + "\n/home/alice\n", "", 0, nil
 	case stampMTimeScript:
+		if f.stampExit != 0 {
+			return "", "", f.stampExit, nil
+		}
 		if f.noEnviron {
 			return "", "", stampUnreadableExit, nil
 		}
