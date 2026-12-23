@@ -2508,9 +2508,11 @@ type GuardrailHookBoxCoverage struct {
 	// Why the box is not covered. UNSPECIFIED for a covered box and for one
 	// that was not checked.
 	Cause AgentTrafficCoverageCause `protobuf:"varint,10,opt,name=cause,proto3,enum=containarium.v1.AgentTrafficCoverageCause" json:"cause,omitempty"`
-	// The client processes running at the last check, each value once. Empty
-	// when the process list was not read, and when the only client processes
-	// belong to other users. The process list holds no command line.
+	// The client processes running at the last check, each value once. Filled
+	// whenever the process list was read, also when a later step left
+	// `coverage` UNKNOWN. Empty when the list was not read, and when the only
+	// client processes belong to other users. The process list holds no
+	// command line.
 	SurfacesSeen  []AgentTrafficSurface `protobuf:"varint,11,rep,packed,name=surfaces_seen,json=surfacesSeen,proto3,enum=containarium.v1.AgentTrafficSurface" json:"surfaces_seen,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

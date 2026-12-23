@@ -79,6 +79,51 @@ func TestCheck_CauseAndSurfaces(t *testing.T) {
 	}
 }
 
+// An UNKNOWN from a step after the process list was read still says what was
+// running; one from before the read does not ask the box for the list, and a
+// list that failed is not asked for again (#4587).
+func TestCheck_SurfacesOnUnknown(t *testing.T) {
+	old := "41 900 alice claude\n"
+	lost := errors.New("exec failed")
+	tests := []struct {
+		name     string
+		noEngine bool
+		setup    func(*fakeBox)
+		surfaces surfaces
+		psRuns   int
+	}{
+		{"stamp lookup errors", false, func(b *fakeBox) { b.ps = old; b.stampErr = lost }, surfaces{interactive}, 1},
+		{"stamp lookup errors, both users", false, func(b *fakeBox) {
+			b.ps = old + "42 900 ctn-run claude\n"
+			b.stampErr = lost
+		}, surfaces{agentRun, interactive}, 1},
+		{"stamp lookup errors, no engine configured", true, func(b *fakeBox) { b.ps = old; b.stampErr = lost }, surfaces{interactive}, 1},
+		{"process list fails", false, func(b *fakeBox) { b.ps = old; b.psErr = lost }, nil, 1},
+		{"engine check fails before the list is read", false, func(b *fakeBox) { b.ps = old; b.systemctlErr = lost }, nil, 0},
+		{"box unreachable", false, func(b *fakeBox) { b.ps = old; b.execErr = lost }, nil, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, box := newTestChecker(t)
+			if tc.noEngine {
+				c.opts.EngineAddr, c.socket, c.engineUnit = "", "", ""
+				var err error
+				if c.dropIn, err = Render(c.opts.HookTimeout, "", c.opts.WrapFailedCommands); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.install(testBox, testUser); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tc.setup(box)
+			got := c.check(testBox, testUser, mustCurrent(t, c))
+			if got.Coverage != unknownC || !slices.Equal(got.Surfaces, tc.surfaces) || len(box.psArgs) != tc.psRuns {
+				t.Fatalf("got %v / %v / %d ps runs (%s), want %v / %v / %d", got.Coverage, got.Surfaces, len(box.psArgs), got.Detail, unknownC, tc.surfaces, tc.psRuns)
+			}
+		})
+	}
+}
+
 // A result that a later step turns into not covered gets a cause too.
 func TestCause_FollowsFinalCoverage(t *testing.T) {
 	r := withCause(withEngineError(Result{Coverage: covered}, errors.New("no engine")))
