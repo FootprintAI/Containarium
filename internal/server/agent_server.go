@@ -264,12 +264,15 @@ type AgentSkillServer struct {
 	// run's box is provisioned, reapSkillRun once its journal directory is
 	// reaped, both wired by NewCrewServer onto the same store crewRunMembers
 	// already reads from.
-	runIndex         runMemberIndex
-	crewRunMembers   crewRunMembersFunc
-	recordSkillRun   recordSkillRunFunc
-	reapSkillRun     reapSkillRunFunc
-	execScript       boxScriptFunc
-	runLogPoll       time.Duration
+	runIndex       runMemberIndex
+	crewRunMembers crewRunMembersFunc
+	recordSkillRun recordSkillRunFunc
+	reapSkillRun   reapSkillRunFunc
+	execScript     boxScriptFunc
+	runLogPoll     time.Duration
+	// boxNames overrides the container listing runBox searches for an owner's
+	// box; nil lists the container manager's boxes.
+	boxNames         func() ([]string, error)
 	journalRetention time.Duration
 
 	// boxOps overrides the container manager for a run's seed, git fetch,
@@ -533,7 +536,7 @@ func (s *AgentSkillServer) ProvisionSkillBox(ctx context.Context, req *pb.Provis
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
-	_, box, fresh, err := s.provisionBoxOnly(ctx, skill, req.GetBackendId(), req.GetPool())
+	_, box, fresh, err := s.provisionBoxOnly(ctx, skill, req.GetBackendId(), req.GetPool(), "")
 	if err != nil {
 		return nil, err
 	}
@@ -729,7 +732,7 @@ type startedSkillRun struct {
 // dispatched run goes through exactly the same path. On error nothing is
 // left to end: provisionSkillBox ends a partially minted lease itself.
 func (s *AgentSkillServer) beginSkillRun(ctx context.Context, req *pb.RunAgentSkillRequest) (*startedSkillRun, error) {
-	return s.beginSkillRunWith(ctx, req, provisionOptions{})
+	return s.beginSkillRunWith(ctx, req, provisionOptions{ownerBox: true})
 }
 
 // provisionOptions are the internal knobs a caller of beginSkillRunWith
@@ -753,6 +756,12 @@ type provisionOptions struct {
 	// org whose provider key the run spends. Empty = derive the owner from the
 	// box label or the caller, as before.
 	orgID string
+	// ownerBox gives a run made on behalf of an org a box of its own, named
+	// from the org, so two orgs running one skill never share a box, its UID
+	// or its workspace. Only the single-skill run path sets it; crew and
+	// dispatcher runs keep the per-skill box until their peer addressing is
+	// owner-aware.
+	ownerBox bool
 }
 
 // beginSkillRunWith is beginSkillRun with internal provisioning options.
@@ -1185,7 +1194,7 @@ func (s *AgentSkillServer) provisionSkillBox(ctx context.Context, skill *pb.Agen
 // directly so a crew member's box can exist — and a human can sign in to its
 // coding agent — before any inference credential does. No call on this path
 // ever reaches a model.
-func (s *AgentSkillServer) provisionBoxOnly(ctx context.Context, skill *pb.AgentSkill, backendID, pool string) (containerName string, box *pb.Container, freshBox bool, err error) {
+func (s *AgentSkillServer) provisionBoxOnly(ctx context.Context, skill *pb.AgentSkill, backendID, pool, owner string) (containerName string, box *pb.Container, freshBox bool, err error) {
 	// Phase 0 supports only the recipe_id box form (catalog skills). Inline
 	// recipes are an API-only construct deferred to a later phase.
 	recipeID := skill.GetRecipeId()
@@ -1196,10 +1205,12 @@ func (s *AgentSkillServer) provisionBoxOnly(ctx context.Context, skill *pb.Agent
 
 	// Deterministic box identity (concurrent same-skill runs collide — a later
 	// per-run-box / warm-pool concern, see docs/EPHEMERAL-SANDBOX-DESIGN.md).
-	name := "agent-" + skill.Id
-	if err := auth.AuthorizeTenant(ctx, name); err != nil {
+	// The caller is authorized for the skill's identity; the box itself is
+	// named for the owner when there is one (agent_box_owner.go).
+	if err := auth.AuthorizeTenant(ctx, boxTenantFor("", skill.Id)); err != nil {
 		return "", nil, false, err
 	}
+	name := boxTenantFor(owner, skill.Id)
 
 	// Provision the box, idempotently. The normal skill flow is run → (set a
 	// secret / inspect) → run again, and a crew re-drives its members every
@@ -1245,7 +1256,7 @@ func (s *AgentSkillServer) provisionBoxOnly(ctx context.Context, skill *pb.Agent
 				info = after
 			}
 			st := boxlxc.StatusFromInfo(info)
-			return skillBoxName(skill.Id), toProtoContainer(&st), false, nil
+			return boxContainerFor(owner, skill.Id), toProtoContainer(&st), false, nil
 		}
 
 		// First provision. Pass the daemon's version as the agent-runtime
@@ -1270,7 +1281,7 @@ func (s *AgentSkillServer) provisionBoxOnly(ctx context.Context, skill *pb.Agent
 		if derr != nil {
 			return "", nil, false, derr // already a gRPC status from deploy/CreateContainer
 		}
-		return skillBoxName(skill.Id), dep.Container, true, nil
+		return boxContainerFor(owner, skill.Id), dep.Container, true, nil
 	}
 }
 
@@ -1288,11 +1299,15 @@ func skillBoxName(skillID string) string { return "agent-" + skillID + "-contain
 func (s *AgentSkillServer) provisionSkillBoxWith(ctx context.Context, skill *pb.AgentSkill, backendID, pool, inputJSON, runID, gitSource, gitRef, gitCredential, trackerConnection string, opts provisionOptions) (containerName string, box *pb.Container, lease runlease.Lease, gitCommit, workspacePath string, engineRes agentengine.Resolved, err error) {
 	var noLease runlease.Lease
 
-	containerName, box, freshBox, err := s.provisionBoxOnly(ctx, skill, backendID, pool)
+	boxOwner := ""
+	if opts.ownerBox {
+		boxOwner = opts.orgID
+	}
+	containerName, box, freshBox, err := s.provisionBoxOnly(ctx, skill, backendID, pool, boxOwner)
 	if err != nil {
 		return "", nil, noLease, "", "", agentengine.Resolved{}, err
 	}
-	name := "agent-" + skill.Id
+	name := boxTenantFor(boxOwner, skill.Id)
 
 	// The run's lease: every credential minted below is recorded here so the
 	// run's exit can revoke exactly what the run was given (#1817). SeedDir is

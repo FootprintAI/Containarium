@@ -214,14 +214,14 @@ func TestSkillBox_FailedPostStartIsRunAgainOnNextRun(t *testing.T) {
 	s, skill := newPostStartSkillServer(t, boxes)
 	ctx := ctxAs("admin", true)
 
-	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", ""); err == nil {
+	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err == nil {
 		t.Fatal("first run: a failing post_start must fail the run")
 	}
 	if !boxes.pending(postStartSkillBox) {
 		t.Fatal("first run: the box must be marked not ready after its post_start failed")
 	}
 
-	_, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "")
+	_, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "", "")
 	if err == nil {
 		t.Fatal("second run reused a box whose post_start never completed and reported success")
 	}
@@ -244,7 +244,7 @@ func TestSkillBox_FailedPostStartIsRunAgainOnNextRun(t *testing.T) {
 	}
 
 	boxes.setExitCode(0)
-	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", ""); err != nil {
+	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err != nil {
 		t.Fatalf("third run: post_start now succeeds, got %v", err)
 	}
 	if got := boxes.runs(); got != 3 {
@@ -254,7 +254,7 @@ func TestSkillBox_FailedPostStartIsRunAgainOnNextRun(t *testing.T) {
 		t.Fatal("third run: a post_start that succeeded must clear the marker")
 	}
 
-	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", ""); err != nil {
+	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err != nil {
 		t.Fatalf("fourth run: %v", err)
 	}
 	if got := boxes.runs(); got != 3 {
@@ -270,7 +270,7 @@ func TestSkillBox_PreparedBoxSkipsPostStartOnReuse(t *testing.T) {
 	s, skill := newPostStartSkillServer(t, boxes)
 	ctx := ctxAs("admin", true)
 
-	if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", ""); err != nil || !fresh {
+	if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err != nil || !fresh {
 		t.Fatalf("first run: fresh=%v err=%v, want a fresh box and no error", fresh, err)
 	}
 	if boxes.pending(postStartSkillBox) {
@@ -280,7 +280,7 @@ func TestSkillBox_PreparedBoxSkipsPostStartOnReuse(t *testing.T) {
 		t.Errorf("post_start must run on a box already marked not ready; marker at each run = %v", got)
 	}
 	for i := 0; i < 2; i++ {
-		if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", ""); err != nil || fresh {
+		if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err != nil || fresh {
 			t.Fatalf("reuse %d: fresh=%v err=%v, want a reused box and no error", i, fresh, err)
 		}
 	}
@@ -292,7 +292,7 @@ func TestSkillBox_PreparedBoxSkipsPostStartOnReuse(t *testing.T) {
 	unmarked := newPostStartBoxes(1)
 	unmarked.boxes[postStartSkillBox] = map[string]string{}
 	s2, _ := newPostStartSkillServer(t, unmarked)
-	if _, _, fresh, err := s2.provisionBoxOnly(ctx, skill, "", ""); err != nil || fresh {
+	if _, _, fresh, err := s2.provisionBoxOnly(ctx, skill, "", "", ""); err != nil || fresh {
 		t.Fatalf("unmarked box: fresh=%v err=%v, want it reused", fresh, err)
 	}
 	if got := unmarked.runs(); got != 0 {
@@ -313,7 +313,7 @@ func TestSkillBox_DaemonStopDuringPostStartLeavesBoxNotReady(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _, _, _ = s.provisionBoxOnly(ctx, skill, "", "")
+		_, _, _, _ = s.provisionBoxOnly(ctx, skill, "", "", "")
 		t.Error("provisionBoxOnly returned; the exec was meant to never return")
 	}()
 	<-done
@@ -325,7 +325,7 @@ func TestSkillBox_DaemonStopDuringPostStartLeavesBoxNotReady(t *testing.T) {
 	boxes.onPostStart = nil
 	boxes.mu.Unlock()
 	restarted, _ := newPostStartSkillServer(t, boxes)
-	if _, _, _, err := restarted.provisionBoxOnly(ctx, skill, "", ""); err != nil {
+	if _, _, _, err := restarted.provisionBoxOnly(ctx, skill, "", "", ""); err != nil {
 		t.Fatalf("run after restart: %v", err)
 	}
 	if got := boxes.runs(); got != 2 {

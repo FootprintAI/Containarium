@@ -95,7 +95,7 @@ func (s *CrewServer) producePackIn(ctx context.Context, box, repoDir, artifactJS
 // checkout and its skill's egress policy, nothing else. Its lease carries no
 // credentials, and ending it removes the checkout like every member's.
 func (s *CrewServer) provisionProducerBox(ctx context.Context, skill *pb.AgentSkill, req *pb.RunCrewRequest, runID string) (runlease.Lease, string, error) {
-	box, _, _, err := s.agents.provisionBoxOnly(ctx, skill, req.GetBackendId(), req.GetPool())
+	box, _, _, err := s.agents.provisionBoxOnly(ctx, skill, req.GetBackendId(), req.GetPool(), "")
 	if err != nil {
 		return runlease.Lease{}, "", err
 	}

@@ -69,6 +69,45 @@ type reapSkillRunFunc func(ctx context.Context, runID string) error
 // memberBox is the container a skill's box runs in (provisionSkillBox).
 func memberBox(skillID string) string { return agentBoxPrefix + skillID + "-container" }
 
+// runBox is the container holding skillID's journal for runID: the skill's
+// own box, or the box of the owner the run was made for. Run ids are unique,
+// so at most one candidate holds the journal; when none does the original
+// box is returned and the read reports the journal missing as before.
+func (s *AgentSkillServer) runBox(exec boxScriptFunc, runID, skillID string) string {
+	legacy := memberBox(skillID)
+	names := s.boxNames
+	if names == nil && s.recipes != nil && s.recipes.containers != nil && s.recipes.containers.manager != nil {
+		names = func() ([]string, error) {
+			list, err := s.recipes.containers.manager.List()
+			if err != nil {
+				return nil, err
+			}
+			out := make([]string, 0, len(list))
+			for _, c := range list {
+				out = append(out, c.Name)
+			}
+			return out, nil
+		}
+	}
+	if names == nil {
+		return legacy
+	}
+	list, err := names()
+	if err != nil {
+		return legacy
+	}
+	check := "[ -f " + shellSingleQuote(journalFile(runID, skillID)) + " ] && echo yes || true"
+	for _, name := range list {
+		if !isOwnerBoxOf(name, skillID) {
+			continue
+		}
+		if out, err := exec(name, check); err == nil && strings.TrimSpace(out) == "yes" {
+			return name
+		}
+	}
+	return legacy
+}
+
 // journalFile is <root>/<run_id>/<skill_id>.jsonl. Both ids must already have
 // passed validRunPathID.
 func journalFile(runID, skillID string) string {
@@ -254,7 +293,16 @@ func (s *AgentSkillServer) TailRunLog(ctx context.Context, req *pb.TailRunLogReq
 		return nil, status.Error(codes.Unavailable, "no container backend to read the journal from")
 	}
 
-	path, box := journalFile(req.GetRunId(), skillID), memberBox(skillID)
+	path, box := journalFile(req.GetRunId(), skillID), s.runBox(exec, req.GetRunId(), skillID)
+	if box != memberBox(skillID) {
+		// An owner's box holds that owner's runs. An in-box agent token names
+		// only the skill, so it may read this journal only for its own run.
+		if _, roles, _ := auth.SubjectFromGRPCContext(ctx); !auth.HasRole(roles, auth.RoleAdmin) {
+			if claim, ok := auth.RunIDFromGRPCContext(ctx); !ok || claim != req.GetRunId() {
+				return nil, status.Error(codes.PermissionDenied, "not authorized for this run")
+			}
+		}
+	}
 	offset := req.GetStartOffset()
 	poll := s.runLogPoll
 	if poll <= 0 {

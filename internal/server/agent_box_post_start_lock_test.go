@@ -82,7 +82,7 @@ func startFirstDeploy(t *testing.T, s *AgentSkillServer, skill *pb.AgentSkill, a
 			done <- err
 			return
 		}
-		_, _, _, err := s.provisionBoxOnly(ctx, skill, "", "")
+		_, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "")
 		done <- err
 	}()
 	return done
@@ -119,7 +119,7 @@ func TestSkillBox_ConcurrentRunsRunPostStartOneAtATime(t *testing.T) {
 			gets := boxes.gets()
 			second := make(chan error, 1)
 			go func() {
-				_, _, _, err := s.provisionBoxOnly(ctxAs("admin", true), skill, "", "")
+				_, _, _, err := s.provisionBoxOnly(ctxAs("admin", true), skill, "", "", "")
 				second <- err
 			}()
 			waitFor(t, "the second run to look up the box", func() bool { return boxes.gets() > gets })
@@ -183,7 +183,7 @@ func TestSkillBox_WaitingRunHonoursCancel(t *testing.T) {
 	second := make(chan error, 1)
 	gets := boxes.gets()
 	go func() {
-		_, _, _, err := s.provisionBoxOnly(ctx, skill, "", "")
+		_, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "")
 		second <- err
 	}()
 	waitFor(t, "the second run to look up the box", func() bool { return boxes.gets() > gets })
@@ -257,7 +257,7 @@ func TestSkillBox_FailedMarkWriteIsReported(t *testing.T) {
 		boxes := newPostStartBoxes(1)
 		boxes.setConfigErr = errors.New("config write refused")
 		s, skill := newPostStartSkillServer(t, boxes)
-		_, _, _, err := s.provisionBoxOnly(ctx, skill, "", "")
+		_, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "")
 		if err == nil {
 			t.Fatal("a failed post_start must fail the run")
 		}
@@ -275,7 +275,7 @@ func TestSkillBox_FailedMarkWriteIsReported(t *testing.T) {
 		boxes := newPostStartBoxes(0)
 		boxes.setConfigErr = errors.New("config write refused")
 		s, skill := newPostStartSkillServer(t, boxes)
-		if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", ""); err != nil || !fresh {
+		if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err != nil || !fresh {
 			t.Fatalf("fresh=%v err=%v: a deploy whose post_start succeeded must not fail over the mark", fresh, err)
 		}
 	})
@@ -369,7 +369,7 @@ type skillRunResult struct {
 func runSkill(ctx context.Context, s *AgentSkillServer, skill *pb.AgentSkill) chan skillRunResult {
 	done := make(chan skillRunResult, 1)
 	go func() {
-		_, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "")
+		_, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "", "")
 		done <- skillRunResult{fresh, err}
 	}()
 	return done

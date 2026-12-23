@@ -286,7 +286,7 @@ func TestProvisionBoxOnly_HeldBoxIsRefused(t *testing.T) {
 	s := &AgentSkillServer{recipes: &RecipeServer{catalog: catalog, containers: b.server()}}
 	skill := &pb.AgentSkill{Id: "prep-skill", Box: &pb.AgentSkill_RecipeId{RecipeId: "prep"}}
 
-	_, _, _, err := s.provisionBoxOnly(ctxAs("admin", true), skill, "", "")
+	_, _, _, err := s.provisionBoxOnly(ctxAs("admin", true), skill, "", "", "")
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("code = %v (err %v), want FailedPrecondition", status.Code(err), err)
 	}
@@ -308,7 +308,7 @@ func TestProvisionBoxOnly_UnheldStoppedBoxStillStarts(t *testing.T) {
 	s := &AgentSkillServer{recipes: &RecipeServer{catalog: catalog, containers: b.server()}}
 	skill := &pb.AgentSkill{Id: "prep-skill", Box: &pb.AgentSkill_RecipeId{RecipeId: "prep"}}
 
-	if _, _, _, err := s.provisionBoxOnly(ctxAs("admin", true), skill, "", ""); err != nil {
+	if _, _, _, err := s.provisionBoxOnly(ctxAs("admin", true), skill, "", "", ""); err != nil {
 		t.Fatalf("provisionBoxOnly: %v", err)
 	}
 	if b.starts != 1 {
