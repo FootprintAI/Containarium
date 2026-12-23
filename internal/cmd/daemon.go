@@ -853,6 +853,12 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	// Best-effort, non-blocking, never fatal; only meaningful for the LXC
 	// runtime (k8s has no host jump-server accounts).
 	if runtime != server.RuntimeK8s {
+		// #4544: narrow every tenant host account's old `sudo incus` entry
+		// to incus info/exec on its own container, including accounts whose
+		// box is not created or started again. Only files that are exactly
+		// the old daemon-written line are touched; with a login wrapper that
+		// still starts boxes itself, nothing is and a warning names the fix.
+		container.NarrowTenantSudoers()
 		go recoverJumpServerAccounts()
 	}
 

@@ -5,112 +5,398 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
-func useTempSudoers(t *testing.T, check func(string) error) string {
+// currentWrapper and oldWrapper are trimmed copies of the two containarium-shell
+// generations: the current one (#4545) runs only `incus info` and `incus exec`;
+// the one installed by v0.159.0 and earlier also starts the box and writes its
+// config itself.
+const (
+	currentWrapper = `#!/bin/bash
+# wake-on-SSH: the daemon starts it, never this wrapper (#4530)
+sudo incus info "$CONTAINER" &>/dev/null
+/usr/local/bin/containariumd ssh-wake </dev/null >&2
+exec sudo incus exec "$CONTAINER" -t -- su -l "$USERNAME"
+`
+	oldWrapper = `#!/bin/bash
+sudo incus info "$CONTAINER" &>/dev/null
+    sudo incus start "$CONTAINER" >/dev/null 2>&1
+    sudo incus config set "$CONTAINER" user.containarium.last_started_at "$(date +%s)"
+exec sudo incus exec "$CONTAINER" -t -- su -l "$USERNAME"
+`
+)
+
+// useTempSudoers points the sudoers directory, the wrapper path and the
+// visudo check at test doubles. wrapper "" means no wrapper is installed.
+func useTempSudoers(t *testing.T, wrapper string, check func(string) error) string {
 	t.Helper()
 	dir := t.TempDir()
-	oldDir, oldCheck := tenantSudoersDir, visudoCheck
-	tenantSudoersDir, visudoCheck = dir, check
-	t.Cleanup(func() { tenantSudoersDir, visudoCheck = oldDir, oldCheck })
+	wrapperFile := filepath.Join(t.TempDir(), "containarium-shell")
+	if wrapper != "" {
+		if err := os.WriteFile(wrapperFile, []byte(wrapper), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldDir, oldWrapperPath, oldCheck := sudoersDir, tenantWrapperPath, visudoCheck
+	sudoersDir, tenantWrapperPath, visudoCheck = dir, wrapperFile, check
+	t.Cleanup(func() { sudoersDir, tenantWrapperPath, visudoCheck = oldDir, oldWrapperPath, oldCheck })
 	return dir
 }
 
-func TestTenantContainerName(t *testing.T) {
-	for login, want := range map[string]string{
-		"alice":                     "alice-container",
-		"alice-container-bob":       "alice-container",
-		"a-b":                       "a-b-container",
-		"x-container-y-container-z": "x-container-y-container",
-	} {
-		if got := tenantContainerName(login); got != want {
-			t.Errorf("tenantContainerName(%q) = %q, want %q", login, got, want)
-		}
-	}
-}
+func okVisudo(string) error { return nil }
 
-func TestTenantSudoersContent_OnlyOwnContainerAndNoBareIncus(t *testing.T) {
-	got := tenantSudoersContent("alice")
-	for _, want := range []string{
-		"alice ALL=(root) NOPASSWD: ",
-		"/usr/bin/incus info alice-container,",
-		"/usr/bin/incus start alice-container,",
-		"/usr/bin/incus exec alice-container *,",
-		"/usr/bin/incus config set alice-container user.containarium.last_started_at *,",
-		"/usr/bin/incus config unset alice-container user.containarium.stopped_at\n",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("missing %q in %q", want, got)
-		}
-	}
-	if strings.Contains(got, "/usr/bin/incus\n") || strings.Contains(got, "/usr/bin/incus,") {
-		t.Errorf("a bare incus entry (every subcommand) is still present: %q", got)
-	}
-	if c := tenantSudoersContent("alice-container-bob"); !strings.Contains(c, "exec alice-container *") || strings.Contains(c, "bob-container") {
-		t.Errorf("a collaborator must reach the owner's container only: %q", c)
-	}
-}
-
-func TestInstallTenantSudoers(t *testing.T) {
-	dir := useTempSudoers(t, func(string) error { return nil })
-	if err := installTenantSudoers("alice", true); err != nil {
+func writeEntry(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(content), 0o440); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "containarium-alice"))
-	if err != nil || string(b) != tenantSudoersContent("alice") {
-		t.Fatalf("installed content = %q, err %v", b, err)
+	return p
+}
+
+func readEntry(t *testing.T, dir, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
-		t.Errorf("a temp file was left behind: %v", entries)
+	return string(b)
+}
+
+func onlyFiles(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, _ := os.ReadDir(dir)
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
 	}
-	if err := installTenantSudoers("a b", true); err == nil {
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("files in sudoers dir = %v, want %v (a temp file left behind?)", got, want)
+	}
+}
+
+// #4544 criterion 1: the entry allows exec and info, nothing else, on the
+// account's own container. The container comes from naming.BoxOwnerForLogin,
+// the rule the login wrapper and the collaborator code use, so this also pins
+// that a collaborator login reaches the owner's container and no other.
+func TestTenantSudoersContent_OnlyExecAndInfoOnOwnContainer(t *testing.T) {
+	for login, want := range map[string]string{
+		"alice":               "alice ALL=(root) NOPASSWD: /usr/bin/incus info alice-container, /usr/bin/incus exec alice-container *\n",
+		"alice-container-bob": "alice-container-bob ALL=(root) NOPASSWD: /usr/bin/incus info alice-container, /usr/bin/incus exec alice-container *\n",
+	} {
+		if got := tenantSudoersContent(login); got != want {
+			t.Errorf("tenantSudoersContent(%q) =\n  %q\nwant\n  %q", login, got, want)
+		}
+	}
+	for _, banned := range []string{" start ", " config "} {
+		if strings.Contains(tenantSudoersContent("alice"), banned) {
+			t.Errorf("entry grants %q, which the current wrapper never runs", banned)
+		}
+	}
+}
+
+// #4544 criterion 2: a wrapper that still starts or reconfigures the box, or
+// cannot be read, needs the old entry; no wrapper or the current one does not.
+func TestTenantWrapperNeedsBroadEntry(t *testing.T) {
+	tests := []struct {
+		name, body string
+		want       bool
+	}{
+		{"current wrapper", currentWrapper, false},
+		{"old wrapper", oldWrapper, true},
+		{"config only", "sudo incus config unset \"$C\" user.containarium.stopped_at\n", true},
+		{"mention in a comment only", "# we used to run: sudo incus start \"$C\"\nsudo incus info \"$C\"\n", false},
+		{"different word", "sudo myincus start x\nsudo incus starter x\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "containarium-shell")
+			if err := os.WriteFile(p, []byte(tt.body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := tenantWrapperNeedsBroadEntry(p)
+			if got != tt.want {
+				t.Errorf("needsBroad = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if got, _ := tenantWrapperNeedsBroadEntry(filepath.Join(t.TempDir(), "missing")); got {
+		t.Error("no wrapper installed must allow the narrow entry")
+	}
+	if got, why := tenantWrapperNeedsBroadEntry(t.TempDir()); !got || why == "" {
+		t.Errorf("an unreadable wrapper must keep the broad entry with a reason, got %v %q", got, why)
+	}
+}
+
+// The wrappers the repo installs today must be read as current; if one of them
+// starts calling `incus start` again, this fails before the daemon narrows a
+// host into a broken wake path.
+func TestTenantWrapperNeedsBroadEntry_RepoWrappersAreCurrent(t *testing.T) {
+	for script, re := range map[string]string{
+		"setup-ssh-container-proxy.sh": `(?s)<< 'SHELLEOF'\n(.*?\n)SHELLEOF\n`,
+		"setup-peer-user.sh":           `(?s)<< 'SHELL'\n(.*?\n)SHELL\n`,
+	} {
+		b, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(re).FindSubmatch(b)
+		if m == nil {
+			t.Fatalf("%s: wrapper heredoc not found", script)
+		}
+		p := filepath.Join(t.TempDir(), "containarium-shell")
+		if err := os.WriteFile(p, m[1], 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if broad, why := tenantWrapperNeedsBroadEntry(p); broad {
+			t.Errorf("%s installs a wrapper read as old (%s)", script, why)
+		}
+	}
+}
+
+func TestEnsureTenantSudoers(t *testing.T) {
+	narrow := tenantSudoersContent("alice")
+	legacy := legacyTenantSudoersContent("alice")
+	custom := "alice ALL=(root) NOPASSWD: /usr/bin/incus list\n"
+	tests := []struct {
+		name     string
+		wrapper  string
+		existing string // "" = no file
+		created  bool
+		want     string
+		result   tenantSudoersResult
+	}{
+		{"new account, no wrapper", "", "", true, narrow, sudoersWritten},
+		{"new account, current wrapper", currentWrapper, "", true, narrow, sudoersWritten},
+		{"existing account without a file", currentWrapper, "", false, narrow, sudoersWritten},
+		{"old broad entry is narrowed", currentWrapper, legacy, false, narrow, sudoersWritten},
+		{"narrow entry is left as is", currentWrapper, narrow, false, narrow, sudoersUnchanged},
+		{"old wrapper keeps the old entry", oldWrapper, legacy, false, legacy, sudoersKeptForOldWrapper},
+		{"old wrapper, new account gets what the old wrapper needs", oldWrapper, "", true, legacy, sudoersKeptForOldWrapper},
+		{"an entry of another shape is left alone", currentWrapper, custom, false, custom, sudoersLeftUnknown},
+		// A deleted and recreated login must not inherit what was left
+		// behind under its name.
+		{"recreated login does not inherit an old broad file", currentWrapper, legacy, true, narrow, sudoersWritten},
+		{"recreated login does not inherit an unknown file", currentWrapper, custom, true, narrow, sudoersWritten},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := useTempSudoers(t, tt.wrapper, okVisudo)
+			if tt.existing != "" {
+				writeEntry(t, dir, "containarium-alice", tt.existing)
+			}
+			res, err := ensureTenantSudoers("alice", tt.created)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res != tt.result {
+				t.Errorf("result = %v, want %v", res, tt.result)
+			}
+			if got := readEntry(t, dir, "containarium-alice"); got != tt.want {
+				t.Errorf("entry = %q, want %q", got, tt.want)
+			}
+			onlyFiles(t, dir, "containarium-alice")
+		})
+	}
+}
+
+// #4544 criterion 6: the login "incus" would name the shared rule's file.
+func TestEnsureTenantSudoers_ReservedLoginNeverTouchesSharedRule(t *testing.T) {
+	dir := useTempSudoers(t, currentWrapper, okVisudo)
+	shared := "ALL ALL=(root) NOPASSWD: /usr/bin/incus exec *, /usr/bin/incus info *\n"
+	writeEntry(t, dir, "containarium-incus", shared)
+	for _, created := range []bool{true, false} {
+		if _, err := ensureTenantSudoers("incus", created); !errors.Is(err, errReservedTenantLogin) {
+			t.Errorf("created=%v: err = %v, want errReservedTenantLogin", created, err)
+		}
+	}
+	if got := readEntry(t, dir, "containarium-incus"); got != shared {
+		t.Errorf("the shared rule was changed: %q", got)
+	}
+	if _, err := ensureTenantSudoers("a b", true); err == nil {
 		t.Error("an invalid username must be refused")
 	}
 }
 
-func TestInstallTenantSudoers_ExistingAccountKeepsItsEntry(t *testing.T) {
-	dir := useTempSudoers(t, func(string) error { return nil })
-	old := "alice ALL=(root) NOPASSWD: /usr/bin/incus\n"
-	if err := os.WriteFile(filepath.Join(dir, "containarium-alice"), []byte(old), 0o440); err != nil {
-		t.Fatal(err)
+func TestEnsureTenantSudoers_RejectedByVisudoKeepsOldFile(t *testing.T) {
+	dir := useTempSudoers(t, currentWrapper, func(string) error { return errors.New("syntax error") })
+	legacy := legacyTenantSudoersContent("alice")
+	writeEntry(t, dir, "containarium-alice", legacy)
+	if _, err := ensureTenantSudoers("alice", false); err == nil {
+		t.Fatal("a rejected entry must be an error")
 	}
-	if err := installTenantSudoers("alice", false); err != nil {
-		t.Fatal(err)
+	if got := readEntry(t, dir, "containarium-alice"); got != legacy {
+		t.Errorf("the existing file changed after a failed check: %q", got)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "containarium-alice")); string(b) != old {
-		t.Errorf("an existing account's entry was rewritten: %q", b)
+	if _, err := ensureTenantSudoers("bob", true); err == nil {
+		t.Error("a new account must not get an unchecked entry")
 	}
-	if err := installTenantSudoers("alice", true); err != nil {
-		t.Fatal(err)
+	onlyFiles(t, dir, "containarium-alice")
+}
+
+// The file visudo checks is a dot-named temp file (sudo's includedir skips
+// names with a dot), unique per call, already at mode 0440.
+func TestEnsureTenantSudoers_ChecksUniqueDotNamedTempFile(t *testing.T) {
+	var seen []string
+	dir := useTempSudoers(t, currentWrapper, func(p string) error {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		if fi.Mode().Perm() != 0o440 {
+			t.Errorf("checked file mode = %v, want 0440", fi.Mode().Perm())
+		}
+		seen = append(seen, p)
+		return nil
+	})
+	for _, created := range []bool{true, true} {
+		if _, err := ensureTenantSudoers("alice", created); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "containarium-alice")); string(b) != tenantSudoersContent("alice") {
-		t.Errorf("replace=true did not replace: %q", b)
+	if len(seen) != 2 || seen[0] == seen[1] {
+		t.Fatalf("temp names = %v, want two distinct names", seen)
+	}
+	for _, p := range seen {
+		base := filepath.Base(p)
+		if filepath.Dir(p) != dir || !strings.HasPrefix(base, ".containarium-alice.") {
+			t.Errorf("temp file %q is not a dot-named file in the sudoers dir", p)
+		}
 	}
 }
 
-func TestInstallTenantSudoers_RejectedByVisudoKeepsOldFile(t *testing.T) {
-	dir := useTempSudoers(t, func(string) error { return errors.New("syntax error") })
-	old := "alice ALL=(root) NOPASSWD: /usr/bin/incus\n"
-	final := filepath.Join(dir, "containarium-alice")
-	if err := os.WriteFile(final, []byte(old), 0o440); err != nil {
+// #4544 criteria 3 and 4: at daemon start only an entry that is exactly the
+// old line is rewritten; the shared rule, the reserved name, unknown shapes
+// and names sudo ignores are left alone.
+func TestNarrowTenantSudoersAtStart(t *testing.T) {
+	shared := "ALL ALL=(root) NOPASSWD: /usr/bin/incus exec *, /usr/bin/incus info *\n"
+	custom := "carol ALL=(root) NOPASSWD: /usr/bin/incus list\n"
+	setup := func(t *testing.T, wrapper string) string {
+		dir := useTempSudoers(t, wrapper, okVisudo)
+		writeEntry(t, dir, "containarium-alice", legacyTenantSudoersContent("alice"))
+		writeEntry(t, dir, "containarium-bob", tenantSudoersContent("bob"))
+		writeEntry(t, dir, "containarium-carol", custom)
+		writeEntry(t, dir, "containarium-incus", shared)
+		writeEntry(t, dir, ".containarium-dave.tmp", legacyTenantSudoersContent("dave"))
+		writeEntry(t, dir, "90-other", legacyTenantSudoersContent("other"))
+		return dir
+	}
+
+	t.Run("current wrapper", func(t *testing.T) {
+		dir := setup(t, currentWrapper)
+		rep := narrowTenantSudoers()
+		if strings.Join(rep.Narrowed, ",") != "alice" {
+			t.Errorf("narrowed = %v, want [alice]", rep.Narrowed)
+		}
+		if strings.Join(rep.Unknown, ",") != "carol" {
+			t.Errorf("unknown = %v, want [carol]", rep.Unknown)
+		}
+		for name, want := range map[string]string{
+			"containarium-alice":     tenantSudoersContent("alice"),
+			"containarium-bob":       tenantSudoersContent("bob"),
+			"containarium-carol":     custom,
+			"containarium-incus":     shared,
+			".containarium-dave.tmp": legacyTenantSudoersContent("dave"),
+			"90-other":               legacyTenantSudoersContent("other"),
+		} {
+			if got := readEntry(t, dir, name); got != want {
+				t.Errorf("%s = %q, want %q", name, got, want)
+			}
+		}
+	})
+
+	t.Run("old wrapper keeps every entry", func(t *testing.T) {
+		dir := setup(t, oldWrapper)
+		rep := narrowTenantSudoers()
+		if len(rep.Narrowed) != 0 || rep.OldWrapper == "" || strings.Join(rep.KeptForOldWrapper, ",") != "alice" {
+			t.Errorf("report = %+v, want nothing narrowed, alice kept with a reason", rep)
+		}
+		if got := readEntry(t, dir, "containarium-alice"); got != legacyTenantSudoersContent("alice") {
+			t.Errorf("alice's entry changed under the old wrapper: %q", got)
+		}
+	})
+}
+
+// The entry is removed when the account is deleted, so a later account with
+// the same login does not find it.
+func TestDeleteJumpServerAccount_RemovesSudoersEntry(t *testing.T) {
+	dir := useTempSudoers(t, currentWrapper, okVisudo)
+	writeEntry(t, dir, "containarium-alice", legacyTenantSudoersContent("alice"))
+	writeEntry(t, dir, "containarium-incus", "shared\n")
+	prevExists, prevDel := jumpUserExists, jumpUserdel
+	jumpUserExists = func(string) bool { return true }
+	jumpUserdel = func(string, bool) error { return nil }
+	t.Cleanup(func() { jumpUserExists, jumpUserdel = prevExists, prevDel })
+
+	if err := DeleteJumpServerAccount("alice", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := installTenantSudoers("alice", true); err == nil {
-		t.Fatal("a rejected entry must be an error")
+	onlyFiles(t, dir, "containarium-incus")
+
+	jumpUserdel = func(string, bool) error { return errors.New("userdel failed") }
+	writeEntry(t, dir, "containarium-bob", tenantSudoersContent("bob"))
+	if err := DeleteJumpServerAccount("bob", false); err == nil {
+		t.Fatal("want the userdel error")
 	}
-	if b, _ := os.ReadFile(final); string(b) != old {
-		t.Errorf("the existing file changed after a failed check: %q", b)
+	if _, err := os.Stat(filepath.Join(dir, "containarium-bob")); err != nil {
+		t.Error("the entry of an account that still exists must stay")
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
-		t.Errorf("the rejected temp file was not removed: %v", entries)
+}
+
+// A new account's sudoers step (newAccountSteps) writes the scoped entry,
+// even over a file left behind by an earlier account with the same login.
+func TestNewAccountSudoersStep_WritesScopedEntry(t *testing.T) {
+	dir := useTempSudoers(t, currentWrapper, okVisudo)
+	writeEntry(t, dir, "containarium-alice", legacyTenantSudoersContent("alice"))
+	if err := newAccountSteps.sudoers("alice"); err != nil {
+		t.Fatal(err)
 	}
-	if err := installTenantSudoers("bob", true); err == nil {
-		t.Error("a new account must not be created with an unchecked entry")
+	if got := readEntry(t, dir, "containarium-alice"); got != tenantSudoersContent("alice") {
+		t.Errorf("entry = %q, want the scoped content", got)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "containarium-bob")); err == nil {
-		t.Error("an entry was installed for bob despite the failed check")
+}
+
+// The ensure path (EnsureJumpServerAccount → ensureJumpAccountState) narrows
+// an existing account's old entry. Reverting its sudoers step to a plain
+// os.WriteFile of the broad line fails this test.
+func TestEnsureJumpAccountState_NarrowsSudoersEntry(t *testing.T) {
+	dir := useTempSudoers(t, currentWrapper, okVisudo)
+	writeEntry(t, dir, "containarium-alice", legacyTenantSudoersContent("alice"))
+	prev := jumpAccountPrep
+	jumpAccountPrep = func(string) error { return nil }
+	t.Cleanup(func() { jumpAccountPrep = prev })
+
+	if err := ensureJumpAccountState("alice", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readEntry(t, dir, "containarium-alice"); got != tenantSudoersContent("alice") {
+		t.Errorf("entry = %q, want the scoped content", got)
+	}
+	// An existing account named "incus" keeps working; its entry is skipped.
+	if err := ensureJumpAccountState("incus", false); err != nil {
+		t.Errorf("existing reserved login: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "containarium-incus")); err == nil {
+		t.Error("an entry was written under the shared rule's name")
+	}
+}
+
+// A new account may not be named "incus".
+func TestJumpAccount_ReservedLoginRefusedForNewAccounts(t *testing.T) {
+	useTempSudoers(t, currentWrapper, okVisudo)
+	prevExists, prevAdd := jumpUserExists, jumpUseradd
+	jumpUserExists = func(string) bool { return false }
+	jumpUseradd = func(string, bool) error { t.Error("useradd ran for a reserved login"); return nil }
+	t.Cleanup(func() { jumpUserExists, jumpUseradd = prevExists, prevAdd })
+
+	if err := CreateJumpServerAccount("incus", "ssh-ed25519 AAAA test", false); !errors.Is(err, errReservedTenantLogin) {
+		t.Errorf("CreateJumpServerAccount: err = %v", err)
+	}
+	if err := EnsureJumpServerAccount("incus"); !errors.Is(err, errReservedTenantLogin) {
+		t.Errorf("EnsureJumpServerAccount: err = %v", err)
 	}
 }
 
@@ -128,21 +414,72 @@ func TestTenantSudoersContent_ParsesWithRealVisudo(t *testing.T) {
 	}
 }
 
-// A new account's sudoers step (newAccountSteps) writes the scoped entry, not
-// a bare sudo grant on incus.
-func TestNewAccountSudoersStep_WritesScopedEntry(t *testing.T) {
-	dir := useTempSudoers(t, func(string) error { return nil })
-	if err := newAccountSteps.sudoers("alice"); err != nil {
-		t.Fatal(err)
+// scripts/setup-peer-user.sh writes its entry with write_tenant_sudoers. Run
+// that function on its own against a temp directory and a stub visudo.
+func TestSetupPeerUserScript_WriteTenantSudoers(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "containarium-alice"))
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "setup-peer-user.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b) != tenantSudoersContent("alice") {
-		t.Errorf("entry = %q, want the scoped content %q", b, tenantSudoersContent("alice"))
+	m := regexp.MustCompile(`(?s)# BEGIN write_tenant_sudoers\n(.*?)# END write_tenant_sudoers\n`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("write_tenant_sudoers block not found in setup-peer-user.sh")
 	}
-	if strings.Contains(string(b), "/usr/bin/incus\n") {
-		t.Errorf("entry still grants the bare incus binary: %q", b)
+	run := func(t *testing.T, login, container, wrapper, visudo, existing string) (string, string, error) {
+		t.Helper()
+		dir, bin := t.TempDir(), t.TempDir()
+		wrapperPath := filepath.Join(bin, "containarium-shell")
+		if wrapper != "" {
+			if err := os.WriteFile(wrapperPath, []byte(wrapper), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(bin, "visudo"), []byte("#!/bin/bash\n"+visudo+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if existing != "" {
+			writeEntry(t, dir, "containarium-"+login, existing)
+		}
+		script := "set -euo pipefail\n" + string(m[1]) + "\nwrite_tenant_sudoers \"$1\" \"$2\" \"$3\" \"$4\"\n"
+		cmd := exec.Command(bash, "-c", script, "bash", login, container, wrapperPath, dir)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		got, _ := os.ReadFile(filepath.Join(dir, "containarium-"+login))
+		entries, _ := os.ReadDir(dir)
+		if len(entries) > 1 {
+			t.Errorf("temp file left behind: %v", entries)
+		}
+		return string(got), stderr.String(), err
 	}
+
+	t.Run("current wrapper writes the narrow entry", func(t *testing.T) {
+		got, _, err := run(t, "alice-container-bob", "alice-container", currentWrapper, "exit 0", legacyTenantSudoersContent("alice-container-bob"))
+		if err != nil || got != tenantSudoersContent("alice-container-bob") {
+			t.Errorf("entry = %q, err %v; want the same line the daemon writes", got, err)
+		}
+	})
+	t.Run("old wrapper keeps the broad entry and warns", func(t *testing.T) {
+		got, stderr, err := run(t, "alice", "alice-container", oldWrapper, "exit 0", "")
+		if err != nil || got != legacyTenantSudoersContent("alice") || !strings.Contains(stderr, "setup-ssh-container-proxy.sh") {
+			t.Errorf("entry = %q, stderr %q, err %v", got, stderr, err)
+		}
+	})
+	t.Run("rejected entry leaves the old file", func(t *testing.T) {
+		got, _, err := run(t, "alice", "alice-container", currentWrapper, "exit 1", legacyTenantSudoersContent("alice"))
+		if err == nil || got != legacyTenantSudoersContent("alice") {
+			t.Errorf("entry = %q, err %v; want an error and the old file", got, err)
+		}
+	})
+	t.Run("reserved login refused", func(t *testing.T) {
+		got, _, err := run(t, "incus", "incus-container", currentWrapper, "exit 0", "shared\n")
+		if err == nil || got != "shared\n" {
+			t.Errorf("entry = %q, err %v; want an error and the shared rule untouched", got, err)
+		}
+	})
 }
