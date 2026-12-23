@@ -301,8 +301,12 @@ func SummarizeApprovals(events []InputEvent) ApprovalSummary {
 			s.Notes = append(s.Notes, e.Text)
 		}
 	}
+	// A journal line is the agent's to write, so the same request ID can
+	// appear many times: report each open request once.
+	emitted := make(map[string]bool, len(open))
 	for _, id := range order {
-		if e, ok := open[id]; ok {
+		if e, ok := open[id]; ok && !emitted[id] {
+			emitted[id] = true
 			s.Open = append(s.Open, e)
 		}
 	}
