@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -46,12 +47,13 @@ itself runs this command WITHOUT --persist.`,
 
 var hostHardenBlockTenantLoopbackCmd = &cobra.Command{
 	Use:   "block-tenant-loopback",
-	Short: "Reject connections a tenant account opens to the host's loopback (SSH port forwarding)",
+	Short: "Reject connections a tenant account opens to the host's loopback or the cloud metadata address (SSH port forwarding)",
 	Long: `Puts every tenant SSH account on this host in the ` + hostharden.TenantGroup + ` group and
 inserts an OUTPUT rule rejecting new TCP connections to the loopback opened by
-that group, for IPv4 and (when IPv6 is on for lo) IPv6, and a second rule
-rejecting new TCP connections by that group to the cloud metadata address
-169.254.169.254 (IPv4). A tenant can only open such a connection through
+that group, and rules rejecting new TCP connections by that group to the
+cloud metadata address: ` + hostharden.MetadataIP + ` with iptables and, when IPv6
+is on for lo, ` + strings.Join(hostharden.MetadataIPv6, " and ") + ` with ip6tables
+(the loopback rule is inserted for IPv6 under the same test). A tenant can only open such a connection through
 SSH port forwarding (-L), and the host's loopback and metadata endpoint hold
 services and credentials that are not meant for tenants. The existing
 block-metadata command covers traffic from containers; this covers a
@@ -63,7 +65,10 @@ Unix-socket forwarding (streamlocal) is outside an IP rule and not covered.
 Sessions that logged in before their account joined the group are covered once
 they reconnect. Not run by enrollment: apply it on a host you can reach another
 way, then check that tenants can still connect and ssh -R forwards still work.
-IPv6 on lo that cannot be covered is a WARNING and a non-zero exit.
+A metadata rule that cannot be inserted, or IPv6 on lo that cannot be covered
+(loopback or metadata), is a WARNING and a non-zero exit; the rules that did
+go in stay in place and every account still joins the group. Hosts that ran
+an earlier version need a re-run to pick up the metadata rules.
 --persist also installs a boot unit ordered before sshd, whenever the IPv4
 rule is in place.`,
 	Args: cobra.NoArgs,
@@ -114,7 +119,7 @@ func init() {
 	hostHardenCmd.AddCommand(hostHardenBlockMetadataCmd)
 	hostHardenCmd.AddCommand(hostHardenBlockTenantLoopbackCmd)
 	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
-		"also install and enable the boot unit that re-applies the rule after a reboot")
+		"also install and enable the boot unit that re-applies the loopback and metadata rules after a reboot")
 	hostHardenBlockTenantLoopbackCmd.Flags().IntVar(&hostHardenXtablesWait, "xtables-wait", hostharden.DefaultXtablesWait,
 		"seconds each iptables call waits for the xtables lock (the boot unit passes a longer wait)")
 	hostHardenBlockMetadataCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
