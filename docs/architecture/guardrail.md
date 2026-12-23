@@ -1692,12 +1692,16 @@ carry them, the table does not.
   has no stamp at all, so a server-managed setting appears to hide the
   drop-in (inferred; the client's settings source is not read).
   `HOOK_RUNNER_STALE`: the hooks are not firing and there is only a stamp
-  older than the process. Any other not-covered result is `UNDETERMINED`. A
-  covered or unchecked box has none.
+  older than the process. Any other not-covered result is `UNDETERMINED`,
+  including a stamp that could not be looked up (the process has no absolute
+  `HOME` or `XDG_STATE_HOME`, or `stat` failed with something other than "no
+  such file") and a process that exited during the check. A covered or
+  unchecked box has none.
 - `surfaces_seen` says which `claude` processes were running at the check, by
   owner: `AGENT_RUN` (the agent's run user), `INTERACTIVE` (the box user) or
-  `NONE_SEEN`. It is empty when the process list was not read, or when the
-  only such processes belong to other users.
+  `NONE_SEEN`. It is filled whenever the process list was read, also when a
+  later step left the coverage `UNKNOWN`. It is empty when the list was not
+  read, or when the only such processes belong to other users.
 
 The process list asks for pid, elapsed time, owner and process name, never a
 command line. For a client past the grace period the check also reads that
