@@ -144,32 +144,50 @@ func (b *Backend) upsertTenantSecret(ctx context.Context, tenant string, boxKeys
 }
 
 // ensureTenantSecret makes the tenant's key Secret match the keys a create
-// asks for. A re-create used to keep whatever the Secret already held, so a
-// key the caller had replaced still authenticated. Now:
+// asks for, and returns the client keys the gateway route must carry. A
+// re-create used to keep whatever the Secret already held, so a key the caller
+// had replaced still authenticated. Now:
 //   - no Secret yet: create it;
 //   - keys given and different from the stored ones: replace them, in both
 //     authorized_keys and client_keys, as SetAuthorizedKeys does;
 //   - keys given and equal: leave the Secret alone (no write on every pass);
 //   - no keys given: leave the Secret alone, so a re-create that carries no
 //     key list does not strip access from a running box.
-func (b *Backend) ensureTenantSecret(ctx context.Context, tenant string, keys []string) error {
+//
+// The returned keys are the given ones, or the recorded client keys when none
+// were given, so the caller programs the route with what the Secret holds and
+// not with an empty list.
+func (b *Backend) ensureTenantSecret(ctx context.Context, tenant string, keys []string) ([]string, error) {
 	ns := b.namespaceFor(tenant)
 	want := secretObject(ns, tenant, b.boxAuthorizedKeys(keys), keys)
 	secrets := b.clientset.CoreV1().Secrets(ns)
 	have, err := secrets.Get(ctx, secretName(tenant), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		_, err = secrets.Create(ctx, want, metav1.CreateOptions{})
-		return ignoreExists(err)
+		if _, err = secrets.Create(ctx, want, metav1.CreateOptions{}); err == nil {
+			return keys, nil
+		}
+		if !apierrors.IsAlreadyExists(err) {
+			return nil, err
+		}
+		// Another create stored the Secret between the Get and the Create.
+		// Read it and go on as for a Secret that was already there, so this
+		// create does not return with its keys on the route only.
+		have, err = secrets.Get(ctx, secretName(tenant), metav1.GetOptions{})
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if len(keys) == 0 || sameKeyData(have.Data, want.Data) {
-		return nil
+	if len(keys) == 0 {
+		return splitKeys(string(have.Data[clientKeysKey])), nil
+	}
+	if sameKeyData(have.Data, want.Data) {
+		return keys, nil
 	}
 	have.Data = want.Data
-	_, err = secrets.Update(ctx, have, metav1.UpdateOptions{})
-	return err
+	if _, err = secrets.Update(ctx, have, metav1.UpdateOptions{}); err != nil {
+		return nil, err
+	}
+	return keys, nil
 }
 
 // sameKeyData reports whether two Secrets carry the same key fields.
