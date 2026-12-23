@@ -2125,7 +2125,7 @@ func (s *ContainerServer) dropCollaboratorGrants(cm *container.CollaboratorManag
 		remove = func(cm *container.CollaboratorManager, owner string) error { return cm.RemoveAllCollaborators(owner) }
 	}
 	if err := remove(cm, owner); err != nil {
-		log.Printf("Warning: %s remove collaborator grants for %q failed: %v (rows for %s-container remain; remove them with `containarium collaborator remove` before a box of that name is created again)", tag, owner, err, owner)
+		log.Printf("Warning: %s remove collaborator grants for %q failed: %v (rows for box %q remain; remove them with `containarium collaborator remove` before a box of that name is created again)", tag, owner, err, owner+"-container")
 		return
 	}
 	log.Printf("%s removed collaborator grants for %q", tag, owner)

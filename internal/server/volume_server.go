@@ -187,7 +187,7 @@ func (s *VolumeServer) targetBox(ctx context.Context, tenant, container string) 
 		return container, nil
 	}
 	if owner := strings.TrimSuffix(container, "-container"); tenant == "" || owner != tenant {
-		return "", status.Errorf(codes.PermissionDenied, "shared volumes attach only to your own box (%s-container)", tenant)
+		return "", status.Errorf(codes.PermissionDenied, "shared volumes attach only to your own box (%q)", tenant+"-container")
 	}
 	return tenant + "-container", nil
 }
