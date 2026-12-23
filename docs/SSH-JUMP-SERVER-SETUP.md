@@ -379,8 +379,10 @@ then; the second check only stops a forged answer from being used).
 - If the daemon runs as another user, set `--daemon-uid <uid>` in the sshd
   drop-in. `--daemon-uid -1` turns the check off.
 - Only a `--daemon-url` with the literal host `127.0.0.1` can be checked.
-  `localhost`, `::1` and other loopback addresses are refused, because the
-  connection could reach a socket the check did not look at; use
+  `localhost`, `::1`, other loopback addresses, the unspecified addresses
+  `0.0.0.0` and `[::]` (which dial the local host), and host names that
+  resolve to any of these are refused, because the connection could reach a
+  socket the check did not look at; use
   `http://127.0.0.1:<port>` (the default) instead. A URL whose host is not
   loopback is not checked.
 
@@ -425,10 +427,17 @@ proxy admin API). This command:
   IPv4 rule is in place, even if adding an account failed.
 
 The daemon adds each tenant account it creates to the group, as the last
-step of account setup, under the same lock as `useradd` and with a retry on
-a lock error. When the rule is in place and an account cannot be added,
-account setup fails, and an account created by that call is removed again,
-so no tenant is left outside the block without notice. Every host gets the
+step of account setup. On both account-creation paths the join runs under
+the daemon's account lock and the cross-process account lock file, with a
+retry on a passwd/group lock error. The `useradd` of the SSH-key create path
+takes the same locks; the `useradd` of the box-create path does not, so a
+join can still overlap with it (the retry covers the resulting lock error).
+When the rule is in place and an account cannot be added, account setup
+fails. An account created by that call is then removed again (under the same
+locks), and so is a new account whose earlier setup steps failed, so no
+tenant is left outside the block without notice. If that removal itself
+fails, the error says so and names the account, which may still be able to
+log in. Every host gets the
 `containarium-tenants` group and its tenant accounts are added to it whether
 or not the block is applied; the group does nothing on its own.
 
@@ -437,6 +446,8 @@ Limits:
 - Enrollment does not run it. Apply it on a host you can reach another way,
   then check that tenants can still connect and that `ssh -R` forwards still
   work.
+- IPv6 is checked when the command runs. If IPv6 is enabled on `lo` later,
+  there is no IPv6 rule until the command runs again.
 - A session that logged in before its account joined the group keeps its
   old groups until it reconnects.
 - The rule is runtime state. Anything that flushes `OUTPUT` removes it until

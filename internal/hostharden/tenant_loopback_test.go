@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -96,12 +97,12 @@ func TestBlockTenantLoopback_AppliesOnceAndIsIdempotent(t *testing.T) {
 		switch {
 		case name == "getent":
 			return nil, errors.New("no such group")
-		case (name == "iptables" || name == "ip6tables") && args[0] == "-C":
+		case (name == "iptables" || name == "ip6tables") && args[1] == "-C":
 			if present[name] {
 				return nil, nil
 			}
 			return nil, errors.New("absent")
-		case (name == "iptables" || name == "ip6tables") && args[0] == "-I":
+		case (name == "iptables" || name == "ip6tables") && args[1] == "-I":
 			present[name] = true
 		}
 		return nil, nil
@@ -114,8 +115,8 @@ func TestBlockTenantLoopback_AppliesOnceAndIsIdempotent(t *testing.T) {
 		"groupadd -f " + TenantGroup,
 		"usermod -aG " + TenantGroup + " alice",
 		"usermod -aG " + TenantGroup + " bob",
-		"iptables -I " + wantRule,
-		"ip6tables -I " + wantRule,
+		"iptables -w -I " + wantRule,
+		"ip6tables -w -I " + wantRule,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing call %q in:\n%s", want, joined)
@@ -151,7 +152,7 @@ func TestBlockTenantLoopback_IPv6UpButNotCoveredFails(t *testing.T) {
 				if name == "ip6tables" {
 					return nil, v6err
 				}
-				if name == "iptables" && args[0] == "-C" {
+				if name == "iptables" && args[1] == "-C" {
 					return nil, errors.New("absent")
 				}
 				return nil, nil
@@ -160,7 +161,7 @@ func TestBlockTenantLoopback_IPv6UpButNotCoveredFails(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "IPv6") {
 				t.Fatalf("err = %v, want a failure naming IPv6", err)
 			}
-			if !res.RuleInPlace || !strings.Contains(strings.Join(calls, "\n"), "iptables -I "+wantRule) {
+			if !res.RuleInPlace || !strings.Contains(strings.Join(calls, "\n"), "iptables -w -I "+wantRule) {
 				t.Errorf("IPv4 rule not in place: RuleInPlace=%v calls:\n%s", res.RuleInPlace, strings.Join(calls, "\n"))
 			}
 			for _, d := range res.Details {
@@ -181,7 +182,7 @@ func TestBlockTenantLoopback_IPv6OffSkipsIP6Tables(t *testing.T) {
 		if name == "ip6tables" {
 			return nil, exec.ErrNotFound
 		}
-		if name == "iptables" && args[0] == "-C" {
+		if name == "iptables" && args[1] == "-C" {
 			return nil, errors.New("absent")
 		}
 		return nil, nil
@@ -204,7 +205,7 @@ func TestBlockTenantLoopback_RuleBeforeAccountLoop(t *testing.T) {
 	var calls []string
 	run := func(name string, args ...string) ([]byte, error) {
 		calls = append(calls, name+" "+strings.Join(args, " "))
-		if (name == "iptables" || name == "ip6tables") && args[0] == "-C" {
+		if (name == "iptables" || name == "ip6tables") && args[1] == "-C" {
 			return nil, errors.New("absent")
 		}
 		return nil, nil
@@ -214,7 +215,7 @@ func TestBlockTenantLoopback_RuleBeforeAccountLoop(t *testing.T) {
 	}
 	rule, join := -1, -1
 	for i, c := range calls {
-		if rule < 0 && strings.HasPrefix(c, "iptables -I ") {
+		if rule < 0 && strings.HasPrefix(c, "iptables -w -I ") {
 			rule = i
 		}
 		if join < 0 && strings.Contains(c, "usermod -aG") {
@@ -235,7 +236,7 @@ func TestBlockTenantLoopback_FailedJoinStillInsertsRule(t *testing.T) {
 		switch {
 		case strings.Contains(strings.Join(args, " "), "usermod") && args[len(args)-1] == "alice":
 			return []byte("usermod: user is busy"), errors.New("exit 8")
-		case (name == "iptables" || name == "ip6tables") && args[0] == "-C":
+		case (name == "iptables" || name == "ip6tables") && args[1] == "-C":
 			return nil, errors.New("absent")
 		}
 		return nil, nil
@@ -248,7 +249,7 @@ func TestBlockTenantLoopback_FailedJoinStillInsertsRule(t *testing.T) {
 		t.Error("RuleInPlace = false with the rule inserted")
 	}
 	joined := strings.Join(calls, "\n")
-	if !strings.Contains(joined, "iptables -I "+wantRule) || !strings.Contains(joined, "usermod -aG "+TenantGroup+" bob") {
+	if !strings.Contains(joined, "iptables -w -I "+wantRule) || !strings.Contains(joined, "usermod -aG "+TenantGroup+" bob") {
 		t.Errorf("rule or the other account skipped after one failed join:\n%s", joined)
 	}
 }
@@ -257,7 +258,7 @@ func TestBlockTenantLoopback_FailedJoinStillInsertsRule(t *testing.T) {
 // groups; the operator has to be told.
 func TestBlockTenantLoopback_ReportsReconnectCaveat(t *testing.T) {
 	run := func(name string, args ...string) ([]byte, error) {
-		if (name == "iptables" || name == "ip6tables") && args[0] == "-C" {
+		if (name == "iptables" || name == "ip6tables") && args[1] == "-C" {
 			return nil, errors.New("absent")
 		}
 		return nil, nil
@@ -331,13 +332,14 @@ func TestInstallTenantLoopbackUnit_EnableFails(t *testing.T) {
 }
 
 func TestJoinTenantGroup(t *testing.T) {
-	ruleCheck := "iptables -C " + wantRule
-	rule6Check := "ip6tables -C " + wantRule
+	ruleCheck := "iptables -w -C " + wantRule
+	rule6Check := "ip6tables -w -C " + wantRule
 	for _, tt := range []struct {
 		name       string
 		fail       string // command prefix that fails
 		active     bool   // the loopback rule is in place
 		active6    bool   // only the IPv6 rule is in place
+		checkFails bool   // iptables -C could not answer (not exit 1)
 		wantErr    bool
 		wantActive bool
 	}{
@@ -346,6 +348,9 @@ func TestJoinTenantGroup(t *testing.T) {
 		{name: "usermod fails, block off", fail: "usermod", wantErr: true, wantActive: false},
 		{name: "usermod fails, block on", fail: "usermod", active: true, wantErr: true, wantActive: true},
 		{name: "usermod fails, only the IPv6 rule left", fail: "usermod", active6: true, wantErr: true, wantActive: true},
+		// -C exiting other than 1 (xtables lock held, not root) says
+		// nothing about the rule: fail closed, as if the block were active.
+		{name: "usermod fails, rule check cannot answer", fail: "usermod", checkFails: true, wantErr: true, wantActive: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := func(name string, args ...string) ([]byte, error) {
@@ -359,12 +364,15 @@ func TestJoinTenantGroup(t *testing.T) {
 					if tt.active {
 						return nil, nil
 					}
-					return nil, errors.New("absent")
+					if tt.checkFails {
+						return []byte("Another app is currently holding the xtables lock"), exitCode(4)
+					}
+					return nil, exitCode(1)
 				case line == rule6Check:
 					if tt.active6 {
 						return nil, nil
 					}
-					return nil, errors.New("absent")
+					return nil, exitCode(1)
 				}
 				return nil, nil
 			}
@@ -423,5 +431,28 @@ func TestJoinTenantGroup_NonLockErrorIsNotRetried(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("usermod attempts = %d, want 1", n)
+	}
+}
+
+// exitCode is a fake command failure with an exit status, like *exec.ExitError.
+type exitCode int
+
+func (e exitCode) Error() string { return "exit status " + strconv.Itoa(int(e)) }
+func (e exitCode) ExitCode() int { return int(e) }
+
+func TestRunUnderAccountLock(t *testing.T) {
+	var lines []string
+	run := func(name string, args ...string) ([]byte, error) {
+		lines = append(lines, name+" "+strings.Join(args, " "))
+		if len(lines) == 1 {
+			return []byte("userdel: cannot lock /etc/passwd; try again later."), exitCode(10)
+		}
+		return nil, nil
+	}
+	if err := runUnderAccountLock(run, noSleep, "userdel", "-r", "alice"); err != nil {
+		t.Fatalf("lock error not retried: %v", err)
+	}
+	if len(lines) != 2 || lines[1] != "flock -w 30 "+AccountLockFile+" userdel -r alice" {
+		t.Fatalf("calls = %q", lines)
 	}
 }

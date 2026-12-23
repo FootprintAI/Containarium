@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -105,11 +106,11 @@ func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, proc
 	rule := tenantLoopbackRule()
 	ruleText := strings.Join(rule, " ")
 	insert := func(tool string) error {
-		if _, err := run(tool, append([]string{"-C"}, rule...)...); err == nil {
+		if _, err := run(tool, xtArgs("-C")...); err == nil {
 			add(DetailDone, "already present: %s %s", tool, ruleText)
 			return nil
 		}
-		if out, err := run(tool, append([]string{"-I"}, rule...)...); err != nil {
+		if out, err := run(tool, xtArgs("-I")...); err != nil {
 			return fmt.Errorf("%s -I %s: %w: %s", tool, ruleText, err, strings.TrimSpace(string(out)))
 		}
 		add(DetailDone, "inserted: %s -I %s", tool, ruleText)
@@ -160,11 +161,29 @@ func ipv6LoopbackUp(procRoot string) bool {
 	return strings.TrimSpace(string(b)) == "0"
 }
 
-// joinAccount runs `usermod -aG TenantGroup <user>` under the account flock
-// and retries a passwd/group lock error, the same way useradd is run.
+// xtArgs is the iptables/ip6tables argument list for op on the tenant rule.
+// -w waits for the xtables lock instead of failing when another process
+// holds it.
+func xtArgs(op string) []string {
+	return append([]string{"-w", op}, tenantLoopbackRule()...)
+}
+
+// joinAccount runs `usermod -aG TenantGroup <user>` under the account lock.
 func joinAccount(run runner, sleep func(time.Duration), username string) error {
+	return runUnderAccountLock(run, sleep, "usermod", "-aG", TenantGroup, username)
+}
+
+// RunUnderAccountLock runs an account-changing command (usermod, userdel)
+// under the account flock and retries a passwd/group lock error, the same way
+// useradd is run.
+func RunUnderAccountLock(name string, args ...string) error {
+	return runUnderAccountLock(defaultRunner, time.Sleep, name, args...)
+}
+
+func runUnderAccountLock(run runner, sleep func(time.Duration), name string, args ...string) error {
 	const attempts = 5
 	delay := 500 * time.Millisecond
+	full := append([]string{"-w", "30", AccountLockFile, name}, args...)
 	var out []byte
 	var err error
 	for i := 0; i < attempts; i++ {
@@ -172,7 +191,7 @@ func joinAccount(run runner, sleep func(time.Duration), username string) error {
 			sleep(delay)
 			delay *= 2
 		}
-		out, err = run("flock", "-w", "30", AccountLockFile, "usermod", "-aG", TenantGroup, username)
+		out, err = run("flock", full...)
 		if err == nil {
 			return nil
 		}
@@ -181,7 +200,7 @@ func joinAccount(run runner, sleep func(time.Duration), username string) error {
 			break
 		}
 	}
-	return fmt.Errorf("usermod -aG %s %s: %w: %s", TenantGroup, username, err, strings.TrimSpace(string(out)))
+	return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 }
 
 // JoinTenantGroup puts a tenant account in TenantGroup, the group the
@@ -200,10 +219,25 @@ func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bo
 	if err == nil {
 		return false, nil
 	}
+	// Only exit 1 from -C means "no such rule". Any other failure (the
+	// xtables lock held, not root) says nothing about the
+	// rule, so it is read as active: fail closed, like metadataBlockPresent.
+	var unknown []error
 	for _, tool := range []string{"iptables", "ip6tables"} {
-		if _, cerr := run(tool, append([]string{"-C"}, tenantLoopbackRule()...)...); cerr == nil {
+		out, cerr := run(tool, xtArgs("-C")...)
+		if cerr == nil {
 			return true, err
 		}
+		var exit interface{ ExitCode() int }
+		if errors.Is(cerr, exec.ErrNotFound) {
+			continue // the tool is not installed, so no such rule can be in place
+		}
+		if !errors.As(cerr, &exit) || exit.ExitCode() != 1 {
+			unknown = append(unknown, fmt.Errorf("%s -C: %w: %s", tool, cerr, strings.TrimSpace(string(out))))
+		}
+	}
+	if len(unknown) > 0 {
+		return true, errors.Join(err, fmt.Errorf("could not tell whether the loopback block is active, treating it as active: %w", errors.Join(unknown...)))
 	}
 	return false, err
 }

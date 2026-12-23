@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -154,23 +155,64 @@ var (
 // entry. If the block is active and the join fails, an account created by this
 // call is removed again, so no tenant account sits outside the block; an
 // account that already existed (it may be serving a box) is left as it is and
-// the error is returned for the caller to retry.
+// the error is returned for the caller to retry. created must be true only
+// for an account this call's own useradd made.
 func joinTenantGroupOrRollBack(username string, created bool) error {
 	err := joinTenantGroup(username)
 	if err != nil && created {
-		removeNewJumpAccountFn(username)
+		return rollBackNewAccount(username, err)
 	}
 	return err
 }
 
-// removeNewJumpAccount undoes an account this package just created.
-func removeNewJumpAccount(username string) {
-	if !isValidUsername(username) {
-		return
+// rollBackNewAccount removes an account this call created after setup failed
+// with cause. A removal that fails is reported in the returned error and on
+// stderr: the account may still be able to log in.
+func rollBackNewAccount(username string, cause error) error {
+	rerr := removeNewJumpAccountFn(username)
+	if rerr == nil {
+		return cause
 	}
-	// #nosec G204 -- username validated by isValidUsername above
-	_ = exec.Command("userdel", "-r", username).Run()
-	_ = os.Remove(fmt.Sprintf("/etc/sudoers.d/containarium-%s", username))
+	fmt.Fprintf(os.Stderr, "  ERROR: rollback of new account %s FAILED; it may still exist and log in outside the tenant loopback block: %v\n", username, rerr)
+	return fmt.Errorf("%w; rollback FAILED, account %s may still exist and log in outside the tenant loopback block: %v", cause, username, rerr)
+}
+
+// Seams for tests.
+var (
+	accountLockRunFn         = hostharden.RunUnderAccountLock
+	sudoersDir               = "/etc/sudoers.d"
+	ensureJumpAccountStateFn = ensureJumpAccountState
+)
+
+// completeJumpAccount finishes EnsureJumpServerAccount: the idempotent account
+// state, then the group join. If the state step fails for an account this
+// call created, the account is removed again rather than left unlocked and
+// outside the group.
+func completeJumpAccount(username string, created bool) error {
+	if err := ensureJumpAccountStateFn(username); err != nil {
+		if created {
+			return rollBackNewAccount(username, err)
+		}
+		return err
+	}
+	return joinTenantGroupOrRollBack(username, created)
+}
+
+// removeNewJumpAccount undoes an account this package just created: userdel
+// under useraddMu and the account flock with the lock-error retry (the join
+// that just failed most likely hit the same lock), then its sudoers entry.
+// Both failures are returned.
+func removeNewJumpAccount(username string) error {
+	if !isValidUsername(username) {
+		return fmt.Errorf("not removing %q: not a valid tenant username", username)
+	}
+	useraddMu.Lock()
+	err := accountLockRunFn("userdel", "-r", username)
+	useraddMu.Unlock()
+	if rerr := os.Remove(filepath.Join(sudoersDir, "containarium-"+username)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		err = errors.Join(err, fmt.Errorf("remove sudoers entry: %w", rerr))
+	}
+	return err
 }
 
 // DeleteJumpServerAccount removes a user account from the jump server
@@ -292,10 +334,7 @@ func EnsureJumpServerAccount(username string) error {
 	// the shell and returned — so an account left in a bad state (most
 	// importantly: locked) never self-healed. Ensuring full state every call
 	// makes a misprovisioned account recover on the next create/reconcile.
-	if err := ensureJumpAccountState(username); err != nil {
-		return err
-	}
-	return joinTenantGroupOrRollBack(username, created)
+	return completeJumpAccount(username, created)
 }
 
 // ensureJumpAccountState applies the idempotent host-side state a jump account
