@@ -3,6 +3,7 @@ package sshcontrol
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"sync"
@@ -286,7 +287,22 @@ func (f *controlFixture) serve(c *Controller) pb.SentinelSSHUpstreamServiceClien
 // open binds the real metadata-shaped identity to this controller generation.
 func (f *controlFixture) open(client pb.SentinelSSHUpstreamServiceClient, listener pb.SSHBanListener, id string) *pb.SSHUpstreamConnection {
 	f.t.Helper()
-	ref := &pb.SSHUpstreamConnection{Listener: listener, ConnectionId: id, RemoteAddr: "127.0.0.2:" + fmt.Sprint(20000+len(id))}
+	return f.openFrom(client, listener, id, sourceHost(id))
+}
+
+// sourceHost gives each connection id its own client address (stable for the
+// same id), so tests of backend-wide risk model different clients, not one.
+func sourceHost(id string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id))
+	v := h.Sum32()
+	return fmt.Sprintf("127.%d.%d.%d", (v>>16)&0xff, (v>>8)&0xff, v&0xff|2)
+}
+
+// openFrom is open from a named client address.
+func (f *controlFixture) openFrom(client pb.SentinelSSHUpstreamServiceClient, listener pb.SSHBanListener, id, host string) *pb.SSHUpstreamConnection {
+	f.t.Helper()
+	ref := &pb.SSHUpstreamConnection{Listener: listener, ConnectionId: id, RemoteAddr: host + ":" + fmt.Sprint(20000+len(id))}
 	r, err := client.OpenSSHUpstreamConnection(f.t.Context(), &pb.OpenSSHUpstreamConnectionRequest{Connection: ref})
 	if err != nil {
 		f.t.Fatal(err)

@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -45,6 +46,7 @@ type Controller struct {
 	connections     map[string]*connection
 	anonymousRoutes map[string]string
 	leases          map[string]reservation
+	sourceRisk      map[string][]sourceRisk
 	fault           error
 	stateLock       *os.File
 }
@@ -76,7 +78,7 @@ func New(cfg Config) (*Controller, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Controller{cfg: cfg, gate: g, generation: crand.Text(), aliases: map[string]string{}, versions: map[string]uint64{}, activity: map[string]time.Time{}, connections: map[string]*connection{}, leases: map[string]reservation{}, anonymousRoutes: map[string]string{}}
+	c := &Controller{cfg: cfg, gate: g, generation: crand.Text(), aliases: map[string]string{}, versions: map[string]uint64{}, activity: map[string]time.Time{}, connections: map[string]*connection{}, leases: map[string]reservation{}, sourceRisk: map[string][]sourceRisk{}, anonymousRoutes: map[string]string{}}
 	if err := privateDirectory(filepath.Dir(cfg.StatePath)); err != nil {
 		return nil, err
 	}
@@ -120,7 +122,92 @@ type connection struct {
 type reservation struct {
 	lease                  sshgate.Lease
 	owner, route, endpoint string
+	source                 string
 	proxy                  bool
+}
+
+// sourceRisk is the part of a backend's failure budget one client address has
+// used: an attempt in flight, or one that was abandoned or failed without a
+// verdict and is still inside the rolling window. It is in memory only; the gate keeps the durable,
+// backend-wide risk.
+type sourceRisk struct {
+	token string
+	cost  int
+	until time.Time
+}
+
+// sourceRiskKey names one client address's share of one backend's budget.
+func sourceRiskKey(remote, backend string) string {
+	return transportSource(remote) + "\x00" + backend
+}
+
+// sourceRiskCap is the most risk one client address may hold against one
+// backend: a quarter of the failure budget, never less than one attempt (the
+// same share the per-source connection limit gives). One address therefore
+// cannot spend a backend's whole budget, and every tenant behind the same
+// backend with it, by starting setups it abandons or fails.
+func (c *Controller) sourceRiskCap() int {
+	risk := int(c.cfg.Policy.RiskPerAttempt)
+	attempts := int(c.cfg.Policy.FailureBudget) / risk
+	return max(1, attempts/4) * risk
+}
+
+// sourceRoom reports whether src may take cost more risk now. When it may
+// not, retry is when enough of its earlier risk has aged out.
+func (c *Controller) sourceRoom(src string, cost int, now time.Time) (retry time.Time, ok bool) {
+	live := c.sourceRisk[src][:0]
+	used := 0
+	for _, r := range c.sourceRisk[src] {
+		if now.Before(r.until) {
+			live = append(live, r)
+			used += r.cost
+		}
+	}
+	if len(live) == 0 {
+		delete(c.sourceRisk, src)
+	} else {
+		c.sourceRisk[src] = live
+	}
+	limit := c.sourceRiskCap()
+	if used+cost <= limit {
+		return time.Time{}, true
+	}
+	ordered := append([]sourceRisk(nil), live...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].until.Before(ordered[j].until) })
+	need := used + cost - limit
+	for _, r := range ordered {
+		need -= r.cost
+		if need <= 0 {
+			return r.until, false
+		}
+	}
+	return time.Time{}, false
+}
+
+// settleSource applies one lease's outcome to its client address's share.
+// Only a setup that failed without a verdict, or was never reported (it stays
+// held until its lease deadline plus a window), keeps its share. A success, a
+// refused dial and an explicit authentication rejection return it: failed
+// authentication is already limited per source by the ban counters, and the
+// gate still charges the backend for it.
+func (c *Controller) settleSource(l reservation, token string, outcome sshgate.Outcome) {
+	entries := c.sourceRisk[l.source]
+	for i, r := range entries {
+		if r.token != token {
+			continue
+		}
+		if outcome != sshgate.SetupFailed {
+			entries = append(entries[:i], entries[i+1:]...)
+			if len(entries) == 0 {
+				delete(c.sourceRisk, l.source)
+			} else {
+				c.sourceRisk[l.source] = entries
+			}
+			return
+		}
+		entries[i].until = c.cfg.Now().Add(c.cfg.Policy.Window.AsDuration())
+		return
+	}
 }
 
 // validEndpoint accepts a concrete network endpoint, never an arbitrary URI.
@@ -215,6 +302,19 @@ func (c *Controller) reap() {
 			delete(c.leases, token)
 		}
 	}
+	for src, entries := range c.sourceRisk {
+		kept := entries[:0]
+		for _, r := range entries {
+			if now.Before(r.until) {
+				kept = append(kept, r)
+			}
+		}
+		if len(kept) == 0 {
+			delete(c.sourceRisk, src)
+		} else {
+			c.sourceRisk[src] = kept
+		}
+	}
 	live := make(map[string]bool)
 	for _, s := range c.connections {
 		live[s.anonymousID] = true
@@ -257,7 +357,9 @@ func (c *Controller) BeginSSHUpstreamRoute(_ context.Context, r *pb.BeginSSHUpst
 		return nil, status.Error(codes.Unavailable, "upstream controller unavailable")
 	}
 	if l, ok := c.leases[s.lease]; ok {
-		c.gate.Complete(l.lease, sshgate.SetupFailed)
+		if c.gate.Complete(l.lease, sshgate.SetupFailed) {
+			c.settleSource(l, s.lease, sshgate.SetupFailed)
+		}
 		delete(c.leases, s.lease)
 		if err := c.persist(); err != nil {
 			return nil, err
@@ -367,6 +469,12 @@ func (c *Controller) AcquireSSHUpstream(_ context.Context, r *pb.AcquireSSHUpstr
 		}
 		return deny(pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_IDENTITY_CONFLICT, time.Time{})
 	}
+	// One client address may hold only its share of this backend's budget, so
+	// it cannot use up what every other client of the backend depends on.
+	src := sourceRiskKey(s.ref.RemoteAddr, key.Backend)
+	if retry, ok := c.sourceRoom(src, int(c.cfg.Policy.RiskPerAttempt), c.cfg.Now()); !ok {
+		return deny(pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_BUDGET_EXHAUSTED, retry)
+	}
 	lease, err := c.gate.Acquire(key, version, int(c.cfg.Policy.RiskPerAttempt))
 	if err != nil {
 		var d *sshgate.Denied
@@ -376,7 +484,10 @@ func (c *Controller) AcquireSSHUpstream(_ context.Context, r *pb.AcquireSSHUpstr
 		return deny(pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_STATE_UNAVAILABLE, time.Time{})
 	}
 	token := crand.Text()
-	c.leases[token] = reservation{lease: lease, owner: connectionKey(s.ref), route: s.route, proxy: r.ProxyCredential, endpoint: r.Endpoint}
+	c.leases[token] = reservation{lease: lease, owner: connectionKey(s.ref), route: s.route, proxy: r.ProxyCredential, endpoint: r.Endpoint, source: src}
+	// Held until the lease deadline plus a window, the gate's own assumption for
+	// a setup that is never reported; settleSource shortens or returns it.
+	c.sourceRisk[src] = append(c.sourceRisk[src], sourceRisk{token: token, cost: int(c.cfg.Policy.RiskPerAttempt), until: lease.Deadline.Add(c.cfg.Policy.Window.AsDuration())})
 	s.lease = token
 	s.selectedEndpoint, s.selectedIdentity = r.Endpoint, id
 	if err := c.persist(); err != nil {
@@ -456,6 +567,9 @@ func (c *Controller) CompleteSSHUpstream(_ context.Context, r *pb.CompleteSSHUps
 		return nil, status.Error(codes.InvalidArgument, "unknown upstream outcome")
 	}
 	accepted := c.gate.Complete(l.lease, outcome)
+	if accepted {
+		c.settleSource(l, r.LeaseToken, outcome)
+	}
 	accepted = accepted && !stale
 	delete(c.leases, r.LeaseToken)
 	s.lease = ""
@@ -499,7 +613,9 @@ func (c *Controller) ConsumeSSHUpstreamFailure(_ context.Context, r *pb.ConsumeS
 	case pb.SSHUpstreamFailureKind_SSH_UPSTREAM_FAILURE_KIND_PIPE_CREATE:
 		count = !s.terminalSkip
 		if l, ok := c.leases[s.lease]; ok {
-			c.gate.Complete(l.lease, sshgate.SetupFailed)
+			if c.gate.Complete(l.lease, sshgate.SetupFailed) {
+				c.settleSource(l, s.lease, sshgate.SetupFailed)
+			}
 			delete(c.leases, s.lease)
 			if c.fault == nil {
 				_ = c.persist()
