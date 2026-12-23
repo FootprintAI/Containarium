@@ -882,7 +882,9 @@ func TestPostToolBatch_RescanRecordsWhatIsStillUnredacted(t *testing.T) {
 	if got := len(spoolRows(t, dir)); got != before {
 		t.Errorf("a marker is not a finding: %d new rows", got-before)
 	}
-	out := fire(t, h, evBatch, batchInput(`[{"type":"text","text":`+q("1\tAWS="+synthKey)+`}]`))
+	// The replacement's marker is still there, so this is an extra finding and
+	// not a replacement the agent dropped.
+	out := fire(t, h, evBatch, batchInput(`[{"type":"text","text":`+q("1\tAWS="+secret+" "+synthKey)+`}]`))
 	if out.Decision != "" {
 		t.Errorf("blocking at the batch is off by default: %+v", out)
 	}

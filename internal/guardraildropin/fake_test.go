@@ -72,6 +72,8 @@ type fakeBox struct {
 	systemctlErr  error             // when set, the engine is-active check fails
 	socketErr     error             // when set, the engine socket test fails
 	stamps        map[string]string // pid -> stamp mtime (epoch seconds)
+	noEnviron     bool              // a client process's environment cannot be read
+	psArgs        [][]string        // the argv of each ps run
 	claudeStat    string            // "" = no client installed
 	version       string
 	versionCalls  int
@@ -187,6 +189,7 @@ func (f *fakeBox) ExecWithExitCode(container string, c []string) (string, string
 		}
 		return "", "", 2, nil
 	case "ps":
+		f.psArgs = append(f.psArgs, slices.Clone(c))
 		if f.psErr != nil {
 			return "", "", 0, f.psErr
 		}
@@ -338,6 +341,9 @@ func (f *fakeBox) script(script string, args []string) (string, string, int, err
 		}
 		return f.claudeStat + "\n" + fakeClientPath + "\n/home/alice\n", "", 0, nil
 	case stampMTimeScript:
+		if f.noEnviron {
+			return "", "", stampUnreadableExit, nil
+		}
 		if f.stampErr != nil {
 			return "", "", 0, f.stampErr
 		}

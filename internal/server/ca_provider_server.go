@@ -140,12 +140,40 @@ func (s *CAProviderServer) groupFromID(ctx context.Context, id string) (owner, n
 	if err != nil {
 		return "", "", g, err
 	}
-	for _, cand := range c.NodeGroups {
+	// The provider reports and grants the clamped groups, the same ones the
+	// reconciler builds (clusterstore.BoundedGroups).
+	groups, _ := clusterstore.BoundedGroups(c.NodeGroups)
+	for _, cand := range groups {
 		if cand.Name == parts[2] {
 			return owner, name, cand, nil
 		}
 	}
 	return "", "", g, status.Errorf(codes.NotFound, "node group %q not found", id)
+}
+
+// poolTargetWith is the pool's total creation target, over the clamped
+// groups, if group were set to target.
+func (s *CAProviderServer) poolTargetWith(ctx context.Context, owner, name, group string, target int32) (int64, error) {
+	c, err := s.store.Get(ctx, owner, name)
+	if err != nil {
+		return 0, storeErr(err)
+	}
+	groups := append([]clusterstore.NodeGroup(nil), c.NodeGroups...)
+	for i := range groups {
+		if groups[i].Name == group {
+			groups[i].TargetNodes = target
+		}
+	}
+	// Per-group clamping only: the pool total is what is being checked.
+	var total int64
+	for _, g := range groups {
+		t := g.EffectiveTarget()
+		if t > clusterstore.MaxNodesPerGroup {
+			t = clusterstore.MaxNodesPerGroup
+		}
+		total += int64(t)
+	}
+	return total, nil
 }
 
 const providerIDPrefix = "containarium://"
@@ -162,7 +190,8 @@ func (s *CAProviderServer) NodeGroups(ctx context.Context, _ *capb.NodeGroupsReq
 		return nil, storeErr(err)
 	}
 	resp := &capb.NodeGroupsResponse{}
-	for _, g := range c.NodeGroups {
+	groups, _ := clusterstore.BoundedGroups(c.NodeGroups)
+	for _, g := range groups {
 		resp.NodeGroups = append(resp.NodeGroups, &capb.NodeGroup{
 			Id:      groupID(owner, name, g.Name),
 			MinSize: g.MinNodes,
@@ -221,6 +250,19 @@ func (s *CAProviderServer) NodeGroupIncreaseSize(ctx context.Context, req *capb.
 			Reason: fmt.Sprintf("autoscaler asked for %d nodes; max_nodes is %d", target, g.MaxNodes),
 		})
 		return nil, status.Errorf(codes.ResourceExhausted, "target %d exceeds max_nodes %d for group %q", target, g.MaxNodes, g.Name)
+	}
+	// The pool total is a ceiling too: a target the reconciler would cut
+	// back is refused, never granted.
+	pool, err := s.poolTargetWith(ctx, owner, name, g.Name, target)
+	if err != nil {
+		return nil, err
+	}
+	if pool > clusterstore.MaxNodesTotal {
+		_ = s.store.AppendEvent(ctx, owner, name, clusterstore.Event{
+			At: time.Now().UTC(), Kind: clusterstore.EventRefused, Group: g.Name,
+			Reason: fmt.Sprintf("autoscaler asked for %d nodes; the pool would need %d, over the %d-node total", target, pool, clusterstore.MaxNodesTotal),
+		})
+		return nil, status.Errorf(codes.ResourceExhausted, "target %d for group %q puts the pool at %d nodes, over the %d-node total", target, g.Name, pool, clusterstore.MaxNodesTotal)
 	}
 	if err := s.setTarget(ctx, owner, name, g.Name, target); err != nil {
 		return nil, err

@@ -416,13 +416,38 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	}
 	// The note tells PostToolBatch whether this result was scanned here.
 	// Without it the batch takes the result as not scanned.
-	c.state.noteCall(c.in.SessionID, c.in.ToolUseID, callNote{Scanned: res.notScanned == "", NotScanned: res.notScanned})
+	c.state.noteCall(c.in.SessionID, c.in.ToolUseID, callNote{Scanned: res.notScanned == "", NotScanned: res.notScanned,
+		Markers: addedMarkers(c.in.ToolResponse, redacted)})
 	c.recordScan(c.in.ToolName, c.in.ToolUseID, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT,
 		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING, res)
 	if redacted == nil && res.userMessage == "" {
 		return nil, nil
 	}
 	return &hookOutput{HookSpecificOutput: &hookSpecific{HookEventName: c.eventName(), UpdatedToolOutput: redacted, AdditionalContext: res.userMessage}}, nil
+}
+
+// addedMarkers lists the markers replacement holds and original did not.
+func addedMarkers(original, replacement []byte) []string {
+	var added []string
+	seen := map[string]bool{}
+	for _, m := range markerRE.FindAll(replacement, -1) {
+		if s := string(m); !seen[s] && !bytes.Contains(original, m) {
+			seen[s] = true
+			added = append(added, s)
+		}
+	}
+	return added
+}
+
+// replacementRejected reports that a replacement adding markers was asked
+// for and none of them is in what is about to be sent.
+func replacementRejected(markers []string, sent []byte) bool {
+	for _, m := range markers {
+		if bytes.Contains(sent, []byte(m)) {
+			return false
+		}
+	}
+	return len(markers) > 0
 }
 
 // recordMarkersLeftInInput notes a marker still present, after the tool
@@ -475,6 +500,8 @@ func (c *call) recordMarkersLeftInInput() {
 //     not, it did not run, or it left no note for the call that can be
 //     read. This scan is then the first one the result got, nothing
 //     redacted it, and this event cannot.
+//   - a finding in a result whose replacement the agent did not use: the
+//     markers PostToolUse added are all missing from what is to be sent.
 //
 // Any other finding is recorded (UNREDACTED_AT_BATCH) and stops the turn
 // only with BlockOnBatchFinding.
@@ -545,6 +572,10 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 			}
 		}
 		foundHere := why != "" && len(res.hits) > 0
+		if why == "" && len(res.hits) > 0 && replacementRejected(note.Markers, tc.ToolResponse) {
+			why = "the agent did not use the replacement PostToolUse returned"
+			foundHere = true
+		}
 		f := batchFinding{tool: tc.ToolName, id: tc.ToolUseID, res: res}
 		if foundHere {
 			stop = true

@@ -105,17 +105,17 @@ func TestCheck(t *testing.T) {
 		{"other output ahead of the version", func(b *fakeBox) { b.version = "Welcome back!\nclaude 2.1.326 (Claude Code)" }, covered},
 		{"client version unreadable", func(b *fakeBox) { b.version = "garbage" }, unknownC},
 		{"no client installed", func(b *fakeBox) { b.claudeStat = "" }, covered},
-		{"long-running client with no stamp", func(b *fakeBox) { b.ps = "  41 900 claude\n   1 99999 systemd\n" }, notFiring},
+		{"long-running client with no stamp", func(b *fakeBox) { b.ps = "  41 900 alice claude\n   1 99999 alice systemd\n" }, notFiring},
 		{"long-running client whose stamp predates it (pid reuse)", func(b *fakeBox) {
-			b.ps = "41 900 claude\n"
+			b.ps = "41 900 alice claude\n"
 			b.stamps["41"] = epoch(-2 * time.Hour)
 		}, notFiring},
 		{"long-running client with a stamp since it started", func(b *fakeBox) {
-			b.ps = "41 900 claude\n"
+			b.ps = "41 900 alice claude\n"
 			b.stamps["41"] = epoch(-10 * time.Minute)
 		}, covered},
-		{"client younger than the grace period, no stamp yet", func(b *fakeBox) { b.ps = "41 30 claude\n" }, covered},
-		{"another process named differently", func(b *fakeBox) { b.ps = "41 900 claude-helper\n" }, covered},
+		{"client younger than the grace period, no stamp yet", func(b *fakeBox) { b.ps = "41 30 alice claude\n" }, covered},
+		{"another process named differently", func(b *fakeBox) { b.ps = "41 900 alice claude-helper\n" }, covered},
 		{"root exec fails", func(b *fakeBox) { b.execErr = errors.New("box unreachable") }, unknownC},
 		{"a command is killed by its in-box deadline", func(b *fakeBox) { b.exitCode = 124 }, unknownC},
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -226,5 +227,15 @@ func TestGuardrailHookServerReportsANonStaticHookBinaryAsAPrecondition(t *testin
 	}
 	if !strings.Contains(msg, "CGO_ENABLED=0") || !strings.Contains(msg, "--guardrail-hook-binary") {
 		t.Errorf("the message does not say how to fix it: %q", msg)
+	}
+}
+
+// The cause and surfaces reach the response (#4578).
+func TestGuardrailHookServerMapsCauseAndSurfaces(t *testing.T) {
+	cause := pb.AgentTrafficCoverageCause_AGENT_TRAFFIC_COVERAGE_CAUSE_HOOK_RUNNER_STALE
+	seen := []pb.AgentTrafficSurface{pb.AgentTrafficSurface_AGENT_TRAFFIC_SURFACE_AGENT_RUN}
+	got := toProtoGuardrailHookBox(guardraildropin.BoxCoverage{Username: "alice", Result: guardraildropin.Result{Cause: cause, Surfaces: seen}})
+	if got.GetCause() != cause || !slices.Equal(got.GetSurfacesSeen(), seen) {
+		t.Fatalf("box = %v", got)
 	}
 }

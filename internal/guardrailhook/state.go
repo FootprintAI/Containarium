@@ -357,6 +357,10 @@ type callNote struct {
 	// NotScanned is why PostToolUse could not scan the result (a cause
 	// class, as in the record); "" when it scanned it.
 	NotScanned string `json:"not_scanned,omitempty"`
+	// Markers are the placeholders the replacement PostToolUse returned
+	// adds to the result. None of them in the batch means the agent sent
+	// something else. A marker names a type and a keyed hash, no value.
+	Markers []string `json:"markers,omitempty"`
 }
 
 func (s *state) callPath(session, toolUseID string) string {
