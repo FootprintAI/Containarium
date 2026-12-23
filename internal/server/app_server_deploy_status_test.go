@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,6 +32,30 @@ func TestDeployAppErrorStatus(t *testing.T) {
 		}
 		if !strings.Contains(status.Convert(err).Message(), tt.err.Error()) {
 			t.Errorf("message %q lost the cause %q", status.Convert(err).Message(), tt.err)
+		}
+	}
+}
+
+// A delete refused because a deploy of the app is in progress is Aborted
+// (retry), and a caller that gave up gets its own context code, not Internal.
+func TestDeleteAppErrorStatus(t *testing.T) {
+	tests := []struct {
+		err  error
+		want codes.Code
+	}{
+		{fmt.Errorf("%w: app %q", app.ErrAppBusy, "web"), codes.Aborted},
+		{context.Canceled, codes.Canceled},
+		{context.DeadlineExceeded, codes.DeadlineExceeded},
+		{errors.New("failed to delete app from store: boom"), codes.Internal},
+	}
+	for _, tt := range tests {
+		if got := status.Code(deleteAppErrorStatus(tt.err)); got != tt.want {
+			t.Errorf("%v: code = %v, want %v", tt.err, got, tt.want)
+		}
+	}
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded} {
+		if got, want := status.Code(deployAppErrorStatus(err)), status.FromContextError(err).Code(); got != want {
+			t.Errorf("DeployApp %v: code = %v, want %v", err, got, want)
 		}
 	}
 }

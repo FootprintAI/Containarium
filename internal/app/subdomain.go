@@ -20,6 +20,8 @@ var (
 	// ErrSubdomainChange: a redeploy asked for a label other than the one
 	// the app already has.
 	ErrSubdomainChange = errors.New("a redeploy cannot change an app's subdomain")
+	// ErrAppBusy: another operation on the app (a deploy) is in progress.
+	ErrAppBusy = errors.New("a deploy of this app is in progress; retry when it has finished")
 )
 
 // AppRef names an app by its owner and name.
@@ -61,12 +63,7 @@ func ValidateAppSubdomain(s string) error {
 // The store's UNIQUE constraint on the subdomain column stays the arbiter for
 // two concurrent deploys; this check gives the early, clear answer.
 func checkSubdomainFree(ctx context.Context, store AppStore, baseDomain, subdomain, username, appName string) error {
-	label := strings.ToLower(subdomain)
-	hosts := []string{label}
-	if baseDomain != "" {
-		hosts = append(hosts, label+"."+strings.ToLower(baseDomain))
-	}
-	holders, err := store.SubdomainHolders(ctx, hosts)
+	holders, err := store.SubdomainHolders(ctx, appHostForms(subdomain, baseDomain))
 	if err != nil {
 		return fmt.Errorf("check subdomain: %w", err)
 	}
@@ -89,4 +86,16 @@ func sameAppHost(requested, stored, baseDomain string) bool {
 		st = strings.TrimSuffix(st, suffix)
 	}
 	return r == st
+}
+
+// appHostForms returns the lowercase forms a stored subdomain may take for the
+// host that subdomain names: the bare label and "<label>.<base>".
+func appHostForms(subdomain, baseDomain string) []string {
+	label := strings.ToLower(subdomain)
+	if baseDomain == "" {
+		return []string{label}
+	}
+	suffix := "." + strings.ToLower(baseDomain)
+	label = strings.TrimSuffix(label, suffix)
+	return []string{label, label + suffix}
 }

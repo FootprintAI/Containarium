@@ -103,8 +103,13 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 
 	// Hold the app's lock until the final save, so a delete of this app
 	// cannot remove its row while the build runs and leave the route added
-	// below held by no record.
-	defer m.locks.lock(req.Username, req.AppName)()
+	// below held by no record. The wait ends with ctx; a deploy that gave
+	// up waiting does nothing.
+	release, err := m.locks.lock(ctx, req.Username, req.AppName)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
 
 	// Default port
 	port := req.Port
@@ -283,26 +288,25 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	return app, detectedLang, nil
 }
 
-// rollbackRoute removes the route DeployApp just added for app when its final
-// save failed, so that no route is left for a label the record may not hold.
-// It leaves the route alone when another app holds the label (its route
-// shares the id), or when that cannot be established.
+// rollbackRoute handles a route DeployApp just added when its final save
+// failed. The route is removed only when no stored app holds the label, so no
+// route is left for a label no record holds; when this app's own row still
+// holds it (a redeploy of a live app, or a new app's first save) the route is
+// kept and stays consistent with the record. When another app holds the label
+// the route is kept too: in one daemon process that cannot happen (this app's
+// row holds the label and the app lock keeps it there), and with a second
+// daemon on the same apps database and proxy the route this deploy appended
+// stays behind the holder's — this rollback does not protect that topology.
+// When the holders cannot be read the route is kept and logged.
 func (m *Manager) rollbackRoute(ctx context.Context, app *v1.App) {
-	label := strings.ToLower(app.Subdomain)
-	hosts := []string{label}
-	if m.baseDomain != "" {
-		hosts = append(hosts, strings.TrimSuffix(label, "."+strings.ToLower(m.baseDomain))+"."+strings.ToLower(m.baseDomain))
-	}
-	holders, err := m.store.SubdomainHolders(ctx, hosts)
+	holders, err := m.store.SubdomainHolders(ctx, appHostForms(app.Subdomain, m.baseDomain))
 	if err != nil {
 		log.Printf("[Manager] DeployApp: final save failed and the holder of %q cannot be read, route kept: %v", app.Subdomain, err)
 		return
 	}
-	for _, h := range holders {
-		if h.Username != app.Username || h.Name != app.Name {
-			log.Printf("[Manager] DeployApp: final save failed; %q is held by another app, route kept", app.Subdomain)
-			return
-		}
+	if len(holders) > 0 {
+		log.Printf("[Manager] DeployApp: final save failed; %q is still held by a stored app, route kept", app.Subdomain)
+		return
 	}
 	if err := m.proxy.RemoveRoute(app.Subdomain); err != nil {
 		log.Printf("[Manager] DeployApp: final save failed and removing the route for %q failed: %v", app.Subdomain, err)
@@ -406,8 +410,16 @@ func (m *Manager) RestartApp(ctx context.Context, username, appName string) (*v1
 
 // DeleteApp deletes an application
 func (m *Manager) DeleteApp(ctx context.Context, username, appName string, removeData bool) error {
-	// Wait for a deploy of this app to reach its final save (#4542 B4).
-	defer m.locks.lock(username, appName)()
+	// A deploy of this app holds its lock until its final save (#4542 B4).
+	// Refuse at once instead of waiting behind a build of unknown length.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	release, ok := m.locks.tryLock(username, appName)
+	if !ok {
+		return fmt.Errorf("%w: app %q", ErrAppBusy, appName)
+	}
+	defer release()
 
 	app, err := m.store.GetByName(ctx, username, appName)
 	if err != nil {

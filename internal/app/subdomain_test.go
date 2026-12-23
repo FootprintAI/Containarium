@@ -9,12 +9,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -378,66 +378,6 @@ func TestDeployApp_RedeployLegacyDottedWithBareLabel(t *testing.T) {
 	}
 }
 
-// B4: the app is deleted, and deployed again under another label, while its
-// first deploy is still building. When everything has finished, every routed
-// host must be held by a stored app.
-func TestDeployApp_DeleteDuringBuildLeavesNoOrphanRoute(t *testing.T) {
-	m, store, f, backend := newDeployManagerWithBackend(t)
-	var first atomic.Bool
-	var wg sync.WaitGroup
-	backend.ExecWithOutputFunc = func(_ string, cmd []string) (string, string, error) {
-		if len(cmd) > 1 && cmd[0] == "podman" && cmd[1] == "build" && first.CompareAndSwap(false, true) {
-			func() {
-				done := make(chan struct{})
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					defer close(done)
-					if err := m.DeleteApp(context.Background(), "alice", "web", false); err != nil {
-						t.Errorf("DeleteApp: %v", err)
-					}
-					if _, _, err := m.DeployApp(context.Background(), deployReq(t, "second")); err != nil {
-						t.Errorf("second DeployApp: %v", err)
-					}
-				}()
-				// Let the delete and the second deploy run now if nothing
-				// holds them back.
-				select {
-				case <-done:
-				case <-time.After(300 * time.Millisecond):
-				}
-			}()
-		}
-		return "", "", nil
-	}
-
-	_, _, firstErr := m.DeployApp(context.Background(), deployReq(t, "first"))
-	wg.Wait()
-	t.Logf("first DeployApp: %v", firstErr)
-
-	held := map[string]bool{}
-	for _, sd := range store.subdomains() {
-		held[sd+".example.com"] = true
-	}
-	for _, h := range routeHosts(t, f) {
-		if !held[h] {
-			t.Errorf("route %s is held by no stored app (held: %v)", h, store.subdomains())
-		}
-	}
-}
-
-// A final save that fails takes the route it just added back out.
-func TestDeployApp_FailedFinalSaveRemovesRoute(t *testing.T) {
-	m, store, f := newDeployManager(t)
-	store.failSave = func(a *v1.App) bool { return a.State == v1.AppState_APP_STATE_RUNNING }
-	if _, _, err := m.DeployApp(context.Background(), deployReq(t, "shop")); err == nil {
-		t.Fatal("DeployApp succeeded, want the final save error")
-	}
-	if got := routeHosts(t, f); len(got) != 0 {
-		t.Errorf("routes = %v, want none after a failed final save", got)
-	}
-}
-
 // The rollback never removes a route for a label another app holds.
 func TestDeployApp_RollbackKeepsAnotherAppsRoute(t *testing.T) {
 	m, store, f := newDeployManager(t)
@@ -460,39 +400,185 @@ func TestDeployApp_RollbackKeepsAnotherAppsRoute(t *testing.T) {
 	}
 }
 
-// A delete issued while the deploy builds wins once both have finished: no
-// row and no route are left (without the per-app lock the deploy's final save
-// re-inserts the deleted row and keeps its route).
-func TestDeployApp_DeleteDuringBuildWins(t *testing.T) {
-	m, store, f, backend := newDeployManagerWithBackend(t)
-	var first atomic.Bool
-	var wg sync.WaitGroup
+// blockingBuild makes the first `podman build` signal on building and wait for
+// unblock; it counts every build.
+func blockingBuild(backend *incustest.MockBackend) (building, unblock chan struct{}, builds *atomic.Int32) {
+	building, unblock, builds = make(chan struct{}), make(chan struct{}), new(atomic.Int32)
 	backend.ExecWithOutputFunc = func(_ string, cmd []string) (string, string, error) {
-		if len(cmd) > 1 && cmd[0] == "podman" && cmd[1] == "build" && first.CompareAndSwap(false, true) {
-			done := make(chan struct{})
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer close(done)
-				if err := m.DeleteApp(context.Background(), "alice", "web", false); err != nil {
-					t.Errorf("DeleteApp: %v", err)
-				}
-			}()
-			select {
-			case <-done:
-			case <-time.After(300 * time.Millisecond):
+		if len(cmd) > 1 && cmd[0] == "podman" && cmd[1] == "build" {
+			if builds.Add(1) == 1 {
+				close(building)
+				<-unblock
 			}
 		}
 		return "", "", nil
 	}
-	if _, _, err := m.DeployApp(context.Background(), deployReq(t, "first")); err != nil {
-		t.Logf("DeployApp: %v", err)
+	return building, unblock, builds
+}
+
+// B4: a delete issued while the deploy builds is refused at once with
+// ErrAppBusy, and a redeploy issued then waits for the first deploy. When
+// everything has finished, every routed host is held by a stored app; once the
+// deploy has ended the delete works.
+func TestDeployApp_DeleteDuringBuildIsRefused(t *testing.T) {
+	m, store, f, backend := newDeployManagerWithBackend(t)
+	building, unblock, _ := blockingBuild(backend)
+	ctx := context.Background()
+
+	firstDone := make(chan error, 1)
+	go func() { _, _, err := m.DeployApp(ctx, deployReq(t, "first")); firstDone <- err }()
+	<-building
+
+	if err := m.DeleteApp(ctx, "alice", "web", false); !errors.Is(err, ErrAppBusy) {
+		t.Errorf("DeleteApp during the build = %v, want ErrAppBusy", err)
 	}
-	wg.Wait()
+	secondDone := make(chan error, 1)
+	go func() { _, _, err := m.DeployApp(ctx, deployReq(t, "second")); secondDone <- err }()
+
+	close(unblock)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first DeployApp: %v", err)
+	}
+	if err := <-secondDone; !errors.Is(err, ErrSubdomainChange) {
+		t.Errorf("second DeployApp = %v, want ErrSubdomainChange (it ran after the first)", err)
+	}
+	if got := store.subdomains(); !slices.Equal(got, []string{"first"}) {
+		t.Errorf("stored = %v, want [first]", got)
+	}
+	if got := routeHosts(t, f); !slices.Equal(got, []string{"first.example.com"}) {
+		t.Errorf("routes = %v, want [first.example.com]", got)
+	}
+
+	if err := m.DeleteApp(ctx, "alice", "web", false); err != nil {
+		t.Fatalf("DeleteApp after the deploy: %v", err)
+	}
 	if got := store.subdomains(); len(got) != 0 {
-		t.Errorf("stored apps = %v, want none after the delete", got)
+		t.Errorf("stored = %v after the delete", got)
 	}
 	if got := routeHosts(t, f); len(got) != 0 {
-		t.Errorf("routes = %v, want none after the delete", got)
+		t.Errorf("routes = %v after the delete", got)
+	}
+}
+
+// S7: callers that give up while a deploy holds the lock return their context
+// error promptly and never run later; the lock is released when the deploy
+// ends.
+func TestDeployApp_CancelledCallersNeverRunLater(t *testing.T) {
+	m, store, f, backend := newDeployManagerWithBackend(t)
+	building, unblock, builds := blockingBuild(backend)
+	ctx := context.Background()
+
+	firstDone := make(chan error, 1)
+	go func() { _, _, err := m.DeployApp(ctx, deployReq(t, "first")); firstDone <- err }()
+	<-building
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := m.DeleteApp(cancelled, "alice", "web", false); !errors.Is(err, context.Canceled) {
+		t.Errorf("DeleteApp with a cancelled context = %v, want context.Canceled", err)
+	}
+
+	// A second deploy waiting for the lock stops waiting when its context ends.
+	waitCtx, stopWaiting := context.WithCancel(ctx)
+	secondDone := make(chan error, 1)
+	go func() {
+		_, _, err := m.DeployApp(waitCtx, &v1.DeployAppRequest{Username: "alice", AppName: "web", SourceTarball: dockerfileTarball(t)})
+		secondDone <- err
+	}()
+	waitForLockRefs(t, &m.locks, "alice/web", 2)
+	stopWaiting()
+	if err := <-secondDone; !errors.Is(err, context.Canceled) {
+		t.Errorf("waiting DeployApp = %v, want context.Canceled", err)
+	}
+
+	close(unblock)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first DeployApp: %v", err)
+	}
+	if n := builds.Load(); n != 1 {
+		t.Errorf("%d builds ran, want 1 (the cancelled deploy must not run)", n)
+	}
+	if got := store.subdomains(); !slices.Equal(got, []string{"first"}) {
+		t.Errorf("stored = %v, want [first] (the cancelled delete must not run)", got)
+	}
+	if got := routeHosts(t, f); !slices.Equal(got, []string{"first.example.com"}) {
+		t.Errorf("routes = %v", got)
+	}
+	release, ok := m.locks.tryLock("alice", "web")
+	if !ok {
+		t.Fatal("lock still held after the deploy ended")
+	}
+	release()
+}
+
+// waitForLockRefs waits until key has want holders and waiters.
+func waitForLockRefs(t *testing.T, l *appLocks, key string, want int) {
+	t.Helper()
+	for {
+		l.mu.Lock()
+		e := l.locks[key]
+		n := 0
+		if e != nil {
+			n = e.refs
+		}
+		l.mu.Unlock()
+		if n >= want {
+			return
+		}
+		runtime.Gosched()
+	}
+}
+
+// A final save that fails removes the route the deploy added only when no
+// stored app holds the label; a live app whose own row still holds it keeps
+// serving.
+func TestDeployApp_FailedFinalSaveRollback(t *testing.T) {
+	failFinal := func(store *memAppStore, dropRow bool) func(*v1.App) bool {
+		return func(a *v1.App) bool {
+			if a.State != v1.AppState_APP_STATE_RUNNING {
+				return false
+			}
+			if dropRow {
+				delete(store.apps, a.Username+"/"+a.Name)
+			}
+			return true
+		}
+	}
+
+	t.Run("row gone: route removed", func(t *testing.T) {
+		m, store, f := newDeployManager(t)
+		store.failSave = failFinal(store, true)
+		if _, _, err := m.DeployApp(context.Background(), deployReq(t, "shop")); err == nil {
+			t.Fatal("DeployApp succeeded, want the final save error")
+		}
+		if got := routeHosts(t, f); len(got) != 0 {
+			t.Errorf("routes = %v, want none: no row holds the label", got)
+		}
+	})
+
+	t.Run("live app redeploy: route kept", func(t *testing.T) {
+		live := &v1.App{Id: "id-1", Username: "alice", Name: "web", Subdomain: "shop", State: v1.AppState_APP_STATE_RUNNING}
+		m, store, f := newDeployManager(t, live)
+		store.failSave = failFinal(store, false)
+		if _, _, err := m.DeployApp(context.Background(), deployReq(t, "")); err == nil {
+			t.Fatal("DeployApp succeeded, want the final save error")
+		}
+		if got := routeHosts(t, f); !slices.Equal(got, []string{"shop.example.com"}) {
+			t.Errorf("routes = %v, want the live app's route kept", got)
+		}
+	})
+}
+
+func TestAppHostForms(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		want []string
+	}{
+		{"shop", []string{"shop", "shop.example.com"}},
+		{"Shop.Example.com", []string{"shop", "shop.example.com"}},
+	} {
+		if got := appHostForms(tt.in, "example.com"); !slices.Equal(got, tt.want) {
+			t.Errorf("appHostForms(%q) = %v, want %v", tt.in, got, tt.want)
+		}
 	}
 }
