@@ -42,6 +42,12 @@ type wrapperRun struct {
 // stub can start the box by writing RUNNING to $STATE_FILE.
 func runSSHWrapper(t *testing.T, login, state, wake string) wrapperRun {
 	t.Helper()
+	return runWrapper(t, sshWrapper(t), login, state, wake)
+}
+
+// runWrapper is runSSHWrapper for any copy of the wrapper.
+func runWrapper(t *testing.T, body, login, state, wake string) wrapperRun {
+	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash not installed")
@@ -73,7 +79,7 @@ esac
 	if wake != "" {
 		write("containariumd", "#!/bin/bash\necho \"containariumd $*\" >> \"$CALLS\"\n"+wake+"\n", 0o755)
 	}
-	wrapper := write("wrapper", strings.ReplaceAll(sshWrapper(t), wrapperDaemonBinary, daemon), 0o755)
+	wrapper := write("wrapper", strings.ReplaceAll(body, wrapperDaemonBinary, daemon), 0o755)
 
 	cmd := exec.Command(bash, wrapper, "-c", "true") // #nosec G204 -- test-owned path
 	session := write("session-stdin", "", 0o600)
@@ -155,6 +161,34 @@ func TestSSHWrapper_SessionGetsAllOfStdin(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := runSSHWrapper(t, "alice", tc.state, tc.wake)
+			if r.err != nil {
+				t.Fatalf("wrapper: %v\n%s", r.err, r.stderr)
+			}
+			if r.sessionStdin != wrapperInput {
+				t.Errorf("the session read %q, want %q", r.sessionStdin, wrapperInput)
+			}
+		})
+	}
+}
+
+// Other scripts write their own copy of the wrapper; each has the same rule.
+func TestSSHWrapperCopies_SessionGetsAllOfStdin(t *testing.T) {
+	heredoc := regexp.MustCompile(`(?s)cat > /usr/local/bin/containarium-shell <<\s*'(SHELL|SHELLEOF)'\n(.*?\n)(SHELL|SHELLEOF)\n`)
+	for _, script := range []string{
+		"terraform/modules/containarium/scripts/startup-spot.sh",
+		"scripts/setup-peer-user.sh",
+		"scripts/install-lab-phase-b.sh",
+	} {
+		t.Run(filepath.Base(script), func(t *testing.T) {
+			b, err := os.ReadFile(filepath.Join("..", "..", script)) // #nosec G304 -- fixed repo paths
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := heredoc.FindStringSubmatch(string(b))
+			if m == nil {
+				t.Fatal("no wrapper heredoc in the script")
+			}
+			r := runWrapper(t, m[2], "alice", "RUNNING", "")
 			if r.err != nil {
 				t.Fatalf("wrapper: %v\n%s", r.err, r.stderr)
 			}

@@ -903,7 +903,7 @@ fi
 # whose in-container provisioning never completed (#1487) otherwise dies
 # several layers down with a bare "su: user X does not exist", which says
 # nothing about which half of provisioning is missing or what to run next.
-if ! sudo incus exec "$CONTAINER" --mode non-interactive -- id "$USERNAME" >/dev/null 2>&1; then
+if ! sudo incus exec "$CONTAINER" --mode non-interactive -- id "$USERNAME" </dev/null >/dev/null 2>&1; then
     cat >&2 <<MSG
 Error: account '$USERNAME' does not exist inside $CONTAINER.
   Host-side login succeeded, but the in-container half of provisioning
