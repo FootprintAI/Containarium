@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -309,34 +310,49 @@ func desiredFrom(c *clusterstore.Cluster) clustercore.Desired {
 	}
 	// A record stored before the node-count bounds existed (or written some
 	// other way) must not make Decide plan an unbounded number of actions:
-	// clamp each group to the per-group limit, and the pool to the total.
-	remaining := clusterstore.MaxNodesTotal
-	for _, g := range c.NodeGroups {
-		max := int(g.MaxNodes)
-		if max > clusterstore.MaxNodesPerGroup {
-			max = clusterstore.MaxNodesPerGroup
-		}
-		if max > remaining {
-			max = remaining
-		}
-		if max < 0 {
-			max = 0
-		}
-		remaining -= max
+	// plan from the clamped groups, the same ones the readiness count and
+	// the autoscaler provider read.
+	groups, clamped := clusterstore.BoundedGroups(c.NodeGroups)
+	if clamped && noteClamped(c) {
+		log.Printf("[cluster] WARNING %q/%q: stored node groups exceed the node bounds (%d per group, %d in total); planning with clamped counts",
+			c.Owner, c.Name, clusterstore.MaxNodesPerGroup, clusterstore.MaxNodesTotal)
+	}
+	for _, g := range groups {
 		// Decide's Min is the CREATION target: the autoscaler-owned
 		// target size clamped into [min, max] (#1415). Decide itself
 		// stays scale-up-only; explicit removals go through the CA
 		// provider's DeleteNodes.
-		min := int(g.EffectiveTarget())
-		if min > max {
-			min = max
-		}
 		d.Groups = append(d.Groups, clustercore.DesiredGroup{
-			Name: g.Name, Min: min, Max: max,
+			Name: g.Name, Min: int(g.EffectiveTarget()), Max: int(g.MaxNodes),
 			CPU: g.Size.CPU, Memory: g.Size.Memory, Disk: g.Size.Disk,
 		})
 	}
 	return d
+}
+
+// expectedNodes is how many Ready nodes make the cluster READY: the control
+// plane plus every group's creation target, from the same clamped groups the
+// plan uses, so a clamped record can become READY.
+func expectedNodes(c *clusterstore.Cluster) int {
+	groups, _ := clusterstore.BoundedGroups(c.NodeGroups)
+	expected := 1 // control plane
+	for _, g := range groups {
+		expected += int(g.EffectiveTarget())
+	}
+	return expected
+}
+
+// clampWarned remembers which stored records have been logged as clamped, so
+// the warning appears once per record per daemon process, not on every
+// reconcile pass. Only records over the node bounds are ever added.
+var clampWarned sync.Map
+
+// noteClamped reports whether c's clamp has not been logged yet, and marks it
+// logged.
+func noteClamped(c *clusterstore.Cluster) bool {
+	key := c.ID + "|" + c.Owner + "/" + c.Name
+	_, seen := clampWarned.LoadOrStore(key, struct{}{})
+	return !seen
 }
 
 // cpSize is the control-plane VM's fixed size — platform overhead,
@@ -544,10 +560,7 @@ func (r *ClusterReconciler) settleState(ctx context.Context, c *clusterstore.Clu
 		r.markCADeployed(ctx, c)
 	}
 
-	expected := 1 // control plane
-	for _, g := range c.NodeGroups {
-		expected += int(g.EffectiveTarget())
-	}
+	expected := expectedNodes(c)
 	ready, err := r.mgr.ReadyNodes(c.Owner, c.Name)
 	if err != nil {
 		return nil // API not up yet; try next pass
