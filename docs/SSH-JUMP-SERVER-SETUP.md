@@ -438,8 +438,9 @@ through the bridge; a forward that sshd opens on the host leaves through
 - if IPv6 is enabled on `lo` but `ip6tables` is missing or fails, the
   command prints a `WARNING` for each IPv6 rule that is not in place
   (loopback `[::1]`, each IPv6 metadata address) and exits non-zero; the
-  IPv4 rules stay in place. With IPv6 off on `lo` it notes that no IPv6
-  rules are needed;
+  IPv4 rules stay in place. With IPv6 off on `lo` it notes that the IPv6
+  rules were skipped and that, if IPv6 is on another interface, the IPv6
+  metadata endpoints are not covered on that host (exit 0);
 - with `--persist`, installs and enables
   `containarium-tenant-loopback-block.service`, a oneshot unit ordered after
   `netfilter-persistent`, `firewalld` and `ufw` (when present) and before

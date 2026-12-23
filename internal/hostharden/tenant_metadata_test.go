@@ -192,14 +192,25 @@ func TestBlockTenantLoopback_IPv6OffNotesMetadata(t *testing.T) {
 	if strings.Contains(strings.Join(calls, "\n"), "ip6tables") {
 		t.Error("ip6tables called with IPv6 off on lo")
 	}
+	// The metadata endpoints are reached through the uplink, not lo, so the
+	// note must not claim the rules are unneeded: they were skipped, and on a
+	// host with IPv6 on its uplink the endpoints stay open.
+	want := "IPv6 is off on lo: IPv6 rules skipped (loopback [::1], metadata fd00:ec2::254, fd20:ce::254); " +
+		"if IPv6 is on another interface, the IPv6 metadata endpoints are NOT covered on this host"
 	var noted bool
 	for _, d := range res.Details {
-		if d.Kind == DetailNote && strings.Contains(d.Text, "metadata") {
+		if strings.Contains(d.Text, "IPv6 is off on lo") {
+			if d.Kind != DetailNote || d.Text != want {
+				t.Errorf("IPv6-off line = (%v) %q\nwant note       %q", d.Kind, d.Text, want)
+			}
 			noted = true
+		}
+		if strings.Contains(d.Text, "no IPv6 rules needed") {
+			t.Errorf("note still says the IPv6 rules are not needed: %q", d.Text)
 		}
 	}
 	if !noted {
-		t.Errorf("no note that the IPv6 metadata rules were skipped:\n%s", detailText(res))
+		t.Errorf("no note that the IPv6 rules were skipped:\n%s", detailText(res))
 	}
 }
 
@@ -219,5 +230,59 @@ func TestXtablesWait_BootUnitMetadataRules(t *testing.T) {
 		if !strings.Contains(joined, w) {
 			t.Errorf("boot wait not used: missing %q in\n%s", w, joined)
 		}
+	}
+}
+
+// On the daemon's join-failure path, the first rule check that cannot answer
+// decides the result (active), so the remaining checks are not made: each
+// waits up to DefaultXtablesWait under the account lock.
+func TestJoinTenantGroup_StopsAtFirstCheckThatCannotAnswer(t *testing.T) {
+	var checks []string
+	run := func(name string, args ...string) ([]byte, error) {
+		line := name + " " + strings.Join(args, " ")
+		switch {
+		case name == "getent":
+			return nil, nil
+		case strings.Contains(line, "usermod "):
+			return []byte("boom"), errors.New("exit 1")
+		case strings.Contains(line, " -C "):
+			checks = append(checks, line)
+			return []byte("Another app is currently holding the xtables lock"), exitCode(4)
+		}
+		return nil, nil
+	}
+	active, err := joinTenantGroup(run, noSleep, "alice")
+	if err == nil || !active {
+		t.Fatalf("active = %v, err = %v; want active with an error", active, err)
+	}
+	if len(checks) != 1 {
+		t.Fatalf("rule checks = %d, want 1 (stop at the first that cannot answer):\n%s", len(checks), strings.Join(checks, "\n"))
+	}
+}
+
+// The exit-2 fallback lists the chain once per tool, not once per rule.
+func TestJoinTenantGroup_Exit2ListsOncePerTool(t *testing.T) {
+	lists := map[string]int{}
+	run := func(name string, args ...string) ([]byte, error) {
+		line := name + " " + strings.Join(args, " ")
+		switch {
+		case name == "getent":
+			return nil, exitCode(2)
+		case strings.Contains(line, "groupadd "):
+			return []byte("boom"), errors.New("exit 1")
+		case strings.HasSuffix(line, " -S OUTPUT"):
+			lists[name]++
+			return []byte("-P OUTPUT ACCEPT\n"), nil
+		case strings.Contains(line, " -C "):
+			return []byte("owner: Bad value"), exitCode(2)
+		}
+		return nil, nil
+	}
+	active, err := joinTenantGroup(run, noSleep, "alice")
+	if err == nil || active {
+		t.Fatalf("active = %v, err = %v; want not active with an error", active, err)
+	}
+	if lists["iptables"] != 1 || lists["ip6tables"] != 1 {
+		t.Fatalf("-S OUTPUT calls = %v, want one per tool", lists)
 	}
 }

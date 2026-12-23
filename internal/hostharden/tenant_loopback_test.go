@@ -298,6 +298,7 @@ func TestInstallTenantLoopbackUnit(t *testing.T) {
 	unit := string(data)
 	for _, want := range []string{
 		"ExecStart=/usr/local/bin/containariumd hostharden block-tenant-loopback --xtables-wait 30\n",
+		"Description=Re-apply the tenant loopback and metadata block after reboot\n",
 		// Applied before sshd accepts logins after a reboot; ordering only,
 		// so a failed unit never keeps sshd down.
 		"Before=ssh.service sshd.service\n",

@@ -94,16 +94,17 @@ type Detail struct {
 }
 
 // BlockResult is what BlockTenantLoopback did. RuleInPlace is true once the
-// IPv4 rule is present, even when a later step failed, so a caller can still
-// install the boot unit that re-applies it.
+// IPv4 loopback rule is present, even when a later step (a metadata rule, an
+// IPv6 rule, an account join) failed, so a caller can still install the boot
+// unit that re-applies the rules.
 type BlockResult struct {
 	Details     []Detail
 	RuleInPlace bool
 }
 
 // xtables lock waits, in seconds. The command and the daemon's check wait at
-// most DefaultXtablesWait, so the check cannot hold the account lock for
-// long; the boot unit passes BootXtablesWait, so a lock held at boot does not
+// most DefaultXtablesWait per call, and the check stops at the first call
+// that cannot answer, so it cannot hold the account lock for long; the boot unit passes BootXtablesWait, so a lock held at boot does not
 // leave sshd up without the rule (the unit's TimeoutStartSec still bounds it).
 const (
 	DefaultXtablesWait = 5
@@ -115,10 +116,12 @@ const (
 const AccountLockFile = "/var/lock/containarium-useradd.lock"
 
 // BlockTenantLoopback makes sure TenantGroup exists, inserts the loopback rule
-// for IPv4 and, when IPv6 is up on lo, IPv6, then adds every tenant account on
-// the host to the group. The rule goes in before the per-account loop so a slow
-// loop never delays it. IPv6 loopback that is up but cannot be covered is an
-// error. Idempotent. It is not applied by enrollment: run it on a host you can
+// and the metadata rule (MetadataIP) for IPv4 and, when IPv6 is up on lo, the
+// loopback rule and the MetadataIPv6 rules for IPv6, then adds every tenant
+// account on the host to the group. The rules go in before the per-account
+// loop so a slow loop never delays them. A metadata rule that cannot be
+// inserted, and IPv6 that is up on lo but cannot be covered, are errors; the
+// rules that went in stay. Idempotent. It is not applied by enrollment: run it on a host you can
 // reach another way if it goes wrong.
 //
 // xtWait is how long each iptables call waits for the xtables lock, in
@@ -172,7 +175,11 @@ func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, proc
 			}
 		}
 	} else {
-		add(DetailNote, "IPv6 is off on lo: no IPv6 rules needed (loopback, metadata %s)", strings.Join(MetadataIPv6, ", "))
+		// The loopback test is exact for [::1], but the metadata endpoints are
+		// reached through the uplink: say the rules were skipped, not unneeded.
+		add(DetailNote, "IPv6 is off on lo: IPv6 rules skipped (loopback [::1], metadata %s); "+
+			"if IPv6 is on another interface, the IPv6 metadata endpoints are NOT covered on this host",
+			strings.Join(MetadataIPv6, ", "))
 	}
 
 	// One account that cannot join must not stop the others: carry on and
@@ -302,7 +309,6 @@ func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bo
 	// gid: found, or the listing fails, is active; not found means the block
 	// was never applied.
 	groupMissing := groupAbsent(run, TenantGroup)
-	var unknown []error
 	for _, tool := range []string{"iptables", "ip6tables"} {
 		listed := false
 		for _, rule := range tenantRules(tool) {
@@ -327,18 +333,21 @@ func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bo
 				if lerr == nil {
 					return true, err
 				}
-				unknown = append(unknown, fmt.Errorf("%s -S OUTPUT: %w", tool, lerr))
-				continue
+				return true, cannotTell(err, fmt.Errorf("%s -S OUTPUT: %w", tool, lerr))
 			}
 			if !hasExit || exit.ExitCode() != 1 {
-				unknown = append(unknown, fmt.Errorf("%s -C: %w: %s", tool, cerr, strings.TrimSpace(string(out))))
+				// The answer is already "active": stop here rather than
+				// wait on the remaining checks under the account lock.
+				return true, cannotTell(err, fmt.Errorf("%s -C: %w: %s", tool, cerr, strings.TrimSpace(string(out))))
 			}
 		}
 	}
-	if len(unknown) > 0 {
-		return true, errors.Join(err, fmt.Errorf("could not tell whether the tenant block is active, treating it as active: %w", errors.Join(unknown...)))
-	}
 	return false, err
+}
+
+// cannotTell joins the join error with a rule check that could not answer.
+func cannotTell(err, check error) error {
+	return errors.Join(err, fmt.Errorf("could not tell whether the tenant block is active, treating it as active: %w", check))
 }
 
 func ensureGroup(run runner, sleep func(time.Duration), group string) error {
