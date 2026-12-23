@@ -3,8 +3,11 @@ package egressproxy
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/binary"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,30 +15,45 @@ import (
 	"time"
 )
 
-// ServeSOCKS5 runs a minimal no-auth SOCKS5 CONNECT proxy on listenAddr until
-// ctx is cancelled. It egresses from whatever host runs it — used by the
-// operator side of "egress via client" (#808): the box's traffic, tunnelled to
-// here, leaves with this machine's IP. Returns the bound address (useful when
-// listenAddr used port 0).
-//
-// Scope is intentionally small: no auth, CONNECT only, IPv4 + domain targets —
-// enough for an HTTP(S) browser. It is meant to be bound to loopback and
-// exposed to the box exclusively through the authenticated ssh -R tunnel.
-func ServeSOCKS5(ctx context.Context, listenAddr string, logf func(string, ...any)) (string, error) {
-	return ServeSOCKS5Auth(ctx, listenAddr, nil, logf)
-}
-
 // SOCKS5Auth is the username and password (RFC 1929) a client must present.
 type SOCKS5Auth struct {
 	Username string
 	Password string
 }
 
-// ServeSOCKS5Auth is ServeSOCKS5 that, when auth is not nil, refuses a client
-// that does not present those credentials. The proxy is reached through an
+// SessionUsername is the fixed username NewSessionAuth pairs with its random
+// password. It is not a secret; the password is.
+const SessionUsername = "containarium"
+
+// NewSessionAuth returns credentials for one proxy session: the fixed
+// SessionUsername and a fresh random 128-bit password, hex encoded.
+func NewSessionAuth() (*SOCKS5Auth, error) {
+	var pw [16]byte
+	if _, err := rand.Read(pw[:]); err != nil {
+		return nil, fmt.Errorf("generate SOCKS password: %w", err)
+	}
+	return &SOCKS5Auth{Username: SessionUsername, Password: hex.EncodeToString(pw[:])}, nil
+}
+
+// ServeSOCKS5Auth runs a minimal SOCKS5 CONNECT proxy on listenAddr until ctx
+// is cancelled. It egresses from whatever host runs it — used by the operator
+// side of "egress via client" (#808): the box's traffic, tunnelled to here,
+// leaves with this machine's IP. Returns the bound address (useful when
+// listenAddr used port 0).
+//
+// When auth is not nil the proxy refuses a client that does not present those
+// credentials; both fields must then be set. The proxy is reached through an
 // ssh -R listener on a host other tenants share, so without credentials any
-// of them could use it to egress from the operator's machine.
+// of them could use it to egress from the operator's machine. A nil auth
+// serves anyone who can connect.
+//
+// Scope is intentionally small: CONNECT only, IPv4 + domain targets — enough
+// for an HTTP(S) browser. It is meant to be bound to loopback.
 func ServeSOCKS5Auth(ctx context.Context, listenAddr string, auth *SOCKS5Auth, logf func(string, ...any)) (string, error) {
+	if auth != nil && (auth.Username == "" || auth.Password == "") {
+		// Empty credentials would be matched by a client that sends none.
+		return "", errors.New("socks5: auth needs a username and a password")
+	}
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}

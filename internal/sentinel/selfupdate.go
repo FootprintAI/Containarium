@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -17,8 +18,21 @@ import (
 	"github.com/footprintai/containarium/internal/releases"
 )
 
+// githubReleaseBaseURL is the root of the project's release downloads. A var,
+// not a const, so a test can point it at a local server and count requests.
+var githubReleaseBaseURL = "https://github.com/FootprintAI/Containarium/releases/download"
+
+// latestReleaseTag resolves "latest" to a concrete tag through the GitHub
+// API. A var so a test can stand in for the network call.
+var latestReleaseTag = func(ctx context.Context) (string, error) {
+	rel, _, err := releases.NewClient().Latest(ctx)
+	if err != nil {
+		return "", err
+	}
+	return rel.TagName, nil
+}
+
 const (
-	githubReleaseBaseURL = "https://github.com/FootprintAI/Containarium/releases/download"
 	// releaseBinaryName names the daemon artifact fetched from a GitHub
 	// release. #1779 (design doc, Rollout Phase 1): containarium-* becomes
 	// the client build in Phase 2, so from release N on, the self-update
@@ -31,6 +45,18 @@ const (
 
 type fetchReleaseRequest struct {
 	Tag string `json:"tag"`
+}
+
+type fetchReleaseError struct {
+	Error string `json:"error"`
+}
+
+// writeFetchReleaseError writes msg as a JSON error body. The message can
+// quote a caller-supplied tag, so it is encoded, never spliced into a string.
+func writeFetchReleaseError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(fetchReleaseError{Error: msg})
 }
 
 // fetchReleaseHandler returns an HTTP handler for POST /sentinel/fetch-release.
@@ -56,13 +82,14 @@ func fetchReleaseHandler(binaryPath string) http.Handler {
 		ctx := r.Context()
 
 		// Resolve "latest" → concrete tag via GitHub API.
-		if tag == "latest" {
-			rel, _, err := releases.NewClient().Latest(ctx)
+		resolved := tag == "latest"
+		if resolved {
+			latest, err := latestReleaseTag(ctx)
 			if err != nil {
-				http.Error(w, fmt.Sprintf(`{"error":"resolve latest tag: %v"}`, err), http.StatusBadGateway)
+				writeFetchReleaseError(w, http.StatusBadGateway, fmt.Sprintf("resolve latest tag: %v", err))
 				return
 			}
-			tag = rel.TagName
+			tag = latest
 		}
 
 		// Normalise: ensure the "v" prefix that GitHub release URLs require.
@@ -71,7 +98,14 @@ func fetchReleaseHandler(binaryPath string) http.Handler {
 		}
 
 		if err := validateReleaseTag(tag); err != nil {
-			http.Error(w, fmt.Sprintf(`{"error":"%v"}`, err), http.StatusBadRequest)
+			// A tag the caller sent is the caller's error. A tag that
+			// "latest" resolved to is not: the request was valid.
+			status := http.StatusBadRequest
+			if resolved {
+				status = http.StatusBadGateway
+			}
+			log.Printf("[sentinel-selfupdate] refused upgrade request: %v", err)
+			writeFetchReleaseError(w, status, err.Error())
 			return
 		}
 
@@ -79,7 +113,7 @@ func fetchReleaseHandler(binaryPath string) http.Handler {
 
 		if err := fetchAndInstallRelease(ctx, tag, binaryPath); err != nil {
 			log.Printf("[sentinel-selfupdate] upgrade to %s failed: %v", tag, err)
-			http.Error(w, fmt.Sprintf(`{"error":"%v"}`, err), http.StatusInternalServerError)
+			writeFetchReleaseError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 
@@ -103,6 +137,10 @@ func fetchReleaseHandler(binaryPath string) http.Handler {
 	})
 }
 
+// errInvalidReleaseTag is what validateReleaseTag returns, wrapped with the
+// quoted tag.
+var errInvalidReleaseTag = errors.New("invalid release tag")
+
 // releaseTagRE is a release tag such as v0.48.0 or v0.48.0-rc.1.
 var releaseTagRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$`)
 
@@ -110,7 +148,8 @@ var releaseTagRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9
 // slashes, dot segments, query or fragment characters.
 func validateReleaseTag(tag string) error {
 	if len(tag) > 64 || !releaseTagRE.MatchString(tag) {
-		return fmt.Errorf("invalid release tag %q", tag)
+		// %q: the tag is caller-supplied and ends up in a log line.
+		return fmt.Errorf("%w %q", errInvalidReleaseTag, tag)
 	}
 	return nil
 }

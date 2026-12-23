@@ -5,8 +5,6 @@ package cmd
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -83,13 +81,9 @@ func runEgressViaClient(cmd *cobra.Command, args []string) error {
 	// The proxy is exposed on the box host's loopback, which other tenants of
 	// that host can reach, so it asks for a random per-session password
 	// unless --socks-no-auth.
-	var socksAuth *egressproxy.SOCKS5Auth
-	if !evcNoAuth {
-		var pw [16]byte
-		if _, err := rand.Read(pw[:]); err != nil {
-			return fmt.Errorf("generate SOCKS password: %w", err)
-		}
-		socksAuth = &egressproxy.SOCKS5Auth{Username: "containarium", Password: hex.EncodeToString(pw[:])}
+	socksAuth, err := evcSOCKSAuth(evcNoAuth)
+	if err != nil {
+		return err
 	}
 	socksAddr, err := egressproxy.ServeSOCKS5Auth(ctx, fmt.Sprintf("127.0.0.1:%d", evcSocksPort), socksAuth, cmd.Printf)
 	if err != nil {
@@ -156,6 +150,16 @@ func runEgressViaClient(cmd *cobra.Command, args []string) error {
 	<-ctx.Done()
 	cmd.Printf("\ntearing down egress for %s...\n", box)
 	return nil
+}
+
+// evcSOCKSAuth returns the credentials the local SOCKS proxy asks for: a fresh
+// random password for this session, or nil (no credentials asked for) only
+// when the operator passed --socks-no-auth.
+func evcSOCKSAuth(noAuth bool) (*egressproxy.SOCKS5Auth, error) {
+	if noAuth {
+		return nil, nil
+	}
+	return egressproxy.NewSessionAuth()
 }
 
 // egressControlClient is the control surface egress-via-client needs. Both

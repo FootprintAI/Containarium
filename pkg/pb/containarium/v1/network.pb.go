@@ -3126,7 +3126,12 @@ func (x *StartEgressProxyRequest) GetProxyPort() int32 {
 type StartEgressProxyResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// SOCKS address reachable from inside the box, e.g. "10.100.0.1:18080".
-	// Point the box's apps at socks5://<socks_address> (Chrome:
+	// This is an address only. The relay forwards bytes to the proxy the caller
+	// opened; when that proxy asks for a username and password (the one
+	// `containarium egress-via-client` starts does unless --socks-no-auth), the
+	// caller holds them and the box's apps use
+	// socks5://<user>:<password>@<socks_address>. Without credentials on the
+	// proxy, apps use socks5://<socks_address> (Chrome:
 	// --proxy-server=socks5://<socks_address>).
 	SocksAddress  string `protobuf:"bytes,1,opt,name=socks_address,json=socksAddress,proto3" json:"socks_address,omitempty"`
 	unknownFields protoimpl.UnknownFields
