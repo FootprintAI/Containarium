@@ -77,35 +77,7 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 		return err
 	}
 
-	// Unlock: useradd creates locked ("!") accounts, and sshd with UsePAM=no
-	// (the hardened jump/BYOC-host setting) refuses a locked account even for
-	// public-key auth — the box accepts the client key but the sentinel->host
-	// upstream hop dies with "account is locked" (#687/#808). The Manager
-	// creates boxes through THIS function (manager.go), so the unlock must live
-	// here too; EnsureJumpServerAccount only covered the other create path.
-	if err := ensureAccountUnlocked(username); err != nil {
-		_ = exec.Command("userdel", "-r", username).Run()
-		return err
-	}
-
-	// Setup SSH key
-	if err := setupUserSSHKey(username, sshPublicKey, verbose); err != nil {
-		// Cleanup on failure
-		_ = exec.Command("userdel", "-r", username).Run()
-		return err
-	}
-
-	// Sudoers entry for incus access. Required when the user's login shell is
-	// containarium-shell (proxies into the container via `sudo incus exec`).
-	// Harmless when the shell is nologin (no login = no sudo).
-	sudoersEntry := fmt.Sprintf("%s ALL=(root) NOPASSWD: /usr/bin/incus\n", username)
-	sudoersPath := fmt.Sprintf("/etc/sudoers.d/containarium-%s", username)
-	if err := os.WriteFile(sudoersPath, []byte(sudoersEntry), 0440); err != nil { // #nosec G306 -- sudoers requires 0440
-		_ = exec.Command("userdel", "-r", username).Run()
-		return fmt.Errorf("failed to write sudoers: %w", err)
-	}
-
-	if err := joinTenantGroupOrRollBack(username, true); err != nil {
+	if err := finishNewJumpAccount(username, sshPublicKey, verbose); err != nil {
 		return err
 	}
 
@@ -173,8 +145,51 @@ func rollBackNewAccount(username string, cause error) error {
 	if rerr == nil {
 		return cause
 	}
-	fmt.Fprintf(os.Stderr, "  ERROR: rollback of new account %s FAILED; it may still exist and log in outside the tenant loopback block: %v\n", username, rerr)
-	return fmt.Errorf("%w; rollback FAILED, account %s may still exist and log in outside the tenant loopback block: %v", cause, username, rerr)
+	fmt.Fprintf(os.Stderr, "  ERROR: rollback of new account %s FAILED; it may still exist and log in (outside the tenant loopback block, if applied): %v\n", username, rerr)
+	return fmt.Errorf("%w; rollback FAILED, account %s may still exist and log in (outside the tenant loopback block, if applied): %v", cause, username, rerr)
+}
+
+// jumpAccountSteps are the steps after CreateJumpServerAccount's own useradd;
+// a seam so tests can fail each one.
+type jumpAccountSteps struct {
+	unlock  func(username string) error
+	sshKey  func(username, key string, verbose bool) error
+	sudoers func(username string) error
+}
+
+var newAccountSteps = jumpAccountSteps{unlock: ensureAccountUnlocked, sshKey: setupUserSSHKey, sudoers: writeJumpSudoers}
+
+func writeJumpSudoers(username string) error {
+	sudoersEntry := fmt.Sprintf("%s ALL=(root) NOPASSWD: /usr/bin/incus\n", username)
+	sudoersPath := fmt.Sprintf("/etc/sudoers.d/containarium-%s", username)
+	if err := os.WriteFile(sudoersPath, []byte(sudoersEntry), 0440); err != nil { // #nosec G306 -- sudoers requires 0440
+		return fmt.Errorf("failed to write sudoers: %w", err)
+	}
+	return nil
+}
+
+// finishNewJumpAccount runs the steps after CreateJumpServerAccount's own
+// useradd. Any failure removes the new account through rollBackNewAccount
+// (locked, error-checked, loud), never a bare userdel.
+//
+// Unlock: useradd creates locked ("!") accounts, and sshd with UsePAM=no
+// (the hardened jump/BYOC-host setting) refuses a locked account even for
+// public-key auth (#687/#808). The Manager creates boxes through
+// CreateJumpServerAccount, so the unlock lives here too.
+//
+// Sudoers entry for incus access: required when the login shell is
+// containarium-shell (`sudo incus exec`); harmless with nologin.
+func finishNewJumpAccount(username, sshPublicKey string, verbose bool) error {
+	if err := newAccountSteps.unlock(username); err != nil {
+		return rollBackNewAccount(username, err)
+	}
+	if err := newAccountSteps.sshKey(username, sshPublicKey, verbose); err != nil {
+		return rollBackNewAccount(username, err)
+	}
+	if err := newAccountSteps.sudoers(username); err != nil {
+		return rollBackNewAccount(username, err)
+	}
+	return joinTenantGroupOrRollBack(username, true)
 }
 
 // Seams for tests.

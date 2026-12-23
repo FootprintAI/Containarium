@@ -433,11 +433,17 @@ retry on a passwd/group lock error. The `useradd` of the SSH-key create path
 takes the same locks; the `useradd` of the box-create path does not, so a
 join can still overlap with it (the retry covers the resulting lock error).
 When the rule is in place and an account cannot be added, account setup
-fails. An account created by that call is then removed again (under the same
-locks), and so is a new account whose earlier setup steps failed, so no
-tenant is left outside the block without notice. If that removal itself
-fails, the error says so and names the account, which may still be able to
-log in. Every host gets the
+fails. A rule check that cannot answer (for example the firewall lock is held
+past five seconds, or the daemon is not root) counts as the rule being in
+place. The one exception is a host where the `containarium-tenants` group was
+never created: if the check fails only because the group name does not
+resolve and the chain holds no tenant rule, the block counts as not applied.
+An account created by that call is then removed again (under the same
+locks), and so is a new account whose earlier setup steps failed, on both
+creation paths, so no tenant is left outside the block without notice. If
+that removal itself fails, the error says so and names the account, which
+may still be able to log in. Creating the group also runs under the account
+locks. Every host gets the
 `containarium-tenants` group and its tenant accounts are added to it whether
 or not the block is applied; the group does nothing on its own.
 

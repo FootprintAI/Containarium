@@ -95,7 +95,7 @@ func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, proc
 	}
 	// The owner match resolves the group name when the rule is inserted, so
 	// the group comes first.
-	if err := ensureGroup(run, TenantGroup); err != nil {
+	if err := ensureGroup(run, sleep, TenantGroup); err != nil {
 		return res, err
 	}
 	users, err := tenantAccounts(passwdPath)
@@ -162,10 +162,12 @@ func ipv6LoopbackUp(procRoot string) bool {
 }
 
 // xtArgs is the iptables/ip6tables argument list for op on the tenant rule.
-// -w waits for the xtables lock instead of failing when another process
-// holds it.
+// -w 5 waits up to 5 seconds for the xtables lock instead of failing at once
+// when another process holds it, and never longer, so the daemon's check
+// cannot hold the account lock indefinitely (a timeout exits non-1 and is
+// read as "cannot answer").
 func xtArgs(op string) []string {
-	return append([]string{"-w", op}, tenantLoopbackRule()...)
+	return append([]string{"-w", "5", op}, tenantLoopbackRule()...)
 }
 
 // joinAccount runs `usermod -aG TenantGroup <user>` under the account lock.
@@ -212,7 +214,7 @@ func JoinTenantGroup(username string) (blockActive bool, err error) {
 }
 
 func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bool, error) {
-	err := ensureGroup(run, TenantGroup)
+	err := ensureGroup(run, sleep, TenantGroup)
 	if err == nil {
 		err = joinAccount(run, sleep, username)
 	}
@@ -220,8 +222,14 @@ func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bo
 		return false, nil
 	}
 	// Only exit 1 from -C means "no such rule". Any other failure (the
-	// xtables lock held, not root) says nothing about the
-	// rule, so it is read as active: fail closed, like metadataBlockPresent.
+	// xtables lock held, not root) says nothing about the rule, so it is read
+	// as active: fail closed, like metadataBlockPresent. One exception: exit 2
+	// (the owner match cannot resolve the group name) while getent says the
+	// group does not exist. Then the rule is looked for by shape in the chain
+	// listing, where a rule whose group was deleted later shows its numeric
+	// gid: found, or the listing fails, is active; not found means the block
+	// was never applied.
+	groupMissing := groupAbsent(run, TenantGroup)
 	var unknown []error
 	for _, tool := range []string{"iptables", "ip6tables"} {
 		out, cerr := run(tool, xtArgs("-C")...)
@@ -232,7 +240,19 @@ func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bo
 		if errors.Is(cerr, exec.ErrNotFound) {
 			continue // the tool is not installed, so no such rule can be in place
 		}
-		if !errors.As(cerr, &exit) || exit.ExitCode() != 1 {
+		hasExit := errors.As(cerr, &exit)
+		if hasExit && exit.ExitCode() == 2 && groupMissing {
+			listed, lerr := run(tool, "-w", "5", "-S", "OUTPUT")
+			if lerr == nil && !listsTenantRule(string(listed)) {
+				continue
+			}
+			if lerr == nil {
+				return true, err
+			}
+			unknown = append(unknown, fmt.Errorf("%s -S OUTPUT: %w", tool, lerr))
+			continue
+		}
+		if !hasExit || exit.ExitCode() != 1 {
 			unknown = append(unknown, fmt.Errorf("%s -C: %w: %s", tool, cerr, strings.TrimSpace(string(out))))
 		}
 	}
@@ -242,14 +262,32 @@ func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bo
 	return false, err
 }
 
-func ensureGroup(run runner, group string) error {
+func ensureGroup(run runner, sleep func(time.Duration), group string) error {
 	if _, err := run("getent", "group", group); err == nil {
 		return nil
 	}
-	if out, err := run("groupadd", "-f", group); err != nil {
-		return fmt.Errorf("groupadd %s: %w: %s", group, err, strings.TrimSpace(string(out)))
+	// groupadd writes the group database: same lock and retry as usermod.
+	return runUnderAccountLock(run, sleep, "groupadd", "-f", group)
+}
+
+// listsTenantRule reports whether an `iptables -S OUTPUT` listing holds the
+// tenant loopback rule, whatever its group is printed as.
+func listsTenantRule(listing string) bool {
+	for _, l := range strings.Split(listing, "\n") {
+		if strings.Contains(l, "-o lo ") && strings.Contains(l, "-p tcp ") && strings.Contains(l, "--gid-owner ") &&
+			strings.Contains(l, "--suppl-groups") && strings.Contains(l, "-j REJECT --reject-with tcp-reset") {
+			return true
+		}
 	}
-	return nil
+	return false
+}
+
+// groupAbsent reports whether getent says the group does not exist (exit 2,
+// "key not found"). Any other getent failure is not taken as absence.
+func groupAbsent(run runner, group string) bool {
+	_, err := run("getent", "group", group)
+	var exit interface{ ExitCode() int }
+	return err != nil && errors.As(err, &exit) && exit.ExitCode() == 2
 }
 
 // tenantAccounts lists the accounts Containarium creates for tenants: a

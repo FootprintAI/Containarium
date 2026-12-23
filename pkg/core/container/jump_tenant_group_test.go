@@ -172,3 +172,56 @@ func TestCompleteJumpAccount(t *testing.T) {
 		})
 	}
 }
+
+// S16: every failed step after CreateJumpServerAccount's own useradd rolls
+// back through the shared, locked, loud rollback; none is a bare userdel.
+func TestFinishNewJumpAccount_RollsBackEveryFailedStep(t *testing.T) {
+	boom := errors.New("boom")
+	for _, failAt := range []string{"unlock", "sshkey", "sudoers", "join"} {
+		t.Run(failAt, func(t *testing.T) {
+			removed := false
+			stubTenantGroup(t,
+				func(string) (bool, error) {
+					if failAt == "join" {
+						return true, boom
+					}
+					return false, nil
+				},
+				func(string) error { removed = true; return errors.New("userdel: cannot lock /etc/passwd") })
+			prev := newAccountSteps
+			newAccountSteps = jumpAccountSteps{
+				unlock:  func(string) error { return errIf(failAt == "unlock", boom) },
+				sshKey:  func(string, string, bool) error { return errIf(failAt == "sshkey", boom) },
+				sudoers: func(string) error { return errIf(failAt == "sudoers", boom) },
+			}
+			t.Cleanup(func() { newAccountSteps = prev })
+			err := finishNewJumpAccount("alice", testSSHKey, false)
+			if err == nil || !removed {
+				t.Fatalf("err = %v removed = %v, want an error and the account removed", err, removed)
+			}
+			if !strings.Contains(err.Error(), "rollback FAILED") {
+				t.Errorf("a failed rollback is not in the error: %v", err)
+			}
+		})
+	}
+	t.Run("all steps ok", func(t *testing.T) {
+		stubTenantGroup(t, func(string) (bool, error) { return false, nil }, func(string) error { t.Fatal("removed"); return nil })
+		prev := newAccountSteps
+		newAccountSteps = jumpAccountSteps{
+			unlock:  func(string) error { return nil },
+			sshKey:  func(string, string, bool) error { return nil },
+			sudoers: func(string) error { return nil },
+		}
+		t.Cleanup(func() { newAccountSteps = prev })
+		if err := finishNewJumpAccount("alice", testSSHKey, false); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func errIf(cond bool, err error) error {
+	if cond {
+		return err
+	}
+	return nil
+}
