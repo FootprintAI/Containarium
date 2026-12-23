@@ -472,6 +472,11 @@ func (c *checker) evaluate(container, user string, prev installed, procs process
 // be looked at (it has exited, say), as opposed to 1: it has no stamp.
 const stampUnreadableExit = 3
 
+// stampLookupFailedExit is stampMTimeScript's status when it cannot tell
+// whether a live process has a stamp: there is no directory to look in, or
+// the lookup failed with something other than "no such file".
+const stampLookupFailedExit = 4
+
 // clientProcess is one running client, as ps names it: no command line.
 type clientProcess struct {
 	pid   int
@@ -531,12 +536,24 @@ func surfacesSeen(procs []clientProcess, user string) []pb.AgentTrafficSurface {
 // It resolves the state directory the way the hook does, from that
 // process's own environment: XDG_STATE_HOME when it is an absolute path,
 // else HOME/.local/state. Nothing else of the environment leaves the box.
+//
+// Exit 1 is a confirmed answer: the process is alive and stat reports no
+// such file. stampUnreadableExit is a process that cannot be read or has
+// gone (a zombie included); stampLookupFailedExit is a live process whose
+// stamp could not be looked up.
 const stampMTimeScript = `e=/proc/$1/environ
+live() { case $(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null) in ''|[ZXx]*) return 1 ;; esac; }
 [ -r "$e" ] || exit 3
-h=$(tr '\0' '\n' <"$e" | sed -n 's/^HOME=//p' | head -n 1)
-x=$(tr '\0' '\n' <"$e" | sed -n 's/^XDG_STATE_HOME=//p' | head -n 1)
-case "$x" in /*) ;; *) x="$h/.local/state" ;; esac
-exec stat -c %Y -- "$x/` + stampSubdir + `/$1"`
+v=$(tr '\0' '\n' <"$e") || exit 3
+h=$(printf '%s\n' "$v" | sed -n 's/^HOME=//p' | head -n 1)
+x=$(printf '%s\n' "$v" | sed -n 's/^XDG_STATE_HOME=//p' | head -n 1)
+case "$x" in /*) ;; *)
+  case "$h" in /*) x="$h/.local/state" ;; *) live "$1" || exit 3; exit 4 ;; esac ;;
+esac
+o=$(LC_ALL=C stat -c %Y -- "$x/` + stampSubdir + `/$1" 2>&1) && { printf '%s\n' "$o"; exit 0; }
+live "$1" || exit 3
+case $o in *': No such file or directory') exit 1 ;; esac
+exit 4`
 
 // findClientScript prints the client binary for the box user $1 as three
 // lines: an identity of the file (inode, mtime, size), its path, and the
