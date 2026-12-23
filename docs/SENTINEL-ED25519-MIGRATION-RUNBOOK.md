@@ -32,13 +32,16 @@ gated (`/authorized-keys`, `/authorized-keys/sentinel`, `/certs`) plus the
 > **different trust direction** with its own threat model and is **not** changed
 > by this migration — it stays on the shared secret.
 
-## Safe-by-default + dual-accept
+## Safe-by-default
 
-The verifier is **dual-accept**: it accepts ed25519 (when a public key is
-configured) and/or the legacy HMAC (when the secret is configured). With **no
-ed25519 env set, behavior is identical to the HMAC scheme** — so v0.45.0 can be
-deployed everywhere before any key is introduced. The migration only takes
-effect as you set the env vars in the order below.
+The verifier accepts ed25519 when a public key is configured, and the legacy
+HMAC secret when **no** public key is configured. With **no ed25519 env set,
+behavior is identical to the HMAC scheme**, so the release can be deployed
+everywhere before any key is introduced. Once a daemon has the public key it
+ignores the shared secret for sentinel signatures (#4567), unless
+`CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` is set; that opt-in is what makes the
+daemon accept both during the steps below. The migration only takes effect as
+you set the env vars in the order below.
 
 > **Env is read once at process start.** The daemon and sentinel cache these
 > values on first use, so **every env change requires a process restart** to
@@ -113,6 +116,10 @@ Confirm each daemon logged that the public key was accepted:
 ```bash
 journalctl -u containarium --since '-2min' | grep -i 'ed25519 public key configured'
 # want: "Sentinel ed25519 public key configured — ... accept ed25519-signed requests"
+
+journalctl -u containarium --since '-2min' | grep 'shared HMAC secret ignored'
+# want: nothing. If this prints, the opt-in did not take effect (typo, or a
+# value other than 1/true): fix it and restart before the next host.
 ```
 
 **Do not proceed to Step 2 until every daemon — including BYOC — shows this.**
@@ -164,19 +171,70 @@ ed25519 is what's actually being used.
 
 ### Step 3b — remove the HMAC opt-in from every daemon
 
-Once Step 3 is clean on every daemon, stop accepting the shared secret for
-sentinel→daemon requests. This removes the forgery risk of the shared secret in
-that direction.
+This stops the daemons accepting the shared secret for sentinel→daemon
+requests, which removes the forgery risk of the shared secret in that
+direction. It also removes the HMAC fallback, so it is safe only once the
+sentinel **really** signs with ed25519.
+
+**A clean Step 3 does not prove that.** While the opt-in is on, a daemon accepts
+an HMAC-signed sentinel too, so Step 3 is clean either way. A sentinel whose
+signing key is mistyped logs one warning and falls back to HMAC, and looks the
+same from the daemons.
+
+Pre-check, on **every** sentinel that serves these daemons, against the
+running process:
 
 ```bash
-# As root on each daemon host.
+journalctl -u containarium-sentinel -b | grep -E 'ed25519 signing key configured|SIGNING_KEY is set but invalid'
+# want: the "ed25519 signing key configured" line, newer than the last
+# restart, and no "is set but invalid" line. Anything else: the sentinel is on
+# HMAC signing. Fix Step 2 there first.
+```
+
+Also make sure whatever provisions the sentinel's secrets file carries
+`CONTAINARIUM_SENTINEL_SIGNING_KEY`. The sentinel startup script
+(`startup-sentinel.sh`) manages only the two shared secrets
+(`CONTAINARIUM_SENTINEL_AUTH_SECRET`, `CONTAINARIUM_SENTINEL_ADMIN_SECRET`) in
+that file. A sentinel host that is re-created without the signing key comes up
+signing with HMAC.
+
+Then remove the opt-in on **one** daemon first:
+
+```bash
+# As root on that daemon host.
 sudo sed -i '/^CONTAINARIUM_SENTINEL_ALLOW_HMAC=/d' /etc/containarium/env.secrets
 sudo systemctl restart containarium
 ```
 
-Repeat the Step 3 checks on each daemon after its restart. A daemon that now
-logs sentinel auth failures is talking to a sentinel that still signs with HMAC;
-put the opt-in back on that daemon and check Step 2 on its sentinel.
+Check it from both sides before doing the rest:
+
+```bash
+# On the sentinel: keysync for this backend succeeds after the daemon restart.
+journalctl -u containarium-sentinel --since '-5min' | grep -E "keysync\] (sync OK for|backend .* rejected the signed)"
+# want: "sync OK for <backend>"; a "rejected the signed /authorized-keys
+# request with 401" line for this backend means it refuses the sentinel.
+
+# On the daemon: peer discovery still verifies.
+journalctl -u containarium --since '-5min' | grep 'discovery signature verify failed'
+# want: nothing
+```
+
+`sentinel auth failed` is only the body of the 401 the daemon sends back; the
+daemon does not log it, so grepping the daemon journal for it shows nothing even
+when it is refusing the sentinel. The SSH check from Step 3 does not catch this
+either: existing tenants keep working from the last synced key map. Use the
+sentinel's `keysync` line and the daemon's peer-discovery line above.
+
+When that daemon is clean, repeat on the others, with the same checks on each.
+If a check fails, put the opt-in back on that daemon, restart it, and check
+Step 2 on its sentinel.
+
+**After Step 3b there is no HMAC fallback.** A sentinel that later starts
+without its signing key (re-created host, lost secrets file, rollback) signs
+with HMAC and is refused by every daemon: keysync, certsync, peer discovery and
+auto-update all stop. To recover, set `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` on
+the daemons again and restart them, then restore the signing key on the
+sentinel and repeat this step.
 
 ---
 

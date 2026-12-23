@@ -196,11 +196,24 @@ func NewSentinelVerifier(pub ed25519.PublicKey, hmacSecret []byte) SentinelVerif
 // verifiers are built on every peer-discovery call.
 var logHMACIgnored sync.Once
 
-// sentinelAllowHMACWithEd25519 reports the migration opt-in.
+// sentinelAllowHMACWithEd25519 reports the migration opt-in. A value that is
+// not a boolean leaves it off and is logged once.
 func sentinelAllowHMACWithEd25519() bool {
-	on, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("CONTAINARIUM_SENTINEL_ALLOW_HMAC")))
+	raw := strings.TrimSpace(os.Getenv("CONTAINARIUM_SENTINEL_ALLOW_HMAC"))
+	if raw == "" {
+		return false
+	}
+	on, err := strconv.ParseBool(raw)
+	if err != nil {
+		allowHMACWarned.Do(func() {
+			log.Printf("[sentinel-sig] CONTAINARIUM_SENTINEL_ALLOW_HMAC=%q is not a boolean; the HMAC opt-in stays off (use 1 or true)", raw)
+		})
+		return false
+	}
 	return on
 }
+
+var allowHMACWarned sync.Once
 
 // hasEd25519 reports whether an ed25519 public key is configured.
 func (v SentinelVerifier) hasEd25519() bool { return len(v.pub) == ed25519.PublicKeySize }

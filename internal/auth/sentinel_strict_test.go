@@ -1,11 +1,15 @@
 package auth
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -86,5 +90,26 @@ func TestHMACOptInKeepsMigrationWindow(t *testing.T) {
 func TestHMACOnlyUnchanged(t *testing.T) {
 	if v := NewSentinelVerifier(nil, []byte(strictSecret)); !v.hasHMAC() {
 		t.Fatal("an HMAC-only verifier must keep working")
+	}
+}
+
+// A value strconv.ParseBool does not know (yes, on) leaves the opt-in off, and
+// says so once instead of silently.
+func TestHMACOptInUnparseableValueWarns(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	allowHMACWarned = sync.Once{}
+	t.Cleanup(func() { allowHMACWarned = sync.Once{} })
+
+	t.Setenv("CONTAINARIUM_SENTINEL_ALLOW_HMAC", "yes")
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	for range 2 {
+		if v := NewSentinelVerifier(pub, []byte(strictSecret)); v.hasHMAC() {
+			t.Fatal(`"yes" must not turn the opt-in on`)
+		}
+	}
+	if got := strings.Count(buf.String(), "CONTAINARIUM_SENTINEL_ALLOW_HMAC=\"yes\" is not a boolean"); got != 1 {
+		t.Fatalf("want one warning for the unparseable value, got %d in:\n%s", got, buf.String())
 	}
 }

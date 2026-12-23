@@ -250,22 +250,36 @@ Run these to confirm each layer is actually on.
 
 ### 1. HMAC sentinel endpoints (Phase 0.4)
 
+`/authorized-keys` is served by each **daemon** (the sentinel's keysync calls
+it); the sentinel's own `:8889` listener has no such route. Point these at a
+daemon's HTTP port.
+
 ```bash
+DAEMON=http://<daemon-host>:<daemon-http-port>
+
 # Hit /authorized-keys WITHOUT a signature — must get 401.
-curl -ksI https://sentinel:8889/authorized-keys | head -1
-# Expect: HTTP/1.1 401 Unauthorized
+curl -ks -o /dev/null -w '%{http_code}\n' "$DAEMON/authorized-keys"
+# Expect: 401
 
 # Hit it WITH a signature — run this on a daemon host. v2 is required by
 # default (#4567), so the request carries both the v1 and the v2 signature.
+# The signature covers the method, so send a real GET (curl -I sends HEAD,
+# which no longer matches and gets 401).
 SECRET=$(sudo grep '^CONTAINARIUM_SENTINEL_AUTH_SECRET=' /etc/containarium/env.secrets | cut -d= -f2-)
 TS=$(date +%s)
 SIG=$(printf 'GET\n/authorized-keys\n%s' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
 SIG2=$(printf 'v2\nGET\n/authorized-keys\n\n%s\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
-curl -ksI https://sentinel:8889/authorized-keys \
+curl -ks -o /dev/null -w '%{http_code}\n' "$DAEMON/authorized-keys" \
   -H "X-Containarium-Sentinel-Ts: $TS" -H "X-Containarium-Sentinel-Sig: $SIG" \
-  -H "X-Containarium-Sentinel-Sig-V2: $SIG2" | head -1
-# Expect: HTTP/1.1 200 OK
+  -H "X-Containarium-Sentinel-Sig-V2: $SIG2"
+# Expect: 200
 ```
+
+A daemon that holds `CONTAINARIUM_SENTINEL_PUBLIC_KEY` and does not set
+`CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` answers **401** to this correctly
+HMAC-signed request, by design (#4567): it accepts only ed25519 from the
+sentinel. On such a host the 401 is the expected result, and the 200 check only
+applies to a daemon with no public key, or one with the opt-in set.
 
 (In practice the daemon code does this signing for you — the
 manual curl is just for verification.)
