@@ -153,7 +153,31 @@ To move an app to another subdomain, delete the app and deploy it again.
 
 Apps deployed before these rules existed keep their subdomain and keep
 redeploying under it, even if it would not pass the rules today (for example a
-label ending in a hyphen, longer than 63 characters, reserved, or dotted).
+label ending in a hyphen, longer than 63 characters, reserved, or dotted). A
+legacy app stored as `<label>.<base-domain>` may be redeployed with
+`--subdomain <label>`, since that names the same host.
+
+Grandfathering keeps such values as they are, including ones that already
+collide or reach other routes; none of them can be created any more. Known
+limits: a stored value equal to the base domain, or ending in the base-domain
+string without a dot before it, keeps working and on delete can remove the
+base-domain route or another app's route; two legacy apps naming one host in
+different forms (`<label>` and `<label>.<base-domain>`, or different case) both
+keep routing it. Operators can list such rows in the daemon's Postgres
+(replace `example.com` with the base domain):
+
+```sql
+-- Dotted, mixed-case, base-domain or dot-less-suffix values
+SELECT username, name, subdomain FROM apps
+WHERE subdomain LIKE '%.%' OR subdomain <> lower(subdomain)
+   OR lower(subdomain) = 'example.com'
+   OR (lower(subdomain) LIKE '%example.com' AND lower(subdomain) NOT LIKE '%.example.com');
+
+-- Rows naming the same host in different forms
+SELECT regexp_replace(lower(subdomain), '\.example\.com$', '') AS host,
+       array_agg(username || '/' || name) AS apps
+FROM apps GROUP BY 1 HAVING count(*) > 1;
+```
 
 ## Ports
 
