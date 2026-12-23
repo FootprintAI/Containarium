@@ -12795,6 +12795,28 @@
       "default": "AGENT_TOOL_KIND_UNSPECIFIED",
       "description": "AgentToolKind names the engine tool behind a command event. Read-only tools\nare observed, never refused: they are recorded so the audit covers what the\nagent read and searched for, not only what it executed."
     },
+    "AgentTrafficCoverageCause": {
+      "type": "string",
+      "enum": [
+        "AGENT_TRAFFIC_COVERAGE_CAUSE_UNSPECIFIED",
+        "AGENT_TRAFFIC_COVERAGE_CAUSE_SERVER_MANAGED_SETTINGS_SHADOW",
+        "AGENT_TRAFFIC_COVERAGE_CAUSE_HOOK_RUNNER_STALE",
+        "AGENT_TRAFFIC_COVERAGE_CAUSE_UNDETERMINED"
+      ],
+      "default": "AGENT_TRAFFIC_COVERAGE_CAUSE_UNSPECIFIED",
+      "description": "AgentTrafficCoverageCause says why a checked box's coding agent is not\ncovered (#4578). It refines `coverage` and never replaces it.\n\n - AGENT_TRAFFIC_COVERAGE_CAUSE_UNSPECIFIED: Covered, or the box was not checked.\n - AGENT_TRAFFIC_COVERAGE_CAUSE_SERVER_MANAGED_SETTINGS_SHADOW: A server-managed Claude Code setting appears to hide the managed\ndrop-in: it is in place and unchanged, and a client process past the\ngrace period has no hook stamp at all. Inferred, not read from the\nclient. Comes with HOOKS_NOT_FIRING.\n - AGENT_TRAFFIC_COVERAGE_CAUSE_HOOK_RUNNER_STALE: A client process has only a hook stamp older than its own start. Comes\nwith HOOKS_NOT_FIRING.\n - AGENT_TRAFFIC_COVERAGE_CAUSE_UNDETERMINED: Not covered, and the check cannot tell why from the two causes above;\n`coverage` and `detail` say what it found."
+    },
+    "AgentTrafficSurface": {
+      "type": "string",
+      "enum": [
+        "AGENT_TRAFFIC_SURFACE_UNSPECIFIED",
+        "AGENT_TRAFFIC_SURFACE_AGENT_RUN",
+        "AGENT_TRAFFIC_SURFACE_INTERACTIVE",
+        "AGENT_TRAFFIC_SURFACE_NONE_SEEN"
+      ],
+      "default": "AGENT_TRAFFIC_SURFACE_UNSPECIFIED",
+      "description": "AgentTrafficSurface is a kind of client process the check saw, told apart\nby the user that owns it (#4578).\n\n - AGENT_TRAFFIC_SURFACE_AGENT_RUN: A client process of the agent run user.\n - AGENT_TRAFFIC_SURFACE_INTERACTIVE: A client process of the box's login user.\n - AGENT_TRAFFIC_SURFACE_NONE_SEEN: No client process at check time."
+    },
     "AgentUnlistedAction": {
       "type": "string",
       "enum": [
@@ -19072,6 +19094,17 @@
         "traceMode": {
           "$ref": "#/definitions/BoxTraceMode",
           "description": "Whether the box's hooks and kernel events are recorded for the agent\ntask trace (#4383). OFF for a box that never had it switched on."
+        },
+        "cause": {
+          "$ref": "#/definitions/AgentTrafficCoverageCause",
+          "description": "Why the box is not covered. UNSPECIFIED for a covered box and for one\nthat was not checked."
+        },
+        "surfacesSeen": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AgentTrafficSurface"
+          },
+          "description": "The client processes running at the last check, each value once. Empty\nwhen the process list was not read, and when the only client processes\nbelong to other users. The process list holds no command line."
         }
       },
       "description": "GuardrailHookBoxCoverage is one box's switch and last coverage result."

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/footprintai/containarium/internal/toolaccess"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -47,6 +48,10 @@ type Result struct {
 	Coverage      pb.GuardrailHookCoverage
 	Detail        string
 	ClientVersion string
+	// Cause is why a checked box is not covered (#4578); see withCause.
+	Cause pb.AgentTrafficCoverageCause
+	// Surfaces are the kinds of client process running at the check.
+	Surfaces []pb.AgentTrafficSurface
 	// ClientInstalled is whether a client was found for the box user. A
 	// box that is COVERED with none installed has nothing running without
 	// the hooks; it has not shown that hooks fire.
@@ -208,13 +213,41 @@ func (c *checker) stat(container string, paths ...string) ([]node, error) {
 // the box's Linux user; prev is what the daemon last installed there. It
 // reads; it never writes into the box.
 func (c *checker) check(container, user string, prev installed) Result {
-	r := c.evaluate(container, user, prev)
+	// One process list serves the firing check and the surfaces.
+	procs := sync.OnceValues(func() ([]clientProcess, error) { return c.clientProcesses(container) })
+	r := c.evaluate(container, user, prev, procs)
+	// A box that did not answer is not asked again.
+	if !r.stale && r.Coverage != pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN {
+		if running, err := procs(); err == nil {
+			r.Surfaces = surfacesSeen(running, user)
+		}
+	}
 	// An UNKNOWN from the re-check is a box that answered: the retired
 	// unit's removal does not wait for the re-check to complete.
 	if !r.stale && (r.Coverage != pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNKNOWN || r.recheckUnknown) {
 		c.markRetiredUnit(container, &r)
 	}
 	r.CheckedAt = c.clock()
+	return withCause(r)
+}
+
+// withCause settles the cause against the final coverage: none for a covered
+// box, UNDETERMINED for any other the firing check did not explain. A result
+// with no coverage (a stale install, replaced and checked again) is not
+// reported and is left alone.
+func withCause(r Result) Result {
+	switch r.Coverage {
+	case pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_UNSPECIFIED:
+	case pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_COVERED:
+		r.Cause = pb.AgentTrafficCoverageCause_AGENT_TRAFFIC_COVERAGE_CAUSE_UNSPECIFIED
+	case pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING:
+		if r.Cause != pb.AgentTrafficCoverageCause_AGENT_TRAFFIC_COVERAGE_CAUSE_UNSPECIFIED {
+			break
+		}
+		r.Cause = pb.AgentTrafficCoverageCause_AGENT_TRAFFIC_COVERAGE_CAUSE_UNDETERMINED
+	default:
+		r.Cause = pb.AgentTrafficCoverageCause_AGENT_TRAFFIC_COVERAGE_CAUSE_UNDETERMINED
+	}
 	return r
 }
 
@@ -255,7 +288,7 @@ func tampered(detail string, repair bool) Result {
 	return Result{Coverage: pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_TAMPERED, Detail: detail, repair: repair}
 }
 
-func (c *checker) evaluate(container, user string, prev installed) Result {
+func (c *checker) evaluate(container, user string, prev installed, procs processList) Result {
 	// 1. Our own files and their directories: what they are, whose they
 	// are, then what is in them. Nothing is opened before stat says it is
 	// a regular file.
@@ -376,7 +409,7 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 			r.recheckUnknown = true
 			return keepClient(r, res)
 		}
-		judged, stop := c.hooksFiring(container, &res)
+		judged, stop := c.hooksFiring(container, &res, procs)
 		if stop {
 			return res
 		}
@@ -423,7 +456,7 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 	}
 
 	// 5. Are the hooks firing?
-	if _, stop := c.hooksFiring(container, &res); stop {
+	if _, stop := c.hooksFiring(container, &res, procs); stop {
 		return res
 	}
 
@@ -435,11 +468,71 @@ func (c *checker) evaluate(container, user string, prev installed) Result {
 	return res
 }
 
+// stampUnreadableExit is stampMTimeScript's status when the process cannot
+// be looked at (it has exited, say), as opposed to 1: it has no stamp.
+const stampUnreadableExit = 3
+
+// clientProcess is one running client, as ps names it: no command line.
+type clientProcess struct {
+	pid   int
+	age   time.Duration
+	owner string
+}
+
+// processList reads a box's client processes.
+type processList func() ([]clientProcess, error)
+
+func (c *checker) clientProcesses(container string) ([]clientProcess, error) {
+	ps, code, err := c.run.run(container, "ps", "-eo", "pid=,etimes=,user:32=,comm=")
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("ps in %q: exit status %d", container, code)
+	}
+	var out []clientProcess
+	for _, line := range strings.Split(ps, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 4 || f[3] != clientProcessName {
+			continue
+		}
+		pid, perr := strconv.Atoi(f[0])
+		secs, serr := strconv.ParseInt(f[1], 10, 64)
+		if perr != nil || serr != nil {
+			continue
+		}
+		out = append(out, clientProcess{pid: pid, age: time.Duration(secs) * time.Second, owner: f[2]})
+	}
+	return out, nil
+}
+
+// surfacesSeen names the kinds of client running, told apart by owner: the
+// agent run user or the box's login user. Another user's client is neither,
+// so a box with only such clients reports nothing.
+func surfacesSeen(procs []clientProcess, user string) []pb.AgentTrafficSurface {
+	if len(procs) == 0 {
+		return []pb.AgentTrafficSurface{pb.AgentTrafficSurface_AGENT_TRAFFIC_SURFACE_NONE_SEEN}
+	}
+	owners := map[string]bool{}
+	for _, p := range procs {
+		owners[p.owner] = true
+	}
+	var out []pb.AgentTrafficSurface
+	if owners[toolaccess.RunUser] {
+		out = append(out, pb.AgentTrafficSurface_AGENT_TRAFFIC_SURFACE_AGENT_RUN)
+	}
+	if owners[user] {
+		out = append(out, pb.AgentTrafficSurface_AGENT_TRAFFIC_SURFACE_INTERACTIVE)
+	}
+	return out
+}
+
 // stampMTimeScript prints the mtime of the stamp for the client process $1.
 // It resolves the state directory the way the hook does, from that
 // process's own environment: XDG_STATE_HOME when it is an absolute path,
 // else HOME/.local/state. Nothing else of the environment leaves the box.
 const stampMTimeScript = `e=/proc/$1/environ
+[ -r "$e" ] || exit 3
 h=$(tr '\0' '\n' <"$e" | sed -n 's/^HOME=//p' | head -n 1)
 x=$(tr '\0' '\n' <"$e" | sed -n 's/^XDG_STATE_HOME=//p' | head -n 1)
 case "$x" in /*) ;; *) x="$h/.local/state" ;; esac
@@ -576,36 +669,35 @@ func disablesHooks(raw []byte) bool {
 // period with no stamp since it started is running without our hooks, and
 // res becomes HOOKS_NOT_FIRING (stop). judged reports whether any client
 // process had run long enough to tell, and all of those had a stamp.
-func (c *checker) hooksFiring(container string, res *Result) (judged, stop bool) {
-	ps, _, err := c.run.run(container, "ps", "-eo", "pid=,etimes=,comm=")
+func (c *checker) hooksFiring(container string, res *Result, procs processList) (judged, stop bool) {
+	running, err := procs()
 	if err != nil {
 		*res = keepClient(unknown(err), *res)
 		return false, true
 	}
 	now := c.clock()
-	for _, line := range strings.Split(ps, "\n") {
-		f := strings.Fields(line)
-		if len(f) != 3 || f[2] != clientProcessName {
+	for _, p := range running {
+		if p.age < c.opts.StampGrace {
 			continue
 		}
-		pid, perr := strconv.Atoi(f[0])
-		secs, serr := strconv.ParseInt(f[1], 10, 64)
-		if perr != nil || serr != nil {
-			continue
-		}
-		age := time.Duration(secs) * time.Second
-		if age < c.opts.StampGrace {
-			continue
-		}
-		out, code, err := c.run.script(container, stampMTimeScript, strconv.Itoa(pid))
+		out, code, err := c.run.script(container, stampMTimeScript, strconv.Itoa(p.pid))
 		if err != nil {
 			*res = keepClient(unknown(err), *res)
 			return false, true
 		}
 		mtime, perr := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
-		if code != 0 || perr != nil || time.Unix(mtime, 0).Before(now.Add(-age-stampSlack)) {
+		if code != 0 || perr != nil || time.Unix(mtime, 0).Before(now.Add(-p.age-stampSlack)) {
 			res.Coverage = pb.GuardrailHookCoverage_GUARDRAIL_HOOK_COVERAGE_NOT_COVERED_HOOKS_NOT_FIRING
-			res.Detail = fmt.Sprintf("client process %d has run for %s with no hook stamp since it started", pid, age.Round(time.Second))
+			res.Detail = fmt.Sprintf("client process %d has run for %s with no hook stamp since it started", p.pid, p.age.Round(time.Second))
+			// The files were found unchanged and the version checked
+			// before this step, so no stamp at all reads as the drop-in
+			// being skipped; an older stamp means hooks ran here once.
+			switch {
+			case code == 1:
+				res.Cause = pb.AgentTrafficCoverageCause_AGENT_TRAFFIC_COVERAGE_CAUSE_SERVER_MANAGED_SETTINGS_SHADOW
+			case code == 0 && perr == nil:
+				res.Cause = pb.AgentTrafficCoverageCause_AGENT_TRAFFIC_COVERAGE_CAUSE_HOOK_RUNNER_STALE
+			}
 			return false, true
 		}
 		judged = true

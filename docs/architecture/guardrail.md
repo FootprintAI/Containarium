@@ -1682,6 +1682,25 @@ on, as root from outside the box user's control. It reports one
 | `NOT_COVERED_HOOKS_NOT_FIRING` | A `claude` process has run for more than a few minutes with no hook stamp since it started. Every hook invocation touches a stamp for its client process under the box user's `$XDG_STATE_HOME/containarium-guardrail/stamps/`; the daemon compares them with process start times from `ps`. This catches what the file checks cannot, such as a higher-ranked managed settings source that makes the client skip the drop-in. |
 | `UNKNOWN` | With an engine configured: not checked yet, or the box is stopped. Either way: the check could not run. A failure after the client step keeps the client fields it found. With no engine configured, also the once-per-run re-check of the hook binary when its run could not complete: the drop-in stays in place, the retired unit is still removed, and the re-check is retried with backoff (one interval, then doubling up to an hour or the interval if longer); after 3 such checks the detail starts "could not verify for N checks". |
 
+Two more fields refine that value (#4578); the `--json` output and the API
+carry them, the table does not.
+
+- `cause` says why a checked box is not covered.
+  `SERVER_MANAGED_SETTINGS_SHADOW`: the hooks are not firing and the process
+  has no stamp at all, so a server-managed setting appears to hide the
+  drop-in (inferred; the client's settings source is not read).
+  `HOOK_RUNNER_STALE`: the hooks are not firing and there is only a stamp
+  older than the process. Any other not-covered result is `UNDETERMINED`. A
+  covered or unchecked box has none.
+- `surfaces_seen` says which `claude` processes were running at the check, by
+  owner: `AGENT_RUN` (the agent's run user), `INTERACTIVE` (the box user) or
+  `NONE_SEEN`. It is empty when the process list was not read, or when the
+  only such processes belong to other users.
+
+The process list asks for pid, elapsed time, owner and process name, never a
+command line. For a client past the grace period the check also reads that
+process's environment to find its stamp; no environment value is returned.
+
 The `dropin coverage` table's CLIENT column shows the client version found
 (`-` when a client was found but its version not read). It shows `unlocated`
 for `NOT_COVERED_HOOKS_NOT_FIRING` when the client lookup found no client but
