@@ -256,6 +256,22 @@ func checkAuthorizedKeyLength(key string) error {
 	return nil
 }
 
+// checkAuthorizedKeyLines applies checkAuthorizedKeyLength to each line of a
+// value that may hold several keys joined by newlines (a stored
+// collaborator's keys): the cap is per authorized_keys line, not per value.
+func checkAuthorizedKeyLines(value string) error {
+	for i, line := range strings.Split(value, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if err := checkAuthorizedKeyLength(line); err != nil {
+			return fmt.Errorf("line %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
 // ValidateHostSSHPublicKey is ValidateSSHPublicKey plus the
 // MaxAuthorizedKeyBytes cap, for a caller whose keys are written into a host
 // authorized_keys, so an over-cap key is refused before anything is created.

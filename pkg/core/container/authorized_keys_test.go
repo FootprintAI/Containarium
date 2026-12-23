@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -362,15 +363,6 @@ func TestValidateHostSSHPublicKey_Cap(t *testing.T) {
 	}
 }
 
-// CreateJumpServerAccount refuses an over-cap key in its input checks, before
-// it looks up or creates the host account.
-func TestCreateJumpServerAccount_RefusesOverCapKeyFirst(t *testing.T) {
-	err := CreateJumpServerAccount("cap-test-user", padKey(MaxAuthorizedKeyBytes+1), false)
-	if err == nil || !strings.Contains(err.Error(), "byte limit") {
-		t.Fatalf("err = %v, want a byte-limit error", err)
-	}
-}
-
 // AddCollaborator refuses an over-cap key in its input checks, before any
 // user, jump account or record is made (a nil manager would panic past them).
 func TestAddCollaborator_RefusesOverCapKeyFirst(t *testing.T) {
@@ -378,5 +370,108 @@ func TestAddCollaborator_RefusesOverCapKeyFirst(t *testing.T) {
 	_, err := cm.AddCollaborator("alice", "bob", []string{validTestKey1, padKey(MaxAuthorizedKeyBytes + 1)}, false, false)
 	if err == nil || !strings.Contains(err.Error(), "byte limit") {
 		t.Fatalf("err = %v, want a byte-limit error", err)
+	}
+}
+
+// A stored collaborator value holds every key joined by newlines. The cap is
+// per line: a set whose total is over MaxAuthorizedKeyBytes but whose lines
+// are each under it is written, and one over-cap line inside it is refused.
+func TestSeedWriters_CapIsPerLine(t *testing.T) {
+	under := MaxAuthorizedKeyBytes - 100
+	many := strings.Join([]string{padKey(under), validTestKey2 + " " + strings.Repeat("d", under-len(validTestKey2)-1)}, "\n")
+	oneOver := strings.Join([]string{validTestKey2, padKey(MaxAuthorizedKeyBytes + 1)}, "\n")
+	writers := map[string]func(user, key string) error{
+		"setupUserSSHKey":  func(u, k string) error { return setupUserSSHKey(u, k, false) },
+		"updateUserSSHKey": func(u, k string) error { return updateUserSSHKey(u, k, false) },
+	}
+	for wname, write := range writers {
+		t.Run(wname, func(t *testing.T) {
+			tmp := t.TempDir()
+			withTestHomeRoot(t, tmp, func(string) bool { return true })
+			if err := os.MkdirAll(filepath.Join(tmp, "alice"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if len(many) <= MaxAuthorizedKeyBytes {
+				t.Fatalf("test set is %d bytes, want over the cap", len(many))
+			}
+			if err := write("alice", many); err != nil {
+				t.Fatalf("multi-key set with every line under the cap: %v", err)
+			}
+			if err := write("alice", oneOver); err == nil || !strings.Contains(err.Error(), "byte limit") {
+				t.Fatalf("set with one over-cap line: %v, want a byte-limit error", err)
+			}
+		})
+	}
+}
+
+// stubJumpHostSteps replaces the host-account steps of CreateJumpServerAccount
+// for one test: exists answers userExists, and useradd / self-heal record
+// whether they ran instead of touching the host.
+func stubJumpHostSteps(t *testing.T, exists bool) (useradd, healed *bool) {
+	t.Helper()
+	prevExists, prevAdd, prevHeal := jumpUserExists, jumpUseradd, jumpSelfHeal
+	t.Cleanup(func() { jumpUserExists, jumpUseradd, jumpSelfHeal = prevExists, prevAdd, prevHeal })
+	var added, heal bool
+	jumpUserExists = func(string) bool { return exists }
+	jumpUseradd = func(string, bool) error { added = true; return errors.New("stub: no useradd in tests") }
+	jumpSelfHeal = func(string, bool) error { heal = true; return nil }
+	return &added, &heal
+}
+
+// A new account: an over-cap line is refused before useradd runs, whether or
+// not the suite runs as root; a stored multi-key value whose lines are each
+// under the cap gets as far as useradd.
+func TestCreateJumpServerAccount_CapIsPerLineAndBeforeUseradd(t *testing.T) {
+	tests := []struct {
+		name        string
+		value       string
+		wantCapErr  bool
+		wantUseradd bool
+	}{
+		{"one over-cap key", padKey(MaxAuthorizedKeyBytes + 1), true, false},
+		{"over-cap line inside a multi-key value", validTestKey2 + "\n" + padKey(MaxAuthorizedKeyBytes+1), true, false},
+		{"multi-key value over the cap in total, each line under it",
+			padKey(MaxAuthorizedKeyBytes-10) + "\n" + padKey(MaxAuthorizedKeyBytes-10) + "\n", false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useradd, _ := stubJumpHostSteps(t, false)
+			err := CreateJumpServerAccount("alice", tt.value, false)
+			if got := err != nil && strings.Contains(err.Error(), "byte limit"); got != tt.wantCapErr {
+				t.Fatalf("err = %v, want byte-limit error %v", err, tt.wantCapErr)
+			}
+			if *useradd != tt.wantUseradd {
+				t.Fatalf("useradd ran = %v, want %v", *useradd, tt.wantUseradd)
+			}
+		})
+	}
+}
+
+// An existing account (sync-accounts / recover --force): the self-heal runs
+// and a stored value already in the file is a no-op, whatever its length; a
+// multi-key value under the cap line by line is written.
+func TestCreateJumpServerAccount_ExistingAccountSelfHealsAndKeepsNoOp(t *testing.T) {
+	tmp := t.TempDir()
+	withTestHomeRoot(t, tmp, func(string) bool { return true })
+	stored := padKey(MaxAuthorizedKeyBytes + 100)
+	dir := filepath.Join(tmp, "alice", ".ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "authorized_keys"), []byte(stored+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	useradd, healed := stubJumpHostSteps(t, true)
+	if err := CreateJumpServerAccount("alice", stored, false); err != nil {
+		t.Fatalf("re-seeding a stored over-cap key: %v, want no-op", err)
+	}
+	if !*healed || *useradd {
+		t.Fatalf("self-heal ran = %v, useradd ran = %v; want true, false", *healed, *useradd)
+	}
+
+	many := padKey(MaxAuthorizedKeyBytes-10) + "\n" + validTestKey2 + " " + strings.Repeat("d", MaxAuthorizedKeyBytes-200)
+	if err := CreateJumpServerAccount("alice", many, false); err != nil {
+		t.Fatalf("multi-key value with each line under the cap: %v", err)
 	}
 }

@@ -31,6 +31,24 @@ var useraddMu sync.Mutex
 // CreateJumpServerAccount creates a proxy-only user account on the jump server
 // The account is configured with /usr/sbin/nologin shell, preventing direct shell access
 // while still allowing SSH ProxyJump to work for accessing containers.
+// Host-account steps of CreateJumpServerAccount, vars so tests can run it
+// without touching /etc/passwd.
+var (
+	jumpUserExists = userExists
+	jumpUseradd    = retryUseraddWithLockWait
+	jumpSelfHeal   = selfHealJumpAccount
+)
+
+// selfHealJumpAccount fixes an existing jump account's shell and lock state.
+func selfHealJumpAccount(username string, verbose bool) error {
+	// Ensure shell is set to nologin (in case it was created with wrong shell)
+	if err := ensureProxyOnlyShell(username, verbose); err != nil {
+		return fmt.Errorf("failed to ensure proxy-only shell: %w", err)
+	}
+	// Self-heal a previously-locked account (created before this unlock fix).
+	return ensureAccountUnlocked(username)
+}
+
 func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool) error {
 	if verbose {
 		fmt.Printf("  Creating jump server account: %s (proxy-only)\n", username)
@@ -43,10 +61,6 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 	if sshPublicKey == "" {
 		return fmt.Errorf("SSH public key cannot be empty")
 	}
-	// Refuse an over-cap key before the account is created or changed.
-	if err := checkAuthorizedKeyLength(strings.TrimSpace(sshPublicKey)); err != nil {
-		return fmt.Errorf("invalid SSH public key: %w", err)
-	}
 
 	// Sanitize username (allow only alphanumeric, dash, underscore)
 	if !isValidUsername(username) {
@@ -54,24 +68,28 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 	}
 
 	// Check if user already exists
-	if userExists(username) {
+	if jumpUserExists(username) {
 		if verbose {
 			fmt.Printf("  Jump server account %s already exists, updating SSH key and shell\n", username)
 		}
-		// Ensure shell is set to nologin (in case it was created with wrong shell)
-		if err := ensureProxyOnlyShell(username, verbose); err != nil {
-			return fmt.Errorf("failed to ensure proxy-only shell: %w", err)
-		}
-		// Self-heal a previously-locked account (created before this unlock fix).
-		if err := ensureAccountUnlocked(username); err != nil {
+		if err := jumpSelfHeal(username, verbose); err != nil {
 			return err
 		}
+		// updateUserSSHKey applies the cap after its already-present check,
+		// so re-seeding a stored value is a no-op whatever its length.
 		return updateUserSSHKey(username, sshPublicKey, verbose)
+	}
+
+	// Refuse an over-cap line before the account is created (#4550). The
+	// value may be a stored collaborator set joined by newlines, so the cap
+	// is per line.
+	if err := checkAuthorizedKeyLines(sshPublicKey); err != nil {
+		return fmt.Errorf("invalid SSH public key: %w", err)
 	}
 
 	// Create user with nologin shell (proxy-only, no shell access)
 	// Wait for lock files to clear and retry useradd if needed
-	if err := retryUseraddWithLockWait(username, verbose); err != nil {
+	if err := jumpUseradd(username, verbose); err != nil {
 		return err
 	}
 
@@ -490,7 +508,7 @@ func setupUserSSHKey(username, sshPublicKey string, verbose bool) error {
 
 	// Clean up SSH key (remove extra whitespace, ensure newline)
 	cleanKey := strings.TrimSpace(sshPublicKey)
-	if err := checkAuthorizedKeyLength(cleanKey); err != nil {
+	if err := checkAuthorizedKeyLines(cleanKey); err != nil {
 		return fmt.Errorf("invalid public key: %w", err)
 	}
 
@@ -544,7 +562,7 @@ func updateUserSSHKey(username, sshPublicKey string, verbose bool) error {
 		}
 		return nil // Key already present
 	}
-	if err := checkAuthorizedKeyLength(cleanKey); err != nil {
+	if err := checkAuthorizedKeyLines(cleanKey); err != nil {
 		return fmt.Errorf("invalid public key: %w", err)
 	}
 
