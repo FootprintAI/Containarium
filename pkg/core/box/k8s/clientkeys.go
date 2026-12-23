@@ -143,6 +143,45 @@ func (b *Backend) upsertTenantSecret(ctx context.Context, tenant string, boxKeys
 	return err
 }
 
+// ensureTenantSecret makes the tenant's key Secret match the keys a create
+// asks for. A re-create used to keep whatever the Secret already held, so a
+// key the caller had replaced still authenticated. Now:
+//   - no Secret yet: create it;
+//   - keys given and different from the stored ones: replace them, in both
+//     authorized_keys and client_keys, as SetAuthorizedKeys does;
+//   - keys given and equal: leave the Secret alone (no write on every pass);
+//   - no keys given: leave the Secret alone, so a re-create that carries no
+//     key list does not strip access from a running box.
+func (b *Backend) ensureTenantSecret(ctx context.Context, tenant string, keys []string) error {
+	ns := b.namespaceFor(tenant)
+	want := secretObject(ns, tenant, b.boxAuthorizedKeys(keys), keys)
+	secrets := b.clientset.CoreV1().Secrets(ns)
+	have, err := secrets.Get(ctx, secretName(tenant), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = secrets.Create(ctx, want, metav1.CreateOptions{})
+		return ignoreExists(err)
+	}
+	if err != nil {
+		return err
+	}
+	if len(keys) == 0 || sameKeyData(have.Data, want.Data) {
+		return nil
+	}
+	have.Data = want.Data
+	_, err = secrets.Update(ctx, have, metav1.UpdateOptions{})
+	return err
+}
+
+// sameKeyData reports whether two Secrets carry the same key fields.
+func sameKeyData(a, b map[string][]byte) bool {
+	for _, k := range []string{authorizedKeysKey, clientKeysKey} {
+		if string(a[k]) != string(b[k]) {
+			return false
+		}
+	}
+	return true
+}
+
 // clientKeysOf reads a tenant's recorded client keys (empty when absent).
 // Used by SetSentinelKey to rebuild each Pipe's from-keys.
 func (b *Backend) clientKeysOf(ctx context.Context, tenant string) string {
