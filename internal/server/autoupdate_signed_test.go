@@ -148,7 +148,7 @@ func TestAutoUpdateChecksum_HMACSignedRefusedOnEd25519Host(t *testing.T) {
 	}
 	hosts := map[string]auth.SentinelVerifier{
 		"ed25519 + shared secret, no HMAC opt-in": auth.NewSentinelVerifier(pub, secret),
-		"ed25519 only":                            auth.NewSentinelVerifier(pub, nil),
+		"ed25519 only": auth.NewSentinelVerifier(pub, nil),
 	}
 	for name, v := range hosts {
 		u, closeSrv := updaterAgainst(t, h)

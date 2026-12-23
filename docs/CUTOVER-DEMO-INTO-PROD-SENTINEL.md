@@ -51,8 +51,11 @@ Run from your laptop. Each step is verifiable independently.
    SECRET="$CONTAINARIUM_SENTINEL_AUTH_SECRET"   # from the sentinel's own env
    TS=$(date +%s)
    SIG=$(printf 'GET\n/sentinel/peers\n%s' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
+   # v2 is required by default (#4567); without it `pool` is not returned.
+   SIG2=$(printf 'v2\nGET\n/sentinel/peers\n\n%s\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
    curl -s https://containarium.<your-base-domain>/sentinel/peers \
      -H "X-Containarium-Sentinel-Ts: $TS" -H "X-Containarium-Sentinel-Sig: $SIG" \
+     -H "X-Containarium-Sentinel-Sig-V2: $SIG2" \
      | jq '.peers[] | {id, pool, healthy}'
    ```
    If `<prod-backend>` shows `pool: ""`, restart its daemon with `--pool=prod --public-base-domain=<your-base-domain>` *before* introducing the demo pool — otherwise demo and prod would both be "untagged" and the routing decision would be ambiguous.

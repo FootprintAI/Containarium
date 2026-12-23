@@ -5,10 +5,12 @@ import (
 	"crypto/hmac"
 	"encoding/base64"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -181,10 +183,18 @@ func NewSentinelVerifier(pub ed25519.PublicKey, hmacSecret []byte) SentinelVerif
 		// keeps it for a migration window.
 		if v.pub == nil || sentinelAllowHMACWithEd25519() {
 			v.secret = hmacSecret
+		} else {
+			logHMACIgnored.Do(func() {
+				log.Printf("[sentinel-sig] shared HMAC secret ignored for sentinel signatures because an ed25519 public key is configured; set CONTAINARIUM_SENTINEL_ALLOW_HMAC=1 while the sentinel still signs with HMAC")
+			})
 		}
 	}
 	return v
 }
+
+// logHMACIgnored keeps the "secret ignored" notice to one line per process;
+// verifiers are built on every peer-discovery call.
+var logHMACIgnored sync.Once
 
 // sentinelAllowHMACWithEd25519 reports the migration opt-in.
 func sentinelAllowHMACWithEd25519() bool {

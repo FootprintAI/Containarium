@@ -255,11 +255,15 @@ Run these to confirm each layer is actually on.
 curl -ksI https://sentinel:8889/authorized-keys | head -1
 # Expect: HTTP/1.1 401 Unauthorized
 
-# Hit it WITH a signature — use a signed test request from a daemon host:
-gcloud compute ssh spot-vm -- 'curl -ksI \
-  -H "X-Containarium-Sentinel-Ts: $(date +%s)" \
-  -H "X-Containarium-Sentinel-Sig: $(echo -n "GET\n/authorized-keys\n$(date +%s)" | openssl dgst -sha256 -mac HMAC -macopt key:$(cat /etc/containarium/env.secrets | grep AUTH_SECRET | cut -d= -f2-) | cut -d" " -f2)" \
-  https://sentinel:8889/authorized-keys' | head -1
+# Hit it WITH a signature — run this on a daemon host. v2 is required by
+# default (#4567), so the request carries both the v1 and the v2 signature.
+SECRET=$(sudo grep '^CONTAINARIUM_SENTINEL_AUTH_SECRET=' /etc/containarium/env.secrets | cut -d= -f2-)
+TS=$(date +%s)
+SIG=$(printf 'GET\n/authorized-keys\n%s' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
+SIG2=$(printf 'v2\nGET\n/authorized-keys\n\n%s\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
+curl -ksI https://sentinel:8889/authorized-keys \
+  -H "X-Containarium-Sentinel-Ts: $TS" -H "X-Containarium-Sentinel-Sig: $SIG" \
+  -H "X-Containarium-Sentinel-Sig-V2: $SIG2" | head -1
 # Expect: HTTP/1.1 200 OK
 ```
 

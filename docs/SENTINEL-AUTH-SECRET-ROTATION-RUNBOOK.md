@@ -56,10 +56,14 @@ Everything below was read from the tree, not assumed:
    change is not propagated. The damage in the #341 incident came from a window
    that lasted hours and went unnoticed, not from the cutover. Keep the window
    under one keysync interval (2m) and watch for it to close.
-5. **The daemon verifier is dual-accept for ed25519 and HMAC**
-   (`auth.NewSentinelVerifier`). A sentinel that signs with ed25519 is accepted
-   by a daemon that holds the matching public key **regardless of which HMAC
-   secret the daemon holds**. This is what makes Procedure A possible. It does
+5. **A daemon with the public key accepts ed25519, and HMAC only with the
+   opt-in** (`auth.NewSentinelVerifier`). A sentinel that signs with ed25519 is
+   accepted by a daemon that holds the matching public key **regardless of which
+   HMAC secret the daemon holds**. This is what makes Procedure A possible.
+   Such a daemon ignores the shared secret for sentinel→daemon requests unless
+   `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` is set (#4567), so a sentinel that still
+   signs with HMAC is refused by it. A daemon with no public key accepts HMAC
+   as before. It does
    **not** cover the daemon-to-sentinel direction in row 3, which is HMAC-only
    on the sentinel side.
 6. **The ADMIN secret is on-demand only.** Nothing polls it. It gates

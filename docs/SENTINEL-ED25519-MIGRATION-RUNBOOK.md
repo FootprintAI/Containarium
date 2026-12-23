@@ -84,14 +84,21 @@ means regenerating + redistributing the public key to the whole fleet.
 ## Step 1 — public key to **every** daemon (first)
 
 On **each** daemon host — primary, every peer, and **every BYOC host** — append
-the public key to the existing secrets file and restart so it is picked up.
-This is additive: the daemon stays dual-accept (HMAC still works), it just
-*also* becomes able to verify ed25519.
+the public key **and the HMAC migration opt-in** to the existing secrets file
+and restart so both are picked up.
+
+> **Set `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` in this step.** A daemon that holds
+> the public key stops accepting the shared HMAC secret by default (#4567). The
+> sentinel keeps signing with HMAC until Step 2. Without the opt-in, every
+> daemon you finish in this step gets 401 on keysync and certsync, refuses
+> peer discovery and refuses auto-update answers until Step 2 is done. With the
+> opt-in the daemon accepts both schemes until you remove it after Step 3.
 
 ```bash
 # As root on each daemon host.
 umask 077
-echo 'CONTAINARIUM_SENTINEL_PUBLIC_KEY=<public key from Step 0>' \
+printf '%s\n' 'CONTAINARIUM_SENTINEL_PUBLIC_KEY=<public key from Step 0>' \
+  'CONTAINARIUM_SENTINEL_ALLOW_HMAC=1' \
   | sudo tee -a /etc/containarium/env.secrets >/dev/null
 sudo chmod 0600 /etc/containarium/env.secrets
 sudo systemctl restart containarium
@@ -117,9 +124,9 @@ silent-lockout failure mode).
 
 ## Step 2 — signing key on the sentinel
 
-Now the sentinel can start signing ed25519; every daemon already verifies it,
-and HMAC is still accepted on both ends, so there is no window where a daemon
-can't authenticate the sentinel.
+Now the sentinel can start signing ed25519. Every daemon already verifies it,
+and with the Step 1 opt-in the daemons still accept HMAC, so there is no window
+where a daemon can't authenticate the sentinel.
 
 ```bash
 # As root on the SENTINEL host.
@@ -152,7 +159,24 @@ journalctl -u containarium --since '-5min' | grep -iE 'sentinel auth failed|sent
 ssh <tenant>@<sentinel-apex> -i ~/.containarium/keys/<tenant> hostname
 ```
 
-At this point both schemes are accepted; ed25519 is what's actually being used.
+At this point both schemes are accepted (because of the Step 1 opt-in);
+ed25519 is what's actually being used.
+
+### Step 3b — remove the HMAC opt-in from every daemon
+
+Once Step 3 is clean on every daemon, stop accepting the shared secret for
+sentinel→daemon requests. This removes the forgery risk of the shared secret in
+that direction.
+
+```bash
+# As root on each daemon host.
+sudo sed -i '/^CONTAINARIUM_SENTINEL_ALLOW_HMAC=/d' /etc/containarium/env.secrets
+sudo systemctl restart containarium
+```
+
+Repeat the Step 3 checks on each daemon after its restart. A daemon that now
+logs sentinel auth failures is talking to a sentinel that still signs with HMAC;
+put the opt-in back on that daemon and check Step 2 on its sentinel.
 
 ---
 
@@ -176,12 +200,12 @@ Keep the AUTH secret alongside `CONTAINARIUM_SENTINEL_PUBLIC_KEY` on each
 daemon. The public key verifies sentinel signatures; it does not replace the
 secret used by daemon→sentinel requests.
 
-This means the daemon still has the shared secret, and its verifier continues
-to accept legacy HMAC while that secret is configured. This migration enables
-ed25519 for sentinel→daemon requests, but by itself does **not** remove the
-shared-secret forgery risk described above. Completing that hardening requires
-a separate change that replaces daemon→sentinel HMAC and lets daemons stop
-accepting legacy HMAC.
+The daemon still holds the shared secret, but once it has the public key and
+the opt-in is removed (Step 3b) its verifier no longer accepts HMAC for
+sentinel→daemon requests, auto-update answers or peer discovery. The sentinel
+still accepts the shared secret for daemon→sentinel requests, so a holder of the
+secret can still sign requests *to* the sentinel. Removing that needs a
+separate change that replaces daemon→sentinel HMAC.
 
 ## Step 5 — keep the shared secret on the sentinel
 
@@ -199,21 +223,29 @@ not make that change.
 ## Rollback
 
 The shared AUTH secret remains on the sentinel and every daemon throughout this
-migration, so the HMAC path stays available for rollback.
+migration, so the HMAC path stays available for rollback. A daemon that holds
+the public key accepts it only while `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` is
+set, so every rollback starts by making sure the opt-in is on.
 
-- **Before Step 2:** no rollback action is needed; the sentinel is still using
-  HMAC.
-- **After Step 2:** remove `CONTAINARIUM_SENTINEL_SIGNING_KEY` from the sentinel
-  and restart it. With a usable `CONTAINARIUM_SENTINEL_AUTH_SECRET` retained,
-  the sentinel's `SignRequest` calls and `/sentinel/peers` responses fall back
-  to HMAC; daemons still accept HMAC. The public key can remain on daemons,
-  where it is unused until the sentinel signs with ed25519 again.
+- **Before Step 2:** no rollback action is needed. The sentinel is still using
+  HMAC, and the Step 1 opt-in keeps the daemons accepting it. To undo Step 1
+  completely, remove both `CONTAINARIUM_SENTINEL_PUBLIC_KEY` and the opt-in
+  from the daemon and restart it.
+- **After Step 2:** first set `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` on every
+  daemon that holds the public key and restart it (it is still there if you
+  have not done Step 3b). Then remove `CONTAINARIUM_SENTINEL_SIGNING_KEY` from
+  the sentinel and restart it. With a usable `CONTAINARIUM_SENTINEL_AUTH_SECRET`
+  retained, the sentinel's `SignRequest` calls and `/sentinel/peers` responses
+  fall back to HMAC, which the daemons accept because of the opt-in. Removing
+  the signing key **before** the opt-in is on locks those daemons out of
+  keysync, certsync, peer discovery and auto-update.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 | --- | --- |
 | Daemon logs `sentinel auth failed` / keysync 401 right after Step 2 | A daemon didn't get the public key in Step 1 (skipped host, or not restarted). Re-do Step 1 on it. |
+| Daemon logs `sentinel auth failed` / keysync 401 right after Step 1, or after taking a release with #4567 | The daemon has the public key but not `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1`, while its sentinel still signs with HMAC. Set the opt-in and restart the daemon, or finish Step 2. |
 | `CONTAINARIUM_SENTINEL_PUBLIC_KEY is set but invalid` | The value is truncated or not the base64 from `keygen`. Re-copy the whole line. |
 | Peer discovery `signature verify failed` | Sentinel signing key and daemon public key are from different `keygen` runs. Regenerate once and redistribute. |
 | Tenant SSH `Permission denied` after migration | The frozen-sshpiper-map failure mode (#341) — a daemon's keysync is 401-ing. Check the daemon's journal for `sentinel auth failed`. |

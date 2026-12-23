@@ -35,9 +35,19 @@ func TestRequireV2IsTheDefault(t *testing.T) {
 	}
 }
 
+// The package must start with v2 required: init stores what the environment
+// says, and every test that changes the flag restores it. Comparing with the
+// parser (not with true) keeps this right in a shell that exports
+// CONTAINARIUM_SENTINEL_REQUIRE_V2=0, and still fails if init stops storing it.
+func TestRequireV2InitWiring(t *testing.T) {
+	if got, want := sentinelRequireV2.Load(), sentinelRequireV2FromEnv(); got != want {
+		t.Fatalf("require-v2 at package start = %v, want %v from the environment", got, want)
+	}
+}
+
 // Removing the v2 header from a signed request must not leave a request that
 // still verifies on the v1 signature.
-func TestStrippedV2HeaderIsRefusedByDefault(t *testing.T) {
+func TestStrippedV2HeaderIsRefusedWhenRequired(t *testing.T) {
 	requireV2(t, true)
 	req := httptest.NewRequest(http.MethodPost, "http://d/authorized-keys", strings.NewReader(`{"a":1}`))
 	SignSentinelRequest(req, []byte(strictSecret))

@@ -245,10 +245,18 @@ On tunnel disconnect, the primary entry is removed automatically (`UnregisterByB
 7. **Verify:**
    ```
    # `pool` and `?pool=` only take effect on a request signed with the daemon
-   # secret (HMAC over "GET\n/sentinel/peers\n<ts>", same scheme as
-   # /sentinel/primaries); an unsigned request lists peers without `pool`.
+   # secret (same scheme as /sentinel/primaries); an unsigned or v1-only
+   # request lists peers without `pool`. v2 is required by default (#4567) and
+   # signs the raw query, so `pool=lab` goes on the query line:
+   #   v1: HMAC over "GET\n/sentinel/peers\n<ts>"
+   #   v2: HMAC over "v2\nGET\n/sentinel/peers\npool=lab\n<ts>\n<sha256 of empty body>"
+   SECRET="$CONTAINARIUM_SENTINEL_AUTH_SECRET"
+   TS=$(date +%s)
+   SIG=$(printf 'GET\n/sentinel/peers\n%s' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
+   SIG2=$(printf 'v2\nGET\n/sentinel/peers\npool=lab\n%s\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' "$TS" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $2}')
    curl -s "https://<cluster>.example.com/sentinel/peers?pool=lab" \
-     -H "X-Containarium-Sentinel-Ts: $TS" -H "X-Containarium-Sentinel-Sig: $SIG" | jq
+     -H "X-Containarium-Sentinel-Ts: $TS" -H "X-Containarium-Sentinel-Sig: $SIG" \
+     -H "X-Containarium-Sentinel-Sig-V2: $SIG2" | jq
    # → confirms peers are tagged correctly
    curl -sI https://<lab-pool>.example.com/      # → 200 from lab primary
    ```
