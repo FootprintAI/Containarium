@@ -133,6 +133,12 @@ type ContainerServer struct {
 	// install is pending: the collaborator RPCs answer UNAVAILABLE.
 	collaboratorManager  atomic.Pointer[container.CollaboratorManager]
 	collaboratorsPending atomic.Bool
+	// collabSkipped remembers owners whose box was deleted while the
+	// collaborator store was pending; their grants are removed when it
+	// installs (#4565). removeGrantsFn is a test seam; nil means
+	// cm.RemoveAllCollaborators.
+	collabSkipped  collabSkippedDeletes
+	removeGrantsFn func(cm *container.CollaboratorManager, owner string) error
 	// sshKeys is the ssh_keys registry the key write paths record into
 	// (#2517, ssh_key_registry.go), read through loadSSHKeyRegistry. Nil
 	// when the daemon has no Postgres; installed late after a degraded
@@ -2070,21 +2076,59 @@ func (s *ContainerServer) cascadeContainerCleanup(ctx context.Context, container
 	}
 }
 
+// collabSkippedDeletes is the collaborator half of the delete cascade's
+// remember-and-replay (the passthrough half is passthroughSkippedDeletes,
+// #3407): a box deleted while the collaborator store is pending keeps its
+// grant rows, and a box later created under the same name would inherit
+// them. The cascade remembers the owner instead and SetCollaboratorManager
+// removes the grants when the store installs. The check and the remembering
+// share mu with the install. In memory only: a daemon restarted inside the
+// window loses the list.
+type collabSkippedDeletes struct {
+	mu     sync.Mutex
+	owners []string
+}
+
 // removeCollaboratorGrants drops every collaborator grant on a deleted box,
 // with their host accounts, so a box later created under the same name does
 // not inherit the old box's collaborators. It runs on delete only: a move
-// keeps its grants. Best-effort like the rest of the cascade; a failure is
-// logged with what to clean up by hand.
+// keeps its grants. While the collaborator store is pending it remembers the
+// owner for the install to replay. Best-effort like the rest of the cascade;
+// a failure is logged with what to clean up by hand.
+//
+// Not serialized with a create: an AddCollaborator on a new box of the same
+// name that lands between the list and the bulk delete in
+// RemoveAllCollaborators is removed with the old grants. The delete is
+// synchronous and a new box must be running before a collaborator can be
+// added, so the window is narrow; it is noted, not locked.
 func (s *ContainerServer) removeCollaboratorGrants(owner string) {
+	s.collabSkipped.mu.Lock()
 	cm := s.loadCollaboratorManager()
 	if cm == nil {
+		if s.collaboratorsPending.Load() {
+			s.collabSkipped.owners = append(s.collabSkipped.owners, owner)
+			log.Printf("[delete-cascade] collaborator store not installed yet; collaborator grants for %q are removed when it installs", owner)
+		} else {
+			log.Printf("[delete-cascade] no collaborator store on this daemon; no collaborator grants to remove for %q", owner)
+		}
+		s.collabSkipped.mu.Unlock()
 		return
 	}
-	if err := cm.RemoveAllCollaborators(owner); err != nil {
-		log.Printf("[delete-cascade] remove collaborator grants for %q failed: %v (grants on this box name remain until removed by hand)", owner, err)
+	s.collabSkipped.mu.Unlock()
+	s.dropCollaboratorGrants(cm, owner, "[delete-cascade]")
+}
+
+// dropCollaboratorGrants removes owner's box's grants through cm.
+func (s *ContainerServer) dropCollaboratorGrants(cm *container.CollaboratorManager, owner, tag string) {
+	remove := s.removeGrantsFn
+	if remove == nil {
+		remove = func(cm *container.CollaboratorManager, owner string) error { return cm.RemoveAllCollaborators(owner) }
+	}
+	if err := remove(cm, owner); err != nil {
+		log.Printf("Warning: %s remove collaborator grants for %q failed: %v (rows for %s-container remain; remove them with `containarium collaborator remove` before a box of that name is created again)", tag, owner, err, owner)
 		return
 	}
-	log.Printf("[delete-cascade] removed collaborator grants for %q", owner)
+	log.Printf("%s removed collaborator grants for %q", tag, owner)
 }
 
 // lifecycleError wraps a start/stop failure with a gRPC code so the gateway
@@ -5558,9 +5602,20 @@ func (s *ContainerServer) SetPassthroughCleanupDep(store network.PassthroughStor
 	s.installPassthroughStore(context.Background(), store)
 }
 
-// SetCollaboratorManager sets the collaborator manager for handling collaborator operations
+// SetCollaboratorManager sets the collaborator manager for handling
+// collaborator operations, then removes the grants of every box deleted while
+// it was pending (removeCollaboratorGrants).
 func (s *ContainerServer) SetCollaboratorManager(cm *container.CollaboratorManager) {
+	s.collabSkipped.mu.Lock()
 	s.collaboratorManager.Store(cm)
+	var skipped []string
+	if cm != nil {
+		skipped, s.collabSkipped.owners = s.collabSkipped.owners, nil
+	}
+	s.collabSkipped.mu.Unlock()
+	for _, owner := range skipped {
+		s.dropCollaboratorGrants(cm, owner, "[collaborator-replay]")
+	}
 }
 
 // loadCollaboratorManager returns the installed collaborator manager, or nil.
