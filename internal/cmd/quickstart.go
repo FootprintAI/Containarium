@@ -51,6 +51,7 @@ import (
 var (
 	qsSSHKeyPath  string
 	qsStack       string
+	qsPodman      bool
 	qsCPU         string
 	qsMemory      string
 	qsSentinel    string
@@ -112,6 +113,7 @@ func init() {
 
 	quickstartCmd.Flags().StringVar(&qsSSHKeyPath, "ssh-key", "", "Path to SSH public key to seed into the box. Optional: if omitted, quickstart reuses your existing ~/.ssh key or generates a managed one (containarium_ed25519) — the private key stays on your laptop.")
 	quickstartCmd.Flags().StringVar(&qsStack, "stack", "fullstack", "Software stack to install in the box (default fullstack so a web build has node/npm ready)")
+	quickstartCmd.Flags().BoolVar(&qsPodman, "podman", false, "Enable Podman support (nesting) in the box, as create --podman does. Off by default: on a daemon that allows it, it makes the box privileged and AppArmor-unconfined, which is admin-only unless the operator changes the policy.")
 	quickstartCmd.Flags().StringVar(&qsCPU, "cpu", "4", "CPU cores for the box")
 	quickstartCmd.Flags().StringVar(&qsMemory, "memory", "4GB", "Memory for the box")
 	quickstartCmd.Flags().StringVar(&qsSentinel, "sentinel", "", "Sentinel SSH endpoint for ssh_config routing (empty = direct mode)")
@@ -201,7 +203,7 @@ func runQuickstart(cmd *cobra.Command, args []string) error {
 	stackID = qsStack
 	cpuLimit = qsCPU
 	memoryLimit = qsMemory
-	enablePodman = true
+	enablePodman = qsPodman
 	created := true
 	if err := qsStepCreate(cmd, args); err != nil {
 		if !isAlreadyExists(err) {

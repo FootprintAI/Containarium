@@ -124,7 +124,7 @@ stacks:
 
   - id: docker
     name: Docker Development
-    description: Docker CE container runtime
+    description: Docker CE container runtime. Requires --podman on an LXC box.
     icon: docker
     pre_install:
       - "curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg"
@@ -192,7 +192,7 @@ stacks:
 
   - id: gpu-docker
     name: GPU + Docker (CUDA)
-    description: NVIDIA CUDA, Docker CE with nvidia-container-toolkit for GPU containers
+    description: NVIDIA CUDA, Docker CE with nvidia-container-toolkit for GPU containers. Requires --podman on an LXC box.
     icon: gpu
     pre_install:
       # NVIDIA userspace

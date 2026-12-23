@@ -15355,7 +15355,7 @@
         },
         "enablePodman": {
           "type": "boolean",
-          "title": "Enable Podman support (optional, defaults to true)"
+          "title": "Enable Podman support (optional, defaults to false). On an LXC box it\nrequests nesting; where the daemon's privileged-Podman policy allows the\ncaller, it also makes the box privileged and AppArmor-unconfined\n(admin-only by default)"
         },
         "async": {
           "type": "boolean",

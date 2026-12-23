@@ -280,3 +280,21 @@ func (m *Manager) GetStackOrBaseScript(id string) (*Stack, bool, error) {
 	}
 	return nil, false, fmt.Errorf("stack or base script not found: %s", id)
 }
+
+// nestingStackIDs are the stacks that run Docker inside the box. On an LXC
+// container Docker needs security.nesting, which a create requests only with
+// the Podman opt-in.
+var nestingStackIDs = []string{"docker", "gpu-docker", "kind-kubeflow"}
+
+// NeedsNesting reports whether the stack runs Docker inside the box and so
+// needs nesting on an LXC container (#4568). Clients use it to refuse a
+// create that asks for such a stack without the Podman opt-in, since the box
+// would be created but Docker in it could not start a container.
+func NeedsNesting(id string) bool {
+	for _, n := range nestingStackIDs {
+		if id == n {
+			return true
+		}
+	}
+	return false
+}
