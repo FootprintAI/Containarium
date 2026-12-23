@@ -212,6 +212,8 @@ func newInboundHarness(t *testing.T, prov string, up upstreamFn, mut func(*Confi
 		h.path = "/v1/model/anthropic/v1/messages"
 	case "gemini":
 		h.path = "/v1/model/gemini/v1beta/models/gemini-test:generateContent"
+	case "gemini-openai":
+		h.path = "/v1/model/gemini-openai/v1beta/openai/chat/completions"
 	default:
 		h.path = "/v1/model/" + prov + "/v1/chat/completions"
 	}

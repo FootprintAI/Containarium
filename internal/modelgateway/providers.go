@@ -33,6 +33,12 @@ type Provider struct {
 	// operator registers at runtime (ProvidersFromEnv) gets the same treatment
 	// as the compiled-in ones.
 	openAIShaped bool
+
+	// allow, when set, is the only set of calls the gateway forwards for this
+	// provider; anything else is refused before the real key is looked up. Nil
+	// forwards everything, which is what a provider an operator registers at
+	// runtime (ProvidersFromEnv) gets, since its paths are not known here.
+	allow allowList
 }
 
 // Usage is the metered token counts for one model call.
@@ -65,11 +71,16 @@ func subMap(m map[string]any, k string) map[string]any {
 
 // DefaultProviders is the prototype's provider registry.
 func DefaultProviders() map[string]*Provider {
+	openai := NewOpenAICompatibleProvider("openai", "https://api.openai.com")
+	openai.allow = openAIAllowList("/v1")
+	geminiOpenAI := geminiOpenAIProvider()
+	geminiOpenAI.allow = openAIAllowList("/v1beta/openai")
 	return map[string]*Provider{
 		"anthropic": {
 			Name:        "anthropic",
 			UpstreamURL: "https://api.anthropic.com",
 			KeyEnv:      "ANTHROPIC_API_KEY",
+			allow:       anthropicAllowList(),
 			inject: func(h http.Header, key string) {
 				stripGatewayAuth(h)
 				h.Set("x-api-key", key)
@@ -85,11 +96,12 @@ func DefaultProviders() map[string]*Provider {
 				}
 			},
 		},
-		"openai": NewOpenAICompatibleProvider("openai", "https://api.openai.com"),
+		"openai": openai,
 		"gemini": {
 			Name:        "gemini",
 			UpstreamURL: "https://generativelanguage.googleapis.com",
 			KeyEnv:      "GEMINI_API_KEY",
+			allow:       geminiAllowList(),
 			inject: func(h http.Header, key string) {
 				stripGatewayAuth(h)
 				h.Set("x-goog-api-key", key)
@@ -119,7 +131,7 @@ func DefaultProviders() map[string]*Provider {
 		// hand-rolled copy of exactly that shape — with the one thing it does
 		// not share overridden: it spends the NATIVE Gemini provider's key, not
 		// a GEMINI_OPENAI_API_KEY of its own.
-		"gemini-openai": geminiOpenAIProvider(),
+		"gemini-openai": geminiOpenAI,
 	}
 }
 
