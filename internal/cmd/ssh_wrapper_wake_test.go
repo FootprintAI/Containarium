@@ -26,10 +26,14 @@ func sshWrapper(t *testing.T) string {
 	return m[1]
 }
 
+// wrapperInput is what every test run pipes into the session.
+const wrapperInput = "piped to the session\n"
+
 // wrapperRun is one run of the wrapper against stub commands.
 type wrapperRun struct {
 	stdout, stderr string
 	calls          string // every incus and daemon-binary invocation
+	sessionStdin   string // what the session itself read
 	err            error
 }
 
@@ -37,6 +41,12 @@ type wrapperRun struct {
 // wake is the body of the stub daemon binary; "" leaves the binary out. The
 // stub can start the box by writing RUNNING to $STATE_FILE.
 func runSSHWrapper(t *testing.T, login, state, wake string) wrapperRun {
+	t.Helper()
+	return runWrapper(t, sshWrapper(t), login, state, wake)
+}
+
+// runWrapper is runSSHWrapper for any copy of the wrapper.
+func runWrapper(t *testing.T, body, login, state, wake string) wrapperRun {
 	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -60,17 +70,21 @@ echo "incus $*" >> "$CALLS"
 case "$1" in
     info) echo "Status: $(cat "$STATE_FILE")" ;;
     start) echo RUNNING > "$STATE_FILE" ;;
-    exec) case "$*" in *" su "*) echo SESSION ;; esac ;;
+    # incus exec forwards its stdin to the command it runs, so every exec
+    # consumes it, not only the session's.
+    exec) case "$*" in *" su "*) echo SESSION; cat > "$SESSION_STDIN" ;; *) cat > /dev/null ;; esac ;;
 esac
 `, 0o755)
 	daemon := filepath.Join(dir, "containariumd")
 	if wake != "" {
 		write("containariumd", "#!/bin/bash\necho \"containariumd $*\" >> \"$CALLS\"\n"+wake+"\n", 0o755)
 	}
-	wrapper := write("wrapper", strings.ReplaceAll(sshWrapper(t), wrapperDaemonBinary, daemon), 0o755)
+	wrapper := write("wrapper", strings.ReplaceAll(body, wrapperDaemonBinary, daemon), 0o755)
 
 	cmd := exec.Command(bash, wrapper, "-c", "true") // #nosec G204 -- test-owned path
-	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "STATE_FILE=" + stateFile, "CALLS=" + calls}
+	session := write("session-stdin", "", 0o600)
+	cmd.Stdin = strings.NewReader(wrapperInput)
+	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "STATE_FILE=" + stateFile, "CALLS=" + calls, "SESSION_STDIN=" + session}
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
@@ -78,7 +92,11 @@ esac
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
-	return wrapperRun{stdout: stdout.String(), stderr: stderr.String(), calls: string(log), err: err}
+	got, rerr := os.ReadFile(session)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	return wrapperRun{stdout: stdout.String(), stderr: stderr.String(), calls: string(log), sessionStdin: string(got), err: err}
 }
 
 func TestSSHWrapper_WakesThroughDaemon(t *testing.T) {
@@ -131,6 +149,53 @@ func TestSSHWrapper_RunningBoxDoesNotAskDaemon(t *testing.T) {
 		if !strings.Contains(r.calls, "incus info alice-container\n") {
 			t.Errorf("%s: wrong box:\n%s", login, r.calls)
 		}
+	}
+}
+
+// Nothing the wrapper runs before the session may read the client's stdin: a
+// check that does leaves piped data (tar, scp, rsync) cut short or gone.
+func TestSSHWrapper_SessionGetsAllOfStdin(t *testing.T) {
+	for name, tc := range map[string]struct{ state, wake string }{
+		"running box": {"RUNNING", ""},
+		"woken box":   {"STOPPED", `cat > /dev/null; echo RUNNING > "$STATE_FILE"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := runSSHWrapper(t, "alice", tc.state, tc.wake)
+			if r.err != nil {
+				t.Fatalf("wrapper: %v\n%s", r.err, r.stderr)
+			}
+			if r.sessionStdin != wrapperInput {
+				t.Errorf("the session read %q, want %q", r.sessionStdin, wrapperInput)
+			}
+		})
+	}
+}
+
+// Other scripts write their own copy of the wrapper; each has the same rule.
+func TestSSHWrapperCopies_SessionGetsAllOfStdin(t *testing.T) {
+	heredoc := regexp.MustCompile(`(?s)cat > /usr/local/bin/containarium-shell <<\s*'(SHELL|SHELLEOF)'\n(.*?\n)(SHELL|SHELLEOF)\n`)
+	for _, script := range []string{
+		"terraform/modules/containarium/scripts/startup-spot.sh",
+		"scripts/setup-peer-user.sh",
+		"scripts/install-lab-phase-b.sh",
+	} {
+		t.Run(filepath.Base(script), func(t *testing.T) {
+			b, err := os.ReadFile(filepath.Join("..", "..", script)) // #nosec G304 -- fixed repo paths
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := heredoc.FindStringSubmatch(string(b))
+			if m == nil {
+				t.Fatal("no wrapper heredoc in the script")
+			}
+			r := runWrapper(t, m[2], "alice", "RUNNING", "")
+			if r.err != nil {
+				t.Fatalf("wrapper: %v\n%s", r.err, r.stderr)
+			}
+			if r.sessionStdin != wrapperInput {
+				t.Errorf("the session read %q, want %q", r.sessionStdin, wrapperInput)
+			}
+		})
 	}
 }
 
