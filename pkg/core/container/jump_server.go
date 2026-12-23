@@ -111,7 +111,8 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 }
 
 // joinTenantGroup puts a tenant account in hostharden.TenantGroup, the group
-// the optional loopback block (`hostharden block-tenant-loopback`) names.
+// the optional tenant block (`hostharden block-tenant-loopback`: the loopback
+// and cloud metadata rules) names.
 // When the block is in place on this host, an account that cannot join would
 // be outside it, so that is an error. When it is not, the account works the
 // same either way and the failure is only printed.
@@ -131,9 +132,9 @@ func joinTenantGroup(username string) error {
 		return nil
 	}
 	if active {
-		return fmt.Errorf("tenant loopback block is active but %s could not join group %s: %w", username, hostharden.TenantGroup, err)
+		return fmt.Errorf("tenant block (loopback/metadata) is active but %s could not join group %s: %w", username, hostharden.TenantGroup, err)
 	}
-	fmt.Fprintf(os.Stderr, "  warning: could not add %s to group %s (the loopback block is not applied on this host): %v\n", username, hostharden.TenantGroup, err)
+	fmt.Fprintf(os.Stderr, "  warning: could not add %s to group %s (the tenant loopback/metadata block is not applied on this host): %v\n", username, hostharden.TenantGroup, err)
 	return nil
 }
 
@@ -167,8 +168,8 @@ func rollBackNewAccount(username string, cause error) error {
 	if rerr == nil {
 		return cause
 	}
-	fmt.Fprintf(os.Stderr, "  ERROR: rollback of new account %s FAILED; it may still exist and log in (outside the tenant loopback block, if applied): %v\n", username, rerr)
-	return fmt.Errorf("%w; rollback FAILED, account %s may still exist and log in (outside the tenant loopback block, if applied): %v", cause, username, rerr)
+	fmt.Fprintf(os.Stderr, "  ERROR: rollback of new account %s FAILED; it may still exist and log in (outside the tenant loopback/metadata block, if applied): %v\n", username, rerr)
+	return fmt.Errorf("%w; rollback FAILED, account %s may still exist and log in (outside the tenant loopback/metadata block, if applied): %v", cause, username, rerr)
 }
 
 // jumpAccountSteps are the steps after CreateJumpServerAccount's own useradd;

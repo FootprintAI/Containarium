@@ -60,3 +60,20 @@ func TestRunBlockTenantLoopback_OnlyDoneStepsGetACheckMark(t *testing.T) {
 		t.Errorf("warning not flagged:\n%s", out.String())
 	}
 }
+
+// The help text, the --persist flag and the boot unit name both rules, so an
+// operator reading any of them knows the metadata endpoints are covered.
+func TestBlockTenantLoopbackCmd_TextNamesMetadata(t *testing.T) {
+	c := hostHardenBlockTenantLoopbackCmd
+	if !strings.Contains(c.Short, "metadata") {
+		t.Errorf("Short does not mention the metadata rule: %q", c.Short)
+	}
+	for _, a := range append([]string{hostharden.MetadataIP}, hostharden.MetadataIPv6...) {
+		if !strings.Contains(c.Long, a) {
+			t.Errorf("Long does not name %s", a)
+		}
+	}
+	if f := c.Flags().Lookup("persist"); f == nil || !strings.Contains(f.Usage, "metadata") {
+		t.Errorf("--persist usage does not mention the metadata rules: %+v", f)
+	}
+}
