@@ -702,6 +702,7 @@ content about to be sent to the model. It scans each one with the engine, whatev
 | it carries this call's notice and more that the engine cannot scan, or finds a value in | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
 | the engine cannot scan it and it does not carry this call's notice: a result no replacement was requested for, a result `PostToolUse` never saw, an error result, another call's notice, or anything else | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
 | the engine scans it and finds a value, and `PostToolUse` did not scan this result (it could not, it did not run, or its note for the call is missing, cannot be read or says neither) | **turn stopped, session held**, with a healthy engine too | `UNREDACTED_AT_BATCH`, detail says stopped; `NOT_SCANNED_TURN_STOPPED` too if what is sent carries this call's notice or `PostToolUse` recorded that it could not scan the result. A result `PostToolUse` never ran on gets the `UNREDACTED_AT_BATCH` row only |
+| `PostToolUse` returned a replacement adding markers, none of them is in what is about to be sent, and the engine finds a value: the agent did not use the replacement | **turn stopped, session held**, with no flag | `UNREDACTED_AT_BATCH`, detail says stopped |
 | the engine scans it and finds a value in a result `PostToolUse` scanned | sent; with `--block-on-batch-finding`, **turn stopped, session held** | `UNREDACTED_AT_BATCH`; when the flag stopped the turn, its detail says so |
 
 When the turn is stopped, for any call of the batch or by
@@ -1212,7 +1213,8 @@ who owns the machine.
   per session id and is removed after 30 days unused; `/clear` starts a new one.
 - **A value the engine finds at `PostToolBatch`** in a result `PostToolUse`
   scanned is recorded; `--block-on-batch-finding` (off by default) stops the
-  turn. One in a result `PostToolUse` did not scan,
+  turn. One in a result whose replacement the agent did not use, or that
+  `PostToolUse` did not scan,
   or never saw, stops the turn without the flag.
 - **What a withholding replacement keeps** (numbers, object keys, type
   tokens) and what the agent writes around it reach the model. They are
