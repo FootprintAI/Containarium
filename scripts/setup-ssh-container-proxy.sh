@@ -50,6 +50,10 @@ case "$USERNAME" in
     *-container-*) CONTAINER="${USERNAME%-container-*}-container" ;;
 esac
 
+# Stdin belongs to the session. "incus exec" forwards its stdin to the command
+# it runs, so every command before the session reads /dev/null instead: a check
+# that reads it leaves piped data (tar, scp, rsync) cut short or gone.
+
 # Check if container exists and is running
 if ! sudo incus info "$CONTAINER" &>/dev/null; then
     echo "Error: Container $CONTAINER not found" >&2
@@ -68,14 +72,14 @@ if [ "$STATE" != "RUNNING" ]; then
     # Then wait (bounded, ~30s like wake-on-HTTP) for the box to be RUNNING
     # and exec-ready before proceeding.
     echo "Waking $CONTAINER (was: $STATE)..." >&2
-    if ! /usr/local/bin/containariumd ssh-wake >&2; then
+    if ! /usr/local/bin/containariumd ssh-wake </dev/null >&2; then
         echo "Error: $CONTAINER is stopped and was not started" >&2
         exit 1
     fi
     READY=
     for _ in $(seq 1 30); do
         STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
-        if [ "$STATE" = "RUNNING" ] && sudo incus exec "$CONTAINER" --mode non-interactive -- true >/dev/null 2>&1; then
+        if [ "$STATE" = "RUNNING" ] && sudo incus exec "$CONTAINER" --mode non-interactive -- true </dev/null >/dev/null 2>&1; then
             READY=1
             break
         fi
@@ -102,7 +106,7 @@ fi
 # whose in-container provisioning never completed (#1487) otherwise dies
 # several layers down with a bare "su: user X does not exist", which says
 # nothing about which half of provisioning is missing or what to run next.
-if ! sudo incus exec "$CONTAINER" --mode non-interactive -- id "$USERNAME" >/dev/null 2>&1; then
+if ! sudo incus exec "$CONTAINER" --mode non-interactive -- id "$USERNAME" </dev/null >/dev/null 2>&1; then
     cat >&2 <<MSG
 Error: account '$USERNAME' does not exist inside $CONTAINER.
   Host-side login succeeded, but the in-container half of provisioning
