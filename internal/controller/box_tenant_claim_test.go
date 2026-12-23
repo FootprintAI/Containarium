@@ -6,6 +6,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -85,7 +86,10 @@ func TestReconcileRefusesTenantHeldInAnotherNamespace(t *testing.T) {
 	if got.Status.Phase != containariumv1alpha1.BoxFailed {
 		t.Errorf("phase = %q, want Failed", got.Status.Phase)
 	}
-	cond := got.Status.Conditions[0]
+	cond := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+	if cond == nil {
+		t.Fatalf("no Ready condition on a refused Box: %+v", got.Status.Conditions)
+	}
 	if cond.Reason != "TenantAlreadyClaimed" {
 		t.Errorf("reason = %q, want TenantAlreadyClaimed", cond.Reason)
 	}
@@ -199,16 +203,178 @@ func TestDefaultedTenantConflictsWithExplicitTenant(t *testing.T) {
 	}
 }
 
-// Once the holder is gone the refused Box takes the tenant on its next pass.
+// Once the holder is gone the refused Box takes the tenant on its next pass:
+// refused while the holder exists and while the holder is being torn down,
+// then admitted, created and no longer Failed.
 func TestRefusedBoxTakesTenantWhenHolderIsGone(t *testing.T) {
-	intruder := claimBox("team-b", "waiting", "shared", time.Hour, false)
-	cl := claimClient(t, intruder)
+	holder := claimBox("team-a", "holder", "shared", 0, true)
+	waiter := claimBox("team-b", "waiting", "shared", time.Hour, false)
+	cl := claimClient(t, holder, waiter)
 	be := &fakeBackend{}
+	ctx := context.Background()
 
-	reconcileTwice(t, cl, be, "team-b", "waiting")
-
+	reconcileBox(t, cl, be, "team-a", "holder")
+	_, got := reconcileBox(t, cl, be, "team-b", "waiting")
+	if got.Status.Phase != containariumv1alpha1.BoxFailed || controllerutil.ContainsFinalizer(&got, boxFinalizer) {
+		t.Fatalf("the waiting Box was not refused: phase=%q finalizers=%v", got.Status.Phase, got.Finalizers)
+	}
 	if len(be.created) != 1 {
-		t.Fatalf("a Box nobody else claims was not created: %v", be.created)
+		t.Fatalf("backend creates = %d, want 1 (the holder only)", len(be.created))
+	}
+
+	// The holder is deleted. Until its teardown pass has run it still holds the
+	// tenant, so the waiter stays refused.
+	if err := cl.Delete(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	_, got = reconcileBox(t, cl, be, "team-b", "waiting")
+	if got.Status.Phase != containariumv1alpha1.BoxFailed || len(be.created) != 1 {
+		t.Fatalf("the waiter took the tenant mid-teardown: phase=%q creates=%d", got.Status.Phase, len(be.created))
+	}
+	reconcileBox(t, cl, be, "team-a", "holder")
+	if len(be.deleted) != 1 || be.deleted[0] != "shared" {
+		t.Fatalf("holder teardown deleted %v, want [shared]", be.deleted)
+	}
+
+	got = reconcileTwice(t, cl, be, "team-b", "waiting")
+	if len(be.created) != 2 || be.created[1].Ref.Tenant != "shared" {
+		t.Fatalf("the waiter was not created once the tenant was free: %v", be.created)
+	}
+	if !controllerutil.ContainsFinalizer(&got, boxFinalizer) {
+		t.Error("the waiter was not admitted (no finalizer)")
+	}
+	if got.Status.Phase != containariumv1alpha1.BoxRunning {
+		t.Errorf("phase = %q, want Running", got.Status.Phase)
+	}
+	ready := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+	if ready == nil || ready.Status != metav1.ConditionTrue || ready.Reason == "TenantAlreadyClaimed" {
+		t.Errorf("the refusal was not cleared: %+v", ready)
+	}
+}
+
+// A Box that was admitted with one tenant and is then pointed at a tenant a
+// younger Box holds does not take that tenant over: it is refused with no
+// backend call, the younger Box keeps working, and deleting the changed Box
+// tears down the box of the tenant it was admitted with, not the other one.
+// This is the reconciler half of "the tenant is fixed"; the CRD rule may not
+// be applied on a cluster.
+func TestChangedTenantDoesNotTakeOverAnotherBox(t *testing.T) {
+	a := claimBox("team-a", "a", "t", 0, false)
+	b := claimBox("team-b", "b", "u", time.Hour, false)
+	cl := claimClient(t, a, b)
+	be := &fakeBackend{}
+	ctx := context.Background()
+
+	reconcileTwice(t, cl, be, "team-a", "a")
+	reconcileTwice(t, cl, be, "team-b", "b")
+	if len(be.created) != 2 {
+		t.Fatalf("setup: backend creates = %v, want one for t and one for u", be.created)
+	}
+
+	var cur containariumv1alpha1.Box
+	if err := cl.Get(ctx, types.NamespacedName{Namespace: "team-a", Name: "a"}, &cur); err != nil {
+		t.Fatal(err)
+	}
+	cur.Spec.Tenant = "u"
+	if err := cl.Update(ctx, &cur); err != nil {
+		t.Fatal(err)
+	}
+
+	_, got := reconcileBox(t, cl, be, "team-a", "a")
+	if len(be.created) != 2 {
+		t.Fatalf("a Box whose tenant was changed reached the backend: %v", be.created[2:])
+	}
+	if got.Status.Phase != containariumv1alpha1.BoxFailed {
+		t.Errorf("phase = %q, want Failed", got.Status.Phase)
+	}
+	ready := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+	if ready == nil || ready.Reason != "TenantChanged" {
+		t.Errorf("Ready condition = %+v, want reason TenantChanged", ready)
+	}
+
+	// The younger Box still holds its tenant.
+	_, gotB := reconcileBox(t, cl, be, "team-b", "b")
+	if gotB.Status.Phase != containariumv1alpha1.BoxRunning {
+		t.Errorf("the Box that holds the tenant is %q, want Running", gotB.Status.Phase)
+	}
+	if len(be.created) != 3 || be.created[2].Ref.Tenant != "u" {
+		t.Errorf("the holder of u was not reconciled: %v", be.created)
+	}
+
+	// The tenant the changed Box was admitted with stays held by it, so a new
+	// Box cannot take over the backend objects it left there.
+	c := claimBox("team-c", "c", "t", 2*time.Hour, false)
+	if err := cl.Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_, gotC := reconcileBox(t, cl, be, "team-c", "c")
+	if gotC.Status.Phase != containariumv1alpha1.BoxFailed || len(be.created) != 3 {
+		t.Errorf("a new Box took the tenant the changed Box still owns: phase=%q creates=%v", gotC.Status.Phase, be.created)
+	}
+
+	// Deleting the changed Box removes the box of the tenant it owns.
+	if err := cl.Delete(ctx, &got); err != nil {
+		t.Fatal(err)
+	}
+	reconcileBox(t, cl, be, "team-a", "a")
+	if len(be.deleted) != 1 || be.deleted[0] != "t" {
+		t.Fatalf("deleting the changed Box deleted %v, want [t]", be.deleted)
+	}
+}
+
+// Changing the tenant back makes the Box reconcile again.
+func TestTenantChangedBackReconcilesAgain(t *testing.T) {
+	a := claimBox("team-a", "a", "t", 0, false)
+	cl := claimClient(t, a)
+	be := &fakeBackend{}
+	ctx := context.Background()
+	got := reconcileTwice(t, cl, be, "team-a", "a")
+
+	got.Spec.Tenant = "u"
+	if err := cl.Update(ctx, &got); err != nil {
+		t.Fatal(err)
+	}
+	_, got = reconcileBox(t, cl, be, "team-a", "a")
+	if got.Status.Phase != containariumv1alpha1.BoxFailed || len(be.created) != 1 {
+		t.Fatalf("changed tenant was not refused: phase=%q creates=%v", got.Status.Phase, be.created)
+	}
+
+	got.Spec.Tenant = "t"
+	if err := cl.Update(ctx, &got); err != nil {
+		t.Fatal(err)
+	}
+	_, got = reconcileBox(t, cl, be, "team-a", "a")
+	if got.Status.Phase != containariumv1alpha1.BoxRunning || len(be.created) != 2 || be.created[1].Ref.Tenant != "t" {
+		t.Fatalf("restored tenant did not reconcile: phase=%q creates=%v", got.Status.Phase, be.created)
+	}
+}
+
+// A Box admitted before the tenant was recorded (it has the finalizer and no
+// record) gets its record on the next pass, and is held to it afterwards.
+func TestAdmittedBoxWithoutRecordIsHeldToItsTenant(t *testing.T) {
+	a := claimBox("team-a", "a", "t", 0, true)
+	b := claimBox("team-b", "b", "u", time.Hour, true)
+	cl := claimClient(t, a, b)
+	be := &fakeBackend{}
+	ctx := context.Background()
+
+	_, got := reconcileBox(t, cl, be, "team-a", "a")
+	reconcileBox(t, cl, be, "team-b", "b")
+	if len(be.created) != 2 {
+		t.Fatalf("setup: creates = %v", be.created)
+	}
+
+	got.Spec.Tenant = "u"
+	if err := cl.Update(ctx, &got); err != nil {
+		t.Fatal(err)
+	}
+	_, got = reconcileBox(t, cl, be, "team-a", "a")
+	if len(be.created) != 2 || got.Status.Phase != containariumv1alpha1.BoxFailed {
+		t.Fatalf("an older admitted Box took over a tenant by changing spec.tenant: phase=%q creates=%v", got.Status.Phase, be.created)
+	}
+	_, gotB := reconcileBox(t, cl, be, "team-b", "b")
+	if gotB.Status.Phase != containariumv1alpha1.BoxRunning {
+		t.Errorf("the holder is %q, want Running", gotB.Status.Phase)
 	}
 }
 

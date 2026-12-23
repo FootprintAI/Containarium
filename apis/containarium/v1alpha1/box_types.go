@@ -127,7 +127,9 @@ type BoxStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Conditions is the standard condition set (e.g. Ready).
+	// Conditions is the standard condition set: Ready, and TenantAdmitted,
+	// whose message is the tenant the Box was admitted with. The controller
+	// holds the Box to that tenant.
 	// +optional
 	// +patchMergeKey=type
 	// +patchStrategy=merge

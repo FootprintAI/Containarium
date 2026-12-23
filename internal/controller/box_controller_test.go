@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -111,8 +112,16 @@ func TestReconcileCreate(t *testing.T) {
 	if got.Status.Endpoint != "alice@gw.example.com" {
 		t.Errorf("endpoint = %q, want alice@gw.example.com", got.Status.Endpoint)
 	}
-	if meta := got.Status.Conditions; len(meta) != 1 || meta[0].Type != "Ready" || meta[0].Status != metav1.ConditionTrue {
+	if c := apimeta.FindStatusCondition(got.Status.Conditions, "Ready"); c == nil || c.Status != metav1.ConditionTrue {
 		t.Errorf("Ready condition not set true: %+v", got.Status.Conditions)
+	}
+	// The tenant the Box was admitted with is recorded beside Ready, and
+	// nothing else is.
+	if c := apimeta.FindStatusCondition(got.Status.Conditions, "TenantAdmitted"); c == nil || c.Status != metav1.ConditionTrue || c.Message != "alice" {
+		t.Errorf("admitted tenant not recorded as alice: %+v", got.Status.Conditions)
+	}
+	if len(got.Status.Conditions) != 2 {
+		t.Errorf("conditions = %+v, want Ready and TenantAdmitted only", got.Status.Conditions)
 	}
 }
 
