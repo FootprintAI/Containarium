@@ -175,6 +175,32 @@ var wrapperRuleCases = []struct {
 	{"info option after an input redirection", currentWrapper + "sudo incus info \"$CONTAINER\" </dev/null --show-log\n", true},
 	{"info continued after a redirection", currentWrapper + "sudo incus info \"$CONTAINER\" 2>/dev/null \\\n    --show-log\n", true},
 	{"info with spaced redirections then a pipe is current", "sudo incus info \"$CONTAINER\" 2> /dev/null < /dev/null | grep -q RUNNING\n", false},
+	// S15: `&>` is a redirection, not the end of the command, and a
+	// redirection target does not swallow a continuation backslash.
+	{"info option after &>", currentWrapper + "sudo incus info \"$CONTAINER\" &>/dev/null --show-log\n", true},
+	{"info option after &> and a blank", currentWrapper + "sudo incus info \"$CONTAINER\" &> /dev/null --show-log\n", true},
+	{"info option after &>>", currentWrapper + "sudo incus info \"$CONTAINER\" &>>/x --show-log\n", true},
+	{"info option after two redirections", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null &>/dev/null --show-log\n", true},
+	{"info continued right after a redirection target", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null\\\n    --show-log\n", true},
+	{"info continued right after 2>&1", currentWrapper + "sudo incus info \"$CONTAINER\" 2>&1\\\n    --resources\n", true},
+	{"info then && is current", "sudo incus info \"$CONTAINER\" &>/dev/null && echo up\nexec sudo incus exec \"$CONTAINER\" -t -- su -l \"$USERNAME\"\n", false},
+	// S13 remainder, the cheap forms: an empty expansion after a word
+	// character, a backslash-newline right after one, brace or glob syntax
+	// right after one.
+	{"sudo split by empty backticks", currentWrapper + "su``do /usr/bin/inc``us start \"$CONTAINER\"\n", true},
+	{"sudo split by $!", currentWrapper + "su$!do inc$!us start \"$CONTAINER\"\n", true},
+	{"CONTAINER split by $*", currentWrapper + "read -r CONT$*AINER\n", true},
+	{"sudo split over a continued line", currentWrapper + "su\\\ndo inc\\\nus start \"$CONTAINER\"\n", true},
+	{"USERNAME split over a continued line", "USER\\\nNAME=other\n" + currentWrapper, true},
+	{"sudo built by brace expansion", currentWrapper + "s{ud,ud}o inc{u,u}s start x\n", true},
+	{"CONTAINER built by brace expansion", currentWrapper + "declare CONTAINE{R,R}=other\n", true},
+	{"sudo matched by a glob", currentWrapper + "/usr/bin/sud[o] /usr/bin/incu[s] start \"$CONTAINER\"\n", true},
+	// S16: the split-word check is per line, so these harmless edits read as
+	// old too (safe side; the fragment says so and how to avoid it).
+	{"harmless: printf with an escape", currentWrapper + "printf \"hello\\n\"\n", true},
+	{"harmless: an apostrophe in a message", currentWrapper + "echo \"can't reach box\"\n", true},
+	{"harmless: a command substitution after a word", currentWrapper + "LOG=/tmp/x$(date +%s)\n", true},
+	{"harmless: an expansion after a word", currentWrapper + "F=/var/log/x${N}.log\n", true},
 	// S13: a name hidden by quoting or escaping inside a word.
 	{"sudo and incus split by quotes", currentWrapper + "su\"\"do inc\"\"us start \"$CONTAINER\"\n", true},
 	{"sudo and incus split by backslashes", currentWrapper + "s\\udo in\\cus start \"$CONTAINER\"\n", true},
@@ -201,6 +227,27 @@ func TestTenantWrapperNeedsBroadEntry(t *testing.T) {
 	}
 	if got, why := tenantWrapperNeedsBroadEntry(t.TempDir()); !got || why == "" {
 		t.Errorf("an unreadable wrapper must keep the broad entry with a reason, got %v %q", got, why)
+	}
+}
+
+// S16: the reason names the whole line the rule did not recognise, quoted
+// and bounded, and its number, not only the characters it matched.
+func TestTenantWrapperNeedsBroadEntry_ReasonQuotesTheLine(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "containarium-shell")
+	long := "echo \"" + strings.Repeat("x", 400) + "\"\n"
+	body := currentWrapper + "echo \"can't reach box\"\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	broad, why := tenantWrapperNeedsBroadEntry(p)
+	if !broad || !strings.Contains(why, "line 6 ") || !strings.Contains(why, `"echo \"can't reach box\""`) {
+		t.Errorf("reason %q does not name line 6 and quote it", why)
+	}
+	if err := os.WriteFile(p, []byte(currentWrapper+"sudo incus start \"$CONTAINER\" "+long), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, why := tenantWrapperNeedsBroadEntry(p); len(why) > 400 || !strings.Contains(why, "...") {
+		t.Errorf("a long line is not bounded in the reason (%d bytes): %q", len(why), why)
 	}
 }
 

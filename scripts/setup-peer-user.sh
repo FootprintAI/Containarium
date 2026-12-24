@@ -41,16 +41,19 @@ valid_tenant_login() {
 }
 
 # tenant_wrapper_is_current WRAPPER: succeeds only when, on every line that is
-# not a comment, `eval` and `alias` are absent, no word is split by an escape,
-# a quote or an expansion, every `sudo` runs `incus` or /usr/bin/incus written
-# out, every word `incus` is `incus info|exec` on "$CONTAINER" (and `info`
-# takes nothing but redirections), and every word CONTAINER or USERNAME is a
-# reference or an assignment of the value the repo wrappers give it (the
-# login's or the owner's box; "$(whoami)"); the same rule as the daemon's
-# tenantWrapperNeedsBroadEntry (wrapperLineProblem). Anything else, or a file
-# that cannot be read, fails: the wrapper may need more than the narrow entry.
-# The rule reads only this file, line by line: a sourced file, a helper
-# program, a command name assembled at run time, or a line inside a
+# not a comment, `eval` and `alias` are absent, the split-word check finds
+# nothing (an escape before a letter or digit, a backslash at the line end
+# after one, a quote between word characters, `$` + a non-letter or a
+# backtick or brace/glob syntax right after one), every `sudo` runs `incus`
+# or /usr/bin/incus written out, every word `incus` is `incus info|exec` on
+# "$CONTAINER" (and `info` takes nothing but redirections), and every word
+# CONTAINER or USERNAME is a reference or an assignment of the value the repo
+# wrappers give it (the login's or the owner's box; "$(whoami)"); the same
+# rule as the daemon's tenantWrapperNeedsBroadEntry (wrapperLineProblem).
+# Anything else, or a file that cannot be read, fails: the wrapper may need
+# more than the narrow entry. The rule reads only this file, line by line: a
+# sourced file or helper, a command or variable name assembled at run time, a
+# name split in another way, a replaced `whoami`, or a line inside a
 # multi-line string that starts with "#" is not seen.
 tenant_wrapper_is_current() {
     awk '
@@ -92,9 +95,14 @@ tenant_wrapper_is_current() {
         arg = next_word(AFTER)
         if (sc != "info" && sc != "exec") return 0
         if (!ok_arg(arg)) return 0
+        # Only redirections may follow `info <c>`, then the end of the line
+        # or of the command; `&>` is a redirection, and a target never ends
+        # in a backslash (a continued line).
         if (sc == "info" &&
-            AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>]+)*[ \t]*$/ &&
-            AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>]+)*[ \t]*[;&|)]/) return 0
+            AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*$/ &&
+            AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*[;|)]/ &&
+            AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*&[^>]/ &&
+            AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*&$/) return 0
         return 1
     }
     # ok_var(s, i, name): the watched variable name at i is a reference or an
@@ -140,8 +148,12 @@ tenant_wrapper_is_current() {
         code = line
         sub(/^[ \t]+/, "", code)
         if (substr(code, 1, 1) == "#") next
-        # A word split by an escape, a quote or an expansion can hide a name.
-        if (line ~ /\\[A-Za-z0-9]/ || line ~ SPLITQ || line ~ /[A-Za-z0-9_][$][{(]/) bad = 1
+        # The split-word check (wrapperSplitWord): a word split by an escape,
+        # an end-of-line backslash, a quote, an expansion, a backtick, brace or
+        # glob syntax can hide a name.
+        if (line ~ /\\[A-Za-z0-9]/ || line ~ /[A-Za-z0-9]\\$/ || line ~ SPLITQ ||
+            line ~ /[A-Za-z0-9_][$][{(]/ || line ~ /[A-Za-z0-9][$][^A-Za-z_]/ ||
+            line ~ /[A-Za-z0-9]`/ || line ~ /[A-Za-z0-9][{[]/) bad = 1
         if (!each(line, "eval", 0, "never") || !each(line, "alias", 0, "never") ||
             !each(line, "sudo", 0, "sudo") || !each(line, "incus", 0, "incus") ||
             !each(line, "CONTAINER", 1, "var") || !each(line, "USERNAME", 1, "var")) bad = 1

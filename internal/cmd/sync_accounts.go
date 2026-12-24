@@ -114,7 +114,7 @@ func runSyncAccounts(cmd *cobra.Command, args []string) error {
 	}
 	for _, u := range res.Failed {
 		if why, ok := res.FailReasons[u]; ok {
-			fmt.Printf("  ✗ Failed to create jump server account for %s: %q\n", u, why)
+			fmt.Printf("  ✗ Failed to create jump server account for %q: %q\n", u, why)
 			continue
 		}
 		fmt.Printf("  ✗ Failed to create jump server account for %s\n", u)
