@@ -629,6 +629,12 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 					log.Printf("[recipe] async post_start failed on %q (recipe %q): %v%s", containerName, recipe.Id, err, note)
 					return
 				}
+				// The response has already gone, so the log stands in for its
+				// warning. The stderr line runPostStart reads can arrive late
+				// and be missed; this check does not depend on it (#4552).
+				if gatewayEnv != "" && gatewayUnresolved(s.boxOps(), containerName) {
+					log.Printf("[recipe] model gateway unresolved on %q (recipe %q): its host could not be resolved from the box's default route, so the recipe ran without it; fix the route, then delete the box and deploy again", containerName, recipe.Id)
+				}
 			}
 			if _, _, warnings := s.exposePorts(bg, recipe, req.Name); len(warnings) > 0 {
 				log.Printf("[recipe] async expose warnings on %q: %q", containerName, strings.Join(warnings, "; "))
