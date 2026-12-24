@@ -874,9 +874,8 @@ const PostStartPendingKey = "user.containarium.post_start_pending"
 // AgentBoxSkillKey and AgentBoxOwnerKey are stamped on an agent skill box
 // made for one owner (an org) when it is created: the full skill id and the
 // SHA-256 hex digest of the owner id. The daemon compares both with the run
-// that would reuse the box and refuses it on any mismatch, so a box is never
-// shared because two owners' box names coincide. A shared per-skill box
-// carries neither.
+// that would reuse the box and fails closed on any mismatch. A shared
+// per-skill box carries neither.
 const (
 	AgentBoxSkillKey = "user.containarium.agent_box_skill"
 	AgentBoxOwnerKey = "user.containarium.agent_box_owner"
