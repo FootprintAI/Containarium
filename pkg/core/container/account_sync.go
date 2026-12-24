@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/footprintai/containarium/pkg/core/naming"
 )
 
 // OwnerSyncResult summarizes a jump-server owner-account sync pass.
@@ -30,6 +32,9 @@ type OwnerSyncResult struct {
 	// Failed is the usernames where a key WAS found but CreateJumpServerAccount
 	// failed — the only genuinely actionable failure.
 	Failed []string
+	// FailReasons maps a username in Failed to why its account could not be
+	// created, as text for the operator (a KeyFilter error is FilterErr).
+	FailReasons map[string]string
 	// Partial is the usernames whose account was created but where at least
 	// one ADDITIONAL key could not be authorized. Not a failure (the box is
 	// reachable) but not a clean restore either, so it is neither hidden in
@@ -94,7 +99,7 @@ type OwnerSyncOptions struct {
 //
 // Options are described on OwnerSyncOptions.
 func (m *Manager) SyncOwnerAccounts(opts OwnerSyncOptions) (OwnerSyncResult, error) {
-	res := OwnerSyncResult{KeysRestored: map[string]int{}, RevokedDropped: map[string]int{}}
+	res := OwnerSyncResult{KeysRestored: map[string]int{}, RevokedDropped: map[string]int{}, FailReasons: map[string]string{}}
 	if opts.KeyFilter == nil {
 		return res, errors.New("owner account sync needs a revocation KeyFilter; refusing to seed accounts from unfiltered box keys")
 	}
@@ -151,6 +156,19 @@ func (m *Manager) SyncOwnerAccounts(opts OwnerSyncOptions) (OwnerSyncResult, err
 			continue
 		}
 
+		// An owner whose name contains "-container-" (named before the
+		// naming rule): this box is its own, but the sudoers step refuses a
+		// new account for such a login (tenantLoginMapsToOtherBox) and the
+		// account would be created and removed again on every daemon start.
+		// Refuse it here, before any account exists. An existing account
+		// goes on to CreateJumpServerAccount's existing-account branch, as
+		// before.
+		if naming.BoxOwnerForLogin(username) != username && !jumpUserExists(username) {
+			res.Failed = append(res.Failed, username)
+			res.FailReasons[username] = fmt.Sprintf("%s exists and its owner's name contains \"-container-\", so no host account is created (%s)", c.Name, legacyOwnerHint)
+			continue
+		}
+
 		if opts.DryRun {
 			res.Restored = append(res.Restored, username)
 			res.KeysRestored[username] = len(sshKeys)
@@ -163,6 +181,7 @@ func (m *Manager) SyncOwnerAccounts(opts OwnerSyncOptions) (OwnerSyncResult, err
 		// made it revoke every other key on the box (#1477).
 		if err := createJumpServerAccountFn(username, sshKeys[0], opts.Verbose); err != nil {
 			res.Failed = append(res.Failed, username)
+			res.FailReasons[username] = err.Error()
 			continue
 		}
 		installed := 1

@@ -113,6 +113,10 @@ func runSyncAccounts(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  – No SSH key in container %s-container (infra/CP/workspace box?) — skipped\n", u)
 	}
 	for _, u := range res.Failed {
+		if why, ok := res.FailReasons[u]; ok {
+			fmt.Printf("  ✗ Failed to create jump server account for %s: %q\n", u, why)
+			continue
+		}
 		fmt.Printf("  ✗ Failed to create jump server account for %s\n", u)
 	}
 

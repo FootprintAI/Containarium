@@ -3,10 +3,14 @@
 package cmd
 
 import (
+	"bytes"
+	"log"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/footprintai/containarium/internal/server"
+	"github.com/footprintai/containarium/pkg/core/container"
 )
 
 // The daemon narrows tenant sudo entries at start (#4544), before the
@@ -43,5 +47,28 @@ func TestDaemonStartHostAccounts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// S12: the startup recovery logs why each account could not be created, so a
+// legacy owner's pointer to `containariumd audit names` reaches the log. The
+// login and the reason are tenant strings, logged with %q.
+func TestLogOwnerSyncResult_LogsFailReasons(t *testing.T) {
+	var buf bytes.Buffer
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) })
+
+	logOwnerSyncResult(container.OwnerSyncResult{
+		Failed:      []string{"x-container-y", logQuoteHostile},
+		FailReasons: map[string]string{"x-container-y": "see `containariumd audit names`", logQuoteHostile: logQuoteHostile},
+	})
+	out := buf.String()
+	if !strings.Contains(out, `"x-container-y": "see `+"`containariumd audit names`"+`"`) {
+		t.Errorf("log does not carry the reason for x-container-y: %q", out)
+	}
+	if strings.ContainsAny(out, "\x1b\r") || strings.Contains(out, "\n[forged]") {
+		t.Errorf("a tenant string was logged unquoted: %q", out)
 	}
 }

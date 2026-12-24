@@ -41,16 +41,20 @@ valid_tenant_login() {
 }
 
 # tenant_wrapper_is_current WRAPPER: succeeds only when, on every line that is
-# not a comment, `eval` and `alias` are absent, every `sudo` runs `incus` or
-# /usr/bin/incus written out, every word `incus` is `incus info|exec` on
-# "$CONTAINER" (and `info` takes nothing more), and every word CONTAINER is a
-# reference or an assignment of the login's or the owner's box; the same rule
-# as the daemon's tenantWrapperNeedsBroadEntry (wrapperLineProblem). Anything
-# else, or a file that cannot be read, fails: the wrapper may need more than
-# the narrow entry. The rule reads only this file: a sourced file, a helper
-# program, or a command name assembled at run time is not seen.
+# not a comment, `eval` and `alias` are absent, no word is split by an escape,
+# a quote or an expansion, every `sudo` runs `incus` or /usr/bin/incus written
+# out, every word `incus` is `incus info|exec` on "$CONTAINER" (and `info`
+# takes nothing but redirections), and every word CONTAINER or USERNAME is a
+# reference or an assignment of the value the repo wrappers give it (the
+# login's or the owner's box; "$(whoami)"); the same rule as the daemon's
+# tenantWrapperNeedsBroadEntry (wrapperLineProblem). Anything else, or a file
+# that cannot be read, fails: the wrapper may need more than the narrow entry.
+# The rule reads only this file, line by line: a sourced file, a helper
+# program, a command name assembled at run time, or a line inside a
+# multi-line string that starts with "#" is not seen.
 tenant_wrapper_is_current() {
     awk '
+    BEGIN { SPLITQ = "[A-Za-z0-9_][\"\047]+[A-Za-z0-9_]" }
     function wch(c) { return c != "" && c ~ /[A-Za-z0-9_-]/ }
     function vch(c) { return c != "" && c ~ /[A-Za-z0-9_]/ }
     # whole(s, i, n, v): the n characters at i are a whole word (v: a
@@ -64,8 +68,13 @@ tenant_wrapper_is_current() {
     function ok_arg(a) {
         return a == "\"$CONTAINER\"" || a == "$CONTAINER" || a == "\"${CONTAINER}\"" || a == "${CONTAINER}"
     }
-    function ok_val(v) {
-        return v == "\"${USERNAME}-container\"" || v == "\"${USERNAME%-container-*}-container\""
+    function ok_val(name, v) {
+        if (name == "CONTAINER") return v == "\"${USERNAME}-container\"" || v == "\"${USERNAME%-container-*}-container\""
+        return v == "\"$(whoami)\""
+    }
+    function ok_brace(name, r) {
+        if (substr(r, 1, 1) == "}") return 1
+        return name == "USERNAME" && substr(r, 1, 14) == "%-container-*}"
     }
     # next_word(t): the word after leading blanks in t, or "" if t does not
     # start with a blank; the text after it is left in AFTER.
@@ -83,14 +92,18 @@ tenant_wrapper_is_current() {
         arg = next_word(AFTER)
         if (sc != "info" && sc != "exec") return 0
         if (!ok_arg(arg)) return 0
-        if (sc == "info" && AFTER !~ /^[ \t]*$/ && AFTER !~ /^[ \t]*[0-9]*[<>]/ && AFTER !~ /^[ \t]*[&|;)]/) return 0
+        if (sc == "info" &&
+            AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>]+)*[ \t]*$/ &&
+            AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>]+)*[ \t]*[;&|)]/) return 0
         return 1
     }
-    function ok_container(s, i,    rest, b, t, val) {
-        rest = substr(s, i + 9)
+    # ok_var(s, i, name): the watched variable name at i is a reference or an
+    # allowed assignment.
+    function ok_var(s, i, name,    rest, b, t, val) {
+        rest = substr(s, i + length(name))
         b = (i > 1) ? substr(s, i - 1, 1) : ""
         if (b == "$") return 1
-        if (i > 2 && substr(s, i - 2, 2) == "${" && substr(rest, 1, 1) == "}") return 1
+        if (i > 2 && substr(s, i - 2, 2) == "${") return ok_brace(name, rest)
         if (b == "{" || substr(rest, 1, 1) != "=") return 0
         t = substr(rest, 2)
         if (substr(t, 1, 1) == "\"") {
@@ -100,7 +113,7 @@ tenant_wrapper_is_current() {
         }
         val = substr(t, 1, RLENGTH)
         t = substr(t, RLENGTH + 1)
-        return ok_val(val) && (t == "" || t ~ /^[ \t;)]/)
+        return ok_val(name, val) && (t == "" || t ~ /^[ \t;)]/)
     }
     # each(s, w, v, kind): check every whole-word w in s.
     function each(s, w, v, kind,    off, j, i, t) {
@@ -118,7 +131,7 @@ tenant_wrapper_is_current() {
                 if (!ok_incus(substr(s, i + 5))) return 0
                 calls++
             }
-            if (kind == "var" && !ok_container(s, i)) return 0
+            if (kind == "var" && !ok_var(s, i, w)) return 0
         }
         return 1
     }
@@ -127,9 +140,11 @@ tenant_wrapper_is_current() {
         code = line
         sub(/^[ \t]+/, "", code)
         if (substr(code, 1, 1) == "#") next
+        # A word split by an escape, a quote or an expansion can hide a name.
+        if (line ~ /\\[A-Za-z0-9]/ || line ~ SPLITQ || line ~ /[A-Za-z0-9_][$][{(]/) bad = 1
         if (!each(line, "eval", 0, "never") || !each(line, "alias", 0, "never") ||
             !each(line, "sudo", 0, "sudo") || !each(line, "incus", 0, "incus") ||
-            !each(line, "CONTAINER", 1, "var")) bad = 1
+            !each(line, "CONTAINER", 1, "var") || !each(line, "USERNAME", 1, "var")) bad = 1
     }
     END { exit (bad || calls == 0) ? 1 : 0 }
     ' "$1" 2>/dev/null

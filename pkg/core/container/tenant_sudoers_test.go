@@ -159,6 +159,27 @@ var wrapperRuleCases = []struct {
 	{"info with an option", currentWrapper + "sudo incus info \"$CONTAINER\" --show-log\n", true},
 	{"sudo runs something else", currentWrapper + "sudo systemctl restart ssh\n", true},
 	{"info piped and redirected is current", "IP=$(/usr/bin/incus info \"${CONTAINER}\" 2>/dev/null | head -1)\nif ! sudo incus info $CONTAINER &>/dev/null; then exit 1; fi\nexec sudo incus exec \"$CONTAINER\" -t -- su -l \"$USERNAME\"\n", false},
+	{"a word starting with incus is not an incus call", "command incusx start x\nsudo incus info \"$CONTAINER\"\n", false},
+	{"incus in a path reads as old (safe side)", currentWrapper + "[ -S /var/lib/incus/unix.socket ] || exit 1\n", true},
+	{"instance directly followed by ; reads as old (safe side)", currentWrapper + "if sudo incus info \"$CONTAINER\"; then true; fi\n", true},
+	// S13: USERNAME, which CONTAINER is built from, may be set only as the
+	// repo wrappers set it.
+	{"USERNAME from the login is current", "USERNAME=\"$(whoami)\"\nCONTAINER=\"${USERNAME}-container\"\nsudo incus info \"$CONTAINER\" &>/dev/null\nexec sudo incus exec \"$CONTAINER\" -t -- su -l \"$USERNAME\"\n", false},
+	{"USERNAME from an argument", "USERNAME=\"$1\"\n" + currentWrapper, true},
+	{"USERNAME rewritten", "USERNAME=\"$(whoami)\"\nUSERNAME=\"${USERNAME#ssh-}\"\n" + currentWrapper, true},
+	{"USERNAME fixed", "USERNAME=shared\n" + currentWrapper, true},
+	{"USERNAME read", "read -r USERNAME\n" + currentWrapper, true},
+	// S13: `info <c>` takes only redirections up to the end of the command.
+	{"info option after a redirection", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null --show-log\n", true},
+	{"info option after 2>&1", currentWrapper + "sudo incus info \"$CONTAINER\" 2>&1 --resources\n", true},
+	{"info option after an input redirection", currentWrapper + "sudo incus info \"$CONTAINER\" </dev/null --show-log\n", true},
+	{"info continued after a redirection", currentWrapper + "sudo incus info \"$CONTAINER\" 2>/dev/null \\\n    --show-log\n", true},
+	{"info with spaced redirections then a pipe is current", "sudo incus info \"$CONTAINER\" 2> /dev/null < /dev/null | grep -q RUNNING\n", false},
+	// S13: a name hidden by quoting or escaping inside a word.
+	{"sudo and incus split by quotes", currentWrapper + "su\"\"do inc\"\"us start \"$CONTAINER\"\n", true},
+	{"sudo and incus split by backslashes", currentWrapper + "s\\udo in\\cus start \"$CONTAINER\"\n", true},
+	{"CONTAINER name split by a quote", currentWrapper + "read -r C\"ONTAINER\"\n", true},
+	{"CONTAINER name split by an expansion", currentWrapper + "declare \"CONT${x}AINER=other\"\n", true},
 	{"CRLF line ends", strings.ReplaceAll("CONTAINER=\"${USERNAME}-container\"\nsudo incus info \"$CONTAINER\"\n", "\n", "\r\n"), true},
 }
 
@@ -655,8 +676,14 @@ func TestEnsureTenantSudoers_LegacyOwnerWithInfixIsSkipped(t *testing.T) {
 	t.Run("new account is refused", func(t *testing.T) {
 		dir := useTempSudoers(t, currentWrapper, okVisudo)
 		tenantBoxExists = func(name string) (bool, error) { return name == login+"-container", nil }
-		if _, err := ensureTenantSudoers(login, true); err == nil {
+		_, err := ensureTenantSudoers(login, true)
+		if err == nil {
 			t.Fatal("want an error")
+		}
+		// S11: the pointer names the daemon binary, which has `audit names`;
+		// the client binary does not.
+		if !strings.Contains(err.Error(), "containariumd audit names") {
+			t.Errorf("error %q does not point to `containariumd audit names`", err)
 		}
 		onlyFiles(t, dir)
 	})
@@ -861,12 +888,12 @@ func TestSetupPeerUserScript_LegacyOwnerWithInfixIsRefused(t *testing.T) {
 // start (startHostAccounts), so it must give up on an Incus that accepts the
 // connection and never answers.
 func TestTenantBoxExists_UnresponsiveIncusTimesOut(t *testing.T) {
-	dir, err := os.MkdirTemp("", "tbx")
+	sockDir, err := os.MkdirTemp("", "tbx")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "s")
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "s")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Skipf("cannot listen on a unix socket: %v", err)
@@ -903,7 +930,7 @@ func TestTenantBoxExists_UnresponsiveIncusTimesOut(t *testing.T) {
 
 	// The outcome the caller sees: the existing entry is kept, and the reason
 	// is logged.
-	dir = useTempSudoers(t, currentWrapper, okVisudo)
+	dir := useTempSudoers(t, currentWrapper, okVisudo)
 	tenantBoxExists = lookUpTenantBox
 	legacy := legacyTenantSudoersContent("x-container-y")
 	writeEntry(t, dir, "containarium-x-container-y", legacy)

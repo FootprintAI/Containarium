@@ -920,7 +920,12 @@ func recoverJumpServerAccounts() {
 		log.Printf("[account-sync] skipped (list containers failed): %v", err)
 		return
 	}
+	logOwnerSyncResult(res)
+}
 
+// logOwnerSyncResult logs what the startup account recovery did. Logins and
+// reasons are tenant strings and are logged with %q (#3456).
+func logOwnerSyncResult(res container.OwnerSyncResult) {
 	if len(res.Restored) > 0 {
 		log.Printf("[account-sync] restored %d missing host account(s) on startup (spot boot-disk recovery): %q",
 			len(res.Restored), res.Restored)
@@ -940,6 +945,11 @@ func recoverJumpServerAccounts() {
 	if len(res.Failed) > 0 {
 		log.Printf("[account-sync] WARNING: %d container(s) had an SSH key but the host account could not be created — these tenants are SSH-dark and need attention: %q",
 			len(res.Failed), res.Failed)
+		for _, u := range res.Failed {
+			if why, ok := res.FailReasons[u]; ok {
+				log.Printf("[account-sync] %q: %q", u, why)
+			}
+		}
 	}
 }
 
