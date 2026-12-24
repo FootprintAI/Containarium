@@ -852,8 +852,12 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	// /etc/passwd is empty — every pre-preemption tenant is SSH-dark until its
 	// host jump-server account is re-provisioned. Previously this needed a
 	// manual `sync-accounts`; run it automatically on startup instead.
-	// Best-effort, non-blocking, never fatal; only meaningful for the LXC
-	// runtime (k8s has no host jump-server accounts).
+	// Best-effort and never fatal; only meaningful for the LXC runtime (k8s
+	// has no host jump-server accounts). The recovery runs in the background.
+	// The sudoers pass before it runs in line: it reads files, and for each
+	// old entry of a login containing "-container-" it asks Incus once, one
+	// after another, each lookup bounded (15 s per request), so an
+	// unresponsive Incus delays start by that per such entry.
 	startHostAccounts(runtime)
 
 	err = dualServer.Start(ctx)
@@ -918,7 +922,12 @@ func recoverJumpServerAccounts() {
 		log.Printf("[account-sync] skipped (list containers failed): %v", err)
 		return
 	}
+	logOwnerSyncResult(res)
+}
 
+// logOwnerSyncResult logs what the startup account recovery did. Logins and
+// reasons are tenant strings and are logged with %q (#3456).
+func logOwnerSyncResult(res container.OwnerSyncResult) {
 	if len(res.Restored) > 0 {
 		log.Printf("[account-sync] restored %d missing host account(s) on startup (spot boot-disk recovery): %q",
 			len(res.Restored), res.Restored)
@@ -938,6 +947,11 @@ func recoverJumpServerAccounts() {
 	if len(res.Failed) > 0 {
 		log.Printf("[account-sync] WARNING: %d container(s) had an SSH key but the host account could not be created — these tenants are SSH-dark and need attention: %q",
 			len(res.Failed), res.Failed)
+		for _, u := range res.Failed {
+			if why, ok := res.FailReasons[u]; ok {
+				log.Printf("[account-sync] %q: %q", u, why)
+			}
+		}
 	}
 }
 

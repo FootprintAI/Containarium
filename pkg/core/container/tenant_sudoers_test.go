@@ -2,6 +2,7 @@ package container
 
 import (
 	"errors"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -122,32 +123,112 @@ func TestTenantSudoersContent_OnlyExecAndInfoOnOwnContainer(t *testing.T) {
 // A wrapper is read as current only when every incus call is `info` or `exec`
 // on "$CONTAINER" and CONTAINER is only ever the login's or the owner's box;
 // anything the check cannot recognise keeps the old entry.
+//
+// The same table drives the script's awk rule (tenant_wrapper_is_current in
+// scripts/setup-peer-user.sh), so the two cannot drift.
+var wrapperRuleCases = []struct {
+	name, body string
+	broad      bool
+}{
+	{"current wrapper", currentWrapper, false},
+	{"old wrapper", oldWrapper, true},
+	{"config only", "sudo incus config unset \"$C\" user.containarium.stopped_at\n", true},
+	{"mention in a comment only", "# we used to run: sudo incus start \"$C\"\nsudo incus info \"$CONTAINER\"\n", false},
+	{"a word containing incus is not an incus call", "command myincus start x\nsudo incus info \"$CONTAINER\"\n", false},
+	{"owner mapping is current", "CONTAINER=\"${USERNAME}-container\"\ncase \"$USERNAME\" in\n    *-container-*) CONTAINER=\"${USERNAME%-container-*}-container\" ;;\nesac\nsudo incus exec \"$CONTAINER\" -t -- su -l \"$USERNAME\"\n", false},
+	{"old peer wrapper probes another name", oldPeerWrapper, true},
+	{"another subcommand", "sudo incus info \"$CONTAINER\"\nsudo incus list\n", true},
+	{"another instance", "sudo incus exec \"$OTHER\" -- true\n", true},
+	{"CONTAINER set to something else", "CONTAINER=\"$1\"\nsudo incus exec \"$CONTAINER\" -- true\n", true},
+	{"no incus call at all", "#!/bin/bash\nexec /bin/false\n", true},
+	// Forms of a hand-edited wrapper the rule cannot follow keep the broad
+	// entry (S9): each is the current wrapper plus one line.
+	{"quoted incus", currentWrapper + "sudo \"incus\" start \"$CONTAINER\"\n", true},
+	{"quoted absolute path", currentWrapper + "sudo \"/usr/bin/incus\" start \"$CONTAINER\"\n", true},
+	{"command in a variable", currentWrapper + "INCUS=/usr/bin/incus\nsudo $INCUS start \"$CONTAINER\"\n", true},
+	{"sudo and incus in a variable", currentWrapper + "I=\"sudo incus\"\n$I start \"$CONTAINER\"\n", true},
+	{"command name built at the sudo call", currentWrapper + "X=inc\nsudo ${X}us start \"$CONTAINER\"\n", true},
+	{"alias", currentWrapper + "alias i='sudo incus'\ni start \"$CONTAINER\"\n", true},
+	{"eval of a split string", currentWrapper + "eval \"sudo inc\"\"us start \\\"$CONTAINER\\\"\"\n", true},
+	{"incus at a continued line end", currentWrapper + "sudo incus\\\n    start \"$CONTAINER\"\n", true},
+	{"call after a quoted hash", currentWrapper + "echo \" #\"; sudo incus start \"$CONTAINER\"\n", true},
+	{"call in a trailing comment is read as code", currentWrapper + "true # sudo incus start \"$CONTAINER\"\n", true},
+	{"CONTAINER appended to", currentWrapper + "CONTAINER+=\"-other\"\n", true},
+	{"CONTAINER read", currentWrapper + "read -r CONTAINER\n", true},
+	{"CONTAINER assigned by expansion", currentWrapper + ": \"${CONTAINER:=other}\"\n", true},
+	{"info with an option", currentWrapper + "sudo incus info \"$CONTAINER\" --show-log\n", true},
+	{"sudo runs something else", currentWrapper + "sudo systemctl restart ssh\n", true},
+	{"info piped and redirected is current", "IP=$(/usr/bin/incus info \"${CONTAINER}\" 2>/dev/null | head -1)\nif ! sudo incus info $CONTAINER &>/dev/null; then exit 1; fi\nexec sudo incus exec \"$CONTAINER\" -t -- su -l \"$USERNAME\"\n", false},
+	{"a word starting with incus is not an incus call", "command incusx start x\nsudo incus info \"$CONTAINER\"\n", false},
+	{"incus in a path reads as old (safe side)", currentWrapper + "[ -S /var/lib/incus/unix.socket ] || exit 1\n", true},
+	{"instance directly followed by ; reads as old (safe side)", currentWrapper + "if sudo incus info \"$CONTAINER\"; then true; fi\n", true},
+	// S13: USERNAME, which CONTAINER is built from, may be set only as the
+	// repo wrappers set it.
+	{"USERNAME from the login is current", "USERNAME=\"$(whoami)\"\nCONTAINER=\"${USERNAME}-container\"\nsudo incus info \"$CONTAINER\" &>/dev/null\nexec sudo incus exec \"$CONTAINER\" -t -- su -l \"$USERNAME\"\n", false},
+	{"USERNAME from an argument", "USERNAME=\"$1\"\n" + currentWrapper, true},
+	{"USERNAME rewritten", "USERNAME=\"$(whoami)\"\nUSERNAME=\"${USERNAME#ssh-}\"\n" + currentWrapper, true},
+	{"USERNAME fixed", "USERNAME=shared\n" + currentWrapper, true},
+	{"USERNAME read", "read -r USERNAME\n" + currentWrapper, true},
+	// S13: `info <c>` takes only redirections up to the end of the command.
+	{"info option after a redirection", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null --show-log\n", true},
+	{"info option after 2>&1", currentWrapper + "sudo incus info \"$CONTAINER\" 2>&1 --resources\n", true},
+	{"info option after an input redirection", currentWrapper + "sudo incus info \"$CONTAINER\" </dev/null --show-log\n", true},
+	{"info continued after a redirection", currentWrapper + "sudo incus info \"$CONTAINER\" 2>/dev/null \\\n    --show-log\n", true},
+	{"info with spaced redirections then a pipe is current", "sudo incus info \"$CONTAINER\" 2> /dev/null < /dev/null | grep -q RUNNING\n", false},
+	// S15: `&>` is a redirection, not the end of the command, and a
+	// redirection target does not swallow a continuation backslash.
+	{"info option after &>", currentWrapper + "sudo incus info \"$CONTAINER\" &>/dev/null --show-log\n", true},
+	{"info option after &> and a blank", currentWrapper + "sudo incus info \"$CONTAINER\" &> /dev/null --show-log\n", true},
+	{"info option after &>>", currentWrapper + "sudo incus info \"$CONTAINER\" &>>/x --show-log\n", true},
+	{"info option after two redirections", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null &>/dev/null --show-log\n", true},
+	{"info continued right after a redirection target", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null\\\n    --show-log\n", true},
+	{"info continued right after 2>&1", currentWrapper + "sudo incus info \"$CONTAINER\" 2>&1\\\n    --resources\n", true},
+	// S15 remainder: bash joins `&\` + newline + `>` into `&>`.
+	{"info: & continued into >", currentWrapper + "sudo incus info \"$CONTAINER\" &\\\n>/dev/null --show-log\n", true},
+	{"info: & continued into >>", currentWrapper + "sudo incus info \"$CONTAINER\" &\\\n>>/x --show-log\n", true},
+	{"info: redirection then & continued into >", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null &\\\n>/x --show-log\n", true},
+	{"info: 2>&1 then & continued into >", currentWrapper + "sudo incus info \"$CONTAINER\" 2>&1 &\\\n> /x --resources\n", true},
+	// S17: bash drops a NUL byte, so a NUL can hide an operator or split a
+	// name; a wrapper with a NUL anywhere reads as old.
+	{"NUL inside &>", currentWrapper + "sudo incus info \"$CONTAINER\" &\x00>/dev/null --show-log\n", true},
+	{"NUL before a continued >", currentWrapper + "sudo incus info \"$CONTAINER\" &\x00\\\n>/x --show-log\n", true},
+	{"NUL inside sudo and incus", currentWrapper + "su\x00do inc\x00us start x\n", true},
+	{"info then && is current", "sudo incus info \"$CONTAINER\" &>/dev/null && echo up\nexec sudo incus exec \"$CONTAINER\" -t -- su -l \"$USERNAME\"\n", false},
+	// S13 remainder, the cheap forms: an empty expansion after a word
+	// character, a backslash-newline right after one, brace or glob syntax
+	// right after one.
+	{"sudo split by empty backticks", currentWrapper + "su``do /usr/bin/inc``us start \"$CONTAINER\"\n", true},
+	{"sudo split by $!", currentWrapper + "su$!do inc$!us start \"$CONTAINER\"\n", true},
+	{"CONTAINER split by $*", currentWrapper + "read -r CONT$*AINER\n", true},
+	{"sudo split over a continued line", currentWrapper + "su\\\ndo inc\\\nus start \"$CONTAINER\"\n", true},
+	{"USERNAME split over a continued line", "USER\\\nNAME=other\n" + currentWrapper, true},
+	{"sudo built by brace expansion", currentWrapper + "s{ud,ud}o inc{u,u}s start x\n", true},
+	{"CONTAINER built by brace expansion", currentWrapper + "declare CONTAINE{R,R}=other\n", true},
+	{"sudo matched by a glob", currentWrapper + "/usr/bin/sud[o] /usr/bin/incu[s] start \"$CONTAINER\"\n", true},
+	// S16: the split-word check is per line, so these harmless edits read as
+	// old too (safe side; the fragment says so and how to avoid it).
+	{"harmless: printf with an escape", currentWrapper + "printf \"hello\\n\"\n", true},
+	{"harmless: an apostrophe in a message", currentWrapper + "echo \"can't reach box\"\n", true},
+	{"harmless: a command substitution after a word", currentWrapper + "LOG=/tmp/x$(date +%s)\n", true},
+	{"harmless: an expansion after a word", currentWrapper + "F=/var/log/x${N}.log\n", true},
+	// S13: a name hidden by quoting or escaping inside a word.
+	{"sudo and incus split by quotes", currentWrapper + "su\"\"do inc\"\"us start \"$CONTAINER\"\n", true},
+	{"sudo and incus split by backslashes", currentWrapper + "s\\udo in\\cus start \"$CONTAINER\"\n", true},
+	{"CONTAINER name split by a quote", currentWrapper + "read -r C\"ONTAINER\"\n", true},
+	{"CONTAINER name split by an expansion", currentWrapper + "declare \"CONT${x}AINER=other\"\n", true},
+	{"CRLF line ends", strings.ReplaceAll("CONTAINER=\"${USERNAME}-container\"\nsudo incus info \"$CONTAINER\"\n", "\n", "\r\n"), true},
+}
+
 func TestTenantWrapperNeedsBroadEntry(t *testing.T) {
-	tests := []struct {
-		name, body string
-		want       bool
-	}{
-		{"current wrapper", currentWrapper, false},
-		{"old wrapper", oldWrapper, true},
-		{"config only", "sudo incus config unset \"$C\" user.containarium.stopped_at\n", true},
-		{"mention in a comment only", "# we used to run: sudo incus start \"$C\"\nsudo incus info \"$CONTAINER\"\n", false},
-		{"different word", "sudo myincus start x\nsudo incus info \"$CONTAINER\"\n", false},
-		{"owner mapping is current", "CONTAINER=\"${USERNAME}-container\"\ncase \"$USERNAME\" in\n    *-container-*) CONTAINER=\"${USERNAME%-container-*}-container\" ;;\nesac\nsudo incus exec \"$CONTAINER\" -t -- su -l \"$USERNAME\"\n", false},
-		{"old peer wrapper probes another name", oldPeerWrapper, true},
-		{"another subcommand", "sudo incus info \"$CONTAINER\"\nsudo incus list\n", true},
-		{"another instance", "sudo incus exec \"$OTHER\" -- true\n", true},
-		{"CONTAINER set to something else", "CONTAINER=\"$1\"\nsudo incus exec \"$CONTAINER\" -- true\n", true},
-		{"no incus call at all", "#!/bin/bash\nexec /bin/false\n", true},
-	}
-	for _, tt := range tests {
+	for _, tt := range wrapperRuleCases {
 		t.Run(tt.name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "containarium-shell")
 			if err := os.WriteFile(p, []byte(tt.body), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			got, _ := tenantWrapperNeedsBroadEntry(p)
-			if got != tt.want {
-				t.Errorf("needsBroad = %v, want %v", got, tt.want)
+			got, why := tenantWrapperNeedsBroadEntry(p)
+			if got != tt.broad {
+				t.Errorf("needsBroad = %v (%s), want %v", got, why, tt.broad)
 			}
 		})
 	}
@@ -156,6 +237,64 @@ func TestTenantWrapperNeedsBroadEntry(t *testing.T) {
 	}
 	if got, why := tenantWrapperNeedsBroadEntry(t.TempDir()); !got || why == "" {
 		t.Errorf("an unreadable wrapper must keep the broad entry with a reason, got %v %q", got, why)
+	}
+}
+
+// S16: the reason names the whole line the rule did not recognise, quoted
+// and bounded, and its number, not only the characters it matched.
+func TestTenantWrapperNeedsBroadEntry_ReasonQuotesTheLine(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "containarium-shell")
+	long := "echo \"" + strings.Repeat("x", 400) + "\"\n"
+	body := currentWrapper + "echo \"can't reach box\"\n"
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	broad, why := tenantWrapperNeedsBroadEntry(p)
+	if !broad || !strings.Contains(why, "line 6 ") || !strings.Contains(why, `"echo \"can't reach box\""`) {
+		t.Errorf("reason %q does not name line 6 and quote it", why)
+	}
+	if err := os.WriteFile(p, []byte(currentWrapper+"sudo incus start \"$CONTAINER\" "+long), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, why := tenantWrapperNeedsBroadEntry(p); len(why) > 400 || !strings.Contains(why, "...") {
+		t.Errorf("a long line is not bounded in the reason (%d bytes): %q", len(why), why)
+	}
+}
+
+// The reason quotes what came from the wrapper (the line and the matched
+// text) once, and the warning logs the reason as it is: a control byte is
+// escaped exactly once, never raw and never doubled.
+func TestTenantWrapperNeedsBroadEntry_ReasonQuotesControlBytes(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "containarium-shell")
+	if err := os.WriteFile(p, []byte(currentWrapper+"echo a$\x1b[2J\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	broad, why := tenantWrapperNeedsBroadEntry(p)
+	if !broad {
+		t.Fatal("want old")
+	}
+	var logged strings.Builder
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&logged)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) })
+	logOldWrapperWarning(why, []string{"alice"})
+	out := logged.String()
+	want := `line 6 "echo a$\x1b[2J" splits a word with "a$\x1b"; keeping the broad`
+	if strings.ContainsRune(out, 0x1b) || !strings.Contains(out, want) || strings.Contains(out, `\\x1b`) {
+		t.Errorf("warning = %q, want it to contain %q (escaped once)", out, want)
+	}
+}
+
+// The matched text is bounded like the line.
+func TestTenantWrapperNeedsBroadEntry_ReasonBoundsTheMatch(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "containarium-shell")
+	line := "a" + strings.Repeat("'", 10000) + "b\n"
+	if err := os.WriteFile(p, []byte(currentWrapper+line), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, why := tenantWrapperNeedsBroadEntry(p); len(why) > 1000 {
+		t.Errorf("reason is %d bytes; the match is not bounded", len(why))
 	}
 }
 
@@ -189,6 +328,54 @@ func TestTenantWrapperNeedsBroadEntry_RepoWrappersAreCurrent(t *testing.T) {
 		if broad, why := tenantWrapperNeedsBroadEntry(p); broad {
 			t.Errorf("%s installs a wrapper read as old (%s)", script, why)
 		}
+		if current, ok := scriptWrapperIsCurrent(t, string(body)); ok && !current {
+			t.Errorf("%s installs a wrapper the script's rule reads as old", script)
+		}
+	}
+}
+
+// scriptWrapperIsCurrent runs tenant_wrapper_is_current, as shipped in
+// scripts/setup-peer-user.sh, on body. ok is false when bash is missing.
+func scriptWrapperIsCurrent(t *testing.T, body string) (current, ok bool) {
+	t.Helper()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		return false, false
+	}
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "setup-peer-user.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)# BEGIN write_tenant_sudoers\n(.*?)# END write_tenant_sudoers\n`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("write_tenant_sudoers block not found in setup-peer-user.sh")
+	}
+	p := filepath.Join(t.TempDir(), "containarium-shell")
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bash, "-c", string(m[1])+"\ntenant_wrapper_is_current \"$1\"\n", "bash", p)
+	err = cmd.Run()
+	var exitErr *exec.ExitError
+	if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 1) {
+		t.Fatalf("tenant_wrapper_is_current failed to run: %v", err)
+	}
+	return err == nil, true
+}
+
+// The script's awk rule gives the same answer as the daemon's on every row of
+// wrapperRuleCases.
+func TestSetupPeerUserScript_TenantWrapperIsCurrentAgreesWithDaemon(t *testing.T) {
+	for _, tt := range wrapperRuleCases {
+		t.Run(tt.name, func(t *testing.T) {
+			current, ok := scriptWrapperIsCurrent(t, tt.body)
+			if !ok {
+				t.Skip("bash not installed")
+			}
+			if current == tt.broad {
+				t.Errorf("script reads it as current=%v, want broad=%v", current, tt.broad)
+			}
+		})
 	}
 }
 
@@ -523,6 +710,18 @@ func TestSetupPeerUserScript_WriteTenantSudoers(t *testing.T) {
 			t.Errorf("entry = %q, err %v", got, err)
 		}
 	})
+	for _, tt := range wrapperRuleCases {
+		t.Run("wrapper rule: "+tt.name, func(t *testing.T) {
+			want := tenantSudoersContent("alice")
+			if tt.broad {
+				want = legacyTenantSudoersContent("alice")
+			}
+			got, _, err := run(t, "alice", "alice-container", tt.body, "exit 0", "")
+			if err != nil || got != want {
+				t.Errorf("entry = %q, err %v; want %q", got, err, want)
+			}
+		})
+	}
 	t.Run("invalid login refused", func(t *testing.T) {
 		got, _, err := run(t, "a,b", "a,b-container", currentWrapper, "exit 0", "")
 		if err == nil || got != "" {
@@ -571,8 +770,14 @@ func TestEnsureTenantSudoers_LegacyOwnerWithInfixIsSkipped(t *testing.T) {
 	t.Run("new account is refused", func(t *testing.T) {
 		dir := useTempSudoers(t, currentWrapper, okVisudo)
 		tenantBoxExists = func(name string) (bool, error) { return name == login+"-container", nil }
-		if _, err := ensureTenantSudoers(login, true); err == nil {
+		_, err := ensureTenantSudoers(login, true)
+		if err == nil {
 			t.Fatal("want an error")
+		}
+		// S11: the pointer names the daemon binary, which has `audit names`;
+		// the client binary does not.
+		if !strings.Contains(err.Error(), "containariumd audit names") {
+			t.Errorf("error %q does not point to `containariumd audit names`", err)
 		}
 		onlyFiles(t, dir)
 	})
@@ -585,6 +790,59 @@ func TestEnsureTenantSudoers_LegacyOwnerWithInfixIsSkipped(t *testing.T) {
 			t.Errorf("entry = %q", got)
 		}
 	})
+}
+
+// ensure reads the entry before it asks Incus: an entry that needs no change
+// (already narrow, of another shape, or kept for an old wrapper) costs no
+// lookup and logs no "left as it is".
+func TestEnsureTenantSudoers_NoLookupWhenNothingToWrite(t *testing.T) {
+	login := "x-container-y"
+	for _, tt := range []struct {
+		name, wrapper, existing string
+		want                    tenantSudoersResult
+	}{
+		{"already narrow", currentWrapper, tenantSudoersContent(login), sudoersUnchanged},
+		{"another shape", currentWrapper, "x-container-y ALL=(root) NOPASSWD: /usr/bin/incus list\n", sudoersLeftUnknown},
+		{"old wrapper keeps the broad line", oldWrapper, legacyTenantSudoersContent(login), sudoersKeptForOldWrapper},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := useTempSudoers(t, tt.wrapper, okVisudo)
+			tenantBoxExists = func(string) (bool, error) {
+				t.Error("Incus was asked although the entry needs no change")
+				return false, errors.New("unexpected lookup")
+			}
+			writeEntry(t, dir, "containarium-"+login, tt.existing)
+			res, err := ensureTenantSudoers(login, false)
+			if err != nil || res != tt.want {
+				t.Fatalf("res %v err %v, want %v", res, err, tt.want)
+			}
+			if got := readEntry(t, dir, "containarium-"+login); got != tt.existing {
+				t.Errorf("entry changed: %q", got)
+			}
+		})
+	}
+}
+
+// S8, a documented limit: the lab and Terraform wrappers set CONTAINER to
+// "<login>-container" only, so a collaborator login never reached the owner's
+// box through them. The entry still names the owner's box (the narrow entry
+// is not widened for a session that could not work before); such a login now
+// gets a sudo refusal where it used to get "Container ... not found".
+func TestEnsureTenantSudoers_WrapperWithoutOwnerMappingStillNarrowsCollaborator(t *testing.T) {
+	const noOwnerMapping = `#!/bin/bash
+USERNAME="$(whoami)"
+CONTAINER="${USERNAME}-container"
+if ! sudo incus info "$CONTAINER" &>/dev/null; then exit 1; fi
+exec sudo incus exec "$CONTAINER" -t -- su -l "$USERNAME"
+`
+	dir := useTempSudoers(t, noOwnerMapping, okVisudo)
+	res, err := ensureTenantSudoers("alice-container-bob", true)
+	if err != nil || res != sudoersWritten {
+		t.Fatalf("res %v err %v", res, err)
+	}
+	if got := readEntry(t, dir, "containarium-alice-container-bob"); got != tenantSudoersContent("alice-container-bob") {
+		t.Errorf("entry = %q, want the owner's box", got)
+	}
 }
 
 func TestNarrowTenantSudoersAtStart_SkipsLegacyOwnerWithInfix(t *testing.T) {
@@ -724,12 +982,12 @@ func TestSetupPeerUserScript_LegacyOwnerWithInfixIsRefused(t *testing.T) {
 // start (startHostAccounts), so it must give up on an Incus that accepts the
 // connection and never answers.
 func TestTenantBoxExists_UnresponsiveIncusTimesOut(t *testing.T) {
-	dir, err := os.MkdirTemp("", "tbx")
+	sockDir, err := os.MkdirTemp("", "tbx")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "s")
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "s")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Skipf("cannot listen on a unix socket: %v", err)
@@ -762,5 +1020,27 @@ func TestTenantBoxExists_UnresponsiveIncusTimesOut(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the lookup did not give up: an unresponsive Incus would stall daemon start")
+	}
+
+	// The outcome the caller sees: the existing entry is kept, and the reason
+	// is logged.
+	dir := useTempSudoers(t, currentWrapper, okVisudo)
+	tenantBoxExists = lookUpTenantBox
+	legacy := legacyTenantSudoersContent("x-container-y")
+	writeEntry(t, dir, "containarium-x-container-y", legacy)
+	var logged strings.Builder
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&logged)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) })
+	res, err := ensureTenantSudoers("x-container-y", false)
+	if err != nil || res != sudoersSkippedOtherOwner {
+		t.Fatalf("res %v err %v, want sudoersSkippedOtherOwner", res, err)
+	}
+	if got := readEntry(t, dir, "containarium-x-container-y"); got != legacy {
+		t.Errorf("entry changed after a timed-out lookup: %q", got)
+	}
+	if out := logged.String(); !strings.Contains(out, "left as it is") || !strings.Contains(out, "cannot check whether x-container-y-container exists") {
+		t.Errorf("log = %q, want the kept entry and the failed lookup named", out)
 	}
 }
