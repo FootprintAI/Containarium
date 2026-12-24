@@ -40,24 +40,46 @@ valid_tenant_login() {
     [[ "$1" =~ ^[A-Za-z0-9_-]{1,32}$ ]]
 }
 
-# tenant_wrapper_is_current WRAPPER: succeeds only when, on every line that is
-# not a comment, `eval` and `alias` are absent, the split-word check finds
-# nothing (an escape before a letter or digit, a backslash at the line end
-# after one, a quote between word characters, `${`/`$(` after a word
-# character, and `$` followed by anything but a letter or `_`, a backtick,
-# `{` or `[` right after a letter or digit; the globs `?` and `*` are not
-# flagged), every `sudo` runs `incus`
-# or /usr/bin/incus written out, every word `incus` is `incus info|exec` on
-# "$CONTAINER" (and `info` takes nothing but redirections), and every word
-# CONTAINER or USERNAME is a reference or an assignment of the value the repo
-# wrappers give it (the login's or the owner's box; "$(whoami)"); the same
-# rule as the daemon's tenantWrapperNeedsBroadEntry (wrapperLineProblem).
-# Anything else, or a file that cannot be read, fails: the wrapper may need
-# more than the narrow entry. The rule reads only this file, line by line: a
-# sourced file or helper, a command or variable name assembled at run time, a
-# name split in another way, a replaced `whoami`, or a line inside a
-# multi-line string that starts with "#" is not seen.
+# tenant_wrapper_is_current WRAPPER: succeeds only when the file has no NUL
+# byte (bash drops one, so it can hide an operator or split a name) and, on
+# every line that is not a comment, `eval` and `alias` are absent, the
+# split-word check finds nothing (an escape before a letter or digit, a
+# backslash at the line end after one, a quote between word characters,
+# `${`/`$(` after a word character, and `$` followed by anything but a letter
+# or `_`, a backtick, `{` or `[` right after a letter or digit), every `sudo`
+# runs `incus` or /usr/bin/incus written out, every word `incus` is
+# `incus info|exec` on "$CONTAINER" (and `info` takes nothing but
+# redirections), and every word CONTAINER or USERNAME is a reference or an
+# assignment of the value the repo wrappers give it (the login's or the
+# owner's box; "$(whoami)"); the same rule as the daemon's
+# tenantWrapperNeedsBroadEntry (wrapperLineProblem). Anything else, or a file
+# that cannot be read, fails: the wrapper may need more than the narrow entry.
+#
+# The rule reads only this file, as text, line by line. It does not see:
+#   - what the wrapper runs through another file (a sourced file or a helper
+#     program that calls sudo itself);
+#   - a command or variable name assembled at run time ($S$D, ${U}NAME,
+#     decoded from a string);
+#   - a name split in a way the split-word check does not list: an empty
+#     expansion after a blank, a quote or "_" rather than a letter or digit
+#     ("$@"sudo, su$E_$!do, su$_$'do'); a quoted piece followed by a
+#     character that is not a word character (su"$!"do, su"${Z}"do,
+#     $'su'$'do', "su"$"do"); a backslash-newline after a character that is
+#     not a letter or digit, also inside a quoted piece; "{" or "[" not right
+#     after a letter or digit ([s]udo); the globs "?" and "*" (sud?, inc*s);
+#   - `whoami` replaced by a function or a changed PATH before
+#     USERNAME="$(whoami)";
+#   - a call on a line inside a multi-line string whose first character is
+#     "#" (skipped as a comment).
+# A line with a byte that is not valid UTF-8 makes BWK awk in a UTF-8 locale
+# exit, so the wrapper reads as old (the safe side). Checked with BWK awk
+# only, not with mawk or gawk.
 tenant_wrapper_is_current() {
+    # A NUL byte anywhere: tr and cmp are POSIX and behave the same on BSD
+    # and GNU; a file tr cannot read differs too.
+    if ! LC_ALL=C tr -d '\000' < "$1" 2>/dev/null | cmp -s - "$1" 2>/dev/null; then
+        return 1
+    fi
     awk '
     BEGIN { SPLITQ = "[A-Za-z0-9_][\"\047]+[A-Za-z0-9_]" }
     function wch(c) { return c != "" && c ~ /[A-Za-z0-9_-]/ }

@@ -188,6 +188,11 @@ var wrapperRuleCases = []struct {
 	{"info: & continued into >>", currentWrapper + "sudo incus info \"$CONTAINER\" &\\\n>>/x --show-log\n", true},
 	{"info: redirection then & continued into >", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null &\\\n>/x --show-log\n", true},
 	{"info: 2>&1 then & continued into >", currentWrapper + "sudo incus info \"$CONTAINER\" 2>&1 &\\\n> /x --resources\n", true},
+	// S17: bash drops a NUL byte, so a NUL can hide an operator or split a
+	// name; a wrapper with a NUL anywhere reads as old.
+	{"NUL inside &>", currentWrapper + "sudo incus info \"$CONTAINER\" &\x00>/dev/null --show-log\n", true},
+	{"NUL before a continued >", currentWrapper + "sudo incus info \"$CONTAINER\" &\x00\\\n>/x --show-log\n", true},
+	{"NUL inside sudo and incus", currentWrapper + "su\x00do inc\x00us start x\n", true},
 	{"info then && is current", "sudo incus info \"$CONTAINER\" &>/dev/null && echo up\nexec sudo incus exec \"$CONTAINER\" -t -- su -l \"$USERNAME\"\n", false},
 	// S13 remainder, the cheap forms: an empty expansion after a word
 	// character, a backslash-newline right after one, brace or glob syntax
@@ -256,16 +261,17 @@ func TestTenantWrapperNeedsBroadEntry_ReasonQuotesTheLine(t *testing.T) {
 	}
 }
 
-// The reason quotes what the split-word check matched: the match can end in
-// any byte, and the reason reaches the log.
+// The reason quotes what came from the wrapper (the line and the matched
+// text) once, and the warning logs the reason as it is: a control byte is
+// escaped exactly once, never raw and never doubled.
 func TestTenantWrapperNeedsBroadEntry_ReasonQuotesControlBytes(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "containarium-shell")
 	if err := os.WriteFile(p, []byte(currentWrapper+"echo a$\x1b[2J\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	broad, why := tenantWrapperNeedsBroadEntry(p)
-	if !broad || strings.ContainsRune(why, 0x1b) || !strings.Contains(why, `\x1b`) {
-		t.Errorf("reason %q carries a raw control byte or misses the escaped one", why)
+	if !broad {
+		t.Fatal("want old")
 	}
 	var logged strings.Builder
 	prevOut, prevFlags := log.Writer(), log.Flags()
@@ -273,8 +279,22 @@ func TestTenantWrapperNeedsBroadEntry_ReasonQuotesControlBytes(t *testing.T) {
 	log.SetFlags(0)
 	t.Cleanup(func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) })
 	logOldWrapperWarning(why, []string{"alice"})
-	if strings.ContainsRune(logged.String(), 0x1b) {
-		t.Errorf("warning logged a raw control byte: %q", logged.String())
+	out := logged.String()
+	want := `line 6 "echo a$\x1b[2J" splits a word with "a$\x1b"; keeping the broad`
+	if strings.ContainsRune(out, 0x1b) || !strings.Contains(out, want) || strings.Contains(out, `\\x1b`) {
+		t.Errorf("warning = %q, want it to contain %q (escaped once)", out, want)
+	}
+}
+
+// The matched text is bounded like the line.
+func TestTenantWrapperNeedsBroadEntry_ReasonBoundsTheMatch(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "containarium-shell")
+	line := "a" + strings.Repeat("'", 10000) + "b\n"
+	if err := os.WriteFile(p, []byte(currentWrapper+line), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, why := tenantWrapperNeedsBroadEntry(p); len(why) > 1000 {
+		t.Errorf("reason is %d bytes; the match is not bounded", len(why))
 	}
 }
 

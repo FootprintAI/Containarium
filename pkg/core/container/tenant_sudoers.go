@@ -210,7 +210,7 @@ func wrapperLineProblem(line string) (int, string) {
 		}
 	}
 	if m := wrapperSplitWord.FindString(line); m != "" {
-		return 0, fmt.Sprintf("splits a word with %q", m)
+		return 0, fmt.Sprintf("splits a word with %q", boundedWrapperLine(m))
 	}
 	for _, i := range wordStarts(line, "sudo", isCommandWordByte) {
 		m := wrapperSudoTail.FindStringSubmatch(line[i+len("sudo"):])
@@ -255,6 +255,10 @@ func wrapperLineProblem(line string) (int, string) {
 // `x$(date)`, `sudo -n`, `"$CONTAINER";` with no blank): the cost is the
 // broad entry for new accounts, never a broken session.
 //
+// A NUL byte anywhere in the file makes it old (bash 3.2, the only version
+// checked, drops NUL bytes, so one can hide an operator or split a name);
+// the script checks the same before its awk runs.
+//
 // The rule reads only this file, as text, line by line. It does not see:
 //   - what the wrapper runs through another file (a sourced file or a helper
 //     program that calls sudo itself);
@@ -271,14 +275,10 @@ func wrapperLineProblem(line string) (int, string) {
 //     also inside a quoted piece; `{` or `[` not right after a letter or
 //     digit (`[s]udo`); the globs `?` and `*` (`/usr/bin/sud?`, `sud*`,
 //     `inc*s`, `/usr/bin/?udo`);
-//   - a NUL byte inside a word (bash 3.2 drops it, so `su<NUL>do` runs
-//     sudo). This Go rule reads a line with a NUL in full; BWK awk stops
-//     reading the line at the NUL, so for text after a NUL the script's rule
-//     can read as current what this one reads as old. Go is the safe side
-//     there;
 //   - not a gap but a difference: this rule reads a line with a byte that
 //     is not valid UTF-8 as bytes, while BWK awk in a UTF-8 locale exits on
-//     it, so the script keeps the broad entry (the safe side);
+//     it, so the script keeps the broad entry (the safe side; checked with
+//     BWK awk only, not mawk or gawk);
 //   - `whoami` replaced by a function or a changed PATH before
 //     `USERNAME="$(whoami)"`;
 //   - a call on a line inside a multi-line string whose first character is
@@ -293,6 +293,11 @@ func tenantWrapperNeedsBroadEntry(path string) (bool, string) {
 	}
 	if err != nil {
 		return true, fmt.Sprintf("%s cannot be read (%v)", path, err)
+	}
+	// Bash drops a NUL byte, so a NUL can hide an operator (`&<NUL>>`) or
+	// split a name (`su<NUL>do`). A wrapper with one is read as old.
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		return true, fmt.Sprintf("%s has a NUL byte at offset %d", path, i)
 	}
 	calls := 0
 	for no, line := range strings.Split(string(b), "\n") {
@@ -321,8 +326,12 @@ func boundedWrapperLine(line string) string {
 	return line
 }
 
+// logOldWrapperWarning logs reason as it is: every piece of it that comes
+// from the wrapper (the line, the matched text) is already quoted with %q by
+// tenantWrapperNeedsBroadEntry, and the rest is fixed text and the fixed
+// wrapper path, so quoting it again would only double the escapes.
 func logOldWrapperWarning(reason string, logins []string) {
-	log.Printf("[sudoers] WARNING: %q; keeping the broad `sudo incus` entry for %q. Rerun scripts/setup-ssh-container-proxy.sh on this host, then restart the daemon, to narrow it (#4544).", reason, logins)
+	log.Printf("[sudoers] WARNING: %s; keeping the broad `sudo incus` entry for %q. Rerun scripts/setup-ssh-container-proxy.sh on this host, then restart the daemon, to narrow it (#4544).", reason, logins)
 }
 
 // tenantSudoersResult says what ensureTenantSudoers did.
