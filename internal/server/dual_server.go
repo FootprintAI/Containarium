@@ -2960,14 +2960,9 @@ skipAppHosting:
 		// holding only this public key can verify the sentinel but cannot
 		// forge a request, so it's safe to distribute everywhere. Optional:
 		// when unset the daemon stays on HMAC-only (no behavior change).
-		if pubB64 := strings.TrimSpace(os.Getenv(appconfig.EnvSentinelPublicKey)); pubB64 != "" {
-			if pub, err := auth.ParseSentinelPublicKey(pubB64); err != nil {
-				log.Printf("WARNING: CONTAINARIUM_SENTINEL_PUBLIC_KEY is set but invalid (%v) — falling back to HMAC-only for sentinel endpoints", err)
-			} else {
-				gatewayServer.SetSentinelPublicKey(pub)
-				log.Printf("Sentinel ed25519 public key configured — /certs, /authorized-keys[/sentinel] accept ed25519-signed requests")
-			}
-		}
+		// A value that is set but invalid is still handed over, so the shared
+		// secret does not silently take its place (#4573).
+		configureSentinelPublicKey(gatewayServer.SetSentinelPublicKey)
 
 		// Orphan filter for /authorized-keys (#343). When a container
 		// is deleted but its host user / home dir survives (userdel

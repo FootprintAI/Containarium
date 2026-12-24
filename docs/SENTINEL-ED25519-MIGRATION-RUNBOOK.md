@@ -304,7 +304,7 @@ set, so every rollback starts by making sure the opt-in is on.
 | --- | --- |
 | Daemon logs `sentinel auth failed` / keysync 401 right after Step 2 | A daemon didn't get the public key in Step 1 (skipped host, or not restarted). Re-do Step 1 on it. |
 | Daemon logs `sentinel auth failed` / keysync 401 right after Step 1, or after taking a release with #4567 | The daemon has the public key but not `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1`, while its sentinel still signs with HMAC. Set the opt-in and restart the daemon, or finish Step 2. |
-| `CONTAINARIUM_SENTINEL_PUBLIC_KEY is set but invalid` | The value is truncated or not the base64 from `keygen`. Re-copy the whole line. |
+| `CONTAINARIUM_SENTINEL_PUBLIC_KEY is set but invalid` | The value is truncated or not the base64 from `keygen`. Re-copy the whole line and restart the daemon. Until then the daemon does not fall back to the shared secret (#4573): key sync, cert sync, peer discovery and auto-update are refused unless `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` is set and the sentinel signs with HMAC. |
 | Peer discovery `signature verify failed` | Sentinel signing key and daemon public key are from different `keygen` runs. Regenerate once and redistribute. |
 | Tenant SSH `Permission denied` after migration | The frozen-sshpiper-map failure mode (#341) — a daemon's keysync is 401-ing. Check the daemon's journal for `sentinel auth failed`. |
 

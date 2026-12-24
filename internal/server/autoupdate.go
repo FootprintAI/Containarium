@@ -92,10 +92,10 @@ var sha256HexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 //   - signature present and verifiable: must be valid, else refused
 //   - signature present but this host holds no key for its algorithm:
 //     "unverifiable" - refused when requireSigned or when this host holds an
-//     ed25519 key (it does not accept the shared secret by default, #4567, so
-//     an HMAC-shaped header there is one anyone could stamp); otherwise
-//     (keyless, or HMAC-only while the sentinel moves to ed25519) warned and
-//     allowed
+//     ed25519 key, usable or not (#4573; it does not accept the shared secret
+//     by default, #4567, so an HMAC-shaped header there is one anyone could
+//     stamp); otherwise (keyless, or HMAC-only while the sentinel moves to
+//     ed25519) warned and allowed
 //   - no signature: refused when requireSigned OR when this host has a key
 //     (an attacker can strip headers, so a host that can verify must insist);
 //     only a host with no key at all is warned and allowed
@@ -104,7 +104,7 @@ func (u *AutoUpdater) authenticate(resp *http.Response, body []byte) error {
 	if sig != "" {
 		if !u.verifier.CanVerify(sig) {
 			if u.verifier.HasEd25519() {
-				return fmt.Errorf("sentinel response is signed with an algorithm this host does not accept; refusing")
+				return fmt.Errorf("sentinel response is signed but this host has no usable key it accepts for that algorithm; refusing")
 			}
 			if u.requireSigned {
 				return fmt.Errorf("sentinel response is signed but this host has no key to verify it")
@@ -118,7 +118,7 @@ func (u *AutoUpdater) authenticate(resp *http.Response, body []byte) error {
 		return nil
 	}
 	if u.requireSigned || u.verifier.Configured() {
-		return fmt.Errorf("sentinel response is unsigned but this host can verify signatures; refusing")
+		return fmt.Errorf("sentinel response is unsigned but this host requires a signature; refusing")
 	}
 	u.warnUnsigned("response is unsigned and this host has no sentinel key configured")
 	return nil

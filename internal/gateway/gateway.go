@@ -292,7 +292,8 @@ func (gs *GatewayServer) SetSentinelAuthSecret(secret []byte) {
 // When set, the sentinel endpoints additionally accept ed25519-signed requests
 // (dual-accept with any configured HMAC secret). Source is
 // CONTAINARIUM_SENTINEL_PUBLIC_KEY; the key is safe to distribute to any host,
-// including BYOC, since a verifier cannot forge requests.
+// including BYOC, since a verifier cannot forge requests. For a configured value
+// that does not parse, pass auth.UnusableSentinelPublicKey rather than nothing.
 func (gs *GatewayServer) SetSentinelPublicKey(pub ed25519.PublicKey) {
 	gs.sentinelPubKey = pub
 }
