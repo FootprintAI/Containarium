@@ -31,9 +31,10 @@ func ValidateTag(tag string) error {
 
 // CheckDowngrade refuses a tag older than the running version unless
 // allowDowngrade is set (#3059). Deliberately conservative: it refuses only
-// when BOTH versions parse as semver and tag < running. "latest", an empty or
-// non-semver running version (dev builds) and an unparseable tag are never
-// refused, because we cannot tell that they are older. Semver ordering applies,
+// when BOTH versions parse as semver and tag < running. An empty or non-semver
+// running version (dev builds) and an unparseable tag are never refused,
+// because we cannot tell that they are older. "latest" is a name, not a
+// version: the caller resolves it and passes the tag it stands for. Semver ordering applies,
 // so a pre-release (v1.2.0-rc1) is older than its release (1.2.0); build
 // metadata is ignored. It does not check the tag's format; ValidateTag does.
 func CheckDowngrade(running, tag string, allowDowngrade bool) error {

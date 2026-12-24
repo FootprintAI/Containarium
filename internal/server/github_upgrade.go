@@ -70,8 +70,9 @@ var restartAfterGitHubSwap = func(binaryPath string) {
 // only reads binaryPath).
 //
 // A malformed tag is refused, and so is one older than the running version
-// unless allowDowngrade (releases.CheckDowngrade), both before any network
-// access. "latest" is resolved to a concrete tag first, and that is validated.
+// unless allowDowngrade (releases.CheckDowngrade), both before anything is
+// downloaded. "latest" is resolved to a concrete tag first, and that tag is
+// held to the same two rules.
 //
 // Returns whether the binary was swapped (false only on a non-force no-op
 // match against the tag's published checksum). On success the daemon
@@ -84,7 +85,8 @@ func runGitHubUpgrade(ctx context.Context, binaryPath, tag string, force, allowD
 			return false, fmt.Errorf("resolve latest release: %w", err)
 		}
 		tag = latest
-	} else if err := releases.CheckDowngrade(runningVersion(), tag, allowDowngrade); err != nil {
+	}
+	if err := releases.CheckDowngrade(runningVersion(), tag, allowDowngrade); err != nil {
 		return false, err
 	}
 	if err := releases.ValidateTag(tag); err != nil {

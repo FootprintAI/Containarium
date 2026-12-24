@@ -3722,13 +3722,21 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 	// the path; the sentinel path's own gating (autoUpdater == nil) is
 	// unchanged.
 	usingGitHub := req.GithubTag != ""
+	githubTag := req.GithubTag
 	if usingGitHub {
 		if s.binaryPath == "" {
 			return nil, status.Error(codes.Unavailable, "GitHub-direct upgrade is not configured on this daemon (no binary path wired)")
 		}
 		// #3059: report a refused downgrade on the RPC itself rather than as
 		// a failed async job. runGitHubUpgrade re-checks as defense in depth.
-		if err := releases.CheckDowngrade(runningVersion(), req.GithubTag, req.AllowDowngrade); err != nil {
+		// "latest" is resolved here so the tag compared is the tag installed.
+		// If the lookup fails, the job repeats it and reports the error.
+		if githubTag == "latest" {
+			if resolved, err := resolveLatestRelease(ctx); err == nil {
+				githubTag = resolved
+			}
+		}
+		if err := releases.CheckDowngrade(runningVersion(), githubTag, req.AllowDowngrade); err != nil {
 			return nil, status.Error(codes.FailedPrecondition, err.Error())
 		}
 	} else if s.autoUpdater == nil {
@@ -3748,7 +3756,7 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 	}
 
 	current := version.GetVersion()
-	target := s.upgradeTargetVersion(ctx, req.GithubTag)
+	target := s.upgradeTargetVersion(ctx, githubTag)
 	backendKey := s.localBackendID()
 
 	s.upgradeMu.Lock()
@@ -3784,7 +3792,7 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 		var changed bool
 		var err error
 		if usingGitHub {
-			changed, err = runGitHubUpgrade(upgradeCtx, s.binaryPath, req.GithubTag, req.Force, req.AllowDowngrade)
+			changed, err = runGitHubUpgrade(upgradeCtx, s.binaryPath, githubTag, req.Force, req.AllowDowngrade)
 		} else {
 			changed, err = s.autoUpdater.TriggerNow(upgradeCtx, req.Force)
 		}

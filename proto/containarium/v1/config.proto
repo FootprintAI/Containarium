@@ -615,7 +615,8 @@ message TriggerUpgradeRequest {
   // Permit github_tag to name a release older than the running daemon
   // version (a deliberate rollback). Default false: such a tag is refused
   // with FAILED_PRECONDITION. Only both-parse-as-semver comparisons can
-  // refuse; "latest", dev builds and unparseable versions are not blocked.
+  // refuse; dev builds and unparseable versions are not blocked. "latest"
+  // follows the same rule, using the tag it resolves to.
   // Has no effect on the sentinel-served path.
   bool allow_downgrade = 4;
 }

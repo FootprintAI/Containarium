@@ -39,8 +39,8 @@ Limits a reader needs to know before relying on these:
   older than the running version unless `--allow-downgrade` is given, and so
   does `containarium sentinel fetch-release --tag` for the sentinel's own
   binary. They cannot compare against a dev build with a non-semver version,
-  so they do not refuse there. For the daemon, `latest` is never refused as a
-  downgrade; the sentinel compares the tag `latest` resolves to. A
+  so they do not refuse there. `latest` follows the same rule: both compare
+  the tag it resolves to. A
   pre-release (`v1.2.0-rc1`) counts as older than its release (`1.2.0`).
   A daemon installing the binary its sentinel serves has no such check.
   Whether a downgrade works after an upgrade has changed state is not
