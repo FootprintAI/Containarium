@@ -820,6 +820,10 @@ func (m *Manager) signServedResponse(w http.ResponseWriter, body []byte) {
 //	DELETE /sentinel/primaries/{pool}    unregister
 //
 // Stale entries (no heartbeat within PrimaryTTL) are excluded from GET.
+//
+// A POST registers a directly reachable primary, so a backend_id that names a
+// tunnel backend is refused with 409 and any other is not stored. Only
+// OnTunnelConnect registers a tunnel-backed primary.
 func (m *Manager) PrimariesHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Path is either "/sentinel/primaries" or "/sentinel/primaries/{pool}"
@@ -849,6 +853,16 @@ func (m *Manager) PrimariesHandler() http.HandlerFunc {
 				http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
 				return
 			}
+			if strings.HasPrefix(p.BackendID, tunnelBackendIDPrefix) {
+				log.Printf("[sentinel] primary registration refused: pool=%q: backend_id %q names a tunnel backend", p.Pool, p.BackendID)
+				http.Error(w, `{"error":"backend_id names a tunnel backend; a tunnel registers its own primary (containarium tunnel --public-hostname)"}`, http.StatusConflict)
+				return
+			}
+			// Any other value is the daemon's own name for itself (its
+			// hostname by default). A stored BackendID means "reached over
+			// that tunnel, for as long as its session lives", so it is not
+			// kept: this primary is dialed at IP:Port and expires by TTL.
+			p.BackendID = ""
 			if p.IP == "" {
 				// Fall back to the request's source IP — saves the daemon
 				// from having to know its own routable IP.
@@ -1029,6 +1043,10 @@ func (m *Manager) initGCPBackend(ctx context.Context) error {
 // inFleetBackendID is the backend ID of the in-fleet backend registered by
 // initGCPBackend.
 const inFleetBackendID = "gcp"
+
+// tunnelBackendIDPrefix starts the backend ID of every tunnel backend; the
+// rest is its spot id (see OnTunnelConnect).
+const tunnelBackendIDPrefix = "tunnel-"
 
 // certScopeFor returns the domains backendID is registered for: the
 // configured InFleetCertScope for the in-fleet backend, the primary
