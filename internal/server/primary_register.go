@@ -32,7 +32,7 @@ type PrimaryRegisterConfig struct {
 	PublicAliases     []string // additional hostnames the primary's Caddy serves (e.g. api.example.com, voice.example.com)
 	PublicBaseDomains []string // suffix-match anchors: <anything>.<one-of-these> routes here. A single backend can host multiple parent domains by listing each.
 	Port              int      // public HTTPS port (typically 443 or 8443)
-	BackendID         string   // optional; for ops visibility in /sentinel/primaries
+	BackendID         string   // optional; the sentinel does not store it, and refuses one that starts with "tunnel-"
 	// Secret is the cluster-wide sentinel HMAC secret
 	// (CONTAINARIUM_SENTINEL_AUTH_SECRET), the same one that already gates
 	// /sentinel/certs and /sentinel/keys/resync. /sentinel/primaries is
