@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,4 +167,82 @@ func TestGetContainer_OlderForwardedAnswerKeepsANewerLocalFailure(t *testing.T) 
 
 	createAlice(t, host.s, "remote")
 	wantFailedCreate(t, host.s, "after the older forwarded create answered")
+}
+
+const createRefused = "container already exists"
+
+// refusedBoxes is an LXC backend that refuses every create.
+type refusedBoxes struct{ box.BoxBackend }
+
+func (b refusedBoxes) Create(context.Context, box.BoxSpec) (*box.BoxStatus, error) {
+	return nil, errors.New(createRefused)
+}
+
+// firstGatedBoxes is an LXC backend whose first create waits for release and
+// then fails, and which refuses every later one.
+type firstGatedBoxes struct {
+	gatedFailBoxes
+	entered chan struct{}
+	creates atomic.Int32
+}
+
+func (b *firstGatedBoxes) Create(ctx context.Context, spec box.BoxSpec) (*box.BoxStatus, error) {
+	if b.creates.Add(1) > 1 {
+		return nil, errors.New(createRefused)
+	}
+	close(b.entered)
+	return b.gatedFailBoxes.Create(ctx, spec)
+}
+
+func refuseSyncCreate(t *testing.T, s *ContainerServer) {
+	t.Helper()
+	if _, err := s.CreateContainer(asyncCreateCtx(context.Background()), &pb.CreateContainerRequest{Username: "alice"}); err == nil {
+		t.Fatal("the sync create was not refused")
+	}
+}
+
+// A synchronous create that is refused or fails was never accepted, so what an
+// earlier create left must stay: a recorded failure, a create still running,
+// and a forwarded record.
+func TestGetContainer_RefusedSyncCreateLeavesTheEarlierCreate(t *testing.T) {
+	t.Run("recorded failure that left an instance", func(t *testing.T) {
+		host := newFailedCreateHost(t, true)
+		createAlice(t, host.s, "")
+		waitPendingDone(t, host.s, "alice")
+		wantFailedCreate(t, host.s, "after the failed create")
+
+		host.s.boxBackend = refusedBoxes{host}
+		refuseSyncCreate(t, host.s)
+		wantFailedCreate(t, host.s, "after the refused create")
+	})
+
+	t.Run("create still running", func(t *testing.T) {
+		boxes := &firstGatedBoxes{
+			gatedFailBoxes: gatedFailBoxes{release: make(chan struct{})},
+			entered:        make(chan struct{}),
+		}
+		s := asyncTestServer(nil)
+		s.boxBackend = boxes
+
+		createAlice(t, s, "")
+		<-boxes.entered
+		refuseSyncCreate(t, s)
+		close(boxes.release)
+
+		waitPendingDone(t, s, "alice")
+		wantFailedCreate(t, s, "after the older create failed")
+	})
+
+	t.Run("failed forwarded create", func(t *testing.T) {
+		host := newFailedCreateHost(t, false)
+		host.s.peerPool, _ = fakePeer(t, &pb.GetContainerResponse{Container: &pb.Container{
+			Name: aliceBox, Username: "alice", State: pb.ContainerState_CONTAINER_STATE_ERROR,
+		}})
+		createAlice(t, host.s, "remote")
+		wantFailedCreate(t, host.s, "after the forwarded create")
+
+		host.s.boxBackend = refusedBoxes{host}
+		refuseSyncCreate(t, host.s)
+		wantFailedCreate(t, host.s, "after the refused create")
+	})
 }

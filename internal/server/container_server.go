@@ -1079,15 +1079,6 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		s.platformStats.RecordProvisionAttempt(platformstats.OperationCreate, err == nil, time.Since(provisionStart))
 	}()
 
-	// This create is accepted, so an earlier one no longer decides what
-	// GetContainer or DeleteContainer answers (#4556). The async LXC path
-	// below does the same by replacing the pending entry.
-	if s.boxWriter != nil || !req.Async {
-		seq := s.nextForwardedCreationSeq()
-		s.applyForwardedCreation(req.Username, seq, "")
-		s.supersedePendingCreation(req.Username, seq)
-	}
-
 	// Convergence (#995): when the Box operator is running, the imperative
 	// create writes a Box CR and the reconciler builds the box — one builder
 	// for both the imperative and declarative (kubectl apply / GitOps) paths.
@@ -1100,9 +1091,11 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	// of scope for this PR — a future issue could feed that back into
 	// platformStats once the operator exposes it.
 	if s.boxWriter != nil {
+		seq := s.nextForwardedCreationSeq()
 		if err := s.boxWriter.Upsert(ctx, spec); err != nil {
 			return nil, fmt.Errorf("create Box CR for %q: %w", req.Username, err)
 		}
+		s.supersedeEarlierCreates(req.Username, seq)
 		return &pb.CreateContainerResponse{
 			Container: &pb.Container{
 				Name:     fmt.Sprintf("%s-container", req.Username),
@@ -1283,7 +1276,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		}, nil
 	}
 
-	// Sync mode - wait for completion
+	// Sync mode - wait for completion. The seq is taken before the create, so
+	// one started while it runs stays the newer of the two.
+	seq := s.nextForwardedCreationSeq()
 	info, err := s.boxes().Create(ctx, spec)
 	if err != nil {
 		if errors.Is(err, container.ErrNICGuard) {
@@ -1297,6 +1292,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	if err := s.settleCreatedBox(ctx, req, info, encRef, encPool); err != nil {
 		return nil, err
 	}
+	s.supersedeEarlierCreates(req.Username, seq)
 	return s.publishCreatedBox(ctx, req, info), nil
 }
 
@@ -1962,6 +1958,15 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 		Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 		ContainerName: containerName,
 	}, nil
+}
+
+// supersedeEarlierCreates is called once a synchronous or Box CR create
+// numbered seq is accepted, so that earlier creates no longer decide what
+// GetContainer or DeleteContainer answers (#4556). A create that is refused or
+// fails must not reach it: their state stays as it was.
+func (s *ContainerServer) supersedeEarlierCreates(username string, seq uint64) {
+	s.applyForwardedCreation(username, seq, "")
+	s.supersedePendingCreation(username, seq)
 }
 
 // supersedePendingCreation ends the reporting of a create older than the
