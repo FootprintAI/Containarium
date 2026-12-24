@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/footprintai/containarium/internal/releases"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -29,17 +30,17 @@ func TestCheckDowngrade(t *testing.T) {
 		{"numeric not lexical: 0.118.0 > 0.99.0 is newer", "0.99.0", "v0.118.0", false, false},
 		{"pre-release of running release is older", "0.118.0", "v0.118.0-rc1", false, true},
 		{"release is newer than running pre-release", "0.118.0-rc1", "v0.118.0", false, false},
-		{"latest is never refused", "0.118.0", "latest", false, false},
+		{"latest is a name, resolved by the caller", "0.118.0", "latest", false, false},
 		{"unparseable running version (dev build)", "dev", "v0.1.0", false, false},
 		{"empty running version", "", "v0.1.0", false, false},
 		{"unparseable tag", "0.118.0", "not-a-version", false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkDowngrade(tc.running, tc.tag, tc.allow)
+			err := releases.CheckDowngrade(tc.running, tc.tag, tc.allow)
 			if tc.wantRefuse {
 				if err == nil {
-					t.Fatalf("checkDowngrade(%q, %q, %v) = nil, want refusal", tc.running, tc.tag, tc.allow)
+					t.Fatalf("CheckDowngrade(%q, %q, %v) = nil, want refusal", tc.running, tc.tag, tc.allow)
 				}
 				if !strings.Contains(err.Error(), "--allow-downgrade") {
 					t.Errorf("error %q does not name --allow-downgrade", err)
@@ -47,7 +48,7 @@ func TestCheckDowngrade(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("checkDowngrade(%q, %q, %v) = %v, want nil", tc.running, tc.tag, tc.allow, err)
+				t.Fatalf("CheckDowngrade(%q, %q, %v) = %v, want nil", tc.running, tc.tag, tc.allow, err)
 			}
 		})
 	}
@@ -124,5 +125,69 @@ func TestTriggerUpgrade_RefusesDowngradeSynchronously(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "--allow-downgrade") {
 		t.Errorf("error %q does not name --allow-downgrade", err)
+	}
+}
+
+func stubLatestRelease(t *testing.T, tag string, err error) {
+	t.Helper()
+	orig := resolveLatestRelease
+	resolveLatestRelease = func(context.Context) (string, error) { return tag, err }
+	t.Cleanup(func() { resolveLatestRelease = orig })
+}
+
+// "latest" follows the same rule as naming the tag it resolves to.
+func TestRunGitHubUpgrade_LatestFollowsDowngradeRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, running, latest string
+		allow, wantChanged    bool
+	}{
+		{"older refused", "0.119.0", "v0.118.0", false, false},
+		{"older allowed", "0.119.0", "v0.118.0", true, true},
+		{"equal proceeds", "0.118.0", "v0.118.0", false, true},
+		{"newer proceeds", "0.118.0", "v0.119.0", false, true},
+		{"dev build proceeds", "dev", "v0.118.0", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubRunningVersion(t, tc.running)
+			stubLatestRelease(t, tc.latest, nil)
+			stubRestartAfterGitHubSwap(t)
+			binaryPath := filepath.Join(t.TempDir(), "containariumd")
+			writeExecutable(t, binaryPath, "#!/bin/sh\necho old\n")
+
+			if tc.wantChanged {
+				pointReleasesAt(t, fakeGitHubRelease(t, githubUpgradeBinaryName, okScript).URL)
+				changed, err := runGitHubUpgrade(context.Background(), binaryPath, "latest", false, tc.allow)
+				if err != nil || !changed {
+					t.Fatalf("got changed=%v err=%v, want a swap", changed, err)
+				}
+				return
+			}
+
+			hits := countReleaseRequests(t)
+			changed, err := runGitHubUpgrade(context.Background(), binaryPath, "latest", false, tc.allow)
+			if err == nil || changed || !strings.Contains(err.Error(), "--allow-downgrade") {
+				t.Fatalf("got changed=%v err=%v, want a refusal naming --allow-downgrade", changed, err)
+			}
+			if n := hits.Load(); n != 0 {
+				t.Errorf("%d download request(s) made on a refusal, want 0", n)
+			}
+		})
+	}
+}
+
+func TestTriggerUpgrade_LatestRefusesDowngradeSynchronously(t *testing.T) {
+	stubRunningVersion(t, "0.119.0")
+	stubLatestRelease(t, "v0.118.0", nil)
+	hits := countReleaseRequests(t)
+	s := &ContainerServer{binaryPath: filepath.Join(t.TempDir(), "containariumd")}
+	_, err := s.TriggerUpgrade(adminUpgradeCtx(), &pb.TriggerUpgradeRequest{GithubTag: "latest"})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("code = %v (err %v), want FailedPrecondition", status.Code(err), err)
+	}
+	if !strings.Contains(err.Error(), "--allow-downgrade") {
+		t.Errorf("error %q does not name --allow-downgrade", err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("%d download request(s) made on a refusal, want 0", n)
 	}
 }

@@ -27166,7 +27166,7 @@
         },
         "allowDowngrade": {
           "type": "boolean",
-          "description": "Permit github_tag to name a release older than the running daemon\nversion (a deliberate rollback). Default false: such a tag is refused\nwith FAILED_PRECONDITION. Only both-parse-as-semver comparisons can\nrefuse; \"latest\", dev builds and unparseable versions are not blocked.\nHas no effect on the sentinel-served path."
+          "description": "Permit github_tag to name a release older than the running daemon\nversion (a deliberate rollback). Default false: such a tag is refused\nwith FAILED_PRECONDITION. Only both-parse-as-semver comparisons can\nrefuse; dev builds and unparseable versions are not blocked. \"latest\"\nfollows the same rule, using the tag it resolves to.\nHas no effect on the sentinel-served path."
         }
       },
       "description": "TriggerUpgradeRequest asks a backend to upgrade its daemon binary now instead\nof waiting for the periodic auto-update tick. The daemon pulls the binary the\nsentinel currently serves (SHA-verified), smoke-tests it, swaps atomically\n(keeping the previous binary as .old), and restarts. See #354 Phase B."

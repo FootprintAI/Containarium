@@ -34,8 +34,8 @@ See #1028.
 
 A --github-tag older than the running daemon version is refused unless you
 also pass --allow-downgrade (a deliberate rollback). Only a tag and a running
-version that both parse as semver can be refused; "latest" and dev builds are
-not blocked. See #3059.
+version that both parse as semver can be refused; dev builds are not blocked.
+"latest" follows the same rule, using the tag it resolves to. See #3059.
 
 The upgrade is asynchronous: on a successful swap the daemon restarts, so this
 command returns an upgrade id immediately. Confirm the result with
