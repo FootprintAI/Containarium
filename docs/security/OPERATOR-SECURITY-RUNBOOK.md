@@ -187,7 +187,7 @@ Available scopes (full list in `internal/auth/scopes.go`):
 | Scope                | Tools                                                |
 | -------------------- | ---------------------------------------------------- |
 | `containers:read`    | list/get/debug containers, metrics, system info      |
-| `containers:write`   | create/delete/start/stop/resize/move containers      |
+| `containers:write`   | create/delete/start/stop/resize/move containers; web terminal and serial console (`/terminal`, `/console-attach`) |
 | `secrets:read`       | get/list secrets                                     |
 | `secrets:write`      | set/delete/refresh secrets                           |
 | `routes:read`        | list routes                                          |
@@ -201,6 +201,7 @@ Available scopes (full list in `internal/auth/scopes.go`):
 | `logs:read`          | read a box's logs (`box_logs`); `ssh:write` also can |
 | `code:write`         | `push`, `sync` developer-loop tools                  |
 | `tokens:write`       | revoke other JWTs                                    |
+| `gateway:admin`      | set/delete/status of model-gateway provider keys (an unscoped token also needs the `admin` role) |
 | `*`                  | wildcard — everything (avoid for agent tokens)       |
 
 The MCP server filters `tools/list` to scopes the JWT grants and

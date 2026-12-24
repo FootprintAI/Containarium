@@ -126,7 +126,7 @@ Create a new LXC container with specified resources.
 - `disk`: Disk limit (e.g., "50GB", "100GB", default: "50GB")
 - `ssh_keys`: Array of SSH public keys (optional)
 - `image`: Container image (default: "images:ubuntu/24.04")
-- `enable_podman`: Enable Podman support (default: true)
+- `enable_podman`: Enable Podman support (default: false; makes the box privileged where the daemon allows it, admin-only by default)
 
 **Example prompts:**
 - "Create a container for alice"
@@ -466,6 +466,17 @@ Some tools need `admin` on the daemon whatever the scopes say, including
 <!-- scope-table:end -->
 
 `box_logs` also accepts `ssh:write`.
+
+Routes outside the MCP tool list:
+
+- The web terminal (`/v1/containers/<user>/terminal`) and the VM serial
+  console (`/v1/containers/<user>/console-attach`) need `containers:write`.
+  `ssh:write` alone does not open them, and a run token never does.
+- The model-gateway provider-key RPCs (`containarium gateway key set|delete|status`)
+  need `gateway:admin`. A token with no scopes claim also needs the `admin`
+  role.
+
+In strict-scope mode a token with no scopes claim is refused on all of these.
 
 ### Expiry and rotation
 

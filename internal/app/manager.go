@@ -28,6 +28,8 @@ type Manager struct {
 	proxy       *ProxyManager
 	incusClient incus.Backend
 	baseDomain  string
+	// locks serialises DeployApp and DeleteApp of one app (#4542 B4).
+	locks appLocks
 }
 
 // ManagerConfig holds configuration for the manager
@@ -99,11 +101,15 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 		return nil, nil, fmt.Errorf("user container is not running")
 	}
 
-	// Generate subdomain if not provided
-	subdomain := req.Subdomain
-	if subdomain == "" {
-		subdomain = fmt.Sprintf("%s-%s", req.Username, req.AppName)
+	// Hold the app's lock until the final save, so a delete of this app
+	// cannot remove its row while the build runs and leave the route added
+	// below held by no record. The wait ends with ctx; a deploy that gave
+	// up waiting does nothing.
+	release, err := m.locks.lock(ctx, req.Username, req.AppName)
+	if err != nil {
+		return nil, nil, err
 	}
+	defer release()
 
 	// Default port
 	port := req.Port
@@ -114,8 +120,19 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	// Check if app already exists
 	existingApp, err := m.store.GetByName(ctx, req.Username, req.AppName)
 	var app *v1.App
+	var subdomain string
 
 	if err == nil && existingApp != nil {
+		// A redeploy keeps the app's stored subdomain: the route is programmed
+		// from it, and a request for a different one is refused, so the
+		// routed label is always the one the record holds. The stored label
+		// is not re-validated, so apps created before validation keep
+		// deploying.
+		subdomain = existingApp.Subdomain
+		if req.Subdomain != "" && !sameAppHost(req.Subdomain, subdomain, m.baseDomain) {
+			return nil, nil, fmt.Errorf("%w: app %q already uses subdomain %q; delete the app and deploy it again to use another one",
+				ErrSubdomainChange, req.AppName, subdomain)
+		}
 		// Update existing app
 		app = existingApp
 		app.Port = port
@@ -124,6 +141,18 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 		app.UpdatedAt = timestamppb.Now()
 		app.ErrorMessage = ""
 	} else {
+		// Generate subdomain if not provided
+		subdomain = req.Subdomain
+		if subdomain == "" {
+			subdomain = fmt.Sprintf("%s-%s", req.Username, req.AppName)
+		}
+		if err := ValidateAppSubdomain(subdomain); err != nil {
+			return nil, nil, err
+		}
+		if err := checkSubdomainFree(ctx, m.store, m.baseDomain, subdomain, req.Username, req.AppName); err != nil {
+			return nil, nil, err
+		}
+
 		// Create new app
 		app = &v1.App{
 			Id:            uuid.New().String(),
@@ -218,7 +247,9 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	if err != nil {
 		app.State = v1.AppState_APP_STATE_FAILED
 		app.ErrorMessage = fmt.Sprintf("build failed: %v", err)
-		if saveErr := m.store.Save(ctx, app); saveErr != nil {
+		// The build outlives a caller that gave up (#4596), so ctx may have
+		// ended by now; the failure is recorded all the same.
+		if saveErr := m.store.Save(context.WithoutCancel(ctx), app); saveErr != nil {
 			log.Printf("[Manager] failed to persist FAILED state for app %q: %v", app.Name, saveErr)
 		}
 		return nil, nil, fmt.Errorf("build failed: %w", err)
@@ -237,9 +268,12 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	}
 
 	// Configure reverse proxy
+	routeAdded := false
 	if err := m.proxy.AddRoute(subdomain, containerInfo.IPAddress, int(port)); err != nil {
 		// Log but don't fail - app is running, just not publicly accessible
 		app.ErrorMessage = fmt.Sprintf("warning: proxy configuration failed: %v", err)
+	} else {
+		routeAdded = true
 	}
 
 	// Update final state
@@ -247,10 +281,40 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	app.DeployedAt = timestamppb.Now()
 	app.UpdatedAt = timestamppb.Now()
 	if err := m.store.Save(ctx, app); err != nil {
+		if routeAdded {
+			m.rollbackRoute(ctx, app)
+		}
 		return nil, nil, fmt.Errorf("failed to save final state: %w", err)
 	}
 
 	return app, detectedLang, nil
+}
+
+// rollbackRoute handles a route DeployApp just added when its final save
+// failed. The route is removed only when no stored app holds the label, so no
+// route is left for a label no record holds; when this app's own row still
+// holds it (a redeploy of a live app, or a new app's first save) the route is
+// kept and stays consistent with the record. When another app holds the label
+// the route is kept too: in one daemon process that cannot happen (this app's
+// row holds the label and the app lock keeps it there), and with a second
+// daemon on the same apps database and proxy the route this deploy appended
+// is kept next to the holder's (which of the two comes first in the route list
+// depends on the order they were added) — this rollback does not protect that
+// topology.
+// When the holders cannot be read the route is kept and logged.
+func (m *Manager) rollbackRoute(ctx context.Context, app *v1.App) {
+	holders, err := m.store.SubdomainHolders(ctx, appHostForms(app.Subdomain, m.baseDomain))
+	if err != nil {
+		log.Printf("[Manager] DeployApp: final save failed and the holder of %q cannot be read, route kept: %v", app.Subdomain, err)
+		return
+	}
+	if len(holders) > 0 {
+		log.Printf("[Manager] DeployApp: final save failed; %q is still held by a stored app, route kept", app.Subdomain)
+		return
+	}
+	if err := m.proxy.RemoveRoute(app.Subdomain); err != nil {
+		log.Printf("[Manager] DeployApp: final save failed and removing the route for %q failed: %v", app.Subdomain, err)
+	}
 }
 
 // StopApp stops a running application
@@ -350,6 +414,18 @@ func (m *Manager) RestartApp(ctx context.Context, username, appName string) (*v1
 
 // DeleteApp deletes an application
 func (m *Manager) DeleteApp(ctx context.Context, username, appName string, removeData bool) error {
+	// A deploy of this app holds its lock until its final save (#4542 B4),
+	// and another delete holds it while it runs. Refuse at once instead of
+	// waiting behind a build of unknown length.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	release, ok := m.locks.tryLock(username, appName)
+	if !ok {
+		return fmt.Errorf("%w: app %q", ErrAppBusy, appName)
+	}
+	defer release()
+
 	app, err := m.store.GetByName(ctx, username, appName)
 	if err != nil {
 		return fmt.Errorf("app not found: %w", err)

@@ -633,7 +633,7 @@ func runPoolJoin(cmd *cobra.Command, args []string) error {
 	// or the cloud webui. Advisory only, same as `doctor`: it does not block
 	// the join. The metadata block goes first so the posture printed reports
 	// whether it took, not the state just before it ran (#2298).
-	applyMetadataBlock(cmd, hostharden.DefaultBridge)
+	metadataBlock(cmd, hostharden.DefaultBridge)
 	printPosture(hostcheck.RunPosture())
 
 	// 5b. Verify the tunnel handshake was actually ACCEPTED before claiming

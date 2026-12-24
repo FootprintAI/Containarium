@@ -48,6 +48,32 @@ func tenantLoopbackRule() []string {
 	}
 }
 
+// MetadataIPv6 are the cloud metadata endpoints served over IPv6: AWS IMDS
+// and GCP metadata (internal/notify lists the same ones for its SSRF guard).
+// MetadataIP is their IPv4 counterpart.
+var MetadataIPv6 = []string{"fd00:ec2::254", "fd20:ce::254"}
+
+// tenantMetadataRule rejects connections that a tenant account's own process
+// opens to the cloud metadata address addr (MetadataIP for iptables, one of
+// MetadataIPv6 for ip6tables). It is the host-side counterpart of the bridge
+// FORWARD rule (which covers traffic from containers): a tenant's SSH port
+// forward (-L) is opened by sshd on the host as that account, so it leaves
+// through OUTPUT, not through the bridge. Unlike the loopback rule it has no
+// -o match, since the route to the address depends on the host. The SYN-only
+// match and the REJECT are explained on tenantLoopbackRule; the host's own
+// tooling (guest agent, cloud CLI) runs as other accounts and is untouched.
+// Its order relative to the loopback rule does not matter: both are inserted
+// at the top of OUTPUT and no packet matches both (-o lo against a
+// non-loopback destination).
+func tenantMetadataRule(addr string) []string {
+	return []string{
+		"OUTPUT", "-d", addr,
+		"-p", "tcp", "--syn",
+		"-m", "owner", "--gid-owner", TenantGroup, "--suppl-groups",
+		"-j", "REJECT", "--reject-with", "tcp-reset",
+	}
+}
+
 // DetailKind says how a line of BlockTenantLoopback's report should be read.
 type DetailKind int
 
@@ -68,16 +94,17 @@ type Detail struct {
 }
 
 // BlockResult is what BlockTenantLoopback did. RuleInPlace is true once the
-// IPv4 rule is present, even when a later step failed, so a caller can still
-// install the boot unit that re-applies it.
+// IPv4 loopback rule is present, even when a later step (a metadata rule, an
+// IPv6 rule, an account join) failed, so a caller can still install the boot
+// unit that re-applies the rules.
 type BlockResult struct {
 	Details     []Detail
 	RuleInPlace bool
 }
 
 // xtables lock waits, in seconds. The command and the daemon's check wait at
-// most DefaultXtablesWait, so the check cannot hold the account lock for
-// long; the boot unit passes BootXtablesWait, so a lock held at boot does not
+// most DefaultXtablesWait per call, and the check stops at the first call
+// that cannot answer, so it cannot hold the account lock for long; the boot unit passes BootXtablesWait, so a lock held at boot does not
 // leave sshd up without the rule (the unit's TimeoutStartSec still bounds it).
 const (
 	DefaultXtablesWait = 5
@@ -89,10 +116,12 @@ const (
 const AccountLockFile = "/var/lock/containarium-useradd.lock"
 
 // BlockTenantLoopback makes sure TenantGroup exists, inserts the loopback rule
-// for IPv4 and, when IPv6 is up on lo, IPv6, then adds every tenant account on
-// the host to the group. The rule goes in before the per-account loop so a slow
-// loop never delays it. IPv6 loopback that is up but cannot be covered is an
-// error. Idempotent. It is not applied by enrollment: run it on a host you can
+// and the metadata rule (MetadataIP) for IPv4 and, when IPv6 is up on lo, the
+// loopback rule and the MetadataIPv6 rules for IPv6, then adds every tenant
+// account on the host to the group. The rules go in before the per-account
+// loop so a slow loop never delays them. A metadata rule that cannot be
+// inserted, and IPv6 that is up on lo but cannot be covered, are errors; the
+// rules that went in stay. Idempotent. It is not applied by enrollment: run it on a host you can
 // reach another way if it goes wrong.
 //
 // xtWait is how long each iptables call waits for the xtables lock, in
@@ -117,18 +146,8 @@ func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, proc
 		return res, err
 	}
 
-	rule := tenantLoopbackRule()
-	ruleText := strings.Join(rule, " ")
 	insert := func(tool string) error {
-		if _, err := run(tool, xtArgs(xtWait, "-C")...); err == nil {
-			add(DetailDone, "already present: %s %s", tool, ruleText)
-			return nil
-		}
-		if out, err := run(tool, xtArgs(xtWait, "-I")...); err != nil {
-			return fmt.Errorf("%s -I %s: %w: %s", tool, ruleText, err, strings.TrimSpace(string(out)))
-		}
-		add(DetailDone, "inserted: %s -I %s", tool, ruleText)
-		return nil
+		return insertRule(run, tool, tenantLoopbackRule(), xtWait, add)
 	}
 	if err := insert("iptables"); err != nil {
 		return res, err
@@ -136,13 +155,31 @@ func blockTenantLoopback(run runner, sleep func(time.Duration), passwdPath, proc
 	res.RuleInPlace = true
 
 	var errs []error
+	// The metadata rules: MetadataIP with iptables, and MetadataIPv6 with
+	// ip6tables when IPv6 is up on lo, the same test the IPv6 loopback rule
+	// uses. A failure is reported and returned, and the account loop still
+	// runs, so the rules that are in place cover every account.
+	if err := insertRule(run, "iptables", tenantMetadataRule(MetadataIP), xtWait, add); err != nil {
+		add(DetailWarning, "the tenant block on %s is NOT in place", MetadataIP)
+		errs = append(errs, err)
+	}
 	if ipv6LoopbackUp(procRoot) {
 		if err := insert("ip6tables"); err != nil {
 			add(DetailWarning, "IPv6 loopback is up but NOT covered: tenants can still reach [::1]")
 			errs = append(errs, fmt.Errorf("IPv6 loopback is up but not covered: %w", err))
 		}
+		for _, addr := range MetadataIPv6 {
+			if err := insertRule(run, "ip6tables", tenantMetadataRule(addr), xtWait, add); err != nil {
+				add(DetailWarning, "IPv6 is up but the tenant block on the IPv6 metadata address %s is NOT in place", addr)
+				errs = append(errs, fmt.Errorf("IPv6 metadata address %s not covered: %w", addr, err))
+			}
+		}
 	} else {
-		add(DetailNote, "IPv6 is off on lo: no IPv6 rule needed")
+		// The loopback test is exact for [::1], but the metadata endpoints are
+		// reached through the uplink: say the rules were skipped, not unneeded.
+		add(DetailNote, "IPv6 is off on lo: IPv6 rules skipped (loopback [::1], metadata %s); "+
+			"if IPv6 is on another interface, the IPv6 metadata endpoints are NOT covered on this host",
+			strings.Join(MetadataIPv6, ", "))
 	}
 
 	// One account that cannot join must not stop the others: carry on and
@@ -175,12 +212,40 @@ func ipv6LoopbackUp(procRoot string) bool {
 	return strings.TrimSpace(string(b)) == "0"
 }
 
-// xtArgs is the iptables/ip6tables argument list for op on the tenant rule.
+// tenantRules are the rules blockTenantLoopback inserts with tool, in the
+// order it inserts them.
+func tenantRules(tool string) [][]string {
+	if tool == "ip6tables" {
+		rules := [][]string{tenantLoopbackRule()}
+		for _, a := range MetadataIPv6 {
+			rules = append(rules, tenantMetadataRule(a))
+		}
+		return rules
+	}
+	return [][]string{tenantLoopbackRule(), tenantMetadataRule(MetadataIP)}
+}
+
+// xtArgsFor is the iptables/ip6tables argument list for op on rule.
 // -w <wait> waits that many seconds for the xtables lock instead of failing
 // at once when another process holds it, and never longer (a timeout exits
 // non-1 and is read as "cannot answer").
-func xtArgs(wait int, op string) []string {
-	return append([]string{"-w", strconv.Itoa(wait), op}, tenantLoopbackRule()...)
+func xtArgsFor(rule []string, wait int, op string) []string {
+	return append([]string{"-w", strconv.Itoa(wait), op}, rule...)
+}
+
+// insertRule inserts rule with tool unless `-C` already finds it, and
+// reports which it did through add.
+func insertRule(run runner, tool string, rule []string, xtWait int, add func(DetailKind, string, ...any)) error {
+	ruleText := strings.Join(rule, " ")
+	if _, err := run(tool, xtArgsFor(rule, xtWait, "-C")...); err == nil {
+		add(DetailDone, "already present: %s %s", tool, ruleText)
+		return nil
+	}
+	if out, err := run(tool, xtArgsFor(rule, xtWait, "-I")...); err != nil {
+		return fmt.Errorf("%s -I %s: %w: %s", tool, ruleText, err, strings.TrimSpace(string(out)))
+	}
+	add(DetailDone, "inserted: %s -I %s", tool, ruleText)
+	return nil
 }
 
 // joinAccount runs `usermod -aG TenantGroup <user>` under the account lock.
@@ -219,9 +284,10 @@ func runUnderAccountLock(run runner, sleep func(time.Duration), name string, arg
 }
 
 // JoinTenantGroup puts a tenant account in TenantGroup, the group the
-// loopback rule names. It reports whether the rule (IPv4 or IPv6) is in place
-// on this host, so a caller can fail account setup when an account would be
-// left outside an active block, and only warn when the block is not applied.
+// tenant rules name. It reports whether any of them (loopback or metadata,
+// IPv4 or IPv6) is in place on this host, so a caller can fail account setup
+// when an account would be left outside an active block, and only warn when
+// the block is not applied.
 func JoinTenantGroup(username string) (blockActive bool, err error) {
 	return joinTenantGroup(defaultRunner, time.Sleep, username)
 }
@@ -243,36 +309,45 @@ func joinTenantGroup(run runner, sleep func(time.Duration), username string) (bo
 	// gid: found, or the listing fails, is active; not found means the block
 	// was never applied.
 	groupMissing := groupAbsent(run, TenantGroup)
-	var unknown []error
 	for _, tool := range []string{"iptables", "ip6tables"} {
-		out, cerr := run(tool, xtArgs(DefaultXtablesWait, "-C")...)
-		if cerr == nil {
-			return true, err
-		}
-		var exit interface{ ExitCode() int }
-		if errors.Is(cerr, exec.ErrNotFound) {
-			continue // the tool is not installed, so no such rule can be in place
-		}
-		hasExit := errors.As(cerr, &exit)
-		if hasExit && exit.ExitCode() == 2 && groupMissing {
-			listed, lerr := run(tool, "-w", strconv.Itoa(DefaultXtablesWait), "-S", "OUTPUT")
-			if lerr == nil && !listsTenantRule(string(listed)) {
-				continue
-			}
-			if lerr == nil {
+		listed := false
+		for _, rule := range tenantRules(tool) {
+			out, cerr := run(tool, xtArgsFor(rule, DefaultXtablesWait, "-C")...)
+			if cerr == nil {
 				return true, err
 			}
-			unknown = append(unknown, fmt.Errorf("%s -S OUTPUT: %w", tool, lerr))
-			continue
+			if errors.Is(cerr, exec.ErrNotFound) {
+				break // the tool is not installed, so no such rule can be in place
+			}
+			var exit interface{ ExitCode() int }
+			hasExit := errors.As(cerr, &exit)
+			if hasExit && exit.ExitCode() == 2 && groupMissing {
+				if listed {
+					continue // the listing already covered every rule of this tool
+				}
+				listed = true
+				listing, lerr := run(tool, "-w", strconv.Itoa(DefaultXtablesWait), "-S", "OUTPUT")
+				if lerr == nil && !listsTenantRule(string(listing)) {
+					continue
+				}
+				if lerr == nil {
+					return true, err
+				}
+				return true, cannotTell(err, fmt.Errorf("%s -S OUTPUT: %w", tool, lerr))
+			}
+			if !hasExit || exit.ExitCode() != 1 {
+				// The answer is already "active": stop here rather than
+				// wait on the remaining checks under the account lock.
+				return true, cannotTell(err, fmt.Errorf("%s -C: %w: %s", tool, cerr, strings.TrimSpace(string(out))))
+			}
 		}
-		if !hasExit || exit.ExitCode() != 1 {
-			unknown = append(unknown, fmt.Errorf("%s -C: %w: %s", tool, cerr, strings.TrimSpace(string(out))))
-		}
-	}
-	if len(unknown) > 0 {
-		return true, errors.Join(err, fmt.Errorf("could not tell whether the loopback block is active, treating it as active: %w", errors.Join(unknown...)))
 	}
 	return false, err
+}
+
+// cannotTell joins the join error with a rule check that could not answer.
+func cannotTell(err, check error) error {
+	return errors.Join(err, fmt.Errorf("could not tell whether the tenant block is active, treating it as active: %w", check))
 }
 
 func ensureGroup(run runner, sleep func(time.Duration), group string) error {
@@ -284,8 +359,9 @@ func ensureGroup(run runner, sleep func(time.Duration), group string) error {
 }
 
 // listsTenantRule reports whether an `iptables -S OUTPUT` listing holds the
-// tenant loopback rule's shape: an OUTPUT rule on lo for TCP with an owner
-// group match including supplementary groups, rejected with a TCP reset.
+// shape of a tenant rule: an OUTPUT rule on lo, or to a metadata address
+// (MetadataIP or one of MetadataIPv6), for TCP with an owner group match
+// including supplementary groups, rejected with a TCP reset.
 // The group is not compared: -S prints a number, and a deleted group's gid
 // cannot be told from another's, so any gid counts (the fail-closed side).
 func listsTenantRule(listing string) bool {
@@ -294,12 +370,23 @@ func listsTenantRule(listing string) bool {
 		if len(f) < 2 || f[0] != "-A" || f[1] != "OUTPUT" {
 			continue
 		}
-		if hasPair(f, "-o", "lo") && hasPair(f, "-p", "tcp") && hasValue(f, "--gid-owner") &&
+		if (hasPair(f, "-o", "lo") || toMetadataAddr(f)) && hasPair(f, "-p", "tcp") && hasValue(f, "--gid-owner") &&
 			slices.Contains(f, "--suppl-groups") && hasPair(f, "-j", "REJECT") && hasPair(f, "--reject-with", "tcp-reset") {
 			return true
 		}
 	}
 	return false
+}
+
+// toMetadataAddr reports whether a listed rule's destination (-d, printed
+// with its prefix length) is a metadata address.
+func toMetadataAddr(f []string) bool {
+	i := slices.Index(f, "-d")
+	if i < 0 || i+1 >= len(f) {
+		return false
+	}
+	d := strings.TrimSuffix(strings.TrimSuffix(f[i+1], "/32"), "/128")
+	return d == MetadataIP || slices.Contains(MetadataIPv6, d)
 }
 
 func hasPair(f []string, opt, val string) bool {
@@ -369,7 +456,7 @@ func InstallTenantLoopbackUnit(containariumBin string) error {
 
 func installTenantLoopbackUnit(run runner, unitPath, containariumBin string) error {
 	unit := fmt.Sprintf(`[Unit]
-Description=Re-apply the tenant loopback block after reboot
+Description=Re-apply the tenant loopback and metadata block after reboot
 Before=ssh.service sshd.service
 After=netfilter-persistent.service firewalld.service ufw.service
 

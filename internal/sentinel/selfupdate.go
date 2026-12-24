@@ -14,10 +14,24 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/releases"
+	"github.com/footprintai/containarium/pkg/version"
 )
 
+// githubReleaseBaseURL is the root of the project's release downloads. A var,
+// not a const, so a test can point it at a local server and count requests.
+var githubReleaseBaseURL = "https://github.com/FootprintAI/Containarium/releases/download"
+
+// latestReleaseTag resolves "latest" to a concrete tag through the GitHub
+// API. A var so a test can stand in for the network call.
+var latestReleaseTag = func(ctx context.Context) (string, error) {
+	rel, _, err := releases.NewClient().Latest(ctx)
+	if err != nil {
+		return "", err
+	}
+	return rel.TagName, nil
+}
+
 const (
-	githubReleaseBaseURL = "https://github.com/FootprintAI/Containarium/releases/download"
 	// releaseBinaryName names the daemon artifact fetched from a GitHub
 	// release. #1779 (design doc, Rollout Phase 1): containarium-* becomes
 	// the client build in Phase 2, so from release N on, the self-update
@@ -30,11 +44,27 @@ const (
 
 type fetchReleaseRequest struct {
 	Tag string `json:"tag"`
+	// AllowDowngrade permits a tag older than the running sentinel.
+	AllowDowngrade bool `json:"allow_downgrade,omitempty"`
+}
+
+type fetchReleaseError struct {
+	Error string `json:"error"`
+}
+
+// writeFetchReleaseError writes msg as a JSON error body. The message can
+// quote a caller-supplied tag, so it is encoded, never spliced into a string.
+func writeFetchReleaseError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(fetchReleaseError{Error: msg})
 }
 
 // fetchReleaseHandler returns an HTTP handler for POST /sentinel/fetch-release.
 // It downloads the named release from GitHub, verifies SHA256SUMS.txt,
 // smoke-tests the binary, atomically swaps it, and restarts the sentinel service.
+// A tag older than the running version is refused with 409 unless the request
+// sets allow_downgrade; that includes the tag "latest" resolved to.
 func fetchReleaseHandler(binaryPath string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -55,13 +85,14 @@ func fetchReleaseHandler(binaryPath string) http.Handler {
 		ctx := r.Context()
 
 		// Resolve "latest" → concrete tag via GitHub API.
-		if tag == "latest" {
-			rel, _, err := releases.NewClient().Latest(ctx)
+		resolved := tag == "latest"
+		if resolved {
+			latest, err := latestReleaseTag(ctx)
 			if err != nil {
-				http.Error(w, fmt.Sprintf(`{"error":"resolve latest tag: %v"}`, err), http.StatusBadGateway)
+				writeFetchReleaseError(w, http.StatusBadGateway, fmt.Sprintf("resolve latest tag: %v", err))
 				return
 			}
-			tag = rel.TagName
+			tag = latest
 		}
 
 		// Normalise: ensure the "v" prefix that GitHub release URLs require.
@@ -69,11 +100,29 @@ func fetchReleaseHandler(binaryPath string) http.Handler {
 			tag = "v" + tag
 		}
 
-		log.Printf("[sentinel-selfupdate] operator requested upgrade to %s", tag)
+		if err := validateReleaseTag(tag); err != nil {
+			// A tag the caller sent is the caller's error. A tag that
+			// "latest" resolved to is not: the request was valid.
+			status := http.StatusBadRequest
+			if resolved {
+				status = http.StatusBadGateway
+			}
+			log.Printf("[sentinel-selfupdate] refused upgrade request: %v", err)
+			writeFetchReleaseError(w, status, err.Error())
+			return
+		}
+
+		if err := releases.CheckDowngrade(version.GetVersion(), tag, req.AllowDowngrade); err != nil {
+			log.Printf("[sentinel-selfupdate] refused upgrade request: %v", err)
+			writeFetchReleaseError(w, http.StatusConflict, err.Error())
+			return
+		}
+
+		log.Printf("[sentinel-selfupdate] operator requested upgrade to %s (from %s, allow_downgrade=%v)", tag, version.GetVersion(), req.AllowDowngrade)
 
 		if err := fetchAndInstallRelease(ctx, tag, binaryPath); err != nil {
 			log.Printf("[sentinel-selfupdate] upgrade to %s failed: %v", tag, err)
-			http.Error(w, fmt.Sprintf(`{"error":"%v"}`, err), http.StatusInternalServerError)
+			writeFetchReleaseError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 
@@ -97,11 +146,24 @@ func fetchReleaseHandler(binaryPath string) http.Handler {
 	})
 }
 
+// errInvalidReleaseTag is what validateReleaseTag returns, wrapped with the
+// quoted tag.
+var errInvalidReleaseTag = releases.ErrInvalidTag
+
+// validateReleaseTag rejects anything that is not a plain release tag; the
+// daemon's own GitHub upgrade path applies the same check.
+func validateReleaseTag(tag string) error { return releases.ValidateTag(tag) }
+
 // fetchAndInstallRelease downloads the containarium-linux-amd64 binary for
 // the given tag from GitHub Releases, verifies it against SHA256SUMS.txt,
 // smoke-tests it with `version`, and atomically swaps the sentinel binary.
 // Callers restart the sentinel service after this returns nil.
 func fetchAndInstallRelease(ctx context.Context, tag, binaryPath string) error {
+	// The tag becomes a path segment of the download URL, so it must not be
+	// able to climb out of the project's release path.
+	if err := validateReleaseTag(tag); err != nil {
+		return err
+	}
 	base := githubReleaseBaseURL + "/" + tag
 	binURL := base + "/" + releaseBinaryName
 	sumsURL := base + "/SHA256SUMS.txt"

@@ -136,6 +136,10 @@ func (m *Manager) MetricsHandler() http.HandlerFunc {
 		if m.certStore != nil {
 			fmt.Fprint(w, renderCertSyncMetrics(m.certStore.RejectedCounts()))
 		}
+		if m.keyStore != nil {
+			claims := m.keyStore.LoginClaims("")
+			fmt.Fprint(w, renderLoginClaimMetrics(claims.Stats, claims.Unsaved))
+		}
 		if controller := m.sshUpstreamController(); controller != nil || m.config.SSHUpstreamPolicy != "" {
 			faulted := 0
 			if m.sshUpstreamStartupFault.Load() || (controller != nil && controller.Faulted()) {

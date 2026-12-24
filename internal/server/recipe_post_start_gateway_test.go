@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -165,6 +166,9 @@ func (b gatewayDeployBoxes) ExecWithExitCode(name string, command []string) (str
 // TestDeployRecipe_WarnsWhenGatewayHostUnresolved: a deploy whose configured
 // gateway could not be set up carries a typed warning, and one with a working
 // gateway or with none carries nothing (#4529).
+// An async deploy answers before post_start has run, so it has the daemon log
+// line instead, written without the exec stderr that carries the marker
+// (#4552).
 func TestDeployRecipe_WarnsWhenGatewayHostUnresolved(t *testing.T) {
 	const resolves = "echo 'default via 192.0.2.1 dev eth0'"
 	for _, tc := range []struct {
@@ -179,50 +183,67 @@ func TestDeployRecipe_WarnsWhenGatewayHostUnresolved(t *testing.T) {
 		{"host resolves after an earlier unresolved run", true, resolves, true, false},
 		{"no gateway configured", false, "exit 1", false, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bin, unresolved := t.TempDir(), filepath.Join(t.TempDir(), "unresolved")
-			for _, tool := range []string{"awk", "test"} {
-				path, err := exec.LookPath(tool)
+		for _, async := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/async=%v", tc.name, async), func(t *testing.T) {
+				bin, unresolved := t.TempDir(), filepath.Join(t.TempDir(), "unresolved")
+				for _, tool := range []string{"awk", "test"} {
+					path, err := exec.LookPath(tool)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(bin, "ip"), []byte("#!/bin/sh\n"+tc.ip+"\n"), 0o700); err != nil { //nolint:gosec // test fake must be executable
+					t.Fatal(err)
+				}
+				if tc.stale {
+					if err := os.WriteFile(unresolved, []byte("1\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				catalog := recipes.New()
+				if err := catalog.LoadFromBytes([]byte("recipes:\n  - id: gw\n    image: x\n    model_gateway_provider: openai\n    post_start:\n      - 'true'\n")); err != nil {
+					t.Fatal(err)
+				}
+				srv := &RecipeServer{catalog: catalog, boxes: gatewayDeployBoxes{&fakeRecipeBoxes{}, bashBoxes{path: bin, unresolved: unresolved}}}
+				if tc.gateway {
+					srv.SetGatewayProvisioning(8080, []byte("secret"), []string{"openai"})
+				}
+				ctx := tenantWithScopes("alice", auth.ScopeContainersWrite)
+				logs := capturePostStartLog(t)
+				resp, err := srv.DeployRecipe(ctx, &pb.DeployRecipeRequest{RecipeId: "gw", Name: "alice", Async: async})
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("deploy: %v", err)
 				}
-				if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
-					t.Fatal(err)
+				if async {
+					// The background post_start holds the box's lock until it ends.
+					unlock, err := srv.postStartLocks.acquire(ctx, "alice")
+					if err != nil {
+						t.Fatal(err)
+					}
+					unlock()
+					const line = `[recipe] model gateway unresolved on "alice-container" (recipe "gw")`
+					if got := logs.String(); strings.Contains(got, line) != tc.wantWarn {
+						t.Errorf("daemon log has the gateway line = %v, want %v:\n%s", !tc.wantWarn, tc.wantWarn, got)
+					}
+					return
 				}
-			}
-			if err := os.WriteFile(filepath.Join(bin, "ip"), []byte("#!/bin/sh\n"+tc.ip+"\n"), 0o700); err != nil { //nolint:gosec // test fake must be executable
-				t.Fatal(err)
-			}
-			if tc.stale {
-				if err := os.WriteFile(unresolved, []byte("1\n"), 0o600); err != nil {
-					t.Fatal(err)
+				if !tc.wantWarn {
+					if len(resp.GetWarnings()) != 0 {
+						t.Fatalf("warnings = %v, want none", resp.GetWarnings())
+					}
+					return
 				}
-			}
-			catalog := recipes.New()
-			if err := catalog.LoadFromBytes([]byte("recipes:\n  - id: gw\n    image: x\n    model_gateway_provider: openai\n    post_start:\n      - 'true'\n")); err != nil {
-				t.Fatal(err)
-			}
-			srv := &RecipeServer{catalog: catalog, boxes: gatewayDeployBoxes{&fakeRecipeBoxes{}, bashBoxes{path: bin, unresolved: unresolved}}}
-			if tc.gateway {
-				srv.SetGatewayProvisioning(8080, []byte("secret"), []string{"openai"})
-			}
-			resp, err := srv.DeployRecipe(tenantWithScopes("alice", auth.ScopeContainersWrite), &pb.DeployRecipeRequest{RecipeId: "gw", Name: "alice"})
-			if err != nil {
-				t.Fatalf("deploy: %v", err)
-			}
-			if !tc.wantWarn {
-				if len(resp.GetWarnings()) != 0 {
-					t.Fatalf("warnings = %v, want none", resp.GetWarnings())
+				if len(resp.GetWarnings()) != 1 {
+					t.Fatalf("warnings = %v, want one", resp.GetWarnings())
 				}
-				return
-			}
-			if len(resp.GetWarnings()) != 1 {
-				t.Fatalf("warnings = %v, want one", resp.GetWarnings())
-			}
-			w := resp.GetWarnings()[0]
-			if w.GetCode() != pb.RecipeDeployWarningCode_RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED || w.GetMessage() == "" {
-				t.Errorf("warning = %v, want MODEL_GATEWAY_UNRESOLVED with a message", w)
-			}
-		})
+				w := resp.GetWarnings()[0]
+				if w.GetCode() != pb.RecipeDeployWarningCode_RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED || w.GetMessage() == "" {
+					t.Errorf("warning = %v, want MODEL_GATEWAY_UNRESOLVED with a message", w)
+				}
+			})
+		}
 	}
 }

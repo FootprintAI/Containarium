@@ -168,7 +168,7 @@ func logDaemonSentinelMisconfigOncePerInterval(r *http.Request) {
 	if !lastDaemonMisconfigLogNs.CompareAndSwap(last, now) {
 		return
 	}
-	log.Printf("[sentinel-hmac] WARNING: sentinel-auth secret unconfigured but request received for %s %s — set CONTAINARIUM_SENTINEL_AUTH_SECRET on the daemon host; until then every sentinel keysync/certsync cycle is failing", r.Method, r.URL.Path)
+	log.Printf("[sentinel-hmac] WARNING: sentinel-auth secret unconfigured but request received for %s %s — set CONTAINARIUM_SENTINEL_AUTH_SECRET on the daemon host, or fix CONTAINARIUM_SENTINEL_PUBLIC_KEY if it is set but invalid; until then every sentinel keysync/certsync cycle is failing", r.Method, r.URL.Path)
 }
 
 func computeSentinelSignature(secret []byte, method, path, ts string) string {

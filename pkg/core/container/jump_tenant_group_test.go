@@ -162,7 +162,7 @@ func TestCompleteJumpAccount(t *testing.T) {
 				func(string) (bool, error) { joined = true; return false, nil },
 				func(string) error { removed = true; return nil })
 			prev := ensureJumpAccountStateFn
-			ensureJumpAccountStateFn = func(string) error { return tt.stateErr }
+			ensureJumpAccountStateFn = func(string, bool) error { return tt.stateErr }
 			t.Cleanup(func() { ensureJumpAccountStateFn = prev })
 			err := completeJumpAccount("alice", tt.created)
 			if (err != nil) != tt.wantErr || removed != tt.wantRemoved || joined != tt.wantJoined {

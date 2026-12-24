@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -24,6 +25,18 @@ import (
 // boxFinalizer makes the reconciler tear the box down via the backend before
 // the Box CR is removed from the API server.
 const boxFinalizer = "containarium.dev/box"
+
+// tenantAdmittedCondition records, in the Box's status, the tenant the Box was
+// admitted with: its Message is that tenant. The reconciler holds the Box to
+// it, so a later change of spec.tenant cannot move the Box onto a tenant
+// another Box holds. It lives in status because status is a subresource (an
+// update of the Box itself cannot rewrite it), and in a condition because the
+// condition list is in every version of the Box CRD, so the record is kept on
+// a cluster whose CRD has not been updated.
+const (
+	tenantAdmittedCondition = "TenantAdmitted"
+	tenantAdmittedReason    = "Admitted"
+)
 
 // requeueInterval refreshes status while a box is still coming up.
 const requeueInterval = 30 * time.Second
@@ -73,13 +86,30 @@ func (r *BoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	ref := box.BoxRef{Tenant: tenantOf(&b)}
+	// The tenant this Box was admitted with is the one it holds, whatever its
+	// spec says now: the backend objects it may own carry that name.
+	admitted := admittedTenantOf(&b)
+	tenantChanged := admitted != "" && admitted != tenantOf(&b)
+	ref := box.BoxRef{Tenant: heldTenantOf(&b)}
 
-	// Deletion: tear down via the backend, then drop the finalizer.
+	// The tenant names the backend objects (box, SSH route, keys), and the
+	// backend keys them by that name alone, so one Box may hold a tenant at a
+	// time. Which one is decided here, across every namespace.
+	owner, err := r.tenantOwner(ctx, &b)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	holdsTenant := owner == nil
+
+	// Deletion: tear down via the backend, then drop the finalizer. A Box that
+	// does not hold its tenant owns nothing in the backend, so deleting it must
+	// not delete the holder's box.
 	if !b.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(&b, boxFinalizer) {
-			if err := r.Backend.Delete(ctx, ref, false); err != nil {
-				return ctrl.Result{}, fmt.Errorf("delete box %q: %w", ref.Tenant, err)
+			if holdsTenant {
+				if err := r.Backend.Delete(ctx, ref, false); err != nil {
+					return ctrl.Result{}, fmt.Errorf("delete box %q: %w", ref.Tenant, err)
+				}
 			}
 			controllerutil.RemoveFinalizer(&b, boxFinalizer)
 			if err := r.Update(ctx, &b); err != nil {
@@ -87,6 +117,29 @@ func (r *BoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			}
 		}
 		return ctrl.Result{}, nil
+	}
+
+	// The tenant is fixed once a Box is admitted. A Box whose spec now resolves
+	// to another tenant is refused without touching the backend: it does not
+	// claim the new tenant (which another Box may hold), and it keeps holding
+	// the one it was admitted with until it is deleted or its spec is restored.
+	// The CRD has the same rule, but a cluster may run without it.
+	if tenantChanged {
+		return r.markBoxFailed(ctx, &b, "TenantChanged",
+			fmt.Sprintf("the tenant of a Box cannot change (it was admitted as %q and now resolves to %q): restore it, or delete the Box and create a new one",
+				admitted, tenantOf(&b)))
+	}
+
+	// Another Box already holds this tenant: refuse, without a finalizer and
+	// without touching the backend. The refusal names no namespace or owner,
+	// since the creator of this Box may not be allowed to see the other one.
+	if !holdsTenant {
+		if _, err := r.markBoxFailed(ctx, &b, "TenantAlreadyClaimed",
+			fmt.Sprintf("tenant %q is already held by another Box", ref.Tenant)); err != nil {
+			return ctrl.Result{}, err
+		}
+		// Look again later: the holder may be deleted, which frees the tenant.
+		return ctrl.Result{RequeueAfter: requeueInterval}, nil
 	}
 
 	// A brand-new Box (no finalizer yet) must pass the shared naming rule;
@@ -103,6 +156,22 @@ func (r *BoxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			})
 			_ = r.Status().Update(ctx, &b)
 			return ctrl.Result{}, nil
+		}
+	}
+
+	// Record the tenant this Box is admitted with, before the finalizer and so
+	// before anything exists in the backend. A Box admitted by an earlier
+	// version (finalizer, no record) gets its record here, on its first pass.
+	if admitted == "" {
+		meta.SetStatusCondition(&b.Status.Conditions, metav1.Condition{
+			Type:               tenantAdmittedCondition,
+			Status:             metav1.ConditionTrue,
+			Reason:             tenantAdmittedReason,
+			Message:            ref.Tenant,
+			ObservedGeneration: b.Generation,
+		})
+		if err := r.Status().Update(ctx, &b); err != nil {
+			return ctrl.Result{}, fmt.Errorf("record the tenant of box %q: %w", ref.Tenant, err)
 		}
 	}
 
@@ -191,12 +260,77 @@ func (r *BoxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
+// tenantOwner returns the Box that holds b's tenant when that is not b, or nil
+// when b holds it. A Box's tenant here is the one it was admitted with (see
+// heldTenantOf), so a Box whose spec.tenant was changed afterwards still
+// counts for its first tenant and not for the new one. Among the Boxes of one
+// tenant, an admitted Box (one
+// that already has the finalizer, so it may own backend objects) beats one that
+// is not, then the oldest wins, then the lowest namespace/name, so every pass
+// and every replica reaches the same answer. A Box being deleted keeps its
+// claim until its finalizer is gone, so its tenant cannot be taken mid-teardown.
+func (r *BoxReconciler) tenantOwner(ctx context.Context, b *containariumv1alpha1.Box) (*containariumv1alpha1.Box, error) {
+	var all containariumv1alpha1.BoxList
+	if err := r.List(ctx, &all); err != nil {
+		return nil, fmt.Errorf("list boxes to resolve tenant %q: %w", heldTenantOf(b), err)
+	}
+	tenant := heldTenantOf(b)
+	claimants := []*containariumv1alpha1.Box{b}
+	for i := range all.Items {
+		o := &all.Items[i]
+		if o.UID == b.UID && o.Namespace == b.Namespace && o.Name == b.Name {
+			continue
+		}
+		if heldTenantOf(o) == tenant {
+			claimants = append(claimants, o)
+		}
+	}
+	sort.SliceStable(claimants, func(i, j int) bool { return claimsBefore(claimants[i], claimants[j]) })
+	if first := claimants[0]; first != b {
+		return first, nil
+	}
+	return nil, nil
+}
+
+// claimsBefore orders two Boxes that name the same tenant by who holds it.
+func claimsBefore(a, b *containariumv1alpha1.Box) bool {
+	if af, bf := controllerutil.ContainsFinalizer(a, boxFinalizer), controllerutil.ContainsFinalizer(b, boxFinalizer); af != bf {
+		return af
+	}
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return a.CreationTimestamp.Before(&b.CreationTimestamp)
+	}
+	if a.Namespace != b.Namespace {
+		return a.Namespace < b.Namespace
+	}
+	return a.Name < b.Name
+}
+
 // tenantOf resolves the routing key: spec.tenant, defaulting to the CR name.
 func tenantOf(b *containariumv1alpha1.Box) string {
 	if b.Spec.Tenant != "" {
 		return b.Spec.Tenant
 	}
 	return b.Name
+}
+
+// admittedTenantOf returns the tenant recorded when the Box was admitted, or ""
+// when it has no record yet.
+func admittedTenantOf(b *containariumv1alpha1.Box) string {
+	c := meta.FindStatusCondition(b.Status.Conditions, tenantAdmittedCondition)
+	if c == nil || c.Status != metav1.ConditionTrue {
+		return ""
+	}
+	return c.Message
+}
+
+// heldTenantOf is the tenant a Box holds or asks for: the one it was admitted
+// with, or the one its spec resolves to when it has not been admitted.
+func heldTenantOf(b *containariumv1alpha1.Box) string {
+	if t := admittedTenantOf(b); t != "" {
+		return t
+	}
+	return tenantOf(b)
 }
 
 // specFromBox translates a Box CR into the runtime-neutral box.BoxSpec.

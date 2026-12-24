@@ -173,6 +173,10 @@ message Recipe {
   // exports CONTAINARIUM_CONTEXT_DIR to it, and an agent on the box can read
   // the files the app writes there. Absent means no directory and no env var.
   RecipeContext context = 15;
+  // The recipe runs containers inside its box, so the deploy creates the box
+  // with enable_podman, subject to the daemon's privileged-Podman policy.
+  // When false the box is created without Podman.
+  bool requires_podman = 16;
 }
 
 // RecipeContext declares the files a recipe's app publishes as live context.

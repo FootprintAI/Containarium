@@ -100,6 +100,16 @@ func TestLogQuote_PrimaryRegistrationFields(t *testing.T) {
 			buf := captureSyncLog(t)
 			rec := httptest.NewRecorder()
 			m.PrimariesHandler()(rec, httptest.NewRequest(http.MethodPost, "/sentinel/primaries", bytes.NewReader(raw)))
+			if field == "hostname" {
+				// A hostname that is not a DNS name is refused (#4566). The
+				// refusal logs it quoted, in the lower case it is compared in.
+				require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+				out := buf.String()
+				require.NotContains(t, out, "\x1b")
+				require.NotContains(t, out, "\n[forged]")
+				require.Contains(t, out, strings.ToLower(logQuoteEscaped))
+				return
+			}
 			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 			assertLogQuoted(t, buf.String())
 			// #3476: the port is its own key=value, not glued to the quoted IP.

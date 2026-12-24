@@ -33,6 +33,9 @@ const forwardedCreationReadTimeout = 5 * time.Second
 // Creates of one username can overlap, and answer in any order. Each takes a
 // sequence number before it is sent, and only an answer newer than the last
 // one applied changes the record (#4536).
+//
+// A delete takes a number from the same sequence, and ends the creates of the
+// backend it acted on that were sent before it, no others (#4558).
 
 // forwardedCreation is what the newest answered create of a username left.
 // Each answer stores a new one, and a record is dropped by identity, so an
@@ -43,28 +46,88 @@ type forwardedCreation struct {
 	// still recognised as older.
 	backendID string
 	seq       uint64
+	// older is the newest create sent before this one that was accepted in
+	// flight on another peer: a delete that removes this one brings it back
+	// (#4558). Guarded by forwardedMu.
+	older *forwardedCreation
 }
 
-// nextForwardedCreationSeq orders a create among this daemon's creates.
+// nextForwardedCreationSeq orders a create or delete among this daemon's
+// creates and deletes.
 func (s *ContainerServer) nextForwardedCreationSeq() uint64 {
 	return s.forwardedSeq.Add(1)
 }
 
 // applyForwardedCreation records how the create numbered seq was accepted: in
-// flight on backendID, or, with "", leaving nothing to track here. It does
-// nothing and returns nil if a newer create of username has been applied.
+// flight on backendID, or, with "", leaving nothing to track here. It returns
+// nil, leaving the record as it was, if a newer create of username has been
+// applied, or if a delete sent after this create has acted on backendID.
 func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, backendID string) *forwardedCreation {
 	s.forwardedMu.Lock()
 	defer s.forwardedMu.Unlock()
-	if cur := s.forwardedCreations[username]; cur != nil && cur.seq > seq {
+	if backendID != "" && seq < s.forwardedDeletes[username][backendID] {
+		return nil
+	}
+	cur := s.forwardedCreations[username]
+	if cur != nil && cur.seq > seq {
+		if backendID != "" && backendID != cur.backendID && (cur.older == nil || cur.older.seq < seq) {
+			cur.older = &forwardedCreation{backendID: backendID, seq: seq}
+		}
 		return nil
 	}
 	if s.forwardedCreations == nil {
 		s.forwardedCreations = map[string]*forwardedCreation{}
 	}
 	rec := &forwardedCreation{backendID: backendID, seq: seq}
+	if cur != nil {
+		older := cur.older
+		if cur.backendID != "" {
+			older = &forwardedCreation{backendID: cur.backendID, seq: cur.seq}
+		}
+		// On the same peer the newer create replaces the older one.
+		if older != nil && older.backendID != backendID {
+			rec.older = older
+		}
+	}
 	s.forwardedCreations[username] = rec
 	return rec
+}
+
+// applyForwardedDelete records a successful delete of username's box: seq is
+// the delete's number and backendID the peer it acted on ("" for this daemon).
+// The creates it removed are dropped, and an older create on another backend
+// is tracked again (#4558).
+func (s *ContainerServer) applyForwardedDelete(username string, seq uint64, backendID string) {
+	s.forwardedMu.Lock()
+	defer s.forwardedMu.Unlock()
+	if backendID != "" && seq > s.forwardedDeletes[username][backendID] {
+		if s.forwardedDeletes == nil {
+			s.forwardedDeletes = map[string]map[string]uint64{}
+		}
+		if s.forwardedDeletes[username] == nil {
+			s.forwardedDeletes[username] = map[string]uint64{}
+		}
+		s.forwardedDeletes[username][backendID] = seq
+	}
+	cur := s.forwardedCreations[username]
+	if cur == nil {
+		return
+	}
+	older := cur.older
+	if older != nil && older.backendID == backendID && older.seq < seq {
+		older = nil
+	}
+	removed := cur.seq < seq && (cur.backendID == "" || cur.backendID == backendID)
+	switch {
+	case !removed:
+		cur.older = older
+	case older != nil:
+		s.forwardedCreations[username] = older
+	default:
+		// No seq: the create this record ordered against is gone, so the
+		// reply of an earlier one still in flight elsewhere is recorded.
+		s.forwardedCreations[username] = &forwardedCreation{}
+	}
 }
 
 // loadForwardedCreation returns username's record of a create in flight on a
@@ -83,7 +146,7 @@ func (s *ContainerServer) forgetForwardedCreation(username string, rec *forwarde
 	s.forwardedMu.Lock()
 	defer s.forwardedMu.Unlock()
 	if rec != nil && s.forwardedCreations[username] == rec {
-		s.forwardedCreations[username] = &forwardedCreation{seq: rec.seq}
+		s.forwardedCreations[username] = &forwardedCreation{seq: rec.seq, older: rec.older}
 	}
 }
 

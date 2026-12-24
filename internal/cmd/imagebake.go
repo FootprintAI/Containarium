@@ -44,7 +44,7 @@ own create path). Not available in remote --server mode.`,
 func init() {
 	rootCmd.AddCommand(imageBakeCmd)
 	imageBakeCmd.Flags().StringVar(&bakeImage, "image", "images:ubuntu/24.04", "Source image to bake from (same format as create --image)")
-	imageBakeCmd.Flags().BoolVar(&bakePodman, "podman", true, "Bake with Podman support (must match the creates that will use it)")
+	imageBakeCmd.Flags().BoolVar(&bakePodman, "podman", false, "Bake with Podman support (must match the creates that will use it; `containarium create` defaults to no Podman)")
 	imageBakeCmd.Flags().StringVar(&bakeOSType, "os-type", "", "Container OS type: ubuntu, rocky9, rhel9 (overrides --image, same rule as create)")
 }
 

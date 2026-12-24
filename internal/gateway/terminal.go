@@ -143,7 +143,7 @@ func NewTerminalHandler() (*TerminalHandler, error) {
 
 // Reasons a terminal upgrade is refused on origin grounds. They are
 // written into the 403 body so the refusal is not mistaken for a tenant
-// authorization failure (authorizeTenantWSAccess is never reached).
+// authorization failure from authorizeShellAccess.
 const (
 	originRequired   = "origin required"
 	originNotAllowed = "origin not allowed"

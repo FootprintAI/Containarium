@@ -5746,7 +5746,7 @@
     "/v1/model-gateway/keys/{keyOwner}/{provider}": {
       "get": {
         "summary": "Get a key owner's provider key status",
-        "description": "Returns set/unset, a fingerprint, and set_at. Never returns the key. Requires the gateway:admin scope.",
+        "description": "Returns set/unset, a fingerprint, and set_at. Never returns the key. Requires the gateway:admin scope; a token with no scopes claim also needs the admin role (and is refused in strict-scope mode).",
         "operationId": "ModelGatewayService_GetTenantProviderKeyStatus",
         "responses": {
           "200": {
@@ -5790,7 +5790,7 @@
       },
       "delete": {
         "summary": "Delete a key owner's provider key",
-        "description": "Removes the stored key and revokes the owner's live gateway tokens. Requires the gateway:admin scope.",
+        "description": "Removes the stored key and revokes the owner's live gateway tokens. Requires the gateway:admin scope; a token with no scopes claim also needs the admin role (and is refused in strict-scope mode).",
         "operationId": "ModelGatewayService_DeleteTenantProviderKey",
         "responses": {
           "200": {
@@ -5834,7 +5834,7 @@
       },
       "put": {
         "summary": "Set a key owner's provider key",
-        "description": "Stores (or rotates) the real upstream API key one key owner spends for one provider. Requires the gateway:admin scope. The response carries a fingerprint, never the key.",
+        "description": "Stores (or rotates) the real upstream API key one key owner spends for one provider. Requires the gateway:admin scope; a token with no scopes claim also needs the admin role (and is refused in strict-scope mode). The response carries a fingerprint, never the key.",
         "operationId": "ModelGatewayService_SetTenantProviderKey",
         "responses": {
           "200": {
@@ -13277,7 +13277,7 @@
         },
         "container": {
           "type": "string",
-          "description": "Container (tenant) to attach into."
+          "description": "Box to attach into. On Incus it must be the caller's own box, named as\n\"\u003ctenant\u003e\" or \"\u003ctenant\u003e-container\"; any other is PERMISSION_DENIED."
         },
         "mountPath": {
           "type": "string",
@@ -15377,7 +15377,7 @@
         },
         "enablePodman": {
           "type": "boolean",
-          "title": "Enable Podman support (optional, defaults to true)"
+          "title": "Enable Podman support (optional, defaults to false). On an LXC box it\nrequests nesting; where the daemon's privileged-Podman policy allows the\ncaller, it also makes the box privileged and AppArmor-unconfined\n(admin-only by default)"
         },
         "async": {
           "type": "boolean",
@@ -15607,7 +15607,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "Volume name."
+          "description": "Volume name, unique per tenant (see Volume.name for the allowed\ncharacters). A refused name is INVALID_ARGUMENT."
         },
         "sizeBytes": {
           "type": "string",
@@ -16267,7 +16267,8 @@
       "type": "object",
       "properties": {
         "container": {
-          "type": "string"
+          "type": "string",
+          "description": "Box to detach from; the same rule as AttachVolumeRequest.container."
         }
       }
     },
@@ -19104,7 +19105,7 @@
           "items": {
             "$ref": "#/definitions/AgentTrafficSurface"
           },
-          "description": "The client processes running at the last check, each value once. Empty\nwhen the process list was not read, and when the only client processes\nbelong to other users. The process list holds no command line."
+          "description": "The client processes running at the last check, each value once. Filled\nwhenever the process list was read, also when a later step left\n`coverage` UNKNOWN. Empty when the list was not read, and when the only\nclient processes belong to other users. The process list holds no\ncommand line."
         }
       },
       "description": "GuardrailHookBoxCoverage is one box's switch and last coverage result."
@@ -22285,6 +22286,10 @@
         "context": {
           "$ref": "#/definitions/RecipeContext",
           "description": "Live context the app publishes for the box's agents (#3726). When set,\npost_start creates ~\u003cbox_user\u003e/.containarium/context/\u003cid\u003e/ inside the box,\nexports CONTAINARIUM_CONTEXT_DIR to it, and an agent on the box can read\nthe files the app writes there. Absent means no directory and no env var."
+        },
+        "requiresPodman": {
+          "type": "boolean",
+          "description": "The recipe runs containers inside its box, so the deploy creates the box\nwith enable_podman, subject to the daemon's privileged-Podman policy.\nWhen false the box is created without Podman."
         }
       },
       "description": "Recipe is a declarative definition of a GPU/app workload that Containarium\ncan provision as a new dedicated container. The container is an LXC system\ncontainer; the recipe's image runs inside it via Podman (post_start),\nmirroring how the kubeflow stack runs k3s inside an LXC."
@@ -25225,7 +25230,7 @@
       "properties": {
         "socksAddress": {
           "type": "string",
-          "description": "SOCKS address reachable from inside the box, e.g. \"10.100.0.1:18080\".\nPoint the box's apps at socks5://\u003csocks_address\u003e (Chrome:\n--proxy-server=socks5://\u003csocks_address\u003e)."
+          "description": "SOCKS address reachable from inside the box, e.g. \"10.100.0.1:18080\".\nThis is an address only. The relay forwards bytes to the proxy the caller\nopened; when that proxy asks for a username and password (the one\n`containarium egress-via-client` starts does unless --socks-no-auth), the\ncaller holds them and the box's apps use\nsocks5://\u003cuser\u003e:\u003cpassword\u003e@\u003csocks_address\u003e. Without credentials on the\nproxy, apps use socks5://\u003csocks_address\u003e (Chrome:\n--proxy-server=socks5://\u003csocks_address\u003e)."
         }
       },
       "description": "StartEgressProxyResponse returns the in-box SOCKS address to point apps at."
@@ -27165,7 +27170,7 @@
         },
         "allowDowngrade": {
           "type": "boolean",
-          "description": "Permit github_tag to name a release older than the running daemon\nversion (a deliberate rollback). Default false: such a tag is refused\nwith FAILED_PRECONDITION. Only both-parse-as-semver comparisons can\nrefuse; \"latest\", dev builds and unparseable versions are not blocked.\nHas no effect on the sentinel-served path."
+          "description": "Permit github_tag to name a release older than the running daemon\nversion (a deliberate rollback). Default false: such a tag is refused\nwith FAILED_PRECONDITION. Only both-parse-as-semver comparisons can\nrefuse; dev builds and unparseable versions are not blocked. \"latest\"\nfollows the same rule, using the tag it resolves to.\nHas no effect on the sentinel-served path."
         }
       },
       "description": "TriggerUpgradeRequest asks a backend to upgrade its daemon binary now instead\nof waiting for the periodic auto-update tick. The daemon pulls the binary the\nsentinel currently serves (SHA-verified), smoke-tests it, swaps atomically\n(keeping the previous binary as .old), and restarts. See #354 Phase B."
@@ -27745,7 +27750,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "Volume name (unique within the pool)."
+          "description": "Volume name, unique per tenant. On Incus: letters, digits, '-' and '_',\nstarting and ending with a letter or digit; '.' is refused."
         },
         "pool": {
           "type": "string",

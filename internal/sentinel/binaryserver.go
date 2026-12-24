@@ -144,6 +144,12 @@ func buildBinaryServerMux(binaryPath string, manager *Manager) *http.ServeMux {
 	// authority the caller doesn't already have.
 	mux.Handle("/sentinel/keys/resync", manager.daemonAuthGate(manager.KeyResyncHandler()))
 
+	// Which backend holds each SSH login (#4584): list, and release the
+	// claims of a backend that is gone for good. Admin-secret gated: a
+	// release decides which backend receives a login's sessions. See
+	// LoginClaimsHandler.
+	mux.Handle("/sentinel/login-claims", auth.SentinelHMACMiddleware(manager.adminSecret, manager.LoginClaimsHandler()))
+
 	// Runtime tunnel-token registration — gated by the separate
 	// admin secret (CONTAINARIUM_SENTINEL_ADMIN_SECRET), not the
 	// cluster-wide daemon HMAC secret. See TunnelTokenRegisterHandler.
@@ -154,6 +160,11 @@ func buildBinaryServerMux(binaryPath string, manager *Manager) *http.ServeMux {
 	// routes here while every other method still reaches the register
 	// handler's own method check above. See TunnelTokenDeregisterHandler.
 	mux.Handle("DELETE /sentinel/tunnel-tokens", auth.SentinelHMACMiddleware(manager.adminSecret, manager.TunnelTokenDeregisterHandler()))
+
+	// Which owner holds each tunnel spot id and public name (#4566): list,
+	// bind, release. Admin-secret gated: it decides who receives a name's
+	// traffic. See TunnelClaimsHandler.
+	mux.Handle("/sentinel/tunnel-claims", auth.SentinelHMACMiddleware(manager.adminSecret, manager.TunnelClaimsHandler()))
 
 	// Take a backend out of unpinned placement rotation, and back in (#3508).
 	// Admin-secret gated like the token endpoints: a compromised daemon must

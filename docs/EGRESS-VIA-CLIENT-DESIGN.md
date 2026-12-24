@@ -63,6 +63,12 @@ containarium egress-via-client <box> [--socks-port 1080] [--show]
 - Runs on the operator's machine. Starts a local SOCKS (or `--socks host:port`
   to reuse one), opens the egress channel to the CP, and prints the in-box proxy
   address to point apps at (`socks5://127.0.0.1:P`).
+- The local SOCKS asks for a username and password (RFC 1929): the username is
+  the fixed `containarium`, the password is random for each session. The
+  command prints both as `socks5://containarium:<password>@addr`. Pass
+  `--socks-no-auth` for clients that cannot send SOCKS credentials (Chrome);
+  anyone who can reach the box host's loopback can then use the proxy (see
+  Security).
 - `--show` reveals the live stream count; Ctrl-C tears everything down.
 - MCP `egress_via_client` wraps the same Go function (thin).
 
@@ -77,8 +83,24 @@ containarium egress-via-client <box> [--socks-port 1080] [--show]
   from the box; it must be permitted by the box's egress allowlist (or a
   dedicated, audited exemption), so this cannot silently bypass egress controls.
 - **Never exposes a container sshd** (preserves the property in #808).
-- The client's SOCKS is bound to the client's own loopback; only the
-  authenticated channel reaches it.
+- **The client's SOCKS asks for a password by default.** The SOCKS is bound to
+  the client's own loopback, but `ssh -R` gives it a second listener on the
+  loopback of the host the box runs on, and that host is shared. The daemon's
+  relay only decides which listener the *box* is bridged to (it checks the
+  listener belongs to the box's account, and accepts only the box's source
+  address). It does not decide who else on the host may connect to that
+  listener. So the proxy itself checks a per-session random password, and a
+  client without it gets no proxy.
+- **`--socks-no-auth` gives that up, and a browser needs it.** Chrome cannot
+  send SOCKS credentials, so the headless-browser use this feature was built
+  for runs with `--socks-no-auth`. Any account that can reach the box host's
+  loopback while the session is up can then send traffic out through the
+  operator's machine, with the operator's address. The command says so when it
+  starts. What limits it: the listener is on loopback only, on a port sshd
+  picks, and exists only while the command runs. Use the password whenever the
+  client supports it (curl, most HTTP libraries); with a browser, keep the
+  session short. A control that does not depend on the client, so a
+  browser is covered too, is not built.
 
 ## Phased implementation
 

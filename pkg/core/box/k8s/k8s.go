@@ -354,7 +354,10 @@ func (b *Backend) Create(ctx context.Context, spec box.BoxSpec) (*box.BoxStatus,
 			return nil, fmt.Errorf("k8s: ensure pvc: %w", err)
 		}
 	}
-	if _, err := b.clientset.CoreV1().Secrets(ns).Create(ctx, secretObject(ns, tenant, b.boxAuthorizedKeys(spec.SSHKeys), spec.SSHKeys), metav1.CreateOptions{}); ignoreExists(err) != nil {
+	// routeKeys are the client keys the gateway route carries: the keys this
+	// create asks for, or the recorded ones when it carries none.
+	routeKeys, err := b.ensureTenantSecret(ctx, tenant, spec.SSHKeys)
+	if err != nil {
 		return nil, fmt.Errorf("k8s: ensure secret: %w", err)
 	}
 	if _, err := b.clientset.NetworkingV1().NetworkPolicies(ns).Create(ctx, networkPolicyObject(ns, tenant, b.cfg.GatewayNamespace), metav1.CreateOptions{}); ignoreExists(err) != nil {
@@ -376,7 +379,7 @@ func (b *Backend) Create(ctx context.Context, spec box.BoxSpec) (*box.BoxStatus,
 	}
 	// Program the SSH gateway so username=<tenant> routes to this box (no-op
 	// when the gateway isn't configured).
-	if err := b.router.ProgramRoute(ctx, tenant, spec.SSHKeys); err != nil {
+	if err := b.router.ProgramRoute(ctx, tenant, routeKeys); err != nil {
 		return nil, fmt.Errorf("k8s: ensure gateway pipe: %w", err)
 	}
 	return b.Get(ctx, spec.Ref)

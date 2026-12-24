@@ -37,7 +37,7 @@ func createWithPlacement(t *testing.T, place placement) CreateContainerRequest {
 
 	// withSSH=false skips the sentinel/SSH-key requirements; the creator is
 	// wired identically either way, and the creator is what is under test.
-	deps, _, err := buildMCPRunnerDeps(api, "", "", false, place)
+	deps, _, err := buildMCPRunnerDeps(api, "", "", false, place, false)
 	if err != nil {
 		t.Fatalf("buildMCPRunnerDeps: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestProvisionRunners_NoPlacementLeavesTheRequestUnchanged(t *testing.T) {
 			"untouched for callers that never asked for one", got.Pool, got.BackendID)
 	}
 	// The rest of the runner box shape must be unaffected either way.
-	if !got.EnablePodman || got.Image != "images:ubuntu/24.04" {
+	if got.EnablePodman || got.Image != "images:ubuntu/24.04" {
 		t.Errorf("runner box shape changed: podman=%v image=%q", got.EnablePodman, got.Image)
 	}
 }

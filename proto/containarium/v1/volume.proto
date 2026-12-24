@@ -107,7 +107,8 @@ message VolumeAttachment {
 
 // Volume is a CephFS custom (filesystem) volume.
 message Volume {
-  // Volume name (unique within the pool).
+  // Volume name, unique per tenant. On Incus: letters, digits, '-' and '_',
+  // starting and ending with a letter or digit; '.' is refused.
   string name = 1;
   // CephFS storage pool backing the volume.
   string pool = 2;
@@ -120,7 +121,8 @@ message Volume {
 }
 
 message CreateVolumeRequest {
-  // Volume name.
+  // Volume name, unique per tenant (see Volume.name for the allowed
+  // characters). A refused name is INVALID_ARGUMENT.
   string name = 1;
   // Quota in bytes. Required (> 0) so a shared scratch space can't grow
   // unbounded on the cluster.
@@ -174,7 +176,8 @@ message AttachVolumeRequest {
   string volume = 1;
   // CephFS pool. Empty = detected default.
   string pool = 2;
-  // Container (tenant) to attach into.
+  // Box to attach into. On Incus it must be the caller's own box, named as
+  // "<tenant>" or "<tenant>-container"; any other is PERMISSION_DENIED.
   string container = 3;
   // Mount path inside the container.
   string mount_path = 4;
@@ -188,6 +191,7 @@ message AttachVolumeResponse {
 
 message DetachVolumeRequest {
   string volume = 1;
+  // Box to detach from; the same rule as AttachVolumeRequest.container.
   string container = 2;
 }
 

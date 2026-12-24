@@ -52,7 +52,7 @@ func (m *Manager) ExistingContainerNames() (map[string]bool, error) {
 		return m.nameCache.names, nil
 	}
 
-	containers, err := m.incus.ListContainers()
+	list, err := m.listInstanceNames()
 	if err != nil {
 		if m.nameCache.names != nil {
 			return m.nameCache.names, nil
@@ -60,11 +60,35 @@ func (m *Manager) ExistingContainerNames() (map[string]bool, error) {
 		return nil, err
 	}
 
-	names := make(map[string]bool, len(containers))
-	for _, c := range containers {
-		names[c.Name] = true
+	names := make(map[string]bool, len(list))
+	for _, n := range list {
+		names[n] = true
 	}
 	m.nameCache.names = names
 	m.nameCache.fetchedAt = time.Now()
 	return names, nil
+}
+
+// instanceNameLister is the name-only listing a backend may offer.
+type instanceNameLister interface {
+	GetInstanceNames() ([]string, error)
+}
+
+// listInstanceNames returns every instance name. It prefers the backend's
+// name-only listing: ListContainers reads each instance's details and leaves
+// out, without an error, any instance whose read failed, and a box missing
+// from this snapshot loses its login in a 200 /authorized-keys answer (#4584).
+func (m *Manager) listInstanceNames() ([]string, error) {
+	if l, ok := m.incus.(instanceNameLister); ok {
+		return l.GetInstanceNames()
+	}
+	containers, err := m.incus.ListContainers()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(containers))
+	for i, c := range containers {
+		out[i] = c.Name
+	}
+	return out, nil
 }

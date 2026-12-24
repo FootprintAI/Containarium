@@ -291,7 +291,7 @@ export class ContaineriumClient {
       ssh_keys: request.sshKeys,
       labels: request.labels,
       image: request.image,
-      enable_podman: request.enablePodman ?? true,
+      enable_podman: request.enablePodman ?? false,
       stack: request.stack || '',
       static_ip: request.staticIp || '',
       gpu: request.gpu || '',

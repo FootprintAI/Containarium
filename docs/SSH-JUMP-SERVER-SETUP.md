@@ -386,7 +386,7 @@ then; the second check only stops a forged answer from being used).
   `http://127.0.0.1:<port>` (the default) instead. A URL whose host is not
   loopback is not checked.
 
-### 7. Blocking Tenant Connections to the Host Loopback (opt-in)
+### 7. Blocking Tenant Connections to the Host Loopback and the Cloud Metadata Address (opt-in)
 
 ```bash
 sudo containarium hostharden block-tenant-loopback [--persist]
@@ -395,7 +395,10 @@ sudo containarium hostharden block-tenant-loopback [--persist]
 A tenant can open a connection to the jump host's own loopback through SSH
 port forwarding (`ssh -L`), because sshd opens it as the tenant's account.
 The loopback holds services that are not meant for tenants (the daemon, the
-proxy admin API). This command:
+proxy admin API), and the cloud metadata address serves the host's instance
+credentials. The `block-metadata` command covers traffic from containers
+through the bridge; a forward that sshd opens on the host leaves through
+`OUTPUT` instead and needs its own rule. This command:
 
 - creates the `containarium-tenants` group and adds every tenant account to
   it: accounts with a regular uid, a home under `/home`, and either the
@@ -416,15 +419,34 @@ proxy admin API). This command:
   (ProxyJump) are not affected. Traffic to any of the host's own addresses
   (for example the bridge address) also leaves through `lo`, so it is covered
   too. The rule goes in before the accounts are added;
+- inserts an `OUTPUT` rule of the same shape for the cloud metadata
+  address: `169.254.169.254` with `iptables` and, when IPv6 is enabled on
+  `lo`, the IPv6 metadata endpoints `fd00:ec2::254` (AWS) and
+  `fd20:ce::254` (GCP) with `ip6tables`:
+
+  ```
+  -d 169.254.169.254 -p tcp --syn -m owner --gid-owner containarium-tenants --suppl-groups -j REJECT --reject-with tcp-reset
+  ```
+
+  It has no `-o` match, since the route to the address depends on the host.
+  Root and the host's own tooling (the daemon, the cloud guest agent) run as
+  other accounts and are not affected. Its position relative to the loopback
+  rule does not matter: no packet matches both;
+- if the IPv4 metadata rule cannot be inserted, the command prints a
+  `WARNING` and exits non-zero; the loopback rule stays in place and every
+  account is still added to the group;
 - if IPv6 is enabled on `lo` but `ip6tables` is missing or fails, the
-  command prints a `WARNING` and exits non-zero: IPv6 loopback (`[::1]`) is
-  not covered on that host. With IPv6 off on `lo` it notes that no IPv6 rule
-  is needed;
+  command prints a `WARNING` for each IPv6 rule that is not in place
+  (loopback `[::1]`, each IPv6 metadata address) and exits non-zero; the
+  IPv4 rules stay in place. With IPv6 off on `lo` it notes that the IPv6
+  rules were skipped and that, if IPv6 is on another interface, the IPv6
+  metadata endpoints are not covered on that host (exit 0);
 - with `--persist`, installs and enables
   `containarium-tenant-loopback-block.service`, a oneshot unit ordered after
   `netfilter-persistent`, `firewalld` and `ufw` (when present) and before
-  sshd, that re-applies the rule at boot. The unit is installed whenever the
-  IPv4 rule is in place, even if adding an account failed.
+  sshd, that re-applies the rules at boot. The unit is installed whenever the
+  IPv4 loopback rule is in place, even if a metadata rule or adding an
+  account failed.
 
 The daemon adds each tenant account it creates to the group, as the last
 step of account setup. On both account-creation paths the join runs under
@@ -440,7 +462,9 @@ that removal itself fails, the error says so and names the account, which
 may still be able to log in. Creating the group also runs under the account
 locks.
 
-To decide whether the rule is in place, a rule check that cannot answer (for
+To decide whether the block is in place, the daemon checks for any of the
+rules above (loopback or metadata, IPv4 or IPv6): one found is enough. A rule
+check that cannot answer (for
 example the firewall lock is held past five seconds, or the daemon is not
 root) counts as the rule being in place. The one exception is a host where
 the `containarium-tenants` group was never created: if the check fails only
@@ -460,7 +484,16 @@ Limits:
 - The boot unit waits up to 30 seconds for the firewall lock on each rule
   call; run by hand, the command waits up to 5 (`--xtables-wait`).
 - IPv6 is checked when the command runs. If IPv6 is enabled on `lo` later,
-  there is no IPv6 rule until the command runs again.
+  there are no IPv6 rules until the command runs again. The test is whether
+  IPv6 is enabled on `lo`: a host with IPv6 off on `lo` but on another
+  interface gets no IPv6 metadata rules.
+- Hosts that ran an earlier version have only the loopback rule. Run the
+  command again to add the metadata rules; a `--persist` host also gets
+  them at the next boot if its unit runs the updated binary.
+- Only the listed metadata addresses are covered. A provider endpoint on
+  another address (for example a container-credentials or platform agent
+  endpoint), and a host that rewrites the metadata address in `nat OUTPUT`
+  to a non-local proxy, are outside these rules.
 - A session that logged in before its account joined the group keeps its
   old groups until it reconnects.
 - The rule is runtime state. Anything that flushes `OUTPUT` removes it until

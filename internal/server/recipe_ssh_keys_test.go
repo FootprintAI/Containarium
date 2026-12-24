@@ -108,10 +108,9 @@ func TestDeployRecipe_NoSSHKeysInnerCreateUnchanged(t *testing.T) {
 		t.Fatalf("inner CreateContainer called %d times, want 1", len(got))
 	}
 	want := &pb.CreateContainerRequest{
-		Username:     "alice",
-		Image:        recipeBaseImage,
-		EnablePodman: true,
-		Resources:    resourceLimits(mustRecipe(t, srv, "plain"), nil),
+		Username:  "alice",
+		Image:     recipeBaseImage,
+		Resources: resourceLimits(mustRecipe(t, srv, "plain"), nil),
 	}
 	if !proto.Equal(got[0], want) {
 		t.Errorf("inner create = %v, want %v", got[0], want)

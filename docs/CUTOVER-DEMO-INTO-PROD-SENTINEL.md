@@ -272,6 +272,11 @@ Rollback is non-destructive on the prod side — the prod sentinel just stops ge
 2. Pool-tag prod backend (`--pool=prod --public-base-domain=<your-base-domain>`) if not already.
 3. Mint a demo-pool tunnel token, add to sentinel's `--tunnel-token-policy`.
 4. Stop the demo sentinel role; install `containarium-tunnel.service` with `--pool=demo --public-base-domain=<demo-base-domain>`.
+   A hostname, alias or base domain that another owner already holds on the
+   target sentinel is refused for the new one (handshake error, or
+   `409` from `/sentinel/primaries`). Release it first with `containarium
+   sentinel tunnel-claims release` — see "Who holds a spot id and a public
+   name" in `MULTI-POOL.md`.
 5. Verify `/sentinel/peers` and `/sentinel/primaries` on prod (both need a signed request to show pools — see Step 2 above).
 6. `curl --resolve` an existing demo hostname against prod sentinel IP — must succeed before DNS change.
 7. Cut DNS `*.<demo-base-domain>` to prod sentinel IP.

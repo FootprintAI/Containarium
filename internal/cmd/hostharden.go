@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -14,15 +15,15 @@ import (
 )
 
 // hostharden is internal plumbing (#1103 fix 3), not a documented top-level
-// workflow: `cloud enroll` and `pool join` invoke BlockMetadataFromBridge
-// directly, and the persistent systemd unit InstallPersistentUnit writes
+// workflow: `cloud enroll`, `cloud login`, `pool join` and `service install`
+// invoke BlockMetadataFromBridge directly, and the persistent systemd unit InstallPersistentUnit writes
 // shells out to THIS subcommand (rather than duplicating the iptables/incus
 // invocation inline) so the unit and the enrollment-time call can never
 // drift apart. Hidden from `containarium --help`; still fully usable if an
 // operator needs to re-run it by hand.
 var hostHardenCmd = &cobra.Command{
 	Use:    "hostharden",
-	Short:  "Narrow host-hardening mutations, applied by cloud enroll / pool join and the reboot unit they install",
+	Short:  "Narrow host-hardening mutations, applied by cloud enroll / cloud login / pool join / service install and the reboot unit they install",
 	Hidden: true,
 }
 
@@ -31,13 +32,15 @@ var hostHardenBlockMetadataCmd = &cobra.Command{
 	Short: "Idempotently drop FORWARDED traffic from <bridge>'s subnet to the cloud metadata endpoint",
 	Long: `Inserts (if not already present) an iptables FORWARD rule dropping traffic
 from <bridge>'s configured subnet to 169.254.169.254 — the cloud metadata
-endpoint every major provider serves at that link-local address. Scoped to
+endpoint every major provider serves at that link-local address. IPv4 only:
+it adds no ip6tables rule. Scoped to
 FORWARDED (container-bridge) traffic only; the host's own OUTPUT-originated
 requests are untouched, so cloud-provider tooling running on the host itself
 keeps working. See internal/hostharden and #1103.
 
 --persist also installs and enables the systemd unit that re-applies the
-rule on every boot — what ` + "`cloud enroll`" + ` / ` + "`pool join`" + ` do — so one command
+rule on every boot — what ` + "`cloud enroll`" + `, ` + "`cloud login`" + `, ` + "`pool join`" + ` and
+` + "`service install`" + ` do — so one command
 restores both halves the host posture check looks for (#2298). The unit
 itself runs this command WITHOUT --persist.`,
 	Args: cobra.ExactArgs(1),
@@ -46,12 +49,17 @@ itself runs this command WITHOUT --persist.`,
 
 var hostHardenBlockTenantLoopbackCmd = &cobra.Command{
 	Use:   "block-tenant-loopback",
-	Short: "Reject connections a tenant account opens to the host's loopback (SSH port forwarding)",
+	Short: "Reject connections a tenant account opens to the host's loopback or the cloud metadata address (SSH port forwarding)",
 	Long: `Puts every tenant SSH account on this host in the ` + hostharden.TenantGroup + ` group and
 inserts an OUTPUT rule rejecting new TCP connections to the loopback opened by
-that group, for IPv4 and (when IPv6 is on for lo) IPv6. A tenant can only open such a connection through
-SSH port forwarding (-L), and the host's loopback holds services that are not
-meant for tenants. Only connection attempts match (a SYN without ACK), so the
+that group, and rules rejecting new TCP connections by that group to the
+cloud metadata address: ` + hostharden.MetadataIP + ` with iptables and, when IPv6
+is on for lo, ` + strings.Join(hostharden.MetadataIPv6, " and ") + ` with ip6tables
+(the loopback rule is inserted for IPv6 under the same test). A tenant can only open such a connection through
+SSH port forwarding (-L), and the host's loopback and metadata endpoint hold
+services and credentials that are not meant for tenants. The existing
+block-metadata command covers traffic from containers; this covers a
+forward opened by sshd on the host. Only connection attempts match (a SYN without ACK), so the
 replies a tenant's own ssh -R listener sends to a connection the daemon opened
 still flow; UDP and ProxyJump to container addresses are not affected.
 Unix-socket forwarding (streamlocal) is outside an IP rule and not covered.
@@ -59,7 +67,10 @@ Unix-socket forwarding (streamlocal) is outside an IP rule and not covered.
 Sessions that logged in before their account joined the group are covered once
 they reconnect. Not run by enrollment: apply it on a host you can reach another
 way, then check that tenants can still connect and ssh -R forwards still work.
-IPv6 on lo that cannot be covered is a WARNING and a non-zero exit.
+A metadata rule that cannot be inserted, or IPv6 on lo that cannot be covered
+(loopback or metadata), is a WARNING and a non-zero exit; the rules that did
+go in stay in place and every account still joins the group. Hosts that ran
+an earlier version need a re-run to pick up the metadata rules.
 --persist also installs a boot unit ordered before sshd, whenever the IPv4
 rule is in place.`,
 	Args: cobra.NoArgs,
@@ -110,7 +121,7 @@ func init() {
 	hostHardenCmd.AddCommand(hostHardenBlockMetadataCmd)
 	hostHardenCmd.AddCommand(hostHardenBlockTenantLoopbackCmd)
 	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
-		"also install and enable the boot unit that re-applies the rule after a reboot")
+		"also install and enable the boot unit that re-applies the loopback and metadata rules after a reboot")
 	hostHardenBlockTenantLoopbackCmd.Flags().IntVar(&hostHardenXtablesWait, "xtables-wait", hostharden.DefaultXtablesWait,
 		"seconds each iptables call waits for the xtables lock (the boot unit passes a longer wait)")
 	hostHardenBlockMetadataCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,

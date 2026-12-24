@@ -44,6 +44,7 @@ func runRecipeGet(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Description: %s\n", r.Description)
 	fmt.Printf("Image:       %s\n", r.Image)
 	fmt.Printf("Requires GPU: %t\n", r.RequiresGpu)
+	fmt.Printf("Requires Podman: %t\n", r.RequiresPodman)
 	if r.Resources != nil {
 		fmt.Printf("Resources:   cpu=%s memory=%s disk=%s\n",
 			r.Resources.Cpu, r.Resources.Memory, r.Resources.Disk)

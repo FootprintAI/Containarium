@@ -159,6 +159,9 @@ func sentinelTimestampWithinSkew(tsStr string, now time.Time) bool {
 //   - both                      → accepts either (the migration window).
 //   - neither                   → Configured()==false; the middleware refuses
 //     every request, fail-closed.
+//   - a public key that is set but unusable → treated like a valid key that
+//     matches nothing (#4573): Configured()==true, ed25519 never verifies, and
+//     the HMAC secret still needs the migration opt-in.
 //
 // A signature's algorithm is taken from its header tag, and a verifier only
 // accepts an algorithm it actually has a key for — an ed25519-tagged signature
@@ -166,22 +169,32 @@ func sentinelTimestampWithinSkew(tsStr string, now time.Time) bool {
 type SentinelVerifier struct {
 	pub    ed25519.PublicKey // nil when no ed25519 public key is configured
 	secret []byte            // nil/short when no legacy HMAC secret is configured
+
+	pubUnusable bool // a public key is configured but cannot verify anything
 }
+
+// UnusableSentinelPublicKey stands for a public key that is configured but does
+// not parse. Pass it to NewSentinelVerifier instead of nil, which means "no key
+// configured" and lets callers fall back to weaker checks (#4573).
+func UnusableSentinelPublicKey() ed25519.PublicKey { return ed25519.PublicKey{} }
 
 // NewSentinelVerifier builds a verifier from an optional ed25519 public key and
 // an optional legacy HMAC secret. Either may be nil; a too-short HMAC secret is
-// treated as absent (matching SentinelMinSecretLen elsewhere).
+// treated as absent (matching SentinelMinSecretLen elsewhere). A non-nil public
+// key of the wrong length is configured but unusable, not absent.
 func NewSentinelVerifier(pub ed25519.PublicKey, hmacSecret []byte) SentinelVerifier {
 	v := SentinelVerifier{}
 	if len(pub) == ed25519.PublicKeySize {
 		v.pub = pub
+	} else if pub != nil {
+		v.pubUnusable = true
 	}
 	if len(hmacSecret) >= SentinelMinSecretLen {
 		// Once an ed25519 key is configured the shared secret is not also
 		// accepted: every host that holds it could forge a request, which is
 		// what moving to ed25519 removes. CONTAINARIUM_SENTINEL_ALLOW_HMAC=1
 		// keeps it for a migration window.
-		if v.pub == nil || sentinelAllowHMACWithEd25519() {
+		if !v.HasEd25519() || sentinelAllowHMACWithEd25519() {
 			v.secret = hmacSecret
 		} else {
 			logHMACIgnored.Do(func() {
@@ -215,13 +228,14 @@ func sentinelAllowHMACWithEd25519() bool {
 
 var allowHMACWarned sync.Once
 
-// hasEd25519 reports whether an ed25519 public key is configured.
+// hasEd25519 reports whether a usable ed25519 public key is configured.
 func (v SentinelVerifier) hasEd25519() bool { return len(v.pub) == ed25519.PublicKeySize }
 
-// HasEd25519 reports whether an ed25519 public key is configured. A host that
+// HasEd25519 reports whether an ed25519 public key is configured, usable or
+// not; CanVerify tells whether a signature can be checked with it. A host that
 // has one does not accept the shared secret by default, so an HMAC-signed
 // answer there is unverifiable and must be refused rather than skipped.
-func (v SentinelVerifier) HasEd25519() bool { return v.hasEd25519() }
+func (v SentinelVerifier) HasEd25519() bool { return v.hasEd25519() || v.pubUnusable }
 
 // hasHMAC reports whether a usable legacy HMAC secret is configured.
 func (v SentinelVerifier) hasHMAC() bool { return len(v.secret) >= SentinelMinSecretLen }
@@ -236,9 +250,10 @@ func (v SentinelVerifier) CanVerify(sig string) bool {
 	return v.hasHMAC()
 }
 
-// Configured reports whether the verifier can accept any signature at all. When
-// false the middleware fails closed.
-func (v SentinelVerifier) Configured() bool { return v.hasEd25519() || v.hasHMAC() }
+// Configured reports whether any sentinel key is configured, including an
+// unusable public key. Callers that tolerate unsigned answers may do so only
+// when it is false.
+func (v SentinelVerifier) Configured() bool { return v.HasEd25519() || v.hasHMAC() }
 
 // VerifyRequest returns nil if req carries a valid, in-window sentinel
 // signature this verifier accepts. The error is intentionally generic so
@@ -321,13 +336,13 @@ func (v SentinelVerifier) verifyEd25519(msg []byte, taggedSig string) error {
 }
 
 // Middleware wraps next so incoming requests must carry a signature this
-// verifier accepts. When unconfigured it refuses every request with 401
+// verifier accepts. Without a usable key it refuses every request with 401
 // (fail-closed) and logs the misconfiguration at most once per interval, the
 // same contract as the legacy SentinelHMACMiddleware.
 func (v SentinelVerifier) Middleware(next http.Handler) http.Handler {
-	configured := v.Configured()
+	usable := v.hasEd25519() || v.hasHMAC()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !configured {
+		if !usable {
 			logDaemonSentinelMisconfigOncePerInterval(r)
 			http.Error(w, `{"error":"sentinel auth not configured","code":401}`, http.StatusUnauthorized)
 			return

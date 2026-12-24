@@ -33,6 +33,7 @@ import (
 	"github.com/footprintai/containarium/internal/poolcapacity"
 	"github.com/footprintai/containarium/internal/proofpack"
 	"github.com/footprintai/containarium/internal/releasecheck"
+	"github.com/footprintai/containarium/internal/releases"
 	"github.com/footprintai/containarium/internal/runlease"
 	"github.com/footprintai/containarium/internal/safecast"
 	"github.com/footprintai/containarium/internal/secrets"
@@ -78,6 +79,12 @@ type PendingCreation struct {
 	// log what actually happened, and keeps the doomed creation out of the
 	// CREATING/ERROR state that Get/List would otherwise report.
 	Cancelled bool
+	// seq orders this create among the daemon's creates, forwarded ones
+	// included (nextForwardedCreationSeq).
+	seq uint64
+	// superseded records that a newer create was accepted while this one was
+	// still in flight, so a failure of this one is not reported (#4556).
+	superseded bool
 }
 
 // active reports whether this creation is still legitimately in flight —
@@ -133,6 +140,12 @@ type ContainerServer struct {
 	// install is pending: the collaborator RPCs answer UNAVAILABLE.
 	collaboratorManager  atomic.Pointer[container.CollaboratorManager]
 	collaboratorsPending atomic.Bool
+	// collabSkipped remembers owners whose box was deleted while the
+	// collaborator store was pending; their grants are removed when it
+	// installs (#4565). removeGrantsFn is a test seam; nil means
+	// cm.RemoveAllCollaborators.
+	collabSkipped  collabSkippedDeletes
+	removeGrantsFn func(cm *container.CollaboratorManager, owner string) error
 	// sshKeys is the ssh_keys registry the key write paths record into
 	// (#2517, ssh_key_registry.go), read through loadSSHKeyRegistry. Nil
 	// when the daemon has no Postgres; installed late after a degraded
@@ -265,7 +278,10 @@ type ContainerServer struct {
 	// See forwarded_creation.go.
 	forwardedCreations map[string]*forwardedCreation
 	forwardedMu        sync.Mutex
-	forwardedSeq       atomic.Uint64
+	// forwardedDeletes: username -> peer -> number of the last delete that
+	// acted on it (#4558), guarded by forwardedMu.
+	forwardedDeletes map[string]map[string]uint64
+	forwardedSeq     atomic.Uint64
 	// Monitoring URLs (set by DualServer after setup)
 	victoriaMetricsURL string
 	grafanaURL         string
@@ -879,6 +895,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			default:
 				s.applyForwardedCreation(req.Username, seq, "")
 			}
+			s.supersedePendingCreation(req.Username, seq)
 			return respBody, nil
 		}
 	}
@@ -1075,9 +1092,11 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	// of scope for this PR — a future issue could feed that back into
 	// platformStats once the operator exposes it.
 	if s.boxWriter != nil {
+		seq := s.nextForwardedCreationSeq()
 		if err := s.boxWriter.Upsert(ctx, spec); err != nil {
 			return nil, fmt.Errorf("create Box CR for %q: %w", req.Username, err)
 		}
+		s.supersedeEarlierCreates(req.Username, seq)
 		return &pb.CreateContainerResponse{
 			Container: &pb.Container{
 				Name:     fmt.Sprintf("%s-container", req.Username),
@@ -1118,14 +1137,16 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		}
 
 		// Track pending creation
+		seq := s.nextForwardedCreationSeq()
 		s.pendingCreations[req.Username] = &PendingCreation{
 			Username:  req.Username,
 			StartedAt: time.Now(),
+			seq:       seq,
 		}
 		s.pendingMu.Unlock()
 		// The user's create now runs here, so one forwarded earlier no longer
 		// decides what GetContainer or DeleteContainer answers (#4535).
-		s.applyForwardedCreation(req.Username, s.nextForwardedCreationSeq(), "")
+		s.applyForwardedCreation(req.Username, seq, "")
 
 		// Set provisioning callback
 		spec.OnProvisioning = func() {
@@ -1183,6 +1204,8 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			cancelled := exists && pending.Cancelled
 			switch {
 			case cancelled:
+				delete(s.pendingCreations, req.Username)
+			case exists && (err != nil || info == nil) && pending.superseded:
 				delete(s.pendingCreations, req.Username)
 			case exists && (err != nil || info == nil):
 				pending.Done = true
@@ -1254,7 +1277,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		}, nil
 	}
 
-	// Sync mode - wait for completion
+	// Sync mode - wait for completion. The seq is taken before the create, so
+	// one started while it runs stays the newer of the two.
+	seq := s.nextForwardedCreationSeq()
 	info, err := s.boxes().Create(ctx, spec)
 	if err != nil {
 		if errors.Is(err, container.ErrNICGuard) {
@@ -1268,6 +1293,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	if err := s.settleCreatedBox(ctx, req, info, encRef, encPool); err != nil {
 		return nil, err
 	}
+	s.supersedeEarlierCreates(req.Username, seq)
 	return s.publishCreatedBox(ctx, req, info), nil
 }
 
@@ -1789,12 +1815,15 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 	defer func() {
 		s.platformStats.RecordProvisionAttempt(platformstats.OperationDelete, err == nil, time.Since(provisionStart))
 	}()
-	// A deleted box has no forwarded create left to report (#4250). Only
-	// the record read here is dropped, not one a create stores meanwhile.
+	// A deleted box has no forwarded create left to report (#4250), and the
+	// reply of one still in flight where the delete acts must not record it
+	// again (#4558). deletedOn is the peer it acted on, "" for this daemon.
+	deleteSeq := s.nextForwardedCreationSeq()
 	fwdRec := s.loadForwardedCreation(req.Username)
+	deletedOn := ""
 	defer func() {
 		if err == nil {
-			s.forgetForwardedCreation(req.Username, fwdRec)
+			s.applyForwardedDelete(req.Username, deleteSeq, deletedOn)
 		}
 	}()
 
@@ -1831,6 +1860,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 			return nil, fmt.Errorf("failed to delete container: %w", err)
 		}
 		s.cascadeContainerCleanup(ctx, containerName, req.Username)
+		s.removeCollaboratorGrants(req.Username)
 		s.emitter.EmitContainerDeleted(containerName)
 		// Retire the box's sshpiper pipe now, not on the next tick — see
 		// the LXC delete path below for why (cloud #971).
@@ -1855,6 +1885,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
 					return nil, fwdErr
 				}
+				deletedOn = peer.ID
 				return &pb.DeleteContainerResponse{
 					Message:       fmt.Sprintf("Container for user %s deleted on backend %s", req.Username, peer.ID),
 					ContainerName: containerName,
@@ -1868,6 +1899,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
 					return nil, fwdErr
 				}
+				deletedOn = fwdRec.backendID
 				return &pb.DeleteContainerResponse{
 					Message:       fmt.Sprintf("Failed create for user %s deleted on backend %s", req.Username, fwdRec.backendID),
 					ContainerName: containerName,
@@ -1907,6 +1939,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 	// succeeded, and partial-cascade is better than telling the caller
 	// "delete failed" when the container is in fact gone.
 	s.cascadeContainerCleanup(ctx, containerName, req.Username)
+	s.removeCollaboratorGrants(req.Username)
 
 	// Emit container deleted event
 	s.emitter.EmitContainerDeleted(containerName)
@@ -1926,6 +1959,32 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 		Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 		ContainerName: containerName,
 	}, nil
+}
+
+// supersedeEarlierCreates is called once a synchronous or Box CR create
+// numbered seq is accepted, so that earlier creates no longer decide what
+// GetContainer or DeleteContainer answers (#4556). A create that is refused or
+// fails must not reach it: their state stays as it was.
+func (s *ContainerServer) supersedeEarlierCreates(username string, seq uint64) {
+	s.applyForwardedCreation(username, seq, "")
+	s.supersedePendingCreation(username, seq)
+}
+
+// supersedePendingCreation ends the reporting of a create older than the
+// accepted create numbered seq (#4556): a finished entry is dropped, and one
+// still in flight is marked so that its failure is not recorded.
+func (s *ContainerServer) supersedePendingCreation(username string, seq uint64) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	p, ok := s.pendingCreations[username]
+	if !ok || p.seq > seq {
+		return
+	}
+	if p.Done {
+		delete(s.pendingCreations, username)
+		return
+	}
+	p.superseded = true
 }
 
 // loadFailedCreation returns the user's pending entry if its create failed, or
@@ -2066,6 +2125,61 @@ func (s *ContainerServer) cascadeContainerCleanup(ctx context.Context, container
 	} else {
 		log.Printf("[delete-cascade] removed host user %q", username)
 	}
+}
+
+// collabSkippedDeletes is the collaborator half of the delete cascade's
+// remember-and-replay (the passthrough half is passthroughSkippedDeletes,
+// #3407): a box deleted while the collaborator store is pending keeps its
+// grant rows, and a box later created under the same name would inherit
+// them. The cascade remembers the owner instead and SetCollaboratorManager
+// removes the grants when the store installs. The check and the remembering
+// share mu with the install. In memory only: a daemon restarted inside the
+// window loses the list.
+type collabSkippedDeletes struct {
+	mu     sync.Mutex
+	owners []string
+}
+
+// removeCollaboratorGrants drops every collaborator grant on a deleted box,
+// with their host accounts, so a box later created under the same name does
+// not inherit the old box's collaborators. It runs on delete only: a move
+// keeps its grants. While the collaborator store is pending it remembers the
+// owner for the install to replay. Best-effort like the rest of the cascade;
+// a failure is logged with what to clean up by hand.
+//
+// Not serialized with a create: an AddCollaborator on a new box of the same
+// name that lands between the list and the bulk delete in
+// RemoveAllCollaborators is removed with the old grants. The delete is
+// synchronous and a new box must be running before a collaborator can be
+// added, so the window is narrow; it is noted, not locked.
+func (s *ContainerServer) removeCollaboratorGrants(owner string) {
+	s.collabSkipped.mu.Lock()
+	cm := s.loadCollaboratorManager()
+	if cm == nil {
+		if s.collaboratorsPending.Load() {
+			s.collabSkipped.owners = append(s.collabSkipped.owners, owner)
+			log.Printf("[delete-cascade] collaborator store not installed yet; collaborator grants for %q are removed when it installs", owner)
+		} else {
+			log.Printf("[delete-cascade] no collaborator store on this daemon; no collaborator grants to remove for %q", owner)
+		}
+		s.collabSkipped.mu.Unlock()
+		return
+	}
+	s.collabSkipped.mu.Unlock()
+	s.dropCollaboratorGrants(cm, owner, "[delete-cascade]")
+}
+
+// dropCollaboratorGrants removes owner's box's grants through cm.
+func (s *ContainerServer) dropCollaboratorGrants(cm *container.CollaboratorManager, owner, tag string) {
+	remove := s.removeGrantsFn
+	if remove == nil {
+		remove = func(cm *container.CollaboratorManager, owner string) error { return cm.RemoveAllCollaborators(owner) }
+	}
+	if err := remove(cm, owner); err != nil {
+		log.Printf("Warning: %s remove collaborator grants for %q failed: %v (rows for box %q remain; remove them with `containarium collaborator remove` before a box of that name is created again)", tag, owner, err, owner+"-container")
+		return
+	}
+	log.Printf("%s removed collaborator grants for %q", tag, owner)
 }
 
 // lifecycleError wraps a start/stop failure with a gRPC code so the gateway
@@ -3617,6 +3731,14 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 		return nil, err
 	}
 
+	// Checked before the backend is looked up, so the answer is the same for
+	// a local and a remote backend and a malformed tag is not forwarded.
+	if req.GithubTag != "" {
+		if err := validateGitHubTag(req.GithubTag); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
+
 	// Remote backend → forward to the owning peer (it upgrades its own daemon).
 	if req.BackendId != "" && req.BackendId != s.localBackendID() {
 		if s.peerPool == nil {
@@ -3650,13 +3772,21 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 	// the path; the sentinel path's own gating (autoUpdater == nil) is
 	// unchanged.
 	usingGitHub := req.GithubTag != ""
+	githubTag := req.GithubTag
 	if usingGitHub {
 		if s.binaryPath == "" {
 			return nil, status.Error(codes.Unavailable, "GitHub-direct upgrade is not configured on this daemon (no binary path wired)")
 		}
 		// #3059: report a refused downgrade on the RPC itself rather than as
 		// a failed async job. runGitHubUpgrade re-checks as defense in depth.
-		if err := checkDowngrade(runningVersion(), req.GithubTag, req.AllowDowngrade); err != nil {
+		// "latest" is resolved here so the tag compared is the tag installed.
+		// If the lookup fails, the job repeats it and reports the error.
+		if githubTag == "latest" {
+			if resolved, err := resolveLatestRelease(ctx); err == nil {
+				githubTag = resolved
+			}
+		}
+		if err := releases.CheckDowngrade(runningVersion(), githubTag, req.AllowDowngrade); err != nil {
 			return nil, status.Error(codes.FailedPrecondition, err.Error())
 		}
 	} else if s.autoUpdater == nil {
@@ -3676,7 +3806,7 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 	}
 
 	current := version.GetVersion()
-	target := s.upgradeTargetVersion(ctx, req.GithubTag)
+	target := s.upgradeTargetVersion(ctx, githubTag)
 	backendKey := s.localBackendID()
 
 	s.upgradeMu.Lock()
@@ -3712,7 +3842,7 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 		var changed bool
 		var err error
 		if usingGitHub {
-			changed, err = runGitHubUpgrade(upgradeCtx, s.binaryPath, req.GithubTag, req.Force, req.AllowDowngrade)
+			changed, err = runGitHubUpgrade(upgradeCtx, s.binaryPath, githubTag, req.Force, req.AllowDowngrade)
 		} else {
 			changed, err = s.autoUpdater.TriggerNow(upgradeCtx, req.Force)
 		}
@@ -5539,9 +5669,20 @@ func (s *ContainerServer) SetPassthroughCleanupDep(store network.PassthroughStor
 	s.installPassthroughStore(context.Background(), store)
 }
 
-// SetCollaboratorManager sets the collaborator manager for handling collaborator operations
+// SetCollaboratorManager sets the collaborator manager for handling
+// collaborator operations, then removes the grants of every box deleted while
+// it was pending (removeCollaboratorGrants).
 func (s *ContainerServer) SetCollaboratorManager(cm *container.CollaboratorManager) {
+	s.collabSkipped.mu.Lock()
 	s.collaboratorManager.Store(cm)
+	var skipped []string
+	if cm != nil {
+		skipped, s.collabSkipped.owners = s.collabSkipped.owners, nil
+	}
+	s.collabSkipped.mu.Unlock()
+	for _, owner := range skipped {
+		s.dropCollaboratorGrants(cm, owner, "[collaborator-replay]")
+	}
 }
 
 // loadCollaboratorManager returns the installed collaborator manager, or nil.

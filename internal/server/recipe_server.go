@@ -526,7 +526,7 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 	createReq := &pb.CreateContainerRequest{
 		Username:     req.Name,
 		Image:        recipeBaseImage,
-		EnablePodman: true,
+		EnablePodman: recipe.GetRequiresPodman(),
 		Resources:    resourceLimits(recipe, req.ResourceOverrides),
 		Labels:       req.Labels,
 		SshKeys:      req.SshKeys,
@@ -629,6 +629,12 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 					log.Printf("[recipe] async post_start failed on %q (recipe %q): %v%s", containerName, recipe.Id, err, note)
 					return
 				}
+				// The response has already gone, so the log stands in for its
+				// warning. The stderr line runPostStart reads can arrive late
+				// and be missed; this check does not depend on it (#4552).
+				if gatewayEnv != "" && gatewayUnresolved(s.boxOps(), containerName) {
+					log.Printf("[recipe] model gateway unresolved on %q (recipe %q): its host could not be resolved from the box's default route, so the recipe ran without it; fix the route, then delete the box and deploy again", containerName, recipe.Id)
+				}
 			}
 			if _, _, warnings := s.exposePorts(bg, recipe, req.Name); len(warnings) > 0 {
 				log.Printf("[recipe] async expose warnings on %q: %q", containerName, strings.Join(warnings, "; "))
@@ -640,7 +646,7 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 			st := boxlxc.StatusFromInfo(info)
 			container = toProtoContainer(&st)
 		}
-		msg := fmt.Sprintf("Recipe %q deploying as %s (post_start running in background)", recipe.Id, containerName)
+		msg := fmt.Sprintf("Recipe %q deploying as %s (post_start running in background)", recipe.Id, containerName) + podmanNote(recipe)
 		if markErr != nil {
 			// The outcome is not known yet, so say what it means if it fails.
 			msg += "; warning: " + unmarkedNote(containerName, markErr)
@@ -675,7 +681,7 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 	//    workload running and reachable on the LAN; surface it as a warning).
 	url, endpoints, warnings := s.exposePorts(ctx, recipe, req.Name)
 
-	msg := fmt.Sprintf("Recipe %q deployed as %s", recipe.Id, containerName)
+	msg := fmt.Sprintf("Recipe %q deployed as %s", recipe.Id, containerName) + podmanNote(recipe)
 	if len(endpoints) > 0 {
 		msg += "; passthrough: " + strings.Join(endpoints, ", ")
 	}
@@ -690,6 +696,14 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 		container = toProtoContainer(&st)
 	}
 	return &pb.DeployRecipeResponse{Container: container, Url: url, Message: msg, WorkspacePath: workspace.path, Warnings: deployWarnings}, nil
+}
+
+// podmanNote is the part of a deploy message saying that the box has Podman.
+func podmanNote(recipe *pb.Recipe) string {
+	if !recipe.GetRequiresPodman() {
+		return ""
+	}
+	return "; Podman enabled (the recipe requires it)"
 }
 
 // markPostStartPending sets the post_start-pending mark on a box (#3546). A

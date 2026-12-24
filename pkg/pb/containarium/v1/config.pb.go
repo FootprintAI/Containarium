@@ -2457,7 +2457,8 @@ type TriggerUpgradeRequest struct {
 	// Permit github_tag to name a release older than the running daemon
 	// version (a deliberate rollback). Default false: such a tag is refused
 	// with FAILED_PRECONDITION. Only both-parse-as-semver comparisons can
-	// refuse; "latest", dev builds and unparseable versions are not blocked.
+	// refuse; dev builds and unparseable versions are not blocked. "latest"
+	// follows the same rule, using the tag it resolves to.
 	// Has no effect on the sentinel-served path.
 	AllowDowngrade bool `protobuf:"varint,4,opt,name=allow_downgrade,json=allowDowngrade,proto3" json:"allow_downgrade,omitempty"`
 	unknownFields  protoimpl.UnknownFields

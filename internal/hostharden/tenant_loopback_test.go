@@ -298,6 +298,7 @@ func TestInstallTenantLoopbackUnit(t *testing.T) {
 	unit := string(data)
 	for _, want := range []string{
 		"ExecStart=/usr/local/bin/containariumd hostharden block-tenant-loopback --xtables-wait 30\n",
+		"Description=Re-apply the tenant loopback and metadata block after reboot\n",
 		// Applied before sshd accepts logins after a reboot; ordering only,
 		// so a failed unit never keeps sshd down.
 		"Before=ssh.service sshd.service\n",
@@ -334,11 +335,14 @@ func TestInstallTenantLoopbackUnit_EnableFails(t *testing.T) {
 func TestJoinTenantGroup(t *testing.T) {
 	ruleCheck := "iptables -w 5 -C " + wantRule
 	rule6Check := "ip6tables -w 5 -C " + wantRule
+	metaCheck := "iptables -w 5 -C " + wantMetadataRule
 	for _, tt := range []struct {
 		name        string
 		fail        string // command prefix that fails
 		active      bool   // the loopback rule is in place
 		active6     bool   // only the IPv6 rule is in place
+		activeMeta  bool   // only the IPv4 metadata rule is in place
+		activeMeta6 bool   // only an IPv6 metadata rule is in place
 		checkFails  bool   // iptables -C could not answer (not exit 1)
 		check2      bool   // both -C exit 2 (a bad parameter: the group name does not resolve)
 		groupExists bool   // getent finds the group
@@ -354,6 +358,11 @@ func TestJoinTenantGroup(t *testing.T) {
 		{name: "usermod fails, block off", fail: "usermod", wantErr: true, wantActive: false},
 		{name: "usermod fails, block on", fail: "usermod", active: true, wantErr: true, wantActive: true},
 		{name: "usermod fails, only the IPv6 rule left", fail: "usermod", active6: true, wantErr: true, wantActive: true},
+		// The metadata rule guards the account too: with only it left (the
+		// loopback rule removed by hand or by another firewall tool), a
+		// failed join leaves the account outside an active block.
+		{name: "usermod fails, only the metadata rule left", fail: "usermod", activeMeta: true, wantErr: true, wantActive: true},
+		{name: "usermod fails, only an IPv6 metadata rule left", fail: "usermod", activeMeta6: true, wantErr: true, wantActive: true},
 		// -C exiting other than 1 (xtables lock held, not root) says
 		// nothing about the rule: fail closed, as if the block were active.
 		{name: "usermod fails, rule check cannot answer", fail: "usermod", checkFails: true, wantErr: true, wantActive: true},
@@ -372,6 +381,8 @@ func TestJoinTenantGroup(t *testing.T) {
 		{name: "groupadd fails, getent exit 1, rule check exit 2", fail: "groupadd", check2: true, getentErr: exitCode(1), wantErr: true, wantActive: true},
 		{name: "groupadd fails, getent non-exit error, rule check exit 2", fail: "groupadd", check2: true, getentErr: errors.New("getent: executable file not found"), wantErr: true, wantActive: true},
 		{name: "groupadd fails, rule only in the ip6tables listing", fail: "groupadd", check2: true, listed6: "-P OUTPUT ACCEPT\n" + realRuleLine + "\n", wantErr: true, wantActive: true},
+		{name: "groupadd fails, group deleted under a live metadata rule", fail: "groupadd", check2: true, wantErr: true, wantActive: true,
+			listed: "-P OUTPUT ACCEPT\n" + realMetadataRuleLine + "\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run := func(name string, args ...string) ([]byte, error) {
@@ -395,8 +406,18 @@ func TestJoinTenantGroup(t *testing.T) {
 						return []byte(tt.listed6), nil
 					}
 					return []byte(tt.listed), nil
-				case tt.check2 && (line == ruleCheck || line == rule6Check):
+				case tt.check2 && strings.Contains(line, " -C "):
 					return []byte("iptables v1.8.10 (legacy): owner: Bad value"), exitCode(2)
+				case line == metaCheck:
+					if tt.activeMeta {
+						return nil, nil
+					}
+					return nil, exitCode(1)
+				case strings.HasPrefix(line, "ip6tables -w 5 -C OUTPUT -d "):
+					if tt.activeMeta6 && strings.Contains(line, MetadataIPv6[1]) {
+						return nil, nil
+					}
+					return nil, exitCode(1)
 				case line == ruleCheck:
 					if tt.active {
 						return nil, nil
@@ -523,6 +544,10 @@ func TestEnsureGroup_UnderAccountLock(t *testing.T) {
 // expanded to --tcp-flags, an implicit -m tcp, and the group as a number.
 const realRuleLine = "-A OUTPUT -o lo -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -m owner --gid-owner 1005 --suppl-groups -j REJECT --reject-with tcp-reset"
 
+// realMetadataRuleLine is the IPv4 metadata rule as `iptables -S OUTPUT`
+// prints it: the address with its prefix length.
+var realMetadataRuleLine = strings.Replace(realRuleLine, "-o lo", "-d 169.254.169.254/32", 1)
+
 func TestListsTenantRule(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -543,6 +568,10 @@ func TestListsTenantRule(t *testing.T) {
 		{"drop, not reject", strings.Replace(realRuleLine, "-j REJECT --reject-with tcp-reset", "-j DROP", 1), false},
 		{"udp", strings.Replace(realRuleLine, "-p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN", "-p udp", 1), false},
 		{"policy line", "-P OUTPUT ACCEPT", false},
+		{"metadata rule", realMetadataRuleLine, true},
+		{"IPv6 metadata rule", strings.Replace(realRuleLine, "-o lo", "-d fd00:ec2::254/128", 1), true},
+		{"IPv6 metadata rule, second endpoint", strings.Replace(realRuleLine, "-o lo", "-d fd20:ce::254/128", 1), true},
+		{"same shape to another address", strings.Replace(realRuleLine, "-o lo", "-d 10.0.0.1/32", 1), false},
 		{"empty", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

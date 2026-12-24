@@ -20,7 +20,8 @@ import (
 var GitHubReleaseBaseURL = "https://github.com/FootprintAI/Containarium/releases/download"
 
 // BinaryDownloadURL returns the direct GitHub download URL for binaryName at
-// the given release tag.
+// the given release tag. The caller has validated tag (ValidateTag, or a
+// successful FetchSHA256 for the same tag).
 func BinaryDownloadURL(tag, binaryName string) string {
 	return GitHubReleaseBaseURL + "/" + tag + "/" + binaryName
 }
@@ -28,7 +29,11 @@ func BinaryDownloadURL(tag, binaryName string) string {
 // FetchSHA256 downloads SHA256SUMS.txt from the given GitHub release tag and
 // returns the checksum for binaryName. SHA256SUMS.txt is GNU sha256sum
 // format: "<hash>  <filename>" (two spaces), one line per released asset.
+// A malformed tag (ValidateTag) is refused before any request.
 func FetchSHA256(ctx context.Context, tag, binaryName string) (string, error) {
+	if err := ValidateTag(tag); err != nil {
+		return "", err
+	}
 	sumsURL := GitHubReleaseBaseURL + "/" + tag + "/SHA256SUMS.txt"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil)
 	if err != nil {

@@ -149,6 +149,9 @@ func runCloudLogin(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "✓ enrolled host %s with %s\n  config: %s (restart the daemon to start actuating)\n",
 		cfg.HostID, cfg.ControlPlane, path)
+	// Enrolling lets the cloud place other organizations' containers here, so
+	// this host needs the same metadata-endpoint block `cloud enroll` applies.
+	metadataBlock(cmd, hostharden.DefaultBridge)
 	return nil
 }
 
@@ -241,7 +244,7 @@ func runCloudEnroll(cmd *cobra.Command, _ []string) error {
 	// block enrollment (see #1103 for the open product decision on whether
 	// it eventually should). The metadata block goes first so the posture
 	// printed reports whether it took (#2298).
-	applyMetadataBlock(cmd, hostharden.DefaultBridge)
+	metadataBlock(cmd, hostharden.DefaultBridge)
 	printPosture(hostcheck.RunPosture())
 	return nil
 }

@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -84,7 +86,7 @@ func (s *VolumeServer) CreateVolume(ctx context.Context, req *pb.CreateVolumeReq
 	tenant, _, _ := auth.SubjectFromGRPCContext(ctx)
 	v, err := s.backend.CreateVolume(ctx, tenant, req.Name, req.SizeBytes, req.Pool)
 	if err != nil {
-		return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
+		return nil, volumeStatus(err, codes.FailedPrecondition)
 	}
 	log.Printf("[volume] created name=%q pool=%q size=%d", v.Name, v.Pool, v.SizeBytes)
 	return &pb.CreateVolumeResponse{Volume: volumeToProto(v), Message: "volume created: " + v.Name}, nil
@@ -106,7 +108,7 @@ func (s *VolumeServer) ListVolumes(ctx context.Context, req *pb.ListVolumesReque
 	}
 	vols, err := s.backend.ListVolumes(ctx, tenant, filter)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "%v", err)
+		return nil, volumeStatus(err, codes.Internal)
 	}
 	for i := range vols {
 		resp.Volumes = append(resp.Volumes, volumeToProto(&vols[i]))
@@ -121,7 +123,7 @@ func (s *VolumeServer) GetVolume(ctx context.Context, req *pb.GetVolumeRequest) 
 	tenant, _, _ := auth.SubjectFromGRPCContext(ctx)
 	v, err := s.backend.GetVolume(ctx, tenant, req.Name, req.Pool)
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "%v", err)
+		return nil, volumeStatus(err, codes.NotFound)
 	}
 	return &pb.GetVolumeResponse{Volume: volumeToProto(v)}, nil
 }
@@ -132,7 +134,7 @@ func (s *VolumeServer) DeleteVolume(ctx context.Context, req *pb.DeleteVolumeReq
 	}
 	tenant, _, _ := auth.SubjectFromGRPCContext(ctx)
 	if err := s.backend.DeleteVolume(ctx, tenant, req.Name, req.Pool, req.Force); err != nil {
-		return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
+		return nil, volumeStatus(err, codes.FailedPrecondition)
 	}
 	log.Printf("[volume] deleted name=%q force=%t", req.Name, req.Force)
 	return &pb.DeleteVolumeResponse{Message: "volume deleted: " + req.Name}, nil
@@ -143,15 +145,12 @@ func (s *VolumeServer) AttachVolume(ctx context.Context, req *pb.AttachVolumeReq
 		return nil, err
 	}
 	tenant, _, _ := auth.SubjectFromGRPCContext(ctx)
-	authorizedTenant := req.Container
-	if s.runtime == RuntimeK8s {
-		authorizedTenant = tenant
-	}
-	if err := auth.AuthorizeTenant(ctx, authorizedTenant); err != nil {
+	box, err := s.targetBox(ctx, tenant, req.Container)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.backend.AttachVolume(ctx, tenant, req.Volume, req.Pool, req.Container, req.MountPath, req.ReadOnly); err != nil {
-		return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
+	if err := s.backend.AttachVolume(ctx, tenant, req.Volume, req.Pool, box, req.MountPath, req.ReadOnly); err != nil {
+		return nil, volumeStatus(err, codes.FailedPrecondition)
 	}
 	log.Printf("[volume] attached vol=%q container=%q path=%q ro=%t", req.Volume, req.Container, req.MountPath, req.ReadOnly)
 	return &pb.AttachVolumeResponse{Message: "volume attached to " + req.Container}, nil
@@ -162,18 +161,48 @@ func (s *VolumeServer) DetachVolume(ctx context.Context, req *pb.DetachVolumeReq
 		return nil, err
 	}
 	tenant, _, _ := auth.SubjectFromGRPCContext(ctx)
-	authorizedTenant := req.Container
-	if s.runtime == RuntimeK8s {
-		authorizedTenant = tenant
-	}
-	if err := auth.AuthorizeTenant(ctx, authorizedTenant); err != nil {
+	box, err := s.targetBox(ctx, tenant, req.Container)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.backend.DetachVolume(ctx, tenant, req.Volume, req.Container); err != nil {
-		return nil, status.Errorf(codes.Internal, "%v", err)
+	if err := s.backend.DetachVolume(ctx, tenant, req.Volume, box); err != nil {
+		return nil, volumeStatus(err, codes.Internal)
 	}
 	log.Printf("[volume] detached vol=%q container=%q", req.Volume, req.Container)
 	return &pb.DetachVolumeResponse{Message: "volume detached from " + req.Container}, nil
+}
+
+// targetBox returns the box an attach or detach acts on. On Kubernetes the
+// backend scopes the pod to the tenant's namespace. On Incus, where volumes
+// are scoped to the caller's own subject, the box must be the caller's own:
+// container may name it as "<tenant>" or "<tenant>-container", and the Incus
+// instance is "<tenant>-container". An admin is no exception — its volumes
+// are its own, so letting it name another tenant's box would mount its volume
+// there (#4565).
+func (s *VolumeServer) targetBox(ctx context.Context, tenant, container string) (string, error) {
+	if s.runtime == RuntimeK8s {
+		if err := auth.AuthorizeTenant(ctx, tenant); err != nil {
+			return "", err
+		}
+		return container, nil
+	}
+	if owner := strings.TrimSuffix(container, "-container"); tenant == "" || owner != tenant {
+		return "", status.Errorf(codes.PermissionDenied, "shared volumes attach only to your own box (%q)", tenant+"-container")
+	}
+	return tenant + "-container", nil
+}
+
+// volumeStatus maps a backend error to its gRPC status: a refused name is
+// InvalidArgument, a volume the tenant does not own is NotFound, anything else
+// is fallback.
+func volumeStatus(err error, fallback codes.Code) error {
+	switch {
+	case errors.Is(err, volume.ErrInvalidName):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, volume.ErrNotFound):
+		return status.Error(codes.NotFound, err.Error())
+	}
+	return status.Error(fallback, err.Error())
 }
 
 func volumeToProto(v *volume.Volume) *pb.Volume {

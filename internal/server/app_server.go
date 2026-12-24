@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"google.golang.org/grpc/codes"
@@ -62,7 +63,7 @@ func (s *AppServer) DeployApp(ctx context.Context, req *pb.DeployAppRequest) (*p
 	// Deploy the app
 	deployedApp, detectedLang, err := s.manager.DeployApp(ctx, req)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "deployment failed: %v", err)
+		return nil, deployAppErrorStatus(err)
 	}
 
 	// Emit app deployed event
@@ -73,6 +74,39 @@ func (s *AppServer) DeployApp(ctx context.Context, req *pb.DeployAppRequest) (*p
 		Message:          fmt.Sprintf("Application %s deployed successfully at https://%s", req.AppName, deployedApp.FullDomain),
 		DetectedLanguage: detectedLang,
 	}, nil
+}
+
+// deployAppErrorStatus maps a DeployApp error to a gRPC status: a refused
+// subdomain is InvalidArgument or AlreadyExists, a build over its deadline is
+// DeadlineExceeded, anything else Internal.
+func deployAppErrorStatus(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return status.FromContextError(err).Err()
+	case errors.Is(err, app.ErrInvalidSubdomain), errors.Is(err, app.ErrSubdomainChange):
+		return status.Errorf(codes.InvalidArgument, "deployment refused: %v", err)
+	case errors.Is(err, app.ErrSubdomainTaken):
+		return status.Errorf(codes.AlreadyExists, "deployment refused: %v", err)
+	case errors.Is(err, app.ErrBuildTimeout):
+		return status.Errorf(codes.DeadlineExceeded, "deployment failed: %v", err)
+	default:
+		return status.Errorf(codes.Internal, "deployment failed: %v", err)
+	}
+}
+
+// deleteAppErrorStatus maps a DeleteApp error to a gRPC status: another
+// operation on the app in progress (a deploy or a delete) is Aborted (retry
+// later), a caller that gave up gets its own context code, anything else
+// Internal.
+func deleteAppErrorStatus(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return status.FromContextError(err).Err()
+	case errors.Is(err, app.ErrAppBusy):
+		return status.Errorf(codes.Aborted, "delete refused: %v", err)
+	default:
+		return status.Errorf(codes.Internal, "failed to delete app: %v", err)
+	}
 }
 
 // ListApps lists all applications for a user
@@ -262,7 +296,7 @@ func (s *AppServer) DeleteApp(ctx context.Context, req *pb.DeleteAppRequest) (*p
 
 	err := s.manager.DeleteApp(ctx, req.Username, req.AppName, req.RemoveData)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to delete app: %v", err)
+		return nil, deleteAppErrorStatus(err)
 	}
 
 	// Emit app deleted event

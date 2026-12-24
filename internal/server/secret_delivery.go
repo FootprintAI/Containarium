@@ -158,11 +158,11 @@ func refreshSecretsMessage(kind box.BackendKind, username string, res stampResul
 	}
 	msg += fmt.Sprintf("; %d secret(s) deferred because the box is not running (%s): ",
 		res.Deferred, strings.ToLower(res.BoxState))
-	// Unfreezing is not a start. The reconciler re-delivers to a running box,
-	// but only for tenants that own at least one file-mode secret.
+	// Unfreezing is not a start, but the reconciler re-delivers the deferred
+	// file and compose rows to any running box.
 	if res.BoxState == "Frozen" {
-		return msg + "once it is running again, run refresh again to deliver them " +
-			"(if any are file-mode, the reconciler's next pass also delivers them)"
+		return msg + "once it is running again, the reconciler's next pass delivers them " +
+			"(or run refresh again to deliver them at once)"
 	}
 	return msg + "they are delivered at its next start"
 }

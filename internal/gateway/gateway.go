@@ -137,12 +137,12 @@ type GatewayServer struct {
 }
 
 // authorizeTenantWSAccess reports whether claims may access requestedUsername's
-// resource over a WebSocket upgrade: the subject must own the tenant or hold
-// the admin role. Mirrors auth.AuthorizeTenant's decision exactly, adapted
-// for an already-validated *auth.Claims (the gRPC-context form
-// AuthorizeTenant reads doesn't exist on this HTTP/WebSocket upgrade path).
-// Shared by both the /terminal and /console-attach WebSocket routes below —
-// the two per-tenant WebSocket surfaces this gateway serves.
+// resource: the subject must own the tenant or hold the admin role. It is the
+// tenant half of auth.AuthorizeTenant's decision, adapted for an
+// already-validated *auth.Claims (the gRPC-context form AuthorizeTenant reads
+// doesn't exist on these HTTP paths). It checks no scope: the label routes
+// call it and then run their own method-specific scope check, and the two
+// WebSocket shell routes reach it through authorizeShellAccess.
 func authorizeTenantWSAccess(claims *auth.Claims, requestedUsername string) error {
 	if claims == nil {
 		return fmt.Errorf("no authenticated subject")
@@ -154,6 +154,31 @@ func authorizeTenantWSAccess(claims *auth.Claims, requestedUsername string) erro
 		return fmt.Errorf("not authorized for this tenant")
 	}
 	return nil
+}
+
+// authorizeShellAccess is the check for the two WebSocket shell routes
+// (/terminal and /console-attach). A shell is container write access: the
+// token must be allowed to write containers, and a token minted for one skill
+// run never opens a shell. A token with no scopes claim is the legacy
+// unrestricted shape: it is counted for `containarium token unscoped-report`
+// and, like everywhere else, refused under strict scopes. The tenant check
+// follows.
+func authorizeShellAccess(claims *auth.Claims, requestedUsername string) error {
+	if claims == nil {
+		return fmt.Errorf("no authenticated subject")
+	}
+	if claims.RunID != "" {
+		return fmt.Errorf("a run token cannot open a shell")
+	}
+	if claims.Scopes == nil {
+		auth.RecordUnscopedCall()
+		if auth.StrictScopesEnabled() {
+			return fmt.Errorf("strict scope mode: unscoped token rejected (scope required: %q)", auth.ScopeContainersWrite)
+		}
+	} else if !auth.HasScope(claims.Scopes, auth.ScopeContainersWrite) {
+		return fmt.Errorf("scope required: %q", auth.ScopeContainersWrite)
+	}
+	return authorizeTenantWSAccess(claims, requestedUsername)
 }
 
 // NewGatewayServer creates a new gateway server
@@ -267,7 +292,8 @@ func (gs *GatewayServer) SetSentinelAuthSecret(secret []byte) {
 // When set, the sentinel endpoints additionally accept ed25519-signed requests
 // (dual-accept with any configured HMAC secret). Source is
 // CONTAINARIUM_SENTINEL_PUBLIC_KEY; the key is safe to distribute to any host,
-// including BYOC, since a verifier cannot forge requests.
+// including BYOC, since a verifier cannot forge requests. For a configured value
+// that does not parse, pass auth.UnusableSentinelPublicKey rather than nothing.
 func (gs *GatewayServer) SetSentinelPublicKey(pub ed25519.PublicKey) {
 	gs.sentinelPubKey = pub
 }
@@ -755,7 +781,7 @@ func (gs *GatewayServer) Start(ctx context.Context) error {
 			// straight through regardless of whose container it named — any
 			// tenant could open a shell into any other tenant's box. Same
 			// tenant check the /console-attach route below already has.
-			if authErr := authorizeTenantWSAccess(claims, containerName); authErr != nil {
+			if authErr := authorizeShellAccess(claims, containerName); authErr != nil {
 				http.Error(w, fmt.Sprintf(`{"error": "forbidden: %s", "code": 403}`, authErr.Error()), http.StatusForbidden)
 				return
 			}
@@ -817,7 +843,7 @@ func (gs *GatewayServer) Start(ctx context.Context) error {
 				}
 
 				username := parseConsoleUsername(r.URL.Path)
-				if authErr := authorizeTenantWSAccess(claims, username); authErr != nil {
+				if authErr := authorizeShellAccess(claims, username); authErr != nil {
 					http.Error(w, fmt.Sprintf(`{"error": "forbidden: %s", "code": 403}`, authErr.Error()), http.StatusForbidden)
 					return
 				}

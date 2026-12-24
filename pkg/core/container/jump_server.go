@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"math/rand"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +37,7 @@ var (
 	jumpUserExists = userExists
 	jumpUseradd    = retryUseraddWithLockWait
 	jumpSelfHeal   = selfHealJumpAccount
+	jumpUserdel    = runUserdel
 )
 
 // selfHealJumpAccount fixes an existing jump account's shell and lock state.
@@ -71,7 +72,11 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 	}
 
 	// Check if user already exists
-	if jumpUserExists(username) {
+	exists := jumpUserExists(username)
+	if !exists && username == sharedIncusSudoersLogin {
+		return errReservedTenantLogin
+	}
+	if exists {
 		if verbose {
 			fmt.Printf("  Jump server account %s already exists, updating SSH key and shell\n", username)
 		}
@@ -111,7 +116,8 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 }
 
 // joinTenantGroup puts a tenant account in hostharden.TenantGroup, the group
-// the optional loopback block (`hostharden block-tenant-loopback`) names.
+// the optional tenant block (`hostharden block-tenant-loopback`: the loopback
+// and cloud metadata rules) names.
 // When the block is in place on this host, an account that cannot join would
 // be outside it, so that is an error. When it is not, the account works the
 // same either way and the failure is only printed.
@@ -131,9 +137,9 @@ func joinTenantGroup(username string) error {
 		return nil
 	}
 	if active {
-		return fmt.Errorf("tenant loopback block is active but %s could not join group %s: %w", username, hostharden.TenantGroup, err)
+		return fmt.Errorf("tenant block (loopback/metadata) is active but %s could not join group %s: %w", username, hostharden.TenantGroup, err)
 	}
-	fmt.Fprintf(os.Stderr, "  warning: could not add %s to group %s (the loopback block is not applied on this host): %v\n", username, hostharden.TenantGroup, err)
+	fmt.Fprintf(os.Stderr, "  warning: could not add %s to group %s (the tenant loopback/metadata block is not applied on this host): %v\n", username, hostharden.TenantGroup, err)
 	return nil
 }
 
@@ -167,8 +173,8 @@ func rollBackNewAccount(username string, cause error) error {
 	if rerr == nil {
 		return cause
 	}
-	fmt.Fprintf(os.Stderr, "  ERROR: rollback of new account %s FAILED; it may still exist and log in (outside the tenant loopback block, if applied): %v\n", username, rerr)
-	return fmt.Errorf("%w; rollback FAILED, account %s may still exist and log in (outside the tenant loopback block, if applied): %v", cause, username, rerr)
+	fmt.Fprintf(os.Stderr, "  ERROR: rollback of new account %s FAILED; it may still exist and log in (outside the tenant loopback/metadata block, if applied): %v\n", username, rerr)
+	return fmt.Errorf("%w; rollback FAILED, account %s may still exist and log in (outside the tenant loopback/metadata block, if applied): %v", cause, username, rerr)
 }
 
 // jumpAccountSteps are the steps after CreateJumpServerAccount's own useradd;
@@ -181,10 +187,11 @@ type jumpAccountSteps struct {
 
 var newAccountSteps = jumpAccountSteps{unlock: ensureAccountUnlocked, sshKey: setupUserSSHKey, sudoers: writeJumpSudoers}
 
+// writeJumpSudoers installs the sudoers entry for a new account (see
+// ensureTenantSudoers): always a fresh file, validated with visudo before it
+// is renamed into place.
 func writeJumpSudoers(username string) error {
-	sudoersEntry := fmt.Sprintf("%s ALL=(root) NOPASSWD: /usr/bin/incus\n", username)
-	sudoersPath := fmt.Sprintf("/etc/sudoers.d/containarium-%s", username)
-	if err := os.WriteFile(sudoersPath, []byte(sudoersEntry), 0440); err != nil { // #nosec G306 -- sudoers requires 0440
+	if _, err := ensureTenantSudoers(username, true); err != nil {
 		return fmt.Errorf("failed to write sudoers: %w", err)
 	}
 	return nil
@@ -219,6 +226,7 @@ var (
 	accountLockRunFn         = hostharden.RunUnderAccountLock
 	sudoersDir               = "/etc/sudoers.d"
 	ensureJumpAccountStateFn = ensureJumpAccountState
+	jumpAccountPrep          = prepareJumpAccount
 )
 
 // completeJumpAccount finishes EnsureJumpServerAccount: the idempotent account
@@ -226,7 +234,7 @@ var (
 // call created, the account is removed again rather than left unlocked and
 // outside the group.
 func completeJumpAccount(username string, created bool) error {
-	if err := ensureJumpAccountStateFn(username); err != nil {
+	if err := ensureJumpAccountStateFn(username, created); err != nil {
 		if created {
 			return rollBackNewAccount(username, err)
 		}
@@ -246,8 +254,8 @@ func removeNewJumpAccount(username string) error {
 	useraddMu.Lock()
 	err := accountLockRunFn("userdel", "-r", username)
 	useraddMu.Unlock()
-	if rerr := os.Remove(filepath.Join(sudoersDir, "containarium-"+username)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-		err = errors.Join(err, fmt.Errorf("remove sudoers entry: %w", rerr))
+	if rerr := removeTenantSudoers(username); rerr != nil {
+		err = errors.Join(err, rerr)
 	}
 	return err
 }
@@ -258,11 +266,13 @@ func DeleteJumpServerAccount(username string, verbose bool) error {
 		return fmt.Errorf("username cannot be empty")
 	}
 
-	if !userExists(username) {
+	if !jumpUserExists(username) {
 		if verbose {
 			fmt.Printf("  Jump server account %s does not exist, skipping\n", username)
 		}
-		return nil // Already deleted or never existed
+		// Already deleted or never existed; an entry left from an earlier
+		// attempt still goes.
+		return removeTenantSudoers(username)
 	}
 
 	if verbose {
@@ -271,8 +281,13 @@ func DeleteJumpServerAccount(username string, verbose bool) error {
 
 	// Delete user and home directory - wait for locks to clear
 	if err := waitForLocksAndRun(func() error {
-		return runUserdel(username, verbose)
+		return jumpUserdel(username, verbose)
 	}, verbose); err != nil {
+		return err
+	}
+
+	// A later account with the same login must not find this entry.
+	if err := removeTenantSudoers(username); err != nil {
 		return err
 	}
 
@@ -338,7 +353,11 @@ func EnsureJumpServerAccount(username string) error {
 	shellPath := "/usr/local/bin/containarium-shell"
 
 	created := false
-	if userExists(username) {
+	exists := jumpUserExists(username)
+	if !exists && username == sharedIncusSudoersLogin {
+		return errReservedTenantLogin
+	}
+	if exists {
 		// Ensure shell is containarium-shell
 		// #nosec G204 -- username validated by isValidUsername above (alphanumeric, dash, underscore only)
 		_ = exec.Command("usermod", "-s", shellPath, username).Run()
@@ -376,8 +395,30 @@ func EnsureJumpServerAccount(username string) error {
 
 // ensureJumpAccountState applies the idempotent host-side state a jump account
 // needs to be reachable through sshpiper: unlocked, world-readable home,
-// owned .ssh dir, and the incus sudoers entry. Safe to re-run.
-func ensureJumpAccountState(username string) error {
+// owned .ssh dir, and the incus sudoers entry. Safe to re-run. created says
+// the account was made by this call.
+func ensureJumpAccountState(username string, created bool) error {
+	if err := jumpAccountPrep(username); err != nil {
+		return err
+	}
+
+	// Sudoers entry for incus access (containarium-shell needs it). An
+	// existing account named "incus" (refused for new accounts) is skipped:
+	// its file name is the shared rule's.
+	if username == sharedIncusSudoersLogin && !created {
+		log.Printf("[sudoers] account %q: no entry written, the name is reserved for the shared rule", username)
+		return nil
+	}
+	if _, err := ensureTenantSudoers(username, created); err != nil {
+		return fmt.Errorf("failed to write sudoers: %w", err)
+	}
+
+	return nil
+}
+
+// prepareJumpAccount is ensureJumpAccountState's account part: unlocked,
+// world-readable home, owned .ssh dir.
+func prepareJumpAccount(username string) error {
 	if err := ensureAccountUnlocked(username); err != nil {
 		return err
 	}
@@ -394,14 +435,6 @@ func ensureJumpAccountState(username string) error {
 	if err := chownTreeNoFollow(sshFd, uid, gid); err != nil {
 		return fmt.Errorf("failed to set .ssh ownership: %w", err)
 	}
-
-	// Sudoers entry for incus access (containarium-shell needs it)
-	sudoersEntry := fmt.Sprintf("%s ALL=(root) NOPASSWD: /usr/bin/incus\n", username)
-	sudoersPath := fmt.Sprintf("/etc/sudoers.d/containarium-%s", username)
-	if err := os.WriteFile(sudoersPath, []byte(sudoersEntry), 0440); err != nil { // #nosec G306 -- sudoers requires 0440
-		return fmt.Errorf("failed to write sudoers: %w", err)
-	}
-
 	return nil
 }
 
