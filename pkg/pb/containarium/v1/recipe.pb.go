@@ -495,9 +495,13 @@ type Recipe struct {
 	// post_start creates ~<box_user>/.containarium/context/<id>/ inside the box,
 	// exports CONTAINARIUM_CONTEXT_DIR to it, and an agent on the box can read
 	// the files the app writes there. Absent means no directory and no env var.
-	Context       *RecipeContext `protobuf:"bytes,15,opt,name=context,proto3" json:"context,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Context *RecipeContext `protobuf:"bytes,15,opt,name=context,proto3" json:"context,omitempty"`
+	// The recipe runs containers inside its box, so the deploy creates the box
+	// with enable_podman, subject to the daemon's privileged-Podman policy.
+	// When false the box is created without Podman.
+	RequiresPodman bool `protobuf:"varint,16,opt,name=requires_podman,json=requiresPodman,proto3" json:"requires_podman,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Recipe) Reset() {
@@ -633,6 +637,13 @@ func (x *Recipe) GetContext() *RecipeContext {
 		return x.Context
 	}
 	return nil
+}
+
+func (x *Recipe) GetRequiresPodman() bool {
+	if x != nil {
+		return x.RequiresPodman
+	}
+	return false
 }
 
 // RecipeContext declares the files a recipe's app publishes as live context.
@@ -1420,7 +1431,7 @@ const file_containarium_v1_recipe_proto_rawDesc = "" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x12\x12\n" +
 	"\x04type\x18\x04 \x01(\tR\x04type\x12\x18\n" +
 	"\adefault\x18\x05 \x01(\tR\adefault\x12\x1a\n" +
-	"\brequired\x18\x06 \x01(\bR\brequired\"\xd8\x05\n" +
+	"\brequired\x18\x06 \x01(\bR\brequired\"\x81\x06\n" +
 	"\x06Recipe\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -1440,7 +1451,8 @@ const file_containarium_v1_recipe_proto_rawDesc = "" +
 	"\x16model_gateway_provider\x18\f \x01(\tR\x14modelGatewayProvider\x12E\n" +
 	"\x0eguardrail_gate\x18\r \x01(\v2\x1e.containarium.v1.GuardrailGateR\rguardrailGate\x12#\n" +
 	"\rworkspace_dir\x18\x0e \x01(\tR\fworkspaceDir\x128\n" +
-	"\acontext\x18\x0f \x01(\v2\x1e.containarium.v1.RecipeContextR\acontext\x1a6\n" +
+	"\acontext\x18\x0f \x01(\v2\x1e.containarium.v1.RecipeContextR\acontext\x12'\n" +
+	"\x0frequires_podman\x18\x10 \x01(\bR\x0erequiresPodman\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"%\n" +

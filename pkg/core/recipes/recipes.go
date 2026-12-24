@@ -65,17 +65,19 @@ type paramDef struct {
 // recipeDef is the YAML shape of a recipe. It converts to pb.Recipe via
 // ToProto so the wire/API contract stays the single source of truth.
 type recipeDef struct {
-	ID          string            `yaml:"id"`
-	Name        string            `yaml:"name"`
-	Description string            `yaml:"description,omitempty"`
-	Image       string            `yaml:"image"`
-	RequiresGPU bool              `yaml:"requires_gpu,omitempty"`
-	Resources   *resourcesDef     `yaml:"resources,omitempty"`
-	Ports       []portDef         `yaml:"ports,omitempty"`
-	Volumes     []volumeDef       `yaml:"volumes,omitempty"`
-	Env         map[string]string `yaml:"env,omitempty"`
-	Parameters  []paramDef        `yaml:"parameters,omitempty"`
-	PostStart   []string          `yaml:"post_start,omitempty"`
+	ID          string `yaml:"id"`
+	Name        string `yaml:"name"`
+	Description string `yaml:"description,omitempty"`
+	Image       string `yaml:"image"`
+	RequiresGPU bool   `yaml:"requires_gpu,omitempty"`
+	// RequiresPodman asks for Podman in the recipe's box; see the proto field.
+	RequiresPodman bool              `yaml:"requires_podman,omitempty"`
+	Resources      *resourcesDef     `yaml:"resources,omitempty"`
+	Ports          []portDef         `yaml:"ports,omitempty"`
+	Volumes        []volumeDef       `yaml:"volumes,omitempty"`
+	Env            map[string]string `yaml:"env,omitempty"`
+	Parameters     []paramDef        `yaml:"parameters,omitempty"`
+	PostStart      []string          `yaml:"post_start,omitempty"`
 	// ModelGatewayProvider opts the recipe into the managed model-gateway for the
 	// named provider (e.g. "gemini-openai"); see the proto field for semantics.
 	ModelGatewayProvider string `yaml:"model_gateway_provider,omitempty"`
@@ -207,6 +209,7 @@ func (r *recipeDef) ToProto() *pb.Recipe {
 
 		ModelGatewayProvider: r.ModelGatewayProvider,
 		WorkspaceDir:         r.WorkspaceDir,
+		RequiresPodman:       r.RequiresPodman,
 	}
 	if r.GuardrailGate != nil {
 		kinds, _ := guardrailKindsFromYAML(r.GuardrailGate.RequireKinds) // validate refused unknown names
