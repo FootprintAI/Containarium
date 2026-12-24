@@ -122,6 +122,9 @@ or re-run this command once the API is back.`,
 	RunE: runRunnerRemove,
 }
 
+// runnerPodmanUsage is shared by `runner provision` and `runner reconcile`.
+const runnerPodmanUsage = "Enable Podman support (nesting) in new runner boxes, for jobs that run containers. Same semantics as `containarium create --podman`: off by default, and on a daemon that allows it, it makes the box privileged and AppArmor-unconfined, which is admin-only unless the operator changes the policy."
+
 func init() {
 	rootCmd.AddCommand(runnerCmd)
 	runnerCmd.AddCommand(runnerProvisionCmd)
@@ -141,7 +144,7 @@ func init() {
 	runnerProvisionCmd.Flags().StringVar(&runnerBackendID, "backend-id", "", "Place the runner boxes on a specific backend (e.g. a named BYOC host). Same semantics as `containarium create --backend-id`; empty keeps today's default placement.")
 	runnerProvisionCmd.Flags().StringVar(&runnerPool, "pool", "", "Place the runner boxes on any healthy backend in this pool. Same semantics as `containarium create --pool`; mutually exclusive with --backend-id, validated by the daemon.")
 
-	runnerProvisionCmd.Flags().BoolVar(&runnerPodman, "podman", false, "Enable Podman support (nesting) in new runner boxes, for jobs that run containers. Same semantics as `containarium create --podman`: off by default, and on a daemon that allows it, it makes the box privileged and AppArmor-unconfined, which is admin-only unless the operator changes the policy.")
+	runnerProvisionCmd.Flags().BoolVar(&runnerPodman, "podman", false, runnerPodmanUsage)
 
 	// List flags.
 	runnerListCmd.Flags().StringVar(&runnerPAT, "github-pat", os.Getenv("GH_PAT"), "GitHub PAT: `repo` scope for an owner/repo target, `admin:org` for an organization (env: GH_PAT). REQUIRED.")

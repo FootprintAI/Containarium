@@ -87,3 +87,25 @@ func TestRunnerProvision_PodmanOnlyWithFlag(t *testing.T) {
 		})
 	}
 }
+
+// #4597: `runner reconcile` creates replacement boxes through the same
+// path as provision, so it needs the same default-off opt-in.
+func TestRunnerReconcile_PodmanFlag(t *testing.T) {
+	flag := runnerReconcileCmd.Flags().Lookup("podman")
+	if flag == nil || flag.DefValue != "false" {
+		t.Fatalf("runner reconcile must have a --podman flag that defaults to false, got %+v", flag)
+	}
+
+	oldPodman, oldChanged := runnerPodman, flag.Changed
+	defer func() { runnerPodman, flag.Changed = oldPodman, oldChanged }()
+
+	runnerPodman = false
+	if err := runnerReconcileCmd.ParseFlags([]string{"--podman"}); err != nil {
+		t.Fatal(err)
+	}
+	// TestRunnerProvision_PodmanOnlyWithFlag covers runnerPodman reaching
+	// the create request on both transports.
+	if !runnerPodman {
+		t.Error("--podman on runner reconcile must reach the create path")
+	}
+}
