@@ -78,6 +78,12 @@ type PendingCreation struct {
 	// log what actually happened, and keeps the doomed creation out of the
 	// CREATING/ERROR state that Get/List would otherwise report.
 	Cancelled bool
+	// seq orders this create among the daemon's creates, forwarded ones
+	// included (nextForwardedCreationSeq).
+	seq uint64
+	// superseded records that a newer create was accepted while this one was
+	// still in flight, so a failure of this one is not reported (#4556).
+	superseded bool
 }
 
 // active reports whether this creation is still legitimately in flight —
@@ -885,6 +891,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			default:
 				s.applyForwardedCreation(req.Username, seq, "")
 			}
+			s.supersedePendingCreation(req.Username, seq)
 			return respBody, nil
 		}
 	}
@@ -1069,6 +1076,15 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		s.platformStats.RecordProvisionAttempt(platformstats.OperationCreate, err == nil, time.Since(provisionStart))
 	}()
 
+	// This create is accepted, so an earlier one no longer decides what
+	// GetContainer or DeleteContainer answers (#4556). The async LXC path
+	// below does the same by replacing the pending entry.
+	if s.boxWriter != nil || !req.Async {
+		seq := s.nextForwardedCreationSeq()
+		s.applyForwardedCreation(req.Username, seq, "")
+		s.supersedePendingCreation(req.Username, seq)
+	}
+
 	// Convergence (#995): when the Box operator is running, the imperative
 	// create writes a Box CR and the reconciler builds the box — one builder
 	// for both the imperative and declarative (kubectl apply / GitOps) paths.
@@ -1124,14 +1140,16 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		}
 
 		// Track pending creation
+		seq := s.nextForwardedCreationSeq()
 		s.pendingCreations[req.Username] = &PendingCreation{
 			Username:  req.Username,
 			StartedAt: time.Now(),
+			seq:       seq,
 		}
 		s.pendingMu.Unlock()
 		// The user's create now runs here, so one forwarded earlier no longer
 		// decides what GetContainer or DeleteContainer answers (#4535).
-		s.applyForwardedCreation(req.Username, s.nextForwardedCreationSeq(), "")
+		s.applyForwardedCreation(req.Username, seq, "")
 
 		// Set provisioning callback
 		spec.OnProvisioning = func() {
@@ -1189,6 +1207,8 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			cancelled := exists && pending.Cancelled
 			switch {
 			case cancelled:
+				delete(s.pendingCreations, req.Username)
+			case exists && (err != nil || info == nil) && pending.superseded:
 				delete(s.pendingCreations, req.Username)
 			case exists && (err != nil || info == nil):
 				pending.Done = true
@@ -1934,6 +1954,23 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 		Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 		ContainerName: containerName,
 	}, nil
+}
+
+// supersedePendingCreation ends the reporting of a create older than the
+// accepted create numbered seq (#4556): a finished entry is dropped, and one
+// still in flight is marked so that its failure is not recorded.
+func (s *ContainerServer) supersedePendingCreation(username string, seq uint64) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	p, ok := s.pendingCreations[username]
+	if !ok || p.seq > seq {
+		return
+	}
+	if p.Done {
+		delete(s.pendingCreations, username)
+		return
+	}
+	p.superseded = true
 }
 
 // loadFailedCreation returns the user's pending entry if its create failed, or
