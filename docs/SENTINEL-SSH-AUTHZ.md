@@ -22,17 +22,29 @@ Device approval below). What happens to a decision depends on the mode.
 holder:
 
 1. A more trusted backend (lower priority number) takes a login from a less
-   trusted one as soon as it lists it.
+   trusted one as soon as it lists it. The backend it took it from is
+   remembered and gets the login back when the more trusted one gives it up.
 2. Among equally trusted backends the first to list a login holds it. The claim
    is stored in `/etc/sshpiper/login_claims.json` (owner-only, with a copy in
    `.bak`) and survives a sentinel restart and the holder's disconnects.
-3. A claim ends when its holder completes a key sync that no longer lists the
-   login, or when an operator releases it.
+3. A claim ends when its holder has left the login out of three successful key
+   syncs in a row, at least five minutes from the first to the decision, or
+   when an operator releases it. One answer without the login does not end a
+   claim, listing the login again starts the count over, and a failed sync
+   neither counts nor cancels. The count is not stored: a sentinel restart or
+   the holder's disconnect starts it again, which can only delay a release.
 
-While a holder is disconnected, or has not synced since it connected, its
-logins have no route and `BackendForLogin` reports them as unknown: SSH to
-them fails, and no other backend of equal trust is given them. A holder that
-will not return keeps its claims until an operator runs
+| Holder | The login |
+| --- | --- |
+| lists it | is served by the holder (`serving`) |
+| disconnected, or not synced since it connected | has no route; SSH fails (`holder_unreachable`) |
+| connected, last sync did not list it | has no route until the holder lists it again or the claim ends (`release_pending`) |
+
+In the last two rows `BackendForLogin` reports the login as unknown and no
+other backend of equal trust is given it. A box moved to another backend is
+therefore served there five to eight minutes after the move with the default
+two-minute key sync. A holder that will not return keeps its claims until an
+operator runs
 
 ```
 containarium sentinel login-claims list    --url http://<sentinel>:8888
@@ -40,15 +52,25 @@ containarium sentinel login-claims release --url http://<sentinel>:8888 --backen
 ```
 
 (signed with `CONTAINARIUM_SENTINEL_ADMIN_SECRET`). The released logins go to
-the next backend that lists them; the routes follow on the next key sync. The
-sentinel logs `is contested` when a backend other than the holder lists a
-login and `changed holder` when a login passes to another backend, and counts
-both in `/metrics`.
+the next backend that lists them and the routes are rewritten in the same
+step. A claim is keyed by backend id, which for a tunnel backend is
+`tunnel-<spot id>`: when a spot id is handed to a different host, release that
+backend id's login claims as well. The sentinel logs `is contested` when a
+backend other than the holder lists a login and `changed holder` when a login
+passes to another backend, and counts both in `/metrics`.
+
+A start without any stored claim (the first start with this rule, or both
+claim files unusable) cannot tell which of two equally trusted backends served
+a login before. For ten minutes after such a start the claims are provisional:
+the lowest backend id that lists a login holds it, whichever backend connected
+first, which is the rule that applied before claims existed. Nothing is saved
+in that window; when it ends the claims are fixed and saved. `login-claims
+list` shows `settling: true` meanwhile.
 
 If the claims file cannot be read or parsed at start, the `.bak` copy is used;
-if that is unusable too the sentinel starts with no claims, as on a first
-start (the first backend to list each login holds it), and keeps the bad file
-as `login_claims.json.corrupt`. `login-claims list` shows this as `load error`.
+if that is unusable too the sentinel starts with no claims, as above, and
+keeps the bad file as `login_claims.json.corrupt`. `login-claims list` shows
+this as `load error`.
 
 ## Modes
 

@@ -34,15 +34,18 @@ it). The binding is kept across sentinel restarts and across a holder's
 disconnects. While a holder is disconnected, or has not synced since it
 connected, nobody serves its logins: SSH to them fails until it is back.
 
-A claim ends by itself when its holder completes a key sync that no longer
-lists the login (the box moved or was deleted). A holder that is gone for good
-never does that, so its claims stay until an operator releases them:
+A claim ends by itself when its holder stops listing the login (the box moved
+or was deleted). A holder that is gone for good
+never does that, so its claims stay until an operator releases them. (A claim
+also ends by itself only after the holder has omitted the login on three
+successful syncs over five minutes, so a moved box is served by its new
+backend five to eight minutes later; a release is the way to do it at once.)
 
   list     show every claim, whether it is served, and the backends that list
            the login without being served it
   release  remove claims by --backend and/or --login; the next backend to list
            each login holds it (the lowest id when several already do). The
-           SSH routes follow on the next key sync, two minutes by default.
+           SSH routes are rewritten in the same step.
 
 Releasing the claims of a backend that is still connected and lists the login
 does not move it unless another backend with a lower id lists it too.
@@ -73,8 +76,8 @@ var sentinelLoginClaimsListCmd = &cobra.Command{
 			return fmt.Errorf("decode response: %w", err)
 		}
 		out := cmd.OutOrStdout()
-		fmt.Fprintf(out, "claims: %d\nunsaved: %v\ncontested: %d\nholder changes: %d\nwrite failures: %d\n",
-			len(snap.Claims), snap.Unsaved, snap.Stats.Contested, snap.Stats.HolderChanges, snap.Stats.WriteFailures)
+		fmt.Fprintf(out, "claims: %d\nsettling: %v\nunsaved: %v\ncontested: %d\nholder changes: %d\nwrite failures: %d\n",
+			len(snap.Claims), snap.Settling, snap.Unsaved, snap.Stats.Contested, snap.Stats.HolderChanges, snap.Stats.WriteFailures)
 		if snap.LoadError != "" {
 			fmt.Fprintf(out, "load error: %s\n", snap.LoadError)
 		}
@@ -107,6 +110,9 @@ var sentinelLoginClaimsReleaseCmd = &cobra.Command{
 			return fmt.Errorf("decode response: %w", err)
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "released %d claim(s)\n", resp.Released)
+		if resp.RoutesError != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "WARNING: the SSH routes were not rewritten (%s); the next key sync retries\n", resp.RoutesError)
+		}
 		return nil
 	},
 }

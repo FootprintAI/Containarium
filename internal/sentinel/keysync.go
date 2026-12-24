@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -55,7 +56,8 @@ type backendKeys struct {
 	priority    int
 	prioritySet bool
 	// synced is true once a sync from this backend has succeeded since it was
-	// added. Only then does "it does not list this login" release a claim.
+	// added. Only then can "it does not list this login" count towards
+	// releasing a claim (see noteSyncLocked).
 	synced bool
 }
 
@@ -125,6 +127,19 @@ type KeyStore struct {
 	// contested remembers what was last logged for each contested login.
 	contested  map[string]string
 	claimStats LoginClaimStats
+	// omitted counts, per claimed login, the holder's consecutive successful
+	// syncs that did not list it (see noteSyncLocked). Memory only.
+	omitted map[string]claimOmission
+	// settleWindow, settleUntil and provisional implement the settling
+	// window of a start without claims (see login_claims.go).
+	settleWindow time.Duration
+	settleUntil  time.Time
+	provisional  map[string]bool
+	// now is the clock (tests); nil means time.Now.
+	now func() time.Time
+	// writeRoutes writes the sshpiper files for the resolved routes; nil
+	// means writeSSHPiperFiles. Tests replace it.
+	writeRoutes func([]userRoute) error
 }
 
 // SetTransport sets the sentinel→backend transport for key sync (#3515).
@@ -147,7 +162,8 @@ func (ks *KeyStore) backendBaseURL(backendID, backendIP string, httpPort int) (*
 // NewKeyStore creates a new KeyStore.
 func NewKeyStore() *KeyStore {
 	return &KeyStore{
-		backends: make(map[string]*backendKeys),
+		backends:     make(map[string]*backendKeys),
+		settleWindow: loginClaimSettleWindow,
 	}
 }
 
@@ -193,13 +209,13 @@ func (ks *KeyStore) Sync(backendID, backendIP string, httpPort int) error {
 		return fmt.Errorf("key sync: decode response: %w", err)
 	}
 
+	ks.loadClaims()
 	ks.mu.Lock()
 	bk := ks.ensureBackendLocked(backendID, backendIP)
-	bk.users = filterValidUsers(keysResp.Keys)
+	ks.noteSyncLocked(bk, filterValidUsers(keysResp.Keys))
 	bk.sshPort = keysResp.SSHPort
 	bk.lastSync = time.Now()
 	bk.lastErr = nil
-	bk.synced = true
 	// Relay the SSH CA trust bundle (cloud#1928). Refuse an empty one: a
 	// backend that hasn't completed its own first cloud heartbeat yet
 	// reports nothing, and caching that over a good bundle would make Apply
@@ -237,7 +253,7 @@ func (ks *KeyStore) BackendForLogin(login string) (backendID string, ok bool) {
 			}
 		}
 	}
-	if owner, _ := ks.decideLocked(login, listers); owner != "" {
+	if owner, _, _ := ks.decideLocked(login, listers); owner != "" {
 		return owner, true
 	}
 	return "", false
@@ -267,6 +283,11 @@ func (ks *KeyStore) SyncLegacy(backendIP string, httpPort int) error {
 func (ks *KeyStore) RemoveBackend(backendID string) {
 	ks.mu.Lock()
 	delete(ks.backends, backendID)
+	for login, o := range ks.omitted {
+		if o.backend == backendID {
+			delete(ks.omitted, login)
+		}
+	}
 	if ks.caTrustSource == backendID {
 		// The backend that vouched for the CA is gone: its CA must not stay
 		// trusted. Key-based logins are unaffected; certificate logins resume
@@ -417,7 +438,7 @@ func (ks *KeyStore) resolveRoutes() []userRoute {
 	ks.settleClaimsLocked(listers)
 	var routes []userRoute
 	for login, ls := range listers {
-		id, _ := ks.decideLocked(login, ls)
+		id, _, _ := ks.decideLocked(login, ls)
 		if id == "" {
 			continue
 		}
@@ -449,16 +470,35 @@ func (ks *KeyStore) resolveRoutes() []userRoute {
 func (ks *KeyStore) Apply() error {
 	ks.applyMu.Lock()
 	defer ks.applyMu.Unlock()
+	return ks.applyLocked()
+}
 
+// errNoUsers is Apply's answer when no login is routed. The sshpiper files
+// are left as they are in that case.
+var errNoUsers = errors.New("no users to configure")
+
+// applyLocked is Apply. Caller holds ks.applyMu.
+func (ks *KeyStore) applyLocked() error {
 	routes := ks.resolveRoutes()
 	// Before the early return: claims can change while nothing is routed, and
 	// an unsaved change is retried here on every Apply.
 	ks.persistClaims()
 
 	if len(routes) == 0 {
-		return fmt.Errorf("no users to configure")
+		return errNoUsers
 	}
+	ks.mu.RLock()
+	write := ks.writeRoutes
+	ks.mu.RUnlock()
+	if write == nil {
+		write = ks.writeSSHPiperFiles
+	}
+	return write(routes)
+}
 
+// writeSSHPiperFiles writes the per-user authorized_keys and the sshpiper
+// config for routes.
+func (ks *KeyStore) writeSSHPiperFiles(routes []userRoute) error {
 	// Ensure directories exist
 	if err := os.MkdirAll(sshpiperUsersDir, 0755); err != nil { // #nosec G301 -- sshpiper needs world-readable dirs for authorized_keys lookup
 		return fmt.Errorf("failed to create sshpiper users dir: %w", err)

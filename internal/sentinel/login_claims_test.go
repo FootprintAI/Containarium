@@ -104,22 +104,219 @@ func TestLoginClaim_AbsentHolderIsRankedByItsStoredPriority(t *testing.T) {
 	mustRoute(t, restarted, apply(restarted), "alice", "gcp")
 }
 
-// Moving a box still works: the claim is released when the holder completes a
-// sync that no longer lists the login.
-func TestLoginClaim_ReleasedOnlyWhenHolderSyncsWithoutTheLogin(t *testing.T) {
+// One successful sync that omits a login does not hand it to a contender, and
+// listing it again cancels the count.
+func TestLoginClaim_OneOmissionDoesNotRelease(t *testing.T) {
+	ks := ownerStore(t, filepath.Join(t.TempDir(), "claims.json"))
+	seed(ks, "b-holder", 10, "alice")
+	apply(ks)
+	seed(ks, "a-other", 10, "alice")
+	apply(ks)
+	seed(ks, "b-holder", 10) // one answer without alice
+	mustNotRoute(t, ks, apply(ks), "alice")
+	if c := ks.LoginClaims("").Claims[0]; c.State != LoginClaimReleasePending {
+		t.Errorf("state = %q, want %q", c.State, LoginClaimReleasePending)
+	}
+	advance(ks, time.Hour)
+	seed(ks, "b-holder", 10, "alice") // listed again: the count starts over
+	mustRoute(t, ks, apply(ks), "alice", "b-holder")
+	seed(ks, "b-holder", 10)
+	seed(ks, "b-holder", 10)
+	advance(ks, time.Hour)
+	mustNotRoute(t, ks, apply(ks), "alice") // two omissions since, however long ago
+}
+
+// A release needs loginClaimReleaseSyncs consecutive successful syncs without
+// the login AND loginClaimReleaseAge between the first and the decision. A
+// failed sync neither counts nor cancels. A box move then completes.
+func TestLoginClaim_ReleaseThreshold(t *testing.T) {
 	ks := ownerStore(t, filepath.Join(t.TempDir(), "claims.json"))
 	seed(ks, "b-old", 10, "alice")
 	apply(ks)
 	seed(ks, "c-new", 10, "alice") // the box now exists on both
 	mustRoute(t, ks, apply(ks), "alice", "b-old")
-	seed(ks, "b-old", 10) // b-old synced: alice is gone from it
+
+	// Enough syncs, seconds apart (a backend can trigger syncs itself).
+	for i := 0; i < loginClaimReleaseSyncs+2; i++ {
+		seed(ks, "b-old", 10)
+		advance(ks, time.Second)
+	}
+	mustNotRoute(t, ks, apply(ks), "alice")
+
+	// A failed sync in between changes nothing.
+	ks.mu.Lock()
+	ks.ensureBackendLocked("b-old", "10.0.0.b-old").lastErr = errors.New("connection refused")
+	ks.mu.Unlock()
+	mustNotRoute(t, ks, apply(ks), "alice")
+
+	// Long enough as well: released, the move completes.
+	advance(ks, loginClaimReleaseAge)
 	mustRoute(t, ks, apply(ks), "alice", "c-new")
 
-	// Released with no other lister: the claim is dropped, not kept.
+	// Long enough but too few syncs does not release either.
 	seed(ks, "c-new", 10)
+	seed(ks, "b-old", 10, "alice")
+	advance(ks, 24*time.Hour)
+	mustNotRoute(t, ks, apply(ks), "alice")
+
+	// Released with no other lister: the claim is dropped, not kept.
+	seed(ks, "b-old", 10)
+	omitUntilReleased(ks, "c-new", 10)
 	apply(ks)
 	if n := len(ks.LoginClaims("").Claims); n != 0 {
 		t.Errorf("%d claim(s) left after every backend stopped listing the login, want 0", n)
+	}
+}
+
+// The pending count is not stored: a restart starts it again, so a restart can
+// delay a release and never bring it forward.
+func TestLoginClaim_RestartResetsThePendingRelease(t *testing.T) {
+	claims := filepath.Join(t.TempDir(), "claims.json")
+	ks := ownerStore(t, claims)
+	seed(ks, "b-holder", 10, "alice")
+	apply(ks)
+	seed(ks, "b-holder", 10)
+	seed(ks, "b-holder", 10)
+	advance(ks, time.Hour)
+	apply(ks)
+
+	restarted := ownerStore(t, claims)
+	seed(restarted, "a-other", 10, "alice")
+	seed(restarted, "b-holder", 10) // the third omission overall, the first since the restart
+	advance(restarted, time.Hour)
+	mustNotRoute(t, restarted, apply(restarted), "alice")
+	seed(restarted, "b-holder", 10)
+	seed(restarted, "b-holder", 10)
+	mustRoute(t, restarted, apply(restarted), "alice", "a-other")
+}
+
+// A disconnect cancels the count too: the holder's syncs before it do not add
+// to those after it.
+func TestLoginClaim_DisconnectResetsThePendingRelease(t *testing.T) {
+	ks := ownerStore(t, filepath.Join(t.TempDir(), "claims.json"))
+	seed(ks, "b-holder", 10, "alice")
+	apply(ks)
+	seed(ks, "a-other", 10, "alice")
+	seed(ks, "b-holder", 10)
+	seed(ks, "b-holder", 10)
+	advance(ks, time.Hour)
+	ks.RemoveBackend("b-holder")
+	seed(ks, "b-holder", 10)
+	mustNotRoute(t, ks, apply(ks), "alice")
+}
+
+// On a start without any claim, ties between equally trusted backends go to
+// the lowest id for the settling window, whichever backend synced first, and
+// nothing is saved until the window ends. After it the claims are fixed.
+func TestLoginClaim_SettlingWindowOnAStartWithoutClaims(t *testing.T) {
+	claims := filepath.Join(t.TempDir(), "claims.json")
+	ks := ownerStore(t, claims)
+	ks.settleWindow = NewKeyStore().settleWindow // the production window
+	if ks.settleWindow != loginClaimSettleWindow || loginClaimSettleWindow <= 0 {
+		t.Fatalf("a new key store has a settling window of %s, want %s", ks.settleWindow, loginClaimSettleWindow)
+	}
+	seed(ks, "tunnel-z", 10, "alice", "zed")
+	mustRoute(t, ks, apply(ks), "alice", "tunnel-z") // the first to sync serves meanwhile
+	if !ks.LoginClaims("").Settling {
+		t.Error("snapshot does not report the settling window")
+	}
+	advance(ks, loginClaimSettleWindow-time.Second)
+	seed(ks, "tunnel-a", 10, "alice")
+	routes := apply(ks)
+	mustRoute(t, ks, routes, "alice", "tunnel-a") // lowest id, as before claims existed
+	mustRoute(t, ks, routes, "zed", "tunnel-z")
+	if _, err := os.Stat(claims); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("claims were saved inside the settling window (stat: %v)", err)
+	}
+
+	advance(ks, time.Second)
+	apply(ks)
+	if got, err := readLoginClaims(claims); err != nil || got["alice"].Backend != "tunnel-a" || got["zed"].Backend != "tunnel-z" {
+		t.Errorf("claims after the window = %v, %v", got, err)
+	}
+	if ks.LoginClaims("").Settling {
+		t.Error("still settling after the window")
+	}
+	seed(ks, "tunnel-0", 10, "alice") // a lower id after the window is a later lister
+	mustRoute(t, ks, apply(ks), "alice", "tunnel-a")
+}
+
+// A start that finds claims has no settling window: they are fixed at once.
+func TestLoginClaim_NoSettlingWindowWhenClaimsExist(t *testing.T) {
+	claims := filepath.Join(t.TempDir(), "claims.json")
+	ks := ownerStore(t, claims)
+	seed(ks, "tunnel-z", 10, "alice")
+	apply(ks)
+
+	restarted := ownerStore(t, claims)
+	restarted.settleWindow = loginClaimSettleWindow
+	seed(restarted, "tunnel-a", 10, "alice", "bob")
+	routes := apply(restarted)
+	mustNotRoute(t, restarted, routes, "alice")
+	mustRoute(t, restarted, routes, "bob", "tunnel-a")
+	if restarted.LoginClaims("").Settling {
+		t.Error("settling although claims were loaded")
+	}
+}
+
+// When a more trusted backend takes a login and later gives it up, the backend
+// it was taken from gets it back, not the lowest id that lists it.
+func TestLoginClaim_BackToThePreviousHolderAfterATakeover(t *testing.T) {
+	claims := filepath.Join(t.TempDir(), "claims.json")
+	ks := ownerStore(t, claims)
+	seed(ks, "tunnel-holder", 10, "alice")
+	apply(ks)
+	seed(ks, "tunnel-a", 10, "alice")
+	seed(ks, "gcp", 0, "alice")
+	mustRoute(t, ks, apply(ks), "alice", "gcp")
+
+	restarted := ownerStore(t, claims) // the previous holder is stored
+	seed(restarted, "tunnel-holder", 10, "alice")
+	seed(restarted, "tunnel-a", 10, "alice")
+	omitUntilReleased(restarted, "gcp", 0)
+	mustRoute(t, restarted, apply(restarted), "alice", "tunnel-holder")
+}
+
+// BackendForLogin reads the stored claims itself: after a restart it answers
+// with the holder before any Apply has run.
+func TestLoginClaim_BackendForLoginLoadsTheClaims(t *testing.T) {
+	claims := filepath.Join(t.TempDir(), "claims.json")
+	ks := ownerStore(t, claims)
+	seed(ks, "b-holder", 10, "alice")
+	apply(ks)
+
+	restarted := ownerStore(t, claims)
+	restarted.mu.Lock()
+	for _, id := range []string{"a-other", "b-holder"} {
+		restarted.backends[id] = &backendKeys{backendID: id, priority: 10, prioritySet: true, synced: true,
+			users: []gateway.UserKeys{{Username: "alice"}}}
+	}
+	restarted.mu.Unlock()
+	if got, ok := restarted.BackendForLogin("alice"); !ok || got != "b-holder" {
+		t.Errorf("BackendForLogin(alice) before any Apply = %q, %v, want the stored holder b-holder", got, ok)
+	}
+}
+
+// recordRoutes replaces the writing of the sshpiper files and returns what the
+// last write was given, as login -> backend.
+func recordRoutes(ks *KeyStore) func() map[string]string {
+	var mu sync.Mutex
+	last := map[string]string{}
+	ks.mu.Lock()
+	ks.writeRoutes = func(routes []userRoute) error {
+		mu.Lock()
+		defer mu.Unlock()
+		last = map[string]string{}
+		for _, r := range routes {
+			last[r.username] = r.backendID
+		}
+		return nil
+	}
+	ks.mu.Unlock()
+	return func() map[string]string {
+		mu.Lock()
+		defer mu.Unlock()
+		return last
 	}
 }
 
@@ -142,28 +339,39 @@ func TestLoginClaim_OperatorRelease(t *testing.T) {
 	apply(ks)
 	seed(ks, "a-other", 10, "alice")
 	apply(ks)
-	ks.RemoveBackend("b-gone")
-	mustNotRoute(t, ks, apply(ks), "alice")
+	written := recordRoutes(ks)
+	if err := ks.Apply(); err != nil { // the real Apply, up to the file writes
+		t.Fatal(err)
+	}
+	if got := written(); len(got) != 2 || got["alice"] != "b-gone" || got["carol"] != "b-gone" {
+		t.Fatalf("routes written by Apply = %v, want alice and carol on b-gone", got)
+	}
 
-	if _, err := ks.ReleaseLoginClaims("", ""); err == nil {
+	if _, _, err := ks.ReleaseLoginClaims("", ""); err == nil {
 		t.Error("a release naming neither a backend nor a login must be refused")
 	}
-	if n, _ := ks.ReleaseLoginClaims("a-other", "alice"); n != 0 {
+	if n, _, _ := ks.ReleaseLoginClaims("a-other", "alice"); n != 0 {
 		t.Errorf("released %d claim(s) of a backend that does not hold the login, want 0", n)
 	}
-	n, err := ks.ReleaseLoginClaims("b-gone", "")
-	if err != nil || n != 2 {
-		t.Fatalf("ReleaseLoginClaims(b-gone) = %d, %v, want 2, nil", n, err)
+	// The holder is still connected and a lower id lists the login: the
+	// release moves it, and the routes must move in the same step.
+	n, routesErr, err := ks.ReleaseLoginClaims("b-gone", "")
+	if err != nil || routesErr != nil || n != 2 {
+		t.Fatalf("ReleaseLoginClaims(b-gone) = %d, %v, %v, want 2, nil, nil", n, routesErr, err)
 	}
 	if got, ok := ks.BackendForLogin("alice"); !ok || got != "a-other" {
 		t.Errorf("after the release BackendForLogin(alice) = %q, %v, want a-other", got, ok)
 	}
+	if got := written(); got["alice"] != "a-other" || got["carol"] != "b-gone" {
+		t.Errorf("routes right after the release = %v, want alice on a-other (as BackendForLogin says) and carol on b-gone", got)
+	}
+	ks.RemoveBackend("b-gone")
 	mustRoute(t, ks, apply(ks), "alice", "a-other")
 
 	restarted := ownerStore(t, claims)
 	snap := restarted.LoginClaims("")
-	if len(snap.Claims) != 1 || snap.Claims[0].Login != "alice" || snap.Claims[0].BackendID != "a-other" {
-		t.Errorf("claims after restart = %+v, want only alice held by a-other", snap.Claims)
+	if len(snap.Claims) != 2 || snap.Claims[0].Login != "alice" || snap.Claims[0].BackendID != "a-other" || snap.Claims[1].BackendID != "b-gone" {
+		t.Errorf("claims after restart = %+v, want alice held by a-other and carol by b-gone", snap.Claims)
 	}
 }
 
@@ -203,7 +411,7 @@ func TestLoginClaim_FileShape(t *testing.T) {
 	ks := ownerStore(t, claims)
 	seed(ks, "b-one", 10, "alice", "bob")
 	apply(ks)
-	seed(ks, "b-one", 10, "alice")
+	omitUntilReleased(ks, "b-one", 10, "alice")
 	apply(ks)
 	for _, p := range []string{claims, claims + ".bak"} {
 		raw, err := os.ReadFile(p)
@@ -334,6 +542,7 @@ func TestLoginClaim_ConcurrentWritersLeaveAConsistentFile(t *testing.T) {
 	dir := t.TempDir()
 	claims := filepath.Join(dir, "claims.json")
 	ks := ownerStore(t, claims)
+	recordRoutes(ks)
 	var wg sync.WaitGroup
 	for w := 0; w < 8; w++ {
 		wg.Add(1)
@@ -344,7 +553,7 @@ func TestLoginClaim_ConcurrentWritersLeaveAConsistentFile(t *testing.T) {
 				seed(ks, id, 10, fmt.Sprintf("user-%d-%d", w, i), "shared")
 				apply(ks)
 				if i%5 == 0 {
-					_, _ = ks.ReleaseLoginClaims(id, "")
+					_, _, _ = ks.ReleaseLoginClaims(id, "")
 				}
 			}
 		}(w)
@@ -395,9 +604,17 @@ func TestLoginClaim_ContestedAndHolderChangeAreLogged(t *testing.T) {
 		t.Errorf("no line for a contested login whose holder is unreachable:\n%s", out())
 	}
 
-	seed(ks, "b-holder", 10) // synced without alice: released, a-other takes it
+	seed(ks, "b-holder", 10) // one sync without alice: pending, not released
 	apply(ks)
-	if !strings.Contains(out(), `login "alice" changed holder: backend "b-holder" -> backend "a-other" (the previous holder synced and no longer lists it)`) {
+	if !strings.Contains(out(), `login "alice" is contested: held by backend "b-holder", whose last sync did not list it, and listed by ["a-other"]`) {
+		t.Errorf("no line for a contested login whose release is pending:\n%s", out())
+	}
+	if strings.Contains(out(), "changed holder") {
+		t.Fatalf("holder changed after one omission:\n%s", out())
+	}
+	omitUntilReleased(ks, "b-holder", 10)
+	apply(ks)
+	if !strings.Contains(out(), `login "alice" changed holder: backend "b-holder" -> backend "a-other" (the previous holder no longer lists it)`) {
 		t.Errorf("no line for the change of holder:\n%s", out())
 	}
 	seed(ks, "gcp", 0, "alice")
@@ -405,7 +622,7 @@ func TestLoginClaim_ContestedAndHolderChangeAreLogged(t *testing.T) {
 	if !strings.Contains(out(), `login "alice" changed holder: backend "a-other" -> backend "gcp" (the new holder is more trusted)`) {
 		t.Errorf("no line for the takeover by a more trusted backend:\n%s", out())
 	}
-	if s := ks.LoginClaims("").Stats; s.HolderChanges != 2 || s.Contested < 2 {
+	if s := ks.LoginClaims("").Stats; s.HolderChanges != 2 || s.Contested < 3 {
 		t.Errorf("stats = %+v, want 2 holder changes and at least 2 contested", s)
 	}
 }
@@ -455,6 +672,8 @@ func TestLoginClaim_AdminEndpoint(t *testing.T) {
 	m.SetHMACSecret([]byte(daemonSecret))
 	claims := filepath.Join(t.TempDir(), "claims.json")
 	m.keyStore.claimsPath = claims
+	m.keyStore.settleWindow = 0
+	written := recordRoutes(m.keyStore)
 	seed(m.keyStore, "tunnel-gone", 10, "alice", "bob")
 	apply(m.keyStore)
 	seed(m.keyStore, "tunnel-other", 10, "alice")
@@ -496,6 +715,9 @@ func TestLoginClaim_AdminEndpoint(t *testing.T) {
 	if got, err := readLoginClaims(claims); err != nil || len(got) != 1 || got["alice"].Backend != "tunnel-other" {
 		t.Errorf("claims file after the release = %v, %v", got, err)
 	}
+	if got := written(); len(got) != 1 || got["alice"] != "tunnel-other" {
+		t.Errorf("routes written by the release = %v, want alice on tunnel-other", got)
+	}
 	if rec := loginClaimsCall(m, http.MethodPost, "", nil, loginClaimsAdminSecret); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST = %d, want 405", rec.Code)
 	}
@@ -505,6 +727,7 @@ func TestLoginClaim_AdminEndpoint(t *testing.T) {
 func TestLoginClaim_Metrics(t *testing.T) {
 	m := NewManager(Config{}, &fakeRecoveryProvider{})
 	m.keyStore.claimsPath = filepath.Join(t.TempDir(), "claims.json")
+	m.keyStore.settleWindow = 0
 	seed(m.keyStore, "b-holder", 10, "alice")
 	apply(m.keyStore)
 	seed(m.keyStore, "a-other", 10, "alice")
@@ -569,8 +792,26 @@ func TestLoginClaim_RealSyncReleasesAndFailedSyncDoesNot(t *testing.T) {
 	mustNotRoute(t, restarted, apply(restarted), "alice")
 
 	holder.setKeys() // the box moved away from the holder
-	if err := restarted.Sync("b-holder", ip, port); err != nil {
-		t.Fatal(err)
+	for i := 0; i < loginClaimReleaseSyncs; i++ {
+		mustNotRoute(t, restarted, apply(restarted), "alice")
+		if err := restarted.Sync("b-holder", ip, port); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			// One real answer without the login, then with it, then without
+			// again: the count starts over each time it is listed.
+			mustNotRoute(t, restarted, apply(restarted), "alice")
+			holder.setKeys(alice)
+			if err := restarted.Sync("b-holder", ip, port); err != nil {
+				t.Fatal(err)
+			}
+			mustRoute(t, restarted, apply(restarted), "alice", "b-holder")
+			holder.setKeys()
+			if err := restarted.Sync("b-holder", ip, port); err != nil {
+				t.Fatal(err)
+			}
+			advance(restarted, loginClaimReleaseAge)
+		}
 	}
 	mustRoute(t, restarted, apply(restarted), "alice", "a-other")
 }

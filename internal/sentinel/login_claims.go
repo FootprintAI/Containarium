@@ -11,6 +11,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/footprintai/containarium/internal/gateway"
 )
 
 // Which backend serves a login (#4584).
@@ -27,13 +30,60 @@ import (
 //     disconnected, or has not synced since it connected, no backend of equal
 //     or lower trust is given the login. Nobody serves it until the holder is
 //     back.
-//  3. A claim is released only when its holder completes a sync that no
-//     longer lists the login (the box moved or was deleted), or when an
-//     operator releases it (ReleaseLoginClaims). The next backend to list the
-//     login then holds it; when several already do, the lowest id.
+//  3. A claim is released only when its holder has completed
+//     loginClaimReleaseSyncs consecutive successful syncs that do not list
+//     the login, the first and the last at least loginClaimReleaseAge apart
+//     (the box moved or was deleted), or when an operator releases it
+//     (ReleaseLoginClaims). One answer without the login is not enough: a
+//     backend can answer 200 without a login it still serves. Listing the
+//     login again cancels the count; a failed sync neither counts nor
+//     cancels. The count is kept in memory, so a sentinel restart starts it
+//     again and can only delay a release. Until the release nobody serves
+//     the login. After it the next backend to list the login holds it; when
+//     several already do, the lowest id.
+//  4. When a more trusted backend takes a login, the backend it took it from
+//     is remembered and gets the login back when the more trusted one
+//     releases it.
+//
+// A start without any stored claim (the first start with this code, or both
+// claim files unusable) has nothing to tell which of two equally trusted
+// backends served a login before. For loginClaimSettleWindow after such a
+// start the claims are provisional: among equally trusted backends the lowest
+// id that lists a login holds it, whichever connected first, which is the rule
+// that was in force before claims existed. Nothing is saved until the window
+// ends; then the claims are fixed and saved.
 //
 // The cost of rule 2 is availability: a holder that is gone for good keeps its
 // logins unserved until an operator releases them.
+
+const (
+	// loginClaimReleaseSyncs and loginClaimReleaseAge bound a release (rule
+	// 3). Three syncs: a backend's inventory can miss a box for one answer,
+	// or two in a row around a daemon restart, without the box being gone.
+	// Five minutes: key syncs are 2 minutes apart by default, but a backend
+	// can also trigger syncs itself, seconds apart, so the count alone does
+	// not bound time. With the defaults a box move completes five to eight
+	// minutes after the old backend first answers without the box: its third
+	// sync comes four minutes after the first, and the release is decided on
+	// the first key sync of any backend after the five minutes.
+	loginClaimReleaseSyncs = 3
+	loginClaimReleaseAge   = 5 * time.Minute
+
+	// loginClaimSettleWindow is how long claims stay provisional after a
+	// start without any. Ten minutes is five default key-sync intervals: it
+	// covers a tunnel backend's reconnect and the fast-retry burst of a
+	// first sync that failed, with margin. A backend that first syncs later
+	// than that is treated as any later lister.
+	loginClaimSettleWindow = 10 * time.Minute
+)
+
+// claimOmission counts a holder's consecutive successful syncs without a
+// login it holds.
+type claimOmission struct {
+	backend string
+	syncs   int
+	since   time.Time
+}
 
 // sshpiperLoginClaimsFile is where the claims are kept. A var so the package's
 // tests can turn persistence off; empty means memory only.
@@ -49,6 +99,15 @@ type loginClaim struct {
 	// lets the sentinel compare a holder that is not connected with a backend
 	// that is. Nil when the holder never had a rank.
 	Priority *int `json:"priority,omitempty"`
+	// Previous is the less trusted backend this holder took the login from
+	// (rule 4). It gets the login back when this holder releases it.
+	Previous *loginClaimRef `json:"previous,omitempty"`
+}
+
+// loginClaimRef names a backend and the rank it had.
+type loginClaimRef struct {
+	Backend  string `json:"backend"`
+	Priority *int   `json:"priority,omitempty"`
 }
 
 // loginClaimsFile is the on-disk document.
@@ -66,6 +125,10 @@ const (
 	// LoginClaimHolderUnreachable: the holder is disconnected or has not
 	// synced since it connected. Nobody serves the login.
 	LoginClaimHolderUnreachable LoginClaimState = "holder_unreachable"
+	// LoginClaimReleasePending: the holder is connected and its last sync did
+	// not list the login. Nobody serves it; the claim is released once the
+	// holder has omitted it often and long enough (rule 3).
+	LoginClaimReleasePending LoginClaimState = "release_pending"
 )
 
 // LoginClaimInfo is one claim as reported to an operator.
@@ -97,8 +160,11 @@ type LoginClaimSnapshot struct {
 	// (the last write failed; it is retried on every key sync).
 	Unsaved bool `json:"unsaved"`
 	// LoadError is set when the claims file could not be used at start.
-	LoadError string          `json:"load_error,omitempty"`
-	Stats     LoginClaimStats `json:"stats"`
+	LoadError string `json:"load_error,omitempty"`
+	// Settling is true during the settling window of a start without claims:
+	// the claims are provisional and not saved yet.
+	Settling bool            `json:"settling"`
+	Stats    LoginClaimStats `json:"stats"`
 }
 
 func (ks *KeyStore) claimsFile() string {
@@ -140,31 +206,100 @@ func (ks *KeyStore) bestListerLocked(listers []string) string {
 	return best
 }
 
+// clockLocked is the store's clock.
+func (ks *KeyStore) clockLocked() time.Time {
+	if ks.now != nil {
+		return ks.now()
+	}
+	return time.Now()
+}
+
+// settlingLocked reports whether the settling window of a start without
+// claims is still open.
+func (ks *KeyStore) settlingLocked() bool {
+	return !ks.settleUntil.IsZero() && ks.clockLocked().Before(ks.settleUntil)
+}
+
+// noteSyncLocked records a successful sync of bk: its users, and for every
+// login bk holds whether this answer listed it (rule 3). Caller holds ks.mu
+// for writing and has loaded the claims.
+func (ks *KeyStore) noteSyncLocked(bk *backendKeys, users []gateway.UserKeys) {
+	bk.users = users
+	bk.synced = true
+	listed := make(map[string]bool, len(users))
+	for _, u := range users {
+		listed[u.Username] = true
+	}
+	for login, c := range ks.claims {
+		if c.Backend != bk.backendID {
+			continue
+		}
+		if listed[login] {
+			delete(ks.omitted, login)
+			continue
+		}
+		o := ks.omitted[login]
+		if o.backend != bk.backendID {
+			o = claimOmission{backend: bk.backendID, since: ks.clockLocked()}
+		}
+		o.syncs++
+		if ks.omitted == nil {
+			ks.omitted = map[string]claimOmission{}
+		}
+		ks.omitted[login] = o
+	}
+}
+
+// releasedLocked reports whether c's holder has given the login up (rule 3).
+// A holder that is absent or has not synced never has.
+func (ks *KeyStore) releasedLocked(login string, c loginClaim) bool {
+	o, ok := ks.omitted[login]
+	if !ok || o.backend != c.Backend || !ks.syncedLocked(c.Backend) {
+		return false
+	}
+	return o.syncs >= loginClaimReleaseSyncs && ks.clockLocked().Sub(o.since) >= loginClaimReleaseAge
+}
+
 // decideLocked applies the rules at the top of this file to one login.
 // listers are the backends that list it now. serving is the backend that
-// serves it ("" when nobody does) and holder the backend that holds the claim
-// after this decision ("" when there is none). It only reads; settleClaimsLocked
-// stores the outcome. Caller holds ks.mu.
-func (ks *KeyStore) decideLocked(login string, listers []string) (serving, holder string) {
+// serves it ("" when nobody does); claim is the claim after this decision and
+// held whether there is one. It only reads; settleClaimsLocked stores the
+// outcome. Caller holds ks.mu.
+func (ks *KeyStore) decideLocked(login string, listers []string) (serving string, claim loginClaim, held bool) {
 	best := ks.bestListerLocked(listers)
 	c, held := ks.claims[login]
-	if held {
-		// Released: the holder has synced since it connected and does not
-		// list the login. A holder that is absent or has not synced keeps it.
-		if bk, ok := ks.backends[c.Backend]; ok && bk.synced && !slices.Contains(listers, c.Backend) {
+	if held && ks.provisional[login] && ks.settlingLocked() {
+		// Provisional: decided again from who lists the login now.
+		held = false
+	}
+	if held && !slices.Contains(listers, c.Backend) && ks.releasedLocked(login, c) {
+		if c.Previous != nil {
+			c = loginClaim{Backend: c.Previous.Backend, Priority: c.Previous.Priority}
+		} else {
 			held = false
 		}
 	}
 	if !held {
-		return best, best
+		if best == "" {
+			return "", loginClaim{}, false
+		}
+		return best, ks.newClaimLocked(best), true
 	}
 	if best != "" && ks.rankLocked(best) < ks.heldRankLocked(c) {
-		return best, best
+		taken := ks.newClaimLocked(best)
+		taken.Previous = &loginClaimRef{Backend: c.Backend, Priority: c.Priority}
+		if live := ks.newClaimLocked(c.Backend); live.Priority != nil {
+			taken.Previous.Priority = live.Priority
+		}
+		return best, taken, true
+	}
+	if live := ks.newClaimLocked(c.Backend); live.Priority != nil {
+		c.Priority = live.Priority // keep the stored rank current
 	}
 	if slices.Contains(listers, c.Backend) {
-		return c.Backend, c.Backend
+		return c.Backend, c, true
 	}
-	return "", c.Backend
+	return "", c, true
 }
 
 // listersLocked maps each valid login to the backends that list it, ids
@@ -204,36 +339,59 @@ func (ks *KeyStore) settleClaimsLocked(listers map[string][]string) {
 	}
 	sort.Strings(logins)
 
+	settling := ks.settlingLocked()
+	if !settling && !ks.settleUntil.IsZero() {
+		// The settling window has ended: what is held now is fixed.
+		ks.settleUntil = time.Time{}
+		ks.provisional = nil
+		ks.claimsDirty = true
+		log.Printf("[keysync] login claims settled after a start without any: %d login(s) are now bound to their backend", len(ks.claims))
+	}
+
 	for _, login := range logins {
 		ls := listers[login]
 		prev, had := ks.claims[login]
-		serving, holder := ks.decideLocked(login, ls)
+		serving, next, held := ks.decideLocked(login, ls)
+		holder := next.Backend
 
 		switch {
-		case holder == "":
-			// Only reachable with a claim whose holder synced without the
-			// login while nobody else lists it.
+		case !held:
+			// The holder gave the login up and nobody else lists it, or a
+			// provisional claim lost its only lister.
 			delete(ks.claims, login)
+			delete(ks.omitted, login)
+			delete(ks.provisional, login)
 			ks.claimsDirty = true
-			log.Printf("[keysync] login %q released: backend %q synced and no longer lists it", login, prev.Backend)
-		case !had:
-			ks.claims[login] = ks.newClaimLocked(holder)
-			ks.claimsDirty = true
-		case holder != prev.Backend:
-			why := "the previous holder synced and no longer lists it"
-			if slices.Contains(ls, prev.Backend) || !ks.syncedLocked(prev.Backend) {
-				why = "the new holder is more trusted"
+			if !settling {
+				log.Printf("[keysync] login %q released: backend %q no longer lists it", login, prev.Backend)
 			}
-			ks.claims[login] = ks.newClaimLocked(holder)
+		case !had:
+			ks.claims[login] = next
 			ks.claimsDirty = true
+			ks.markProvisionalLocked(login, settling)
+		case holder != prev.Backend:
+			why := "the previous holder no longer lists it"
+			switch {
+			case settling && ks.provisional[login]:
+				why = "claims are still settling after a start without any; lowest id among equals"
+			case next.Previous != nil && next.Previous.Backend == prev.Backend:
+				why = "the new holder is more trusted"
+			case prev.Previous != nil && prev.Previous.Backend == holder:
+				why = "the more trusted holder no longer lists it; back to the backend it was taken from"
+			}
+			ks.claims[login] = next
+			delete(ks.omitted, login)
+			ks.claimsDirty = true
+			ks.markProvisionalLocked(login, settling)
 			ks.claimStats.HolderChanges++
 			log.Printf("[keysync] login %q changed holder: backend %q -> backend %q (%s)", login, prev.Backend, holder, why)
-		default:
-			// Same holder: keep its stored rank current.
-			if now := ks.newClaimLocked(holder); !sameClaim(prev, now) && now.Priority != nil {
-				ks.claims[login] = now
-				ks.claimsDirty = true
-			}
+		case !sameClaim(prev, next):
+			ks.claims[login] = next
+			ks.claimsDirty = true
+		}
+		if !held {
+			delete(ks.contested, login)
+			continue
 		}
 
 		// Contested: a backend other than the holder lists the login. Logged
@@ -244,11 +402,12 @@ func (ks *KeyStore) settleClaimsLocked(listers map[string][]string) {
 				others = append(others, id)
 			}
 		}
-		if holder == "" || len(others) == 0 {
+		if len(others) == 0 {
 			delete(ks.contested, login)
 			continue
 		}
-		sig := holder + "|" + serving + "|" + strings.Join(others, ",")
+		pending := serving == "" && ks.syncedLocked(holder)
+		sig := fmt.Sprintf("%s|%s|%v|%s", holder, serving, pending, strings.Join(others, ","))
 		if ks.contested[login] == sig {
 			continue
 		}
@@ -257,12 +416,27 @@ func (ks *KeyStore) settleClaimsLocked(listers map[string][]string) {
 		}
 		ks.contested[login] = sig
 		ks.claimStats.Contested++
-		if serving == "" {
-			log.Printf("[keysync] login %q is contested: held by backend %q, which is not reachable, and also listed by %q; nobody serves it until the holder is back or an operator releases the claim", login, holder, others)
-		} else {
+		switch {
+		case serving != "":
 			log.Printf("[keysync] login %q is contested: held and served by backend %q, also listed by %q, which are not served it", login, holder, others)
+		case pending:
+			log.Printf("[keysync] login %q is contested: held by backend %q, whose last sync did not list it, and listed by %q; nobody serves it until the holder lists it again or has omitted it on %d syncs over %s", login, holder, others, loginClaimReleaseSyncs, loginClaimReleaseAge)
+		default:
+			log.Printf("[keysync] login %q is contested: held by backend %q, which is not reachable, and also listed by %q; nobody serves it until the holder is back or an operator releases the claim", login, holder, others)
 		}
 	}
+}
+
+// markProvisionalLocked marks a claim made during the settling window.
+func (ks *KeyStore) markProvisionalLocked(login string, settling bool) {
+	if !settling {
+		delete(ks.provisional, login)
+		return
+	}
+	if ks.provisional == nil {
+		ks.provisional = map[string]bool{}
+	}
+	ks.provisional[login] = true
 }
 
 func (ks *KeyStore) syncedLocked(backendID string) bool {
@@ -280,6 +454,16 @@ func (ks *KeyStore) newClaimLocked(backendID string) loginClaim {
 }
 
 func sameClaim(a, b loginClaim) bool {
+	if (a.Previous == nil) != (b.Previous == nil) {
+		return false
+	}
+	if a.Previous != nil && !sameRef(*a.Previous, *b.Previous) {
+		return false
+	}
+	return sameRef(loginClaimRef{a.Backend, a.Priority}, loginClaimRef{b.Backend, b.Priority})
+}
+
+func sameRef(a, b loginClaimRef) bool {
 	if a.Backend != b.Backend || (a.Priority == nil) != (b.Priority == nil) {
 		return false
 	}
@@ -288,13 +472,13 @@ func sameClaim(a, b loginClaim) bool {
 
 // loadClaims reads the persisted claims once per process.
 //
-// A missing file is an empty set: the first start, where the first backend to
-// list a login becomes its holder. A file that cannot be read or parsed is
-// never treated as fatal and never locks logins out: the copy written beside
-// it on the last successful save (.bak) is used instead, and when that is
-// unusable too the sentinel starts from an empty set, as on a first start. The
+// A missing file is an empty set: the first start. A file that cannot be read
+// or parsed is never treated as fatal and never locks logins out: the copy
+// written beside it on the last successful save (.bak) is used instead, and
+// when that is unusable too the sentinel starts from an empty set. The
 // unusable file is kept as .corrupt for the operator, and LoadError reports
-// what happened.
+// what happened. A start that ends up with no claim at all opens the settling
+// window (see the top of this file).
 func (ks *KeyStore) loadClaims() {
 	ks.mu.RLock()
 	done := ks.claimsLoaded
@@ -309,6 +493,12 @@ func (ks *KeyStore) loadClaims() {
 	}
 	ks.claimsLoaded = true
 	ks.claims = map[string]loginClaim{}
+	defer func() {
+		if len(ks.claims) == 0 && ks.settleWindow > 0 {
+			ks.settleUntil = ks.clockLocked().Add(ks.settleWindow)
+			log.Printf("[keysync] no login claims to start from: for %s the lowest id among equally trusted backends that list a login holds it; after that the claims are fixed", ks.settleWindow)
+		}
+	}()
 	path := ks.claimsFile()
 	if path == "" {
 		return
@@ -319,7 +509,7 @@ func (ks *KeyStore) loadClaims() {
 		return
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		log.Printf("[keysync] no login claims at %s yet: the first backend to list a login will hold it", path)
+		log.Printf("[keysync] no login claims at %s yet", path)
 		return
 	}
 	// Keep the bad file out of the way of the next save, for the operator.
@@ -334,7 +524,7 @@ func (ks *KeyStore) loadClaims() {
 		return
 	}
 	ks.claimsLoadErr = fmt.Sprintf("claims file unusable (%v) and no usable saved copy; started with no claims", err)
-	log.Printf("[keysync] WARNING login claims at %s are unusable (%v) and there is no usable %s.bak: starting with NO claims, so the first backend to list each login will hold it. The unusable file is kept as %s.corrupt", path, err, path, path)
+	log.Printf("[keysync] WARNING login claims at %s are unusable (%v) and there is no usable %s.bak: starting with NO claims, as on a first start. The unusable file is kept as %s.corrupt", path, err, path, path)
 }
 
 // readLoginClaims parses a claims file, dropping entries that could not have
@@ -367,6 +557,12 @@ func readLoginClaims(path string) (map[string]loginClaim, error) {
 func (ks *KeyStore) persistClaims() {
 	ks.mu.Lock()
 	path := ks.claimsFile()
+	if ks.settlingLocked() && path != "" {
+		// Provisional claims are not saved: a restart inside the window must
+		// settle again, not find them fixed.
+		ks.mu.Unlock()
+		return
+	}
 	if !ks.claimsDirty || path == "" {
 		ks.claimsDirty = false
 		ks.mu.Unlock()
@@ -437,33 +633,40 @@ func writeFileDurably(path string, data []byte) error {
 // both set, that login only if that backend holds it. At least one is
 // required.
 //
-// Released logins are settled at once from what the backends list now, and
-// the result is saved. The sshpiper routes are rewritten by the next key sync.
-func (ks *KeyStore) ReleaseLoginClaims(backendID, login string) (int, error) {
+// Released logins are settled at once from what the backends list now, the
+// result is saved and the sshpiper routes are rewritten in the same step, so
+// the routes and BackendForLogin keep agreeing. routesErr is a failure to
+// write the routes; the release itself stands.
+func (ks *KeyStore) ReleaseLoginClaims(backendID, login string) (released int, routesErr, err error) {
 	if backendID == "" && login == "" {
-		return 0, errors.New("backend id or login is required")
+		return 0, nil, errors.New("backend id or login is required")
 	}
 	ks.loadClaims()
 	ks.applyMu.Lock()
 	defer ks.applyMu.Unlock()
 	ks.mu.Lock()
-	released := 0
 	for l, c := range ks.claims {
 		if (backendID != "" && c.Backend != backendID) || (login != "" && l != login) {
 			continue
 		}
 		delete(ks.claims, l)
 		delete(ks.contested, l)
+		delete(ks.omitted, l)
+		delete(ks.provisional, l)
 		released++
 		log.Printf("[keysync] login %q released from backend %q by an operator", l, c.Backend)
 	}
 	if released > 0 {
 		ks.claimsDirty = true
-		ks.settleClaimsLocked(ks.listersLocked())
 	}
 	ks.mu.Unlock()
-	ks.persistClaims()
-	return released, nil
+	if released == 0 {
+		return 0, nil, nil
+	}
+	if aerr := ks.applyLocked(); aerr != nil && !errors.Is(aerr, errNoUsers) {
+		routesErr = aerr
+	}
+	return released, routesErr, nil
 }
 
 // LoginClaims reports the claims, optionally only those backendID holds.
@@ -476,6 +679,7 @@ func (ks *KeyStore) LoginClaims(backendID string) LoginClaimSnapshot {
 		Claims:    []LoginClaimInfo{},
 		Unsaved:   ks.claimsDirty,
 		LoadError: ks.claimsLoadErr,
+		Settling:  ks.settlingLocked(),
 		Stats:     ks.claimStats,
 	}
 	for login, c := range ks.claims {
@@ -483,6 +687,9 @@ func (ks *KeyStore) LoginClaims(backendID string) LoginClaimSnapshot {
 			continue
 		}
 		info := LoginClaimInfo{Login: login, BackendID: c.Backend, State: LoginClaimHolderUnreachable}
+		if ks.syncedLocked(c.Backend) {
+			info.State = LoginClaimReleasePending
+		}
 		for _, id := range listers[login] {
 			if id == c.Backend {
 				info.State = LoginClaimServing

@@ -2,32 +2,66 @@ package sentinel
 
 import (
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/footprintai/containarium/internal/gateway"
 )
 
-// ownerStore is a KeyStore with claims persisted under a temp dir.
+// testClocks holds the fake clock of each store ownerStore built.
+var testClocks sync.Map // *KeyStore -> *time.Time
+
+// ownerStore is a KeyStore with claims persisted at the given path, a fake
+// clock (see advance) and no settling window, so a claim is fixed at once.
 func ownerStore(t *testing.T, claims string) *KeyStore {
 	t.Helper()
 	ks := NewKeyStore()
 	ks.claimsPath = claims
+	ks.settleWindow = 0
+	at := time.Unix(1_800_000_000, 0)
+	testClocks.Store(ks, &at)
+	ks.now = func() time.Time { return at }
+	t.Cleanup(func() { testClocks.Delete(ks) })
 	return ks
+}
+
+// advance moves a store's fake clock.
+func advance(ks *KeyStore, d time.Duration) {
+	at, _ := testClocks.Load(ks)
+	ks.mu.Lock()
+	defer ks.mu.Unlock()
+	p := at.(*time.Time)
+	*p = p.Add(d)
 }
 
 // seed stands for a successful sync: it sets a backend's trust rank (prio < 0
 // leaves it unset) and the logins it lists.
 func seed(ks *KeyStore, id string, prio int, logins ...string) {
+	ks.loadClaims()
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
-	bk := &backendKeys{backendID: id, backendIP: "10.0.0." + id, synced: true}
+	bk := ks.ensureBackendLocked(id, "10.0.0."+id)
+	bk.priority, bk.prioritySet = 0, false
 	if prio >= 0 {
 		bk.priority, bk.prioritySet = prio, true
 	}
+	var users []gateway.UserKeys
 	for _, l := range logins {
-		bk.users = append(bk.users, gateway.UserKeys{Username: l, AuthorizedKeys: "ssh-ed25519 AAAA " + id})
+		users = append(users, gateway.UserKeys{Username: l, AuthorizedKeys: "ssh-ed25519 AAAA " + id})
 	}
-	ks.backends[id] = bk
+	ks.noteSyncLocked(bk, users)
+}
+
+// omitUntilReleased is the holder syncing without a login often and long
+// enough to release it: logins are what it still lists.
+func omitUntilReleased(ks *KeyStore, id string, prio int, logins ...string) {
+	for i := 0; i < loginClaimReleaseSyncs; i++ {
+		seed(ks, id, prio, logins...)
+		if i == 0 {
+			advance(ks, loginClaimReleaseAge)
+		}
+	}
 }
 
 // apply runs what Apply does before it writes the sshpiper files: under the
@@ -102,8 +136,8 @@ func TestLoginOwner_ReleasedWhenHolderStopsListing(t *testing.T) {
 	seed(ks, "b-old", 10, "alice")
 	mustRoute(t, ks, apply(ks), "alice", "b-old")
 
-	seed(ks, "b-old", 10) // the box moved away
 	seed(ks, "c-new", 10, "alice")
+	omitUntilReleased(ks, "b-old", 10) // the box moved away
 	mustRoute(t, ks, apply(ks), "alice", "c-new")
 
 	seed(ks, "b-old", 10, "alice")

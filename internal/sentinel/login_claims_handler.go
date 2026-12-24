@@ -19,6 +19,9 @@ type LoginClaimReleaseRequest struct {
 // LoginClaimReleaseResponse reports how many claims were removed.
 type LoginClaimReleaseResponse struct {
 	Released int `json:"released"`
+	// RoutesError is set when the claims were released but the sshpiper
+	// routes could not be rewritten; the next key sync retries that.
+	RoutesError string `json:"routes_error,omitempty"`
 }
 
 // LoginClaimsHandler lists which backend holds each SSH login (GET, optional
@@ -50,13 +53,17 @@ func (m *Manager) LoginClaimsHandler() http.HandlerFunc {
 				http.Error(w, `{"error":"backend_id or login is required"}`, http.StatusBadRequest)
 				return
 			}
-			n, err := m.keyStore.ReleaseLoginClaims(req.BackendID, req.Login)
+			n, routesErr, err := m.keyStore.ReleaseLoginClaims(req.BackendID, req.Login)
 			if err != nil {
 				http.Error(w, `{"error":"release failed"}`, http.StatusBadRequest)
 				return
 			}
-			log.Printf("[sentinel] login claims: operator released %d claim(s) (backend %q, login %q)", n, req.BackendID, req.Login)
-			_ = json.NewEncoder(w).Encode(LoginClaimReleaseResponse{Released: n})
+			resp := LoginClaimReleaseResponse{Released: n}
+			if routesErr != nil {
+				resp.RoutesError = routesErr.Error()
+			}
+			log.Printf("[sentinel] login claims: operator released %d claim(s) (backend %q, login %q, routes error %q)", n, req.BackendID, req.Login, resp.RoutesError)
+			_ = json.NewEncoder(w).Encode(resp)
 		default:
 			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
 		}
