@@ -15786,6 +15786,10 @@
         "usage": {
           "$ref": "#/definitions/RunUsage",
           "description": "Token usage of the run, summed over its members by model (capability\n\"run_usage\"). Always set; UNAVAILABLE when the daemon has no usage."
+        },
+        "skillBox": {
+          "type": "string",
+          "description": "skill_box: set with skill_id on a standalone skill run's record (#4598):\nthe container the run was provisioned in, the skill's shared box or the\nbox made for the run's org. TailRunLog reads the run's journal from this\nbox. Empty on a crew run and on a record written before the field\nexisted. Internal: GetCrewRun does not return it."
         }
       },
       "description": "CrewRun is one execution of a crew. Every A2A hop and MCP call made by any\nagent in the run is audit-logged under this run's trace_id, so a run is\nitself an evidence artifact."
@@ -23344,7 +23348,7 @@
         },
         "onBehalfOfOrgId": {
           "type": "string",
-          "description": "The organization this run is attributed to for MODEL KEY RESOLUTION:\nwhen set, the run's gateway token carries key_owner \"org:\u003cid\u003e\"\nand spends that org's registered provider key, instead of the owner\nderived from the shared skill box's cloud_org_id label or the calling\nidentity. The skill box is shared across runs, so the org has to travel\nwith the request. Honoured ONLY for a service credential carrying the\nliteral agents:run-for-org scope (a managed control plane that has already\nauthorized the end user); any other caller setting it is PermissionDenied.\nEmpty = unchanged behaviour."
+          "description": "The organization this run is made for. When set:\n- MODEL KEY RESOLUTION: the run's gateway token carries key_owner\n  \"org:\u003cid\u003e\" and spends that org's registered provider key, instead of the\n  owner derived from the box's cloud_org_id label or the calling identity.\n- BOX: the run gets a box of its own for this org and skill\n  (agent-\u003cskill label\u003e-o\u003cdigest\u003e-container, stamped with the skill and a\n  digest of the org id), instead of the skill's shared\n  agent-\u003cskill\u003e-container. A box whose stamp does not match is refused.\n  Only this RPC takes an org: the task planner's run (PlanTaskGraph,\n  whose request has no org) stays on the shared box. Still addressed by\n  skill only, so still on the shared box or the skill's identity: secrets\n  (tenant agent-\u003cskill\u003e), ProvisionSkillBox, GetSkillBoxCredentialStatus,\n  and the run token's subject.\nHonoured ONLY for a service credential carrying the literal\nagents:run-for-org scope (a managed control plane that has already\nauthorized the end user); any other caller setting it is PermissionDenied.\nEmpty = the shared box and unchanged key resolution."
         },
         "model": {
           "type": "string",
@@ -23450,7 +23454,7 @@
         },
         "onBehalfOfOrgId": {
           "type": "string",
-          "description": "The organization every member run is attributed to for MODEL KEY RESOLUTION:\nwhen set, the run's gateway token carries key_owner \"org:\u003cid\u003e\"\nand spends that org's registered provider key, instead of the owner\nderived from the shared skill box's cloud_org_id label or the calling\nidentity. The skill box is shared across runs, so the org has to travel\nwith the request. Honoured ONLY for a service credential carrying the\nliteral agents:run-for-org scope (a managed control plane that has already\nauthorized the end user); any other caller setting it is PermissionDenied.\nEmpty = unchanged behaviour."
+          "description": "The organization every member run is attributed to for MODEL KEY RESOLUTION:\nwhen set, the run's gateway token carries key_owner \"org:\u003cid\u003e\"\nand spends that org's registered provider key, instead of the owner\nderived from the shared skill box's cloud_org_id label or the calling\nidentity. Crew members always run in each skill's shared box, whatever\nthis field holds (only a single-skill run gets a box per org), so the org\nhas to travel with the request. Honoured ONLY for a service credential carrying the\nliteral agents:run-for-org scope (a managed control plane that has already\nauthorized the end user); any other caller setting it is PermissionDenied.\nEmpty = unchanged behaviour."
         },
         "graph": {
           "$ref": "#/definitions/TaskGraph",

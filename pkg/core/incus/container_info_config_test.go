@@ -57,6 +57,8 @@ func TestContainerReadPaths_MapTypedConfigKeys(t *testing.T) {
 		PodmanEnabledKey:    "false",
 		// #4200: the warnings a box kept from its create.
 		ProvisioningWarningsKey: `["step 1 failed: exit status 6: out"]`,
+		AgentBoxSkillKey:        "coder",
+		AgentBoxOwnerKey:        "ab12",
 	}
 	unmarked := map[string]string{PodmanEnabledKey: "true"}
 
@@ -87,9 +89,11 @@ func TestContainerReadPaths_MapTypedConfigKeys(t *testing.T) {
 				wantToolAccess    string
 				wantPodmanEnabled bool
 				wantWarnings      []string
+				wantBoxSkill      string
+				wantBoxOwner      string
 			}{
-				{"marked box", marked, true, ToolAccessBuildTools, false, []string{"step 1 failed: exit status 6: out"}},
-				{"prepared box", unmarked, false, "", true, nil},
+				{"marked box", marked, true, ToolAccessBuildTools, false, []string{"step 1 failed: exit status 6: out"}, "coder", "ab12"},
+				{"prepared box", unmarked, false, "", true, nil, "", ""},
 			} {
 				c := &Client{server: &fakeConfigServer{inst: api.Instance{Name: "box-container", Status: "Running", InstancePut: api.InstancePut{Config: tc.cfg}}}}
 				info, err := r.read(c, "box-container")
@@ -107,6 +111,9 @@ func TestContainerReadPaths_MapTypedConfigKeys(t *testing.T) {
 				}
 				if strings.Join(info.ProvisioningWarnings, "\n") != strings.Join(tc.wantWarnings, "\n") {
 					t.Errorf("%s: ProvisioningWarnings = %q, want %q", tc.name, info.ProvisioningWarnings, tc.wantWarnings)
+				}
+				if info.AgentBoxSkill != tc.wantBoxSkill || info.AgentBoxOwner != tc.wantBoxOwner {
+					t.Errorf("%s: agent box stamp = (%q, %q), want (%q, %q)", tc.name, info.AgentBoxSkill, info.AgentBoxOwner, tc.wantBoxSkill, tc.wantBoxOwner)
 				}
 			}
 		})

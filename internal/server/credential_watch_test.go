@@ -62,6 +62,48 @@ func TestCredentialWatchTargets_OnlyRunningProbeableSkillBoxes(t *testing.T) {
 	}
 }
 
+// TestCredentialWatchTargets_OwnerBoxes: a skill's owner box is watched next
+// to its shared box, as its own target, once it carries its stamp. An
+// owner-shaped box with no stamp is not attributed to any skill.
+func TestCredentialWatchTargets_OwnerBoxes(t *testing.T) {
+	s, _, backend := newCredentialWatchHarness(t, "hello-agent-claude")
+	owned := boxContainerFor("7f3c2b1e-0000-4000-8000-00000000000a", "hello-agent-claude")
+	unstamped := boxContainerFor("7f3c2b1e-0000-4000-8000-00000000000b", "hello-agent-claude")
+	for _, name := range []string{owned, unstamped} {
+		if err := backend.CreateContainer(incus.ContainerConfig{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := backend.SetConfig(owned, incus.AgentBoxSkillKey, "hello-agent-claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.SetConfig(owned, incus.AgentBoxOwnerKey, ownerStamp("7f3c2b1e-0000-4000-8000-00000000000a")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"agent-hello-agent-claude-container", owned, unstamped} {
+		if err := backend.StartContainer(name); err != nil {
+			t.Fatalf("start %s: %v", name, err)
+		}
+	}
+	got, err := s.CredentialWatchTargets(context.Background())
+	if err != nil {
+		t.Fatalf("CredentialWatchTargets: %v", err)
+	}
+	byBox := map[string]alert.CredentialWatchTarget{}
+	for _, tg := range got {
+		byBox[tg.Box] = tg
+	}
+	if len(got) != 2 {
+		t.Fatalf("targets = %+v, want the shared box and the stamped owner box", got)
+	}
+	if tg, ok := byBox["agent-hello-agent-claude-container"]; !ok || tg.OwnerBox || tg.StateKey() != "hello-agent-claude" {
+		t.Errorf("shared box target = %+v (found %v), want a non-owner target keyed by the skill id", tg, ok)
+	}
+	if tg, ok := byBox[owned]; !ok || !tg.OwnerBox || tg.SkillID != "hello-agent-claude" || tg.StateKey() != owned {
+		t.Errorf("owner box target = %+v (found %v), want an owner target of hello-agent-claude keyed by its box", tg, ok)
+	}
+}
+
 // The alert policy differs from raw status, but uses the shared executor.
 func TestProbeCredential_UsesAlertPolicy(t *testing.T) {
 	s, skill, backend := newSkillBoxHarnessInspectable(t, newFakeRevocationStore())

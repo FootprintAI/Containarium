@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"strings"
 
 	"github.com/footprintai/containarium/internal/alert"
 	"github.com/footprintai/containarium/internal/coderun/engine"
@@ -29,17 +28,23 @@ func (s *AgentSkillServer) CredentialWatchTargets(context.Context) ([]alert.Cred
 	}
 	var targets []alert.CredentialWatchTarget
 	for _, c := range list {
-		if c.State != "Running" || !strings.HasPrefix(c.Name, agentBoxPrefix) || !strings.HasSuffix(c.Name, "-container") {
+		if c.State != "Running" {
 			continue
 		}
-		skillID := strings.TrimSuffix(strings.TrimPrefix(c.Name, agentBoxPrefix), "-container")
-		skill, gerr := s.catalog.Get(skillID)
-		if gerr != nil {
-			continue // a box whose skill left the catalog is not ours to probe
+		var skill *pb.AgentSkill
+		known := func(id string) bool {
+			got, err := s.catalog.Get(id)
+			if err != nil {
+				return false
+			}
+			skill = got
+			return true
 		}
-		if _, resolved, ok := codeEngineFor(skill.GetEngine()); ok {
-			targets = append(targets, alert.CredentialWatchTarget{SkillID: skill.Id, Box: c.Name, Engine: resolved})
-		}
+		if _, owner, ok := skillIDOfBox(c, known); ok {
+			if _, resolved, ok := codeEngineFor(skill.GetEngine()); ok {
+				targets = append(targets, alert.CredentialWatchTarget{SkillID: skill.Id, Box: c.Name, Engine: resolved, OwnerBox: owner})
+			}
+		} // else not a skill box, or its skill left the catalog: not ours to probe
 	}
 	return targets, nil
 }

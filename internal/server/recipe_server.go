@@ -106,6 +106,10 @@ type recipeBoxes interface {
 	// box. deploy records with them whether post_start completed (#3546).
 	SetConfig(containerName, key, value string) error
 	UnsetConfig(containerName, key string) error
+	// DeleteBox removes a box the daemon just created, through the same steps
+	// as the delete RPC. deploy uses it for an agent owner box that came up
+	// without its stamp.
+	DeleteBox(ctx context.Context, username string) error
 }
 
 // containerServerBoxes is recipeBoxes over the daemon's ContainerServer.
@@ -139,6 +143,10 @@ func (c containerServerBoxes) SetConfig(name, key, value string) error {
 }
 func (c containerServerBoxes) UnsetConfig(name, key string) error {
 	return c.s.manager.UnsetConfig(name, key)
+}
+func (c containerServerBoxes) DeleteBox(ctx context.Context, username string) error {
+	_, err := c.s.deleteContainerAuthorized(ctx, &pb.DeleteContainerRequest{Username: username, Force: true}, deleteLocalOnly)
+	return err
 }
 
 func (s *RecipeServer) boxOps() recipeBoxes {
@@ -448,6 +456,66 @@ func (s *RecipeServer) DeployRecipe(ctx context.Context, req *pb.DeployRecipeReq
 // What is left here is the one check no caller can forget on our behalf: an
 // authenticated subject must be present at all.
 func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) (*pb.DeployRecipeResponse, error) {
+	return s.deployWith(ctx, req, recipeDeployOptions{})
+}
+
+// recipeDeployOptions are the internal knobs of a deploy that the public
+// DeployRecipe contract does not expose.
+type recipeDeployOptions struct {
+	// agentBoxOwner, when set, is written into the box's instance config by
+	// the create call itself and read back before post_start: an agent
+	// skill's owner box (agent_box_owner.go). A box that comes up without it
+	// fails the deploy and is removed.
+	agentBoxOwner *agentBoxOwnerStamp
+}
+
+// agentBoxOwnerStamp is what an owner box records about itself.
+type agentBoxOwnerStamp struct {
+	skillID string
+	// ownerDigest is ownerStamp(owner), never the owner id itself.
+	ownerDigest string
+}
+
+// agentBoxStampKey carries an owner box's stamp from deployWith to the
+// create call (createContainerAuthorized), which writes it into the new
+// instance's config. Only the daemon's own deploy sets it.
+type agentBoxStampKey struct{}
+
+func withAgentBoxStamp(ctx context.Context, st agentBoxOwnerStamp) context.Context {
+	return context.WithValue(ctx, agentBoxStampKey{}, st)
+}
+
+func agentBoxStampFrom(ctx context.Context) (agentBoxOwnerStamp, bool) {
+	st, ok := ctx.Value(agentBoxStampKey{}).(agentBoxOwnerStamp)
+	return st, ok
+}
+
+// confirmAgentBoxStamp reads a freshly created owner box back and fails
+// closed unless it carries st. A box read without the stamp is removed
+// through the delete RPC's own steps; a box that cannot be read is left in
+// place and the read error reported, since its stamp is not known to be
+// missing.
+func (s *RecipeServer) confirmAgentBoxStamp(ctx context.Context, name string, st agentBoxOwnerStamp) error {
+	containerName := name + "-container"
+	info, err := s.boxOps().Get(name)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "could not read back agent box %q to check its owner stamp: %v", containerName, err)
+	}
+	if info == nil {
+		return status.Errorf(codes.Unavailable, "could not read back agent box %q to check its owner stamp: no box returned", containerName)
+	}
+	if info.AgentBoxSkill == st.skillID && info.AgentBoxOwner == st.ownerDigest {
+		return nil
+	}
+	if derr := s.boxOps().DeleteBox(context.WithoutCancel(ctx), name); derr != nil {
+		log.Printf("[recipe] could not remove %q, created without its owner stamp: %v", containerName, derr)
+		return status.Errorf(codes.Internal, "agent box %q was created without its owner stamp and could not be removed (%v); later runs refuse it until an operator deletes it", containerName, derr)
+	}
+	return status.Errorf(codes.Internal, "agent box %q was created without its owner stamp and was removed; run again", containerName)
+}
+
+// deployWith is deploy with internal options.
+func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeRequest, opts recipeDeployOptions) (*pb.DeployRecipeResponse, error) {
 	if _, _, ok := auth.SubjectFromGRPCContext(ctx); !ok {
 		return nil, status.Error(codes.Unauthenticated, "no authenticated subject in request context")
 	}
@@ -549,8 +617,11 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 	// that is still being prepared would fail on "already exists" anyway, so
 	// it fails at once instead of after the first post_start. A skill run
 	// that loses this race waits for the box and reuses it (provisionBoxOnly).
+	// An owner box takes the lock whether or not the recipe has a
+	// post_start, so a run that finds the box while this deploy still holds
+	// it waits for it instead of reading it half made.
 	release := func() {}
-	if len(recipe.PostStart) > 0 {
+	if len(recipe.PostStart) > 0 || opts.agentBoxOwner != nil {
 		unlock, ok := s.postStartLocks.tryAcquire(req.Name)
 		if !ok {
 			return nil, &boxBeingPreparedError{containerName: req.Name + "-container"}
@@ -559,7 +630,13 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 	}
 	defer func() { release() }()
 
-	if _, err := s.boxOps().CreateContainer(ctx, createReq); err != nil {
+	// An owner box's stamp rides in the create call's own instance config
+	// (agent_box_owner.go), so the instance never exists without it.
+	createCtx := ctx
+	if opts.agentBoxOwner != nil {
+		createCtx = withAgentBoxStamp(ctx, *opts.agentBoxOwner)
+	}
+	if _, err := s.boxOps().CreateContainer(createCtx, createReq); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to provision container: %v", err)
 	}
 
@@ -573,6 +650,26 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 	var markErr error
 	if len(recipe.PostStart) > 0 {
 		markErr = markPostStartPending(s.boxOps(), containerName)
+	}
+
+	// Read the stamp back, after the mark so a box kept when the read
+	// fails is still run through post_start by the next run: a box that came
+	// up without it is removed and the deploy fails, rather than left for
+	// later runs to refuse.
+	if st := opts.agentBoxOwner; st != nil {
+		if err := s.confirmAgentBoxStamp(ctx, req.Name, *st); err != nil {
+			if markErr == nil || status.Code(err) != codes.Unavailable {
+				return nil, err
+			}
+			// Neither marked nor read back: a later run would reuse the box
+			// as prepared, so remove it (this daemon's box only).
+			msg := status.Convert(err).Message()
+			if derr := s.boxOps().DeleteBox(context.WithoutCancel(ctx), req.Name); derr != nil {
+				log.Printf("[recipe] could not remove unmarked %q after a failed read-back: %v", containerName, derr)
+				return nil, status.Errorf(codes.Unavailable, "%s; %s", msg, unmarkedNote(containerName, markErr))
+			}
+			return nil, status.Errorf(codes.Unavailable, "%s; it could not be marked as not prepared (%v), so it was removed; run again", msg, markErr)
+		}
 	}
 
 	// Record the requested tool-access level, then place the workspace: in

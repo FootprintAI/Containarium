@@ -265,6 +265,13 @@ func dispatchRunRequest(req tracker.StartRunRequest) *pb.RunAgentSkillRequest {
 	}
 }
 
+// dispatchRunOptions are a dispatched run's provisioning options. A
+// dispatched run carries no org and runs in the skill's shared box: only a
+// single-skill run (beginSkillRun) gets an owner box.
+func dispatchRunOptions() provisionOptions {
+	return provisionOptions{gitSourceBestEffort: true}
+}
+
 // requireDispatchCaller checks that the authenticated subject IS the
 // tenant being dispatched for. The run JWT and the tracker_connection
 // check are both keyed off the caller's tenant; a mismatch would
@@ -299,7 +306,7 @@ func (r trackerRunStarter) StartRun(ctx context.Context, req tracker.StartRunReq
 	}()
 	// Best-effort workspace: an anonymous fetch of a private repository
 	// fails, and that run must still read the issue and comment.
-	run, err := r.agents.beginSkillRunWith(ctx, dispatchRunRequest(req), provisionOptions{gitSourceBestEffort: true})
+	run, err := r.agents.beginSkillRunWith(ctx, dispatchRunRequest(req), dispatchRunOptions())
 	if err != nil {
 		return err
 	}

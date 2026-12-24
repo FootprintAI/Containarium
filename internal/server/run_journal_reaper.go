@@ -124,7 +124,8 @@ func (s *AgentSkillServer) reapRunJournals(ctx context.Context, boxes []string, 
 	return removed
 }
 
-// agentBoxes lists the containers that are skill boxes (agent-<skill>-container).
+// agentBoxes lists the running containers named like skill boxes: every
+// agent-*-container, a skill's shared box and its owner boxes alike.
 func (s *AgentSkillServer) agentBoxes() []string {
 	if s.recipes == nil || s.recipes.containers == nil || s.recipes.containers.manager == nil {
 		return nil

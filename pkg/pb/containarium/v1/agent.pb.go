@@ -1714,15 +1714,24 @@ type RunAgentSkillRequest struct {
 	// way an unready manifest engine is. UNSPECIFIED (the default) means "use
 	// the manifest", unchanged pre-#2228 behavior.
 	Engine AgentEngine `protobuf:"varint,10,opt,name=engine,proto3,enum=containarium.v1.AgentEngine" json:"engine,omitempty"`
-	// The organization this run is attributed to for MODEL KEY RESOLUTION:
-	// when set, the run's gateway token carries key_owner "org:<id>"
-	// and spends that org's registered provider key, instead of the owner
-	// derived from the shared skill box's cloud_org_id label or the calling
-	// identity. The skill box is shared across runs, so the org has to travel
-	// with the request. Honoured ONLY for a service credential carrying the
-	// literal agents:run-for-org scope (a managed control plane that has already
+	// The organization this run is made for. When set:
+	//   - MODEL KEY RESOLUTION: the run's gateway token carries key_owner
+	//     "org:<id>" and spends that org's registered provider key, instead of the
+	//     owner derived from the box's cloud_org_id label or the calling identity.
+	//   - BOX: the run gets a box of its own for this org and skill
+	//     (agent-<skill label>-o<digest>-container, stamped with the skill and a
+	//     digest of the org id), instead of the skill's shared
+	//     agent-<skill>-container. A box whose stamp does not match is refused.
+	//     Only this RPC takes an org: the task planner's run (PlanTaskGraph,
+	//     whose request has no org) stays on the shared box. Still addressed by
+	//     skill only, so still on the shared box or the skill's identity: secrets
+	//     (tenant agent-<skill>), ProvisionSkillBox, GetSkillBoxCredentialStatus,
+	//     and the run token's subject.
+	//
+	// Honoured ONLY for a service credential carrying the literal
+	// agents:run-for-org scope (a managed control plane that has already
 	// authorized the end user); any other caller setting it is PermissionDenied.
-	// Empty = unchanged behaviour.
+	// Empty = the shared box and unchanged key resolution.
 	OnBehalfOfOrgId string `protobuf:"bytes,11,opt,name=on_behalf_of_org_id,json=onBehalfOfOrgId,proto3" json:"on_behalf_of_org_id,omitempty"`
 	// Per-run model override (#3264): the model id this run is driven with, ahead
 	// of the skill's own `model`. Same rules as RunCrewRequest.model_overrides: a
@@ -3227,7 +3236,13 @@ type CrewRun struct {
 	MemberModels map[string]string `protobuf:"bytes,16,rep,name=member_models,json=memberModels,proto3" json:"member_models,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Token usage of the run, summed over its members by model (capability
 	// "run_usage"). Always set; UNAVAILABLE when the daemon has no usage.
-	Usage         *RunUsage `protobuf:"bytes,17,opt,name=usage,proto3" json:"usage,omitempty"`
+	Usage *RunUsage `protobuf:"bytes,17,opt,name=usage,proto3" json:"usage,omitempty"`
+	// skill_box: set with skill_id on a standalone skill run's record (#4598):
+	// the container the run was provisioned in, the skill's shared box or the
+	// box made for the run's org. TailRunLog reads the run's journal from this
+	// box. Empty on a crew run and on a record written before the field
+	// existed. Internal: GetCrewRun does not return it.
+	SkillBox      string `protobuf:"bytes,18,opt,name=skill_box,json=skillBox,proto3" json:"skill_box,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3379,6 +3394,13 @@ func (x *CrewRun) GetUsage() *RunUsage {
 		return x.Usage
 	}
 	return nil
+}
+
+func (x *CrewRun) GetSkillBox() string {
+	if x != nil {
+		return x.SkillBox
+	}
+	return ""
 }
 
 // CrewProofPack summarizes the Proof Pack a crew's PACK_PRODUCER produced
@@ -3699,8 +3721,9 @@ type RunCrewRequest struct {
 	// when set, the run's gateway token carries key_owner "org:<id>"
 	// and spends that org's registered provider key, instead of the owner
 	// derived from the shared skill box's cloud_org_id label or the calling
-	// identity. The skill box is shared across runs, so the org has to travel
-	// with the request. Honoured ONLY for a service credential carrying the
+	// identity. Crew members always run in each skill's shared box, whatever
+	// this field holds (only a single-skill run gets a box per org), so the org
+	// has to travel with the request. Honoured ONLY for a service credential carrying the
 	// literal agents:run-for-org scope (a managed control plane that has already
 	// authorized the end user); any other caller setting it is PermissionDenied.
 	// Empty = unchanged behaviour.
@@ -4882,7 +4905,7 @@ const file_containarium_v1_agent_proto_rawDesc = "" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x129\n" +
 	"\btopology\x18\x04 \x01(\x0e2\x1d.containarium.v1.CrewTopologyR\btopology\x12\x1b\n" +
 	"\tskill_ids\x18\x05 \x03(\tR\bskillIds\x12/\n" +
-	"\x05roles\x18\x06 \x03(\x0e2\x19.containarium.v1.CrewRoleR\x05roles\"\xdc\x05\n" +
+	"\x05roles\x18\x06 \x03(\x0e2\x19.containarium.v1.CrewRoleR\x05roles\"\xf9\x05\n" +
 	"\aCrewRun\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\acrew_id\x18\x02 \x01(\tR\x06crewId\x12\x19\n" +
@@ -4905,7 +4928,8 @@ const file_containarium_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"proof_pack\x18\x0f \x01(\v2\x1e.containarium.v1.CrewProofPackR\tproofPack\x12O\n" +
 	"\rmember_models\x18\x10 \x03(\v2*.containarium.v1.CrewRun.MemberModelsEntryR\fmemberModels\x12/\n" +
-	"\x05usage\x18\x11 \x01(\v2\x19.containarium.v1.RunUsageR\x05usage\x1a?\n" +
+	"\x05usage\x18\x11 \x01(\v2\x19.containarium.v1.RunUsageR\x05usage\x12\x1b\n" +
+	"\tskill_box\x18\x12 \x01(\tR\bskillBox\x1a?\n" +
 	"\x11MemberModelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x84\x02\n" +

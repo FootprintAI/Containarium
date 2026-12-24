@@ -185,6 +185,10 @@ func (b *fakeSandboxBackend) SetConfig(name, key, value string) error {
 	switch key {
 	case incus.TenantLabelKey:
 		info.Tenant = value
+	case incus.AgentBoxSkillKey:
+		info.AgentBoxSkill = value
+	case incus.AgentBoxOwnerKey:
+		info.AgentBoxOwner = value
 	case incus.TTLExpiresAtKey:
 		t, err := time.Parse(time.RFC3339, value)
 		if err != nil {

@@ -116,6 +116,11 @@ func (s *CrewServer) planTaskGraph(ctx context.Context, req *pb.PlanTaskGraphReq
 	// Preserve the failure reason even when the caller cancels its request.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	// The planner's own skill run recorded its box under this run id while it
+	// ran (recordSkillRun); keep it, since record was copied before the run.
+	if cur, ok, err := s.runs.Get(wctx, runID); err == nil && ok && cur.GetSkillBox() != "" {
+		record.SkillBox = cur.GetSkillBox()
+	}
 	if err := s.runs.Put(wctx, record); err != nil {
 		return nil, status.Errorf(codes.Internal, "record planner run %s: %v", runID, err)
 	}

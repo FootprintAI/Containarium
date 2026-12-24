@@ -85,6 +85,14 @@ type BoxSpec struct {
 	StaticIP   string // empty = DHCP
 	Monitoring bool
 
+	// AgentBoxSkill and AgentBoxOwner, when AgentBoxOwner is set, are
+	// written into the instance's config in the create call itself
+	// (incus.AgentBoxSkillKey / AgentBoxOwnerKey), so an agent skill's owner
+	// box never exists without them. LXC only: other backends ignore them,
+	// so every owner run on such a backend fails at the stamp read-back.
+	AgentBoxSkill string
+	AgentBoxOwner string
+
 	// StoragePool places the box's root disk on a named backend storage pool,
 	// overriding the daemon-wide default for this create only. Empty keeps
 	// today's behaviour exactly: the daemon's configured pool (#1213), or the

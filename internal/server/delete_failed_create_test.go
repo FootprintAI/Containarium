@@ -346,3 +346,27 @@ func TestDeleteContainer_LocalFailedCreateIgnoresAnOlderForwardedOne(t *testing.
 		})
 	}
 }
+
+// A local-only delete (the recipe deploy removing a box it just created)
+// stops at the local delete error: it never reaches the peer that holds a
+// box of the same name. The delete RPC, from the same daemon, does.
+func TestDeleteContainerAuthorized_LocalOnlyDoesNotReachPeers(t *testing.T) {
+	peer := newFailedCreateHost(t, false)
+	peer.instances[aliceBox] = true
+	front := servePeer(t, peer)
+	ctx := asyncCreateCtx(context.Background())
+	req := &pb.DeleteContainerRequest{Username: "alice", Force: true}
+
+	if _, err := front.deleteContainerAuthorized(ctx, req, deleteLocalOnly); err == nil {
+		t.Fatal("a local-only delete of a box this daemon does not hold must fail")
+	}
+	if !peer.hasInstance() {
+		t.Fatal("a local-only delete removed the peer's box")
+	}
+	if _, err := front.deleteContainerAuthorized(ctx, req, deleteOnAnyBackend); err != nil {
+		t.Fatalf("delete on any backend: %v", err)
+	}
+	if peer.hasInstance() {
+		t.Fatal("the delete RPC's reach did not forward to the peer (test setup is wrong)")
+	}
+}

@@ -53,13 +53,24 @@ type postStartBoxes struct {
 	// (#3555: they hold a deploy inside the create or the mark write).
 	onCreate    func()
 	onSetConfig func()
+
+	// dropStamp makes CreateContainer ignore an owner box's stamp, as a
+	// backend that cannot write it would. ownerAtRun records the owner stamp
+	// each box carried when its post_start ran.
+	dropStamp  bool
+	ownerAtRun []string
+	// deleted lists the boxes DeleteBox removed; deleteErr, when set, fails
+	// it. getErr, when set, fails Get.
+	deleted   []string
+	deleteErr error
+	getErr    error
 }
 
 func newPostStartBoxes(exitCode int) *postStartBoxes {
 	return &postStartBoxes{boxes: map[string]map[string]string{}, exitCode: exitCode}
 }
 
-func (b *postStartBoxes) CreateContainer(_ context.Context, req *pb.CreateContainerRequest) (*pb.CreateContainerResponse, error) {
+func (b *postStartBoxes) CreateContainer(ctx context.Context, req *pb.CreateContainerRequest) (*pb.CreateContainerResponse, error) {
 	b.mu.Lock()
 	hook := b.onCreate
 	b.mu.Unlock()
@@ -72,7 +83,12 @@ func (b *postStartBoxes) CreateContainer(_ context.Context, req *pb.CreateContai
 	if _, ok := b.boxes[name]; ok {
 		return nil, errors.New("already exists")
 	}
-	b.boxes[name] = map[string]string{}
+	cfg := map[string]string{}
+	if st, ok := agentBoxStampFrom(ctx); ok && !b.dropStamp {
+		cfg[incus.AgentBoxSkillKey] = st.skillID
+		cfg[incus.AgentBoxOwnerKey] = st.ownerDigest
+	}
+	b.boxes[name] = cfg
 	return &pb.CreateContainerResponse{}, nil
 }
 
@@ -90,6 +106,7 @@ func (b *postStartBoxes) ExecWithExitCode(name string, command []string) (string
 		b.maxConcurrent = b.inFlight
 	}
 	b.pendingAtRun = append(b.pendingAtRun, b.boxes[name][incus.PostStartPendingKey] == incus.PostStartPendingValue)
+	b.ownerAtRun = append(b.ownerAtRun, b.boxes[name][incus.AgentBoxOwnerKey])
 	b.pendingAtEnd = append(b.pendingAtEnd, false)
 	hook, code := b.onPostStart, b.exitCode
 	if len(b.exitCodes) > 0 {
@@ -118,6 +135,9 @@ func (b *postStartBoxes) Get(username string) (*incus.ContainerInfo, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.getCalls++
+	if b.getErr != nil {
+		return nil, b.getErr
+	}
 	name := username + "-container"
 	cfg, ok := b.boxes[name]
 	if !ok {
@@ -127,6 +147,8 @@ func (b *postStartBoxes) Get(username string) (*incus.ContainerInfo, error) {
 		Name:             name,
 		State:            "Running",
 		PostStartPending: cfg[incus.PostStartPendingKey] == incus.PostStartPendingValue,
+		AgentBoxSkill:    cfg[incus.AgentBoxSkillKey],
+		AgentBoxOwner:    cfg[incus.AgentBoxOwnerKey],
 	}, nil
 }
 
@@ -147,6 +169,17 @@ func (b *postStartBoxes) SetConfig(name, key, value string) error {
 		return errors.New("not found")
 	}
 	cfg[key] = value
+	return nil
+}
+
+func (b *postStartBoxes) DeleteBox(_ context.Context, username string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.deleteErr != nil {
+		return b.deleteErr
+	}
+	delete(b.boxes, username+"-container")
+	b.deleted = append(b.deleted, username+"-container")
 	return nil
 }
 
@@ -214,14 +247,14 @@ func TestSkillBox_FailedPostStartIsRunAgainOnNextRun(t *testing.T) {
 	s, skill := newPostStartSkillServer(t, boxes)
 	ctx := ctxAs("admin", true)
 
-	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", ""); err == nil {
+	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err == nil {
 		t.Fatal("first run: a failing post_start must fail the run")
 	}
 	if !boxes.pending(postStartSkillBox) {
 		t.Fatal("first run: the box must be marked not ready after its post_start failed")
 	}
 
-	_, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "")
+	_, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "", "")
 	if err == nil {
 		t.Fatal("second run reused a box whose post_start never completed and reported success")
 	}
@@ -244,7 +277,7 @@ func TestSkillBox_FailedPostStartIsRunAgainOnNextRun(t *testing.T) {
 	}
 
 	boxes.setExitCode(0)
-	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", ""); err != nil {
+	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err != nil {
 		t.Fatalf("third run: post_start now succeeds, got %v", err)
 	}
 	if got := boxes.runs(); got != 3 {
@@ -254,7 +287,7 @@ func TestSkillBox_FailedPostStartIsRunAgainOnNextRun(t *testing.T) {
 		t.Fatal("third run: a post_start that succeeded must clear the marker")
 	}
 
-	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", ""); err != nil {
+	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err != nil {
 		t.Fatalf("fourth run: %v", err)
 	}
 	if got := boxes.runs(); got != 3 {
@@ -270,7 +303,7 @@ func TestSkillBox_PreparedBoxSkipsPostStartOnReuse(t *testing.T) {
 	s, skill := newPostStartSkillServer(t, boxes)
 	ctx := ctxAs("admin", true)
 
-	if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", ""); err != nil || !fresh {
+	if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err != nil || !fresh {
 		t.Fatalf("first run: fresh=%v err=%v, want a fresh box and no error", fresh, err)
 	}
 	if boxes.pending(postStartSkillBox) {
@@ -280,7 +313,7 @@ func TestSkillBox_PreparedBoxSkipsPostStartOnReuse(t *testing.T) {
 		t.Errorf("post_start must run on a box already marked not ready; marker at each run = %v", got)
 	}
 	for i := 0; i < 2; i++ {
-		if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", ""); err != nil || fresh {
+		if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "", ""); err != nil || fresh {
 			t.Fatalf("reuse %d: fresh=%v err=%v, want a reused box and no error", i, fresh, err)
 		}
 	}
@@ -292,7 +325,7 @@ func TestSkillBox_PreparedBoxSkipsPostStartOnReuse(t *testing.T) {
 	unmarked := newPostStartBoxes(1)
 	unmarked.boxes[postStartSkillBox] = map[string]string{}
 	s2, _ := newPostStartSkillServer(t, unmarked)
-	if _, _, fresh, err := s2.provisionBoxOnly(ctx, skill, "", ""); err != nil || fresh {
+	if _, _, fresh, err := s2.provisionBoxOnly(ctx, skill, "", "", ""); err != nil || fresh {
 		t.Fatalf("unmarked box: fresh=%v err=%v, want it reused", fresh, err)
 	}
 	if got := unmarked.runs(); got != 0 {
@@ -313,7 +346,7 @@ func TestSkillBox_DaemonStopDuringPostStartLeavesBoxNotReady(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _, _, _ = s.provisionBoxOnly(ctx, skill, "", "")
+		_, _, _, _ = s.provisionBoxOnly(ctx, skill, "", "", "")
 		t.Error("provisionBoxOnly returned; the exec was meant to never return")
 	}()
 	<-done
@@ -325,7 +358,7 @@ func TestSkillBox_DaemonStopDuringPostStartLeavesBoxNotReady(t *testing.T) {
 	boxes.onPostStart = nil
 	boxes.mu.Unlock()
 	restarted, _ := newPostStartSkillServer(t, boxes)
-	if _, _, _, err := restarted.provisionBoxOnly(ctx, skill, "", ""); err != nil {
+	if _, _, _, err := restarted.provisionBoxOnly(ctx, skill, "", "", ""); err != nil {
 		t.Fatalf("run after restart: %v", err)
 	}
 	if got := boxes.runs(); got != 2 {

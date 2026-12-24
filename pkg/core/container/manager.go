@@ -78,6 +78,13 @@ type CreateOptions struct {
 	// containers on that tenant's own pool (#1199).
 	StoragePool string
 
+	// AgentBoxSkill and AgentBoxOwner, when AgentBoxOwner is set, are
+	// written into the instance config at create (incus.AgentBoxSkillKey /
+	// AgentBoxOwnerKey): an agent skill's owner box carries its stamp from
+	// the moment it exists.
+	AgentBoxSkill string
+	AgentBoxOwner string
+
 	SSHKeys                []string
 	Labels                 map[string]string // Kubernetes-style labels
 	EnablePodman           bool
@@ -293,6 +300,10 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 	// installed can never be recorded.
 	if opts.Stack != "" && stacks.GetDefault().ValidateStackID(opts.Stack) {
 		labelConfig[incus.StackKey] = opts.Stack
+	}
+	if opts.AgentBoxOwner != "" {
+		labelConfig[incus.AgentBoxSkillKey] = opts.AgentBoxSkill
+		labelConfig[incus.AgentBoxOwnerKey] = opts.AgentBoxOwner
 	}
 
 	config := incus.ContainerConfig{

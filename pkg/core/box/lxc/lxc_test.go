@@ -73,6 +73,9 @@ func TestSpecToCreateOptions(t *testing.T) {
 		StackParams: map[string]string{"version": "3.12"},
 		AutoStart:   true,
 		StoragePool: "containarium-tenant-alice",
+		// An agent skill's owner box stamp (#4598).
+		AgentBoxSkill: "coder",
+		AgentBoxOwner: "0123abcd",
 	}
 	got := specToCreateOptions(spec)
 	want := container.CreateOptions{
@@ -90,6 +93,8 @@ func TestSpecToCreateOptions(t *testing.T) {
 		StackParameters: map[string]string{"version": "3.12"},
 		AutoStart:       true,
 		StoragePool:     "containarium-tenant-alice",
+		AgentBoxSkill:   "coder",
+		AgentBoxOwner:   "0123abcd",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("specToCreateOptions mismatch\n got: %+v\nwant: %+v", got, want)
