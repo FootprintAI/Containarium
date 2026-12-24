@@ -850,8 +850,12 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	// /etc/passwd is empty — every pre-preemption tenant is SSH-dark until its
 	// host jump-server account is re-provisioned. Previously this needed a
 	// manual `sync-accounts`; run it automatically on startup instead.
-	// Best-effort, non-blocking, never fatal; only meaningful for the LXC
-	// runtime (k8s has no host jump-server accounts).
+	// Best-effort and never fatal; only meaningful for the LXC runtime (k8s
+	// has no host jump-server accounts). The recovery runs in the background.
+	// The sudoers pass before it runs in line: it reads files, and for each
+	// old entry of a login containing "-container-" it asks Incus once, one
+	// after another, each lookup bounded (15 s per request), so an
+	// unresponsive Incus delays start by that per such entry.
 	startHostAccounts(runtime)
 
 	err = dualServer.Start(ctx)

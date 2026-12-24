@@ -64,17 +64,29 @@ func tenantSudoersContent(login string) string {
 	return fmt.Sprintf("%s ALL=(root) NOPASSWD: %s info %s, %s exec %s *\n", login, incusSudoPath, c, incusSudoPath, c)
 }
 
-// wrapperIncusCall finds each `incus <subcommand> [<arg>]` in a line of the
-// wrapper, and wrapperContainerSet each assignment to CONTAINER.
+// The pieces of a wrapper line the rule reads; tenant_wrapper_is_current in
+// scripts/setup-peer-user.sh applies the same rule in awk, and the tests run
+// both over one table.
 var (
-	wrapperIncusCall    = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])incus[ \t]+([^ \t]+)(?:[ \t]+([^ \t]+))?`)
-	wrapperContainerSet = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])CONTAINER=("[^"]*"|[^ \t;]+)`)
+	// wrapperIncusTail is what follows the word `incus`: subcommand,
+	// instance argument, rest of the line.
+	wrapperIncusTail = regexp.MustCompile(`^[ \t]+([^ \t]+)[ \t]+([^ \t]+)(.*)$`)
+	// wrapperSudoTail is the word after `sudo`.
+	wrapperSudoTail = regexp.MustCompile(`^[ \t]+([^ \t]+)`)
+	// wrapperInfoRest is what may follow `incus info <c>`: nothing, a
+	// redirection, a pipe or the end of a command. The entry's `info <c>` has
+	// no wildcard, so sudo refuses any further argument.
+	wrapperInfoRest = regexp.MustCompile(`^[ \t]*$|^[ \t]*[0-9]*[<>]|^[ \t]*[&|;)]`)
+	// wrapperContainerAssign is `=<value>` after the word CONTAINER, with the
+	// character that ends the value.
+	wrapperContainerAssign = regexp.MustCompile(`^=("[^"]*"|[^ \t;)]*)([ \t;)]|$)`)
 )
 
 // The only forms a current wrapper uses: `info` and `exec` on "$CONTAINER",
 // and CONTAINER set to the login's box or, for a collaborator, the owner's.
 var (
 	currentWrapperSubcommands   = map[string]bool{"info": true, "exec": true}
+	currentWrapperSudoCommands  = map[string]bool{"incus": true, incusSudoPath: true}
 	currentWrapperContainerArgs = map[string]bool{
 		`"$CONTAINER"`: true, `$CONTAINER`: true, `"${CONTAINER}"`: true, `${CONTAINER}`: true,
 	}
@@ -84,14 +96,92 @@ var (
 	}
 )
 
+func isCommandWordByte(c byte) bool {
+	return c == '_' || c == '-' || ('0' <= c && c <= '9') || ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z')
+}
+
+func isVarNameByte(c byte) bool { return c != '-' && isCommandWordByte(c) }
+
+// wordStarts returns where w occurs in s as a whole word: the bytes on either
+// side, if any, are not word bytes.
+func wordStarts(s, w string, wordByte func(byte) bool) []int {
+	var out []int
+	for off := 0; off < len(s); {
+		j := strings.Index(s[off:], w)
+		if j < 0 {
+			break
+		}
+		i := off + j
+		if (i == 0 || !wordByte(s[i-1])) && (i+len(w) == len(s) || !wordByte(s[i+len(w)])) {
+			out = append(out, i)
+		}
+		off = i + 1
+	}
+	return out
+}
+
+// wrapperLineProblem reads one line of a wrapper that is not a comment. It
+// returns the number of recognised incus calls, and why the line may need
+// more than the narrow entry ("" if it does not):
+//   - `eval` and `alias` can run a command the line does not spell out;
+//   - every `sudo` runs `incus` or /usr/bin/incus, written out;
+//   - every word `incus` (quoted, at a line end or in a trailing comment
+//     too) is `incus info|exec <$CONTAINER>`, and `info` takes nothing more;
+//   - every word CONTAINER is `$CONTAINER`, `${CONTAINER}` or an assignment
+//     of the login's or the owner's box.
+func wrapperLineProblem(line string) (int, string) {
+	for _, w := range []string{"eval", "alias"} {
+		if len(wordStarts(line, w, isCommandWordByte)) > 0 {
+			return 0, fmt.Sprintf("uses `%s`", w)
+		}
+	}
+	for _, i := range wordStarts(line, "sudo", isCommandWordByte) {
+		m := wrapperSudoTail.FindStringSubmatch(line[i+len("sudo"):])
+		if m == nil || !currentWrapperSudoCommands[m[1]] {
+			return 0, fmt.Sprintf("runs `%s`, not `sudo incus` written out", strings.TrimSpace(line[i:]))
+		}
+	}
+	calls := 0
+	for _, i := range wordStarts(line, "incus", isCommandWordByte) {
+		m := wrapperIncusTail.FindStringSubmatch(line[i+len("incus"):])
+		if m == nil || !currentWrapperSubcommands[m[1]] || !currentWrapperContainerArgs[m[2]] ||
+			(m[1] == "info" && !wrapperInfoRest.MatchString(m[3])) {
+			return 0, fmt.Sprintf("runs `%s`, not only `incus info`/`incus exec` on its container", strings.TrimSpace(line[i:]))
+		}
+		calls++
+	}
+	for _, i := range wordStarts(line, "CONTAINER", isVarNameByte) {
+		rest := line[i+len("CONTAINER"):]
+		switch {
+		case i > 0 && line[i-1] == '$':
+		case i > 1 && line[i-2:i] == "${" && strings.HasPrefix(rest, "}"):
+		default:
+			m := wrapperContainerAssign.FindStringSubmatch(rest)
+			if m == nil || (i > 0 && line[i-1] == '{') || !currentWrapperContainerValues[m[1]] {
+				return 0, fmt.Sprintf("sets or uses CONTAINER as `%s`, not the login's or the owner's box", strings.TrimSpace(line[i:]))
+			}
+		}
+	}
+	return calls, ""
+}
+
 // tenantWrapperNeedsBroadEntry reports whether the installed login wrapper
 // may need more than the narrow entry, and why. No wrapper needs nothing.
-// The wrapper is read as current only when every incus call outside a
-// comment is `info` or `exec` on "$CONTAINER", and CONTAINER is only ever the
-// login's or the owner's box. Anything else (the v0.159.0 wrapper that starts
+// The wrapper is read as current only when, on every line that is not a
+// comment, each sudo is `sudo incus info|exec` on "$CONTAINER" (see
+// wrapperLineProblem) and CONTAINER is only ever the login's or the owner's
+// box. Anything else keeps the old entry: the v0.159.0 wrapper that starts
 // and reconfigures the box, the older peer wrapper that probes
-// "<login>-container" before the owner's box, an operator's edit, a file that
-// cannot be read) keeps the old entry: a session is never broken on a guess.
+// "<login>-container" before the owner's box, an edit the rule cannot follow
+// (a quoted or stored command name, eval, alias, a continued line, a changed
+// CONTAINER), a file that cannot be read.
+//
+// The rule reads only this file, as text. It does not see what the wrapper
+// runs through another file (a sourced file or a helper program that calls
+// sudo itself), or a command name assembled at run time without the word
+// sudo or incus in the file (for example decoded from a string). A wrapper
+// edited that way can be narrowed and lose what it needs; none that this
+// repository installs or installed does it.
 func tenantWrapperNeedsBroadEntry(path string) (bool, string) {
 	b, err := os.ReadFile(path) // #nosec G304 -- fixed wrapper path
 	if errors.Is(err, fs.ErrNotExist) {
@@ -102,24 +192,14 @@ func tenantWrapperNeedsBroadEntry(path string) (bool, string) {
 	}
 	calls := 0
 	for _, line := range strings.Split(string(b), "\n") {
-		code := strings.TrimSpace(line)
-		if strings.HasPrefix(code, "#") {
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
 			continue
 		}
-		if i := strings.Index(code, " #"); i >= 0 {
-			code = code[:i]
+		n, why := wrapperLineProblem(line)
+		if why != "" {
+			return true, fmt.Sprintf("%s %s", path, why)
 		}
-		for _, m := range wrapperIncusCall.FindAllStringSubmatch(code, -1) {
-			calls++
-			if !currentWrapperSubcommands[m[1]] || !currentWrapperContainerArgs[m[2]] {
-				return true, fmt.Sprintf("%s runs `%s`, not only `incus info`/`incus exec` on its container", path, strings.TrimSpace(m[0]))
-			}
-		}
-		for _, m := range wrapperContainerSet.FindAllStringSubmatch(code, -1) {
-			if !currentWrapperContainerValues[m[1]] {
-				return true, fmt.Sprintf("%s sets CONTAINER=%s, not the login's or the owner's box", path, m[1])
-			}
-		}
+		calls += n
 	}
 	if calls == 0 {
 		return true, fmt.Sprintf("%s runs no `incus` call the daemon recognises", path)
@@ -143,8 +223,10 @@ const (
 )
 
 // tenantBoxLookupSocket and tenantBoxLookupTimeout are the Incus socket and
-// the bound on one lookUpTenantBox call; variables so a test can point the
-// lookup at a socket that never answers.
+// the bound on each HTTP request of a lookUpTenantBox call (one to connect,
+// then one or two for the instance: an Incus that never answers fails at the
+// first); variables so a test can point the lookup at a socket that never
+// answers.
 var (
 	tenantBoxLookupSocket  = incus.DefaultSocketPath
 	tenantBoxLookupTimeout = 15 * time.Second
@@ -214,17 +296,12 @@ func ensureTenantSudoers(login string, created bool) (tenantSudoersResult, error
 		return 0, errReservedTenantLogin
 	}
 	final := filepath.Join(sudoersDir, "containarium-"+login)
-	if other, why := tenantLoginMapsToOtherBox(login); other {
-		if created {
-			return 0, fmt.Errorf("no sudoers entry for new account %s: %s", login, why)
-		}
-		log.Printf("[sudoers] %s left as it is: %s", final, why)
-		return sudoersSkippedOtherOwner, nil
-	}
 	narrow := tenantSudoersContent(login)
 	legacy := legacyTenantSudoersContent(login)
 	broad, reason := tenantWrapperNeedsBroadEntry(tenantWrapperPath)
 
+	// The file is read first: an entry that needs no change costs no Incus
+	// lookup below.
 	if !created {
 		cur, err := os.ReadFile(final) // #nosec G304 -- name built from a validated username
 		switch {
@@ -239,6 +316,20 @@ func ensureTenantSudoers(login string, created bool) (tenantSudoersResult, error
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
 			return 0, fmt.Errorf("read sudoers entry: %w", err)
 		}
+	}
+
+	// A new account, or one with no file or the old line: about to be
+	// written. Refuse it if the login may be an owner named before the naming
+	// rule (#4544). A new account then fails and is rolled back; that includes
+	// the daemon-start recovery of a missing owner account (SyncOwnerAccounts),
+	// which reports it under "could not be created". `containarium audit
+	// names` lists such owners.
+	if other, why := tenantLoginMapsToOtherBox(login); other {
+		if created {
+			return 0, fmt.Errorf("no sudoers entry for new account %s: %s (an owner whose name contains \"-container-\" needs its host account set up by hand; see `containarium audit names`)", login, why)
+		}
+		log.Printf("[sudoers] %s left as it is: %s", final, why)
+		return sudoersSkippedOtherOwner, nil
 	}
 
 	content, res := narrow, sudoersWritten

@@ -40,39 +40,96 @@ valid_tenant_login() {
     [[ "$1" =~ ^[A-Za-z0-9_-]{1,32}$ ]]
 }
 
-# tenant_wrapper_is_current WRAPPER: succeeds only when every incus call
-# outside a comment is `info` or `exec` on "$CONTAINER" and CONTAINER is only
-# ever the login's or the owner's box; the same rule as the daemon's
-# tenantWrapperNeedsBroadEntry. Anything else, or a file that cannot be read,
-# fails: the wrapper may need more than the narrow entry.
+# tenant_wrapper_is_current WRAPPER: succeeds only when, on every line that is
+# not a comment, `eval` and `alias` are absent, every `sudo` runs `incus` or
+# /usr/bin/incus written out, every word `incus` is `incus info|exec` on
+# "$CONTAINER" (and `info` takes nothing more), and every word CONTAINER is a
+# reference or an assignment of the login's or the owner's box; the same rule
+# as the daemon's tenantWrapperNeedsBroadEntry (wrapperLineProblem). Anything
+# else, or a file that cannot be read, fails: the wrapper may need more than
+# the narrow entry. The rule reads only this file: a sourced file, a helper
+# program, or a command name assembled at run time is not seen.
 tenant_wrapper_is_current() {
     awk '
+    function wch(c) { return c != "" && c ~ /[A-Za-z0-9_-]/ }
+    function vch(c) { return c != "" && c ~ /[A-Za-z0-9_]/ }
+    # whole(s, i, n, v): the n characters at i are a whole word (v: a
+    # variable name, so "-" ends it).
+    function whole(s, i, n, v,    b, a) {
+        b = (i > 1) ? substr(s, i - 1, 1) : ""
+        a = substr(s, i + n, 1)
+        if (v) return !vch(b) && !vch(a)
+        return !wch(b) && !wch(a)
+    }
     function ok_arg(a) {
         return a == "\"$CONTAINER\"" || a == "$CONTAINER" || a == "\"${CONTAINER}\"" || a == "${CONTAINER}"
     }
+    function ok_val(v) {
+        return v == "\"${USERNAME}-container\"" || v == "\"${USERNAME%-container-*}-container\""
+    }
+    # next_word(t): the word after leading blanks in t, or "" if t does not
+    # start with a blank; the text after it is left in AFTER.
+    function next_word(t,    w) {
+        AFTER = ""
+        if (!match(t, /^[ \t]+/)) return ""
+        t = substr(t, RLENGTH + 1)
+        match(t, /^[^ \t]*/)
+        w = substr(t, 1, RLENGTH)
+        AFTER = substr(t, RLENGTH + 1)
+        return w
+    }
+    function ok_incus(t,    sc, arg) {
+        sc = next_word(t)
+        arg = next_word(AFTER)
+        if (sc != "info" && sc != "exec") return 0
+        if (!ok_arg(arg)) return 0
+        if (sc == "info" && AFTER !~ /^[ \t]*$/ && AFTER !~ /^[ \t]*[0-9]*[<>]/ && AFTER !~ /^[ \t]*[&|;)]/) return 0
+        return 1
+    }
+    function ok_container(s, i,    rest, b, t, val) {
+        rest = substr(s, i + 9)
+        b = (i > 1) ? substr(s, i - 1, 1) : ""
+        if (b == "$") return 1
+        if (i > 2 && substr(s, i - 2, 2) == "${" && substr(rest, 1, 1) == "}") return 1
+        if (b == "{" || substr(rest, 1, 1) != "=") return 0
+        t = substr(rest, 2)
+        if (substr(t, 1, 1) == "\"") {
+            if (!match(t, /^"[^"]*"/)) return 0
+        } else {
+            match(t, /^[^ \t;)]*/)
+        }
+        val = substr(t, 1, RLENGTH)
+        t = substr(t, RLENGTH + 1)
+        return ok_val(val) && (t == "" || t ~ /^[ \t;)]/)
+    }
+    # each(s, w, v, kind): check every whole-word w in s.
+    function each(s, w, v, kind,    off, j, i, t) {
+        off = 1
+        while ((j = index(substr(s, off), w)) > 0) {
+            i = off + j - 1
+            off = i + 1
+            if (!whole(s, i, length(w), v)) continue
+            if (kind == "never") return 0
+            if (kind == "sudo") {
+                t = next_word(substr(s, i + 4))
+                if (t != "incus" && t != "/usr/bin/incus") return 0
+            }
+            if (kind == "incus") {
+                if (!ok_incus(substr(s, i + 5))) return 0
+                calls++
+            }
+            if (kind == "var" && !ok_container(s, i)) return 0
+        }
+        return 1
+    }
     {
         line = $0
-        sub(/^[ \t]+/, "", line)
-        if (substr(line, 1, 1) == "#") next
-        i = index(line, " #"); if (i > 0) line = substr(line, 1, i - 1)
-        rest = line
-        while (match(rest, /(^|[^A-Za-z0-9_-])incus[ \t]+[^ \t]+/)) {
-            cmd = substr(rest, RSTART, RLENGTH)
-            rest = substr(rest, RSTART + RLENGTH)
-            sub(/^[^i]*incus[ \t]+/, "", cmd)
-            arg = rest
-            sub(/^[ \t]+/, "", arg)
-            if (match(arg, /^[^ \t]+/)) arg = substr(arg, 1, RLENGTH); else arg = ""
-            calls++
-            if ((cmd != "info" && cmd != "exec") || !ok_arg(arg)) bad = 1
-        }
-        rest = line
-        while (match(rest, /(^|[^A-Za-z0-9_])CONTAINER=("[^"]*"|[^ \t;]+)/)) {
-            val = substr(rest, RSTART, RLENGTH)
-            rest = substr(rest, RSTART + RLENGTH)
-            sub(/^[^C]*CONTAINER=/, "", val)
-            if (val != "\"${USERNAME}-container\"" && val != "\"${USERNAME%-container-*}-container\"") bad = 1
-        }
+        code = line
+        sub(/^[ \t]+/, "", code)
+        if (substr(code, 1, 1) == "#") next
+        if (!each(line, "eval", 0, "never") || !each(line, "alias", 0, "never") ||
+            !each(line, "sudo", 0, "sudo") || !each(line, "incus", 0, "incus") ||
+            !each(line, "CONTAINER", 1, "var")) bad = 1
     }
     END { exit (bad || calls == 0) ? 1 : 0 }
     ' "$1" 2>/dev/null
