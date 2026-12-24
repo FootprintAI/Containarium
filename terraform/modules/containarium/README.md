@@ -130,7 +130,9 @@ that rely on the old behaviour must set it when upgrading.
 `service_account_scopes` (default `["cloud-platform"]`, unchanged) sets the
 OAuth scopes of all instances, and `sentinel_service_account_email` (default
 `null`, meaning `service_account_email`) lets the sentinel run as a different,
-narrower account than the backend.
+narrower account than the backend. `sentinel_service_account_scopes` (default
+`null`, meaning `service_account_scopes`) sets the sentinel's OAuth scopes
+separately, so they can be narrower than the workload host's.
 
 Tests: `bash scripts/test-startup-secrets.sh` (needs `terraform`).
 

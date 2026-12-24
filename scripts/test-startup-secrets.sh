@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Startup-script secret handling:
 #  1. terraform test: the three secret values are not handed to the templates
-#     unless secrets_in_startup_script = true.
+#     unless secrets_in_startup_script = true. A whole-module plan with a
+#     mocked provider also pins the scopes on the sentinel instance.
 #  2. Shell sandbox: the secret-handling blocks of the real startup scripts,
 #     run against a throwaway directory, never delete or clobber an existing
 #     secret file when the template value is empty.
@@ -20,6 +21,16 @@ cp "$module/tests/startup-secrets.tftest.hcl" "$tf/"
 "$terraform_bin" -chdir="$tf" init -backend=false -input=false >/dev/null
 "$terraform_bin" -chdir="$tf" validate
 "$terraform_bin" -chdir="$tf" test -no-color
+
+# --- sentinel instance wiring (whole module, mocked provider) --------------
+# Needs Terraform >= 1.7 for mock_provider.
+whole="$work/module"
+mkdir -p "$whole/tests"
+cp "$module"/*.tf "$whole/"
+cp -R "$module/scripts" "$whole/scripts"
+cp "$module/tests/sentinel-scopes.tftest.hcl" "$whole/tests/"
+"$terraform_bin" -chdir="$whole" init -backend=false -input=false >/dev/null
+"$terraform_bin" -chdir="$whole" test -no-color
 
 # --- 2. rendered shell blocks ----------------------------------------------
 set +e

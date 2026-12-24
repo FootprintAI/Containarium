@@ -435,6 +435,12 @@ variable "sentinel_service_account_email" {
   default     = null
 }
 
+variable "sentinel_service_account_scopes" {
+  description = "OAuth scopes for the sentinel instance only. null = use service_account_scopes."
+  type        = list(string)
+  default     = null
+}
+
 variable "labels" {
   description = "Labels to apply to resources"
   type        = map(string)

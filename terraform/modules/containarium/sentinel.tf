@@ -91,7 +91,7 @@ resource "google_compute_instance" "sentinel" {
 
   service_account {
     email  = local.sentinel_service_account_email
-    scopes = var.service_account_scopes
+    scopes = local.sentinel_service_account_scopes
   }
 
   labels = merge(
