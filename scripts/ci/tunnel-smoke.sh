@@ -25,6 +25,12 @@ set -euo pipefail
 SENTINEL_BIN="${1:?usage: tunnel-smoke.sh <containariumd-binary> [<client-binary>]}"
 CLIENT_BIN="${2:-$SENTINEL_BIN}"
 TOKEN="smoke-token-$$"
+# A sentinel remembers which owner holds a spot id in a store at a fixed path
+# (/etc/containarium/tunnel-claims.json), so a spot id reused by a later run
+# with a different token is refused. Every run has its own token, so every run
+# needs its own spot id; a fixed one made the second smoke step on a runner
+# fail with "held by another owner".
+SPOT="smoke-spot-$$"
 work="$(mktemp -d)"
 pids=()
 
@@ -90,22 +96,22 @@ PIN="$($SUDO "$work/sentinel-bin" sentinel tunnel-identity --tunnel-tls-identity
 # The env fallback is cleared so only the pin the sentinel supplied counts.
 env -u CONTAINARIUM_TUNNEL_SENTINEL_PIN \
   "$CLIENT_BIN" tunnel --sentinel-addr "127.0.0.1:$SENTINEL_PORT" --sentinel-pin "$PIN" \
-  --token "$TOKEN" --spot-id smoke-spot --ports "$BACKEND_PORT" >"$work/client.log" 2>&1 &
+  --token "$TOKEN" --spot-id "$SPOT" --ports "$BACKEND_PORT" >"$work/client.log" 2>&1 &
 pids+=($!)
 client_pid=$!
 
 # (a) the sentinel registered the spot over TLS. Asserted on the sentinel's
 # log: it is the side that decides the transport.
 for _ in $(seq 1 100); do
-  grep -q 'registered spot "smoke-spot".*transport=tls' "$work/sentinel.log" 2>/dev/null && break
+  grep -q "registered spot \"$SPOT\".*transport=tls" "$work/sentinel.log" 2>/dev/null && break
   kill -0 "$client_pid" 2>/dev/null || break
   sleep 0.2
 done
-if ! grep -q 'registered spot "smoke-spot".*transport=tls' "$work/sentinel.log" \
+if ! grep -q "registered spot \"$SPOT\".*transport=tls" "$work/sentinel.log" \
   && ! kill -0 "$client_pid" 2>/dev/null; then
   fail "the tunnel client exited before registering: $(grep -m1 -E '^Error:' "$work/client.log" || tail -n 1 "$work/client.log")"
 fi
-grep -q 'registered spot "smoke-spot".*transport=tls' "$work/sentinel.log" \
+grep -q "registered spot \"$SPOT\".*transport=tls" "$work/sentinel.log" \
   || fail "the tunnel client did not register with the sentinel over TLS"
 
 # (b) a request round-trips: the sentinel opens a proxy for the advertised port
