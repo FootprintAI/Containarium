@@ -953,25 +953,25 @@ func (s *Store) deleteSecret(ctx context.Context, username, name string) error {
 	return nil
 }
 
-// UsernamesWithFileDelivery returns the set of tenants that
-// own at least one file-mode secret. Used by the Phase 4.3
-// reconciler to narrow the re-stamp pass to containers that
-// could actually be affected by a bare `incus restart`
-// (env-mode secrets survive the restart natively via incus
-// config; only file-mode secrets need re-laying onto tmpfs).
+// UsernamesWithTmpfsDelivery returns the set of tenants that
+// own at least one file-mode or compose-mode secret. Both are
+// written under /run, a tmpfs that a restart empties, so the
+// reconciler re-stamps these tenants to cover a restart that
+// did not go through the daemon (env-mode secrets survive it
+// natively via incus config).
 //
-// Empty result = no file-mode rows anywhere; the reconciler
-// can no-op on the whole pass.
-func (s *Store) UsernamesWithFileDelivery(ctx context.Context) ([]string, error) {
+// Empty result = no such rows anywhere; the reconciler can
+// no-op on the whole pass.
+func (s *Store) UsernamesWithTmpfsDelivery(ctx context.Context) ([]string, error) {
 	const q = `
 		SELECT DISTINCT username
 		FROM secrets
-		WHERE delivery = $1
+		WHERE delivery IN ($1, $2)
 		ORDER BY username
 	`
-	rows, err := s.pool.Query(ctx, q, DeliveryFile)
+	rows, err := s.pool.Query(ctx, q, DeliveryFile, DeliveryCompose)
 	if err != nil {
-		return nil, fmt.Errorf("query file-mode tenants: %w", err)
+		return nil, fmt.Errorf("query tmpfs-mode tenants: %w", err)
 	}
 	defer rows.Close()
 	var out []string

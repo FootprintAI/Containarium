@@ -10,34 +10,35 @@ import (
 	"github.com/footprintai/containarium/pkg/core/incus"
 )
 
-// Phase 4.3 Phase B-3 — file-mode secret reconciler
-// (audit C-MED-4 polish).
+// Phase 4.3 Phase B-3 — file- and compose-mode secret
+// reconciler (audit C-MED-4 polish).
 //
 // File-mode secrets live in `/run/secrets/<NAME>` inside
-// the container. `/run` is tmpfs on every systemd distro,
-// so the directory evaporates whenever the container
-// stops. The daemon's canonical start path
+// the container, and compose-mode secrets in the dotenv
+// file `/run/containarium/secrets.env`. `/run` is tmpfs on
+// every systemd distro, so both evaporate whenever the
+// container stops. The daemon's canonical start path
 // (StartContainer / CreateContainer / RefreshSecrets) re-
 // stamps on every transition, so operators using
 // `containarium start <user>` are covered.
 //
 // But: a bare `incus restart` not routed through the
 // daemon doesn't trigger the daemon's stamp logic. The
-// container comes up with an empty `/run/secrets`, the
-// app tries to open its credentials, ENOENT, crash. That's
-// the failure this reconciler closes.
+// container comes up with an empty `/run`, the app tries
+// to open its credentials, ENOENT, crash. That's the
+// failure this reconciler closes.
 //
 // Strategy: a ticker that, every interval, asks the
 // secrets store for the set of tenants with at least one
-// file-mode secret, looks up each tenant's container in
-// Incus, and (if Running) re-stamps. The stamp is
-// idempotent — writing the same content over the same
-// path is fine — so periodic re-stamps cost nothing when
-// state is already correct.
+// file-mode or compose-mode secret, looks up each
+// tenant's container in Incus, and (if Running) re-stamps.
+// The stamp is idempotent — writing the same content over
+// the same path is fine — so periodic re-stamps cost
+// nothing when state is already correct.
 //
 // Skipped on every tick:
-//   - Tenants with no file-mode secrets (env-mode rows
-//     don't need this — incus config survives restart).
+//   - Tenants with only env-mode secrets (incus config
+//     survives restart).
 //   - Containers that are Stopped (the stamp would race
 //     with a future start and is wasted work; the start
 //     path will re-stamp when it runs).
@@ -52,6 +53,11 @@ import (
 
 const defaultReconcileInterval = 60 * time.Second
 
+// reconcilerBoxes is the part of incus.Client the reconciler uses.
+type reconcilerBoxes interface {
+	GetContainer(name string) (*incus.ContainerInfo, error)
+}
+
 // secretsReconciler is the actual ticker. Owned by
 // DualServer alongside the autosleep manager — same
 // shape, same lifetime.
@@ -59,7 +65,7 @@ type secretsReconciler struct {
 	// store returns the current secrets store, read on every tick so one
 	// installed after a degraded start (#3327) is picked up; nil skips.
 	store    func() *secrets.Store
-	incus    *incus.Client
+	incus    reconcilerBoxes
 	stamp    func(ctx context.Context, username string) (stampResult, error)
 	interval time.Duration
 	stopCh   chan struct{}
@@ -116,8 +122,8 @@ func (r *secretsReconciler) run(ctx context.Context) {
 	}
 }
 
-// tick walks every tenant with file-mode secrets and re-
-// stamps if their container is Running. Errors are logged
+// tick walks every tenant with file- or compose-mode
+// secrets and re-stamps if their container is Running. Errors are logged
 // and the loop continues — one misbehaving container
 // shouldn't halt reconciliation for the rest.
 func (r *secretsReconciler) tick(ctx context.Context) {
@@ -128,9 +134,9 @@ func (r *secretsReconciler) tick(ctx context.Context) {
 	if store == nil {
 		return
 	}
-	users, err := store.UsernamesWithFileDelivery(ctx)
+	users, err := store.UsernamesWithTmpfsDelivery(ctx)
 	if err != nil {
-		log.Printf("[secrets-reconciler] list file-mode tenants: %v", err)
+		log.Printf("[secrets-reconciler] list file/compose-mode tenants: %v", err)
 		return
 	}
 	if len(users) == 0 {
