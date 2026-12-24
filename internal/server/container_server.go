@@ -1781,7 +1781,18 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 	if err := auth.AuthorizeTenant(ctx, req.Username); err != nil {
 		return nil, err
 	}
+	return s.deleteContainerAuthorized(ctx, req)
+}
 
+// deleteContainerAuthorized is DeleteContainer past its scope and tenant
+// checks: the instance delete and every step after it (cascade cleanup, the
+// deleted event, the sentinel notification, the IP map refresh). Callers
+// authorise first; the daemon's own recipe deploy uses it to remove an agent
+// owner box that came up without its stamp.
+func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb.DeleteContainerRequest) (resp *pb.DeleteContainerResponse, err error) {
+	if req.Username == "" {
+		return nil, fmt.Errorf("username is required")
+	}
 	containerName := fmt.Sprintf("%s-container", req.Username)
 
 	// #1083: everything past this point is a genuine attempt to delete a

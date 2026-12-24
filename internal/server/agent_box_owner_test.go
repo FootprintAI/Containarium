@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -232,6 +233,10 @@ const ownerRunSkillYAML = `skills:
     recipe_id: prep
     system_prompt: hi
     allowed_scopes: [containers:read]
+  - id: task-planner
+    recipe_id: prep
+    system_prompt: plan
+    allowed_scopes: [containers:read]
 `
 
 // newOwnerRunHarness is an AgentSkillServer whose runs go all the way through
@@ -310,10 +315,10 @@ func TestBeginSkillRun_OrgRunGetsTheOwnerBox(t *testing.T) {
 
 // The paths that keep the skill's shared box even when the request names an
 // org: a crew member and a tracker-dispatched run. PlanTaskGraph's planner
-// goes through beginSkillRun and so takes the owner path.
+// goes through beginSkillRun too, but its request carries no org, so it keeps
+// the shared box as well.
 func TestOwnerBox_OnlySingleSkillRunPathsUseIt(t *testing.T) {
 	shared := "agent-prep-skill-container"
-	owned := boxContainerFor(testOrgA, "prep-skill")
 
 	t.Run("crew member keeps the shared box", func(t *testing.T) {
 		s, boxes := newOwnerRunHarness(t)
@@ -355,14 +360,45 @@ func TestOwnerBox_OnlySingleSkillRunPathsUseIt(t *testing.T) {
 		}
 	})
 
-	t.Run("the task planner takes the owner path", func(t *testing.T) {
+	t.Run("the task planner keeps the shared box", func(t *testing.T) {
+		// PlanTaskGraphRequest carries no org, so the planner's run is made
+		// for none, whoever calls it. Driven the way PlanTaskGraph drives it.
 		s, boxes := newOwnerRunHarness(t)
-		cs := &CrewServer{agents: s}
+		cs := NewCrewServer(s)
+		ctx := runOrgCtx(strings.Join([]string{auth.ScopeCrewsRead, auth.ScopeAgentsRun, auth.ScopeContainersWrite, auth.ScopeAgentsRunForOrg}, ","))
+		var runID string
+		_, err := cs.planTaskGraph(ctx, &pb.PlanTaskGraphRequest{Goal: "g", Repo: "https://example.invalid/r.git"},
+			func(ctx context.Context, req *pb.RunAgentSkillRequest) (*pb.RunAgentSkillResponse, error) {
+				runID = req.GetRunId()
+				if req.GetOnBehalfOfOrgId() != "" {
+					t.Errorf("the planner's run request carries an org: %q", req.GetOnBehalfOfOrgId())
+				}
+				return cs.runPlannerSkill(ctx, req)
+			})
 		// The in-box agent cannot run on the fakes, so the planner fails after
 		// its box was provisioned.
-		_, _ = cs.runPlannerSkill(orgRunCtx(), &pb.RunAgentSkillRequest{SkillId: "prep-skill", OnBehalfOfOrgId: testOrgA})
-		if got := boxes.names(); len(got) != 1 || got[0] != owned {
-			t.Fatalf("planner boxes = %v, want only %q", got, owned)
+		if err == nil {
+			t.Fatal("the planner run cannot succeed on the fakes")
+		}
+		plannerBox := "agent-task-planner-container"
+		if got := boxes.names(); len(got) != 1 || got[0] != plannerBox {
+			t.Fatalf("planner boxes = %v, want only %q", got, plannerBox)
+		}
+		// The planner's final record keeps the box its run recorded, and
+		// GetCrewRun does not return it.
+		rec, ok, gerr := cs.runs.Get(context.Background(), runID)
+		if gerr != nil || !ok || rec.GetSkillBox() != plannerBox {
+			t.Fatalf("planner record box = %q (found %v, %v), want %q", rec.GetSkillBox(), ok, gerr, plannerBox)
+		}
+		resp, gerr := cs.GetCrewRun(ctx, &pb.GetCrewRunRequest{Id: runID})
+		if gerr != nil {
+			t.Fatalf("GetCrewRun: %v", gerr)
+		}
+		if resp.GetRun().GetSkillBox() != "" {
+			t.Errorf("GetCrewRun returned skill_box %q", resp.GetRun().GetSkillBox())
+		}
+		if again, _, _ := cs.runs.Get(context.Background(), runID); again.GetSkillBox() != plannerBox {
+			t.Errorf("GetCrewRun cleared the stored record's box")
 		}
 	})
 }
@@ -639,19 +675,65 @@ func TestSkillBox_OwnerStampPresentAtPostStart(t *testing.T) {
 // A box that comes up without its stamp fails the run before post_start, and
 // later runs for that owner refuse it rather than reuse it.
 func TestSkillBox_OwnerBoxCreatedWithoutStampFailsClosed(t *testing.T) {
-	boxes := newPostStartBoxes(0)
-	boxes.dropStamp = true
-	s, skill := newPostStartSkillServer(t, boxes)
 	ctx := ctxAs("admin", true)
-	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a"); status.Code(err) != codes.Internal {
-		t.Fatalf("first run: err = %v, want Internal", err)
-	}
-	if got := boxes.runs(); got != 0 {
-		t.Fatalf("post_start ran %d time(s) on a box without its stamp, want 0", got)
-	}
-	if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a"); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("second run: err = %v, want FailedPrecondition", err)
-	}
+	name := boxContainerFor("org-a", "prep-skill")
+
+	t.Run("removed, and the next run creates it stamped", func(t *testing.T) {
+		boxes := newPostStartBoxes(0)
+		boxes.dropStamp = true
+		s, skill := newPostStartSkillServer(t, boxes)
+		if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a"); status.Code(err) != codes.Internal {
+			t.Fatalf("first run: err = %v, want Internal", err)
+		}
+		if got := boxes.runs(); got != 0 {
+			t.Fatalf("post_start ran %d time(s) on a box without its stamp, want 0", got)
+		}
+		if len(boxes.deleted) != 1 || boxes.deleted[0] != name {
+			t.Fatalf("deleted = %v, want [%q]", boxes.deleted, name)
+		}
+		if _, ok := boxes.boxes[name]; ok {
+			t.Fatal("the unstamped box is still there")
+		}
+		boxes.dropStamp = false
+		if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a"); err != nil || !fresh {
+			t.Fatalf("second run: fresh=%v err=%v, want a fresh box", fresh, err)
+		}
+		if got := boxes.boxes[name][incus.AgentBoxOwnerKey]; got != ownerStamp("org-a") {
+			t.Fatalf("second box owner stamp = %q, want %q", got, ownerStamp("org-a"))
+		}
+	})
+
+	t.Run("not removable: kept and refused by later runs", func(t *testing.T) {
+		boxes := newPostStartBoxes(0)
+		boxes.dropStamp = true
+		boxes.deleteErr = errors.New("delete failed")
+		s, skill := newPostStartSkillServer(t, boxes)
+		if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a"); status.Code(err) != codes.Internal {
+			t.Fatalf("first run: err = %v, want Internal", err)
+		}
+		if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a"); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("second run: err = %v, want FailedPrecondition", err)
+		}
+	})
+
+	t.Run("a failed read-back is reported, and the box is not deleted", func(t *testing.T) {
+		boxes := newPostStartBoxes(0)
+		s, skill := newPostStartSkillServer(t, boxes)
+		boxes.onCreate = func() {
+			boxes.mu.Lock()
+			boxes.getErr = errors.New("backend unavailable")
+			boxes.mu.Unlock()
+		}
+		if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a"); status.Code(err) != codes.Unavailable {
+			t.Fatalf("err = %v, want Unavailable", err)
+		}
+		if len(boxes.deleted) != 0 {
+			t.Fatalf("a box that could not be read was deleted: %v", boxes.deleted)
+		}
+		if got := boxes.runs(); got != 0 {
+			t.Fatalf("post_start ran %d time(s), want 0", got)
+		}
+	})
 }
 
 const noPostStartRecipeYAML = `recipes:

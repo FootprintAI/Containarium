@@ -59,6 +59,11 @@ type postStartBoxes struct {
 	// each box carried when its post_start ran.
 	dropStamp  bool
 	ownerAtRun []string
+	// deleted lists the boxes DeleteBox removed; deleteErr, when set, fails
+	// it. getErr, when set, fails Get.
+	deleted   []string
+	deleteErr error
+	getErr    error
 }
 
 func newPostStartBoxes(exitCode int) *postStartBoxes {
@@ -130,6 +135,9 @@ func (b *postStartBoxes) Get(username string) (*incus.ContainerInfo, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.getCalls++
+	if b.getErr != nil {
+		return nil, b.getErr
+	}
 	name := username + "-container"
 	cfg, ok := b.boxes[name]
 	if !ok {
@@ -161,6 +169,17 @@ func (b *postStartBoxes) SetConfig(name, key, value string) error {
 		return errors.New("not found")
 	}
 	cfg[key] = value
+	return nil
+}
+
+func (b *postStartBoxes) DeleteBox(_ context.Context, username string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.deleteErr != nil {
+		return b.deleteErr
+	}
+	delete(b.boxes, username+"-container")
+	b.deleted = append(b.deleted, username+"-container")
 	return nil
 }
 

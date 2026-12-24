@@ -552,6 +552,10 @@ func (s *CrewServer) GetCrewRun(ctx context.Context, req *pb.GetCrewRunRequest) 
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "crew run %q not found", req.Id)
 	}
+	// skill_box is the daemon's own record of where a skill run ran, read by
+	// TailRunLog; it is not part of the response (#4598).
+	run = proto.Clone(run).(*pb.CrewRun)
+	run.SkillBox = ""
 	if run.Usage == nil {
 		run.Usage = unavailableRunUsage()
 	}

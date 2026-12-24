@@ -360,10 +360,11 @@ message RunAgentSkillRequest {
   //   (agent-<skill label>-o<digest>-container, stamped with the skill and a
   //   digest of the org id), instead of the skill's shared
   //   agent-<skill>-container. A box whose stamp does not match is refused.
-  //   The task planner's run (PlanTaskGraph) takes the same path. Still
-  //   addressed by skill only, so still on the shared box or the skill's
-  //   identity: secrets (tenant agent-<skill>), ProvisionSkillBox,
-  //   GetSkillBoxCredentialStatus, and the run token's subject.
+  //   Only this RPC takes an org: the task planner's run (PlanTaskGraph,
+  //   whose request has no org) stays on the shared box. Still addressed by
+  //   skill only, so still on the shared box or the skill's identity: secrets
+  //   (tenant agent-<skill>), ProvisionSkillBox, GetSkillBoxCredentialStatus,
+  //   and the run token's subject.
   // Honoured ONLY for a service credential carrying the literal
   // agents:run-for-org scope (a managed control plane that has already
   // authorized the end user); any other caller setting it is PermissionDenied.
@@ -976,7 +977,7 @@ message CrewRun {
   // the container the run was provisioned in, the skill's shared box or the
   // box made for the run's org. TailRunLog reads the run's journal from this
   // box. Empty on a crew run and on a record written before the field
-  // existed.
+  // existed. Internal: GetCrewRun does not return it.
   string skill_box = 18;
 }
 

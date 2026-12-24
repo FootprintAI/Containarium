@@ -88,7 +88,8 @@ type BoxSpec struct {
 	// AgentBoxSkill and AgentBoxOwner, when AgentBoxOwner is set, are
 	// written into the instance's config in the create call itself
 	// (incus.AgentBoxSkillKey / AgentBoxOwnerKey), so an agent skill's owner
-	// box never exists without them. LXC only; other backends ignore them.
+	// box never exists without them. LXC only: other backends ignore them,
+	// so every owner run on such a backend fails at the stamp read-back.
 	AgentBoxSkill string
 	AgentBoxOwner string
 

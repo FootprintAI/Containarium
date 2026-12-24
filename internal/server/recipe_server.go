@@ -106,6 +106,10 @@ type recipeBoxes interface {
 	// box. deploy records with them whether post_start completed (#3546).
 	SetConfig(containerName, key, value string) error
 	UnsetConfig(containerName, key string) error
+	// DeleteBox removes a box the daemon just created, through the same steps
+	// as the delete RPC. deploy uses it for an agent owner box that came up
+	// without its stamp.
+	DeleteBox(ctx context.Context, username string) error
 }
 
 // containerServerBoxes is recipeBoxes over the daemon's ContainerServer.
@@ -139,6 +143,10 @@ func (c containerServerBoxes) SetConfig(name, key, value string) error {
 }
 func (c containerServerBoxes) UnsetConfig(name, key string) error {
 	return c.s.manager.UnsetConfig(name, key)
+}
+func (c containerServerBoxes) DeleteBox(ctx context.Context, username string) error {
+	_, err := c.s.deleteContainerAuthorized(ctx, &pb.DeleteContainerRequest{Username: username, Force: true})
+	return err
 }
 
 func (s *RecipeServer) boxOps() recipeBoxes {
@@ -483,26 +491,24 @@ func agentBoxStampFrom(ctx context.Context) (agentBoxOwnerStamp, bool) {
 }
 
 // confirmAgentBoxStamp reads a freshly created owner box back and fails
-// closed unless it carries st. A box without it is deleted when the daemon
-// can delete it; the caller's run fails either way.
-func (s *RecipeServer) confirmAgentBoxStamp(name string, st agentBoxOwnerStamp) error {
+// closed unless it carries st. A box read without the stamp is removed
+// through the delete RPC's own steps; a box that cannot be read is left in
+// place and the read error reported, since its stamp is not known to be
+// missing.
+func (s *RecipeServer) confirmAgentBoxStamp(ctx context.Context, name string, st agentBoxOwnerStamp) error {
 	containerName := name + "-container"
 	info, err := s.boxOps().Get(name)
-	if err == nil && info != nil && info.AgentBoxSkill == st.skillID && info.AgentBoxOwner == st.ownerDigest {
+	if err != nil || info == nil {
+		return status.Errorf(codes.Unavailable, "could not read back agent box %q to check its owner stamp: %v", containerName, err)
+	}
+	if info.AgentBoxSkill == st.skillID && info.AgentBoxOwner == st.ownerDigest {
 		return nil
 	}
-	removed := false
-	if s.containers != nil && s.containers.manager != nil {
-		if derr := s.containers.manager.Delete(name, true); derr == nil {
-			removed = true
-		} else {
-			log.Printf("[recipe] could not remove %q, created without its owner stamp: %v", containerName, derr)
-		}
+	if derr := s.boxOps().DeleteBox(context.WithoutCancel(ctx), name); derr != nil {
+		log.Printf("[recipe] could not remove %q, created without its owner stamp: %v", containerName, derr)
+		return status.Errorf(codes.Internal, "agent box %q was created without its owner stamp and could not be removed (%v); later runs refuse it until an operator deletes it", containerName, derr)
 	}
-	if removed {
-		return status.Errorf(codes.Internal, "agent box %q was created without its owner stamp and was removed; run again", containerName)
-	}
-	return status.Errorf(codes.Internal, "agent box %q was created without its owner stamp; it is refused by later runs until an operator deletes it", containerName)
+	return status.Errorf(codes.Internal, "agent box %q was created without its owner stamp and was removed; run again", containerName)
 }
 
 // deployWith is deploy with internal options.
@@ -637,7 +643,7 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 	// it is removed and the deploy fails, rather than left for later runs to
 	// refuse.
 	if st := opts.agentBoxOwner; st != nil {
-		if err := s.confirmAgentBoxStamp(req.Name, *st); err != nil {
+		if err := s.confirmAgentBoxStamp(ctx, req.Name, *st); err != nil {
 			return nil, err
 		}
 	}

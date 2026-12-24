@@ -737,8 +737,10 @@ type startedSkillRun struct {
 //
 // beginSkillRun is the path of RunAgentSkill and of PlanTaskGraph's planner
 // run, and the only one that gives a run made on behalf of an org its own
-// box (ownerBox). Crew members, graph-runtime members, the proof-pack
-// producer, queue workers and dispatched runs keep the skill's shared box.
+// box (ownerBox). Only RunAgentSkill can carry an org: the planner's request
+// has none, so the planner stays on the shared box, as do crew members,
+// graph-runtime members, the proof-pack producer, queue workers and
+// dispatched runs.
 func (s *AgentSkillServer) beginSkillRun(ctx context.Context, req *pb.RunAgentSkillRequest) (*startedSkillRun, error) {
 	return s.beginSkillRunWith(ctx, req, provisionOptions{ownerBox: true})
 }
@@ -766,9 +768,10 @@ type provisionOptions struct {
 	orgID string
 	// ownerBox gives a run made on behalf of an org a box of its own, named
 	// from the org, so two orgs running one skill never share a box, its UID
-	// or its workspace. Only beginSkillRun sets it (RunAgentSkill and the
-	// task planner); crew, graph-runtime, queue and dispatched runs keep the
-	// per-skill box until their peer addressing is owner-aware.
+	// or its workspace. Only beginSkillRun sets it; of its callers only
+	// RunAgentSkill can carry an org. Crew, graph-runtime, queue and
+	// dispatched runs keep the per-skill box until their peer addressing is
+	// owner-aware.
 	ownerBox bool
 }
 
