@@ -39,6 +39,10 @@ RUN apt-get update \
 # wget stays: the compose healthcheck internal/cmd/sidecar.go emits runs
 # `wget -qO- http://localhost:13133/` inside this image.
 
+# Dedicated runtime user; see USER below.
+RUN useradd --system --uid 10001 --user-group --no-create-home \
+        --home-dir /nonexistent --shell /usr/sbin/nologin otelcol
+
 COPY --from=build /out/otelcol-contrib /usr/local/bin/otelcol-contrib
 
 # Baked-in config (image is config-immutable per platform-sidecar
@@ -54,5 +58,9 @@ COPY --chmod=0755 entrypoint.sh /usr/local/bin/containarium-entrypoint.sh
 # Expose for documentation only — actual listening is controlled by
 # the config.
 EXPOSE 4317 4318 13133
+
+# The collector needs no privileges: its ports are above 1024 and config.yaml
+# writes nothing to disk. Numeric so a runtime can verify it is not root.
+USER 10001:10001
 
 ENTRYPOINT ["/usr/local/bin/containarium-entrypoint.sh"]
