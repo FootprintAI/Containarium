@@ -132,7 +132,9 @@ func TestOperatorRegisteredProviderIsUnrestricted(t *testing.T) {
 // else would notice.
 func TestEveryBuiltInProviderHasAnAllowList(t *testing.T) {
 	for name, prov := range DefaultProviders() {
-		if prov.allow == nil || len(prov.allow) == 0 {
+		// len of a nil list is 0, so this catches nil (forward everything)
+		// as well as an empty list.
+		if len(prov.allow) == 0 {
 			t.Errorf("built-in provider %q has no allow-list: it would forward every call on the real key", name)
 		}
 	}
