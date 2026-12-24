@@ -42,8 +42,9 @@ Limits a reader needs to know before relying on these:
   so they do not refuse there. For the daemon, `latest` is never refused as a
   downgrade; the sentinel compares the tag `latest` resolves to. A
   pre-release (`v1.2.0-rc1`) counts as older than its release (`1.2.0`).
-  A daemon installing the binary its sentinel serves has no such check. Whether a downgrade works after an
-  upgrade has changed state is not established.
+  A daemon installing the binary its sentinel serves has no such check.
+  Whether a downgrade works after an upgrade has changed state is not
+  established.
   For example, the 0.116.0 retention clamp rewrites stored rows (see
   [CHANGELOG.md](../CHANGELOG.md)). Read each release's **Upgrading** notes.
 - **A tag must be a release tag.** Both commands accept `vX.Y.Z` with an
