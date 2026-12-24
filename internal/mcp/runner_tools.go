@@ -34,6 +34,9 @@ func runnerTools() []Tool {
 				"is a safe reconcile — boxes that already exist are not recreated, " +
 				"and boxes whose containarium-runner.service is already enabled " +
 				"are not re-installed.\n\n" +
+				"Runner boxes are created without Podman. Pass enable_podman " +
+				"when the repo's jobs run containers; boxes that already exist " +
+				"are not changed.\n\n" +
 				"Returns a per-runner status array (name, box_id, state, " +
 				"last_error). The top-level partial_failure flag is true when " +
 				"any runner failed; the call still succeeds (the per-runner " +
@@ -75,6 +78,10 @@ func runnerTools() []Tool {
 					"runner_name_template": map[string]interface{}{
 						"type":        "string",
 						"description": "Template for box names; {prefix} and {i} are substituted. Default '{prefix}-{i}'.",
+					},
+					"enable_podman": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Enable Podman support (nesting) in new runner boxes, for jobs that run containers. Same semantics as create_container's enable_podman. Default false.",
 					},
 					"sentinel": map[string]interface{}{
 						"type":        "string",
@@ -203,7 +210,7 @@ type placement struct {
 	BackendID string
 }
 
-func buildMCPRunnerDeps(client API, sentinel, sshKeyPath string, withSSH bool, place placement) (runner.Deps, string, error) {
+func buildMCPRunnerDeps(client API, sentinel, sshKeyPath string, withSSH bool, place placement, enablePodman bool) (runner.Deps, string, error) {
 	api := &mcpDaemonAPI{c: client}
 	creator := func(_ context.Context, name, sshPubKey string) (string, string, error) {
 		req := CreateContainerRequest{
@@ -214,7 +221,7 @@ func buildMCPRunnerDeps(client API, sentinel, sshKeyPath string, withSSH bool, p
 				Disk:   "50GB",
 			},
 			Image:        "images:ubuntu/24.04",
-			EnablePodman: true,
+			EnablePodman: enablePodman,
 			SSHKeys:      splitMCPKey(sshPubKey),
 			// Placement, same semantics as create_container. Empty leaves
 			// the daemon's default placement untouched (#1216).
@@ -395,7 +402,7 @@ func handleProvisionRunners(client API, args map[string]interface{}) (string, er
 	deps, sshPubKey, err := buildMCPRunnerDeps(client, sentinel, sshKeyPath, true, placement{
 		Pool:      getStringArg(args, "pool", ""),
 		BackendID: getStringArg(args, "backend_id", ""),
-	})
+	}, getBoolArg(args, "enable_podman", false))
 	if err != nil {
 		return "", err
 	}
@@ -414,7 +421,7 @@ func handleListRunners(client API, args map[string]interface{}) (string, error) 
 	if repo == "" || pat == "" {
 		return "", fmt.Errorf("repo and github_pat are required")
 	}
-	deps, _, err := buildMCPRunnerDeps(client, "", "", false, placement{})
+	deps, _, err := buildMCPRunnerDeps(client, "", "", false, placement{}, false)
 	if err != nil {
 		return "", err
 	}
@@ -436,7 +443,7 @@ func handleRemoveRunner(client API, args map[string]interface{}) (string, error)
 	if repo == "" || pat == "" || name == "" {
 		return "", fmt.Errorf("repo, github_pat, and name are required")
 	}
-	deps, _, err := buildMCPRunnerDeps(client, "", "", false, placement{})
+	deps, _, err := buildMCPRunnerDeps(client, "", "", false, placement{}, false)
 	if err != nil {
 		return "", err
 	}

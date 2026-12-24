@@ -22286,6 +22286,10 @@
         "context": {
           "$ref": "#/definitions/RecipeContext",
           "description": "Live context the app publishes for the box's agents (#3726). When set,\npost_start creates ~\u003cbox_user\u003e/.containarium/context/\u003cid\u003e/ inside the box,\nexports CONTAINARIUM_CONTEXT_DIR to it, and an agent on the box can read\nthe files the app writes there. Absent means no directory and no env var."
+        },
+        "requiresPodman": {
+          "type": "boolean",
+          "description": "The recipe runs containers inside its box, so the deploy creates the box\nwith enable_podman, subject to the daemon's privileged-Podman policy.\nWhen false the box is created without Podman."
         }
       },
       "description": "Recipe is a declarative definition of a GPU/app workload that Containarium\ncan provision as a new dedicated container. The container is an LXC system\ncontainer; the recipe's image runs inside it via Podman (post_start),\nmirroring how the kubeflow stack runs k3s inside an LXC."

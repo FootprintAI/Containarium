@@ -32,6 +32,7 @@ var (
 	runnerSSHUser      string
 	runnerBackendID    string
 	runnerPool         string
+	runnerPodman       bool
 
 	// runner list / remove
 	runnerListFormat string
@@ -82,6 +83,10 @@ Examples:
   containarium runner provision footprintai/containarium \
       --github-pat ghp_xxxx --count 2 --labels gpu,containarium
 
+  # Runners whose jobs use Docker or Podman
+  containarium runner provision footprintai/containarium \
+      --github-pat ghp_xxxx --podman
+
   # Organization runners in the org's "gpu" runner group
   containarium runner provision footprintai \
       --github-pat ghp_xxxx --count 2 --runner-group gpu`,
@@ -117,6 +122,9 @@ or re-run this command once the API is back.`,
 	RunE: runRunnerRemove,
 }
 
+// runnerPodmanUsage is shared by `runner provision` and `runner reconcile`.
+const runnerPodmanUsage = "Enable Podman support (nesting) in new runner boxes, for jobs that run containers. Same semantics as `containarium create --podman`: off by default, and on a daemon that allows it, it makes the box privileged and AppArmor-unconfined, which is admin-only unless the operator changes the policy."
+
 func init() {
 	rootCmd.AddCommand(runnerCmd)
 	runnerCmd.AddCommand(runnerProvisionCmd)
@@ -135,6 +143,8 @@ func init() {
 	runnerProvisionCmd.Flags().StringVar(&runnerSSHUser, "ssh-user", "", "SSH user to use when SSH'ing into a runner box (default: the runner name, via sshpiper)")
 	runnerProvisionCmd.Flags().StringVar(&runnerBackendID, "backend-id", "", "Place the runner boxes on a specific backend (e.g. a named BYOC host). Same semantics as `containarium create --backend-id`; empty keeps today's default placement.")
 	runnerProvisionCmd.Flags().StringVar(&runnerPool, "pool", "", "Place the runner boxes on any healthy backend in this pool. Same semantics as `containarium create --pool`; mutually exclusive with --backend-id, validated by the daemon.")
+
+	runnerProvisionCmd.Flags().BoolVar(&runnerPodman, "podman", false, runnerPodmanUsage)
 
 	// List flags.
 	runnerListCmd.Flags().StringVar(&runnerPAT, "github-pat", os.Getenv("GH_PAT"), "GitHub PAT: `repo` scope for an owner/repo target, `admin:org` for an organization (env: GH_PAT). REQUIRED.")
@@ -389,9 +399,9 @@ func buildDaemonAPI() (runner.DaemonAPI, runner.DaemonCreator, error) {
 				"4GB",
 				"50GB",
 				splitNonEmpty(sshKey),
-				true, // podman
-				"",   // stack
-				nil,  // gpus
+				runnerPodman,
+				"",  // stack
+				nil, // gpus
 				ostype.OSTypeFromString("ubuntu"),
 				0,                       // isolation: daemon default (container)
 				false,                   // monitoring
@@ -434,7 +444,7 @@ func buildDaemonAPI() (runner.DaemonAPI, runner.DaemonCreator, error) {
 			"4GB",
 			"50GB",
 			splitNonEmpty(sshKey),
-			true,
+			runnerPodman,
 			"",  // stack
 			nil, // gpus
 			ostype.OSTypeFromString("ubuntu"),

@@ -27,6 +27,7 @@ recipes:
     name: Ollama
     description: Run Ollama with GPU acceleration and pull a model on first boot.
     image: ollama/ollama
+    requires_podman: true
     requires_gpu: true
     resources:
       cpu: "8"
@@ -53,6 +54,7 @@ recipes:
     name: llama.cpp server
     description: Run the llama.cpp OpenAI-compatible server with CUDA, serving a HuggingFace GGUF model.
     image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    requires_podman: true
     requires_gpu: true
     resources:
       cpu: "8"
@@ -325,6 +327,7 @@ recipes:
     name: Slides agent (open-slide + Claude Code)
     description: Coding-agent box plus a prebaked open-slide dev server (Node, pinned framework, headless Chromium) behind an in-box auth proxy; decks persist under ~/slides of the run user when one is configured, else of the box user.
     image: images:ubuntu/24.04
+    requires_podman: true
     requires_gpu: false
     # The deck tree (#3679): in the run user's home when the deploy configures
     # one (tool_access), so a platform run as that user can write it; else in
@@ -537,6 +540,7 @@ recipes:
     name: Agent Workspace
     description: Web chat workspace (chat + live preview + multiple persisted sessions) running OpenHands inside an always-on box, behind in-box basic auth; co-work with a coding agent in the browser, then ship to a box.
     image: images:ubuntu/24.04
+    requires_podman: true
     requires_gpu: false
     resources:
       cpu: "4"
@@ -670,6 +674,7 @@ recipes:
     name: LibreChat Workspace
     description: Managed chat workspace — LibreChat wired to the platform model-gateway (curated models, no user keys) in an isolated always-on box.
     image: images:ubuntu/24.04
+    requires_podman: true
     requires_gpu: false
     resources:
       cpu: "4"
@@ -1236,6 +1241,7 @@ recipes:
     name: RisingWave
     description: Streaming database in single-node mode — Postgres-compatible SQL on :4566, dashboard and webhook ingestion on public hostnames, state on a persistent Podman volume.
     image: images:ubuntu/24.04
+    requires_podman: true
     requires_gpu: false
     resources:
       cpu: "8"
@@ -1322,6 +1328,7 @@ recipes:
     name: Mem0
     description: Agent memory server — mem0's REST API on :8000 backed by pgvector Postgres, with optional dashboard. Memories scoped by user_id/agent_id/run_id and persisted on a box volume.
     image: images:ubuntu/24.04
+    requires_podman: true
     requires_gpu: false
     resources:
       cpu: "4"
@@ -1585,6 +1592,7 @@ recipes:
     name: OCI Service
     description: Run an OCI image as an always-on service in an isolated box — pull, run with --restart=always, publish one port. Application-agnostic building block.
     image: images:ubuntu/24.04
+    requires_podman: true
     requires_gpu: false
     resources:
       cpu: "4"

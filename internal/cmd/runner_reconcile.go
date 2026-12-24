@@ -51,7 +51,12 @@ Examples:
   # Keep a small warm pool of 5 (cap stays at 20), poll every 30s
   containarium runner reconcile footprintai/containarium \
       --github-pat ghp_xxxx --sentinel sentinel.example.com:22 \
-      --max-total 20 --desired 5 --poll 30s`,
+      --max-total 20 --desired 5 --poll 30s
+
+  # Pool for jobs that use Docker or Podman
+  containarium runner reconcile footprintai/containarium \
+      --github-pat ghp_xxxx --sentinel sentinel.example.com:22 \
+      --max-total 20 --podman`,
 	Args: cobra.ExactArgs(1),
 	RunE: runRunnerReconcile,
 }
@@ -69,6 +74,7 @@ func init() {
 	runnerReconcileCmd.Flags().IntVar(&runnerMaxTotal, "max-total", 0, "System-wide cap on concurrent runner boxes (0 = env MAX_RUNNERS_TOTAL or built-in default)")
 	runnerReconcileCmd.Flags().IntVar(&runnerReconcileDesired, "desired", 0, "Target warm-pool size to maintain, capped by --max-total (0 = maintain at the cap)")
 	runnerReconcileCmd.Flags().DurationVar(&runnerReconcilePoll, "poll", 15*time.Second, "How often to reconcile the fleet")
+	runnerReconcileCmd.Flags().BoolVar(&runnerPodman, "podman", false, runnerPodmanUsage)
 }
 
 func runRunnerReconcile(_ *cobra.Command, args []string) error {
