@@ -42,6 +42,21 @@ type CredentialWatchTarget struct {
 	Box string
 	// Engine is the coding engine whose sign-in is probed.
 	Engine pb.AgentEngine
+	// OwnerBox marks one of the skill's owner boxes (a box made for one org)
+	// rather than its shared box. A skill can have several boxes, so each
+	// keeps its own last-seen state: see StateKey.
+	OwnerBox bool
+}
+
+// StateKey is the key the target's last-seen state and episodes are kept
+// under: the box name for an owner box, the skill id for the skill's shared
+// box (the key used before skills had owner boxes, so its records still
+// apply).
+func (t CredentialWatchTarget) StateKey() string {
+	if t.OwnerBox {
+		return t.Box
+	}
+	return t.SkillID
 }
 
 // CredentialProber lists the boxes to watch and probes one. Implemented by
@@ -55,10 +70,10 @@ type CredentialProber interface {
 // CredentialStateStore persists each skill box's last-seen credential
 // source, so "once per flip" survives a daemon restart.
 type CredentialStateStore interface {
-	// LastSeen returns the recorded source; ok=false when the skill has
-	// never been observed.
-	LastSeen(ctx context.Context, skillID string) (src pb.CodeCredentialSource, ok bool, err error)
-	Record(ctx context.Context, skillID string, src pb.CodeCredentialSource, observedAt time.Time) error
+	// LastSeen returns the recorded source for one target's StateKey;
+	// ok=false when it has never been observed.
+	LastSeen(ctx context.Context, key string) (src pb.CodeCredentialSource, ok bool, err error)
+	Record(ctx context.Context, key string, src pb.CodeCredentialSource, observedAt time.Time) error
 }
 
 // CredentialAlertNotifier delivers one expiry alert.
@@ -202,7 +217,7 @@ func (w *CredentialWatcher) Sweep(ctx context.Context) int {
 				continue
 			}
 		}
-		prev, seen, serr := w.state.LastSeen(ctx, t.SkillID)
+		prev, seen, serr := w.state.LastSeen(ctx, t.StateKey())
 		if serr != nil {
 			log.Printf("[credential-watch] read last-seen state for skill %q: %v", t.SkillID, serr)
 			continue
@@ -214,7 +229,7 @@ func (w *CredentialWatcher) Sweep(ctx context.Context) int {
 		if len(episodes.Pending) > 0 {
 			var acknowledged []string
 			for _, episode := range episodes.Pending {
-				fresh, err := es.RecordEpisode(ctx, t.SkillID, episode.ID, now)
+				fresh, err := es.RecordEpisode(ctx, t.StateKey(), episode.ID, now)
 				if err != nil {
 					break
 				}
@@ -231,7 +246,7 @@ func (w *CredentialWatcher) Sweep(ctx context.Context) int {
 				acknowledged = append(acknowledged, episode.ID)
 			}
 			if len(acknowledged) > 0 {
-				if err := w.state.Record(ctx, t.SkillID, cur, now); err != nil {
+				if err := w.state.Record(ctx, t.StateKey(), cur, now); err != nil {
 					continue
 				}
 				if err := ep.AcknowledgeCredentialEpisodes(ctx, t, acknowledged); err != nil {
@@ -240,7 +255,7 @@ func (w *CredentialWatcher) Sweep(ctx context.Context) int {
 			}
 			continue
 		}
-		if rerr := w.state.Record(ctx, t.SkillID, cur, now); rerr != nil {
+		if rerr := w.state.Record(ctx, t.StateKey(), cur, now); rerr != nil {
 			log.Printf("[credential-watch] record state for skill %q: %v", t.SkillID, rerr)
 			continue
 		}

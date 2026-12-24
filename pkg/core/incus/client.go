@@ -617,6 +617,12 @@ type ContainerInfo struct {
 	// box stopped until an explicit start lifts it (#3721).
 	Held bool
 
+	// AgentBoxSkill and AgentBoxOwner mirror AgentBoxSkillKey and
+	// AgentBoxOwnerKey: the skill and the owner digest an agent skill's
+	// owner box was created for. Empty on every other box.
+	AgentBoxSkill string
+	AgentBoxOwner string
+
 	// AutoSleepEnabled mirrors user.containarium.auto_sleep_enabled
 	// on the Incus config — opt-in flag for the serverless feature.
 	AutoSleepEnabled bool
@@ -864,6 +870,17 @@ const ToolAccessKey = "user.containarium.tool_access"
 // The value is PostStartPendingValue; absent means prepared (or a box made
 // before the key existed).
 const PostStartPendingKey = "user.containarium.post_start_pending"
+
+// AgentBoxSkillKey and AgentBoxOwnerKey are stamped on an agent skill box
+// made for one owner (an org) when it is created: the full skill id and the
+// SHA-256 hex digest of the owner id. The daemon compares both with the run
+// that would reuse the box and refuses it on any mismatch, so a box is never
+// shared because two owners' box names coincide. A shared per-skill box
+// carries neither.
+const (
+	AgentBoxSkillKey = "user.containarium.agent_box_skill"
+	AgentBoxOwnerKey = "user.containarium.agent_box_owner"
+)
 
 // DockerRuntimeRestartKey is the instance config key the daemon-startup
 // Docker upgrade writes after it restarts Docker in a box to load the
@@ -1495,6 +1512,8 @@ func containerInfoFromInstance(inst *api.Instance) ContainerInfo {
 			DeletePolicy:              inst.Config[DeletePolicyKey],
 			ToolAccess:                inst.Config[ToolAccessKey],
 			PostStartPending:          postStartPendingFromConfig(inst.Config),
+			AgentBoxSkill:             inst.Config[AgentBoxSkillKey],
+			AgentBoxOwner:             inst.Config[AgentBoxOwnerKey],
 			ProvisioningWarnings:      provisioningWarningsFromConfig(inst.Config),
 			Stack:                     inst.Config[StackKey],
 			PodmanEnabled:             podmanEnabledFromConfig(inst.Config),
@@ -1580,6 +1599,8 @@ func (c *Client) GetContainer(name string) (*ContainerInfo, error) {
 		DeletePolicy:         inst.Config[DeletePolicyKey],
 		ToolAccess:           inst.Config[ToolAccessKey],
 		PostStartPending:     postStartPendingFromConfig(inst.Config),
+		AgentBoxSkill:        inst.Config[AgentBoxSkillKey],
+		AgentBoxOwner:        inst.Config[AgentBoxOwnerKey],
 		ProvisioningWarnings: provisioningWarningsFromConfig(inst.Config),
 		Stack:                inst.Config[StackKey],
 		PodmanEnabled:        podmanEnabledFromConfig(inst.Config),

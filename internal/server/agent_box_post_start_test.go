@@ -127,6 +127,8 @@ func (b *postStartBoxes) Get(username string) (*incus.ContainerInfo, error) {
 		Name:             name,
 		State:            "Running",
 		PostStartPending: cfg[incus.PostStartPendingKey] == incus.PostStartPendingValue,
+		AgentBoxSkill:    cfg[incus.AgentBoxSkillKey],
+		AgentBoxOwner:    cfg[incus.AgentBoxOwnerKey],
 	}, nil
 }
 

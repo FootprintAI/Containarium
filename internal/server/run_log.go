@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -66,46 +67,87 @@ type recordSkillRunFunc func(ctx context.Context, runID, skillID string) error
 // CrewRunStore.DeleteSkillRun. Nil is a valid, silent no-op.
 type reapSkillRunFunc func(ctx context.Context, runID string) error
 
-// memberBox is the container a skill's box runs in (provisionSkillBox).
-func memberBox(skillID string) string { return agentBoxPrefix + skillID + "-container" }
+// memberBox is a skill's shared box, the one crew members and every run with
+// no owner use (boxContainerFor with no owner).
+func memberBox(skillID string) string { return boxContainerFor("", skillID) }
+
+// maxOwnerBoxProbes bounds how many owner boxes of one skill runBox searches
+// for a run's journal when the run registry does not name its box.
+const maxOwnerBoxProbes = 32
 
 // runBox is the container holding skillID's journal for runID: the skill's
-// own box, or the box of the owner the run was made for. Run ids are unique,
-// so at most one candidate holds the journal; when none does the original
-// box is returned and the read reports the journal missing as before.
-func (s *AgentSkillServer) runBox(exec boxScriptFunc, runID, skillID string) string {
-	legacy := memberBox(skillID)
-	names := s.boxNames
-	if names == nil && s.recipes != nil && s.recipes.containers != nil && s.recipes.containers.manager != nil {
-		names = func() ([]string, error) {
-			list, err := s.recipes.containers.manager.List()
-			if err != nil {
-				return nil, err
-			}
-			out := make([]string, 0, len(list))
-			for _, c := range list {
-				out = append(out, c.Name)
-			}
-			return out, nil
+// shared box, or the owner box the run was made in.
+//
+// A live run is looked up in the run registry, which records the box it was
+// provisioned in; nothing is searched. For a run that has ended, the shared
+// box and the stamped owner boxes of skillID are checked for the journal
+// file; past maxOwnerBoxProbes owner boxes only the shared box is. The file is written inside the box, so a box
+// could hold a file for a run that never ran in it: when more than one box
+// holds the journal the read is refused rather than served from either. When
+// none holds it the shared box is returned and the read reports the journal
+// missing, as before.
+func (s *AgentSkillServer) runBox(exec boxScriptFunc, runID, skillID string) (string, error) {
+	shared := boxContainerFor("", skillID)
+	if s.runs != nil {
+		if info, ok := s.runs.Get(runID); ok && info.SkillID == skillID &&
+			(info.Box == shared || hasOwnerBoxShapeFor(info.Box, skillID)) {
+			return info.Box, nil
 		}
 	}
-	if names == nil {
-		return legacy
+	list := s.listBoxes()
+	if list == nil {
+		return shared, nil
 	}
-	list, err := names()
+	boxes, err := list()
 	if err != nil {
-		return legacy
+		return shared, nil
+	}
+	var owners []string
+	for _, c := range boxes {
+		if isOwnerBoxOf(c, skillID) {
+			owners = append(owners, c.Name)
+		}
+	}
+	if len(owners) == 0 {
+		return shared, nil
 	}
 	check := "[ -f " + shellSingleQuote(journalFile(runID, skillID)) + " ] && echo yes || true"
-	for _, name := range list {
-		if !isOwnerBoxOf(name, skillID) {
-			continue
+	if len(owners) > maxOwnerBoxProbes {
+		// Too many boxes to search on every read: only the shared box.
+		if out, err := exec(shared, check); err == nil && strings.TrimSpace(out) == "yes" {
+			return shared, nil
 		}
+		return "", status.Errorf(codes.FailedPrecondition,
+			"skill %q has %d owner boxes, more than the %d searched for an ended run's journal; read it while the run is live, or as an operator inside its box",
+			skillID, len(owners), maxOwnerBoxProbes)
+	}
+	var holders []string
+	for _, name := range append([]string{shared}, owners...) {
 		if out, err := exec(name, check); err == nil && strings.TrimSpace(out) == "yes" {
-			return name
+			holders = append(holders, name)
 		}
 	}
-	return legacy
+	switch len(holders) {
+	case 0:
+		return shared, nil
+	case 1:
+		return holders[0], nil
+	default:
+		return "", status.Errorf(codes.FailedPrecondition,
+			"the journal of run %q for skill %q is present in %d boxes; refusing to choose one", runID, skillID, len(holders))
+	}
+}
+
+// listBoxes is the container listing runBox searches: the boxList override,
+// else the container manager's; nil when neither is wired.
+func (s *AgentSkillServer) listBoxes() func() ([]incus.ContainerInfo, error) {
+	if s.boxList != nil {
+		return s.boxList
+	}
+	if s.recipes != nil && s.recipes.containers != nil && s.recipes.containers.manager != nil {
+		return s.recipes.containers.manager.List
+	}
+	return nil
 }
 
 // journalFile is <root>/<run_id>/<skill_id>.jsonl. Both ids must already have
@@ -293,10 +335,15 @@ func (s *AgentSkillServer) TailRunLog(ctx context.Context, req *pb.TailRunLogReq
 		return nil, status.Error(codes.Unavailable, "no container backend to read the journal from")
 	}
 
-	path, box := journalFile(req.GetRunId(), skillID), s.runBox(exec, req.GetRunId(), skillID)
+	box, err := s.runBox(exec, req.GetRunId(), skillID)
+	if err != nil {
+		return nil, err
+	}
+	path := journalFile(req.GetRunId(), skillID)
 	if box != memberBox(skillID) {
-		// An owner's box holds that owner's runs. An in-box agent token names
-		// only the skill, so it may read this journal only for its own run.
+		// An owner's box holds that owner's runs. A non-admin token passes
+		// the tenant check above with the skill's name alone, so it may read
+		// an owner box's journal only when it is bound to this very run.
 		if _, roles, _ := auth.SubjectFromGRPCContext(ctx); !auth.HasRole(roles, auth.RoleAdmin) {
 			if claim, ok := auth.RunIDFromGRPCContext(ctx); !ok || claim != req.GetRunId() {
 				return nil, status.Error(codes.PermissionDenied, "not authorized for this run")

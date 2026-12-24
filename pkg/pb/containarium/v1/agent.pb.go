@@ -1714,15 +1714,23 @@ type RunAgentSkillRequest struct {
 	// way an unready manifest engine is. UNSPECIFIED (the default) means "use
 	// the manifest", unchanged pre-#2228 behavior.
 	Engine AgentEngine `protobuf:"varint,10,opt,name=engine,proto3,enum=containarium.v1.AgentEngine" json:"engine,omitempty"`
-	// The organization this run is attributed to for MODEL KEY RESOLUTION:
-	// when set, the run's gateway token carries key_owner "org:<id>"
-	// and spends that org's registered provider key, instead of the owner
-	// derived from the shared skill box's cloud_org_id label or the calling
-	// identity. The skill box is shared across runs, so the org has to travel
-	// with the request. Honoured ONLY for a service credential carrying the
-	// literal agents:run-for-org scope (a managed control plane that has already
+	// The organization this run is made for. When set:
+	//   - MODEL KEY RESOLUTION: the run's gateway token carries key_owner
+	//     "org:<id>" and spends that org's registered provider key, instead of the
+	//     owner derived from the box's cloud_org_id label or the calling identity.
+	//   - BOX: the run gets a box of its own for this org and skill
+	//     (agent-<skill label>-o<digest>-container, stamped with the skill and a
+	//     digest of the org id), instead of the skill's shared
+	//     agent-<skill>-container. A box whose stamp does not match is refused.
+	//     The task planner's run (PlanTaskGraph) takes the same path. Still
+	//     addressed by skill only, so still on the shared box or the skill's
+	//     identity: secrets (tenant agent-<skill>), ProvisionSkillBox,
+	//     GetSkillBoxCredentialStatus, and the run token's subject.
+	//
+	// Honoured ONLY for a service credential carrying the literal
+	// agents:run-for-org scope (a managed control plane that has already
 	// authorized the end user); any other caller setting it is PermissionDenied.
-	// Empty = unchanged behaviour.
+	// Empty = the shared box and unchanged key resolution.
 	OnBehalfOfOrgId string `protobuf:"bytes,11,opt,name=on_behalf_of_org_id,json=onBehalfOfOrgId,proto3" json:"on_behalf_of_org_id,omitempty"`
 	// Per-run model override (#3264): the model id this run is driven with, ahead
 	// of the skill's own `model`. Same rules as RunCrewRequest.model_overrides: a
@@ -3699,8 +3707,9 @@ type RunCrewRequest struct {
 	// when set, the run's gateway token carries key_owner "org:<id>"
 	// and spends that org's registered provider key, instead of the owner
 	// derived from the shared skill box's cloud_org_id label or the calling
-	// identity. The skill box is shared across runs, so the org has to travel
-	// with the request. Honoured ONLY for a service credential carrying the
+	// identity. Crew members always run in each skill's shared box, whatever
+	// this field holds (only a single-skill run gets a box per org), so the org
+	// has to travel with the request. Honoured ONLY for a service credential carrying the
 	// literal agents:run-for-org scope (a managed control plane that has already
 	// authorized the end user); any other caller setting it is PermissionDenied.
 	// Empty = unchanged behaviour.

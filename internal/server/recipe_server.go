@@ -448,6 +448,27 @@ func (s *RecipeServer) DeployRecipe(ctx context.Context, req *pb.DeployRecipeReq
 // What is left here is the one check no caller can forget on our behalf: an
 // authenticated subject must be present at all.
 func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) (*pb.DeployRecipeResponse, error) {
+	return s.deployWith(ctx, req, recipeDeployOptions{})
+}
+
+// recipeDeployOptions are the internal knobs of a deploy that the public
+// DeployRecipe contract does not expose.
+type recipeDeployOptions struct {
+	// agentBoxOwner, when set, is stamped on the box right after it is
+	// created, before anything runs in it: an agent skill's owner box
+	// (agent_box_owner.go). A stamp that cannot be written fails the deploy.
+	agentBoxOwner *agentBoxOwnerStamp
+}
+
+// agentBoxOwnerStamp is what an owner box records about itself.
+type agentBoxOwnerStamp struct {
+	skillID string
+	// ownerDigest is ownerStamp(owner), never the owner id itself.
+	ownerDigest string
+}
+
+// deployWith is deploy with internal options.
+func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeRequest, opts recipeDeployOptions) (*pb.DeployRecipeResponse, error) {
 	if _, _, ok := auth.SubjectFromGRPCContext(ctx); !ok {
 		return nil, status.Error(codes.Unauthenticated, "no authenticated subject in request context")
 	}
@@ -564,6 +585,17 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 	}
 
 	containerName := req.Name + "-container"
+
+	// Stamp an owner box with its skill and owner before anything else, so a
+	// run that finds the box can tell whose it is (agent_box_owner.go).
+	if st := opts.agentBoxOwner; st != nil {
+		if err := s.boxOps().SetConfig(containerName, incus.AgentBoxSkillKey, st.skillID); err != nil {
+			return nil, status.Errorf(codes.Internal, "could not stamp the skill on %q: %v; delete the box so the next run creates it again", containerName, err)
+		}
+		if err := s.boxOps().SetConfig(containerName, incus.AgentBoxOwnerKey, st.ownerDigest); err != nil {
+			return nil, status.Errorf(codes.Internal, "could not stamp the owner on %q: %v; delete the box so the next run creates it again", containerName, err)
+		}
+	}
 
 	// Record that the box is not prepared yet BEFORE anything else runs in
 	// it (#3546). Only a post_start that succeeds removes the mark, so a

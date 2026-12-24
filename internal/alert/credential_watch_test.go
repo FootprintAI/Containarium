@@ -18,7 +18,8 @@ import (
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// fakeProber returns a scripted credential source per skill id.
+// fakeProber returns a scripted credential source per box name, else per
+// skill id.
 type fakeProber struct {
 	mu      sync.Mutex
 	targets []CredentialWatchTarget
@@ -35,6 +36,9 @@ func (p *fakeProber) ProbeCredential(_ context.Context, t CredentialWatchTarget)
 	defer p.mu.Unlock()
 	if err := p.errs[t.SkillID]; err != nil {
 		return pb.CodeCredentialSource_CODE_CREDENTIAL_SOURCE_UNSPECIFIED, err
+	}
+	if src, ok := p.sources[t.Box]; ok {
+		return src, nil
 	}
 	return p.sources[t.SkillID], nil
 }
@@ -134,6 +138,47 @@ func TestCredentialWatcher_FiresOncePerFlip(t *testing.T) {
 				t.Errorf("alerts fired = %d, want %d", got, tc.wantFired)
 			}
 		})
+	}
+}
+
+// TestCredentialWatcher_TwoBoxesOfOneSkillKeepTheirOwnState: a skill with
+// an owner box next to its shared box has two credential states. Each box
+// alerts once when it flips to expired; one box staying expired while the
+// other stays signed in does not alert again on every sweep.
+func TestCredentialWatcher_TwoBoxesOfOneSkillKeepTheirOwnState(t *testing.T) {
+	const shared, owned = "agent-s1-container", "agent-s1-o0123456789abcdef-container"
+	prober := &fakeProber{
+		targets: []CredentialWatchTarget{
+			{SkillID: "s1", Box: shared, Engine: pb.AgentEngine_AGENT_ENGINE_CLAUDE},
+			{SkillID: "s1", Box: owned, Engine: pb.AgentEngine_AGENT_ENGINE_CLAUDE, OwnerBox: true},
+		},
+		sources: map[string]pb.CodeCredentialSource{shared: srcInteractive, owned: srcExpired},
+		errs:    map[string]error{},
+	}
+	notifier := &recordingNotifier{}
+	store := newMemStateStore()
+	w := NewCredentialWatcher(prober, store, notifier)
+	for i := 0; i < 4; i++ {
+		w.Sweep(context.Background())
+	}
+	if got := notifier.count(); got != 1 {
+		t.Fatalf("alerts over four sweeps = %d, want 1 (the owner box's flip only)", got)
+	}
+	if a := notifier.alerts[0]; a.Box != owned {
+		t.Errorf("alert for box %q, want %q", a.Box, owned)
+	}
+	if src, ok, _ := store.LastSeen(context.Background(), "s1"); !ok || src != srcInteractive {
+		t.Errorf("shared box state under the skill id = %v (seen %v), want interactive", src, ok)
+	}
+	if src, ok, _ := store.LastSeen(context.Background(), owned); !ok || src != srcExpired {
+		t.Errorf("owner box state under its box name = %v (seen %v), want expired", src, ok)
+	}
+
+	prober.set(shared, srcExpired)
+	w.Sweep(context.Background())
+	w.Sweep(context.Background())
+	if got := notifier.count(); got != 2 {
+		t.Fatalf("alerts after the shared box expired = %d, want 2", got)
 	}
 }
 

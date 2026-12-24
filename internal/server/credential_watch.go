@@ -31,17 +31,20 @@ func (s *AgentSkillServer) CredentialWatchTargets(context.Context) ([]alert.Cred
 		if c.State != "Running" {
 			continue
 		}
-		skillID, ok := skillIDOfBox(c.Name, func(id string) bool { _, err := s.catalog.Get(id); return err == nil })
-		if !ok {
-			continue // not a skill box, or its skill left the catalog: not ours to probe
+		var skill *pb.AgentSkill
+		known := func(id string) bool {
+			got, err := s.catalog.Get(id)
+			if err != nil {
+				return false
+			}
+			skill = got
+			return true
 		}
-		skill, gerr := s.catalog.Get(skillID)
-		if gerr != nil {
-			continue
-		}
-		if _, resolved, ok := codeEngineFor(skill.GetEngine()); ok {
-			targets = append(targets, alert.CredentialWatchTarget{SkillID: skill.Id, Box: c.Name, Engine: resolved})
-		}
+		if _, owner, ok := skillIDOfBox(c, known); ok {
+			if _, resolved, ok := codeEngineFor(skill.GetEngine()); ok {
+				targets = append(targets, alert.CredentialWatchTarget{SkillID: skill.Id, Box: c.Name, Engine: resolved, OwnerBox: owner})
+			}
+		} // else not a skill box, or its skill left the catalog: not ours to probe
 	}
 	return targets, nil
 }

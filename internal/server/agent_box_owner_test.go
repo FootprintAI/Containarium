@@ -1,13 +1,26 @@
 package server
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/internal/runlease"
+	"github.com/footprintai/containarium/internal/tracker"
+	"github.com/footprintai/containarium/pkg/core/incus"
+	"github.com/footprintai/containarium/pkg/core/skills"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+const (
+	testOrgA = "7f3c2b1e-0000-4000-8000-00000000000a"
+	testOrgB = "7f3c2b1e-0000-4000-8000-00000000000b"
 )
 
 func TestBoxNamesPerOwner(t *testing.T) {
@@ -27,9 +40,45 @@ func TestBoxNamesPerOwner(t *testing.T) {
 	if a == boxTenantFor("", "coder") {
 		t.Fatal("an owner's box must differ from the shared one")
 	}
-	if len(boxContainerFor(strings.Repeat("x", 200), "coder-agent")) > 63 {
-		t.Fatal("container name must stay within 63 characters for a normal skill id")
+	if boxTenantFor("org-a", "coder-1") == boxTenantFor("org-a", "coder-2") {
+		t.Fatal("two skills with one label must not share an owner's box")
 	}
+}
+
+// The box name is also the login created on the host and in the box, which
+// may be at most 32 characters (pkg/core/container isValidUsername). An
+// owner box name must fit for every shipped skill, the longest included,
+// and for any skill id length.
+func TestOwnerBoxTenantFitsTheLoginLimit(t *testing.T) {
+	catalog := skills.GetDefault()
+	list := catalog.List()
+	ids := []string{strings.Repeat("x", 200), "a"}
+	longest := ""
+	for _, sk := range list {
+		ids = append(ids, sk.GetId())
+		if len(sk.GetId()) > len(longest) {
+			longest = sk.GetId()
+		}
+	}
+	if longest == "" {
+		t.Fatal("no shipped skills")
+	}
+	for _, id := range ids {
+		for _, owner := range []string{testOrgA, strings.Repeat("o", 300)} {
+			tenant := boxTenantFor(owner, id)
+			if len(tenant) > maxBoxTenantLen {
+				t.Errorf("owner box of %q is %q (%d characters), over %d", id, tenant, len(tenant), maxBoxTenantLen)
+			}
+			if !hasOwnerBoxShapeFor(tenant+"-container", id) {
+				t.Errorf("owner box of %q (%q) is not recognised by its shape", id, tenant)
+			}
+		}
+	}
+	t.Logf("longest shipped skill id %q -> owner box %q", longest, boxTenantFor(testOrgA, longest))
+}
+
+func stampedBox(name, skillID, owner string) incus.ContainerInfo {
+	return incus.ContainerInfo{Name: name, State: "Running", AgentBoxSkill: skillID, AgentBoxOwner: ownerStamp(owner)}
 }
 
 func TestSkillIDOfBox(t *testing.T) {
@@ -43,42 +92,58 @@ func TestSkillIDOfBox(t *testing.T) {
 			return false
 		}
 	}
+	owned := boxContainerFor("org-a", "hello-agent-claude")
 	for _, tc := range []struct {
-		name, container string
-		known           []string
-		want            string
-		ok              bool
+		name      string
+		box       incus.ContainerInfo
+		known     []string
+		want      string
+		wantOwner bool
+		ok        bool
 	}{
-		{"shared box", "agent-coder-container", []string{"coder"}, "coder", true},
-		{"owner box", boxContainerFor("org-a", "coder"), []string{"coder"}, "coder", true},
-		{"hyphenated id", boxContainerFor("org-a", "doc-writer"), []string{"doc-writer"}, "doc-writer", true},
-		{"id that ends like an owner suffix", "agent-x-oabcdef0123-container", []string{"x-oabcdef0123", "x"}, "x-oabcdef0123", true},
-		{"unknown skill", boxContainerFor("org-a", "gone"), []string{"coder"}, "", false},
-		{"bad digest", "agent-coder-oZZZZZZZZZZ-container", []string{"coder"}, "", false},
-		{"not a skill box", "web-1-container", []string{"coder"}, "", false},
-		{"no suffix", "agent-coder", []string{"coder"}, "", false},
+		{"shared box", incus.ContainerInfo{Name: "agent-coder-container"}, []string{"coder"}, "coder", false, true},
+		{"stamped owner box", stampedBox(owned, "hello-agent-claude", "org-a"), []string{"hello-agent-claude"}, "hello-agent-claude", true, true},
+		{"owner box whose skill left the catalog", stampedBox(owned, "hello-agent-claude", "org-a"), []string{"coder"}, "", false, false},
+		{"owner stamp naming another skill", stampedBox(owned, "coder", "org-a"), []string{"coder", "hello-agent-claude"}, "", false, false},
+		{"owner-shaped name with no stamp", incus.ContainerInfo{Name: owned}, []string{"hello-agent-claude"}, "", false, false},
+		{"not a skill box", incus.ContainerInfo{Name: "web-1-container"}, []string{"coder"}, "", false, false},
+		{"no suffix", incus.ContainerInfo{Name: "agent-coder"}, []string{"coder"}, "", false, false},
 	} {
-		got, ok := skillIDOfBox(tc.container, known(tc.known...))
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("%s: got (%q,%v), want (%q,%v)", tc.name, got, ok, tc.want, tc.ok)
+		got, owner, ok := skillIDOfBox(tc.box, known(tc.known...))
+		if got != tc.want || owner != tc.wantOwner || ok != tc.ok {
+			t.Errorf("%s: got (%q,%v,%v), want (%q,%v,%v)", tc.name, got, owner, ok, tc.want, tc.wantOwner, tc.ok)
 		}
 	}
 }
 
-func TestIsOwnerBoxOf(t *testing.T) {
-	if !isOwnerBoxOf(boxContainerFor("o", "coder"), "coder") {
-		t.Fatal("owner box not recognised")
-	}
-	if isOwnerBoxOf("agent-coder-container", "coder") {
-		t.Fatal("the shared box is not an owner box")
-	}
-	if isOwnerBoxOf(boxContainerFor("o", "coder-x"), "coder") {
-		t.Fatal("another skill's owner box matched")
+func TestCheckBoxOwner(t *testing.T) {
+	const skill = "coder"
+	name := boxContainerFor("org-a", skill)
+	for _, tc := range []struct {
+		name  string
+		box   incus.ContainerInfo
+		owner string
+		ok    bool
+	}{
+		{"same owner reuses its box", stampedBox(name, skill, "org-a"), "org-a", true},
+		{"another owner's stamp is refused", stampedBox(name, skill, "org-b"), "org-a", false},
+		{"another skill's stamp is refused", stampedBox(name, "coder-2", "org-a"), "org-a", false},
+		{"an unstamped box is refused for an owner", incus.ContainerInfo{Name: name}, "org-a", false},
+		{"the shared box with no stamp is reused", incus.ContainerInfo{Name: boxContainerFor("", skill)}, "", true},
+		{"a stamped box is refused as the shared box", stampedBox(boxContainerFor("", skill), skill, "org-a"), "", false},
+	} {
+		err := checkBoxOwner(&tc.box, tc.owner, skill)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err = %v, want ok=%v", tc.name, err, tc.ok)
+		}
+		if err != nil && status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("%s: code = %v, want FailedPrecondition", tc.name, status.Code(err))
+		}
 	}
 }
 
-// Two owners running one skill get two boxes; one owner gets its own box back;
-// a run with no owner keeps the shared box that already exists.
+// Two owners running one skill get two boxes, each stamped at creation; one
+// owner gets its own box back; a run with no owner keeps the shared box.
 func TestSkillBox_PerOwnerBoxes(t *testing.T) {
 	boxes := newPostStartBoxes(0)
 	s, skill := newPostStartSkillServer(t, boxes)
@@ -101,6 +166,12 @@ func TestSkillBox_PerOwnerBoxes(t *testing.T) {
 	if !freshA || !freshB {
 		t.Fatalf("each owner's first run must create a box (fresh a=%v b=%v)", freshA, freshB)
 	}
+	for box, owner := range map[string]string{a: "org-a", b: "org-b"} {
+		cfg := boxes.boxes[box]
+		if cfg[incus.AgentBoxSkillKey] != skill.Id || cfg[incus.AgentBoxOwnerKey] != ownerStamp(owner) {
+			t.Errorf("box %q stamp = (%q, %q), want (%q, %q)", box, cfg[incus.AgentBoxSkillKey], cfg[incus.AgentBoxOwnerKey], skill.Id, ownerStamp(owner))
+		}
+	}
 	if again, fresh := provision("org-a"); again != a || fresh {
 		t.Fatalf("org-a's second run: box %q fresh=%v, want %q reused", again, fresh, a)
 	}
@@ -108,20 +179,208 @@ func TestSkillBox_PerOwnerBoxes(t *testing.T) {
 	if shared != postStartSkillBox || shared == a || shared == b {
 		t.Fatalf("an unowned run must keep the shared box %q, got %q", postStartSkillBox, shared)
 	}
+	if cfg := boxes.boxes[shared]; cfg[incus.AgentBoxOwnerKey] != "" {
+		t.Errorf("the shared box must carry no owner stamp, got %q", cfg[incus.AgentBoxOwnerKey])
+	}
 	if a != boxContainerFor("org-a", "prep-skill") {
 		t.Fatalf("box %q does not follow the naming helper", a)
 	}
 }
 
-// A run made for an owner journals in that owner's box; TailRunLog finds it
-// there, and an in-box token for another run cannot.
+// A box that already holds an owner's name but not that owner's stamp is
+// refused, never reused: one stamped for someone else, and one with no
+// stamp at all (made before boxes were stamped, or by hand).
+func TestSkillBox_OwnerStampMismatchFailsClosed(t *testing.T) {
+	ctx := ctxAs("admin", true)
+	for _, tc := range []struct {
+		name string
+		cfg  map[string]string
+	}{
+		{"stamped for another owner", map[string]string{incus.AgentBoxSkillKey: "prep-skill", incus.AgentBoxOwnerKey: ownerStamp("org-b")}},
+		{"no stamp", map[string]string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			boxes := newPostStartBoxes(0)
+			s, skill := newPostStartSkillServer(t, boxes)
+			name := boxContainerFor("org-a", skill.Id)
+			boxes.boxes[name] = tc.cfg
+			_, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a")
+			if status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("err = %v, want FailedPrecondition", err)
+			}
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("error %q does not name the box", err)
+			}
+			if got := boxes.runs(); got != 0 {
+				t.Errorf("post_start ran %d time(s) on a refused box, want 0", got)
+			}
+		})
+	}
+}
+
+const ownerRunSkillYAML = `skills:
+  - id: prep-skill
+    recipe_id: prep
+    system_prompt: hi
+    allowed_scopes: [containers:read]
+`
+
+// newOwnerRunHarness is an AgentSkillServer whose runs go all the way through
+// provisioning and registration against fakes: boxes are deployed into
+// postStartBoxes, the seed lands in a fakeAgentBox, and runs are recorded in a
+// real run registry. Nothing can run the in-box agent, so a run that goes on
+// to it fails there, after its box was chosen.
+func newOwnerRunHarness(t *testing.T) (*AgentSkillServer, *postStartBoxes) {
+	t.Helper()
+	boxes := newPostStartBoxes(0)
+	s, _ := newPostStartSkillServer(t, boxes)
+	catalog := skills.New()
+	if err := catalog.LoadFromBytes([]byte(ownerRunSkillYAML)); err != nil {
+		t.Fatal(err)
+	}
+	tm, err := auth.NewTokenManager("test-secret-must-be-at-least-32-bytes-long-ok", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.catalog = catalog
+	s.tokens = tm
+	s.boxOps = &fakeAgentBox{}
+	s.runs = runlease.NewRegistry()
+	s.SetRevocationStore(newFakeRevocationStore())
+	return s, boxes
+}
+
+// boxNames lists the boxes the fake holds.
+func (b *postStartBoxes) names() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []string
+	for name := range b.boxes {
+		out = append(out, name)
+	}
+	return out
+}
+
+func orgRunCtx() context.Context {
+	return runOrgCtx(auth.ScopeAgentsRun + "," + auth.ScopeAgentsRunForOrg)
+}
+
+// TestBeginSkillRun_OrgRunGetsTheOwnerBox pins the run-level wiring: a
+// single-skill run made for an org is provisioned in, seeded into, and
+// registered with that org's own box; a run with no org uses the shared box.
+func TestBeginSkillRun_OrgRunGetsTheOwnerBox(t *testing.T) {
+	s, boxes := newOwnerRunHarness(t)
+	ctx := orgRunCtx()
+
+	for _, tc := range []struct {
+		org  string
+		want string
+	}{
+		{testOrgA, boxContainerFor(testOrgA, "prep-skill")},
+		{testOrgB, boxContainerFor(testOrgB, "prep-skill")},
+		{"", "agent-prep-skill-container"},
+	} {
+		run, err := s.beginSkillRun(ctx, &pb.RunAgentSkillRequest{SkillId: "prep-skill", OnBehalfOfOrgId: tc.org})
+		if err != nil {
+			t.Fatalf("org %q: beginSkillRun: %v", tc.org, err)
+		}
+		if run.containerName != tc.want {
+			t.Errorf("org %q: run box = %q, want %q", tc.org, run.containerName, tc.want)
+		}
+		if info, ok := s.runs.Get(run.runID); !ok || info.Box != tc.want {
+			t.Errorf("org %q: registered box = %q (registered %v), want %q", tc.org, info.Box, ok, tc.want)
+		}
+		if run.lease.Box != tc.want {
+			t.Errorf("org %q: lease box = %q, want %q", tc.org, run.lease.Box, tc.want)
+		}
+	}
+	if got := len(boxes.names()); got != 3 {
+		t.Errorf("boxes = %v, want three: one per org and the shared one", boxes.names())
+	}
+}
+
+// The paths that keep the skill's shared box even when the request names an
+// org: a crew member and a tracker-dispatched run. PlanTaskGraph's planner
+// goes through beginSkillRun and so takes the owner path.
+func TestOwnerBox_OnlySingleSkillRunPathsUseIt(t *testing.T) {
+	shared := "agent-prep-skill-container"
+	owned := boxContainerFor(testOrgA, "prep-skill")
+
+	t.Run("crew member keeps the shared box", func(t *testing.T) {
+		s, boxes := newOwnerRunHarness(t)
+		skill, _ := s.catalog.Get("prep-skill")
+		cs := &CrewServer{agents: s}
+		// Serving cannot start on the fakes, so the member fails after its box
+		// was provisioned.
+		_, _, _ = cs.provisionMemberBox(orgRunCtx(), skill, &pb.RunCrewRequest{OnBehalfOfOrgId: testOrgA}, "run-crew-member")
+		if got := boxes.names(); len(got) != 1 || got[0] != shared {
+			t.Fatalf("crew member boxes = %v, want only %q", got, shared)
+		}
+	})
+
+	t.Run("tracker-dispatched run keeps the shared box", func(t *testing.T) {
+		s, boxes := newOwnerRunHarness(t)
+		req := tracker.StartRunRequest{Username: "oss-primary", SkillID: "prep-skill", RunID: "run-dispatched"}
+		run, err := s.beginSkillRunWith(orgRunCtx(), dispatchRunRequest(req), dispatchRunOptions())
+		if err != nil {
+			t.Fatalf("beginSkillRunWith: %v", err)
+		}
+		if run.containerName != shared {
+			t.Errorf("dispatched run box = %q, want %q", run.containerName, shared)
+		}
+		if got := boxes.names(); len(got) != 1 || got[0] != shared {
+			t.Fatalf("dispatched run boxes = %v, want only %q", got, shared)
+		}
+	})
+
+	t.Run("a dispatched run with an org still keeps the shared box", func(t *testing.T) {
+		s, _ := newOwnerRunHarness(t)
+		req := dispatchRunRequest(tracker.StartRunRequest{SkillID: "prep-skill", RunID: "run-dispatched-org"})
+		req.OnBehalfOfOrgId = testOrgA
+		run, err := s.beginSkillRunWith(orgRunCtx(), req, dispatchRunOptions())
+		if err != nil {
+			t.Fatalf("beginSkillRunWith: %v", err)
+		}
+		if run.containerName != shared {
+			t.Errorf("dispatched run box = %q, want %q", run.containerName, shared)
+		}
+	})
+
+	t.Run("the task planner takes the owner path", func(t *testing.T) {
+		s, boxes := newOwnerRunHarness(t)
+		cs := &CrewServer{agents: s}
+		// The in-box agent cannot run on the fakes, so the planner fails after
+		// its box was provisioned.
+		_, _ = cs.runPlannerSkill(orgRunCtx(), &pb.RunAgentSkillRequest{SkillId: "prep-skill", OnBehalfOfOrgId: testOrgA})
+		if got := boxes.names(); len(got) != 1 || got[0] != owned {
+			t.Fatalf("planner boxes = %v, want only %q", got, owned)
+		}
+	})
+}
+
+// skillTokenCtx is a non-admin token whose subject is the skill's identity
+// and which is bound to no run.
+func skillTokenCtx(skillID string) context.Context {
+	return metadata.NewIncomingContext(context.Background(), metadata.Pairs(
+		auth.MDKeyUsername, agentBoxPrefix+skillID, auth.MDKeyRoles, "user",
+		auth.MDKeyScopes, auth.ScopeAgentsRead))
+}
+
+// A run made for an owner journals in that owner's box, and TailRunLog finds
+// it there. Who may read it: an admin, and a token bound to that run. A token
+// bound to another run is refused by the run-claim check that predates owner
+// boxes.
 func TestTailRunLog_ReadsAnOwnersBox(t *testing.T) {
 	f := &fakeBoxes{}
 	box := boxContainerFor("org-a", "hello-agent")
 	f.put(box, journalFile("run-skill", "hello-agent"), jStarted+jEnded)
 	s := newRunLogServer(f)
-	s.boxNames = func() ([]string, error) {
-		return []string{"agent-hello-agent-container", box, boxContainerFor("org-b", "hello-agent")}, nil
+	s.boxList = func() ([]incus.ContainerInfo, error) {
+		return []incus.ContainerInfo{
+			{Name: "agent-hello-agent-container"},
+			stampedBox(box, "hello-agent", "org-a"),
+			stampedBox(boxContainerFor("org-b", "hello-agent"), "hello-agent", "org-b"),
+		}, nil
 	}
 
 	resp, err := s.TailRunLog(ctxAs("admin", true), &pb.TailRunLogRequest{RunId: "run-skill"})
@@ -137,4 +396,123 @@ func TestTailRunLog_ReadsAnOwnersBox(t *testing.T) {
 	if _, err := s.TailRunLog(runClaimCtx("agent-hello-agent", "run-skill"), &pb.TailRunLogRequest{RunId: "run-skill"}); err != nil {
 		t.Fatalf("own run's token: %v", err)
 	}
+}
+
+// The owner-box rule itself: a non-admin token with the skill's subject and
+// no run claim passes the tenant check by the skill's name alone. On an
+// owner's box it is refused. On the shared box the same caller can still read
+// the run's journal: that is how the shared box has always worked, and this
+// change leaves it as it was.
+func TestTailRunLog_SkillTokenWithoutRunClaim(t *testing.T) {
+	ctx := skillTokenCtx("hello-agent")
+	req := &pb.TailRunLogRequest{RunId: "run-skill"}
+
+	t.Run("owner box: refused", func(t *testing.T) {
+		f := &fakeBoxes{}
+		box := boxContainerFor("org-a", "hello-agent")
+		f.put(box, journalFile("run-skill", "hello-agent"), jStarted+jEnded)
+		s := newRunLogServer(f)
+		s.boxList = func() ([]incus.ContainerInfo, error) {
+			return []incus.ContainerInfo{stampedBox(box, "hello-agent", "org-a")}, nil
+		}
+		if _, err := s.TailRunLog(ctx, req); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("err = %v, want PermissionDenied", err)
+		}
+	})
+
+	t.Run("shared box: allowed, as before", func(t *testing.T) {
+		f := &fakeBoxes{}
+		f.put("agent-hello-agent-container", journalFile("run-skill", "hello-agent"), jStarted+jEnded)
+		s := newRunLogServer(f)
+		s.boxList = func() ([]incus.ContainerInfo, error) {
+			return []incus.ContainerInfo{{Name: "agent-hello-agent-container"}}, nil
+		}
+		resp, err := s.TailRunLog(ctx, req)
+		if err != nil {
+			t.Fatalf("shared box: %v", err)
+		}
+		if !strings.Contains(string(resp.Chunk), "run started") {
+			t.Fatalf("shared box journal not read: %q", resp.Chunk)
+		}
+	})
+}
+
+// A live run's box comes from the run registry: no listing, no search.
+func TestRunBox_LiveRunUsesTheRegistry(t *testing.T) {
+	f := &fakeBoxes{}
+	box := boxContainerFor("org-a", "hello-agent")
+	s := newRunLogServer(f)
+	s.runs = runlease.NewRegistry()
+	s.runs.Register("run-skill", runlease.Info{SkillID: "hello-agent", Box: box})
+	s.boxList = func() ([]incus.ContainerInfo, error) {
+		t.Fatal("a live run's box must not be searched for")
+		return nil, nil
+	}
+	got, err := s.runBox(f.exec, "run-skill", "hello-agent")
+	if err != nil || got != box {
+		t.Fatalf("runBox = %q, %v; want %q", got, err, box)
+	}
+	if f.calls != 0 {
+		t.Errorf("exec calls = %d, want 0", f.calls)
+	}
+}
+
+// The journal path is writable inside every box, so a box can hold a file for
+// a run that never ran in it. When more than one box holds the journal of an
+// ended run, the read is refused rather than served from either.
+func TestRunBox_JournalInTwoBoxesIsRefused(t *testing.T) {
+	f := &fakeBoxes{}
+	real, planted := boxContainerFor("org-a", "hello-agent"), boxContainerFor("org-b", "hello-agent")
+	f.put(real, journalFile("run-skill", "hello-agent"), jStarted+jEnded)
+	f.put(planted, journalFile("run-skill", "hello-agent"), jStarted)
+	s := newRunLogServer(f)
+	s.boxList = func() ([]incus.ContainerInfo, error) {
+		return []incus.ContainerInfo{stampedBox(real, "hello-agent", "org-a"), stampedBox(planted, "hello-agent", "org-b")}, nil
+	}
+	if _, err := s.TailRunLog(ctxAs("admin", true), &pb.TailRunLogRequest{RunId: "run-skill"}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("err = %v, want FailedPrecondition", err)
+	}
+}
+
+// Only stamped owner boxes of the run's skill are searched, and at most
+// maxOwnerBoxProbes of them.
+func TestRunBox_SearchIsBounded(t *testing.T) {
+	t.Run("unstamped and other skills' boxes are not searched", func(t *testing.T) {
+		f := &fakeBoxes{}
+		s := newRunLogServer(f)
+		s.boxList = func() ([]incus.ContainerInfo, error) {
+			return []incus.ContainerInfo{
+				{Name: boxContainerFor("org-a", "hello-agent")},
+				stampedBox(boxContainerFor("org-a", "coder"), "coder", "org-a"),
+			}, nil
+		}
+		got, err := s.runBox(f.exec, "run-skill", "hello-agent")
+		if err != nil || got != "agent-hello-agent-container" {
+			t.Fatalf("runBox = %q, %v; want the shared box", got, err)
+		}
+		if f.calls != 0 {
+			t.Errorf("exec calls = %d, want 0", f.calls)
+		}
+	})
+
+	t.Run("past the bound only the shared box is read", func(t *testing.T) {
+		f := &fakeBoxes{}
+		s := newRunLogServer(f)
+		var list []incus.ContainerInfo
+		for i := 0; i <= maxOwnerBoxProbes; i++ {
+			org := fmt.Sprintf("org-%d", i)
+			list = append(list, stampedBox(boxContainerFor(org, "hello-agent"), "hello-agent", org))
+		}
+		s.boxList = func() ([]incus.ContainerInfo, error) { return list, nil }
+		if _, err := s.runBox(f.exec, "run-skill", "hello-agent"); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("err = %v, want FailedPrecondition", err)
+		}
+		if f.calls != 1 {
+			t.Errorf("exec calls = %d, want 1 (the shared box only)", f.calls)
+		}
+		f.put("agent-hello-agent-container", journalFile("run-skill", "hello-agent"), jStarted)
+		if got, err := s.runBox(f.exec, "run-skill", "hello-agent"); err != nil || got != "agent-hello-agent-container" {
+			t.Fatalf("runBox = %q, %v; want the shared box", got, err)
+		}
+	})
 }
