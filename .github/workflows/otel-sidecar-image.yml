@@ -1,0 +1,37 @@
+name: otel sidecar image
+
+# Build-checks the containarium-otel-sidecar image (sidecars/otel-sidecar/) and
+# runs it: non-root, fail-closed without its identity env, healthy with it.
+# Build only (no push); publishing to
+# ghcr.io/footprintai/containarium-otel-sidecar happens on release tags via
+# sidecars.yml, which also runs the release vulnerability scan.
+on:
+  pull_request:
+    paths:
+      - 'sidecars/otel-sidecar/**'
+      - 'scripts/ci/otel-sidecar-smoke.sh'
+      - '.github/workflows/otel-sidecar-image.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'sidecars/otel-sidecar/**'
+      - 'scripts/ci/otel-sidecar-smoke.sh'
+      - '.github/workflows/otel-sidecar-image.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build otel-sidecar image
+        run: docker build -f sidecars/otel-sidecar/Dockerfile -t containarium-otel-sidecar:ci sidecars/otel-sidecar
+      - name: Smoke-check the image
+        run: scripts/ci/otel-sidecar-smoke.sh containarium-otel-sidecar:ci
