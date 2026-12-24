@@ -54,6 +54,11 @@ func TestModelGatewayDiagnosticsRouting(t *testing.T) {
 	if _, ok := gauge["inflight"]; !ok {
 		t.Errorf("/__gateway/status missing inflight gauge: %s", body)
 	}
+	// The allow-list refusal count must be readable here: the daemon does not
+	// route /__gateway/policy, so this is the only place it can be read.
+	if _, ok := gauge["path_refusals"]; !ok {
+		t.Errorf("/__gateway/status missing path_refusals: %s", body)
+	}
 
 	// /__gateway/healthz is reachable at root.
 	if code, _ := get("/__gateway/healthz"); code != http.StatusOK {

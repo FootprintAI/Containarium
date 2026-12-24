@@ -145,7 +145,36 @@ type Gateway struct {
 	inflight  atomic.Int64
 	completed atomic.Uint64
 	failed    atomic.Uint64
+
+	// pathRefusals counts calls refused by a provider's allow list (allow.go)
+	// over the gateway's lifetime, for /__gateway/status.
+	pathRefusals atomic.Uint64
 }
+
+// Status is the /__gateway/status readout.
+type Status struct {
+	Inflight     int64         `json:"inflight"`
+	Completed    uint64        `json:"completed"`
+	Failed       uint64        `json:"failed"`
+	PathRefusals uint64        `json:"path_refusals"`
+	Inbound      InboundStatus `json:"inbound"`
+}
+
+// maxLogField caps a request-derived string in a log line.
+const maxLogField = 256
+
+// capForLog cuts s to maxLogField bytes, marking the cut, so a request cannot
+// write a header-sized log line. The caller still quotes the result with %q.
+func capForLog(s string) string {
+	if len(s) <= maxLogField {
+		return s
+	}
+	return s[:maxLogField] + "...(truncated)"
+}
+
+// methodOverrideHeaders are dropped before forwarding: an upstream that honours
+// one would run a method other than the one the allow list matched.
+var methodOverrideHeaders = []string{"X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"}
 
 // New builds a Gateway.
 func New(cfg Config) *Gateway {
@@ -230,11 +259,12 @@ func (g *Gateway) Handler() http.Handler {
 	// signal the per-request START/END logs let you drill into.
 	mux.HandleFunc("/__gateway/status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"inflight":  g.inflight.Load(),
-			"completed": g.completed.Load(),
-			"failed":    g.failed.Load(),
-			"inbound":   g.inbound.status(),
+		_ = json.NewEncoder(w).Encode(Status{
+			Inflight:     g.inflight.Load(),
+			Completed:    g.completed.Load(),
+			Failed:       g.failed.Load(),
+			PathRefusals: g.pathRefusals.Load(),
+			Inbound:      g.inbound.status(),
 		})
 	})
 	return mux
@@ -296,10 +326,14 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 	// of the key lookup, so a refused call never touches the real key. The
 	// refusal is logged and counted on its own: it is not an authentication
 	// denial, so it stays out of the auth-failure signal (RecordDenial).
+	// Also counted on the gateway itself (/__gateway/status), which is the
+	// readout the embedded daemon routes; /__gateway/policy is standalone-only.
+	// Logged ahead of the rate ladder, so the box-controlled path is capped.
 	if prov.allow != nil && !prov.allow.permits(r.Method, upstreamPath) {
 		g.policy.RecordPathRefusal(claims.Tenant)
-		g.cfg.Logger.Printf("model-gateway: REFUSED tenant=%q skill=%q provider=%s method=%s path=%q",
-			claims.Tenant, claims.SkillID, provName, r.Method, upstreamPath)
+		g.pathRefusals.Add(1)
+		g.cfg.Logger.Printf("model-gateway: REFUSED tenant=%q skill=%q provider=%s method=%q path=%q",
+			claims.Tenant, claims.SkillID, provName, capForLog(r.Method), capForLog(upstreamPath))
 		http.Error(w, "this call is not available through the model gateway", http.StatusForbidden)
 		return
 	}
@@ -513,6 +547,9 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 			req.Host = upstream.Host
 			req.URL.Path = upstreamPath
 			prov.inject(req.Header, key) // strip gateway token, inject real key
+			for _, h := range methodOverrideHeaders {
+				req.Header.Del(h)
+			}
 			// Drop the client's Accept-Encoding so the upstream returns identity
 			// (and Go's transport transparently decompresses any gzip). Otherwise a
 			// client that asks for gzip (e.g. LibreChat/undici) makes the provider

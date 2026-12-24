@@ -72,9 +72,9 @@ func subMap(m map[string]any, k string) map[string]any {
 // DefaultProviders is the prototype's provider registry.
 func DefaultProviders() map[string]*Provider {
 	openai := NewOpenAICompatibleProvider("openai", "https://api.openai.com")
-	openai.allow = openAIAllowList("/v1")
+	openai.allow = openAIAllowList()
 	geminiOpenAI := geminiOpenAIProvider()
-	geminiOpenAI.allow = openAIAllowList("/v1beta/openai")
+	geminiOpenAI.allow = geminiOpenAIAllowList()
 	return map[string]*Provider{
 		"anthropic": {
 			Name:        "anthropic",
