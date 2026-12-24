@@ -83,6 +83,9 @@ func (s *ContainerServer) resolveSubmitConn(ctx context.Context, username, conne
 	if err != nil {
 		return nil, tracker.Conn{}, "", status.Errorf(codes.FailedPrecondition, "resolve broker credential: %v", err)
 	}
+	if err := checkTrackerBaseURL(trackerConn.BaseURL); err != nil {
+		return nil, tracker.Conn{}, "", err
+	}
 	remoteURL := remoteURLFor(trackerConn.Provider, trackerConn.BaseURL, trackerConn.Project)
 	if err := validateSubmitRemoteURL(remoteURL); err != nil {
 		return nil, tracker.Conn{}, "", status.Errorf(codes.FailedPrecondition, "tracker connection: %v", err)
@@ -120,7 +123,7 @@ func (s *ContainerServer) gitPusherForSubmit() submit.GitPusher {
 	if s.submitPusher != nil {
 		return s.submitPusher
 	}
-	return submit.NewGitPusher()
+	return s.newGitPusher()
 }
 
 // baseBranchFor resolves the branch a submitted change should target.

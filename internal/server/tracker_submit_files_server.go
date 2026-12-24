@@ -19,7 +19,7 @@ func (s *ContainerServer) filePusherForSubmit() submit.FilePusher {
 	if s.submitFilePusher != nil {
 		return s.submitFilePusher
 	}
-	return submit.NewGitPusher()
+	return s.newGitPusher()
 }
 
 // SubmitTrackerChangeFiles opens a change request from a file set over

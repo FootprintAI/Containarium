@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/footprintai/containarium/internal/limitio"
+	"log"
 	"net/http"
 	"strings"
 
@@ -30,6 +31,15 @@ var _ tracker.CredentialDescriber = (*Adapter)(nil)
 // New returns an Adapter. A nil httpClient gets tracker.DefaultHTTPTimeout,
 // which is never shorter than tracker.UpstreamCreateTimeout (#2045); pass
 // your own for custom transport (tracing, retries).
+// NewWithTransport is New(nil) over rt: the default timeouts and redirect
+// rule, with the daemon's egress policy in the transport.
+func NewWithTransport(rt http.RoundTripper) *Adapter {
+	a := New(nil)
+	a.http.Transport, a.create.Transport = rt, rt
+	return a
+}
+
+// New returns an adapter. A nil client gets one with no egress restriction.
 func New(httpClient *http.Client) *Adapter {
 	if httpClient == nil {
 		return &Adapter{
@@ -132,10 +142,12 @@ func (a *Adapter) describeViaUser(ctx context.Context, base, token string) ([]st
 		return splitScopes(resp.Header.Get("X-OAuth-Scopes")), nil
 	case http.StatusUnauthorized, http.StatusForbidden:
 		body, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
-		return nil, fmt.Errorf("%w: HTTP %d: %s", tracker.ErrCredentialInvalid, resp.StatusCode, string(body))
+		log.Printf("tracker: upstream HTTP %d: %.512q", resp.StatusCode, body)
+		return nil, fmt.Errorf("%w: HTTP %d", tracker.ErrCredentialInvalid, resp.StatusCode)
 	default:
 		body, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
-		return nil, fmt.Errorf("github describe credential: HTTP %d: %s", resp.StatusCode, string(body))
+		log.Printf("tracker: upstream HTTP %d: %.512q", resp.StatusCode, body)
+		return nil, fmt.Errorf("github describe credential: HTTP %d", resp.StatusCode)
 	}
 }
 
@@ -157,10 +169,12 @@ func (a *Adapter) probeRateLimit(ctx context.Context, base, token string) error 
 		return nil
 	case http.StatusUnauthorized, http.StatusForbidden:
 		body, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
-		return fmt.Errorf("%w: HTTP %d: %s", tracker.ErrCredentialInvalid, resp.StatusCode, string(body))
+		log.Printf("tracker: upstream HTTP %d: %.512q", resp.StatusCode, body)
+		return fmt.Errorf("%w: HTTP %d", tracker.ErrCredentialInvalid, resp.StatusCode)
 	default:
 		body, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
-		return fmt.Errorf("github describe credential: HTTP %d: %s", resp.StatusCode, string(body))
+		log.Printf("tracker: upstream HTTP %d: %.512q", resp.StatusCode, body)
+		return fmt.Errorf("github describe credential: HTTP %d", resp.StatusCode)
 	}
 }
 

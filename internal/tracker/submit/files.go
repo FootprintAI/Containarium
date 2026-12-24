@@ -189,7 +189,10 @@ func (p *ExecGitPusher) PushFiles(ctx context.Context, spec FilesSpec) (PushResu
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	repo := filepath.Join(tmp, "repo.git")
-	env := append(hardenedEnv(tmp, spec.Credential), "GIT_INDEX_FILE="+filepath.Join(tmp, "index"))
+	env, err := p.gated(ctx, append(hardenedEnv(tmp, spec.Credential), "GIT_INDEX_FILE="+filepath.Join(tmp, "index")), spec.RemoteURL)
+	if err != nil {
+		return PushResult{}, err
+	}
 	run := p.runner()
 	git := func(step string, args ...string) (string, error) {
 		out, stderr, err := run(ctx, env, append([]string{"-C", repo}, args...))

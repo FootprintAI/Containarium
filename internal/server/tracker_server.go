@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 
 	"github.com/footprintai/containarium/internal/audit"
 	"github.com/footprintai/containarium/internal/auth"
@@ -116,9 +117,9 @@ func (s *ContainerServer) trackerProviderFor(provider pb.TrackerProvider) (track
 	}
 	switch provider {
 	case pb.TrackerProvider_TRACKER_PROVIDER_GITHUB:
-		return trackergithub.New(nil), nil
+		return trackergithub.NewWithTransport(s.trackerRoundTripper()), nil
 	case pb.TrackerProvider_TRACKER_PROVIDER_GITLAB:
-		return trackergitlab.New(nil), nil
+		return trackergitlab.NewWithTransport(s.trackerRoundTripper()), nil
 	default:
 		return nil, fmt.Errorf("no reader provider for provider %v", provider)
 	}
@@ -148,6 +149,17 @@ func (s *ContainerServer) SetTrackerConnection(ctx context.Context, req *pb.SetT
 	}
 	if err := validateTrackerPolicy(req.Policy); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	if err := tracker.ValidateBaseURL(req.BaseUrl); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	// An unresolvable host is still accepted: registering before the tracker
+	// is reachable is allowed, and every later request is checked again.
+	if u, err := url.Parse(req.BaseUrl); err == nil && req.BaseUrl != "" {
+		if _, err := s.trackerEgress.Resolve(ctx, u.Hostname()); errors.Is(err, tracker.ErrEgressRefused) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 	}
 
 	// Label-driven dispatch is opt-in for new connections (#3569); a
@@ -335,6 +347,10 @@ func (s *ContainerServer) GetTrackerStatus(ctx context.Context, req *pb.GetTrack
 		return resp, nil
 	}
 
+	if err := tracker.ValidateBaseURL(conn.BaseURL); err != nil {
+		resp.Detail = err.Error()
+		return resp, nil
+	}
 	info, err := describer.DescribeCredential(ctx, tracker.Conn{
 		BaseURL: conn.BaseURL, Project: conn.Project, Credential: cred,
 	})
@@ -392,6 +408,10 @@ func (s *ContainerServer) describeCredentialBestEffort(ctx context.Context, conn
 	cred, err := store.BrokerCredential(ctx, conn.Username, conn.CredentialSecret)
 	if err != nil {
 		log.Printf("[tracker] %q/%q: resolve broker credential: %v", conn.Username, conn.Name, err)
+		return
+	}
+	if err := tracker.ValidateBaseURL(conn.BaseURL); err != nil {
+		log.Printf("[tracker] %q/%q: %v", conn.Username, conn.Name, err)
 		return
 	}
 	info, err := describer.DescribeCredential(ctx, tracker.Conn{

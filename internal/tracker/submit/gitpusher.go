@@ -98,7 +98,10 @@ type gitRunFunc func(ctx context.Context, env []string, args []string) (stdout, 
 // value is usable; run is nil-checked at call time so a test can
 // construct &ExecGitPusher{run: fake} directly without a constructor.
 type ExecGitPusher struct {
-	run gitRunFunc
+	// Egress, when set, gates every contact with a remote. The daemon always
+	// sets it.
+	Egress EgressFunc
+	run    gitRunFunc
 }
 
 // NewGitPusher returns an ExecGitPusher that shells out to the host's
@@ -160,7 +163,10 @@ func (p *ExecGitPusher) PushBundle(ctx context.Context, spec PushSpec) (PushResu
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	env := hardenedEnv(tmp, spec.Credential)
+	env, err := p.gated(ctx, hardenedEnv(tmp, spec.Credential), spec.RemoteURL)
+	if err != nil {
+		return PushResult{}, err
+	}
 	run := p.runner()
 
 	if _, stderr, err := run(ctx, env, []string{"init", "--bare", "-q", tmp}); err != nil {

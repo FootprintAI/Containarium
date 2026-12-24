@@ -373,12 +373,14 @@ func (a *Adapter) doWithHeaderClient(ctx context.Context, client *http.Client, m
 		return resp.Header, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
 		respBody, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
-		return nil, fmt.Errorf("%w: HTTP %d: %s", tracker.ErrCredentialInvalid, resp.StatusCode, string(respBody))
+		log.Printf("tracker: upstream HTTP %d: %.512q", resp.StatusCode, respBody)
+		return nil, fmt.Errorf("%w: HTTP %d", tracker.ErrCredentialInvalid, resp.StatusCode)
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("%w: %s", tracker.ErrNotFound, rawURL)
 	default:
 		respBody, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
-		return nil, fmt.Errorf("github: HTTP %d: %s", resp.StatusCode, string(respBody))
+		log.Printf("tracker: upstream HTTP %d: %.512q", resp.StatusCode, respBody)
+		return nil, fmt.Errorf("github: HTTP %d", resp.StatusCode)
 	}
 }
 

@@ -44,6 +44,9 @@ func (s *ContainerServer) resolveReaderConn(ctx context.Context, username, conne
 	if err != nil {
 		return nil, tracker.Conn{}, status.Errorf(codes.FailedPrecondition, "resolve broker credential: %v", err)
 	}
+	if err := checkTrackerBaseURL(trackerConn.BaseURL); err != nil {
+		return nil, tracker.Conn{}, err
+	}
 	return provider, tracker.Conn{
 		BaseURL:    trackerConn.BaseURL,
 		Project:    trackerConn.Project,

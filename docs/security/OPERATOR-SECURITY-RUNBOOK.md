@@ -21,6 +21,7 @@ If a procedure here is wrong, update it.
 - [Enabling KMS envelope encryption for secrets](#enabling-kms-envelope-encryption-for-secrets)
 - [Pinning and verifying container image digests](#pinning-and-verifying-container-image-digests)
 - [Locking down `/wake/` to a known load balancer](#locking-down-wake-to-a-known-load-balancer)
+- [Allowing a self-managed tracker on a private address](#allowing-a-self-managed-tracker-on-a-private-address)
 - [Pinning per-tenant network policy](#pinning-per-tenant-network-policy)
 - [Guardrail and egress policy stores unavailable (Postgres down)](#guardrail-and-egress-policy-stores-unavailable-postgres-down)
 - [Auditing recent administrative actions](#auditing-recent-administrative-actions)
@@ -1087,6 +1088,23 @@ non-loopback source will be accepted (pre-1.9 behavior). Setting the
 env var is the safe default.
 
 ---
+
+## Allowing a self-managed tracker on a private address
+
+Tenants choose a tracker connection's base URL and the daemon makes the
+request, so by default it only connects to public addresses. To allow a
+self-managed GitHub Enterprise Server or GitLab that is not on one, set this in
+the daemon's environment and restart:
+
+```
+CONTAINARIUM_TRACKER_ALLOWED_HOSTS=ghes.example.com,10.20.0.0/16
+```
+
+Entries are hostnames, IP addresses or CIDRs. Every tenant can reach whatever
+you list, including any path on it, so list only tracker hosts. A CIDR opens
+every address in it. Host git 2.37 or later is needed for `git push` to stay on
+the address that was checked. Behind an HTTP proxy, the proxy resolves names
+itself, so restrict destinations there too.
 
 ## Pinning per-tenant network policy
 

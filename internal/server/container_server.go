@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/http"
 	"net/netip"
 	"os"
 	"sort"
@@ -499,6 +500,12 @@ type ContainerServer struct {
 	// loadTrackerRunStarter. Nil keeps the RPC returning Unavailable.
 	trackerRunStarterRef liveValue[tracker.RunStarter]
 
+	// trackerEgress limits where tracker requests may go; the zero value is
+	// public addresses only.
+	trackerEgress        tracker.EgressPolicy
+	trackerTransportOnce sync.Once
+	trackerTransport     http.RoundTripper
+
 	// submitBoxRunner overrides the box-exec/file-read backend
 	// SubmitTrackerChange uses to extract a bundle (#1923). Nil in
 	// production, where the real handler falls back to s.manager —
@@ -626,6 +633,7 @@ func NewContainerServer(runtime string) (*ContainerServer, error) {
 	// enabled (k8s runtime + CONTAINARIUM_K8S_OPERATOR). No-op otherwise.
 	maybeStartBoxOperator(runtime, bb)
 	return &ContainerServer{
+		trackerEgress:    trackerEgressFromEnv(),
 		manager:          mgr,
 		boxBackend:       bb,
 		boxWriter:        newBoxWriterIfEnabled(runtime),
