@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.160.1] - 2026-12-25
+
+
+### Fixed
+
+- **The v0.160.0 release did not publish: its tunnel upgrade gate failed on a
+  test fault** (#4637). The gate runs the previous release's tunnel client
+  against the new sentinel on one runner, and both runs used the same spot id.
+  Since #4566 the sentinel remembers which owner holds a spot id, so the second
+  run was refused. Each run now has its own spot id. No product behaviour
+  changes; v0.160.1 carries everything v0.160.0 was meant to.
+
 ## [0.160.0] - 2026-12-25
 
 
