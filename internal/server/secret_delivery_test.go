@@ -176,7 +176,7 @@ func TestRefreshResponse_ReportsDeferredRows(t *testing.T) {
 		not   []string
 	}{
 		{"Stopped", []string{"2 secret(s) deferred", "not running (stopped)", "next start"}, []string{"reconciler"}},
-		{"Frozen", []string{"2 secret(s) deferred", "not running (frozen)", "run refresh again", "reconciler"}, []string{"at start", "next start"}},
+		{"Frozen", []string{"2 secret(s) deferred", "not running (frozen)", "run refresh again", "reconciler's next pass delivers them"}, []string{"at start", "next start", "file-mode"}},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
 			resp := refreshSecretsResponse(box.KindLXC, "alice", stampResult{Delivered: 1, Deferred: 2, BoxState: tc.state})

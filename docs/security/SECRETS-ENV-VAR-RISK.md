@@ -181,12 +181,13 @@ no other in-container user can.
 
 - **Phase B-3** (this PR): periodic reconciler. The
   daemon ticks every 60s, asks the Store which tenants
-  have file-mode secrets, and re-stamps each one whose
-  container is Running. A bare `incus restart` not
-  routed through the daemon now self-heals within the
-  tick interval. Skipped on every tick:
-  - tenants with no file-mode secrets (env-mode rows
-    survive restart natively via incus config);
+  have file-mode or compose-mode secrets (both live on
+  tmpfs), and re-stamps each one whose container is
+  Running. A bare `incus restart` not routed through the
+  daemon now self-heals within the tick interval. Skipped
+  on every tick:
+  - tenants with only env-mode secrets (those survive
+    restart natively via incus config);
   - containers that are Stopped (next StartContainer
     will re-stamp).
 
