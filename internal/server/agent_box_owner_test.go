@@ -733,6 +733,20 @@ func TestSkillBox_OwnerBoxCreatedWithoutStampFailsClosed(t *testing.T) {
 		if got := boxes.runs(); got != 0 {
 			t.Fatalf("post_start ran %d time(s), want 0", got)
 		}
+		// The kept box is marked not prepared, so the next run, which can
+		// read it again, runs post_start on it rather than skipping it.
+		if !boxes.pending(name) {
+			t.Fatal("the kept box carries no post_start-pending mark")
+		}
+		boxes.mu.Lock()
+		boxes.getErr, boxes.onCreate = nil, nil
+		boxes.mu.Unlock()
+		if _, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a"); err != nil {
+			t.Fatalf("second run: %v", err)
+		}
+		if got := boxes.runs(); got != 1 {
+			t.Fatalf("post_start ran %d time(s) on the second run, want 1", got)
+		}
 	})
 }
 

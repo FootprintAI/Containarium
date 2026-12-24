@@ -145,7 +145,7 @@ func (c containerServerBoxes) UnsetConfig(name, key string) error {
 	return c.s.manager.UnsetConfig(name, key)
 }
 func (c containerServerBoxes) DeleteBox(ctx context.Context, username string) error {
-	_, err := c.s.deleteContainerAuthorized(ctx, &pb.DeleteContainerRequest{Username: username, Force: true})
+	_, err := c.s.deleteContainerAuthorized(ctx, &pb.DeleteContainerRequest{Username: username, Force: true}, deleteLocalOnly)
 	return err
 }
 
@@ -498,8 +498,11 @@ func agentBoxStampFrom(ctx context.Context) (agentBoxOwnerStamp, bool) {
 func (s *RecipeServer) confirmAgentBoxStamp(ctx context.Context, name string, st agentBoxOwnerStamp) error {
 	containerName := name + "-container"
 	info, err := s.boxOps().Get(name)
-	if err != nil || info == nil {
+	if err != nil {
 		return status.Errorf(codes.Unavailable, "could not read back agent box %q to check its owner stamp: %v", containerName, err)
+	}
+	if info == nil {
+		return status.Errorf(codes.Unavailable, "could not read back agent box %q to check its owner stamp: no box returned", containerName)
 	}
 	if info.AgentBoxSkill == st.skillID && info.AgentBoxOwner == st.ownerDigest {
 		return nil
@@ -639,15 +642,6 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 
 	containerName := req.Name + "-container"
 
-	// Read the stamp back before anything else: a box that came up without
-	// it is removed and the deploy fails, rather than left for later runs to
-	// refuse.
-	if st := opts.agentBoxOwner; st != nil {
-		if err := s.confirmAgentBoxStamp(ctx, req.Name, *st); err != nil {
-			return nil, err
-		}
-	}
-
 	// Record that the box is not prepared yet BEFORE anything else runs in
 	// it (#3546). Only a post_start that succeeds removes the mark, so a
 	// failed post_start, or a daemon that stops while it runs, leaves the box
@@ -656,6 +650,16 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 	var markErr error
 	if len(recipe.PostStart) > 0 {
 		markErr = markPostStartPending(s.boxOps(), containerName)
+	}
+
+	// Read the stamp back, after the mark so a box kept when the read
+	// fails is still run through post_start by the next run: a box that came
+	// up without it is removed and the deploy fails, rather than left for
+	// later runs to refuse.
+	if st := opts.agentBoxOwner; st != nil {
+		if err := s.confirmAgentBoxStamp(ctx, req.Name, *st); err != nil {
+			return nil, err
+		}
 	}
 
 	// Record the requested tool-access level, then place the workspace: in

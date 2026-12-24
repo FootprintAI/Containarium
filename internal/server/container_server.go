@@ -1781,18 +1781,27 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 	if err := auth.AuthorizeTenant(ctx, req.Username); err != nil {
 		return nil, err
 	}
-	return s.deleteContainerAuthorized(ctx, req)
+	return s.deleteContainerAuthorized(ctx, req, deleteOnAnyBackend)
 }
+
+// deleteReach says where deleteContainerAuthorized may look for the box.
+type deleteReach int
+
+const (
+	// deleteOnAnyBackend is the delete RPC's reach: this daemon's box, else
+	// the peer that holds it.
+	deleteOnAnyBackend deleteReach = iota
+	// deleteLocalOnly removes this daemon's own box and nothing else: a
+	// local delete error is returned as it is.
+	deleteLocalOnly
+)
 
 // deleteContainerAuthorized is DeleteContainer past its scope and tenant
 // checks: the instance delete and every step after it (cascade cleanup, the
 // deleted event, the sentinel notification, the IP map refresh). Callers
-// authorise first; the daemon's own recipe deploy uses it to remove an agent
-// owner box that came up without its stamp.
-func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb.DeleteContainerRequest) (resp *pb.DeleteContainerResponse, err error) {
-	if req.Username == "" {
-		return nil, fmt.Errorf("username is required")
-	}
+// authorise first; the daemon's own recipe deploy uses it, local only, to
+// remove an agent owner box it just created that came up without its stamp.
+func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb.DeleteContainerRequest, reach deleteReach) (resp *pb.DeleteContainerResponse, err error) {
 	containerName := fmt.Sprintf("%s-container", req.Username)
 
 	// #1083: everything past this point is a genuine attempt to delete a
@@ -1862,8 +1871,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		noInstance := incus.IsNotFound(err)
 		instanceMayRemain = !noInstance
 		leftNothing := noInstance && failedCreate != nil
-		// Not found locally — try peers
-		if s.peerPool != nil {
+		// Not found locally — try peers, unless the caller asked for this
+		// daemon's box only.
+		if s.peerPool != nil && reach == deleteOnAnyBackend {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 			if peer != nil {
