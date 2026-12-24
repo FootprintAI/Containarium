@@ -33,7 +33,8 @@ import (
 // and Azure's IMDS implementations.
 const MetadataIP = "169.254.169.254"
 
-// DefaultBridge is the incus bridge `cloud enroll` and `pool join` block, and
+// DefaultBridge is the incus bridge `cloud enroll`, `cloud login`, `pool join`
+// and `service install` block, and
 // the one the host posture check (internal/hostcheck) inspects.
 const DefaultBridge = "incusbr0"
 
