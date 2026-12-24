@@ -2,18 +2,30 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/footprintai/containarium/internal/app/buildpack"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	v1 "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
+// defaultBuildTimeout bounds one `podman build` (#4596). It is deliberately
+// not configurable: DeployApp holds the app's lock across the build.
+const defaultBuildTimeout = 60 * time.Minute
+
+// ErrBuildTimeout matches (errors.Is) the error a build returns when it did not
+// finish within its deadline.
+var ErrBuildTimeout = errors.New("image build did not finish within its deadline")
+
 // Builder handles container image builds inside user containers using Podman
 type Builder struct {
 	incusClient incus.Backend
 	detector    *buildpack.Detector
+	// buildTimeout bounds `podman build`; a field so tests can shrink it.
+	buildTimeout time.Duration
 }
 
 // BuildRequest contains parameters for building an app
@@ -39,8 +51,9 @@ type BuildResult struct {
 // NewBuilder creates a new app builder
 func NewBuilder(incusClient incus.Backend, detector *buildpack.Detector) *Builder {
 	return &Builder{
-		incusClient: incusClient,
-		detector:    detector,
+		incusClient:  incusClient,
+		detector:     detector,
+		buildTimeout: defaultBuildTimeout,
 	}
 }
 
@@ -80,7 +93,10 @@ func (b *Builder) Build(ctx context.Context, req *BuildRequest) (*BuildResult, e
 		req.SourceDir,
 	}
 
-	stdout, stderr, err := b.incusClient.ExecWithOutput(req.ContainerName, buildCmd)
+	stdout, stderr, err := b.runBuild(ctx, req.ContainerName, buildCmd)
+	if errors.Is(err, ErrBuildTimeout) {
+		return nil, fmt.Errorf("podman build: %w", err)
+	}
 	if err != nil {
 		result.Success = false
 		result.BuildLogs = append(result.BuildLogs, stderr)
@@ -91,6 +107,55 @@ func (b *Builder) Build(ctx context.Context, req *BuildRequest) (*BuildResult, e
 	result.BuildLogs = strings.Split(stdout+stderr, "\n")
 
 	return result, nil
+}
+
+// outputContextExecer is the optional capability of an incus backend to stop
+// waiting for a command when a context ends. incus.Client has it.
+type outputContextExecer interface {
+	ExecWithOutputContext(ctx context.Context, containerName string, command []string) (string, string, error)
+}
+
+var _ outputContextExecer = (*incus.Client)(nil)
+
+// runBuild runs the build command and returns by b.buildTimeout, whatever the
+// box does (#4596). The deadline is the build's own: ctx ending, such as a
+// client disconnect, does not stop a build that is otherwise fine.
+//
+// Only the wait ends at the deadline. The command is not killed and may still
+// finish in the box.
+func (b *Builder) runBuild(ctx context.Context, containerName string, command []string) (string, string, error) {
+	buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.buildTimeout)
+	defer cancel()
+
+	type output struct {
+		stdout, stderr string
+		err            error
+	}
+	done := make(chan output, 1)
+	go func() {
+		var o output
+		if ce, ok := b.incusClient.(outputContextExecer); ok {
+			o.stdout, o.stderr, o.err = ce.ExecWithOutputContext(buildCtx, containerName, command)
+		} else {
+			o.stdout, o.stderr, o.err = b.incusClient.ExecWithOutput(containerName, command)
+		}
+		done <- o
+	}()
+
+	var o output
+	select {
+	case o = <-done:
+	case <-buildCtx.Done():
+		select {
+		case o = <-done: // finished at the deadline: keep its own result
+		default:
+			o.err = buildCtx.Err()
+		}
+	}
+	if o.err != nil && errors.Is(buildCtx.Err(), context.DeadlineExceeded) {
+		return "", "", fmt.Errorf("%w (%s); it may still be running in the box", ErrBuildTimeout, b.buildTimeout)
+	}
+	return o.stdout, o.stderr, o.err
 }
 
 // generateDockerfile creates a Dockerfile based on detected language

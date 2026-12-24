@@ -24,6 +24,8 @@ func TestDeployAppErrorStatus(t *testing.T) {
 		{fmt.Errorf("%w: %q", app.ErrSubdomainTaken, "shop"), codes.AlreadyExists},
 		{fmt.Errorf("failed to save app: %w", fmt.Errorf("%w: %q (%w)", app.ErrSubdomainTaken, "shop", app.ErrAlreadyExists)), codes.AlreadyExists},
 		{errors.New("build failed: boom"), codes.Internal},
+		// The daemon's own build deadline (#4596), not the caller's.
+		{fmt.Errorf("build failed: %w (60m0s)", app.ErrBuildTimeout), codes.DeadlineExceeded},
 	}
 	for _, tt := range tests {
 		err := deployAppErrorStatus(tt.err)

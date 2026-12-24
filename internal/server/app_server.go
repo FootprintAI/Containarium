@@ -77,7 +77,8 @@ func (s *AppServer) DeployApp(ctx context.Context, req *pb.DeployAppRequest) (*p
 }
 
 // deployAppErrorStatus maps a DeployApp error to a gRPC status: a refused
-// subdomain is InvalidArgument or AlreadyExists, anything else Internal.
+// subdomain is InvalidArgument or AlreadyExists, a build over its deadline is
+// DeadlineExceeded, anything else Internal.
 func deployAppErrorStatus(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -86,6 +87,8 @@ func deployAppErrorStatus(err error) error {
 		return status.Errorf(codes.InvalidArgument, "deployment refused: %v", err)
 	case errors.Is(err, app.ErrSubdomainTaken):
 		return status.Errorf(codes.AlreadyExists, "deployment refused: %v", err)
+	case errors.Is(err, app.ErrBuildTimeout):
+		return status.Errorf(codes.DeadlineExceeded, "deployment failed: %v", err)
 	default:
 		return status.Errorf(codes.Internal, "deployment failed: %v", err)
 	}
