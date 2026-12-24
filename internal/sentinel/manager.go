@@ -2275,7 +2275,13 @@ func (m *Manager) OnTunnelConnect(spot *TunnelSpot) {
 			log.Printf("[sentinel] tunnel %q refused as primary of pool %q: %v; closing its session", b.ID, spot.Pool, err)
 			// It serves none of the names it declared, so what this
 			// registration newly bound is taken back.
-			if uerr := m.tunnelClaimStore().Unclaim(spot.newClaims); uerr != nil {
+			var uerr error
+			if m.tunnelRegistry != nil {
+				uerr = m.tunnelRegistry.UnclaimSpot(spot)
+			} else {
+				uerr = m.tunnelClaimStore().Unclaim(spot.newClaims)
+			}
+			if uerr != nil {
 				log.Printf("[sentinel] could not take back the claim of tunnel %q: %v", b.ID, uerr)
 			}
 			if spot.Session != nil {

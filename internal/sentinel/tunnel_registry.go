@@ -267,13 +267,50 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 	return localIP, gen, nil
 }
 
-// Unclaim takes back what a refused registration newly bound in the claim
-// store; see TunnelClaimStore.Unclaim.
-func (r *TunnelRegistry) Unclaim(rc TunnelClaimReceipt) error {
-	r.mu.RLock()
-	claims := r.claims
-	r.mu.RUnlock()
-	return claims.Unclaim(rc)
+// UnclaimSpot takes back what the registration of spot newly bound in the
+// claim store (TunnelClaimStore.Unclaim), for a registration that is refused
+// after it was made. It keeps what a live session still relies on: the spot
+// id when a newer registration of the same spot is in the registry, and any
+// name another registered primary of the same owner declares. Such a session
+// found the binding already held, so it is in no receipt of its own. Register
+// claims and inserts under this same lock, so a session is seen here either
+// with its claim and its entry, or with neither.
+func (r *TunnelRegistry) UnclaimSpot(spot *TunnelSpot) error {
+	if spot == nil || spot.newClaims.Empty() {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rc := spot.newClaims
+	inUse := map[string]bool{}
+	for _, s := range r.spots {
+		if s.ID == spot.ID && s.Generation == spot.Generation {
+			continue // the registration being taken back
+		}
+		if s.ID == rc.spotID {
+			rc.spotID = ""
+		}
+		if s.owner != rc.owner || s.PublicHostname == "" || s.PublicPort == 0 {
+			continue
+		}
+		for _, n := range normalizeClaimNames(append([]string{s.PublicHostname}, s.PublicAliases...)) {
+			inUse["n:"+n] = true
+		}
+		for _, b := range normalizeClaimNames(s.PublicBaseDomains) {
+			inUse["b:"+b] = true
+		}
+	}
+	keep := func(kind string, names []string) []string {
+		var out []string
+		for _, n := range names {
+			if !inUse[kind+n] {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	rc.exact, rc.base = keep("n:", rc.exact), keep("b:", rc.base)
+	return r.claims.Unclaim(rc)
 }
 
 // UnregisterIfCurrent removes the spot ONLY when the registered entry is still

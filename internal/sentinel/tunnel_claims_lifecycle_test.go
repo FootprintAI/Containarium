@@ -159,9 +159,11 @@ func TestWiring_ReleaseClaimsSurvivesAHandshakeInFlight(t *testing.T) {
 	done, _ := h.connect(&TunnelClient{Token: "ha.one", SpotID: "s1", Pool: "p1", PublicHostname: "app.example.com", PublicBaseDomains: []string{"apps.example.com"}, PublicPort: 443, Ports: []int{443}})
 	wantRefused(t, done, "a session whose host was revoked during its handshake")
 	h.waitSpot(t, "s1", false)
-	if snap := h.m.tunnelClaimStore().Snapshot(); len(snap.Spots)+len(snap.Exact)+len(snap.Base) != 0 {
-		t.Fatalf("the revoked host's handshake bound its spot id and names again: %+v", snap)
-	}
+	// The spot leaves the registry before its claim is taken back.
+	eventually(t, "the revoked host's handshake holds no spot id and no name", func() bool {
+		snap := h.m.tunnelClaimStore().Snapshot()
+		return len(snap.Spots)+len(snap.Exact)+len(snap.Base) == 0
+	})
 }
 
 // The response to a deregistration that released bindings says so, so a
@@ -396,5 +398,60 @@ func TestWiring_OnTunnelConnectTakesBackTheClaimOfASessionThatLostThePrimary(t *
 	m.OnTunnelConnect(&TunnelSpot{ID: "s2", LocalIP: "127.0.0.3", Pool: "p1", PublicHostname: "b.example.com", PublicPort: 443, owner: "host:b", newClaims: rc})
 	if snap := m.tunnelClaimStore().Snapshot(); len(snap.Spots)+len(snap.Exact) != 0 {
 		t.Fatalf("the session that lost the primary kept its bindings: %+v", snap)
+	}
+}
+
+// Taking back a refused registration's claim leaves what another live
+// session of the same owner serves: that session accepted the binding as
+// already held, so it is in nobody else's receipt.
+func TestRegistry_UnclaimSpotKeepsWhatAnotherLiveSessionServes(t *testing.T) {
+	stubAliases(t)
+	r := NewTunnelRegistry()
+	reg := func(spot, pool string, aliases ...string) *TunnelSpot {
+		t.Helper()
+		hs := &TunnelHandshake{SpotID: spot, Ports: []int{443}, Pool: Pool(pool), PublicHostname: "App.Example.com", PublicAliases: aliases, PublicBaseDomains: []string{"apps.example.com"}, PublicPort: 443, owner: "host:a"}
+		if _, _, err := r.Register(hs, nil, TunnelTransportTLS); err != nil {
+			t.Fatal(err)
+		}
+		return r.Get(spot)
+	}
+	first := reg("s1", "p1", "only-first.example.com") // binds everything it declares
+	reg("s2", "p2")                                    // adopts the hostname and the base domain
+
+	if err := r.UnclaimSpot(first); err != nil {
+		t.Fatal(err)
+	}
+	snap := r.claims.Snapshot()
+	if snap.Exact["app.example.com"] != "host:a" || snap.Base["apps.example.com"] != "host:a" {
+		t.Errorf("a name the other session serves was unbound: %+v", snap)
+	}
+	if _, ok := snap.Exact["only-first.example.com"]; ok {
+		t.Errorf("a name only the refused session declared stayed bound: %+v", snap)
+	}
+	if _, ok := snap.Spots["s1"]; ok {
+		t.Errorf("the refused session's spot id stayed bound: %+v", snap)
+	}
+	if snap.Spots["s2"] != "host:a" {
+		t.Errorf("the other session's spot id was unbound: %+v", snap)
+	}
+}
+
+// A newer registration of the same spot keeps the spot id.
+func TestRegistry_UnclaimSpotKeepsTheSpotIDOfANewerRegistration(t *testing.T) {
+	stubAliases(t)
+	r := NewTunnelRegistry()
+	hs := &TunnelHandshake{SpotID: "s1", Ports: []int{22}, owner: "host:a"}
+	if _, _, err := r.Register(hs, nil, TunnelTransportTLS); err != nil {
+		t.Fatal(err)
+	}
+	old := r.Get("s1")
+	if _, _, err := r.Register(hs, nil, TunnelTransportTLS); err != nil { // the reconnect
+		t.Fatal(err)
+	}
+	if err := r.UnclaimSpot(old); err != nil {
+		t.Fatal(err)
+	}
+	if r.claims.Snapshot().Spots["s1"] != "host:a" {
+		t.Fatal("the spot id of a live, newer registration was unbound")
 	}
 }

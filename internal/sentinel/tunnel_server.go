@@ -362,7 +362,7 @@ func (ts *TunnelServer) dropRegistration(spotID string, gen uint64, unclaim bool
 	}
 	ts.mu.Unlock()
 	if unclaim {
-		if err := ts.registry.Unclaim(spot.newClaims); err != nil {
+		if err := ts.registry.UnclaimSpot(spot); err != nil {
 			log.Printf("[tunnel-server] could not take back the claim of refused spot %q: %v", spotID, err)
 		}
 	}
