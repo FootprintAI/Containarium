@@ -247,7 +247,9 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	if err != nil {
 		app.State = v1.AppState_APP_STATE_FAILED
 		app.ErrorMessage = fmt.Sprintf("build failed: %v", err)
-		if saveErr := m.store.Save(ctx, app); saveErr != nil {
+		// The build outlives a caller that gave up (#4596), so ctx may have
+		// ended by now; the failure is recorded all the same.
+		if saveErr := m.store.Save(context.WithoutCancel(ctx), app); saveErr != nil {
 			log.Printf("[Manager] failed to persist FAILED state for app %q: %v", app.Name, saveErr)
 		}
 		return nil, nil, fmt.Errorf("build failed: %w", err)

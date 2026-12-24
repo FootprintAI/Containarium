@@ -151,6 +151,12 @@ The subdomain is fixed when the app is first deployed. A redeploy keeps it:
 leave `--subdomain` out, or pass the same value; a different value is refused.
 To move an app to another subdomain, delete the app and deploy it again.
 
+The image build of a deploy has a deadline of 60 minutes. A build that does not
+finish in time fails the deploy, and the app can be deleted or deployed again.
+The deadline stops the daemon waiting; it does not kill `podman build`, which
+may still be running in your box. A client that disconnects does not stop a
+build.
+
 A delete of an app while a deploy or another delete of the same app is still
 running is refused with the retry error "another operation on this app (a
 deploy or a delete) is in progress; retry when it has finished"; run it again
