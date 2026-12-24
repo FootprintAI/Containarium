@@ -94,10 +94,10 @@ func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, ba
 }
 
 // applyForwardedDelete records a successful delete of username's box: seq is
-// the delete's number, backendID the peer it acted on ("" for this daemon),
-// and read the record it found when it started. The creates it removed are
-// dropped, and an older create on another backend is tracked again (#4558).
-func (s *ContainerServer) applyForwardedDelete(username string, seq uint64, backendID string, read *forwardedCreation) {
+// the delete's number and backendID the peer it acted on ("" for this daemon).
+// The creates it removed are dropped, and an older create on another backend
+// is tracked again (#4558).
+func (s *ContainerServer) applyForwardedDelete(username string, seq uint64, backendID string) {
 	s.forwardedMu.Lock()
 	defer s.forwardedMu.Unlock()
 	if backendID != "" && seq > s.forwardedDeletes[username][backendID] {
@@ -117,7 +117,7 @@ func (s *ContainerServer) applyForwardedDelete(username string, seq uint64, back
 	if older != nil && older.backendID == backendID && older.seq < seq {
 		older = nil
 	}
-	removed := cur == read || (cur.seq < seq && (cur.backendID == "" || cur.backendID == backendID))
+	removed := cur.seq < seq && (cur.backendID == "" || cur.backendID == backendID)
 	switch {
 	case !removed:
 		cur.older = older

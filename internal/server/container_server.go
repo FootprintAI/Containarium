@@ -1822,7 +1822,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 	deletedOn := ""
 	defer func() {
 		if err == nil {
-			s.applyForwardedDelete(req.Username, deleteSeq, deletedOn, fwdRec)
+			s.applyForwardedDelete(req.Username, deleteSeq, deletedOn)
 		}
 	}()
 

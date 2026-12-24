@@ -181,3 +181,31 @@ func TestCreateContainer_CreateRefusedByAPeerLeavesTheOlderOneTracked(t *testing
 		t.Errorf("record names %q, want %q", got, "remote")
 	}
 }
+
+// The same the other way round: the delete acts on the older box, which is
+// listed, and the newer create on another peer keeps its ERROR and cause.
+func TestDeleteContainer_OfAnOlderListedBoxKeepsTheNewerFailureOnAnotherPeer(t *testing.T) {
+	s := newFailedCreateHost(t, false).s
+	s.peerPool, _ = fakePeerWith(t, peerScript{
+		list: `{"containers":[{"name":"alice-container","username":"alice","state":"CONTAINER_STATE_RUNNING"}]}`,
+	})
+	joinPeer(t, s.peerPool, peerScript{id: "other", get: &pb.GetContainerResponse{Container: &pb.Container{
+		Name: aliceBox, Username: "alice",
+		State:             pb.ContainerState_CONTAINER_STATE_ERROR,
+		ProvisioningError: pullFailure,
+	}}})
+
+	createAlice(t, s, "remote")
+	createAlice(t, s, "other")
+	deleteAliceOK(t, s)
+	joinPeer(t, s.peerPool, peerScript{id: "remote"}) // the deleted box is gone from its list
+
+	got, err := s.GetContainer(asyncCreateCtx(context.Background()), &pb.GetContainerRequest{Username: "alice"})
+	if err != nil {
+		t.Fatalf("GetContainer: %v", err)
+	}
+	c := got.GetContainer()
+	if c.GetState() != pb.ContainerState_CONTAINER_STATE_ERROR || c.GetBackendId() != "other" || c.GetProvisioningError() != pullFailure {
+		t.Fatalf("state = %v on %q (%q), want the newer create's ERROR on other", c.GetState(), c.GetBackendId(), c.GetProvisioningError())
+	}
+}
