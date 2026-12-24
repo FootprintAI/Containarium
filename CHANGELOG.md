@@ -268,7 +268,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Self-managed trackers on private addresses need an allow-list.** If you use
   GitHub Enterprise Server or GitLab on a loopback, link-local, private or
-  `100.64.0.0/10` address, set `CONTAINARIUM_TRACKER_ALLOWED_HOSTS` in the
+  RFC 6598 shared (carrier-grade NAT) address, set `CONTAINARIUM_TRACKER_ALLOWED_HOSTS` in the
   daemon's environment to their hostnames, IPs or CIDRs (comma-separated) and
   restart the daemon.
 - **Backends with the SSH login wrapper: re-run its installer** (#4530). A
