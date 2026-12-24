@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
@@ -354,9 +355,7 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 	} else {
 		sudoersContent = cm.generateCollaboratorSudoers(accountName, ownerUsername)
 	}
-	sudoersPath := fmt.Sprintf("/etc/sudoers.d/%s", accountName)
-
-	if err := steps.manager.incus.WriteFile(containerName, sudoersPath, []byte(sudoersContent), "0440"); err != nil {
+	if err := steps.installSudoers(containerName, accountName, sudoersContent); err != nil {
 		return fmt.Errorf("failed to configure sudoers: %w", err)
 	}
 
@@ -400,6 +399,33 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 	_ = steps.manager.incus.WriteFile(containerName, "/etc/logrotate.d/sudo-io", []byte(logrotateConfig), "0644")
 
 	return nil
+}
+
+// installSudoers makes content the account's sudoers file in the box.
+//
+// A file push or command given up on at the deadline can still take effect
+// later (deadlineBackend), also after a retry has installed a narrower grant
+// (#4564). So the content is pushed to a file of this call's own, which sudo
+// does not read because its name contains a dot, and one command then removes
+// the files other calls staged and renames this one into place. A late push only
+// writes its own staged file, which nothing renames any more. A late rename
+// either runs before this one and is replaced, or finds its file gone and
+// fails. A staged file left by a late push stays until the next install.
+func (cm *CollaboratorManager) installSudoers(containerName, accountName, content string) error {
+	path := fmt.Sprintf("/etc/sudoers.d/%s", accountName)
+	staged := path + ".pending-" + rand.Text()
+	if err := cm.manager.incus.WriteFile(containerName, staged, []byte(content), "0440"); err != nil {
+		return err
+	}
+
+	// $1 = sudoers file, $2 = this call's staged file. The other files go first:
+	// removing them after the rename would let a late rename replace this grant.
+	const install = `set -e
+for f in "$1".pending-*; do
+  [ "$f" = "$2" ] || rm -f -- "$f"
+done
+mv -f -- "$2" "$1"`
+	return cm.manager.incus.Exec(containerName, []string{"sh", "-c", install, "sh", path, staged})
 }
 
 // generateFullSudoers generates sudoers configuration granting full sudo access with session logging
