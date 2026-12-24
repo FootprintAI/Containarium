@@ -1568,7 +1568,10 @@ type CreateContainerRequest struct {
 	Labels map[string]string `protobuf:"bytes,4,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Container image to use (optional, defaults to images:ubuntu/24.04)
 	Image string `protobuf:"bytes,5,opt,name=image,proto3" json:"image,omitempty"`
-	// Enable Podman support (optional, defaults to true)
+	// Enable Podman support (optional, defaults to false). On an LXC box it
+	// requests nesting; where the daemon's privileged-Podman policy allows the
+	// caller, it also makes the box privileged and AppArmor-unconfined
+	// (admin-only by default)
 	EnablePodman bool `protobuf:"varint,6,opt,name=enable_podman,json=enablePodman,proto3" json:"enable_podman,omitempty"`
 	// Async mode - if true, returns immediately with CREATING state
 	// Client should poll GetContainer to check completion

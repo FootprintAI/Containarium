@@ -59,11 +59,11 @@ var (
 var createCmd = &cobra.Command{
 	Use:   "create <username>",
 	Short: "Create a new LXC container for a user",
-	Long: `Create a new LXC container with Ubuntu + Podman support for the specified user.
+	Long: `Create a new LXC container with Ubuntu for the specified user.
 
 The container will be created with:
   - Ubuntu 24.04 LTS (or specified image)
-  - Podman and podman-compose installed
+  - Podman and podman-compose, only with --podman (off by default)
   - SSH server configured
   - User account with sudo privileges
   - Configurable resource limits
@@ -157,7 +157,7 @@ func init() {
 	createCmd.Flags().StringVar(&diskLimit, "disk", "50GB", "Disk limit (e.g., 50GB, 100GB)")
 	createCmd.Flags().StringVar(&staticIP, "static-ip", "", "Static IP address (e.g., 10.100.0.100) - empty for DHCP")
 	createCmd.Flags().StringVar(&containerImage, "image", "images:ubuntu/24.04", "Container image to use")
-	createCmd.Flags().BoolVar(&enablePodman, "podman", true, "Enable Podman support (nesting)")
+	createCmd.Flags().BoolVar(&enablePodman, "podman", false, "Enable Podman support (nesting). Off by default: on a daemon that allows it, it makes the box privileged and AppArmor-unconfined, which is admin-only unless the operator changes the policy.")
 	createCmd.Flags().StringVar(&stackID, "stack", "", stackFlagUsage())
 	createCmd.Flags().StringSliceVar(&gpuDevices, "gpu", nil, "GPU device(s) for passthrough — index ('0') or PCI address. Repeat or comma-separate for multiple GPUs (e.g., --gpu 0 --gpu 1 or --gpu 0,1)")
 	createCmd.Flags().StringSliceVar(&labels, "labels", []string{}, "Labels in key=value format (can be specified multiple times)")
@@ -196,6 +196,26 @@ func init() {
 	createCmd.Flags().StringVar(&createCPURequest, "cpu-request", "", "K8s CPU *request* (K8s backend only), separate from --cpu which is always applied as the limit. Same defaulting and K8s-only scope as --memory-request.")
 	createCmd.Flags().BoolVar(&createWait, "wait", false, "Block until the box finishes provisioning (remote mode). A remote create is async: the daemon returns CREATING immediately and provisions for minutes — SSH only works once the state reaches RUNNING. --wait polls the daemon until then (or --wait-timeout), exiting non-zero if provisioning fails. Local mode provisions synchronously; --wait is a no-op there.")
 	createCmd.Flags().DurationVar(&createWaitTimeout, "wait-timeout", 5*time.Minute, "How long --wait polls before giving up (Go duration). Giving up does not stop the daemon, which finishes the box regardless; raise it for a large stack (a CUDA toolkit stack such as gpu can take 25 minutes or more).")
+}
+
+// checkStackNeedsPodman refuses a create that would make an LXC box whose
+// stack cannot work: a stack that runs Docker inside the box needs nesting,
+// and a create asks for nesting only with --podman (#4568). Since --podman is
+// off by default, `create --stack docker` would otherwise succeed and leave a
+// box where Docker cannot start a container. A VM has its own kernel and
+// needs no nesting, so it is not refused; Windows boxes are VMs by default.
+func checkStackNeedsPodman(stackID string, podman bool, isolation pb.IsolationType, osType pb.OSType) error {
+	if podman || !stacks.NeedsNesting(stackID) {
+		return nil
+	}
+	if isolation == pb.IsolationType_ISOLATION_TYPE_VM {
+		return nil
+	}
+	if isolation == pb.IsolationType_ISOLATION_TYPE_UNSPECIFIED && ostype.IsWindows(osType) {
+		return nil
+	}
+	return fmt.Errorf("stack %q runs Docker inside the box, which needs nesting on an LXC container, and nesting is requested only with --podman (off by default). "+
+		"Add --podman to create it (on a daemon with the default policy that also makes the box privileged and is admin-only), or use --isolation vm", stackID)
 }
 
 // validateStackLocal rejects an unknown --stack before anything is changed,
@@ -372,6 +392,9 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	osType := ostype.OSTypeFromString(osTypeStr)
 	isolation, err := ostype.ParseIsolation(isolationStr)
 	if err != nil {
+		return err
+	}
+	if err := checkStackNeedsPodman(stackID, enablePodman, isolation, osType); err != nil {
 		return err
 	}
 

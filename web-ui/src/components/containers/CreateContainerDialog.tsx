@@ -7,6 +7,7 @@ import { CreateContainerRequest, AVAILABLE_STACKS, BackendInfo, Stack } from '@/
 import { generateSSHKeyPair, downloadPrivateKey, SSHKeyPair } from '@/src/lib/sshkey';
 import { CreateContainerProgress } from '@/src/lib/hooks/useContainers';
 import { getClient } from '@/src/lib/api/client';
+import { stackNeedsPodman, stackNeedsPodmanMessage } from '@/src/lib/stack-nesting';
 import { Server } from '@/src/types/server';
 
 interface CreateContainerDialogProps {
@@ -91,7 +92,7 @@ export default function CreateContainerDialog({ open, onClose, onSubmit, network
   const [stackParamValues, setStackParamValues] = useState<Record<string, string>>({});
   const [gpu, setGpu] = useState('');
   const [backendId, setBackendId] = useState('');
-  const [enablePodman, setEnablePodman] = useState(true);
+  const [enablePodman, setEnablePodman] = useState(false);
   const [staticIp, setStaticIp] = useState('');
   const [staticIpError, setStaticIpError] = useState<string | null>(null);
   const [labelsText, setLabelsText] = useState('');
@@ -142,7 +143,7 @@ export default function CreateContainerDialog({ open, onClose, onSubmit, network
 
   const resetForm = () => {
     setUsername(''); setImage('images:ubuntu/24.04'); setCpu('4'); setMemory('4GB'); setDisk('50GB');
-    setStack(''); setStackParamValues({}); setGpu(''); setBackendId(''); setEnablePodman(true);
+    setStack(''); setStackParamValues({}); setGpu(''); setBackendId(''); setEnablePodman(false);
     setStaticIp(''); setStaticIpError(null); setLabelsText(''); setAutoGenerateKey(true);
     setSshPublicKey(''); setSubmitting(false); setError(null); setSuccess(false);
     setGeneratedKeyPair(null); setProgress(null);
@@ -159,6 +160,9 @@ export default function CreateContainerDialog({ open, onClose, onSubmit, network
       const v = validateStaticIP(staticIp, effectiveCidr);
       if (!v.valid) { setError(v.error || 'Invalid static IP'); return; }
     }
+    // A Docker stack on a box without nesting is created but cannot run a
+    // container; refuse it here as `containarium create` does (#4568).
+    if (!isWindows && !enablePodman && stackNeedsPodman(stack)) { setError(stackNeedsPodmanMessage(stack)); return; }
 
     setSubmitting(true); setError(null); setProgress({ state: 'Creating', message: 'Preparing...' });
 
@@ -317,7 +321,7 @@ export default function CreateContainerDialog({ open, onClose, onSubmit, network
 
         <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
           <input type="checkbox" checked={enablePodman} onChange={e => setEnablePodman(e.target.checked)} disabled={disabled} className="accent-[var(--accent)]" />
-          Enable Podman (container runtime for running Docker images)
+          Enable Podman (container runtime for running Docker images; makes the box privileged where the daemon allows it, admins only by default)
         </label>
 
         <div className="grid grid-cols-3 gap-3">

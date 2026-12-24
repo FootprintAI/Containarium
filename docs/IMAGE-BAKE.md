@@ -10,7 +10,8 @@ no mid-create exposure to distro/mirror outages.
 ## One-time bake
 
 ```sh
-sudo containarium image-bake                    # defaults: images:ubuntu/24.04, podman on
+sudo containarium image-bake                    # defaults: images:ubuntu/24.04, podman off
+sudo containarium image-bake --podman=true      # for boxes created with --podman
 sudo containarium image-bake --image images:ubuntu/22.04
 ```
 
@@ -44,6 +45,15 @@ journalctl -u containarium-rebake -n 20      # after the first run
 
 Non-default bakes: put flags in `/etc/containarium/rebake.env`, e.g.
 `REBAKE_FLAGS=--image images:ubuntu/22.04 --podman=true`.
+
+`image-bake` bakes without Podman unless `--podman=true` is passed, matching
+`create`, whose `--podman` is also off by default (#4568). With an empty
+`REBAKE_FLAGS` the timer therefore bakes a non-Podman image. There is one
+alias per source image, so on a host upgraded from a release where the
+default was on, the next successful run replaces the Podman bake with a
+non-Podman one. Creates with `--podman` then fall back to full provisioning
+(slower, otherwise unchanged) until a Podman bake is published again. If
+your boxes are created with `--podman`, set `REBAKE_FLAGS=--podman=true`.
 
 A failed re-bake (mirrors down, host wedged) is safe: the alias only moves on
 a successful publish, so creates keep using the previous bake. Check

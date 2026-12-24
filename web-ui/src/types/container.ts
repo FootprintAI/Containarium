@@ -107,12 +107,12 @@ export const AVAILABLE_STACKS: Stack[] = [
   { id: 'golang', name: 'Go Development', description: 'Go with gopls, golangci-lint', icon: 'golang' },
   { id: 'rust', name: 'Rust Development', description: 'Rust with cargo', icon: 'rust' },
   { id: 'datascience', name: 'Data Science', description: 'Python with Jupyter, pandas, numpy, scikit-learn', icon: 'jupyter' },
-  { id: 'docker', name: 'Docker Development', description: 'Docker CE container runtime', icon: 'docker' },
+  { id: 'docker', name: 'Docker Development', description: 'Docker CE container runtime. Requires Podman on an LXC box.', icon: 'docker' },
   { id: 'devops', name: 'DevOps Tools', description: 'kubectl, Terraform, infrastructure tools', icon: 'kubernetes' },
   { id: 'database', name: 'Database Clients', description: 'PostgreSQL, MySQL, Redis CLI clients', icon: 'database' },
   { id: 'fullstack', name: 'Full Stack Web', description: 'Node.js, Python, database clients', icon: 'code' },
   { id: 'gpu', name: 'GPU / CUDA Development', description: 'NVIDIA drivers, CUDA toolkit, cuDNN', icon: 'gpu' },
-  { id: 'gpu-docker', name: 'GPU + Docker (CUDA)', description: 'NVIDIA CUDA, Docker CE, nvidia-container-toolkit', icon: 'gpu' },
+  { id: 'gpu-docker', name: 'GPU + Docker (CUDA)', description: 'NVIDIA CUDA, Docker CE, nvidia-container-toolkit. Requires Podman on an LXC box.', icon: 'gpu' },
 ];
 
 /**

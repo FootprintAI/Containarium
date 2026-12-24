@@ -196,7 +196,7 @@ func (s *Server) registerTools() {
 					},
 					"enable_podman": map[string]interface{}{
 						"type":        "boolean",
-						"description": "Enable Podman support (default: true)",
+						"description": "Enable Podman support (default: false). Makes the box privileged and AppArmor-unconfined where the daemon allows it; admin-only by default.",
 					},
 					"network_tenant": map[string]interface{}{"type": "string", "description": "Administrator-authorized native network Tenant; local Linux LXC only. Independent of encryption tenant_id; enforced NIC ACL before first Start."},
 					"disable_auto_sleep": map[string]interface{}{
@@ -2414,7 +2414,7 @@ func handleCreateContainer(client API, args map[string]interface{}) (string, err
 			Disk:   getStringArg(args, "disk", "50GB"),
 		},
 		Image:            getStringArg(args, "image", "images:ubuntu/24.04"),
-		EnablePodman:     getBoolArg(args, "enable_podman", true),
+		EnablePodman:     getBoolArg(args, "enable_podman", false),
 		DisableAutoSleep: disableAutoSleep,
 		IdleStopMinutes:  idleStopMinutes,
 		GPU:              getStringArg(args, "gpu", ""),

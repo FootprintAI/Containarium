@@ -126,7 +126,7 @@ Create a new LXC container with specified resources.
 - `disk`: Disk limit (e.g., "50GB", "100GB", default: "50GB")
 - `ssh_keys`: Array of SSH public keys (optional)
 - `image`: Container image (default: "images:ubuntu/24.04")
-- `enable_podman`: Enable Podman support (default: true)
+- `enable_podman`: Enable Podman support (default: false; makes the box privileged where the daemon allows it, admin-only by default)
 
 **Example prompts:**
 - "Create a container for alice"
