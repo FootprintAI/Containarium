@@ -101,7 +101,8 @@ func TestControlRevocationSurvivesStorageFault(t *testing.T) {
 func TestControlActiveRefusalsKeepBackoff(t *testing.T) {
 	f := newControlFixture(t)
 	for i, delay := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
-		ref := f.open(f.client, pb.SSHBanListener_SSH_BAN_LISTENER_MAIN, fmt.Sprint("refusal-", i))
+		// One client address throughout: a refused dial must return its share.
+		ref := f.openFrom(f.client, pb.SSHBanListener_SSH_BAN_LISTENER_MAIN, fmt.Sprint("refusal-", i), oneSource)
 		token := f.route(f.client, ref)
 		lease := f.acquire(f.client, ref, token, "127.0.0.1:22")
 		if !lease.Admitted {
@@ -109,7 +110,7 @@ func TestControlActiveRefusalsKeepBackoff(t *testing.T) {
 		}
 		f.finish(ref, token, lease, pb.SSHUpstreamOutcome_SSH_UPSTREAM_OUTCOME_TCP_REFUSED)
 		_ = f.count(ref, pb.SSHUpstreamFailureKind_SSH_UPSTREAM_FAILURE_KIND_PIPE_CREATE)
-		other := f.open(f.client, pb.SSHBanListener_SSH_BAN_LISTENER_MAIN, fmt.Sprint("cooldown-", i))
+		other := f.openFrom(f.client, pb.SSHBanListener_SSH_BAN_LISTENER_MAIN, fmt.Sprint("cooldown-", i), oneSource)
 		denied := f.acquire(f.client, other, f.route(f.client, other), "127.0.0.1:22")
 		if denied.Admitted || denied.RetryAt.AsTime().Sub(f.clock.now()) != delay {
 			t.Fatalf("retry %d lost exponential delay %s: %v", i, delay, denied)
@@ -170,7 +171,8 @@ func TestControlAdmissionReasonIsTyped(t *testing.T) {
 func TestControlConnectFailureRefundsRisk(t *testing.T) {
 	f := newControlFixture(t)
 	for i := range 4 {
-		ref := f.open(f.client, pb.SSHBanListener_SSH_BAN_LISTENER_MAIN, fmt.Sprint("timeout-", i))
+		// One client address throughout: a failed dial must return its share.
+		ref := f.openFrom(f.client, pb.SSHBanListener_SSH_BAN_LISTENER_MAIN, fmt.Sprint("timeout-", i), oneSource)
 		token := f.route(f.client, ref)
 		lease := f.acquire(f.client, ref, token, "127.0.0.1:22")
 		if !lease.Admitted {
@@ -235,6 +237,13 @@ type controlFixture struct {
 // newControlFixture uses explicit synthetic policy with a completed initial hold.
 func newControlFixture(t *testing.T) *controlFixture {
 	t.Helper()
+	return newControlFixtureWith(t, nil)
+}
+
+// newControlFixtureWith is newControlFixture with the synthetic policy adjusted
+// by tune before the controller starts.
+func newControlFixtureWith(t *testing.T, tune func(*pb.SSHUpstreamPolicy)) *controlFixture {
+	t.Helper()
 	f := &controlFixture{t: t, clock: &controlClock{t: time.Unix(1000, 0)}}
 	f.cfg = Config{Policy: &pb.SSHUpstreamPolicy{
 		InitialDelay: durationpb.New(time.Second), MaxDelay: durationpb.New(8 * time.Second),
@@ -251,6 +260,9 @@ func newControlFixture(t *testing.T) *controlFixture {
 				return "", fmt.Errorf("endpoint is not in authoritative inventory")
 			}
 		}}
+	if tune != nil {
+		tune(f.cfg.Policy)
+	}
 	var err error
 	f.server, err = New(f.cfg)
 	if err != nil {
@@ -298,6 +310,9 @@ func sourceHost(id string) string {
 	v := h.Sum32()
 	return fmt.Sprintf("127.%d.%d.%d", (v>>16)&0xff, (v>>8)&0xff, v&0xff|2)
 }
+
+// oneSource is the client address of tests that model one client retrying.
+const oneSource = "127.0.0.2"
 
 // openFrom is open from a named client address.
 func (f *controlFixture) openFrom(client pb.SentinelSSHUpstreamServiceClient, listener pb.SSHBanListener, id, host string) *pb.SSHUpstreamConnection {
@@ -373,18 +388,25 @@ func TestControlSharedBudgetAndProvenance(t *testing.T) {
 		t.Fatal("confirmed backend auth exception must be consumed once")
 	}
 	f.finish(b, bt, bl, pb.SSHUpstreamOutcome_SSH_UPSTREAM_OUTCOME_SSH_READY)
-	// An old ready setup cannot reopen a newer outage.
-	at = f.route(f.client, a)
-	if f.acquire(f.client, a, at, "127.0.0.1:22").Admitted {
-		t.Fatal("old ready result cleared cooldown")
+	// An old ready setup cannot reopen a newer outage. The rejected client's
+	// own address keeps its share for the window, so the recovery is probed
+	// from another client.
+	d := f.open(f.client, pb.SSHBanListener_SSH_BAN_LISTENER_MAIN, "recovery")
+	dt := f.route(f.client, d)
+	if r := f.acquire(f.client, d, dt, "127.0.0.1:22"); r.Admitted || r.Reason != pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_COOLDOWN {
+		t.Fatalf("old ready result cleared cooldown: %v", r)
 	}
 	f.clock.advance(time.Second)
 	at = f.route(f.client, a)
-	al = f.acquire(f.client, a, at, "127.0.0.1:22")
-	if !al.Admitted {
+	if f.acquire(f.client, a, at, "127.0.0.1:22").Admitted {
+		t.Fatal("a proxy rejection returned the source's share before its window ended")
+	}
+	dt = f.route(f.client, d)
+	dl := f.acquire(f.client, d, dt, "127.0.0.1:22")
+	if !dl.Admitted {
 		t.Fatal("safe recovery probe was not admitted")
 	}
-	f.finish(a, at, al, pb.SSHUpstreamOutcome_SSH_UPSTREAM_OUTCOME_SSH_READY)
+	f.finish(d, dt, dl, pb.SSHUpstreamOutcome_SSH_UPSTREAM_OUTCOME_SSH_READY)
 }
 
 // TestControlLaterClientDenialDoesNotInheritException preserves genuine failures.

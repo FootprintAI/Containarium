@@ -81,11 +81,33 @@ shared across listeners, so one idle source cannot fill the default global table
 
 Known limitation under review: pinned sshpiperd may open the upstream during an
 unsigned public-key probe. If the client abandons it before PipeStart, its
-post-dial outcome is uncertain and retains risk. Two such probes can exhaust the
-default backend budget even without possession of the client's private key.
-The real regression characterizes this; it does not claim prevention. Safely
-refunding it requires a typed backend-ready result absent from the current
-plugin API. Maintainers must weigh this with the fail-closed rollout decision.
+post-dial outcome is uncertain and retains risk. Safely refunding it requires a
+typed backend-ready result absent from the current plugin API.
+
+Per-address share (#4583). One client address may hold only part of a backend's
+budget: its setups in flight plus those the backend is still charged for
+(abandoned, failed without a verdict, or rejected on authentication), each until
+it leaves the window. The share is a quarter of the budget in attempts, at least
+two, never the whole budget while it has more than one attempt; a budget of one
+attempt gives it to any address. At the defaults (budget 2, risk 1, window
+600 s, setup timeout 30 s) that is one attempt:
+
+- After one such setup, the address is refused (`BUDGET_EXHAUSTED`) for that
+  backend for 600 s after a failure, or 630 s after an abandoned setup start; a
+  second login from it while the first is in its handshake is refused too. Every
+  user behind one NAT, bastion or CI egress address shares this one attempt. The
+  client sees a failed login; the retry time is in the sentinel's logs.
+- A success, a refused TCP dial or a connect failure returns the share at once.
+- Another address still has the remaining unit. So one address can no longer
+  exhaust the default budget, but two addresses can, each with one abandoned
+  probe; the regression test characterizes both.
+
+The share is keyed by the normalized transport address (an IPv4-mapped form is
+the IPv4 address; IPv6 is not grouped by prefix), shared across both listeners,
+and does not honour the ban guard's `--ignore-ip` exemptions. It is in memory
+only: a sentinel restart forgets the shares while the backend's charges persist.
+The failure budget is its only setting. Maintainers must weigh this with the
+fail-closed rollout decision.
 
 For deployed verification, record the commit, backend-visible source,
 `fail2ban-client get sshd maxretry/findtime/bantime/ignoreip`, matching auth logs

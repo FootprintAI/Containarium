@@ -46,7 +46,7 @@ type Controller struct {
 	connections     map[string]*connection
 	anonymousRoutes map[string]string
 	leases          map[string]reservation
-	sourceRisk      map[string][]sourceRisk
+	sourceShares    map[string][]sourceShare
 	fault           error
 	stateLock       *os.File
 }
@@ -78,7 +78,7 @@ func New(cfg Config) (*Controller, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Controller{cfg: cfg, gate: g, generation: crand.Text(), aliases: map[string]string{}, versions: map[string]uint64{}, activity: map[string]time.Time{}, connections: map[string]*connection{}, leases: map[string]reservation{}, sourceRisk: map[string][]sourceRisk{}, anonymousRoutes: map[string]string{}}
+	c := &Controller{cfg: cfg, gate: g, generation: crand.Text(), aliases: map[string]string{}, versions: map[string]uint64{}, activity: map[string]time.Time{}, connections: map[string]*connection{}, leases: map[string]reservation{}, sourceShares: map[string][]sourceShare{}, anonymousRoutes: map[string]string{}}
 	if err := privateDirectory(filepath.Dir(cfg.StatePath)); err != nil {
 		return nil, err
 	}
@@ -126,53 +126,62 @@ type reservation struct {
 	proxy                  bool
 }
 
-// sourceRisk is the part of a backend's failure budget one client address has
-// used: an attempt in flight, or one that was abandoned or failed without a
-// verdict and is still inside the rolling window. It is in memory only; the gate keeps the durable,
-// backend-wide risk.
-type sourceRisk struct {
+// sourceShare is the part of a backend's failure budget one client address
+// holds: an attempt in flight, or one the gate still charges to the backend
+// (abandoned, failed without a verdict, or rejected on authentication) inside
+// the rolling window. It is in memory only and is lost on restart; the gate
+// keeps the durable, backend-wide risk.
+type sourceShare struct {
 	token string
 	cost  int
 	until time.Time
 }
 
-// sourceRiskKey names one client address's share of one backend's budget.
-func sourceRiskKey(remote, backend string) string {
+// sourceShareKey names one client address's share of one backend's budget.
+// The address is the transport peer, normalised as for the per-source
+// connection limit and the ban counters (an IPv4-mapped IPv6 form is the IPv4
+// address; an IPv6 address is not grouped by prefix). The ban guard's
+// operator exemptions do not apply: an exempt address still has one share.
+func sourceShareKey(remote, backend string) string {
 	return transportSource(remote) + "\x00" + backend
 }
 
-// sourceRiskCap is the most risk one client address may hold against one
-// backend: a quarter of the failure budget, never less than one attempt (the
-// same share the per-source connection limit gives). One address therefore
-// cannot spend a backend's whole budget, and every tenant behind the same
-// backend with it, by starting setups it abandons or fails.
-func (c *Controller) sourceRiskCap() int {
+// sourceShareCap is the most risk one client address may hold against one
+// backend. In attempts: a quarter of the budget, at least two so that one
+// failed or abandoned setup does not stop the next, but never the whole budget
+// while it has more than one attempt, so one address cannot spend what every
+// other client of the backend depends on. At the default budget of two
+// attempts that is one. A budget of one attempt gives it to any address.
+func (c *Controller) sourceShareCap() int {
 	risk := int(c.cfg.Policy.RiskPerAttempt)
 	attempts := int(c.cfg.Policy.FailureBudget) / risk
-	return max(1, attempts/4) * risk
+	if attempts <= 1 {
+		return risk
+	}
+	return min(max(2, attempts/4), attempts-1) * risk
 }
 
 // sourceRoom reports whether src may take cost more risk now. When it may
 // not, retry is when enough of its earlier risk has aged out.
 func (c *Controller) sourceRoom(src string, cost int, now time.Time) (retry time.Time, ok bool) {
-	live := c.sourceRisk[src][:0]
+	live := c.sourceShares[src][:0]
 	used := 0
-	for _, r := range c.sourceRisk[src] {
+	for _, r := range c.sourceShares[src] {
 		if now.Before(r.until) {
 			live = append(live, r)
 			used += r.cost
 		}
 	}
 	if len(live) == 0 {
-		delete(c.sourceRisk, src)
+		delete(c.sourceShares, src)
 	} else {
-		c.sourceRisk[src] = live
+		c.sourceShares[src] = live
 	}
-	limit := c.sourceRiskCap()
+	limit := c.sourceShareCap()
 	if used+cost <= limit {
 		return time.Time{}, true
 	}
-	ordered := append([]sourceRisk(nil), live...)
+	ordered := append([]sourceShare(nil), live...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].until.Before(ordered[j].until) })
 	need := used + cost - limit
 	for _, r := range ordered {
@@ -184,28 +193,27 @@ func (c *Controller) sourceRoom(src string, cost int, now time.Time) (retry time
 	return time.Time{}, false
 }
 
-// settleSource applies one lease's outcome to its client address's share.
-// Only a setup that failed without a verdict, or was never reported (it stays
-// held until its lease deadline plus a window), keeps its share. A success, a
-// refused dial and an explicit authentication rejection return it: failed
-// authentication is already limited per source by the ban counters, and the
-// gate still charges the backend for it.
+// settleSource applies one accepted lease outcome to its client address's
+// share, the same way the gate applies it to the backend: an outcome the gate
+// charges for a window (sshgate.Charges) keeps the share for that window, and
+// a success or a refused dial returns it. A setup that is never reported stays
+// held until its lease deadline plus a window, as the gate's charge does.
 func (c *Controller) settleSource(l reservation, token string, outcome sshgate.Outcome) {
-	entries := c.sourceRisk[l.source]
+	entries := c.sourceShares[l.source]
 	for i, r := range entries {
 		if r.token != token {
 			continue
 		}
-		if outcome != sshgate.SetupFailed {
-			entries = append(entries[:i], entries[i+1:]...)
-			if len(entries) == 0 {
-				delete(c.sourceRisk, l.source)
-			} else {
-				c.sourceRisk[l.source] = entries
-			}
+		if sshgate.Charges(outcome) {
+			entries[i].until = c.cfg.Now().Add(c.cfg.Policy.Window.AsDuration())
 			return
 		}
-		entries[i].until = c.cfg.Now().Add(c.cfg.Policy.Window.AsDuration())
+		entries = append(entries[:i], entries[i+1:]...)
+		if len(entries) == 0 {
+			delete(c.sourceShares, l.source)
+		} else {
+			c.sourceShares[l.source] = entries
+		}
 		return
 	}
 }
@@ -302,7 +310,7 @@ func (c *Controller) reap() {
 			delete(c.leases, token)
 		}
 	}
-	for src, entries := range c.sourceRisk {
+	for src, entries := range c.sourceShares {
 		kept := entries[:0]
 		for _, r := range entries {
 			if now.Before(r.until) {
@@ -310,9 +318,9 @@ func (c *Controller) reap() {
 			}
 		}
 		if len(kept) == 0 {
-			delete(c.sourceRisk, src)
+			delete(c.sourceShares, src)
 		} else {
-			c.sourceRisk[src] = kept
+			c.sourceShares[src] = kept
 		}
 	}
 	live := make(map[string]bool)
@@ -471,7 +479,7 @@ func (c *Controller) AcquireSSHUpstream(_ context.Context, r *pb.AcquireSSHUpstr
 	}
 	// One client address may hold only its share of this backend's budget, so
 	// it cannot use up what every other client of the backend depends on.
-	src := sourceRiskKey(s.ref.RemoteAddr, key.Backend)
+	src := sourceShareKey(s.ref.RemoteAddr, key.Backend)
 	if retry, ok := c.sourceRoom(src, int(c.cfg.Policy.RiskPerAttempt), c.cfg.Now()); !ok {
 		return deny(pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_BUDGET_EXHAUSTED, retry)
 	}
@@ -487,7 +495,7 @@ func (c *Controller) AcquireSSHUpstream(_ context.Context, r *pb.AcquireSSHUpstr
 	c.leases[token] = reservation{lease: lease, owner: connectionKey(s.ref), route: s.route, proxy: r.ProxyCredential, endpoint: r.Endpoint, source: src}
 	// Held until the lease deadline plus a window, the gate's own assumption for
 	// a setup that is never reported; settleSource shortens or returns it.
-	c.sourceRisk[src] = append(c.sourceRisk[src], sourceRisk{token: token, cost: int(c.cfg.Policy.RiskPerAttempt), until: lease.Deadline.Add(c.cfg.Policy.Window.AsDuration())})
+	c.sourceShares[src] = append(c.sourceShares[src], sourceShare{token: token, cost: int(c.cfg.Policy.RiskPerAttempt), until: lease.Deadline.Add(c.cfg.Policy.Window.AsDuration())})
 	s.lease = token
 	s.selectedEndpoint, s.selectedIdentity = r.Endpoint, id
 	if err := c.persist(); err != nil {

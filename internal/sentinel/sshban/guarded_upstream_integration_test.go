@@ -59,9 +59,10 @@ func (s abortSignatureSigner) Sign(io.Reader, []byte) (*ssh.Signature, error) {
 // TestIntegrationGuardedSSHAbandonedClientRisk covers abandoned key probes.
 // A key probe can reach the backend before downstream signature verification;
 // without a typed backend-ready event an aborted setup retains uncertain risk.
-// One source may hold only its share of the backend's budget, so a second
-// abandoned probe from the same address is refused before it reaches the
-// backend, and another client of the same backend is still admitted.
+// One source may hold only its share of the backend's budget (one setup at
+// budget 2), so its second abandoned probe is refused before it reaches the
+// backend. A probe abandoned by another source still retains its risk, and
+// two such probes exhaust the budget for every client.
 func TestIntegrationGuardedSSHAbandonedClientRisk(t *testing.T) {
 	backend := retryUnusedAddress(t)
 	_, socket := guardedControl(t, backend, 10*time.Minute)
@@ -78,12 +79,21 @@ func TestIntegrationGuardedSSHAbandonedClientRisk(t *testing.T) {
 	if got := len(f.attempts(t)); got != 1 {
 		t.Fatalf("one source's abandoned key probes made %d backend dials, want one: its share of the budget is a single setup", got)
 	}
-	// The backend still has budget, so a different client reaches it. The
-	// handshake itself fails (nothing serves the backend); what matters is the
-	// dial.
-	_ = retryHandshake(f.addr, "127.0.0.3", f.keys[0])
+	// The backend still has budget, so a different source reaches it.
+	if err := retryHandshake(f.addr, "127.0.0.3", abortSignatureSigner{f.keys[0]}); err == nil {
+		t.Fatal("unsigned client authenticated")
+	}
 	if got := len(f.attempts(t)); got != 2 {
-		t.Fatalf("a second client made %d backend dials in total, want two: one source used up the whole budget", got)
+		t.Fatalf("a second source made %d backend dials in total, want two: one source used up the whole budget", got)
+	}
+	// Let both leases expire (3s setup timeout) and the backoff after them
+	// pass (at most 2s plus 25%), so only the budget can refuse.
+	time.Sleep(6 * time.Second)
+	if err := retryHandshake(f.addr, "127.0.0.4", f.keys[0]); err == nil {
+		t.Fatal("unknown post-dial aborts were refunded without backend outcome proof")
+	}
+	if got := len(f.attempts(t)); got != 2 {
+		t.Fatal("exhausted uncertain risk admitted another backend dial")
 	}
 }
 
