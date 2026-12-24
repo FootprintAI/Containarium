@@ -962,6 +962,11 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		// it was: the daemon-wide pool, or the default profile (#1339).
 		StoragePool: encPool,
 	}
+	// An agent skill's owner box (recipe deploy only): its stamp is part of
+	// the create itself.
+	if st, ok := agentBoxStampFrom(ctx); ok {
+		spec.AgentBoxSkill, spec.AgentBoxOwner = st.skillID, st.ownerDigest
+	}
 	// Phase 2.5 follow-up — load the OTel bearer for
 	// monitoring=true containers. Best-effort: an error
 	// loading the bearer leaves OTelBearer empty, which

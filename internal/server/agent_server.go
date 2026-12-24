@@ -268,9 +268,11 @@ type AgentSkillServer struct {
 	runIndex       runMemberIndex
 	crewRunMembers crewRunMembersFunc
 	recordSkillRun recordSkillRunFunc
-	reapSkillRun   reapSkillRunFunc
-	execScript     boxScriptFunc
-	runLogPoll     time.Duration
+	// skillRunBox reads the box back from that record (#4598).
+	skillRunBox  skillRunBoxFunc
+	reapSkillRun reapSkillRunFunc
+	execScript   boxScriptFunc
+	runLogPoll   time.Duration
 	// boxList overrides the container listing runBox searches for an owner's
 	// box; nil lists the container manager's boxes.
 	boxList          func() ([]incus.ContainerInfo, error)
@@ -833,7 +835,7 @@ func (s *AgentSkillServer) beginSkillRunWith(ctx context.Context, req *pb.RunAge
 	// in-memory runIndex still resolves the run until this process exits)
 	// rather than failing a run that otherwise provisioned successfully.
 	if s.recordSkillRun != nil {
-		if err := s.recordSkillRun(ctx, runID, skill.Id); err != nil {
+		if err := s.recordSkillRun(ctx, runID, skill.Id, containerName); err != nil {
 			log.Printf("[agent-skill] run %q: record durable run index: %v", runID, err)
 		}
 	}
@@ -1520,7 +1522,7 @@ func (s *AgentSkillServer) provisionSkillBoxWith(ctx context.Context, skill *pb.
 	s.applyAllowedPeersPolicy(ctx, name, skill)
 
 	s.auditRunLease(ctx, "agent.run_lease_issue", runID, runLeaseIssuePayload(lease, engineRes.Engine))
-	s.runIndex.add(runID, skill.Id, time.Now(), s.runJournalRetention())
+	s.runIndex.addInBox(runID, skill.Id, containerName, time.Now(), s.runJournalRetention())
 
 	return containerName, box, lease, gitCommit, workspacePath, engineRes, nil
 }

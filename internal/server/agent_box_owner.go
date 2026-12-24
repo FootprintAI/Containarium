@@ -43,12 +43,15 @@ const ownerBoxDigestLen = 16
 // ownerBoxMarker separates the label from the digest.
 const ownerBoxMarker = "-o"
 
-// ownerBoxLabel is the readable part of an owner box name.
+// ownerBoxLabel is the readable part of an owner box name: the skill id cut
+// to ownerBoxLabelLen characters, without a trailing hyphen. Skills that
+// share a label (hello-agent, hello-agent-claude) still get distinct boxes,
+// because the digest covers the full skill id, and the stamp names the skill.
 func ownerBoxLabel(skillID string) string {
 	if len(skillID) > ownerBoxLabelLen {
-		return skillID[:ownerBoxLabelLen]
+		skillID = skillID[:ownerBoxLabelLen]
 	}
-	return skillID
+	return strings.TrimRight(skillID, "-")
 }
 
 // ownerBoxDigest is the name-safe digest of one (skill, owner) pair.

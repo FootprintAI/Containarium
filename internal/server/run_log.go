@@ -58,7 +58,15 @@ type crewRunMembersFunc func(ctx context.Context, runID string) (members []strin
 // with no CrewServer wired just keeps pre-#2122 behavior — the in-memory
 // runIndex resolves the run until this process exits, and a restart loses it,
 // exactly as before.
-type recordSkillRunFunc func(ctx context.Context, runID, skillID string) error
+//
+// box is the container the run was provisioned in (#4598), kept on the record
+// so TailRunLog reads an ended run's journal from it without a search.
+type recordSkillRunFunc func(ctx context.Context, runID, skillID, box string) error
+
+// skillRunBoxFunc reads back the box a standalone skill run's durable record
+// names (#4598). ok=false when there is no skill-run record for runID or it
+// names no box (a record written before the box was kept).
+type skillRunBoxFunc func(ctx context.Context, runID string) (skillID, box string, ok bool, err error)
 
 // reapSkillRunFunc removes a standalone skill run's durable record, called by
 // the run-journal reaper for every run id whose journal directory it reaps
@@ -72,26 +80,38 @@ type reapSkillRunFunc func(ctx context.Context, runID string) error
 func memberBox(skillID string) string { return boxContainerFor("", skillID) }
 
 // maxOwnerBoxProbes bounds how many owner boxes of one skill runBox searches
-// for a run's journal when the run registry does not name its box.
+// for a run's journal when nothing recorded the run's box.
 const maxOwnerBoxProbes = 32
 
 // runBox is the container holding skillID's journal for runID: the skill's
-// shared box, or the owner box the run was made in.
-//
-// A live run is looked up in the run registry, which records the box it was
-// provisioned in; nothing is searched. For a run that has ended, the shared
-// box and the stamped owner boxes of skillID are checked for the journal
-// file; past maxOwnerBoxProbes owner boxes only the shared box is. The file is written inside the box, so a box
-// could hold a file for a run that never ran in it: when more than one box
-// holds the journal the read is refused rather than served from either. When
+// shared box, or the owner box the run was made in. A journal must come from
+// exactly one box, the one the run was provisioned in, so that box is read
+// from what recorded it, in order: the run registry (a live run), this
+// process's run index, and the run's durable record. Only when none of them
+// names a box (a record written before boxes were kept, or a record that
+// could not be written) are the shared box and the stamped owner boxes of
+// skillID checked for the journal file, at most maxOwnerBoxProbes owner
+// boxes; a journal present in more than one of them is refused, and when
 // none holds it the shared box is returned and the read reports the journal
 // missing, as before.
-func (s *AgentSkillServer) runBox(exec boxScriptFunc, runID, skillID string) (string, error) {
+func (s *AgentSkillServer) runBox(ctx context.Context, exec boxScriptFunc, runID, skillID string) (string, error) {
 	shared := boxContainerFor("", skillID)
+	known := func(box string) bool { return box == shared || hasOwnerBoxShapeFor(box, skillID) }
 	if s.runs != nil {
-		if info, ok := s.runs.Get(runID); ok && info.SkillID == skillID &&
-			(info.Box == shared || hasOwnerBoxShapeFor(info.Box, skillID)) {
+		if info, ok := s.runs.Get(runID); ok && info.SkillID == skillID && known(info.Box) {
 			return info.Box, nil
+		}
+	}
+	if box := s.runIndex.box(runID, skillID); known(box) {
+		return box, nil
+	}
+	if s.skillRunBox != nil {
+		id, box, ok, err := s.skillRunBox(ctx, runID)
+		if err != nil {
+			return "", status.Errorf(codes.Internal, "look up run %q: %v", runID, err)
+		}
+		if ok && id == skillID && known(box) {
+			return box, nil
 		}
 	}
 	list := s.listBoxes()
@@ -113,7 +133,7 @@ func (s *AgentSkillServer) runBox(exec boxScriptFunc, runID, skillID string) (st
 	}
 	check := "[ -f " + shellSingleQuote(journalFile(runID, skillID)) + " ] && echo yes || true"
 	if len(owners) > maxOwnerBoxProbes {
-		// Too many boxes to search on every read: only the shared box.
+		// Too many boxes to search: only the shared box.
 		if out, err := exec(shared, check); err == nil && strings.TrimSpace(out) == "yes" {
 			return shared, nil
 		}
@@ -171,19 +191,35 @@ type runMemberIndex struct {
 	mu      sync.Mutex
 	members map[string][]string
 	added   map[string]time.Time
+	// boxes is the container each member was provisioned in, keyed by
+	// runMemberKey (#4598).
+	boxes map[string]string
 }
 
+func runMemberKey(runID, skillID string) string { return runID + "\x00" + skillID }
+
 func (x *runMemberIndex) add(runID, skillID string, now time.Time, retention time.Duration) {
+	x.addInBox(runID, skillID, "", now, retention)
+}
+
+// addInBox is add, also remembering the box the member was provisioned in.
+func (x *runMemberIndex) addInBox(runID, skillID, box string, now time.Time, retention time.Duration) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.members == nil {
-		x.members, x.added = map[string][]string{}, map[string]time.Time{}
+		x.members, x.added, x.boxes = map[string][]string{}, map[string]time.Time{}, map[string]string{}
 	}
 	for id, t := range x.added {
 		if now.Sub(t) > retention {
+			for _, m := range x.members[id] {
+				delete(x.boxes, runMemberKey(id, m))
+			}
 			delete(x.members, id)
 			delete(x.added, id)
 		}
+	}
+	if box != "" {
+		x.boxes[runMemberKey(runID, skillID)] = box
 	}
 	for _, m := range x.members[runID] {
 		if m == skillID {
@@ -192,6 +228,14 @@ func (x *runMemberIndex) add(runID, skillID string, now time.Time, retention tim
 	}
 	x.members[runID] = append(x.members[runID], skillID)
 	x.added[runID] = now
+}
+
+// box is the container skillID was provisioned in for runID, "" when not
+// known.
+func (x *runMemberIndex) box(runID, skillID string) string {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.boxes[runMemberKey(runID, skillID)]
 }
 
 func (x *runMemberIndex) get(runID string) []string {
@@ -335,7 +379,7 @@ func (s *AgentSkillServer) TailRunLog(ctx context.Context, req *pb.TailRunLogReq
 		return nil, status.Error(codes.Unavailable, "no container backend to read the journal from")
 	}
 
-	box, err := s.runBox(exec, req.GetRunId(), skillID)
+	box, err := s.runBox(ctx, exec, req.GetRunId(), skillID)
 	if err != nil {
 		return nil, err
 	}

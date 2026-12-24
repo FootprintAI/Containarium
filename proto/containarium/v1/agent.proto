@@ -972,6 +972,12 @@ message CrewRun {
   // Token usage of the run, summed over its members by model (capability
   // "run_usage"). Always set; UNAVAILABLE when the daemon has no usage.
   RunUsage usage = 17;
+  // skill_box: set with skill_id on a standalone skill run's record (#4598):
+  // the container the run was provisioned in, the skill's shared box or the
+  // box made for the run's org. TailRunLog reads the run's journal from this
+  // box. Empty on a crew run and on a record written before the field
+  // existed.
+  string skill_box = 18;
 }
 
 // CrewProofPack summarizes the Proof Pack a crew's PACK_PRODUCER produced

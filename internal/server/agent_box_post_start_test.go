@@ -53,13 +53,19 @@ type postStartBoxes struct {
 	// (#3555: they hold a deploy inside the create or the mark write).
 	onCreate    func()
 	onSetConfig func()
+
+	// dropStamp makes CreateContainer ignore an owner box's stamp, as a
+	// backend that cannot write it would. ownerAtRun records the owner stamp
+	// each box carried when its post_start ran.
+	dropStamp  bool
+	ownerAtRun []string
 }
 
 func newPostStartBoxes(exitCode int) *postStartBoxes {
 	return &postStartBoxes{boxes: map[string]map[string]string{}, exitCode: exitCode}
 }
 
-func (b *postStartBoxes) CreateContainer(_ context.Context, req *pb.CreateContainerRequest) (*pb.CreateContainerResponse, error) {
+func (b *postStartBoxes) CreateContainer(ctx context.Context, req *pb.CreateContainerRequest) (*pb.CreateContainerResponse, error) {
 	b.mu.Lock()
 	hook := b.onCreate
 	b.mu.Unlock()
@@ -72,7 +78,12 @@ func (b *postStartBoxes) CreateContainer(_ context.Context, req *pb.CreateContai
 	if _, ok := b.boxes[name]; ok {
 		return nil, errors.New("already exists")
 	}
-	b.boxes[name] = map[string]string{}
+	cfg := map[string]string{}
+	if st, ok := agentBoxStampFrom(ctx); ok && !b.dropStamp {
+		cfg[incus.AgentBoxSkillKey] = st.skillID
+		cfg[incus.AgentBoxOwnerKey] = st.ownerDigest
+	}
+	b.boxes[name] = cfg
 	return &pb.CreateContainerResponse{}, nil
 }
 
@@ -90,6 +101,7 @@ func (b *postStartBoxes) ExecWithExitCode(name string, command []string) (string
 		b.maxConcurrent = b.inFlight
 	}
 	b.pendingAtRun = append(b.pendingAtRun, b.boxes[name][incus.PostStartPendingKey] == incus.PostStartPendingValue)
+	b.ownerAtRun = append(b.ownerAtRun, b.boxes[name][incus.AgentBoxOwnerKey])
 	b.pendingAtEnd = append(b.pendingAtEnd, false)
 	hook, code := b.onPostStart, b.exitCode
 	if len(b.exitCodes) > 0 {

@@ -188,6 +188,8 @@ func specToCreateOptions(spec box.BoxSpec) container.CreateOptions {
 		GPUs:                   spec.GPUs,
 		SSHKeys:                spec.SSHKeys,
 		Labels:                 spec.Labels,
+		AgentBoxSkill:          spec.AgentBoxSkill,
+		AgentBoxOwner:          spec.AgentBoxOwner,
 		StaticIP:               spec.StaticIP,
 		StoragePool:            spec.StoragePool,
 		EnablePodman:           spec.EnablePodman,

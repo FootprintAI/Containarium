@@ -59,6 +59,7 @@ func NewCrewServer(agents *AgentSkillServer) *CrewServer {
 	if agents != nil {
 		agents.crewRunMembers = s.runMembers
 		agents.recordSkillRun = s.recordSkillRun
+		agents.skillRunBox = s.skillRunBox
 		agents.reapSkillRun = s.reapSkillRunRecord
 	}
 	return s
@@ -92,8 +93,19 @@ func (s *CrewServer) runMembers(ctx context.Context, runID string) ([]string, bo
 // mechanism: crew_id is left empty (this run has no crew) and skill_id is
 // set, which runMembers above resolves directly. Wired onto AgentSkillServer
 // so beginSkillRunWith can call it right after a skill run is provisioned.
-func (s *CrewServer) recordSkillRun(ctx context.Context, runID, skillID string) error {
-	return s.runs.Put(ctx, &pb.CrewRun{Id: runID, SkillId: skillID})
+func (s *CrewServer) recordSkillRun(ctx context.Context, runID, skillID, box string) error {
+	return s.runs.Put(ctx, &pb.CrewRun{Id: runID, SkillId: skillID, SkillBox: box})
+}
+
+// skillRunBox reads back the skill and box recordSkillRun kept for a
+// standalone skill run (#4598); ok=false for a crew run, an unknown id, or a
+// record that names no box.
+func (s *CrewServer) skillRunBox(ctx context.Context, runID string) (string, string, bool, error) {
+	run, ok, err := s.runs.Get(ctx, runID)
+	if err != nil || !ok || run.GetCrewId() != "" || run.GetSkillId() == "" || run.GetSkillBox() == "" {
+		return "", "", false, err
+	}
+	return run.GetSkillId(), run.GetSkillBox(), true, nil
 }
 
 // reapSkillRunRecord removes a standalone skill run's durable record once its

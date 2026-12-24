@@ -344,7 +344,7 @@ func TestTailRunLog_SkillRunSurvivesRestart(t *testing.T) {
 	first := &AgentSkillServer{}
 	firstCrew := NewCrewServer(first)
 	firstCrew.SetRunStore(store)
-	if err := first.recordSkillRun(ctx, "run-restart", "hello-agent"); err != nil {
+	if err := first.recordSkillRun(ctx, "run-restart", "hello-agent", memberBox("hello-agent")); err != nil {
 		t.Fatalf("recordSkillRun: %v", err)
 	}
 

@@ -3235,7 +3235,13 @@ type CrewRun struct {
 	MemberModels map[string]string `protobuf:"bytes,16,rep,name=member_models,json=memberModels,proto3" json:"member_models,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Token usage of the run, summed over its members by model (capability
 	// "run_usage"). Always set; UNAVAILABLE when the daemon has no usage.
-	Usage         *RunUsage `protobuf:"bytes,17,opt,name=usage,proto3" json:"usage,omitempty"`
+	Usage *RunUsage `protobuf:"bytes,17,opt,name=usage,proto3" json:"usage,omitempty"`
+	// skill_box: set with skill_id on a standalone skill run's record (#4598):
+	// the container the run was provisioned in, the skill's shared box or the
+	// box made for the run's org. TailRunLog reads the run's journal from this
+	// box. Empty on a crew run and on a record written before the field
+	// existed.
+	SkillBox      string `protobuf:"bytes,18,opt,name=skill_box,json=skillBox,proto3" json:"skill_box,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3387,6 +3393,13 @@ func (x *CrewRun) GetUsage() *RunUsage {
 		return x.Usage
 	}
 	return nil
+}
+
+func (x *CrewRun) GetSkillBox() string {
+	if x != nil {
+		return x.SkillBox
+	}
+	return ""
 }
 
 // CrewProofPack summarizes the Proof Pack a crew's PACK_PRODUCER produced
@@ -4891,7 +4904,7 @@ const file_containarium_v1_agent_proto_rawDesc = "" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x129\n" +
 	"\btopology\x18\x04 \x01(\x0e2\x1d.containarium.v1.CrewTopologyR\btopology\x12\x1b\n" +
 	"\tskill_ids\x18\x05 \x03(\tR\bskillIds\x12/\n" +
-	"\x05roles\x18\x06 \x03(\x0e2\x19.containarium.v1.CrewRoleR\x05roles\"\xdc\x05\n" +
+	"\x05roles\x18\x06 \x03(\x0e2\x19.containarium.v1.CrewRoleR\x05roles\"\xf9\x05\n" +
 	"\aCrewRun\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\acrew_id\x18\x02 \x01(\tR\x06crewId\x12\x19\n" +
@@ -4914,7 +4927,8 @@ const file_containarium_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"proof_pack\x18\x0f \x01(\v2\x1e.containarium.v1.CrewProofPackR\tproofPack\x12O\n" +
 	"\rmember_models\x18\x10 \x03(\v2*.containarium.v1.CrewRun.MemberModelsEntryR\fmemberModels\x12/\n" +
-	"\x05usage\x18\x11 \x01(\v2\x19.containarium.v1.RunUsageR\x05usage\x1a?\n" +
+	"\x05usage\x18\x11 \x01(\v2\x19.containarium.v1.RunUsageR\x05usage\x12\x1b\n" +
+	"\tskill_box\x18\x12 \x01(\tR\bskillBox\x1a?\n" +
 	"\x11MemberModelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x84\x02\n" +

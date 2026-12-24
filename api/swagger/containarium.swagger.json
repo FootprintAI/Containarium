@@ -15786,6 +15786,10 @@
         "usage": {
           "$ref": "#/definitions/RunUsage",
           "description": "Token usage of the run, summed over its members by model (capability\n\"run_usage\"). Always set; UNAVAILABLE when the daemon has no usage."
+        },
+        "skillBox": {
+          "type": "string",
+          "description": "skill_box: set with skill_id on a standalone skill run's record (#4598):\nthe container the run was provisioned in, the skill's shared box or the\nbox made for the run's org. TailRunLog reads the run's journal from this\nbox. Empty on a crew run and on a record written before the field\nexisted."
         }
       },
       "description": "CrewRun is one execution of a crew. Every A2A hop and MCP call made by any\nagent in the run is audit-logged under this run's trace_id, so a run is\nitself an evidence artifact."

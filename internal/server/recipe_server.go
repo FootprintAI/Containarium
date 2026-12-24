@@ -454,9 +454,10 @@ func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) 
 // recipeDeployOptions are the internal knobs of a deploy that the public
 // DeployRecipe contract does not expose.
 type recipeDeployOptions struct {
-	// agentBoxOwner, when set, is stamped on the box right after it is
-	// created, before anything runs in it: an agent skill's owner box
-	// (agent_box_owner.go). A stamp that cannot be written fails the deploy.
+	// agentBoxOwner, when set, is written into the box's instance config by
+	// the create call itself and read back before post_start: an agent
+	// skill's owner box (agent_box_owner.go). A box that comes up without it
+	// fails the deploy and is removed.
 	agentBoxOwner *agentBoxOwnerStamp
 }
 
@@ -465,6 +466,43 @@ type agentBoxOwnerStamp struct {
 	skillID string
 	// ownerDigest is ownerStamp(owner), never the owner id itself.
 	ownerDigest string
+}
+
+// agentBoxStampKey carries an owner box's stamp from deployWith to the
+// create call (createContainerAuthorized), which writes it into the new
+// instance's config. Only the daemon's own deploy sets it.
+type agentBoxStampKey struct{}
+
+func withAgentBoxStamp(ctx context.Context, st agentBoxOwnerStamp) context.Context {
+	return context.WithValue(ctx, agentBoxStampKey{}, st)
+}
+
+func agentBoxStampFrom(ctx context.Context) (agentBoxOwnerStamp, bool) {
+	st, ok := ctx.Value(agentBoxStampKey{}).(agentBoxOwnerStamp)
+	return st, ok
+}
+
+// confirmAgentBoxStamp reads a freshly created owner box back and fails
+// closed unless it carries st. A box without it is deleted when the daemon
+// can delete it; the caller's run fails either way.
+func (s *RecipeServer) confirmAgentBoxStamp(name string, st agentBoxOwnerStamp) error {
+	containerName := name + "-container"
+	info, err := s.boxOps().Get(name)
+	if err == nil && info != nil && info.AgentBoxSkill == st.skillID && info.AgentBoxOwner == st.ownerDigest {
+		return nil
+	}
+	removed := false
+	if s.containers != nil && s.containers.manager != nil {
+		if derr := s.containers.manager.Delete(name, true); derr == nil {
+			removed = true
+		} else {
+			log.Printf("[recipe] could not remove %q, created without its owner stamp: %v", containerName, derr)
+		}
+	}
+	if removed {
+		return status.Errorf(codes.Internal, "agent box %q was created without its owner stamp and was removed; run again", containerName)
+	}
+	return status.Errorf(codes.Internal, "agent box %q was created without its owner stamp; it is refused by later runs until an operator deletes it", containerName)
 }
 
 // deployWith is deploy with internal options.
@@ -570,8 +608,11 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 	// that is still being prepared would fail on "already exists" anyway, so
 	// it fails at once instead of after the first post_start. A skill run
 	// that loses this race waits for the box and reuses it (provisionBoxOnly).
+	// An owner box takes the lock whether or not the recipe has a
+	// post_start, so a run that finds the box while this deploy still holds
+	// it waits for it instead of reading it half made.
 	release := func() {}
-	if len(recipe.PostStart) > 0 {
+	if len(recipe.PostStart) > 0 || opts.agentBoxOwner != nil {
 		unlock, ok := s.postStartLocks.tryAcquire(req.Name)
 		if !ok {
 			return nil, &boxBeingPreparedError{containerName: req.Name + "-container"}
@@ -580,20 +621,24 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 	}
 	defer func() { release() }()
 
-	if _, err := s.boxOps().CreateContainer(ctx, createReq); err != nil {
+	// An owner box's stamp rides in the create call's own instance config
+	// (agent_box_owner.go), so the instance never exists without it.
+	createCtx := ctx
+	if opts.agentBoxOwner != nil {
+		createCtx = withAgentBoxStamp(ctx, *opts.agentBoxOwner)
+	}
+	if _, err := s.boxOps().CreateContainer(createCtx, createReq); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to provision container: %v", err)
 	}
 
 	containerName := req.Name + "-container"
 
-	// Stamp an owner box with its skill and owner before anything else, so a
-	// run that finds the box can tell whose it is (agent_box_owner.go).
+	// Read the stamp back before anything else: a box that came up without
+	// it is removed and the deploy fails, rather than left for later runs to
+	// refuse.
 	if st := opts.agentBoxOwner; st != nil {
-		if err := s.boxOps().SetConfig(containerName, incus.AgentBoxSkillKey, st.skillID); err != nil {
-			return nil, status.Errorf(codes.Internal, "could not stamp the skill on %q: %v; delete the box so the next run creates it again", containerName, err)
-		}
-		if err := s.boxOps().SetConfig(containerName, incus.AgentBoxOwnerKey, st.ownerDigest); err != nil {
-			return nil, status.Errorf(codes.Internal, "could not stamp the owner on %q: %v; delete the box so the next run creates it again", containerName, err)
+		if err := s.confirmAgentBoxStamp(req.Name, *st); err != nil {
+			return nil, err
 		}
 	}
 
