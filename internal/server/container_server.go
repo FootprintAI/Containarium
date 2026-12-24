@@ -78,6 +78,12 @@ type PendingCreation struct {
 	// log what actually happened, and keeps the doomed creation out of the
 	// CREATING/ERROR state that Get/List would otherwise report.
 	Cancelled bool
+	// seq orders this create among the daemon's creates, forwarded ones
+	// included (nextForwardedCreationSeq).
+	seq uint64
+	// superseded records that a newer create was accepted while this one was
+	// still in flight, so a failure of this one is not reported (#4556).
+	superseded bool
 }
 
 // active reports whether this creation is still legitimately in flight —
@@ -885,6 +891,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			default:
 				s.applyForwardedCreation(req.Username, seq, "")
 			}
+			s.supersedePendingCreation(req.Username, seq)
 			return respBody, nil
 		}
 	}
@@ -1081,9 +1088,11 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	// of scope for this PR — a future issue could feed that back into
 	// platformStats once the operator exposes it.
 	if s.boxWriter != nil {
+		seq := s.nextForwardedCreationSeq()
 		if err := s.boxWriter.Upsert(ctx, spec); err != nil {
 			return nil, fmt.Errorf("create Box CR for %q: %w", req.Username, err)
 		}
+		s.supersedeEarlierCreates(req.Username, seq)
 		return &pb.CreateContainerResponse{
 			Container: &pb.Container{
 				Name:     fmt.Sprintf("%s-container", req.Username),
@@ -1124,14 +1133,16 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		}
 
 		// Track pending creation
+		seq := s.nextForwardedCreationSeq()
 		s.pendingCreations[req.Username] = &PendingCreation{
 			Username:  req.Username,
 			StartedAt: time.Now(),
+			seq:       seq,
 		}
 		s.pendingMu.Unlock()
 		// The user's create now runs here, so one forwarded earlier no longer
 		// decides what GetContainer or DeleteContainer answers (#4535).
-		s.applyForwardedCreation(req.Username, s.nextForwardedCreationSeq(), "")
+		s.applyForwardedCreation(req.Username, seq, "")
 
 		// Set provisioning callback
 		spec.OnProvisioning = func() {
@@ -1189,6 +1200,8 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			cancelled := exists && pending.Cancelled
 			switch {
 			case cancelled:
+				delete(s.pendingCreations, req.Username)
+			case exists && (err != nil || info == nil) && pending.superseded:
 				delete(s.pendingCreations, req.Username)
 			case exists && (err != nil || info == nil):
 				pending.Done = true
@@ -1260,7 +1273,9 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 		}, nil
 	}
 
-	// Sync mode - wait for completion
+	// Sync mode - wait for completion. The seq is taken before the create, so
+	// one started while it runs stays the newer of the two.
+	seq := s.nextForwardedCreationSeq()
 	info, err := s.boxes().Create(ctx, spec)
 	if err != nil {
 		if errors.Is(err, container.ErrNICGuard) {
@@ -1274,6 +1289,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	if err := s.settleCreatedBox(ctx, req, info, encRef, encPool); err != nil {
 		return nil, err
 	}
+	s.supersedeEarlierCreates(req.Username, seq)
 	return s.publishCreatedBox(ctx, req, info), nil
 }
 
@@ -1934,6 +1950,32 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 		Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 		ContainerName: containerName,
 	}, nil
+}
+
+// supersedeEarlierCreates is called once a synchronous or Box CR create
+// numbered seq is accepted, so that earlier creates no longer decide what
+// GetContainer or DeleteContainer answers (#4556). A create that is refused or
+// fails must not reach it: their state stays as it was.
+func (s *ContainerServer) supersedeEarlierCreates(username string, seq uint64) {
+	s.applyForwardedCreation(username, seq, "")
+	s.supersedePendingCreation(username, seq)
+}
+
+// supersedePendingCreation ends the reporting of a create older than the
+// accepted create numbered seq (#4556): a finished entry is dropped, and one
+// still in flight is marked so that its failure is not recorded.
+func (s *ContainerServer) supersedePendingCreation(username string, seq uint64) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	p, ok := s.pendingCreations[username]
+	if !ok || p.seq > seq {
+		return
+	}
+	if p.Done {
+		delete(s.pendingCreations, username)
+		return
+	}
+	p.superseded = true
 }
 
 // loadFailedCreation returns the user's pending entry if its create failed, or
