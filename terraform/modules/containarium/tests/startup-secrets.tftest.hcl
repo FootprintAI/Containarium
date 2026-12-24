@@ -46,3 +46,24 @@ run "sentinel_service_account_override" {
     error_message = "sentinel_service_account_email must override service_account_email for the sentinel."
   }
 }
+
+run "sentinel_service_account_scopes_fall_back" {
+  command = plan
+  variables { service_account_scopes = ["logging-write", "monitoring-write"] }
+  assert {
+    condition     = local.sentinel_service_account_scopes == tolist(["logging-write", "monitoring-write"])
+    error_message = "Without an override the sentinel uses service_account_scopes."
+  }
+}
+
+run "sentinel_service_account_scopes_override" {
+  command = plan
+  variables {
+    service_account_scopes          = ["cloud-platform"]
+    sentinel_service_account_scopes = ["logging-write"]
+  }
+  assert {
+    condition     = local.sentinel_service_account_scopes == tolist(["logging-write"])
+    error_message = "sentinel_service_account_scopes must override service_account_scopes for the sentinel."
+  }
+}
