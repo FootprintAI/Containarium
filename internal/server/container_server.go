@@ -277,7 +277,10 @@ type ContainerServer struct {
 	// See forwarded_creation.go.
 	forwardedCreations map[string]*forwardedCreation
 	forwardedMu        sync.Mutex
-	forwardedSeq       atomic.Uint64
+	// forwardedDeletes: username -> peer -> number of the last delete that
+	// acted on it (#4558), guarded by forwardedMu.
+	forwardedDeletes map[string]map[string]uint64
+	forwardedSeq     atomic.Uint64
 	// Monitoring URLs (set by DualServer after setup)
 	victoriaMetricsURL string
 	grafanaURL         string
@@ -1811,12 +1814,15 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 	defer func() {
 		s.platformStats.RecordProvisionAttempt(platformstats.OperationDelete, err == nil, time.Since(provisionStart))
 	}()
-	// A deleted box has no forwarded create left to report (#4250). Only
-	// the record read here is dropped, not one a create stores meanwhile.
+	// A deleted box has no forwarded create left to report (#4250), and the
+	// reply of one still in flight where the delete acts must not record it
+	// again (#4558). deletedOn is the peer it acted on, "" for this daemon.
+	deleteSeq := s.nextForwardedCreationSeq()
 	fwdRec := s.loadForwardedCreation(req.Username)
+	deletedOn := ""
 	defer func() {
 		if err == nil {
-			s.forgetForwardedCreation(req.Username, fwdRec)
+			s.applyForwardedDelete(req.Username, deleteSeq, deletedOn)
 		}
 	}()
 
@@ -1878,6 +1884,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
 					return nil, fwdErr
 				}
+				deletedOn = peer.ID
 				return &pb.DeleteContainerResponse{
 					Message:       fmt.Sprintf("Container for user %s deleted on backend %s", req.Username, peer.ID),
 					ContainerName: containerName,
@@ -1891,6 +1898,7 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
 					return nil, fwdErr
 				}
+				deletedOn = fwdRec.backendID
 				return &pb.DeleteContainerResponse{
 					Message:       fmt.Sprintf("Failed create for user %s deleted on backend %s", req.Username, fwdRec.backendID),
 					ContainerName: containerName,
