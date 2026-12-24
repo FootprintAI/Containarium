@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -49,6 +50,15 @@ type backendKeys struct {
 	sshPort  int
 	lastSync time.Time
 	lastErr  error
+	// priority is the backend's trust rank (lower = more trusted: GCP 0,
+	// tunnel 10), set from the manager's inventory. A backend whose priority
+	// was never set ranks below every backend that has one.
+	priority    int
+	prioritySet bool
+	// synced is true once a sync from this backend has succeeded since it was
+	// added. Only then can "it does not list this login" count towards
+	// releasing a claim (see noteSyncLocked).
+	synced bool
 }
 
 // userRoute is one resolved user→backend mapping that becomes a single sshpiper
@@ -57,6 +67,7 @@ type backendKeys struct {
 type userRoute struct {
 	username       string
 	authorizedKeys string
+	backendID      string
 	backendIP      string
 	sshPort        int // backend-advertised; 0 = legacy convention
 }
@@ -98,6 +109,37 @@ type KeyStore struct {
 	// transport carries the /authorized-keys calls (#3515); nil means
 	// plain http with a warning.
 	transport *BackendTransport
+
+	// applyMu serializes Apply and every other writer of the login claims, so
+	// claims are decided, recorded and saved in one order.
+	applyMu sync.Mutex
+
+	// claims records which backend holds each login (see login_claims.go).
+	// Loaded once from claimsFile and saved whenever it changes, so neither a
+	// restart nor a disconnect reopens the choice between backends of equal
+	// trust. claimsDirty is set while memory is newer than the file.
+	claims        map[string]loginClaim
+	claimsLoaded  bool
+	claimsDirty   bool
+	claimsLoadErr string
+	// claimsPath overrides sshpiperLoginClaimsFile (tests).
+	claimsPath string
+	// contested remembers what was last logged for each contested login.
+	contested  map[string]string
+	claimStats LoginClaimStats
+	// omitted counts, per claimed login, the holder's consecutive successful
+	// syncs that did not list it (see noteSyncLocked). Memory only.
+	omitted map[string]claimOmission
+	// settleWindow, settleUntil and provisional implement the settling
+	// window of a start without claims (see login_claims.go).
+	settleWindow time.Duration
+	settleUntil  time.Time
+	provisional  map[string]bool
+	// now is the clock (tests); nil means time.Now.
+	now func() time.Time
+	// writeRoutes writes the sshpiper files for the resolved routes; nil
+	// means writeSSHPiperFiles. Tests replace it.
+	writeRoutes func([]userRoute) error
 }
 
 // SetTransport sets the sentinel→backend transport for key sync (#3515).
@@ -120,7 +162,8 @@ func (ks *KeyStore) backendBaseURL(backendID, backendIP string, httpPort int) (*
 // NewKeyStore creates a new KeyStore.
 func NewKeyStore() *KeyStore {
 	return &KeyStore{
-		backends: make(map[string]*backendKeys),
+		backends:     make(map[string]*backendKeys),
+		settleWindow: loginClaimSettleWindow,
 	}
 }
 
@@ -166,9 +209,10 @@ func (ks *KeyStore) Sync(backendID, backendIP string, httpPort int) error {
 		return fmt.Errorf("key sync: decode response: %w", err)
 	}
 
+	ks.loadClaims()
 	ks.mu.Lock()
 	bk := ks.ensureBackendLocked(backendID, backendIP)
-	bk.users = filterValidUsers(keysResp.Keys)
+	ks.noteSyncLocked(bk, filterValidUsers(keysResp.Keys))
 	bk.sshPort = keysResp.SSHPort
 	bk.lastSync = time.Now()
 	bk.lastErr = nil
@@ -187,29 +231,45 @@ func (ks *KeyStore) Sync(backendID, backendIP string, httpPort int) error {
 }
 
 // BackendForLogin returns the id of the backend sshpiper routes login to,
-// using exactly Apply's rule (the first backend, sorted by id, that lists
-// the user wins). The SSH session shipper (#2415) uses it to send each
-// record to the audit chain of the backend the session actually reached.
-// ok is false when no synced backend lists the login.
+// using exactly Apply's rule (see login_claims.go): the backend that holds the
+// login, when it lists it. The SSH session shipper (#2415) uses it to send
+// each record to the audit chain of the backend the session actually reached,
+// and the SSH authz bridge to pick the backend that authorizes the login.
+// ok is false when no synced backend lists the login, and when the login's
+// holder is not reachable (nobody serves it then).
 func (ks *KeyStore) BackendForLogin(login string) (backendID string, ok bool) {
 	if login == "" {
 		return "", false
 	}
+	ks.loadClaims()
 	ks.mu.RLock()
 	defer ks.mu.RUnlock()
-	ids := make([]string, 0, len(ks.backends))
-	for id := range ks.backends {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		for _, u := range ks.backends[id].users {
+	var listers []string
+	for id, bk := range ks.backends {
+		for _, u := range bk.users {
 			if u.Username == login {
-				return id, true
+				listers = append(listers, id)
+				break
 			}
 		}
 	}
+	if owner, _, _ := ks.decideLocked(login, listers); owner != "" {
+		return owner, true
+	}
 	return "", false
+}
+
+// SetBackendPriority records a backend's trust rank (lower = more trusted;
+// the manager's Backend.Priority). Call it before the backend's keys are first
+// applied; a backend without one ranks below every backend that has one.
+func (ks *KeyStore) SetBackendPriority(backendID string, priority int) {
+	ks.mu.Lock()
+	defer ks.mu.Unlock()
+	if bk, ok := ks.backends[backendID]; ok {
+		bk.priority, bk.prioritySet = priority, true
+		return
+	}
+	ks.backends[backendID] = &backendKeys{backendID: backendID, priority: priority, prioritySet: true}
 }
 
 // SyncLegacy is the backward-compatible Sync that uses a default backend ID.
@@ -218,10 +278,16 @@ func (ks *KeyStore) SyncLegacy(backendIP string, httpPort int) error {
 	return ks.Sync("default", backendIP, httpPort)
 }
 
-// RemoveBackend removes all user data for a backend.
+// RemoveBackend removes all user data for a backend. Its login claims stay:
+// a disconnect is not a release (see login_claims.go).
 func (ks *KeyStore) RemoveBackend(backendID string) {
 	ks.mu.Lock()
 	delete(ks.backends, backendID)
+	for login, o := range ks.omitted {
+		if o.backend == backendID {
+			delete(ks.omitted, login)
+		}
+	}
 	if ks.caTrustSource == backendID {
 		// The backend that vouched for the CA is gone: its CA must not stay
 		// trusted. Key-based logins are unaffected; certificate logins resume
@@ -353,54 +419,86 @@ func (ks *KeyStore) acceptCABundleLocked(backendID string) (bool, string) {
 	return true, ""
 }
 
-// Apply writes the sshpiper YAML config with per-user routing.
-// Each user is routed to the backend they were synced from.
-// If the same username appears on multiple backends, GCP takes priority
-// (lower backend priority value wins).
-func (ks *KeyStore) Apply() error {
-	ks.mu.RLock()
-	// Build a merged user list with per-user backend IP routing
-	seen := make(map[string]bool)
-	var routes []userRoute
-
-	// Collect from all backends — sort backend IDs for deterministic iteration
-	// so the generated config is byte-stable and we can skip the rewrite when
-	// nothing actually changed.
-	backendIDs := make([]string, 0, len(ks.backends))
-	for id := range ks.backends {
-		backendIDs = append(backendIDs, id)
-	}
-	sort.Strings(backendIDs)
-	for _, id := range backendIDs {
-		bk := ks.backends[id]
+// resolveRoutes settles the login claims against what the backends list now
+// and returns one route per served login, sorted by username, so the
+// generated config is byte-stable and the rewrite can be skipped when nothing
+// changed. A login whose holder is not reachable gets no route.
+func (ks *KeyStore) resolveRoutes() []userRoute {
+	ks.loadClaims()
+	ks.mu.Lock()
+	defer ks.mu.Unlock()
+	for id, bk := range ks.backends {
 		for _, u := range bk.users {
 			if !validSyncedUsername(u.Username) {
 				log.Printf("[keysync] ignoring invalid username %q from backend %q", u.Username, id)
+			}
+		}
+	}
+	listers := ks.listersLocked()
+	ks.settleClaimsLocked(listers)
+	var routes []userRoute
+	for login, ls := range listers {
+		id, _, _ := ks.decideLocked(login, ls)
+		if id == "" {
+			continue
+		}
+		bk := ks.backends[id]
+		for _, u := range bk.users {
+			if u.Username != login {
 				continue
 			}
-			if seen[u.Username] {
-				continue // first backend to claim a user wins
-			}
-			seen[u.Username] = true
 			routes = append(routes, userRoute{
 				username:       u.Username,
 				authorizedKeys: u.AuthorizedKeys,
+				backendID:      id,
 				backendIP:      bk.backendIP,
 				sshPort:        bk.sshPort,
 			})
+			break
 		}
 	}
-	ks.mu.RUnlock()
-
-	// Sort routes by username for deterministic config output
 	sort.Slice(routes, func(i, j int) bool {
 		return routes[i].username < routes[j].username
 	})
+	return routes
+}
+
+// Apply writes the sshpiper YAML config with per-user routing.
+// Each user is routed to the one backend that holds the login (see
+// login_claims.go): the first equally trusted backend to list it, unless a
+// more trusted one lists it.
+func (ks *KeyStore) Apply() error {
+	ks.applyMu.Lock()
+	defer ks.applyMu.Unlock()
+	return ks.applyLocked()
+}
+
+// errNoUsers is Apply's answer when no login is routed. The sshpiper files
+// are left as they are in that case.
+var errNoUsers = errors.New("no users to configure")
+
+// applyLocked is Apply. Caller holds ks.applyMu.
+func (ks *KeyStore) applyLocked() error {
+	routes := ks.resolveRoutes()
+	// Before the early return: claims can change while nothing is routed, and
+	// an unsaved change is retried here on every Apply.
+	ks.persistClaims()
 
 	if len(routes) == 0 {
-		return fmt.Errorf("no users to configure")
+		return errNoUsers
 	}
+	ks.mu.RLock()
+	write := ks.writeRoutes
+	ks.mu.RUnlock()
+	if write == nil {
+		write = ks.writeSSHPiperFiles
+	}
+	return write(routes)
+}
 
+// writeSSHPiperFiles writes the per-user authorized_keys and the sshpiper
+// config for routes.
+func (ks *KeyStore) writeSSHPiperFiles(routes []userRoute) error {
 	// Ensure directories exist
 	if err := os.MkdirAll(sshpiperUsersDir, 0755); err != nil { // #nosec G301 -- sshpiper needs world-readable dirs for authorized_keys lookup
 		return fmt.Errorf("failed to create sshpiper users dir: %w", err)

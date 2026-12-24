@@ -1187,6 +1187,9 @@ func (m *Manager) startSyncLoops(parentCtx context.Context, b *Backend) {
 	if keyInterval == 0 {
 		keyInterval = 2 * time.Minute
 	}
+	// The backend's trust rank decides which backend serves a login two of
+	// them list; set it before the first sync can apply anything.
+	m.keyStore.SetBackendPriority(b.ID, b.Priority)
 	go m.keyStore.RunSyncLoop(ctx, b.ID, b.IP, m.config.HealthPort, keyInterval)
 }
 

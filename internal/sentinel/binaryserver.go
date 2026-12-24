@@ -144,6 +144,12 @@ func buildBinaryServerMux(binaryPath string, manager *Manager) *http.ServeMux {
 	// authority the caller doesn't already have.
 	mux.Handle("/sentinel/keys/resync", manager.daemonAuthGate(manager.KeyResyncHandler()))
 
+	// Which backend holds each SSH login (#4584): list, and release the
+	// claims of a backend that is gone for good. Admin-secret gated: a
+	// release decides which backend receives a login's sessions. See
+	// LoginClaimsHandler.
+	mux.Handle("/sentinel/login-claims", auth.SentinelHMACMiddleware(manager.adminSecret, manager.LoginClaimsHandler()))
+
 	// Runtime tunnel-token registration — gated by the separate
 	// admin secret (CONTAINARIUM_SENTINEL_ADMIN_SECRET), not the
 	// cluster-wide daemon HMAC secret. See TunnelTokenRegisterHandler.
