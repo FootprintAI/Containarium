@@ -9,11 +9,13 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"github.com/tg123/sshpiper/libplugin"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // routingClient is a typed stub for the child router; live-binary coverage
@@ -315,5 +317,21 @@ func TestAdapterRejectsRemoteSignerRoutes(t *testing.T) {
 	}
 	if _, err := cfg.PublicKeyCallback(&libplugin.ConnMeta{UniqId: "unsupported", FromAddr: "127.0.0.2:12345"}, nil); err == nil {
 		t.Fatal("adapter accepted a signing service it does not forward")
+	}
+}
+
+// TestAdmissionDeferredNamesRetryTime puts the reason, the client address,
+// the backend endpoint and the controller's retry time in the deferral, so the
+// sentinel log says who was refused for which backend and when they may try
+// again. The address and endpoint are quoted: they are not trusted text.
+func TestAdmissionDeferredNamesRetryTime(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	err := admissionDeferred(&pb.AcquireSSHUpstreamResponse{Reason: pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED, RetryAt: timestamppb.New(at)}, "198.51.100.7:50022", "192.0.2.10:22")
+	if want := `backend SSH admission deferred: SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED for client "198.51.100.7:50022" to backend "192.0.2.10:22"; retry at 2026-01-02T03:04:05Z`; err.Error() != want {
+		t.Fatalf("error = %q, want %q", err, want)
+	}
+	err = admissionDeferred(&pb.AcquireSSHUpstreamResponse{Reason: pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_STATE_UNAVAILABLE}, "198.51.100.7:50022", "bad\nline")
+	if want := `backend SSH admission deferred: SSH_UPSTREAM_ADMISSION_REASON_STATE_UNAVAILABLE for client "198.51.100.7:50022" to backend "bad\nline"`; err.Error() != want {
+		t.Fatalf("error = %q, want %q", err, want)
 	}
 }

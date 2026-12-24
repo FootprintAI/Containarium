@@ -35,6 +35,14 @@ const (
 	ClientAuthRejected
 )
 
+// Charges reports whether Complete charges an outcome to the backend's budget
+// for a full window: a setup that failed without a verdict, or one rejected on
+// proxy or client authentication. Any other outcome, including one added later,
+// is not charged unless it is listed here.
+func Charges(outcome Outcome) bool {
+	return outcome == SetupFailed || outcome == ProxyAuthRejected || outcome == ClientAuthRejected
+}
+
 // Lease binds one admitted setup to its route, incident and absolute deadline.
 type Lease struct {
 	Key       Key
@@ -206,7 +214,7 @@ func (g *Gate) Complete(l Lease, outcome Outcome) bool {
 		return false
 	}
 	delete(e.pending, l.ID)
-	if outcome == SetupFailed || outcome == ProxyAuthRejected || outcome == ClientAuthRejected {
+	if Charges(outcome) {
 		e.charges = append(e.charges, charge{at: now, cost: r.cost})
 	}
 	if outcome == ClientAuthRejected && !l.Probe {

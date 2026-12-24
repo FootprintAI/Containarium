@@ -352,9 +352,12 @@ func TestIntegrationGuardedSSHLiveFirewall(t *testing.T) {
 
 	// Reachable rejection consumes two real jail matches, then recovery waits
 	// out the actual 600-second window even after the proxy keys are repaired.
+	// The two rejections come from two client addresses: a proxy rejection
+	// keeps its address's share of the backend budget (one attempt at budget
+	// 2), so only a second address can spend the rest of it (#4583).
 	f.write("authorized_keys", "")
-	for i := range 2 {
-		if err := retryHandshake(main.addr, "127.0.0.2", main.keys[0]); err == nil {
+	for i, source := range []string{"127.0.0.2", "127.0.0.3"} {
+		if err := retryHandshake(main.addr, source, main.keys[0]); err == nil {
 			t.Fatal("rejected proxy key authenticated")
 		}
 		if i == 0 {

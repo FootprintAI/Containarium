@@ -401,7 +401,7 @@ func (a *adapter) connect(uri string) (net.Conn, error) {
 			return nil, err
 		}
 		if !r.Admitted {
-			return nil, fmt.Errorf("backend SSH admission deferred: %s", r.Reason)
+			return nil, admissionDeferred(r, b.ref.GetRemoteAddr(), b.host)
 		}
 		b.lease, b.expires = r.LeaseToken, r.GetDeadline().AsTime()
 		a.mu.Lock()
@@ -441,6 +441,18 @@ func (a *adapter) connect(uri string) (net.Conn, error) {
 		return nil, fmt.Errorf("routing attempt ended during dial")
 	}
 	return conn, nil
+}
+
+// admissionDeferred is the dial error for a refused admission. It names the
+// reason, the client address and the backend endpoint (quoted: neither is
+// trusted text), and the controller's retry time when there is one, for the
+// sentinel's logs. Nothing here sends it to the SSH client, which sees a
+// failed login.
+func admissionDeferred(r *pb.AcquireSSHUpstreamResponse, remote, endpoint string) error {
+	if r.GetRetryAt() == nil {
+		return fmt.Errorf("backend SSH admission deferred: %s for client %q to backend %q", r.Reason, remote, endpoint)
+	}
+	return fmt.Errorf("backend SSH admission deferred: %s for client %q to backend %q; retry at %s", r.Reason, remote, endpoint, r.GetRetryAt().AsTime().UTC().Format(time.RFC3339))
 }
 
 // finish releases only the pending setup; successful sessions keep their socket

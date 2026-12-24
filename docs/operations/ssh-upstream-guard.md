@@ -81,11 +81,53 @@ shared across listeners, so one idle source cannot fill the default global table
 
 Known limitation under review: pinned sshpiperd may open the upstream during an
 unsigned public-key probe. If the client abandons it before PipeStart, its
-post-dial outcome is uncertain and retains risk. Two such probes can exhaust the
-default backend budget even without possession of the client's private key.
-The real regression characterizes this; it does not claim prevention. Safely
-refunding it requires a typed backend-ready result absent from the current
-plugin API. Maintainers must weigh this with the fail-closed rollout decision.
+post-dial outcome is uncertain and retains risk. Safely refunding it requires a
+typed backend-ready result absent from the current plugin API.
+
+Per-address share (#4583). One client address may hold only part of a backend's
+budget: its setups in flight plus those the backend is still charged for
+(abandoned, failed without a verdict, or rejected on authentication), each until
+it leaves the window. The share is a quarter of the budget in attempts, at least
+two, never the whole budget while it has more than one attempt; a budget of one
+attempt gives it to any address. At the defaults (budget 2, risk 1, window
+600 s, setup timeout 30 s) that is one attempt:
+
+- After one such setup, the address is refused (`SOURCE_SHARE_EXHAUSTED`) for
+  that backend for 600 s after a failure, or 630 s after an abandoned setup
+  start. Every user behind one NAT, bastion or CI egress address shares this one
+  attempt. The client sees a failed login.
+- A second login from the same address while the first is in its handshake is
+  refused outright, not delayed. Parallel connections from one address (a CI
+  matrix, `ansible` forks, parallel `scp`/`rsync`) fail at the default policy.
+- On a stock configuration the realistic triggers are an interrupted or
+  abandoned key login, a user who takes longer than the setup timeout (30 s by
+  default) at a passphrase or security-key touch prompt (the backend setup
+  starts at the key probe, before the client signs, and is closed at its
+  deadline), `HOST_KEY_FAILED`, a pipe-create error after the dial,
+  and `PROXY_AUTH_REJECTED` (the backend rejecting the sentinel's own key, a
+  platform-side fault that the client's address then pays for). A rejected
+  client password needs an operator-defined pass-through password route; the
+  generated routes do not pass passwords through.
+- A success, a refused TCP dial or a connect failure returns the share at once.
+- Another address still has the remaining unit. So one address can no longer
+  exhaust the default budget, but two addresses can, each with one abandoned
+  probe; the regression tests characterize both. A charged failure still starts
+  the backend-wide backoff and single-probe recovery for every client.
+
+The sentinel logs a refusal as
+`backend SSH admission deferred: SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED for client "<addr>" to backend "<endpoint>"; retry at <time>`.
+`BUDGET_EXHAUSTED` in the same line means the backend's budget is spent for
+every address. When the refusal is caused by a setup still in its handshake,
+the retry time is the worst case (that setup's lease deadline plus the window).
+The share returns as soon as that handshake ends in a success or a refused or
+failed dial; if it ends in a charged outcome, the share is kept for the window.
+
+The share is keyed by the normalized transport address (an IPv4-mapped form is
+the IPv4 address; IPv6 is not grouped by prefix), shared across both listeners,
+and does not honour the ban guard's `--ignore-ip` exemptions. It is in memory
+only: a sentinel restart forgets the shares while the backend's charges persist.
+The failure budget is its only setting. Maintainers must weigh this with the
+fail-closed rollout decision.
 
 For deployed verification, record the commit, backend-visible source,
 `fail2ban-client get sshd maxretry/findtime/bantime/ignoreip`, matching auth logs

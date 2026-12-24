@@ -107,6 +107,10 @@ enum SSHUpstreamAdmissionReason {
   SSH_UPSTREAM_ADMISSION_REASON_CAPACITY = 8;
   SSH_UPSTREAM_ADMISSION_REASON_STALE_ROUTE = 9;
   SSH_UPSTREAM_ADMISSION_REASON_INVALID_COST = 10;
+  // The client address already holds its share of this backend's failure
+  // budget (in-flight setups plus charged ones inside the window). Distinct
+  // from BUDGET_EXHAUSTED, which means the backend is exhausted for everyone.
+  SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED = 11;
 }
 
 // SSHUpstreamOutcome classifies a verified stage, never an error message.
