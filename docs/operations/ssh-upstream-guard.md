@@ -100,7 +100,10 @@ attempt gives it to any address. At the defaults (budget 2, risk 1, window
   refused outright, not delayed. Parallel connections from one address (a CI
   matrix, `ansible` forks, parallel `scp`/`rsync`) fail at the default policy.
 - On a stock configuration the realistic triggers are an interrupted or
-  abandoned key login, `HOST_KEY_FAILED`, a pipe-create error after the dial,
+  abandoned key login, a user who takes longer than the setup timeout (30 s by
+  default) at a passphrase or security-key touch prompt (the backend setup
+  starts at the key probe, before the client signs, and is closed at its
+  deadline), `HOST_KEY_FAILED`, a pipe-create error after the dial,
   and `PROXY_AUTH_REJECTED` (the backend rejecting the sentinel's own key, a
   platform-side fault that the client's address then pays for). A rejected
   client password needs an operator-defined pass-through password route; the
@@ -115,8 +118,9 @@ The sentinel logs a refusal as
 `backend SSH admission deferred: SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED for client "<addr>" to backend "<endpoint>"; retry at <time>`.
 `BUDGET_EXHAUSTED` in the same line means the backend's budget is spent for
 every address. When the refusal is caused by a setup still in its handshake,
-the retry time is the worst case (that setup's lease deadline plus the window);
-the share normally returns as soon as the handshake ends.
+the retry time is the worst case (that setup's lease deadline plus the window).
+The share returns as soon as that handshake ends in a success or a refused or
+failed dial; if it ends in a charged outcome, the share is kept for the window.
 
 The share is keyed by the normalized transport address (an IPv4-mapped form is
 the IPv4 address; IPv6 is not grouped by prefix), shared across both listeners,
