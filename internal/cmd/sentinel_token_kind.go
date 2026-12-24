@@ -46,9 +46,16 @@ func (k *sentinelTokenKind) Type() string { return "kind" }
 // sends it, treating anything but 204 as an error. Shared by register and
 // deregister for both kinds.
 func sendSentinelAdminRequest(method, endpoint, secret string, body []byte) error {
+	_, err := sendSentinelAdminRequestHeader(method, endpoint, secret, body)
+	return err
+}
+
+// sendSentinelAdminRequestHeader is sendSentinelAdminRequest that also
+// returns the response headers of the 204.
+func sendSentinelAdminRequestHeader(method, endpoint, secret string, body []byte) (http.Header, error) {
 	req, err := http.NewRequest(method, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	auth.SignSentinelRequest(req, []byte(secret))
@@ -56,13 +63,13 @@ func sendSentinelAdminRequest(method, endpoint, secret string, body []byte) erro
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, endpoint, err)
+		return nil, fmt.Errorf("%s %s: %w", method, endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	respBody, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("sentinel returned %d: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("sentinel returned %d: %s", resp.StatusCode, string(respBody))
 	}
-	return nil
+	return resp.Header, nil
 }

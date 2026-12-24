@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -125,6 +126,12 @@ type TunnelTokenDeregisterRequest struct {
 	ReleaseClaims bool `json:"release_claims,omitempty"`
 }
 
+// TunnelClaimsReleasedHeader is set on the 204 of a deregistration that
+// carried out release_claims; its value is how many bindings were removed
+// (0 when the host held none). Its absence on a request that asked for the
+// release means the sentinel does not know the field.
+const TunnelClaimsReleasedHeader = "X-Containarium-Tunnel-Claims-Released"
+
 // TunnelTokenDeregisterHandler is TunnelTokenRegisterHandler's inverse
 // (cloud#999 step 4): it makes a previously-registered tunnel token stop
 // validating, without a sentinel restart. Exists so decommissioning a BYOC
@@ -190,6 +197,16 @@ func (m *Manager) TunnelTokenDeregisterHandler() http.HandlerFunc {
 			// Remove the tokens first, then end their sessions: a handshake
 			// in flight re-checks the policy once it is registered.
 			m.endRevokedTunnelSessions(m.tunnelPolicy.DenyPrefix(req.TokenPrefix), hostID)
+			// Same "safe direction, report failure as retryable" reasoning
+			// as the exact-token path below. This comes before the release:
+			// tokens still on disk are back in effect after a restart, and
+			// their host must not find its names released and re-claimable
+			// by itself or handed to someone else in the meantime.
+			if err := m.unpersistTunnelTokensByPrefix(req.TokenPrefix); err != nil {
+				log.Printf("[sentinel] ERROR: failed to persist tunnel token prefix deregistration (prefix denied in-memory now, but the on-disk store still lists matching entries and they WILL reappear on the next restart): %v", err)
+				http.Error(w, `{"error":"token prefix denied but persistence failed; retry"}`, http.StatusInternalServerError)
+				return
+			}
 			if req.ReleaseClaims {
 				n, err := m.tunnelClaimStore().Release(hostOwner(hostID), "", "")
 				if err != nil {
@@ -198,13 +215,10 @@ func (m *Manager) TunnelTokenDeregisterHandler() http.HandlerFunc {
 					return
 				}
 				log.Printf("[sentinel] released %d binding(s) of a decommissioned host", n)
-			}
-			// Same "safe direction, report failure as retryable" reasoning
-			// as the exact-token path below.
-			if err := m.unpersistTunnelTokensByPrefix(req.TokenPrefix); err != nil {
-				log.Printf("[sentinel] ERROR: failed to persist tunnel token prefix deregistration (prefix denied in-memory now, but the on-disk store still lists matching entries and they WILL reappear on the next restart): %v", err)
-				http.Error(w, `{"error":"token prefix denied but persistence failed; retry"}`, http.StatusInternalServerError)
-				return
+				// Tells the caller the release was carried out: a sentinel
+				// that predates release_claims ignores the field and answers
+				// the same 204 without this header.
+				w.Header().Set(TunnelClaimsReleasedHeader, strconv.Itoa(n))
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return

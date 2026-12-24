@@ -62,6 +62,9 @@ type TunnelSpot struct {
 	// owner let a revoked token end the session it opened.
 	owner   string
 	tokenID string
+	// newClaims is what this registration newly bound in the claim store, so
+	// a registration that is then refused can take it back.
+	newClaims TunnelClaimReceipt
 }
 
 // The indirection seams over the `ip addr` calls. Configuring a loopback
@@ -167,8 +170,23 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 	if old, ok := r.spots[spotID]; ok && old.owner != "" && old.owner != hs.owner {
 		return "", 0, fmt.Errorf("spot_id %q is held by another owner", spotID)
 	}
-	names := append([]string{hs.PublicHostname}, hs.PublicAliases...)
-	if err := r.claims.Claim(hs.owner, spotID, names, hs.PublicBaseDomains); err != nil {
+	// Public names are bound only for a handshake that will be promoted to a
+	// primary (the same condition as Manager.OnTunnelConnect). Any other
+	// session routes none of them, and a binding is permanent.
+	var names, bases []string
+	if hs.promotesPrimary() {
+		names = append([]string{hs.PublicHostname}, hs.PublicAliases...)
+		bases = hs.PublicBaseDomains
+	}
+	newClaims, err := r.claims.ClaimNew(hs.owner, spotID, names, bases)
+	if err != nil {
+		return "", 0, err
+	}
+	// From here on a failure must take back what was just bound.
+	fail := func(err error) (string, uint64, error) {
+		if uerr := r.claims.Unclaim(newClaims); uerr != nil {
+			log.Printf("[tunnel-registry] could not take back the claim of a failed registration of %q: %v", spotID, uerr)
+		}
 		return "", 0, err
 	}
 
@@ -205,18 +223,18 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 		// treats "already exists" as reuse — so the normal path costs one
 		// `ip addr add` that immediately reports the alias is present.
 		if err := addAlias(localIP); err != nil {
-			return "", 0, fmt.Errorf("re-assert loopback alias %s on reconnect: %w", localIP, err)
+			return fail(fmt.Errorf("re-assert loopback alias %s on reconnect: %w", localIP, err))
 		}
 	} else {
 		var err error
 		octet, err = r.allocateOctet(spotID)
 		if err != nil {
-			return "", 0, err
+			return fail(err)
 		}
 		localIP = fmt.Sprintf("127.0.0.%d", octet)
 		if err := addAlias(localIP); err != nil {
 			delete(r.usedIPs, octet)
-			return "", 0, fmt.Errorf("add loopback alias %s: %w", localIP, err)
+			return fail(fmt.Errorf("add loopback alias %s: %w", localIP, err))
 		}
 	}
 
@@ -241,11 +259,21 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 		Generation:        gen,
 		owner:             hs.owner,
 		tokenID:           hs.tokenID,
+		newClaims:         newClaims,
 	}
 	r.spots[spotID] = spot
 
 	log.Printf("[tunnel-registry] registered spot %q at %s gen=%d transport=%s (ports: %v, pool: %q, primary_host: %q)", spotID, localIP, gen, transport, hs.Ports, hs.Pool, hs.PublicHostname)
 	return localIP, gen, nil
+}
+
+// Unclaim takes back what a refused registration newly bound in the claim
+// store; see TunnelClaimStore.Unclaim.
+func (r *TunnelRegistry) Unclaim(rc TunnelClaimReceipt) error {
+	r.mu.RLock()
+	claims := r.claims
+	r.mu.RUnlock()
+	return claims.Unclaim(rc)
 }
 
 // UnregisterIfCurrent removes the spot ONLY when the registered entry is still

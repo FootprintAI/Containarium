@@ -299,6 +299,12 @@ type TunnelHandshake struct {
 	tokenID string
 }
 
+// promotesPrimary reports whether this handshake asks to be registered as
+// its pool's primary. Only then are its public names routed, and bound.
+func (hs *TunnelHandshake) promotesPrimary() bool {
+	return hs.PublicHostname != "" && hs.PublicPort != 0
+}
+
 // TunnelHandshakeResponse is sent by the sentinel back to the spot after
 // validating the handshake.
 type TunnelHandshakeResponse struct {

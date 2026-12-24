@@ -190,6 +190,43 @@ func (r *PrimaryRegistry) Heartbeat(pool Pool) *Primary {
 	return p
 }
 
+// HeartbeatOwned is Heartbeat for an authenticated owner: it refreshes the
+// pool's primary only when owner registered it (or it was registered without
+// an owner). A caller that never held the pool must not be told its
+// registration is alive. Returns nil, nil when the pool isn't registered.
+func (r *PrimaryRegistry) HeartbeatOwned(pool Pool, owner string) (*Primary, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.primaries[pool]
+	if !ok {
+		return nil, nil
+	}
+	if p.owner != "" && p.owner != owner {
+		return nil, ErrPrimaryHeldByAnotherOwner
+	}
+	p.LastHeartbeat = r.now()
+	return p, nil
+}
+
+// UnregisterOwned is Unregister for an authenticated owner: it removes the
+// pool's primary only when owner registered it (or it was registered without
+// an owner). A different owner's primary stays, live or stale: removing it
+// would let the caller take the pool with its next registration. Reports
+// whether an entry was removed.
+func (r *PrimaryRegistry) UnregisterOwned(pool Pool, owner string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.primaries[pool]
+	if !ok {
+		return false, nil
+	}
+	if p.owner != "" && p.owner != owner {
+		return false, ErrPrimaryHeldByAnotherOwner
+	}
+	delete(r.primaries, pool)
+	return true, nil
+}
+
 // Unregister removes a primary by pool name. Returns true if it existed.
 func (r *PrimaryRegistry) Unregister(pool Pool) bool {
 	r.mu.Lock()

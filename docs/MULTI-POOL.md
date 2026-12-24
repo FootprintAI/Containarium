@@ -319,17 +319,40 @@ across disconnects and restarts.
   without a dot is its own owner, `token:<id>`: hosts that share one such token
   share its bindings, and replacing that token needs a `bind` or `release`.
 - A primary that registers with `POST /sentinel/primaries` is owned by its pool,
-  `pool:<pool>`.
+  `pool:<pool>`. **Known limit:** every caller of that endpoint signs with the
+  same cluster secret, and the sentinel takes the pool named in the request as
+  given. The callers are one trust domain: a daemon that holds the secret and
+  names another pool acts as that pool. The bindings protect HTTP-registered
+  names from tunnel token holders and from other pools' honest daemons, not
+  from a holder of the cluster secret. Give that secret only to hosts you
+  would trust with every HTTP-registered pool; a host that should hold only
+  its own names registers through a tunnel token.
+- A pool's primary is heartbeated and removed (`PUT` and `DELETE
+  /sentinel/primaries/{pool}`) only by the owner that registered it. A daemon
+  that names a pool whose primary a tunnel session holds gets `409`.
 - The pool a handshake declares decides nothing here: a token valid for any
   pool cannot take a name by naming its holder's pool.
 
 A claim is refused when another owner holds the same spot id, the same name or
 the same base domain, when the name is under another owner's base domain, when
-the base domain is over or under a name another owner holds, or when it would
-replace a pool's live primary registered by another owner. A tunnel handshake
-is rejected with the reason; `POST /sentinel/primaries` answers `409`.
+the base domain is over a name another owner holds or over or under one of
+their base domains, or when it would replace a pool's live primary registered
+by another owner. A base domain *under* another owner's exact hostname is
+accepted: an exact name routes only itself. A tunnel handshake is rejected
+with the reason; `POST /sentinel/primaries` answers `409`.
 
-Bindings do not expire. Operators manage them with the admin secret:
+- A name must be a plain DNS name of two labels or more. A single label, a
+  `*.` wildcard or a name with a port is refused (`400` over HTTP).
+- A tunnel session binds its public names only when it becomes a primary (it
+  declares a public hostname and port). Its spot id is bound either way.
+- One refused name refuses the whole registration or session, and a refused
+  registration or session binds nothing.
+- One owner can claim at most 64 spot ids and 1024 names. `bind` is not
+  limited.
+
+Bindings do not expire, and they are kept in every sentinel mode. The file is
+on the sentinel's own disk: a replacement sentinel instance without it starts
+first-come again. Operators manage bindings with the admin secret:
 
 ```bash
 containarium sentinel tunnel-claims list    --url http://<sentinel>:8888
@@ -344,7 +367,11 @@ containarium sentinel tunnel-claims bind    --url http://<sentinel>:8888 --owner
   host's hostname under another host's base domain.
 - **Decommissioning a host**: `sentinel deregister-token --token-prefix
   <host-id>. --release-claims` revokes its tokens, closes its sessions and frees
-  its bindings. Without `--release-claims` the bindings stay.
+  its bindings. Without `--release-claims` the bindings stay, and the same
+  machine joining again under a new host id is refused on its spot id. The
+  sentinel confirms the release with the response header
+  `X-Containarium-Tunnel-Claims-Released`; the command fails if a sentinel
+  that predates the option answers without it.
 - **Releasing does not disconnect anyone.** Revoke the holder's token first if
   it must not simply claim the name again.
 - **`CONTAINARIUM_TUNNEL_CLAIMS_MODE=learn`** makes the sentinel record

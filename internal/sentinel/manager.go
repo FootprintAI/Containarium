@@ -56,8 +56,11 @@ type Config struct {
 	ForwardedPorts     []int
 	HealthyThreshold   int
 	UnhealthyThreshold int
-	BinaryPort         int           // port to serve containarium binary for spot VM downloads (0 = disabled)
-	RecoveryTimeout    time.Duration // warn if recovery takes longer than this (0 = no warning)
+	BinaryPort         int // port to serve containarium binary for spot VM downloads (0 = disabled)
+	// TunnelClaimStorePath is where the spot id and public name bindings are
+	// kept; empty means DefaultTunnelClaimStorePath.
+	TunnelClaimStorePath string
+	RecoveryTimeout      time.Duration // warn if recovery takes longer than this (0 = no warning)
 	// Sentinel→backend gateway calls are TLS against the pool's peer CA by
 	// default, plain http on loopback (#3515, #4051). BackendTLS
 	// (--backend-tls) forces TLS on loopback too; BackendInsecureHTTP
@@ -603,9 +606,22 @@ func (m *Manager) InitTunnelClaims(storePath string, mode TunnelClaimMode) {
 	}
 }
 
+// ensurePersistedTunnelClaims loads the persisted claim store when nothing
+// has set one yet: a sentinel without a tunnel server (provider none, or gcp
+// without tunnel tokens) never calls AttachTunnelServer, and its HTTP
+// registrations and operator binds must outlive a restart all the same.
+func (m *Manager) ensurePersistedTunnelClaims() {
+	m.tunnelClaimsMu.Lock()
+	have := m.tunnelClaims != nil
+	m.tunnelClaimsMu.Unlock()
+	if !have {
+		m.InitTunnelClaims(m.config.TunnelClaimStorePath, TunnelClaimModeFromEnv())
+	}
+}
+
 // tunnelClaimStore returns the claim store, creating an in-memory one for a
-// sentinel that runs without tunnel mode (HTTP primary registration is still
-// checked against it, for the life of the process).
+// Manager on which neither AttachTunnelServer nor Run has set the persisted
+// one (a test, or a caller that never serves the registration endpoints).
 func (m *Manager) tunnelClaimStore() *TunnelClaimStore {
 	m.tunnelClaimsMu.Lock()
 	defer m.tunnelClaimsMu.Unlock()
@@ -922,18 +938,36 @@ func (m *Manager) PrimariesHandler() http.HandlerFunc {
 			// owner holds, and the pool's live primary may not be replaced
 			// if a tunnel owner registered it.
 			owner := poolOwner(p.Pool)
-			if err := m.tunnelClaimStore().Claim(owner, "", append([]string{p.Hostname}, p.Aliases...), p.BaseDomains); err != nil {
+			// The slot is looked at first so a registration that cannot
+			// have it binds none of its names; RegisterOwned below is what
+			// decides, and what it refuses is taken back.
+			if m.primaries.OwnerConflict(p.Pool, owner) {
+				log.Printf("[sentinel] primary registration refused: pool=%q: %v", p.Pool, ErrPrimaryHeldByAnotherOwner)
+				http.Error(w, `{"error":"this pool's primary is held by another owner"}`, http.StatusConflict)
+				return
+			}
+			store := m.tunnelClaimStore()
+			newClaims, err := store.ClaimNew(owner, "", append([]string{p.Hostname}, p.Aliases...), p.BaseDomains)
+			if err != nil {
 				log.Printf("[sentinel] primary registration refused: pool=%q: %v", p.Pool, err)
-				if errors.Is(err, ErrTunnelClaimStoreReadOnly) {
+				switch {
+				case errors.Is(err, ErrTunnelClaimStoreReadOnly):
 					http.Error(w, `{"error":"the claim store is read-only; a new public name cannot be bound until an operator repairs it"}`, http.StatusServiceUnavailable)
-					return
+				case errors.Is(err, ErrTunnelClaimInvalidName):
+					http.Error(w, `{"error":"hostname, aliases and base_domains must be plain DNS names of two labels or more, without a wildcard or a port"}`, http.StatusBadRequest)
+				case errors.Is(err, ErrTunnelClaimLimit):
+					http.Error(w, `{"error":"this pool already holds the most public names one owner may claim; an operator must release some"}`, http.StatusConflict)
+				default:
+					http.Error(w, `{"error":"a public name in this registration is held by another owner"}`, http.StatusConflict)
 				}
-				http.Error(w, `{"error":"a public name in this registration is held by another owner"}`, http.StatusConflict)
 				return
 			}
 			stored, err := m.primaries.RegisterOwned(p, owner)
 			if err != nil {
 				log.Printf("[sentinel] primary registration refused: pool=%q: %v", p.Pool, err)
+				if uerr := store.Unclaim(newClaims); uerr != nil {
+					log.Printf("[sentinel] could not take back the names of a refused registration: pool=%q: %v", p.Pool, uerr)
+				}
 				http.Error(w, `{"error":"this pool's primary is held by another owner"}`, http.StatusConflict)
 				return
 			}
@@ -945,7 +979,16 @@ func (m *Manager) PrimariesHandler() http.HandlerFunc {
 			_ = json.NewEncoder(w).Encode(stored)
 
 		case r.Method == http.MethodPut && rest != "":
-			updated := m.primaries.Heartbeat(Pool(rest))
+			// Heartbeat and removal act on the registration this caller made
+			// (owner pool:<pool>), not on whatever holds the pool: a daemon
+			// whose POST was refused because a tunnel owner holds the pool
+			// must not be told it is registered, and the DELETE it sends on
+			// shutdown must not remove that owner's primary.
+			updated, err := m.primaries.HeartbeatOwned(Pool(rest), poolOwner(Pool(rest)))
+			if err != nil {
+				http.Error(w, `{"error":"this pool's primary is held by another owner"}`, http.StatusConflict)
+				return
+			}
 			if updated == nil {
 				http.Error(w, `{"error":"pool not registered"}`, http.StatusNotFound)
 				return
@@ -954,7 +997,13 @@ func (m *Manager) PrimariesHandler() http.HandlerFunc {
 			_ = json.NewEncoder(w).Encode(updated)
 
 		case r.Method == http.MethodDelete && rest != "":
-			if !m.primaries.Unregister(Pool(rest)) {
+			removed, err := m.primaries.UnregisterOwned(Pool(rest), poolOwner(Pool(rest)))
+			if err != nil {
+				log.Printf("[sentinel] primary unregister refused: pool=%q: %v", rest, err)
+				http.Error(w, `{"error":"this pool's primary is held by another owner"}`, http.StatusConflict)
+				return
+			}
+			if !removed {
 				http.Error(w, `{"error":"pool not registered"}`, http.StatusNotFound)
 				return
 			}
@@ -991,6 +1040,10 @@ func (m *Manager) Run(ctx context.Context) error {
 
 	// Start binary server if configured (also serves /sentinel/peers for peer discovery)
 	if m.config.BinaryPort > 0 {
+		// The binary server takes primary registrations and claim changes,
+		// which must be checked against, and written to, the persisted
+		// bindings in every mode, not only where a tunnel server is attached.
+		m.ensurePersistedTunnelClaims()
 		stopBinary, err := StartBinaryServer(m.config.BinaryPort, m)
 		if err != nil {
 			log.Printf("[sentinel] warning: binary server not started: %v", err)
@@ -2178,7 +2231,7 @@ func (m *Manager) cleanup() {
 // by another owner. Spot ids and public names are checked by the registry
 // against the claim store; this covers the one-primary-per-pool slot.
 func (m *Manager) TunnelClaimConflict(hs *TunnelHandshake) error {
-	if m.primaries == nil || hs.PublicHostname == "" {
+	if m.primaries == nil || !hs.promotesPrimary() {
 		return nil
 	}
 	if m.primaries.OwnerConflict(hs.Pool, hs.owner) {
@@ -2220,6 +2273,11 @@ func (m *Manager) OnTunnelConnect(spot *TunnelSpot) {
 			// handshake's own check. The session must not stay up as a
 			// backend that claims to be a primary it is not.
 			log.Printf("[sentinel] tunnel %q refused as primary of pool %q: %v; closing its session", b.ID, spot.Pool, err)
+			// It serves none of the names it declared, so what this
+			// registration newly bound is taken back.
+			if uerr := m.tunnelClaimStore().Unclaim(spot.newClaims); uerr != nil {
+				log.Printf("[sentinel] could not take back the claim of tunnel %q: %v", b.ID, uerr)
+			}
 			if spot.Session != nil {
 				_ = spot.Session.Close()
 			}

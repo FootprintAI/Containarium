@@ -50,6 +50,23 @@ func TunnelClaimModeFromEnv() TunnelClaimMode {
 // the spot id or a name.
 var ErrTunnelClaimConflict = errors.New("tunnel claim conflict")
 
+// ErrTunnelClaimInvalidName marks a claim refused because one of its public
+// names is not a plain DNS name the sentinel could ever route.
+var ErrTunnelClaimInvalidName = errors.New("tunnel claim names an invalid public name")
+
+// ErrTunnelClaimLimit marks a claim refused because its owner already holds
+// the most spot ids or names one owner may claim for itself.
+var ErrTunnelClaimLimit = errors.New("tunnel claim limit reached")
+
+// The most spot ids, and the most names (hostnames, aliases and base domains
+// together), one owner can bind by claiming. Bindings are permanent, so
+// without a bound a single token could grow the state file without end. An
+// operator's Bind is not limited.
+const (
+	MaxTunnelClaimSpotsPerOwner = 64
+	MaxTunnelClaimNamesPerOwner = 1024
+)
+
 // ErrTunnelClaimStoreReadOnly marks a change refused because the store could
 // not be read at start, or could not be written.
 var ErrTunnelClaimStoreReadOnly = errors.New("tunnel claim store is read-only")
@@ -81,7 +98,8 @@ type TunnelClaimSnapshot struct {
 }
 
 // TunnelClaimStore records which owner holds each spot id and public name.
-// An owner is a token owner (tokenOwner) for a tunnel session, or
+// One sentinel process owns the file: two processes writing the same path
+// overwrite each other's bindings. An owner is a token owner (tokenOwner) for a tunnel session, or
 // "pool:<pool>" for a primary registered over HTTP. A binding is made by the
 // first claim and then stays until an operator releases it: it does not end
 // with the session, and it is written to disk before the claim is accepted.
@@ -102,10 +120,12 @@ func NewTunnelClaimStore() *TunnelClaimStore {
 func tunnelClaimBackupPath(path string) string { return path + ".bak" }
 
 func readTunnelClaimFile(path string) (tunnelClaimState, error) {
-	st := newTunnelClaimState()
+	// Decoded into a zero value, so content that sets no version (JSON null
+	// included) is refused below and not taken for an empty store.
+	var st tunnelClaimState
 	b, err := os.ReadFile(path) // #nosec G304 -- fixed, operator-controlled path
 	if err != nil {
-		return st, err
+		return newTunnelClaimState(), err
 	}
 	if err := json.Unmarshal(b, &st); err != nil {
 		return newTunnelClaimState(), fmt.Errorf("parse %s: %w", path, err)
@@ -186,19 +206,67 @@ func underDomain(name, base string) bool {
 	return name == base || strings.HasSuffix(name, "."+base)
 }
 
+// TunnelClaimReceipt lists what one claim newly bound, so a claim whose
+// session or registration is then refused can be taken back (Unclaim) without
+// touching what its owner held before.
+type TunnelClaimReceipt struct {
+	owner  string
+	spotID string // "" when the spot id was already bound, or none was claimed
+	exact  []string
+	base   []string
+}
+
+// Empty reports whether the claim bound nothing new.
+func (rc TunnelClaimReceipt) Empty() bool {
+	return rc.spotID == "" && len(rc.exact) == 0 && len(rc.base) == 0
+}
+
+// validateClaimNames refuses names the sentinel could never route: fewer than
+// two labels (a one-label base domain would hold every name under it), a
+// wildcard, a port, or characters outside a DNS name. It is the rule the
+// certificate scope applies to the same names (validateScopeName). names are
+// already normalized.
+func validateClaimNames(kind string, names []string) error {
+	for _, n := range names {
+		if err := validateScopeName(n); err != nil {
+			return fmt.Errorf("%w: %s %q: %v", ErrTunnelClaimInvalidName, kind, n, err)
+		}
+	}
+	return nil
+}
+
 // Claim binds spotID and the given names to owner, or reports why it cannot.
-// names are hostnames and aliases, bases are base domains. What owner already
-// holds is accepted as is. A new binding is refused when another owner holds
-// the same spot id, the same name or the same base domain, and (unless the
-// store is in learn mode) when it overlaps another owner's names: a name
-// under their base domain, or a base domain over or under one of their names.
-// The check and the write are one step, and a claim that needs a new binding
-// is accepted only after it is on disk. An empty owner claims nothing.
+// See ClaimNew, which also reports what was newly bound.
 func (s *TunnelClaimStore) Claim(owner, spotID string, names, bases []string) error {
+	_, err := s.ClaimNew(owner, spotID, names, bases)
+	return err
+}
+
+// ClaimNew binds spotID and the given names to owner, or reports why it
+// cannot. names are hostnames and aliases, bases are base domains. What owner
+// already holds is accepted as is. A new binding is refused when a name is
+// not a plain DNS name of two labels or more, when another owner holds the
+// same spot id, the same name or the same base domain, when owner already
+// holds as many as one owner may claim, and (unless the store is in learn
+// mode) when it overlaps another owner's names: a name under their base
+// domain, a base domain over one of their names, or a base domain over or
+// under one of their base domains. A base domain under another owner's exact
+// name is accepted: an exact name routes only itself. The check and the write
+// are one step, and a claim that needs a new binding is accepted only after
+// it is on disk. An empty owner claims nothing. The receipt lists what this
+// call newly bound.
+func (s *TunnelClaimStore) ClaimNew(owner, spotID string, names, bases []string) (TunnelClaimReceipt, error) {
+	none := TunnelClaimReceipt{}
 	if s == nil || owner == "" {
-		return nil
+		return none, nil
 	}
 	names, bases = normalizeClaimNames(names), normalizeClaimNames(bases)
+	if err := validateClaimNames("public name", names); err != nil {
+		return none, err
+	}
+	if err := validateClaimNames("base domain", bases); err != nil {
+		return none, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -209,17 +277,19 @@ func (s *TunnelClaimStore) Claim(owner, spotID string, names, bases []string) er
 		case !ok:
 			newSpot = true
 		case held != owner:
-			return fmt.Errorf("%w: spot_id %q is held by another owner", ErrTunnelClaimConflict, spotID)
+			return none, fmt.Errorf("%w: spot_id %q is held by another owner", ErrTunnelClaimConflict, spotID)
 		}
 	}
+	seen := map[string]bool{}
 	for _, n := range names {
 		held, ok := s.state.Exact[n]
 		if ok && held != owner {
-			return fmt.Errorf("%w: public name %q is held by another owner", ErrTunnelClaimConflict, n)
+			return none, fmt.Errorf("%w: public name %q is held by another owner", ErrTunnelClaimConflict, n)
 		}
-		if ok {
+		if ok || seen["n:"+n] {
 			continue
 		}
+		seen["n:"+n] = true
 		newExact = append(newExact, n)
 		for b, o := range s.state.Base {
 			if o != owner && underDomain(n, b) {
@@ -230,11 +300,12 @@ func (s *TunnelClaimStore) Claim(owner, spotID string, names, bases []string) er
 	for _, b := range bases {
 		held, ok := s.state.Base[b]
 		if ok && held != owner {
-			return fmt.Errorf("%w: base domain %q is held by another owner", ErrTunnelClaimConflict, b)
+			return none, fmt.Errorf("%w: base domain %q is held by another owner", ErrTunnelClaimConflict, b)
 		}
-		if ok {
+		if ok || seen["b:"+b] {
 			continue
 		}
+		seen["b:"+b] = true
 		newBase = append(newBase, b)
 		for b2, o := range s.state.Base {
 			if o != owner && (underDomain(b, b2) || underDomain(b2, b)) {
@@ -250,17 +321,26 @@ func (s *TunnelClaimStore) Claim(owner, spotID string, names, bases []string) er
 	if len(overlaps) > 0 {
 		sort.Strings(overlaps)
 		if s.mode != TunnelClaimLearn {
-			return fmt.Errorf("%w: %s", ErrTunnelClaimConflict, overlaps[0])
+			return none, fmt.Errorf("%w: %s", ErrTunnelClaimConflict, overlaps[0])
 		}
 		log.Printf("[tunnel-claims] learn mode: recording an overlapping claim by %q: %s", owner, strings.Join(overlaps, "; "))
 	}
 	if !newSpot && len(newExact) == 0 && len(newBase) == 0 {
-		return nil
+		return none, nil
 	}
 	if s.readOnly {
-		return fmt.Errorf("%w: no new spot id or public name can be bound until an operator repairs the store (%s)", ErrTunnelClaimStoreReadOnly, s.loadErr)
+		return none, fmt.Errorf("%w: no new spot id or public name can be bound until an operator repairs the store (%s)", ErrTunnelClaimStoreReadOnly, s.loadErr)
 	}
+	heldSpots, heldNames := s.countOwnedLocked(owner)
+	if newSpot && heldSpots+1 > MaxTunnelClaimSpotsPerOwner {
+		return none, fmt.Errorf("%w: this owner already holds %d spot ids; an operator must release some", ErrTunnelClaimLimit, heldSpots)
+	}
+	if n := len(newExact) + len(newBase); n > 0 && heldNames+n > MaxTunnelClaimNamesPerOwner {
+		return none, fmt.Errorf("%w: this owner already holds %d public names and base domains; an operator must release some", ErrTunnelClaimLimit, heldNames)
+	}
+	rc := TunnelClaimReceipt{owner: owner, exact: newExact, base: newBase}
 	if newSpot {
+		rc.spotID = spotID
 		s.state.Spots[spotID] = owner
 	}
 	for _, n := range newExact {
@@ -270,18 +350,73 @@ func (s *TunnelClaimStore) Claim(owner, spotID string, names, bases []string) er
 		s.state.Base[b] = owner
 	}
 	if err := s.saveLocked(); err != nil {
-		if newSpot {
-			delete(s.state.Spots, spotID)
-		}
-		for _, n := range newExact {
-			delete(s.state.Exact, n)
-		}
-		for _, b := range newBase {
-			delete(s.state.Base, b)
-		}
-		return fmt.Errorf("%w: the binding could not be written: %v", ErrTunnelClaimStoreReadOnly, err)
+		s.dropLocked(rc)
+		return none, fmt.Errorf("%w: the binding could not be written: %v", ErrTunnelClaimStoreReadOnly, err)
 	}
 	log.Printf("[tunnel-claims] bound to %q: spot=%v names=%q base_domains=%q", owner, newSpot, newExact, newBase)
+	return rc, nil
+}
+
+// countOwnedLocked returns how many spot ids, and how many names and base
+// domains, owner holds. The caller holds mu.
+func (s *TunnelClaimStore) countOwnedLocked(owner string) (spots, names int) {
+	for _, o := range s.state.Spots {
+		if o == owner {
+			spots++
+		}
+	}
+	for _, m := range []map[string]string{s.state.Exact, s.state.Base} {
+		for _, o := range m {
+			if o == owner {
+				names++
+			}
+		}
+	}
+	return spots, names
+}
+
+// dropLocked removes the bindings a receipt lists that its owner still
+// holds, and returns how many it removed. The caller holds mu.
+func (s *TunnelClaimStore) dropLocked(rc TunnelClaimReceipt) int {
+	n := 0
+	if rc.spotID != "" && s.state.Spots[rc.spotID] == rc.owner {
+		delete(s.state.Spots, rc.spotID)
+		n++
+	}
+	for _, name := range rc.exact {
+		if s.state.Exact[name] == rc.owner {
+			delete(s.state.Exact, name)
+			n++
+		}
+	}
+	for _, b := range rc.base {
+		if s.state.Base[b] == rc.owner {
+			delete(s.state.Base, b)
+			n++
+		}
+	}
+	return n
+}
+
+// Unclaim takes back what one claim newly bound, for a claim whose session or
+// registration was refused after the claim was written. Bindings the owner
+// held before that claim are not in the receipt and stay. A binding an
+// operator has since moved to another owner is left alone.
+func (s *TunnelClaimStore) Unclaim(rc TunnelClaimReceipt) error {
+	if s == nil || rc.Empty() {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.cloneLocked()
+	if s.dropLocked(rc) == 0 {
+		return nil
+	}
+	if err := s.saveLocked(); err != nil {
+		s.state = prev
+		return fmt.Errorf("%w: %v", ErrTunnelClaimStoreReadOnly, err)
+	}
+	log.Printf("[tunnel-claims] took back a refused claim by %q: spot=%q names=%q base_domains=%q", rc.owner, rc.spotID, rc.exact, rc.base)
 	return nil
 }
 
@@ -431,6 +566,15 @@ func (s *TunnelClaimStore) saveLocked() error {
 	}
 	if err := os.Rename(tmpPath, s.path); err != nil {
 		return fmt.Errorf("rename tunnel claim store into place: %w", err)
+	}
+	// Sync the directory so the renames themselves survive a power loss. The
+	// new file is already in place, so a failure here is logged and not
+	// reported as a failed save: memory and disk agree either way.
+	if d, err := os.Open(dir); err == nil { // #nosec G304 -- the store's own directory
+		if syncErr := d.Sync(); syncErr != nil {
+			log.Printf("[tunnel-claims] WARNING: could not sync %s after a save: %v", dir, syncErr)
+		}
+		_ = d.Close()
 	}
 	return nil
 }

@@ -98,6 +98,9 @@ func runSentinelDeregisterToken(cmd *cobra.Command, args []string) error {
 		body     []byte
 		err      error
 	)
+	if sentinelDeregisterTokenRelease && sentinelDeregisterTokenTokenPrefix == "" {
+		return fmt.Errorf("--release-claims applies only with --token-prefix")
+	}
 	switch sentinelDeregisterTokenKind {
 	case sentinelTokenKindAuditIngest:
 		if sentinelDeregisterTokenBackend == "" {
@@ -118,9 +121,6 @@ func runSentinelDeregisterToken(cmd *cobra.Command, args []string) error {
 		if sentinelDeregisterTokenToken != "" && sentinelDeregisterTokenTokenPrefix != "" {
 			return fmt.Errorf("pass exactly one of --token or --token-prefix, not both")
 		}
-		if sentinelDeregisterTokenRelease && sentinelDeregisterTokenTokenPrefix == "" {
-			return fmt.Errorf("--release-claims applies only with --token-prefix")
-		}
 		endpoint = sentinelDeregisterTokenSentinelURL + "/sentinel/tunnel-tokens"
 		body, err = json.Marshal(sentinel.TunnelTokenDeregisterRequest{
 			Token:         sentinelDeregisterTokenToken,
@@ -132,8 +132,19 @@ func runSentinelDeregisterToken(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if err := sendSentinelAdminRequest(http.MethodDelete, endpoint, sentinelDeregisterTokenSecret, body); err != nil {
+	header, err := sendSentinelAdminRequestHeader(http.MethodDelete, endpoint, sentinelDeregisterTokenSecret, body)
+	if err != nil {
 		return err
+	}
+	if sentinelDeregisterTokenRelease {
+		// A sentinel that predates release_claims ignores the field and
+		// answers the same 204; only the header says the release happened.
+		released := header.Get(sentinel.TunnelClaimsReleasedHeader)
+		if released == "" {
+			return fmt.Errorf("the tokens are revoked, but the sentinel did not confirm releasing the host's bindings (it may predate --release-claims); upgrade it, or release them with `sentinel tunnel-claims release --owner host:<host-id>`")
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "token deregistered; %s binding(s) released\n", released)
+		return nil
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "token deregistered\n")
 	return nil

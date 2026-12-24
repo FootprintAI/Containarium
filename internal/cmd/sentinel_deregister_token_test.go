@@ -196,3 +196,57 @@ func newSentinelTunnelTokenTestMux(mgr *sentinel.Manager) *http.ServeMux {
 	mux.Handle("DELETE /sentinel/tunnel-tokens", auth.SentinelHMACMiddleware(secret, mgr.TunnelTokenDeregisterHandler()))
 	return mux
 }
+
+// --release-claims without --token-prefix is refused for every kind, before
+// anything is sent.
+func TestSentinelDeregisterTokenCmd_ReleaseClaimsNeedsPrefixForEveryKind(t *testing.T) {
+	t.Cleanup(func() {
+		resetSentinelDeregisterTokenFlags()
+		sentinelDeregisterTokenKind, sentinelDeregisterTokenBackend = sentinelTokenKindTunnelJoin, ""
+	})
+	resetSentinelDeregisterTokenFlags()
+	sentinelDeregisterTokenSentinelURL = "http://127.0.0.1:1"
+	sentinelDeregisterTokenSecret = sentinelDeregisterTokenTestSecret
+	sentinelDeregisterTokenKind, sentinelDeregisterTokenBackend = sentinelTokenKindAuditIngest, "backend-a"
+	sentinelDeregisterTokenRelease = true
+	err := runSentinelDeregisterToken(newSentinelDeregisterTokenTestCmd(), nil)
+	if err == nil || !strings.Contains(err.Error(), "--release-claims") {
+		t.Fatalf("want a --release-claims error, got %v", err)
+	}
+}
+
+// A sentinel that predates release_claims ignores the field and answers 204.
+// The command must not report the release as done.
+func TestSentinelDeregisterTokenCmd_ReleaseClaimsNeedsTheSentinelToConfirm(t *testing.T) {
+	run := func(t *testing.T, handler http.HandlerFunc) (string, error) {
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		t.Cleanup(resetSentinelDeregisterTokenFlags)
+		resetSentinelDeregisterTokenFlags()
+		sentinelDeregisterTokenSentinelURL = srv.URL
+		sentinelDeregisterTokenTokenPrefix = "host-a."
+		sentinelDeregisterTokenSecret = sentinelDeregisterTokenTestSecret
+		sentinelDeregisterTokenRelease = true
+		cmd := newSentinelDeregisterTokenTestCmd()
+		var out strings.Builder
+		cmd.SetOut(&out)
+		err := runSentinelDeregisterToken(cmd, nil)
+		return out.String(), err
+	}
+
+	_, err := run(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	if err == nil || !strings.Contains(err.Error(), "did not confirm") {
+		t.Fatalf("an older sentinel's bare 204 was reported as a release: %v", err)
+	}
+
+	out, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(sentinel.TunnelClaimsReleasedHeader, "3")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if err != nil {
+		t.Fatalf("a confirmed release: %v", err)
+	}
+	if !strings.Contains(out, "3 binding(s) released") {
+		t.Fatalf("output %q does not report the released bindings", out)
+	}
+}
