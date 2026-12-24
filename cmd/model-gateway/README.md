@@ -50,16 +50,104 @@ model-gateway revoke \
 
 | Path | Purpose |
 |---|---|
-| `POST /v1/model/<provider>/...` | Proxy to the upstream provider |
+| `/v1/model/<provider>/...` | Proxy to the upstream provider (listed calls only for a built-in provider, see below) |
 | `GET /__gateway/usage` | In-memory usage rollup (JSON) |
 | `GET /__gateway/policy` | Per-tenant enforcement state (JSON) |
 | `GET /__gateway/status` | Request-lifecycle gauge (JSON) |
 | `GET /__gateway/healthz` | Health probe |
 | `POST /__gateway/revoke` | Revoke a gateway token by jti. Only registered when `--admin-token-file` is set — the route otherwise doesn't exist (404, not 401) |
 
-The `<provider>` segment must match a registered provider name
-(`anthropic`, `openai`, or `gemini`). The rest of the path is forwarded
-to the upstream as-is (the `/v1/model/<provider>` prefix is stripped).
+The `<provider>` segment must match a registered provider name. The
+`/v1/model/<provider>` prefix is stripped and the rest of the path is what the
+upstream sees.
+
+For the built-in providers the gateway forwards only model calls that keep no
+stored state. Any other method or path gets `403` ("this call is not available
+through the model gateway") from the gateway itself, before the provider key is
+looked up, and never reaches the upstream:
+
+| Provider | Forwarded |
+|---|---|
+| `anthropic` | `POST /v1/messages`, `POST /v1/messages/count_tokens`, `POST /v1/chat/completions`, `GET /v1/models`, `GET /v1/models/<id>` |
+| `openai` | `POST /v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/responses`, `/v1/responses/compact`, `/v1/responses/input_tokens`, `/v1/moderations`, `/v1/images/generations`, `/v1/audio/speech`, `/v1/audio/transcriptions`, and `GET /v1/models`, `GET /v1/models/<id>` |
+| `gemini-openai` | under `/v1beta/openai`: `POST /chat/completions`, `/completions`, `/embeddings`, `/responses`, `/images/generations`, and `GET /models`, `GET /models/<id>` |
+| `gemini` | `POST models/<model>:generateContent`, `:streamGenerateContent`, `:countTokens`, `:embedContent`, `:batchEmbedContents`, `:predict`, and `GET models`, `GET models/<id>`, under `/v1` and `/v1beta` (not `/v1alpha`) |
+
+The reason is the shared key: the gateway adds the real key to what it
+forwards, so a call that lists or reads stored objects (files, batches, stored
+responses, caches, fine-tuning jobs) would reach objects other tenants created
+with it.
+
+- The match is on the method and the decoded path. The query string is not
+  part of it. The method must match exactly (`post` is not `POST`).
+- A path that is not in clean form (`.`, `..` or empty segments, a trailing
+  slash) is refused, and so is a path that still contains `%` or `\` once
+  decoded (a double-encoded or backslash form).
+- A `<model>` or `<id>` segment is a model id: letters, digits, `.`, `_` and
+  `-`. `:` is also accepted in it for `anthropic`, `openai` and
+  `gemini-openai` (OpenAI fine-tuned ids look like `ft:<base>:<org>::<id>`),
+  not for native `gemini`, where `:` starts the verb.
+- `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` are dropped
+  before a request is forwarded. The query string and every other request
+  header pass through unfiltered (the gateway token is replaced by the real
+  key); what a provider does with them is the provider's.
+- A refused call is logged (`REFUSED`, with tenant, skill, provider, method and
+  path, each quoted, the path cut at 256 bytes) and counted twice: per tenant
+  as `path_refusals_in_window` in `GET /__gateway/policy`, and in total as
+  `path_refusals` in `GET /__gateway/status`. The daemon that embeds the
+  gateway routes only `/__gateway/status` and `/__gateway/healthz`, so there
+  the total on `/__gateway/status` and the log line are what an operator can
+  read; the per-tenant readout is the standalone binary's. A refusal is not an
+  authentication denial: it does not add to `auth_denials_in_window` and does
+  not feed the anomaly score. Nothing alerts on refusals.
+- To forward another call, add it to the provider's list in
+  `internal/modelgateway/allow.go`.
+- A provider registered at runtime through `<NAME>_UPSTREAM_URL` has no list:
+  everything under its prefix is forwarded. That holds even when its upstream
+  is a built-in provider's host, so registering `https://api.openai.com` under
+  another name forwards every call on that key.
+- The list applies to every token for a built-in provider, including a token
+  whose `key_owner` claim spends its owner's own key rather than the shared
+  one: that owner's boxes still share the key with one another. An owner who
+  used files, batches or stored-response calls through the gateway with their
+  own key loses them.
+
+What the list does not close, on a shared key:
+
+- A forwarded call can name, in its body, an object stored on the same key by
+  id (OpenAI's `previous_response_id`, a file id in a message). The gateway
+  does not read those fields.
+- OpenAI stores a `POST /v1/responses` result by default, so a later call that
+  carries that response id, from any token on the key, can continue from it.
+- `GET models` is forwarded because clients need it. On OpenAI it lists the
+  organisation's fine-tuned models, and their ids are valid as the `model` of a
+  forwarded call, so one tenant can learn and use a model another tenant tuned
+  on the same key.
+- Some forwarded calls are not counted against a token budget: the gateway
+  reads no usage from their response, either because the call returns none or
+  because it reports usage in fields the provider's parser does not read. They
+  count against the request-rate ladder only. On this list:
+  - `anthropic` `POST /v1/chat/completions`: a text-generation call, the same
+    spend as `/v1/messages`, but it answers in the OpenAI shape
+    (`prompt_tokens`, `completion_tokens`) and the Anthropic parser reads
+    `input_tokens`, `output_tokens`; a streamed call is not asked for a usage
+    event either.
+  - `openai` `POST /v1/responses`, `/v1/responses/compact`,
+    `/v1/images/generations` and `/v1/audio/transcriptions`: where they report
+    usage at all (it depends on the model), it is `input_tokens`,
+    `output_tokens`, and the OpenAI parser reads `prompt_tokens`,
+    `completion_tokens`. `/v1/responses` was already uncounted before the list.
+  - `openai` `POST /v1/audio/speech`: returns audio, no usage.
+  - `openai` `POST /v1/responses/input_tokens` and `/v1/moderations`: no usage
+    (a token count and a classification).
+  - `gemini-openai` `POST /v1beta/openai/images/generations` and `gemini`
+    `POST models/<m>:predict`: no token usage in the response.
+
+Known gap: `GET /v1/responses`, the Responses API WebSocket upgrade, is
+refused. A socket carries the same `response.create` payloads as
+`POST /v1/responses` (stored responses and `previous_response_id` included) in
+frames the gateway's metering and inbound scan do not read, so it is not
+forwarded. A Codex CLI that prefers the socket must fall back to HTTP.
 
 ### Revoking a token
 
@@ -125,12 +213,17 @@ ANTHROPIC_AUTH_TOKEN=<gateway-token>
 
 ### OpenAI / Codex engine
 
-The OpenAI SDK honours `OPENAI_BASE_URL` and `OPENAI_API_KEY`:
+The OpenAI SDK honours `OPENAI_BASE_URL` and `OPENAI_API_KEY`. An OpenAI
+client appends `/responses` or `/chat/completions` to its base URL, so the
+base carries the provider's own `/v1`:
 
 ```
-OPENAI_BASE_URL=http://model-gateway:8866/v1/model/openai
+OPENAI_BASE_URL=http://model-gateway:8866/v1/model/openai/v1
 OPENAI_API_KEY=<gateway-token>
 ```
+
+Without the trailing `/v1` the gateway sees `/responses`, which is not a
+forwarded call, and answers `403`.
 
 ## Token claims
 

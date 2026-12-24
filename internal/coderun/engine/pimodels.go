@@ -74,9 +74,10 @@ type PiShape struct {
 	API string
 	// BaseURLSuffix is appended to MintGatewayTokenResponse.base_url.
 	//
-	// It is not cosmetic. The gateway forwards everything after
-	// /v1/model/<provider> VERBATIM to the upstream's root
-	// (internal/modelgateway.Gateway.handleModel), and each of pi's API
+	// It is not cosmetic. The gateway forwards what follows
+	// /v1/model/<provider> to the upstream's root unchanged, and for a built-in
+	// provider only when that path is on the provider's allow list
+	// (internal/modelgateway/allow.go), and each of pi's API
 	// protocols uses its vendor's own SDK, which appends its own path. So an
 	// OpenAI-shaped upstream needs the base to carry the upstream's own /v1 —
 	// the exact rule pkg/core/recipes/recipes.yaml already spells out for

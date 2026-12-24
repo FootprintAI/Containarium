@@ -650,26 +650,53 @@ ok "read $FIRST_MEMBER's gateway token from $RUN_SEED_DIR/gateway.env during the
 # the configured key is bad, and the whole lane is then measuring nothing. So
 # this distinguishes them.
 : >"$WORKDIR/during.body"
-during_code="$(curl -sS -o "$WORKDIR/during.body" -w '%{http_code}' --max-time 60 \
-  -X POST "http://127.0.0.1:$HTTP_PORT/v1/model/$PROVIDER/v1/messages" \
-  -H "Authorization: Bearer $GW_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"model":"claude-3-5-haiku-latest","max_tokens":1,"messages":[{"role":"user","content":"ping"}]}' 2>/dev/null || true)"
+# The probe must be a call the gateway forwards for THIS provider
+# (internal/modelgateway/allow.go): anything else is answered 403 by the
+# gateway itself and never reaches the provider, which would make this
+# assertion pass on a run where no model was reachable. A model-list GET is
+# on every built-in provider's list and spends no tokens; anthropic keeps its
+# one-token message call.
+case "$PROVIDER" in
+  anthropic)
+    during_code="$(curl -sS -o "$WORKDIR/during.body" -w '%{http_code}' --max-time 60 \
+      -X POST "http://127.0.0.1:$HTTP_PORT/v1/model/anthropic/v1/messages" \
+      -H "Authorization: Bearer $GW_TOKEN" -H 'Content-Type: application/json' \
+      -d '{"model":"claude-3-5-haiku-latest","max_tokens":1,"messages":[{"role":"user","content":"ping"}]}' 2>/dev/null || true)" ;;
+  openai)
+    during_code="$(curl -sS -o "$WORKDIR/during.body" -w '%{http_code}' --max-time 60 \
+      "http://127.0.0.1:$HTTP_PORT/v1/model/openai/v1/models" \
+      -H "Authorization: Bearer $GW_TOKEN" 2>/dev/null || true)" ;;
+  gemini)
+    during_code="$(curl -sS -o "$WORKDIR/during.body" -w '%{http_code}' --max-time 60 \
+      "http://127.0.0.1:$HTTP_PORT/v1/model/gemini/v1beta/models" \
+      -H "x-goog-api-key: $GW_TOKEN" 2>/dev/null || true)" ;;
+  *)
+    fail "assertion 1: no allow-listed probe known for provider '$PROVIDER' — add one from internal/modelgateway/allow.go" ;;
+esac
 during_body="$(read_out "$WORKDIR/during.body")"
 case "$during_body" in
   *"gateway token revoked"*)
     fail "assertion 1: the gateway rejected the member's own token DURING the run as revoked" ;;
   *"invalid gateway token"*|*"missing gateway token"*|*"token not valid for provider"*|*"unknown provider"*)
     fail "assertion 1: the gateway refused the member's credential ($during_code: $during_body) — no member could reach a model, so nothing below would be about engineer-crew" ;;
+  *"model not allowed by token"*)
+    if [ "$PROVIDER" = anthropic ]; then
+      fail "assertion 1: the gateway refused the probe's model under the token's model ceiling ($during_code: $during_body) — the provider was never reached; the probe's model is not the one the token is pinned to"
+    fi
+    fail "assertion 1: the gateway refused the model-list probe under the token's model ceiling ($during_code: $during_body) — a model-list call names no model, so a model-pinned token cannot pass it; the provider was never reached" ;;
+  *"this call is not available through the model gateway"*)
+    fail "assertion 1: the gateway refused the probe as a call outside $PROVIDER's allow list ($during_code) — the provider was never reached, so this proves nothing; fix the probe path against internal/modelgateway/allow.go" ;;
 esac
-# Anthropic-shaped only for the anthropic provider; for the others this probe's
-# body is the wrong shape and a 4xx from the provider is expected and fine —
-# what matters is that it was the PROVIDER answering, not the gateway refusing.
-if [ "$PROVIDER" = anthropic ]; then
-  case "$during_code" in
-    401|403)
-      fail "assertion 1: the provider refused the gateway's real key ($during_code: $(printf '%s' "$during_body" | head -c 200 | tr '\n' ' ')) — \$$PROVIDER_KEY_ENV is not a working key, so this lane cannot measure anything" ;;
-  esac
-fi
+# Every probe above is a well-formed call for its provider, so a 401/403 that
+# got past the gateway's own refusals is the provider refusing the real key.
+# The native Gemini API answers a bad key with 400, and its probe is a GET with
+# no body, so 400 counts as a bad key there too.
+bad_key_codes="401|403"
+[ "$PROVIDER" = gemini ] && bad_key_codes="400|401|403"
+case "|$bad_key_codes|" in
+  *"|$during_code|"*)
+    fail "assertion 1: the provider refused the gateway's real key ($during_code: $(printf '%s' "$during_body" | head -c 200 | tr '\n' ' ')) — \$$PROVIDER_KEY_ENV is not a working key, so this lane cannot measure anything" ;;
+esac
 ok "assertion 1: a member's gateway token is ACCEPTED and reaches provider $PROVIDER (/v1/model/$PROVIDER answered $during_code)"
 
 # --- wait for the crew run -----------------------------------------------
