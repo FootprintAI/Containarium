@@ -81,6 +81,8 @@ type peerScript struct {
 	id          string                   // "": "remote"
 	onCreate    func()                   // runs while the create is in flight
 	onGet       func()                   // runs while the GetContainer is in flight
+	refuse      bool                     // the create is answered with an error
+	delStatus   int                      // what a delete is answered with; 0: 200
 }
 
 func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
@@ -103,6 +105,10 @@ func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
 			if sc.onCreate != nil {
 				sc.onCreate()
 			}
+			if sc.refuse {
+				http.Error(w, `{"code":8,"message":"no capacity"}`, http.StatusTooManyRequests)
+				return
+			}
 			body, _ := protojson.Marshal(&pb.CreateContainerResponse{Container: &pb.Container{
 				Name: "alice-container", Username: "alice", State: sc.createState,
 			}})
@@ -120,6 +126,10 @@ func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
 			}
 			body, _ := protojson.Marshal(get)
 			_, _ = w.Write(body)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/containers/alice":
+			if sc.delStatus != 0 {
+				w.WriteHeader(sc.delStatus)
+			}
 		default:
 			http.NotFound(w, r)
 		}
