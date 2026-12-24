@@ -183,6 +183,11 @@ var wrapperRuleCases = []struct {
 	{"info option after two redirections", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null &>/dev/null --show-log\n", true},
 	{"info continued right after a redirection target", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null\\\n    --show-log\n", true},
 	{"info continued right after 2>&1", currentWrapper + "sudo incus info \"$CONTAINER\" 2>&1\\\n    --resources\n", true},
+	// S15 remainder: bash joins `&\` + newline + `>` into `&>`.
+	{"info: & continued into >", currentWrapper + "sudo incus info \"$CONTAINER\" &\\\n>/dev/null --show-log\n", true},
+	{"info: & continued into >>", currentWrapper + "sudo incus info \"$CONTAINER\" &\\\n>>/x --show-log\n", true},
+	{"info: redirection then & continued into >", currentWrapper + "sudo incus info \"$CONTAINER\" >/dev/null &\\\n>/x --show-log\n", true},
+	{"info: 2>&1 then & continued into >", currentWrapper + "sudo incus info \"$CONTAINER\" 2>&1 &\\\n> /x --resources\n", true},
 	{"info then && is current", "sudo incus info \"$CONTAINER\" &>/dev/null && echo up\nexec sudo incus exec \"$CONTAINER\" -t -- su -l \"$USERNAME\"\n", false},
 	// S13 remainder, the cheap forms: an empty expansion after a word
 	// character, a backslash-newline right after one, brace or glob syntax
@@ -248,6 +253,28 @@ func TestTenantWrapperNeedsBroadEntry_ReasonQuotesTheLine(t *testing.T) {
 	}
 	if _, why := tenantWrapperNeedsBroadEntry(p); len(why) > 400 || !strings.Contains(why, "...") {
 		t.Errorf("a long line is not bounded in the reason (%d bytes): %q", len(why), why)
+	}
+}
+
+// The reason quotes what the split-word check matched: the match can end in
+// any byte, and the reason reaches the log.
+func TestTenantWrapperNeedsBroadEntry_ReasonQuotesControlBytes(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "containarium-shell")
+	if err := os.WriteFile(p, []byte(currentWrapper+"echo a$\x1b[2J\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	broad, why := tenantWrapperNeedsBroadEntry(p)
+	if !broad || strings.ContainsRune(why, 0x1b) || !strings.Contains(why, `\x1b`) {
+		t.Errorf("reason %q carries a raw control byte or misses the escaped one", why)
+	}
+	var logged strings.Builder
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&logged)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) })
+	logOldWrapperWarning(why, []string{"alice"})
+	if strings.ContainsRune(logged.String(), 0x1b) {
+		t.Errorf("warning logged a raw control byte: %q", logged.String())
 	}
 }
 

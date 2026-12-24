@@ -77,12 +77,13 @@ var (
 	wrapperSudoTail = regexp.MustCompile(`^[ \t]+([^ \t]+)`)
 	// wrapperInfoRest is what may follow `incus info <c>`, after a blank:
 	// redirections only (`>/dev/null`, `2>&1`, `< /dev/null`, `&>/dev/null`),
-	// then the end of the line or of the command (`;`, `|`, `)`, or `&` not
-	// followed by `>`, which would be the redirection `&>`). A redirection
+	// then the end of the line or of the command (`;`, `|`, `)`, or `&`
+	// followed by neither `>`, which would be the redirection `&>`, nor `\`,
+	// which bash joins with a `>` on the next line into `&>`). A redirection
 	// target never ends in `\`, so a continued line is not the end. The
 	// entry's `info <c>` has no wildcard, so sudo refuses any further
 	// argument, also one after a redirection or on a continued line.
-	wrapperInfoRest = regexp.MustCompile(`^(?:[ \t]+(?:[0-9]*(?:<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*(?:$|[;|)]|&(?:[^>]|$))`)
+	wrapperInfoRest = regexp.MustCompile(`^(?:[ \t]+(?:[0-9]*(?:<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*(?:$|[;|)]|&(?:[^>\\]|$))`)
 	// wrapperVarAssign is `=<value>` after a watched variable name, with the
 	// character that ends the value.
 	wrapperVarAssign = regexp.MustCompile(`^=("[^"]*"|[^ \t;)]*)([ \t;)]|$)`)
@@ -90,14 +91,16 @@ var (
 	// line (not only in sudo, incus, CONTAINER or USERNAME): an escape before
 	// a letter or digit (`s\udo`); a backslash right after a word character
 	// at the end of the line (`su\` + newline + `do`); a quote between two
-	// word characters (`su""do`, `C"ONTAINER"`); `$` followed by anything
-	// but a letter or `_` right after a word character (`CONT${x}AINER`,
-	// `su$!do`, `su$(…)do`); a backtick right after a word character
-	// (`su``do`); brace or glob syntax right after one (`s{ud,ud}o`,
-	// `sud[o]`). Such a line can hide a name from the word checks, so it is
+	// word characters (`su""do`, `C"ONTAINER"`); `${` or `$(` right after a
+	// word character, and `$` followed by anything but a letter or `_` right
+	// after a letter or digit (`CONT${x}AINER`, `su$!do`, `su$(…)do`); a
+	// backtick right after a letter or digit (`su``do`); `{` or `[` right
+	// after a letter or digit (`s{ud,ud}o`, `sud[o]`). The glob characters
+	// `?` and `*` are not flagged (`ls *.log` would read as old), so
+	// `/usr/bin/sud?` is not seen. Such a line can hide a name from the word checks, so it is
 	// read as old; so is a harmless one (`printf "hello\n"`, `can't`,
 	// `x$(date +%s)`, `x${N}.log`). The forms added in #4599's third round
-	// (end-of-line backslash, `$` + non-letter, backtick, brace, glob), and
+	// (end-of-line backslash, `$` + non-letter-or-`_`, backtick, `{`, `[`), and
 	// `\` itself, need a letter or digit next to them, not `_`: no watched
 	// name has an underscore, and the banner's ASCII art is full of `\_` and
 	// `_` + backtick. Other splits
@@ -207,7 +210,7 @@ func wrapperLineProblem(line string) (int, string) {
 		}
 	}
 	if m := wrapperSplitWord.FindString(line); m != "" {
-		return 0, fmt.Sprintf("splits a word with `%s`", m)
+		return 0, fmt.Sprintf("splits a word with %q", m)
 	}
 	for _, i := range wordStarts(line, "sudo", isCommandWordByte) {
 		m := wrapperSudoTail.FindStringSubmatch(line[i+len("sudo"):])
@@ -258,9 +261,24 @@ func wrapperLineProblem(line string) (int, string) {
 //   - a command or variable name assembled at run time (`$S$D`, `${U}NAME`,
 //     decoded from a string);
 //   - a name split in a way wrapperSplitWord does not list: an empty
-//     expansion after a blank or a quote rather than a letter (`"$@"sudo`),
-//     a backslash-newline after a character that is not a letter or digit,
-//     brace or glob syntax not right after a letter or digit;
+//     expansion after a blank, a quote or `_` rather than a letter or digit
+//     (`"$@"sudo`, `su$E_$!do`, `su$E_` + empty backticks + `do`,
+//     `su$_$'do'`); a quoted piece
+//     followed by a character that is not a word character (`su"$!"do`,
+//     `su"${Z}"do`, `su"$()"do`, `$'su'$'do'`, `"su"$"do"`,
+//     `declare CONT"$!"AINER=other`, `declare $'CONT'$'AINER'=other`); a
+//     backslash-newline after a character that is not a letter or digit,
+//     also inside a quoted piece; `{` or `[` not right after a letter or
+//     digit (`[s]udo`); the globs `?` and `*` (`/usr/bin/sud?`, `sud*`,
+//     `inc*s`, `/usr/bin/?udo`);
+//   - a NUL byte inside a word (bash 3.2 drops it, so `su<NUL>do` runs
+//     sudo). This Go rule reads a line with a NUL in full; BWK awk stops
+//     reading the line at the NUL, so for text after a NUL the script's rule
+//     can read as current what this one reads as old. Go is the safe side
+//     there;
+//   - not a gap but a difference: this rule reads a line with a byte that
+//     is not valid UTF-8 as bytes, while BWK awk in a UTF-8 locale exits on
+//     it, so the script keeps the broad entry (the safe side);
 //   - `whoami` replaced by a function or a changed PATH before
 //     `USERNAME="$(whoami)"`;
 //   - a call on a line inside a multi-line string whose first character is
@@ -304,7 +322,7 @@ func boundedWrapperLine(line string) string {
 }
 
 func logOldWrapperWarning(reason string, logins []string) {
-	log.Printf("[sudoers] WARNING: %s; keeping the broad `sudo incus` entry for %q. Rerun scripts/setup-ssh-container-proxy.sh on this host, then restart the daemon, to narrow it (#4544).", reason, logins)
+	log.Printf("[sudoers] WARNING: %q; keeping the broad `sudo incus` entry for %q. Rerun scripts/setup-ssh-container-proxy.sh on this host, then restart the daemon, to narrow it (#4544).", reason, logins)
 }
 
 // tenantSudoersResult says what ensureTenantSudoers did.

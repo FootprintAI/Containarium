@@ -43,8 +43,10 @@ valid_tenant_login() {
 # tenant_wrapper_is_current WRAPPER: succeeds only when, on every line that is
 # not a comment, `eval` and `alias` are absent, the split-word check finds
 # nothing (an escape before a letter or digit, a backslash at the line end
-# after one, a quote between word characters, `$` + a non-letter or a
-# backtick or brace/glob syntax right after one), every `sudo` runs `incus`
+# after one, a quote between word characters, `${`/`$(` after a word
+# character, and `$` followed by anything but a letter or `_`, a backtick,
+# `{` or `[` right after a letter or digit; the globs `?` and `*` are not
+# flagged), every `sudo` runs `incus`
 # or /usr/bin/incus written out, every word `incus` is `incus info|exec` on
 # "$CONTAINER" (and `info` takes nothing but redirections), and every word
 # CONTAINER or USERNAME is a reference or an assignment of the value the repo
@@ -96,12 +98,13 @@ tenant_wrapper_is_current() {
         if (sc != "info" && sc != "exec") return 0
         if (!ok_arg(arg)) return 0
         # Only redirections may follow `info <c>`, then the end of the line
-        # or of the command; `&>` is a redirection, and a target never ends
-        # in a backslash (a continued line).
+        # or of the command; `&>` is a redirection, `&\` at the line end is
+        # joined by bash with a `>` on the next line into `&>`, and a target
+        # never ends in a backslash (a continued line).
         if (sc == "info" &&
             AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*$/ &&
             AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*[;|)]/ &&
-            AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*&[^>]/ &&
+            AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*&[^>\\]/ &&
             AFTER !~ /^([ \t]+([0-9]*(<|>>?)&?|&>>?)[ \t]*[^ \t;&|()<>\\]+)*[ \t]*&$/) return 0
         return 1
     }
@@ -150,7 +153,7 @@ tenant_wrapper_is_current() {
         if (substr(code, 1, 1) == "#") next
         # The split-word check (wrapperSplitWord): a word split by an escape,
         # an end-of-line backslash, a quote, an expansion, a backtick, brace or
-        # glob syntax can hide a name.
+        # `[` can hide a name (`?` and `*` are not flagged).
         if (line ~ /\\[A-Za-z0-9]/ || line ~ /[A-Za-z0-9]\\$/ || line ~ SPLITQ ||
             line ~ /[A-Za-z0-9_][$][{(]/ || line ~ /[A-Za-z0-9][$][^A-Za-z_]/ ||
             line ~ /[A-Za-z0-9]`/ || line ~ /[A-Za-z0-9][{[]/) bad = 1
