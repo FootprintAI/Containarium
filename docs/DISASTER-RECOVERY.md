@@ -84,7 +84,7 @@ containariumd sync-accounts
 
 ## Recovery Config File
 
-The daemon automatically saves a recovery config to persistent storage during startup. This file contains all parameters needed for recovery:
+The daemon automatically saves a recovery config to persistent storage during startup. This file contains all parameters needed for recovery. If a start cannot load the saved daemon config from PostgreSQL, the daemon values already in the file are kept, except for flags set explicitly on that start.
 
 **Location:** `/mnt/incus-data/containarium-recovery.yaml`
 

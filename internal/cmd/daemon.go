@@ -568,6 +568,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		baseDomainSrc = baseDomainFromFlag
 	}
 	var daemonConfigStore *app.DaemonConfigStore
+	savedConfigLoaded := false
 	if postgresConnString != "" {
 		var pool *pgxpool.Pool
 		var poolErr error
@@ -598,6 +599,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 				daemonConfigStore = cs
 				savedConfig, loadErr := cs.GetAll(context.Background())
 				if loadErr == nil && len(savedConfig) > 0 {
+					savedConfigLoaded = true
 					log.Printf("Loaded daemon config from PostgreSQL (%d keys)", len(savedConfig))
 					if !cmd.Flags().Changed("base-domain") {
 						if v, ok := savedConfig["base_domain"]; ok {
@@ -682,7 +684,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	}
 
 	// Save recovery config to persistent storage (for disaster recovery)
-	if err := saveRecoveryConfigToPersistentStorage(networkSubnet, baseDomain, caddyAdminURL, jwtSecretFile, enableAppHosting); err != nil {
+	if err := saveRecoveryConfigToPersistentStorage(networkSubnet, baseDomain, caddyAdminURL, jwtSecretFile, enableAppHosting, savedConfigLoaded, cmd.Flags().Changed); err != nil {
 		// Log warning but don't fail - recovery config is optional
 		log.Printf("Warning: Failed to save recovery config: %v", err)
 	}
@@ -1091,7 +1093,7 @@ func resolvePublicBaseDomains(public []string, base string, byoc bool) []string 
 
 // saveRecoveryConfigToPersistentStorage saves recovery config to persistent disk
 // This enables auto-recovery after instance recreation
-func saveRecoveryConfigToPersistentStorage(networkCIDR, baseDomain, caddyAdminURL, jwtSecretFile string, appHosting bool) error {
+func saveRecoveryConfigToPersistentStorage(networkCIDR, baseDomain, caddyAdminURL, jwtSecretFile string, appHosting, savedConfigLoaded bool, flagSet func(name string) bool) error {
 	// Only save if the persistent storage path exists.
 	persistentDir := hostcheck.DefaultRecoveryDir
 	if _, err := os.Stat(persistentDir); os.IsNotExist(err) {
@@ -1140,5 +1142,5 @@ func saveRecoveryConfigToPersistentStorage(networkCIDR, baseDomain, caddyAdminUR
 		},
 	}
 
-	return SaveRecoveryConfig(config, DefaultRecoveryConfigPath)
+	return writeRecoveryConfig(config, DefaultRecoveryConfigPath, savedConfigLoaded, flagSet)
 }
