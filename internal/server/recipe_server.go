@@ -658,7 +658,17 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 	// later runs to refuse.
 	if st := opts.agentBoxOwner; st != nil {
 		if err := s.confirmAgentBoxStamp(ctx, req.Name, *st); err != nil {
-			return nil, err
+			if markErr == nil || status.Code(err) != codes.Unavailable {
+				return nil, err
+			}
+			// Neither marked nor read back: a later run would reuse the box
+			// as prepared, so remove it (this daemon's box only).
+			msg := status.Convert(err).Message()
+			if derr := s.boxOps().DeleteBox(context.WithoutCancel(ctx), req.Name); derr != nil {
+				log.Printf("[recipe] could not remove unmarked %q after a failed read-back: %v", containerName, derr)
+				return nil, status.Errorf(codes.Unavailable, "%s; %s", msg, unmarkedNote(containerName, markErr))
+			}
+			return nil, status.Errorf(codes.Unavailable, "%s; it could not be marked as not prepared (%v), so it was removed; run again", msg, markErr)
 		}
 	}
 

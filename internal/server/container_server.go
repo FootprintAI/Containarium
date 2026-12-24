@@ -1788,12 +1788,13 @@ func (s *ContainerServer) DeleteContainer(ctx context.Context, req *pb.DeleteCon
 type deleteReach int
 
 const (
+	// deleteLocalOnly removes this daemon's own box and nothing else: a
+	// local delete error is returned as it is. The zero value, so a caller
+	// that does not choose never reaches a peer.
+	deleteLocalOnly deleteReach = iota
 	// deleteOnAnyBackend is the delete RPC's reach: this daemon's box, else
 	// the peer that holds it.
-	deleteOnAnyBackend deleteReach = iota
-	// deleteLocalOnly removes this daemon's own box and nothing else: a
-	// local delete error is returned as it is.
-	deleteLocalOnly
+	deleteOnAnyBackend
 )
 
 // deleteContainerAuthorized is DeleteContainer past its scope and tenant

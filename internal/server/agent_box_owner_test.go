@@ -747,6 +747,55 @@ func TestSkillBox_OwnerBoxCreatedWithoutStampFailsClosed(t *testing.T) {
 		if got := boxes.runs(); got != 1 {
 			t.Fatalf("post_start ran %d time(s) on the second run, want 1", got)
 		}
+		if boxes.pending(name) {
+			t.Fatal("the mark is still set after post_start succeeded")
+		}
+	})
+
+	t.Run("neither marked nor read back: removed", func(t *testing.T) {
+		boxes := newPostStartBoxes(0)
+		s, skill := newPostStartSkillServer(t, boxes)
+		boxes.setConfigErr = errors.New("config write failed")
+		boxes.onCreate = func() {
+			boxes.mu.Lock()
+			boxes.getErr = errors.New("backend unavailable")
+			boxes.mu.Unlock()
+		}
+		_, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a")
+		if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "removed") {
+			t.Fatalf("err = %v, want Unavailable saying the box was removed", err)
+		}
+		if len(boxes.deleted) != 1 || boxes.deleted[0] != name {
+			t.Fatalf("deleted = %v, want [%q]", boxes.deleted, name)
+		}
+		if got := boxes.runs(); got != 0 {
+			t.Fatalf("post_start ran %d time(s), want 0", got)
+		}
+		boxes.mu.Lock()
+		boxes.getErr, boxes.setConfigErr, boxes.onCreate = nil, nil, nil
+		boxes.mu.Unlock()
+		if _, _, fresh, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a"); err != nil || !fresh {
+			t.Fatalf("next run: fresh=%v err=%v, want a fresh box", fresh, err)
+		}
+		if got := boxes.runs(); got != 1 {
+			t.Fatalf("post_start ran %d time(s) on the next run, want 1", got)
+		}
+	})
+
+	t.Run("neither marked nor read back, not removable: the error says to delete it", func(t *testing.T) {
+		boxes := newPostStartBoxes(0)
+		s, skill := newPostStartSkillServer(t, boxes)
+		boxes.setConfigErr = errors.New("config write failed")
+		boxes.deleteErr = errors.New("delete failed")
+		boxes.onCreate = func() {
+			boxes.mu.Lock()
+			boxes.getErr = errors.New("backend unavailable")
+			boxes.mu.Unlock()
+		}
+		_, _, _, err := s.provisionBoxOnly(ctx, skill, "", "", "org-a")
+		if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "delete the box") {
+			t.Fatalf("err = %v, want Unavailable telling the operator to delete the box", err)
+		}
 	})
 }
 
