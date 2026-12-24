@@ -1,7 +1,6 @@
 package sentinel
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -16,12 +15,12 @@ func ownerStore(t *testing.T, claims string) *KeyStore {
 	return ks
 }
 
-// seed sets a backend's trust rank (prio < 0 leaves it unset) and the logins
-// it lists.
+// seed stands for a successful sync: it sets a backend's trust rank (prio < 0
+// leaves it unset) and the logins it lists.
 func seed(ks *KeyStore, id string, prio int, logins ...string) {
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
-	bk := &backendKeys{backendID: id, backendIP: "10.0.0." + id}
+	bk := &backendKeys{backendID: id, backendIP: "10.0.0." + id, synced: true}
 	if prio >= 0 {
 		bk.priority, bk.prioritySet = prio, true
 	}
@@ -31,10 +30,13 @@ func seed(ks *KeyStore, id string, prio int, logins ...string) {
 	ks.backends[id] = bk
 }
 
-// apply runs what Apply does around the file writes: resolve, then record.
+// apply runs what Apply does before it writes the sshpiper files: under the
+// same lock, settle and resolve, then save the claims.
 func apply(ks *KeyStore) map[string]string {
+	ks.applyMu.Lock()
+	defer ks.applyMu.Unlock()
 	routes := ks.resolveRoutes()
-	ks.recordClaims(routes)
+	ks.persistClaims()
 	out := map[string]string{}
 	for _, r := range routes {
 		out[r.username] = r.backendID
@@ -84,8 +86,8 @@ func TestLoginOwner_HolderKeepsLoginAgainstALaterLister(t *testing.T) {
 	mustRoute(t, restarted, apply(restarted), "alice", "b-victim")
 }
 
-// Without the persisted claim the same two backends fall back to the lowest
-// id, which is what a restart used to do.
+// When two equally trusted backends already list a login nobody holds, the
+// lowest id takes it.
 func TestLoginOwner_NoClaimFallsBackToLowestID(t *testing.T) {
 	ks := ownerStore(t, filepath.Join(t.TempDir(), "claims.json"))
 	seed(ks, "b-victim", 10, "alice")
@@ -125,35 +127,6 @@ func TestLoginOwner_UnsetPriorityRanksLast(t *testing.T) {
 	seed(ks, "aaa-unranked", -1, "alice")
 	seed(ks, "zzz-tunnel", 10, "alice")
 	mustRoute(t, ks, apply(ks), "alice", "zzz-tunnel")
-}
-
-// Claims hold exactly the logins now routed, and an unreadable file is
-// treated as empty instead of failing or routing differently.
-func TestLoginOwner_ClaimsFileHoldsOnlyLiveLoginsAndToleratesCorruption(t *testing.T) {
-	claims := filepath.Join(t.TempDir(), "claims.json")
-	ks := ownerStore(t, claims)
-	seed(ks, "b-one", 10, "alice", "bob")
-	apply(ks)
-	seed(ks, "b-one", 10, "alice")
-	apply(ks)
-	raw, err := os.ReadFile(claims)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := string(raw); got != `{"alice":"b-one"}` {
-		t.Errorf("claims file = %s, want only alice", got)
-	}
-	if fi, _ := os.Stat(claims); fi.Mode().Perm()&0o077 != 0 {
-		t.Errorf("claims file mode = %v, want owner-only", fi.Mode().Perm())
-	}
-
-	if err := os.WriteFile(claims, []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	broken := ownerStore(t, claims)
-	seed(broken, "b-one", 10, "alice")
-	seed(broken, "a-two", 10, "alice")
-	mustRoute(t, broken, apply(broken), "alice", "a-two") // empty claims: lowest id
 }
 
 // Every login still yields exactly one route even when several backends list

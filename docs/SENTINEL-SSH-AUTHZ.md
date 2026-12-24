@@ -15,6 +15,41 @@ none itself, in both modes, so no other method can move sshpiperd's chain
 cursor past it. The one exception is device approval in enforce mode (see
 Device approval below). What happens to a decision depends on the mode.
 
+## Which backend a login is routed to
+
+`KeyStore.BackendForLogin` and the sshpiper routes use one rule
+(`internal/sentinel/login_claims.go`). Each login is bound to one backend, its
+holder:
+
+1. A more trusted backend (lower priority number) takes a login from a less
+   trusted one as soon as it lists it.
+2. Among equally trusted backends the first to list a login holds it. The claim
+   is stored in `/etc/sshpiper/login_claims.json` (owner-only, with a copy in
+   `.bak`) and survives a sentinel restart and the holder's disconnects.
+3. A claim ends when its holder completes a key sync that no longer lists the
+   login, or when an operator releases it.
+
+While a holder is disconnected, or has not synced since it connected, its
+logins have no route and `BackendForLogin` reports them as unknown: SSH to
+them fails, and no other backend of equal trust is given them. A holder that
+will not return keeps its claims until an operator runs
+
+```
+containarium sentinel login-claims list    --url http://<sentinel>:8888
+containarium sentinel login-claims release --url http://<sentinel>:8888 --backend <backend id>
+```
+
+(signed with `CONTAINARIUM_SENTINEL_ADMIN_SECRET`). The released logins go to
+the next backend that lists them; the routes follow on the next key sync. The
+sentinel logs `is contested` when a backend other than the holder lists a
+login and `changed holder` when a login passes to another backend, and counts
+both in `/metrics`.
+
+If the claims file cannot be read or parsed at start, the `.bak` copy is used;
+if that is unusable too the sentinel starts with no claims, as on a first
+start (the first backend to list each login holds it), and keeps the bad file
+as `login_claims.json.corrupt`. `login-claims list` shows this as `load error`.
+
 ## Modes
 
 | Mode | Flag | `ALLOW`, and offers not checked | `DENY` (any reason) |
