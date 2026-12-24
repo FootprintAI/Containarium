@@ -398,8 +398,8 @@ func TestControlSharedBudgetAndProvenance(t *testing.T) {
 	}
 	f.clock.advance(time.Second)
 	at = f.route(f.client, a)
-	if f.acquire(f.client, a, at, "127.0.0.1:22").Admitted {
-		t.Fatal("a proxy rejection returned the source's share before its window ended")
+	if r := f.acquire(f.client, a, at, "127.0.0.1:22"); r.Admitted || r.Reason != pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED {
+		t.Fatalf("a proxy rejection returned the source's share before its window ended: %v", r)
 	}
 	dt = f.route(f.client, d)
 	dl := f.acquire(f.client, d, dt, "127.0.0.1:22")

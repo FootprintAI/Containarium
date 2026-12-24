@@ -9,6 +9,7 @@ import (
 
 const (
 	mainListener = pb.SSHBanListener_SSH_BAN_LISTENER_MAIN
+	shareDenied  = pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED
 	budgetDenied = pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_BUDGET_EXHAUSTED
 )
 
@@ -27,8 +28,8 @@ func (f *controlFixture) refusedUntil(r *pb.AcquireSSHUpstreamResponse, at time.
 	if r.Admitted {
 		f.t.Fatal("the source's setup was admitted past its share")
 	}
-	if r.Reason != budgetDenied {
-		f.t.Fatalf("reason = %v, want BUDGET_EXHAUSTED", r.Reason)
+	if r.Reason != shareDenied {
+		f.t.Fatalf("reason = %v, want SOURCE_SHARE_EXHAUSTED", r.Reason)
 	}
 	if got := r.GetRetryAt().AsTime(); !got.Equal(at) {
 		f.t.Fatalf("retry at %v, want %v", got, at)
@@ -58,6 +59,11 @@ func TestControlOneSourceCannotSpendTheWholeBudget(t *testing.T) {
 	// The backend still had room, so a different client gets through.
 	if _, _, other := f.acquireFrom("198.51.100.2", "client-2", "127.0.0.1:22"); !other.Admitted {
 		t.Fatal("a second source was refused although the backend budget had room")
+	}
+	// Now the backend itself is exhausted: a third address, holding nothing,
+	// gets the backend-wide reason, not the per-address one.
+	if _, _, third := f.acquireFrom("198.51.100.3", "client-3", "127.0.0.1:22"); third.Admitted || third.Reason != budgetDenied {
+		t.Fatalf("third source = %v, want refused with BUDGET_EXHAUSTED", third)
 	}
 }
 

@@ -478,10 +478,12 @@ func (c *Controller) AcquireSSHUpstream(_ context.Context, r *pb.AcquireSSHUpstr
 		return deny(pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_IDENTITY_CONFLICT, time.Time{})
 	}
 	// One client address may hold only its share of this backend's budget, so
-	// it cannot use up what every other client of the backend depends on.
+	// it cannot use up what every other client of the backend depends on. The
+	// reason differs from the gate's BUDGET_EXHAUSTED so an operator can tell
+	// "this address used its share" from "this backend is exhausted".
 	src := sourceShareKey(s.ref.RemoteAddr, key.Backend)
 	if retry, ok := c.sourceRoom(src, int(c.cfg.Policy.RiskPerAttempt), c.cfg.Now()); !ok {
-		return deny(pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_BUDGET_EXHAUSTED, retry)
+		return deny(pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED, retry)
 	}
 	lease, err := c.gate.Acquire(key, version, int(c.cfg.Policy.RiskPerAttempt))
 	if err != nil {

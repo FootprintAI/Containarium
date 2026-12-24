@@ -36,7 +36,9 @@ const (
 )
 
 // Charges reports whether Complete charges an outcome to the backend's budget
-// for a full window: every outcome but a success and a refused dial.
+// for a full window: a setup that failed without a verdict, or one rejected on
+// proxy or client authentication. Any other outcome, including one added later,
+// is not charged unless it is listed here.
 func Charges(outcome Outcome) bool {
 	return outcome == SetupFailed || outcome == ProxyAuthRejected || outcome == ClientAuthRejected
 }

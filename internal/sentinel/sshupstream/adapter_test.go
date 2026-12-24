@@ -320,16 +320,18 @@ func TestAdapterRejectsRemoteSignerRoutes(t *testing.T) {
 	}
 }
 
-// TestAdmissionDeferredNamesRetryTime puts the controller's retry time in the
-// deferral, so the sentinel log says when the address may try again.
+// TestAdmissionDeferredNamesRetryTime puts the reason, the client address,
+// the backend endpoint and the controller's retry time in the deferral, so the
+// sentinel log says who was refused for which backend and when they may try
+// again. The address and endpoint are quoted: they are not trusted text.
 func TestAdmissionDeferredNamesRetryTime(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	err := admissionDeferred(&pb.AcquireSSHUpstreamResponse{Reason: pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_BUDGET_EXHAUSTED, RetryAt: timestamppb.New(at)})
-	if want := "backend SSH admission deferred: SSH_UPSTREAM_ADMISSION_REASON_BUDGET_EXHAUSTED; retry at 2026-01-02T03:04:05Z"; err.Error() != want {
+	err := admissionDeferred(&pb.AcquireSSHUpstreamResponse{Reason: pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED, RetryAt: timestamppb.New(at)}, "198.51.100.7:50022", "192.0.2.10:22")
+	if want := `backend SSH admission deferred: SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED for client "198.51.100.7:50022" to backend "192.0.2.10:22"; retry at 2026-01-02T03:04:05Z`; err.Error() != want {
 		t.Fatalf("error = %q, want %q", err, want)
 	}
-	err = admissionDeferred(&pb.AcquireSSHUpstreamResponse{Reason: pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_STATE_UNAVAILABLE})
-	if want := "backend SSH admission deferred: SSH_UPSTREAM_ADMISSION_REASON_STATE_UNAVAILABLE"; err.Error() != want {
+	err = admissionDeferred(&pb.AcquireSSHUpstreamResponse{Reason: pb.SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_STATE_UNAVAILABLE}, "198.51.100.7:50022", "bad\nline")
+	if want := `backend SSH admission deferred: SSH_UPSTREAM_ADMISSION_REASON_STATE_UNAVAILABLE for client "198.51.100.7:50022" to backend "bad\nline"`; err.Error() != want {
 		t.Fatalf("error = %q, want %q", err, want)
 	}
 }

@@ -38,6 +38,10 @@ const (
 	SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_CAPACITY          SSHUpstreamAdmissionReason = 8
 	SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_STALE_ROUTE       SSHUpstreamAdmissionReason = 9
 	SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_INVALID_COST      SSHUpstreamAdmissionReason = 10
+	// The client address already holds its share of this backend's failure
+	// budget (in-flight setups plus charged ones inside the window). Distinct
+	// from BUDGET_EXHAUSTED, which means the backend is exhausted for everyone.
+	SSHUpstreamAdmissionReason_SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED SSHUpstreamAdmissionReason = 11
 )
 
 // Enum value maps for SSHUpstreamAdmissionReason.
@@ -54,19 +58,21 @@ var (
 		8:  "SSH_UPSTREAM_ADMISSION_REASON_CAPACITY",
 		9:  "SSH_UPSTREAM_ADMISSION_REASON_STALE_ROUTE",
 		10: "SSH_UPSTREAM_ADMISSION_REASON_INVALID_COST",
+		11: "SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED",
 	}
 	SSHUpstreamAdmissionReason_value = map[string]int32{
-		"SSH_UPSTREAM_ADMISSION_REASON_UNSPECIFIED":       0,
-		"SSH_UPSTREAM_ADMISSION_REASON_STATE_UNAVAILABLE": 1,
-		"SSH_UPSTREAM_ADMISSION_REASON_WARMUP":            2,
-		"SSH_UPSTREAM_ADMISSION_REASON_UNKNOWN_ROUTE":     3,
-		"SSH_UPSTREAM_ADMISSION_REASON_IDENTITY_CONFLICT": 4,
-		"SSH_UPSTREAM_ADMISSION_REASON_COOLDOWN":          5,
-		"SSH_UPSTREAM_ADMISSION_REASON_PROBE_BUSY":        6,
-		"SSH_UPSTREAM_ADMISSION_REASON_BUDGET_EXHAUSTED":  7,
-		"SSH_UPSTREAM_ADMISSION_REASON_CAPACITY":          8,
-		"SSH_UPSTREAM_ADMISSION_REASON_STALE_ROUTE":       9,
-		"SSH_UPSTREAM_ADMISSION_REASON_INVALID_COST":      10,
+		"SSH_UPSTREAM_ADMISSION_REASON_UNSPECIFIED":            0,
+		"SSH_UPSTREAM_ADMISSION_REASON_STATE_UNAVAILABLE":      1,
+		"SSH_UPSTREAM_ADMISSION_REASON_WARMUP":                 2,
+		"SSH_UPSTREAM_ADMISSION_REASON_UNKNOWN_ROUTE":          3,
+		"SSH_UPSTREAM_ADMISSION_REASON_IDENTITY_CONFLICT":      4,
+		"SSH_UPSTREAM_ADMISSION_REASON_COOLDOWN":               5,
+		"SSH_UPSTREAM_ADMISSION_REASON_PROBE_BUSY":             6,
+		"SSH_UPSTREAM_ADMISSION_REASON_BUDGET_EXHAUSTED":       7,
+		"SSH_UPSTREAM_ADMISSION_REASON_CAPACITY":               8,
+		"SSH_UPSTREAM_ADMISSION_REASON_STALE_ROUTE":            9,
+		"SSH_UPSTREAM_ADMISSION_REASON_INVALID_COST":           10,
+		"SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED": 11,
 	}
 )
 
@@ -1581,7 +1587,7 @@ const file_containarium_v1_ssh_upstream_proto_rawDesc = "" +
 	"policyHash\x125\n" +
 	"\bready_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\areadyAt\x12D\n" +
 	"\bbackends\x18\x03 \x03(\v2(.containarium.v1.SSHUpstreamBackendStateR\bbackends\x12C\n" +
-	"\aaliases\x18\x04 \x03(\v2).containarium.v1.SSHUpstreamIdentityAliasR\aaliases*\xa9\x04\n" +
+	"\aaliases\x18\x04 \x03(\v2).containarium.v1.SSHUpstreamIdentityAliasR\aaliases*\xe3\x04\n" +
 	"\x1aSSHUpstreamAdmissionReason\x12-\n" +
 	")SSH_UPSTREAM_ADMISSION_REASON_UNSPECIFIED\x10\x00\x123\n" +
 	"/SSH_UPSTREAM_ADMISSION_REASON_STATE_UNAVAILABLE\x10\x01\x12(\n" +
@@ -1594,7 +1600,8 @@ const file_containarium_v1_ssh_upstream_proto_rawDesc = "" +
 	"&SSH_UPSTREAM_ADMISSION_REASON_CAPACITY\x10\b\x12-\n" +
 	")SSH_UPSTREAM_ADMISSION_REASON_STALE_ROUTE\x10\t\x12.\n" +
 	"*SSH_UPSTREAM_ADMISSION_REASON_INVALID_COST\x10\n" +
-	"*\xdb\x02\n" +
+	"\x128\n" +
+	"4SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED\x10\v*\xdb\x02\n" +
 	"\x12SSHUpstreamOutcome\x12$\n" +
 	" SSH_UPSTREAM_OUTCOME_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eSSH_UPSTREAM_OUTCOME_SSH_READY\x10\x01\x12$\n" +

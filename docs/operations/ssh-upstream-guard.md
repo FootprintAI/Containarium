@@ -92,15 +92,31 @@ two, never the whole budget while it has more than one attempt; a budget of one
 attempt gives it to any address. At the defaults (budget 2, risk 1, window
 600 s, setup timeout 30 s) that is one attempt:
 
-- After one such setup, the address is refused (`BUDGET_EXHAUSTED`) for that
-  backend for 600 s after a failure, or 630 s after an abandoned setup start; a
-  second login from it while the first is in its handshake is refused too. Every
-  user behind one NAT, bastion or CI egress address shares this one attempt. The
-  client sees a failed login; the retry time is in the sentinel's logs.
+- After one such setup, the address is refused (`SOURCE_SHARE_EXHAUSTED`) for
+  that backend for 600 s after a failure, or 630 s after an abandoned setup
+  start. Every user behind one NAT, bastion or CI egress address shares this one
+  attempt. The client sees a failed login.
+- A second login from the same address while the first is in its handshake is
+  refused outright, not delayed. Parallel connections from one address (a CI
+  matrix, `ansible` forks, parallel `scp`/`rsync`) fail at the default policy.
+- On a stock configuration the realistic triggers are an interrupted or
+  abandoned key login, `HOST_KEY_FAILED`, a pipe-create error after the dial,
+  and `PROXY_AUTH_REJECTED` (the backend rejecting the sentinel's own key, a
+  platform-side fault that the client's address then pays for). A rejected
+  client password needs an operator-defined pass-through password route; the
+  generated routes do not pass passwords through.
 - A success, a refused TCP dial or a connect failure returns the share at once.
 - Another address still has the remaining unit. So one address can no longer
   exhaust the default budget, but two addresses can, each with one abandoned
-  probe; the regression test characterizes both.
+  probe; the regression tests characterize both. A charged failure still starts
+  the backend-wide backoff and single-probe recovery for every client.
+
+The sentinel logs a refusal as
+`backend SSH admission deferred: SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED for client "<addr>" to backend "<endpoint>"; retry at <time>`.
+`BUDGET_EXHAUSTED` in the same line means the backend's budget is spent for
+every address. When the refusal is caused by a setup still in its handshake,
+the retry time is the worst case (that setup's lease deadline plus the window);
+the share normally returns as soon as the handshake ends.
 
 The share is keyed by the normalized transport address (an IPv4-mapped form is
 the IPv4 address; IPv6 is not grouped by prefix), shared across both listeners,
