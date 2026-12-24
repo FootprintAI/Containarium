@@ -155,6 +155,11 @@ func buildBinaryServerMux(binaryPath string, manager *Manager) *http.ServeMux {
 	// handler's own method check above. See TunnelTokenDeregisterHandler.
 	mux.Handle("DELETE /sentinel/tunnel-tokens", auth.SentinelHMACMiddleware(manager.adminSecret, manager.TunnelTokenDeregisterHandler()))
 
+	// Which owner holds each tunnel spot id and public name (#4566): list,
+	// bind, release. Admin-secret gated: it decides who receives a name's
+	// traffic. See TunnelClaimsHandler.
+	mux.Handle("/sentinel/tunnel-claims", auth.SentinelHMACMiddleware(manager.adminSecret, manager.TunnelClaimsHandler()))
+
 	// Take a backend out of unpinned placement rotation, and back in (#3508).
 	// Admin-secret gated like the token endpoints: a compromised daemon must
 	// not be able to cordon its neighbours.

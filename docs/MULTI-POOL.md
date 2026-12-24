@@ -314,6 +314,91 @@ What it does and does not do:
 - Not included yet: `ListBackends` and `containarium backends` do not show the
   flag.
 
+## Who holds a spot id and a public name
+
+A tunnel spot id and a public name (hostname, alias, base domain) belong to the
+first **owner** that claims them. The sentinel writes the binding to
+`/etc/containarium/tunnel-claims.json` before it accepts the claim, and keeps it
+across disconnects and restarts.
+
+- The owner of a tunnel session is its token's host id: tokens shaped
+  `<host-id>.<secret>` (the secret is the part after the last dot) share the
+  owner `host:<host-id>`, so a reissued token keeps the host's bindings. A token
+  without a dot is its own owner, `token:<id>`: hosts that share one such token
+  share its bindings, and replacing that token needs a `bind` or `release`.
+- A primary that registers with `POST /sentinel/primaries` is owned by its pool,
+  `pool:<pool>`. **Known limit:** every caller of that endpoint signs with the
+  same cluster secret, and the sentinel takes the pool named in the request as
+  given. The callers are one trust domain: a daemon that holds the secret and
+  names another pool acts as that pool. The bindings protect HTTP-registered
+  names from tunnel token holders and from other pools' honest daemons, not
+  from a holder of the cluster secret. Give that secret only to hosts you
+  would trust with every HTTP-registered pool; a host that should hold only
+  its own names registers through a tunnel token.
+- A pool's primary is heartbeated and removed (`PUT` and `DELETE
+  /sentinel/primaries/{pool}`) only by the owner that registered it. A daemon
+  that names a pool whose primary a tunnel session holds gets `409`.
+- The pool a handshake declares decides nothing here: a token valid for any
+  pool cannot take a name by naming its holder's pool.
+
+A claim is refused when another owner holds the same spot id, the same name or
+the same base domain, when the name is under another owner's base domain, when
+the base domain is over a name another owner holds or over or under one of
+their base domains, or when it would replace a pool's live primary registered
+by another owner. A base domain *under* another owner's exact hostname is
+accepted: an exact name routes only itself. A tunnel handshake is rejected
+with the reason; `POST /sentinel/primaries` answers `409`.
+
+- A name must be a plain DNS name of two labels or more. A single label, a
+  `*.` wildcard or a name with a port is refused (`400` over HTTP).
+- A tunnel session binds its public names only when it becomes a primary (it
+  declares a public hostname and port). Its spot id is bound either way.
+- One refused name refuses the whole registration or session, and a refused
+  registration or session binds nothing.
+- The owner of a per-host token (`host:<host-id>`) can claim at most 64 spot
+  ids and 1024 names, counting everything it has ever bound. At the name limit
+  it keeps its session and the names it holds; further names are left out and
+  logged. A shared token (`token:<id>`), a pool registered over HTTP and
+  `bind` are not limited.
+- Pools that register over HTTP are checked against each other for one thing
+  only: the same hostname or alias. They can hold the same base domain
+  together (`list` shows one line per holder), and one pool's names can lie
+  under another pool's base domain, as before this feature: an exact name is
+  routed before a base domain. Two daemons started without
+  `--public-base-domain` both advertise their `--base-domain` and both
+  register. Every rule above still applies between a pool and a tunnel owner.
+
+Bindings do not expire, and they are kept in every sentinel mode. The file is
+on the sentinel's own disk: a replacement sentinel instance without it starts
+first-come again. Operators manage bindings with the admin secret:
+
+```bash
+containarium sentinel tunnel-claims list    --url http://<sentinel>:8888
+containarium sentinel tunnel-claims release --url http://<sentinel>:8888 --spot-id <id>
+containarium sentinel tunnel-claims release --url http://<sentinel>:8888 --name app.example.com
+containarium sentinel tunnel-claims release --url http://<sentinel>:8888 --owner host:<host-id>
+containarium sentinel tunnel-claims bind    --url http://<sentinel>:8888 --owner host:<host-id> --name app.example.com
+```
+
+- **Moving a name or a spot id to another host**: release it, or `bind` it to
+  the new owner. `bind` skips the overlap rule, so it is also how to allow one
+  host's hostname under another host's base domain.
+- **Decommissioning a host**: `sentinel deregister-token --token-prefix
+  <host-id>. --release-claims` revokes its tokens, closes its sessions and frees
+  its bindings. Without `--release-claims` the bindings stay, and the same
+  machine joining again under a new host id is refused on its spot id. The
+  sentinel confirms the release with the response header
+  `X-Containarium-Tunnel-Claims-Released`; the command fails if a sentinel
+  that predates the option answers without it.
+- **Releasing does not disconnect anyone.** Revoke the holder's token first if
+  it must not simply claim the name again.
+- **`CONTAINARIUM_TUNNEL_CLAIMS_MODE=learn`** makes the sentinel record
+  overlapping claims and not refuse them. Use it for one start when adopting an
+  existing layout, then unset it.
+- **An unreadable file** makes the store read-only: owners keep what the backup
+  (`tunnel-claims.json.bak`) says they hold, nothing new is bound, and `list`
+  shows `read-only: true` with the error. Repair or remove the file and restart.
+
 ## Trade-offs
 
 - **One sentinel = single point of failure for both pools.** A sentinel outage takes both pools' inbound traffic down. We accept this for simplicity; if SLA matters, run a regional GLB with multiple sentinels.

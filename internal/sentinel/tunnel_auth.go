@@ -136,15 +136,33 @@ func (tp *TokenPolicy) Deny(token string) {
 // literal (dot included) so "abc" cannot accidentally match "abcd.xyz". A
 // prefix matching nothing is a no-op, not an error, for the same reason
 // Deny's no-match case is a no-op.
-func (tp *TokenPolicy) DenyPrefix(prefix string) {
+//
+// It returns the ids (tunnelTokenID) of the tokens it removed, so the caller
+// can end the sessions those tokens opened.
+func (tp *TokenPolicy) DenyPrefix(prefix string) []string {
 	tp.mu.Lock()
 	defer tp.mu.Unlock()
+	var ids []string
 	for token := range tp.rules {
 		if strings.HasPrefix(token, prefix) {
 			delete(tp.rules, token)
 			tp.unindexLocked(token)
+			ids = append(ids, tunnelTokenID(token))
 		}
 	}
+	return ids
+}
+
+// HasTokenID reports whether a token with this id is registered. The tunnel
+// server asks it again once a session is in the registry, so a token revoked
+// between the proof check and the registration does not keep its session.
+func (tp *TokenPolicy) HasTokenID(tokenID string) bool {
+	if tp == nil {
+		return false
+	}
+	tp.mu.RLock()
+	defer tp.mu.RUnlock()
+	return len(tp.byID[tokenID]) > 0
 }
 
 // PolicyFromCLI builds a TokenPolicy from a single back-compat token (any
@@ -194,27 +212,58 @@ func (tp *TokenPolicy) Validate(token string, pool Pool) error {
 // keying material under one of them, and then applies the same pool rule
 // as Validate. Comparison is constant-time. A nil policy rejects.
 func (tp *TokenPolicy) ValidateProof(tokenID, proof string, ekm []byte, pool Pool) error {
+	_, err := tp.ValidateProofOwner(tokenID, proof, ekm, pool)
+	return err
+}
+
+// tokenOwner is who a token belongs to: the "<host-id>" part of a
+// "<host-id>.<secret>" token, so a host's original and reissued tokens share
+// one owner, or the token's own id for a token without that shape. The
+// secret is the part after the LAST dot: a host id may itself contain dots,
+// and two such hosts must not become one owner.
+func tokenOwner(token string) string {
+	if i := strings.LastIndex(token, "."); i > 0 {
+		return hostOwner(token[:i])
+	}
+	return "token:" + tunnelTokenID(token)
+}
+
+// hostOwner is the owner of every token minted for hostID.
+func hostOwner(hostID string) string { return "host:" + hostID }
+
+// poolOwner is the owner of the names a pool's primary registers over HTTP,
+// where the caller is authenticated as a cluster daemon and not by a tunnel
+// token.
+func poolOwner(pool Pool) string { return "pool:" + string(pool) }
+
+// ValidateProofOwner is ValidateProof that also returns the owner of the
+// token whose proof matched, which a registry uses to keep one host from
+// taking over another host's spot id.
+func (tp *TokenPolicy) ValidateProofOwner(tokenID, proof string, ekm []byte, pool Pool) (string, error) {
 	if tp == nil {
-		return fmt.Errorf("no token policy configured")
+		return "", fmt.Errorf("no token policy configured")
 	}
 	got, err := base64.StdEncoding.DecodeString(proof)
 	if err != nil {
-		return fmt.Errorf("invalid proof encoding")
+		return "", fmt.Errorf("invalid proof encoding")
 	}
 	tp.mu.RLock()
 	candidates := append([]string(nil), tp.byID[tokenID]...)
 	tp.mu.RUnlock()
 	if len(candidates) == 0 {
-		return fmt.Errorf("invalid token")
+		return "", fmt.Errorf("invalid token")
 	}
 	for _, token := range candidates {
 		mac := hmac.New(sha256.New, []byte(token))
 		mac.Write(ekm)
 		if subtle.ConstantTimeCompare(mac.Sum(nil), got) == 1 {
-			return tp.Validate(token, pool)
+			if err := tp.Validate(token, pool); err != nil {
+				return "", err
+			}
+			return tokenOwner(token), nil
 		}
 	}
-	return fmt.Errorf("invalid token proof")
+	return "", fmt.Errorf("invalid token proof")
 }
 
 // TunnelHandshake is sent by the spot (tunnel client) to the sentinel (tunnel server)
@@ -243,6 +292,17 @@ type TunnelHandshake struct {
 	PublicAliases     []string `json:"public_aliases,omitempty"`
 	PublicBaseDomains []string `json:"public_base_domains,omitempty"`
 	PublicPort        int      `json:"public_port,omitempty"`
+
+	// owner and tokenID are set by validateHandshakeV2 from the token whose
+	// proof matched; they are never read from the wire.
+	owner   string
+	tokenID string
+}
+
+// promotesPrimary reports whether this handshake asks to be registered as
+// its pool's primary. Only then are its public names routed, and bound.
+func (hs *TunnelHandshake) promotesPrimary() bool {
+	return hs.PublicHostname != "" && hs.PublicPort != 0
 }
 
 // TunnelHandshakeResponse is sent by the sentinel back to the spot after
@@ -365,5 +425,11 @@ func validateHandshakeV2(hs *TunnelHandshake, policy *TokenPolicy, ekm []byte) e
 	if len(ekm) != tunnelTokenProofLen {
 		return fmt.Errorf("no session keying material to check the proof against")
 	}
-	return policy.ValidateProof(hs.TokenID, hs.Proof, ekm, hs.Pool)
+	owner, err := policy.ValidateProofOwner(hs.TokenID, hs.Proof, ekm, hs.Pool)
+	if err != nil {
+		return err
+	}
+	hs.owner = owner
+	hs.tokenID = hs.TokenID
+	return nil
 }

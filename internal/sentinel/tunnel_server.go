@@ -55,7 +55,11 @@ type TunnelServer struct {
 	tlsConfig *tls.Config
 
 	// Callbacks for Manager integration
-	OnConnect    func(spot *TunnelSpot)
+	OnConnect func(spot *TunnelSpot)
+	// ClaimCheck, when set, can refuse a validated handshake before anything
+	// is registered. The Manager uses it to keep a second owner from
+	// replacing a pool's live primary.
+	ClaimCheck   func(hs *TunnelHandshake) error
 	OnDisconnect func(spot *TunnelSpot)
 
 	// Active proxy listeners per spot. Keyed by spotID and tagged with the
@@ -240,6 +244,25 @@ func (ts *TunnelServer) handleConnection(ctx context.Context, conn net.Conn) {
 		return
 	}
 
+	// Every claim below is keyed on the owner of the token whose proof
+	// matched. A handshake that reached here without one is refused, so a
+	// validator that stops setting it cannot switch the checks off.
+	if hs.owner == "" {
+		log.Printf("[tunnel-server] handshake from %s has no token owner; refusing", remoteAddr)
+		_ = writeHandshakeResponse(conn, &TunnelHandshakeResponse{OK: false, Error: "handshake has no token owner"})
+		_ = conn.Close()
+		return
+	}
+
+	if ts.ClaimCheck != nil {
+		if err := ts.ClaimCheck(hs); err != nil {
+			log.Printf("[tunnel-server] handshake refused from %s: %v", remoteAddr, err)
+			_ = writeHandshakeResponse(conn, &TunnelHandshakeResponse{OK: false, Error: err.Error()})
+			_ = conn.Close()
+			return
+		}
+	}
+
 	// Clear deadline after successful handshake validation
 	_ = conn.SetDeadline(time.Time{})
 
@@ -268,10 +291,23 @@ func (ts *TunnelServer) handleConnection(ctx context.Context, conn net.Conn) {
 		return
 	}
 
+	// The token may have been revoked after its proof was checked above and
+	// before the session was in the registry, where the revocation's sweep
+	// (TunnelRegistry.RevokeToken) could not see it yet. A revocation removes
+	// the token from the policy first and sweeps second, so asking the policy
+	// again now, with the session registered, leaves no gap between the two.
+	if !ts.policy.HasTokenID(hs.tokenID) {
+		log.Printf("[tunnel-server] token for %q was revoked during the handshake; closing", hs.SpotID)
+		_ = writeHandshakeResponse(conn, &TunnelHandshakeResponse{OK: false, Error: "invalid token"})
+		ts.dropRegistration(hs.SpotID, gen, true)
+		_ = session.Close()
+		return
+	}
+
 	// Send success response
 	if err := writeHandshakeResponse(conn, &TunnelHandshakeResponse{OK: true, AssignedIP: localIP}); err != nil {
 		log.Printf("[tunnel-server] failed to send handshake response to %q: %v", hs.SpotID, err)
-		ts.registry.Unregister(hs.SpotID)
+		ts.dropRegistration(hs.SpotID, gen, false)
 		_ = session.Close()
 		return
 	}
@@ -302,6 +338,37 @@ func (ts *TunnelServer) handleConnection(ctx context.Context, conn net.Conn) {
 	// keeps this cleanup from firing against a LATER registration of the same
 	// spot (#769).
 	ts.spawn(func() { ts.monitorSession(hs.SpotID, gen, session) })
+}
+
+// dropRegistration removes a registration that handleConnection made and then
+// has to give up, before its monitor exists. If the spot was reconnecting,
+// Register already closed and replaced the earlier session, whose monitor
+// sees a superseded generation and cleans up nothing; so whatever that
+// earlier session left with the manager (its backend, its pool primary, its
+// proxy listeners) is torn down here, through the same OnDisconnect a closed
+// session gets. Nothing happens when a newer registration has already taken
+// the spot. unclaim also takes back the spot id and names this registration
+// newly bound: set it when the session is refused because its token is no
+// longer valid, so a revoked host does not keep, or win back, bindings that
+// were released.
+func (ts *TunnelServer) dropRegistration(spotID string, gen uint64, unclaim bool) {
+	spot := ts.registry.UnregisterIfCurrent(spotID, gen)
+	if spot == nil {
+		return
+	}
+	ts.mu.Lock()
+	if set, ok := ts.proxies[spotID]; ok && set.gen <= gen {
+		ts.closeProxiesLocked(spotID)
+	}
+	ts.mu.Unlock()
+	if unclaim {
+		if err := ts.registry.UnclaimSpot(spot); err != nil {
+			log.Printf("[tunnel-server] could not take back the claim of refused spot %q: %v", spotID, err)
+		}
+	}
+	if ts.OnDisconnect != nil {
+		ts.OnDisconnect(spot)
+	}
 }
 
 // validate checks a handshake read from a TLS tunnel session against the

@@ -19,6 +19,7 @@ var (
 	sentinelDeregisterTokenSecret      string
 	sentinelDeregisterTokenKind        = sentinelTokenKindTunnelJoin
 	sentinelDeregisterTokenBackend     string
+	sentinelDeregisterTokenRelease     bool
 )
 
 var sentinelDeregisterTokenCmd = &cobra.Command{
@@ -49,6 +50,11 @@ removed, is success, not an error — a decommission caller cannot know in
 advance whether registration ever landed, and the end state is identical
 either way.
 
+Revoking a token or a prefix also closes the live tunnel sessions it opened.
+The host's spot id and public names stay bound to it, so no other host can
+claim them, until they are released: pass --release-claims with --token-prefix
+when decommissioning a host, or use "sentinel tunnel-claims release".
+
 The request is authenticated with the same admin secret as register-token:
 CONTAINARIUM_SENTINEL_ADMIN_SECRET.
 
@@ -77,6 +83,8 @@ func init() {
 	sentinelDeregisterTokenCmd.Flags().Var(&sentinelDeregisterTokenKind, "kind", `Which credential to remove: "tunnel-join" (default) or "audit-ingest" (a backend's SSH session shipper token, #2415)`)
 	sentinelDeregisterTokenCmd.Flags().StringVar(&sentinelDeregisterTokenBackend, "backend", "", "Backend id whose audit-ingest token to remove (required for --kind audit-ingest)")
 
+	sentinelDeregisterTokenCmd.Flags().BoolVar(&sentinelDeregisterTokenRelease, "release-claims", false, "With --token-prefix: also release the spot ids and public names bound to that host id, so another host can claim them (see `sentinel tunnel-claims`)")
+
 	_ = sentinelDeregisterTokenCmd.MarkFlagRequired("url")
 }
 
@@ -90,6 +98,9 @@ func runSentinelDeregisterToken(cmd *cobra.Command, args []string) error {
 		body     []byte
 		err      error
 	)
+	if sentinelDeregisterTokenRelease && sentinelDeregisterTokenTokenPrefix == "" {
+		return fmt.Errorf("--release-claims applies only with --token-prefix")
+	}
 	switch sentinelDeregisterTokenKind {
 	case sentinelTokenKindAuditIngest:
 		if sentinelDeregisterTokenBackend == "" {
@@ -112,16 +123,28 @@ func runSentinelDeregisterToken(cmd *cobra.Command, args []string) error {
 		}
 		endpoint = sentinelDeregisterTokenSentinelURL + "/sentinel/tunnel-tokens"
 		body, err = json.Marshal(sentinel.TunnelTokenDeregisterRequest{
-			Token:       sentinelDeregisterTokenToken,
-			TokenPrefix: sentinelDeregisterTokenTokenPrefix,
+			Token:         sentinelDeregisterTokenToken,
+			TokenPrefix:   sentinelDeregisterTokenTokenPrefix,
+			ReleaseClaims: sentinelDeregisterTokenRelease,
 		})
 	}
 	if err != nil {
 		return err
 	}
 
-	if err := sendSentinelAdminRequest(http.MethodDelete, endpoint, sentinelDeregisterTokenSecret, body); err != nil {
+	header, err := sendSentinelAdminRequestHeader(http.MethodDelete, endpoint, sentinelDeregisterTokenSecret, body)
+	if err != nil {
 		return err
+	}
+	if sentinelDeregisterTokenRelease {
+		// A sentinel that predates release_claims ignores the field and
+		// answers the same 204; only the header says the release happened.
+		released := header.Get(sentinel.TunnelClaimsReleasedHeader)
+		if released == "" {
+			return fmt.Errorf("the tokens are revoked, but the sentinel did not confirm releasing the host's bindings (it may predate --release-claims); upgrade it, or release them with `sentinel tunnel-claims release --owner host:<host-id>`")
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "token deregistered; %s binding(s) released\n", released)
+		return nil
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "token deregistered\n")
 	return nil

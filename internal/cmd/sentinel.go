@@ -408,9 +408,7 @@ func runSentinel(cmd *cobra.Command, args []string) error {
 			if err := applyTunnelAPIBindAddr(tunnelServer, sentinelTunnelAPIBindAddr); err != nil {
 				return err
 			}
-			tunnelServer.OnConnect = manager.OnTunnelConnect
-			tunnelServer.OnDisconnect = manager.OnTunnelDisconnect
-			manager.SetTunnelRegistry(registry)
+			manager.AttachTunnelServer(tunnelServer, registry, sentinel.DefaultTunnelClaimStorePath, sentinel.TunnelClaimModeFromEnv())
 			manager.InitBYOCRoutes(sentinel.DefaultBYOCRouteStorePath)
 			manager.SetTunnelPolicy(tunnelPolicy)
 			manager.SetHTTPSListener(connMux.HTTPSChanListener())
@@ -517,9 +515,7 @@ func runSentinel(cmd *cobra.Command, args []string) error {
 		if err := applyTunnelAPIBindAddr(tunnelServer, sentinelTunnelAPIBindAddr); err != nil {
 			return err
 		}
-		tunnelServer.OnConnect = manager.OnTunnelConnect
-		tunnelServer.OnDisconnect = manager.OnTunnelDisconnect
-		manager.SetTunnelRegistry(registry)
+		manager.AttachTunnelServer(tunnelServer, registry, sentinel.DefaultTunnelClaimStorePath, sentinel.TunnelClaimModeFromEnv())
 		manager.InitBYOCRoutes(sentinel.DefaultBYOCRouteStorePath)
 		manager.SetTunnelPolicy(tunnelPolicy)
 		manager.SetHTTPSListener(connMux.HTTPSChanListener())

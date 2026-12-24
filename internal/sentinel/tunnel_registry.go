@@ -1,6 +1,7 @@
 package sentinel
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log"
@@ -56,6 +57,15 @@ type TunnelSpot struct {
 	// tell "my registration" from "the one that replaced me", that stale
 	// watcher tears down the fresh one — see UnregisterIfCurrent (#769).
 	Generation uint64
+
+	// owner and tokenID identify the token that authenticated this session.
+	// owner stops another token holder taking over the spot id; tokenID and
+	// owner let a revoked token end the session it opened.
+	owner   string
+	tokenID string
+	// newClaims is what this registration newly bound in the claim store, so
+	// a registration that is then refused can take it back.
+	newClaims TunnelClaimReceipt
 }
 
 // The indirection seams over the `ip addr` calls. Configuring a loopback
@@ -97,6 +107,9 @@ type TunnelRegistry struct {
 	// cleartextRefused counts cleartext sessions the tunnel server turned
 	// away. Written from accept goroutines, read by /metrics and /status.
 	cleartextRefused atomic.Uint64
+	// claims records which owner holds each spot id and public name. It
+	// outlives sessions; see TunnelClaimStore.
+	claims *TunnelClaimStore
 }
 
 // SessionStats returns the registered sessions split by transport plus the
@@ -124,6 +137,18 @@ func NewTunnelRegistry() *TunnelRegistry {
 	return &TunnelRegistry{
 		spots:   make(map[string]*TunnelSpot),
 		usedIPs: make(map[byte]string),
+		claims:  NewTunnelClaimStore(),
+	}
+}
+
+// SetClaimStore replaces the registry's in-memory claim store with store,
+// normally the persisted one. Call it before the tunnel server accepts
+// sessions.
+func (r *TunnelRegistry) SetClaimStore(store *TunnelClaimStore) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if store != nil {
+		r.claims = store
 	}
 }
 
@@ -138,6 +163,49 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 	defer r.mu.Unlock()
 
 	spotID := hs.SpotID
+
+	// A spot id and its public names belong to the token owner that first
+	// claimed them, and stay with it across disconnects and restarts (see
+	// TunnelClaimStore). The claim is checked and recorded here, under the
+	// registry lock, so no session is registered on a claim that lost.
+	if old, ok := r.spots[spotID]; ok && old.owner != "" && old.owner != hs.owner {
+		return "", 0, fmt.Errorf("spot_id %q is held by another owner", spotID)
+	}
+	// Public names are bound only for a handshake that will be promoted to a
+	// primary (the same condition as Manager.OnTunnelConnect). Any other
+	// session routes none of them, and a binding is permanent.
+	var names, bases []string
+	if hs.promotesPrimary() {
+		names = append([]string{hs.PublicHostname}, hs.PublicAliases...)
+		bases = hs.PublicBaseDomains
+	}
+	aliases, baseDomains := hs.PublicAliases, hs.PublicBaseDomains
+	newClaims, err := r.claims.ClaimNew(hs.owner, spotID, names, bases)
+	if errors.Is(err, ErrTunnelClaimLimit) && len(names) > 0 {
+		// A host at its limit keeps serving what it holds: the session is
+		// registered with the names already bound to it and without the new
+		// ones, which stay unbound and unrouted. Only a hostname it does not
+		// hold (or a spot id past the limit) still refuses the session.
+		heldNames, heldBases := r.claims.Held(hs.owner, names, bases)
+		if len(heldNames) == 0 || heldNames[0] != hs.PublicHostname {
+			return "", 0, err
+		}
+		limitErr := err
+		if newClaims, err = r.claims.ClaimNew(hs.owner, spotID, heldNames, heldBases); err == nil {
+			log.Printf("[tunnel-registry] spot %q: %v; serving the %d name(s) and %d base domain(s) it already holds, without the new ones", spotID, limitErr, len(heldNames), len(heldBases))
+			aliases, baseDomains = heldNames[1:], heldBases
+		}
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	// From here on a failure must take back what was just bound.
+	fail := func(err error) (string, uint64, error) {
+		if uerr := r.claims.Unclaim(newClaims); uerr != nil {
+			log.Printf("[tunnel-registry] could not take back the claim of a failed registration of %q: %v", spotID, uerr)
+		}
+		return "", 0, err
+	}
 
 	// If this spotID is already registered, reuse its loopback IP
 	// This prevents sshpiper config from going stale during reconnects
@@ -172,18 +240,18 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 		// treats "already exists" as reuse — so the normal path costs one
 		// `ip addr add` that immediately reports the alias is present.
 		if err := addAlias(localIP); err != nil {
-			return "", 0, fmt.Errorf("re-assert loopback alias %s on reconnect: %w", localIP, err)
+			return fail(fmt.Errorf("re-assert loopback alias %s on reconnect: %w", localIP, err))
 		}
 	} else {
 		var err error
 		octet, err = r.allocateOctet(spotID)
 		if err != nil {
-			return "", 0, err
+			return fail(err)
 		}
 		localIP = fmt.Sprintf("127.0.0.%d", octet)
 		if err := addAlias(localIP); err != nil {
 			delete(r.usedIPs, octet)
-			return "", 0, fmt.Errorf("add loopback alias %s: %w", localIP, err)
+			return fail(fmt.Errorf("add loopback alias %s: %w", localIP, err))
 		}
 	}
 
@@ -200,17 +268,66 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 		Ports:             hs.Ports,
 		Pool:              hs.Pool,
 		PublicHostname:    hs.PublicHostname,
-		PublicAliases:     hs.PublicAliases,
-		PublicBaseDomains: hs.PublicBaseDomains,
+		PublicAliases:     aliases,
+		PublicBaseDomains: baseDomains,
 		PublicPort:        hs.PublicPort,
 		Connected:         time.Now(),
 		Transport:         transport,
 		Generation:        gen,
+		owner:             hs.owner,
+		tokenID:           hs.tokenID,
+		newClaims:         newClaims,
 	}
 	r.spots[spotID] = spot
 
 	log.Printf("[tunnel-registry] registered spot %q at %s gen=%d transport=%s (ports: %v, pool: %q, primary_host: %q)", spotID, localIP, gen, transport, hs.Ports, hs.Pool, hs.PublicHostname)
 	return localIP, gen, nil
+}
+
+// UnclaimSpot takes back what the registration of spot newly bound in the
+// claim store (TunnelClaimStore.Unclaim), for a registration that is refused
+// after it was made. It keeps what a live session still relies on: the spot
+// id when a newer registration of the same spot is in the registry, and any
+// name another registered primary of the same owner declares. Such a session
+// found the binding already held, so it is in no receipt of its own. Register
+// claims and inserts under this same lock, so a session is seen here either
+// with its claim and its entry, or with neither.
+func (r *TunnelRegistry) UnclaimSpot(spot *TunnelSpot) error {
+	if spot == nil || spot.newClaims.Empty() {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rc := spot.newClaims
+	inUse := map[string]bool{}
+	for _, s := range r.spots {
+		if s.ID == spot.ID && s.Generation == spot.Generation {
+			continue // the registration being taken back
+		}
+		if s.ID == rc.spotID {
+			rc.spotID = ""
+		}
+		if s.owner != rc.owner || s.PublicHostname == "" || s.PublicPort == 0 {
+			continue
+		}
+		for _, n := range normalizeClaimNames(append([]string{s.PublicHostname}, s.PublicAliases...)) {
+			inUse["n:"+n] = true
+		}
+		for _, b := range normalizeClaimNames(s.PublicBaseDomains) {
+			inUse["b:"+b] = true
+		}
+	}
+	keep := func(kind string, names []string) []string {
+		var out []string
+		for _, n := range names {
+			if !inUse[kind+n] {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	rc.exact, rc.base = keep("n:", rc.exact), keep("b:", rc.base)
+	return r.claims.Unclaim(rc)
 }
 
 // UnregisterIfCurrent removes the spot ONLY when the registered entry is still
@@ -243,6 +360,34 @@ func (r *TunnelRegistry) UnregisterIfCurrent(spotID string, gen uint64) *TunnelS
 	}
 	r.unregisterLocked(spotID)
 	return spot
+}
+
+// RevokeToken ends the live sessions a revoked credential opened: every
+// session opened with a token whose id is in tokenIDs, and, when ownerHost is
+// set, every session owned by that host id. It returns how many sessions it
+// closed. Closing the session makes the server's monitor unregister the spot
+// and its routes.
+func (r *TunnelRegistry) RevokeToken(tokenIDs []string, ownerHost string) int {
+	revoked := make(map[string]bool, len(tokenIDs))
+	for _, id := range tokenIDs {
+		if id != "" {
+			revoked[id] = true
+		}
+	}
+	r.mu.RLock()
+	var sessions []*yamux.Session
+	for _, s := range r.spots {
+		if revoked[s.tokenID] || (ownerHost != "" && s.owner == hostOwner(ownerHost)) {
+			if s.Session != nil {
+				sessions = append(sessions, s.Session)
+			}
+		}
+	}
+	r.mu.RUnlock()
+	for _, sess := range sessions {
+		_ = sess.Close()
+	}
+	return len(sessions)
 }
 
 // UnregisterAll iterates every registered spot and unregisters it.
