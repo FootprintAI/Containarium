@@ -52,6 +52,9 @@ spec:
             authorized-keys Secret, and NetworkPolicy that make it SSH-reachable
             and MCP-native.
           type: object
+          x-kubernetes-validations:
+            - rule: "(has(self.spec) && has(self.spec.tenant) && size(self.spec.tenant) > 0 ? self.spec.tenant : self.metadata.name) == (has(oldSelf.spec) && has(oldSelf.spec.tenant) && size(oldSelf.spec.tenant) > 0 ? oldSelf.spec.tenant : oldSelf.metadata.name)"
+              message: "the tenant (spec.tenant, or the name when it is empty) is immutable: delete the Box and create a new one to change it"
           properties:
             apiVersion:
               type: string
