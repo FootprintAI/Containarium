@@ -502,9 +502,8 @@ func TestWiring_PrimariesHandlerRefusesNamesHeldByAnotherOwner(t *testing.T) {
 		t.Fatalf("first registration: %d", c)
 	}
 	for what, body := range map[string]string{
-		"another pool's hostname":          `{"pool":"p2","hostname":"p1.example.com","port":443}`,
-		"a name under another pool's base": `{"pool":"p2","hostname":"p2.example.org","aliases":["v.apps.example.com"],"port":443}`,
-		"a tunnel owner's name":            `{"pool":"p2","hostname":"TUNNEL.example.com","port":443}`,
+		"another pool's hostname": `{"pool":"p2","hostname":"p1.example.com","port":443}`,
+		"a tunnel owner's name":   `{"pool":"p2","hostname":"TUNNEL.example.com","port":443}`,
 	} {
 		if c := post(body); c != http.StatusConflict {
 			t.Errorf("%s: status %d, want 409", what, c)

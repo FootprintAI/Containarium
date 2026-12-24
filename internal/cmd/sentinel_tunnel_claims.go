@@ -76,6 +76,12 @@ var sentinelTunnelClaimsListCmd = &cobra.Command{
 			sort.Strings(keys)
 			for _, k := range keys {
 				fmt.Fprintf(out, "%-12s %-40s %s\n", sec.kind, k, sec.m[k])
+				if sec.kind == "base-domain" {
+					// Pools that register over HTTP can hold one base domain together.
+					for _, o := range snap.BaseShared[k] {
+						fmt.Fprintf(out, "%-12s %-40s %s\n", sec.kind, k, o)
+					}
+				}
 			}
 		}
 		return nil

@@ -347,8 +347,18 @@ with the reason; `POST /sentinel/primaries` answers `409`.
   declares a public hostname and port). Its spot id is bound either way.
 - One refused name refuses the whole registration or session, and a refused
   registration or session binds nothing.
-- One owner can claim at most 64 spot ids and 1024 names. `bind` is not
-  limited.
+- The owner of a per-host token (`host:<host-id>`) can claim at most 64 spot
+  ids and 1024 names, counting everything it has ever bound. At the name limit
+  it keeps its session and the names it holds; further names are left out and
+  logged. A shared token (`token:<id>`), a pool registered over HTTP and
+  `bind` are not limited.
+- Pools that register over HTTP are checked against each other for one thing
+  only: the same hostname or alias. They can hold the same base domain
+  together (`list` shows one line per holder), and one pool's names can lie
+  under another pool's base domain, as before this feature: an exact name is
+  routed before a base domain. Two daemons started without
+  `--public-base-domain` both advertise their `--base-domain` and both
+  register. Every rule above still applies between a pool and a tunnel owner.
 
 Bindings do not expire, and they are kept in every sentinel mode. The file is
 on the sentinel's own disk: a replacement sentinel instance without it starts

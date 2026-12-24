@@ -1,6 +1,7 @@
 package sentinel
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log"
@@ -178,7 +179,23 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 		names = append([]string{hs.PublicHostname}, hs.PublicAliases...)
 		bases = hs.PublicBaseDomains
 	}
+	aliases, baseDomains := hs.PublicAliases, hs.PublicBaseDomains
 	newClaims, err := r.claims.ClaimNew(hs.owner, spotID, names, bases)
+	if errors.Is(err, ErrTunnelClaimLimit) && len(names) > 0 {
+		// A host at its limit keeps serving what it holds: the session is
+		// registered with the names already bound to it and without the new
+		// ones, which stay unbound and unrouted. Only a hostname it does not
+		// hold (or a spot id past the limit) still refuses the session.
+		heldNames, heldBases := r.claims.Held(hs.owner, names, bases)
+		if len(heldNames) == 0 || heldNames[0] != hs.PublicHostname {
+			return "", 0, err
+		}
+		limitErr := err
+		if newClaims, err = r.claims.ClaimNew(hs.owner, spotID, heldNames, heldBases); err == nil {
+			log.Printf("[tunnel-registry] spot %q: %v; serving the %d name(s) and %d base domain(s) it already holds, without the new ones", spotID, limitErr, len(heldNames), len(heldBases))
+			aliases, baseDomains = heldNames[1:], heldBases
+		}
+	}
 	if err != nil {
 		return "", 0, err
 	}
@@ -251,8 +268,8 @@ func (r *TunnelRegistry) Register(hs *TunnelHandshake, session *yamux.Session, t
 		Ports:             hs.Ports,
 		Pool:              hs.Pool,
 		PublicHostname:    hs.PublicHostname,
-		PublicAliases:     hs.PublicAliases,
-		PublicBaseDomains: hs.PublicBaseDomains,
+		PublicAliases:     aliases,
+		PublicBaseDomains: baseDomains,
 		PublicPort:        hs.PublicPort,
 		Connected:         time.Now(),
 		Transport:         transport,
