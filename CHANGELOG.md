@@ -7,6 +7,383 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.160.0] - 2026-12-25
+
+
+### Added
+
+- **Guardrail hook coverage now reports a cause and the surfaces observed**
+  (#4578). `guardrail` coverage results carry `cause` (server-managed settings
+  appear to hide the drop-in, stale hook stamp, or undetermined) and
+  `surfaces_seen` (agent run user, login user, or none). No command line is
+  read.
+- **Separate OAuth scopes for the sentinel instance in the Terraform module** (#4626).
+  New `sentinel_service_account_scopes` variable. Unset (`null`), the sentinel
+  keeps using `service_account_scopes`, so existing configurations are unaffected.
+
+### Fixed
+
+- **`secrets refresh` on a box that is not running now says what it left out**
+  (#4246). File- and compose-mode secrets cannot be written to a stopped or
+  frozen box; the response counts them in the new `deferred` field and its
+  message says how they arrive. `stamped` no longer counts compose-mode
+  secrets whose env file was not written.
+- **An unfinished core PostgreSQL is set up again instead of being used**
+  (#4255). The daemon's startup auto-detect, and the path for a daemon
+  without app hosting, accepted a running core PostgreSQL container without
+  reading its setup state, so one marked
+  `user.containarium.setup=pending` was treated as ready. Both now check it:
+  a pending container is set up again on that start, and if setup fails again
+  its connection string is not used. Containers marked `complete`, or with no
+  marker, are used as before.
+- **A box that does not respond no longer blocks collaborator changes on other
+  boxes** (#4264). The commands an add runs inside the box, undoing a failed add
+  included, now have two minutes in total; past that the add fails, removes what
+  it created and can be retried. A remove's commands inside the box have two
+  minutes too, after which the remove carries on and revokes the rest. One box
+  runs at most two collaborator adds or removes at a time, so adding many
+  collaborators to one box in parallel queues, and an add that waits more than
+  30 seconds for its turn fails. A remove waits at most 5 seconds when the
+  daemon is busy with other adds, instead of 30, before it revokes access. If
+  the same collaborator is still being added, the remove waits for that add to
+  finish; if that takes longer than two and a half minutes, the remove fails,
+  changes nothing and can be retried.
+- **A recipe deploy now says when the model gateway could not be set up**
+  (#4529). When the daemon brokers the recipe's provider but the box cannot
+  resolve the gateway host, the deploy result carries a typed warning
+  (`warnings[].code` = `RECIPE_DEPLOY_WARNING_CODE_MODEL_GATEWAY_UNRESOLVED`),
+  shown by `containarium recipe deploy` and the `deploy_recipe` MCP tool. An
+  async deploy returns before this is known, so there the warning is only in
+  the daemon log. Recipes see `CONTAINARIUM_MODEL_GATEWAY_UNRESOLVED=1` in
+  `post_start`. Mem0 no longer calls the provider directly in this case, even
+  with `openai_api_key` set: it comes up with no model provider configured.
+- **SSH to a stopped box starts it through the daemon** (#4530). The SSH login
+  wrapper used to run `incus start` itself, so it could start a box on an
+  operator hold, and `boot.autostart` came back only up to a minute later. It
+  now asks the daemon over a local socket (`containariumd ssh-wake`). The
+  daemon identifies the login from the socket, wakes only that login's box
+  (for a collaborator, the owner's box) and never starts a held box. If the
+  daemon is down, SSH to a stopped box is refused with a message; running boxes
+  are not affected.
+- **A failed create that left no container can be deleted and replaced**
+  (#4535). `containarium delete` on a create that failed in the background
+  now succeeds when the create left nothing behind, and clears its `ERROR`
+  state; before, it failed with "not found". This also works through a daemon
+  that forwarded the create to a peer backend. Deleting a failed create that
+  did leave a container removes it and now clears `ERROR` too; before, `ERROR`
+  stayed after the delete. `containarium create --force` can therefore replace
+  a failed create in both cases. Any other delete error is still reported and
+  still stops `--force`. For a forwarded create, both daemons must be
+  upgraded.
+- **Overlapping creates sent to another backend no longer overwrite each
+  other's tracking** (#4536). When two creates for one user overlapped, the
+  older one answering last could replace the newer one, so polling the box
+  reported the older create's state and failure cause, and a delete could go
+  to the wrong backend.
+- **An async recipe deploy now reliably logs an unresolved model gateway**
+  (#4552). The daemon checks the box after `post_start` finishes, so the
+  warning no longer depends on the script's error output arriving in time.
+- **A failed create no longer hides a newer one** (#4556). After a create
+  failed in the background, a newer create of the same user that was sent to
+  a peer backend, or run synchronously, was accepted while `GetContainer`
+  kept reporting the older `ERROR` and its cause, and `DeleteContainer` still
+  treated the box as that failed create. Accepting the newer create now ends
+  the older failure, including one that happens afterwards.
+- **A delete no longer loses or revives a forwarded create** (#4558). When a
+  create sent to a peer backend was replaced by a newer one that was then
+  deleted, `GetContainer` answered "not found" instead of the older create's
+  failure and cause. A create whose reply arrived after a delete on the same
+  backend was also recorded again, so a later delete could return the peer's
+  error. A delete now ends only the creates on the backend it acted on.
+- **A box with only compose-mode secrets gets them back after any restart**
+  (#4562). The periodic secrets reconciler now covers compose-mode secrets as
+  well as file-mode ones, so `/run/containarium/secrets.env` is rewritten
+  after a start that did not go through the daemon.
+- **A start without the saved daemon config no longer resets the recovery file**
+  (#4563). When the daemon skipped an unfinished core PostgreSQL at startup, or
+  could not reach it, it wrote flag defaults (base domain, ports, listen
+  address, app hosting) over the saved values in `containarium-recovery.yaml`.
+  It now keeps the values already in the file, except for flags set explicitly.
+- **The daemon no longer reports the core OTel collector as ready when it was never installed (#4569).** The collector is installed only when its container is created, so a container whose first install failed after creation was refreshed and logged as ready on every start while no collector ran: the config was rewritten, the service reload failed with "unit not found" as a warning, and nothing listened on 4317, 4318 or 13133. On an existing container the daemon now checks that the binary and its systemd unit exist and runs the same install steps if they do not, then waits (bounded, about 10 s) for the health endpoint, and returns an error, with the collector not advertised, if it never answers. A container that cannot be asked at all is an error, not a reason to reinstall. A collector that is installed and healthy is left alone.
+- **The core guard now lets the OTel collector reach the metrics container's write port (#4570).** The collector exports the telemetry tenants push to it to VictoriaMetrics on tcp/8428, but the guard's allow-list admitted only the host and the control plane there, so on a host with the guard enforcing the collector ran, passed its health check, and every export was dropped. The new rule admits the collector to 8428 only (not alertmanager's 8880, 9093 or 9094). A new test reads the export destination out of the config the daemon really writes and requires the guard to admit it. Hosts pick it up when the guard next reconciles after the daemon restarts on this release.
+- **Data piped into `ssh <box> <command>` is no longer cut short or lost** (#4575). The
+  SSH login wrapper's checks ran `incus exec` with the session's stdin, which
+  consumed it, so `tar | ssh`, `scp`-style transfers and file sync could fail
+  while `ssh` reported no error.
+- **`sync` into a directory that does not exist yet now succeeds on the first
+  run** (#4576). It failed with `ssh manifest: exit status 1` on boxes whose
+  `~/.bash_logout` returns an error without a console, as Ubuntu's does.
+- **Guardrail coverage no longer blames server-managed settings for a failed
+  stamp lookup** (#4586). The `server_managed_settings_shadow` cause is now
+  reported only when a running client process is confirmed to have no hook
+  stamp. A stamp that cannot be looked up, or a client that exits during the
+  check, reports `undetermined`.
+- **Guardrail coverage keeps `surfaces_seen` when the check ends `UNKNOWN`**
+  (#4587). If the process list was read and a later step failed, such as the
+  hook stamp lookup, the running client kinds are now still reported.
+- **A hung app image build no longer blocks the app for a day** (#4596). The image build of an app deploy now has a deadline of 60 minutes. A build that does not finish in time fails the deploy with a `DeadlineExceeded` error, the app is marked failed, and it can be deleted or deployed again. The daemon stops waiting but does not kill `podman build`, which may still be running in the box.
+- **A primary registered over HTTP is reached at its own address** (#4601). On a sentinel that also accepts tunnels, a daemon's own `backend_id` (its hostname by default) made the sentinel look for a tunnel of that name, falling back to the default backend when none was connected, and the registration never expired. The sentinel now dials the registered address and drops the entry when heartbeats stop. `POST /sentinel/primaries` refuses a `backend_id` that starts with `tunnel-` with 409.
+
+### Security
+
+- **Tracker connections are limited to public addresses** (GHSA-3673-w374-9hv9).
+  A connection's base URL is checked when it is saved and again on every
+  request and git push, it must be a plain http(s) URL, and errors from the
+  tracker report the HTTP status without the response body.
+- **App subdomains are validated** (#4542). The subdomain of a new app must be a single DNS label (lowercase letters, digits and inner hyphens, at most 63 characters), cannot be one of a few reserved platform labels, and cannot be a label another app already holds (compared case-insensitively). Dotted values are refused, so `--subdomain` can no longer name a hostname outside the base domain. A redeploy keeps the app's subdomain and refuses a different one; delete and redeploy the app to move it. Apps created before this change keep their subdomain and keep redeploying, even when it would not pass the new rules. A refused subdomain is now answered as an invalid argument or a conflict instead of an internal error. Removing a route now refuses an id that would change the proxy admin API path, while the route for the base domain itself is still removed by host. Within one daemon process a deploy and a delete of the same app no longer interleave: a delete while a deploy or another delete of that app is in progress is refused with a retry error (gRPC `Aborted`), a deploy waits for the one before it until its own request ends, and a caller that gives up never runs later. A deploy whose final save fails removes the route it added only when no stored app holds the label, so a live app keeps serving. This does not cover more than one daemon on the same apps database and proxy; whether that setup is supported is an open question. Grandfathered values are kept as they are, including legacy rows that already collide or reach other routes (none can be created any more); `docs/APP-HOSTING.md` lists the limits and two queries to find such rows.
+- **Shell WebSockets check the token's scope, and provider-key admin RPCs refuse unscoped non-admin tokens** (#4543). `/terminal` and `/console-attach` now require `containers:write` and refuse run tokens. Strict-scope mode (`CONTAINARIUM_STRICT_SCOPES`) now covers both shell routes too: a token with no scopes claim is refused there, and every unscoped shell attempt is counted in `containarium token unscoped-report`, so check that report before arming strict mode. Setting, deleting or reading the status of a gateway provider key with a token that has no scopes claim now needs the admin role; strict-scope mode refuses such a token on these RPCs as before.
+- **Size limits on caller-controlled input** (#4547). Tracker success responses (GitHub and GitLab) are decoded through the 16 MiB response cap. App source tarballs are limited to 50,000 tar entries of any type (files, directories, links), 4,096-byte entry names and 2 GiB of expanded tar stream; reaching a limit is always an error. Node groups are limited to `max_nodes` 1,000 each and 5,000 in total; a cluster stored with larger values is clamped when planned, counted for readiness and reported to the autoscaler, never down to zero nodes in a group. A repeated open approval request in a run journal is reported once.
+- **Sentinel release tags are validated, and the `egress-via-client` SOCKS proxy asks for a password** (#4549). The sentinel's self-update accepts only a plain release tag (`vX.Y.Z`, optional pre-release suffix) and refuses anything else before it makes a request. `egress-via-client` now protects its SOCKS proxy with a random per-session password (the username is the fixed `containarium`) and prints both; before, any account on the box's host could use the proxy while a session was up. `--socks-no-auth` turns the password off for clients that cannot send SOCKS credentials, such as Chrome, and leaves that exposure in place.
+- **More bounds on shared-host work** (#4550).
+  - The sshd posture reconciler reads at most 256 drop-in files per box: the managed drop-in first, then the rest in name order. Failed reads count toward the 256. A box whose drop-ins were not all read is never reported compliant: more than 256 of them, a drop-in whose read fails (for example one over the per-read size cap), or a drop-in directory that exists but cannot be listed. It gets a HIGH finding saying the directory could not be fully evaluated. Likewise, a main `sshd_config` that exists but cannot be read now gets a HIGH finding; before, the box was skipped as having no OpenSSH server. Only a missing `sshd_config` still skips the box.
+  - An `authorized_keys` line longer than 64 KiB is skipped, and the keys on the account's other lines are still read and backfilled. Behaviour change: lines between 64 KiB and 1 MiB used to be read, and are now skipped. An account with a skipped line counts as not fully read (the #3241 rule). While any such account exists, the key reconcile revokes nothing, and a revoke that needs to rule that account out as another holder fails closed.
+  - Commands the cluster manager runs in a node (VM or container) time out after 30 minutes instead of a day. A node bootstrap that runs past 30 minutes is now abandoned: the node is deleted and recreated on the next pass. A CA deploy that times out is retried on the next pass.
+  - Every platform path that writes a caller's key into a host `authorized_keys` now refuses a key line over 8 KiB, the limit replacing the key set already had: adding a key (`AddSSHKey`), the keys of a collaborator (refused before any account is created; a create request was already limited to 8 KiB per key), and the jump-account seed used by `containarium recover` (an account whose first key is over the limit is reported as failed). Re-adding a key that is already present stays a no-op. The limit applies to each line as written. A stored collaborator row with any line over it is reported as failed on restore (`sync-accounts`, `recover`): no key from that row is written, and nothing is deleted.
+- **`ssh-authz-keys` checks the daemon listener; opt-in tenant loopback block** (#4554). `ssh-authz-keys` refuses to call a loopback daemon port that is not served by `--daemon-uid` (default 0), re-checks the listener after the call, and refuses a `--daemon-url` naming the loopback by anything other than `127.0.0.1` (the default). New `containarium hostharden block-tenant-loopback [--persist]` rejects new TCP connections to the loopback opened by tenant accounts; it is not applied by enrollment. See docs/SSH-JUMP-SERVER-SETUP.md §6–7.
+- **A tenant host account's own sudo entry no longer allows every `incus` command** (#4555, #4544). `/etc/sudoers.d/containarium-<login>` now allows only `incus info` and `incus exec` on the account's container (a collaborator login: the owner's container). The daemon writes it for new accounts, rewrites an account's entry when the account is ensured, and at daemon start rewrites every entry that is exactly the line it used to write (`<login> ALL=(root) NOPASSWD: /usr/bin/incus`). A file with any other content, and the shared `containarium-incus` file, are left alone and logged. The entry is removed when the account is deleted, and a recreated login gets a new one. The login `incus` is refused for new accounts. A login containing `-container-` whose own `<login>-container` box exists (an owner named before the naming rule) gets no new entry, since the owner mapping would name another box; its file is left as it is and logged. Every entry is checked with `visudo -cf` before it replaces the old one. `scripts/setup-peer-user.sh` writes the same entry and refuses a login outside letters, digits, `-` and `_`. For a login containing `-container-` it also checks, before it changes anything, that no `<login>-container` box exists, and stops if one does or if the lookup fails: the script would otherwise map such an owner to another account's container and copy `authorized_keys` out of it. The daemon's own lookup for this check gives up after 15 seconds, so an unresponsive Incus does not hold daemon start; the entry is then left as it is and logged. This does not limit what an account can run overall: on a host set up with `scripts/setup-ssh-container-proxy.sh`, the shared `containarium-incus` rule still lets every account run `incus exec` and `incus info` on any container; that rule is out of scope here (#4544).
+
+  **Upgrade note:** the daemon narrows entries only when it recognises the host's `/usr/local/bin/containarium-shell` as current: every `incus` call is `info` or `exec` on `"$CONTAINER"`, and `CONTAINER` is only the login's or the owner's box. A wrapper installed by v0.159.0 or earlier (it runs `incus start` or `incus config` itself), the wrapper `setup-peer-user.sh` installed before this release (it probes `<login>-container` before the owner's box), an edited wrapper, or one that cannot be read keeps the old broad entries, with a warning. Rerun `scripts/setup-ssh-container-proxy.sh`, then restart the daemon, to narrow them. After narrowing, a wrapper can run only `incus info` and `incus exec` on the account's container through the per-account entry.
+- **An add that timed out can no longer widen a collaborator's sudo rights
+  later** (#4564). If adding a collaborator with full sudo ran out of time while
+  its sudoers file was being written into the box, and a retry without full sudo
+  succeeded, the abandoned write could still arrive and give full sudo back. Each
+  add now writes to a file of its own that sudo ignores and renames it into place
+  as the last step, so an abandoned write no longer changes the grant.
+- **Shared volumes are scoped to their tenant; deleting a container removes its collaborator grants** (#4565). On the Incus runtime a tenant now lists and acts on only its own shared volumes, and attaches them only to its own box (`<user>` or `<user>-container`; admins included). A volume is stored as `<tenant>.<name>` with the Incus config key `user.containarium.tenant=<tenant>`, and belongs to a tenant only when both agree. Volume names are letters, digits, `-` and `_`, starting and ending with a letter or digit; a refused name is `INVALID_ARGUMENT`. Deleting a container also removes its collaborators and their host accounts; a container deleted while the collaborator store is still starting has them removed when it is ready.
+
+  **Upgrade (operators of Incus hosts with shared volumes):**
+  - Volumes created before this release belong to no tenant and disappear from the API; nothing is adopted by name. List every volume with its owner and the instances using it (`-` = no owner):
+    `incus storage volume list <pool> --format json | jq -r '.[] | select(.type=="custom") | [.name, (.config["user.containarium.tenant"] // "-"), (.used_by | join(" "))] | @tsv'`
+  - To hand a volume to a tenant (any old name, including one containing `--`), rename it and record the owner:
+    `incus storage volume rename <pool> <old-name> <tenant>.<name>` then `incus storage volume set <pool> <tenant>.<name> user.containarium.tenant=<tenant>`. If Incus refuses the rename because the volume is in use, stop the boxes that use it first.
+  - Mounts that already exist are not removed by the upgrade: a volume mounted into several tenants' boxes stays mounted on running boxes. Use the listing above to find them, then remove each mount that is not the owner's own box with `incus config device list <box>` and `incus config device remove <box> <device>` (devices made by Containarium are named `vol-<volume>`). After a rename, `containarium volume detach` finds the old mount by its source, whatever the device is called.
+- **Tunnel spot ids and public names are bound to their owner, and the binding is kept** (#4566). The sentinel records which token owner first claimed each spot id, hostname, alias and base domain, writes it to `/etc/containarium/tunnel-claims.json`, and keeps it across disconnects and restarts. Another owner is refused the same spot id or name, a name under someone else's base domain, a base domain over someone else's name, and replacing a pool's live primary, whatever pool it declares. Primary registration over HTTP is checked against the same bindings and answers 409, and a pool's primary is heartbeated and removed (`PUT`/`DELETE /sentinel/primaries/{pool}`) only by the owner that registered it. Callers of that HTTP endpoint share one secret and are one trust domain: the sentinel takes the pool a request names as given. Revoking a tunnel token or a host prefix closes the live sessions it opened, including a session that was mid-handshake, and removes the backend and primary a reconnecting session had registered. A registration that is refused binds nothing. Names are bound only for a session that becomes a primary, must be plain DNS names of two labels or more, and the owner of a per-host token (`<host-id>.<secret>`) can claim at most 64 spot ids and 1024 names; a shared token and a pool registered over HTTP are not limited. Pools that register over HTTP can hold the same base domain together, as before; between two of them only an identical hostname or alias is refused. Operators list, release and set bindings with `containarium sentinel tunnel-claims`.
+- **Sentinel signatures: v2 required, shared secret dropped next to ed25519** (#4567). Daemons now require the v2 request signature by default (`CONTAINARIUM_SENTINEL_REQUIRE_V2=0` to accept v1 during a rollout), and no longer accept the shared HMAC secret once an ed25519 public key is configured (`CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` for a migration window). A sender still on v1 only is refused until upgraded. Auto-update on a host with an ed25519 key now refuses a sentinel answer it cannot verify (for example HMAC-signed) instead of accepting it with a warning. **If a daemon already has `CONTAINARIUM_SENTINEL_PUBLIC_KEY` but its sentinel does not yet sign with ed25519** (between Step 1 and Step 2 of the ed25519 migration runbook), set `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` on that daemon before upgrading, or its key sync, cert sync, peer discovery and auto-update are refused until the sentinel has its signing key. The opt-in also makes the daemon accept HMAC-signed auto-update answers and peer lists again. The ed25519 migration and secret-rotation runbooks now set the opt-in during the migration and before a rollback. A host with auto-update on takes this release with no operator step, so on such a fleet set the opt-in on the daemons **before** the release is served by their sentinel. A `CONTAINARIUM_SENTINEL_ALLOW_HMAC` value that is not a boolean (for example `yes`) leaves the opt-in off and is logged once.
+- **Podman support is opt-in at creation** (#4568). `containarium create --podman`, `containarium quickstart --podman` (new flag; quickstart used to ask for Podman always), `containarium image-bake --podman`, the MCP `create_container` `enable_podman` and the web console's Podman checkbox now default to off, and the web console's API client no longer sends `enable_podman: true` when a caller leaves it out. Pass the flag (or tick the box) to get it; a Podman image bake needs `--podman=true` to match. `containarium create --stack docker`, `--stack gpu-docker` or `--stack kind-kubeflow` without `--podman` is now refused for an LXC box, in the CLI and in the web console, with a message that says to add it: those stacks run Docker inside the box, which needs the nesting only the Podman opt-in requests, so the create used to succeed only because Podman was on by default. A VM box (`--isolation vm`) is not refused. The daemon's API is unchanged: it never defaulted `enable_podman` to on, and a request that leaves it out for one of those stacks is still accepted.
+- **A malformed sentinel public key no longer counts as "no key"** (#4573). When `CONTAINARIUM_SENTINEL_PUBLIC_KEY` was set but did not parse, the daemon logged it and carried on as if it had only the shared secret, or no key at all: auto-update accepted sentinel answers it could not verify, and a host without a shared secret accepted unsigned peer lists. Such a host now fails closed the same way as a host with a valid key. Hosts with no public key set behave as before.
+- **`hostharden block-tenant-loopback` also blocks the cloud metadata address** (#4580). The command now adds OUTPUT rules rejecting new TCP connections opened by tenant accounts to `169.254.169.254` and, when IPv6 is enabled on `lo`, to the IPv6 metadata endpoints `fd00:ec2::254` and `fd20:ce::254`, next to the loopback rule. A metadata rule that cannot be inserted is a WARNING and a non-zero exit. `block-metadata` still covers traffic from containers. Still opt-in; run it again on hosts where it was already applied.
+- **Guardrail hook: a tool result is no longer sent unredacted when the agent
+  does not use the hook's replacement** (#4581). `PostToolBatch` now stops the turn and
+  holds the session when none of the replacement's markers arrived and the
+  engine finds a value. Before, it recorded `UNREDACTED_AT_BATCH` and let the
+  turn go on unless `--block-on-batch-finding` was set.
+- **`ResolveFinding` is scoped to the caller's tenant** (#4582). An admin can still resolve any finding. Any other caller can resolve only a finding of their own tenant; another tenant's, or a host-level one, is reported as not found. Use an admin token to resolve host-level findings.
+- **One client address can no longer use up a backend's SSH setup budget by itself** (#4583). The sentinel's upstream controller now limits what each client address may hold of a backend's failure budget: setups in flight, plus the ones the backend is still charged for (abandoned, failed without a verdict, or rejected on proxy or client authentication) until they leave the rolling window. The share is a quarter of the budget, at least two attempts, and never the whole budget while it has more than one attempt; at the default budget of 2 it is one attempt, and a budget of one attempt gives the whole budget to any address. Past its share, an address's new setups to that backend are refused with the new admission reason `SOURCE_SHARE_EXHAUSTED`, distinct from the backend-wide `BUDGET_EXHAUSTED`; the sentinel's log line names the reason, the client address, the backend endpoint and the retry time. Other addresses keep the rest of the budget, but a charged failure still starts the backend-wide backoff and single-probe recovery for every client, as before. Not covered: two different addresses can still exhaust a budget of 2; an IPv6 address counts on its own (a client with a routed prefix has a share per address); the shares are in memory, so a sentinel restart forgets them while the backend's own charges persist.
+- **The sentinel binds each SSH login to one backend instead of the backend that sorts first** (#4584).
+  When two backends list the same login, the more trusted one (lower priority number) serves it.
+  Among equally trusted backends the first to list a login holds it, and the claim is stored in
+  `/etc/sshpiper/login_claims.json`: it survives a sentinel restart and a holder's disconnect, so
+  another backend cannot take a login by listing it while the holder is away. A claim ends only
+  after its holder has left the login out of three successful key syncs in a row over at least five
+  minutes (the box moved or was deleted); one answer without the login is not enough. While a
+  holder is disconnected, or a release is pending, nobody serves the login. A contested login and a
+  change of holder are logged and counted in `/metrics` (`sentinel_ssh_login_contested_total`,
+  `sentinel_ssh_login_holder_changes_total`). New command `containarium sentinel login-claims
+  list|release` shows the claims and releases those of a backend that will not return. Session
+  records and SSH authorization use the same rule. Backends also no longer leave a box out of
+  their key listing when one read of that box's details fails.
+- **`cloud login` and `service install` now apply the cloud metadata-endpoint block** (#4585). They block the container bridge's forwarded IPv4 traffic to the metadata endpoint (`169.254.169.254`) and install the unit that re-applies it at boot, as `cloud enroll` and `pool join` already did. The rule is IPv4 only: it does not cover the IPv6 metadata addresses. A failure is a printed warning, not a failed login or install; the warning names the command to re-run as root after fixing it, `containarium hostharden block-metadata incusbr0 --persist`, which restores both the rule and the boot unit.
+- **A tenant is held by one Box, and its tenant cannot change** (#4592). The Box reconciler now decides which Box holds a tenant across all namespaces: an admitted Box, then the oldest. Any other Box naming that tenant is marked `Failed` (`TenantAlreadyClaimed`) and never reaches the backend, and deleting it leaves the holder's box alone. The reconciler records the tenant a Box was admitted with (the `TenantAdmitted` status condition) and refuses a Box whose tenant (`spec.tenant`, or the name when empty) no longer matches it (`Failed`, `TenantChanged`), so a changed `spec.tenant` cannot take over a tenant another Box holds. The Box CRD also makes the tenant immutable, which rejects the change at the API; apply the updated CRD for that rule (Kubernetes 1.25 or later).
+- **The `containarium-otel-sidecar` image no longer runs as root** (#4593). The
+  collector and its entrypoint now run as uid/gid `10001`.
+- **Re-creating a box replaces its SSH keys in the tenant Secret** (#4594). A create used to leave an existing Secret as it was while the gateway route took the new keys. The Secret now follows the key list the create carries: replaced when it differs, untouched when unchanged, and untouched when the create carries no keys. A re-create that carries no keys also programs the gateway route from the recorded client keys; it used to program it with none, which removed the clients' access through the gateway.
+- **Model gateway forwards only model calls for the built-in providers** (#4595). For `anthropic`, `openai`, `gemini` and `gemini-openai` it forwards generate, count-tokens, embed, moderation, model-list and the stateless image and speech calls (the full list is in `cmd/model-gateway/README.md`), and answers anything else (files, batches, fine-tuning, stored responses, caches and similar endpoints) with 403 before the provider key is looked up. A model-id path segment must be a model id, a path that is not in clean form or still contains `%` or `\` after decoding is refused, and method-override headers are dropped before forwarding. A refused call is logged and counted (`path_refusals` on `/__gateway/status`, `path_refusals_in_window` per tenant on the standalone binary's `/__gateway/policy`); it is not an authentication denial and does not feed the anomaly score. Providers registered through `<NAME>_UPSTREAM_URL` are unchanged, even when they point at a built-in provider's host. What stays reachable on a shared key: ids named in a request body, responses OpenAI stores by default, and the fine-tuned models `GET /v1/models` lists on OpenAI, whose ids work as the model of a forwarded call. Some forwarded calls are not counted against a token budget, only the request-rate limit, because the gateway reads no usage from their response: `anthropic` `POST /v1/chat/completions`; `openai` `POST /v1/responses` (already uncounted before this change), `/v1/responses/compact`, `/v1/responses/input_tokens`, `/v1/moderations`, `/v1/images/generations`, `/v1/audio/speech` and `/v1/audio/transcriptions`; `gemini-openai` `/v1beta/openai/images/generations`; `gemini` `models/<m>:predict`.
+- **Recipe deploys and runner provisioning no longer request Podman on their
+  own** (#4597). A recipe gets Podman only when it declares `requires_podman`,
+  and the deploy message says so. `runner provision` and the MCP
+  `provision_runners` tool request it only with `--podman` /
+  `enable_podman=true`. `runner reconcile` takes the same `--podman` flag for
+  the boxes it creates.
+- **Single-skill runs made for an org get a box of their own** (#4598). A
+  `RunAgentSkill` run that carries `on_behalf_of_org_id` now runs in a box
+  made for that org and skill (`agent-<up to 8 characters of the skill id>-o<16 hex>-container`),
+  so two orgs running one skill no longer share its box, login or
+  workspace. The box is created with the skill id and a digest of the org id
+  in its instance config, and a run refuses a box whose stamp does not
+  match. `TailRunLog` reads a run's journal from the box recorded for the
+  run.
+  Runs with no org keep the skill's shared `agent-<skill>-container`. The
+  isolation is partial: the task planner's run in `PlanTaskGraph`, crew
+  members, graph-runtime members, the proof-pack producer, queue workers and
+  tracker-dispatched runs still use the shared box, and secrets, `ProvisionSkillBox`, `GetSkillBoxCredentialStatus` and
+  the run token's subject still address the skill, not the org. See the
+  upgrading note.
+- **A hand-edited login wrapper that hides an `incus` call keeps the broad sudo entry** (#4599, follow-up to #4555, #4544). The daemon and `scripts/setup-peer-user.sh` read `/usr/local/bin/containarium-shell` as current only when every line that is not a comment meets all of these:
+  - the file has no NUL byte anywhere (bash 3.2, the only version checked, drops NUL bytes, so one can hide an operator such as `&<NUL>>` or split a name such as `su<NUL>do`);
+  - `eval` and `alias` are not used;
+  - a line-level split-word check finds nothing. It flags, anywhere on the line, an escape before a letter or digit (`s\udo`), a backslash at the line end right after one (`su\` + newline), a quote between word characters (`su""do`, `C"ONTAINER"`), `${` or `$(` right after a word character (`CONT${x}AINER`), and, right after a letter or digit, `$` followed by anything but a letter or `_` (`su$!do`), a backtick (``su``do``), `{` (`s{ud,ud}o`) or `[` (`sud[o]`). The glob characters `?` and `*` are not flagged;
+  - every `sudo` runs `incus` written out;
+  - every `incus` is `incus info` or `incus exec` on `"$CONTAINER"`, and `incus info` takes nothing but redirections;
+  - `CONTAINER` is only set to the login's or the owner's box;
+  - `USERNAME` is only set to `"$(whoami)"`.
+
+  #4555 read some edits as current that now keep the broad entry, with the warning:
+  - a quoted or stored command name;
+  - `eval` or `alias`;
+  - a call split over a continued line, or placed after a quoted `#`;
+  - `CONTAINER+=` or `read CONTAINER`;
+  - `USERNAME` taken from an argument or rewritten;
+  - `incus info "$CONTAINER"` with any further argument, also after a redirection (`>/dev/null --show-log`, `&>/dev/null --show-log`) or on a continued line.
+
+  The check reads only the wrapper file, as text, line by line. It does not see:
+  - commands the wrapper runs through another file (a sourced file, or a helper program that calls `sudo` itself);
+  - a command or variable name assembled at run time (`$S$D`, `${U}NAME`, decoded from a string);
+  - a name split in a way the split-word check does not list:
+    - an empty expansion after a blank, a quote or `_` rather than a letter or digit (`"$@"sudo`, `su$E_$!do`, ``su$E_``do``, `su$_$'do'`);
+    - a quoted piece followed by a non-word character (`su"$!"do`, `su"${Z}"do`, `su"$()"do`, `su"$(:)"do`, `$'su'$'do'`, `"su"$"do"`, `declare CONT"$!"AINER=other`, `declare $'CONT'$'AINER'=other`);
+    - a backslash-newline after a character that is not a letter or digit, also inside a quoted piece;
+    - `{` or `[` that does not follow a letter or digit (`[s]udo`);
+    - the globs `?` and `*` (`/usr/bin/sud?`, `/usr/bin/sud*`, `inc*s`, `/usr/bin/?udo`);
+  - `whoami` replaced by a function, or a changed `PATH`, before `USERNAME="$(whoami)"`;
+  - a call on a line inside a multi-line string that starts with `#`.
+
+  A line with a byte that is not valid UTF-8 makes BWK awk in a UTF-8 locale exit, so `setup-peer-user.sh` keeps the broad entry (the safe side). The script's rule was checked with BWK awk only, not with `mawk` or `gawk`.
+
+  A wrapper edited in one of those ways can be narrowed, and then lose what it needs. No wrapper this repository installs or installed does this.
+
+  The check errs toward reading a wrapper as old, so a harmless edit can also do so. The split-word check looks at the whole line, not only at `sudo`, `incus`, `CONTAINER` and `USERNAME`. Examples of harmless edits that read as old:
+  - a message that mentions `incus`, `sudo` or `CONTAINER`, or has an apostrophe inside a word (`can't`, `"$USERNAME's box"`);
+  - `printf "hello\n"` or `echo -e "\033[1m..."`;
+  - `LOG=/tmp/x$(date +%s)`, `x${N}.log`, `A="x"y`;
+  - `sudo -n`;
+  - a test such as `[ -S /var/lib/incus/unix.socket ]`;
+  - `"$CONTAINER";` with no blank before the `;`;
+  - a backtick command substitution after a letter or digit (``NOW=`date` ``), an array subscript (`${ARGS[0]}`), or `"$1$2"`;
+  - `&\` at the end of an `incus info "$CONTAINER"` line, whatever the next line holds (`true`, ` >/x`, `&>/x`): only `&\` followed by `>` passes an argument, but the rule does not look at the next line.
+
+  With such a wrapper, new accounts get the broad line. A rerun of `setup-peer-user.sh` replaces an entry that is already narrow with the broad line. The daemon never widens an entry that is already narrow. To avoid this, keep the installed wrapper unchanged, or reinstall it with `scripts/setup-ssh-container-proxy.sh`. The daemon's `[sudoers] WARNING: ...; keeping the broad ``sudo incus`` entry ...` log line gives the number of the line it did not recognise, the line itself (quoted, cut at 160 bytes) and the reason, with the matched text quoted and cut the same way.
+
+  The wrappers installed by `scripts/install-lab-phase-b.sh` and the Terraform startup script never map a collaborator login (`<owner>-container-<collaborator>`) to the owner's box. Such a login never reached a box through them ("Container ... not found"). Its entry is still narrowed to the owner's box, so the login is now refused by sudo instead: at once without a terminal, and most likely with a password prompt on one. Rerunning `scripts/setup-ssh-container-proxy.sh` installs a wrapper that maps collaborator logins. It also installs the shared `containarium-incus` rule; see #4555.
+
+  **Owners whose name contains `-container-`** (named before the naming rule) cannot have a host account created by the daemon since #4555. This covers a new box, the ensure of a missing account, and the automatic recovery of missing accounts at daemon start after a boot-disk loss. The sudoers step refuses such a login because it may be another owner's collaborator account, and a new account is removed again. The recovery now refuses it before it creates any account, so nothing is created and removed on every start. It logs `[account-sync] WARNING: ... could not be created ...` and then one line per login with the reason. `containarium sync-accounts` prints the same reason, and its dry run now lists such an owner as failed rather than as an account it would create. An existing account keeps its current sudoers file.
+
+  To find such owners, run either command on the host:
+  - `containariumd audit names`: rows of kind `owner` whose name contains `-container-`. The command is in the daemon binary; the separate client binary does not have it.
+  - `incus list --format csv --columns n | grep -- '-container-.*-container$'`
+
+  For each owner found, either move the tenant to a name without `-container-`, or create its host account and its `/etc/sudoers.d/containarium-<login>` by hand; the daemon leaves that file alone. The current login wrapper sends such a login to the `<prefix>-container` box. Its sessions therefore still need the name moved, or a wrapper set up by hand.
+- **Upgrade commands check the release tag before using it** (#4600). `containarium backends upgrade --github-tag` accepts only a release tag (`vX.Y.Z`, optional pre-release suffix) or `latest`, and refuses anything else before it makes a request. `latest` now resolves to the newest release; before, it always failed with a 404. It follows the same downgrade rule as an explicit tag. `containarium sentinel fetch-release` refuses a tag older than the version the sentinel runs unless you pass `--allow-downgrade`, as `backends upgrade` already does.
+
+### Upgrading
+
+- **Self-managed trackers on private addresses need an allow-list.** If you use
+  GitHub Enterprise Server or GitLab on a loopback, link-local, private or
+  `100.64.0.0/10` address, set `CONTAINARIUM_TRACKER_ALLOWED_HOSTS` in the
+  daemon's environment to their hostnames, IPs or CIDRs (comma-separated) and
+  restart the daemon.
+- **Backends with the SSH login wrapper: re-run its installer** (#4530). A
+  daemon upgrade does not update an installed wrapper. After upgrading, run
+  `sudo bash scripts/setup-ssh-container-proxy.sh` on each backend host, then
+  `sudo systemctl restart containarium` so the daemon opens the wake socket.
+  Until then the old wrapper keeps starting stopped boxes itself, held ones
+  included.
+- **Some tokens stop working on the shell routes and the provider-key RPCs** (#4543). Re-mint each affected token with `containarium token generate --scopes ...`:
+  - A scoped token without `containers:write` (or `*`) can no longer open the web terminal (`/terminal`) or `containarium console-attach` (`/console-attach`). This includes scoped admin tokens, and tokens holding only `ssh:write`. Add `containers:write`.
+  - A token with no scopes claim and without the admin role can no longer set, delete or read the status of a gateway provider key (`containarium gateway key ...`). Use a token with `gateway:admin`.
+  - With strict-scope mode on, a token with no scopes claim can no longer open either shell route. Use a token with `containers:write`.
+  - A run token (minted by the platform for one skill run) can no longer open either shell route, whatever its scopes, including `containers:write` or `*` on its own box. The re-mint advice above does not apply: there is no scope that restores shell access for a run token.
+- **`egress-via-client` asks for a SOCKS password by default** (#4549). After upgrading the CLI, point apps at the printed `socks5://containarium:<password>@<addr>` instead of `socks5://<addr>`. A client that cannot send SOCKS credentials (Chrome's `--proxy-server`) stops working until you add `--socks-no-auth`, which restores the old behaviour: no password, and any account on the box's host can use the proxy while the session is up. Only the CLI changes; no daemon or sentinel upgrade is needed for this.
+- **Sentinel: check for shared spot ids and overlapping public names before upgrading** (#4566). From this release a spot id and a public name belong to the first owner that claims them (a host's tokens `<host-id>.<secret>` are one owner; a primary registered over HTTP is owned by its pool), and the sentinel keeps that in `/etc/containarium/tunnel-claims.json`. On the first start after the upgrade the file does not exist, so each spot id and name goes to the first host that reconnects with it. Before upgrading, look for: two hosts using one spot id; two hosts declaring the same hostname or alias (also two hosts of one pool); a hostname of one host under a base domain of another; a pool switching between HTTP and tunnel registration. After the upgrade the second of each pair is refused until an operator acts.
+  - If you have hostnames under another host's base domain on purpose, start the sentinel once with `CONTAINARIUM_TUNNEL_CLAIMS_MODE=learn`, wait for every host to reconnect, check `containarium sentinel tunnel-claims list`, then remove the variable and restart. Learn mode records overlaps; it still refuses a spot id or an identical name held by another owner.
+  - `containarium sentinel tunnel-claims release` frees a binding and `bind` assigns one. `sentinel deregister-token --token-prefix <host-id>. --release-claims` revokes a host and frees its bindings in one call; without `--release-claims` a decommissioned host's spot id and names stay bound, and a replacement host with a new host id is refused until they are released.
+  - If the file cannot be read at start the sentinel logs an error and runs read-only: hosts keep the bindings in `tunnel-claims.json.bak`, and no new spot id or name is bound until the file is repaired or removed and the sentinel restarted. With neither file readable, every new claim is refused.
+  - Also refused from this release, where it worked before:
+    - A hostname, alias or base domain that is not a plain DNS name of two labels or more (a single label, a `*.` wildcard, a port, an underscore). The tunnel handshake is rejected with the reason and `POST /sentinel/primaries` answers `400`. Remove such entries from the public alias and base domain settings of the daemon or tunnel client before upgrading.
+    - A host that declares one name held by another owner loses its whole tunnel session, not only that name: nothing of it is routed until the name is removed from its configuration or released on the sentinel.
+    - A primary registered over HTTP whose pool is renamed: its names stay with `pool:<old name>` and the renamed pool gets `409`. Release them first (`tunnel-claims release --owner pool:<old name>`) or bind them to the new pool.
+    - A daemon that registers over HTTP for a pool whose primary is held by a tunnel session gets `409` on its heartbeat (`PUT`) and on the `DELETE` it sends at shutdown, as it does on `POST`. It logs the failure and the tunnel's primary stays.
+    - A tunnel token whose secret part contains a dot: the owner is everything before the **last** dot, so `<host-id>.<a>.<b>` is owned by `host:<host-id>.<a>` and gets a new owner each time it is re-minted. Mint secrets without a dot, or `bind` the host's spot id and names to the new owner after a re-mint.
+  - **If you revoke hosts by token prefix** (`DELETE /sentinel/tunnel-tokens` with `token_prefix`): without `"release_claims": true` the host's spot id and names stay bound to its host id. The same machine joining again under a new host id is then refused on its spot id, which defaults to the OS hostname. Send `release_claims` when the host is removed for good; leave it out when only the credential is being revoked or rotated. A sentinel that carried out the release sets the response header `X-Containarium-Tunnel-Claims-Released: <count>` on its `204`; a sentinel older than this release ignores the field and answers `204` without the header. `sentinel deregister-token --release-claims` now fails when the header is missing.
+  - The bindings are kept in every sentinel mode, including one without tunnel tokens (`--provider none`, or `gcp` without a tunnel token): the sentinel must be able to write `/etc/containarium/`, or new HTTP registrations answer `503`. The file is on the sentinel's own disk. A sentinel that is replaced by a new instance without that file starts first-come again; copy `tunnel-claims.json` to the new instance to keep the bindings.
+  - **What keeps working unchanged.** Hosts that share one tunnel token (the `--tunnel-token` layout): they are one owner, so they never conflict with each other, and no limit applies to them however many spot ids the fleet has used. Pools that register over HTTP with the same base domain, including daemons started without `--public-base-domain` (each advertises its `--base-domain`, whose default is the same everywhere), and a pool whose hostname or alias lies under another pool's base domain: the sentinel still routes an exact name before a base domain. Between two HTTP-registered pools only the **same hostname or alias** is refused. Between a pool and a tunnel host, and between two tunnel hosts with different owners, every rule above applies.
+  - **Limit for per-host tokens.** The owner of a `<host-id>.<secret>` token can bind at most 64 spot ids and 1024 names (hostnames, aliases and base domains together). The count is everything that host id has ever bound, not what it declares now. A host at the name limit keeps its session and the names it holds; names it adds beyond the limit are left out (not bound, not routed) and the sentinel logs it. A new spot id past 64 (a machine renamed that often under one host id), or a new primary hostname past the name limit, is refused. `tunnel-claims release` frees bindings; `tunnel-claims bind` is not limited.
+- **Podman is no longer requested by default: pass `--podman` where you relied on it** (#4568).
+  - Scripts that run `containarium create` or `containarium quickstart` and need Podman, nesting, or a `docker`, `gpu-docker` or `kind-kubeflow` stack on an LXC box must pass `--podman`. Without it those three stacks are refused; other creates succeed without Podman. On a daemon with the default privileged-Podman policy, `--podman` is allowed for admins only.
+  - MCP clients must send `enable_podman: true` to `create_container` to get Podman.
+  - Image bakes: `containarium image-bake` now bakes without Podman. If your boxes are created with `--podman`, bake with `--podman=true`, and for the re-bake timer set `REBAKE_FLAGS=--podman=true` in `/etc/containarium/rebake.env`. With an empty `REBAKE_FLAGS`, the timer's next successful run replaces an existing Podman bake with a non-Podman one (there is one alias per source image); creates with `--podman` then use full provisioning, which is slower but otherwise the same, until a Podman bake is published again.
+  - Boxes that already exist are not changed.
+- **Check that `CONTAINARIUM_SENTINEL_PUBLIC_KEY` is valid before upgrading** (#4573). If a daemon logs `CONTAINARIUM_SENTINEL_PUBLIC_KEY` as invalid at startup, it has been running on the shared secret alone. After this upgrade its key sync, cert sync, peer discovery and auto-update are refused until the value is fixed or removed, or `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` is set while the sentinel still signs with HMAC. A daemon with auto-update on takes this release with no operator step, so fix the value before the release is served.
+- **Backends with the SSH login wrapper: re-run its installer** (#4575). A daemon
+  upgrade does not update an installed wrapper. Run
+  `sudo bash scripts/setup-ssh-container-proxy.sh` on each backend host. A host
+  whose boot script writes the wrapper (the Terraform module's Spot startup
+  script) needs the updated module too, or a reboot restores the old wrapper.
+- **Sentinel SSH: one client address gets one unverdicted setup per backend at the default policy** (#4583). With `ssh_upstream_failure_budget` 2 and `ssh_upstream_risk_per_attempt` 1, after one setup from an address to a backend fails without a verdict, is abandoned, or is rejected on authentication, further setups from that address to that backend are refused for the rolling window: 600 s after the failure, or the 30 s setup timeout plus 600 s for an abandoned setup. On a stock configuration the realistic triggers are an interrupted or abandoned key login, a user who takes longer than the setup timeout (30 s by default) at a passphrase or security-key touch prompt, a host-key failure, a pipe-create error after the dial, and the backend rejecting the sentinel's own key (`PROXY_AUTH_REJECTED`), a platform-side fault the client's address then pays for. A rejected client password applies only where an operator has defined a pass-through password route.
+  - A second login from the same address while the first is still in its handshake is refused outright, not delayed. Tools that open several connections at once from one address (a CI matrix, `ansible` forks, parallel `scp`/`rsync`) will see failed logins at the default policy; run them serially or raise the budget.
+  - Everyone behind one NAT, bastion or CI egress address shares that one attempt; other addresses still have the rest of the budget. The client sees a failed login; the sentinel logs `backend SSH admission deferred: SSH_UPSTREAM_ADMISSION_REASON_SOURCE_SHARE_EXHAUSTED for client "<addr>" to backend "<endpoint>"; retry at <time>`. For a refusal caused by a setup still in its handshake, that time is the worst case (lease deadline plus the window); the share returns as soon as that handshake ends in a success or a refused or failed dial, and is kept for the window if it ends in a charged outcome. A successful login or a refused/failed TCP dial returns the share at once.
+  - Hosts with a budget of 3 to 7 attempts now allow two such setups per address (a quarter of the budget from 8 attempts up), always leaving at least one attempt for other addresses.
+  - The only setting is the failure budget. It is tied to the backend's sshd jail (keep it below `maxretry`), and changing it needs the maintenance procedure in `docs/operations/ssh-upstream-guard.md`. The ban guard's `--ignore-ip` exemptions do not apply to this limit.
+- **Sentinels with more than one backend: SSH logins are now bound to a backend** (#4584).
+  The first start after the upgrade has no stored claims. For its first ten minutes a login that
+  two equally trusted backends both list goes to the lower backend id, as before the upgrade,
+  whichever backend reconnects first; after ten minutes the claims are fixed and saved. A backend
+  that is down for that whole window loses such a login to the other one until you release it, so
+  upgrade the sentinel while its backends are up. `containarium sentinel login-claims list` shows
+  who holds what and which logins more than one backend lists, and the sentinel log has an
+  `is contested` line for each. Things to know when operating it:
+  when a backend is disconnected its logins are not served by any other backend of equal trust,
+  and SSH to them fails until it reconnects; a box moved to another backend is served there once
+  the old backend has left it out of three key syncs over five minutes, five to eight minutes with the
+  default interval; and a backend that is removed for good, or that returns under a different
+  backend id, keeps its claims until you run
+  `containarium sentinel login-claims release --backend <backend id>` (admin secret required),
+  which also does a move at once: the next backend to list each login holds it and the SSH routes
+  change in the same step. The sentinel keeps the claims in `/etc/sshpiper/login_claims.json`
+  with a copy in `login_claims.json.bak`; include both in a sentinel backup. If the file is
+  unusable at start the copy is used, and if both are, the sentinel starts with no claims as on a
+  first start and keeps the bad file as `login_claims.json.corrupt`. A sentinel with a single
+  backend is not affected.
+- **`service install` and `cloud login` now block containers from the cloud metadata endpoint, with no opt-out** (#4585).
+  - Every self-hosted `containarium service install` (a first install or a re-run) drops forwarded IPv4 traffic from the container bridge (`incusbr0`) to `169.254.169.254` and installs `containarium-imds-block.service`, which re-applies the rule at boot. This applies to single-tenant hosts too. Containers that used the instance's cloud identity through the metadata service stop getting credentials after the next install; give those workloads their own credentials instead. The host's own requests to the metadata endpoint are not affected. The per-tenant `allow_metadata` policy cannot re-allow it: the rule is host-wide.
+  - Upgrading the binary does not apply the block. A host that ran `cloud login` or `service install` on an earlier release has it only after one of `service install`, `cloud login`, `cloud enroll` or `pool join` runs again, or after `sudo containarium hostharden block-metadata incusbr0 --persist`. `containarium doctor` shows whether the rule and the boot unit are present.
+  - The rule is IPv4 only.
+- **The OTel sidecar runs as uid/gid `10001`** (#4593). The baked-in config and
+  the compose snippet from `containarium sidecar otel compose` need no change. If
+  you mount your own files or volumes into the sidecar, or build an image on top
+  of it that writes to disk, make those paths readable (and writable where
+  needed) by `10001`.
+- **Model gateway: calls outside the per-provider list now get 403** (#4595). Through a built-in provider (`anthropic`, `openai`, `gemini`, `gemini-openai`) only the calls listed in `cmd/model-gateway/README.md` are forwarded; files, batches, fine-tuning, stored-response and similar calls are refused. This also applies to tokens that spend their owner's own key (`key_owner`). The `OPENAI_BASE_URL` the daemon exports to a box is now `<gateway>/v1/model/openai/v1`: a box provisioned before the upgrade keeps the old value, without `/v1`, in its `gateway.env` until it is provisioned again, and every OpenAI call from it is refused until then. A client configured by hand against `/v1/model/openai` must add `/v1`. The Responses WebSocket (`GET /v1/responses`) is refused, so a Codex CLI must use HTTP. Known gap: the chat recipe deployed with `inference_provider=openai` writes a base URL without `/v1`, so its calls are refused (#4623); the recipe's default provider is not affected.
+- **Runner pools whose jobs run Docker or Podman must now ask for it**
+  (#4597). Add `--podman` to `containarium runner provision` and to
+  `containarium runner reconcile` (a running controller without it fills the
+  pool with boxes that lack Podman), or pass `enable_podman=true` to the MCP
+  `provision_runners` tool. Existing runner
+  boxes are not changed; only boxes created from now on are affected. On a
+  daemon with the default privileged-Podman policy, asking for it is
+  admin-only, as before.
+- **Some recipe boxes no longer have Podman** (#4597). `agent-runtime`,
+  `agent-runtime-browser`, `coding-agent` and `agentcore-cli` do not declare
+  it, so newly deployed boxes come without Podman and without nesting,
+  including the boxes agent skill and crew runs create. If you run containers
+  inside one of these, create the box with `containarium create --podman` and
+  set it up there. `ollama`, `llamacpp`, `slides-agent`, `agent-workspace`,
+  `librechat`, `risingwave`, `mem0` and `oci-service` still get it.
+- **Org runs of a skill move to per-org boxes; the shared box stays** (#4598).
+  After upgrading, an org's next single-skill run creates a new box for that
+  org and skill. Nothing is moved or cleaned: the skill's existing shared box
+  keeps the journals, workspaces and files earlier runs left in it, and it
+  remains the live box for the task planner's run, crew members,
+  graph-runtime members, the proof-pack producer, queue workers,
+  tracker-dispatched runs and every run with no org. Secrets set on the tenant `agent-<skill>`, `ProvisionSkillBox`
+  and `GetSkillBoxCredentialStatus` still reach only the shared box, so a
+  skill that needs a secret or an interactive sign-in has neither in a new
+  org box. One box is created per org per skill, with no cap and no
+  automatic cleanup; delete org boxes that are no longer needed. Org box
+  names have a fixed length (at most 32 characters before `-container`),
+  so skills with long ids, `hello-agent-claude` included, fit the login
+  limit. A box with an org box's name but no owner stamp (one made by a
+  pre-release build, or by hand) is refused; delete it and the next run
+  creates it again. A box that comes up without its stamp fails its run and
+  is removed. The model gateway token of an org run carries the org
+  box's name as its tenant, so anything the gateway keeps per tenant is kept
+  per org box for those runs.
+- **Rolling a sentinel back needs `--allow-downgrade`** (#4600). Scripts that run `containarium sentinel fetch-release` with a tag older than the running sentinel must add the flag, or they get a 409. Upgrade the CLI first: an older CLI has no such flag.
+- **`--github-tag` needs the leading `v`** (#4600). `0.100.0` is now refused as an invalid tag; before, it failed with a 404.
+- **Check how each daemon that registers its own `--public-hostname` is reached, before upgrading the sentinel** (#4601). The sentinel now dials such a daemon at its registered address. It no longer keeps the daemon's `backend_id`, which is the value of `--backend-id`, or the OS hostname when the flag is unset. `GET /sentinel/primaries` no longer lists a `backend_id` for these primaries.
+  - **A host the sentinel can reach only through a tunnel.** Move its registration to the tunnel, whether or not the tunnel's spot id equals the daemon's `backend_id`. The sentinel now dials the source address of the daemon's registration first, and uses its fallback only if that dial fails; for such a host the address may not accept the connection, or may belong to another machine. Until now, the public hostname was routed through the tunnel if the two ids were equal (`pool join` defaults the spot id to the hostname, as the daemon does for `backend_id`; `containarium tunnel` takes it from the required `--spot-id`). If they differed, the connection went to the fallback, which is the host's own tunnel only when that host is the sentinel's default backend.
+    To move it, remove `--public-hostname` from the daemon and restart it, then pass `--public-hostname`, `--public-port` and `--pool` to `containarium tunnel`, with `--public-aliases` and `--public-base-domain` for the other names (a daemon with no `--public-base-domain` advertises its `--base-domain`). Restart the daemon first: on shutdown it unregisters its pool's primary. If the sentinel is already upgraded and the daemon has registered, also free the pool's names with `containarium sentinel tunnel-claims release --url <sentinel-binary-server-url> --owner pool:<pool>`, then restart the tunnel. The command needs the sentinel's admin secret, in `CONTAINARIUM_SENTINEL_ADMIN_SECRET` or `--secret`; `<sentinel-binary-server-url>` is for example `http://sentinel.example.com:8888`.
+  - **A `backend_id` that starts with `tunnel-` is refused with 409**, whether it was set with `--backend-id` or is the hostname. For a host the sentinel reaches directly, set `--backend-id` to a value without that prefix, and update anything that refers to the old id. For a host reached through a tunnel, move the registration to the tunnel as above.
+
 ## [0.159.0] - 2026-12-22
 
 
