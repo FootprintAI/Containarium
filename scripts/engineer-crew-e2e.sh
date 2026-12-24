@@ -680,14 +680,21 @@ case "$during_body" in
   *"invalid gateway token"*|*"missing gateway token"*|*"token not valid for provider"*|*"unknown provider"*)
     fail "assertion 1: the gateway refused the member's credential ($during_code: $during_body) — no member could reach a model, so nothing below would be about engineer-crew" ;;
   *"model not allowed by token"*)
-    fail "assertion 1: the gateway refused the probe's model under the token's model ceiling ($during_code: $during_body) — the provider was never reached; the probe needs the token's own model" ;;
+    if [ "$PROVIDER" = anthropic ]; then
+      fail "assertion 1: the gateway refused the probe's model under the token's model ceiling ($during_code: $during_body) — the provider was never reached; the probe's model is not the one the token is pinned to"
+    fi
+    fail "assertion 1: the gateway refused the model-list probe under the token's model ceiling ($during_code: $during_body) — a model-list call names no model, so a model-pinned token cannot pass it; the provider was never reached" ;;
   *"this call is not available through the model gateway"*)
     fail "assertion 1: the gateway refused the probe as a call outside $PROVIDER's allow list ($during_code) — the provider was never reached, so this proves nothing; fix the probe path against internal/modelgateway/allow.go" ;;
 esac
 # Every probe above is a well-formed call for its provider, so a 401/403 that
 # got past the gateway's own refusals is the provider refusing the real key.
-case "$during_code" in
-  401|403)
+# The native Gemini API answers a bad key with 400, and its probe is a GET with
+# no body, so 400 counts as a bad key there too.
+bad_key_codes="401|403"
+[ "$PROVIDER" = gemini ] && bad_key_codes="400|401|403"
+case "|$bad_key_codes|" in
+  *"|$during_code|"*)
     fail "assertion 1: the provider refused the gateway's real key ($during_code: $(printf '%s' "$during_body" | head -c 200 | tr '\n' ' ')) — \$$PROVIDER_KEY_ENV is not a working key, so this lane cannot measure anything" ;;
 esac
 ok "assertion 1: a member's gateway token is ACCEPTED and reaches provider $PROVIDER (/v1/model/$PROVIDER answered $during_code)"

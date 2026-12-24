@@ -88,7 +88,9 @@ with it.
   `gemini-openai` (OpenAI fine-tuned ids look like `ft:<base>:<org>::<id>`),
   not for native `gemini`, where `:` starts the verb.
 - `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` are dropped
-  before a request is forwarded.
+  before a request is forwarded. The query string and every other request
+  header pass through unfiltered (the gateway token is replaced by the real
+  key); what a provider does with them is the provider's.
 - A refused call is logged (`REFUSED`, with tenant, skill, provider, method and
   path, each quoted, the path cut at 256 bytes) and counted twice: per tenant
   as `path_refusals_in_window` in `GET /__gateway/policy`, and in total as
@@ -121,9 +123,25 @@ What the list does not close, on a shared key:
   organisation's fine-tuned models, and their ids are valid as the `model` of a
   forwarded call, so one tenant can learn and use a model another tenant tuned
   on the same key.
-- Some calls on the list return no token usage (`/v1/audio/speech`, and the
-  image calls unless the provider reports usage). They count against the
-  request-rate ladder but not against a token budget.
+- Some forwarded calls are not counted against a token budget: the gateway
+  reads no usage from their response, either because the call returns none or
+  because it reports usage in fields the provider's parser does not read. They
+  count against the request-rate ladder only. On this list:
+  - `anthropic` `POST /v1/chat/completions`: a text-generation call, the same
+    spend as `/v1/messages`, but it answers in the OpenAI shape
+    (`prompt_tokens`, `completion_tokens`) and the Anthropic parser reads
+    `input_tokens`, `output_tokens`; a streamed call is not asked for a usage
+    event either.
+  - `openai` `POST /v1/responses`, `/v1/responses/compact`,
+    `/v1/images/generations` and `/v1/audio/transcriptions`: where they report
+    usage at all (it depends on the model), it is `input_tokens`,
+    `output_tokens`, and the OpenAI parser reads `prompt_tokens`,
+    `completion_tokens`. `/v1/responses` was already uncounted before the list.
+  - `openai` `POST /v1/audio/speech`: returns audio, no usage.
+  - `openai` `POST /v1/responses/input_tokens` and `/v1/moderations`: no usage
+    (a token count and a classification).
+  - `gemini-openai` `POST /v1beta/openai/images/generations` and `gemini`
+    `POST models/<m>:predict`: no token usage in the response.
 
 Known gap: `GET /v1/responses`, the Responses API WebSocket upgrade, is
 refused. A socket carries the same `response.create` payloads as
