@@ -48,6 +48,28 @@ func TestSentinelPublicKeyFromEnv(t *testing.T) {
 	}
 }
 
+// The gateway must be told about a malformed key. If the handover were skipped,
+// its sentinel endpoints would accept the shared secret again.
+func TestConfigureSentinelPublicKey(t *testing.T) {
+	handedOver := func(raw string) (keys []ed25519.PublicKey) {
+		t.Setenv(config.EnvSentinelPublicKey, raw)
+		configureSentinelPublicKey(func(pub ed25519.PublicKey) { keys = append(keys, pub) })
+		return keys
+	}
+	for name, raw := range malformedPublicKeys {
+		if got := handedOver(raw); len(got) != 1 || got[0] == nil {
+			t.Errorf("%s: gateway got %v, want one non-nil unusable key", name, got)
+		}
+	}
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	if got := handedOver(base64.StdEncoding.EncodeToString(pub)); len(got) != 1 || !got[0].Equal(pub) {
+		t.Errorf("valid key: gateway got %v, want %v", got, pub)
+	}
+	if got := handedOver(""); len(got) != 0 {
+		t.Errorf("unset: gateway got %v, want no call", got)
+	}
+}
+
 // #4573: with a malformed public key the auto-updater must not take the
 // warn-and-allow path meant for hosts that have no ed25519 key.
 func TestAutoUpdateChecksum_MalformedPublicKeyFailsClosed(t *testing.T) {

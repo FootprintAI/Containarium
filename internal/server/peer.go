@@ -679,6 +679,22 @@ func sentinelPublicKeyFromEnv() (ed25519.PublicKey, error) {
 	return pub, nil
 }
 
+// configureSentinelPublicKey passes the key from the environment to set, the
+// gateway's SetSentinelPublicKey. An unset value does not call set; a malformed
+// one does, with the unusable key, so the sentinel endpoints fail closed (#4573).
+func configureSentinelPublicKey(set func(ed25519.PublicKey)) {
+	pub, err := sentinelPublicKeyFromEnv()
+	if pub == nil {
+		return
+	}
+	set(pub)
+	if err != nil {
+		log.Printf("WARNING: CONTAINARIUM_SENTINEL_PUBLIC_KEY is set but invalid (%v) — sentinel endpoints refuse ed25519-signed requests, and HMAC-signed ones unless CONTAINARIUM_SENTINEL_ALLOW_HMAC=1, until this is fixed", err)
+		return
+	}
+	log.Printf("Sentinel ed25519 public key configured — /certs, /authorized-keys[/sentinel] accept ed25519-signed requests")
+}
+
 // discover fetches peer list from sentinel's /sentinel/peers endpoint.
 // When p.pool is non-empty, ?pool=<name> is appended so the sentinel returns
 // only peers tagged with that pool.

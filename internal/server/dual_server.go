@@ -2962,14 +2962,7 @@ skipAppHosting:
 		// when unset the daemon stays on HMAC-only (no behavior change).
 		// A value that is set but invalid is still handed over, so the shared
 		// secret does not silently take its place (#4573).
-		if pub, err := sentinelPublicKeyFromEnv(); pub != nil {
-			gatewayServer.SetSentinelPublicKey(pub)
-			if err != nil {
-				log.Printf("WARNING: CONTAINARIUM_SENTINEL_PUBLIC_KEY is set but invalid (%v) — sentinel endpoints refuse ed25519-signed requests, and HMAC-signed ones unless CONTAINARIUM_SENTINEL_ALLOW_HMAC=1, until this is fixed", err)
-			} else {
-				log.Printf("Sentinel ed25519 public key configured — /certs, /authorized-keys[/sentinel] accept ed25519-signed requests")
-			}
-		}
+		configureSentinelPublicKey(gatewayServer.SetSentinelPublicKey)
 
 		// Orphan filter for /authorized-keys (#343). When a container
 		// is deleted but its host user / home dir survives (userdel
