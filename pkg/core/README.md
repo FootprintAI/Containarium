@@ -29,7 +29,7 @@ by at least two consumers.
 
 ## License
 
-Apache 2.0, matching the parent module. These packages contain primitives
+MITNC-1.0, matching the parent module. These packages contain primitives
 any self-hosted user already runs as part of the OSS daemon — nothing is
 being moved behind a paywall by this extraction.
 

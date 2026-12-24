@@ -3,7 +3,7 @@
 # Containarium — DEMO: an AI agent in a throwaway, isolated box,
 #                       talking to models through YOUR own gateway.
 #
-#   Self-hosted · Apache-2.0 · your compute · your key · your audit log
+#   Self-hosted · MITNC-1.0 · your compute · your key · your audit log
 #   Target length when recorded: ~90 seconds.
 #
 # THE WEDGE (what this demo proves in one minute):
@@ -72,5 +72,5 @@ say "      Remove the agent box (name shown above, e.g. agent-$SKILL):"
 printf '\033[1;32m$ containarium delete agent-%s --server %s\033[0m\n' "$SKILL" "$SERVER"
 
 # ---------------------------------------------------------------------------
-say "Self-hosted. Apache-2.0. Your compute, your key, your audit log."
+say "Self-hosted. MITNC-1.0. Your compute, your key, your audit log."
 say "  github.com/FootprintAI/Containarium"

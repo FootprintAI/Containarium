@@ -206,7 +206,7 @@ Contributions welcome! See [Contributing Guide](https://github.com/footprintai/c
 
 ## 📄 License
 
-Apache 2.0 - See [LICENSE](https://github.com/footprintai/containarium/blob/main/LICENSE)
+MITNC-1.0 - See [LICENSE](https://github.com/footprintai/containarium/blob/main/LICENSE)
 
 ## 🙏 Support
 
