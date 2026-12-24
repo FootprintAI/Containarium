@@ -36,14 +36,19 @@ Limits a reader needs to know before relying on these:
   but is broken in some other way stays installed. Its predecessor is kept
   as `.prev` (see Rollback), but nothing restores it automatically.
 - **The downgrade guard is conservative.** `--github-tag` refuses a tag
-  older than the running version unless `--allow-downgrade` is given. It
-  refuses only when both versions parse as semver: `latest`, a dev build
-  with a non-semver version, or an unparseable tag is not blocked. A
+  older than the running version unless `--allow-downgrade` is given, and so
+  does `containarium sentinel fetch-release --tag` for the sentinel's own
+  binary. They cannot compare against a dev build with a non-semver version,
+  so they do not refuse there. For the daemon, `latest` is never refused as a
+  downgrade; the sentinel compares the tag `latest` resolves to. A
   pre-release (`v1.2.0-rc1`) counts as older than its release (`1.2.0`).
-  The sentinel path has no such check. Whether a downgrade works after an
+  A daemon installing the binary its sentinel serves has no such check. Whether a downgrade works after an
   upgrade has changed state is not established.
   For example, the 0.116.0 retention clamp rewrites stored rows (see
   [CHANGELOG.md](../CHANGELOG.md)). Read each release's **Upgrading** notes.
+- **A tag must be a release tag.** Both commands accept `vX.Y.Z` with an
+  optional pre-release suffix, or `latest`, and refuse anything else before
+  they make a request. `--github-tag` needs the leading `v`.
 
 ## Who can do what
 

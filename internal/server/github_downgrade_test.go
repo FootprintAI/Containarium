@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/footprintai/containarium/internal/releases"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -36,10 +37,10 @@ func TestCheckDowngrade(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkDowngrade(tc.running, tc.tag, tc.allow)
+			err := releases.CheckDowngrade(tc.running, tc.tag, tc.allow)
 			if tc.wantRefuse {
 				if err == nil {
-					t.Fatalf("checkDowngrade(%q, %q, %v) = nil, want refusal", tc.running, tc.tag, tc.allow)
+					t.Fatalf("CheckDowngrade(%q, %q, %v) = nil, want refusal", tc.running, tc.tag, tc.allow)
 				}
 				if !strings.Contains(err.Error(), "--allow-downgrade") {
 					t.Errorf("error %q does not name --allow-downgrade", err)
@@ -47,7 +48,7 @@ func TestCheckDowngrade(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("checkDowngrade(%q, %q, %v) = %v, want nil", tc.running, tc.tag, tc.allow, err)
+				t.Fatalf("CheckDowngrade(%q, %q, %v) = %v, want nil", tc.running, tc.tag, tc.allow, err)
 			}
 		})
 	}
