@@ -103,6 +103,16 @@ jobs:
       - name: Run test-wait-daemon-ready.sh
         run: ./scripts/test-wait-daemon-ready.sh
 
+  ssh-proxy-installer-reload:
+    name: SSH proxy installer reloads ssh or sshd (#4640)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run test-setup-ssh-container-proxy-reload.sh
+        run: ./scripts/test-setup-ssh-container-proxy-reload.sh
+
   zfs-backup-replication:
     name: ZFS backup replication script (#3595)
     runs-on: ubuntu-latest
