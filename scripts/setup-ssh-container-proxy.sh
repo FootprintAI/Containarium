@@ -69,11 +69,23 @@ if [ "$STATE" != "RUNNING" ]; then
     # ssh-wake takes no box name: the daemon knows the login from the socket
     # and wakes only that login's box. If the daemon refuses or does not
     # answer, the session is refused; there is no fallback.
+    # A timeout is not a refusal: the daemon finishes an admitted start after
+    # the client gives up, so that case must not claim the box stayed stopped.
     # Then wait (bounded, ~30s like wake-on-HTTP) for the box to be RUNNING
     # and exec-ready before proceeding.
     echo "Waking $CONTAINER (was: $STATE)..." >&2
-    if ! /usr/local/bin/containariumd ssh-wake </dev/null >&2; then
-        echo "Error: $CONTAINER is stopped and was not started" >&2
+    WAKE_LOG=$(/usr/local/bin/containariumd ssh-wake </dev/null 2>&1)
+    WAKE_STATUS=$?
+    [ -n "$WAKE_LOG" ] && printf '%s\n' "$WAKE_LOG" >&2
+    if [ "$WAKE_STATUS" -ne 0 ]; then
+        case "$WAKE_LOG" in
+            *"did not finish starting your box in time"*)
+                echo "Error: $CONTAINER may still be starting; check it, then try again" >&2
+                ;;
+            *)
+                echo "Error: $CONTAINER is stopped and was not started" >&2
+                ;;
+        esac
         exit 1
     fi
     READY=
