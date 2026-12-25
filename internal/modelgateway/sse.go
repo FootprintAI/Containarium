@@ -85,6 +85,30 @@ func requestModel(body []byte) string {
 	return req.Model
 }
 
+// noStreamUsageSuffixes are the calls on an OpenAI-shaped surface that do not
+// take stream_options.include_usage: their streams report usage unasked, and
+// the field is not one they accept.
+var noStreamUsageSuffixes = []string{
+	"/responses",
+	"/responses/compact",
+	"/images/generations",
+	"/images/edits",
+	"/audio/transcriptions",
+}
+
+// takesStreamUsageOption reports whether include_usage may be added to a call
+// for upstreamPath. Deny-listed rather than allow-listed so that an operator's
+// upstream with its own chat path stays metered.
+func takesStreamUsageOption(upstreamPath string) bool {
+	p := strings.TrimSuffix(upstreamPath, "/")
+	for _, suffix := range noStreamUsageSuffixes {
+		if strings.HasSuffix(p, suffix) {
+			return false
+		}
+	}
+	return true
+}
+
 // ensureStreamUsage adds `stream_options.include_usage=true` to a streaming
 // OpenAI chat request so the provider emits a final usage event we can meter.
 // Returns the (possibly rewritten) body and whether the request is streaming.
@@ -156,6 +180,24 @@ type sseChunk struct {
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage map[string]any `json:"usage"`
+	// Response is set on Responses API events, whose terminal event carries
+	// usage inside it. Raw so that another shape under this name cannot fail
+	// the decode of the whole chunk.
+	Response json.RawMessage `json:"response"`
+}
+
+// usage returns the event's usage block, wherever it sits; nil when it has none.
+func (c sseChunk) usage() map[string]any {
+	if c.Usage != nil || len(c.Response) == 0 {
+		return c.Usage
+	}
+	var r struct {
+		Usage map[string]any `json:"usage"`
+	}
+	if json.Unmarshal(c.Response, &r) != nil {
+		return nil
+	}
+	return r.Usage
 }
 
 // outChunk is an OpenAI-shaped streaming chunk the gateway re-emits on the
@@ -397,8 +439,8 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 		if envID == "" && ch.ID != "" {
 			envID, envObject, envModel, envCreated = ch.ID, ch.Object, ch.Model, ch.Created
 		}
-		if ch.Usage != nil {
-			lastUsage = parse(map[string]any{"usage": ch.Usage})
+		if u := ch.usage(); u != nil {
+			lastUsage = parse(map[string]any{"usage": u})
 			haveUsage = true
 		}
 		if chunkHasToolCalls(ch) {

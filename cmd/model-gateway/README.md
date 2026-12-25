@@ -124,22 +124,22 @@ What the list does not close, on a shared key:
   forwarded call, so one tenant can learn and use a model another tenant tuned
   on the same key.
 - Some forwarded calls are not counted against a token budget: the gateway
-  reads no usage from their response, either because the call returns none or
-  because it reports usage in fields the provider's parser does not read. They
-  count against the request-rate ladder only. On this list:
-  - `anthropic` `POST /v1/chat/completions`: a text-generation call, the same
-    spend as `/v1/messages`, but it answers in the OpenAI shape
-    (`prompt_tokens`, `completion_tokens`) and the Anthropic parser reads
-    `input_tokens`, `output_tokens`; a streamed call is not asked for a usage
-    event either.
-  - `openai` `POST /v1/responses`, `/v1/responses/compact`,
-    `/v1/images/generations` and `/v1/audio/transcriptions`: where they report
-    usage at all (it depends on the model), it is `input_tokens`,
-    `output_tokens`, and the OpenAI parser reads `prompt_tokens`,
-    `completion_tokens`. `/v1/responses` was already uncounted before the list.
-  - `openai` `POST /v1/audio/speech`: returns audio, no usage.
+  reads no token usage from their response. They count against the
+  request-rate ladder only. A budgeted token's call with no readable usage is
+  allowed. On this list:
+  - `openai` `POST /v1/audio/speech` that answers with audio bytes: no usage.
+    With `stream_format: sse` the closing event's usage is counted.
+  - `openai` `POST /v1/audio/transcriptions` where the model bills by duration
+    or the `response_format` is not JSON: no token usage in the response.
+  - `openai` `POST /v1/images/generations` or `/v1/images/edits`, streamed,
+    where the closing event is over 4 MiB: the gateway's stream reader stops at
+    that line length, so the usage in it is not read (and the event does not
+    reach the client).
   - `openai` `POST /v1/responses/input_tokens` and `/v1/moderations`: no usage
     (a token count and a classification).
+  - `openai` `POST /v1/responses` with `background: true`: the response
+    returns before the model has run, and the call that reads the result later
+    is refused.
   - `gemini-openai` `POST /v1beta/openai/images/generations` and `gemini`
     `POST models/<m>:predict`: no token usage in the response.
 
