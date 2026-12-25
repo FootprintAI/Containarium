@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A box run's `git commit` is no longer refused for the text of its message.**
+  The command guards read a quoted message as shell text, so an e-mail trailer
+  such as `Co-Authored-By: A <a@example.com>` counted as a write outside the
+  work directory and ended the run.
+
 ## [0.160.3] - 2026-12-25
 
 
