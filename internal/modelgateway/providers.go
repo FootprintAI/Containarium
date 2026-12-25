@@ -69,6 +69,17 @@ func subMap(m map[string]any, k string) map[string]any {
 	return nil
 }
 
+// firstNum returns the first non-zero count among keys, for usage blocks that
+// come in more than one field-name shape.
+func firstNum(m map[string]any, keys ...string) int64 {
+	for _, k := range keys {
+		if n := num(m, k); n != 0 {
+			return n
+		}
+	}
+	return 0
+}
+
 // DefaultProviders is the prototype's provider registry.
 func DefaultProviders() map[string]*Provider {
 	openai := NewOpenAICompatibleProvider("openai", "https://api.openai.com")
@@ -89,9 +100,10 @@ func DefaultProviders() map[string]*Provider {
 				u := subMap(b, "usage")
 				model, _ := b["model"].(string)
 				return Usage{
-					Model:        model,
-					InputTokens:  num(u, "input_tokens"),
-					OutputTokens: num(u, "output_tokens"),
+					Model: model,
+					// prompt_tokens/completion_tokens: the OpenAI compatibility layer.
+					InputTokens:  firstNum(u, "input_tokens", "prompt_tokens"),
+					OutputTokens: firstNum(u, "output_tokens", "completion_tokens"),
 					CachedTokens: num(u, "cache_read_input_tokens"),
 				}
 			},
@@ -170,10 +182,15 @@ func NewOpenAICompatibleProvider(name, upstreamURL string) *Provider {
 		parseUsage: func(b map[string]any, _ string) Usage {
 			u := subMap(b, "usage")
 			model, _ := b["model"].(string)
+			// Chat completions, completions and embeddings report
+			// prompt_tokens/completion_tokens; the Responses API, image and
+			// transcription calls report input_tokens/output_tokens. Both
+			// include cached input, so CachedTokens stays zero: the budget sums
+			// all three.
 			return Usage{
 				Model:        model,
-				InputTokens:  num(u, "prompt_tokens"),
-				OutputTokens: num(u, "completion_tokens"),
+				InputTokens:  firstNum(u, "prompt_tokens", "input_tokens"),
+				OutputTokens: firstNum(u, "completion_tokens", "output_tokens"),
 			}
 		},
 		openAIShaped: true,

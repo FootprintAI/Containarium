@@ -286,10 +286,12 @@ func usageFromSSE(held []byte, parse func(map[string]any) Usage) (u Usage, ok bo
 			continue
 		}
 		var ch sseChunk
-		if json.Unmarshal([]byte(strings.TrimSpace(payload)), &ch) != nil || ch.Usage == nil {
+		if json.Unmarshal([]byte(strings.TrimSpace(payload)), &ch) != nil {
 			continue
 		}
-		u, ok = parse(map[string]any{"usage": ch.Usage}), true
+		if block := ch.usage(); block != nil {
+			u, ok = parse(map[string]any{"usage": block}), true
+		}
 	}
 	return u, ok
 }

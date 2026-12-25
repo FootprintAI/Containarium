@@ -397,6 +397,10 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 		if raw, rerr := limitio.ReadAll(r.Body, limitio.MaxHTTPResponseBytes); rerr == nil {
 			_ = r.Body.Close()
 			reqModel = requestModel(raw)
+			// The OpenAI compatibility layer emits stream usage only on request.
+			if upstreamPath == "/v1/chat/completions" {
+				raw, _ = ensureStreamUsage(raw)
+			}
 			r.Body = io.NopCloser(bytes.NewReader(raw))
 			r.ContentLength = int64(len(raw))
 			r.Header.Set("Content-Length", strconv.Itoa(len(raw)))
@@ -411,7 +415,10 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 			_ = r.Body.Close()
 			sysPrompt = extractSystemPrompt(raw)
 			reqModel = requestModel(raw)
-			body, _ := ensureStreamUsage(raw)
+			body := raw
+			if takesStreamUsageOption(upstreamPath) {
+				body, _ = ensureStreamUsage(raw)
+			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
 			r.Header.Set("Content-Length", strconv.Itoa(len(body)))
@@ -484,6 +491,9 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 				var decoded map[string]any
 				if json.Unmarshal(held, &decoded) == nil {
 					u, ok = prov.parseUsage(decoded, pathModel), true
+					if u.Model == "" {
+						u.Model = m
+					}
 				}
 			}
 			if !ok {
@@ -626,6 +636,9 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 			var decoded map[string]any
 			if json.Unmarshal(body, &decoded) == nil {
 				u := prov.parseUsage(decoded, pathModel)
+				if u.Model == "" {
+					u.Model = logModel // compaction and media results carry none
+				}
 				g.meter.record(claims.Tenant, claims.SkillID, provName, u)
 				g.policy.RecordUsage(claims.Tenant, u)
 				if g.cfg.Sink != nil {
