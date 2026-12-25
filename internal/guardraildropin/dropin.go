@@ -106,7 +106,12 @@ func HookArgs(event, engineAddr string, wrapFailedCommands bool) []string {
 // engine and fails closed (#3952). wrapFailedCommands adds
 // --wrap-failed-commands to the PreToolUse hook's args, and to no other
 // hook's: it is the hook that rewrites the Bash command (#3765, #3851).
-func Render(timeout time.Duration, engineAddr string, wrapFailedCommands bool) ([]byte, error) {
+// disableAttachments sets CLAUDE_CODE_DISABLE_ATTACHMENTS. The client adds
+// text to a request on its own, the changed lines of a file it is tracking
+// among it, and no hook event carries that text, so the hook cannot redact
+// it: the variable stops the client adding it. It also stops the client's
+// other attachments, so it is off unless asked for.
+func Render(timeout time.Duration, engineAddr string, wrapFailedCommands, disableAttachments bool) ([]byte, error) {
 	if timeout < time.Second {
 		return nil, fmt.Errorf("guardrail hook timeout %s is under one second", timeout)
 	}
@@ -116,6 +121,9 @@ func Render(timeout time.Duration, engineAddr string, wrapFailedCommands bool) (
 		// file through its Read tool.
 		Env:   map[string]string{"CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1"},
 		Hooks: map[string][]hookGroup{},
+	}
+	if disableAttachments {
+		s.Env["CLAUDE_CODE_DISABLE_ATTACHMENTS"] = "1"
 	}
 	for _, ev := range HookEvents {
 		args := HookArgs(ev, engineAddr, wrapFailedCommands)

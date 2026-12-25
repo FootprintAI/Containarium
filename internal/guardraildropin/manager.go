@@ -72,6 +72,10 @@ type Options struct {
 	// Changing it changes the rendered drop-in, so boxes installed under
 	// the other setting read as stale and are repaired.
 	WrapFailedCommands bool
+	// DisableAttachments sets CLAUDE_CODE_DISABLE_ATTACHMENTS in the drop-in
+	// (see Render). Off by default. Changing it changes the rendered drop-in,
+	// so boxes installed under the other setting are repaired.
+	DisableAttachments bool
 }
 
 // Validate reports why the engine options cannot work together, so the daemon

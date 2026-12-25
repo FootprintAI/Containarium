@@ -1,6 +1,7 @@
 package guardraildropin
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -9,7 +10,7 @@ import (
 )
 
 func TestRenderDropIn(t *testing.T) {
-	raw, err := Render(10*time.Second, DefaultEngineAddr, false)
+	raw, err := Render(10*time.Second, DefaultEngineAddr, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestRenderDropIn(t *testing.T) {
 }
 
 func TestRenderRejectsSubSecondTimeout(t *testing.T) {
-	if _, err := Render(500*time.Millisecond, DefaultEngineAddr, false); err == nil {
+	if _, err := Render(500*time.Millisecond, DefaultEngineAddr, false, false); err == nil {
 		t.Fatal("want an error for a timeout under one second")
 	}
 }
@@ -61,7 +62,7 @@ func TestRenderRejectsSubSecondTimeout(t *testing.T) {
 // With no engine address the drop-in passes no --engine; the hook then has
 // no engine and fails closed (#3952).
 func TestRenderWithoutEngineAddress(t *testing.T) {
-	raw, err := Render(10*time.Second, "", false)
+	raw, err := Render(10*time.Second, "", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestRenderWrapOffIsByteIdenticalToBeforeTheOption(t *testing.T) {
 		{"", "e24fb1460c66b92f70527f0961013fc0424b1fba460436e0e5876d4c02f8f01a"},
 		{legacyEngineAddr, "76082cc6d305b47393552c4272c52e7b11d8ce785d047a93804709fab492e26b"},
 	} {
-		raw, err := Render(DefaultHookTimeout, tc.engine, false)
+		raw, err := Render(DefaultHookTimeout, tc.engine, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,11 +129,11 @@ func TestRenderWrapOffIsByteIdenticalToBeforeTheOption(t *testing.T) {
 // element after the engine flag, and nothing else in the file changes.
 func TestRenderWrapOnChangesOnlyPreToolUseArgs(t *testing.T) {
 	for _, engine := range []string{DefaultEngineAddr, ""} {
-		offRaw, err := Render(10*time.Second, engine, false)
+		offRaw, err := Render(10*time.Second, engine, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		onRaw, err := Render(10*time.Second, engine, true)
+		onRaw, err := Render(10*time.Second, engine, true, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,5 +175,34 @@ func TestOptionsWrapFailedCommandsReachesTheRenderedDropIn(t *testing.T) {
 		if got := strings.Contains(string(c.dropIn), `"--wrap-failed-commands"`); got != wrap {
 			t.Errorf("WrapFailedCommands=%v: drop-in has the flag = %v\n%s", wrap, got, c.dropIn)
 		}
+	}
+}
+
+// With the option on, the drop-in turns the client's attachments off; nothing
+// else in the file changes, and with it off the variable is not named at all.
+func TestRenderDisableAttachments(t *testing.T) {
+	offRaw, err := Render(10*time.Second, DefaultEngineAddr, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onRaw, err := Render(10*time.Second, DefaultEngineAddr, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(offRaw, []byte("CLAUDE_CODE_DISABLE_ATTACHMENTS")) {
+		t.Errorf("option off, drop-in names the variable:\n%s", offRaw)
+	}
+	var off, on settings
+	if err := json.Unmarshal(offRaw, &off); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(onRaw, &on); err != nil {
+		t.Fatal(err)
+	}
+	if on.Env["CLAUDE_CODE_DISABLE_ATTACHMENTS"] != "1" || on.Env["CLAUDE_CODE_DISABLE_FILE_MENTIONS"] != "1" {
+		t.Errorf("env = %v, want both variables set to 1", on.Env)
+	}
+	if !reflect.DeepEqual(on.Hooks, off.Hooks) {
+		t.Errorf("hooks changed with the option: %v, want %v", on.Hooks, off.Hooks)
 	}
 }

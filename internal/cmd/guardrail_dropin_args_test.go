@@ -19,7 +19,7 @@ import (
 // The `guardrail hook` subcommand is #3761's. Until it is in the tree this
 // test skips, loudly; it must pass, not skip, before the drop-in ships.
 func TestGuardrailDropInHookArgsResolveInTheCommandTree(t *testing.T) {
-	raw, err := guardraildropin.Render(guardraildropin.DefaultHookTimeout, guardraildropin.DefaultEngineAddr, false)
+	raw, err := guardraildropin.Render(guardraildropin.DefaultHookTimeout, guardraildropin.DefaultEngineAddr, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestGuardrailDropInHookArgsResolveInTheCommandTree(t *testing.T) {
 // must parse in the real command tree and turn the hook's wrapper flag on;
 // a flag the hook does not know would block every tool in the box.
 func TestGuardrailDropInWrapArgResolvesInTheCommandTree(t *testing.T) {
-	raw, err := guardraildropin.Render(guardraildropin.DefaultHookTimeout, guardraildropin.DefaultEngineAddr, true)
+	raw, err := guardraildropin.Render(guardraildropin.DefaultHookTimeout, guardraildropin.DefaultEngineAddr, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}

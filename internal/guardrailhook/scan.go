@@ -99,10 +99,8 @@ type scanMode struct {
 	// (withheldNotice); "" when the call has no id to derive one from.
 	notice string
 	// path is the file every unit of the scan came from, when the tool's
-	// input names one (resultPath); "" otherwise. whole says the text is the
-	// whole file, not a fragment of it.
-	path  string
-	whole bool
+	// input names one (resultPath); "" otherwise.
+	path string
 	// remainder says the text is what is left of a call's result once the
 	// withheld notice is taken out, and that the batch found it to be only the
 	// notice, numbers, keys and type tokens (onlyNotice): what the hook's own
@@ -234,7 +232,7 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		// (scanValue).
 		return res, nil
 	}
-	if mode.path != "" && mode.whole && hasDesignated(byUnit) {
+	if mode.path != "" && hasDesignated(byUnit) {
 		if err := c.state.learnDesignated(c.in.SessionID, c.pathKey(mode.path)); err != nil {
 			// A path that is not remembered would not be protected from a
 			// write: the call fails instead.

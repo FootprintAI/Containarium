@@ -98,7 +98,7 @@ func TestNoEngineIsNeverCoveredAndNotRepaired(t *testing.T) {
 // that carries the unit's hash.
 func legacyBox(t *testing.T) (*fakeBox, *fakeInstances) {
 	t.Helper()
-	oldDropIn, err := Render(DefaultHookTimeout, legacyEngineAddr, false)
+	oldDropIn, err := Render(DefaultHookTimeout, legacyEngineAddr, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

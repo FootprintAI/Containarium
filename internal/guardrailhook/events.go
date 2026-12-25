@@ -242,7 +242,7 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 			return c.deny("the guardrail's own state directory is not readable from a session.", "state directory named in "+name)
 		}
 	}
-	if reason, detail := c.designatedWriteDenial(tool, fields); reason != "" {
+	if reason, detail := c.designatedWriteDenial(ctx, tool, fields); reason != "" {
 		return c.deny(reason, detail)
 	}
 	if tool == "Glob" {
@@ -407,9 +407,9 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	// NOT_SCANNED_PENDING: what was asked for, not the outcome.
 	// PostToolBatch sees what is about to be sent and decides: withheld, or
 	// the turn is stopped.
-	path, whole := resultPath(c.in.ToolName, c.in.ToolInput)
+	path := resultPath(c.in.ToolName, c.in.ToolInput)
 	redacted, res, err := c.scanValue(ctx, c.in.ToolName, c.in.ToolResponse,
-		scanMode{rewrite: true, notice: c.withheldNotice(c.in.ToolUseID), path: path, whole: whole,
+		scanMode{rewrite: true, notice: c.withheldNotice(c.in.ToolUseID), path: path,
 			input: toolInputStrings(c.in.ToolInput)})
 	if err != nil {
 		return nil, err
@@ -545,8 +545,8 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 			// handler's own refusal, already recorded as DENIED.
 			continue
 		}
-		path, whole := resultPath(tc.ToolName, tc.ToolInput)
-		_, res, err := c.scanValue(ctx, tc.ToolName, tc.ToolResponse, scanMode{anySize: true, path: path, whole: whole, input: toolInputStrings(tc.ToolInput)})
+		path := resultPath(tc.ToolName, tc.ToolInput)
+		_, res, err := c.scanValue(ctx, tc.ToolName, tc.ToolResponse, scanMode{anySize: true, path: path, input: toolInputStrings(tc.ToolInput)})
 		if err != nil {
 			// An earlier call of the batch already stops the turn: the
 			// error stops it too (exit 2), and the result is still in the
@@ -736,13 +736,13 @@ func (c *call) recordFindings(findings []batchFinding, end batchEnd) {
 // answered, or why that text could not be scanned.
 func (c *call) scanRemainder(ctx context.Context, tc toolCall, notice string) ([]hit, engineLabel, string) {
 	rest := bytes.ReplaceAll(tc.ToolResponse, []byte(notice), nil)
-	path, whole := resultPath(tc.ToolName, tc.ToolInput)
+	path := resultPath(tc.ToolName, tc.ToolInput)
 	// Only a remainder that is the notice, numbers, keys and type tokens
 	// (what the hook's own replacement keeps) drops the need for the file the
 	// call read. Anything else beside the notice came from the agent or
 	// another hook, may be a fragment of that file, and keeps the need.
 	structural := onlyNoticeAndNumbers(tc.ToolResponse, notice)
-	_, res, err := c.scanValue(ctx, tc.ToolName, rest, scanMode{anySize: true, path: path, whole: whole, remainder: structural})
+	_, res, err := c.scanValue(ctx, tc.ToolName, rest, scanMode{anySize: true, path: path, remainder: structural})
 	switch {
 	case err != nil:
 		return nil, engineLabel{}, "the text could not be read"

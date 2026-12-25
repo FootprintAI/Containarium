@@ -2,6 +2,7 @@ package guardrailhook
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,10 +27,12 @@ import (
 //   - mint the marker from the symbol label alone, so the same symbol has
 //     the same marker whatever text it was found in (a whole file, a
 //     fragment, a shell command's output) and on every read;
-//   - remember, per session, the paths whose whole-file result held a
-//     designated finding, send each such path as a reference unit
-//     ("ref:<path>") with the file's text so the engine can judge a
-//     fragment of it, and deny a tool that edits or writes that path.
+//   - remember, per session, the paths a result or a check found
+//     designated, send each such path as a reference unit ("ref:<path>")
+//     with the file's text so the engine can judge a fragment of it, and
+//     deny a tool that edits or writes that path;
+//   - before a tool edits or writes a file that exists, scan that file, so
+//     a designated one is denied however the session saw it.
 //
 // The hook detects nothing and parses no source: what is designated is the
 // engine's answer.
@@ -50,9 +53,14 @@ const maxReferenceBytes = 1 << 20
 // once it fits (the file got smaller, or the files before it did). Learned
 // paths are not removed within a session, so they all keep counting; a new
 // session starts with none, but re-learns a file over the per-file limit at its
-// first whole read, and it is left out again. A scan that needs a file left out
+// first read or write, and it is left out again. A scan that needs a file left out
 // is not sent in part: it is not scanned.
 const maxContextBytes = 2 << 20
+
+// maxTargetBytes is the largest file a write or an edit can be checked on: it
+// goes to the engine as one unit, and must stay under gRPC's 4 MiB receive
+// limit. A larger file that exists is not written or edited.
+const maxTargetBytes = 2 << 20
 
 const designatedDir = "designated-paths"
 
@@ -75,25 +83,17 @@ func markerToken(key []byte, kind pb.GuardrailKind, typ, value string) string {
 }
 
 // resultPath returns the file a tool result came from, when the tool's input
-// names it, and whether the result is the whole file. Only Read names one.
-func resultPath(tool string, input json.RawMessage) (path string, whole bool) {
+// names it. Only Read names one.
+func resultPath(tool string, input json.RawMessage) string {
 	if tool != "Read" {
-		return "", false
+		return ""
 	}
 	fields, err := toolInputFields(input)
 	if err != nil {
-		return "", false
+		return ""
 	}
-	p, ok := stringField(fields, "file_path")
-	if !ok || p == "" {
-		return "", false
-	}
-	for _, f := range []string{"offset", "limit"} {
-		if raw, present := fields[f]; present && string(raw) != "null" {
-			return p, false
-		}
-	}
-	return p, true
+	p, _ := stringField(fields, "file_path")
+	return p
 }
 
 // absPath resolves p against the call's working directory.
@@ -380,10 +380,14 @@ func (c *call) referenceText(path string) (string, error) {
 	return string(b), nil
 }
 
+const designatedDenyReason = "this path holds designated source code, which is not available to this session in full, so it cannot be edited or written from here. Nothing was written. Use the redacted view of the file."
+
 // designatedWriteDenial returns a denial reason when a file tool call
-// targets a path learned to be designated, "" when it does not. A store that
-// cannot be read denies.
-func (c *call) designatedWriteDenial(tool string, fields map[string]json.RawMessage) (reason, detail string) {
+// targets a designated file, "" when it does not. A path learned earlier in
+// the session is denied without looking. Otherwise a file that exists is
+// read and scanned now: what the session read of it, and how, does not
+// matter. A record or a file that cannot be checked denies.
+func (c *call) designatedWriteDenial(ctx context.Context, tool string, fields map[string]json.RawMessage) (reason, detail string) {
 	if tool != "Edit" && tool != "Write" && tool != "NotebookEdit" {
 		return "", ""
 	}
@@ -392,13 +396,62 @@ func (c *call) designatedWriteDenial(tool string, fields map[string]json.RawMess
 		if !ok || strings.TrimSpace(p) == "" {
 			continue
 		}
-		hit, err := c.state.isDesignated(c.in.SessionID, c.pathKey(p))
+		key := c.pathKey(p)
+		hit, err := c.state.isDesignated(c.in.SessionID, key)
 		if err != nil {
 			return "the record of designated source files could not be read, so this call was not run.", "designated path record unreadable"
 		}
 		if hit {
-			return "this path holds designated source code, which is not available to this session in full, so it cannot be edited or written from here. Nothing was written. Use the redacted view of the file.", "designated path write denied"
+			return designatedDenyReason, "designated path write denied"
+		}
+		hit, err = c.holdsDesignated(ctx, key)
+		if err != nil {
+			return "the file could not be checked for designated source code (" + err.Error() + "), so this call was not run. Nothing was written.", "write target not checked"
+		}
+		if hit {
+			if err := c.state.learnDesignated(c.in.SessionID, key); err != nil {
+				return "the record of designated source files could not be written, so this call was not run.", "designated path record unwritable"
+			}
+			return designatedDenyReason, "designated path write denied"
 		}
 	}
 	return "", ""
+}
+
+// holdsDesignated asks the engine whether the file at path holds designated
+// code. Only a regular file is read: nothing else has content a write would
+// replace (and reading a pipe would block). The errors name no file text.
+func (c *call) holdsDesignated(ctx context.Context, path string) (bool, error) {
+	fi, err := os.Stat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, errors.New("it cannot be looked at")
+	case !fi.Mode().IsRegular():
+		return false, nil
+	case fi.Size() > maxTargetBytes:
+		return false, fmt.Errorf("it is over %d bytes", maxTargetBytes)
+	}
+	b, err := c.h.cfg.ReadFile(path)
+	if err != nil {
+		return false, errors.New("it cannot be read")
+	}
+	if len(b) > maxTargetBytes {
+		return false, fmt.Errorf("it is over %d bytes", maxTargetBytes)
+	}
+	if len(b) == 0 {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.h.cfg.ScanTimeout)
+	defer cancel()
+	// A string field of the request must be UTF-8.
+	byUnit, _, err := findSpans(ctx, c.h.cfg.Engine, &pb.GuardrailScanRequest{
+		Kinds: scanKinds,
+		Units: []*pb.GuardrailTextUnit{{UnitId: unitid.Build(0, path), Text: strings.ToValidUTF8(string(b), "\uFFFD")}},
+	})
+	if err != nil {
+		return false, errors.New(engineFailureCause(err))
+	}
+	return hasDesignated(byUnit), nil
 }
