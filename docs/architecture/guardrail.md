@@ -1138,7 +1138,7 @@ it in sort order did), is used again on the next scan; it is not left out for
 the rest of the session. What does not change within a session is the list of
 learned paths: none is removed, so each keeps counting against the limit. A new
 session starts with an empty list, but a file over the per-file limit is learned
-again at its first whole read and is left out again, so only making that file
+again at its first read and is left out again, so only making that file
 smaller helps. Only the scans that need a file left out are withheld, with
 no engine request: a read of that path, and a call whose input (the command or a
 path argument) names the file, or a result or prompt whose text names it. A name
