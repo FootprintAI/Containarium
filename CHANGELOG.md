@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.160.3] - 2026-12-25
+
+
+### Security
+
+- **The guardrail hook checks a file before an edit or write of it** (#4645).
+  A file that holds designated code is now refused however the session read
+  it, a partial read included. An edit or write of an existing file that
+  cannot be checked (over 2 MiB, unreadable, engine error) is refused. New
+  daemon option `--guardrail-hook-disable-attachments` (off by default) stops
+  Claude Code adding text to a request that no hook sees, such as changed-file
+  notes; it also turns off other attachments (see the guardrail architecture
+  doc).
+
 ## [0.160.2] - 2026-12-25
 
 
