@@ -235,7 +235,7 @@ func NewCoreServices(incusClient incus.Backend, config CoreServicesConfig) *Core
 		// a host configured with its own password (#2091). Quiet: this runs
 		// several times per start and the daemon already logs the default
 		// warning once.
-		pw, _, err := resolvePostgresPasswordQuiet()
+		pw, _, err := ResolvePostgresPasswordQuiet()
 		if err != nil {
 			log.Printf("ERROR: %v — falling back to the compiled-in default for core services", err)
 			pw = DefaultPostgresPassword

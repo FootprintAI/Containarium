@@ -182,7 +182,8 @@ func (g *postgresStartupGate) degradedReason() string {
 	return g.results[g.failed].Error()
 }
 
-// postgresRecoveryWatcher decides when a daemon that started DEGRADED should
+// postgresRecoveryWatcher decides when a daemon that started DEGRADED, or
+// without its saved config (#4609), should
 // restart itself: after minUptime, and only after `required` successful pings
 // in a row.
 type postgresRecoveryWatcher struct {
@@ -201,18 +202,27 @@ type postgresRecoveryWatcher struct {
 	holdWhile func() bool
 }
 
-// newPostgresRecoveryWatcher returns nil unless the startup check failed and
-// CONTAINARIUM_RESTART_ON_POSTGRES_RECOVERY is on.
-func newPostgresRecoveryWatcher(failedDSN string) *postgresRecoveryWatcher {
-	if failedDSN == "" || !envBool(envRestartOnPostgresRecovery) {
+// newPostgresRecoveryWatcher returns nil unless
+// CONTAINARIUM_RESTART_ON_POSTGRES_RECOVERY is on and there is something to
+// recover: the startup check failed (failedDSN), or the saved daemon config
+// was not read (configProbe, #4609). holdsRestart may be nil.
+func newPostgresRecoveryWatcher(failedDSN string, configProbe func(context.Context) error, holdsRestart func() bool) *postgresRecoveryWatcher {
+	if (failedDSN == "" && configProbe == nil) || !envBool(envRestartOnPostgresRecovery) {
 		return nil
 	}
-	return &postgresRecoveryWatcher{
-		ping: func(ctx context.Context) error {
+	check := &postgresRecoveryCheck{
+		failedDSN: failedDSN,
+		pingDSN: func(ctx context.Context, dsn string) error {
 			pctx, cancel := context.WithTimeout(ctx, postgresPingTimeout)
 			defer cancel()
-			return pingPostgres(pctx, failedDSN)
+			return pingPostgres(pctx, dsn)
 		},
+		configProbe:  configProbe,
+		holdsRestart: holdsRestart,
+	}
+	return &postgresRecoveryWatcher{
+		ping:      check.ping,
+		holdWhile: check.hold,
 		started:   time.Now(),
 		now:       time.Now,
 		sleep:     sleepCtx,

@@ -515,30 +515,22 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Phase 4.7 — secret-file overrides take precedence
-	// over the --postgres flag. Lets operators mount the
-	// DSN from a K8s Secret / Vault Agent / GCP Secret
-	// Manager without baking it into the daemon's flags.
-	if postgresConnString == "" {
-		if dsn, source, err := server.ResolvePostgresURL(); err != nil {
-			return fmt.Errorf("resolve postgres URL: %w", err)
-		} else if dsn != "" {
-			postgresConnString = dsn
-			log.Printf("[postgres] DSN source: %s", source)
-		}
+	// The --postgres flag, then a DSN from the environment or a secret file,
+	// then (incus-only) the core Postgres container. The probe repeats these
+	// steps from the flag's own value, so it is made before that is replaced.
+	savedConfigProbe := newSavedConfigProbe(postgresConnString, probePostgresHost(incusClient), readSavedDaemonConfig)
+	var pgHost corePostgresHost // stays nil on k8s: a nil *incus.Client is not a nil interface
+	if incusClient != nil {
+		pgHost = incusClient
 	}
-
-	// Auto-detect PostgreSQL container IP if still unset (incus-only).
-	if postgresConnString == "" && incusClient != nil {
-		if ip := detectReadyCorePostgres(incusClient); ip != "" {
-			password, pwSource, perr := server.ResolvePostgresPassword()
-			if perr != nil {
-				return fmt.Errorf("resolve postgres password: %w", perr)
-			}
-			postgresConnString = server.PostgresDSN(server.DefaultPostgresUser, password,
-				ip, server.DefaultPostgresPort, server.DefaultPostgresDB)
-			log.Printf("Detected PostgreSQL at: %s (password source: %s)", ip, pwSource)
-		}
+	dsn, err := resolvePostgresDSN(postgresConnString, pgHost, server.ResolvePostgresPassword, log.Printf)
+	switch {
+	case err == nil:
+		postgresConnString = dsn
+	case errors.Is(err, errNoReadyPostgres):
+		log.Printf("PostgreSQL auto-detect: %v", err)
+	default:
+		return err
 	}
 
 	// Wait for PostgreSQL to be reachable before proceeding — services that
@@ -683,6 +675,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		HostIP:                 hostIPFromCIDR(networkSubnet),
 		DaemonConfigStore:      daemonConfigStore,
 		DaemonConfigUnread:     postgresConnString != "" && savedConfig == savedConfigUnread,
+		DaemonConfigProbe:      savedConfigProbe,
 		CaddyCertDir:           caddyCertDir,
 		VictoriaMetricsURL:     victoriaMetricsURL,
 		Standalone:             standaloneMode,

@@ -50,6 +50,12 @@ const OTelCollectorAuthService = "containarium.otel_collector_auth"
 // SERVING otherwise, including when audit logging is off.
 const AuditAnchorService = "containarium.audit_anchor"
 
+// DaemonConfigService is the readiness entry for the daemon config store
+// (#4609). NOT_SERVING means this start did not read the settings saved in
+// Postgres, so the daemon runs on its flag values until it restarts. A daemon
+// with no Postgres configured does not report it.
+const DaemonConfigService = "containarium.daemon_config"
+
 var (
 	registryMu sync.RWMutex
 	// registered is the service of each store family the daemon's
@@ -62,6 +68,7 @@ var (
 		CorePostgresService:      "core Postgres (database-backed stores)",
 		OTelCollectorAuthService: "OTel collector auth requirement",
 		AuditAnchorService:       "audit hash-chain anchoring",
+		DaemonConfigService:      "daemon config store (saved settings)",
 	}
 )
 
@@ -84,17 +91,17 @@ func Register(service, displayName string) {
 }
 
 // Services returns the health service name of each policy store, then each
-// registered store family, then the core Postgres, OTel collector auth and
-// audit anchoring entries, in report order.
+// registered store family, then the core Postgres, OTel collector auth,
+// audit anchoring and daemon config entries, in report order.
 func Services() []string {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
-	out := make([]string, 0, 5+len(registered))
+	out := make([]string, 0, 6+len(registered))
 	out = append(out,
 		pb.GuardrailPolicyService_ServiceDesc.ServiceName,
 		pb.CodingToolEgressPolicyService_ServiceDesc.ServiceName)
 	out = append(out, registered...)
-	return append(out, CorePostgresService, OTelCollectorAuthService, AuditAnchorService)
+	return append(out, CorePostgresService, OTelCollectorAuthService, AuditAnchorService, DaemonConfigService)
 }
 
 // CheckFunc asks for one service's serving status. An error means the
@@ -137,6 +144,8 @@ func (r Result) Detail() string {
 		return "unavailable (DEGRADED): CONTAINARIUM_OTEL_REQUIRE_AUTH is set but the OTel bearer could not be loaded or minted, so the collector was NOT started (app-emitted telemetry is off); fix the bearer source (CONTAINARIUM_OTEL_BEARER, CONTAINARIUM_OTEL_BEARER_FILE or /etc/containarium/otel.bearer) and restart the daemon"
 	case r.Status == healthpb.HealthCheckResponse_NOT_SERVING && r.Service == AuditAnchorService:
 		return "unavailable (DEGRADED): every anchoring tick refuses the audit chain's current checkpoint, because the chain is behind the anchor file's last checkpoint (the audit database was recreated or restored from an older copy, or its rows were rewritten) or a checkpoint is anchored with a different root, so tamper-evidence against a privileged rewrite is degraded; the daemon log names the checkpoints; keep the anchor file; if the database was recreated or restored on purpose, record it with `containarium audit anchor new-epoch`; see \"The daemon refuses to anchor the audit chain\" in docs/security/OPERATOR-SECURITY-RUNBOOK.md"
+	case r.Status == healthpb.HealthCheckResponse_NOT_SERVING && r.Service == DaemonConfigService:
+		return "unavailable (DEGRADED): the settings saved in Postgres (base domain, ports, listen address, mTLS, REST, app hosting, alert webhook) were not read at startup, so they are not applied and the daemon runs on its flag values; the saved values are left unchanged; restart the daemon once Postgres is available (CONTAINARIUM_RESTART_ON_POSTGRES_RECOVERY=1 restarts it once they can be read)"
 	case r.Status == healthpb.HealthCheckResponse_NOT_SERVING:
 		return "unavailable: Postgres is configured but the store is not installed; its APIs fail closed (or answer UNAVAILABLE) and its background work (such as the credential-expiry watch) does not run until the daemon's in-process retry reaches the database; a family refused by configuration (the daemon log names it) needs a config fix and a restart instead"
 	case r.Status == healthpb.HealthCheckResponse_SERVICE_UNKNOWN:

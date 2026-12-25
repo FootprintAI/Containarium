@@ -1384,7 +1384,8 @@ have it restart itself, set `CONTAINARIUM_RESTART_ON_POSTGRES_RECOVERY=1`:
   and every store is wired through the normal path.
 - Flap guard: it never exits before `CONTAINARIUM_POSTGRES_RECOVERY_MIN_UPTIME`
   (default `2m`), and any failed ping resets the count.
-- A daemon whose startup check passed never exits for this.
+- A daemon whose startup check passed exits for this only if it did not read
+  its saved config (below).
 - Store families that recover in-process (#3326) are installed in the
   running daemon as soon as Postgres answers, each with its own
   `/v1/health?service=<family>` entry that turns `SERVING`; the daemon
@@ -1392,6 +1393,31 @@ have it restart itself, set `CONTAINARIUM_RESTART_ON_POSTGRES_RECOVERY=1`:
   restarts as above for the families that still need it. The log line
   `holding the restart while store families recover in-process` marks the
   hold.
+
+**Saved daemon config (#4609).** The daemon reads the settings saved in
+Postgres (base domain, ports, listen address, mTLS, REST, app hosting, alert
+webhook) once, before it opens its ports. If Postgres is down at that moment,
+or its container is stopped or not set up yet, the daemon runs on its flag
+values. This can happen even when the startup check later passes. Then:
+
+- The log has a line starting
+  `DEGRADED: the daemon config store was not available at startup`.
+- `GET /v1/health?service=containarium.daemon_config` answers 503
+  `NOT_SERVING`, and `containarium doctor` prints
+  `! daemon config store (saved settings) — unavailable (DEGRADED): ...`.
+  `GET /health` does not change for this alone.
+- The saved values are left as they are; this start's flag values are not
+  written over them.
+- Without the opt-in, the daemon keeps running like this until you restart it.
+  With `CONTAINARIUM_RESTART_ON_POSTGRES_RECOVERY=1` it restarts itself, under
+  the same three-in-a-row and minimum-uptime rules, once it can find Postgres
+  and read the saved config. If the config cannot be read for another reason,
+  such as a missing privilege, that reason is logged and there is no restart
+  for it.
+
+A host's first start creates its Postgres after this read, so the entry is
+`NOT_SERVING` until the next restart; with the opt-in, that restart happens by
+itself.
 
 **Supervisor requirement.** The self-restart needs a supervisor that
 restarts the daemon after a non-zero exit. Every unit this repository ships
