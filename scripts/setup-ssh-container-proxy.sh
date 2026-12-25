@@ -212,6 +212,25 @@ PrintLastLog no
 SSHDEOF
 }
 
+# BEGIN reload_ssh_service
+# Reload the SSH daemon under whichever unit name this host uses. Debian and
+# Ubuntu call it `ssh` (and, on a socket-activated Ubuntu, have no `sshd` alias
+# at all); RHEL and Rocky call it `sshd`. `systemctl reload sshd` alone failed
+# on the first kind, and with `set -e` that stopped the whole installer before
+# the MOTD and the wake-socket directory were written (#4640).
+reload_ssh_service() {
+    local unit
+    for unit in ssh sshd; do
+        if systemctl cat "${unit}.service" >/dev/null 2>&1; then
+            systemctl reload "$unit"
+            return
+        fi
+    done
+    echo "ERROR: neither ssh.service nor sshd.service exists on this host." >&2
+    return 1
+}
+# END reload_ssh_service
+
 # Validate before reloading, and fail loudly.
 #
 # `sshd -t` parses the whole config, drop-ins included. Previously this was
@@ -234,7 +253,7 @@ reload_sshd_or_revert() {
         fi
         exit 1
     fi
-    systemctl reload sshd
+    reload_ssh_service || echo "WARNING: the SSH daemon was not reloaded; the new settings apply after you reload it yourself." >&2
 }
 
 if [ -d /etc/ssh/sshd_config.d ]; then
