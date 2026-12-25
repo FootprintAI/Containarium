@@ -78,8 +78,9 @@ func TestDesignated_WriteTargetIsScanned(t *testing.T) {
 	}
 }
 
-// The unit the check sends is the file, under its resolved path, so a policy
-// that judges by path gives the answer a read would.
+// The unit the check sends is the file under its resolved path. A Read sends
+// the path as the tool named it, so an engine that decides by path can answer
+// differently for the two when a symlink is read.
 func TestDesignated_WriteTargetUnit(t *testing.T) {
 	target := writeTemp(t, "Foo.java", "text \xff here")
 	link := filepath.Join(t.TempDir(), "link")
@@ -119,6 +120,7 @@ func TestDesignated_WriteTargetNotCheckedIsDenied(t *testing.T) {
 		read   func(string) ([]byte, error)
 	}{
 		"engine fails": {path: small, engine: &failAfterReady{}},
+		"engine gap":   {path: small, engine: &guardrailtest.Engine{GapAll: true}},
 		"too large":    {path: large},
 		"unreadable":   {path: small, read: func(string) ([]byte, error) { return nil, errors.New("denied") }},
 	} {

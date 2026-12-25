@@ -1186,7 +1186,23 @@ Two checks, in this order:
    it saw it at all. A target that cannot be checked is denied: it cannot be
    read, it is over 2 MiB, or the engine fails or reports a gap. This adds one
    engine scan (`--scan-timeout`) to each edit or write of an existing file,
-   after the readiness wait.
+   after the readiness wait, so `PreToolUse` can then wait on the engine for
+   `--engine-wait` plus `--scan-timeout` (5 s by default); a hook timeout
+   under that blocks the call.
+
+The check judges the file on its own: unlike other scans, it carries no
+`manifest:paths` or `ref:<path>` units, so a file that holds only a fragment of
+a learned file has less context here than when it is read. It also sends the
+resolved path, while a `Read` sends the path as the tool named it, so an engine
+that decides by path can answer differently for a symlink.
+
+**Large files.** No detection engine's scan time for a unit near the 2 MiB
+limit has been measured; the tests use a scripted engine. An engine that does
+not answer within `--scan-timeout` (2 s) has every edit and write of that file
+refused. A hand-configured hook can raise it (`--scan-timeout` on the
+`PreToolUse` command, with the agent's hook timeout above it). The managed
+drop-in has no setting for it: `--guardrail-hook-timeout` sets the agent's
+limit, not the scan's.
 
 The path is keyed by its fully resolved name (symlinks followed, the file's
 own included), so the real name and a symlink to it match each other. The deny
@@ -1197,6 +1213,13 @@ Known limit (tracked in #4441). The denial is a check on three file tools, not
 a filesystem restriction. It does not cover:
 
 - **Shell writes**: `sed -i`, redirects, `tee` and the like.
+- **Hard links**: a hard link to a designated file has its own path, which the
+  session has not learned. The check still reads the content, but an engine
+  that decides by path may answer differently under that name.
+- **A dangling final symlink**: a symlink whose target does not exist cannot be
+  resolved, so it is keyed by its resolved directory plus its own name, and
+  there is no file to check. A write through it to a learned target is not
+  matched.
 - **Changes made outside the agent's tools**: an editor, a build step, version
   control.
 - **A file that no longer holds what the engine recognizes**, after one of the
