@@ -131,6 +131,10 @@ What the list does not close, on a shared key:
     With `stream_format: sse` the closing event's usage is counted.
   - `openai` `POST /v1/audio/transcriptions` where the model bills by duration
     or the `response_format` is not JSON: no token usage in the response.
+  - `openai` `POST /v1/images/generations` or `/v1/images/edits`, streamed,
+    where the closing event is over 4 MiB: the gateway's stream reader stops at
+    that line length, so the usage in it is not read (and the event does not
+    reach the client).
   - `openai` `POST /v1/responses/input_tokens` and `/v1/moderations`: no usage
     (a token count and a classification).
   - `openai` `POST /v1/responses` with `background: true`: the response

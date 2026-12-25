@@ -636,8 +636,11 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 			var decoded map[string]any
 			if json.Unmarshal(body, &decoded) == nil {
 				u := prov.parseUsage(decoded, pathModel)
-				if u.Model == "" {
-					u.Model = logModel // compaction and media results carry none
+				// Compaction and media results carry no model. Only a successful
+				// call takes the request's: on a failed one it is the client's own
+				// text, and would add a meter row and metric series per name.
+				if u.Model == "" && resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+					u.Model = logModel
 				}
 				g.meter.record(claims.Tenant, claims.SkillID, provName, u)
 				g.policy.RecordUsage(claims.Tenant, u)

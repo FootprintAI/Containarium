@@ -1,6 +1,7 @@
 package modelgateway
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -183,5 +184,50 @@ func TestUsageFromSSE_ResponsesShape(t *testing.T) {
 	u, ok := usageFromSSE([]byte(responsesSSE), func(b map[string]any) Usage { return p.parseUsage(b, "") })
 	if !ok || u.InputTokens != 21 || u.OutputTokens != 8 {
 		t.Errorf("usageFromSSE = %+v ok=%v, want 21/8", u, ok)
+	}
+}
+
+// TestGateway_FailedCallsDoNotAddModelRows: a failed call's model name is the
+// client's own text. It must not become a meter key or a metric label, or a
+// client could add a row per name it makes up.
+func TestGateway_FailedCallsDoNotAddModelRows(t *testing.T) {
+	for _, tc := range []struct{ provider, path string }{
+		{provider: "openai", path: "/v1/chat/completions"},
+		{provider: "openai", path: "/v1/responses"},
+		{provider: "anthropic", path: "/v1/messages"},
+	} {
+		t.Run(tc.provider+tc.path, func(t *testing.T) {
+			secret := []byte("s")
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":{"message":"model not found"}}`)
+			}))
+			t.Cleanup(up.Close)
+			reg := DefaultProviders()
+			reg[tc.provider].UpstreamURL = up.URL
+			gw := New(Config{Secret: secret, Providers: reg, ProviderKeys: map[string]string{tc.provider: "REAL-KEY"}})
+			srv := newTestServer(t, gw)
+			tok, err := MintToken(secret, GatewayClaims{Tenant: "acme", Provider: tc.provider}, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			const calls = 5
+			for i := range calls {
+				resp := postModel(t, srv.URL+"/v1/model/"+tc.provider+tc.path, tok, fmt.Sprintf(`{"model":"bogus-%d"}`, i))
+				_, _ = io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusNotFound {
+					t.Fatalf("status %d, want 404", resp.StatusCode)
+				}
+			}
+
+			// Each call is metered before its response reaches the client.
+			rows := gw.Meter().Snapshot()
+			if len(rows) != 1 || rows[0].Model != "" || rows[0].Calls != calls {
+				t.Errorf("rows = %+v, want one row with no model and %d calls", rows, calls)
+			}
+		})
 	}
 }
