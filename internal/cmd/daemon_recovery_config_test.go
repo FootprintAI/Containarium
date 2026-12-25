@@ -29,6 +29,8 @@ func TestWriteRecoveryConfig(t *testing.T) {
 	keptButFlags := kept
 	keptButFlags.BaseDomain, keptButFlags.AppHosting = current.BaseDomain, current.AppHosting
 
+	allFlags := map[string]bool{"address": true, "port": true, "http-port": true, "base-domain": true, "app-hosting": true}
+
 	noCaddy := current
 	noCaddy.CaddyAdminURL = ""
 	keptCaddy := kept
@@ -44,10 +46,30 @@ func TestWriteRecoveryConfig(t *testing.T) {
 	}{
 		{"not loaded keeps the saved values", &saved, current, false, nil, kept},
 		{"not loaded, explicit flags still win", &saved, current, false, map[string]bool{"base-domain": true, "app-hosting": true}, keptButFlags},
+		{"not loaded, all five explicit flags win", &saved, current, false, allFlags, current},
 		{"not loaded, Caddy not found either", &saved, noCaddy, false, nil, keptCaddy},
 		{"not loaded, no file yet", nil, current, false, nil, current},
 		{"not loaded, file has no daemon values", &DaemonConfig{}, current, false, nil, current},
 		{"loaded replaces the file", &saved, current, true, nil, current},
+	}
+	// Each explicit flag wins on its own and keeps the other four saved.
+	for flag, set := range map[string]func(d *DaemonConfig){
+		"address":     func(d *DaemonConfig) { d.Address = current.Address },
+		"port":        func(d *DaemonConfig) { d.Port = current.Port },
+		"http-port":   func(d *DaemonConfig) { d.HTTPPort = current.HTTPPort },
+		"base-domain": func(d *DaemonConfig) { d.BaseDomain = current.BaseDomain },
+		"app-hosting": func(d *DaemonConfig) { d.AppHosting = current.AppHosting },
+	} {
+		want := kept
+		set(&want)
+		tests = append(tests, struct {
+			name     string
+			existing *DaemonConfig
+			current  DaemonConfig
+			loaded   bool
+			flags    map[string]bool
+			want     DaemonConfig
+		}{"not loaded, only --" + flag, &saved, current, false, map[string]bool{flag: true}, want})
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

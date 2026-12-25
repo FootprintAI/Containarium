@@ -570,7 +570,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		baseDomainSrc = baseDomainFromFlag
 	}
 	var daemonConfigStore *app.DaemonConfigStore
-	savedConfigLoaded := false
+	savedConfig := savedConfigUnread
 	if postgresConnString != "" {
 		var pool *pgxpool.Pool
 		var poolErr error
@@ -599,76 +599,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 			cs, csErr := app.NewDaemonConfigStore(context.Background(), pool)
 			if csErr == nil {
 				daemonConfigStore = cs
-				savedConfig, loadErr := cs.GetAll(context.Background())
-				if loadErr == nil && len(savedConfig) > 0 {
-					savedConfigLoaded = true
-					log.Printf("Loaded daemon config from PostgreSQL (%d keys)", len(savedConfig))
-					if !cmd.Flags().Changed("base-domain") {
-						if v, ok := savedConfig["base_domain"]; ok {
-							baseDomain = v
-							baseDomainSrc = baseDomainFromDB
-							log.Printf("  base-domain = %s (from DB)", v)
-						}
-					}
-					if !cmd.Flags().Changed("http-port") {
-						if v, ok := savedConfig["http_port"]; ok {
-							if parsed, err := strconv.Atoi(v); err == nil {
-								daemonHTTPPort = parsed
-								log.Printf("  http-port = %d (from DB)", parsed)
-							}
-						}
-					}
-					if !cmd.Flags().Changed("port") {
-						if v, ok := savedConfig["grpc_port"]; ok {
-							if parsed, err := strconv.Atoi(v); err == nil {
-								daemonPort = parsed
-								log.Printf("  port = %d (from DB)", parsed)
-							}
-						}
-					}
-					if !cmd.Flags().Changed("address") {
-						if v, ok := savedConfig["listen_address"]; ok {
-							daemonAddress = v
-							log.Printf("  address = %s (from DB)", v)
-						}
-					}
-					if !cmd.Flags().Changed("mtls") {
-						if v, ok := savedConfig["enable_mtls"]; ok {
-							if parsed, err := strconv.ParseBool(v); err == nil {
-								enableMTLS = parsed
-								log.Printf("  mtls = %v (from DB)", parsed)
-							}
-						}
-					}
-					if !cmd.Flags().Changed("rest") {
-						if v, ok := savedConfig["enable_rest"]; ok {
-							if parsed, err := strconv.ParseBool(v); err == nil {
-								enableREST = parsed
-								log.Printf("  rest = %v (from DB)", parsed)
-							}
-						}
-					}
-					if !cmd.Flags().Changed("app-hosting") {
-						if v, ok := savedConfig["enable_app_hosting"]; ok {
-							if parsed, err := strconv.ParseBool(v); err == nil {
-								enableAppHosting = parsed
-								log.Printf("  app-hosting = %v (from DB)", parsed)
-							}
-						}
-					}
-					if !cmd.Flags().Changed("alert-webhook-url") {
-						if v, ok := savedConfig["alert_webhook_url"]; ok && v != "" {
-							alertWebhookURL = v
-							log.Printf("  alert-webhook-url = *** (from DB)")
-						}
-					}
-					if v, ok := savedConfig["alert_webhook_secret"]; ok && v != "" {
-						alertWebhookSecret = v
-						log.Printf("  alert-webhook-secret = *** (from DB)")
-					}
-				} else if loadErr != nil {
-					log.Printf("Warning: Failed to load daemon config from DB: %v", loadErr)
-				}
+				savedConfig = loadSavedDaemonConfig(context.Background(), cs, cmd.Flags().Changed, &baseDomainSrc)
 			} else {
 				log.Printf("Warning: Failed to create daemon config store: %v", csErr)
 				pool.Close()
@@ -686,7 +617,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	}
 
 	// Save recovery config to persistent storage (for disaster recovery)
-	if err := saveRecoveryConfigToPersistentStorage(networkSubnet, baseDomain, caddyAdminURL, jwtSecretFile, enableAppHosting, savedConfigLoaded, cmd.Flags().Changed); err != nil {
+	if err := saveRecoveryConfigToPersistentStorage(networkSubnet, baseDomain, caddyAdminURL, jwtSecretFile, enableAppHosting, savedConfig == savedConfigLoaded, cmd.Flags().Changed); err != nil {
 		// Log warning but don't fail - recovery config is optional
 		log.Printf("Warning: Failed to save recovery config: %v", err)
 	}
@@ -751,6 +682,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		CaddyAdminURL:          caddyAdminURL,
 		HostIP:                 hostIPFromCIDR(networkSubnet),
 		DaemonConfigStore:      daemonConfigStore,
+		DaemonConfigUnread:     postgresConnString != "" && savedConfig == savedConfigUnread,
 		CaddyCertDir:           caddyCertDir,
 		VictoriaMetricsURL:     victoriaMetricsURL,
 		Standalone:             standaloneMode,
