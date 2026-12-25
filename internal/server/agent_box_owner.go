@@ -152,3 +152,15 @@ func skillIDOfBox(info incus.ContainerInfo, known func(string) bool) (skillID st
 	}
 	return rest, false, true
 }
+
+// runOwner is the owner a live run's boxes are named for: the crew run's
+// owner, else the owner recorded when a single-skill run was provisioned.
+// Empty means the per-skill box names.
+func (s *AgentSkillServer) runOwner(runID string) string {
+	if v, ok := s.crewPeers.Load(runID); ok {
+		if set, ok := v.(*crewPeerSet); ok && set.owner != "" {
+			return set.owner
+		}
+	}
+	return s.runIndex.owner(runID)
+}

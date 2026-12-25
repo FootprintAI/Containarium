@@ -162,7 +162,7 @@ func (s *CrewServer) executeGraphNode(ctx context.Context, node *pb.TaskNode, ru
 		provisionProducer: func(ctx context.Context, skill *pb.AgentSkill, req *pb.RunCrewRequest, runID string) (runlease.Lease, string, error) {
 			instance := proto.Clone(skill).(*pb.AgentSkill)
 			instance.Id, instance.AllowedPeers = peers[skill.Id].instance, nil
-			return s.provisionProducerBox(ctx, instance, req, runID)
+			return s.provisionProducerBoxFor(ctx, instance, req, runID, "")
 		},
 		producePack: s.producePackIn,
 		provision: func(ctx context.Context, skill *pb.AgentSkill, req *pb.RunCrewRequest, runID string) (runlease.Lease, string, error) {

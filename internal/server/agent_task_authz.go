@@ -18,7 +18,10 @@ import (
 // nothing, since another run may be started under the same one.
 type crewPeerSet struct {
 	members map[string]bool
-	jtis    sync.Map // member skill id -> jti
+	// owner is the org the run's boxes are named for; empty keeps the
+	// per-skill box names.
+	owner string
+	jtis  sync.Map // member skill id -> jti
 }
 
 func newCrewPeerSet(ids []string) *crewPeerSet {

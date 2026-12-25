@@ -267,7 +267,7 @@ func (s *CrewServer) provisionMemberBox(ctx context.Context, skill *pb.AgentSkil
 	if err != nil {
 		return runlease.Lease{}, "", err
 	}
-	opts := provisionOptions{engineOverride: req.GetEngineOverrides()[skill.Id], orgID: orgID}
+	opts := provisionOptions{engineOverride: req.GetEngineOverrides()[skill.Id], orgID: orgID, ownerBox: true}
 	containerName, _, lease, gitCommit, _, engineRes, err := s.agents.provisionSkillBoxWith(ctx, skill, req.BackendId, req.Pool, "", runID,
 		req.GetGitSource(), req.GetGitRef(), req.GetGitCredential(), "", opts)
 	if err != nil {
@@ -327,6 +327,11 @@ func (s *CrewServer) runCrew(ctx context.Context, req *pb.RunCrewRequest, crew *
 	// would replace the first one's members.
 	if s.agents != nil {
 		peers = newCrewPeerSet(crew.GetSkillIds())
+		owner, orgErr := authorizeRunOrg(ctx, req.GetOnBehalfOfOrgId())
+		if orgErr != nil {
+			return nil, orgErr
+		}
+		peers.owner = owner
 		if _, live := s.agents.crewPeers.LoadOrStore(runID, peers); live {
 			return nil, status.Errorf(codes.AlreadyExists, "crew run %q is already in progress", runID)
 		}
