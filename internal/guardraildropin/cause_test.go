@@ -108,7 +108,7 @@ func TestCheck_SurfacesOnUnknown(t *testing.T) {
 			if tc.noEngine {
 				c.opts.EngineAddr, c.socket, c.engineUnit = "", "", ""
 				var err error
-				if c.dropIn, err = Render(c.opts.HookTimeout, "", c.opts.WrapFailedCommands); err != nil {
+				if c.dropIn, err = Render(c.opts.HookTimeout, "", c.opts.WrapFailedCommands, c.opts.DisableAttachments); err != nil {
 					t.Fatal(err)
 				}
 				if err := c.install(testBox, testUser); err != nil {

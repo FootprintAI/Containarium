@@ -32,8 +32,10 @@ import (
 //
 //   - EngineWait (3 s) is spent at most once, by PreToolUse, waiting for an
 //     engine that is still starting. Past it the call is denied.
-//   - ScanTimeout (2 s) bounds each engine scan. PreToolUse makes no scan
-//     after the readiness wait; PostToolUse, UserPromptSubmit and
+//   - ScanTimeout (2 s) bounds each engine scan. After the readiness wait
+//     PreToolUse makes one only for a tool that writes a file that exists
+//     (the designated-code check of the target); PostToolUse,
+//     UserPromptSubmit and
 //     InstructionsLoaded make exactly one.
 //   - BatchBudget (10 s) bounds all the engine scans of one PostToolBatch,
 //     which makes one per tool call. Each is still cut at ScanTimeout; once
@@ -41,7 +43,7 @@ import (
 //     is stopped (NOT_SCANNED_TURN_STOPPED) unless what they carry is the
 //     handler's own replacement.
 //
-// So the longest a hook waits on the engine is 3 s (PreToolUse), 2 s (the
+// So the longest a hook waits on the engine is 5 s (PreToolUse), 2 s (the
 // single-scan events) or 10 s (PostToolBatch). There is no in-process
 // fallback: Containarium carries no detector (#3952), so text the engine
 // did not scan is refused, withheld or stopped wherever it still can be,

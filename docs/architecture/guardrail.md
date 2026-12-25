@@ -545,7 +545,7 @@ map all stay on the machine the agent runs on; no credential is read.
 | Event | What the handler does |
 | --- | --- |
 | `SessionStart` | Adds context for the model: what a marker is, that an edit with a secret marker is refused, and that a marker cannot be used as the text an edit replaces. |
-| `PreToolUse` | The gate. Denies the call when the engine does not answer within `--engine-wait` (3 s). Denies `WebFetch`. Denies a file tool or a command that names the handler's own state directory (best effort for commands). Restores **personal-data** markers in local file-path arguments and in the new content of `Edit` / `Write` / `NotebookEdit`, and returns the changed input with no permission decision, so the user's own permission rules decide. A **secret** marker, or one this machine did not issue, denies the call: a marker is never written literally into a file. A session-scoped marker (`[EMAIL#1]`, from `guardrail redact --session`) that the current session issued, in that new content, also denies the call (see *Session-scoped markers*). No other tool input is ever restored. Prefixes a `Bash` command with an `EXIT` trap that prints `[exit status N]` when the status is not 0 and then exits 0 (`--wrap-failed-commands`, **off by default**, opt-in; #3765; in the managed drop-in, `--guardrail-hook-wrap-failed-commands` on the daemon, "Managed hook drop-in" below), so a failed command's output takes the `PostToolUse` path below; what a failed command produces otherwise depends on the agent and its settings. **Only where Claude Code will run the wrapped command**: its permission check does not approve `trap` under any rule narrower than all of Bash, so a wrapped call under `Bash(git status *)` is refused outright. The hook wraps only when the session's `permission_mode` is `bypassPermissions`, or it is `default`, `acceptEdits` or `dontAsk` and the managed, user or project settings allow `Bash` or `Bash(*)`; and no settings file has a `Bash` ask rule (an ask rule that matches turns the wrapped call into a refusal) or fails to parse. In `plan` and `auto` mode, and in any mode the hook does not know, a wrapped command is not run, so it is not wrapped. When managed settings set `allowManagedPermissionRulesOnly`, only a managed allow counts. Deny rules still deny a wrapped command. Rules given with `--allowedTools` or `--settings` are not visible to a hook: outside `bypassPermissions`, an allow there does not make the session wrapped, and in any mode an ask rule there can turn a prompt for a wrapped command into a refusal. Not for a background command (`run_in_background`; its output is read later through another tool call), not for `PowerShell`, and not twice. The permission prompt and a denial message show the wrapped command. |
+| `PreToolUse` | The gate. Denies the call when the engine does not answer within `--engine-wait` (3 s). Denies `WebFetch`. Denies a file tool or a command that names the handler's own state directory (best effort for commands). Denies `Edit` / `Write` / `NotebookEdit` on a designated file (*Designated source write denial*). Restores **personal-data** markers in local file-path arguments and in the new content of `Edit` / `Write` / `NotebookEdit`, and returns the changed input with no permission decision, so the user's own permission rules decide. A **secret** marker, or one this machine did not issue, denies the call: a marker is never written literally into a file. A session-scoped marker (`[EMAIL#1]`, from `guardrail redact --session`) that the current session issued, in that new content, also denies the call (see *Session-scoped markers*). No other tool input is ever restored. Prefixes a `Bash` command with an `EXIT` trap that prints `[exit status N]` when the status is not 0 and then exits 0 (`--wrap-failed-commands`, **off by default**, opt-in; #3765; in the managed drop-in, `--guardrail-hook-wrap-failed-commands` on the daemon, "Managed hook drop-in" below), so a failed command's output takes the `PostToolUse` path below; what a failed command produces otherwise depends on the agent and its settings. **Only where Claude Code will run the wrapped command**: its permission check does not approve `trap` under any rule narrower than all of Bash, so a wrapped call under `Bash(git status *)` is refused outright. The hook wraps only when the session's `permission_mode` is `bypassPermissions`, or it is `default`, `acceptEdits` or `dontAsk` and the managed, user or project settings allow `Bash` or `Bash(*)`; and no settings file has a `Bash` ask rule (an ask rule that matches turns the wrapped call into a refusal) or fails to parse. In `plan` and `auto` mode, and in any mode the hook does not know, a wrapped command is not run, so it is not wrapped. When managed settings set `allowManagedPermissionRulesOnly`, only a managed allow counts. Deny rules still deny a wrapped command. Rules given with `--allowedTools` or `--settings` are not visible to a hook: outside `bypassPermissions`, an allow there does not make the session wrapped, and in any mode an ask rule there can turn a prompt for a wrapped command into a refusal. Not for a background command (`run_in_background`; its output is read later through another tool call), not for `PowerShell`, and not twice. The permission prompt and a denial message show the wrapped command. |
 | `PostToolUse` | Replaces the tool's result with a redacted copy of the same shape. Every string is content, for every tool including ones the handler has never seen; only a short per-tool list of enum-like fields is skipped, and never a path. An array of strings is scanned joined, so a key held as lines is seen whole, and keeps its length. Redaction never changes a JSON type or an object's keys in the result's own structure, because the agent rejects a replacement of the wrong shape whole: a finding in a number or a key there is recorded and left. A result that is one JSON string (how MCP results arrive) is decoded first, and inside it numbers and keys are rewritten too. Binary and base64 strings are skipped and counted. |
 | `PostToolBatch` | The guarantee for tool results. It is the last hook before a batch of results is sent, the only one that is given what will actually be sent, and the only one whose block stops it. It rescans every result, whatever its size. A result the engine cannot scan stops the turn and holds the session, unless it is the handler's own replacement. So does a finding in a result `PostToolUse` did not scan. Any other finding still unredacted is recorded, and stops the turn only with `--block-on-batch-finding`. See *When the engine cannot scan a tool result*. |
 | `UserPromptSubmit` | Blocks a prompt that has a finding, naming the type and never the value. A prompt cannot be rewritten, so a typed prompt with any finding is always blocked, personal data included; the reason says so and points to the prompt wrapper (`containarium guardrail chat`, #4177), which redacts personal data before the prompt reaches the agent and refuses secrets. Background events (`<task-notification>`) arrive here too and are dropped whole. |
@@ -1138,7 +1138,7 @@ it in sort order did), is used again on the next scan; it is not left out for
 the rest of the session. What does not change within a session is the list of
 learned paths: none is removed, so each keeps counting against the limit. A new
 session starts with an empty list, but a file over the per-file limit is learned
-again at its first whole read and is left out again, so only making that file
+again at its first read and is left out again, so only making that file
 smaller helps. Only the scans that need a file left out are withheld, with
 no engine request: a read of that path, and a call whose input (the command or a
 path argument) names the file, or a result or prompt whose text names it. A name
@@ -1173,21 +1173,59 @@ against a real engine before relying on either outcome.
 
 ### Designated source write denial
 
-Once a whole-file read has designated a source file, `PreToolUse` denies
-`Edit`, `Write` and `NotebookEdit` calls on it. The path is keyed by its
-fully resolved name (symlinks followed, the file's own included), so the real
-name and a symlink to it match each other. The deny reason the agent sees says
-only that the path is designated and to use the redacted view.
+`PreToolUse` denies `Edit`, `Write` and `NotebookEdit` on a designated file.
+Two checks, in this order:
+
+1. **The path was learned in this session.** Any `Read` whose result holds a
+   designated finding teaches the path, a partial one included, and so does
+   the check below.
+2. **The file is designated now.** For a target that exists and is a regular
+   file, the hook reads it and sends it to the engine as one unit,
+   `0:<resolved path>`. A designated finding denies the call, however the
+   session saw the file (a shell command, a search, a partial read) or whether
+   it saw it at all. A target that cannot be checked is denied: it cannot be
+   read, it is over 2 MiB, or the engine fails or reports a gap. This adds one
+   engine scan (`--scan-timeout`) to each edit or write of an existing file,
+   after the readiness wait, so `PreToolUse` can then wait on the engine for
+   `--engine-wait` plus `--scan-timeout` (5 s by default); a hook timeout
+   under that blocks the call.
+
+The check judges the file on its own: unlike other scans, it carries no
+`manifest:paths` or `ref:<path>` units, so a file that holds only a fragment of
+a learned file has less context here than when it is read. It also sends the
+resolved path, while a `Read` sends the path as the tool named it, so an engine
+that decides by path can answer differently for a symlink.
+
+**Large files.** No detection engine's scan time for a unit near the 2 MiB
+limit has been measured; the tests use a scripted engine. An engine that does
+not answer within `--scan-timeout` (2 s) has every edit and write of that file
+refused. A hand-configured hook can raise it (`--scan-timeout` on the
+`PreToolUse` command, with the agent's hook timeout above it). The managed
+drop-in has no setting for it: `--guardrail-hook-timeout` sets the agent's
+limit, not the scan's.
+
+The path is keyed by its fully resolved name (symlinks followed, the file's
+own included), so the real name and a symlink to it match each other. The deny
+reason the agent sees for a designated file says only that the path is
+designated and to use the redacted view.
 
 Known limit (tracked in #4441). The denial is a check on three file tools, not
 a filesystem restriction. It does not cover:
 
 - **Shell writes**: `sed -i`, redirects, `tee` and the like.
-- **Hard links**: a hard link to a designated file has a different path and
-  resolves to nothing the hook can match.
+- **Hard links**: a hard link to a designated file has its own path, which the
+  session has not learned. The check still reads the content, but an engine
+  that decides by path may answer differently under that name.
 - **A dangling final symlink**: a symlink whose target does not exist cannot be
-  resolved, so it is keyed by its resolved directory plus its own name. A write
-  through it to a designated target is not matched.
+  resolved, so it is keyed by its resolved directory plus its own name, and
+  there is no file to check. A write through it to a learned target is not
+  matched.
+- **Changes made outside the agent's tools**: an editor, a build step, version
+  control.
+- **A file that no longer holds what the engine recognizes**, after one of the
+  changes above, and whose path was not learned.
+- **A change between the check and the write**: the check reads the file before
+  the tool runs, and nothing locks it.
 
 Do not rely on the hook as the only control for such files; use filesystem
 permissions or a mount that is read-only to the agent.
@@ -1293,6 +1331,18 @@ who owns the machine.
   agent adds at session start pass no hook; `@`-mentioned files are inlined
   with no tool call unless the agent is run with
   `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`.
+- **Changed files the client reports by itself**: Claude Code tracks some files
+  a session has worked on (a file written or edited, or shown by a shell
+  command) and, when one changes on disk, adds the changed lines to its next
+  request. No hook event carries that text, so it is not redacted, whoever made
+  the change. A deny rule on tools cannot close this, because the change need
+  not come from a tool. `CLAUDE_CODE_DISABLE_ATTACHMENTS=1` stops the client
+  adding it (`--guardrail-hook-disable-attachments` on the daemon, "Managed
+  hook drop-in"). It also stops the client's other attachments: with Claude Code
+  2.1.358, plan mode instructions, the skill and deferred tool listings and
+  nested `CLAUDE.md` files were no longer sent, while hook context, the root
+  `CLAUDE.md` and the agent's tools were unchanged. Other attachments were not
+  measured. That cost is why it is off by default.
 - **A skill's body**: text a skill loads into the conversation is not passed through these hooks.
 - **`WebFetch`** hands the page to the model inside the tool, so it is denied
   rather than redacted. A fetch through a shell command is covered.
@@ -1571,7 +1621,12 @@ a running box and again at every start while the switch is on:
      (`--guardrail-hook-timeout`, default 15 s);
    - `env.CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`, so an `@`-mentioned file is
      read through the `Read` tool, where the hook sees it, instead of being
-     inlined with no tool call.
+     inlined with no tool call;
+   - `env.CLAUDE_CODE_DISABLE_ATTACHMENTS=1`, only with
+     `--guardrail-hook-disable-attachments` (**off by default**): the client
+     then adds no changed-file notes, which no hook sees (see "What the hooks
+     do not cover" for what else it turns off). Changing the option repairs
+     boxes, as for the wrapper option.
 
    It sets nothing else: no `allowManagedHooksOnly`, no `forceLoginMethod`,
    no `forceLoginOrgUUID`. Any other managed policy in the box is left as it

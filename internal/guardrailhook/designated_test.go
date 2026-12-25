@@ -90,14 +90,14 @@ func TestDesignated_UnitIDsAndReferenceUnits(t *testing.T) {
 	if got := ids(); len(got) == 0 || !strings.HasPrefix(got[0], "0:/w/Plain.java") || hasRef() {
 		t.Fatalf("ids = %v, want path ids and no reference unit", got)
 	}
-	// A fragment read does not teach the path.
-	fire(t, h, evPost, readIn("s1", "/w/Foo.java", `,"limit":2`, "BODY-FOO"))
+	// A fragment read with no designated finding does not teach the path.
+	fire(t, h, evPost, readIn("s1", "/w/Foo.java", `,"limit":2`, "nothing"))
 	fire(t, h, evPost, readIn("s1", "/w/Foo.java", `,"limit":2`, "more"))
 	if hasRef() {
-		t.Fatalf("a fragment taught the path: %v", ids())
+		t.Fatalf("a fragment without a finding taught the path: %v", ids())
 	}
-	// A whole-file finding does.
-	fire(t, h, evPost, readIn("s1", "/w/Foo.java", "", "BODY-FOO"))
+	// A designated finding in any read does, a fragment included.
+	fire(t, h, evPost, readIn("s1", "/w/Foo.java", `,"limit":2`, "BODY-FOO"))
 	fire(t, h, evPost, readIn("s1", "/w/Foo.java", `,"limit":2`, "more"))
 	if !hasRef() {
 		t.Fatalf("ids = %v, want a ref:/w/Foo.java unit", ids())

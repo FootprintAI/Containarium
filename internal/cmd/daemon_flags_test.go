@@ -150,3 +150,24 @@ func TestCheckGuardrailHookFlagsRefusesAConflict(t *testing.T) {
 		t.Errorf("the default was refused: %v", err)
 	}
 }
+
+// --guardrail-hook-disable-attachments is off by default and fills the
+// Options field that the drop-in renderer reads.
+func TestGuardrailHookDisableAttachmentsFlag(t *testing.T) {
+	f := daemonCmd.Flags().Lookup("guardrail-hook-disable-attachments")
+	if f == nil {
+		t.Fatal("flag --guardrail-hook-disable-attachments is not registered")
+	}
+	if f.DefValue != "false" || daemonGuardrailHook.DisableAttachments {
+		t.Fatalf("default = %q, field = %v; the option must be off by default", f.DefValue, daemonGuardrailHook.DisableAttachments)
+	}
+	t.Cleanup(func() { daemonGuardrailHook.DisableAttachments = false })
+	fs := pflag.NewFlagSet("t", pflag.ContinueOnError)
+	fs.AddFlag(f)
+	if err := fs.Parse([]string{"--guardrail-hook-disable-attachments"}); err != nil {
+		t.Fatal(err)
+	}
+	if !daemonGuardrailHook.DisableAttachments {
+		t.Fatal("the flag did not reach daemonGuardrailHook.DisableAttachments")
+	}
+}
