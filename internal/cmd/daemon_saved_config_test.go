@@ -125,6 +125,9 @@ func TestRunDaemonPassesSavedConfigState(t *testing.T) {
 		"savedConfig = loadSavedDaemonConfig(",
 		"enableAppHosting, savedConfig == savedConfigLoaded, cmd.Flags().Changed)",
 		`DaemonConfigUnread: postgresConnString != "" && savedConfig == savedConfigUnread,`,
+		"savedConfigProbe := newSavedConfigProbe(postgresConnString, ",
+		"dsn, err := resolvePostgresDSN(postgresConnString, ",
+		"DaemonConfigProbe: savedConfigProbe,",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("daemon.go no longer contains %q", want)
