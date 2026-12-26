@@ -730,7 +730,7 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 				// warning. The stderr line runPostStart reads can arrive late
 				// and be missed; this check does not depend on it (#4552).
 				if gatewayEnv != "" && gatewayUnresolved(s.boxOps(), containerName) {
-					log.Printf("[recipe] model gateway unresolved on %q (recipe %q): its host could not be resolved from the box's default route, so the recipe ran without it; fix the route, then delete the box and deploy again", containerName, recipe.Id)
+					logGatewayUnresolved(containerName, recipe.Id)
 				}
 			}
 			if _, _, warnings := s.exposePorts(bg, recipe, req.Name); len(warnings) > 0 {
@@ -931,10 +931,16 @@ func (s *RecipeServer) rerunPendingPostStart(ctx context.Context, recipeID, name
 		return nil, notPrepared("its workspace could not be placed: %v", err)
 	}
 	provider, keyOwner := resolveRecipeGatewayProvider(recipe, name, params, nil)
-	script := buildPostStartScript(recipe, params, s.gatewayEnvForRecipe(recipe, name, provider, keyOwner), workspace)
+	gatewayEnv := s.gatewayEnvForRecipe(recipe, name, provider, keyOwner)
+	script := buildPostStartScript(recipe, params, gatewayEnv, workspace)
 	log.Printf("[recipe] %q was not fully prepared by an earlier run; running post_start again", containerName)
 	if err := completePostStart(s.boxOps(), containerName, script); err != nil {
 		return nil, notPrepared("running it again failed: %v", err)
+	}
+	// The run has no warnings to return this in, so it is logged, as an async
+	// deploy does (#4619).
+	if gatewayEnv != "" && gatewayUnresolved(s.boxOps(), containerName) {
+		logGatewayUnresolved(containerName, recipe.Id)
 	}
 	// The first deploy returned before exposing ports; finish that too.
 	if _, _, warnings := s.exposePorts(ctx, recipe, name); len(warnings) > 0 {
@@ -976,6 +982,12 @@ func gatewayUnresolved(boxes recipeBoxes, containerName string) bool {
 		return false
 	}
 	return code == 0
+}
+
+// logGatewayUnresolved is the daemon log line for a gatewayUnresolved box whose
+// caller has no response to put a warning in.
+func logGatewayUnresolved(containerName, recipeID string) {
+	log.Printf("[recipe] model gateway unresolved on %q (recipe %q): its host could not be resolved from the box's default route, so the recipe ran without it; fix the route, then delete the box and deploy again", containerName, recipeID)
 }
 
 // onlyOutputCapErr reports whether every leaf of err (descending through

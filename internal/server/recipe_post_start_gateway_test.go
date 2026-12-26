@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/footprintai/containarium/internal/auth"
+	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/recipes"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -163,6 +164,76 @@ func (b gatewayDeployBoxes) ExecWithExitCode(name string, command []string) (str
 	return "", "", code, err
 }
 
+// gatewayTestPath returns a PATH directory with the tools the gateway setup
+// uses, and a fake `ip` with the given body.
+func gatewayTestPath(t *testing.T, ip string) string {
+	t.Helper()
+	bin := t.TempDir()
+	for _, tool := range []string{"awk", "test"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bin, "ip"), []byte("#!/bin/sh\n"+ip+"\n"), 0o700); err != nil { //nolint:gosec // test fake must be executable
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// gatewayRecipeCatalog holds one recipe, "gw", that uses the model gateway.
+func gatewayRecipeCatalog(t *testing.T) *recipes.Manager {
+	t.Helper()
+	catalog := recipes.New()
+	if err := catalog.LoadFromBytes([]byte("recipes:\n  - id: gw\n    image: x\n    model_gateway_provider: openai\n    post_start:\n      - 'true'\n")); err != nil {
+		t.Fatal(err)
+	}
+	return catalog
+}
+
+// pendingGatewayBoxes is gatewayDeployBoxes with a box whose earlier
+// post_start did not complete.
+type pendingGatewayBoxes struct{ gatewayDeployBoxes }
+
+func (pendingGatewayBoxes) Get(name string) (*incus.ContainerInfo, error) {
+	return &incus.ContainerInfo{Name: name + "-container", PostStartPending: true}, nil
+}
+
+// TestRerunPendingPostStart_LogsUnresolvedGateway: a re-run whose gateway host
+// could not be resolved leaves the daemon log line, without the exec stderr
+// that carries the marker (#4619).
+func TestRerunPendingPostStart_LogsUnresolvedGateway(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		gateway bool
+		ip      string
+		wantLog bool
+	}{
+		{"host unresolved", true, "exit 1", true},
+		{"host resolves", true, "echo 'default via 192.0.2.1 dev eth0'", false},
+		{"no gateway configured", false, "exit 1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bash := bashBoxes{path: gatewayTestPath(t, tc.ip), unresolved: filepath.Join(t.TempDir(), "unresolved")}
+			srv := &RecipeServer{catalog: gatewayRecipeCatalog(t), boxes: pendingGatewayBoxes{gatewayDeployBoxes{&fakeRecipeBoxes{}, bash}}}
+			if tc.gateway {
+				srv.SetGatewayProvisioning(8080, []byte("secret"), []string{"openai"})
+			}
+			logs := capturePostStartLog(t)
+			if _, err := srv.rerunPendingPostStart(tenantWithScopes("alice"), "gw", "alice", nil); err != nil {
+				t.Fatalf("rerun: %v", err)
+			}
+			const line = `[recipe] model gateway unresolved on "alice-container" (recipe "gw")`
+			if got := logs.String(); strings.Contains(got, line) != tc.wantLog {
+				t.Errorf("daemon log has the gateway line = %v, want %v:\n%s", !tc.wantLog, tc.wantLog, got)
+			}
+		})
+	}
+}
+
 // TestDeployRecipe_WarnsWhenGatewayHostUnresolved: a deploy whose configured
 // gateway could not be set up carries a typed warning, and one with a working
 // gateway or with none carries nothing (#4529).
@@ -185,29 +256,13 @@ func TestDeployRecipe_WarnsWhenGatewayHostUnresolved(t *testing.T) {
 	} {
 		for _, async := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/async=%v", tc.name, async), func(t *testing.T) {
-				bin, unresolved := t.TempDir(), filepath.Join(t.TempDir(), "unresolved")
-				for _, tool := range []string{"awk", "test"} {
-					path, err := exec.LookPath(tool)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if err := os.WriteFile(filepath.Join(bin, "ip"), []byte("#!/bin/sh\n"+tc.ip+"\n"), 0o700); err != nil { //nolint:gosec // test fake must be executable
-					t.Fatal(err)
-				}
+				bin, unresolved := gatewayTestPath(t, tc.ip), filepath.Join(t.TempDir(), "unresolved")
 				if tc.stale {
 					if err := os.WriteFile(unresolved, []byte("1\n"), 0o600); err != nil {
 						t.Fatal(err)
 					}
 				}
-				catalog := recipes.New()
-				if err := catalog.LoadFromBytes([]byte("recipes:\n  - id: gw\n    image: x\n    model_gateway_provider: openai\n    post_start:\n      - 'true'\n")); err != nil {
-					t.Fatal(err)
-				}
-				srv := &RecipeServer{catalog: catalog, boxes: gatewayDeployBoxes{&fakeRecipeBoxes{}, bashBoxes{path: bin, unresolved: unresolved}}}
+				srv := &RecipeServer{catalog: gatewayRecipeCatalog(t), boxes: gatewayDeployBoxes{&fakeRecipeBoxes{}, bashBoxes{path: bin, unresolved: unresolved}}}
 				if tc.gateway {
 					srv.SetGatewayProvisioning(8080, []byte("secret"), []string{"openai"})
 				}
