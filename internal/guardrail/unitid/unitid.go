@@ -12,6 +12,10 @@
 //     designated source units, no contents. It is handled like a reference
 //     unit: the engine returns no findings for it and may use it as context,
 //     and the hook rejects any finding that names it.
+//   - The prefixes "ref:" and "manifest:" are reserved: an id that opens with
+//     one is never caller data. A caller whose ids come from data, such as
+//     file names, escapes them first (FromFilePath); otherwise an engine
+//     would skip that data without reporting a finding or a gap.
 //   - A finding of kind SECRET may carry the type "NAME:<label>"; the part
 //     before the first ":" is the marker type, the rest a display label.
 package unitid
@@ -95,3 +99,16 @@ func IsManifest(id string) bool {
 // IsContextOnly reports whether id names a unit that is context for the
 // others and never has findings: a reference unit or a manifest unit.
 func IsContextOnly(id string) bool { return IsReference(id) || IsManifest(id) }
+
+// FromFilePath returns the unit id for the data file at p, a clean
+// slash-separated relative path. It is p itself, except that a path opening
+// with a reserved prefix gets "./" in front ("ref:x" becomes "./ref:x"), so
+// the file is scanned as data. The id still names the same file when used as
+// a path, and no two paths share an id, because a clean path never starts
+// with "./".
+func FromFilePath(p string) string {
+	if IsContextOnly(p) {
+		return "./" + p
+	}
+	return p
+}

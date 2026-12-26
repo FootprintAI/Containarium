@@ -216,7 +216,7 @@ func TestSSHWrapper_SessionGetsAllOfStdin(t *testing.T) {
 
 // Other scripts write their own copy of the wrapper; each has the same rule.
 func TestSSHWrapperCopies_SessionGetsAllOfStdin(t *testing.T) {
-	heredoc := regexp.MustCompile(`(?s)cat > /usr/local/bin/containarium-shell <<\s*'(SHELL|SHELLEOF)'\n(.*?\n)(SHELL|SHELLEOF)\n`)
+	heredoc := regexp.MustCompile(`(?s)cat (?:> /usr/local/bin/containarium-shell )?<<\s*'(SHELL|SHELLEOF)'\n(.*?\n)(SHELL|SHELLEOF)\n`)
 	for _, script := range []string{
 		"terraform/modules/containarium/scripts/startup-spot.sh",
 		"scripts/setup-peer-user.sh",

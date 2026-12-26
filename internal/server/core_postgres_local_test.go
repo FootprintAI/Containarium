@@ -28,7 +28,7 @@ func TestLocalPostgres_FailedFirstSetupIsRunAgainOnNextStart(t *testing.T) {
 			name = "second setup fails: no connection string"
 		}
 		t.Run(name, func(t *testing.T) {
-			b := newSetupBox()
+			b := newSetupBox(t)
 			cs := newSetupServices(t, b)
 
 			b.failCreate = true
@@ -67,7 +67,7 @@ func TestLocalPostgres_DetectedSetUpContainerIsUsedAsBefore(t *testing.T) {
 		"created before the marker existed": "",
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := newSetupBox()
+			b := newSetupBox(t)
 			b.addRunning(CorePostgresContainer, state)
 			b.config[CorePostgresContainer][incus.RoleKey] = string(incus.RolePostgres)
 			cs := newSetupServices(t, b)
@@ -93,7 +93,7 @@ func TestLocalPostgres_DetectedSetUpContainerIsUsedAsBefore(t *testing.T) {
 }
 
 func TestLocalPostgres_UnreadableMarkerIsNotReady(t *testing.T) {
-	b := newSetupBox()
+	b := newSetupBox(t)
 	b.addRunning(CorePostgresContainer, coreSetupPending)
 	b.config[CorePostgresContainer][incus.RoleKey] = string(incus.RolePostgres)
 	b.GetRawInstanceFunc = func(string) (map[string]string, string, error) {

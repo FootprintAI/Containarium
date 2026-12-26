@@ -282,6 +282,32 @@ func TestGuardrail_ApplyFailsOnGap(t *testing.T) {
 	}
 }
 
+// A file named like a reference or manifest unit is scanned and redacted like
+// any other, and keeps its name in --out (#4440).
+func TestGuardrail_ApplyRedactsReservedPrefixNames(t *testing.T) {
+	work := t.TempDir()
+	in := filepath.Join(work, "raw")
+	must(t, os.MkdirAll(in, 0o755))
+	names := []string{"ref:x", "manifest:x"}
+	for _, n := range names {
+		must(t, os.WriteFile(filepath.Join(in, n), []byte("Contact ann@example.com\n"), 0o644))
+	}
+	out := filepath.Join(work, "clean")
+	if o, err := runGuardrail(t, "apply", in, "--out", out); err != nil {
+		t.Fatalf("apply: %v\n%s", err, o)
+	}
+	for _, n := range names {
+		b, err := os.ReadFile(filepath.Join(out, n))
+		if err != nil {
+			t.Errorf("%s is not in --out under its own name: %v", n, err)
+			continue
+		}
+		if strings.Contains(string(b), "ann@example.com") || !strings.Contains(string(b), "[[EMAIL:") {
+			t.Errorf("%s was not redacted: %q", n, b)
+		}
+	}
+}
+
 func TestGuardrail_ScanJSONNeverPrintsText(t *testing.T) {
 	in := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(in, "a.txt"), []byte("mail bob@example.org\n"), 0o644))

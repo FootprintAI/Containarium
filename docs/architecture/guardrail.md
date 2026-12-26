@@ -33,7 +33,11 @@ raw ─► scan ─► redact ─► re-scan (gate) ─► attest ──► ship
           └─ engine (separate process)        └─ vault + keys stay here
 ```
 
-1. **Scan.** Every regular file becomes a text unit; an *engine* reports
+1. **Scan.** Every regular file becomes a text unit, whose id is the file's
+   relative path. The prefixes `ref:` and `manifest:` are reserved for
+   context-only units, which an engine skips, so they are never caller data:
+   a file whose path opens with one is sent as `./ref:x` or `./manifest:x`,
+   is scanned, and keeps its own name in `--out`. An *engine* reports
    findings as `(unit, start, end, kind, type, confidence)` with offsets in
    Unicode code points. The run asks for **exactly the kinds its policy
    covers** — never an empty list, which by contract means "whatever the

@@ -785,10 +785,16 @@ recipes:
       # a hard-coded one (`models: { fetch: true }`) — the daemon only minted
       # this box a token for that provider if it actually holds a key for it
       # (gatewayEnvForRecipe), so this branch never runs without one.
+      # The built-in "openai" serves its calls under /v1 and the gateway refuses
+      # any other path (#4623), so its base ends in /v1. A provider registered
+      # through <NAME>_UPSTREAM_URL keeps the plain base: whether /v1 belongs in
+      # the upstream URL is the operator's choice.
       - |
         if [ -n "${CONTAINARIUM_MODEL_GATEWAY_URL:-}" ] && [ -n "${CONTAINARIUM_GATEWAY_TOKEN:-}" ]; then
           if [ -n "${CONTAINARIUM_PARAM_INFERENCE_PROVIDER:-}" ] && [ "${CONTAINARIUM_PARAM_INFERENCE_PROVIDER}" != "gemini-openai" ]; then
-            printf 'version: 1.2.1\ncache: true\nendpoints:\n  custom:\n    - name: "Containarium (your key)"\n      apiKey: "${CTN_GATEWAY_TOKEN}"\n      baseURL: "%s"\n      models: { fetch: true }\n' "$CONTAINARIUM_MODEL_GATEWAY_URL" > /opt/lc/librechat.yaml
+            BASE="$CONTAINARIUM_MODEL_GATEWAY_URL"
+            if [ "${CONTAINARIUM_PARAM_INFERENCE_PROVIDER}" = "openai" ]; then BASE="$BASE/v1"; fi
+            printf 'version: 1.2.1\ncache: true\nendpoints:\n  custom:\n    - name: "Containarium (your key)"\n      apiKey: "${CTN_GATEWAY_TOKEN}"\n      baseURL: "%s"\n      models: { fetch: true }\n' "$BASE" > /opt/lc/librechat.yaml
           else
             printf 'version: 1.2.1\ncache: true\nendpoints:\n  custom:\n    - name: "Containarium (Gemini)"\n      apiKey: "${CTN_GATEWAY_TOKEN}"\n      baseURL: "%s/v1beta/openai"\n      models:\n        default: ["gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-2.5-flash"]\n        fetch: false\n      titleConvo: true\n      titleModel: "gemini-flash-latest"\n      modelDisplayLabel: "Containarium Gemini"\n' "$CONTAINARIUM_MODEL_GATEWAY_URL" > /opt/lc/librechat.yaml
           fi

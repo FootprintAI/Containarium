@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -62,23 +65,83 @@ func TestPostgresHBALines(t *testing.T) {
 	})
 }
 
-// accessBox records every command run in the Postgres container and serves a
-// scripted metrics container.
-type accessBox struct {
-	*incustest.MockBackend
-	execs []string
+// hbaOperatorLines is what pg_hba.conf holds before this code touches it: lines
+// that must survive every rewrite.
+const hbaOperatorLines = "local   all             postgres                                peer\n" +
+	"# added by an operator\n" +
+	"host    reports         reader          192.0.2.7/32            scram-sha-256\n"
+
+// hbaFile stands in for the container's pg_hba.conf. Commands that name the
+// real path are run by a real bash against a temporary file, so tests assert on
+// what the file ends up holding, not on how the command was spelled.
+type hbaFile struct {
+	path string
 }
 
-func newAccessBox(vm *incus.ContainerInfo) *accessBox {
-	b := &accessBox{MockBackend: incustest.NewMockBackend()}
+func newHBAFile(t *testing.T) *hbaFile {
+	t.Helper()
+	f := &hbaFile{path: filepath.Join(t.TempDir(), "pg_hba.conf")}
+	f.write(t, hbaOperatorLines)
+	return f
+}
+
+func (f *hbaFile) write(t *testing.T, content string) {
+	t.Helper()
+	if err := os.WriteFile(f.path, []byte(content), 0o640); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *hbaFile) read(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// exec runs cmd against the temporary file if it names pg_hba.conf.
+func (f *hbaFile) exec(cmd []string) error {
+	if !strings.Contains(strings.Join(cmd, " "), pgHbaPath) {
+		return nil
+	}
+	args := make([]string, len(cmd))
+	for i, a := range cmd {
+		args[i] = strings.ReplaceAll(a, pgHbaPath, f.path)
+	}
+	return exec.Command(args[0], args[1:]...).Run()
+}
+
+// accessBox records every command run in the Postgres container and serves a
+// scripted metrics container. failRestart makes the Postgres restart fail.
+type accessBox struct {
+	*incustest.MockBackend
+	execs       []string
+	hba         *hbaFile
+	failRestart bool
+}
+
+func newAccessBox(t *testing.T, vm *incus.ContainerInfo) *accessBox {
+	b := &accessBox{MockBackend: incustest.NewMockBackend(), hba: newHBAFile(t)}
 	if vm != nil {
 		b.Containers[CoreVictoriaMetricsContainer] = vm
 	}
 	b.ExecFunc = func(_ string, cmd []string) error {
-		b.execs = append(b.execs, strings.Join(cmd, " "))
-		return nil
+		line := strings.Join(cmd, " ")
+		b.execs = append(b.execs, line)
+		if b.failRestart && line == "systemctl restart postgresql" {
+			return &incus.ExitError{Code: 1}
+		}
+		return b.hba.exec(cmd)
 	}
 	return b
+}
+
+// rules counts the pg_hba.conf lines containing substr.
+func (b *accessBox) rules(t *testing.T, substr string) int {
+	t.Helper()
+	return strings.Count(b.hba.read(t), substr)
 }
 
 func (b *accessBox) ran(substr string) int {
@@ -110,20 +173,20 @@ func TestConfigurePostgresAccess(t *testing.T) {
 	ok := func(context.Context) error { return nil }
 
 	t.Run("scoped to the daemon and the running metrics container", func(t *testing.T) {
-		b := newAccessBox(&incus.ContainerInfo{Name: CoreVictoriaMetricsContainer, IPAddress: "10.100.0.50", State: "Running"})
+		b := newAccessBox(t, &incus.ContainerInfo{Name: CoreVictoriaMetricsContainer, IPAddress: "10.100.0.50", State: "Running"})
 		cs := newAccessServices(t, b, "10.100.0.1", nil, ok)
 
-		if err := cs.configurePostgresAccess(context.Background()); err != nil {
+		if _, err := cs.configurePostgresAccess(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if b.ran("10.100.0.1/32") != 1 || b.ran("10.100.0.50/32") != 1 {
-			t.Fatalf("expected one rule each for the daemon and the metrics container (its actual address); execs:\n%s", strings.Join(b.execs, "\n"))
+		if b.rules(t, "10.100.0.1/32") != 1 || b.rules(t, "10.100.0.50/32") != 1 {
+			t.Fatalf("expected one rule each for the daemon and the metrics container (its actual address); file:\n%s", b.hba.read(t))
 		}
-		if b.ran("10.100.0.0/24") != 0 {
-			t.Errorf("a subnet-wide rule was written:\n%s", strings.Join(b.execs, "\n"))
+		if b.rules(t, "10.100.0.0/24") != 0 {
+			t.Errorf("a subnet-wide rule was written:\n%s", b.hba.read(t))
 		}
-		if b.ran("scram-sha-256") != 2 {
-			t.Errorf("rules must use scram-sha-256:\n%s", strings.Join(b.execs, "\n"))
+		if b.rules(t, "scram-sha-256   "+hbaMarker) != 2 {
+			t.Errorf("rules must use scram-sha-256:\n%s", b.hba.read(t))
 		}
 		if b.ran("log_connections = on") != 1 {
 			t.Errorf("connection logging was not turned on:\n%s", strings.Join(b.execs, "\n"))
@@ -134,33 +197,33 @@ func TestConfigurePostgresAccess(t *testing.T) {
 	})
 
 	t.Run("no metrics container yet → its pinned address", func(t *testing.T) {
-		b := newAccessBox(nil)
+		b := newAccessBox(t, nil)
 		cs := newAccessServices(t, b, "10.100.0.1", nil, ok)
 
-		if err := cs.configurePostgresAccess(context.Background()); err != nil {
+		if _, err := cs.configurePostgresAccess(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		pinned, _ := coreStaticIP("10.100.0.0/24", CoreVictoriaMetricsContainer)
-		if pinned == "" || b.ran(pinned+"/32") != 1 {
-			t.Fatalf("expected a rule for the pinned address %q; execs:\n%s", pinned, strings.Join(b.execs, "\n"))
+		if pinned == "" || b.rules(t, pinned+"/32") != 1 {
+			t.Fatalf("expected a rule for the pinned address %q; file:\n%s", pinned, b.hba.read(t))
 		}
 	})
 
 	t.Run("daemon cannot log in → falls back to the subnet rule and removes the scoped ones", func(t *testing.T) {
-		b := newAccessBox(nil)
+		b := newAccessBox(t, nil)
 		cs := newAccessServices(t, b, "10.100.0.1", nil, func(context.Context) error { return errors.New("no pg_hba.conf entry") })
 
-		if err := cs.configurePostgresAccess(context.Background()); err != nil {
+		if _, err := cs.configurePostgresAccess(context.Background()); err != nil {
 			t.Fatalf("a failed lockout probe must not fail the install: %v", err)
 		}
-		if b.ran("10.100.0.0/24") != 1 {
-			t.Fatalf("fallback rule missing:\n%s", strings.Join(b.execs, "\n"))
+		if b.rules(t, "10.100.0.0/24") != 1 {
+			t.Fatalf("fallback rule missing:\n%s", b.hba.read(t))
 		}
 		// The scoped lines must be removed, not left in front of the fallback:
 		// pg_hba.conf is first-match, so a stale scoped line that still matches
 		// the daemon would keep rejecting it.
-		if b.ran("sed -i") < 1 || b.ran(hbaMarker) < 1 {
-			t.Errorf("scoped rules were not removed before the fallback:\n%s", strings.Join(b.execs, "\n"))
+		if b.rules(t, "10.100.0.1/32") != 0 {
+			t.Errorf("scoped rules were not removed before the fallback:\n%s", b.hba.read(t))
 		}
 		if b.restarts() != 2 {
 			t.Errorf("restarts = %d, want 2 (scoped, then fallback)", b.restarts())
@@ -169,17 +232,17 @@ func TestConfigurePostgresAccess(t *testing.T) {
 
 	t.Run("daemon address cannot be determined → no scoped attempt", func(t *testing.T) {
 		probeCalled := false
-		b := newAccessBox(nil)
+		b := newAccessBox(t, nil)
 		cs := newAccessServices(t, b, "", errors.New("no route"), func(context.Context) error { probeCalled = true; return nil })
 
-		if err := cs.configurePostgresAccess(context.Background()); err != nil {
+		if _, err := cs.configurePostgresAccess(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if b.ran("/32") != 0 {
-			t.Errorf("scoped rules written without knowing the daemon's address:\n%s", strings.Join(b.execs, "\n"))
+		if b.rules(t, "10.100.0.1/32") != 0 {
+			t.Errorf("scoped rules written without knowing the daemon's address:\n%s", b.hba.read(t))
 		}
-		if b.ran("10.100.0.0/24") != 1 {
-			t.Errorf("fallback rule missing:\n%s", strings.Join(b.execs, "\n"))
+		if b.rules(t, "10.100.0.0/24") != 1 {
+			t.Errorf("fallback rule missing:\n%s", b.hba.read(t))
 		}
 		if probeCalled {
 			t.Error("the login probe ran although nothing scoped was applied")
@@ -187,11 +250,11 @@ func TestConfigurePostgresAccess(t *testing.T) {
 	})
 
 	t.Run("an unusable user name falls back instead of reaching a shell", func(t *testing.T) {
-		b := newAccessBox(nil)
+		b := newAccessBox(t, nil)
 		cs := newAccessServices(t, b, "10.100.0.1", nil, ok)
 		cs.config.PostgresUser = "o'brien"
 
-		if err := cs.configurePostgresAccess(context.Background()); err != nil {
+		if _, err := cs.configurePostgresAccess(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if b.ran("o'brien") != 0 {
@@ -201,7 +264,7 @@ func TestConfigurePostgresAccess(t *testing.T) {
 
 	t.Run("a flaky first probe is retried before giving up", func(t *testing.T) {
 		calls := 0
-		b := newAccessBox(nil)
+		b := newAccessBox(t, nil)
 		cs := newAccessServices(t, b, "10.100.0.1", nil, func(context.Context) error {
 			calls++
 			if calls < 3 {
@@ -210,11 +273,142 @@ func TestConfigurePostgresAccess(t *testing.T) {
 			return nil
 		})
 
-		if err := cs.configurePostgresAccess(context.Background()); err != nil {
+		if _, err := cs.configurePostgresAccess(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if b.ran("10.100.0.0/24") != 0 {
-			t.Errorf("fell back although the third attempt succeeded:\n%s", strings.Join(b.execs, "\n"))
+		if b.rules(t, "10.100.0.0/24") != 0 {
+			t.Errorf("fell back although the third attempt succeeded:\n%s", b.hba.read(t))
+		}
+	})
+}
+
+// Setup can run more than once on one container (#4257): whatever an earlier run
+// left behind, pg_hba.conf must end up with one copy of each managed line.
+func TestConfigurePostgresAccess_RunAgain(t *testing.T) {
+	const (
+		daemonIP = "10.100.0.1"
+		cidr     = "10.100.0.0/24"
+	)
+	login := func(err error) func(context.Context) error {
+		return func(context.Context) error { return err }
+	}
+	pinned, err := coreStaticIP(cidr, CoreVictoriaMetricsContainer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := postgresHBALines(DefaultPostgresUser, daemonIP, pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantScoped := hbaOperatorLines + strings.Join(scoped, "\n") + "\n"
+	// The untagged line releases before #4257 wrote as the fallback.
+	const oldBroad = "host    all             all             10.100.0.0/24            md5"
+
+	t.Run("two scoped runs leave one copy of each line", func(t *testing.T) {
+		b := newAccessBox(t, nil)
+		cs := newAccessServices(t, b, daemonIP, nil, login(nil))
+		for run := 1; run <= 2; run++ {
+			limited, err := cs.configurePostgresAccess(t.Context())
+			if err != nil || !limited {
+				t.Fatalf("run %d: limited=%t err=%v", run, limited, err)
+			}
+			if got := b.hba.read(t); got != wantScoped {
+				t.Fatalf("after run %d pg_hba.conf is:\n%s\nwant:\n%s", run, got, wantScoped)
+			}
+		}
+	})
+
+	t.Run("a fallback that failed at the restart is replaced by the scoped lines", func(t *testing.T) {
+		b := newAccessBox(t, nil)
+		cs := newAccessServices(t, b, "", errors.New("no route"), login(nil))
+		b.failRestart = true
+		if _, err := cs.configurePostgresAccess(t.Context()); err == nil {
+			t.Fatal("first run: the restart failed but no error was returned")
+		}
+		if b.rules(t, cidr) != 1 {
+			t.Fatalf("precondition: the first run must leave the subnet rule:\n%s", b.hba.read(t))
+		}
+
+		b.failRestart = false
+		localAddrFor = func(string) (string, error) { return daemonIP, nil }
+		if _, err := cs.configurePostgresAccess(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.hba.read(t); got != wantScoped {
+			t.Errorf("pg_hba.conf is:\n%s\nwant:\n%s", got, wantScoped)
+		}
+	})
+
+	t.Run("lines an older release left are cleaned up", func(t *testing.T) {
+		b := newAccessBox(t, nil)
+		cs := newAccessServices(t, b, daemonIP, nil, login(nil))
+		// No newline at the end: the last line must still be recognized.
+		b.hba.write(t, hbaOperatorLines+oldBroad+"\n"+scoped[0]+"\n"+scoped[0]+"\n"+oldBroad)
+		if _, err := cs.configurePostgresAccess(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.hba.read(t); got != wantScoped {
+			t.Errorf("pg_hba.conf is:\n%s\nwant:\n%s", got, wantScoped)
+		}
+	})
+
+	// The configured CIDR is the bridge's own address, or the network form when
+	// that lookup fails, so the old line can hold the other spelling.
+	for _, tc := range []struct{ name, daemonIP, configured, old string }{
+		{"network form configured, old line has the gateway address", daemonIP, cidr, "10.100.0.1/24"},
+		{"gateway address configured, old line has the network form", daemonIP, "10.100.0.1/24", cidr},
+		{"the gateway is not the first address", "10.100.0.254", cidr, "10.100.0.254/24"},
+	} {
+		t.Run("an old subnet line in the other spelling is removed: "+tc.name, func(t *testing.T) {
+			b := newAccessBox(t, nil)
+			cs := newAccessServices(t, b, tc.daemonIP, nil, login(nil))
+			cs.config.NetworkCIDR = tc.configured
+			operator := hbaOperatorLines + "\n" +
+				postgresHBAUntaggedBroadLine("192.0.2.0/24") + "\n" +
+				postgresHBAUntaggedBroadLine("10.100.0.0/16") + "\n"
+			b.hba.write(t, operator+postgresHBAUntaggedBroadLine(tc.old)+"\n")
+
+			limited, err := cs.configurePostgresAccess(t.Context())
+			if err != nil || !limited {
+				t.Fatalf("limited=%t err=%v", limited, err)
+			}
+			lines, err := postgresHBALines(DefaultPostgresUser, tc.daemonIP, pinned)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := b.hba.read(t), operator+strings.Join(lines, "\n")+"\n"; got != want {
+				t.Errorf("pg_hba.conf is:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+
+	t.Run("two fallback runs leave one subnet rule and say access is not limited", func(t *testing.T) {
+		b := newAccessBox(t, nil)
+		cs := newAccessServices(t, b, daemonIP, nil, login(errors.New("no pg_hba.conf entry")))
+		want := hbaOperatorLines + postgresHBABroadLine(cidr) + "\n"
+		for run := 1; run <= 2; run++ {
+			limited, err := cs.configurePostgresAccess(t.Context())
+			if err != nil || limited {
+				t.Fatalf("run %d: limited=%t err=%v, want the fallback", run, limited, err)
+			}
+			if got := b.hba.read(t); got != want {
+				t.Fatalf("after run %d pg_hba.conf is:\n%s\nwant:\n%s", run, got, want)
+			}
+		}
+	})
+
+	t.Run("the file keeps its mode and nothing is left next to it", func(t *testing.T) {
+		b := newAccessBox(t, nil)
+		cs := newAccessServices(t, b, daemonIP, nil, login(nil))
+		if _, err := cs.configurePostgresAccess(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(b.hba.path)
+		if err != nil || st.Mode().Perm() != 0o640 {
+			t.Errorf("mode = %v err = %v, want 0640", st.Mode(), err)
+		}
+		if left, _ := os.ReadDir(filepath.Dir(b.hba.path)); len(left) != 1 {
+			t.Errorf("files next to pg_hba.conf: %v", left)
 		}
 	})
 }

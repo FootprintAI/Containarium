@@ -61,6 +61,12 @@ const (
 	DefaultAlertmanagerPort = 9093
 )
 
+// Health endpoints inside the metrics container.
+const (
+	victoriaMetricsHealthURL = "http://localhost:8428/health"
+	grafanaHealthURL         = "http://localhost:3000/api/health"
+)
+
 // coreBridgeName is the incus managed bridge the core + tenant containers
 // attach to. Matches the value hard-coded at the GetNetworkSubnet call sites.
 const coreBridgeName = "incusbr0"
@@ -208,12 +214,36 @@ func coreSetupUnfinished(backend rawInstanceReader, containerName string) (bool,
 }
 
 // markSetupComplete records that first-time setup finished. A failure is
-// logged, not returned: the service is up, and the next start just runs the
-// (idempotent) setup once more.
+// logged, not returned: the service is up, and the next start finds it
+// answering and records it then, without installing it again (#4257).
 func (cs *CoreServices) markSetupComplete(containerName string) {
 	if err := cs.incusClient.UpdateContainerConfig(containerName, coreSetupKey, string(coreSetupComplete)); err != nil {
-		log.Printf("Warning: setup of %q completed but could not be recorded (%v); it will run again on the next start", containerName, err)
+		log.Printf("Warning: setup of %q completed but could not be recorded (%v); the next start checks the service and tries again", containerName, err)
 	}
+}
+
+// coreAnswerAttempts and coreAnswerDelay bound how long a container with
+// unfinished setup gets to show that its service works. It may have been
+// started a moment ago, so one refused attempt proves nothing.
+const (
+	coreAnswerAttempts = 15
+	coreAnswerDelay    = 2 * time.Second
+)
+
+// answers reports whether check succeeds within coreAnswerAttempts.
+func (cs *CoreServices) answers(ctx context.Context, check func(context.Context) error) bool {
+	for i := 0; i < coreAnswerAttempts; i++ {
+		if i > 0 {
+			cs.pause(coreAnswerDelay)
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		if check(ctx) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // pendingSetupConfig is the instance config a core container is created with,
@@ -321,8 +351,8 @@ func (cs *CoreServices) EnsurePostgres(ctx context.Context) (string, error) {
 				return "", err
 			}
 			if pending {
-				log.Printf("PostgreSQL container at %s did not finish its first-time setup; running it again", cs.postgresIP)
-				return cs.completePostgresSetup(ctx)
+				log.Printf("PostgreSQL container at %s is not recorded as set up", cs.postgresIP)
+				return cs.resumePostgresSetup(ctx)
 			}
 			log.Printf("PostgreSQL container already running at %s", cs.postgresIP)
 			// Always re-apply postgresql auto-restart override (idempotent)
@@ -345,8 +375,8 @@ func (cs *CoreServices) EnsurePostgres(ctx context.Context) (string, error) {
 			return "", err
 		}
 		if pending {
-			log.Printf("PostgreSQL container did not finish its first-time setup; running it again")
-			return cs.completePostgresSetup(ctx)
+			log.Printf("PostgreSQL container is not recorded as set up")
+			return cs.resumePostgresSetup(ctx)
 		}
 		// Wait for PostgreSQL to be ready
 		if err := cs.waitForPostgres(ctx); err != nil {
@@ -401,7 +431,8 @@ func (cs *CoreServices) EnsurePostgres(ctx context.Context) (string, error) {
 
 // completePostgresSetup runs first-time setup on the running postgres
 // container and records it complete. It runs on a new container and again on
-// any later start that finds the setup unfinished (#4210).
+// any later start that finds the setup unfinished (#4210) and no working
+// service (#4257).
 func (cs *CoreServices) completePostgresSetup(ctx context.Context) (string, error) {
 	// Install and configure PostgreSQL
 	if err := cs.setupPostgres(ctx); err != nil {
@@ -411,6 +442,32 @@ func (cs *CoreServices) completePostgresSetup(ctx context.Context) (string, erro
 	// Apply base scripts (timezone, clamav) — best-effort
 	cs.applyBaseScripts(CorePostgresContainer, "ubuntu")
 
+	cs.markSetupComplete(CorePostgresContainer)
+	return cs.getPostgresConnString(), nil
+}
+
+// resumePostgresSetup handles a container still marked pending. If the daemon
+// can log in to its database, the install is done and only the marker is
+// missing, so packages are not installed again: that needs outbound network,
+// and failing it would report a working database as broken (#4257). The access
+// rules are still applied, because an earlier run may have left the subnet-wide
+// one, and only a database limited to the core clients is recorded complete.
+// Otherwise it is used as it is and the next start tries to limit it again.
+func (cs *CoreServices) resumePostgresSetup(ctx context.Context) (string, error) {
+	if !cs.answers(ctx, cs.daemonLogin) {
+		log.Printf("PostgreSQL does not accept the daemon's login; running first-time setup again")
+		return cs.completePostgresSetup(ctx)
+	}
+	log.Printf("PostgreSQL already accepts the daemon's login; not installing it again")
+	cs.ensurePostgresRestartPolicy()
+	limited, err := cs.configurePostgresAccess(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to setup postgres access: %w", err)
+	}
+	if !limited {
+		log.Printf("Warning: PostgreSQL is in use but its access is not limited to the core clients; the next start tries again")
+		return cs.getPostgresConnString(), nil
+	}
 	cs.markSetupComplete(CorePostgresContainer)
 	return cs.getPostgresConnString(), nil
 }
@@ -466,7 +523,7 @@ func (cs *CoreServices) setupPostgres(ctx context.Context) error {
 
 	// Limit who may log in to the core clients, turn on connection logging,
 	// restart, and prove the daemon can still log in.
-	if err := cs.configurePostgresAccess(ctx); err != nil {
+	if _, err := cs.configurePostgresAccess(ctx); err != nil {
 		return err
 	}
 
@@ -1024,8 +1081,8 @@ func (cs *CoreServices) EnsureVictoriaMetrics(ctx context.Context, postgresIP st
 				return "", err
 			}
 			if pending {
-				log.Printf("VictoriaMetrics container at %s did not finish its first-time setup; running it again", cs.victoriaMetricsIP)
-				return cs.completeVictoriaMetricsSetup(ctx, postgresIP)
+				log.Printf("VictoriaMetrics container at %s is not recorded as set up", cs.victoriaMetricsIP)
+				return cs.resumeVictoriaMetricsSetup(ctx, postgresIP)
 			}
 			log.Printf("VictoriaMetrics container already running at %s", cs.victoriaMetricsIP)
 			// Close anonymous dashboard access on hosts provisioned before
@@ -1053,8 +1110,8 @@ func (cs *CoreServices) EnsureVictoriaMetrics(ctx context.Context, postgresIP st
 			return "", err
 		}
 		if pending {
-			log.Printf("VictoriaMetrics container did not finish its first-time setup; running it again")
-			return cs.completeVictoriaMetricsSetup(ctx, postgresIP)
+			log.Printf("VictoriaMetrics container is not recorded as set up")
+			return cs.resumeVictoriaMetricsSetup(ctx, postgresIP)
 		}
 		// Wait for services
 		if err := cs.waitForVictoriaMetrics(ctx); err != nil {
@@ -1113,7 +1170,7 @@ func (cs *CoreServices) EnsureVictoriaMetrics(ctx context.Context, postgresIP st
 // completeVictoriaMetricsSetup runs first-time setup on the running
 // VictoriaMetrics + Grafana container and records it complete. It runs on a
 // new container and again on any later start that finds the setup unfinished
-// (#4210).
+// (#4210) and no working service (#4257).
 func (cs *CoreServices) completeVictoriaMetricsSetup(ctx context.Context, postgresIP string) (string, error) {
 	// Install and configure Victoria Metrics + Grafana
 	if err := cs.setupVictoriaMetrics(ctx, postgresIP); err != nil {
@@ -1125,6 +1182,32 @@ func (cs *CoreServices) completeVictoriaMetricsSetup(ctx context.Context, postgr
 
 	cs.markSetupComplete(CoreVictoriaMetricsContainer)
 	return cs.victoriaMetricsIP, nil
+}
+
+// resumeVictoriaMetricsSetup handles a container still marked pending. Starting
+// Grafana is the last step of setup, so when both services answer everything
+// before it is in place and nothing is downloaded or installed again (#4257).
+func (cs *CoreServices) resumeVictoriaMetricsSetup(ctx context.Context, postgresIP string) (string, error) {
+	if !cs.answers(ctx, cs.metricsHealth) {
+		log.Printf("Victoria Metrics or Grafana does not answer; running first-time setup again")
+		return cs.completeVictoriaMetricsSetup(ctx, postgresIP)
+	}
+	log.Printf("Victoria Metrics and Grafana already answer; not installing them again")
+	cs.backfillGrafanaAnonymous()
+	cs.backfillGrafanaDBPassword()
+	cs.updateGrafanaDashboard()
+	cs.markSetupComplete(CoreVictoriaMetricsContainer)
+	return cs.victoriaMetricsIP, nil
+}
+
+// metricsHealth asks Victoria Metrics and Grafana once whether they are healthy.
+func (cs *CoreServices) metricsHealth(context.Context) error {
+	for _, url := range []string{victoriaMetricsHealthURL, grafanaHealthURL} {
+		if err := cs.incusClient.Exec(CoreVictoriaMetricsContainer, []string{"curl", "-sf", url}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // setupVictoriaMetrics installs Victoria Metrics and Grafana in the container
@@ -1310,7 +1393,7 @@ func (cs *CoreServices) waitForVictoriaMetrics(ctx context.Context) error {
 		}
 
 		if err := cs.incusClient.Exec(CoreVictoriaMetricsContainer, []string{
-			"curl", "-sf", "http://localhost:8428/health",
+			"curl", "-sf", victoriaMetricsHealthURL,
 		}); err == nil {
 			log.Printf("Victoria Metrics is ready")
 			return nil
@@ -1334,7 +1417,7 @@ func (cs *CoreServices) waitForGrafana(ctx context.Context) error {
 		}
 
 		if err := cs.incusClient.Exec(CoreVictoriaMetricsContainer, []string{
-			"curl", "-sf", "http://localhost:3000/api/health",
+			"curl", "-sf", grafanaHealthURL,
 		}); err == nil {
 			log.Printf("Grafana is ready")
 			return nil
