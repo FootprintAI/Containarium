@@ -2,12 +2,21 @@ package server
 
 import (
 	"flag"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"gopkg.in/yaml.v3"
+
+	"github.com/footprintai/containarium/internal/modelgateway"
 	"github.com/footprintai/containarium/pkg/core/recipes"
 )
 
@@ -113,22 +122,137 @@ func TestLibreChatPostStart_GeminiExplicit_Golden(t *testing.T) {
 // from contract C3 (design doc "workspace on your own inference key",
 // component 4) — apiKey left for LibreChat to expand from its own env,
 // baseURL the resolved gateway URL, fetch: true so the model list comes from
-// the gateway instead of a literal list.
+// the gateway instead of a literal list. An operator-registered provider keeps
+// the gateway URL as it is; the built-in openai gets its /v1 (#4623).
 func TestLibreChatPostStart_CustomProvider_Golden(t *testing.T) {
-	got := runLibreChatConfigStep(t, map[string]string{
-		"CONTAINARIUM_MODEL_GATEWAY_URL":        "http://10.0.0.1:8080/v1/model/openai",
-		"CONTAINARIUM_GATEWAY_TOKEN":            "test-gateway-token",
-		"CONTAINARIUM_PARAM_INFERENCE_PROVIDER": "openai",
-	})
-	librechatGolden(t, "librechat-custom-provider.yaml.golden", got)
-	if !strings.Contains(got, `fetch: true`) {
-		t.Errorf("custom endpoint missing models.fetch=true: %s", got)
+	for _, tc := range []struct{ provider, golden string }{
+		{"acmeai", "librechat-custom-provider.yaml.golden"},
+		{"openai", "librechat-openai.yaml.golden"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			got := runLibreChatConfigStep(t, map[string]string{
+				"CONTAINARIUM_MODEL_GATEWAY_URL":        "http://10.0.0.1:8080/v1/model/" + tc.provider,
+				"CONTAINARIUM_GATEWAY_TOKEN":            "test-gateway-token",
+				"CONTAINARIUM_PARAM_INFERENCE_PROVIDER": tc.provider,
+			})
+			librechatGolden(t, tc.golden, got)
+			if !strings.Contains(got, `fetch: true`) {
+				t.Errorf("custom endpoint missing models.fetch=true: %s", got)
+			}
+			if !strings.Contains(got, `apiKey: "${CTN_GATEWAY_TOKEN}"`) {
+				t.Errorf("custom endpoint missing the seeded gateway token apiKey: %s", got)
+			}
+			if strings.Contains(got, "Gemini") || strings.Contains(got, "gemini-2.5") {
+				t.Errorf("custom endpoint should carry no hard-coded Gemini model list: %s", got)
+			}
+		})
 	}
-	if !strings.Contains(got, `apiKey: "${CTN_GATEWAY_TOKEN}"`) {
-		t.Errorf("custom endpoint missing the seeded gateway token apiKey: %s", got)
-	}
-	if strings.Contains(got, "Gemini") || strings.Contains(got, "gemini-2.5") {
-		t.Errorf("custom endpoint should carry no hard-coded Gemini model list: %s", got)
+}
+
+// librechatEndpointConfig is the part of librechat.yaml the client builds its
+// request URLs from.
+type librechatEndpointConfig struct {
+	Endpoints struct {
+		Custom []struct {
+			BaseURL string `yaml:"baseURL"`
+		} `yaml:"custom"`
+	} `yaml:"endpoints"`
+}
+
+// TestLibreChatPostStart_BaseURLReachesUpstream sends the paths LibreChat
+// appends to its base URL through a real gateway, using the base URL the
+// shipped recipe renders (#4623). The gateway forwards only listed calls for a
+// built-in provider, so a base without openai's /v1 is answered 403. A
+// provider registered through <NAME>_UPSTREAM_URL has no list, and its paths
+// arrive exactly as the client sent them.
+func TestLibreChatPostStart_BaseURLReachesUpstream(t *testing.T) {
+	for _, tc := range []struct {
+		provider   string
+		baseSuffix string
+		wantSeen   []string
+	}{
+		// The same base the daemon exports as OPENAI_BASE_URL.
+		{"openai", gatewayProviderEnvs["openai"].urlSuffix, []string{"GET /v1/models", "POST /v1/chat/completions"}},
+		{"acmeai", "/v1/model/acmeai", []string{"GET /models", "POST /chat/completions"}},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			// Buffered for both calls below; read only after they return.
+			seen := make(chan string, 2)
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen <- r.Method + " " + r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"model":"m","usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+			}))
+			defer up.Close()
+
+			providers := modelgateway.DefaultProviders()
+			registered, err := modelgateway.ProvidersFromEnv([]string{"ACMEAI_UPSTREAM_URL=" + up.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, p := range registered {
+				providers[name] = p
+			}
+			providers[tc.provider].UpstreamURL = up.URL
+
+			secret := []byte("test-shared-secret")
+			gw := httptest.NewServer(modelgateway.New(modelgateway.Config{
+				Secret:       secret,
+				Providers:    providers,
+				ProviderKeys: map[string]string{tc.provider: "test-provider-key"},
+				Logger:       log.New(io.Discard, "", 0),
+			}).Handler())
+			defer gw.Close()
+			tok, err := modelgateway.MintToken(secret, modelgateway.GatewayClaims{Tenant: "acme", SkillID: "librechat", Provider: tc.provider}, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var cfg librechatEndpointConfig
+			rendered := runLibreChatConfigStep(t, map[string]string{
+				"CONTAINARIUM_MODEL_GATEWAY_URL":        gw.URL + "/v1/model/" + tc.provider,
+				"CONTAINARIUM_GATEWAY_TOKEN":            tok,
+				"CONTAINARIUM_PARAM_INFERENCE_PROVIDER": tc.provider,
+			})
+			if err := yaml.Unmarshal([]byte(rendered), &cfg); err != nil {
+				t.Fatalf("parse librechat.yaml: %v\n%s", err, rendered)
+			}
+			if len(cfg.Endpoints.Custom) != 1 {
+				t.Fatalf("got %d custom endpoints, want 1:\n%s", len(cfg.Endpoints.Custom), rendered)
+			}
+			base := cfg.Endpoints.Custom[0].BaseURL
+			if want := gw.URL + tc.baseSuffix; base != want {
+				t.Errorf("baseURL = %q, want %q", base, want)
+			}
+
+			for _, call := range []struct{ method, path, body string }{
+				{http.MethodGet, "/models", ""},
+				{http.MethodPost, "/chat/completions", `{"model":"m"}`},
+			} {
+				req, err := http.NewRequest(call.method, base+call.path, strings.NewReader(call.body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+tok)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					t.Errorf("%s %s: status %d, want 200: %s", call.method, call.path, resp.StatusCode, body)
+				}
+			}
+			var got []string
+			for len(seen) > 0 {
+				got = append(got, <-seen)
+			}
+			if !slices.Equal(got, tc.wantSeen) {
+				t.Errorf("upstream saw %v, want %v", got, tc.wantSeen)
+			}
+		})
 	}
 }
 
