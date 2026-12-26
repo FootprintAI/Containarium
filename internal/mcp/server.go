@@ -23,19 +23,24 @@ type Server struct {
 // cloud backend (host-level ops report "not available here"); anything else
 // gets the OSS daemon backend.
 func NewServer(config *Config) (*Server, error) {
-	server := &Server{
+	tools, err := buildToolCatalog(config)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{
 		config: config,
 		client: newBackend(config),
-		tools:  []Tool{},
-	}
+		tools:  tools,
+	}, nil
+}
 
-	// Register all tools
+// buildToolCatalog registers all tools and applies the operator-curated
+// allow-list (#1922 step 7). It is shared by the stdio and HTTP servers so
+// both expose the same catalog; the HTTP server builds it once at startup and
+// treats the returned slice as read-only.
+func buildToolCatalog(config *Config) ([]Tool, error) {
+	server := &Server{tools: []Tool{}}
 	server.registerTools()
-
-	// #1922 step 7 — operator-curated tool allow-list, e.g. "tracker_*"
-	// for an in-box agent mounting this server with a narrowly-scoped
-	// JWT. Empty (the default) leaves every registered tool available,
-	// unchanged from before this existed.
 	if config.MCPTools != "" {
 		filtered, err := filterToolsByAllowlist(server.tools, config.MCPTools)
 		if err != nil {
@@ -43,8 +48,7 @@ func NewServer(config *Config) (*Server, error) {
 		}
 		server.tools = filtered
 	}
-
-	return server, nil
+	return server.tools, nil
 }
 
 // Start starts the MCP server (reads from stdin, writes to stdout)

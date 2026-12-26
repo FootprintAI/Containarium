@@ -37,6 +37,12 @@ type Config struct {
 	// Debug enables debug logging
 	Debug bool
 
+	// HTTPAddr, when set, is the listen address for the Streamable HTTP
+	// transport. Empty means stdio mode (the default, unchanged). It is
+	// only populated by LoadHTTPConfig / the HTTP-mode entrypoint; the
+	// HTTP server itself only uses it as the default listen address.
+	HTTPAddr string
+
 	// MCPTools is the operator-facing tool allow-list (#1922 step 7):
 	// a comma-separated list of exact tool names and/or "prefix_*"
 	// globs. Empty (the default) means every registered tool is
@@ -124,5 +130,34 @@ func applyCredentialsFileFallback(cfg *Config) {
 		// answered the lookup, so adopt it as ServerURL too. Required
 		// in the file's schema (Save enforces it's a key in Servers).
 		cfg.ServerURL = cf.DefaultServer
+	}
+}
+
+// EnvMCPHTTPAddr enables Streamable HTTP mode and sets its listen address.
+// Stdio mode is unchanged when it is unset.
+const EnvMCPHTTPAddr = "CONTAINARIUM_MCP_HTTP_ADDR"
+
+// DefaultHTTPAddr is loopback so an HTTP-mode server is not exposed on the
+// network unless the operator explicitly gives another host.
+const DefaultHTTPAddr = "127.0.0.1:8090"
+
+// LoadHTTPConfig loads configuration for the Streamable HTTP transport. Unlike
+// LoadConfig it NEVER reads ~/.containarium/credentials.json and never captures
+// an ambient token: HTTP mode authenticates each request from its own
+// Authorization header. Ambient CONTAINARIUM_JWT_TOKEN/FILE are still read so
+// NewHTTPServer can refuse to start when they are set.
+func LoadHTTPConfig() *Config {
+	debug := false
+	if debugStr := os.Getenv("CONTAINARIUM_DEBUG"); debugStr != "" {
+		debug, _ = strconv.ParseBool(debugStr)
+	}
+	jwt := config.LoadJWT()
+	return &Config{
+		ServerURL:    os.Getenv("CONTAINARIUM_SERVER_URL"),
+		JWTToken:     jwt.Token,
+		JWTTokenFile: jwt.TokenFile,
+		Debug:        debug,
+		MCPTools:     os.Getenv(EnvMCPTools),
+		HTTPAddr:     os.Getenv(EnvMCPHTTPAddr),
 	}
 }
