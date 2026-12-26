@@ -183,6 +183,53 @@ func TestBuild_LosingTheAttachedProcessStopsTheBuild(t *testing.T) {
 	}
 }
 
+// A stop script the grace period had to kill (137) did not reach its last kill,
+// so the build may still be running and the error must not call it stopped
+// (#4697). Only a 124 is a confirmed stop.
+func TestBuild_StopScriptKilledByGraceIsNotAConfirmedStop(t *testing.T) {
+	pids := filepath.Join(t.TempDir(), "pids")
+	// podman that ignores SIGTERM: the stop script waits its full 10 s for it,
+	// which the 1 s grace period here does not allow.
+	b := localBuilder(t, stubbornBuild(pids, `trap '' TERM; while :; do wait; done`))
+	b.buildTimeout = time.Second
+	b.stopWait = 5 * time.Second
+	old := boxStopGraceSeconds
+	boxStopGraceSeconds = 1
+	t.Cleanup(func() { boxStopGraceSeconds = old })
+
+	_, err := b.Build(context.Background(), localBuildReq)
+	if !errors.Is(err, ErrBuildTimeout) {
+		t.Fatalf("Build = %v, want ErrBuildTimeout", err)
+	}
+	if strings.Contains(err.Error(), "and was stopped") {
+		t.Errorf("error %q reports a stop script it had to kill as a confirmed stop", err)
+	}
+	if !strings.Contains(err.Error(), "may still be running") {
+		t.Errorf("error %q does not say the build may still be running", err)
+	}
+	// The test's own cleanup kills what the cut-short stop left behind.
+	_ = buildPIDs(t, pids)
+}
+
+// The build's output goes through unlinked temporary files, not the connection
+// of the attached process: podman dies of SIGPIPE on writing to a lost
+// connection, and a RUN step outlives it (#4685). A build that wrote straight to
+// that connection would see a pipe instead of a file.
+func TestBuild_OutputGoesThroughTemporaryFiles(t *testing.T) {
+	b := localBuilder(t, `if [ ! -f /proc/$$/fd/1 ] || [ ! -f /proc/$$/fd/2 ]; then
+  echo "the build writes to the attached process's connection" >&2
+  exit 66
+fi
+echo built`)
+	res, err := b.Build(context.Background(), localBuildReq)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if got := strings.Join(res.BuildLogs, "\n"); !strings.Contains(got, "built") {
+		t.Errorf("logs = %q, want the build's output", got)
+	}
+}
+
 // A build that ends by itself keeps its own output and exit status. 124 is also
 // what `timeout` exits with, so a RUN step can fail with it before the deadline.
 func TestBuild_EndingBeforeTheDeadlineKeepsItsResult(t *testing.T) {
