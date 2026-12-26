@@ -68,6 +68,12 @@ type recordSkillRunFunc func(ctx context.Context, runID, skillID, box string) er
 // names no box (a record written before the box was kept).
 type skillRunBoxFunc func(ctx context.Context, runID string) (skillID, box string, ok bool, err error)
 
+// crewRunBoxFunc reads back the box a crew run's durable record names for one
+// of its members (#4672). ok=false when there is no crew-run record for runID
+// or it names no box for skillID (a record written before member boxes were
+// kept).
+type crewRunBoxFunc func(ctx context.Context, runID, skillID string) (box string, ok bool, err error)
+
 // reapSkillRunFunc removes a standalone skill run's durable record, called by
 // the run-journal reaper for every run id whose journal directory it reaps
 // (#2122) — crew and skill run ids alike. Implementations must ignore any id
@@ -111,6 +117,15 @@ func (s *AgentSkillServer) runBox(ctx context.Context, exec boxScriptFunc, runID
 			return "", status.Errorf(codes.Internal, "look up run %q: %v", runID, err)
 		}
 		if ok && id == skillID && known(box) {
+			return box, nil
+		}
+	}
+	if s.crewRunBox != nil {
+		box, ok, err := s.crewRunBox(ctx, runID, skillID)
+		if err != nil {
+			return "", status.Errorf(codes.Internal, "look up run %q: %v", runID, err)
+		}
+		if ok && known(box) {
 			return box, nil
 		}
 	}

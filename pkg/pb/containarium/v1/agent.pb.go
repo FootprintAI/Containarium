@@ -3242,7 +3242,13 @@ type CrewRun struct {
 	// box made for the run's org. TailRunLog reads the run's journal from this
 	// box. Empty on a crew run and on a record written before the field
 	// existed. Internal: GetCrewRun does not return it.
-	SkillBox      string `protobuf:"bytes,18,opt,name=skill_box,json=skillBox,proto3" json:"skill_box,omitempty"`
+	SkillBox string `protobuf:"bytes,18,opt,name=skill_box,json=skillBox,proto3" json:"skill_box,omitempty"`
+	// member_boxes: the container each crew member was provisioned in, keyed
+	// by skill_id (#4672). TailRunLog reads a member's journal from this box
+	// after a restart without searching the skill's owner boxes. Empty on a
+	// standalone skill run's record and on a record written before the field
+	// existed. Internal: GetCrewRun does not return it.
+	MemberBoxes   map[string]string `protobuf:"bytes,19,rep,name=member_boxes,json=memberBoxes,proto3" json:"member_boxes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3401,6 +3407,13 @@ func (x *CrewRun) GetSkillBox() string {
 		return x.SkillBox
 	}
 	return ""
+}
+
+func (x *CrewRun) GetMemberBoxes() map[string]string {
+	if x != nil {
+		return x.MemberBoxes
+	}
+	return nil
 }
 
 // CrewProofPack summarizes the Proof Pack a crew's PACK_PRODUCER produced
@@ -4905,7 +4918,7 @@ const file_containarium_v1_agent_proto_rawDesc = "" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x129\n" +
 	"\btopology\x18\x04 \x01(\x0e2\x1d.containarium.v1.CrewTopologyR\btopology\x12\x1b\n" +
 	"\tskill_ids\x18\x05 \x03(\tR\bskillIds\x12/\n" +
-	"\x05roles\x18\x06 \x03(\x0e2\x19.containarium.v1.CrewRoleR\x05roles\"\xf9\x05\n" +
+	"\x05roles\x18\x06 \x03(\x0e2\x19.containarium.v1.CrewRoleR\x05roles\"\x87\a\n" +
 	"\aCrewRun\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\acrew_id\x18\x02 \x01(\tR\x06crewId\x12\x19\n" +
@@ -4929,8 +4942,12 @@ const file_containarium_v1_agent_proto_rawDesc = "" +
 	"proof_pack\x18\x0f \x01(\v2\x1e.containarium.v1.CrewProofPackR\tproofPack\x12O\n" +
 	"\rmember_models\x18\x10 \x03(\v2*.containarium.v1.CrewRun.MemberModelsEntryR\fmemberModels\x12/\n" +
 	"\x05usage\x18\x11 \x01(\v2\x19.containarium.v1.RunUsageR\x05usage\x12\x1b\n" +
-	"\tskill_box\x18\x12 \x01(\tR\bskillBox\x1a?\n" +
+	"\tskill_box\x18\x12 \x01(\tR\bskillBox\x12L\n" +
+	"\fmember_boxes\x18\x13 \x03(\v2).containarium.v1.CrewRun.MemberBoxesEntryR\vmemberBoxes\x1a?\n" +
 	"\x11MemberModelsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a>\n" +
+	"\x10MemberBoxesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x84\x02\n" +
 	"\rCrewProofPack\x128\n" +
@@ -5160,7 +5177,7 @@ func file_containarium_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_containarium_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 12)
-var file_containarium_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 54)
+var file_containarium_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
 var file_containarium_v1_agent_proto_goTypes = []any{
 	(PromptSource)(0),                           // 0: containarium.v1.PromptSource
 	(AgentEngine)(0),                            // 1: containarium.v1.AgentEngine
@@ -5226,41 +5243,42 @@ var file_containarium_v1_agent_proto_goTypes = []any{
 	(*PlanTaskGraphRequest)(nil),                // 61: containarium.v1.PlanTaskGraphRequest
 	(*PlanTaskGraphResponse)(nil),               // 62: containarium.v1.PlanTaskGraphResponse
 	nil,                                         // 63: containarium.v1.CrewRun.MemberModelsEntry
-	nil,                                         // 64: containarium.v1.RunCrewRequest.EngineOverridesEntry
-	nil,                                         // 65: containarium.v1.RunCrewRequest.ModelOverridesEntry
-	(*Recipe)(nil),                              // 66: containarium.v1.Recipe
-	(GatewayProvider)(0),                        // 67: containarium.v1.GatewayProvider
-	(*Container)(nil),                           // 68: containarium.v1.Container
-	(*timestamppb.Timestamp)(nil),               // 69: google.protobuf.Timestamp
-	(*RunUsage)(nil),                            // 70: containarium.v1.RunUsage
-	(ProofPackStatus)(0),                        // 71: containarium.v1.ProofPackStatus
+	nil,                                         // 64: containarium.v1.CrewRun.MemberBoxesEntry
+	nil,                                         // 65: containarium.v1.RunCrewRequest.EngineOverridesEntry
+	nil,                                         // 66: containarium.v1.RunCrewRequest.ModelOverridesEntry
+	(*Recipe)(nil),                              // 67: containarium.v1.Recipe
+	(GatewayProvider)(0),                        // 68: containarium.v1.GatewayProvider
+	(*Container)(nil),                           // 69: containarium.v1.Container
+	(*timestamppb.Timestamp)(nil),               // 70: google.protobuf.Timestamp
+	(*RunUsage)(nil),                            // 71: containarium.v1.RunUsage
+	(ProofPackStatus)(0),                        // 72: containarium.v1.ProofPackStatus
 }
 var file_containarium_v1_agent_proto_depIdxs = []int32{
-	66, // 0: containarium.v1.AgentSkill.recipe:type_name -> containarium.v1.Recipe
+	67, // 0: containarium.v1.AgentSkill.recipe:type_name -> containarium.v1.Recipe
 	12, // 1: containarium.v1.AgentSkill.agent_card:type_name -> containarium.v1.AgentCard
 	1,  // 2: containarium.v1.AgentSkill.engine:type_name -> containarium.v1.AgentEngine
 	0,  // 3: containarium.v1.AgentSkill.prompt_source:type_name -> containarium.v1.PromptSource
 	1,  // 4: containarium.v1.AgentEngineStatus.engine:type_name -> containarium.v1.AgentEngine
-	67, // 5: containarium.v1.AgentEngineStatus.provider:type_name -> containarium.v1.GatewayProvider
+	68, // 5: containarium.v1.AgentEngineStatus.provider:type_name -> containarium.v1.GatewayProvider
 	2,  // 6: containarium.v1.AgentEngineStatus.readiness:type_name -> containarium.v1.AgentEngineReadiness
 	3,  // 7: containarium.v1.AgentEngineStatus.source:type_name -> containarium.v1.AgentCredentialSource
 	14, // 8: containarium.v1.ListAgentEnginesResponse.engines:type_name -> containarium.v1.AgentEngineStatus
 	13, // 9: containarium.v1.ListAgentSkillsResponse.skills:type_name -> containarium.v1.AgentSkill
 	13, // 10: containarium.v1.GetAgentSkillResponse.skill:type_name -> containarium.v1.AgentSkill
-	68, // 11: containarium.v1.ProvisionSkillBoxResponse.container:type_name -> containarium.v1.Container
+	69, // 11: containarium.v1.ProvisionSkillBoxResponse.container:type_name -> containarium.v1.Container
 	1,  // 12: containarium.v1.GetSkillBoxCredentialStatusResponse.engine:type_name -> containarium.v1.AgentEngine
 	4,  // 13: containarium.v1.GetSkillBoxCredentialStatusResponse.credential_source:type_name -> containarium.v1.CodeCredentialSource
-	69, // 14: containarium.v1.GetSkillBoxCredentialStatusResponse.checked_at:type_name -> google.protobuf.Timestamp
+	70, // 14: containarium.v1.GetSkillBoxCredentialStatusResponse.checked_at:type_name -> google.protobuf.Timestamp
 	1,  // 15: containarium.v1.RunAgentSkillRequest.engine:type_name -> containarium.v1.AgentEngine
-	68, // 16: containarium.v1.RunAgentSkillResponse.container:type_name -> containarium.v1.Container
-	70, // 17: containarium.v1.RunAgentSkillResponse.usage:type_name -> containarium.v1.RunUsage
+	69, // 16: containarium.v1.RunAgentSkillResponse.container:type_name -> containarium.v1.Container
+	71, // 17: containarium.v1.RunAgentSkillResponse.usage:type_name -> containarium.v1.RunUsage
 	5,  // 18: containarium.v1.AgentArtifact.state:type_name -> containarium.v1.AgentTaskState
 	28, // 19: containarium.v1.SendAgentTaskResponse.artifact:type_name -> containarium.v1.AgentArtifact
 	33, // 20: containarium.v1.TailRunLogResponse.gateway_calls:type_name -> containarium.v1.GatewayCall
-	69, // 21: containarium.v1.GatewayCall.time:type_name -> google.protobuf.Timestamp
+	70, // 21: containarium.v1.GatewayCall.time:type_name -> google.protobuf.Timestamp
 	6,  // 22: containarium.v1.GatewayCall.key_owner:type_name -> containarium.v1.GatewayKeyOwner
 	7,  // 23: containarium.v1.GatewayCall.transport_error:type_name -> containarium.v1.GatewayTransportError
-	68, // 24: containarium.v1.StartAgentWorkerResponse.container:type_name -> containarium.v1.Container
+	69, // 24: containarium.v1.StartAgentWorkerResponse.container:type_name -> containarium.v1.Container
 	8,  // 25: containarium.v1.Crew.topology:type_name -> containarium.v1.CrewTopology
 	9,  // 26: containarium.v1.Crew.roles:type_name -> containarium.v1.CrewRole
 	10, // 27: containarium.v1.CrewRun.state:type_name -> containarium.v1.CrewRunState
@@ -5268,66 +5286,67 @@ var file_containarium_v1_agent_proto_depIdxs = []int32{
 	60, // 29: containarium.v1.CrewRun.node_results:type_name -> containarium.v1.TaskNodeResult
 	44, // 30: containarium.v1.CrewRun.proof_pack:type_name -> containarium.v1.CrewProofPack
 	63, // 31: containarium.v1.CrewRun.member_models:type_name -> containarium.v1.CrewRun.MemberModelsEntry
-	70, // 32: containarium.v1.CrewRun.usage:type_name -> containarium.v1.RunUsage
-	71, // 33: containarium.v1.CrewProofPack.status:type_name -> containarium.v1.ProofPackStatus
-	42, // 34: containarium.v1.ListCrewsResponse.crews:type_name -> containarium.v1.Crew
-	42, // 35: containarium.v1.GetCrewResponse.crew:type_name -> containarium.v1.Crew
-	64, // 36: containarium.v1.RunCrewRequest.engine_overrides:type_name -> containarium.v1.RunCrewRequest.EngineOverridesEntry
-	57, // 37: containarium.v1.RunCrewRequest.graph:type_name -> containarium.v1.TaskGraph
-	65, // 38: containarium.v1.RunCrewRequest.model_overrides:type_name -> containarium.v1.RunCrewRequest.ModelOverridesEntry
-	43, // 39: containarium.v1.RunCrewResponse.run:type_name -> containarium.v1.CrewRun
-	43, // 40: containarium.v1.GetCrewRunResponse.run:type_name -> containarium.v1.CrewRun
-	54, // 41: containarium.v1.TaskNode.resources:type_name -> containarium.v1.TaskNodeResources
-	53, // 42: containarium.v1.TaskGraph.nodes:type_name -> containarium.v1.TaskNode
-	55, // 43: containarium.v1.TaskGraph.edges:type_name -> containarium.v1.TaskEdge
-	56, // 44: containarium.v1.TaskGraph.limits:type_name -> containarium.v1.TaskGraphLimits
-	57, // 45: containarium.v1.ValidateTaskGraphRequest.graph:type_name -> containarium.v1.TaskGraph
-	11, // 46: containarium.v1.TaskNodeResult.state:type_name -> containarium.v1.TaskNodeState
-	69, // 47: containarium.v1.TaskNodeResult.started_at:type_name -> google.protobuf.Timestamp
-	69, // 48: containarium.v1.TaskNodeResult.finished_at:type_name -> google.protobuf.Timestamp
-	57, // 49: containarium.v1.PlanTaskGraphResponse.graph:type_name -> containarium.v1.TaskGraph
-	1,  // 50: containarium.v1.RunCrewRequest.EngineOverridesEntry.value:type_name -> containarium.v1.AgentEngine
-	17, // 51: containarium.v1.AgentSkillService.ListAgentSkills:input_type -> containarium.v1.ListAgentSkillsRequest
-	15, // 52: containarium.v1.AgentSkillService.ListAgentEngines:input_type -> containarium.v1.ListAgentEnginesRequest
-	19, // 53: containarium.v1.AgentSkillService.GetAgentSkill:input_type -> containarium.v1.GetAgentSkillRequest
-	21, // 54: containarium.v1.AgentSkillService.ProvisionSkillBox:input_type -> containarium.v1.ProvisionSkillBoxRequest
-	23, // 55: containarium.v1.AgentSkillService.GetSkillBoxCredentialStatus:input_type -> containarium.v1.GetSkillBoxCredentialStatusRequest
-	25, // 56: containarium.v1.AgentSkillService.RunAgentSkill:input_type -> containarium.v1.RunAgentSkillRequest
-	29, // 57: containarium.v1.AgentSkillService.SendAgentTask:input_type -> containarium.v1.SendAgentTaskRequest
-	31, // 58: containarium.v1.AgentSkillService.TailRunLog:input_type -> containarium.v1.TailRunLogRequest
-	34, // 59: containarium.v1.AgentSkillService.EnqueueAgentTask:input_type -> containarium.v1.EnqueueAgentTaskRequest
-	36, // 60: containarium.v1.AgentSkillService.LeaseAgentTask:input_type -> containarium.v1.LeaseAgentTaskRequest
-	38, // 61: containarium.v1.AgentSkillService.CompleteAgentTask:input_type -> containarium.v1.CompleteAgentTaskRequest
-	40, // 62: containarium.v1.AgentSkillService.StartAgentWorker:input_type -> containarium.v1.StartAgentWorkerRequest
-	61, // 63: containarium.v1.CrewService.PlanTaskGraph:input_type -> containarium.v1.PlanTaskGraphRequest
-	45, // 64: containarium.v1.CrewService.ListCrews:input_type -> containarium.v1.ListCrewsRequest
-	47, // 65: containarium.v1.CrewService.GetCrew:input_type -> containarium.v1.GetCrewRequest
-	49, // 66: containarium.v1.CrewService.RunCrew:input_type -> containarium.v1.RunCrewRequest
-	51, // 67: containarium.v1.CrewService.GetCrewRun:input_type -> containarium.v1.GetCrewRunRequest
-	58, // 68: containarium.v1.CrewService.ValidateTaskGraph:input_type -> containarium.v1.ValidateTaskGraphRequest
-	18, // 69: containarium.v1.AgentSkillService.ListAgentSkills:output_type -> containarium.v1.ListAgentSkillsResponse
-	16, // 70: containarium.v1.AgentSkillService.ListAgentEngines:output_type -> containarium.v1.ListAgentEnginesResponse
-	20, // 71: containarium.v1.AgentSkillService.GetAgentSkill:output_type -> containarium.v1.GetAgentSkillResponse
-	22, // 72: containarium.v1.AgentSkillService.ProvisionSkillBox:output_type -> containarium.v1.ProvisionSkillBoxResponse
-	24, // 73: containarium.v1.AgentSkillService.GetSkillBoxCredentialStatus:output_type -> containarium.v1.GetSkillBoxCredentialStatusResponse
-	26, // 74: containarium.v1.AgentSkillService.RunAgentSkill:output_type -> containarium.v1.RunAgentSkillResponse
-	30, // 75: containarium.v1.AgentSkillService.SendAgentTask:output_type -> containarium.v1.SendAgentTaskResponse
-	32, // 76: containarium.v1.AgentSkillService.TailRunLog:output_type -> containarium.v1.TailRunLogResponse
-	35, // 77: containarium.v1.AgentSkillService.EnqueueAgentTask:output_type -> containarium.v1.EnqueueAgentTaskResponse
-	37, // 78: containarium.v1.AgentSkillService.LeaseAgentTask:output_type -> containarium.v1.LeaseAgentTaskResponse
-	39, // 79: containarium.v1.AgentSkillService.CompleteAgentTask:output_type -> containarium.v1.CompleteAgentTaskResponse
-	41, // 80: containarium.v1.AgentSkillService.StartAgentWorker:output_type -> containarium.v1.StartAgentWorkerResponse
-	62, // 81: containarium.v1.CrewService.PlanTaskGraph:output_type -> containarium.v1.PlanTaskGraphResponse
-	46, // 82: containarium.v1.CrewService.ListCrews:output_type -> containarium.v1.ListCrewsResponse
-	48, // 83: containarium.v1.CrewService.GetCrew:output_type -> containarium.v1.GetCrewResponse
-	50, // 84: containarium.v1.CrewService.RunCrew:output_type -> containarium.v1.RunCrewResponse
-	52, // 85: containarium.v1.CrewService.GetCrewRun:output_type -> containarium.v1.GetCrewRunResponse
-	59, // 86: containarium.v1.CrewService.ValidateTaskGraph:output_type -> containarium.v1.ValidateTaskGraphResponse
-	69, // [69:87] is the sub-list for method output_type
-	51, // [51:69] is the sub-list for method input_type
-	51, // [51:51] is the sub-list for extension type_name
-	51, // [51:51] is the sub-list for extension extendee
-	0,  // [0:51] is the sub-list for field type_name
+	71, // 32: containarium.v1.CrewRun.usage:type_name -> containarium.v1.RunUsage
+	64, // 33: containarium.v1.CrewRun.member_boxes:type_name -> containarium.v1.CrewRun.MemberBoxesEntry
+	72, // 34: containarium.v1.CrewProofPack.status:type_name -> containarium.v1.ProofPackStatus
+	42, // 35: containarium.v1.ListCrewsResponse.crews:type_name -> containarium.v1.Crew
+	42, // 36: containarium.v1.GetCrewResponse.crew:type_name -> containarium.v1.Crew
+	65, // 37: containarium.v1.RunCrewRequest.engine_overrides:type_name -> containarium.v1.RunCrewRequest.EngineOverridesEntry
+	57, // 38: containarium.v1.RunCrewRequest.graph:type_name -> containarium.v1.TaskGraph
+	66, // 39: containarium.v1.RunCrewRequest.model_overrides:type_name -> containarium.v1.RunCrewRequest.ModelOverridesEntry
+	43, // 40: containarium.v1.RunCrewResponse.run:type_name -> containarium.v1.CrewRun
+	43, // 41: containarium.v1.GetCrewRunResponse.run:type_name -> containarium.v1.CrewRun
+	54, // 42: containarium.v1.TaskNode.resources:type_name -> containarium.v1.TaskNodeResources
+	53, // 43: containarium.v1.TaskGraph.nodes:type_name -> containarium.v1.TaskNode
+	55, // 44: containarium.v1.TaskGraph.edges:type_name -> containarium.v1.TaskEdge
+	56, // 45: containarium.v1.TaskGraph.limits:type_name -> containarium.v1.TaskGraphLimits
+	57, // 46: containarium.v1.ValidateTaskGraphRequest.graph:type_name -> containarium.v1.TaskGraph
+	11, // 47: containarium.v1.TaskNodeResult.state:type_name -> containarium.v1.TaskNodeState
+	70, // 48: containarium.v1.TaskNodeResult.started_at:type_name -> google.protobuf.Timestamp
+	70, // 49: containarium.v1.TaskNodeResult.finished_at:type_name -> google.protobuf.Timestamp
+	57, // 50: containarium.v1.PlanTaskGraphResponse.graph:type_name -> containarium.v1.TaskGraph
+	1,  // 51: containarium.v1.RunCrewRequest.EngineOverridesEntry.value:type_name -> containarium.v1.AgentEngine
+	17, // 52: containarium.v1.AgentSkillService.ListAgentSkills:input_type -> containarium.v1.ListAgentSkillsRequest
+	15, // 53: containarium.v1.AgentSkillService.ListAgentEngines:input_type -> containarium.v1.ListAgentEnginesRequest
+	19, // 54: containarium.v1.AgentSkillService.GetAgentSkill:input_type -> containarium.v1.GetAgentSkillRequest
+	21, // 55: containarium.v1.AgentSkillService.ProvisionSkillBox:input_type -> containarium.v1.ProvisionSkillBoxRequest
+	23, // 56: containarium.v1.AgentSkillService.GetSkillBoxCredentialStatus:input_type -> containarium.v1.GetSkillBoxCredentialStatusRequest
+	25, // 57: containarium.v1.AgentSkillService.RunAgentSkill:input_type -> containarium.v1.RunAgentSkillRequest
+	29, // 58: containarium.v1.AgentSkillService.SendAgentTask:input_type -> containarium.v1.SendAgentTaskRequest
+	31, // 59: containarium.v1.AgentSkillService.TailRunLog:input_type -> containarium.v1.TailRunLogRequest
+	34, // 60: containarium.v1.AgentSkillService.EnqueueAgentTask:input_type -> containarium.v1.EnqueueAgentTaskRequest
+	36, // 61: containarium.v1.AgentSkillService.LeaseAgentTask:input_type -> containarium.v1.LeaseAgentTaskRequest
+	38, // 62: containarium.v1.AgentSkillService.CompleteAgentTask:input_type -> containarium.v1.CompleteAgentTaskRequest
+	40, // 63: containarium.v1.AgentSkillService.StartAgentWorker:input_type -> containarium.v1.StartAgentWorkerRequest
+	61, // 64: containarium.v1.CrewService.PlanTaskGraph:input_type -> containarium.v1.PlanTaskGraphRequest
+	45, // 65: containarium.v1.CrewService.ListCrews:input_type -> containarium.v1.ListCrewsRequest
+	47, // 66: containarium.v1.CrewService.GetCrew:input_type -> containarium.v1.GetCrewRequest
+	49, // 67: containarium.v1.CrewService.RunCrew:input_type -> containarium.v1.RunCrewRequest
+	51, // 68: containarium.v1.CrewService.GetCrewRun:input_type -> containarium.v1.GetCrewRunRequest
+	58, // 69: containarium.v1.CrewService.ValidateTaskGraph:input_type -> containarium.v1.ValidateTaskGraphRequest
+	18, // 70: containarium.v1.AgentSkillService.ListAgentSkills:output_type -> containarium.v1.ListAgentSkillsResponse
+	16, // 71: containarium.v1.AgentSkillService.ListAgentEngines:output_type -> containarium.v1.ListAgentEnginesResponse
+	20, // 72: containarium.v1.AgentSkillService.GetAgentSkill:output_type -> containarium.v1.GetAgentSkillResponse
+	22, // 73: containarium.v1.AgentSkillService.ProvisionSkillBox:output_type -> containarium.v1.ProvisionSkillBoxResponse
+	24, // 74: containarium.v1.AgentSkillService.GetSkillBoxCredentialStatus:output_type -> containarium.v1.GetSkillBoxCredentialStatusResponse
+	26, // 75: containarium.v1.AgentSkillService.RunAgentSkill:output_type -> containarium.v1.RunAgentSkillResponse
+	30, // 76: containarium.v1.AgentSkillService.SendAgentTask:output_type -> containarium.v1.SendAgentTaskResponse
+	32, // 77: containarium.v1.AgentSkillService.TailRunLog:output_type -> containarium.v1.TailRunLogResponse
+	35, // 78: containarium.v1.AgentSkillService.EnqueueAgentTask:output_type -> containarium.v1.EnqueueAgentTaskResponse
+	37, // 79: containarium.v1.AgentSkillService.LeaseAgentTask:output_type -> containarium.v1.LeaseAgentTaskResponse
+	39, // 80: containarium.v1.AgentSkillService.CompleteAgentTask:output_type -> containarium.v1.CompleteAgentTaskResponse
+	41, // 81: containarium.v1.AgentSkillService.StartAgentWorker:output_type -> containarium.v1.StartAgentWorkerResponse
+	62, // 82: containarium.v1.CrewService.PlanTaskGraph:output_type -> containarium.v1.PlanTaskGraphResponse
+	46, // 83: containarium.v1.CrewService.ListCrews:output_type -> containarium.v1.ListCrewsResponse
+	48, // 84: containarium.v1.CrewService.GetCrew:output_type -> containarium.v1.GetCrewResponse
+	50, // 85: containarium.v1.CrewService.RunCrew:output_type -> containarium.v1.RunCrewResponse
+	52, // 86: containarium.v1.CrewService.GetCrewRun:output_type -> containarium.v1.GetCrewRunResponse
+	59, // 87: containarium.v1.CrewService.ValidateTaskGraph:output_type -> containarium.v1.ValidateTaskGraphResponse
+	70, // [70:88] is the sub-list for method output_type
+	52, // [52:70] is the sub-list for method input_type
+	52, // [52:52] is the sub-list for extension type_name
+	52, // [52:52] is the sub-list for extension extendee
+	0,  // [0:52] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_agent_proto_init() }
@@ -5354,7 +5373,7 @@ func file_containarium_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_agent_proto_rawDesc), len(file_containarium_v1_agent_proto_rawDesc)),
 			NumEnums:      12,
-			NumMessages:   54,
+			NumMessages:   55,
 			NumExtensions: 0,
 			NumServices:   2,
 		},
