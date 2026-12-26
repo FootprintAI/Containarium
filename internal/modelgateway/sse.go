@@ -2,6 +2,7 @@ package modelgateway
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -586,6 +587,11 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 		}
 	}
 
+	if loopErr == nil && errors.Is(sc.Err(), context.Canceled) {
+		// The caller went away. Ending the stream normally would count a call
+		// that was cut as completed.
+		loopErr = sc.Err()
+	}
 	// Flush any held-back tail (clean responses end here).
 	if loopErr == nil && !redacted {
 		_ = writeContent(pending.String())

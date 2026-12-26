@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -204,5 +205,96 @@ func TestClassifyTransportError(t *testing.T) {
 		if got := classifyTransportError(tc.err); got != tc.want {
 			t.Errorf("%v: got %v, want %v", tc.err, got, tc.want)
 		}
+	}
+}
+
+// A response cut part-way is still finished in the gauges, the call log and
+// the lifecycle log, and what it used is metered (#4676).
+func TestGateway_AbortedResponseIsAccountedFor(t *testing.T) {
+	const usage = `data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":7,"completion_tokens":3}}` + "\n\n"
+	for _, tc := range []struct {
+		name     string
+		upstream func(w http.ResponseWriter, r *http.Request)
+		read     func(resp *http.Response) error
+		wantErr  pb.GatewayTransportError
+		wantOut  int64
+	}{
+		{
+			name: "the client leaves mid-stream",
+			upstream: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for r.Context().Err() == nil {
+					_, _ = io.WriteString(w, usage)
+					_ = http.NewResponseController(w).Flush()
+					time.Sleep(time.Millisecond)
+				}
+			},
+			read: func(resp *http.Response) error {
+				_, err := io.ReadFull(resp.Body, make([]byte, 20))
+				return err
+			},
+			wantErr: pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_CANCELED,
+			wantOut: 3,
+		},
+		{
+			name: "the upstream closes mid-response",
+			upstream: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				w.Header().Set("Content-Length", "100")
+				_, _ = io.WriteString(w, "part")
+			},
+			read: func(resp *http.Response) error {
+				if _, err := io.ReadAll(resp.Body); err == nil {
+					return errors.New("the cut response looked complete")
+				}
+				return nil
+			},
+			wantErr: pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_OTHER,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewServer(http.HandlerFunc(tc.upstream))
+			defer up.Close()
+			secret := []byte("shared-secret")
+			providers := DefaultProviders()
+			providers["openai"].UpstreamURL = up.URL
+			logbuf, calls := &syncBuffer{}, NewCallLog()
+			gw := New(Config{
+				Secret: secret, Providers: providers, ProviderKeys: map[string]string{"openai": "K"},
+				Calls: calls, Logger: log.New(logbuf, "", 0),
+			})
+			srv := httptest.NewServer(gw.Handler())
+			defer srv.Close()
+
+			tok, err := MintToken(secret, GatewayClaims{Tenant: "acme", SkillID: "s1", RunID: "run-1", Provider: "openai"}, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, _ := http.NewRequest("POST", srv.URL+"/v1/model/openai/v1/chat/completions", strings.NewReader(`{"model":"m","stream":true}`))
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.read(resp); err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+
+			waitFor(t, "the END log", func() bool { return strings.Contains(logbuf.String(), "req=1 END status=aborted http=200") })
+			if inflight, completed, failed := gatewayStatus(t, srv.URL); inflight != 0 || completed != 0 || failed != 1 {
+				t.Errorf("inflight/completed/failed = %d/%d/%d, want 0/0/1", inflight, completed, failed)
+			}
+			got, _ := calls.Since("run-1", "", 0)
+			if len(got) != 1 || got[0].Status != 200 || got[0].TransportError != tc.wantErr {
+				t.Errorf("calls = %v, want one with status 200 and %v", got, tc.wantErr)
+			}
+			if tc.wantOut > 0 {
+				waitFor(t, "the usage of the cut stream", func() bool {
+					rows := gw.Meter().Snapshot()
+					return len(rows) == 1 && rows[0].OutputTokens == tc.wantOut
+				})
+			}
+		})
 	}
 }

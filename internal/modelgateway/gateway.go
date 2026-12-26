@@ -688,37 +688,53 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 		reqID, claims.Tenant, claims.SkillID, provName, logModel, inflight)
 
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	// ReverseProxy panics with http.ErrAbortHandler when it cannot copy the
+	// whole body, for example because the client went away. The END side is
+	// deferred so that it runs then too, and the panic goes on to net/http,
+	// which closes the connection.
+	aborted := true
+	defer func() {
+		mu.Lock()
+		st, md, lu, perr, hdrAt := streamed, metered, lastU, proxyErr, headersAt
+		mu.Unlock()
+		dur := time.Since(start)
+		callStatus, terr := int32(sw.status), pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_UNSPECIFIED // #nosec G115 -- an HTTP status code
+		switch {
+		case perr != nil:
+			callStatus, terr = 0, classifyTransportError(perr)
+		case aborted && r.Context().Err() != nil:
+			terr = pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_CANCELED
+		case aborted:
+			terr = pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_OTHER
+		}
+		callEnd := time.Now()
+		if !hdrAt.IsZero() {
+			callEnd = hdrAt // latency is the time to the response headers, not the whole stream
+		}
+		g.recordCall(claims, newCall(claims, provName, logModel, keyOwner, callStatus, terr, start, callEnd))
+		status := "ok"
+		switch {
+		case aborted:
+			status = "aborted"
+			g.failed.Add(1)
+		case sw.status >= 400:
+			status = "error"
+			g.failed.Add(1)
+		default:
+			g.completed.Add(1)
+		}
+		warn := ""
+		if st && !md {
+			// A streaming response that ended without ever emitting a usage event:
+			// the upstream stream was cut/abandoned — the classic "looks hung" case.
+			warn = " warn=stream-ended-without-usage"
+		}
+		g.cfg.Logger.Printf("model-gateway: req=%d END status=%s http=%d stream=%t dur=%s in=%d out=%d cached=%d inflight=%d%s",
+			reqID, status, sw.status, st, dur.Round(time.Millisecond),
+			lu.InputTokens, lu.OutputTokens, lu.CachedTokens, g.inflight.Add(-1), warn)
+	}()
 	proxy.ServeHTTP(sw, r)
-
-	mu.Lock()
-	st, md, lu, perr, hdrAt := streamed, metered, lastU, proxyErr, headersAt
-	mu.Unlock()
-	dur := time.Since(start)
-	callStatus, terr := int32(sw.status), pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_UNSPECIFIED // #nosec G115 -- an HTTP status code
-	if perr != nil {
-		callStatus, terr = 0, classifyTransportError(perr)
-	}
-	callEnd := time.Now()
-	if !hdrAt.IsZero() {
-		callEnd = hdrAt // latency is the time to the response headers, not the whole stream
-	}
-	g.recordCall(claims, newCall(claims, provName, logModel, keyOwner, callStatus, terr, start, callEnd))
-	status := "ok"
-	if sw.status >= 400 {
-		status = "error"
-		g.failed.Add(1)
-	} else {
-		g.completed.Add(1)
-	}
-	warn := ""
-	if st && !md {
-		// A streaming response that ended without ever emitting a usage event:
-		// the upstream stream was cut/abandoned — the classic "looks hung" case.
-		warn = " warn=stream-ended-without-usage"
-	}
-	g.cfg.Logger.Printf("model-gateway: req=%d END status=%s http=%d stream=%t dur=%s in=%d out=%d cached=%d inflight=%d%s",
-		reqID, status, sw.status, st, dur.Round(time.Millisecond),
-		lu.InputTokens, lu.OutputTokens, lu.CachedTokens, g.inflight.Add(-1), warn)
+	aborted = false
 }
 
 // statusWriter wraps http.ResponseWriter to capture the response status code for
