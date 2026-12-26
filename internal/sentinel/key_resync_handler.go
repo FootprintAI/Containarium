@@ -198,12 +198,16 @@ type keyResyncGate struct {
 
 // lastSyncResult reports how many users the store currently routes for a
 // backend and the error from that backend's most recent pull (nil when it
-// succeeded). A backend that has never been synced reports (0, nil).
+// succeeded). A backend that was removed reports errBackendRemoved, one that
+// has never been synced (0, nil).
 func (ks *KeyStore) lastSyncResult(backendID string) (int, error) {
 	ks.mu.RLock()
 	defer ks.mu.RUnlock()
 	bk, ok := ks.backends[backendID]
 	if !ok {
+		if ks.removals[backendID].gone {
+			return 0, errBackendRemoved
+		}
 		return 0, nil
 	}
 	return len(bk.users), bk.lastErr

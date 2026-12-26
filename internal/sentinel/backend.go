@@ -22,6 +22,9 @@ type Backend struct {
 	Provider     CloudProvider // for diagnose/recover (GCP can restart VMs; tunnel cannot)
 	Priority     int           // lower = higher priority for HTTP primary selection (GCP=0, tunnel=10)
 	Pool         Pool          // optional pool tag (tunnel backends only); empty = unpooled
+	// tunnelGen is the TunnelSpot.Generation this backend was registered for
+	// (tunnel backends only).
+	tunnelGen uint64
 
 	// Cordoned means "reachable and healthy, but do not schedule here" (#3508):
 	// the host stays up and drivable (a wipe needs it) while unpinned
