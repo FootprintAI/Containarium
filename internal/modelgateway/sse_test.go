@@ -304,3 +304,36 @@ func TestSSE_UsageRecordedOnceFinal(t *testing.T) {
 		t.Fatalf("final usage = in:%d out:%d, want in:64 out:20", last.InputTokens, last.OutputTokens)
 	}
 }
+
+// One event over 4 MiB, such as an inline image, is relayed whole and the usage
+// after it is metered (#4662).
+func TestSSE_LargeEventIsRelayed(t *testing.T) {
+	big := strings.Repeat("x", 5*1024*1024)
+	sse := chunk(big, "stop") + `data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":9}}` + "\n\n" + "data: [DONE]\n\n"
+	for _, sys := range []string{"", "a system prompt that is long enough for the leak filter to be switched on for it"} {
+		out, u := runFilter(t, sse, sys)
+		if got := sseContent(out); got != big {
+			t.Errorf("filter=%v: relayed %d content bytes, want %d", sys != "", len(got), len(big))
+		}
+		if u.InputTokens != 3 || u.OutputTokens != 9 {
+			t.Errorf("filter=%v: usage = %+v, want 3/9", sys != "", u)
+		}
+	}
+}
+
+// An event over the limit must not look like a complete response.
+func TestSSE_OversizedEventEndsWithError(t *testing.T) {
+	sse := chunk("hello", "") + "data: " + strings.Repeat("x", maxSSELine) + "\n\n" + "data: [DONE]\n\n"
+	pr, pw := io.Pipe()
+	go filterSSEStream(pw, io.NopCloser(strings.NewReader(sse)), "", func(map[string]any) Usage { return Usage{} }, nil)
+	out, err := io.ReadAll(pr)
+	if err == nil {
+		t.Error("the cut stream ended without an error")
+	}
+	if got := sseContent(string(out)); got != "hello" {
+		t.Errorf("content before the oversized event = %q, want hello", got)
+	}
+	if strings.Contains(string(out), "[DONE]") {
+		t.Error("the cut stream was marked [DONE]")
+	}
+}
