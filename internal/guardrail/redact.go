@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -106,7 +107,8 @@ func Redact(units []*pb.GuardrailTextUnit, findings []*pb.GuardrailFinding, poli
 		if len(spans) > 0 && isFixedFormat(u.GetUnitId(), u.GetText()) {
 			laid := make([]fixedSpan, len(spans))
 			for i, s := range spans {
-				laid[i] = fixedSpan{s.start, s.end, func(value string) string { return write(s, value) }}
+				laid[i] = fixedSpan{start: s.start, end: s.end, write: func(value string) string { return write(s, value) },
+					restored: s.kind != pb.GuardrailKind_GUARDRAIL_KIND_SECRET}
 			}
 			text, err := redactFixedFormat(u.GetText(), laid)
 			if err != nil {
@@ -114,6 +116,9 @@ func Redact(units []*pb.GuardrailTextUnit, findings []*pb.GuardrailFinding, poli
 				continue
 			}
 			res.Wiped[u.GetUnitId()] = text
+			// A value can be read two ways while a line is laid out (a tab
+			// expanded or not); only the marker written is kept.
+			maps.DeleteFunc(vault, func(tok string, _ VaultEntry) bool { return !strings.Contains(text, tok) })
 		} else {
 			// Back to front so earlier offsets stay valid.
 			out := runes

@@ -18,6 +18,9 @@ import (
 // lays such lines out again. Columns are counted in bytes, as compilers
 // count them, with tab stops every 8 columns.
 //
+// The rule is to refuse, not to guess: what is rewritten is kept narrow, and
+// a line that would need anything else fails the file.
+//
 // Only the copy Redact writes is laid out. Written, which the hook also uses
 // for what it shows a model, never adds a line break.
 
@@ -60,6 +63,11 @@ var (
 	errFixedSpan      = errors.New("a finding crosses lines or columns that cannot be joined")
 	errFixedDirective = errors.New("a directive line would pass column 72")
 	errFixedToken     = errors.New("a word or literal does not fit within column 72")
+	errFixedMarker    = errors.New("a placeholder's type name, or an engine's replacement text, cannot be written into fixed-format source")
+	errFixedConcat    = errors.New("a literal would have to be split where \"&\" is not known to be allowed")
+	errFixedComment   = errors.New("a line with a comment that follows code without a space, or continues onto another line, cannot be laid out")
+	errFixedExec      = errors.New("a line inside an EXEC block would have to be laid out")
+	errFixedIdent     = errors.New("a line to be laid out has text past column 72 that is not an identification field")
 )
 
 // isFixedFormat reports whether the unit is fixed-format source. It errs
@@ -89,6 +97,10 @@ func isFixedFormat(id, text string) bool {
 			return false
 		}
 		if ind != 0 && !strings.ContainsRune(" -Dd$>", ind) {
+			return false
+		}
+		// "DISPLAY" from column 7 is free format, not a debugging line.
+		if (ind == 'D' || ind == 'd') && len(code) > 0 && (unicode.IsLetter(code[0].r) || unicode.IsDigit(code[0].r) || code[0].r == '-' || code[0].r == '_') {
 			return false
 		}
 		if len(s) > fixedLineMax {
@@ -270,12 +282,15 @@ func openQuote(s string, q byte) byte {
 type fixedSpan struct {
 	start, end int
 	write      func(value string) string
+	// restored says the value is vaulted and may be put back.
+	restored bool
 }
 
 // fixedGroup is one logical line: a line and the '-' lines that continue it.
 type fixedGroup struct {
 	members []int
 	spans   []fixedSpan
+	exec    bool // the line is part of an EXEC ... END-EXEC block
 }
 
 // redactFixedFormat replaces spans (sorted, not overlapping) in a fixed-format
@@ -330,11 +345,13 @@ func redactFixedFormat(text string, spans []fixedSpan) (string, error) {
 	for i, l := range lines {
 		out[i] = l.text + l.eol
 	}
+	markExec(lines, groups)
+	identArea := usesIdentArea(lines)
 	for _, g := range groups {
 		if len(g.spans) == 0 {
 			continue
 		}
-		s, err := layoutFixed(lines, g)
+		s, err := layoutFixed(lines, g, identArea)
 		if err != nil {
 			return "", err
 		}
@@ -348,8 +365,148 @@ func redactFixedFormat(text string, spans []fixedSpan) (string, error) {
 	return strings.Join(out, ""), nil
 }
 
+// codeOnly returns a line's code without its floating comment.
+func codeOnly(l fixedLine) string {
+	if l.comment() {
+		return ""
+	}
+	_, _, code, _ := columns(l.expand())
+	s := cellText(code)
+	if i := floatingComment(s); i >= 0 {
+		s = s[:i]
+	}
+	return s
+}
+
+// floatingComment is where "*>" first stands outside a literal, or -1.
+func floatingComment(s string) int {
+	var q byte
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case q != 0:
+			if c == q {
+				q = 0
+			}
+		case c == '"' || c == '\'':
+			q = c
+		case c == '*' && i+1 < len(s) && s[i+1] == '>':
+			return i
+		}
+	}
+	return -1
+}
+
+// outsideLiterals returns s with what is quoted blanked.
+func outsideLiterals(s string) string {
+	b := []byte(s)
+	var q byte
+	for i, c := range b {
+		switch {
+		case q != 0:
+			if c == q {
+				q = 0
+			}
+			b[i] = ' '
+		case c == '"' || c == '\'':
+			q = c
+			b[i] = ' '
+		}
+	}
+	return string(b)
+}
+
+// markExec marks the logical lines that are part of an EXEC block, whose
+// contents are another language.
+func markExec(lines []fixedLine, groups []*fixedGroup) {
+	inside := false
+	for _, g := range groups {
+		g.exec = inside
+		for _, i := range g.members {
+			for _, w := range strings.Fields(strings.ToUpper(outsideLiterals(codeOnly(lines[i])))) {
+				switch strings.TrimRight(w, ".") {
+				case "EXEC":
+					inside, g.exec = true, true
+				case "END-EXEC":
+					inside = false
+				}
+			}
+		}
+	}
+}
+
+// wordsBefore returns the last two words of code above line i.
+func wordsBefore(lines []fixedLine, i int) []string {
+	var out []string
+	for i--; i >= 0 && len(out) < 2; i-- {
+		out = append(strings.Fields(codeOnly(lines[i])), out...)
+	}
+	return out
+}
+
+// usesIdentArea reports whether most of the file's lines carry an
+// identification field, as a source that uses columns 73-80 does. A lone
+// word there is as likely to be free-format code.
+func usesIdentArea(lines []fixedLine) bool {
+	with, total := 0, 0
+	for _, l := range lines {
+		if l.blank() {
+			continue
+		}
+		total++
+		if _, _, _, ident := columns(l.expand()); strings.TrimSpace(cellText(ident)) != "" && identField(ident) {
+			with++
+		}
+	}
+	return 2*with > total
+}
+
+// identField reports whether what follows column 72 is an identification
+// field: one word of up to 8 letters and digits, at least three of them
+// digits, starting at column 73. Anything else may be free-format code.
+func identField(cells []fixedCell) bool {
+	s := strings.TrimRight(cellText(cells), " ")
+	if len(s) > fixedLineMax-fixedEndCol {
+		return false
+	}
+	digits := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			digits++
+		} else if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') {
+			return false
+		}
+	}
+	return s == "" || digits >= 3
+}
+
+// isIdent reports whether cells, the text past column 72 of one line, may be
+// kept there while the line is written again: nothing, or an identification
+// field in a file that uses them.
+func isIdent(cells []fixedCell, identArea bool) bool {
+	return strings.TrimSpace(cellText(cells)) == "" || identArea && identField(cells)
+}
+
+// markerOK reports whether text is one placeholder that can stand in the
+// source: "[[", a type and digest of letters, digits, "_", "-", "." and ":",
+// then "]]". A space, a quote or a comment opener in it would change how the
+// line reads.
+func markerOK(text string) bool {
+	inner, ok := strings.CutPrefix(text, "[[")
+	if !ok {
+		return false
+	}
+	inner, ok = strings.CutSuffix(inner, "]]")
+	if !ok {
+		return false
+	}
+	return !strings.ContainsFunc(inner, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-.:", r)
+	})
+}
+
 // layoutFixed writes one logical line with its spans replaced.
-func layoutFixed(lines []fixedLine, g *fixedGroup) (string, error) {
+func layoutFixed(lines []fixedLine, g *fixedGroup, identArea bool) (string, error) {
 	var code []fixedCell
 	seqs := make([]string, len(g.members))
 	idents := make([][]fixedCell, len(g.members))
@@ -370,10 +527,17 @@ func layoutFixed(lines []fixedLine, g *fixedGroup) (string, error) {
 				q = openQuote(cellText(c), 0)
 			}
 		} else {
-			// The sequence area and the '-' itself.
+			// The sequence area, the '-' and the reopening quote are
+			// layout only inside a value that began on an earlier line. A
+			// value that begins in them is not layout.
+			inside := func(off int) bool {
+				return slices.ContainsFunc(g.spans, func(s fixedSpan) bool { return s.start < lines[i].start && off < s.end })
+			}
 			all := lines[i].expand()
 			for _, x := range all[:len(seq)+1] {
-				joined[x.off] = true
+				if inside(x.off) {
+					joined[x.off] = true
+				}
 			}
 			for len(c) > 0 && c[0].r == ' ' {
 				c = c[1:]
@@ -382,12 +546,13 @@ func layoutFixed(lines []fixedLine, g *fixedGroup) (string, error) {
 				if len(c) == 0 || c[0].r != rune(q) {
 					return "", errFixedSpan
 				}
-				joined[c[0].off] = true
+				if inside(c[0].off) {
+					joined[c[0].off] = true
+				}
 				c = c[1:]
 			} else {
-				for len(code) > 0 && code[len(code)-1].r == ' ' {
-					code = code[:len(code)-1]
-				}
+				// A word continued from the line above, or a comment there.
+				return "", errFixedSpan
 			}
 			q = openQuote(cellText(c), q)
 		}
@@ -404,6 +569,19 @@ func layoutFixed(lines []fixedLine, g *fixedGroup) (string, error) {
 	// how much longer its value is.
 	room := fixedRoom{}
 	inCode := 0
+	var bad bool
+	marker := func(s fixedSpan) func(string) string {
+		return func(value string) string {
+			repl := s.write(value)
+			bad = bad || !markerOK(repl)
+			extra := 0
+			if s.restored {
+				extra = len(value) - len(repl)
+			}
+			room[repl] = max(room[repl], extra)
+			return repl
+		}
+	}
 	for n := len(g.spans) - 1; n >= 0; n-- {
 		s := g.spans[n]
 		in := func(c fixedCell) bool { return c.off >= s.start && c.off < s.end }
@@ -420,7 +598,7 @@ func layoutFixed(lines []fixedLine, g *fixedGroup) (string, error) {
 			if k < 0 {
 				return "", errFixedSequence
 			}
-			idents[k] = replaceCells(idents[k], slices.IndexFunc(idents[k], in), lastIndex(idents[k], in)+1, s.write)
+			idents[k] = replaceCells(idents[k], slices.IndexFunc(idents[k], in), lastIndex(idents[k], in)+1, marker(s))
 			continue
 		}
 		b := lastIndex(code, in) + 1
@@ -433,26 +611,33 @@ func layoutFixed(lines []fixedLine, g *fixedGroup) (string, error) {
 				return "", errFixedSpan
 			}
 		}
-		code = replaceCells(code, a, b, func(value string) string {
-			repl := s.write(value)
-			if tok := placeholderRE.FindString(repl); tok != "" {
-				room[tok] = max(room[tok], len(value)-len(tok))
-			}
-			return repl
-		})
+		code = replaceCells(code, a, b, marker(s))
 		inCode++
 	}
 
+	if bad {
+		return "", errFixedMarker
+	}
 	first := lines[g.members[0]]
 	if len(g.members) == 1 {
 		// A line that still fits keeps its own bytes, tabs included; so
 		// does one where only the identification area changed.
 		plain := substituteLine(first, g.spans)
-		if inCode == 0 || (len(idents[0]) == 0 && len(cellText(fixedLine{text: plain}.expand())) <= fixedEndCol) {
+		// So does a comment whose tail is not an identification field: the
+		// compiler reads none of it, and moving it could only do harm.
+		if inCode == 0 || (first.comment() && !isIdent(idents[0], identArea)) ||
+			(len(idents[0]) == 0 && len(cellText(fixedLine{text: plain}.expand())) <= fixedEndCol) {
 			return plain + first.eol, nil
 		}
 	} else if inCode == 0 {
 		return "", errFixedSpan
+	}
+	// Past this point the line is written again.
+	if g.exec {
+		return "", errFixedExec
+	}
+	if slices.ContainsFunc(idents, func(id []fixedCell) bool { return !isIdent(id, identArea) }) {
+		return "", errFixedIdent
 	}
 	body := strings.TrimRight(cellText(code), " ")
 	if ind != '*' && ind != '/' {
@@ -462,7 +647,7 @@ func layoutFixed(lines []fixedLine, g *fixedGroup) (string, error) {
 			}
 		}
 	}
-	codes, err := wrapFixed(ind, body, room)
+	codes, err := wrapFixed(ind, body, room, wordsBefore(lines, g.members[0]))
 	if err != nil {
 		return "", err
 	}
@@ -549,21 +734,21 @@ type fixedOut struct {
 	code string
 }
 
-// fixedRoom is, per placeholder, the columns restoring its value adds.
+// fixedRoom is, per placeholder written, the columns restoring its value adds.
 type fixedRoom map[string]int
 
 // width is the columns s takes: as written, or restored if that is longer.
 func (r fixedRoom) width(s string) int {
 	n := len(s)
-	for _, tok := range placeholderRE.FindAllString(s, -1) {
-		n += max(0, r[tok])
+	for tok, extra := range r {
+		n += strings.Count(s, tok) * extra
 	}
 	return n
 }
 
 // wrapFixed lays body, the code area of one logical line, out over lines that
 // end by column 72.
-func wrapFixed(ind rune, body string, room fixedRoom) ([]fixedOut, error) {
+func wrapFixed(ind rune, body string, room fixedRoom, before []string) ([]fixedOut, error) {
 	if ind == 0 {
 		ind = ' '
 	}
@@ -575,6 +760,11 @@ func wrapFixed(ind rune, body string, room fixedRoom) ([]fixedOut, error) {
 	indent := len(body) - len(rest)
 	switch {
 	case ind == '*' || ind == '/':
+		// A "*>" opening in column 7 stays on every line: free format
+		// reads it, and does not read a bare "*".
+		if after, ok := strings.CutPrefix(body, ">"); ok && ind == '*' {
+			return wrapComment(ind, 0, after, "> ")
+		}
 		return wrapComment(ind, indent, rest, "")
 	case ind == '$' || ind == '>' || strings.HasPrefix(rest, ">>"):
 		return nil, errFixedDirective
@@ -627,6 +817,13 @@ func wrapFixed(ind rune, body string, room fixedRoom) ([]fixedOut, error) {
 			cur = strings.Repeat(" ", at) + w.text
 			continue
 		}
+		prior := slices.Clone(before)
+		for _, p := range words[:i] {
+			prior = append(prior, p.text)
+		}
+		if !concatAllowed(prior) {
+			return nil, errFixedConcat
+		}
 		parts, err := splitLiteral(w.text, at, room)
 		if err != nil {
 			return nil, err
@@ -658,6 +855,9 @@ func fixedWords(body string) (words []fixedWord, comment string, err error) {
 		start := i
 		var q byte
 		for ; i < len(body) && (q != 0 || body[i] != ' '); i++ {
+			if q == 0 && strings.HasPrefix(body[i:], "*>") {
+				return nil, "", errFixedComment
+			}
 			switch c := body[i]; {
 			case q == c:
 				q = 0
@@ -673,16 +873,16 @@ func fixedWords(body string) (words []fixedWord, comment string, err error) {
 	return words, "", nil
 }
 
-// fixedAtoms splits s into the pieces that are never divided: a placeholder,
-// a doubled quote q, or one rune.
+// fixedAtoms splits s into the pieces that are never divided: a placeholder
+// (anything from "[[" to "]]", whatever its type), a doubled quote q, or one
+// rune.
 func fixedAtoms(s string, q byte) []string {
 	var out []string
-	marks := placeholderRE.FindAllStringIndex(s, -1)
 	for i := 0; i < len(s); {
 		n := 0
-		switch {
-		case len(marks) > 0 && marks[0][0] == i:
-			n, marks = marks[0][1]-i, marks[1:]
+		switch end := strings.Index(s[i:], "]]"); {
+		case end > 0 && strings.HasPrefix(s[i:], "[["):
+			n = end + len("]]")
 		case q != 0 && i+1 < len(s) && s[i] == q && s[i+1] == q:
 			n = 2
 		default:
@@ -735,36 +935,41 @@ func wrapComment(ind rune, indent int, text, lead string) ([]fixedOut, error) {
 	return out, nil
 }
 
-// splitLiteral divides a word holding one literal into literals joined by
-// "&", the first starting at indent. An alphanumeric, national (N) or
-// null-terminated (Z) literal can be divided; a hexadecimal or boolean one
-// cannot.
+// concatAllowed reports whether a literal preceded by these words may be
+// written as literals joined by "&": as the operand of VALUE [IS], MOVE or
+// DISPLAY. Elsewhere (ALL, CALL and the rest) it is not attempted.
+func concatAllowed(prior []string) bool {
+	n := len(prior)
+	if n == 0 {
+		return false
+	}
+	switch strings.ToUpper(prior[n-1]) {
+	case "VALUE", "MOVE", "DISPLAY":
+		return true
+	case "IS":
+		return n > 1 && strings.EqualFold(prior[n-2], "VALUE")
+	}
+	return false
+}
+
+// splitLiteral divides a plain alphanumeric literal, with nothing but
+// punctuation after it, into literals joined by "&", the first starting at
+// indent. A prefixed literal (N, Z, X, B) is not divided.
 func splitLiteral(word string, indent int, room fixedRoom) ([]string, error) {
-	i := strings.IndexAny(word, `"'`)
 	j := strings.LastIndexAny(word, `"'`)
-	if i < 0 || j <= i || word[i] != word[j] {
+	if j <= 0 || word[0] != word[j] || strings.Trim(word[j+1:], ".,;") != "" {
 		return nil, errFixedToken
 	}
-	q := word[i]
+	q := word[0]
 	quote := string(q)
-	head, inner, tail := word[:i], word[i+1:j], word[j+1:]
-	if strings.ContainsRune(strings.ReplaceAll(inner, quote+quote, ""), rune(q)) {
+	inner, tail := word[1:j], word[j+1:]
+	if strings.Contains(strings.ReplaceAll(inner, quote+quote, ""), quote) {
 		return nil, errFixedToken // more than one literal
-	}
-	prefix := head[len(strings.TrimRightFunc(head, unicode.IsLetter)):]
-	cont := ""
-	switch strings.ToUpper(prefix) {
-	case "", "Z":
-	case "N":
-		cont = prefix
-	default:
-		return nil, errFixedToken
 	}
 	atoms := fixedAtoms(inner, q)
 	var out []string
-	open := head + quote
 	for {
-		line := strings.Repeat(" ", indent) + open
+		line := strings.Repeat(" ", indent) + quote
 		if left := strings.Join(atoms, ""); room.width(line+left)+1+len(tail) <= fixedCodeWidth {
 			return append(out, line+left+quote+tail), nil
 		}
@@ -778,6 +983,6 @@ func splitLiteral(word string, indent int, room fixedRoom) ([]string, error) {
 			return nil, errFixedToken
 		}
 		out = append(out, line+quote+" &")
-		atoms, open, indent = atoms[n:], cont+quote, fixedAreaB
+		atoms, indent = atoms[n:], fixedAreaB
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -448,6 +449,9 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(w, "units: %d, found %d, redacted into %s\n", len(units), len(first.GetFindings()), out)
 	for _, g := range red.Unfit {
 		fmt.Fprintf(w, "not written: %s: %s\n", g.GetUnitId(), g.GetDetail())
+		if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(g.GetUnitId()))); err == nil {
+			fmt.Fprintf(w, "  %s already holds a file of that name, from before this run; it was left as it is\n", out)
+		}
 	}
 	fmt.Fprintf(w, "re-scan: %d residual judged, %d inside placeholders ignored, %d gap(s)\n", sumCounts(gate.Residual), gate.InPlaceholder, gate.Gaps)
 	fmt.Fprintf(w, "vault: %s (%d tokens)  attestation: %s  signed: %v\n", guardrailVaultFile, len(red.Vault), guardrailAttestFile, signer != nil)
