@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/auth"
 	"github.com/footprintai/containarium/internal/runlease"
+	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -108,6 +110,72 @@ func TestRunCrew_ReappliesPeerPoliciesOnceEveryBoxExists(t *testing.T) {
 	}
 	if got := run(ctxAs("admin", true), "run-unowned", ""); len(got) != 0 {
 		t.Fatalf("unowned run: policies re-applied %+v, want none", got)
+	}
+}
+
+// A crew run records the box each member was provisioned in (#4672), and
+// TailRunLog reads a member's journal from it after a restart — even when the
+// skill has more owner boxes than the fallback search probes. GetCrewRun does
+// not expose the recorded boxes.
+func TestRunCrew_RecordsMemberBoxesForTailRunLog(t *testing.T) {
+	const runID = "run-crew-boxes"
+	h := newCrewLeaseHarness(t, "relay-agent", "hello-agent")
+	crew, err := h.crew.catalog.Get("test-crew")
+	if err != nil {
+		t.Fatal(err)
+	}
+	boxOf := func(skillID string) string { return boxContainerFor("org-a", skillID) }
+	_, err = h.crew.runCrew(ctxAs("admin", true), &pb.RunCrewRequest{CrewId: "test-crew", RunId: runID}, crew, runID, crewRunDeps{
+		provision: func(_ context.Context, skill *pb.AgentSkill, _ *pb.RunCrewRequest, runID string) (runlease.Lease, string, error) {
+			lease := crewMemberLease(runID, skill.Id)
+			lease.Box = boxOf(skill.Id)
+			return lease, "commit-" + skill.Id, nil
+		},
+		send: func(_ context.Context, req *pb.SendAgentTaskRequest) (*pb.SendAgentTaskResponse, error) {
+			return completed("out-of-" + req.ToPeerId), nil
+		},
+		wiper: h.wiper,
+	})
+	if err != nil {
+		t.Fatalf("runCrew: %v", err)
+	}
+	rec, ok, err := h.crew.runs.Get(context.Background(), runID)
+	if err != nil || !ok {
+		t.Fatalf("run record: found %v, err %v", ok, err)
+	}
+	for _, sid := range []string{"relay-agent", "hello-agent"} {
+		if got := rec.GetMemberBoxes()[sid]; got != boxOf(sid) {
+			t.Errorf("member_boxes[%q] = %q, want %q", sid, got, boxOf(sid))
+		}
+	}
+	resp, err := h.crew.GetCrewRun(ctxAs("admin", true), &pb.GetCrewRunRequest{Id: runID})
+	if err != nil {
+		t.Fatalf("GetCrewRun: %v", err)
+	}
+	if len(resp.GetRun().GetMemberBoxes()) != 0 {
+		t.Errorf("GetCrewRun returned member_boxes %v", resp.GetRun().GetMemberBoxes())
+	}
+
+	// A fresh daemon: no in-memory run index, only the durable record.
+	f := &fakeBoxes{}
+	f.put(boxOf("hello-agent"), journalFile(runID, "hello-agent"), jStarted+jEnded)
+	second := &AgentSkillServer{execScript: f.exec, runLogPoll: time.Millisecond}
+	secondCrew := NewCrewServer(second)
+	secondCrew.catalog = h.crew.catalog
+	secondCrew.SetRunStore(h.crew.runs)
+	second.boxList = func() ([]incus.ContainerInfo, error) {
+		t.Fatal("a crew member's recorded box must not be searched for")
+		return nil, nil
+	}
+	out, err := second.TailRunLog(ctxAs("admin", true), &pb.TailRunLogRequest{RunId: runID, SkillId: "hello-agent"})
+	if err != nil {
+		t.Fatalf("TailRunLog: %v", err)
+	}
+	if !strings.Contains(string(out.Chunk), "run started") || !out.Ended {
+		t.Fatalf("journal not read from the member's recorded box: %q ended=%v", out.Chunk, out.Ended)
+	}
+	if len(out.SkillIds) != 1 || out.SkillIds[0] != "hello-agent" {
+		t.Errorf("reported members = %v, want [hello-agent]", out.SkillIds)
 	}
 }
 

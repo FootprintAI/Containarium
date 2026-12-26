@@ -979,6 +979,12 @@ message CrewRun {
   // box. Empty on a crew run and on a record written before the field
   // existed. Internal: GetCrewRun does not return it.
   string skill_box = 18;
+  // member_boxes: the container each crew member was provisioned in, keyed
+  // by skill_id (#4672). TailRunLog reads a member's journal from this box
+  // after a restart without searching the skill's owner boxes. Empty on a
+  // standalone skill run's record and on a record written before the field
+  // existed. Internal: GetCrewRun does not return it.
+  map<string, string> member_boxes = 19;
 }
 
 // CrewProofPack summarizes the Proof Pack a crew's PACK_PRODUCER produced

@@ -60,6 +60,7 @@ func NewCrewServer(agents *AgentSkillServer) *CrewServer {
 		agents.crewRunMembers = s.runMembers
 		agents.recordSkillRun = s.recordSkillRun
 		agents.skillRunBox = s.skillRunBox
+		agents.crewRunBox = s.crewRunMemberBox
 		agents.reapSkillRun = s.reapSkillRunRecord
 	}
 	return s
@@ -106,6 +107,21 @@ func (s *CrewServer) skillRunBox(ctx context.Context, runID string) (string, str
 		return "", "", false, err
 	}
 	return run.GetSkillId(), run.GetSkillBox(), true, nil
+}
+
+// crewRunMemberBox reads back the box runCrew recorded for one member of a
+// crew run (#4672); ok=false for a standalone skill run, an unknown id, or a
+// record written before member boxes were kept.
+func (s *CrewServer) crewRunMemberBox(ctx context.Context, runID, skillID string) (string, bool, error) {
+	run, ok, err := s.runs.Get(ctx, runID)
+	if err != nil || !ok || run.GetCrewId() == "" {
+		return "", false, err
+	}
+	box := run.GetMemberBoxes()[skillID]
+	if box == "" {
+		return "", false, nil
+	}
+	return box, true, nil
 }
 
 // reapSkillRunRecord removes a standalone skill run's durable record once its
@@ -372,6 +388,8 @@ func (s *CrewServer) runCrew(ctx context.Context, req *pb.RunCrewRequest, crew *
 		MemberModels: crewMemberModels(crew.GetSkillIds(), req, s.skillByID),
 		// Members answer over A2A, whose artifact carries no usage (#3467).
 		Usage: unavailableRunUsage(),
+		// Where each member is provisioned, filled in below (#4672).
+		MemberBoxes: map[string]string{},
 	}
 
 	// Record the run before driving it, so an in-flight run is observable.
@@ -447,6 +465,9 @@ func (s *CrewServer) runCrew(ctx context.Context, req *pb.RunCrewRequest, crew *
 			return nil, status.Errorf(code, "crew %q: %s", crew.Id, run.Error)
 		}
 		leases = append(leases, lease)
+		// Keep the box each member journals in (#4672), so TailRunLog can
+		// read its journal after a restart without searching owner boxes.
+		run.MemberBoxes[sid] = lease.Box
 		if peers != nil {
 			peers.issued(sid, lease)
 		}
@@ -581,10 +602,12 @@ func (s *CrewServer) GetCrewRun(ctx context.Context, req *pb.GetCrewRunRequest) 
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "crew run %q not found", req.Id)
 	}
-	// skill_box is the daemon's own record of where a skill run ran, read by
-	// TailRunLog; it is not part of the response (#4598).
+	// skill_box and member_boxes are the daemon's own record of where a run
+	// ran, read by TailRunLog; they are not part of the response (#4598,
+	// #4672).
 	run = proto.Clone(run).(*pb.CrewRun)
 	run.SkillBox = ""
+	run.MemberBoxes = nil
 	if run.Usage == nil {
 		run.Usage = unavailableRunUsage()
 	}

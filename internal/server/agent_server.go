@@ -268,8 +268,10 @@ type AgentSkillServer struct {
 	runIndex       runMemberIndex
 	crewRunMembers crewRunMembersFunc
 	recordSkillRun recordSkillRunFunc
-	// skillRunBox reads the box back from that record (#4598).
+	// skillRunBox reads the box back from that record (#4598); crewRunBox
+	// reads a crew member's box from the crew run's record (#4672).
 	skillRunBox  skillRunBoxFunc
+	crewRunBox   crewRunBoxFunc
 	reapSkillRun reapSkillRunFunc
 	execScript   boxScriptFunc
 	runLogPoll   time.Duration
