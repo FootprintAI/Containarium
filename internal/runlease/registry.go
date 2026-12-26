@@ -43,6 +43,10 @@ type Info struct {
 	// fetched the remote's default branch (FetchGitSource's own "empty
 	// ref" convention) rather than naming one explicitly.
 	GitRef string
+	// Owner is the org the run's boxes are named for, so its peer lookups
+	// resolve that org's boxes for exactly as long as the run is live.
+	// Empty means the per-skill box names.
+	Owner string
 }
 
 // Registry is an in-memory, in-process record of currently-live runs.

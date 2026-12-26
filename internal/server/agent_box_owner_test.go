@@ -304,6 +304,9 @@ func TestBeginSkillRun_OrgRunGetsTheOwnerBox(t *testing.T) {
 		if info, ok := s.runs.Get(run.runID); !ok || info.Box != tc.want {
 			t.Errorf("org %q: registered box = %q (registered %v), want %q", tc.org, info.Box, ok, tc.want)
 		}
+		if got := s.runOwner(run.runID); got != tc.org {
+			t.Errorf("org %q: live run owner = %q, want %q", tc.org, got, tc.org)
+		}
 		if run.lease.Box != tc.want {
 			t.Errorf("org %q: lease box = %q, want %q", tc.org, run.lease.Box, tc.want)
 		}

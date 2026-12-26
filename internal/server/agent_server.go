@@ -775,6 +775,15 @@ type provisionOptions struct {
 	ownerBox bool
 }
 
+// boxOwner is the owner the run's boxes are named for: the org when the run
+// gets an owner box, else empty (the per-skill box names).
+func (o provisionOptions) boxOwner() string {
+	if o.ownerBox {
+		return o.orgID
+	}
+	return ""
+}
+
 // beginSkillRunWith is beginSkillRun with internal provisioning options.
 func (s *AgentSkillServer) beginSkillRunWith(ctx context.Context, req *pb.RunAgentSkillRequest, opts provisionOptions) (*startedSkillRun, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeAgentsRun); err != nil {
@@ -884,6 +893,7 @@ func (s *AgentSkillServer) beginSkillRunWith(ctx context.Context, req *pb.RunAge
 			GitCommit: gitCommit,
 			Workspace: workspacePath,
 			GitRef:    req.GetGitRef(),
+			Owner:     opts.boxOwner(),
 		})
 	}
 	return &startedSkillRun{
@@ -1329,10 +1339,7 @@ func skillBoxName(skillID string) string { return boxContainerFor("", skillID) }
 func (s *AgentSkillServer) provisionSkillBoxWith(ctx context.Context, skill *pb.AgentSkill, backendID, pool, inputJSON, runID, gitSource, gitRef, gitCredential, trackerConnection string, opts provisionOptions) (containerName string, box *pb.Container, lease runlease.Lease, gitCommit, workspacePath string, engineRes agentengine.Resolved, err error) {
 	var noLease runlease.Lease
 
-	boxOwner := ""
-	if opts.ownerBox {
-		boxOwner = opts.orgID
-	}
+	boxOwner := opts.boxOwner()
 	containerName, box, freshBox, err := s.provisionBoxOnly(ctx, skill, backendID, pool, boxOwner)
 	if err != nil {
 		return "", nil, noLease, "", "", agentengine.Resolved{}, err
@@ -1526,7 +1533,6 @@ func (s *AgentSkillServer) provisionSkillBoxWith(ctx context.Context, skill *pb.
 
 	s.auditRunLease(ctx, "agent.run_lease_issue", runID, runLeaseIssuePayload(lease, engineRes.Engine))
 	s.runIndex.addInBox(runID, skill.Id, containerName, time.Now(), s.runJournalRetention())
-	s.runIndex.setOwner(runID, boxOwner)
 
 	return containerName, box, lease, gitCommit, workspacePath, engineRes, nil
 }

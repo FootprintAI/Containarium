@@ -219,7 +219,14 @@ func (s *CrewServer) RunCrew(ctx context.Context, req *pb.RunCrewRequest) (*pb.R
 		wiper:             s.agents.boxWiper(),
 		provisionProducer: s.provisionProducerBox,
 		producePack:       s.producePackIn,
+		reapplyPeerPolicy: s.applyOwnerPeerPolicy,
 	})
+}
+
+// applyOwnerPeerPolicy applies skill's allowed-peers policy to the owner's
+// box for it, resolving peers among the owner's boxes.
+func (s *CrewServer) applyOwnerPeerPolicy(ctx context.Context, owner string, skill *pb.AgentSkill) {
+	s.agents.applyAllowedPeersPolicy(ctx, boxTenantFor(owner, skill.GetId()), owner, skill)
 }
 
 // provisionMemberFunc provisions one crew member's box and starts it serving,
@@ -239,6 +246,12 @@ type crewRunDeps struct {
 	// s.producePackIn in production.
 	provisionProducer provisionMemberFunc
 	producePack       producePackFunc
+	// reapplyPeerPolicy applies a member's allowed-peers policy to its box in
+	// the run owner's name once every member box exists (#4641): on an org's
+	// first crew run, a member provisioned before its peer compiled its
+	// policy with that peer missing. s.applyOwnerPeerPolicy in RunCrew; nil
+	// for a graph node, whose members are per-run instances, not owner boxes.
+	reapplyPeerPolicy func(ctx context.Context, owner string, skill *pb.AgentSkill)
 }
 
 // producePackFunc writes a crew's final files (artifactJSON) into repoDir in
@@ -450,6 +463,17 @@ func (s *CrewServer) runCrew(ctx context.Context, req *pb.RunCrewRequest, crew *
 		// run had no git_source; nothing to record.
 		if run.GitCommit == "" && gitCommit != "" {
 			run.GitCommit = gitCommit
+		}
+	}
+
+	// Every member box exists now. A member provisioned before a peer whose
+	// org box was new compiled its policy without that peer, so apply each
+	// member's policy again. Runs with no org keep the policy they were given.
+	if deps.reapplyPeerPolicy != nil && peers != nil && peers.owner != "" {
+		for _, sid := range crew.SkillIds {
+			if skill, ok := s.skillByID(sid); ok {
+				deps.reapplyPeerPolicy(ctx, peers.owner, skill)
+			}
 		}
 	}
 

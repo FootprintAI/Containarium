@@ -194,27 +194,6 @@ type runMemberIndex struct {
 	// boxes is the container each member was provisioned in, keyed by
 	// runMemberKey (#4598).
 	boxes map[string]string
-	// owners is the owner a run's boxes were named for, by run id.
-	owners map[string]string
-}
-
-// setOwner records whose boxes a run uses, for as long as the run is indexed.
-func (x *runMemberIndex) setOwner(runID, owner string) {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if owner == "" {
-		return
-	}
-	if x.owners == nil {
-		x.owners = map[string]string{}
-	}
-	x.owners[runID] = owner
-}
-
-func (x *runMemberIndex) owner(runID string) string {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	return x.owners[runID]
 }
 
 func runMemberKey(runID, skillID string) string { return runID + "\x00" + skillID }
@@ -237,7 +216,6 @@ func (x *runMemberIndex) addInBox(runID, skillID, box string, now time.Time, ret
 			}
 			delete(x.members, id)
 			delete(x.added, id)
-			delete(x.owners, id)
 		}
 	}
 	if box != "" {
