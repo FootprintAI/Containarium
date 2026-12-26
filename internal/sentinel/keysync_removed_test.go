@@ -3,11 +3,14 @@ package sentinel
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/footprintai/containarium/internal/gateway"
@@ -81,3 +84,67 @@ func TestSync_InFlightDuringRemovalIsDropped(t *testing.T) {
 		})
 	}
 }
+
+// An on-demand resync must not report success when its backend is removed
+// during the pull: none of its keys are routed.
+func TestKeyResync_RemovedDuringPullIsNotSynced(t *testing.T) {
+	const id = "tunnel-retired"
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			var m *Manager
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				m.keyStore.RemoveBackend(id)
+				w.WriteHeader(status)
+				_ = json.NewEncoder(w).Encode(gateway.KeysResponse{})
+			}))
+			defer srv.Close()
+			m = managerWithBackend(t, id, &backendKeyServer{srv: srv})
+
+			rec := httptest.NewRecorder()
+			body := strings.NewReader(`{"backend_id":"` + id + `"}`)
+			m.KeyResyncHandler()(rec, httptest.NewRequest(http.MethodPost, "/", body))
+
+			var resp KeyResyncResponse
+			if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Synced {
+				t.Error("synced = true for a removed backend")
+			}
+		})
+	}
+}
+
+// A spot can reconnect while the disconnect of its earlier session is still
+// running. Its backend is then registered, so its syncs must count.
+func TestTunnelReconnect_DuringDisconnectKeepsSyncing(t *testing.T) {
+	m := &Manager{backends: NewBackendPool(), certStore: NewCertStore(), keyStore: ownerStore(t, filepath.Join(t.TempDir(), "claims.json"))}
+	m.keyStore.writeRoutes = func([]userRoute) error { return nil }
+	spot := &TunnelSpot{ID: "s1", LocalIP: "127.0.0.1"}
+	m.OnTunnelConnect(spot)
+
+	// The disconnect logs this once the backend has left the pool.
+	reconnected := false
+	log.SetOutput(writerFunc(func(p []byte) (int, error) {
+		if !reconnected && strings.Contains(string(p), "tunnel disconnected") {
+			reconnected = true
+			// What OnTunnelConnect does, which would block here on the logger.
+			m.backends.Add(&Backend{ID: "tunnel-s1"})
+			m.keyStore.SetBackendPriority("tunnel-s1", 10)
+		}
+		return len(p), nil
+	}))
+	defer log.SetOutput(os.Stderr)
+	m.OnTunnelDisconnect(spot)
+
+	if !reconnected || m.backends.Get("tunnel-s1") == nil {
+		t.Fatal("the spot did not reconnect during the disconnect")
+	}
+	if m.keyStore.removals["tunnel-s1"].gone {
+		t.Error("the backend is registered, but its syncs are dropped")
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

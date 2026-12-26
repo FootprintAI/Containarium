@@ -205,6 +205,10 @@ type Manager struct {
 	keyResyncMu    sync.Mutex
 	keyResyncGates map[string]*keyResyncGate
 
+	// tunnelBackendMu keeps backends and keyStore in step when a tunnel spot
+	// reconnects while its earlier session is still being cleaned up.
+	tunnelBackendMu sync.Mutex
+
 	// Tunnel/hybrid mode: ConnMux-based HTTPS handling
 	httpsDispatch *dispatchListener // from ConnMux, dispatches to proxy or maintenance
 
@@ -2272,7 +2276,12 @@ func (m *Manager) OnTunnelConnect(spot *TunnelSpot) {
 		Priority:     10,                              // lower priority than GCP for HTTP
 		Pool:         spot.Pool,
 	}
+	// Registered again in the key store too, or a removal by the disconnect of
+	// an earlier session of this spot could drop this backend's syncs.
+	m.tunnelBackendMu.Lock()
 	m.backends.Add(b)
+	m.keyStore.SetBackendPriority(b.ID, b.Priority)
+	m.tunnelBackendMu.Unlock()
 
 	log.Printf("[sentinel] tunnel connected: %q at %s (total backends: %d)", b.ID, b.IP, m.backends.Count())
 
@@ -2332,7 +2341,14 @@ func (m *Manager) OnTunnelDisconnect(spot *TunnelSpot) {
 	if m.certStore != nil {
 		m.certStore.DropBackend(backendID)
 	}
+	// Drop its users from the key store together with the backend (see
+	// tunnelBackendMu).
+	m.tunnelBackendMu.Lock()
 	removed := m.backends.Remove(backendID)
+	if removed != nil {
+		m.keyStore.RemoveBackend(backendID)
+	}
+	m.tunnelBackendMu.Unlock()
 	if removed == nil {
 		return
 	}
@@ -2342,7 +2358,6 @@ func (m *Manager) OnTunnelDisconnect(spot *TunnelSpot) {
 	// Remove this backend's users from sshpiper config. Apply() rewrites
 	// config.yaml, which sshpiperd's yaml plugin re-reads per connection — no
 	// restart needed (a restart would drop every live session, issue #301).
-	m.keyStore.RemoveBackend(backendID)
 	if err := m.keyStore.Apply(); err != nil {
 		log.Printf("[sentinel] key apply after tunnel disconnect failed: %v", err)
 	}
