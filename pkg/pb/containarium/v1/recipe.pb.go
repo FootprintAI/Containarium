@@ -474,6 +474,8 @@ type Recipe struct {
 	// so the box uses the platform key (metered, never leaked) instead of one the
 	// user supplies. Inert when the daemon holds no key for the provider — the
 	// box then comes up unconfigured (self-hosted default).
+	// When the box can't resolve the gateway host, post_start gets
+	// CONTAINARIUM_MODEL_GATEWAY_UNRESOLVED=1 instead of those two variables.
 	ModelGatewayProvider string `protobuf:"bytes,12,opt,name=model_gateway_provider,json=modelGatewayProvider,proto3" json:"model_gateway_provider,omitempty"`
 	// When set, every deploy of this recipe is gated on a guardrail
 	// attestation (#2368): DeployRecipe verifies the dataset the request
