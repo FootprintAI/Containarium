@@ -1,6 +1,9 @@
 package container
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The collaborator creation validator shares pkg/core/naming's rule (#3630).
 func TestCreationValidatorsRejectContainerNaming(t *testing.T) {
@@ -19,6 +22,14 @@ func TestCreationValidatorsRejectContainerNaming(t *testing.T) {
 				t.Errorf("isValidCollaboratorUsername(%q) = %v, want %v", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+// The refusal comes before anything is created, and says what is wrong (#4667).
+func TestAddCollaboratorRefusesContainerPrefix(t *testing.T) {
+	_, err := (&CollaboratorManager{}).AddCollaborator("alice", "container-bob", []string{"ssh-ed25519 AAAA bob"}, false, false)
+	if err == nil || !strings.Contains(err.Error(), `must not start with "container-"`) {
+		t.Fatalf("AddCollaborator = %v, want a refusal that names the prefix", err)
 	}
 }
 

@@ -61,6 +61,16 @@ type backendKeys struct {
 	synced bool
 }
 
+// backendRemoval counts how often a backend was removed. gone is true until
+// the backend is registered again.
+type backendRemoval struct {
+	count int
+	gone  bool
+}
+
+// errBackendRemoved is returned by a sync whose result was dropped.
+var errBackendRemoved = errors.New("key sync: backend was removed, result dropped")
+
 // userRoute is one resolved user→backend mapping that becomes a single sshpiper
 // pipe. Package-level (not local to Apply) so renderSSHPiperConfig and its test
 // can name it.
@@ -78,6 +88,10 @@ type KeyStore struct {
 	mu            sync.RWMutex
 	backends      map[string]*backendKeys // keyed by backend ID
 	configChanged bool
+	// removals records the backends that were ever removed, so that a sync
+	// still in flight cannot add one back (see removedSinceLocked).
+	// Never pruned: it holds one small entry per backend ID ever removed.
+	removals map[string]backendRemoval
 
 	// caTrustContent/caTrustVersion cache the SSH CA trust bundle relayed
 	// from whichever backend's /authorized-keys response last carried one
@@ -163,18 +177,29 @@ func (ks *KeyStore) backendBaseURL(backendID, backendIP string, httpPort int) (*
 func NewKeyStore() *KeyStore {
 	return &KeyStore{
 		backends:     make(map[string]*backendKeys),
+		removals:     make(map[string]backendRemoval),
 		settleWindow: loginClaimSettleWindow,
 	}
 }
 
 // Sync fetches authorized keys from a backend's /authorized-keys endpoint.
 // Each backend's users are tracked separately for per-user routing.
+// The result is dropped when the backend was removed in the meantime.
 func (ks *KeyStore) Sync(backendID, backendIP string, httpPort int) error {
+	ks.mu.RLock()
+	removals := ks.removals[backendID].count
+	ks.mu.RUnlock()
+	noteErr := func(err error) {
+		ks.mu.Lock()
+		defer ks.mu.Unlock()
+		if !ks.removedSinceLocked(backendID, removals) {
+			ks.ensureBackendLocked(backendID, backendIP).lastErr = err
+		}
+	}
+
 	tr, base, err := ks.backendBaseURL(backendID, backendIP, httpPort)
 	if err != nil {
-		ks.mu.Lock()
-		ks.ensureBackendLocked(backendID, backendIP).lastErr = err
-		ks.mu.Unlock()
+		noteErr(err)
 		return fmt.Errorf("key sync: %w", err)
 	}
 	url := base + "/authorized-keys"
@@ -186,31 +211,29 @@ func (ks *KeyStore) Sync(backendID, backendIP string, httpPort int) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		ks.mu.Lock()
-		ks.ensureBackendLocked(backendID, backendIP).lastErr = err
-		ks.mu.Unlock()
+		noteErr(err)
 		return fmt.Errorf("key sync GET %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		err := fmt.Errorf("key sync: unexpected status %d from %s", resp.StatusCode, url)
-		ks.mu.Lock()
-		ks.ensureBackendLocked(backendID, backendIP).lastErr = err
-		ks.mu.Unlock()
+		noteErr(err)
 		return err
 	}
 
 	var keysResp gateway.KeysResponse
 	if err := json.NewDecoder(resp.Body).Decode(&keysResp); err != nil {
-		ks.mu.Lock()
-		ks.ensureBackendLocked(backendID, backendIP).lastErr = err
-		ks.mu.Unlock()
+		noteErr(err)
 		return fmt.Errorf("key sync: decode response: %w", err)
 	}
 
 	ks.loadClaims()
 	ks.mu.Lock()
+	defer ks.mu.Unlock()
+	if ks.removedSinceLocked(backendID, removals) {
+		return errBackendRemoved
+	}
 	bk := ks.ensureBackendLocked(backendID, backendIP)
 	ks.noteSyncLocked(bk, filterValidUsers(keysResp.Keys))
 	bk.sshPort = keysResp.SSHPort
@@ -225,7 +248,6 @@ func (ks *KeyStore) Sync(backendID, backendIP string, httpPort int) error {
 	if keysResp.TrustedUserCAKeys != "" && keysResp.SSHTrustVersion != ks.caTrustVersion {
 		ks.considerCABundleLocked(backendID, &keysResp)
 	}
-	ks.mu.Unlock()
 
 	return nil
 }
@@ -262,9 +284,14 @@ func (ks *KeyStore) BackendForLogin(login string) (backendID string, ok bool) {
 // SetBackendPriority records a backend's trust rank (lower = more trusted;
 // the manager's Backend.Priority). Call it before the backend's keys are first
 // applied; a backend without one ranks below every backend that has one.
+// It also registers a removed backend again: until then its syncs are dropped.
 func (ks *KeyStore) SetBackendPriority(backendID string, priority int) {
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
+	if r, ok := ks.removals[backendID]; ok {
+		r.gone = false
+		ks.removals[backendID] = r
+	}
 	if bk, ok := ks.backends[backendID]; ok {
 		bk.priority, bk.prioritySet = priority, true
 		return
@@ -283,6 +310,7 @@ func (ks *KeyStore) SyncLegacy(backendIP string, httpPort int) error {
 func (ks *KeyStore) RemoveBackend(backendID string) {
 	ks.mu.Lock()
 	delete(ks.backends, backendID)
+	ks.removals[backendID] = backendRemoval{count: ks.removals[backendID].count + 1, gone: true}
 	for login, o := range ks.omitted {
 		if o.backend == backendID {
 			delete(ks.omitted, login)
@@ -692,6 +720,13 @@ func (ks *KeyStore) syncAndApply(backendID, backendIP string, httpPort int) erro
 		log.Printf("[keysync] sshpiper routing table updated; new connections pick it up on next connect (no restart)")
 	}
 	return pushErr
+}
+
+// removedSinceLocked reports whether the backend is removed now, or was removed
+// after its removal count was read as count. Caller holds ks.mu.
+func (ks *KeyStore) removedSinceLocked(backendID string, count int) bool {
+	r := ks.removals[backendID]
+	return r.gone || r.count != count
 }
 
 func (ks *KeyStore) ensureBackendLocked(backendID, backendIP string) *backendKeys {

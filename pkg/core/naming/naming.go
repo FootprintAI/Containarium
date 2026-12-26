@@ -17,6 +17,7 @@ import (
 const (
 	reservedInfix  = "-container-"
 	reservedSuffix = "-container"
+	reservedPrefix = "container-" // in a collaborator name only
 )
 
 // CollaboratorPair is one (owner, collaborator) grant.
@@ -47,6 +48,18 @@ func ValidateTenantName(name string) error {
 	return nil
 }
 
+// ValidateCollaboratorName is ValidateTenantName plus the rule that a
+// collaborator name must not start with "container-": the account
+// "<owner>-container-container-bob" splits at its last "-container-", so its
+// login would reach the box of "<owner>-container" (#4667). An owner name may
+// start that way.
+func ValidateCollaboratorName(name string) error {
+	if strings.HasPrefix(name, reservedPrefix) {
+		return fmt.Errorf("collaborator name %q must not start with %q: its login would not reach the owner's box", name, reservedPrefix)
+	}
+	return ValidateTenantName(name)
+}
+
 // BoxOwnerForLogin returns the owner whose box an SSH login reaches: the
 // owner of "<owner>-container-<collaborator>", or the login itself. It splits
 // at the last infix, as the containarium-shell login wrapper does.
@@ -69,7 +82,7 @@ func AuditNames(owners []string, collaborators []CollaboratorPair) []Finding {
 	}
 	derived := map[string][]CollaboratorPair{}
 	for _, c := range collaborators {
-		if err := ValidateTenantName(c.Collaborator); err != nil {
+		if err := ValidateCollaboratorName(c.Collaborator); err != nil {
 			out = append(out, Finding{Name: c.Collaborator, Kind: "collaborator", Reason: err.Error()})
 		}
 		acct := c.Owner + reservedSuffix + "-" + c.Collaborator

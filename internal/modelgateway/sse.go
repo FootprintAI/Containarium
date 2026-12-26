@@ -3,7 +3,10 @@ package modelgateway
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"log"
 	"strings"
 )
 
@@ -355,20 +358,26 @@ func normalizeNonStreamToolFinish(decoded map[string]any) bool {
 	return changed
 }
 
+// maxSSELine bounds one line of an upstream stream, which is held in memory
+// whole. Generated images arrive as a single event of many MiB.
+const maxSSELine = 32 * 1024 * 1024
+
 // filterSSEStream copies an OpenAI-style SSE stream from src to dst, holding
 // back the trailing window so a system-prompt leak is redacted before emission,
 // and invoking onUsage with any final usage block. Content is re-emitted as
 // `delta.content` chunks that carry the SAME envelope (id/object/created/model)
 // as the upstream chunks — a minimal chunk missing those fields is dropped by
 // strict clients (LibreChat v0.8.6 hangs). Non-content events pass through
-// unchanged. Runs in its own goroutine; closes dst when done.
+// unchanged. A line over maxSSELine ends the stream with an error instead of
+// [DONE], so that the client does not take a cut response for a whole one. Runs
+// in its own goroutine; closes dst when done.
 func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, parse func(map[string]any) Usage, onUsage func(Usage)) {
 	defer src.Close()
 	sysNorm := normalize(sysPrompt)
 	filtering := sysNorm != "" && len(sysNorm) >= leakMinRun
 
 	sc := bufio.NewScanner(src)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	sc.Buffer(make([]byte, 0, 64*1024), maxSSELine)
 
 	var pending strings.Builder // assembled, not-yet-emitted content
 	var emitted strings.Builder // already emitted content (for leak context)
@@ -580,6 +589,10 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 	// Flush any held-back tail (clean responses end here).
 	if loopErr == nil && !redacted {
 		_ = writeContent(pending.String())
+	}
+	if loopErr == nil && errors.Is(sc.Err(), bufio.ErrTooLong) {
+		loopErr = fmt.Errorf("upstream stream event exceeds %d MiB", maxSSELine>>20)
+		log.Printf("[model-gateway] %v; stream cut", loopErr)
 	}
 	if loopErr == nil && !doneSent {
 		_, _ = dst.Write([]byte("data: [DONE]\n\n"))

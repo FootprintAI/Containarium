@@ -113,7 +113,9 @@ tool, i.e. through the daemon. (b) matches what the system already does.
    another box's.
 2. `agentA2ASecret(skillID)` (`internal/server/a2a_client.go`) is that
    derivation at `a2aSecretPurpose`. The daemon computes the **peer's** secret in
-   `SendAgentTask` and `sendA2ATask` sends it as a bearer token.
+   `SendAgentTask` and `sendA2ATask` sends it as a bearer token. An org's box
+   for a skill is derived from its box name instead (`boxA2ASecret`), so two
+   orgs' boxes of one skill do not share a credential.
 3. `serveModeCommand` exports `CONTAINARIUM_A2A_TOKEN=<the box's own secret>`
    into the serve-mode process, alongside `CONTAINARIUM_SKILL_ID`. It is added to
    `SECRET_ENV_VARS` in `agent-runtime/src/journal.ts`, so it is redacted out of

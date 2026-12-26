@@ -33,6 +33,10 @@ const a2aDrainBytes = 64 << 10
 // every box's credential on its next provision.
 const a2aSecretPurpose = "containarium/a2a-box/v1"
 
+// a2aOwnerBoxSecretPurpose is the same for an owner box, whose credential is
+// derived from its box name: several owners' boxes serve one skill id.
+const a2aOwnerBoxSecretPurpose = "containarium/a2a-owner-box/v1"
+
 // errA2AUnauthorized is what a peer refusing the daemon's credential returns.
 // Distinguished from an unreachable peer because it means something different:
 // the box is up and serving, but it was seeded by a different daemon (or before
@@ -54,6 +58,18 @@ func (s *AgentSkillServer) agentA2ASecret(skillID string) string {
 		return ""
 	}
 	return s.tokens.DeriveSharedSecret(a2aSecretPurpose, skillID)
+}
+
+// boxA2ASecret is the A2A credential of the box in containerName serving
+// skillID: an owner box's own, else the skill's (agentA2ASecret). The launch
+// and the delivery both go through here, so they cannot disagree.
+func (s *AgentSkillServer) boxA2ASecret(containerName, skillID string) string {
+	// The shared box is matched by name first: a skill id can itself be shaped
+	// like an owner box's.
+	if s == nil || s.tokens == nil || containerName == boxContainerFor("", skillID) || !hasOwnerBoxShapeFor(containerName, skillID) {
+		return s.agentA2ASecret(skillID)
+	}
+	return s.tokens.DeriveSharedSecret(a2aOwnerBoxSecretPurpose, containerName)
 }
 
 // sendA2ATask delivers a task to a peer agent's in-box A2A server and returns

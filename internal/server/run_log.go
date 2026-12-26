@@ -425,7 +425,7 @@ func (s *AgentSkillServer) TailRunLog(ctx context.Context, req *pb.TailRunLogReq
 
 	resp.GatewayCalls, resp.GatewayNextSeq = calls, callsNext
 	for _, m := range members {
-		if (m == skillID && w.exists) || (m != skillID && s.journalExists(exec, m, req.GetRunId())) {
+		if (m == skillID && w.exists) || (m != skillID && s.journalExists(ctx, exec, m, req.GetRunId())) {
 			resp.SkillIds = append(resp.SkillIds, m)
 		}
 	}
@@ -450,8 +450,12 @@ func windowResponse(w journalWindow, offset int64, maxBytes int) *pb.TailRunLogR
 	}
 }
 
-func (s *AgentSkillServer) journalExists(exec boxScriptFunc, skillID, runID string) bool {
-	out, err := exec(memberBox(skillID), "[ -f "+shellSingleQuote(journalFile(runID, skillID))+" ] && echo yes || true")
+func (s *AgentSkillServer) journalExists(ctx context.Context, exec boxScriptFunc, skillID, runID string) bool {
+	box, err := s.runBox(ctx, exec, runID, skillID)
+	if err != nil {
+		return false
+	}
+	out, err := exec(box, "[ -f "+shellSingleQuote(journalFile(runID, skillID))+" ] && echo yes || true")
 	return err == nil && strings.TrimSpace(out) == "yes"
 }
 
