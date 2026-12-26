@@ -47,8 +47,9 @@ COPY --from=build /out/otelcol-contrib /usr/local/bin/otelcol-contrib
 
 # Baked-in config (image is config-immutable per platform-sidecar
 # contract). Operators who want a different config write a different
-# image.
-COPY config.yaml /etc/otelcol-contrib/config.yaml
+# image. --chmod=0644 because the non-root collector must be able to read it,
+# whatever umask the build host checked it out with.
+COPY --chmod=0644 config.yaml /etc/otelcol-contrib/config.yaml
 
 # Entrypoint validates required identity env vars and fail-closes if
 # any are missing (platform-sidecar contract point 3). --chmod=0755
