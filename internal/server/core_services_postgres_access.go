@@ -15,9 +15,25 @@ const (
 	pgConfPath = "/etc/postgresql/16/main/postgresql.conf"
 	pgHbaPath  = "/etc/postgresql/16/main/pg_hba.conf"
 
-	// hbaMarker tags every pg_hba.conf line this code writes, so the fallback
+	// hbaMarker tags every pg_hba.conf line this code writes, so a later run
 	// can find and remove exactly those lines and nothing an operator added.
 	hbaMarker = "# containarium-core"
+
+	// replaceHBAScript replaces the managed lines of a pg_hba.conf with the
+	// given ones. Arguments: the file, the tag that ends a managed line, one
+	// exact line that is managed although it has no tag, then the new lines.
+	// The result is built next to the file and moved over it, so a failure
+	// part-way leaves the old rules, not a file with none; cp -p keeps the
+	// owner and mode Postgres needs.
+	replaceHBAScript = `set -e
+f=$1 tag=$2 untagged=$3; shift 3
+tmp=$f.containarium
+cp -p "$f" "$tmp"
+while IFS= read -r l || [ -n "$l" ]; do
+  case $l in *"$tag"|"$untagged") ;; *) printf '%s\n' "$l" ;; esac
+done <"$f" >"$tmp"
+printf '%s\n' "$@" >>"$tmp"
+mv -f "$tmp" "$f"`
 )
 
 var (
@@ -88,6 +104,11 @@ func hbaLine(db, user, ip string) string {
 // postgresHBABroadLine is the original subnet-wide rule, kept only as the
 // fallback when the scoped rules cannot be applied or the daemon cannot log in.
 func postgresHBABroadLine(cidr string) string {
+	return postgresHBAUntaggedBroadLine(cidr) + "   " + hbaMarker
+}
+
+// postgresHBAUntaggedBroadLine is that rule as releases before #4257 wrote it.
+func postgresHBAUntaggedBroadLine(cidr string) string {
 	return fmt.Sprintf("host    all             all             %s            md5", cidr)
 }
 
@@ -105,7 +126,7 @@ func (cs *CoreServices) grafanaClientIP() string {
 	return ip
 }
 
-// configurePostgresAccess is the access half of a first install: it turns on
+// configurePostgresAccess is the access half of first-time setup: it turns on
 // connection logging and writes pg_hba.conf so that only the core clients, not
 // every box on the bridge, can try to log in.
 //
@@ -117,62 +138,66 @@ func (cs *CoreServices) grafanaClientIP() string {
 // (which waitForPostgres runs) cannot see that, so after applying the scoped
 // rules it logs in as the daemon would. If that fails, the scoped lines are
 // removed and the subnet rule is written instead: the install keeps working
-// exactly as it did before, and the ERROR says what to look at.
-func (cs *CoreServices) configurePostgresAccess(ctx context.Context) error {
+// exactly as it did before, and the ERROR says what to look at. limited reports
+// which of the two is in place.
+//
+// It can run any number of times on one container (#4257): each run replaces the
+// lines earlier runs wrote, the subnet rule included.
+func (cs *CoreServices) configurePostgresAccess(ctx context.Context) (limited bool, err error) {
 	if err := cs.incusClient.Exec(CorePostgresContainer, []string{
 		"bash", "-c", fmt.Sprintf("grep -q '^log_connections' %s || echo 'log_connections = on' >> %s", pgConfPath, pgConfPath),
 	}); err != nil {
-		return fmt.Errorf("failed to update postgresql.conf: %w", err)
+		return false, fmt.Errorf("failed to update postgresql.conf: %w", err)
 	}
 
 	daemonIP, err := localAddrFor(cs.postgresIP)
 	if err != nil {
 		log.Printf("Warning: not limiting pg_hba.conf to the core clients: cannot tell which address the daemon connects from (%v); using the subnet-wide rule", err)
-		return cs.applyBroadHBA(ctx, false)
+		return false, cs.applyBroadHBA(ctx)
 	}
 	lines, err := postgresHBALines(cs.config.PostgresUser, daemonIP, cs.grafanaClientIP())
 	if err != nil {
 		log.Printf("Warning: not limiting pg_hba.conf to the core clients: %v; using the subnet-wide rule", err)
-		return cs.applyBroadHBA(ctx, false)
+		return false, cs.applyBroadHBA(ctx)
 	}
 
-	for _, l := range lines {
-		if err := cs.incusClient.Exec(CorePostgresContainer, []string{
-			"bash", "-c", fmt.Sprintf("echo '%s' >> %s", l, pgHbaPath),
-		}); err != nil {
-			return fmt.Errorf("failed to update pg_hba.conf: %w", err)
-		}
+	if err := cs.replaceManagedHBA(lines...); err != nil {
+		return false, err
 	}
 	if err := cs.restartPostgresAndWait(ctx); err != nil {
-		return err
+		return false, err
 	}
 
 	if err := cs.probeDaemonLogin(ctx); err != nil {
 		log.Printf("ERROR: the daemon cannot log in to PostgreSQL with the pg_hba.conf rules limited to %s (%v); "+
 			"falling back to the subnet-wide rule. Check which address the daemon connects from.", daemonIP, err)
-		return cs.applyBroadHBA(ctx, true)
+		return false, cs.applyBroadHBA(ctx)
 	}
 	log.Printf("PostgreSQL access limited to the daemon (%s) and the metrics container (%q); connection logging on", daemonIP, cs.grafanaClientIP())
-	return nil
+	return true, nil
 }
 
-// applyBroadHBA writes the original subnet-wide rule. removeScoped first deletes
-// the lines this code added: pg_hba.conf is first-match, so a scoped line that
-// still matches the daemon would keep rejecting it in front of the fallback.
-func (cs *CoreServices) applyBroadHBA(ctx context.Context, removeScoped bool) error {
-	if removeScoped {
-		if err := cs.incusClient.Exec(CorePostgresContainer, []string{
-			"bash", "-c", fmt.Sprintf("sed -i '/%s$/d' %s", hbaMarker, pgHbaPath),
-		}); err != nil {
-			return fmt.Errorf("failed to remove the scoped pg_hba.conf rules: %w", err)
-		}
-	}
-	if err := cs.incusClient.Exec(CorePostgresContainer, []string{
-		"bash", "-c", fmt.Sprintf("echo '%s' >> %s", postgresHBABroadLine(cs.config.NetworkCIDR), pgHbaPath),
-	}); err != nil {
-		return fmt.Errorf("failed to update pg_hba.conf: %w", err)
+// applyBroadHBA puts the original subnet-wide rule in place of the managed
+// lines. The scoped ones must go: pg_hba.conf is first-match, so one that still
+// matches the daemon would keep rejecting it in front of the fallback.
+func (cs *CoreServices) applyBroadHBA(ctx context.Context) error {
+	if err := cs.replaceManagedHBA(postgresHBABroadLine(cs.config.NetworkCIDR)); err != nil {
+		return err
 	}
 	return cs.restartPostgresAndWait(ctx)
+}
+
+// replaceManagedHBA makes lines the only pg_hba.conf lines written by this
+// code, whatever earlier runs left. Other lines are kept as they are.
+func (cs *CoreServices) replaceManagedHBA(lines ...string) error {
+	cmd := append([]string{
+		"bash", "-c", replaceHBAScript, "bash",
+		pgHbaPath, hbaMarker, postgresHBAUntaggedBroadLine(cs.config.NetworkCIDR),
+	}, lines...)
+	if err := cs.incusClient.Exec(CorePostgresContainer, cmd); err != nil {
+		return fmt.Errorf("failed to update pg_hba.conf: %w", err)
+	}
+	return nil
 }
 
 func (cs *CoreServices) restartPostgresAndWait(ctx context.Context) error {
@@ -185,13 +210,9 @@ func (cs *CoreServices) restartPostgresAndWait(ctx context.Context) error {
 // probeDaemonLogin logs in the way the daemon will, retrying briefly because a
 // just-restarted Postgres can refuse connections for a moment.
 func (cs *CoreServices) probeDaemonLogin(ctx context.Context) error {
-	probe := cs.pgLoginProbe
-	if probe == nil {
-		probe = cs.postgresLogin
-	}
 	var err error
 	for i := 0; i < postgresProbeAttempts; i++ {
-		if err = probe(ctx); err == nil {
+		if err = cs.daemonLogin(ctx); err == nil {
 			return nil
 		}
 		select {
@@ -201,6 +222,14 @@ func (cs *CoreServices) probeDaemonLogin(ctx context.Context) error {
 		}
 	}
 	return err
+}
+
+// daemonLogin tries one login the way the daemon will.
+func (cs *CoreServices) daemonLogin(ctx context.Context) error {
+	if cs.pgLoginProbe != nil {
+		return cs.pgLoginProbe(ctx)
+	}
+	return cs.postgresLogin(ctx)
 }
 
 // postgresLogin opens one real connection over the network with the daemon's

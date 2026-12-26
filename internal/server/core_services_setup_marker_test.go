@@ -17,15 +17,27 @@ import (
 // daemon starts against the same host. failCreate makes every CREATE statement
 // fail until it is cleared, which fails first-time setup after the container
 // has been created and started.
+//
+// The services answer only once their setup got far enough: Postgres accepts the
+// daemon's login after its database is created, and each metrics service answers
+// its health check after it is started. failMarker makes every write of the
+// setup marker fail; offline makes apt-get and wget fail.
 type setupBox struct {
 	*incustest.MockBackend
 	config     map[string]map[string]string
 	execs      []string
+	hba        *hbaFile
 	failCreate bool
+	failMarker bool
+	offline    bool
+	postgresUp bool
+	vmUp       bool
+	grafanaUp  bool
 }
 
-func newSetupBox() *setupBox {
-	b := &setupBox{MockBackend: incustest.NewMockBackend(), config: map[string]map[string]string{}}
+func newSetupBox(t *testing.T) *setupBox {
+	t.Helper()
+	b := &setupBox{MockBackend: incustest.NewMockBackend(), config: map[string]map[string]string{}, hba: newHBAFile(t)}
 	b.WaitNetworkIP = "10.100.0.242"
 	b.GetContainerFunc = func(name string) (*incus.ContainerInfo, error) {
 		c, ok := b.Containers[name]
@@ -46,6 +58,9 @@ func newSetupBox() *setupBox {
 		return b.config[name], "", nil
 	}
 	b.UpdateContainerConfigFunc = func(name, key, value string) error {
+		if b.failMarker && key == coreSetupKey {
+			return errors.New("incus unavailable")
+		}
 		if b.config[name] == nil {
 			b.config[name] = map[string]string{}
 		}
@@ -58,7 +73,21 @@ func newSetupBox() *setupBox {
 		if b.failCreate && strings.Contains(line, "CREATE ") {
 			return &incus.ExitError{Code: 2}
 		}
-		return nil
+		if b.offline && (strings.Contains(line, "apt-get ") || strings.Contains(line, "wget ")) {
+			return &incus.ExitError{Code: 100}
+		}
+		switch {
+		case strings.Contains(line, "CREATE DATABASE d "):
+			b.postgresUp = true
+		case line == "systemctl start victoria-metrics":
+			b.vmUp = true
+		case line == "systemctl start grafana-server":
+			b.grafanaUp = true
+		case strings.Contains(line, "localhost:8428/health") && !b.vmUp,
+			strings.Contains(line, "localhost:3000/api/health") && !b.grafanaUp:
+			return &incus.ExitError{Code: 7}
+		}
+		return b.hba.exec(cmd)
 	}
 	return b
 }
@@ -99,7 +128,12 @@ func newSetupServices(t *testing.T, b *setupBox) *CoreServices {
 
 	cs := NewCoreServices(b, CoreServicesConfig{PostgresUser: "u", PostgresPassword: "p", PostgresDB: "d"})
 	cs.sleep = func(time.Duration) {}
-	cs.pgLoginProbe = func(context.Context) error { return nil }
+	cs.pgLoginProbe = func(context.Context) error {
+		if !b.postgresUp {
+			return errors.New("connection refused")
+		}
+		return nil
+	}
 	cs.pgPing = func(context.Context, pgPingArgs) error { return nil }
 	return cs
 }
@@ -110,7 +144,7 @@ const (
 )
 
 func TestEnsurePostgres_FailedFirstSetupIsRunAgainOnNextStart(t *testing.T) {
-	b := newSetupBox()
+	b := newSetupBox(t)
 	cs := newSetupServices(t, b)
 
 	b.failCreate = true
@@ -138,7 +172,7 @@ func TestEnsurePostgres_FailedFirstSetupIsRunAgainOnNextStart(t *testing.T) {
 }
 
 func TestEnsurePostgres_FailedFirstSetupIsRunAgainAfterRestart(t *testing.T) {
-	b := newSetupBox()
+	b := newSetupBox(t)
 	cs := newSetupServices(t, b)
 
 	b.failCreate = true
@@ -172,7 +206,7 @@ func TestEnsurePostgres_RunningContainer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			b := newSetupBox()
+			b := newSetupBox(t)
 			b.addRunning(CorePostgresContainer, tt.state)
 			cs := newSetupServices(t, b)
 
@@ -196,7 +230,7 @@ func TestEnsurePostgres_RunningContainer(t *testing.T) {
 }
 
 func TestEnsureVictoriaMetrics_FailedFirstSetupIsRunAgainOnNextStart(t *testing.T) {
-	b := newSetupBox()
+	b := newSetupBox(t)
 	cs := newSetupServices(t, b)
 
 	// The grafana database CREATE is the failing step: VictoriaMetrics is
@@ -237,7 +271,7 @@ func TestEnsureVictoriaMetrics_RunningContainer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			b := newSetupBox()
+			b := newSetupBox(t)
 			b.addRunning(CoreVictoriaMetricsContainer, tt.state)
 			cs := newSetupServices(t, b)
 
@@ -258,7 +292,7 @@ func TestEnsureVictoriaMetrics_RunningContainer(t *testing.T) {
 }
 
 func TestEnsurePostgres_UnreadableMarkerIsNotSuccess(t *testing.T) {
-	b := newSetupBox()
+	b := newSetupBox(t)
 	b.addRunning(CorePostgresContainer, coreSetupPending)
 	b.GetRawInstanceFunc = func(string) (map[string]string, string, error) {
 		return nil, "", errors.New("incus unavailable")
@@ -270,7 +304,7 @@ func TestEnsurePostgres_UnreadableMarkerIsNotSuccess(t *testing.T) {
 }
 
 func TestSetupPostgres_WaitsForPostgresBeforeFirstQuery(t *testing.T) {
-	b := newSetupBox()
+	b := newSetupBox(t)
 	cs := newSetupServices(t, b)
 	if err := cs.setupPostgres(t.Context()); err != nil {
 		t.Fatal(err)
@@ -288,5 +322,117 @@ func TestSetupPostgres_WaitsForPostgresBeforeFirstQuery(t *testing.T) {
 	}
 	if start < 0 || ready < 0 || firstCreate < 0 || ready > firstCreate {
 		t.Errorf("want systemctl start, then pg_isready, then the first CREATE; got start=%d ready=%d create=%d", start, ready, firstCreate)
+	}
+}
+
+// The marker write failed after a setup that worked. The next start must use the
+// service as it is: with no outbound network, installing again would fail and
+// report a working service as broken (#4257).
+func TestEnsurePostgres_PendingButAnsweringIsNotInstalledAgain(t *testing.T) {
+	for _, state := range []string{"Running", "Stopped"} {
+		t.Run(state, func(t *testing.T) {
+			b := newSetupBox(t)
+			cs := newSetupServices(t, b)
+
+			b.failMarker = true
+			if _, err := cs.EnsurePostgres(t.Context()); err != nil {
+				t.Fatalf("first start: %v", err)
+			}
+			if got := b.setupState(CorePostgresContainer); got != coreSetupPending {
+				t.Fatalf("precondition: marker = %q, want %q", got, coreSetupPending)
+			}
+			// What a run that fell back to the subnet rule leaves behind.
+			broad := postgresHBABroadLine(cs.config.NetworkCIDR)
+			b.hba.write(t, hbaOperatorLines+broad+"\n")
+
+			b.failMarker, b.offline = false, true
+			b.Containers[CorePostgresContainer].State = state
+			b.execs = nil
+			for start := 2; start <= 3; start++ {
+				dsn, err := cs.EnsurePostgres(t.Context())
+				if err != nil || dsn == "" {
+					t.Fatalf("start %d: dsn set=%t err=%v", start, dsn != "", err)
+				}
+			}
+			if b.ran("apt-get") != 0 {
+				t.Errorf("a working Postgres was installed again; execs:\n%s", strings.Join(b.execs, "\n"))
+			}
+			if got := b.setupState(CorePostgresContainer); got != coreSetupComplete {
+				t.Errorf("marker = %q, want %q", got, coreSetupComplete)
+			}
+			hba := b.hba.read(t)
+			if strings.Contains(hba, broad) || strings.Count(hba, "10.100.0.1/32") != 1 {
+				t.Errorf("want one daemon rule and no subnet rule, got:\n%s", hba)
+			}
+		})
+	}
+}
+
+// Setup that skips the install may only be recorded complete with access limited
+// to the core clients. If the limited rules lock the daemon out, the database
+// is still used, and the next start tries to limit access again.
+func TestEnsurePostgres_AnsweringButNotLimitedStaysPending(t *testing.T) {
+	b := newSetupBox(t)
+	b.addRunning(CorePostgresContainer, coreSetupPending)
+	cs := newSetupServices(t, b)
+	// The daemon gets in through anything but the limited rules.
+	cs.pgLoginProbe = func(context.Context) error {
+		if strings.Contains(b.hba.read(t), "10.100.0.1/32") {
+			return errors.New("no pg_hba.conf entry")
+		}
+		return nil
+	}
+
+	dsn, err := cs.EnsurePostgres(t.Context())
+	if err != nil || dsn == "" {
+		t.Fatalf("a working Postgres was reported failed: dsn set=%t err=%v", dsn != "", err)
+	}
+	if got := b.setupState(CorePostgresContainer); got != coreSetupPending {
+		t.Errorf("marker = %q with the subnet rule in place, want %q", got, coreSetupPending)
+	}
+	if b.ran(postgresInstallStep) != 0 {
+		t.Error("a working Postgres was installed again")
+	}
+}
+
+func TestEnsurePostgres_AnsweringButAccessRulesFailIsAnError(t *testing.T) {
+	b := newSetupBox(t)
+	b.addRunning(CorePostgresContainer, coreSetupPending)
+	b.postgresUp = true
+	cs := newSetupServices(t, b)
+	b.hba.path += ".missing"
+
+	if _, err := cs.EnsurePostgres(t.Context()); err == nil {
+		t.Fatal("the access rules could not be written but EnsurePostgres returned success")
+	}
+	if got := b.setupState(CorePostgresContainer); got != coreSetupPending {
+		t.Errorf("marker = %q, want %q", got, coreSetupPending)
+	}
+}
+
+func TestEnsureVictoriaMetrics_PendingButAnsweringIsNotInstalledAgain(t *testing.T) {
+	for _, state := range []string{"Running", "Stopped"} {
+		t.Run(state, func(t *testing.T) {
+			b := newSetupBox(t)
+			cs := newSetupServices(t, b)
+
+			b.failMarker = true
+			if _, err := cs.EnsureVictoriaMetrics(t.Context(), "10.100.0.242"); err != nil {
+				t.Fatalf("first start: %v", err)
+			}
+
+			b.failMarker, b.offline = false, true
+			b.Containers[CoreVictoriaMetricsContainer].State = state
+			b.execs = nil
+			if ip, err := cs.EnsureVictoriaMetrics(t.Context(), "10.100.0.242"); err != nil || ip == "" {
+				t.Fatalf("second start: ip=%q err=%v", ip, err)
+			}
+			if b.ran("apt-get") != 0 || b.ran("wget") != 0 {
+				t.Errorf("a working service was installed again; execs:\n%s", strings.Join(b.execs, "\n"))
+			}
+			if got := b.setupState(CoreVictoriaMetricsContainer); got != coreSetupComplete {
+				t.Errorf("marker = %q, want %q", got, coreSetupComplete)
+			}
+		})
 	}
 }
