@@ -304,6 +304,9 @@ func TestBeginSkillRun_OrgRunGetsTheOwnerBox(t *testing.T) {
 		if info, ok := s.runs.Get(run.runID); !ok || info.Box != tc.want {
 			t.Errorf("org %q: registered box = %q (registered %v), want %q", tc.org, info.Box, ok, tc.want)
 		}
+		if got := s.runOwner(run.runID); got != tc.org {
+			t.Errorf("org %q: live run owner = %q, want %q", tc.org, got, tc.org)
+		}
 		if run.lease.Box != tc.want {
 			t.Errorf("org %q: lease box = %q, want %q", tc.org, run.lease.Box, tc.want)
 		}
@@ -314,21 +317,53 @@ func TestBeginSkillRun_OrgRunGetsTheOwnerBox(t *testing.T) {
 }
 
 // The paths that keep the skill's shared box even when the request names an
-// org: a crew member and a tracker-dispatched run. PlanTaskGraph's planner
+// org: a tracker-dispatched run. A crew member and the pack producer follow
+// the run's org. PlanTaskGraph's planner
 // goes through beginSkillRun too, but its request carries no org, so it keeps
 // the shared box as well.
-func TestOwnerBox_OnlySingleSkillRunPathsUseIt(t *testing.T) {
+func TestOwnerBox_PathsThatKeepTheSharedBox(t *testing.T) {
 	shared := "agent-prep-skill-container"
 
-	t.Run("crew member keeps the shared box", func(t *testing.T) {
+	t.Run("crew member of an org run gets the org's box", func(t *testing.T) {
 		s, boxes := newOwnerRunHarness(t)
 		skill, _ := s.catalog.Get("prep-skill")
 		cs := &CrewServer{agents: s}
 		// Serving cannot start on the fakes, so the member fails after its box
 		// was provisioned.
 		_, _, _ = cs.provisionMemberBox(orgRunCtx(), skill, &pb.RunCrewRequest{OnBehalfOfOrgId: testOrgA}, "run-crew-member")
+		want := boxContainerFor(testOrgA, "prep-skill")
+		if got := boxes.names(); len(got) != 1 || got[0] != want {
+			t.Fatalf("crew member boxes = %v, want only %q", got, want)
+		}
+	})
+
+	t.Run("crew member with no org keeps the shared box", func(t *testing.T) {
+		s, boxes := newOwnerRunHarness(t)
+		skill, _ := s.catalog.Get("prep-skill")
+		cs := &CrewServer{agents: s}
+		_, _, _ = cs.provisionMemberBox(orgRunCtx(), skill, &pb.RunCrewRequest{}, "run-crew-member-2")
 		if got := boxes.names(); len(got) != 1 || got[0] != shared {
 			t.Fatalf("crew member boxes = %v, want only %q", got, shared)
+		}
+	})
+
+	t.Run("pack producer follows the run's owner, a graph node's does not", func(t *testing.T) {
+		s, boxes := newOwnerRunHarness(t)
+		skill, _ := s.catalog.Get("prep-skill")
+		cs := &CrewServer{agents: s}
+		req := &pb.RunCrewRequest{OnBehalfOfOrgId: testOrgA}
+		if _, _, err := cs.provisionProducerBox(orgRunCtx(), skill, req, "run-producer"); err != nil {
+			t.Fatalf("provisionProducerBox: %v", err)
+		}
+		if _, _, err := cs.provisionProducerBoxFor(orgRunCtx(), skill, req, "run-graph", ""); err != nil {
+			t.Fatalf("provisionProducerBoxFor: %v", err)
+		}
+		got := map[string]bool{}
+		for _, n := range boxes.names() {
+			got[n] = true
+		}
+		if len(got) != 2 || !got[boxContainerFor(testOrgA, "prep-skill")] || !got[shared] {
+			t.Fatalf("producer boxes = %v, want the org's box and the shared one", boxes.names())
 		}
 	})
 

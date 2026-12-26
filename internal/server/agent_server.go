@@ -736,11 +736,11 @@ type startedSkillRun struct {
 // end: provisionSkillBox ends a partially minted lease itself.
 //
 // beginSkillRun is the path of RunAgentSkill and of PlanTaskGraph's planner
-// run, and the only one that gives a run made on behalf of an org its own
-// box (ownerBox). Only RunAgentSkill can carry an org: the planner's request
-// has none, so the planner stays on the shared box, as do crew members,
-// graph-runtime members, the proof-pack producer, queue workers and
-// dispatched runs.
+// run. Together with crew members and the proof-pack producer (RunCrew) it
+// gives a run made on behalf of an org its own box (ownerBox). Only
+// RunAgentSkill and RunCrew can carry an org: the planner's request has none,
+// so the planner stays on the shared box, as do graph-runtime members, queue
+// workers and dispatched runs.
 func (s *AgentSkillServer) beginSkillRun(ctx context.Context, req *pb.RunAgentSkillRequest) (*startedSkillRun, error) {
 	return s.beginSkillRunWith(ctx, req, provisionOptions{ownerBox: true})
 }
@@ -768,11 +768,20 @@ type provisionOptions struct {
 	orgID string
 	// ownerBox gives a run made on behalf of an org a box of its own, named
 	// from the org, so two orgs running one skill never share a box, its UID
-	// or its workspace. Only beginSkillRun sets it; of its callers only
-	// RunAgentSkill can carry an org. Crew, graph-runtime, queue and
-	// dispatched runs keep the per-skill box until their peer addressing is
-	// owner-aware.
+	// or its workspace. beginSkillRun sets it (of its callers only
+	// RunAgentSkill can carry an org) and so does a crew member's
+	// provisioning, whose peers are then addressed by the run's owner.
+	// Graph-runtime, queue and dispatched runs keep the per-skill box.
 	ownerBox bool
+}
+
+// boxOwner is the owner the run's boxes are named for: the org when the run
+// gets an owner box, else empty (the per-skill box names).
+func (o provisionOptions) boxOwner() string {
+	if o.ownerBox {
+		return o.orgID
+	}
+	return ""
 }
 
 // beginSkillRunWith is beginSkillRun with internal provisioning options.
@@ -884,6 +893,7 @@ func (s *AgentSkillServer) beginSkillRunWith(ctx context.Context, req *pb.RunAge
 			GitCommit: gitCommit,
 			Workspace: workspacePath,
 			GitRef:    req.GetGitRef(),
+			Owner:     opts.boxOwner(),
 		})
 	}
 	return &startedSkillRun{
@@ -1329,10 +1339,7 @@ func skillBoxName(skillID string) string { return boxContainerFor("", skillID) }
 func (s *AgentSkillServer) provisionSkillBoxWith(ctx context.Context, skill *pb.AgentSkill, backendID, pool, inputJSON, runID, gitSource, gitRef, gitCredential, trackerConnection string, opts provisionOptions) (containerName string, box *pb.Container, lease runlease.Lease, gitCommit, workspacePath string, engineRes agentengine.Resolved, err error) {
 	var noLease runlease.Lease
 
-	boxOwner := ""
-	if opts.ownerBox {
-		boxOwner = opts.orgID
-	}
+	boxOwner := opts.boxOwner()
 	containerName, box, freshBox, err := s.provisionBoxOnly(ctx, skill, backendID, pool, boxOwner)
 	if err != nil {
 		return "", nil, noLease, "", "", agentengine.Resolved{}, err
@@ -1522,7 +1529,7 @@ func (s *AgentSkillServer) provisionSkillBoxWith(ctx context.Context, skill *pb.
 	}
 
 	// Compile allowed_peers into the per-box egress policy (Phase 2).
-	s.applyAllowedPeersPolicy(ctx, name, skill)
+	s.applyAllowedPeersPolicy(ctx, name, boxOwner, skill)
 
 	s.auditRunLease(ctx, "agent.run_lease_issue", runID, runLeaseIssuePayload(lease, engineRes.Engine))
 	s.runIndex.addInBox(runID, skill.Id, containerName, time.Now(), s.runJournalRetention())
@@ -1591,12 +1598,13 @@ func (s *AgentSkillServer) startServeMode(ctx context.Context, containerName, se
 	// in tests — see TestStartServeMode_StopsPriorInstanceBeforeLaunching.
 	_, _, _, _ = box.ExecWithExitCode(containerName,
 		[]string{"bash", "-lc", "pkill -9 -f agent-runtime"})
-	if s.agentA2ASecret(skillID) == "" {
+	secret := s.boxA2ASecret(containerName, skillID)
+	if secret == "" {
 		// The box will serve /agent-card and refuse every task (#2125). Say so
 		// here: in-box the only trace is one line in the box's own log.
 		log.Printf("[agent-skill] no A2A credential derivable for %q: its serve mode will refuse every task", containerName)
 	}
-	cmd := s.serveModeCommand(seedDir, skillID, engineRes, model)
+	cmd := serveModeCommandWith(seedDir, skillID, secret, engineRes, model)
 	_, stderr, exitCode, err := box.ExecWithExitCode(containerName, []string{"bash", "-lc", cmd})
 	if err != nil && !incusExecCommandMissing(err) {
 		return fmt.Errorf("could not launch %q's serve mode on %q: %w", skillID, containerName, err)
@@ -1691,8 +1699,13 @@ func (s *AgentSkillServer) serveModeCommand(seedDir, skillID string, engineRes a
 
 // serveModeCommandFor separates journal/catalog identity from an isolated box.
 func (s *AgentSkillServer) serveModeCommandFor(seedDir, skillID, boxSkillID string, engineRes agentengine.Resolved, model string) string {
+	return serveModeCommandWith(seedDir, skillID, s.agentA2ASecret(boxSkillID), engineRes, model)
+}
+
+// serveModeCommandWith is the launch command holding the box's credential.
+func serveModeCommandWith(seedDir, skillID, secret string, engineRes agentengine.Resolved, model string) string {
 	a2a := ""
-	if secret := s.agentA2ASecret(boxSkillID); secret != "" {
+	if secret != "" {
 		a2a = "CONTAINARIUM_A2A_TOKEN=" + shellSingleQuote(secret) + " "
 	}
 	return sourceGatewayEnvPrefix(seedDir) + runtimeEnvPrefix(engineRes, model) + a2a +
@@ -1886,7 +1899,7 @@ func parseArtifactOutput(raw []byte) (string, error) {
 // allowlist must be broadened to the platform egress the agent legitimately
 // needs (daemon API, DNS) — a peer-only allowlist would otherwise strand the
 // agent. Tracked in #574.
-func (s *AgentSkillServer) applyAllowedPeersPolicy(ctx context.Context, tenant string, skill *pb.AgentSkill) {
+func (s *AgentSkillServer) applyAllowedPeersPolicy(ctx context.Context, tenant, owner string, skill *pb.AgentSkill) {
 	// Gateway pinning (#674 inc 4): when the model-gateway is enabled, every
 	// skill box is pinned to it — even one with no allowed_peers — so model
 	// calls can ONLY go through the gateway.
@@ -1905,7 +1918,7 @@ func (s *AgentSkillServer) applyAllowedPeersPolicy(ctx context.Context, tenant s
 		return
 	}
 	extraCIDRs, extraDomains, enforce := agentNetworkPolicyConfig()
-	policy := compileAllowedPeersPolicy(tenant, skill.AllowedPeers, s.resolvePeerIP, extraCIDRs, extraDomains, gatewayCIDR, enforce)
+	policy := compileAllowedPeersPolicy(tenant, skill.AllowedPeers, func(peer string) (string, bool) { return s.resolvePeerIP(owner, peer) }, extraCIDRs, extraDomains, gatewayCIDR, enforce)
 	if len(policy.EgressCidrs) == 0 && len(policy.EgressDomains) == 0 {
 		// Nothing to allow at all. Skip rather than install an empty allowlist
 		// (which, under ENFORCE, denies everything).
@@ -2047,8 +2060,8 @@ func (s *AgentSkillServer) peerAllowed(fromSkillID, toPeerID string) bool {
 
 // resolvePeerIP returns a running peer box's IPv4 address, if any. Used to turn
 // an allowed_peer skill id into an egress /32 at launch.
-func (s *AgentSkillServer) resolvePeerIP(peerID string) (string, bool) {
-	info, err := s.recipes.containers.manager.Get("agent-" + peerID)
+func (s *AgentSkillServer) resolvePeerIP(owner, peerID string) (string, bool) {
+	info, err := s.recipes.containers.manager.Get(boxTenantFor(owner, peerID))
 	if err != nil || info == nil || info.IPAddress == "" {
 		return "", false
 	}
@@ -2186,14 +2199,20 @@ func (s *AgentSkillServer) SendAgentTask(ctx context.Context, req *pb.SendAgentT
 	// which is what stops a box from posting to a peer itself and walking
 	// around the run_id check above. Resolved before the peer is contacted:
 	// without the credential there is no deliverable task.
-	secret := s.agentA2ASecret(target)
+	// A crew run's boxes are named for its owner; a graph node's are
+	// per-run instances with no owner.
+	owner := ""
+	if !scoped {
+		owner = s.runOwner(runID)
+	}
+	secret := s.boxA2ASecret(boxContainerFor(owner, target), target)
 	if secret == "" {
 		s.auditHop(ctx, trace, caller, req.ToPeerId, "failed", "no A2A credential for peer")
 		return nil, status.Errorf(codes.Internal,
 			"cannot authenticate to peer %q: the daemon holds no A2A credential for it", req.ToPeerId)
 	}
 
-	baseURL, _, err := s.resolvePeerA2A(target)
+	baseURL, _, err := s.resolvePeerA2A(owner, target)
 	if err != nil {
 		s.auditHop(ctx, trace, caller, req.ToPeerId, "unreachable", err.Error())
 		return nil, err
@@ -2427,15 +2446,17 @@ func auditAttributionFromContext(ctx context.Context) (actor, delegationChain, t
 }
 
 // resolvePeerA2A finds a running peer's in-box A2A base URL and its agent card.
-// The peer is addressed by skill id; its box is named agent-<skill-id> (the
-// deterministic name RunAgentSkill assigns). Returns FailedPrecondition when
+// The peer is addressed by skill id; its box is the one the run's owner has
+// for that skill (boxTenantFor: agent-<skill-id> when the run has no owner).
+// A peer is never looked up in another owner's box or the shared one on
+// behalf of an owned run. Returns FailedPrecondition when
 // the peer is not running.
-func (s *AgentSkillServer) resolvePeerA2A(peerID string) (string, *pb.AgentCard, error) {
+func (s *AgentSkillServer) resolvePeerA2A(owner, peerID string) (string, *pb.AgentCard, error) {
 	skill, err := s.catalog.Get(peerID)
 	if err != nil {
 		return "", nil, status.Error(codes.NotFound, err.Error())
 	}
-	name := "agent-" + peerID
+	name := boxTenantFor(owner, peerID)
 	info, err := s.recipes.containers.manager.Get(name)
 	if err != nil || info == nil || info.IPAddress == "" {
 		return "", nil, status.Errorf(codes.FailedPrecondition,

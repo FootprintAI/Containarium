@@ -95,7 +95,18 @@ func (s *CrewServer) producePackIn(ctx context.Context, box, repoDir, artifactJS
 // checkout and its skill's egress policy, nothing else. Its lease carries no
 // credentials, and ending it removes the checkout like every member's.
 func (s *CrewServer) provisionProducerBox(ctx context.Context, skill *pb.AgentSkill, req *pb.RunCrewRequest, runID string) (runlease.Lease, string, error) {
-	box, _, _, err := s.agents.provisionBoxOnly(ctx, skill, req.GetBackendId(), req.GetPool(), "")
+	owner, err := authorizeRunOrg(ctx, req.GetOnBehalfOfOrgId())
+	if err != nil {
+		return runlease.Lease{}, "", err
+	}
+	return s.provisionProducerBoxFor(ctx, skill, req, runID, owner)
+}
+
+// provisionProducerBoxFor is provisionProducerBox with the box owner given:
+// empty keeps the per-skill box name, which a graph node's per-run instance
+// relies on, since its cleanup deletes that name.
+func (s *CrewServer) provisionProducerBoxFor(ctx context.Context, skill *pb.AgentSkill, req *pb.RunCrewRequest, runID, owner string) (runlease.Lease, string, error) {
+	box, _, _, err := s.agents.provisionBoxOnly(ctx, skill, req.GetBackendId(), req.GetPool(), owner)
 	if err != nil {
 		return runlease.Lease{}, "", err
 	}
@@ -116,7 +127,7 @@ func (s *CrewServer) provisionProducerBox(ctx context.Context, skill *pb.AgentSk
 			return runlease.Lease{}, "", status.Errorf(codes.FailedPrecondition, "git fetch into pack producer box %s failed: %v", box, err)
 		}
 	}
-	s.agents.applyAllowedPeersPolicy(ctx, "agent-"+skill.Id, skill)
+	s.agents.applyAllowedPeersPolicy(ctx, boxTenantFor(owner, skill.Id), owner, skill)
 	s.agents.auditRunLease(ctx, "agent.run_lease_issue", runID, runLeaseIssuePayload(lease, pb.AgentEngine_AGENT_ENGINE_UNSPECIFIED))
 	return lease, commit, nil
 }
