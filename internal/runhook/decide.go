@@ -164,7 +164,7 @@ func Decide(cfg Config, command string) Decision {
 	// Effect guards, then the caller's deny entries (#3902): what a command would
 	// DO, and what the owner said never to run, both ahead of the allowlist and
 	// the level. A hard deny still comes first.
-	if h, ok := scanGuards(cfg, c); ok {
+	if h, ok := scanGuards(cfg, guardView(command, c)); ok {
 		return Decision{Class: pb.AgentCommandClass_AGENT_COMMAND_CLASS_GUARDED, Verdict: VerdictDeny,
 			CloseReason: pb.AgentCommandCloseReason_AGENT_COMMAND_CLOSE_REASON_GUARD, Guard: h.Guard,
 			Reason: h.Reason, Argv: argv}
