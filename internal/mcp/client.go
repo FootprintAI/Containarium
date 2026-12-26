@@ -141,6 +141,23 @@ func (c *Client) readToken() (string, error) {
 	return token, nil
 }
 
+// doPathRequest is doRequest for a path with values in it: each %s in format
+// takes one value, which stays a single segment of the path.
+//
+// A value with a slash, or a "." or "..", is refused rather than escaped. The
+// daemon's REST mux matches the decoded path, so alice%2Fdebug would still
+// reach /v1/containers/alice/debug.
+func (c *Client) doPathRequest(method, format string, body interface{}, segments ...string) ([]byte, error) {
+	escaped := make([]any, len(segments))
+	for i, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." || strings.Contains(segment, "/") {
+			return nil, fmt.Errorf("invalid name %q: it must not be empty, \".\" or \"..\", or contain \"/\"", segment)
+		}
+		escaped[i] = url.PathEscape(segment)
+	}
+	return c.doRequest(method, fmt.Sprintf(format, escaped...), body)
+}
+
 // doRequest performs an HTTP request with JWT authentication
 func (c *Client) doRequest(method, path string, body interface{}) ([]byte, error) {
 	if c.tlsConfigErr != nil {
@@ -249,7 +266,7 @@ func (c *Client) ListContainers() (*ListContainersResponse, error) {
 
 // GetContainer gets a specific container
 func (c *Client) GetContainer(username string) (*GetContainerResponse, error) {
-	respBody, err := c.doRequest("GET", "/v1/containers/"+username, nil)
+	respBody, err := c.doPathRequest("GET", "/v1/containers/%s", nil, username)
 	if err != nil {
 		return nil, err
 	}
@@ -586,7 +603,7 @@ func (c *Client) ListBoxRuns(username string) ([]*pb.BoxRun, error) {
 
 // GetBoxHook reads which agent-box a box would run under a policy (#4336).
 func (c *Client) GetBoxHook(username string) (*pb.GetBoxHookResponse, error) {
-	respBody, err := c.doRequest("GET", "/v1/containers/"+url.PathEscape(username)+"/box-hook", nil)
+	respBody, err := c.doPathRequest("GET", "/v1/containers/%s/box-hook", nil, username)
 	if err != nil {
 		return nil, err
 	}
@@ -605,8 +622,9 @@ func (c *Client) RefreshBoxHook(req *pb.RefreshBoxHookRequest) (*pb.RefreshBoxHo
 	hc := *c.httpClient
 	hc.Timeout = 8 * time.Minute
 	long.httpClient = &hc
-	respBody, err := long.doRequest("POST", "/v1/containers/"+url.PathEscape(req.GetUsername())+"/box-hook:refresh",
-		map[string]interface{}{"release": req.GetRelease(), "sha256": req.GetSha256(), "allow_downgrade": req.GetAllowDowngrade()})
+	respBody, err := long.doPathRequest("POST", "/v1/containers/%s/box-hook:refresh",
+		map[string]interface{}{"release": req.GetRelease(), "sha256": req.GetSha256(), "allow_downgrade": req.GetAllowDowngrade()},
+		req.GetUsername())
 	if err != nil {
 		return nil, err
 	}
@@ -1084,7 +1102,7 @@ func (c *Client) MigrateToEnvelope(req MigrateToEnvelopeBody) (*MigrateToEnvelop
 // One layer deeper than the agent's raw ssh error — surfaces host-side
 // state the agent can't see directly (user account, shell file, sshd logs).
 func (c *Client) DebugContainer(username string) (*DebugContainerResponse, error) {
-	respBody, err := c.doRequest("GET", "/v1/containers/"+username+"/debug", nil)
+	respBody, err := c.doPathRequest("GET", "/v1/containers/%s/debug", nil, username)
 	if err != nil {
 		return nil, err
 	}
@@ -1105,7 +1123,7 @@ func (c *Client) ToggleMonitoring(username string, enabled bool) (*ToggleMonitor
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
-	respBody, err := c.doRequest("POST", fmt.Sprintf("/v1/containers/%s/monitoring", username), body)
+	respBody, err := c.doPathRequest("POST", "/v1/containers/%s/monitoring", body, username)
 	if err != nil {
 		return nil, err
 	}
@@ -1133,7 +1151,7 @@ func (c *Client) ResizeContainer(username, cpu, memory, disk, memoryRequest, cpu
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
-	respBody, err := c.doRequest("PUT", fmt.Sprintf("/v1/containers/%s/resize", username), body)
+	respBody, err := c.doPathRequest("PUT", "/v1/containers/%s/resize", body, username)
 	if err != nil {
 		return nil, err
 	}
@@ -1195,7 +1213,7 @@ func (c *Client) SetSecret(username, name, value string) (*SecretResponse, error
 
 // GetSecret reads a single secret's plaintext value.
 func (c *Client) GetSecret(username, name string) (string, error) {
-	respBody, err := c.doRequest("GET", fmt.Sprintf("/v1/secrets/%s/%s", username, name), nil)
+	respBody, err := c.doPathRequest("GET", "/v1/secrets/%s/%s", nil, username, name)
 	if err != nil {
 		return "", err
 	}
@@ -1227,7 +1245,7 @@ type SecretMetadata struct {
 
 // ListSecrets returns metadata for every tenant secret.
 func (c *Client) ListSecrets(username string) ([]SecretMetadata, error) {
-	respBody, err := c.doRequest("GET", fmt.Sprintf("/v1/secrets/%s", username), nil)
+	respBody, err := c.doPathRequest("GET", "/v1/secrets/%s", nil, username)
 	if err != nil {
 		return nil, err
 	}
@@ -1242,7 +1260,7 @@ func (c *Client) ListSecrets(username string) ([]SecretMetadata, error) {
 
 // DeleteSecret removes a tenant secret.
 func (c *Client) DeleteSecret(username, name string) error {
-	if _, err := c.doRequest("DELETE", fmt.Sprintf("/v1/secrets/%s/%s", username, name), nil); err != nil {
+	if _, err := c.doPathRequest("DELETE", "/v1/secrets/%s/%s", nil, username, name); err != nil {
 		return err
 	}
 	return nil
@@ -1250,7 +1268,7 @@ func (c *Client) DeleteSecret(username, name string) error {
 
 // RefreshSecrets re-stamps env vars on the LXC.
 func (c *Client) RefreshSecrets(username string) (*RefreshSecretsResponse, error) {
-	respBody, err := c.doRequest("POST", fmt.Sprintf("/v1/secrets/%s/refresh", username), []byte("{}"))
+	respBody, err := c.doPathRequest("POST", "/v1/secrets/%s/refresh", []byte("{}"), username)
 	if err != nil {
 		return nil, err
 	}
@@ -1263,8 +1281,7 @@ func (c *Client) RefreshSecrets(username string) (*RefreshSecretsResponse, error
 
 // DeleteContainer deletes a container
 func (c *Client) DeleteContainer(username string, force bool) (*DeleteContainerResponse, error) {
-	path := fmt.Sprintf("/v1/containers/%s?force=%v", username, force)
-	respBody, err := c.doRequest("DELETE", path, nil)
+	respBody, err := c.doPathRequest("DELETE", "/v1/containers/%s?force="+strconv.FormatBool(force), nil, username)
 	if err != nil {
 		return nil, err
 	}
@@ -1283,7 +1300,7 @@ func (c *Client) DeleteContainer(username string, force bool) (*DeleteContainerR
 // ReadyTimedOut field reports whether the probe gave up.
 func (c *Client) StartContainer(username string, waitForReady bool) (*StartContainerResponse, error) {
 	body := map[string]interface{}{"wait_for_ready": waitForReady}
-	respBody, err := c.doRequest("POST", "/v1/containers/"+username+"/start", body)
+	respBody, err := c.doPathRequest("POST", "/v1/containers/%s/start", body, username)
 	if err != nil {
 		return nil, err
 	}
@@ -1304,7 +1321,7 @@ func (c *Client) ToggleAutoSleep(username string, enabled bool, idleThresholdMin
 		"enabled":                enabled,
 		"idle_threshold_minutes": idleThresholdMinutes,
 	}
-	respBody, err := c.doRequest("POST", "/v1/containers/"+username+"/auto-sleep", body)
+	respBody, err := c.doPathRequest("POST", "/v1/containers/%s/auto-sleep", body, username)
 	if err != nil {
 		return nil, err
 	}
@@ -1320,7 +1337,7 @@ func (c *Client) StopContainer(username string, force bool) (*StopContainerRespo
 	req := map[string]interface{}{
 		"force": force,
 	}
-	respBody, err := c.doRequest("POST", "/v1/containers/"+username+"/stop", req)
+	respBody, err := c.doPathRequest("POST", "/v1/containers/%s/stop", req, username)
 	if err != nil {
 		return nil, err
 	}
@@ -1335,12 +1352,12 @@ func (c *Client) StopContainer(username string, force bool) (*StopContainerRespo
 
 // GetMetrics gets container metrics
 func (c *Client) GetMetrics(username string) (*GetMetricsResponse, error) {
-	path := "/v1/metrics"
+	path, segments := "/v1/metrics", []string(nil)
 	if username != "" {
-		path = "/v1/metrics/" + username
+		path, segments = "/v1/metrics/%s", []string{username}
 	}
 
-	respBody, err := c.doRequest("GET", path, nil)
+	respBody, err := c.doPathRequest("GET", path, nil, segments...)
 	if err != nil {
 		return nil, err
 	}
@@ -1732,8 +1749,7 @@ type AddCollaboratorResponse struct {
 // CLI's remote path (internal/client.{GRPCClient,HTTPClient}.AddCollaborator)
 // and the web UI already call.
 func (c *Client) AddCollaborator(req AddCollaboratorRequest) (*AddCollaboratorResponse, error) {
-	path := fmt.Sprintf("/v1/containers/%s/collaborators", url.PathEscape(req.OwnerUsername))
-	respBody, err := c.doRequest("POST", path, req)
+	respBody, err := c.doPathRequest("POST", "/v1/containers/%s/collaborators", req, req.OwnerUsername)
 	if err != nil {
 		return nil, err
 	}
@@ -1755,8 +1771,7 @@ type ListCollaboratorsResponse struct {
 // ListCollaborators lists everyone with access to ownerUsername's box.
 // Mirrors GET /v1/containers/{owner}/collaborators.
 func (c *Client) ListCollaborators(ownerUsername string) (*ListCollaboratorsResponse, error) {
-	path := fmt.Sprintf("/v1/containers/%s/collaborators", url.PathEscape(ownerUsername))
-	respBody, err := c.doRequest("GET", path, nil)
+	respBody, err := c.doPathRequest("GET", "/v1/containers/%s/collaborators", nil, ownerUsername)
 	if err != nil {
 		return nil, err
 	}
@@ -1774,8 +1789,7 @@ type RemoveCollaboratorResponse struct {
 // RemoveCollaborator revokes a collaborator's access. Mirrors
 // DELETE /v1/containers/{owner}/collaborators/{collaborator}.
 func (c *Client) RemoveCollaborator(ownerUsername, collaboratorUsername string) (*RemoveCollaboratorResponse, error) {
-	path := fmt.Sprintf("/v1/containers/%s/collaborators/%s", url.PathEscape(ownerUsername), url.PathEscape(collaboratorUsername))
-	respBody, err := c.doRequest("DELETE", path, nil)
+	respBody, err := c.doPathRequest("DELETE", "/v1/containers/%s/collaborators/%s", nil, ownerUsername, collaboratorUsername)
 	if err != nil {
 		return nil, err
 	}
