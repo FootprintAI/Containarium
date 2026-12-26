@@ -676,8 +676,10 @@ func (BoxTraceMode) EnumDescriptor() ([]byte, []int) {
 type GuardrailTextUnit struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Caller-chosen key, echoed back on every finding for this unit. Unique
-	// within one request. No wire change: these conventions ride in the string,
-	// and an engine that ignores them still works.
+	// within one request. No wire change: these conventions ride in the string.
+	// An engine may treat the "<index>" forms as opaque, but it must honour the
+	// two reserved prefixes: a caller that sends such units refuses an answer
+	// with a finding on one.
 	//
 	//	"<index>"        the unit's position in the request.
 	//	"<index>:<path>" the same, plus the path of the file the text came
@@ -692,6 +694,11 @@ type GuardrailTextUnit struct {
 	//	                 reference unit: the engine returns no findings and no
 	//	                 gap for it and may use it as context; a finding that
 	//	                 names it is refused by the caller.
+	//
+	// The prefixes "ref:" and "manifest:" are reserved: an id that opens with one
+	// is never caller data. A caller whose ids come from data, such as file
+	// names, escapes them first; Containarium sends the file "ref:x" as
+	// "./ref:x".
 	//
 	// A caller accepts a finding only with the id of a unit it sent.
 	UnitId        string `protobuf:"bytes,1,opt,name=unit_id,json=unitId,proto3" json:"unit_id,omitempty"`
