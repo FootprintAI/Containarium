@@ -920,7 +920,7 @@ if [ "$STATE" != "RUNNING" ]; then
     echo "Waking $CONTAINER (was: $STATE)..." >&2
     WAKE_LOG=$(/usr/local/bin/containariumd ssh-wake </dev/null 2>&1)
     WAKE_STATUS=$?
-    [ -n "$WAKE_LOG" ] && printf '%s\n' "$WAKE_LOG" >&2
+    [ -n "$WAKE_LOG" ] && echo "$WAKE_LOG" >&2
     if [ "$WAKE_STATUS" -ne 0 ]; then
         case "$WAKE_LOG" in
             *"did not finish starting your box in time"*)
