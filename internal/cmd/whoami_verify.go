@@ -18,8 +18,11 @@ func runWhoamiVerify(cmd *cobra.Command) error {
 	if server == "" {
 		server = serverAddr // CONTAINARIUM_SERVER
 	}
-	if server == "" {
-		// The same fallback plain `whoami` uses, in both CLI builds.
+	// Without --token or CONTAINARIUM_TOKEN the token comes from the
+	// credentials file. A file that can't be read is an error here: otherwise
+	// it looks like "no token" and a host:port server is asked over gRPC,
+	// answering for another credential.
+	if server == "" || authToken == "" {
 		path, err := credentials.DefaultPath()
 		if err != nil {
 			return err
@@ -28,7 +31,10 @@ func runWhoamiVerify(cmd *cobra.Command) error {
 		if err != nil {
 			return err
 		}
-		server = cf.DefaultServer
+		if server == "" {
+			// The same fallback plain `whoami` uses, in both CLI builds.
+			server = cf.DefaultServer
+		}
 	}
 	server = canonicalServerAddr(server)
 	if server == "" {

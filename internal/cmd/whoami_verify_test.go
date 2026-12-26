@@ -2,12 +2,19 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc"
+
 	"github.com/footprintai/containarium/internal/credentials"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 func TestWhoamiVerify_PrintsDaemonAnswer(t *testing.T) {
@@ -78,13 +85,77 @@ func TestWhoamiVerify_RefusedTokenErrors(t *testing.T) {
 	}
 }
 
+type certIdentityServer struct {
+	pb.UnimplementedIdentityServiceServer
+}
+
+func (certIdentityServer) WhoAmI(context.Context, *pb.WhoAmIRequest) (*pb.WhoAmIResponse, error) {
+	return &pb.WhoAmIResponse{Username: "CERT-IDENTITY"}, nil
+}
+
+// A stored token that could not be read is an error, never a silent switch to
+// the client certificate. Having no stored token still falls back to gRPC.
+func TestWhoamiVerify_CredentialsLoadBeforeGRPCFallback(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := grpc.NewServer()
+	pb.RegisterIdentityServiceServer(srv, certIdentityServer{})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	server := lis.Addr().String()
+
+	tests := []struct {
+		name    string
+		file    string // credentials file contents; empty means no file
+		wantErr string
+	}{
+		{name: "malformed credentials file", file: "{not json", wantErr: "parse"},
+		{name: "no credentials file"},
+		{name: "no token stored for the server", file: `{"servers":{}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := withTempHome(t)
+			if tt.file != "" {
+				path := filepath.Join(home, credentials.DefaultRelPath)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tt.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prevInsecure := insecure
+			t.Cleanup(func() { insecure = prevInsecure })
+			insecure = true
+			whoamiServerFlag = server
+
+			out, err := runWhoamiVerifyForTest(t, "")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v (out %q), want a %q error", err, out, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("whoami --verify: %v", err)
+			}
+			if !strings.Contains(out, "Username:    CERT-IDENTITY") {
+				t.Errorf("output missing the certificate identity:\n%s", out)
+			}
+		})
+	}
+}
+
 func runWhoamiVerifyForTest(t *testing.T, token string) (string, error) {
 	t.Helper()
 	prevServer, prevToken, prevHTTP, prevWhoami, prevVerify := serverAddr, authToken, httpMode, whoamiServerFlag, whoamiVerify
 	t.Cleanup(func() {
 		serverAddr, authToken, httpMode, whoamiServerFlag, whoamiVerify = prevServer, prevToken, prevHTTP, prevWhoami, prevVerify
 	})
-	serverAddr, authToken, httpMode, whoamiServerFlag, whoamiVerify = "", token, false, "", true
+	serverAddr, authToken, httpMode, whoamiVerify = "", token, false, true
 	var out bytes.Buffer
 	whoamiCmd.SetOut(&out)
 	err := runWhoami(whoamiCmd, nil)
