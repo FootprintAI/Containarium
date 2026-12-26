@@ -165,11 +165,12 @@ jobs:
 
           # The sentinel SSH session shipper's end-to-end test (#2415) drives the
           # real shipper -> REST gateway -> gRPC AuditService -> hash chain ->
-          # `containarium audit verify` path. -run keeps this
+          # `containarium audit verify` path. SavedConfigProbe reads the saved
+          # daemon config back after an outage (#4609). -run keeps this
           # invocation to the tests that need the database (the rest of
           # internal/cmd is covered by the ordinary unit lane).
           go test -tags=integration -count=1 -timeout 5m -v ./internal/cmd/ \
-            -run 'TestE2E_(SSHSessionShip|Tampering|GRPCAndREST|IngestRequires|OrphanClose)' 2>&1 | tee -a integration.log
+            -run 'TestE2E_(SSHSessionShip|Tampering|GRPCAndREST|IngestRequires|OrphanClose|SavedConfigProbe)' 2>&1 | tee -a integration.log
 
           # The collaborator account lock against a real, pool-capped store
           # (#4205, #4259, #4264): concurrent adds must not starve the store's pool. -run

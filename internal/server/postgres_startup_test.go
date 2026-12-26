@@ -278,7 +278,7 @@ func TestNewPostgresRecoveryWatcher_OnlyWhenFlagOnAndStartupFailed(t *testing.T)
 		} else {
 			t.Setenv(envRestartOnPostgresRecovery, v)
 		}
-		got := newPostgresRecoveryWatcher(c.failedDSN) != nil
+		got := newPostgresRecoveryWatcher(c.failedDSN, nil, nil) != nil
 		if got != c.want {
 			t.Errorf("%s: watcher created = %v, want %v", c.name, got, c.want)
 		}

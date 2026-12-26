@@ -10,7 +10,7 @@ The tests below do not replace this deployed control-plane verification.
 
 ```bash
 go test -race -count=1 ./internal/gateway ./internal/cmd ./internal/server ./internal/pentest ./internal/zap \
-  -run 'TestHealthEndpoint_|TestStartupListener_|TestGatewayStart_|TestStartupHealth_|TestBindStartupHealth|TestWaitForPostgres_|TestPostgresStartupGate_|TestNetworkPolicy_Degraded|TestNetworkPolicy_InstallDurableStore|TestRecoveryWatcher_|TestNewPostgresRecoveryWatcher_|TestDualServer_RecoveryWatcher|TestStoreRecovery_|TestSecretsRecovery_|TestTrackerRecovery_|TestStoreConfigRefusal_|TestPassthroughRecovery_|TestCascadeContainerCleanup_|TestExposePorts_|TestAppRouteRecovery_|TestCollaboratorRecovery_|TestTrafficRecovery_|TestLiveTrafficSource_|TestScanRecovery_|TestTargetCollector_|TestCollectTargets_'
+  -run 'TestHealthEndpoint_|TestStartupListener_|TestGatewayStart_|TestStartupHealth_|TestBindStartupHealth|TestWaitForPostgres_|TestPostgresStartupGate_|TestNetworkPolicy_Degraded|TestNetworkPolicy_InstallDurableStore|TestRecoveryWatcher_|TestNewPostgresRecoveryWatcher_|TestDualServer_RecoveryWatcher|TestMarkDaemonConfigUnread|TestReportDaemonConfigReadiness|TestPostgresRecoveryCheck|TestSavedConfigProbe|TestStoreRecovery_|TestSecretsRecovery_|TestTrackerRecovery_|TestStoreConfigRefusal_|TestPassthroughRecovery_|TestCascadeContainerCleanup_|TestExposePorts_|TestAppRouteRecovery_|TestCollaboratorRecovery_|TestTrafficRecovery_|TestLiveTrafficSource_|TestScanRecovery_|TestTargetCollector_|TestCollectTargets_'
 go test -race -count=1 ./internal/traffic -run 'TestCollectorSetStore_|TestCollectorStart_|TestCollectorStop_'
 ```
 
@@ -230,6 +230,13 @@ set (the store-integration lane).
    consecutive successful pings and the minimum uptime (default two
    minutes), then start with its normal stores. This is a supervised
    restart; general recovery without restarting is #2855.
+9. For the saved daemon config (#4609), record the rows of the
+   `daemon_config` table before the outage. After step 4,
+   `/v1/health?service=containarium.daemon_config` must return HTTP 503
+   `NOT_SERVING` and the log must have a line starting
+   `DEGRADED: the daemon config store was not available at startup`. After
+   the restart in step 7 or 8, expect `SERVING`, the saved settings in
+   effect, and the same keys and values in the table.
 
 Restore Postgres and the daemon even if a step fails. Post the results on
 #3044, #3130 and the #3132 verification queue, naming the deployed commit

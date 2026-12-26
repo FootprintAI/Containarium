@@ -515,30 +515,22 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Phase 4.7 — secret-file overrides take precedence
-	// over the --postgres flag. Lets operators mount the
-	// DSN from a K8s Secret / Vault Agent / GCP Secret
-	// Manager without baking it into the daemon's flags.
-	if postgresConnString == "" {
-		if dsn, source, err := server.ResolvePostgresURL(); err != nil {
-			return fmt.Errorf("resolve postgres URL: %w", err)
-		} else if dsn != "" {
-			postgresConnString = dsn
-			log.Printf("[postgres] DSN source: %s", source)
-		}
+	// The --postgres flag, then a DSN from the environment or a secret file,
+	// then (incus-only) the core Postgres container. The probe repeats these
+	// steps from the flag's own value, so it is made before that is replaced.
+	savedConfigProbe := newSavedConfigProbe(postgresConnString, probePostgresHost(incusClient), readSavedDaemonConfig)
+	var pgHost corePostgresHost // stays nil on k8s: a nil *incus.Client is not a nil interface
+	if incusClient != nil {
+		pgHost = incusClient
 	}
-
-	// Auto-detect PostgreSQL container IP if still unset (incus-only).
-	if postgresConnString == "" && incusClient != nil {
-		if ip := detectReadyCorePostgres(incusClient); ip != "" {
-			password, pwSource, perr := server.ResolvePostgresPassword()
-			if perr != nil {
-				return fmt.Errorf("resolve postgres password: %w", perr)
-			}
-			postgresConnString = server.PostgresDSN(server.DefaultPostgresUser, password,
-				ip, server.DefaultPostgresPort, server.DefaultPostgresDB)
-			log.Printf("Detected PostgreSQL at: %s (password source: %s)", ip, pwSource)
-		}
+	dsn, err := resolvePostgresDSN(postgresConnString, pgHost, server.ResolvePostgresPassword, log.Printf)
+	switch {
+	case err == nil:
+		postgresConnString = dsn
+	case errors.Is(err, errNoReadyPostgres):
+		log.Printf("PostgreSQL auto-detect: %v", err)
+	default:
+		return err
 	}
 
 	// Wait for PostgreSQL to be reachable before proceeding — services that
@@ -570,7 +562,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		baseDomainSrc = baseDomainFromFlag
 	}
 	var daemonConfigStore *app.DaemonConfigStore
-	savedConfigLoaded := false
+	savedConfig := savedConfigUnread
 	if postgresConnString != "" {
 		var pool *pgxpool.Pool
 		var poolErr error
@@ -599,76 +591,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 			cs, csErr := app.NewDaemonConfigStore(context.Background(), pool)
 			if csErr == nil {
 				daemonConfigStore = cs
-				savedConfig, loadErr := cs.GetAll(context.Background())
-				if loadErr == nil && len(savedConfig) > 0 {
-					savedConfigLoaded = true
-					log.Printf("Loaded daemon config from PostgreSQL (%d keys)", len(savedConfig))
-					if !cmd.Flags().Changed("base-domain") {
-						if v, ok := savedConfig["base_domain"]; ok {
-							baseDomain = v
-							baseDomainSrc = baseDomainFromDB
-							log.Printf("  base-domain = %s (from DB)", v)
-						}
-					}
-					if !cmd.Flags().Changed("http-port") {
-						if v, ok := savedConfig["http_port"]; ok {
-							if parsed, err := strconv.Atoi(v); err == nil {
-								daemonHTTPPort = parsed
-								log.Printf("  http-port = %d (from DB)", parsed)
-							}
-						}
-					}
-					if !cmd.Flags().Changed("port") {
-						if v, ok := savedConfig["grpc_port"]; ok {
-							if parsed, err := strconv.Atoi(v); err == nil {
-								daemonPort = parsed
-								log.Printf("  port = %d (from DB)", parsed)
-							}
-						}
-					}
-					if !cmd.Flags().Changed("address") {
-						if v, ok := savedConfig["listen_address"]; ok {
-							daemonAddress = v
-							log.Printf("  address = %s (from DB)", v)
-						}
-					}
-					if !cmd.Flags().Changed("mtls") {
-						if v, ok := savedConfig["enable_mtls"]; ok {
-							if parsed, err := strconv.ParseBool(v); err == nil {
-								enableMTLS = parsed
-								log.Printf("  mtls = %v (from DB)", parsed)
-							}
-						}
-					}
-					if !cmd.Flags().Changed("rest") {
-						if v, ok := savedConfig["enable_rest"]; ok {
-							if parsed, err := strconv.ParseBool(v); err == nil {
-								enableREST = parsed
-								log.Printf("  rest = %v (from DB)", parsed)
-							}
-						}
-					}
-					if !cmd.Flags().Changed("app-hosting") {
-						if v, ok := savedConfig["enable_app_hosting"]; ok {
-							if parsed, err := strconv.ParseBool(v); err == nil {
-								enableAppHosting = parsed
-								log.Printf("  app-hosting = %v (from DB)", parsed)
-							}
-						}
-					}
-					if !cmd.Flags().Changed("alert-webhook-url") {
-						if v, ok := savedConfig["alert_webhook_url"]; ok && v != "" {
-							alertWebhookURL = v
-							log.Printf("  alert-webhook-url = *** (from DB)")
-						}
-					}
-					if v, ok := savedConfig["alert_webhook_secret"]; ok && v != "" {
-						alertWebhookSecret = v
-						log.Printf("  alert-webhook-secret = *** (from DB)")
-					}
-				} else if loadErr != nil {
-					log.Printf("Warning: Failed to load daemon config from DB: %v", loadErr)
-				}
+				savedConfig = loadSavedDaemonConfig(context.Background(), cs, cmd.Flags().Changed, &baseDomainSrc)
 			} else {
 				log.Printf("Warning: Failed to create daemon config store: %v", csErr)
 				pool.Close()
@@ -686,7 +609,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	}
 
 	// Save recovery config to persistent storage (for disaster recovery)
-	if err := saveRecoveryConfigToPersistentStorage(networkSubnet, baseDomain, caddyAdminURL, jwtSecretFile, enableAppHosting, savedConfigLoaded, cmd.Flags().Changed); err != nil {
+	if err := saveRecoveryConfigToPersistentStorage(networkSubnet, baseDomain, caddyAdminURL, jwtSecretFile, enableAppHosting, savedConfig == savedConfigLoaded, cmd.Flags().Changed); err != nil {
 		// Log warning but don't fail - recovery config is optional
 		log.Printf("Warning: Failed to save recovery config: %v", err)
 	}
@@ -751,6 +674,8 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		CaddyAdminURL:          caddyAdminURL,
 		HostIP:                 hostIPFromCIDR(networkSubnet),
 		DaemonConfigStore:      daemonConfigStore,
+		DaemonConfigUnread:     postgresConnString != "" && savedConfig == savedConfigUnread,
+		DaemonConfigProbe:      savedConfigProbe,
 		CaddyCertDir:           caddyCertDir,
 		VictoriaMetricsURL:     victoriaMetricsURL,
 		Standalone:             standaloneMode,
