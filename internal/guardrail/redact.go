@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -34,8 +36,13 @@ type Vault map[string]VaultEntry
 
 // RedactResult is what Redact produced for one run.
 type RedactResult struct {
-	// Wiped text per unit id, including units that had no findings.
+	// Wiped text per unit id, including units that had no findings. A unit
+	// in Unfit is not in it.
 	Wiped map[string]string
+	// Unfit are the units that could not be written with their findings
+	// replaced (fixed-format source that does not fit its columns). Each is a
+	// coverage gap: nothing of the unit is written or vaulted.
+	Unfit []*pb.GuardrailScanGap
 	Vault Vault
 	// Findings on the original, per kind, before any action.
 	Found map[pb.GuardrailKind]int64
@@ -87,23 +94,36 @@ func Redact(units []*pb.GuardrailTextUnit, findings []*pb.GuardrailFinding, poli
 				return nil, fmt.Errorf("guardrail: finding [%d,%d) out of range for unit %q (len %d code points)", s.start, s.end, u.GetUnitId(), len(runes))
 			}
 		}
-		// Back to front so earlier offsets stay valid.
-		out := runes
-		for i := len(spans) - 1; i >= 0; i-- {
-			s := spans[i]
-			value := string(runes[s.start:s.end])
+		vault := Vault{}
+		// write is the text that goes in place of one span's value.
+		write := func(s span, value string) string {
 			tok := Token(key, s.kind, s.typ, value)
 			if s.kind != pb.GuardrailKind_GUARDRAIL_KIND_SECRET {
-				res.Vault[tok] = VaultEntry{Kind: s.kind, Type: s.typ, Value: value}
+				vault[tok] = VaultEntry{Kind: s.kind, Type: s.typ, Value: value}
 			}
-			repl := []rune(Written(tok, s.repl))
-			next := make([]rune, 0, len(out)-(s.end-s.start)+len(repl))
-			next = append(next, out[:s.start]...)
-			next = append(next, repl...)
-			next = append(next, out[s.end:]...)
-			out = next
+			return Written(tok, s.repl)
 		}
-		res.Wiped[u.GetUnitId()] = string(out)
+		if len(spans) > 0 && isFixedFormat(u.GetUnitId(), u.GetText()) {
+			laid := make([]fixedSpan, len(spans))
+			for i, s := range spans {
+				laid[i] = fixedSpan{s.start, s.end, func(value string) string { return write(s, value) }}
+			}
+			text, err := redactFixedFormat(u.GetText(), laid)
+			if err != nil {
+				res.Unfit = append(res.Unfit, &pb.GuardrailScanGap{UnitId: u.GetUnitId(), Detail: "fixed-format source not written: " + err.Error()})
+				continue
+			}
+			res.Wiped[u.GetUnitId()] = text
+		} else {
+			// Back to front so earlier offsets stay valid.
+			out := runes
+			for i := len(spans) - 1; i >= 0; i-- {
+				s := spans[i]
+				out = slices.Concat(out[:s.start], []rune(write(s, string(runes[s.start:s.end]))), out[s.end:])
+			}
+			res.Wiped[u.GetUnitId()] = string(out)
+		}
+		maps.Copy(res.Vault, vault)
 	}
 	return res, nil
 }
