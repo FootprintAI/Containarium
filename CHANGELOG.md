@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.160.5] - 2026-12-26
+
 ### Fixed
 
 - **A box run's `git commit` is no longer refused for the text of its message.**
