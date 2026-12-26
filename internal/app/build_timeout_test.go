@@ -137,6 +137,48 @@ func TestDeployApp_CallerGivingUpDoesNotEndTheBuild(t *testing.T) {
 	assertBuildTimedOut(t, err, m, mem)
 }
 
+// hungStore does not answer the save of a failed build until its context ends.
+type hungStore struct {
+	*memAppStore
+	saves chan time.Duration
+}
+
+func (s hungStore) Save(ctx context.Context, a *v1.App) error {
+	if a.State != v1.AppState_APP_STATE_FAILED {
+		return s.memAppStore.Save(ctx, a)
+	}
+	d, ok := ctx.Deadline()
+	if !ok {
+		s.saves <- 0
+		return errors.New("no deadline")
+	}
+	s.saves <- time.Until(d)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A store that does not answer cannot hold a failed deploy, and with it the
+// app's lock, for ever (#4616).
+func TestDeployApp_FailedBuildSaveIsBounded(t *testing.T) {
+	_, mem, _, mock := newDeployManagerWithBackend(t)
+	_, proxy := newFakeCaddyAdmin(t, "reverse_proxy")
+	backend := ctxBackend{MockBackend: mock, build: func(context.Context) error { return errors.New("no space left") }}
+	store := hungStore{memAppStore: mem, saves: make(chan time.Duration, 1)}
+	m := NewManager(store, backend, ManagerConfig{BaseDomain: "example.com", Proxy: proxy})
+	if m.failedSaveTimeout != 10*time.Second {
+		t.Errorf("default timeout = %s, want 10s", m.failedSaveTimeout)
+	}
+	m.failedSaveTimeout = 50 * time.Millisecond
+
+	err := deployAsync(t, context.Background(), m)
+	if err == nil || !strings.Contains(err.Error(), "no space left") {
+		t.Errorf("DeployApp = %v, want the build error", err)
+	}
+	if left := <-store.saves; left <= 0 || left > m.failedSaveTimeout {
+		t.Errorf("the save had %s left, want up to %s", left, m.failedSaveTimeout)
+	}
+}
+
 // The deadline is 60 minutes (the decision on #4596).
 func TestBuild_DefaultDeadline(t *testing.T) {
 	var left time.Duration

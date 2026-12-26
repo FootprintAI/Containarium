@@ -11,6 +11,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -21,6 +22,10 @@ import (
 	v1 "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
+// failedSaveTimeout bounds the save of a failed build, which no longer has its
+// caller's deadline. DeployApp holds the app's lock until it returns.
+const failedSaveTimeout = 10 * time.Second
+
 // Manager orchestrates app deployment workflow
 type Manager struct {
 	store       AppStore
@@ -30,6 +35,8 @@ type Manager struct {
 	baseDomain  string
 	// locks serialises DeployApp and DeleteApp of one app (#4542 B4).
 	locks appLocks
+	// failedSaveTimeout is the package default; tests shorten it.
+	failedSaveTimeout time.Duration
 }
 
 // ManagerConfig holds configuration for the manager
@@ -62,6 +69,8 @@ func NewManager(store AppStore, incusClient incus.Backend, config ManagerConfig)
 		proxy:       proxy,
 		incusClient: incusClient,
 		baseDomain:  config.BaseDomain,
+
+		failedSaveTimeout: failedSaveTimeout,
 	}
 }
 
@@ -249,7 +258,9 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 		app.ErrorMessage = fmt.Sprintf("build failed: %v", err)
 		// The build outlives a caller that gave up (#4596), so ctx may have
 		// ended by now; the failure is recorded all the same.
-		if saveErr := m.store.Save(context.WithoutCancel(ctx), app); saveErr != nil {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.failedSaveTimeout)
+		defer cancel()
+		if saveErr := m.store.Save(saveCtx, app); saveErr != nil {
 			log.Printf("[Manager] failed to persist FAILED state for app %q: %v", app.Name, saveErr)
 		}
 		return nil, nil, fmt.Errorf("build failed: %w", err)
