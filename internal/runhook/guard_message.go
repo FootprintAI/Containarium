@@ -41,10 +41,18 @@ var (
 	// shortMessageFlag is -m, alone or ending a cluster of flags that take no
 	// value, with the message possibly attached.
 	shortMessageFlag = regexp.MustCompile(`^-[aesnqvpio]*m`)
-	// otherValueFlag is an option of git commit, other than a message one,
-	// whose value is the next word, which may look like a message flag.
-	otherValueFlag = regexp.MustCompile(`^(-[aesnqvpio]*[FCct]|--(file|reuse-message|reedit-message|template|fixup|squash|date|cleanup|pathspec-from-file))$`)
+	// shortSwitches is a cluster of git commit flags that take no value.
+	shortSwitches = regexp.MustCompile(`^-[aesnqvpio]+$`)
 )
+
+// longSwitches are the long options of git commit, taking no value, that a
+// masked line may use. git also accepts abbreviations of long options, so only
+// a name known in full says whether the next word is a value.
+var longSwitches = map[string]bool{
+	"--all": true, "--allow-empty": true, "--allow-empty-message": true, "--amend": true,
+	"--include": true, "--no-edit": true, "--no-verify": true, "--only": true,
+	"--quiet": true, "--signoff": true, "--verbose": true,
+}
 
 // pipeReaders are the programs a line may pipe into and still be masked: they
 // print their input and do not run it.
@@ -59,7 +67,11 @@ func maskCommitMessages(line string) (string, bool) {
 	}
 	var values []plainWord
 	for _, seg := range segments {
-		values = append(values, commitMessageWords(seg)...)
+		words, known := commitMessageWords(seg)
+		if !known {
+			return "", false
+		}
+		values = append(values, words...)
 	}
 	if len(values) == 0 {
 		return "", false
@@ -76,10 +88,12 @@ func maskCommitMessages(line string) (string, bool) {
 }
 
 // commitMessageWords are the words of one command that git stores as commit
-// message, trailer or author text.
-func commitMessageWords(seg []plainWord) []plainWord {
+// message, trailer or author text. false for a git commit with an option other
+// than a message option or a known switch: which words are values then depends
+// on that option.
+func commitMessageWords(seg []plainWord) ([]plainWord, bool) {
 	if len(seg) == 0 || seg[0].text != "git" {
-		return nil
+		return nil, true
 	}
 	i := 1
 	for i < len(seg) {
@@ -92,7 +106,7 @@ func commitMessageWords(seg []plainWord) []plainWord {
 		}
 	}
 	if i >= len(seg) || seg[i].text != "commit" {
-		return nil
+		return nil, true
 	}
 	var out []plainWord
 	for i++; i < len(seg); i++ {
@@ -100,9 +114,7 @@ func commitMessageWords(seg []plainWord) []plainWord {
 		short := shortMessageFlag.FindString(w)
 		switch {
 		case w == "--":
-			return out
-		case otherValueFlag.MatchString(w):
-			i++
+			return out, true
 		case w == "--message" || w == "--trailer" || w == "--author" || (short != "" && short == w):
 			if i+1 < len(seg) {
 				i++
@@ -111,9 +123,12 @@ func commitMessageWords(seg []plainWord) []plainWord {
 		case strings.HasPrefix(w, "--message=") || strings.HasPrefix(w, "--trailer=") ||
 			strings.HasPrefix(w, "--author=") || short != "":
 			out = append(out, seg[i])
+		case longSwitches[w] || shortSwitches.MatchString(w):
+		case strings.HasPrefix(w, "-"):
+			return nil, false
 		}
 	}
-	return out
+	return out, true
 }
 
 // readPlainLine splits line into commands of words. It accepts unquoted words of

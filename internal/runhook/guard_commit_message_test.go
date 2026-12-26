@@ -29,6 +29,9 @@ func TestDecide_CommitMessageIsNotShell(t *testing.T) {
 		`git -C repo commit -m "x <a@example.com>"`,
 		`git add -A && git commit -m "x <a@example.com>"`,
 		`git commit -m 'x <a@example.com>' 2>&1 | tail -5`,
+		`git commit --amend --no-edit --trailer "` + trailer + `"`,
+		`git commit --allow-empty -s --no-verify -qm "x <a@example.com>"`,
+		`git commit -m "x <a@example.com>" -- file.go`,
 		heredoc("subject\n\n" + trailer),
 		heredoc("subject (see `Foo`, $HOME)\n\nnever sudo this\n\n" + trailer),
 	} {
@@ -68,6 +71,15 @@ func TestDecide_CommitMessageExemptionIsNarrow(t *testing.T) {
 		`git commit -aF -m /etc/shadow`,
 		`git commit --file -m /etc/shadow`,
 		`git commit -t -m /etc/shadow`,
+		// git accepts an abbreviated option name, so `--fil` consumes -m as a
+		// value and the later word is a file git reads
+		`git commit --allow-empty --fil -m --file=/etc/shadow`,
+		`git commit --templat -m /etc/shadow`,
+		`git commit --pathspec-from-f -m /etc/shadow`,
+		// an option the reader does not know leaves every message guarded
+		`git commit --unknown -m "x > /etc/passwd"`,
+		`git commit -m "x > /etc/passwd" --unknown`,
+		`git commit -S -m "x > /etc/passwd"`,
 		// not a commit message
 		`sh -c "echo x > /etc/passwd"`,
 		`git log -m "x > /etc/passwd"`,
