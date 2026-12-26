@@ -263,6 +263,41 @@ bundle` in place of a single `--public-key`, so a rotated key still
 verifies and a revoked one fails naming the revocation; see "Signer
 rotation and revocation" in `guardrail-inbound-and-server-policy.md`.
 
+### Fixed-format COBOL in `apply`
+
+A placeholder is rarely as long as the value it replaces, and fixed-format
+COBOL gives meaning to columns. In the copy `apply` writes, code stays within
+column 72 and columns 73-80 stay where they were:
+
+- a line that still fits is plain substitution, as in every other file;
+- a longer line is broken between words onto new area-B lines; a literal too
+  long for a line is split into literals joined by `&` (alphanumeric, `N` and
+  `Z` literals only);
+- comments are wrapped onto more comment lines, and a continued literal that
+  holds a finding is joined and laid out again;
+- room is left for the original value too, so that putting the values back
+  from the vault by text replacement still compiles. The added line breaks
+  stay;
+- a file that cannot be laid out this way (a finding in the sequence area or
+  across statements, a hexadecimal literal that does not fit, a tab inside a
+  literal to be rewritten) is **not written**. `apply` names it, counts it as
+  a coverage gap and fails.
+
+A file is treated as fixed format only if its name ends in `.cbl`, `.cob`,
+`.cobol` or `.cpy`, no directive selects free format, and every line that is
+not blank, a comment or a directive has a valid indicator in column 7, a
+sequence area that is blank or holds a digit, at most 80 columns, and no code
+running on past column 72. Anything else, free-format COBOL and other
+languages included, is written by plain substitution.
+
+Known limit: restoring into a line with an identification area moves that
+area left or right by the difference in length, so a shorter value can pull
+it into the code columns. Restore from the vault with the identification
+area removed, or re-align it.
+
+Only the written copy is laid out. The hook never adds a line break to what
+it shows a model, so an edit built from that view still matches the file.
+
 `--engine` is required for `scan` and `apply`. There is no built-in engine:
 without one they stop with "guardrails not configured" before reading the
 directory, reading a server policy or writing anything. `verify` and

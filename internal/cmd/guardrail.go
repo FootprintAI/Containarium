@@ -383,6 +383,13 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	if err := guardrail.WriteUnits(out, red.Wiped); err != nil {
 		return err
 	}
+	// With every file unfit nothing created --out, and the FAIL still needs
+	// a subject to be recorded against.
+	if len(red.Unfit) > 0 {
+		if err := os.MkdirAll(out, 0o700); err != nil {
+			return err
+		}
+	}
 	if err := writeGuardrailJSON(guardrailVaultFile, red.Vault, 0o600); err != nil {
 		return err
 	}
@@ -399,6 +406,7 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	// A file the loader could not decode was never redacted and is not in
 	// --out, but it is part of what the caller asked to clean: a gap.
 	second.Gaps = append(second.Gaps, loadGaps...)
+	second.Gaps = append(second.Gaps, red.Unfit...)
 	gate := guardrail.Gate(second, red.Wiped, policy, red.Blocked)
 
 	digest, err := guardrail.SubjectDigest(out)
@@ -438,6 +446,9 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	w := cmd.OutOrStdout()
 	fmt.Fprintf(w, "engine: %s %s  kinds scanned: %s\n", att.EngineId, att.EngineVersion, kindNames(kinds))
 	fmt.Fprintf(w, "units: %d, found %d, redacted into %s\n", len(units), len(first.GetFindings()), out)
+	for _, g := range red.Unfit {
+		fmt.Fprintf(w, "not written: %s: %s\n", g.GetUnitId(), g.GetDetail())
+	}
 	fmt.Fprintf(w, "re-scan: %d residual judged, %d inside placeholders ignored, %d gap(s)\n", sumCounts(gate.Residual), gate.InPlaceholder, gate.Gaps)
 	fmt.Fprintf(w, "vault: %s (%d tokens)  attestation: %s  signed: %v\n", guardrailVaultFile, len(red.Vault), guardrailAttestFile, signer != nil)
 	if server.policy != nil {
