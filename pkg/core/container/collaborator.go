@@ -319,6 +319,13 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 	}
 	pkgMgr := ospkg.ForFamily(family)
 
+	// Before anything else, so that no late step of an earlier add can run once
+	// this one has started.
+	addID := rand.Text()
+	if err := steps.claimAdd(containerName, accountName, addID); err != nil {
+		return fmt.Errorf("failed to claim the account: %w", err)
+	}
+
 	// Create user (OS-aware: adduser on Debian, useradd on RHEL)
 	gecos := fmt.Sprintf("Collaborator %s", accountName)
 	createCmd := pkgMgr.CreateUserCmd(accountName, gecos)
@@ -376,14 +383,18 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 		// Add to docker group (if it exists)
 		// A missing group makes usermod exit 6; that is logged, not fatal.
 		for _, group := range []string{"docker", "podman"} {
-			if err := steps.manager.incus.Exec(containerName, []string{"usermod", "-aG", group, accountName}); err != nil {
+			err := steps.execIfCurrent(containerName, accountName, addID, "usermod", "-aG", group, accountName)
+			if errors.Is(err, errSuperseded) {
+				return fmt.Errorf("failed to grant container runtime access: %w", err)
+			}
+			if err != nil {
 				log.Printf("Warning: add %q to the %s group on %q: %v", accountName, group, containerName, err)
 			}
 		}
 	}
 
 	// Setup SSH keys — all of the collaborator's keys (#369).
-	if err := steps.manager.addSSHKeys(containerName, accountName, sshPublicKeys); err != nil {
+	if err := steps.installSSHKeys(containerName, accountName, addID, sshPublicKeys); err != nil {
 		return fmt.Errorf("failed to add SSH keys: %w", err)
 	}
 
@@ -404,6 +415,73 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 	return nil
 }
 
+// addSupersededExit is what execIfCurrent's script exits with when a later add
+// of the account has started. usermod and install do not use it.
+const addSupersededExit = 75
+
+var errSuperseded = errors.New("a later add of this collaborator has started")
+
+// addClaimPath is the in-box file that names the latest add of an account. Only
+// root can write to /run, and a restart, which ends every late command, clears it.
+func addClaimPath(accountName string) string {
+	return "/run/containarium.collaborator-add." + accountName
+}
+
+// claimAdd records addID as the account's latest add, and deletes the SSH keys
+// earlier adds staged. The commands an earlier add runs through execIfCurrent
+// have finished when it returns, or will not run at all (#4614).
+func (cm *CollaboratorManager) claimAdd(containerName, accountName, addID string) error {
+	// $1 = claim file, $2 = this add, $3 = SSH key staging path.
+	const claim = `set -e
+umask 077
+exec 9>>"$1"
+flock 9
+printf %s "$2" >"$1"
+rm -f -- "$3".pending-*`
+	return cm.manager.incus.Exec(containerName, []string{"/bin/sh", "-c", claim, "claim",
+		addClaimPath(accountName), addID, addSSHKeysStagingPath(accountName)})
+}
+
+// execIfCurrent runs command in the box if addID is still the account's latest
+// add, and returns errSuperseded if it is not. A command given up on at the
+// deadline can still run later (deadlineBackend); this way it does nothing once
+// a retry has started. The lock is held until command ends, so a retry's
+// claimAdd waits for one that is already running.
+func (cm *CollaboratorManager) execIfCurrent(containerName, accountName, addID string, command ...string) error {
+	// $1 = claim file, $2 = this add, the rest = the command.
+	script := fmt.Sprintf(`set -e
+exec 9>>"$1"
+flock 9
+[ "$(cat "$1")" = "$2" ] || exit %d
+shift 2
+exec "$@"`, addSupersededExit)
+	err := cm.manager.incus.Exec(containerName,
+		append([]string{"/bin/sh", "-c", script, "if-current", addClaimPath(accountName), addID}, command...))
+	var exit *incus.ExitError
+	if errors.As(err, &exit) && exit.Code == addSupersededExit {
+		return errSuperseded
+	}
+	return err
+}
+
+// installSSHKeys is Manager.addSSHKeys for an add that may be abandoned: the
+// keys are staged in a file of this add's own, so a late push cannot change
+// what a retry installs, and installed only while this add is the latest.
+func (cm *CollaboratorManager) installSSHKeys(containerName, accountName, addID string, sshKeys []string) error {
+	content, err := authorizedKeysContent(sshKeys)
+	if err != nil {
+		return err
+	}
+	staged := addSSHKeysStagingPath(accountName) + ".pending-" + addID
+	if err := cm.manager.incus.WriteFile(containerName, staged, content, "0600"); err != nil {
+		return fmt.Errorf("failed to write authorized_keys: %w", err)
+	}
+	if err := cm.execIfCurrent(containerName, accountName, addID, placeSSHKeysCmd(accountName, staged)...); err != nil {
+		return fmt.Errorf("failed to install authorized_keys: %w", err)
+	}
+	return nil
+}
+
 // installSudoers makes content the account's sudoers file in the box.
 //
 // A file push or command given up on at the deadline can still take effect
@@ -413,7 +491,8 @@ func (cm *CollaboratorManager) createCollaboratorUser(containerName, ownerUserna
 // the files other calls staged and renames this one into place. A late push only
 // writes its own staged file, which nothing renames any more. A late rename
 // either runs before this one and is replaced, or finds its file gone and
-// fails. A staged file left by a late push stays until the next install.
+// fails. A staged file left by a late push stays until the next install or
+// removal.
 func (cm *CollaboratorManager) installSudoers(containerName, accountName, content string) error {
 	path := fmt.Sprintf("/etc/sudoers.d/%s", accountName)
 	staged := path + ".pending-" + rand.Text()
@@ -526,9 +605,14 @@ func (cm *CollaboratorManager) RemoveCollaborator(ownerUsername, collaboratorUse
 // live session before userdel (see runUserdel, #1035); this is the same fix for
 // the in-container account.
 func (cm *CollaboratorManager) removeCollaboratorUser(containerName, accountName string) error {
-	// Remove sudoers file
+	// Remove the sudoers file and whatever an add staged and did not install
+	// (#4614). The staged files go first: a late rename then either finds its
+	// file gone, or has put it in place before the sudoers file is removed.
+	// $1 = sudoers file, $2 = SSH key staging path.
+	const removeFiles = `rm -f -- "$1".pending-* "$2".pending-* "$1"`
 	sudoersPath := fmt.Sprintf("/etc/sudoers.d/%s", accountName)
-	if err := cm.manager.incus.Exec(containerName, []string{"rm", "-f", sudoersPath}); err != nil {
+	if err := cm.manager.incus.Exec(containerName, []string{"sh", "-c", removeFiles, "rm",
+		sudoersPath, addSSHKeysStagingPath(accountName)}); err != nil {
 		log.Printf("Warning: remove sudoers file %s for %q on %q: %v", sudoersPath, accountName, containerName, err)
 	}
 

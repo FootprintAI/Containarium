@@ -31,7 +31,7 @@ func (f *hangingBackend) resume() { f.once.Do(func() { close(f.release) }) }
 
 func (f *hangingBackend) Exec(c string, command []string) error {
 	err := f.accountBackend.Exec(c, command)
-	if command[0] == f.hang {
+	if boxStep(command)[0] == f.hang {
 		<-f.release
 	}
 	return err
@@ -74,7 +74,7 @@ func TestCollaboratorBounds_Production(t *testing.T) {
 // gives the account lock (and so its slot) back, and leaves nothing that blocks
 // a retry.
 func TestAddCollaborator_HungInBoxCommandFailsWithinBound(t *testing.T) {
-	for _, hang := range []string{"adduser", "WriteFile", "mkdir", "chmod", "usermod", "/bin/sh"} {
+	for _, hang := range []string{"claim", "adduser", "WriteFile", "mkdir", "chmod", "usermod", "/bin/sh"} {
 		t.Run(hang, func(t *testing.T) {
 			shrinkCollaboratorBounds(t, 100*time.Millisecond, 5*time.Second, 5*time.Second)
 			stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
