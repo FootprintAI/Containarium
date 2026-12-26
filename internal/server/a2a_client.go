@@ -64,7 +64,9 @@ func (s *AgentSkillServer) agentA2ASecret(skillID string) string {
 // skillID: an owner box's own, else the skill's (agentA2ASecret). The launch
 // and the delivery both go through here, so they cannot disagree.
 func (s *AgentSkillServer) boxA2ASecret(containerName, skillID string) string {
-	if s == nil || s.tokens == nil || !hasOwnerBoxShapeFor(containerName, skillID) {
+	// The shared box is matched by name first: a skill id can itself be shaped
+	// like an owner box's.
+	if s == nil || s.tokens == nil || containerName == boxContainerFor("", skillID) || !hasOwnerBoxShapeFor(containerName, skillID) {
 		return s.agentA2ASecret(skillID)
 	}
 	return s.tokens.DeriveSharedSecret(a2aOwnerBoxSecretPurpose, containerName)

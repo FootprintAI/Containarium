@@ -53,6 +53,18 @@ func TestServeMode_OwnerBoxCredentialIsPerBox(t *testing.T) {
 	}
 }
 
+// A skill id shaped like an owner box's keeps its shared box's credential.
+func TestBoxA2ASecret_OwnerShapedSkillIDStaysShared(t *testing.T) {
+	const id = "abcdefgh-o0123456789abcdef"
+	s := a2aTestServer(t)
+	if got, want := s.boxA2ASecret(boxContainerFor("", id), id), s.agentA2ASecret(id); got != want {
+		t.Errorf("shared box of %q: credential %q, want %q", id, got, want)
+	}
+	if s.boxA2ASecret(boxContainerFor("org-a", id), id) == s.agentA2ASecret(id) {
+		t.Errorf("org box of %q holds the shared credential", id)
+	}
+}
+
 // The daemon presents the credential of the box it delivers to: what that box
 // was launched holding.
 func TestSendAgentTask_SendsTheOwnerBoxCredential(t *testing.T) {
