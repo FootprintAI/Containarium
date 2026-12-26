@@ -17564,7 +17564,7 @@
         },
         "transportError": {
           "$ref": "#/definitions/GatewayTransportError",
-          "description": "Set when the call failed before any upstream response (dial, TLS,\ntimeout, ...); UNSPECIFIED otherwise."
+          "description": "Set when the call failed before any upstream response (dial, TLS,\ntimeout, ...), or when a response was cut after its status was sent\n(status is not 0 then); UNSPECIFIED otherwise."
         },
         "latencyMs": {
           "type": "string",
@@ -17618,7 +17618,7 @@
         "GATEWAY_TRANSPORT_ERROR_OTHER"
       ],
       "default": "GATEWAY_TRANSPORT_ERROR_UNSPECIFIED",
-      "description": "GatewayTransportError classifies a call that produced no upstream response.\n\n - GATEWAY_TRANSPORT_ERROR_CANCELED: The caller went away before the upstream answered.\n - GATEWAY_TRANSPORT_ERROR_NO_KEY: The gateway held no key for the provider, so nothing was sent."
+      "description": "GatewayTransportError classifies a call that produced no complete response.\n\n - GATEWAY_TRANSPORT_ERROR_CANCELED: The caller went away before the upstream's answer was complete.\n - GATEWAY_TRANSPORT_ERROR_NO_KEY: The gateway held no key for the provider, so nothing was sent."
     },
     "GetAgentSkillResponse": {
       "type": "object",

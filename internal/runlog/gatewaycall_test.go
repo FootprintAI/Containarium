@@ -103,6 +103,9 @@ func TestDescribeGatewayCall(t *testing.T) {
 		{&pb.GatewayCall{Status: 200}, "Model call ok (200)"},
 		{&pb.GatewayCall{Provider: "openai", TransportError: pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_NO_KEY}, "Model call refused: the gateway holds no key for openai"},
 		{&pb.GatewayCall{Provider: "openai", TransportError: pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_TIMEOUT}, "Model call failed: openai timed out"},
+		{&pb.GatewayCall{Provider: "openai", TransportError: pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_CANCELED}, "Model call cancelled before openai answered"},
+		{&pb.GatewayCall{Status: 200, Provider: "openai", TransportError: pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_CANCELED}, "Model call cut off: the caller left before the response ended (200)"},
+		{&pb.GatewayCall{Status: 200, Provider: "openai", TransportError: pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_OTHER}, "Model call cut off: the response did not end properly (200)"},
 	} {
 		if got := DescribeGatewayCall(tc.c); got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)

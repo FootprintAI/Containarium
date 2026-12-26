@@ -449,7 +449,7 @@ func (GatewayKeyOwner) EnumDescriptor() ([]byte, []int) {
 	return file_containarium_v1_agent_proto_rawDescGZIP(), []int{6}
 }
 
-// GatewayTransportError classifies a call that produced no upstream response.
+// GatewayTransportError classifies a call that produced no complete response.
 type GatewayTransportError int32
 
 const (
@@ -457,7 +457,7 @@ const (
 	GatewayTransportError_GATEWAY_TRANSPORT_ERROR_DIAL        GatewayTransportError = 1
 	GatewayTransportError_GATEWAY_TRANSPORT_ERROR_TLS         GatewayTransportError = 2
 	GatewayTransportError_GATEWAY_TRANSPORT_ERROR_TIMEOUT     GatewayTransportError = 3
-	// The caller went away before the upstream answered.
+	// The caller went away before the upstream's answer was complete.
 	GatewayTransportError_GATEWAY_TRANSPORT_ERROR_CANCELED GatewayTransportError = 4
 	// The gateway held no key for the provider, so nothing was sent.
 	GatewayTransportError_GATEWAY_TRANSPORT_ERROR_NO_KEY GatewayTransportError = 5
@@ -2472,7 +2472,8 @@ type GatewayCall struct {
 	// produced (see transport_error).
 	Status int32 `protobuf:"varint,7,opt,name=status,proto3" json:"status,omitempty"`
 	// Set when the call failed before any upstream response (dial, TLS,
-	// timeout, ...); UNSPECIFIED otherwise.
+	// timeout, ...), or when a response was cut after its status was sent
+	// (status is not 0 then); UNSPECIFIED otherwise.
 	TransportError GatewayTransportError `protobuf:"varint,8,opt,name=transport_error,json=transportError,proto3,enum=containarium.v1.GatewayTransportError" json:"transport_error,omitempty"`
 	// Time from the gateway accepting the call to the upstream's response
 	// headers (to the failure, when there were none).
