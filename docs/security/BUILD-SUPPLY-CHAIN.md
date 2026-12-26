@@ -40,7 +40,7 @@ host on the line is not.
 
 | Tree | Lockfile | Installed with |
 | --- | --- | --- |
-| `web-ui/` | `web-ui/package-lock.json` | `npm ci` (`web-ui/Dockerfile`, `scripts/build-webui.sh`, `proxyproto-e2e.yml`) |
+| `web-ui/` | `web-ui/package-lock.json` | `npm ci` (`scripts/build-webui.sh`, `proxyproto-e2e.yml`) |
 | `agent-runtime/` | `agent-runtime/package-lock.json` | `npm ci` (`Makefile`, `agent-runtime.yml`, `scripts/install-agent-runtime.sh`) |
 | `mcp-registry-submission/` | none | Not installed by any build or lane; its `package.json` declares no dependencies, so a lockfile would pin nothing. Add one with the first dependency. |
 | `distros/py` | none | `pip`; see the pip rows below. Hash-locked requirements need a resolver we do not run today; tracked as a follow-up. |
@@ -104,7 +104,6 @@ check with a checksum for each download.
 
 | File | Tool | What | Pinned how |
 | --- | --- | --- | --- |
-| `web-ui/Dockerfile` | npm ci | web UI dependencies | lockfile |
 | `images/slides-agent/Dockerfile` | npm install | `npm install -g pnpm@10.17.0`, the exact pnpm version upstream's `packageManager` field names | exact version from the npm registry; npm checks the tarball against the registry's integrity hash (same-origin) |
 | `docs/verification/2026-W48-guardrail-hook/run.sh` | npm install | `npm install -g @anthropic-ai/claude-code@2.1.332`, an exact version, inside a throwaway `node:22-bookworm` container the verification run starts and discards (not a product build; synthetic values only) | exact version from the npm registry; npm checks the tarball against the registry's integrity hash (same-origin). No lockfile, so transitive dependencies resolve at run time; acceptable for a one-off verification record, not for a build |
 | `images/slides-agent/Dockerfile` | pnpm install | open-slide core and demo workspace dependencies (then `pnpm deploy --prod` materialises the demo app with production dependencies only, from the same lockfile), after the pinned commit `1ce6bd5268efeaf4cc3bed28112ac770fc5f3b34` is fetched with `git fetch --depth 1 origin <sha>` and verified with `git rev-parse HEAD` | lockfile (`--frozen-lockfile --ignore-scripts`, upstream's `pnpm-lock.yaml` at the pinned commit, with `images/slides-agent/open-slide-overrides.patch` applied for two dependency overrides at exact versions; the lockfile is sha256-checked before and after the patch, so nothing is resolved from the registry at build time; integrity hashes). The commit fetch is a `git fetch`, not a `git clone`, so the gate does not see it; the pin is the full SHA checked in the Dockerfile |
