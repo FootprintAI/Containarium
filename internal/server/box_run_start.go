@@ -281,9 +281,13 @@ func boxRunSpawnInner(sp boxRunSpawn) string {
 	toolsPath := dir + "/" + name + ".tools"
 	toolsTmp := toolsPath + ".tmp"
 
-	redirect := ">" + q(logPath) + " 2>&1"
+	// Appended to, never truncated: boxRunSpawnPrepareScript has just emptied the
+	// logs, and ext4 answers a truncate-then-write with a forced writeout when the
+	// file is closed. That is before the exit sidecar is written, so on a box with
+	// a busy disk a finished run stayed RUNNING for seconds (#4620).
+	redirect := ">>" + q(logPath) + " 2>&1"
 	if sp.structured {
-		redirect = ">" + q(logPath) + " 2>" + q(stderrPath)
+		redirect = ">>" + q(logPath) + " 2>>" + q(stderrPath)
 		// The result object carries the conversation's own session_id; the
 		// daemon decodes it (top-level key only) when listing the run.
 	}
