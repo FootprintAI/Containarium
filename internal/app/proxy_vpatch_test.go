@@ -166,7 +166,7 @@ func TestVirtualPatch_OrderAndIndependenceFromTenantPolicy(t *testing.T) {
 		if slices.Contains(other, "patch") {
 			t.Errorf("%s: the patch reached another host of the tenant: %v", name, other)
 		}
-		if o, ok := patchOutcomeFor(t, p, "app.example.com"); !ok || !o.Applied || !o.Block || o.Tenant != "acme" || !slices.Equal(o.IDs, []string{"p1"}) {
+		if o, ok := patchOutcomeFor(t, p, "app.example.com"); !ok || !o.Applied || !o.Block || !slices.Equal(o.IDs, []string{"p1"}) {
 			t.Errorf("%s: outcome = %+v", name, o)
 		}
 		if got := syncRoutes(t, job, f, routes...); len(got) != 0 {

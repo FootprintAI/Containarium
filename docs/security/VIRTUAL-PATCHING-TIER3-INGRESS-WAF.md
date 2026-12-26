@@ -214,15 +214,13 @@ seconds. What that means:
 - The tenant is the one that owns the hostname when the entry is read, not when
   the request was handled. They differ only if a hostname moved between tenants
   in between.
-- On a hostname whose tenant has no WAF policy, a virtual patch hit read after
-  the patch ended (normally within the last 15 seconds of its life) is recorded
-  without the tenant; the hostname and rule ids are still there.
-- With no tenant opted in, a sync that cannot list the boxes or the routes keeps
-  the patches on their routes and files hits under the owners of the last good
-  listing. With no good listing to go by (none since the daemon started, or
-  since the first patch was added on a host that had none), hits are recorded
-  without the tenant until a listing succeeds. A hit on a hostname or box
-  newer than the last good listing can lack it too.
+- For virtual patch hits the daemon lists the boxes and the routes when it reads
+  the hits, and files each under the owner that listing confirms. It is recorded
+  without a tenant when the listing fails, when the hostname has no active route
+  any more, or when the route's box is not in it, as for a box on a peer
+  backend. An earlier listing or the box's name is never used instead. The
+  hostname and rule ids are recorded either way. To find these entries, look for
+  `virtual_patch_match` entries with an empty resource id.
 - Caddy's own log in the ingress container does carry request data (the URI,
   the client address and the matched fragment). Treat that journal accordingly.
 

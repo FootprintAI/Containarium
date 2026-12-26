@@ -195,8 +195,9 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
    route sync stops applying a patch the moment it expires.
 
    The requests a patch matched are entries of their own, resource type
-   `virtual_patch_match`, resource id the tenant that owns the host. The detail
-   has the host, the rule ids and how many requests one 15-second pass read:
+   `virtual_patch_match`, resource id the tenant that owns the host (empty when
+   that could not be confirmed). The detail has the host, the rule ids and how
+   many requests one 15-second pass read:
 
    | Action | When |
    | --- | --- |

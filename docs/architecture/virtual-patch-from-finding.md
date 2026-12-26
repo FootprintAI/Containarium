@@ -154,7 +154,9 @@ expiry per active patch for a metrics alert.
 
 A request a patch matched is audited as `virtual_patch.blocked` or
 `virtual_patch.detected`, resource type `virtual_patch_match`, with the host and
-rule ids, under the tenant that owns the host. (Decided 2026-12-26 on #4159.)
+rule ids, under the tenant that owns the host. A hit whose owner a current
+listing does not confirm is stored without a tenant, never under one that may be
+wrong. (Both decided 2026-12-26 on #4159.)
 
 ## Contracts
 

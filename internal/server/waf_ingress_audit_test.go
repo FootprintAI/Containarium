@@ -52,6 +52,10 @@ type collectorFixture struct {
 	failing bool
 	audited []*audit.AuditEntry
 	cursors memCursors
+	// What a listing of the route owners made now answers, and how many were.
+	owners    map[string]string
+	ownersErr error
+	listings  int
 }
 
 func (f *collectorFixture) collector() *wafMatchCollector {
@@ -70,6 +74,10 @@ func (f *collectorFixture) collector() *wafMatchCollector {
 		},
 		func() (map[string]string, bool) {
 			return map[string]string{"a.example.com": "alice", "b.example.com": "bob"}, f.synced
+		},
+		func(context.Context) (map[string]string, error) {
+			f.listings++
+			return f.owners, f.ownersErr
 		},
 		func(_ context.Context, e *audit.AuditEntry) error {
 			if f.failing {
@@ -211,10 +219,10 @@ func TestWafMatchCollectorKeepsAHalfReadRequest(t *testing.T) {
 func TestWafRouteTenantsMatchesAnyCase(t *testing.T) {
 	got := wafTenantsByHost(app.IngressWAFReport{
 		Routes: []app.WAFRouteOutcome{{Host: "App.Example.com", Tenant: "alice"}},
-		// A patched host whose tenant has no WAF policy is only here.
-		Patches: []app.PatchOutcome{{Host: "Shop.Example.com", Tenant: "bob"}},
+		// The first is on no route a tenant policy asks about.
+		Patches: []app.PatchOutcome{{Host: "Shop.Example.com"}, {Host: "APP.example.com"}},
 	})
-	if got["app.example.com"] != "alice" || got["shop.example.com"] != "bob" {
+	if tenant, ok := got["shop.example.com"]; got["app.example.com"] != "alice" || !ok || tenant != "" {
 		t.Errorf("hosts = %v", got)
 	}
 }
@@ -328,7 +336,7 @@ func TestWafMatchCollectorRecordsVirtualPatchHits(t *testing.T) {
 	lines := slices.Concat(
 		patchLines("p0", "a.example.com", true), patchLines("p1", "a.example.com", false),
 		blockedLines("t0", "a.example.com"))
-	f := &collectorFixture{synced: true, cursors: memCursors{}, batches: []waflog.Batch{{Messages: lines, Cursor: "c1"}}}
+	f := &collectorFixture{synced: true, owners: map[string]string{"a.example.com": "alice"}, cursors: memCursors{}, batches: []waflog.Batch{{Messages: lines, Cursor: "c1"}}}
 	f.collector().poll(context.Background())
 
 	type row struct {
@@ -361,7 +369,8 @@ func TestWafMatchCollectorOverflowKeepsVirtualPatchHitsApart(t *testing.T) {
 	}
 	lines = append(lines, blockedLines("t0", "b.example.com")...)
 	lines = append(lines, patchLines("p0", "b.example.com", true)...)
-	f := &collectorFixture{synced: true, cursors: memCursors{}, batches: []waflog.Batch{{Messages: lines, Cursor: "c1"}}}
+	f := &collectorFixture{synced: true, owners: map[string]string{"b.example.com": "bob"}, cursors: memCursors{},
+		batches: []waflog.Batch{{Messages: lines, Cursor: "c1"}}}
 	f.collector().poll(context.Background())
 	if len(f.audited) != wafMaxEntriesPerPoll+2 {
 		t.Fatalf("entries = %d, want %d plus two", len(f.audited), wafMaxEntriesPerPoll)
@@ -369,5 +378,60 @@ func TestWafMatchCollectorOverflowKeepsVirtualPatchHitsApart(t *testing.T) {
 	last := f.audited[len(f.audited)-1]
 	if last.Action != "virtual_patch.blocked" || last.ResourceType != "virtual_patch_match" || last.ResourceID != "bob" || !wafDetail(t, last).Overflow {
 		t.Errorf("last entry = %+v", last)
+	}
+}
+
+// A patch hit is filed under the owner a listing made now confirms, or under
+// none: the tenant the last route sync had (alice) may no longer be the owner
+// (#4159). The tenant's own WAF match keeps going by the route sync.
+func TestWafMatchCollectorFilesPatchHitsOnlyUnderAConfirmedTenant(t *testing.T) {
+	var filler []string
+	for i := range wafMaxEntriesPerPoll {
+		filler = append(filler, blockedLines(fmt.Sprint("n", i), fmt.Sprintf("noise%d.example.com", i))...)
+	}
+	for name, tc := range map[string]struct {
+		owners map[string]string
+		err    error
+		want   string
+	}{
+		"confirmed":      {owners: map[string]string{"a.example.com": "alice"}, want: "alice"},
+		"moved":          {owners: map[string]string{"a.example.com": "bob"}, want: "bob"},
+		"not listed":     {owners: map[string]string{"b.example.com": "bob"}},
+		"listing failed": {err: errors.New("incus is not answering")},
+	} {
+		for _, overflow := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, overflow %v", name, overflow), func(t *testing.T) {
+				lines := slices.Concat(patchLines("p0", "a.example.com", true), patchLines("p1", "a.example.com", false),
+					blockedLines("t0", "a.example.com"))
+				if overflow {
+					lines = slices.Concat(filler, lines)
+				}
+				f := &collectorFixture{synced: true, owners: tc.owners, ownersErr: tc.err, cursors: memCursors{},
+					batches: []waflog.Batch{{Messages: lines, Cursor: "c1"}}}
+				f.collector().poll(context.Background())
+				if len(f.audited) < 3 {
+					t.Fatalf("entries = %d, want the two patch hits and the WAF match", len(f.audited))
+				}
+				for i, e := range f.audited[len(f.audited)-3:] {
+					want := tc.want
+					if i == 2 {
+						want = "alice"
+					}
+					if d := wafDetail(t, e); e.ResourceID != want || d.Host != "a.example.com" || d.Overflow != overflow {
+						t.Errorf("%s: tenant %q, detail %+v, want tenant %q", e.Action, e.ResourceID, d, want)
+					}
+				}
+				if f.listings != 1 {
+					t.Errorf("listed the owners %d times in one pass, want once", f.listings)
+				}
+			})
+		}
+	}
+
+	// With no patch hit nothing is listed.
+	f := &collectorFixture{synced: true, cursors: memCursors{}, batches: []waflog.Batch{{Messages: blockedLines("t0", "a.example.com"), Cursor: "c1"}}}
+	f.collector().poll(context.Background())
+	if len(f.audited) != 1 || f.listings != 0 {
+		t.Errorf("entries = %d, listings = %d, want one entry and no listing", len(f.audited), f.listings)
 	}
 }

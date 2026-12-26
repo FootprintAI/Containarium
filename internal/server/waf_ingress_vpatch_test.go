@@ -99,90 +99,67 @@ func TestWafIngressSource_VirtualPatches(t *testing.T) {
 	}
 }
 
-// A patched host has its tenant with no tenant opted in to the ingress WAF, so
-// that a hit is filed under it. Not knowing the boxes must not keep the patch
-// off the route (#4159).
-func TestWafIngressSource_PatchedHostTenantWithoutAnyPolicy(t *testing.T) {
+// confirmedTenants names only the owner a listing made now proves: not the one
+// of an earlier listing, and not the one a box's name suggests (#4159).
+func TestWafIngressSource_ConfirmedTenants(t *testing.T) {
 	f := newWafIngressFixture(true)
-	mem := NewMemVirtualPatchStore()
-	f.source.setPatches(func() VirtualPatchStore { return mem })
-	f.containers = []incus.ContainerInfo{{Name: "box-7", Tenant: "labelled", IPAddress: "10.0.0.3"}}
-	f.routes.records = []*app.RouteRecord{{FullDomain: "shop.example.com", ContainerName: "box-7", TargetIP: "10.0.0.3"}}
+	f.containers = []incus.ContainerInfo{
+		{Name: "box-7", Tenant: "labelled", IPAddress: "10.0.0.3"},
+		{Name: "infra", IPAddress: "10.0.0.9"},
+	}
+	f.routes.records = []*app.RouteRecord{
+		{FullDomain: "Shop.example.com", ContainerName: "box-7", TargetIP: "10.0.0.3"},
+		{FullDomain: "byip.example.com", TargetIP: "10.0.0.3"},
+		{FullDomain: "infra.example.com", ContainerName: "infra", TargetIP: "10.0.0.9"},
+		// Not in the listing: on a peer, or its details could not be read.
+		{FullDomain: "peer.example.com", ContainerName: "peer-container", TargetIP: "10.9.0.1"},
+		{FullDomain: "gone.example.com", TargetIP: "10.0.0.77"},
+	}
+	check := func(step string, want map[string]string) {
+		t.Helper()
+		got, err := f.source.confirmedTenants(context.Background())
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		for _, host := range []string{"shop.example.com", "byip.example.com", "infra.example.com", "peer.example.com", "gone.example.com"} {
+			if got[host] != want[host] {
+				t.Errorf("%s: tenant of %s = %q, want %q", step, host, got[host], want[host])
+			}
+		}
+	}
+	check("listed", map[string]string{"shop.example.com": "labelled", "byip.example.com": "labelled"})
 
-	// Neither a policy nor a patch: nothing to resolve.
-	f.route(t, "shop.example.com", "10.0.0.3")
-	if f.listed != 0 {
-		t.Errorf("listed the boxes %d times with nothing to resolve", f.listed)
+	// The last good listing is known, and is not used.
+	for name, fail := range map[string]func(error){
+		"boxes":  func(err error) { f.incusErr = err },
+		"routes": func(err error) { f.routes.err = err },
+	} {
+		fail(errors.New("not answering"))
+		if got, err := f.source.confirmedTenants(context.Background()); err == nil || len(got) != 0 {
+			t.Errorf("%s not listed: tenants = %v, err = %v, want an error and none", name, got, err)
+		}
+		fail(nil)
 	}
 
+	// The address now belongs to another tenant's box, and the host moved.
+	f.containers = []incus.ContainerInfo{{Name: "box-8", Tenant: "other", IPAddress: "10.0.0.3"}}
+	f.routes.records[0].ContainerName = "box-8"
+	check("moved", map[string]string{"shop.example.com": "other", "byip.example.com": "other"})
+}
+
+// Patches alone need no owner: the route sync does not list the boxes for them,
+// so a box listing that fails does not keep a patch off its route.
+func TestWafIngressSource_PatchesNeedNoOwner(t *testing.T) {
+	f := newWafIngressFixture(true)
+	f.incusErr = errors.New("incus is not answering")
+	mem := NewMemVirtualPatchStore()
+	f.source.setPatches(func() VirtualPatchStore { return mem })
 	now := time.Now()
 	if _, err := mem.Create(context.Background(), &pb.VirtualPatch{Id: "p1", Tenant: "labelled", Host: "shop.example.com",
 		CveId: "CVE-2021-44228", CreatedAt: timestamppb.New(now), ExpiresAt: timestamppb.New(now.Add(time.Hour))}); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.route(t, "shop.example.com", "10.0.0.3"); got.Tenant != "labelled" || got.Policy != nil {
-		t.Errorf("route = %+v, want tenant labelled and no policy", got)
-	}
-
-	fresh := newWafIngressFixture(true)
-	fresh.source.setPatches(func() VirtualPatchStore { return mem })
-	fresh.incusErr = errors.New("incus is not answering")
-	if got, _ := ingressPatches(t, fresh.source, "shop.example.com"); len(got) != 1 {
-		t.Errorf("patches = %v with the boxes unknown, want the patch", got)
-	}
-}
-
-// Once a patched host's tenant is known, a read that cannot list the boxes or
-// the routes keeps it, and still takes the patches just read (#4159).
-func TestWafIngressSource_PatchedHostKeepsItsTenantOnAFailedListing(t *testing.T) {
-	for name, fail := range map[string]func(f *wafIngressFixture, err error){
-		"boxes":  func(f *wafIngressFixture, err error) { f.incusErr = err },
-		"routes": func(f *wafIngressFixture, err error) { f.routes.err = err },
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newWafIngressFixture(true)
-			mem := NewMemVirtualPatchStore()
-			f.source.setPatches(func() VirtualPatchStore { return mem })
-			f.containers = []incus.ContainerInfo{{Name: "box-7", Tenant: "labelled", IPAddress: "10.0.0.3"}}
-			f.routes.records = []*app.RouteRecord{{FullDomain: "shop.example.com", ContainerName: "box-7", TargetIP: "10.0.0.3"}}
-			now := time.Now()
-			patch := func(id string) {
-				t.Helper()
-				if _, err := mem.Create(context.Background(), &pb.VirtualPatch{Id: id, Tenant: "labelled", Host: "shop.example.com",
-					CveId: "CVE-2021-44228", CreatedAt: timestamppb.New(now), ExpiresAt: timestamppb.New(now.Add(time.Hour))}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			// The proxy's address, not the box's, so that only the route's
-			// record leads to the tenant.
-			tenant := func() string {
-				t.Helper()
-				return f.route(t, "shop.example.com", "10.0.0.99").Tenant
-			}
-
-			patch("p1")
-			if got := tenant(); got != "labelled" {
-				t.Fatalf("tenant = %q after a good read, want labelled", got)
-			}
-
-			fail(f, errors.New("not answering"))
-			patch("p2")
-			// More than one failed read in a row: the owners are carried on.
-			for i := range 2 {
-				if got := tenant(); got != "labelled" {
-					t.Errorf("tenant = %q after failed listing %d, want the last known, labelled", got, i+1)
-				}
-			}
-			if got, _ := ingressPatches(t, f.source, "shop.example.com"); len(got) != 1 || got[0].ID != "p2" {
-				t.Errorf("patches = %v, want the one just read, p2, which replaced p1", got)
-			}
-
-			// A good listing replaces what was carried over.
-			fail(f, nil)
-			f.containers[0].Tenant = "moved"
-			if got := tenant(); got != "moved" {
-				t.Errorf("tenant = %q once the listing is back, want moved", got)
-			}
-		})
+	if got, _ := ingressPatches(t, f.source, "shop.example.com"); len(got) != 1 || f.listed != 0 {
+		t.Errorf("patches = %v after %d box listings, want the patch and no listing", got, f.listed)
 	}
 }

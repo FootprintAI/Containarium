@@ -136,38 +136,36 @@ func (s *wafIngressSource) read(ctx context.Context) (*wafSnapshot, error) {
 			})
 		}
 	}
-	// With no tenant opted in and no patch there is nothing to resolve.
-	if !snap.selects && len(snap.patches) == 0 {
+	// With no tenant opted in there is nothing to resolve.
+	if !snap.selects {
 		return snap, nil
 	}
 	if err := s.resolveOwners(ctx, snap); err != nil {
-		if snap.selects {
-			return nil, err
-		}
-		// Only a patch hit's audit entry needs the owner here: not knowing it
-		// must not keep the patch off its route.
-		if s.keepOwners(snap) {
-			log.Printf("[waf] virtual patch hits are recorded under the last known tenants: %v", err)
-		} else {
-			log.Printf("[waf] virtual patch hits may be recorded without their tenant: %v", err)
-		}
+		return nil, err
 	}
 	return snap, nil
 }
 
-// keepOwners gives snap the owners of the previous snapshot, and is false when
-// that one has none.
-func (s *wafIngressSource) keepOwners(snap *wafSnapshot) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.last == nil || !s.last.owned {
-		return false
+// confirmedTenants lists the boxes and the routes now and returns the tenant of
+// each route's box, by lower-cased hostname. Unlike a snapshot it never answers
+// with an earlier read, and a route whose box is not in the listing is left
+// out: neither an old owner nor the box's name proves whose the host is (#4159).
+func (s *wafIngressSource) confirmedTenants(ctx context.Context) (map[string]string, error) {
+	now := &wafSnapshot{records: map[string]*app.RouteRecord{}, tenants: map[string]string{}, byIP: map[string]string{}}
+	if err := s.resolveOwners(ctx, now); err != nil {
+		return nil, err
 	}
-	// All three together: they are one reading of the host. Sharing the maps is
-	// safe, a returned snapshot is not changed.
-	snap.records, snap.tenants, snap.byIP = s.last.records, s.last.tenants, s.last.byIP
-	snap.owned = true
-	return true
+	out := make(map[string]string, len(now.records))
+	for host, r := range now.records {
+		name := r.ContainerName
+		if name == "" {
+			name = now.byIP[r.TargetIP]
+		}
+		if tenant, listed := now.tenants[name]; listed {
+			out[host] = tenant
+		}
+	}
+	return out, nil
 }
 
 // resolveOwners fills in what says whose each route is.
@@ -191,7 +189,6 @@ func (s *wafIngressSource) resolveOwners(ctx context.Context, snap *wafSnapshot)
 			snap.records[strings.ToLower(r.FullDomain)] = r
 		}
 	}
-	snap.owned = true
 	return nil
 }
 
@@ -203,7 +200,6 @@ func wafSelectsIngress(p *pb.TenantWafPolicy) bool {
 type wafSnapshot struct {
 	hostArmed bool
 	selects   bool
-	owned     bool // records, tenants and byIP are from a complete listing, this read's or an earlier one's
 	policies  map[string]*pb.TenantWafPolicy
 	records   map[string]*app.RouteRecord   // by lower-cased hostname
 	tenants   map[string]string             // box name -> tenant ("" = none)

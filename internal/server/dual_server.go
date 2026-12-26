@@ -346,9 +346,10 @@ type DualServer struct {
 	gatewayServer            *gateway.GatewayServer
 	tokenManager             *auth.TokenManager
 	authMiddleware           *auth.AuthMiddleware
-	routeHosting             *routeHosting        // route store + Caddy sync (#3331); nil without route persistence
-	virtualPatchSweeper      *virtualPatchSweeper // virtual patch lifecycle (#4113)
-	passthroughSync          *passthroughSync     // nil without a NetworkServer and Postgres; built and started once the store installs (#3333)
+	routeHosting             *routeHosting                                    // route store + Caddy sync (#3331); nil without route persistence
+	wafPatchTenants          func(context.Context) (map[string]string, error) // whose each route host is, listed now (#4159); nil without routeHosting
+	virtualPatchSweeper      *virtualPatchSweeper                             // virtual patch lifecycle (#4113)
+	passthroughSync          *passthroughSync                                 // nil without a NetworkServer and Postgres; built and started once the store installs (#3333)
 	collaboratorStore        *collaborator.Store
 	daemonConfigStore        *app.DaemonConfigStore
 	metricsCollector         *metrics.Collector
@@ -944,6 +945,8 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 	// Postgres answers, and read by its consumers through a live accessor.
 	var appHostingFamily *appHosting
 	var routeHostingFamily *routeHosting
+	// wafPatchTenants is set with routeHostingFamily.
+	var wafPatchTenants func(context.Context) (map[string]string, error)
 	// coreServices is hoisted so alert setup can reference it later
 	var coreServices *CoreServices
 	// postgresConnString is hoisted so collaborator init (after skipAppHosting) can use it
@@ -1229,6 +1232,7 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 					incusClient.ListContainers, appconfig.LoadNetwork().PolicyEnforce)
 				source.setPatches(virtualPatchServer.store.Load)
 				routeProxy.SetIngressWAFSource(source)
+				wafPatchTenants = source.confirmedTenants
 				virtualPatchServer.setIngress(source.routeOwner, wafEdgeOf(routeProxy), wafServer.store.Load)
 				reporter := &wafIngressReporter{edge: wafEdgeOf(routeProxy), source: source}
 				if networkServer != nil {
@@ -3231,6 +3235,7 @@ skipAppHosting:
 		tokenManager:           tokenManager,
 		authMiddleware:         authMiddleware,
 		routeHosting:           routeHostingFamily,
+		wafPatchTenants:        wafPatchTenants,
 		virtualPatchSweeper:    virtualPatchSweeper,
 		passthroughSync:        passthroughSyncLoop,
 		collaboratorStore:      collabStore,
@@ -3593,7 +3598,7 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 	}
 	// #662: the ingress WAF's matches reach the audit log.
 	if ds.routeHosting != nil {
-		startWafMatchCollector(ctx, ds.routeHosting.proxyManager(), func() (incus.Backend, error) {
+		startWafMatchCollector(ctx, ds.routeHosting.proxyManager(), ds.wafPatchTenants, func() (incus.Backend, error) {
 			client, err := incus.New()
 			if err != nil {
 				return nil, err

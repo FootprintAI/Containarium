@@ -165,7 +165,7 @@ func TestWAFRealCaddy_VirtualPatchAudit(t *testing.T) {
 				batch := waflog.Batch{Messages: complete[read:]}
 				read = len(complete)
 				return batch, nil
-			}, wafRouteTenants(proxy), func(_ context.Context, e *audit.AuditEntry) error {
+			}, wafRouteTenants(proxy), source.confirmedTenants, func(_ context.Context, e *audit.AuditEntry) error {
 				t.Logf("audit: %s %s %q %s", e.Action, e.ResourceType, e.ResourceID, e.Detail)
 				if strings.Contains(e.Detail, "jndi") {
 					t.Errorf("the entry carries request data: %s", e.Detail)

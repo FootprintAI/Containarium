@@ -67,8 +67,11 @@ type wafMatchCollector struct {
 	read func(cursor string, since time.Time) (waflog.Batch, error)
 	// tenants maps route hosts to tenants; false before the first route sync.
 	tenants func() (map[string]string, bool)
-	record  func(context.Context, *audit.AuditEntry) error
-	cursors wafCursorStore // nil: the position is kept in memory only
+	// patchTenants lists, now, whose each route host is. Asked only when a
+	// virtual patch hit was read.
+	patchTenants func(context.Context) (map[string]string, error)
+	record       func(context.Context, *audit.AuditEntry) error
+	cursors      wafCursorStore // nil: the position is kept in memory only
 
 	assembler *waflog.Assembler
 	since     time.Time
@@ -81,10 +84,11 @@ type wafMatchCollector struct {
 func newWafMatchCollector(
 	read func(string, time.Time) (waflog.Batch, error),
 	tenants func() (map[string]string, bool),
+	patchTenants func(context.Context) (map[string]string, error),
 	record func(context.Context, *audit.AuditEntry) error,
 	cursors wafCursorStore,
 ) *wafMatchCollector {
-	return &wafMatchCollector{read: read, tenants: tenants, record: record, cursors: cursors,
+	return &wafMatchCollector{read: read, tenants: tenants, patchTenants: patchTenants, record: record, cursors: cursors,
 		assembler: waflog.NewAssembler(), since: time.Now()}
 }
 
@@ -144,8 +148,29 @@ func (c *wafMatchCollector) poll(ctx context.Context) {
 	if n := c.assembler.TakeDropped(); n > 0 {
 		log.Printf("[waf] WARNING: too many unfinished requests in the ingress log; %d given up, their rule matches are not recorded", n)
 	}
+	if groups.patchHits() {
+		c.filePatchHits(ctx, groups)
+	}
 	c.unsent = groups.entries()
 	c.flush(ctx)
+}
+
+// filePatchHits gives the virtual patch hits the tenants a listing made now
+// confirms. A hit without one is recorded without a tenant, never under one
+// that may be wrong (#4159).
+func (c *wafMatchCollector) filePatchHits(ctx context.Context, groups *wafMatchGroups) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tenants, err := c.patchTenants(ctx)
+	if err != nil {
+		log.Printf("[waf] virtual patch hits are recorded without their tenant: %v", err)
+		return
+	}
+	for _, group := range slices.Concat(groups.order, groups.restOrder) {
+		if group.event.virtualPatch() {
+			group.tenant = tenants[group.detail.Host]
+		}
+	}
 }
 
 // loadCursor reads the stored position once; false to try again later.
@@ -218,6 +243,8 @@ type wafMatchGroup struct {
 // wafMatchEvent is what a match is recorded as.
 type wafMatchEvent struct{ action, resourceType string }
 
+func (e wafMatchEvent) virtualPatch() bool { return e.resourceType == auditResourcePatchMatch }
+
 func wafEventOf(m waflog.Match) wafMatchEvent {
 	switch {
 	case m.VirtualPatch && m.Blocked:
@@ -244,7 +271,7 @@ func (g *wafMatchGroups) add(m waflog.Match) {
 			g.overflow(event, m.Host)
 			return
 		}
-		group = &wafMatchGroup{event: event, tenant: g.hosts[m.Host], detail: wafMatchDetail{Host: m.Host, RuleIDs: m.RuleIDs}}
+		group = &wafMatchGroup{event: event, tenant: g.tenant(event, m.Host), detail: wafMatchDetail{Host: m.Host, RuleIDs: m.RuleIDs}}
 		g.byKey[key] = group
 		g.order = append(g.order, group)
 	}
@@ -254,18 +281,33 @@ func (g *wafMatchGroups) add(m waflog.Match) {
 // overflow counts a match that is not itemized. A host no route serves is not
 // named: only the route table bounds how many rows this can make.
 func (g *wafMatchGroups) overflow(event wafMatchEvent, host string) {
-	tenant, routed := g.hosts[host]
-	if !routed {
+	if _, routed := g.hosts[host]; !routed {
 		host = ""
 	}
 	key := fmt.Sprintf("%s %q", event.action, host)
 	group := g.rest[key]
 	if group == nil {
-		group = &wafMatchGroup{event: event, tenant: tenant, detail: wafMatchDetail{Host: host, Overflow: true}}
+		group = &wafMatchGroup{event: event, tenant: g.tenant(event, host), detail: wafMatchDetail{Host: host, Overflow: true}}
 		g.rest[key] = group
 		g.restOrder = append(g.restOrder, group)
 	}
 	group.detail.Requests++
+}
+
+// tenant is whose a match is as of the last route sync. A patch hit has none
+// until filePatchHits.
+func (g *wafMatchGroups) tenant(event wafMatchEvent, host string) string {
+	if event.virtualPatch() {
+		return ""
+	}
+	return g.hosts[host]
+}
+
+// patchHits reports whether a virtual patch hit was read.
+func (g *wafMatchGroups) patchHits() bool {
+	return slices.ContainsFunc(slices.Concat(g.order, g.restOrder), func(group *wafMatchGroup) bool {
+		return group.event.virtualPatch()
+	})
 }
 
 func (g *wafMatchGroups) entries() []*audit.AuditEntry {
@@ -310,7 +352,7 @@ func ingressCaddyExec(
 
 // startWafMatchCollector records the ingress WAF's matches while ctx lasts. It
 // does nothing on a host that does not offer the ingress WAF.
-func startWafMatchCollector(ctx context.Context, proxy *app.ProxyManager, connect func() (incus.Backend, error), auditStore *audit.Store, config *app.DaemonConfigStore) {
+func startWafMatchCollector(ctx context.Context, proxy *app.ProxyManager, patchTenants func(context.Context) (map[string]string, error), connect func() (incus.Backend, error), auditStore *audit.Store, config *app.DaemonConfigStore) {
 	if proxy == nil || !proxy.WAFOffered() || auditStore == nil {
 		return
 	}
@@ -339,7 +381,7 @@ func startWafMatchCollector(ctx context.Context, proxy *app.ProxyManager, connec
 	if config != nil {
 		cursors = config
 	}
-	c := newWafMatchCollector(journal.Read, wafRouteTenants(proxy), auditStore.Log, cursors)
+	c := newWafMatchCollector(journal.Read, wafRouteTenants(proxy), patchTenants, auditStore.Log, cursors)
 	go c.run(ctx)
 }
 
@@ -354,16 +396,19 @@ func wafRouteTenants(proxy *app.ProxyManager) func() (map[string]string, bool) {
 	}
 }
 
-// wafTenantsByHost keys the tenants of the routes and the patched hosts as a
-// Match names its host.
+// wafTenantsByHost keys the tenants of the routes as a Match names its host. A
+// patched host no tenant policy asks about is there without a tenant: a patch
+// hit is filed by confirmedTenants instead.
 func wafTenantsByHost(report app.IngressWAFReport) map[string]string {
 	hosts := make(map[string]string, len(report.Routes)+len(report.Patches))
 	for _, r := range report.Routes {
 		hosts[strings.ToLower(r.Host)] = r.Tenant
 	}
-	// A patched host is among the routes only if a tenant policy asks about it.
 	for _, o := range report.Patches {
-		hosts[strings.ToLower(o.Host)] = o.Tenant
+		host := strings.ToLower(o.Host)
+		if _, ok := hosts[host]; !ok {
+			hosts[host] = ""
+		}
 	}
 	return hosts
 }
