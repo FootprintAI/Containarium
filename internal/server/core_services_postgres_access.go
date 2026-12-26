@@ -20,17 +20,21 @@ const (
 	hbaMarker = "# containarium-core"
 
 	// replaceHBAScript replaces the managed lines of a pg_hba.conf with the
-	// given ones. Arguments: the file, the tag that ends a managed line, one
-	// exact line that is managed although it has no tag, then the new lines.
+	// given ones. Arguments: the file, the tag that ends a managed line, the
+	// exact lines that are managed although they have no tag (one argument,
+	// separated by newlines), then the new lines.
 	// The result is built next to the file and moved over it, so a failure
 	// part-way leaves the old rules, not a file with none; cp -p keeps the
 	// owner and mode Postgres needs.
 	replaceHBAScript = `set -e
-f=$1 tag=$2 untagged=$3; shift 3
+nl=$'\n'
+f=$1 tag=$2 untagged=$nl$3$nl; shift 3
 tmp=$f.containarium
 cp -p "$f" "$tmp"
 while IFS= read -r l || [ -n "$l" ]; do
-  case $l in *"$tag"|"$untagged") ;; *) printf '%s\n' "$l" ;; esac
+  case $l in *"$tag") continue ;; esac
+  case $untagged in *"$nl$l$nl"*) continue ;; esac
+  printf '%s\n' "$l"
 done <"$f" >"$tmp"
 printf '%s\n' "$@" >>"$tmp"
 mv -f "$tmp" "$f"`
@@ -112,6 +116,26 @@ func postgresHBAUntaggedBroadLine(cidr string) string {
 	return fmt.Sprintf("host    all             all             %s            md5", cidr)
 }
 
+// subnetSpellings returns the ways an earlier run may have written the core
+// subnet: cidr as configured, its network form, and the bridge's own address
+// with the same prefix. The configured value is normally the bridge address
+// ("10.100.0.1/24"), but the network form when looking it up failed, so one
+// start can differ from the next. bridgeIP may be empty; an address outside the
+// subnet is ignored.
+func subnetSpellings(cidr, bridgeIP string) []string {
+	out := []string{cidr}
+	_, network, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return out
+	}
+	out = append(out, network.String())
+	if ip := net.ParseIP(bridgeIP); ip != nil && network.Contains(ip) {
+		ones, _ := network.Mask.Size()
+		out = append(out, fmt.Sprintf("%s/%d", ip, ones))
+	}
+	return out
+}
+
 // grafanaClientIP is the address Grafana will connect from: the metrics
 // container's actual address if it already exists, otherwise the address it is
 // pinned to when it is created. Empty when neither is known.
@@ -190,9 +214,19 @@ func (cs *CoreServices) applyBroadHBA(ctx context.Context) error {
 // replaceManagedHBA makes lines the only pg_hba.conf lines written by this
 // code, whatever earlier runs left. Other lines are kept as they are.
 func (cs *CoreServices) replaceManagedHBA(lines ...string) error {
+	// The daemon runs on the host, so its address towards Postgres is the
+	// bridge's. Unknown means no scoped rules either: the caller falls back.
+	bridgeIP, err := localAddrFor(cs.postgresIP)
+	if err != nil {
+		bridgeIP = ""
+	}
+	var untagged []string
+	for _, cidr := range subnetSpellings(cs.config.NetworkCIDR, bridgeIP) {
+		untagged = append(untagged, postgresHBAUntaggedBroadLine(cidr))
+	}
 	cmd := append([]string{
 		"bash", "-c", replaceHBAScript, "bash",
-		pgHbaPath, hbaMarker, postgresHBAUntaggedBroadLine(cs.config.NetworkCIDR),
+		pgHbaPath, hbaMarker, strings.Join(untagged, "\n"),
 	}, lines...)
 	if err := cs.incusClient.Exec(CorePostgresContainer, cmd); err != nil {
 		return fmt.Errorf("failed to update pg_hba.conf: %w", err)

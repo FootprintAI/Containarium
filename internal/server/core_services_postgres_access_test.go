@@ -352,6 +352,36 @@ func TestConfigurePostgresAccess_RunAgain(t *testing.T) {
 		}
 	})
 
+	// The configured CIDR is the bridge's own address, or the network form when
+	// that lookup fails, so the old line can hold the other spelling.
+	for _, tc := range []struct{ name, daemonIP, configured, old string }{
+		{"network form configured, old line has the gateway address", daemonIP, cidr, "10.100.0.1/24"},
+		{"gateway address configured, old line has the network form", daemonIP, "10.100.0.1/24", cidr},
+		{"the gateway is not the first address", "10.100.0.254", cidr, "10.100.0.254/24"},
+	} {
+		t.Run("an old subnet line in the other spelling is removed: "+tc.name, func(t *testing.T) {
+			b := newAccessBox(t, nil)
+			cs := newAccessServices(t, b, tc.daemonIP, nil, login(nil))
+			cs.config.NetworkCIDR = tc.configured
+			operator := hbaOperatorLines + "\n" +
+				postgresHBAUntaggedBroadLine("192.0.2.0/24") + "\n" +
+				postgresHBAUntaggedBroadLine("10.100.0.0/16") + "\n"
+			b.hba.write(t, operator+postgresHBAUntaggedBroadLine(tc.old)+"\n")
+
+			limited, err := cs.configurePostgresAccess(t.Context())
+			if err != nil || !limited {
+				t.Fatalf("limited=%t err=%v", limited, err)
+			}
+			lines, err := postgresHBALines(DefaultPostgresUser, tc.daemonIP, pinned)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := b.hba.read(t), operator+strings.Join(lines, "\n")+"\n"; got != want {
+				t.Errorf("pg_hba.conf is:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+
 	t.Run("two fallback runs leave one subnet rule and say access is not limited", func(t *testing.T) {
 		b := newAccessBox(t, nil)
 		cs := newAccessServices(t, b, daemonIP, nil, login(errors.New("no pg_hba.conf entry")))
