@@ -436,7 +436,7 @@ variable "sentinel_service_account_email" {
 }
 
 variable "sentinel_service_account_scopes" {
-  description = "OAuth scopes for the sentinel instance only. null = use service_account_scopes."
+  description = "OAuth scopes for the sentinel instance only. null = use service_account_scopes. Must include compute-rw or cloud-platform: the sentinel starts a preempted spot host through the Compute Engine API, and compute-ro or logging scopes alone break spot recovery. Changing it stops and restarts the sentinel, which interrupts ingress."
   type        = list(string)
   default     = null
 }

@@ -134,6 +134,20 @@ narrower account than the backend. `sentinel_service_account_scopes` (default
 `null`, meaning `service_account_scopes`) sets the sentinel's OAuth scopes
 separately, so they can be narrower than the workload host's.
 
+The sentinel starts a preempted spot host through the Compute Engine API, so
+its scopes must include `compute-rw` (`https://www.googleapis.com/auth/compute`)
+or `cloud-platform`. With only `compute-ro` or logging and monitoring scopes
+the start call is refused and spot recovery stops working. Its account also
+needs the IAM permissions `compute.instances.get`, `compute.instances.start`
+and `compute.zoneOperations.list` in the spot host's project.
+
+Changing the sentinel's scopes or account (including `service_account_scopes`
+or `service_account_email` while the sentinel inherits them) stops and
+restarts the sentinel: Compute Engine only changes these on a stopped VM, and
+the module sets `allow_stopping_for_update`, so `terraform apply` does it in
+place. The sentinel holds the public IP, so SSH, HTTP and HTTPS ingress is
+down until it is running again. Apply such a change in a maintenance window.
+
 Tests: `bash scripts/test-startup-secrets.sh` (needs `terraform`).
 
 [#341]: https://github.com/FootprintAI/Containarium/issues/341
