@@ -90,6 +90,7 @@ type KeyStore struct {
 	configChanged bool
 	// removals records the backends that were ever removed, so that a sync
 	// still in flight cannot add one back (see removedSinceLocked).
+	// Never pruned: it holds one small entry per backend ID ever removed.
 	removals map[string]backendRemoval
 
 	// caTrustContent/caTrustVersion cache the SSH CA trust bundle relayed

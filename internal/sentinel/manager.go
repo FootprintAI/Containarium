@@ -205,8 +205,10 @@ type Manager struct {
 	keyResyncMu    sync.Mutex
 	keyResyncGates map[string]*keyResyncGate
 
-	// tunnelBackendMu keeps backends and keyStore in step when a tunnel spot
-	// reconnects while its earlier session is still being cleaned up.
+	// tunnelBackendMu serialises a tunnel spot's connect and disconnect: a spot
+	// can reconnect while its earlier session is still being cleaned up, and
+	// its backend, primary, certificates, keys and sync loops go together. It
+	// also guards Backend.syncCancel of tunnel backends.
 	tunnelBackendMu sync.Mutex
 
 	// Tunnel/hybrid mode: ConnMux-based HTTPS handling
@@ -2275,13 +2277,17 @@ func (m *Manager) OnTunnelConnect(spot *TunnelSpot) {
 		Provider:     NewTunnelProvider(nil, spot.ID), // tunnel provider can't restart VMs
 		Priority:     10,                              // lower priority than GCP for HTTP
 		Pool:         spot.Pool,
+		tunnelGen:    spot.Generation,
 	}
-	// Registered again in the key store too, or a removal by the disconnect of
-	// an earlier session of this spot could drop this backend's syncs.
+	// Held until the sync loops run: a disconnect in between would remove a
+	// backend that has no syncCancel yet, and its loops would never stop.
 	m.tunnelBackendMu.Lock()
+	defer m.tunnelBackendMu.Unlock()
+	if m.tunnelSupersededLocked(spot) {
+		log.Printf("[sentinel] ignoring connect of superseded tunnel %q gen=%d", b.ID, spot.Generation)
+		return
+	}
 	m.backends.Add(b)
-	m.keyStore.SetBackendPriority(b.ID, b.Priority)
-	m.tunnelBackendMu.Unlock()
 
 	log.Printf("[sentinel] tunnel connected: %q at %s (total backends: %d)", b.ID, b.IP, m.backends.Count())
 
@@ -2330,9 +2336,27 @@ func (m *Manager) OnTunnelConnect(spot *TunnelSpot) {
 	// Health check loop will pick it up and switch to proxy if needed
 }
 
-// OnTunnelDisconnect is called when a remote spot disconnects.
-func (m *Manager) OnTunnelDisconnect(spot *TunnelSpot) {
+// tunnelSupersededLocked reports whether a later session of the same spot has
+// registered its backend. Everything here is keyed by spot id, so a callback of
+// the earlier session would act on the later one's. The tunnel registry's own
+// generation check does not cover this: it ends before the callback runs.
+// Caller holds tunnelBackendMu.
+func (m *Manager) tunnelSupersededLocked(spot *TunnelSpot) bool {
+	b := m.backends.Get("tunnel-" + spot.ID)
+	return b != nil && b.tunnelGen > spot.Generation
+}
+
+// removeTunnelBackend drops everything a disconnected tunnel spot registered:
+// its primary, certificates, backend and keys. It returns the backend, or nil
+// when there was none or a later session of the spot owns it.
+func (m *Manager) removeTunnelBackend(spot *TunnelSpot) *Backend {
+	m.tunnelBackendMu.Lock()
+	defer m.tunnelBackendMu.Unlock()
 	backendID := "tunnel-" + spot.ID
+	if m.tunnelSupersededLocked(spot) {
+		log.Printf("[sentinel] ignoring disconnect of superseded tunnel %q gen=%d", backendID, spot.Generation)
+		return nil
+	}
 	if m.primaries != nil {
 		if n := m.primaries.UnregisterByBackendID(backendID); n > 0 {
 			log.Printf("[sentinel] removed %d primary registration(s) for disconnected tunnel %q", n, backendID)
@@ -2341,19 +2365,21 @@ func (m *Manager) OnTunnelDisconnect(spot *TunnelSpot) {
 	if m.certStore != nil {
 		m.certStore.DropBackend(backendID)
 	}
-	// Drop its users from the key store together with the backend (see
-	// tunnelBackendMu).
-	m.tunnelBackendMu.Lock()
 	removed := m.backends.Remove(backendID)
 	if removed != nil {
 		m.keyStore.RemoveBackend(backendID)
 	}
-	m.tunnelBackendMu.Unlock()
+	return removed
+}
+
+// OnTunnelDisconnect is called when a remote spot disconnects.
+func (m *Manager) OnTunnelDisconnect(spot *TunnelSpot) {
+	removed := m.removeTunnelBackend(spot)
 	if removed == nil {
 		return
 	}
 
-	log.Printf("[sentinel] tunnel disconnected: %q (remaining backends: %d)", backendID, m.backends.Count())
+	log.Printf("[sentinel] tunnel disconnected: %q (remaining backends: %d)", removed.ID, m.backends.Count())
 
 	// Remove this backend's users from sshpiper config. Apply() rewrites
 	// config.yaml, which sshpiperd's yaml plugin re-reads per connection — no
