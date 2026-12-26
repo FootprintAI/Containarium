@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.160.5] - 2026-12-26
+
+### Fixed
+
+- **A box run's `git commit` is no longer refused for the text of its message.**
+  The command guards read a quoted message as shell text, so an e-mail trailer
+  such as `Co-Authored-By: A <a@example.com>` counted as a write outside the
+  work directory and ended the run.
+
+## [0.160.4] - 2026-12-26
+
+
+### Fixed
+
+- **A daemon that started without its saved config now says so and can restart
+  itself to load it** (#4609). When PostgreSQL was not available at startup,
+  the daemon ran on its flag values until someone restarted it, even after
+  the database was back, and nothing reported it. The new readiness entry
+  `containarium.daemon_config`, `containarium doctor` and the log now show
+  it. With `CONTAINARIUM_RESTART_ON_POSTGRES_RECOVERY=1` the daemon restarts
+  once the saved config can be read. The saved settings are not overwritten
+  in the meantime.
+- **A failed read of the saved daemon config no longer overwrites it** (#4617).
+  When the daemon could not read its saved settings from PostgreSQL at
+  startup, it ran on flag defaults and could then save those defaults over the
+  stored base domain, ports, listen address and feature switches. Such a start
+  now leaves the saved settings alone and logs a warning. A successful read,
+  including an empty table on first start, saves as before.
+- **The model gateway counts Responses API usage against token budgets**
+  (#4628). Calls such as `POST /v1/responses` and `/v1/responses/compact`,
+  streamed or not, previously counted only against the request-rate limit, as
+  did image and transcription calls that report token usage and Anthropic's
+  `/v1/chat/completions`. The gateway no longer adds
+  `stream_options.include_usage` to a streamed Responses call.
+- **Terraform-built spot hosts get the current SSH login wrapper** (#4642).
+  The module's startup script installed an older copy: SSH to a stopped box
+  was refused instead of waking it, and collaborator logins failed. A host
+  built from now on gets the same wrapper as
+  `scripts/setup-ssh-container-proxy.sh`, and the daemon's wake-socket
+  directory. A host that was already set up keeps its old wrapper across
+  restarts: run `scripts/setup-ssh-container-proxy.sh` on it once.
+
 ## [0.160.3] - 2026-12-25
 
 
