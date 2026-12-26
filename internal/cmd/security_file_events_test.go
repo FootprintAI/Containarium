@@ -219,8 +219,8 @@ func TestPrintSentryStatus_FilePolicy(t *testing.T) {
 			{Container: "alice-container", Reason: "FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS"}, {Container: "bob-container", Reason: "SOMETHING_NEWER"}}},
 			want: []string{
 				"file-policy: ok\n",
-				"file-policy: unavailable for alice-container (its root file system is btrfs; nothing is recorded or refused there)\n",
-				"file-policy: unavailable for bob-container (SOMETHING_NEWER; nothing is recorded or refused there)\n",
+				"file-policy: unavailable for alice-container (its root file system is btrfs): the deny list refuses nothing there; an armed exec allow list stays armed and is expected to refuse every program (not yet checked on a real btrfs pool)\n",
+				"file-policy: unavailable for bob-container (SOMETHING_NEWER)\n",
 			}},
 		{name: "older daemon", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK"}, notWant: []string{"file-policy"}},
 	} {

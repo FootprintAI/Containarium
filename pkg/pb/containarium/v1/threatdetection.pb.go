@@ -840,7 +840,10 @@ const (
 	FilePolicyBoxUnavailableReason_FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED FilePolicyBoxUnavailableReason = 0
 	// The box's root file system is btrfs (a box on a btrfs pool). Each btrfs
 	// subvolume reports a device of its own, which is not the one the kernel
-	// hooks see, so no listed file would be matched (#4144).
+	// hooks see, so no listed file is expected to match (#4144). The deny list
+	// refuses nothing there. An exec allow list stays armed: in an enforced
+	// policy it is expected to refuse every program, admitted ones included
+	// (not yet checked on a real btrfs pool).
 	FilePolicyBoxUnavailableReason_FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS FilePolicyBoxUnavailableReason = 1
 )
 
@@ -3796,7 +3799,7 @@ type GetSentryStatusResponse struct {
 	// consumer died. Nothing is refused while unavailable; the flow rules and
 	// the exec and file-open telemetry keep running either way. "ok" is about
 	// the backend: file_policy_unavailable_boxes lists the boxes it does not
-	// cover.
+	// work in.
 	FilePolicy string `protobuf:"bytes,10,opt,name=file_policy,json=filePolicy,proto3" json:"file_policy,omitempty"`
 	// The kernel's cumulative counters for the file policy since the object
 	// loaded; unset while it is unavailable.
@@ -3813,7 +3816,7 @@ type GetSentryStatusResponse struct {
 	WorkspaceOpenPathsUnresolved int64 `protobuf:"varint,14,opt,name=workspace_open_paths_unresolved,json=workspaceOpenPathsUnresolved,proto3" json:"workspace_open_paths_unresolved,omitempty"`
 	// Running boxes the file policy is unavailable for although it is "ok" on
 	// this backend (#4144), as of the last reconcile pass, sorted by container.
-	// Nothing is recorded or refused in them, whatever their policy says.
+	// Their policy is still applied to the kernel; the reason says what follows.
 	// Empty while file_policy is not "ok": it is then unavailable everywhere.
 	FilePolicyUnavailableBoxes []*FilePolicyUnavailableBox `protobuf:"bytes,15,rep,name=file_policy_unavailable_boxes,json=filePolicyUnavailableBoxes,proto3" json:"file_policy_unavailable_boxes,omitempty"`
 	unknownFields              protoimpl.UnknownFields

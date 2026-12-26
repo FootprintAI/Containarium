@@ -71,12 +71,13 @@ type sentryFilePolicyUnavailableBox struct {
 	Reason    string `json:"reason"` // the proto enum name
 }
 
-// describe renders the reason; one this client does not know is shown as sent.
+// describe renders the reason and what follows from it; a reason this client
+// does not know is shown as sent, with no claim about what is refused.
 func (b sentryFilePolicyUnavailableBox) describe() string {
 	if b.Reason == pb.FilePolicyBoxUnavailableReason_FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS.String() {
-		return "its root file system is btrfs"
+		return "(its root file system is btrfs): the deny list refuses nothing there; an armed exec allow list stays armed and is expected to refuse every program (not yet checked on a real btrfs pool)"
 	}
-	return b.Reason
+	return "(" + b.Reason + ")"
 }
 
 // sentryFilePolicyCounters are int64 on the wire, which protojson renders as
@@ -145,7 +146,7 @@ func printSentryStatus(w interface{ Write([]byte) (int, error) }, out sentryStat
 	if out.FilePolicy != "" {
 		fmt.Fprintf(w, "file-policy: %s\n", out.FilePolicy)
 		for _, b := range out.FilePolicyUnavailableBoxes {
-			fmt.Fprintf(w, "file-policy: unavailable for %s (%s; nothing is recorded or refused there)\n", b.Container, b.describe())
+			fmt.Fprintf(w, "file-policy: unavailable for %s %s\n", b.Container, b.describe())
 		}
 		switch out.FilePolicyHookPath {
 		case "FILE_POLICY_HOOK_PATH_FMOD_RET":

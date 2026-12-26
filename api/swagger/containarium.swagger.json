@@ -17042,7 +17042,7 @@
         "FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS"
       ],
       "default": "FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED",
-      "description": "FilePolicyBoxUnavailableReason is why the file policy cannot work in one box\nof a backend whose kernel side is running.\n\n - FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS: The box's root file system is btrfs (a box on a btrfs pool). Each btrfs\nsubvolume reports a device of its own, which is not the one the kernel\nhooks see, so no listed file would be matched (#4144)."
+      "description": "FilePolicyBoxUnavailableReason is why the file policy cannot work in one box\nof a backend whose kernel side is running.\n\n - FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS: The box's root file system is btrfs (a box on a btrfs pool). Each btrfs\nsubvolume reports a device of its own, which is not the one the kernel\nhooks see, so no listed file is expected to match (#4144). The deny list\nrefuses nothing there. An exec allow list stays armed: in an enforced\npolicy it is expected to refuse every program, admitted ones included\n(not yet checked on a real btrfs pool)."
     },
     "FilePolicyCounters": {
       "type": "object",
@@ -18541,7 +18541,7 @@
         },
         "filePolicy": {
           "type": "string",
-          "description": "Host-side file policy (#4014, design #4002): \"ok\" while the fmod_ret\nprograms are attached and their decisions are flowing, or \"unavailable\n(\u003creason\u003e)\" when they could not be loaded or attached, or the decision\nconsumer died. Nothing is refused while unavailable; the flow rules and\nthe exec and file-open telemetry keep running either way. \"ok\" is about\nthe backend: file_policy_unavailable_boxes lists the boxes it does not\ncover."
+          "description": "Host-side file policy (#4014, design #4002): \"ok\" while the fmod_ret\nprograms are attached and their decisions are flowing, or \"unavailable\n(\u003creason\u003e)\" when they could not be loaded or attached, or the decision\nconsumer died. Nothing is refused while unavailable; the flow rules and\nthe exec and file-open telemetry keep running either way. \"ok\" is about\nthe backend: file_policy_unavailable_boxes lists the boxes it does not\nwork in."
         },
         "filePolicyCounters": {
           "$ref": "#/definitions/FilePolicyCounters",
@@ -18567,7 +18567,7 @@
             "type": "object",
             "$ref": "#/definitions/FilePolicyUnavailableBox"
           },
-          "description": "Running boxes the file policy is unavailable for although it is \"ok\" on\nthis backend (#4144), as of the last reconcile pass, sorted by container.\nNothing is recorded or refused in them, whatever their policy says.\nEmpty while file_policy is not \"ok\": it is then unavailable everywhere."
+          "description": "Running boxes the file policy is unavailable for although it is \"ok\" on\nthis backend (#4144), as of the last reconcile pass, sorted by container.\nTheir policy is still applied to the kernel; the reason says what follows.\nEmpty while file_policy is not \"ok\": it is then unavailable everywhere."
         }
       }
     },

@@ -757,7 +757,7 @@ message GetSentryStatusResponse {
   // consumer died. Nothing is refused while unavailable; the flow rules and
   // the exec and file-open telemetry keep running either way. "ok" is about
   // the backend: file_policy_unavailable_boxes lists the boxes it does not
-  // cover.
+  // work in.
   string file_policy = 10;
   // The kernel's cumulative counters for the file policy since the object
   // loaded; unset while it is unavailable.
@@ -774,7 +774,7 @@ message GetSentryStatusResponse {
   int64 workspace_open_paths_unresolved = 14;
   // Running boxes the file policy is unavailable for although it is "ok" on
   // this backend (#4144), as of the last reconcile pass, sorted by container.
-  // Nothing is recorded or refused in them, whatever their policy says.
+  // Their policy is still applied to the kernel; the reason says what follows.
   // Empty while file_policy is not "ok": it is then unavailable everywhere.
   repeated FilePolicyUnavailableBox file_policy_unavailable_boxes = 15;
 }
@@ -785,7 +785,10 @@ enum FilePolicyBoxUnavailableReason {
   FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED = 0;
   // The box's root file system is btrfs (a box on a btrfs pool). Each btrfs
   // subvolume reports a device of its own, which is not the one the kernel
-  // hooks see, so no listed file would be matched (#4144).
+  // hooks see, so no listed file is expected to match (#4144). The deny list
+  // refuses nothing there. An exec allow list stays armed: in an enforced
+  // policy it is expected to refuse every program, admitted ones included
+  // (not yet checked on a real btrfs pool).
   FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS = 1;
 }
 

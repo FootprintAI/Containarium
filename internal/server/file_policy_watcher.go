@@ -160,6 +160,9 @@ type FilePolicyWatcher struct {
 	noted   map[string]string // last logged problem per container, to log once
 	// unavailable holds the running boxes the policy cannot work in (#4144).
 	unavailable map[string]pb.FilePolicyBoxUnavailableReason
+	// rootNoted is what was last logged about each box's root file system. Kept
+	// apart from noted, which reconcileBox clears when a policy applies cleanly.
+	rootNoted map[string]string
 }
 
 // NewFilePolicyWatcher builds a watcher. enforceSwitch is the daemon-wide
@@ -177,6 +180,7 @@ func NewFilePolicyWatcher(store *threatdetect.FilePolicyStore, kernel FilePolicy
 		},
 		digests:     newDigestCache(execProcRoot),
 		unavailable: map[string]pb.FilePolicyBoxUnavailableReason{},
+		rootNoted:   map[string]string{},
 		applied:     map[string]appliedBox{},
 		noted:       map[string]string{},
 		status:      "unavailable (not started)",
@@ -212,36 +216,33 @@ func (w *FilePolicyWatcher) UnavailableBoxes() []*pb.FilePolicyUnavailableBox {
 	return out
 }
 
-// checkBox records whether the policy can work in a box and reports whether to
-// go on with it. A box it cannot work in gets nothing in the kernel: its deny
-// list would refuse nothing, and an armed exec allow list would refuse every
-// program (#4144).
-func (w *FilePolicyWatcher) checkBox(c incus.ContainerInfo) bool {
+// checkBox records whether the policy can work in a box. It only reports: the
+// policy is applied either way, so on btrfs an armed exec allow list stays
+// armed and fails closed, and a box cannot disarm its list by what its root
+// file system is (#4144).
+func (w *FilePolicyWatcher) checkBox(c incus.ContainerInfo) {
 	reason, err := w.boxReason(c.Pid)
-	if err != nil {
-		w.note(c.Name, fmt.Sprintf("cannot tell the box's file system: %v (previous state kept)", err))
-		return false
-	}
+	msg := ""
 	w.mu.Lock()
-	_, was := w.unavailable[c.Name]
-	if reason == boxAvailable {
+	switch {
+	case err != nil: // the last answer stands
+		msg = fmt.Sprintf("cannot tell the box's file system, so whether the file policy works in it: %v", err)
+	case reason == boxAvailable:
 		delete(w.unavailable, c.Name)
-	} else {
+	default:
 		w.unavailable[c.Name] = reason
+		msg = "file policy unavailable: the box's root file system is btrfs, whose files the kernel hooks are not expected to match; the deny list refuses nothing in it, and an armed exec allow list stays armed and is expected to refuse every program"
 	}
-	_, applied := w.applied[c.Name]
+	prev := w.rootNoted[c.Name]
+	if msg == "" {
+		delete(w.rootNoted, c.Name)
+	} else {
+		w.rootNoted[c.Name] = msg
+	}
 	w.mu.Unlock()
-	if reason == boxAvailable {
-		if was {
-			w.clearNote(c.Name)
-		}
-		return true
+	if msg != "" && msg != prev {
+		log.Printf("[file-policy] %q: %s", c.Name, msg)
 	}
-	if applied && !w.removeBox(c.Name) {
-		return false // noted; retried next pass
-	}
-	w.note(c.Name, "file policy unavailable: the box's root file system is btrfs, whose files the kernel hooks cannot match; nothing is recorded or refused in it")
-	return false
 }
 
 // note logs a per-container problem once until it changes or clears.
@@ -283,7 +284,11 @@ func (w *FilePolicyWatcher) Reconcile(ctx context.Context, containers []incus.Co
 	for name := range w.unavailable {
 		if _, still := running[name]; !still {
 			delete(w.unavailable, name)
-			delete(w.noted, name)
+		}
+	}
+	for name := range w.rootNoted {
+		if _, still := running[name]; !still {
+			delete(w.rootNoted, name)
 		}
 	}
 	var gone []string
@@ -307,26 +312,22 @@ func (w *FilePolicyWatcher) Reconcile(ctx context.Context, containers []incus.Co
 	}
 }
 
-// removeBox clears a box from the kernel and reports whether that worked.
-func (w *FilePolicyWatcher) removeBox(name string) bool {
+func (w *FilePolicyWatcher) removeBox(name string) {
 	w.mu.Lock()
 	cur := w.applied[name]
 	w.mu.Unlock()
 	if err := w.kernel.Remove(cur.cgroup); err != nil {
 		w.note(name, fmt.Sprintf("remove cgroup %d: %v (keys stay until the next pass)", cur.cgroup, err))
-		return false
+		return
 	}
 	w.mu.Lock()
 	delete(w.applied, name)
 	w.mu.Unlock()
 	w.clearNote(name)
-	return true
 }
 
 func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerInfo) {
-	if !w.checkBox(c) {
-		return
-	}
+	w.checkBox(c)
 	eff, err := w.store.Effective(ctx, c.Name)
 	if err != nil {
 		// Keep whatever is applied: a transient store error must neither wipe
