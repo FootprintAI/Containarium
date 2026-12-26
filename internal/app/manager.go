@@ -34,7 +34,8 @@ type Manager struct {
 	proxy       *ProxyManager
 	incusClient incus.Backend
 	baseDomain  string
-	// locks serialises DeployApp and DeleteApp of one app (#4542 B4).
+	// locks serialises DeployApp, the app lifecycle calls and DeleteApp of
+	// one app (#4542 B4, #4698).
 	locks appLocks
 	// finalSaveTimeout is the package default; tests shorten it.
 	finalSaveTimeout time.Duration
@@ -328,6 +329,15 @@ func (m *Manager) rollbackRoute(ctx context.Context, app *v1.App) {
 
 // StopApp stops a running application
 func (m *Manager) StopApp(ctx context.Context, username, appName string) (*v1.App, error) {
+	// Hold the app's lock, so this read-check-stop-save cannot race a
+	// deploy's final save: the lock is taken before the app is read and
+	// held until the state is saved (#4698).
+	release, err := m.locks.lock(ctx, username, appName)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	app, err := m.store.GetByName(ctx, username, appName)
 	if err != nil {
 		return nil, fmt.Errorf("app not found: %w", err)
@@ -358,6 +368,15 @@ func (m *Manager) StopApp(ctx context.Context, username, appName string) (*v1.Ap
 
 // StartApp starts a stopped application
 func (m *Manager) StartApp(ctx context.Context, username, appName string) (*v1.App, error) {
+	// Hold the app's lock, so this read-check-start-save cannot race a
+	// deploy's final save: the lock is taken before the app is read and
+	// held until the state is saved (#4698).
+	release, err := m.locks.lock(ctx, username, appName)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	app, err := m.store.GetByName(ctx, username, appName)
 	if err != nil {
 		return nil, fmt.Errorf("app not found: %w", err)
@@ -386,6 +405,15 @@ func (m *Manager) StartApp(ctx context.Context, username, appName string) (*v1.A
 
 // RestartApp restarts an application
 func (m *Manager) RestartApp(ctx context.Context, username, appName string) (*v1.App, error) {
+	// Hold the app's lock, so this read-check-restart-save sequence cannot
+	// race a deploy's final save: the lock is taken before the app is
+	// read and held until the last state is saved (#4698).
+	release, err := m.locks.lock(ctx, username, appName)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	app, err := m.store.GetByName(ctx, username, appName)
 	if err != nil {
 		return nil, fmt.Errorf("app not found: %w", err)
