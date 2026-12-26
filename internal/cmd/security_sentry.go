@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 var securityCmd = &cobra.Command{
@@ -58,8 +60,23 @@ type sentryStatusEnvelope struct {
 	FilePolicy         string                    `json:"filePolicy"`
 	FilePolicyCounters *sentryFilePolicyCounters `json:"filePolicyCounters"`
 	// FilePolicyHookPath (#4008) is the proto enum name.
-	FilePolicyHookPath string             `json:"filePolicyHookPath"`
-	Rules              []sentryRuleStatus `json:"rules"`
+	FilePolicyHookPath string `json:"filePolicyHookPath"`
+	// FilePolicyUnavailableBoxes (#4144): boxes an "ok" file policy does not cover.
+	FilePolicyUnavailableBoxes []sentryFilePolicyUnavailableBox `json:"filePolicyUnavailableBoxes"`
+	Rules                      []sentryRuleStatus               `json:"rules"`
+}
+
+type sentryFilePolicyUnavailableBox struct {
+	Container string `json:"container"`
+	Reason    string `json:"reason"` // the proto enum name
+}
+
+// describe renders the reason; one this client does not know is shown as sent.
+func (b sentryFilePolicyUnavailableBox) describe() string {
+	if b.Reason == pb.FilePolicyBoxUnavailableReason_FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS.String() {
+		return "its root file system is btrfs"
+	}
+	return b.Reason
 }
 
 // sentryFilePolicyCounters are int64 on the wire, which protojson renders as
@@ -127,6 +144,9 @@ func printSentryStatus(w interface{ Write([]byte) (int, error) }, out sentryStat
 	}
 	if out.FilePolicy != "" {
 		fmt.Fprintf(w, "file-policy: %s\n", out.FilePolicy)
+		for _, b := range out.FilePolicyUnavailableBoxes {
+			fmt.Fprintf(w, "file-policy: unavailable for %s (%s; nothing is recorded or refused there)\n", b.Container, b.describe())
+		}
 		switch out.FilePolicyHookPath {
 		case "FILE_POLICY_HOOK_PATH_FMOD_RET":
 			fmt.Fprintln(w, "file-policy-hook: fmod_ret")

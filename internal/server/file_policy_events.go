@@ -94,6 +94,8 @@ type FilePolicyEvents struct {
 	engine func(threatdetect.FilePolicyEvent) // nil = findings off
 	stats  func() (netbpf.FileStats, error)   // nil = no kernel counters
 	hook   netbpf.FileHookPath                // 0 = not attached
+	// unavailableBoxes lists the boxes the policy cannot work in; nil = none known.
+	unavailableBoxes func() []*pb.FilePolicyUnavailableBox
 }
 
 // NewFilePolicyEvents builds the hub. audit may be nil (no audit rows).
@@ -122,6 +124,25 @@ func (h *FilePolicyEvents) SetStatsSource(fn func() (netbpf.FileStats, error)) {
 	h.mu.Lock()
 	h.stats = fn
 	h.mu.Unlock()
+}
+
+// SetUnavailableBoxesSource wires the list of boxes the policy cannot work in
+// (FilePolicyWatcher.UnavailableBoxes, #4144).
+func (h *FilePolicyEvents) SetUnavailableBoxesSource(fn func() []*pb.FilePolicyUnavailableBox) {
+	h.mu.Lock()
+	h.unavailableBoxes = fn
+	h.mu.Unlock()
+}
+
+// UnavailableBoxes lists the running boxes the policy cannot work in.
+func (h *FilePolicyEvents) UnavailableBoxes() []*pb.FilePolicyUnavailableBox {
+	h.mu.Lock()
+	fn := h.unavailableBoxes
+	h.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn()
 }
 
 // SetHookPath records which kernel entry point is attached (#4008).

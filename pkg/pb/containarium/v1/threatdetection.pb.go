@@ -832,6 +832,57 @@ func (SentryState) EnumDescriptor() ([]byte, []int) {
 	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{11}
 }
 
+// FilePolicyBoxUnavailableReason is why the file policy cannot work in one box
+// of a backend whose kernel side is running.
+type FilePolicyBoxUnavailableReason int32
+
+const (
+	FilePolicyBoxUnavailableReason_FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED FilePolicyBoxUnavailableReason = 0
+	// The box's root file system is btrfs (a box on a btrfs pool). Each btrfs
+	// subvolume reports a device of its own, which is not the one the kernel
+	// hooks see, so no listed file would be matched (#4144).
+	FilePolicyBoxUnavailableReason_FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS FilePolicyBoxUnavailableReason = 1
+)
+
+// Enum value maps for FilePolicyBoxUnavailableReason.
+var (
+	FilePolicyBoxUnavailableReason_name = map[int32]string{
+		0: "FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED",
+		1: "FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS",
+	}
+	FilePolicyBoxUnavailableReason_value = map[string]int32{
+		"FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED": 0,
+		"FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS":       1,
+	}
+)
+
+func (x FilePolicyBoxUnavailableReason) Enum() *FilePolicyBoxUnavailableReason {
+	p := new(FilePolicyBoxUnavailableReason)
+	*p = x
+	return p
+}
+
+func (x FilePolicyBoxUnavailableReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (FilePolicyBoxUnavailableReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_containarium_v1_threatdetection_proto_enumTypes[12].Descriptor()
+}
+
+func (FilePolicyBoxUnavailableReason) Type() protoreflect.EnumType {
+	return &file_containarium_v1_threatdetection_proto_enumTypes[12]
+}
+
+func (x FilePolicyBoxUnavailableReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use FilePolicyBoxUnavailableReason.Descriptor instead.
+func (FilePolicyBoxUnavailableReason) EnumDescriptor() ([]byte, []int) {
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{12}
+}
+
 // FilePolicyHookPath is which kernel entry point enforces the file policy
 // (#4008). Both call the same decision function.
 type FilePolicyHookPath int32
@@ -869,11 +920,11 @@ func (x FilePolicyHookPath) String() string {
 }
 
 func (FilePolicyHookPath) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_threatdetection_proto_enumTypes[12].Descriptor()
+	return file_containarium_v1_threatdetection_proto_enumTypes[13].Descriptor()
 }
 
 func (FilePolicyHookPath) Type() protoreflect.EnumType {
-	return &file_containarium_v1_threatdetection_proto_enumTypes[12]
+	return &file_containarium_v1_threatdetection_proto_enumTypes[13]
 }
 
 func (x FilePolicyHookPath) Number() protoreflect.EnumNumber {
@@ -882,7 +933,7 @@ func (x FilePolicyHookPath) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use FilePolicyHookPath.Descriptor instead.
 func (FilePolicyHookPath) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{12}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{13}
 }
 
 // FileOpenAccess is the access mode of a sensitive file open, decoded from
@@ -923,11 +974,11 @@ func (x FileOpenAccess) String() string {
 }
 
 func (FileOpenAccess) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_threatdetection_proto_enumTypes[13].Descriptor()
+	return file_containarium_v1_threatdetection_proto_enumTypes[14].Descriptor()
 }
 
 func (FileOpenAccess) Type() protoreflect.EnumType {
-	return &file_containarium_v1_threatdetection_proto_enumTypes[13]
+	return &file_containarium_v1_threatdetection_proto_enumTypes[14]
 }
 
 func (x FileOpenAccess) Number() protoreflect.EnumNumber {
@@ -936,7 +987,7 @@ func (x FileOpenAccess) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use FileOpenAccess.Descriptor instead.
 func (FileOpenAccess) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{13}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{14}
 }
 
 // MinerSignatureKind is what a MinerSignature matches against (#2638).
@@ -987,11 +1038,11 @@ func (x MinerSignatureKind) String() string {
 }
 
 func (MinerSignatureKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_threatdetection_proto_enumTypes[14].Descriptor()
+	return file_containarium_v1_threatdetection_proto_enumTypes[15].Descriptor()
 }
 
 func (MinerSignatureKind) Type() protoreflect.EnumType {
-	return &file_containarium_v1_threatdetection_proto_enumTypes[14]
+	return &file_containarium_v1_threatdetection_proto_enumTypes[15]
 }
 
 func (x MinerSignatureKind) Number() protoreflect.EnumNumber {
@@ -1000,7 +1051,7 @@ func (x MinerSignatureKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use MinerSignatureKind.Descriptor instead.
 func (MinerSignatureKind) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{14}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{15}
 }
 
 // FlowProtocol is the IP protocol of a recorded flow.
@@ -1040,11 +1091,11 @@ func (x FlowProtocol) String() string {
 }
 
 func (FlowProtocol) Descriptor() protoreflect.EnumDescriptor {
-	return file_containarium_v1_threatdetection_proto_enumTypes[15].Descriptor()
+	return file_containarium_v1_threatdetection_proto_enumTypes[16].Descriptor()
 }
 
 func (FlowProtocol) Type() protoreflect.EnumType {
-	return &file_containarium_v1_threatdetection_proto_enumTypes[15]
+	return &file_containarium_v1_threatdetection_proto_enumTypes[16]
 }
 
 func (x FlowProtocol) Number() protoreflect.EnumNumber {
@@ -1053,7 +1104,7 @@ func (x FlowProtocol) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use FlowProtocol.Descriptor instead.
 func (FlowProtocol) EnumDescriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{15}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{16}
 }
 
 // FlowEvidence captures one triggering flow's 5-tuple and volume, attached to
@@ -3743,7 +3794,9 @@ type GetSentryStatusResponse struct {
 	// programs are attached and their decisions are flowing, or "unavailable
 	// (<reason>)" when they could not be loaded or attached, or the decision
 	// consumer died. Nothing is refused while unavailable; the flow rules and
-	// the exec and file-open telemetry keep running either way.
+	// the exec and file-open telemetry keep running either way. "ok" is about
+	// the backend: file_policy_unavailable_boxes lists the boxes it does not
+	// cover.
 	FilePolicy string `protobuf:"bytes,10,opt,name=file_policy,json=filePolicy,proto3" json:"file_policy,omitempty"`
 	// The kernel's cumulative counters for the file policy since the object
 	// loaded; unset while it is unavailable.
@@ -3758,8 +3811,13 @@ type GetSentryStatusResponse struct {
 	// resolve, so the prefix was never checked; cumulative since the object
 	// loaded. They also mark the period's trace records incomplete.
 	WorkspaceOpenPathsUnresolved int64 `protobuf:"varint,14,opt,name=workspace_open_paths_unresolved,json=workspaceOpenPathsUnresolved,proto3" json:"workspace_open_paths_unresolved,omitempty"`
-	unknownFields                protoimpl.UnknownFields
-	sizeCache                    protoimpl.SizeCache
+	// Running boxes the file policy is unavailable for although it is "ok" on
+	// this backend (#4144), as of the last reconcile pass, sorted by container.
+	// Nothing is recorded or refused in them, whatever their policy says.
+	// Empty while file_policy is not "ok": it is then unavailable everywhere.
+	FilePolicyUnavailableBoxes []*FilePolicyUnavailableBox `protobuf:"bytes,15,rep,name=file_policy_unavailable_boxes,json=filePolicyUnavailableBoxes,proto3" json:"file_policy_unavailable_boxes,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *GetSentryStatusResponse) Reset() {
@@ -3890,6 +3948,66 @@ func (x *GetSentryStatusResponse) GetWorkspaceOpenPathsUnresolved() int64 {
 	return 0
 }
 
+func (x *GetSentryStatusResponse) GetFilePolicyUnavailableBoxes() []*FilePolicyUnavailableBox {
+	if x != nil {
+		return x.FilePolicyUnavailableBoxes
+	}
+	return nil
+}
+
+// FilePolicyUnavailableBox is one box the file policy is unavailable for.
+type FilePolicyUnavailableBox struct {
+	state         protoimpl.MessageState         `protogen:"open.v1"`
+	Container     string                         `protobuf:"bytes,1,opt,name=container,proto3" json:"container,omitempty"`
+	Reason        FilePolicyBoxUnavailableReason `protobuf:"varint,2,opt,name=reason,proto3,enum=containarium.v1.FilePolicyBoxUnavailableReason" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FilePolicyUnavailableBox) Reset() {
+	*x = FilePolicyUnavailableBox{}
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FilePolicyUnavailableBox) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FilePolicyUnavailableBox) ProtoMessage() {}
+
+func (x *FilePolicyUnavailableBox) ProtoReflect() protoreflect.Message {
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FilePolicyUnavailableBox.ProtoReflect.Descriptor instead.
+func (*FilePolicyUnavailableBox) Descriptor() ([]byte, []int) {
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *FilePolicyUnavailableBox) GetContainer() string {
+	if x != nil {
+		return x.Container
+	}
+	return ""
+}
+
+func (x *FilePolicyUnavailableBox) GetReason() FilePolicyBoxUnavailableReason {
+	if x != nil {
+		return x.Reason
+	}
+	return FilePolicyBoxUnavailableReason_FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED
+}
+
 // FilePolicyCounters are the fmod_ret object's counters, summed over CPUs.
 type FilePolicyCounters struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3910,7 +4028,7 @@ type FilePolicyCounters struct {
 
 func (x *FilePolicyCounters) Reset() {
 	*x = FilePolicyCounters{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[37]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3922,7 +4040,7 @@ func (x *FilePolicyCounters) String() string {
 func (*FilePolicyCounters) ProtoMessage() {}
 
 func (x *FilePolicyCounters) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[37]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3935,7 +4053,7 @@ func (x *FilePolicyCounters) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilePolicyCounters.ProtoReflect.Descriptor instead.
 func (*FilePolicyCounters) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{37}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *FilePolicyCounters) GetDecisions() int64 {
@@ -3989,7 +4107,7 @@ type ExecEvent struct {
 
 func (x *ExecEvent) Reset() {
 	*x = ExecEvent{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[38]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4001,7 +4119,7 @@ func (x *ExecEvent) String() string {
 func (*ExecEvent) ProtoMessage() {}
 
 func (x *ExecEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[38]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4014,7 +4132,7 @@ func (x *ExecEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecEvent.ProtoReflect.Descriptor instead.
 func (*ExecEvent) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{38}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ExecEvent) GetContainer() string {
@@ -4055,7 +4173,7 @@ type StreamExecEventsResponse struct {
 
 func (x *StreamExecEventsResponse) Reset() {
 	*x = StreamExecEventsResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[39]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4067,7 +4185,7 @@ func (x *StreamExecEventsResponse) String() string {
 func (*StreamExecEventsResponse) ProtoMessage() {}
 
 func (x *StreamExecEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[39]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4080,7 +4198,7 @@ func (x *StreamExecEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamExecEventsResponse.ProtoReflect.Descriptor instead.
 func (*StreamExecEventsResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{39}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *StreamExecEventsResponse) GetEvent() *ExecEvent {
@@ -4108,7 +4226,7 @@ type StreamExecEventsRequest struct {
 
 func (x *StreamExecEventsRequest) Reset() {
 	*x = StreamExecEventsRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[40]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4120,7 +4238,7 @@ func (x *StreamExecEventsRequest) String() string {
 func (*StreamExecEventsRequest) ProtoMessage() {}
 
 func (x *StreamExecEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[40]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4133,7 +4251,7 @@ func (x *StreamExecEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamExecEventsRequest.ProtoReflect.Descriptor instead.
 func (*StreamExecEventsRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{40}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *StreamExecEventsRequest) GetContainer() string {
@@ -4179,7 +4297,7 @@ type FileOpenEvidence struct {
 
 func (x *FileOpenEvidence) Reset() {
 	*x = FileOpenEvidence{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[41]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4191,7 +4309,7 @@ func (x *FileOpenEvidence) String() string {
 func (*FileOpenEvidence) ProtoMessage() {}
 
 func (x *FileOpenEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[41]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4204,7 +4322,7 @@ func (x *FileOpenEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileOpenEvidence.ProtoReflect.Descriptor instead.
 func (*FileOpenEvidence) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{41}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *FileOpenEvidence) GetPid() uint32 {
@@ -4265,7 +4383,7 @@ type FileOpenEvent struct {
 
 func (x *FileOpenEvent) Reset() {
 	*x = FileOpenEvent{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[42]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4277,7 +4395,7 @@ func (x *FileOpenEvent) String() string {
 func (*FileOpenEvent) ProtoMessage() {}
 
 func (x *FileOpenEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[42]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4290,7 +4408,7 @@ func (x *FileOpenEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileOpenEvent.ProtoReflect.Descriptor instead.
 func (*FileOpenEvent) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{42}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *FileOpenEvent) GetContainer() string {
@@ -4331,7 +4449,7 @@ type StreamFileOpenEventsResponse struct {
 
 func (x *StreamFileOpenEventsResponse) Reset() {
 	*x = StreamFileOpenEventsResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[43]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4343,7 +4461,7 @@ func (x *StreamFileOpenEventsResponse) String() string {
 func (*StreamFileOpenEventsResponse) ProtoMessage() {}
 
 func (x *StreamFileOpenEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[43]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4356,7 +4474,7 @@ func (x *StreamFileOpenEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamFileOpenEventsResponse.ProtoReflect.Descriptor instead.
 func (*StreamFileOpenEventsResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{43}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *StreamFileOpenEventsResponse) GetEvent() *FileOpenEvent {
@@ -4381,7 +4499,7 @@ type StreamFileOpenEventsRequest struct {
 
 func (x *StreamFileOpenEventsRequest) Reset() {
 	*x = StreamFileOpenEventsRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[44]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4393,7 +4511,7 @@ func (x *StreamFileOpenEventsRequest) String() string {
 func (*StreamFileOpenEventsRequest) ProtoMessage() {}
 
 func (x *StreamFileOpenEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[44]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4406,7 +4524,7 @@ func (x *StreamFileOpenEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamFileOpenEventsRequest.ProtoReflect.Descriptor instead.
 func (*StreamFileOpenEventsRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{44}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *StreamFileOpenEventsRequest) GetContainer() string {
@@ -4447,7 +4565,7 @@ type BadDestinationEntry struct {
 
 func (x *BadDestinationEntry) Reset() {
 	*x = BadDestinationEntry{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[45]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4459,7 +4577,7 @@ func (x *BadDestinationEntry) String() string {
 func (*BadDestinationEntry) ProtoMessage() {}
 
 func (x *BadDestinationEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[45]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4472,7 +4590,7 @@ func (x *BadDestinationEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BadDestinationEntry.ProtoReflect.Descriptor instead.
 func (*BadDestinationEntry) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{45}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *BadDestinationEntry) GetCidr() string {
@@ -4504,7 +4622,7 @@ type ListBadDestinationsRequest struct {
 
 func (x *ListBadDestinationsRequest) Reset() {
 	*x = ListBadDestinationsRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[46]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4516,7 +4634,7 @@ func (x *ListBadDestinationsRequest) String() string {
 func (*ListBadDestinationsRequest) ProtoMessage() {}
 
 func (x *ListBadDestinationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[46]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4529,7 +4647,7 @@ func (x *ListBadDestinationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBadDestinationsRequest.ProtoReflect.Descriptor instead.
 func (*ListBadDestinationsRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{46}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{47}
 }
 
 type ListBadDestinationsResponse struct {
@@ -4541,7 +4659,7 @@ type ListBadDestinationsResponse struct {
 
 func (x *ListBadDestinationsResponse) Reset() {
 	*x = ListBadDestinationsResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[47]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4553,7 +4671,7 @@ func (x *ListBadDestinationsResponse) String() string {
 func (*ListBadDestinationsResponse) ProtoMessage() {}
 
 func (x *ListBadDestinationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[47]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4566,7 +4684,7 @@ func (x *ListBadDestinationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBadDestinationsResponse.ProtoReflect.Descriptor instead.
 func (*ListBadDestinationsResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{47}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ListBadDestinationsResponse) GetEntries() []*BadDestinationEntry {
@@ -4586,7 +4704,7 @@ type AddBadDestinationRequest struct {
 
 func (x *AddBadDestinationRequest) Reset() {
 	*x = AddBadDestinationRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[48]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4598,7 +4716,7 @@ func (x *AddBadDestinationRequest) String() string {
 func (*AddBadDestinationRequest) ProtoMessage() {}
 
 func (x *AddBadDestinationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[48]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4611,7 +4729,7 @@ func (x *AddBadDestinationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddBadDestinationRequest.ProtoReflect.Descriptor instead.
 func (*AddBadDestinationRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{48}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *AddBadDestinationRequest) GetCidr() string {
@@ -4637,7 +4755,7 @@ type AddBadDestinationResponse struct {
 
 func (x *AddBadDestinationResponse) Reset() {
 	*x = AddBadDestinationResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[49]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4649,7 +4767,7 @@ func (x *AddBadDestinationResponse) String() string {
 func (*AddBadDestinationResponse) ProtoMessage() {}
 
 func (x *AddBadDestinationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[49]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4662,7 +4780,7 @@ func (x *AddBadDestinationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddBadDestinationResponse.ProtoReflect.Descriptor instead.
 func (*AddBadDestinationResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{49}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *AddBadDestinationResponse) GetEntry() *BadDestinationEntry {
@@ -4681,7 +4799,7 @@ type RemoveBadDestinationRequest struct {
 
 func (x *RemoveBadDestinationRequest) Reset() {
 	*x = RemoveBadDestinationRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[50]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4693,7 +4811,7 @@ func (x *RemoveBadDestinationRequest) String() string {
 func (*RemoveBadDestinationRequest) ProtoMessage() {}
 
 func (x *RemoveBadDestinationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[50]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4706,7 +4824,7 @@ func (x *RemoveBadDestinationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveBadDestinationRequest.ProtoReflect.Descriptor instead.
 func (*RemoveBadDestinationRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{50}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *RemoveBadDestinationRequest) GetCidr() string {
@@ -4724,7 +4842,7 @@ type RemoveBadDestinationResponse struct {
 
 func (x *RemoveBadDestinationResponse) Reset() {
 	*x = RemoveBadDestinationResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[51]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4736,7 +4854,7 @@ func (x *RemoveBadDestinationResponse) String() string {
 func (*RemoveBadDestinationResponse) ProtoMessage() {}
 
 func (x *RemoveBadDestinationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[51]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4749,7 +4867,7 @@ func (x *RemoveBadDestinationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveBadDestinationResponse.ProtoReflect.Descriptor instead.
 func (*RemoveBadDestinationResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{51}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{52}
 }
 
 // MinerSignature is one entry of the miner-signature list: the embedded,
@@ -4768,7 +4886,7 @@ type MinerSignature struct {
 
 func (x *MinerSignature) Reset() {
 	*x = MinerSignature{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[52]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4780,7 +4898,7 @@ func (x *MinerSignature) String() string {
 func (*MinerSignature) ProtoMessage() {}
 
 func (x *MinerSignature) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[52]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4793,7 +4911,7 @@ func (x *MinerSignature) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MinerSignature.ProtoReflect.Descriptor instead.
 func (*MinerSignature) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{52}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *MinerSignature) GetKind() MinerSignatureKind {
@@ -4832,7 +4950,7 @@ type ListMinerSignaturesRequest struct {
 
 func (x *ListMinerSignaturesRequest) Reset() {
 	*x = ListMinerSignaturesRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[53]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4844,7 +4962,7 @@ func (x *ListMinerSignaturesRequest) String() string {
 func (*ListMinerSignaturesRequest) ProtoMessage() {}
 
 func (x *ListMinerSignaturesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[53]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4857,7 +4975,7 @@ func (x *ListMinerSignaturesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMinerSignaturesRequest.ProtoReflect.Descriptor instead.
 func (*ListMinerSignaturesRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{53}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{54}
 }
 
 type ListMinerSignaturesResponse struct {
@@ -4871,7 +4989,7 @@ type ListMinerSignaturesResponse struct {
 
 func (x *ListMinerSignaturesResponse) Reset() {
 	*x = ListMinerSignaturesResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[54]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4883,7 +5001,7 @@ func (x *ListMinerSignaturesResponse) String() string {
 func (*ListMinerSignaturesResponse) ProtoMessage() {}
 
 func (x *ListMinerSignaturesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[54]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4896,7 +5014,7 @@ func (x *ListMinerSignaturesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListMinerSignaturesResponse.ProtoReflect.Descriptor instead.
 func (*ListMinerSignaturesResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{54}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *ListMinerSignaturesResponse) GetSignatures() []*MinerSignature {
@@ -4923,7 +5041,7 @@ type AddMinerSignatureRequest struct {
 
 func (x *AddMinerSignatureRequest) Reset() {
 	*x = AddMinerSignatureRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[55]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4935,7 +5053,7 @@ func (x *AddMinerSignatureRequest) String() string {
 func (*AddMinerSignatureRequest) ProtoMessage() {}
 
 func (x *AddMinerSignatureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[55]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4948,7 +5066,7 @@ func (x *AddMinerSignatureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddMinerSignatureRequest.ProtoReflect.Descriptor instead.
 func (*AddMinerSignatureRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{55}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *AddMinerSignatureRequest) GetSignature() *MinerSignature {
@@ -4967,7 +5085,7 @@ type AddMinerSignatureResponse struct {
 
 func (x *AddMinerSignatureResponse) Reset() {
 	*x = AddMinerSignatureResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[56]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4979,7 +5097,7 @@ func (x *AddMinerSignatureResponse) String() string {
 func (*AddMinerSignatureResponse) ProtoMessage() {}
 
 func (x *AddMinerSignatureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[56]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4992,7 +5110,7 @@ func (x *AddMinerSignatureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddMinerSignatureResponse.ProtoReflect.Descriptor instead.
 func (*AddMinerSignatureResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{56}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *AddMinerSignatureResponse) GetSignature() *MinerSignature {
@@ -5012,7 +5130,7 @@ type RemoveMinerSignatureRequest struct {
 
 func (x *RemoveMinerSignatureRequest) Reset() {
 	*x = RemoveMinerSignatureRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[57]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5024,7 +5142,7 @@ func (x *RemoveMinerSignatureRequest) String() string {
 func (*RemoveMinerSignatureRequest) ProtoMessage() {}
 
 func (x *RemoveMinerSignatureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[57]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5037,7 +5155,7 @@ func (x *RemoveMinerSignatureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveMinerSignatureRequest.ProtoReflect.Descriptor instead.
 func (*RemoveMinerSignatureRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{57}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *RemoveMinerSignatureRequest) GetKind() MinerSignatureKind {
@@ -5062,7 +5180,7 @@ type RemoveMinerSignatureResponse struct {
 
 func (x *RemoveMinerSignatureResponse) Reset() {
 	*x = RemoveMinerSignatureResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[58]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5074,7 +5192,7 @@ func (x *RemoveMinerSignatureResponse) String() string {
 func (*RemoveMinerSignatureResponse) ProtoMessage() {}
 
 func (x *RemoveMinerSignatureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[58]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5087,7 +5205,7 @@ func (x *RemoveMinerSignatureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveMinerSignatureResponse.ProtoReflect.Descriptor instead.
 func (*RemoveMinerSignatureResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{58}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{59}
 }
 
 // ListFindingsRequest filters ListFindings. Every field is optional; an
@@ -5118,7 +5236,7 @@ type ListFindingsRequest struct {
 
 func (x *ListFindingsRequest) Reset() {
 	*x = ListFindingsRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[59]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5130,7 +5248,7 @@ func (x *ListFindingsRequest) String() string {
 func (*ListFindingsRequest) ProtoMessage() {}
 
 func (x *ListFindingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[59]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5143,7 +5261,7 @@ func (x *ListFindingsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListFindingsRequest.ProtoReflect.Descriptor instead.
 func (*ListFindingsRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{59}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *ListFindingsRequest) GetSeverity() ThreatSeverity {
@@ -5205,7 +5323,7 @@ type ListFindingsResponse struct {
 
 func (x *ListFindingsResponse) Reset() {
 	*x = ListFindingsResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[60]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5217,7 +5335,7 @@ func (x *ListFindingsResponse) String() string {
 func (*ListFindingsResponse) ProtoMessage() {}
 
 func (x *ListFindingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[60]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5230,7 +5348,7 @@ func (x *ListFindingsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListFindingsResponse.ProtoReflect.Descriptor instead.
 func (*ListFindingsResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{60}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *ListFindingsResponse) GetFindings() []*Finding {
@@ -5269,7 +5387,7 @@ type QueryFlowHistoryRequest struct {
 
 func (x *QueryFlowHistoryRequest) Reset() {
 	*x = QueryFlowHistoryRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[61]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5281,7 +5399,7 @@ func (x *QueryFlowHistoryRequest) String() string {
 func (*QueryFlowHistoryRequest) ProtoMessage() {}
 
 func (x *QueryFlowHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[61]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5294,7 +5412,7 @@ func (x *QueryFlowHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryFlowHistoryRequest.ProtoReflect.Descriptor instead.
 func (*QueryFlowHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{61}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *QueryFlowHistoryRequest) GetDstIp() string {
@@ -5371,7 +5489,7 @@ type FlowHistoryEntry struct {
 
 func (x *FlowHistoryEntry) Reset() {
 	*x = FlowHistoryEntry{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[62]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5383,7 +5501,7 @@ func (x *FlowHistoryEntry) String() string {
 func (*FlowHistoryEntry) ProtoMessage() {}
 
 func (x *FlowHistoryEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[62]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5396,7 +5514,7 @@ func (x *FlowHistoryEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowHistoryEntry.ProtoReflect.Descriptor instead.
 func (*FlowHistoryEntry) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{62}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *FlowHistoryEntry) GetContainer() string {
@@ -5493,7 +5611,7 @@ type QueryFlowHistoryResponse struct {
 
 func (x *QueryFlowHistoryResponse) Reset() {
 	*x = QueryFlowHistoryResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[63]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5505,7 +5623,7 @@ func (x *QueryFlowHistoryResponse) String() string {
 func (*QueryFlowHistoryResponse) ProtoMessage() {}
 
 func (x *QueryFlowHistoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[63]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5518,7 +5636,7 @@ func (x *QueryFlowHistoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryFlowHistoryResponse.ProtoReflect.Descriptor instead.
 func (*QueryFlowHistoryResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{63}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *QueryFlowHistoryResponse) GetEntries() []*FlowHistoryEntry {
@@ -5551,7 +5669,7 @@ type ResolveFindingRequest struct {
 
 func (x *ResolveFindingRequest) Reset() {
 	*x = ResolveFindingRequest{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[64]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5563,7 +5681,7 @@ func (x *ResolveFindingRequest) String() string {
 func (*ResolveFindingRequest) ProtoMessage() {}
 
 func (x *ResolveFindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[64]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5576,7 +5694,7 @@ func (x *ResolveFindingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveFindingRequest.ProtoReflect.Descriptor instead.
 func (*ResolveFindingRequest) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{64}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *ResolveFindingRequest) GetId() int64 {
@@ -5595,7 +5713,7 @@ type ResolveFindingResponse struct {
 
 func (x *ResolveFindingResponse) Reset() {
 	*x = ResolveFindingResponse{}
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[65]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5607,7 +5725,7 @@ func (x *ResolveFindingResponse) String() string {
 func (*ResolveFindingResponse) ProtoMessage() {}
 
 func (x *ResolveFindingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_containarium_v1_threatdetection_proto_msgTypes[65]
+	mi := &file_containarium_v1_threatdetection_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5620,7 +5738,7 @@ func (x *ResolveFindingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveFindingResponse.ProtoReflect.Descriptor instead.
 func (*ResolveFindingResponse) Descriptor() ([]byte, []int) {
-	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{65}
+	return file_containarium_v1_threatdetection_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *ResolveFindingResponse) GetFinding() *Finding {
@@ -5838,7 +5956,7 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\n" +
 	"last_error\x18\x03 \x01(\tR\tlastError\x12>\n" +
 	"\rlast_error_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\vlastErrorAt\"\x18\n" +
-	"\x16GetSentryStatusRequest\"\xf1\x05\n" +
+	"\x16GetSentryStatusRequest\"\xdf\x06\n" +
 	"\x17GetSentryStatusResponse\x122\n" +
 	"\x05state\x18\x01 \x01(\x0e2\x1c.containarium.v1.SentryStateR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x121\n" +
@@ -5856,7 +5974,11 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\x14file_policy_counters\x18\v \x01(\v2#.containarium.v1.FilePolicyCountersR\x12filePolicyCounters\x12V\n" +
 	"\x15file_policy_hook_path\x18\f \x01(\x0e2#.containarium.v1.FilePolicyHookPathR\x12filePolicyHookPath\x12;\n" +
 	"\x1aworkspace_open_events_lost\x18\r \x01(\x03R\x17workspaceOpenEventsLost\x12E\n" +
-	"\x1fworkspace_open_paths_unresolved\x18\x0e \x01(\x03R\x1cworkspaceOpenPathsUnresolved\"\xa3\x01\n" +
+	"\x1fworkspace_open_paths_unresolved\x18\x0e \x01(\x03R\x1cworkspaceOpenPathsUnresolved\x12l\n" +
+	"\x1dfile_policy_unavailable_boxes\x18\x0f \x03(\v2).containarium.v1.FilePolicyUnavailableBoxR\x1afilePolicyUnavailableBoxes\"\x81\x01\n" +
+	"\x18FilePolicyUnavailableBox\x12\x1c\n" +
+	"\tcontainer\x18\x01 \x01(\tR\tcontainer\x12G\n" +
+	"\x06reason\x18\x02 \x01(\x0e2/.containarium.v1.FilePolicyBoxUnavailableReasonR\x06reason\"\xa3\x01\n" +
 	"\x12FilePolicyCounters\x12\x1c\n" +
 	"\tdecisions\x18\x01 \x01(\x03R\tdecisions\x12\x18\n" +
 	"\aemitted\x18\x02 \x01(\x03R\aemitted\x12\x1e\n" +
@@ -6042,6 +6164,9 @@ const file_containarium_v1_threatdetection_proto_rawDesc = "" +
 	"\x18SENTRY_STATE_UNAVAILABLE\x10\x02\x12\x19\n" +
 	"\x15SENTRY_STATE_DEGRADED\x10\x03\x12\x13\n" +
 	"\x0fSENTRY_STATE_OK\x10\x04*\x82\x01\n" +
+	"\x1eFilePolicyBoxUnavailableReason\x122\n" +
+	".FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED\x10\x00\x12,\n" +
+	"(FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS\x10\x01*\x82\x01\n" +
 	"\x12FilePolicyHookPath\x12%\n" +
 	"!FILE_POLICY_HOOK_PATH_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eFILE_POLICY_HOOK_PATH_FMOD_RET\x10\x01\x12!\n" +
@@ -6115,8 +6240,8 @@ func file_containarium_v1_threatdetection_proto_rawDescGZIP() []byte {
 	return file_containarium_v1_threatdetection_proto_rawDescData
 }
 
-var file_containarium_v1_threatdetection_proto_enumTypes = make([]protoimpl.EnumInfo, 16)
-var file_containarium_v1_threatdetection_proto_msgTypes = make([]protoimpl.MessageInfo, 66)
+var file_containarium_v1_threatdetection_proto_enumTypes = make([]protoimpl.EnumInfo, 17)
+var file_containarium_v1_threatdetection_proto_msgTypes = make([]protoimpl.MessageInfo, 67)
 var file_containarium_v1_threatdetection_proto_goTypes = []any{
 	(ThreatSeverity)(0),                    // 0: containarium.v1.ThreatSeverity
 	(ThreatRuleId)(0),                      // 1: containarium.v1.ThreatRuleId
@@ -6130,215 +6255,219 @@ var file_containarium_v1_threatdetection_proto_goTypes = []any{
 	(FilePolicyDecision)(0),                // 9: containarium.v1.FilePolicyDecision
 	(FilePolicyError)(0),                   // 10: containarium.v1.FilePolicyError
 	(SentryState)(0),                       // 11: containarium.v1.SentryState
-	(FilePolicyHookPath)(0),                // 12: containarium.v1.FilePolicyHookPath
-	(FileOpenAccess)(0),                    // 13: containarium.v1.FileOpenAccess
-	(MinerSignatureKind)(0),                // 14: containarium.v1.MinerSignatureKind
-	(FlowProtocol)(0),                      // 15: containarium.v1.FlowProtocol
-	(*FlowEvidence)(nil),                   // 16: containarium.v1.FlowEvidence
-	(*DenyEvidence)(nil),                   // 17: containarium.v1.DenyEvidence
-	(*ConfigEvidence)(nil),                 // 18: containarium.v1.ConfigEvidence
-	(*ListenerEvidence)(nil),               // 19: containarium.v1.ListenerEvidence
-	(*CPUEvidence)(nil),                    // 20: containarium.v1.CPUEvidence
-	(*ExecEvidence)(nil),                   // 21: containarium.v1.ExecEvidence
-	(*Evidence)(nil),                       // 22: containarium.v1.Evidence
-	(*FilePolicyMatchEvidence)(nil),        // 23: containarium.v1.FilePolicyMatchEvidence
-	(*MiningBehaviorThresholds)(nil),       // 24: containarium.v1.MiningBehaviorThresholds
-	(*Finding)(nil),                        // 25: containarium.v1.Finding
-	(*FindingResponse)(nil),                // 26: containarium.v1.FindingResponse
-	(*ProcessPolicy)(nil),                  // 27: containarium.v1.ProcessPolicy
-	(*GetProcessPolicyRequest)(nil),        // 28: containarium.v1.GetProcessPolicyRequest
-	(*GetProcessPolicyResponse)(nil),       // 29: containarium.v1.GetProcessPolicyResponse
-	(*SetProcessPolicyRequest)(nil),        // 30: containarium.v1.SetProcessPolicyRequest
-	(*SetProcessPolicyResponse)(nil),       // 31: containarium.v1.SetProcessPolicyResponse
-	(*FilePolicyExecAdmit)(nil),            // 32: containarium.v1.FilePolicyExecAdmit
-	(*FilePolicyErrorDetail)(nil),          // 33: containarium.v1.FilePolicyErrorDetail
-	(*FilePolicyEntry)(nil),                // 34: containarium.v1.FilePolicyEntry
-	(*FilePolicy)(nil),                     // 35: containarium.v1.FilePolicy
-	(*GetFilePolicyRequest)(nil),           // 36: containarium.v1.GetFilePolicyRequest
-	(*GetFilePolicyResponse)(nil),          // 37: containarium.v1.GetFilePolicyResponse
-	(*SetFilePolicyRequest)(nil),           // 38: containarium.v1.SetFilePolicyRequest
-	(*SetFilePolicyResponse)(nil),          // 39: containarium.v1.SetFilePolicyResponse
-	(*WorkspaceWatch)(nil),                 // 40: containarium.v1.WorkspaceWatch
-	(*GetWorkspaceWatchRequest)(nil),       // 41: containarium.v1.GetWorkspaceWatchRequest
-	(*GetWorkspaceWatchResponse)(nil),      // 42: containarium.v1.GetWorkspaceWatchResponse
-	(*SetWorkspaceWatchRequest)(nil),       // 43: containarium.v1.SetWorkspaceWatchRequest
-	(*SetWorkspaceWatchResponse)(nil),      // 44: containarium.v1.SetWorkspaceWatchResponse
-	(*StreamFilePolicyEventsRequest)(nil),  // 45: containarium.v1.StreamFilePolicyEventsRequest
-	(*FilePolicyEvent)(nil),                // 46: containarium.v1.FilePolicyEvent
-	(*StreamFilePolicyEventsResponse)(nil), // 47: containarium.v1.StreamFilePolicyEventsResponse
-	(*ReleaseProcessActionRequest)(nil),    // 48: containarium.v1.ReleaseProcessActionRequest
-	(*ReleaseProcessActionResponse)(nil),   // 49: containarium.v1.ReleaseProcessActionResponse
-	(*RuleStatus)(nil),                     // 50: containarium.v1.RuleStatus
-	(*GetSentryStatusRequest)(nil),         // 51: containarium.v1.GetSentryStatusRequest
-	(*GetSentryStatusResponse)(nil),        // 52: containarium.v1.GetSentryStatusResponse
-	(*FilePolicyCounters)(nil),             // 53: containarium.v1.FilePolicyCounters
-	(*ExecEvent)(nil),                      // 54: containarium.v1.ExecEvent
-	(*StreamExecEventsResponse)(nil),       // 55: containarium.v1.StreamExecEventsResponse
-	(*StreamExecEventsRequest)(nil),        // 56: containarium.v1.StreamExecEventsRequest
-	(*FileOpenEvidence)(nil),               // 57: containarium.v1.FileOpenEvidence
-	(*FileOpenEvent)(nil),                  // 58: containarium.v1.FileOpenEvent
-	(*StreamFileOpenEventsResponse)(nil),   // 59: containarium.v1.StreamFileOpenEventsResponse
-	(*StreamFileOpenEventsRequest)(nil),    // 60: containarium.v1.StreamFileOpenEventsRequest
-	(*BadDestinationEntry)(nil),            // 61: containarium.v1.BadDestinationEntry
-	(*ListBadDestinationsRequest)(nil),     // 62: containarium.v1.ListBadDestinationsRequest
-	(*ListBadDestinationsResponse)(nil),    // 63: containarium.v1.ListBadDestinationsResponse
-	(*AddBadDestinationRequest)(nil),       // 64: containarium.v1.AddBadDestinationRequest
-	(*AddBadDestinationResponse)(nil),      // 65: containarium.v1.AddBadDestinationResponse
-	(*RemoveBadDestinationRequest)(nil),    // 66: containarium.v1.RemoveBadDestinationRequest
-	(*RemoveBadDestinationResponse)(nil),   // 67: containarium.v1.RemoveBadDestinationResponse
-	(*MinerSignature)(nil),                 // 68: containarium.v1.MinerSignature
-	(*ListMinerSignaturesRequest)(nil),     // 69: containarium.v1.ListMinerSignaturesRequest
-	(*ListMinerSignaturesResponse)(nil),    // 70: containarium.v1.ListMinerSignaturesResponse
-	(*AddMinerSignatureRequest)(nil),       // 71: containarium.v1.AddMinerSignatureRequest
-	(*AddMinerSignatureResponse)(nil),      // 72: containarium.v1.AddMinerSignatureResponse
-	(*RemoveMinerSignatureRequest)(nil),    // 73: containarium.v1.RemoveMinerSignatureRequest
-	(*RemoveMinerSignatureResponse)(nil),   // 74: containarium.v1.RemoveMinerSignatureResponse
-	(*ListFindingsRequest)(nil),            // 75: containarium.v1.ListFindingsRequest
-	(*ListFindingsResponse)(nil),           // 76: containarium.v1.ListFindingsResponse
-	(*QueryFlowHistoryRequest)(nil),        // 77: containarium.v1.QueryFlowHistoryRequest
-	(*FlowHistoryEntry)(nil),               // 78: containarium.v1.FlowHistoryEntry
-	(*QueryFlowHistoryResponse)(nil),       // 79: containarium.v1.QueryFlowHistoryResponse
-	(*ResolveFindingRequest)(nil),          // 80: containarium.v1.ResolveFindingRequest
-	(*ResolveFindingResponse)(nil),         // 81: containarium.v1.ResolveFindingResponse
-	(*timestamppb.Timestamp)(nil),          // 82: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),            // 83: google.protobuf.Duration
-	(TraceFileIdentityStatus)(0),           // 84: containarium.v1.TraceFileIdentityStatus
+	(FilePolicyBoxUnavailableReason)(0),    // 12: containarium.v1.FilePolicyBoxUnavailableReason
+	(FilePolicyHookPath)(0),                // 13: containarium.v1.FilePolicyHookPath
+	(FileOpenAccess)(0),                    // 14: containarium.v1.FileOpenAccess
+	(MinerSignatureKind)(0),                // 15: containarium.v1.MinerSignatureKind
+	(FlowProtocol)(0),                      // 16: containarium.v1.FlowProtocol
+	(*FlowEvidence)(nil),                   // 17: containarium.v1.FlowEvidence
+	(*DenyEvidence)(nil),                   // 18: containarium.v1.DenyEvidence
+	(*ConfigEvidence)(nil),                 // 19: containarium.v1.ConfigEvidence
+	(*ListenerEvidence)(nil),               // 20: containarium.v1.ListenerEvidence
+	(*CPUEvidence)(nil),                    // 21: containarium.v1.CPUEvidence
+	(*ExecEvidence)(nil),                   // 22: containarium.v1.ExecEvidence
+	(*Evidence)(nil),                       // 23: containarium.v1.Evidence
+	(*FilePolicyMatchEvidence)(nil),        // 24: containarium.v1.FilePolicyMatchEvidence
+	(*MiningBehaviorThresholds)(nil),       // 25: containarium.v1.MiningBehaviorThresholds
+	(*Finding)(nil),                        // 26: containarium.v1.Finding
+	(*FindingResponse)(nil),                // 27: containarium.v1.FindingResponse
+	(*ProcessPolicy)(nil),                  // 28: containarium.v1.ProcessPolicy
+	(*GetProcessPolicyRequest)(nil),        // 29: containarium.v1.GetProcessPolicyRequest
+	(*GetProcessPolicyResponse)(nil),       // 30: containarium.v1.GetProcessPolicyResponse
+	(*SetProcessPolicyRequest)(nil),        // 31: containarium.v1.SetProcessPolicyRequest
+	(*SetProcessPolicyResponse)(nil),       // 32: containarium.v1.SetProcessPolicyResponse
+	(*FilePolicyExecAdmit)(nil),            // 33: containarium.v1.FilePolicyExecAdmit
+	(*FilePolicyErrorDetail)(nil),          // 34: containarium.v1.FilePolicyErrorDetail
+	(*FilePolicyEntry)(nil),                // 35: containarium.v1.FilePolicyEntry
+	(*FilePolicy)(nil),                     // 36: containarium.v1.FilePolicy
+	(*GetFilePolicyRequest)(nil),           // 37: containarium.v1.GetFilePolicyRequest
+	(*GetFilePolicyResponse)(nil),          // 38: containarium.v1.GetFilePolicyResponse
+	(*SetFilePolicyRequest)(nil),           // 39: containarium.v1.SetFilePolicyRequest
+	(*SetFilePolicyResponse)(nil),          // 40: containarium.v1.SetFilePolicyResponse
+	(*WorkspaceWatch)(nil),                 // 41: containarium.v1.WorkspaceWatch
+	(*GetWorkspaceWatchRequest)(nil),       // 42: containarium.v1.GetWorkspaceWatchRequest
+	(*GetWorkspaceWatchResponse)(nil),      // 43: containarium.v1.GetWorkspaceWatchResponse
+	(*SetWorkspaceWatchRequest)(nil),       // 44: containarium.v1.SetWorkspaceWatchRequest
+	(*SetWorkspaceWatchResponse)(nil),      // 45: containarium.v1.SetWorkspaceWatchResponse
+	(*StreamFilePolicyEventsRequest)(nil),  // 46: containarium.v1.StreamFilePolicyEventsRequest
+	(*FilePolicyEvent)(nil),                // 47: containarium.v1.FilePolicyEvent
+	(*StreamFilePolicyEventsResponse)(nil), // 48: containarium.v1.StreamFilePolicyEventsResponse
+	(*ReleaseProcessActionRequest)(nil),    // 49: containarium.v1.ReleaseProcessActionRequest
+	(*ReleaseProcessActionResponse)(nil),   // 50: containarium.v1.ReleaseProcessActionResponse
+	(*RuleStatus)(nil),                     // 51: containarium.v1.RuleStatus
+	(*GetSentryStatusRequest)(nil),         // 52: containarium.v1.GetSentryStatusRequest
+	(*GetSentryStatusResponse)(nil),        // 53: containarium.v1.GetSentryStatusResponse
+	(*FilePolicyUnavailableBox)(nil),       // 54: containarium.v1.FilePolicyUnavailableBox
+	(*FilePolicyCounters)(nil),             // 55: containarium.v1.FilePolicyCounters
+	(*ExecEvent)(nil),                      // 56: containarium.v1.ExecEvent
+	(*StreamExecEventsResponse)(nil),       // 57: containarium.v1.StreamExecEventsResponse
+	(*StreamExecEventsRequest)(nil),        // 58: containarium.v1.StreamExecEventsRequest
+	(*FileOpenEvidence)(nil),               // 59: containarium.v1.FileOpenEvidence
+	(*FileOpenEvent)(nil),                  // 60: containarium.v1.FileOpenEvent
+	(*StreamFileOpenEventsResponse)(nil),   // 61: containarium.v1.StreamFileOpenEventsResponse
+	(*StreamFileOpenEventsRequest)(nil),    // 62: containarium.v1.StreamFileOpenEventsRequest
+	(*BadDestinationEntry)(nil),            // 63: containarium.v1.BadDestinationEntry
+	(*ListBadDestinationsRequest)(nil),     // 64: containarium.v1.ListBadDestinationsRequest
+	(*ListBadDestinationsResponse)(nil),    // 65: containarium.v1.ListBadDestinationsResponse
+	(*AddBadDestinationRequest)(nil),       // 66: containarium.v1.AddBadDestinationRequest
+	(*AddBadDestinationResponse)(nil),      // 67: containarium.v1.AddBadDestinationResponse
+	(*RemoveBadDestinationRequest)(nil),    // 68: containarium.v1.RemoveBadDestinationRequest
+	(*RemoveBadDestinationResponse)(nil),   // 69: containarium.v1.RemoveBadDestinationResponse
+	(*MinerSignature)(nil),                 // 70: containarium.v1.MinerSignature
+	(*ListMinerSignaturesRequest)(nil),     // 71: containarium.v1.ListMinerSignaturesRequest
+	(*ListMinerSignaturesResponse)(nil),    // 72: containarium.v1.ListMinerSignaturesResponse
+	(*AddMinerSignatureRequest)(nil),       // 73: containarium.v1.AddMinerSignatureRequest
+	(*AddMinerSignatureResponse)(nil),      // 74: containarium.v1.AddMinerSignatureResponse
+	(*RemoveMinerSignatureRequest)(nil),    // 75: containarium.v1.RemoveMinerSignatureRequest
+	(*RemoveMinerSignatureResponse)(nil),   // 76: containarium.v1.RemoveMinerSignatureResponse
+	(*ListFindingsRequest)(nil),            // 77: containarium.v1.ListFindingsRequest
+	(*ListFindingsResponse)(nil),           // 78: containarium.v1.ListFindingsResponse
+	(*QueryFlowHistoryRequest)(nil),        // 79: containarium.v1.QueryFlowHistoryRequest
+	(*FlowHistoryEntry)(nil),               // 80: containarium.v1.FlowHistoryEntry
+	(*QueryFlowHistoryResponse)(nil),       // 81: containarium.v1.QueryFlowHistoryResponse
+	(*ResolveFindingRequest)(nil),          // 82: containarium.v1.ResolveFindingRequest
+	(*ResolveFindingResponse)(nil),         // 83: containarium.v1.ResolveFindingResponse
+	(*timestamppb.Timestamp)(nil),          // 84: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),            // 85: google.protobuf.Duration
+	(TraceFileIdentityStatus)(0),           // 86: containarium.v1.TraceFileIdentityStatus
 }
 var file_containarium_v1_threatdetection_proto_depIdxs = []int32{
-	82,  // 0: containarium.v1.FlowEvidence.first_seen:type_name -> google.protobuf.Timestamp
-	82,  // 1: containarium.v1.FlowEvidence.last_seen:type_name -> google.protobuf.Timestamp
-	16,  // 2: containarium.v1.Evidence.flows:type_name -> containarium.v1.FlowEvidence
-	17,  // 3: containarium.v1.Evidence.denies:type_name -> containarium.v1.DenyEvidence
-	18,  // 4: containarium.v1.Evidence.configs:type_name -> containarium.v1.ConfigEvidence
-	19,  // 5: containarium.v1.Evidence.listeners:type_name -> containarium.v1.ListenerEvidence
-	20,  // 6: containarium.v1.Evidence.cpu:type_name -> containarium.v1.CPUEvidence
-	21,  // 7: containarium.v1.Evidence.execs:type_name -> containarium.v1.ExecEvidence
-	57,  // 8: containarium.v1.Evidence.file_opens:type_name -> containarium.v1.FileOpenEvidence
-	23,  // 9: containarium.v1.Evidence.file_policy_matches:type_name -> containarium.v1.FilePolicyMatchEvidence
+	84,  // 0: containarium.v1.FlowEvidence.first_seen:type_name -> google.protobuf.Timestamp
+	84,  // 1: containarium.v1.FlowEvidence.last_seen:type_name -> google.protobuf.Timestamp
+	17,  // 2: containarium.v1.Evidence.flows:type_name -> containarium.v1.FlowEvidence
+	18,  // 3: containarium.v1.Evidence.denies:type_name -> containarium.v1.DenyEvidence
+	19,  // 4: containarium.v1.Evidence.configs:type_name -> containarium.v1.ConfigEvidence
+	20,  // 5: containarium.v1.Evidence.listeners:type_name -> containarium.v1.ListenerEvidence
+	21,  // 6: containarium.v1.Evidence.cpu:type_name -> containarium.v1.CPUEvidence
+	22,  // 7: containarium.v1.Evidence.execs:type_name -> containarium.v1.ExecEvidence
+	59,  // 8: containarium.v1.Evidence.file_opens:type_name -> containarium.v1.FileOpenEvidence
+	24,  // 9: containarium.v1.Evidence.file_policy_matches:type_name -> containarium.v1.FilePolicyMatchEvidence
 	7,   // 10: containarium.v1.FilePolicyMatchEvidence.op:type_name -> containarium.v1.FilePolicyOp
 	9,   // 11: containarium.v1.FilePolicyMatchEvidence.decision:type_name -> containarium.v1.FilePolicyDecision
-	83,  // 12: containarium.v1.MiningBehaviorThresholds.window:type_name -> google.protobuf.Duration
-	83,  // 13: containarium.v1.MiningBehaviorThresholds.flow_min_age:type_name -> google.protobuf.Duration
+	85,  // 12: containarium.v1.MiningBehaviorThresholds.window:type_name -> google.protobuf.Duration
+	85,  // 13: containarium.v1.MiningBehaviorThresholds.flow_min_age:type_name -> google.protobuf.Duration
 	1,   // 14: containarium.v1.Finding.rule:type_name -> containarium.v1.ThreatRuleId
 	0,   // 15: containarium.v1.Finding.severity:type_name -> containarium.v1.ThreatSeverity
 	2,   // 16: containarium.v1.Finding.state:type_name -> containarium.v1.FindingState
-	22,  // 17: containarium.v1.Finding.evidence:type_name -> containarium.v1.Evidence
-	82,  // 18: containarium.v1.Finding.first_seen:type_name -> google.protobuf.Timestamp
-	82,  // 19: containarium.v1.Finding.last_seen:type_name -> google.protobuf.Timestamp
-	26,  // 20: containarium.v1.Finding.response:type_name -> containarium.v1.FindingResponse
+	23,  // 17: containarium.v1.Finding.evidence:type_name -> containarium.v1.Evidence
+	84,  // 18: containarium.v1.Finding.first_seen:type_name -> google.protobuf.Timestamp
+	84,  // 19: containarium.v1.Finding.last_seen:type_name -> google.protobuf.Timestamp
+	27,  // 20: containarium.v1.Finding.response:type_name -> containarium.v1.FindingResponse
 	3,   // 21: containarium.v1.FindingResponse.action:type_name -> containarium.v1.ProcessAction
 	4,   // 22: containarium.v1.FindingResponse.state:type_name -> containarium.v1.ResponseState
-	82,  // 23: containarium.v1.FindingResponse.applied_at:type_name -> google.protobuf.Timestamp
-	82,  // 24: containarium.v1.FindingResponse.expires_at:type_name -> google.protobuf.Timestamp
-	82,  // 25: containarium.v1.FindingResponse.released_at:type_name -> google.protobuf.Timestamp
+	84,  // 23: containarium.v1.FindingResponse.applied_at:type_name -> google.protobuf.Timestamp
+	84,  // 24: containarium.v1.FindingResponse.expires_at:type_name -> google.protobuf.Timestamp
+	84,  // 25: containarium.v1.FindingResponse.released_at:type_name -> google.protobuf.Timestamp
 	5,   // 26: containarium.v1.FindingResponse.kill_skip_reason:type_name -> containarium.v1.KillSkipReason
 	3,   // 27: containarium.v1.ProcessPolicy.action:type_name -> containarium.v1.ProcessAction
-	83,  // 28: containarium.v1.ProcessPolicy.ttl:type_name -> google.protobuf.Duration
-	24,  // 29: containarium.v1.ProcessPolicy.mining_behavior:type_name -> containarium.v1.MiningBehaviorThresholds
-	27,  // 30: containarium.v1.GetProcessPolicyResponse.policy:type_name -> containarium.v1.ProcessPolicy
-	27,  // 31: containarium.v1.GetProcessPolicyResponse.effective:type_name -> containarium.v1.ProcessPolicy
-	27,  // 32: containarium.v1.SetProcessPolicyRequest.policy:type_name -> containarium.v1.ProcessPolicy
-	27,  // 33: containarium.v1.SetProcessPolicyResponse.effective:type_name -> containarium.v1.ProcessPolicy
+	85,  // 28: containarium.v1.ProcessPolicy.ttl:type_name -> google.protobuf.Duration
+	25,  // 29: containarium.v1.ProcessPolicy.mining_behavior:type_name -> containarium.v1.MiningBehaviorThresholds
+	28,  // 30: containarium.v1.GetProcessPolicyResponse.policy:type_name -> containarium.v1.ProcessPolicy
+	28,  // 31: containarium.v1.GetProcessPolicyResponse.effective:type_name -> containarium.v1.ProcessPolicy
+	28,  // 32: containarium.v1.SetProcessPolicyRequest.policy:type_name -> containarium.v1.ProcessPolicy
+	28,  // 33: containarium.v1.SetProcessPolicyResponse.effective:type_name -> containarium.v1.ProcessPolicy
 	10,  // 34: containarium.v1.FilePolicyErrorDetail.reason:type_name -> containarium.v1.FilePolicyError
 	7,   // 35: containarium.v1.FilePolicyEntry.op:type_name -> containarium.v1.FilePolicyOp
 	6,   // 36: containarium.v1.FilePolicy.mode:type_name -> containarium.v1.FilePolicyMode
-	34,  // 37: containarium.v1.FilePolicy.entries:type_name -> containarium.v1.FilePolicyEntry
+	35,  // 37: containarium.v1.FilePolicy.entries:type_name -> containarium.v1.FilePolicyEntry
 	8,   // 38: containarium.v1.FilePolicy.exec_mode:type_name -> containarium.v1.FilePolicyExecMode
-	32,  // 39: containarium.v1.FilePolicy.exec_allow:type_name -> containarium.v1.FilePolicyExecAdmit
-	35,  // 40: containarium.v1.GetFilePolicyResponse.policy:type_name -> containarium.v1.FilePolicy
-	35,  // 41: containarium.v1.GetFilePolicyResponse.effective:type_name -> containarium.v1.FilePolicy
-	35,  // 42: containarium.v1.SetFilePolicyRequest.policy:type_name -> containarium.v1.FilePolicy
-	35,  // 43: containarium.v1.SetFilePolicyResponse.effective:type_name -> containarium.v1.FilePolicy
-	40,  // 44: containarium.v1.GetWorkspaceWatchResponse.watch:type_name -> containarium.v1.WorkspaceWatch
-	84,  // 45: containarium.v1.GetWorkspaceWatchResponse.file_identity:type_name -> containarium.v1.TraceFileIdentityStatus
-	40,  // 46: containarium.v1.SetWorkspaceWatchRequest.watch:type_name -> containarium.v1.WorkspaceWatch
-	40,  // 47: containarium.v1.SetWorkspaceWatchResponse.watch:type_name -> containarium.v1.WorkspaceWatch
-	82,  // 48: containarium.v1.StreamFilePolicyEventsRequest.since:type_name -> google.protobuf.Timestamp
-	82,  // 49: containarium.v1.FilePolicyEvent.at:type_name -> google.protobuf.Timestamp
+	33,  // 39: containarium.v1.FilePolicy.exec_allow:type_name -> containarium.v1.FilePolicyExecAdmit
+	36,  // 40: containarium.v1.GetFilePolicyResponse.policy:type_name -> containarium.v1.FilePolicy
+	36,  // 41: containarium.v1.GetFilePolicyResponse.effective:type_name -> containarium.v1.FilePolicy
+	36,  // 42: containarium.v1.SetFilePolicyRequest.policy:type_name -> containarium.v1.FilePolicy
+	36,  // 43: containarium.v1.SetFilePolicyResponse.effective:type_name -> containarium.v1.FilePolicy
+	41,  // 44: containarium.v1.GetWorkspaceWatchResponse.watch:type_name -> containarium.v1.WorkspaceWatch
+	86,  // 45: containarium.v1.GetWorkspaceWatchResponse.file_identity:type_name -> containarium.v1.TraceFileIdentityStatus
+	41,  // 46: containarium.v1.SetWorkspaceWatchRequest.watch:type_name -> containarium.v1.WorkspaceWatch
+	41,  // 47: containarium.v1.SetWorkspaceWatchResponse.watch:type_name -> containarium.v1.WorkspaceWatch
+	84,  // 48: containarium.v1.StreamFilePolicyEventsRequest.since:type_name -> google.protobuf.Timestamp
+	84,  // 49: containarium.v1.FilePolicyEvent.at:type_name -> google.protobuf.Timestamp
 	7,   // 50: containarium.v1.FilePolicyEvent.op:type_name -> containarium.v1.FilePolicyOp
 	9,   // 51: containarium.v1.FilePolicyEvent.decision:type_name -> containarium.v1.FilePolicyDecision
-	46,  // 52: containarium.v1.StreamFilePolicyEventsResponse.event:type_name -> containarium.v1.FilePolicyEvent
-	25,  // 53: containarium.v1.ReleaseProcessActionResponse.finding:type_name -> containarium.v1.Finding
-	26,  // 54: containarium.v1.ReleaseProcessActionResponse.released:type_name -> containarium.v1.FindingResponse
+	47,  // 52: containarium.v1.StreamFilePolicyEventsResponse.event:type_name -> containarium.v1.FilePolicyEvent
+	26,  // 53: containarium.v1.ReleaseProcessActionResponse.finding:type_name -> containarium.v1.Finding
+	27,  // 54: containarium.v1.ReleaseProcessActionResponse.released:type_name -> containarium.v1.FindingResponse
 	1,   // 55: containarium.v1.RuleStatus.rule:type_name -> containarium.v1.ThreatRuleId
-	82,  // 56: containarium.v1.RuleStatus.last_error_at:type_name -> google.protobuf.Timestamp
+	84,  // 56: containarium.v1.RuleStatus.last_error_at:type_name -> google.protobuf.Timestamp
 	11,  // 57: containarium.v1.GetSentryStatusResponse.state:type_name -> containarium.v1.SentryState
-	50,  // 58: containarium.v1.GetSentryStatusResponse.rules:type_name -> containarium.v1.RuleStatus
-	53,  // 59: containarium.v1.GetSentryStatusResponse.file_policy_counters:type_name -> containarium.v1.FilePolicyCounters
-	12,  // 60: containarium.v1.GetSentryStatusResponse.file_policy_hook_path:type_name -> containarium.v1.FilePolicyHookPath
-	82,  // 61: containarium.v1.ExecEvent.at:type_name -> google.protobuf.Timestamp
-	21,  // 62: containarium.v1.ExecEvent.exec:type_name -> containarium.v1.ExecEvidence
-	54,  // 63: containarium.v1.StreamExecEventsResponse.event:type_name -> containarium.v1.ExecEvent
-	83,  // 64: containarium.v1.StreamExecEventsRequest.since:type_name -> google.protobuf.Duration
-	13,  // 65: containarium.v1.FileOpenEvidence.access:type_name -> containarium.v1.FileOpenAccess
-	82,  // 66: containarium.v1.FileOpenEvent.at:type_name -> google.protobuf.Timestamp
-	57,  // 67: containarium.v1.FileOpenEvent.open:type_name -> containarium.v1.FileOpenEvidence
-	58,  // 68: containarium.v1.StreamFileOpenEventsResponse.event:type_name -> containarium.v1.FileOpenEvent
-	83,  // 69: containarium.v1.StreamFileOpenEventsRequest.since:type_name -> google.protobuf.Duration
-	61,  // 70: containarium.v1.ListBadDestinationsResponse.entries:type_name -> containarium.v1.BadDestinationEntry
-	61,  // 71: containarium.v1.AddBadDestinationResponse.entry:type_name -> containarium.v1.BadDestinationEntry
-	14,  // 72: containarium.v1.MinerSignature.kind:type_name -> containarium.v1.MinerSignatureKind
-	68,  // 73: containarium.v1.ListMinerSignaturesResponse.signatures:type_name -> containarium.v1.MinerSignature
-	68,  // 74: containarium.v1.AddMinerSignatureRequest.signature:type_name -> containarium.v1.MinerSignature
-	68,  // 75: containarium.v1.AddMinerSignatureResponse.signature:type_name -> containarium.v1.MinerSignature
-	14,  // 76: containarium.v1.RemoveMinerSignatureRequest.kind:type_name -> containarium.v1.MinerSignatureKind
-	0,   // 77: containarium.v1.ListFindingsRequest.severity:type_name -> containarium.v1.ThreatSeverity
-	82,  // 78: containarium.v1.ListFindingsRequest.since:type_name -> google.protobuf.Timestamp
-	2,   // 79: containarium.v1.ListFindingsRequest.state:type_name -> containarium.v1.FindingState
-	25,  // 80: containarium.v1.ListFindingsResponse.findings:type_name -> containarium.v1.Finding
-	82,  // 81: containarium.v1.QueryFlowHistoryRequest.since:type_name -> google.protobuf.Timestamp
-	82,  // 82: containarium.v1.QueryFlowHistoryRequest.until:type_name -> google.protobuf.Timestamp
-	15,  // 83: containarium.v1.FlowHistoryEntry.protocol:type_name -> containarium.v1.FlowProtocol
-	82,  // 84: containarium.v1.FlowHistoryEntry.first_seen:type_name -> google.protobuf.Timestamp
-	82,  // 85: containarium.v1.FlowHistoryEntry.last_seen:type_name -> google.protobuf.Timestamp
-	78,  // 86: containarium.v1.QueryFlowHistoryResponse.entries:type_name -> containarium.v1.FlowHistoryEntry
-	82,  // 87: containarium.v1.QueryFlowHistoryResponse.covered_since:type_name -> google.protobuf.Timestamp
-	25,  // 88: containarium.v1.ResolveFindingResponse.finding:type_name -> containarium.v1.Finding
-	51,  // 89: containarium.v1.ThreatDetectionService.GetSentryStatus:input_type -> containarium.v1.GetSentryStatusRequest
-	62,  // 90: containarium.v1.ThreatDetectionService.ListBadDestinations:input_type -> containarium.v1.ListBadDestinationsRequest
-	64,  // 91: containarium.v1.ThreatDetectionService.AddBadDestination:input_type -> containarium.v1.AddBadDestinationRequest
-	66,  // 92: containarium.v1.ThreatDetectionService.RemoveBadDestination:input_type -> containarium.v1.RemoveBadDestinationRequest
-	75,  // 93: containarium.v1.ThreatDetectionService.ListFindings:input_type -> containarium.v1.ListFindingsRequest
-	77,  // 94: containarium.v1.ThreatDetectionService.QueryFlowHistory:input_type -> containarium.v1.QueryFlowHistoryRequest
-	80,  // 95: containarium.v1.ThreatDetectionService.ResolveFinding:input_type -> containarium.v1.ResolveFindingRequest
-	28,  // 96: containarium.v1.ThreatDetectionService.GetProcessPolicy:input_type -> containarium.v1.GetProcessPolicyRequest
-	30,  // 97: containarium.v1.ThreatDetectionService.SetProcessPolicy:input_type -> containarium.v1.SetProcessPolicyRequest
-	48,  // 98: containarium.v1.ThreatDetectionService.ReleaseProcessAction:input_type -> containarium.v1.ReleaseProcessActionRequest
-	69,  // 99: containarium.v1.ThreatDetectionService.ListMinerSignatures:input_type -> containarium.v1.ListMinerSignaturesRequest
-	71,  // 100: containarium.v1.ThreatDetectionService.AddMinerSignature:input_type -> containarium.v1.AddMinerSignatureRequest
-	73,  // 101: containarium.v1.ThreatDetectionService.RemoveMinerSignature:input_type -> containarium.v1.RemoveMinerSignatureRequest
-	56,  // 102: containarium.v1.ThreatDetectionService.StreamExecEvents:input_type -> containarium.v1.StreamExecEventsRequest
-	60,  // 103: containarium.v1.ThreatDetectionService.StreamFileOpenEvents:input_type -> containarium.v1.StreamFileOpenEventsRequest
-	36,  // 104: containarium.v1.ThreatDetectionService.GetFilePolicy:input_type -> containarium.v1.GetFilePolicyRequest
-	38,  // 105: containarium.v1.ThreatDetectionService.SetFilePolicy:input_type -> containarium.v1.SetFilePolicyRequest
-	41,  // 106: containarium.v1.ThreatDetectionService.GetWorkspaceWatch:input_type -> containarium.v1.GetWorkspaceWatchRequest
-	43,  // 107: containarium.v1.ThreatDetectionService.SetWorkspaceWatch:input_type -> containarium.v1.SetWorkspaceWatchRequest
-	45,  // 108: containarium.v1.ThreatDetectionService.StreamFilePolicyEvents:input_type -> containarium.v1.StreamFilePolicyEventsRequest
-	52,  // 109: containarium.v1.ThreatDetectionService.GetSentryStatus:output_type -> containarium.v1.GetSentryStatusResponse
-	63,  // 110: containarium.v1.ThreatDetectionService.ListBadDestinations:output_type -> containarium.v1.ListBadDestinationsResponse
-	65,  // 111: containarium.v1.ThreatDetectionService.AddBadDestination:output_type -> containarium.v1.AddBadDestinationResponse
-	67,  // 112: containarium.v1.ThreatDetectionService.RemoveBadDestination:output_type -> containarium.v1.RemoveBadDestinationResponse
-	76,  // 113: containarium.v1.ThreatDetectionService.ListFindings:output_type -> containarium.v1.ListFindingsResponse
-	79,  // 114: containarium.v1.ThreatDetectionService.QueryFlowHistory:output_type -> containarium.v1.QueryFlowHistoryResponse
-	81,  // 115: containarium.v1.ThreatDetectionService.ResolveFinding:output_type -> containarium.v1.ResolveFindingResponse
-	29,  // 116: containarium.v1.ThreatDetectionService.GetProcessPolicy:output_type -> containarium.v1.GetProcessPolicyResponse
-	31,  // 117: containarium.v1.ThreatDetectionService.SetProcessPolicy:output_type -> containarium.v1.SetProcessPolicyResponse
-	49,  // 118: containarium.v1.ThreatDetectionService.ReleaseProcessAction:output_type -> containarium.v1.ReleaseProcessActionResponse
-	70,  // 119: containarium.v1.ThreatDetectionService.ListMinerSignatures:output_type -> containarium.v1.ListMinerSignaturesResponse
-	72,  // 120: containarium.v1.ThreatDetectionService.AddMinerSignature:output_type -> containarium.v1.AddMinerSignatureResponse
-	74,  // 121: containarium.v1.ThreatDetectionService.RemoveMinerSignature:output_type -> containarium.v1.RemoveMinerSignatureResponse
-	55,  // 122: containarium.v1.ThreatDetectionService.StreamExecEvents:output_type -> containarium.v1.StreamExecEventsResponse
-	59,  // 123: containarium.v1.ThreatDetectionService.StreamFileOpenEvents:output_type -> containarium.v1.StreamFileOpenEventsResponse
-	37,  // 124: containarium.v1.ThreatDetectionService.GetFilePolicy:output_type -> containarium.v1.GetFilePolicyResponse
-	39,  // 125: containarium.v1.ThreatDetectionService.SetFilePolicy:output_type -> containarium.v1.SetFilePolicyResponse
-	42,  // 126: containarium.v1.ThreatDetectionService.GetWorkspaceWatch:output_type -> containarium.v1.GetWorkspaceWatchResponse
-	44,  // 127: containarium.v1.ThreatDetectionService.SetWorkspaceWatch:output_type -> containarium.v1.SetWorkspaceWatchResponse
-	47,  // 128: containarium.v1.ThreatDetectionService.StreamFilePolicyEvents:output_type -> containarium.v1.StreamFilePolicyEventsResponse
-	109, // [109:129] is the sub-list for method output_type
-	89,  // [89:109] is the sub-list for method input_type
-	89,  // [89:89] is the sub-list for extension type_name
-	89,  // [89:89] is the sub-list for extension extendee
-	0,   // [0:89] is the sub-list for field type_name
+	51,  // 58: containarium.v1.GetSentryStatusResponse.rules:type_name -> containarium.v1.RuleStatus
+	55,  // 59: containarium.v1.GetSentryStatusResponse.file_policy_counters:type_name -> containarium.v1.FilePolicyCounters
+	13,  // 60: containarium.v1.GetSentryStatusResponse.file_policy_hook_path:type_name -> containarium.v1.FilePolicyHookPath
+	54,  // 61: containarium.v1.GetSentryStatusResponse.file_policy_unavailable_boxes:type_name -> containarium.v1.FilePolicyUnavailableBox
+	12,  // 62: containarium.v1.FilePolicyUnavailableBox.reason:type_name -> containarium.v1.FilePolicyBoxUnavailableReason
+	84,  // 63: containarium.v1.ExecEvent.at:type_name -> google.protobuf.Timestamp
+	22,  // 64: containarium.v1.ExecEvent.exec:type_name -> containarium.v1.ExecEvidence
+	56,  // 65: containarium.v1.StreamExecEventsResponse.event:type_name -> containarium.v1.ExecEvent
+	85,  // 66: containarium.v1.StreamExecEventsRequest.since:type_name -> google.protobuf.Duration
+	14,  // 67: containarium.v1.FileOpenEvidence.access:type_name -> containarium.v1.FileOpenAccess
+	84,  // 68: containarium.v1.FileOpenEvent.at:type_name -> google.protobuf.Timestamp
+	59,  // 69: containarium.v1.FileOpenEvent.open:type_name -> containarium.v1.FileOpenEvidence
+	60,  // 70: containarium.v1.StreamFileOpenEventsResponse.event:type_name -> containarium.v1.FileOpenEvent
+	85,  // 71: containarium.v1.StreamFileOpenEventsRequest.since:type_name -> google.protobuf.Duration
+	63,  // 72: containarium.v1.ListBadDestinationsResponse.entries:type_name -> containarium.v1.BadDestinationEntry
+	63,  // 73: containarium.v1.AddBadDestinationResponse.entry:type_name -> containarium.v1.BadDestinationEntry
+	15,  // 74: containarium.v1.MinerSignature.kind:type_name -> containarium.v1.MinerSignatureKind
+	70,  // 75: containarium.v1.ListMinerSignaturesResponse.signatures:type_name -> containarium.v1.MinerSignature
+	70,  // 76: containarium.v1.AddMinerSignatureRequest.signature:type_name -> containarium.v1.MinerSignature
+	70,  // 77: containarium.v1.AddMinerSignatureResponse.signature:type_name -> containarium.v1.MinerSignature
+	15,  // 78: containarium.v1.RemoveMinerSignatureRequest.kind:type_name -> containarium.v1.MinerSignatureKind
+	0,   // 79: containarium.v1.ListFindingsRequest.severity:type_name -> containarium.v1.ThreatSeverity
+	84,  // 80: containarium.v1.ListFindingsRequest.since:type_name -> google.protobuf.Timestamp
+	2,   // 81: containarium.v1.ListFindingsRequest.state:type_name -> containarium.v1.FindingState
+	26,  // 82: containarium.v1.ListFindingsResponse.findings:type_name -> containarium.v1.Finding
+	84,  // 83: containarium.v1.QueryFlowHistoryRequest.since:type_name -> google.protobuf.Timestamp
+	84,  // 84: containarium.v1.QueryFlowHistoryRequest.until:type_name -> google.protobuf.Timestamp
+	16,  // 85: containarium.v1.FlowHistoryEntry.protocol:type_name -> containarium.v1.FlowProtocol
+	84,  // 86: containarium.v1.FlowHistoryEntry.first_seen:type_name -> google.protobuf.Timestamp
+	84,  // 87: containarium.v1.FlowHistoryEntry.last_seen:type_name -> google.protobuf.Timestamp
+	80,  // 88: containarium.v1.QueryFlowHistoryResponse.entries:type_name -> containarium.v1.FlowHistoryEntry
+	84,  // 89: containarium.v1.QueryFlowHistoryResponse.covered_since:type_name -> google.protobuf.Timestamp
+	26,  // 90: containarium.v1.ResolveFindingResponse.finding:type_name -> containarium.v1.Finding
+	52,  // 91: containarium.v1.ThreatDetectionService.GetSentryStatus:input_type -> containarium.v1.GetSentryStatusRequest
+	64,  // 92: containarium.v1.ThreatDetectionService.ListBadDestinations:input_type -> containarium.v1.ListBadDestinationsRequest
+	66,  // 93: containarium.v1.ThreatDetectionService.AddBadDestination:input_type -> containarium.v1.AddBadDestinationRequest
+	68,  // 94: containarium.v1.ThreatDetectionService.RemoveBadDestination:input_type -> containarium.v1.RemoveBadDestinationRequest
+	77,  // 95: containarium.v1.ThreatDetectionService.ListFindings:input_type -> containarium.v1.ListFindingsRequest
+	79,  // 96: containarium.v1.ThreatDetectionService.QueryFlowHistory:input_type -> containarium.v1.QueryFlowHistoryRequest
+	82,  // 97: containarium.v1.ThreatDetectionService.ResolveFinding:input_type -> containarium.v1.ResolveFindingRequest
+	29,  // 98: containarium.v1.ThreatDetectionService.GetProcessPolicy:input_type -> containarium.v1.GetProcessPolicyRequest
+	31,  // 99: containarium.v1.ThreatDetectionService.SetProcessPolicy:input_type -> containarium.v1.SetProcessPolicyRequest
+	49,  // 100: containarium.v1.ThreatDetectionService.ReleaseProcessAction:input_type -> containarium.v1.ReleaseProcessActionRequest
+	71,  // 101: containarium.v1.ThreatDetectionService.ListMinerSignatures:input_type -> containarium.v1.ListMinerSignaturesRequest
+	73,  // 102: containarium.v1.ThreatDetectionService.AddMinerSignature:input_type -> containarium.v1.AddMinerSignatureRequest
+	75,  // 103: containarium.v1.ThreatDetectionService.RemoveMinerSignature:input_type -> containarium.v1.RemoveMinerSignatureRequest
+	58,  // 104: containarium.v1.ThreatDetectionService.StreamExecEvents:input_type -> containarium.v1.StreamExecEventsRequest
+	62,  // 105: containarium.v1.ThreatDetectionService.StreamFileOpenEvents:input_type -> containarium.v1.StreamFileOpenEventsRequest
+	37,  // 106: containarium.v1.ThreatDetectionService.GetFilePolicy:input_type -> containarium.v1.GetFilePolicyRequest
+	39,  // 107: containarium.v1.ThreatDetectionService.SetFilePolicy:input_type -> containarium.v1.SetFilePolicyRequest
+	42,  // 108: containarium.v1.ThreatDetectionService.GetWorkspaceWatch:input_type -> containarium.v1.GetWorkspaceWatchRequest
+	44,  // 109: containarium.v1.ThreatDetectionService.SetWorkspaceWatch:input_type -> containarium.v1.SetWorkspaceWatchRequest
+	46,  // 110: containarium.v1.ThreatDetectionService.StreamFilePolicyEvents:input_type -> containarium.v1.StreamFilePolicyEventsRequest
+	53,  // 111: containarium.v1.ThreatDetectionService.GetSentryStatus:output_type -> containarium.v1.GetSentryStatusResponse
+	65,  // 112: containarium.v1.ThreatDetectionService.ListBadDestinations:output_type -> containarium.v1.ListBadDestinationsResponse
+	67,  // 113: containarium.v1.ThreatDetectionService.AddBadDestination:output_type -> containarium.v1.AddBadDestinationResponse
+	69,  // 114: containarium.v1.ThreatDetectionService.RemoveBadDestination:output_type -> containarium.v1.RemoveBadDestinationResponse
+	78,  // 115: containarium.v1.ThreatDetectionService.ListFindings:output_type -> containarium.v1.ListFindingsResponse
+	81,  // 116: containarium.v1.ThreatDetectionService.QueryFlowHistory:output_type -> containarium.v1.QueryFlowHistoryResponse
+	83,  // 117: containarium.v1.ThreatDetectionService.ResolveFinding:output_type -> containarium.v1.ResolveFindingResponse
+	30,  // 118: containarium.v1.ThreatDetectionService.GetProcessPolicy:output_type -> containarium.v1.GetProcessPolicyResponse
+	32,  // 119: containarium.v1.ThreatDetectionService.SetProcessPolicy:output_type -> containarium.v1.SetProcessPolicyResponse
+	50,  // 120: containarium.v1.ThreatDetectionService.ReleaseProcessAction:output_type -> containarium.v1.ReleaseProcessActionResponse
+	72,  // 121: containarium.v1.ThreatDetectionService.ListMinerSignatures:output_type -> containarium.v1.ListMinerSignaturesResponse
+	74,  // 122: containarium.v1.ThreatDetectionService.AddMinerSignature:output_type -> containarium.v1.AddMinerSignatureResponse
+	76,  // 123: containarium.v1.ThreatDetectionService.RemoveMinerSignature:output_type -> containarium.v1.RemoveMinerSignatureResponse
+	57,  // 124: containarium.v1.ThreatDetectionService.StreamExecEvents:output_type -> containarium.v1.StreamExecEventsResponse
+	61,  // 125: containarium.v1.ThreatDetectionService.StreamFileOpenEvents:output_type -> containarium.v1.StreamFileOpenEventsResponse
+	38,  // 126: containarium.v1.ThreatDetectionService.GetFilePolicy:output_type -> containarium.v1.GetFilePolicyResponse
+	40,  // 127: containarium.v1.ThreatDetectionService.SetFilePolicy:output_type -> containarium.v1.SetFilePolicyResponse
+	43,  // 128: containarium.v1.ThreatDetectionService.GetWorkspaceWatch:output_type -> containarium.v1.GetWorkspaceWatchResponse
+	45,  // 129: containarium.v1.ThreatDetectionService.SetWorkspaceWatch:output_type -> containarium.v1.SetWorkspaceWatchResponse
+	48,  // 130: containarium.v1.ThreatDetectionService.StreamFilePolicyEvents:output_type -> containarium.v1.StreamFilePolicyEventsResponse
+	111, // [111:131] is the sub-list for method output_type
+	91,  // [91:111] is the sub-list for method input_type
+	91,  // [91:91] is the sub-list for extension type_name
+	91,  // [91:91] is the sub-list for extension extendee
+	0,   // [0:91] is the sub-list for field type_name
 }
 
 func init() { file_containarium_v1_threatdetection_proto_init() }
@@ -6353,8 +6482,8 @@ func file_containarium_v1_threatdetection_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_containarium_v1_threatdetection_proto_rawDesc), len(file_containarium_v1_threatdetection_proto_rawDesc)),
-			NumEnums:      16,
-			NumMessages:   66,
+			NumEnums:      17,
+			NumMessages:   67,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
