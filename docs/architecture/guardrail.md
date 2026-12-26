@@ -314,6 +314,11 @@ area left or right by the difference in length, so a shorter value can pull
 it into the code columns. Restore from the vault with the identification
 area removed, or re-align it.
 
+If `--out` already holds a file at the name of one that is refused (an earlier
+run's copy, or the source when `--out` is the input), `apply` stops before
+changing anything, so that copy stays restorable from the vault beside it. Use
+a new `--out`.
+
 Only the written copy is laid out. The hook never adds a line break to what
 it shows a model, so an edit built from that view still matches the file.
 

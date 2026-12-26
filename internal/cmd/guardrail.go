@@ -381,6 +381,14 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// A refused file whose earlier copy is still in --out stops the run before
+	// anything changes: the new vault would not hold that copy's tokens.
+	if err := refusedOverEarlierCopy(out, red.Unfit); err != nil {
+		if keyIsNew {
+			_ = os.Remove(guardrailRedactKey)
+		}
+		return err
+	}
 	if err := guardrail.WriteUnits(out, red.Wiped); err != nil {
 		return err
 	}
@@ -401,8 +409,15 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	}
 	sort.Slice(wipedUnits, func(i, j int) bool { return wipedUnits[i].UnitId < wipedUnits[j].UnitId })
 	second, err := engine.Scan(ctx, &pb.GuardrailScanRequest{Units: wipedUnits, Kinds: kinds})
+	// Refused files already decide the verdict, so a re-scan that errors then
+	// does not stop them being named and the FAIL recorded.
+	var rescanErr error
 	if err != nil {
-		return fmt.Errorf("re-scan: %w", err)
+		rescanErr = fmt.Errorf("re-scan: %w", err)
+		if len(red.Unfit) == 0 {
+			return rescanErr
+		}
+		second = &pb.GuardrailScanResponse{}
 	}
 	// A file the loader could not decode was never redacted and is not in
 	// --out, but it is part of what the caller asked to clean: a gap.
@@ -449,9 +464,6 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(w, "units: %d, found %d, redacted into %s\n", len(units), len(first.GetFindings()), out)
 	for _, g := range red.Unfit {
 		fmt.Fprintf(w, "not written: %s: %s\n", g.GetUnitId(), g.GetDetail())
-		if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(g.GetUnitId()))); err == nil {
-			fmt.Fprintf(w, "  %s already holds a file of that name, from before this run; it was left as it is\n", out)
-		}
 	}
 	fmt.Fprintf(w, "re-scan: %d residual judged, %d inside placeholders ignored, %d gap(s)\n", sumCounts(gate.Residual), gate.InPlaceholder, gate.Gaps)
 	fmt.Fprintf(w, "vault: %s (%d tokens)  attestation: %s  signed: %v\n", guardrailVaultFile, len(red.Vault), guardrailAttestFile, signer != nil)
@@ -461,10 +473,30 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(w, "policy: local (hash %s), NOT server-attested\n", shortGuardrailHash(policyHash))
 	}
 	fmt.Fprintf(w, "verdict: %s\n", strings.TrimPrefix(gate.Verdict.String(), "GUARDRAIL_VERDICT_"))
+	if rescanErr != nil {
+		return fmt.Errorf("guardrail gate FAILED: %s: %w", strings.Join(gate.Reasons, "; "), rescanErr)
+	}
 	if gate.Verdict != pb.GuardrailVerdict_GUARDRAIL_VERDICT_PASS {
 		return errors.New("guardrail gate FAILED: " + strings.Join(gate.Reasons, "; "))
 	}
 	return nil
+}
+
+// refusedOverEarlierCopy errors when out already holds a file at the name of
+// a unit this run refuses to write. The error names each one and why.
+func refusedOverEarlierCopy(out string, unfit []*pb.GuardrailScanGap) error {
+	var held []string
+	for _, g := range unfit {
+		_, err := os.Lstat(filepath.Join(out, filepath.FromSlash(g.GetUnitId())))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		held = append(held, fmt.Sprintf("%s (%s)", g.GetUnitId(), g.GetDetail()))
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	return fmt.Errorf("not written: %s; %s already holds a file of each of those names, which the new vault could not restore, so nothing was written: use a new --out", strings.Join(held, ", "), out)
 }
 
 func runGuardrailVerify(cmd *cobra.Command, args []string) error {
