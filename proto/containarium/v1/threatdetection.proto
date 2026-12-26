@@ -755,7 +755,9 @@ message GetSentryStatusResponse {
   // programs are attached and their decisions are flowing, or "unavailable
   // (<reason>)" when they could not be loaded or attached, or the decision
   // consumer died. Nothing is refused while unavailable; the flow rules and
-  // the exec and file-open telemetry keep running either way.
+  // the exec and file-open telemetry keep running either way. "ok" is about
+  // the backend: file_policy_unavailable_boxes lists the boxes it does not
+  // work in.
   string file_policy = 10;
   // The kernel's cumulative counters for the file policy since the object
   // loaded; unset while it is unavailable.
@@ -770,6 +772,30 @@ message GetSentryStatusResponse {
   // resolve, so the prefix was never checked; cumulative since the object
   // loaded. They also mark the period's trace records incomplete.
   int64 workspace_open_paths_unresolved = 14;
+  // Running boxes the file policy is unavailable for although it is "ok" on
+  // this backend (#4144), as of the last reconcile pass, sorted by container.
+  // Their policy is still applied to the kernel; the reason says what follows.
+  // Empty while file_policy is not "ok": it is then unavailable everywhere.
+  repeated FilePolicyUnavailableBox file_policy_unavailable_boxes = 15;
+}
+
+// FilePolicyBoxUnavailableReason is why the file policy cannot work in one box
+// of a backend whose kernel side is running.
+enum FilePolicyBoxUnavailableReason {
+  FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED = 0;
+  // The box's root file system is btrfs (a box on a btrfs pool). Each btrfs
+  // subvolume reports a device of its own, which is not the one the kernel
+  // hooks see, so no listed file is expected to match (#4144). The deny list
+  // refuses nothing there. An exec allow list stays armed: in an enforced
+  // policy it is expected to refuse every program, admitted ones included
+  // (not yet checked on a real btrfs pool).
+  FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS = 1;
+}
+
+// FilePolicyUnavailableBox is one box the file policy is unavailable for.
+message FilePolicyUnavailableBox {
+  string container = 1;
+  FilePolicyBoxUnavailableReason reason = 2;
 }
 
 // FilePolicyHookPath is which kernel entry point enforces the file policy

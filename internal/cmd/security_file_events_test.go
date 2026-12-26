@@ -215,6 +215,13 @@ func TestPrintSentryStatus_FilePolicy(t *testing.T) {
 			want: []string{"file-policy: ok", "file-policy-hook: bpf-lsm"}},
 		{name: "fmod_ret hook path", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK", FilePolicy: "ok", FilePolicyHookPath: "FILE_POLICY_HOOK_PATH_FMOD_RET"},
 			want: []string{"file-policy-hook: fmod_ret"}},
+		{name: "names the boxes on btrfs pools", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK", FilePolicy: "ok", FilePolicyUnavailableBoxes: []sentryFilePolicyUnavailableBox{
+			{Container: "alice-container", Reason: "FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS"}, {Container: "bob-container", Reason: "SOMETHING_NEWER"}}},
+			want: []string{
+				"file-policy: ok\n",
+				"file-policy: unavailable for alice-container (its root file system is btrfs): the deny list refuses nothing there; an armed exec allow list stays armed and is expected to refuse every program (not yet checked on a real btrfs pool)\n",
+				"file-policy: unavailable for bob-container (SOMETHING_NEWER)\n",
+			}},
 		{name: "older daemon", env: sentryStatusEnvelope{State: "SENTRY_STATE_OK"}, notWant: []string{"file-policy"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

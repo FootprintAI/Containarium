@@ -2478,6 +2478,7 @@ skipAppHosting:
 				filePolicyAudit = auditStore
 			}
 			filePolicyEvents = NewFilePolicyEvents(filePolicyWatcher.Attribute, filePolicyAudit)
+			filePolicyEvents.SetUnavailableBoxesSource(filePolicyWatcher.UnavailableBoxes)
 			// Findings: a listed operation raises one MEDIUM, record-only
 			// finding per quiet period (the rule is registered with the others).
 			filePolicyEvents.SetEngineHook(threatDetectEngine.OnFilePolicy)

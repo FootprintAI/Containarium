@@ -128,6 +128,9 @@ type FilePolicyKernel interface {
 	Remove(cgroupID uint64) error
 }
 
+// boxAvailable is the zero reason: the file policy works in the box.
+const boxAvailable = pb.FilePolicyBoxUnavailableReason_FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED
+
 type appliedBox struct {
 	cgroup uint64
 	state  FileBoxState
@@ -148,12 +151,18 @@ type FilePolicyWatcher struct {
 	resolveCgroup func(pid int64) (uint64, error)
 	resolveLevel  func(pid int64) (uint32, error)
 	statInBox     func(pid int64, path string) (boxFile, error)
+	boxReason     func(pid int64) (pb.FilePolicyBoxUnavailableReason, error)
 	digests       *digestCache
 
 	mu      sync.Mutex
 	applied map[string]appliedBox // by container name
 	status  string
 	noted   map[string]string // last logged problem per container, to log once
+	// unavailable holds the running boxes the policy cannot work in (#4144).
+	unavailable map[string]pb.FilePolicyBoxUnavailableReason
+	// rootNoted is what was last logged about each box's root file system. Kept
+	// apart from noted, which reconcileBox clears when a policy applies cleanly.
+	rootNoted map[string]string
 }
 
 // NewFilePolicyWatcher builds a watcher. enforceSwitch is the daemon-wide
@@ -166,10 +175,15 @@ func NewFilePolicyWatcher(store *threatdetect.FilePolicyStore, kernel FilePolicy
 		resolveCgroup: func(pid int64) (uint64, error) { return cgroupIDForPID(execProcRoot, execCgroupRoot, pid) },
 		resolveLevel:  func(pid int64) (uint32, error) { return cgroupLevelForPID(execProcRoot, pid) },
 		statInBox:     func(pid int64, path string) (boxFile, error) { return statInBox(execProcRoot, pid, path) },
-		digests:       newDigestCache(execProcRoot),
-		applied:       map[string]appliedBox{},
-		noted:         map[string]string{},
-		status:        "unavailable (not started)",
+		boxReason: func(pid int64) (pb.FilePolicyBoxUnavailableReason, error) {
+			return boxUnavailableReason(execProcRoot, pid)
+		},
+		digests:     newDigestCache(execProcRoot),
+		unavailable: map[string]pb.FilePolicyBoxUnavailableReason{},
+		rootNoted:   map[string]string{},
+		applied:     map[string]appliedBox{},
+		noted:       map[string]string{},
+		status:      "unavailable (not started)",
 	}
 }
 
@@ -187,6 +201,48 @@ func (w *FilePolicyWatcher) setStatus(s string) {
 	w.mu.Lock()
 	w.status = s
 	w.mu.Unlock()
+}
+
+// UnavailableBoxes lists the running boxes the file policy cannot work in,
+// sorted by name, as of the last pass.
+func (w *FilePolicyWatcher) UnavailableBoxes() []*pb.FilePolicyUnavailableBox {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]*pb.FilePolicyUnavailableBox, 0, len(w.unavailable))
+	for name, reason := range w.unavailable {
+		out = append(out, &pb.FilePolicyUnavailableBox{Container: name, Reason: reason})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Container < out[j].Container })
+	return out
+}
+
+// checkBox records whether the policy can work in a box. It only reports: the
+// policy is applied either way, so on btrfs an armed exec allow list stays
+// armed and fails closed, and a box cannot disarm its list by what its root
+// file system is (#4144).
+func (w *FilePolicyWatcher) checkBox(c incus.ContainerInfo) {
+	reason, err := w.boxReason(c.Pid)
+	msg := ""
+	w.mu.Lock()
+	switch {
+	case err != nil: // the last answer stands
+		msg = fmt.Sprintf("cannot tell the box's file system, so whether the file policy works in it: %v", err)
+	case reason == boxAvailable:
+		delete(w.unavailable, c.Name)
+	default:
+		w.unavailable[c.Name] = reason
+		msg = "file policy unavailable: the box's root file system is btrfs, whose files the kernel hooks are not expected to match; the deny list refuses nothing in it, and an armed exec allow list stays armed and is expected to refuse every program"
+	}
+	prev := w.rootNoted[c.Name]
+	if msg == "" {
+		delete(w.rootNoted, c.Name)
+	} else {
+		w.rootNoted[c.Name] = msg
+	}
+	w.mu.Unlock()
+	if msg != "" && msg != prev {
+		log.Printf("[file-policy] %q: %s", c.Name, msg)
+	}
 }
 
 // note logs a per-container problem once until it changes or clears.
@@ -225,6 +281,16 @@ func (w *FilePolicyWatcher) Reconcile(ctx context.Context, containers []incus.Co
 	// Removals first, so a reused cgroup inode never has a stopped box's removal
 	// delete a new box's entry.
 	w.mu.Lock()
+	for name := range w.unavailable {
+		if _, still := running[name]; !still {
+			delete(w.unavailable, name)
+		}
+	}
+	for name := range w.rootNoted {
+		if _, still := running[name]; !still {
+			delete(w.rootNoted, name)
+		}
+	}
 	var gone []string
 	for name := range w.applied {
 		if _, still := running[name]; !still {
@@ -261,6 +327,7 @@ func (w *FilePolicyWatcher) removeBox(name string) {
 }
 
 func (w *FilePolicyWatcher) reconcileBox(ctx context.Context, c incus.ContainerInfo) {
+	w.checkBox(c)
 	eff, err := w.store.Effective(ctx, c.Name)
 	if err != nil {
 		// Keep whatever is applied: a transient store error must neither wipe
