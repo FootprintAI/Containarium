@@ -975,6 +975,16 @@ persistent Linux boxes. Pick e2b if you want hosted-only and
 ephemeral; pick Containarium if you want self-hosted, persistent,
 and your data on your infra.
 
+**Why not OpenSandbox?**
+[OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) is a
+self-hostable, Kubernetes-first runtime for many short-lived sandboxes,
+driven through SDKs, with fast microVM options. Containarium is for
+persistent, SSH-reachable boxes that run on plain Linux or Kubernetes,
+with backup, recovery and tenancy controls around them. Pick OpenSandbox
+for per-task sandboxes at high density; pick Containarium for long-lived
+machines your agents and people log into. A detailed comparison is in
+[docs/OPENSANDBOX-COMPARISON.md](docs/OPENSANDBOX-COMPARISON.md).
+
 **Why LXC at all?**
 - Each container runs a full Linux OS with `systemd`.
 - SSH access is first-class.
