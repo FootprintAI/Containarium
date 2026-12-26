@@ -164,17 +164,29 @@ type librechatEndpointConfig struct {
 // shipped recipe renders (#4623). The gateway forwards only listed calls for a
 // built-in provider, so a base without openai's /v1 is answered 403. A
 // provider registered through <NAME>_UPSTREAM_URL has no list, and its paths
-// arrive exactly as the client sent them.
+// arrive exactly as the client sent them. A built-in provider that is not
+// listed here must be refused at deploy (#4692).
 func TestLibreChatPostStart_BaseURLReachesUpstream(t *testing.T) {
-	for _, tc := range []struct {
+	cases := []struct {
 		provider   string
 		baseSuffix string
 		wantSeen   []string
 	}{
 		// The same base the daemon exports as OPENAI_BASE_URL.
 		{"openai", gatewayProviderEnvs["openai"].urlSuffix, []string{"GET /v1/models", "POST /v1/chat/completions"}},
+		{"gemini-openai", "/v1/model/gemini-openai/v1beta/openai", []string{"GET /v1beta/openai/models", "POST /v1beta/openai/chat/completions"}},
 		{"acmeai", "/v1/model/acmeai", []string{"GET /models", "POST /chat/completions"}},
-	} {
+	}
+	covered := map[string]bool{}
+	for _, tc := range cases {
+		covered[tc.provider] = true
+	}
+	for name := range modelgateway.DefaultProviders() {
+		if err := newTestRecipeServer().validateInferenceProvider(name); (err == nil) != covered[name] {
+			t.Errorf("validateInferenceProvider(%q) = %v, but the provider has a case below: %v", name, err, covered[name])
+		}
+	}
+	for _, tc := range cases {
 		t.Run(tc.provider, func(t *testing.T) {
 			// Buffered for both calls below; read only after they return.
 			seen := make(chan string, 2)

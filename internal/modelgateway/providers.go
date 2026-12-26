@@ -41,6 +41,10 @@ type Provider struct {
 	allow allowList
 }
 
+// SpeaksOpenAI reports whether the gateway brokers p as an OpenAI
+// chat-completions upstream.
+func (p *Provider) SpeaksOpenAI() bool { return p.openAIShaped }
+
 // Usage is the metered token counts for one model call.
 type Usage struct {
 	Model        string
