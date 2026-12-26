@@ -150,6 +150,12 @@ audit entries `virtual_patch.created`, `.expiring` (72 hours before),
 `.expired`, `.released`, `.removed`, `.not_applied`; and a gauge of seconds to
 expiry per active patch for a metrics alert.
 
+### Hits are visible
+
+A request a patch matched is audited as `virtual_patch.blocked` or
+`virtual_patch.detected`, resource type `virtual_patch_match`, with the host and
+rule ids, under the tenant that owns the host. (Decided 2026-12-26 on #4159.)
+
 ## Contracts
 
 `proto/containarium/v1/virtual_patch.proto` (new), admin-only:

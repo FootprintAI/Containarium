@@ -261,8 +261,7 @@ func (p *ProxyManager) planRoute(snap IngressWAFSnapshot, snapErr error, subdoma
 	if err != nil || snap == nil || snapErr != nil {
 		return plan, err
 	}
-	pol := snap.RouteWAF(plan.host, ip).Policy
-	p.planPatches(&plan, snap, protocol, pol != nil && pol.Exempt, live)
+	p.planPatches(&plan, snap, protocol, snap.RouteWAF(plan.host, ip), live)
 	return plan, nil
 }
 

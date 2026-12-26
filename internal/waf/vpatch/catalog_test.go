@@ -617,3 +617,24 @@ func TestLookup_Unknown(t *testing.T) {
 		t.Errorf("Lookup normalizes the id: %+v, %v", e, err)
 	}
 }
+
+// Every rule has a severity: the line that names the host of a detected match
+// is written only once a matched rule has raised the request's (#4159).
+func TestCatalog_RulesHaveASeverity(t *testing.T) {
+	for _, cve := range CVEs() {
+		e, _ := Lookup(cve)
+		for _, l := range strings.Split(e.Rules, "\n") {
+			if m := ruleID.FindStringSubmatch(l); m != nil && !strings.Contains(l, ",severity:") {
+				t.Errorf("%s: rule %s has no severity", cve, m[1])
+			}
+		}
+	}
+}
+
+func TestIsRule(t *testing.T) {
+	for id, want := range map[int]bool{41000: false, 41001: true, 41999: true, 42000: false, 100010: false, 944150: false} {
+		if got := IsRule(id); got != want {
+			t.Errorf("IsRule(%d) = %v, want %v", id, got, want)
+		}
+	}
+}

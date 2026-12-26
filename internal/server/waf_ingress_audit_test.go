@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -208,8 +209,12 @@ func TestWafMatchCollectorKeepsAHalfReadRequest(t *testing.T) {
 }
 
 func TestWafRouteTenantsMatchesAnyCase(t *testing.T) {
-	got := wafTenantsByHost([]app.WAFRouteOutcome{{Host: "App.Example.com", Tenant: "alice"}})
-	if got["app.example.com"] != "alice" {
+	got := wafTenantsByHost(app.IngressWAFReport{
+		Routes: []app.WAFRouteOutcome{{Host: "App.Example.com", Tenant: "alice"}},
+		// A patched host whose tenant has no WAF policy is only here.
+		Patches: []app.PatchOutcome{{Host: "Shop.Example.com", Tenant: "bob"}},
+	})
+	if got["app.example.com"] != "alice" || got["shop.example.com"] != "bob" {
 		t.Errorf("hosts = %v", got)
 	}
 }
@@ -301,5 +306,68 @@ func TestWafMatchCollectorWarnsOfUnreadableLines(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "3 ingress log lines read without their middle") {
 		t.Errorf("log = %q, want a warning counting 3 lines", buf.String())
+	}
+}
+
+// patchLines is what the ingress Caddy logs for one request a virtual patch
+// matched.
+func patchLines(tx, host string, block bool) []string {
+	rule := func(id int, data string) string {
+		return fmt.Sprintf(`{"logger":"http.handlers.waf","msg":"[client \"203.0.113.9\"] Coraza: Warning. m [file \"\"] [line \"1\"] [id \"%d\"] [rev \"\"] [msg \"m\"] [data \"%s\"] [severity \"critical\"] [unique_id \"%s\"]"}`, id, data, tx)
+	}
+	if block {
+		return []string{rule(41001, ""), blockedLines(tx, host)[1]}
+	}
+	return []string{rule(41001, ""), rule(waflog.MarkerRuleID, host)}
+}
+
+// A virtual patch hit is filed under the tenant that owns the host, as an
+// event of its own: neither its action nor its resource type is a tenant WAF
+// match's or a patch lifecycle entry's (#4159).
+func TestWafMatchCollectorRecordsVirtualPatchHits(t *testing.T) {
+	lines := slices.Concat(
+		patchLines("p0", "a.example.com", true), patchLines("p1", "a.example.com", false),
+		blockedLines("t0", "a.example.com"))
+	f := &collectorFixture{synced: true, cursors: memCursors{}, batches: []waflog.Batch{{Messages: lines, Cursor: "c1"}}}
+	f.collector().poll(context.Background())
+
+	type row struct {
+		action, resource, tenant string
+		rule                     int
+	}
+	var got []row
+	for _, e := range f.audited {
+		d := wafDetail(t, e)
+		if d.Host != "a.example.com" || d.Requests != 1 || len(d.RuleIDs) != 1 {
+			t.Fatalf("detail = %+v", d)
+		}
+		got = append(got, row{e.Action, e.ResourceType, e.ResourceID, d.RuleIDs[0]})
+	}
+	want := []row{
+		{"virtual_patch.blocked", "virtual_patch_match", "alice", 41001},
+		{"virtual_patch.detected", "virtual_patch_match", "alice", 41001},
+		{"network_policy.waf_block", "waf_policy", "alice", 944150},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("entries = %+v, want %+v", got, want)
+	}
+}
+
+// What does not fit in a pass is still counted as a patch hit.
+func TestWafMatchCollectorOverflowKeepsVirtualPatchHitsApart(t *testing.T) {
+	var lines []string
+	for i := range wafMaxEntriesPerPoll {
+		lines = append(lines, blockedLines(fmt.Sprint("n", i), fmt.Sprintf("noise%d.example.com", i))...)
+	}
+	lines = append(lines, blockedLines("t0", "b.example.com")...)
+	lines = append(lines, patchLines("p0", "b.example.com", true)...)
+	f := &collectorFixture{synced: true, cursors: memCursors{}, batches: []waflog.Batch{{Messages: lines, Cursor: "c1"}}}
+	f.collector().poll(context.Background())
+	if len(f.audited) != wafMaxEntriesPerPoll+2 {
+		t.Fatalf("entries = %d, want %d plus two", len(f.audited), wafMaxEntriesPerPoll)
+	}
+	last := f.audited[len(f.audited)-1]
+	if last.Action != "virtual_patch.blocked" || last.ResourceType != "virtual_patch_match" || last.ResourceID != "bob" || !wafDetail(t, last).Overflow {
+		t.Errorf("last entry = %+v", last)
 	}
 }

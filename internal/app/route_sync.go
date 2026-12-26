@@ -393,7 +393,7 @@ func (j *RouteSyncJob) syncHTTPRoutes(dbRoutes []*RouteRecord, passthrough ...*R
 					Reason: pb.WafRouteReason_WAF_ROUTE_REASON_TLS_PASSTHROUGH,
 				}, r)
 			}
-			recordPatches(j.proxyManager.passthroughPatches(snap, r.FullDomain))
+			recordPatches(j.proxyManager.passthroughPatches(snap, r.FullDomain, rw.Tenant))
 		}
 		slices.SortFunc(outcomes, func(a, b WAFRouteOutcome) int { return strings.Compare(a.Host, b.Host) })
 		slices.SortFunc(patches, func(a, b PatchOutcome) int { return strings.Compare(a.Host, b.Host) })

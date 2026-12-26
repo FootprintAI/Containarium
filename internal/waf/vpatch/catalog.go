@@ -49,7 +49,8 @@ type Entry struct {
 	// let through, beyond the gaps every patch shares; printed with the patch.
 	KnownGaps string
 	// Rules is the SecLang, deny actions included. Ids are in the reserved
-	// range.
+	// range. Every rule has a severity: the audit log learns the host of a
+	// match nothing interrupted from a marker rule that reads it (waflog).
 	Rules string
 }
 
@@ -75,10 +76,10 @@ var catalog = map[string]Entry{
 		// too; CRS 932170/932171 anchor the same way. \A, not ^: the engine
 		// compiles patterns multi-line, and a later line does not start the
 		// value. URL decoding twice catches double encoding.
-		Rules: `SecRule REQUEST_HEADERS|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|ARGS|ARGS_NAMES "@rx \A\s*\(\s*\)\s*\{" "id:41002,phase:2,deny,status:403,log,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'virtual patch CVE-2014-6271 (Shellshock)',tag:'containarium-virtual-patch'"` + "\n" +
+		Rules: `SecRule REQUEST_HEADERS|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|ARGS|ARGS_NAMES "@rx \A\s*\(\s*\)\s*\{" "id:41002,phase:2,deny,status:403,log,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'virtual patch CVE-2014-6271 (Shellshock)',severity:2,tag:'containarium-virtual-patch'"` + "\n" +
 			// The query string itself, at every parameter start: ARGS stops at
 			// the engine's argument limit, and CGI libraries also split on ";".
-			`SecRule QUERY_STRING "@rx (?:\A|[=&;])\(\s*\)\s*\{" "id:41006,phase:2,deny,status:403,log,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'virtual patch CVE-2014-6271 (Shellshock)',tag:'containarium-virtual-patch'"` + "\n" +
+			`SecRule QUERY_STRING "@rx (?:\A|[=&;])\(\s*\)\s*\{" "id:41006,phase:2,deny,status:403,log,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'virtual patch CVE-2014-6271 (Shellshock)',severity:2,tag:'containarium-virtual-patch'"` + "\n" +
 			// The body as text, decoded once (NULs of UTF-16/32, URL, JSON
 			// escapes, character references): a value starts the body (after a
 			// byte order mark), a line, follows = or & (a form, also past the
@@ -87,7 +88,7 @@ var catalog = map[string]Entry{
 			// anchor: they keep code such as "f = () {" and a quoted-key
 			// method "name"(){ out. The first link only finds "() {" at all,
 			// which a literal search does cheaply; the anchors run after it.
-			`SecRule REQUEST_BODY "@rx \(\s*\)\s*\{" "id:41003,phase:2,deny,status:403,log,t:none,t:removeNulls,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,chain,msg:'virtual patch CVE-2014-6271 (Shellshock)',tag:'containarium-virtual-patch'"` + "\n" +
+			`SecRule REQUEST_BODY "@rx \(\s*\)\s*\{" "id:41003,phase:2,deny,status:403,log,t:none,t:removeNulls,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,chain,msg:'virtual patch CVE-2014-6271 (Shellshock)',severity:2,tag:'containarium-virtual-patch'"` + "\n" +
 			`  SecRule REQUEST_BODY "@rx (?:\A(?:\xef\xbb\xbf|\xff\xfe|\xfe\xff)?|[\r\n=&>]|[\[{:,=]\s*[\"'])\(\s*\)\s*\{" "t:none,t:removeNulls,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode"`,
 	},
 	"CVE-2021-44228": {
@@ -104,7 +105,7 @@ var catalog = map[string]Entry{
 		// encoding), then JSON/JavaScript escapes (\u0024 for a dollar
 		// sign), then HTML/XML character references (&#36;), in that order so
 		// an escaped reference (\u0026#36;) is decoded too.
-		Rules: `SecRule REQUEST_LINE|ARGS|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY "@rx \$\{[^}]{0,15}(?:\$\{|jndi\s*:)" "id:41001,phase:2,deny,status:403,log,t:none,t:removeNulls,t:urlDecodeUni,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,t:lowercase,msg:'virtual patch CVE-2021-44228 (Log4Shell)',tag:'containarium-virtual-patch'"`,
+		Rules: `SecRule REQUEST_LINE|ARGS|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY "@rx \$\{[^}]{0,15}(?:\$\{|jndi\s*:)" "id:41001,phase:2,deny,status:403,log,t:none,t:removeNulls,t:urlDecodeUni,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,t:lowercase,msg:'virtual patch CVE-2021-44228 (Log4Shell)',severity:2,tag:'containarium-virtual-patch'"`,
 	},
 	"CVE-2022-22965": {
 		CVE:     "CVE-2022-22965",
@@ -141,7 +142,7 @@ func encodedAs(s, esc string) string {
 // reads them, and not only in ARGS_NAMES, which the engine stops filling at its
 // argument limit (1000 by default) while the server reads on.
 func springRules() string {
-	const action = `,phase:2,deny,status:403,log,msg:'virtual patch CVE-2022-22965 (Spring4Shell)',tag:'containarium-virtual-patch'`
+	const action = `,phase:2,deny,status:403,log,msg:'virtual patch CVE-2022-22965 (Spring4Shell)',severity:2,tag:'containarium-virtual-patch'`
 	// A name as the server decodes it: percent escapes, once.
 	pct := `(?:[_!]|%5f|%21|[^=&]*?` + encodedAs(".", "%") + `)?` + encodedAs("class.", "%")
 	// A multipart name: as written, as an RFC 2231 value, or in a Q-encoded
@@ -236,3 +237,6 @@ func Directives(block bool, cves ...string) (string, error) {
 
 // IsPatch reports whether directives are a patch handler's.
 func IsPatch(directives string) bool { return strings.HasPrefix(directives, Marker+"\n") }
+
+// IsRule reports whether id is in the range of the catalog's detection rules.
+func IsRule(id int) bool { return id > rawBodyRuleID && id <= LastRuleID }

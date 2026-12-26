@@ -136,14 +136,26 @@ func (s *wafIngressSource) read(ctx context.Context) (*wafSnapshot, error) {
 			})
 		}
 	}
-	// With no tenant opted in there is nothing to resolve.
-	if !snap.selects {
+	// With no tenant opted in and no patch there is nothing to resolve.
+	if !snap.selects && len(snap.patches) == 0 {
 		return snap, nil
 	}
+	if err := s.resolveOwners(ctx, snap); err != nil {
+		if snap.selects {
+			return nil, err
+		}
+		// Only a patch hit's audit entry needs the owner here: not knowing it
+		// must not keep the patch off its route.
+		log.Printf("[waf] virtual patch hits may be recorded without their tenant: %v", err)
+	}
+	return snap, nil
+}
 
+// resolveOwners fills in what says whose each route is.
+func (s *wafIngressSource) resolveOwners(ctx context.Context, snap *wafSnapshot) error {
 	containers, err := s.containers()
 	if err != nil {
-		return nil, fmt.Errorf("list containers: %w", err)
+		return fmt.Errorf("list containers: %w", err)
 	}
 	for _, c := range containers {
 		snap.tenants[c.Name] = resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name)
@@ -154,13 +166,13 @@ func (s *wafIngressSource) read(ctx context.Context) (*wafSnapshot, error) {
 	if s.routes != nil {
 		records, err := s.routes.List(ctx, true)
 		if err != nil && !errors.Is(err, errRouteStoreNotInstalled) {
-			return nil, fmt.Errorf("list routes: %w", err)
+			return fmt.Errorf("list routes: %w", err)
 		}
 		for _, r := range records {
 			snap.records[strings.ToLower(r.FullDomain)] = r
 		}
 	}
-	return snap, nil
+	return nil
 }
 
 func wafSelectsIngress(p *pb.TenantWafPolicy) bool {

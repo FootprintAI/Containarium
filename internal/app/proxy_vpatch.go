@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/waf/vpatch"
+	"github.com/footprintai/containarium/internal/waflog"
 )
 
 // IngressPatch is one virtual patch stored as active for a host.
@@ -28,6 +29,8 @@ type IngressPatchSnapshot interface {
 // PatchOutcome is what one route sync did with the unexpired patches of a host.
 type PatchOutcome struct {
 	Host string
+	// Tenant owns the host, "" when unknown.
+	Tenant string
 	// IDs are the patches the handler holds, or would hold.
 	IDs []string
 	// Applied says the handler is on the live route.
@@ -36,6 +39,17 @@ type PatchOutcome struct {
 	Block bool
 	// Reason is why it is not applied.
 	Reason string
+}
+
+// VirtualPatchDirectives is the SecLang of the patch handler for cves: the
+// catalog rules, then, for the audit log, the marker that names the host of a
+// match that nothing interrupted.
+func VirtualPatchDirectives(block bool, cves ...string) (string, error) {
+	directives, err := vpatch.Directives(block, cves...)
+	if err != nil {
+		return "", err
+	}
+	return directives + "\n" + waflog.MarkerDirective, nil
 }
 
 // newCaddyPatchHandler is the patch handler: no CRS, only the patch rules.
@@ -53,12 +67,12 @@ func (p *ProxyManager) clock() time.Time {
 
 // planPatches puts the handler of host's unexpired patches at the front of the
 // planned route, or records why it cannot. With none the plan is unchanged.
-func (p *ProxyManager) planPatches(plan *routePlan, snap IngressWAFSnapshot, protocol RouteProtocol, exempt bool, live *Route) {
-	out, cves := p.unexpiredPatches(snap, plan.host)
+func (p *ProxyManager) planPatches(plan *routePlan, snap IngressWAFSnapshot, protocol RouteProtocol, rw RouteWAF, live *Route) {
+	out, cves := p.unexpiredPatches(snap, plan.host, rw.Tenant)
 	var handler *CaddyWAFHandler
 	if out != nil {
 		plan.patches = out
-		directives, err := vpatch.Directives(out.Block, cves...)
+		directives, err := VirtualPatchDirectives(out.Block, cves...)
 		if err != nil {
 			out.Reason = err.Error()
 		} else {
@@ -77,7 +91,7 @@ func (p *ProxyManager) planPatches(plan *routePlan, snap IngressWAFSnapshot, pro
 	}
 	fingerprint := handler.fingerprint()
 	switch {
-	case exempt:
+	case rw.Policy != nil && rw.Policy.Exempt:
 		out.Reason = "the host is exempt from the ingress WAF"
 	case plan.refuse:
 		out.Reason = "the route refuses every request: its tenant WAF cannot inspect it and fails closed"
@@ -137,7 +151,7 @@ func (p *ProxyManager) planKeptPatches(plan *routePlan, out *PatchOutcome, handl
 // unexpiredPatches is the outcome to fill for host's patches that have not
 // expired, and their CVEs; nil when there are none. Expiry is applied here, at
 // planning time, so a stopped sweeper cannot keep a patch alive.
-func (p *ProxyManager) unexpiredPatches(snap IngressWAFSnapshot, host string) (*PatchOutcome, []string) {
+func (p *ProxyManager) unexpiredPatches(snap IngressWAFSnapshot, host, tenant string) (*PatchOutcome, []string) {
 	ps, ok := snap.(IngressPatchSnapshot)
 	if !ok {
 		return nil, nil
@@ -153,13 +167,13 @@ func (p *ProxyManager) unexpiredPatches(snap IngressWAFSnapshot, host string) (*
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	return &PatchOutcome{Host: host, IDs: ids, Block: block}, cves
+	return &PatchOutcome{Host: host, Tenant: tenant, IDs: ids, Block: block}, cves
 }
 
 // passthroughPatches reports the patches of a TLS passthrough route, which the
 // proxy never decrypts; nil when it has none.
-func (p *ProxyManager) passthroughPatches(snap IngressWAFSnapshot, host string) *PatchOutcome {
-	out, _ := p.unexpiredPatches(snap, host)
+func (p *ProxyManager) passthroughPatches(snap IngressWAFSnapshot, host, tenant string) *PatchOutcome {
+	out, _ := p.unexpiredPatches(snap, host, tenant)
 	if out != nil {
 		out.Reason = "TLS passthrough route: the proxy does not decrypt it"
 	}

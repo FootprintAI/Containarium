@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/app"
+	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -95,5 +96,38 @@ func TestWafIngressSource_VirtualPatches(t *testing.T) {
 		if _, err := f.source.Snapshot(context.Background()); err == nil {
 			t.Errorf("%s: a snapshot without its patches was returned", name)
 		}
+	}
+}
+
+// A patched host has its tenant with no tenant opted in to the ingress WAF, so
+// that a hit is filed under it. Not knowing the boxes must not keep the patch
+// off the route (#4159).
+func TestWafIngressSource_PatchedHostTenantWithoutAnyPolicy(t *testing.T) {
+	f := newWafIngressFixture(true)
+	mem := NewMemVirtualPatchStore()
+	f.source.setPatches(func() VirtualPatchStore { return mem })
+	f.containers = []incus.ContainerInfo{{Name: "box-7", Tenant: "labelled", IPAddress: "10.0.0.3"}}
+	f.routes.records = []*app.RouteRecord{{FullDomain: "shop.example.com", ContainerName: "box-7", TargetIP: "10.0.0.3"}}
+
+	// Neither a policy nor a patch: nothing to resolve.
+	f.route(t, "shop.example.com", "10.0.0.3")
+	if f.listed != 0 {
+		t.Errorf("listed the boxes %d times with nothing to resolve", f.listed)
+	}
+
+	now := time.Now()
+	if _, err := mem.Create(context.Background(), &pb.VirtualPatch{Id: "p1", Tenant: "labelled", Host: "shop.example.com",
+		CveId: "CVE-2021-44228", CreatedAt: timestamppb.New(now), ExpiresAt: timestamppb.New(now.Add(time.Hour))}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.route(t, "shop.example.com", "10.0.0.3"); got.Tenant != "labelled" || got.Policy != nil {
+		t.Errorf("route = %+v, want tenant labelled and no policy", got)
+	}
+
+	fresh := newWafIngressFixture(true)
+	fresh.source.setPatches(func() VirtualPatchStore { return mem })
+	fresh.incusErr = errors.New("incus is not answering")
+	if got, _ := ingressPatches(t, fresh.source, "shop.example.com"); len(got) != 1 {
+		t.Errorf("patches = %v with the boxes unknown, want the patch", got)
 	}
 }

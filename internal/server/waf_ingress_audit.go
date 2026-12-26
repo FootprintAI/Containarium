@@ -37,6 +37,14 @@ const (
 	// beyond it are bounded by the route table and keep their tenant.
 	wafMaxEntriesPerPoll       = 100
 	wafReadFailuresBeforeReset = 3
+
+	// A virtual patch hit is an event of its own, not a match of the tenant's
+	// WAF policy (#4159). Its resource is the tenant that owns the host, where
+	// a lifecycle entry's (auditResourceVirtualPatch) is the patch id.
+	auditActionPatchBlocked  = auditActionVirtualPatchPrefix + "blocked"
+	auditActionPatchDetected = auditActionVirtualPatchPrefix + "detected"
+	auditResourcePatchMatch  = "virtual_patch_match"
+	auditResourceWafPolicy   = "waf_policy"
 )
 
 // wafCursorStore keeps the read position across restarts.
@@ -202,8 +210,25 @@ type wafMatchGroups struct {
 }
 
 type wafMatchGroup struct {
-	action, tenant string
-	detail         wafMatchDetail
+	event  wafMatchEvent
+	tenant string
+	detail wafMatchDetail
+}
+
+// wafMatchEvent is what a match is recorded as.
+type wafMatchEvent struct{ action, resourceType string }
+
+func wafEventOf(m waflog.Match) wafMatchEvent {
+	switch {
+	case m.VirtualPatch && m.Blocked:
+		return wafMatchEvent{auditActionPatchBlocked, auditResourcePatchMatch}
+	case m.VirtualPatch:
+		return wafMatchEvent{auditActionPatchDetected, auditResourcePatchMatch}
+	case m.Blocked:
+		return wafMatchEvent{waf.ActionBlock, auditResourceWafPolicy}
+	default:
+		return wafMatchEvent{waf.ActionDetect, auditResourceWafPolicy}
+	}
 }
 
 func newWafMatchGroups(hosts map[string]string) *wafMatchGroups {
@@ -211,18 +236,15 @@ func newWafMatchGroups(hosts map[string]string) *wafMatchGroups {
 }
 
 func (g *wafMatchGroups) add(m waflog.Match) {
-	action := waf.ActionDetect
-	if m.Blocked {
-		action = waf.ActionBlock
-	}
-	key := fmt.Sprintf("%s %q %v", action, m.Host, m.RuleIDs)
+	event := wafEventOf(m)
+	key := fmt.Sprintf("%s %q %v", event.action, m.Host, m.RuleIDs)
 	group := g.byKey[key]
 	if group == nil {
 		if len(g.order) >= wafMaxEntriesPerPoll {
-			g.overflow(action, m.Host)
+			g.overflow(event, m.Host)
 			return
 		}
-		group = &wafMatchGroup{action: action, tenant: g.hosts[m.Host], detail: wafMatchDetail{Host: m.Host, RuleIDs: m.RuleIDs}}
+		group = &wafMatchGroup{event: event, tenant: g.hosts[m.Host], detail: wafMatchDetail{Host: m.Host, RuleIDs: m.RuleIDs}}
 		g.byKey[key] = group
 		g.order = append(g.order, group)
 	}
@@ -231,15 +253,15 @@ func (g *wafMatchGroups) add(m waflog.Match) {
 
 // overflow counts a match that is not itemized. A host no route serves is not
 // named: only the route table bounds how many rows this can make.
-func (g *wafMatchGroups) overflow(action, host string) {
+func (g *wafMatchGroups) overflow(event wafMatchEvent, host string) {
 	tenant, routed := g.hosts[host]
 	if !routed {
 		host = ""
 	}
-	key := fmt.Sprintf("%s %q", action, host)
+	key := fmt.Sprintf("%s %q", event.action, host)
 	group := g.rest[key]
 	if group == nil {
-		group = &wafMatchGroup{action: action, tenant: tenant, detail: wafMatchDetail{Host: host, Overflow: true}}
+		group = &wafMatchGroup{event: event, tenant: tenant, detail: wafMatchDetail{Host: host, Overflow: true}}
 		g.rest[key] = group
 		g.restOrder = append(g.restOrder, group)
 	}
@@ -255,7 +277,7 @@ func (g *wafMatchGroups) entries() []*audit.AuditEntry {
 			continue
 		}
 		out = append(out, &audit.AuditEntry{
-			Username: "_system", Action: group.action, ResourceType: "waf_policy",
+			Username: "_system", Action: group.event.action, ResourceType: group.event.resourceType,
 			ResourceID: group.tenant, Detail: string(detail),
 		})
 	}
@@ -328,15 +350,20 @@ func wafRouteTenants(proxy *app.ProxyManager) func() (map[string]string, bool) {
 		if !ok {
 			return nil, false
 		}
-		return wafTenantsByHost(report.Routes), true
+		return wafTenantsByHost(report), true
 	}
 }
 
-// wafTenantsByHost keys the routes' tenants as a Match names its host.
-func wafTenantsByHost(routes []app.WAFRouteOutcome) map[string]string {
-	hosts := make(map[string]string, len(routes))
-	for _, r := range routes {
+// wafTenantsByHost keys the tenants of the routes and the patched hosts as a
+// Match names its host.
+func wafTenantsByHost(report app.IngressWAFReport) map[string]string {
+	hosts := make(map[string]string, len(report.Routes)+len(report.Patches))
+	for _, r := range report.Routes {
 		hosts[strings.ToLower(r.Host)] = r.Tenant
+	}
+	// A patched host is among the routes only if a tenant policy asks about it.
+	for _, o := range report.Patches {
+		hosts[strings.ToLower(o.Host)] = o.Tenant
 	}
 	return hosts
 }

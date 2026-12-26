@@ -194,6 +194,25 @@ yet. Design: [`virtual-patch-from-finding.md`](../architecture/virtual-patch-fro
    ended patch, `ended_at`. The expiry itself does not wait for this: the
    route sync stops applying a patch the moment it expires.
 
+   The requests a patch matched are entries of their own, resource type
+   `virtual_patch_match`, resource id the tenant that owns the host. The detail
+   has the host, the rule ids and how many requests one 15-second pass read:
+
+   | Action | When |
+   | --- | --- |
+   | `virtual_patch.blocked` | the patch refused the request |
+   | `virtual_patch.detected` | the patch is `DETECTING`: it matched, and the request went on |
+
+   ```sh
+   containarium audit query --action virtual_patch.detected
+   ```
+
+   Read these before arming the host's enforce switch: a hit is either an
+   attempt or legitimate traffic the patch would refuse. The limits under "Rule
+   matches in the audit log" in
+   [`VIRTUAL-PATCHING-TIER3-INGRESS-WAF.md`](VIRTUAL-PATCHING-TIER3-INGRESS-WAF.md)
+   apply.
+
 8. Deleting the route does not end the patch. A box move or recreate deletes
    and re-adds its routes, and the patch stays bound to the hostname. While
    the hostname has no route nothing is inspected and `get` shows
