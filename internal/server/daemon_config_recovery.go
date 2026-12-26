@@ -65,8 +65,8 @@ type postgresRecoveryCheck struct {
 	configProbe  func(ctx context.Context) error
 	holdsRestart func() bool // storeRecovery.holdsRestart
 
-	dsnDown     bool
-	probeLogged bool
+	dsnDown      bool
+	probeFailure string // the last logged reason, or "" after a success
 }
 
 func (c *postgresRecoveryCheck) ping(ctx context.Context) error {
@@ -82,12 +82,12 @@ func (c *postgresRecoveryCheck) ping(ctx context.Context) error {
 	}
 	err := c.configProbe(ctx)
 	if err == nil {
-		c.probeLogged = false
+		c.probeFailure = ""
 		return nil
 	}
-	if !c.probeLogged {
+	if reason := err.Error(); reason != c.probeFailure {
 		log.Printf("Postgres recovery watcher: the saved daemon config cannot be read yet: %v", err)
-		c.probeLogged = true
+		c.probeFailure = reason
 	}
 	return fmt.Errorf("saved daemon config: %w", err)
 }
