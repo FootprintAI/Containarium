@@ -12,6 +12,19 @@ import (
 	"github.com/footprintai/containarium/pkg/core/ostype"
 )
 
+// boxStep returns the command a collaborator step runs, for the fakes that key on
+// its name: what execIfCurrent wraps, or for the claim and removal scripts,
+// "claim" and "rm" followed by the script's arguments.
+func boxStep(command []string) []string {
+	if len(command) > 6 && command[3] == "if-current" {
+		return command[6:]
+	}
+	if len(command) > 4 && command[1] == "-c" && (command[3] == "claim" || command[3] == "rm") {
+		return command[3:]
+	}
+	return command
+}
+
 // exitStatusBackend fails any Exec whose first word is in failures, with the
 // given error, the way incus.Client.Exec now reports a non-zero exit (#4162).
 type exitStatusBackend struct {
@@ -21,7 +34,7 @@ type exitStatusBackend struct {
 
 func (f *exitStatusBackend) Exec(_ string, command []string) error {
 	if len(command) > 0 {
-		return f.failures[command[0]]
+		return f.failures[boxStep(command)[0]]
 	}
 	return nil
 }

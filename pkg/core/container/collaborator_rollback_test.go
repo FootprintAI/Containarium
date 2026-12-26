@@ -47,6 +47,7 @@ func (f *accountBackend) Exec(_ string, command []string) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	command = boxStep(command)
 	name := command[0]
 	account := command[len(command)-1]
 	if name == "userdel" {
