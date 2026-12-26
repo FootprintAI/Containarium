@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,63 @@ import (
 // not configurable: DeployApp holds the app's lock across the build.
 const defaultBuildTimeout = 60 * time.Minute
 
+// defaultStopWait is how much longer than the build's deadline the daemon waits
+// for the box to stop the build. The app's lock is held meanwhile, so a stopped
+// build cannot move the image tag after a newer deploy has set it (#4606).
+const defaultStopWait = time.Minute
+
+// boxStopGraceSeconds is how long `timeout` gives stopBuildScript to stop the
+// build before it kills the script itself. The script needs up to 10 s for
+// podman and is well below defaultStopWait.
+const boxStopGraceSeconds = 30
+
+// stopBuildScript runs its arguments, a `podman build`, and on SIGTERM stops
+// them with every process they started, exiting 124 as `timeout` does.
+//
+// Signalling podman alone, or its process group, is not enough: the process of
+// a running RUN step is in a session of its own and is orphaned, still running,
+// when podman exits. So the whole tree is frozen first, which keeps it from
+// changing while /proc is read. Then podman gets a chance to end cleanly, for
+// the sake of its image store, and what is left is killed.
+const stopBuildScript = `
+stop() {
+  trap '' TERM
+  kill -STOP "$build"
+  tree=" $build "
+  more=1
+  while [ -n "$more" ]; do
+    more=
+    for f in /proc/[0-9]*/status; do
+      pid=${f#/proc/}
+      pid=${pid%/status}
+      case "$tree" in *" $pid "*) continue ;; esac
+      parent=none
+      while read -r key value; do
+        if [ "$key" = PPid: ]; then parent=$value; break; fi
+      done <"$f"
+      case "$tree" in *" $parent "*)
+        kill -STOP "$pid"
+        tree="$tree$pid "
+        more=1 ;;
+      esac
+    done
+  done
+  kill -TERM "$build"
+  kill -CONT "$build"
+  n=0
+  while [ "$n" -lt 10 ] && kill -0 "$build"; do
+    sleep 1
+    n=$((n + 1))
+  done
+  kill -KILL $tree
+  exit 124
+}
+"$@" &
+build=$!
+trap 'stop 2>/dev/null' TERM
+wait "$build"
+`
+
 // ErrBuildTimeout matches (errors.Is) the error a build returns when it did not
 // finish within its deadline.
 var ErrBuildTimeout = errors.New("image build did not finish within its deadline")
@@ -24,8 +82,10 @@ var ErrBuildTimeout = errors.New("image build did not finish within its deadline
 type Builder struct {
 	incusClient incus.Backend
 	detector    *buildpack.Detector
-	// buildTimeout bounds `podman build`; a field so tests can shrink it.
+	// buildTimeout bounds `podman build`, and stopWait the daemon's wait after
+	// it; fields so tests can shrink them.
 	buildTimeout time.Duration
+	stopWait     time.Duration
 }
 
 // BuildRequest contains parameters for building an app
@@ -54,6 +114,7 @@ func NewBuilder(incusClient incus.Backend, detector *buildpack.Detector) *Builde
 		incusClient:  incusClient,
 		detector:     detector,
 		buildTimeout: defaultBuildTimeout,
+		stopWait:     defaultStopWait,
 	}
 }
 
@@ -117,14 +178,38 @@ type outputContextExecer interface {
 
 var _ outputContextExecer = (*incus.Client)(nil)
 
-// runBuild runs the build command and returns by b.buildTimeout, whatever the
-// box does (#4596). The deadline is the build's own: ctx ending, such as a
-// client disconnect, does not stop a build that is otherwise fine.
+// boundedInBox wraps command so that the box itself stops it, with everything
+// it started, after limit. This holds when the daemon stops waiting or restarts.
 //
-// Only the wait ends at the deadline. The command is not killed and may still
-// finish in the box.
+// --foreground makes `timeout` signal the script only: signalling the process
+// group would end podman before the script has seen its process tree.
+func boundedInBox(limit time.Duration, command []string) []string {
+	return append([]string{
+		"timeout", "--foreground",
+		"-k", strconv.Itoa(boxStopGraceSeconds),
+		strconv.FormatFloat(limit.Seconds(), 'f', -1, 64),
+		"sh", "-c", stopBuildScript, "sh",
+	}, command...)
+}
+
+// stoppedByTimeout reports whether err is the exit status of `timeout` for a
+// command it stopped: 124, or 137 if it had to kill it.
+func stoppedByTimeout(err error) bool {
+	var exit *incus.ExitError
+	return errors.As(err, &exit) && (exit.Code == 124 || exit.Code == 137)
+}
+
+// runBuild runs the build command for at most b.buildTimeout and returns by
+// b.stopWait after that, whatever the box does (#4596). The deadline is the
+// build's own: ctx ending, such as a client disconnect, does not stop a build
+// that is otherwise fine.
+//
+// The box stops the build at the deadline (#4606). Only when it does not report
+// that in time does the daemon give up on a build that may still be running.
 func (b *Builder) runBuild(ctx context.Context, containerName string, command []string) (string, string, error) {
-	buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.buildTimeout)
+	command = boundedInBox(b.buildTimeout, command)
+	start := time.Now()
+	buildCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.buildTimeout+b.stopWait)
 	defer cancel()
 
 	type output struct {
@@ -154,6 +239,11 @@ func (b *Builder) runBuild(ctx context.Context, containerName string, command []
 	}
 	if o.err != nil && errors.Is(buildCtx.Err(), context.DeadlineExceeded) {
 		return "", "", fmt.Errorf("%w (%s); it may still be running in the box", ErrBuildTimeout, b.buildTimeout)
+	}
+	// A RUN step can fail with the same status before the deadline; that is an
+	// ordinary build failure.
+	if stoppedByTimeout(o.err) && time.Since(start) >= b.buildTimeout {
+		return "", "", fmt.Errorf("%w (%s) and was stopped", ErrBuildTimeout, b.buildTimeout)
 	}
 	return o.stdout, o.stderr, o.err
 }

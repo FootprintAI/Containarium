@@ -413,7 +413,7 @@ func TestDeployApp_RollbackKeepsAnotherAppsRoute(t *testing.T) {
 func blockingBuild(backend *incustest.MockBackend) (building, unblock chan struct{}, builds *atomic.Int32) {
 	building, unblock, builds = make(chan struct{}), make(chan struct{}), new(atomic.Int32)
 	backend.ExecWithOutputFunc = func(_ string, cmd []string) (string, string, error) {
-		if len(cmd) > 1 && cmd[0] == "podman" && cmd[1] == "build" {
+		if isPodmanBuild(cmd) {
 			if builds.Add(1) == 1 {
 				close(building)
 				<-unblock

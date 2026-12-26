@@ -22,9 +22,10 @@ import (
 	v1 "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
-// failedSaveTimeout bounds the save of a failed build, which no longer has its
-// caller's deadline. DeployApp holds the app's lock until it returns.
-const failedSaveTimeout = 10 * time.Second
+// finalSaveTimeout bounds each store access that records how a deploy ended,
+// which no longer has its caller's deadline. DeployApp holds the app's lock
+// until it returns.
+const finalSaveTimeout = 10 * time.Second
 
 // Manager orchestrates app deployment workflow
 type Manager struct {
@@ -35,8 +36,8 @@ type Manager struct {
 	baseDomain  string
 	// locks serialises DeployApp and DeleteApp of one app (#4542 B4).
 	locks appLocks
-	// failedSaveTimeout is the package default; tests shorten it.
-	failedSaveTimeout time.Duration
+	// finalSaveTimeout is the package default; tests shorten it.
+	finalSaveTimeout time.Duration
 }
 
 // ManagerConfig holds configuration for the manager
@@ -70,7 +71,7 @@ func NewManager(store AppStore, incusClient incus.Backend, config ManagerConfig)
 		incusClient: incusClient,
 		baseDomain:  config.BaseDomain,
 
-		failedSaveTimeout: failedSaveTimeout,
+		finalSaveTimeout: finalSaveTimeout,
 	}
 }
 
@@ -186,11 +187,7 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	// Extract and analyze source tarball
 	files, err := m.extractSourceFiles(req.SourceTarball)
 	if err != nil {
-		app.State = v1.AppState_APP_STATE_FAILED
-		app.ErrorMessage = fmt.Sprintf("failed to extract source: %v", err)
-		if saveErr := m.store.Save(ctx, app); saveErr != nil {
-			log.Printf("[Manager] failed to persist FAILED state for app %q: %v", app.Name, saveErr)
-		}
+		m.recordFailed(ctx, app, fmt.Sprintf("failed to extract source: %v", err))
 		return nil, nil, fmt.Errorf("failed to extract source: %w", err)
 	}
 
@@ -207,11 +204,7 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 		// Detect language using buildpack system
 		lang, version, err := m.builder.detector.Detect(files)
 		if err != nil {
-			app.State = v1.AppState_APP_STATE_FAILED
-			app.ErrorMessage = fmt.Sprintf("failed to detect language: %v", err)
-			if saveErr := m.store.Save(ctx, app); saveErr != nil {
-				log.Printf("[Manager] failed to persist FAILED state for app %q: %v", app.Name, saveErr)
-			}
+			m.recordFailed(ctx, app, fmt.Sprintf("failed to detect language: %v", err))
 			return nil, nil, fmt.Errorf("failed to detect language: %w", err)
 		}
 		detectedLang = &v1.DetectedLanguage{
@@ -225,17 +218,14 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	app.State = v1.AppState_APP_STATE_BUILDING
 	app.UpdatedAt = timestamppb.Now()
 	if err := m.store.Save(ctx, app); err != nil {
+		m.recordFailed(ctx, app, fmt.Sprintf("failed to save app state: %v", err))
 		return nil, nil, fmt.Errorf("failed to save app state: %w", err)
 	}
 
 	// Upload source to container
 	appDir := fmt.Sprintf("/home/%s/apps/%s", req.Username, req.AppName)
 	if err := m.uploadSource(ctx, containerName, appDir, req.SourceTarball); err != nil {
-		app.State = v1.AppState_APP_STATE_FAILED
-		app.ErrorMessage = fmt.Sprintf("failed to upload source: %v", err)
-		if saveErr := m.store.Save(ctx, app); saveErr != nil {
-			log.Printf("[Manager] failed to persist FAILED state for app %q: %v", app.Name, saveErr)
-		}
+		m.recordFailed(ctx, app, fmt.Sprintf("failed to upload source: %v", err))
 		return nil, nil, fmt.Errorf("failed to upload source: %w", err)
 	}
 
@@ -254,15 +244,7 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 
 	buildResult, err := m.builder.Build(ctx, buildReq)
 	if err != nil {
-		app.State = v1.AppState_APP_STATE_FAILED
-		app.ErrorMessage = fmt.Sprintf("build failed: %v", err)
-		// The build outlives a caller that gave up (#4596), so ctx may have
-		// ended by now; the failure is recorded all the same.
-		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.failedSaveTimeout)
-		defer cancel()
-		if saveErr := m.store.Save(saveCtx, app); saveErr != nil {
-			log.Printf("[Manager] failed to persist FAILED state for app %q: %v", app.Name, saveErr)
-		}
+		m.recordFailed(ctx, app, fmt.Sprintf("build failed: %v", err))
 		return nil, nil, fmt.Errorf("build failed: %w", err)
 	}
 
@@ -270,11 +252,7 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 
 	// Run the Podman container
 	if err := m.runContainer(ctx, containerName, app, req.EnvVars); err != nil {
-		app.State = v1.AppState_APP_STATE_FAILED
-		app.ErrorMessage = fmt.Sprintf("failed to run container: %v", err)
-		if saveErr := m.store.Save(ctx, app); saveErr != nil {
-			log.Printf("[Manager] failed to persist FAILED state for app %q: %v", app.Name, saveErr)
-		}
+		m.recordFailed(ctx, app, fmt.Sprintf("failed to run container: %v", err))
 		return nil, nil, fmt.Errorf("failed to run container: %w", err)
 	}
 
@@ -291,7 +269,7 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	app.State = v1.AppState_APP_STATE_RUNNING
 	app.DeployedAt = timestamppb.Now()
 	app.UpdatedAt = timestamppb.Now()
-	if err := m.store.Save(ctx, app); err != nil {
+	if err := m.saveOutcome(ctx, app); err != nil {
 		if routeAdded {
 			m.rollbackRoute(ctx, app)
 		}
@@ -299,6 +277,24 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 	}
 
 	return app, detectedLang, nil
+}
+
+// saveOutcome stores how a deploy ended. The deploy outlives a caller that gave
+// up (#4596, #4606), so ctx may have ended by now; the outcome is stored all the
+// same, within the save's own deadline.
+func (m *Manager) saveOutcome(ctx context.Context, app *v1.App) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.finalSaveTimeout)
+	defer cancel()
+	return m.store.Save(ctx, app)
+}
+
+// recordFailed stores a failed deploy, best effort.
+func (m *Manager) recordFailed(ctx context.Context, app *v1.App, message string) {
+	app.State = v1.AppState_APP_STATE_FAILED
+	app.ErrorMessage = message
+	if err := m.saveOutcome(ctx, app); err != nil {
+		log.Printf("[Manager] failed to persist FAILED state for app %q: %v", app.Name, err)
+	}
 }
 
 // rollbackRoute handles a route DeployApp just added when its final save
@@ -314,6 +310,8 @@ func (m *Manager) DeployApp(ctx context.Context, req *v1.DeployAppRequest) (*v1.
 // topology.
 // When the holders cannot be read the route is kept and logged.
 func (m *Manager) rollbackRoute(ctx context.Context, app *v1.App) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.finalSaveTimeout)
+	defer cancel()
 	holders, err := m.store.SubdomainHolders(ctx, appHostForms(app.Subdomain, m.baseDomain))
 	if err != nil {
 		log.Printf("[Manager] DeployApp: final save failed and the holder of %q cannot be read, route kept: %v", app.Subdomain, err)

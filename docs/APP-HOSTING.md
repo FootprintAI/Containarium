@@ -152,10 +152,14 @@ leave `--subdomain` out, or pass the same value; a different value is refused.
 To move an app to another subdomain, delete the app and deploy it again.
 
 The image build of a deploy has a deadline of 60 minutes. A build that does not
-finish in time fails the deploy, and the app can be deleted or deployed again.
-The deadline stops the daemon waiting; it does not kill `podman build`, which
-may still be running in your box. A client that disconnects does not stop a
-build.
+finish in time is stopped in your box, together with every process it started,
+and fails the deploy; the app can then be deleted or deployed again. If the box
+does not confirm the stop within one more minute, the deploy fails all the same
+and its error says that the build may still be running.
+
+A client that disconnects does not stop a build. The CLI stops waiting after 10
+minutes; the deploy goes on without it, and `containarium app get` shows how it
+ended (`RUNNING` or `FAILED`).
 
 A delete of an app while a deploy or another delete of the same app is still
 running is refused with the retry error "another operation on this app (a
