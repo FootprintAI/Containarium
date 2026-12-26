@@ -27,6 +27,38 @@ func TestValidateTenantName(t *testing.T) {
 	}
 }
 
+// A name that passes must also resolve to the owner's box when it logs in.
+func TestValidateCollaboratorName(t *testing.T) {
+	tests := []struct {
+		in      string
+		wantErr bool
+	}{
+		{"bob", false},
+		{"bob-smith", false},
+		{"container", false},
+		{"containerbob", false},
+		{"my-containers", false},
+		{"container-bob", true},
+		{"container-", true},
+		{"a-container-b", true},
+		{"a-container", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			err := ValidateCollaboratorName(tt.in)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ValidateCollaboratorName(%q) err=%v, wantErr=%v", tt.in, err, tt.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if got := BoxOwnerForLogin("alice-container-" + tt.in); got != "alice" {
+				t.Errorf("login of accepted collaborator %q reaches the box of %q", tt.in, got)
+			}
+		})
+	}
+}
+
 // The suffix case from the issue: owner "a-container" + collaborator "b" would
 // build the same jump account as owner "a" + collaborator "container-b".
 func TestSuffixCaseOwnerRejectedCollaboratorAccepted(t *testing.T) {
@@ -53,6 +85,7 @@ func TestAuditNames(t *testing.T) {
 	for _, want := range []string{
 		"a-container|owner",
 		"x-container-y|owner",
+		"container-b|collaborator",
 		"a-container-container-b|account-collision",
 	} {
 		if !seen[want] {

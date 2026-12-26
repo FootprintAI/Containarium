@@ -158,6 +158,9 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	if !isValidCollaboratorUsername(collaboratorUsername) {
 		return nil, fmt.Errorf("invalid collaborator username: must contain only letters, numbers, dash, and underscore")
 	}
+	if err := naming.ValidateCollaboratorName(collaboratorUsername); err != nil {
+		return nil, fmt.Errorf("invalid collaborator username: %w", err)
+	}
 
 	containerName := ownerUsername + "-container"
 	accountName := containerName + "-" + collaboratorUsername
