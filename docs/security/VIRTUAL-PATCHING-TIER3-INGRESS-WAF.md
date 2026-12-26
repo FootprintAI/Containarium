@@ -173,6 +173,13 @@ The entry's resource is the tenant. Its detail is the hostname, the rule ids and
 `requests`, how many requests with that hostname and those rules were read in one
 pass. No URI, header, body or client address is stored.
 
+A request a [virtual patch](INGRESS-WAF-RUNBOOK.md#block-one-cve-on-one-host-for-a-while-virtual-patch)
+matched is recorded the same way as an event of its own: action
+`virtual_patch.blocked` or `virtual_patch.detected`, resource type
+`virtual_patch_match` (a tenant WAF match has `waf_policy`). The resource is the
+tenant that owns the hostname, whether or not it has a WAF policy. A request
+that both a detecting patch and the tenant's WAF match gives one entry of each.
+
 The daemon reads these from the ingress Caddy's systemd journal every 15
 seconds. What that means:
 
@@ -207,6 +214,13 @@ seconds. What that means:
 - The tenant is the one that owns the hostname when the entry is read, not when
   the request was handled. They differ only if a hostname moved between tenants
   in between.
+- For virtual patch hits the daemon lists the boxes and the routes when it reads
+  the hits, and files each under the owner that listing confirms. It is recorded
+  without a tenant when the listing fails, when the hostname has no active route
+  any more, or when the route's box is not in it, as for a box on a peer
+  backend. An earlier listing or the box's name is never used instead. The
+  hostname and rule ids are recorded either way. To find these entries, look for
+  `virtual_patch_match` entries with an empty resource id.
 - Caddy's own log in the ingress container does carry request data (the URI,
   the client address and the matched fragment). Treat that journal accordingly.
 

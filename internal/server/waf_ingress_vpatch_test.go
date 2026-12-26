@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/app"
+	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -95,5 +96,70 @@ func TestWafIngressSource_VirtualPatches(t *testing.T) {
 		if _, err := f.source.Snapshot(context.Background()); err == nil {
 			t.Errorf("%s: a snapshot without its patches was returned", name)
 		}
+	}
+}
+
+// confirmedTenants names only the owner a listing made now proves: not the one
+// of an earlier listing, and not the one a box's name suggests (#4159).
+func TestWafIngressSource_ConfirmedTenants(t *testing.T) {
+	f := newWafIngressFixture(true)
+	f.containers = []incus.ContainerInfo{
+		{Name: "box-7", Tenant: "labelled", IPAddress: "10.0.0.3"},
+		{Name: "infra", IPAddress: "10.0.0.9"},
+	}
+	f.routes.records = []*app.RouteRecord{
+		{FullDomain: "Shop.example.com", ContainerName: "box-7", TargetIP: "10.0.0.3"},
+		{FullDomain: "byip.example.com", TargetIP: "10.0.0.3"},
+		{FullDomain: "infra.example.com", ContainerName: "infra", TargetIP: "10.0.0.9"},
+		// Not in the listing: on a peer, or its details could not be read.
+		{FullDomain: "peer.example.com", ContainerName: "peer-container", TargetIP: "10.9.0.1"},
+		{FullDomain: "gone.example.com", TargetIP: "10.0.0.77"},
+	}
+	check := func(step string, want map[string]string) {
+		t.Helper()
+		got, err := f.source.confirmedTenants(context.Background())
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		for _, host := range []string{"shop.example.com", "byip.example.com", "infra.example.com", "peer.example.com", "gone.example.com"} {
+			if got[host] != want[host] {
+				t.Errorf("%s: tenant of %s = %q, want %q", step, host, got[host], want[host])
+			}
+		}
+	}
+	check("listed", map[string]string{"shop.example.com": "labelled", "byip.example.com": "labelled"})
+
+	// The last good listing is known, and is not used.
+	for name, fail := range map[string]func(error){
+		"boxes":  func(err error) { f.incusErr = err },
+		"routes": func(err error) { f.routes.err = err },
+	} {
+		fail(errors.New("not answering"))
+		if got, err := f.source.confirmedTenants(context.Background()); err == nil || len(got) != 0 {
+			t.Errorf("%s not listed: tenants = %v, err = %v, want an error and none", name, got, err)
+		}
+		fail(nil)
+	}
+
+	// The address now belongs to another tenant's box, and the host moved.
+	f.containers = []incus.ContainerInfo{{Name: "box-8", Tenant: "other", IPAddress: "10.0.0.3"}}
+	f.routes.records[0].ContainerName = "box-8"
+	check("moved", map[string]string{"shop.example.com": "other", "byip.example.com": "other"})
+}
+
+// Patches alone need no owner: the route sync does not list the boxes for them,
+// so a box listing that fails does not keep a patch off its route.
+func TestWafIngressSource_PatchesNeedNoOwner(t *testing.T) {
+	f := newWafIngressFixture(true)
+	f.incusErr = errors.New("incus is not answering")
+	mem := NewMemVirtualPatchStore()
+	f.source.setPatches(func() VirtualPatchStore { return mem })
+	now := time.Now()
+	if _, err := mem.Create(context.Background(), &pb.VirtualPatch{Id: "p1", Tenant: "labelled", Host: "shop.example.com",
+		CveId: "CVE-2021-44228", CreatedAt: timestamppb.New(now), ExpiresAt: timestamppb.New(now.Add(time.Hour))}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := ingressPatches(t, f.source, "shop.example.com"); len(got) != 1 || f.listed != 0 {
+		t.Errorf("patches = %v after %d box listings, want the patch and no listing", got, f.listed)
 	}
 }

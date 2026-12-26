@@ -170,7 +170,7 @@ func TestWAFRealCaddy_Audit(t *testing.T) {
 	check := func(t *testing.T, read func(string, time.Time) (waflog.Batch, error)) {
 		t.Helper()
 		var audited []*audit.AuditEntry
-		collector := newWafMatchCollector(read, wafRouteTenants(proxy), func(_ context.Context, e *audit.AuditEntry) error {
+		collector := newWafMatchCollector(read, wafRouteTenants(proxy), nil, func(_ context.Context, e *audit.AuditEntry) error {
 			audited = append(audited, e)
 			return nil
 		}, nil)

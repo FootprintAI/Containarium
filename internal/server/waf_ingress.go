@@ -140,10 +140,39 @@ func (s *wafIngressSource) read(ctx context.Context) (*wafSnapshot, error) {
 	if !snap.selects {
 		return snap, nil
 	}
+	if err := s.resolveOwners(ctx, snap); err != nil {
+		return nil, err
+	}
+	return snap, nil
+}
 
+// confirmedTenants lists the boxes and the routes now and returns the tenant of
+// each route's box, by lower-cased hostname. Unlike a snapshot it never answers
+// with an earlier read, and a route whose box is not in the listing is left
+// out: neither an old owner nor the box's name proves whose the host is (#4159).
+func (s *wafIngressSource) confirmedTenants(ctx context.Context) (map[string]string, error) {
+	now := &wafSnapshot{records: map[string]*app.RouteRecord{}, tenants: map[string]string{}, byIP: map[string]string{}}
+	if err := s.resolveOwners(ctx, now); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(now.records))
+	for host, r := range now.records {
+		name := r.ContainerName
+		if name == "" {
+			name = now.byIP[r.TargetIP]
+		}
+		if tenant, listed := now.tenants[name]; listed {
+			out[host] = tenant
+		}
+	}
+	return out, nil
+}
+
+// resolveOwners fills in what says whose each route is.
+func (s *wafIngressSource) resolveOwners(ctx context.Context, snap *wafSnapshot) error {
 	containers, err := s.containers()
 	if err != nil {
-		return nil, fmt.Errorf("list containers: %w", err)
+		return fmt.Errorf("list containers: %w", err)
 	}
 	for _, c := range containers {
 		snap.tenants[c.Name] = resolveTenant(c.Tenant, c.Labels[cloudOrgIDLabel], c.Name)
@@ -154,13 +183,13 @@ func (s *wafIngressSource) read(ctx context.Context) (*wafSnapshot, error) {
 	if s.routes != nil {
 		records, err := s.routes.List(ctx, true)
 		if err != nil && !errors.Is(err, errRouteStoreNotInstalled) {
-			return nil, fmt.Errorf("list routes: %w", err)
+			return fmt.Errorf("list routes: %w", err)
 		}
 		for _, r := range records {
 			snap.records[strings.ToLower(r.FullDomain)] = r
 		}
 	}
-	return snap, nil
+	return nil
 }
 
 func wafSelectsIngress(p *pb.TenantWafPolicy) bool {

@@ -11,6 +11,7 @@ import (
 	"github.com/corazawaf/coraza/v3/types"
 
 	"github.com/footprintai/containarium/internal/app"
+	"github.com/footprintai/containarium/internal/waf/vpatch"
 	"github.com/footprintai/containarium/internal/waflog"
 )
 
@@ -39,10 +40,25 @@ func line(t *testing.T, l caddyLine) string {
 // line when the request is interrupted.
 func engine(t *testing.T, p app.IngressWAFPolicy) func(txID, host, uri, header string) []string {
 	t.Helper()
+	return engineWith(t, app.IngressWAFDirectives(p))
+}
+
+// patchEngine is engine for the virtual patch handler.
+func patchEngine(t *testing.T, block bool, cves ...string) func(txID, host, uri, header string) []string {
+	t.Helper()
+	directives, err := app.VirtualPatchDirectives(block, cves...)
+	if err != nil {
+		t.Fatalf("directives: %v", err)
+	}
+	return engineWith(t, directives)
+}
+
+func engineWith(t *testing.T, directives string) func(txID, host, uri, header string) []string {
+	t.Helper()
 	var logged []string
 	waf, err := coraza.NewWAF(coraza.NewWAFConfig().
 		WithRootFS(coreruleset.FS).
-		WithDirectives(app.IngressWAFDirectives(p)).
+		WithDirectives(directives).
 		WithErrorCallback(func(mr types.MatchedRule) {
 			logged = append(logged, line(t, caddyLine{Msg: mr.ErrorLog()}))
 		}))
@@ -210,6 +226,45 @@ func TestAssemblerSkipsOtherLines(t *testing.T) {
 	} {
 		if m, ok := a.Add(l); ok {
 			t.Errorf("%q gave %+v", l, m)
+		}
+	}
+}
+
+// A virtual patch's match is told from a tenant WAF match, blocked or only
+// detected, and names the patch rule (#4159).
+func TestAssemblerVirtualPatch(t *testing.T) {
+	for _, tc := range []struct {
+		cve, uri, header string
+		rule             int
+	}{
+		{"CVE-2021-44228", "/", jndi, 41001},
+		{"CVE-2014-6271", "/", "() { :; }; id", 41002},
+		{"CVE-2022-22965", "/?class.module.classLoader.x=1", "", 41004},
+	} {
+		for _, block := range []bool{true, false} {
+			send := patchEngine(t, block, vpatch.CVEs()...)
+			a := waflog.NewAssembler()
+			got := collect(a, send("tx1", "App.Example.com:443", tc.uri, tc.header))
+			if len(got) != 1 {
+				t.Fatalf("%s block=%v: matches = %+v, want 1", tc.cve, block, got)
+			}
+			m := got[0]
+			if m.Host != "app.example.com" || m.Blocked != block || !m.VirtualPatch {
+				t.Errorf("%s block=%v: match = %+v", tc.cve, block, m)
+			}
+			if !slices.Contains(m.RuleIDs, tc.rule) || slices.Contains(m.RuleIDs, waflog.MarkerRuleID) {
+				t.Errorf("%s block=%v: rule ids = %v, want %d and no marker", tc.cve, block, m.RuleIDs, tc.rule)
+			}
+			if got := collect(a, send("tx2", "app.example.com", "/", "")); len(got) != 0 || a.Pending() != 0 {
+				t.Errorf("%s block=%v: harmless request: %+v, %d pending", tc.cve, block, got, a.Pending())
+			}
+		}
+	}
+	// The same request at the tenant WAF is not a patch match.
+	for _, block := range []bool{true, false} {
+		got := collect(waflog.NewAssembler(), engine(t, app.IngressWAFPolicy{Block: block})("tx1", "app.example.com", "/", jndi))
+		if len(got) != 1 || got[0].VirtualPatch {
+			t.Errorf("tenant WAF, block=%v: matches = %+v", block, got)
 		}
 	}
 }
