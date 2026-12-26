@@ -299,7 +299,7 @@ func TestRecipeServer_DeployRecipe_InvalidInferenceProvider(t *testing.T) {
 
 // TestRecipeServer_ValidateInferenceProvider: table-driven over the
 // known-provider surface validateInferenceProvider checks against — built-ins
-// always valid, an operator-registered gateway provider valid once the
+// valid if they speak OpenAI's protocol, an operator-registered gateway provider valid once the
 // gateway is configured for it, and anything else rejected.
 func TestRecipeServer_ValidateInferenceProvider(t *testing.T) {
 	cases := []struct {
@@ -314,6 +314,9 @@ func TestRecipeServer_ValidateInferenceProvider(t *testing.T) {
 		{name: "built-in valid, gateway configured for something else", provider: "openai", gatewayUp: true, gatewayProv: []string{"gemini-openai"}, wantErr: false},
 		{name: "operator-registered provider valid when the gateway brokers it", provider: "kafeido", gatewayUp: true, gatewayProv: []string{"gemini-openai", "kafeido"}, wantErr: false},
 		{name: "operator-registered provider rejected when the gateway doesn't broker it", provider: "kafeido", gatewayUp: true, gatewayProv: []string{"gemini-openai"}, wantErr: true},
+		{name: "native Anthropic rejected", provider: "anthropic", gatewayUp: false, wantErr: true},
+		{name: "native Gemini rejected", provider: "gemini", gatewayUp: false, wantErr: true},
+		{name: "native Anthropic rejected when the gateway brokers it", provider: "anthropic", gatewayUp: true, gatewayProv: []string{"anthropic"}, wantErr: true},
 		{name: "garbage string rejected", provider: "not-a-real-provider", gatewayUp: false, wantErr: true},
 	}
 	for _, tc := range cases {

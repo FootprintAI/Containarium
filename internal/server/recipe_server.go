@@ -192,11 +192,19 @@ const inferenceProviderParam = "inference_provider"
 // rejected. Whether the daemon actually HOLDS A KEY for an otherwise-valid
 // provider is a separate, later question — gatewayEnvForRecipe's degrade path
 // below, not this validation.
+//
+// A built-in provider must also speak OpenAI's chat-completions protocol. The
+// workspace sends nothing else, so "anthropic" and "gemini" would deploy and
+// then get a 403 from the gateway on every call (#4692).
 func (s *RecipeServer) validateInferenceProvider(name string) error {
 	if name == "" {
 		return nil
 	}
-	if _, ok := modelgateway.DefaultProviders()[name]; ok {
+	if p, ok := modelgateway.DefaultProviders()[name]; ok {
+		if !p.SpeaksOpenAI() {
+			return fmt.Errorf("inference_provider %q is not supported: the workspace needs a provider that speaks OpenAI's chat-completions protocol, "+
+				"such as \"openai\", \"gemini-openai\" or one registered through <NAME>_UPSTREAM_URL", name)
+		}
 		return nil
 	}
 	if s.gateway != nil && s.gateway.providers[name] {
