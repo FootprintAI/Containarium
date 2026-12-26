@@ -217,6 +217,12 @@ seconds. What that means:
 - On a hostname whose tenant has no WAF policy, a virtual patch hit read after
   the patch ended (normally within the last 15 seconds of its life) is recorded
   without the tenant; the hostname and rule ids are still there.
+- With no tenant opted in, a sync that cannot list the boxes or the routes keeps
+  the patches on their routes and files hits under the owners of the last good
+  listing. With no good listing to go by (none since the daemon started, or
+  since the first patch was added on a host that had none), hits are recorded
+  without the tenant until a listing succeeds. A hit on a hostname or box
+  newer than the last good listing can lack it too.
 - Caddy's own log in the ingress container does carry request data (the URI,
   the client address and the matched fragment). Treat that journal accordingly.
 

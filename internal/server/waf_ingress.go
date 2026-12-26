@@ -146,9 +146,28 @@ func (s *wafIngressSource) read(ctx context.Context) (*wafSnapshot, error) {
 		}
 		// Only a patch hit's audit entry needs the owner here: not knowing it
 		// must not keep the patch off its route.
-		log.Printf("[waf] virtual patch hits may be recorded without their tenant: %v", err)
+		if s.keepOwners(snap) {
+			log.Printf("[waf] virtual patch hits are recorded under the last known tenants: %v", err)
+		} else {
+			log.Printf("[waf] virtual patch hits may be recorded without their tenant: %v", err)
+		}
 	}
 	return snap, nil
+}
+
+// keepOwners gives snap the owners of the previous snapshot, and is false when
+// that one has none.
+func (s *wafIngressSource) keepOwners(snap *wafSnapshot) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last == nil || !s.last.owned {
+		return false
+	}
+	// All three together: they are one reading of the host. Sharing the maps is
+	// safe, a returned snapshot is not changed.
+	snap.records, snap.tenants, snap.byIP = s.last.records, s.last.tenants, s.last.byIP
+	snap.owned = true
+	return true
 }
 
 // resolveOwners fills in what says whose each route is.
@@ -172,6 +191,7 @@ func (s *wafIngressSource) resolveOwners(ctx context.Context, snap *wafSnapshot)
 			snap.records[strings.ToLower(r.FullDomain)] = r
 		}
 	}
+	snap.owned = true
 	return nil
 }
 
@@ -183,6 +203,7 @@ func wafSelectsIngress(p *pb.TenantWafPolicy) bool {
 type wafSnapshot struct {
 	hostArmed bool
 	selects   bool
+	owned     bool // records, tenants and byIP are from a complete listing, this read's or an earlier one's
 	policies  map[string]*pb.TenantWafPolicy
 	records   map[string]*app.RouteRecord   // by lower-cased hostname
 	tenants   map[string]string             // box name -> tenant ("" = none)
