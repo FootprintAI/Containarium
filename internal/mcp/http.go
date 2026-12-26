@@ -29,9 +29,10 @@ const maxHTTPRequestBody = 4 << 20
 // the request ends. No token is stored on the handler, in a cache or in a
 // session.
 type HTTPServer struct {
-	config *Config
-	tools  []Tool
-	logger *log.Logger
+	config    *Config
+	tools     []Tool
+	toolNames map[string]struct{}
+	logger    *log.Logger
 }
 
 // NewHTTPServer validates HTTP-mode configuration and builds the read-only
@@ -65,15 +66,17 @@ func NewHTTPServerWithLogger(config *Config, logger *log.Logger) (*HTTPServer, e
 	if err != nil {
 		return nil, err
 	}
+	toolNames := make(map[string]struct{}, len(tools))
 	for _, tool := range tools {
 		if !tool.Annotations.ReadOnlyHint {
 			return nil, fmt.Errorf("HTTP mode only allows read-only tools; %q is not marked read-only", tool.Name)
 		}
+		toolNames[tool.Name] = struct{}{}
 	}
 	if logger == nil {
 		logger = log.Default()
 	}
-	return &HTTPServer{config: config, tools: tools, logger: logger}, nil
+	return &HTTPServer{config: config, tools: tools, toolNames: toolNames, logger: logger}, nil
 }
 
 func envDebugEnabled() bool {
@@ -132,6 +135,8 @@ func (h *HTTPServer) ListenAndServe(addr string) error {
 		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	return srv.ListenAndServe()
 }
@@ -212,27 +217,33 @@ func (h *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if request.Method == "tools/call" {
-		var params struct {
-			Name string `json:"name"`
-		}
 		if raw, ok := request.Params.(map[string]interface{}); ok {
 			if name, ok := raw["name"].(string); ok {
-				params.Name = name
+				if _, allowed := h.toolNames[name]; allowed {
+					toolName = name
+				} else {
+					toolName = "<unknown>"
+				}
 			}
 		}
-		toolName = params.Name
 	}
 
 	// Per-request state only: copy the token-free config and build a fresh
-	// API client that is dropped when this request returns.
+	// API client that is dropped when this request returns. Close any idle
+	// connections its per-request transport opened so a long-running server
+	// cannot accumulate open sockets.
 	reqCfg := *h.config
 	reqCfg.JWTToken = token
 	reqCfg.JWTTokenFile = ""
 	reqCfg.TokenSource = TokenSource{}
 	reqCfg.HTTPAddr = ""
+	backend := newBackend(&reqCfg)
+	if cl, ok := backend.(*Client); ok && cl.httpClient != nil {
+		defer cl.httpClient.CloseIdleConnections()
+	}
 	reqServer := &Server{
 		config: &reqCfg,
-		client: newBackend(&reqCfg),
+		client: backend,
 		tools:  h.tools,
 	}
 

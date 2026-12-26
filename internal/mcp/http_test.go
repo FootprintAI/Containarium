@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -437,7 +439,7 @@ func TestHTTP_MCPClientListsAndCallsTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := c.Start(ctx); err != nil {
@@ -475,5 +477,120 @@ func TestHTTP_MCPClientListsAndCallsTool(t *testing.T) {
 	textContent, ok := mcp.AsTextContent(result.Content[0])
 	if !ok || !strings.Contains(textContent.Text, "client-box") {
 		t.Fatalf("CallTool content = %#v", result.Content)
+	}
+}
+
+func TestHTTP_NormalizeHTTPAddr(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "unset", in: "", want: DefaultHTTPAddr},
+		{name: "whitespace", in: "   ", want: DefaultHTTPAddr},
+		{name: "empty_host", in: ":8090", want: "127.0.0.1:8090"},
+		{name: "bare_port", in: "8090", want: "127.0.0.1:8090"},
+		{name: "explicit_loopback", in: "127.0.0.1:9000", want: "127.0.0.1:9000"},
+		{name: "explicit_non_loopback", in: "0.0.0.0:9000", want: "0.0.0.0:9000"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeHTTPAddr(tc.in); got != tc.want {
+				t.Fatalf("normalizeHTTPAddr(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	t.Setenv(EnvMCPHTTPAddr, "")
+	if addr, enabled := HTTPListenAddr(); enabled || addr != "" {
+		t.Fatalf("HTTPListenAddr() with empty env = (%q, %v), want (\"\", false)", addr, enabled)
+	}
+	t.Setenv(EnvMCPHTTPAddr, ":9123")
+	if addr, enabled := HTTPListenAddr(); !enabled || addr != "127.0.0.1:9123" {
+		t.Fatalf("HTTPListenAddr() with :9123 = (%q, %v), want (\"127.0.0.1:9123\", true)", addr, enabled)
+	}
+}
+
+func TestHTTP_SequentialCallsDoNotLeakConnections(t *testing.T) {
+	var openConns atomic.Int64
+	var peakConns atomic.Int64
+	daemon := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"bad token"}`))
+	}))
+	daemon.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			cur := openConns.Add(1)
+			for {
+				prev := peakConns.Load()
+				if cur <= prev || peakConns.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+		case http.StateClosed, http.StateHijacked:
+			openConns.Add(-1)
+		}
+	}
+	daemon.Start()
+	defer daemon.Close()
+
+	h := newHTTPTestHandler(t, daemon.URL, "list_containers", log.New(io.Discard, "", 0))
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	const calls = 20
+	for i := 0; i < calls; i++ {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_containers","arguments":{}}}`
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer bad-token")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && openConns.Load() > 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := openConns.Load(); got > 1 {
+		t.Fatalf("daemon kept %d open connections after %d sequential calls (peak %d)", got, calls, peakConns.Load())
+	}
+}
+
+func TestHTTP_LogRedactsUnknownToolName(t *testing.T) {
+	var logs bytes.Buffer
+	h := newHTTPTestHandler(t, "http://127.0.0.1:1", "list_containers", log.New(&logs, "", 0))
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	secretName := "secret-token-sent-as-tool-name"
+	body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":{}}}`, secretName)
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer user-tok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+
+	got := logs.String()
+	if strings.Contains(got, secretName) {
+		t.Fatalf("unknown tool name leaked into logs: %q", got)
+	}
+	if !strings.Contains(got, "<unknown>") {
+		t.Fatalf("expected <unknown> marker in logs, got %q", got)
 	}
 }
