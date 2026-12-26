@@ -306,7 +306,7 @@ func TestTenantWrapperNeedsBroadEntry_RepoWrappersAreCurrent(t *testing.T) {
 		"scripts/setup-ssh-container-proxy.sh":                   `(?s)<< 'SHELLEOF'\n(.*?\n)SHELLEOF\n`,
 		"scripts/setup-peer-user.sh":                             `(?s)<< 'SHELL'\n(.*?\n)SHELL\n`,
 		"scripts/install-lab-phase-b.sh":                         `(?s)<<'SHELL'\n(.*?\n)SHELL\n`,
-		"terraform/modules/containarium/scripts/startup-spot.sh": `(?s)containarium-shell <<'SHELLEOF'\n(.*?\n)SHELLEOF\n`,
+		"terraform/modules/containarium/scripts/startup-spot.sh": `(?s)cat <<'SHELLEOF'\n(.*?\n)SHELLEOF\n`,
 	} {
 		b, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(script)))
 		if err != nil {
