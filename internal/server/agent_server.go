@@ -1598,12 +1598,13 @@ func (s *AgentSkillServer) startServeMode(ctx context.Context, containerName, se
 	// in tests — see TestStartServeMode_StopsPriorInstanceBeforeLaunching.
 	_, _, _, _ = box.ExecWithExitCode(containerName,
 		[]string{"bash", "-lc", "pkill -9 -f agent-runtime"})
-	if s.agentA2ASecret(skillID) == "" {
+	secret := s.boxA2ASecret(containerName, skillID)
+	if secret == "" {
 		// The box will serve /agent-card and refuse every task (#2125). Say so
 		// here: in-box the only trace is one line in the box's own log.
 		log.Printf("[agent-skill] no A2A credential derivable for %q: its serve mode will refuse every task", containerName)
 	}
-	cmd := s.serveModeCommand(seedDir, skillID, engineRes, model)
+	cmd := serveModeCommandWith(seedDir, skillID, secret, engineRes, model)
 	_, stderr, exitCode, err := box.ExecWithExitCode(containerName, []string{"bash", "-lc", cmd})
 	if err != nil && !incusExecCommandMissing(err) {
 		return fmt.Errorf("could not launch %q's serve mode on %q: %w", skillID, containerName, err)
@@ -1698,8 +1699,13 @@ func (s *AgentSkillServer) serveModeCommand(seedDir, skillID string, engineRes a
 
 // serveModeCommandFor separates journal/catalog identity from an isolated box.
 func (s *AgentSkillServer) serveModeCommandFor(seedDir, skillID, boxSkillID string, engineRes agentengine.Resolved, model string) string {
+	return serveModeCommandWith(seedDir, skillID, s.agentA2ASecret(boxSkillID), engineRes, model)
+}
+
+// serveModeCommandWith is the launch command holding the box's credential.
+func serveModeCommandWith(seedDir, skillID, secret string, engineRes agentengine.Resolved, model string) string {
 	a2a := ""
-	if secret := s.agentA2ASecret(boxSkillID); secret != "" {
+	if secret != "" {
 		a2a = "CONTAINARIUM_A2A_TOKEN=" + shellSingleQuote(secret) + " "
 	}
 	return sourceGatewayEnvPrefix(seedDir) + runtimeEnvPrefix(engineRes, model) + a2a +
@@ -2193,19 +2199,19 @@ func (s *AgentSkillServer) SendAgentTask(ctx context.Context, req *pb.SendAgentT
 	// which is what stops a box from posting to a peer itself and walking
 	// around the run_id check above. Resolved before the peer is contacted:
 	// without the credential there is no deliverable task.
-	secret := s.agentA2ASecret(target)
-	if secret == "" {
-		s.auditHop(ctx, trace, caller, req.ToPeerId, "failed", "no A2A credential for peer")
-		return nil, status.Errorf(codes.Internal,
-			"cannot authenticate to peer %q: the daemon holds no A2A credential for it", req.ToPeerId)
-	}
-
 	// A crew run's boxes are named for its owner; a graph node's are
 	// per-run instances with no owner.
 	owner := ""
 	if !scoped {
 		owner = s.runOwner(runID)
 	}
+	secret := s.boxA2ASecret(boxContainerFor(owner, target), target)
+	if secret == "" {
+		s.auditHop(ctx, trace, caller, req.ToPeerId, "failed", "no A2A credential for peer")
+		return nil, status.Errorf(codes.Internal,
+			"cannot authenticate to peer %q: the daemon holds no A2A credential for it", req.ToPeerId)
+	}
+
 	baseURL, _, err := s.resolvePeerA2A(owner, target)
 	if err != nil {
 		s.auditHop(ctx, trace, caller, req.ToPeerId, "unreachable", err.Error())
