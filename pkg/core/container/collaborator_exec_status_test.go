@@ -125,3 +125,8 @@ func TestCreateCollaboratorUser_MissingRuntimeGroupIsLogged(t *testing.T) {
 		}
 	}
 }
+
+// ExecWithOutput answers the read of the add claim: there is none.
+func (f *exitStatusBackend) ExecWithOutput(string, []string) (string, string, error) {
+	return "", "", nil
+}
