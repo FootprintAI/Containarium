@@ -35,9 +35,15 @@ const boxStopGraceSeconds = 30
 // when podman exits. So the whole tree is frozen first, which keeps it from
 // changing while /proc is read. Then podman gets a chance to end cleanly, for
 // the sake of its image store, and what is left is killed.
+//
+// It stops them in the same way when the process $ATTACHED_PID, the one of
+// attachedScript, is gone.
 const stopBuildScript = `
+attached=$ATTACHED_PID
+unset ATTACHED_PID
 stop() {
   trap '' TERM
+  kill "$watch"
   kill -STOP "$build"
   tree=" $build "
   more=1
@@ -70,8 +76,37 @@ stop() {
 }
 "$@" &
 build=$!
+watch=
 trap 'stop 2>/dev/null' TERM
+(
+  while kill -0 "$attached"; do sleep 1; done
+  kill -TERM $$
+) >/dev/null 2>&1 &
+watch=$!
 wait "$build"
+status=$?
+kill "$watch" 2>/dev/null
+exit "$status"
+`
+
+// attachedScript is the process Incus attaches to. It runs its arguments as a
+// child, and passes on their output and exit status when they end.
+//
+// Incus kills the attached process, and only that one, with SIGKILL when the
+// daemon's connection to it is lost. Were that `timeout` itself, nothing would
+// stop the build any more. The output goes through unlinked files, because
+// podman dies of SIGPIPE on writing to a lost connection, and a RUN step
+// outlives it.
+const attachedScript = `
+out=$(mktemp) && err=$(mktemp) || exit 1
+exec 3>"$out" 4<"$out" 5>"$err" 6<"$err"
+rm -f "$out" "$err"
+ATTACHED_PID=$$ "$@" >&3 2>&5 3>&- 4<&- 5>&- 6<&- &
+wait "$!"
+status=$?
+cat <&4
+cat <&6 >&2
+exit "$status"
 `
 
 // ErrBuildTimeout matches (errors.Is) the error a build returns when it did not
@@ -179,12 +214,15 @@ type outputContextExecer interface {
 var _ outputContextExecer = (*incus.Client)(nil)
 
 // boundedInBox wraps command so that the box itself stops it, with everything
-// it started, after limit. This holds when the daemon stops waiting or restarts.
+// it started, after limit, or at once if the daemon's connection to the command
+// is lost, as when the daemon restarts: nobody waits for that build, and it must
+// not set the image tag after a newer deploy has.
 //
 // --foreground makes `timeout` signal the script only: signalling the process
 // group would end podman before the script has seen its process tree.
 func boundedInBox(limit time.Duration, command []string) []string {
 	return append([]string{
+		"sh", "-c", attachedScript, "sh",
 		"timeout", "--foreground",
 		"-k", strconv.Itoa(boxStopGraceSeconds),
 		strconv.FormatFloat(limit.Seconds(), 'f', -1, 64),

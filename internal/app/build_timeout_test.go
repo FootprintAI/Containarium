@@ -205,8 +205,9 @@ func TestBuild_DefaultDeadline(t *testing.T) {
 	if _, err := b.Build(context.Background(), &BuildRequest{ContainerName: "c", AppName: "web", Username: "alice", SourceDir: "/src"}); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if want := []string{"timeout", "--foreground", "-k", "30", "3600"}; len(cmd) < len(want) || !slices.Equal(cmd[:len(want)], want) {
-		t.Errorf("build command = %q, want it to start with %q", cmd, want)
+	want := []string{"timeout", "--foreground", "-k", "30", "3600"}
+	if i := slices.Index(cmd, "timeout"); i < 0 || len(cmd) < i+len(want) || !slices.Equal(cmd[i:i+len(want)], want) {
+		t.Errorf("build command = %q, want it to contain %q", cmd, want)
 	}
 	if left <= 60*time.Minute || left > 61*time.Minute {
 		t.Errorf("the daemon stops waiting in %s, want 61m", left)
