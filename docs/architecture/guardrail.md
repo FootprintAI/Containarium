@@ -267,6 +267,65 @@ bundle` in place of a single `--public-key`, so a rotated key still
 verifies and a revoked one fails naming the revocation; see "Signer
 rotation and revocation" in `guardrail-inbound-and-server-policy.md`.
 
+### Fixed-format source in `apply`
+
+A placeholder is rarely as long as the value it replaces, and in fixed-format
+source the columns carry meaning. In the copy `apply` writes, code stays within
+column 72 and columns 73-80 stay where they were. The rule is to refuse a file
+rather than guess: a file that cannot be laid out safely is **not written**,
+`apply` names it, counts it as a coverage gap and fails.
+
+What is rewritten:
+
+- a line that still fits is plain substitution, as in every other file;
+- a longer line is broken between words onto new area-B lines;
+- a literal too long for a line is split into literals joined by `&`, only if
+  it is a plain alphanumeric literal (no `N`, `Z`, `X` or `B` prefix) that is
+  the operand of `VALUE [IS]`, `MOVE` or `DISPLAY`. **The compiler must accept
+  `&` concatenation.** This was checked with one open-source compiler only, and some
+  compilers may not accept it. A literal continued with `-` in the source is
+  rewritten this way too;
+- comments are wrapped onto more comment lines, and `*>` comments keep `*>`;
+- room is left for the original value, so that putting the values back from
+  the vault by text replacement still compiles. The added line breaks stay.
+
+A file is not written when, among others:
+
+- a finding is in the sequence or indicator area (on a continuation line,
+  one that begins or ends there too), or runs across statements or across
+  column 72;
+- the placeholder's type name holds anything but letters, digits, `_`, `-`,
+  `.` or `:`, or the engine supplies replacement text;
+- a literal would have to be split anywhere else (`ALL`, `CALL`, ...), or a
+  word, literal or placeholder cannot fit;
+- a line to be rewritten is inside `EXEC ... END-EXEC`, has a `*>` directly
+  after code, continues a word or a comment onto the next line, has a tab in
+  a literal, is a directive, or has anything past column 72 that is not an
+  identification field (up to 8 letters and digits, at least 3 digits, from
+  column 73, in a file that has them on most lines).
+
+A file is treated as fixed format only if its name ends in `.cbl`, `.cob` or
+`.cpy` (or an extension listed in `CONTAINARIUM_GUARDRAIL_FIXED_FORMAT_EXTENSIONS`,
+comma-separated with the dots, for example `.src,.inc`), no directive selects
+free format, and every line that is not blank, a comment or a directive has a
+valid indicator in column 7 (a `D` followed directly by a word is not one), a
+sequence area that is blank or holds a digit, at most 80 columns, and no code
+running on past column 72. Anything else, free-format source and other
+languages included, is written by plain substitution.
+
+Known limit: restoring into a line with an identification area moves that
+area left or right by the difference in length, so a shorter value can pull
+it into the code columns. Restore from the vault with the identification
+area removed, or re-align it.
+
+If `--out` already holds a file at the name of one that is refused (an earlier
+run's copy, or the source when `--out` is the input), `apply` stops before
+changing anything, so that copy stays restorable from the vault beside it. Use
+a new `--out`.
+
+Only the written copy is laid out. The hook never adds a line break to what
+it shows a model, so an edit built from that view still matches the file.
+
 `--engine` is required for `scan` and `apply`. There is no built-in engine:
 without one they stop with "guardrails not configured" before reading the
 directory, reading a server policy or writing anything. `verify` and
