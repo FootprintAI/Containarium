@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/footprintai/containarium/internal/guardrail"
+	"github.com/footprintai/containarium/internal/guardrail/unitid"
 	"github.com/footprintai/containarium/internal/guardrailpolicy"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -334,9 +335,7 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	// Exactly the kinds the policy covers, never empty (#2362): an engine
 	// that cannot scan one of them must fail this run, not pass it.
 	kinds := guardrail.KindsFor(policy)
-	_, statErr := os.Stat(guardrailRedactKey)
-	keyIsNew := errors.Is(statErr, fs.ErrNotExist)
-	key, err := loadOrCreateRedactionKey(cmd, guardrailRedactKey)
+	key, keyIsNew, err := loadOrMintRedactionKey(guardrailRedactKey)
 	if err != nil {
 		return err
 	}
@@ -364,17 +363,9 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	}
 	first, err := engine.Scan(ctx, &pb.GuardrailScanRequest{Units: units, Kinds: kinds})
 	if err != nil {
-		// Take back the key this run minted, so "nothing written" holds.
-		if keyIsNew {
-			_ = os.Remove(guardrailRedactKey)
-		}
 		return fmt.Errorf("scan for %s: %w — nothing written; the engine must cover every kind the policy names", kindNames(kinds), err)
 	}
 	if guardrail.IsMockEngine(first.GetEngineId()) {
-		// Take back the key this run minted, so "nothing written" holds.
-		if keyIsNew {
-			_ = os.Remove(guardrailRedactKey)
-		}
 		return fmt.Errorf("%w — nothing written, no attestation", guardrail.ErrMockEngine)
 	}
 	red, err := guardrail.Redact(units, first.GetFindings(), policy, key)
@@ -384,10 +375,19 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	// A refused file whose earlier copy is still in --out stops the run before
 	// anything changes: the new vault would not hold that copy's tokens.
 	if err := refusedOverEarlierCopy(out, red.Unfit); err != nil {
-		if keyIsNew {
-			_ = os.Remove(guardrailRedactKey)
-		}
 		return err
+	}
+	// An older copy whose input is gone or no longer text is not rewritten,
+	// but stays in --out; the new vault would not hold its tokens either.
+	if err := earlierCopiesNotRewritten(out, red.Wiped); err != nil {
+		return err
+	}
+	// The key is written only after every check that can stop the run, so a
+	// refused run leaves no key behind and never touches the key path.
+	if keyIsNew {
+		if err := writeRedactionKey(cmd, guardrailRedactKey, key); err != nil {
+			return err
+		}
 	}
 	if err := guardrail.WriteUnits(out, red.Wiped); err != nil {
 		return err
@@ -417,7 +417,9 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 		if len(red.Unfit) == 0 {
 			return rescanErr
 		}
-		second = &pb.GuardrailScanResponse{}
+		second = &pb.GuardrailScanResponse{Gaps: []*pb.GuardrailScanGap{{
+			Detail: "re-scan failed: " + err.Error(),
+		}}}
 	}
 	// A file the loader could not decode was never redacted and is not in
 	// --out, but it is part of what the caller asked to clean: a gap.
@@ -465,7 +467,11 @@ func runGuardrailApply(cmd *cobra.Command, args []string) error {
 	for _, g := range red.Unfit {
 		fmt.Fprintf(w, "not written: %s: %s\n", g.GetUnitId(), g.GetDetail())
 	}
-	fmt.Fprintf(w, "re-scan: %d residual judged, %d inside placeholders ignored, %d gap(s)\n", sumCounts(gate.Residual), gate.InPlaceholder, gate.Gaps)
+	if rescanErr != nil {
+		fmt.Fprintf(w, "re-scan: failed: %v\n", strings.TrimPrefix(rescanErr.Error(), "re-scan: "))
+	} else {
+		fmt.Fprintf(w, "re-scan: %d residual judged, %d inside placeholders ignored, %d gap(s)\n", sumCounts(gate.Residual), gate.InPlaceholder, gate.Gaps)
+	}
 	fmt.Fprintf(w, "vault: %s (%d tokens)  attestation: %s  signed: %v\n", guardrailVaultFile, len(red.Vault), guardrailAttestFile, signer != nil)
 	if server.policy != nil {
 		fmt.Fprintf(w, "policy: server policy revision %d (hash %s)\n", server.policy.GetRevision(), shortGuardrailHash(server.hash))
@@ -496,7 +502,57 @@ func refusedOverEarlierCopy(out string, unfit []*pb.GuardrailScanGap) error {
 	if len(held) == 0 {
 		return nil
 	}
-	return fmt.Errorf("not written: %s; %s already holds a file of each of those names, which the new vault could not restore, so nothing was written: use a new --out", strings.Join(held, ", "), out)
+	return fmt.Errorf("not written: %s; %s already holds a file of each of those names, which the new vault could not restore, so nothing was written: use a new --out and a new --vault", strings.Join(held, ", "), out)
+}
+
+// earlierCopiesNotRewritten errors when out already holds a regular file this
+// run will not overwrite: a copy whose input was deleted, or is no longer
+// text. It would stay in out while the new vault no longer held its tokens.
+func earlierCopiesNotRewritten(out string, wiped map[string]string) error {
+	info, err := os.Stat(out)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	root, err := os.OpenRoot(out)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	var held []string
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() {
+			return nil
+		}
+		id := unitid.FromFilePath(filepath.ToSlash(rel))
+		if _, ok := wiped[id]; !ok {
+			held = append(held, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	sort.Strings(held)
+	return fmt.Errorf("%s already holds a copy this run will not write: %s, which the new vault could not restore, so nothing was written: use a new --out and a new --vault", out, strings.Join(held, ", "))
 }
 
 func runGuardrailVerify(cmd *cobra.Command, args []string) error {
@@ -619,28 +675,35 @@ func runGuardrailKeygen(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// loadOrCreateRedactionKey reads a 32-byte hex key or mints one at path,
-// 0600, and says so: the key is what makes tokens stable across runs, so
-// losing it means the next run tokenizes the same values differently.
-func loadOrCreateRedactionKey(cmd *cobra.Command, path string) ([]byte, error) {
+// loadOrMintRedactionKey reads a 32-byte hex key or mints one in memory. The
+// key is written only by writeRedactionKey, after the checks that can stop the
+// run, so a refused run leaves no key behind and leaves the key path untouched.
+func loadOrMintRedactionKey(path string) (key []byte, minted bool, err error) {
 	if b, err := os.ReadFile(path); err == nil { // #nosec G304 -- operator-supplied --redaction-key path; CLI runs as the operator's UID
 		key, err := hex.DecodeString(strings.TrimSpace(string(b)))
 		if err != nil || len(key) != 32 {
-			return nil, fmt.Errorf("--redaction-key %s: want 32 bytes as hex", path)
+			return nil, false, fmt.Errorf("--redaction-key %s: want 32 bytes as hex", path)
 		}
-		return key, nil
+		return key, false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, false, err
 	}
-	key := make([]byte, 32)
+	key = make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	return key, true, nil
+}
+
+// writeRedactionKey writes a new 32-byte hex key, 0600, and says so: the key
+// is what makes tokens stable across runs, so losing it means the next run
+// tokenizes the same values differently.
+func writeRedactionKey(cmd *cobra.Command, path string, key []byte) error {
 	if err := os.WriteFile(path, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
-		return nil, err
+		return err
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "guardrail: new redaction key written to %s — keep it with the vault\n", path)
-	return key, nil
+	return nil
 }
 
 func writeGuardrailJSON(path string, v any, mode os.FileMode) error {
