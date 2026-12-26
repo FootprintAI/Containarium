@@ -5,6 +5,7 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,5 +46,27 @@ func TestBoxRunHarness_RunFinishesQuicklyWhateverToolsTheHostHas(t *testing.T) {
 	waitForOutcome(t, s, "alice", "code", pb.BoxRunOutcome_BOX_RUN_OUTCOME_EXITED, 2*time.Second)
 	if took := time.Since(start); took > 2*time.Second {
 		t.Fatalf("run took %s to finish: the host's tools are leaking into the test", took)
+	}
+}
+
+// #4620: a timeout waiting on a run must say where the run is, not only that it
+// is RUNNING.
+func TestBoxRunState_ShowsTheRunsFilesAndProcesses(t *testing.T) {
+	u := newFakeBoxUser(t, 0, 0)
+	s, dir, _ := boxRunStartServer(t, u)
+	release := holdFakeRunUntilReleased(t, u)
+	if _, err := s.StartBoxRun(tenantCtx("alice"), &pb.StartBoxRunRequest{Username: "alice", Prompt: "hello"}); err != nil {
+		t.Fatalf("StartBoxRun: %v", err)
+	}
+	live := boxRunState(dir, "code")
+	for _, want := range []string{"code.json: ", "no exit sidecar", "process: "} {
+		if !strings.Contains(live, want) {
+			t.Errorf("state of a live run lacks %q:\n%s", want, live)
+		}
+	}
+	release()
+	waitForOutcome(t, s, "alice", "code", pb.BoxRunOutcome_BOX_RUN_OUTCOME_EXITED, 10*time.Second)
+	if ended := boxRunState(dir, "code"); !strings.Contains(ended, "code.exit: ") || strings.Contains(ended, "no exit sidecar") {
+		t.Errorf("state of an ended run does not show its exit sidecar:\n%s", ended)
 	}
 }

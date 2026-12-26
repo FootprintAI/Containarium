@@ -177,7 +177,7 @@ func TestStartBoxRun_PromptFileIsGoneWhileTheRunIsStillRunning(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the prompt file is still on disk while the run is running (stat: %v)", err)
+			t.Fatalf("the prompt file is still on disk while the run is running (stat: %v)\n%s", err, boxRunState(dir, "code"))
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
