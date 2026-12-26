@@ -121,6 +121,10 @@
       "description": "EventService provides real-time event streaming"
     },
     {
+      "name": "IdentityService",
+      "description": "IdentityService answers who the presented credential belongs to (#4678)."
+    },
+    {
       "name": "KmsService",
       "description": "KmsService exposes read + migration-trigger operations for the\ntenant-secrets envelope-encryption layer (see\ndocs/security/KMS-ENVELOPE-DESIGN.md). It deliberately does NOT\nexpose backend *configuration* — selecting a KMS backend and\nsupplying its credentials stays an operator/systemd concern\n(CONTAINARIUM_KMS_BACKEND + the per-backend env vars), never an\nover-the-wire action. Every RPC requires the `kms:admin` scope\nAND the admin role; these are platform-wide, not tenant-scoped."
     },
@@ -11694,6 +11698,30 @@
         ],
         "tags": [
           "WAF"
+        ]
+      }
+    },
+    "/v1/whoami": {
+      "get": {
+        "summary": "Report whose token this is",
+        "description": "Returns the username, roles, scopes, expiry and run binding of the verified token the request carries. Any valid access token may call it; no scope is needed. The token is never returned.",
+        "operationId": "IdentityService_WhoAmI",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/WhoAmIResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "tags": [
+          "Identity"
         ]
       }
     },
@@ -27930,6 +27958,42 @@
         }
       },
       "title": "WebhookDelivery represents a single webhook delivery attempt"
+    },
+    "WhoAmIResponse": {
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "description": "The token's subject."
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The token's roles. Empty when it carries none."
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The token's scopes. Empty when scopes_restricted is false."
+        },
+        "scopesRestricted": {
+          "type": "boolean",
+          "description": "False when the token has no scopes claim."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The token's exp claim. Unset when the call was not authenticated by a\ntoken (a gRPC client certificate)."
+        },
+        "runBound": {
+          "type": "boolean",
+          "description": "True when the token is bound to one run."
+        }
+      }
     },
     "WithdrawCapacityResponse": {
       "type": "object",

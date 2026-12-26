@@ -632,6 +632,7 @@ const (
 	ContextKeyRunID       contextKey = "run_id"       // #1922
 	ContextKeyTrackerConn contextKey = "tracker_conn" // #1922
 	ContextKeyRunTenant   contextKey = "run_tenant"   // #2268
+	ContextKeyTokenExpiry contextKey = "token_exp"    // #4678
 )
 
 // ContextWithClaims adds authentication claims to context
@@ -655,6 +656,9 @@ func ContextWithClaims(ctx context.Context, claims *Claims) context.Context {
 	}
 	if claims.RunTenant != "" {
 		ctx = context.WithValue(ctx, ContextKeyRunTenant, claims.RunTenant)
+	}
+	if claims.ExpiresAt != nil {
+		ctx = context.WithValue(ctx, ContextKeyTokenExpiry, claims.ExpiresAt.Time)
 	}
 	return ctx
 }
@@ -719,4 +723,11 @@ func TrackerConnFromContext(ctx context.Context) (string, bool) {
 func RunTenantFromContext(ctx context.Context) (string, bool) {
 	tenant, ok := ctx.Value(ContextKeyRunTenant).(string)
 	return tenant, ok
+}
+
+// TokenExpiryFromContext retrieves the JWT `exp` claim from context.
+// Returns false when the caller was not authenticated by a token. #4678.
+func TokenExpiryFromContext(ctx context.Context) (time.Time, bool) {
+	exp, ok := ctx.Value(ContextKeyTokenExpiry).(time.Time)
+	return exp, ok
 }

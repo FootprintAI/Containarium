@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -179,6 +180,9 @@ func (am *AuthMiddleware) HTTPMiddleware(next http.Handler) http.Handler {
 		// tenant it was started for (its own subject is the box).
 		if claims.RunTenant != "" {
 			mdPairs = append(mdPairs, MDKeyRunTenant, claims.RunTenant)
+		}
+		if claims.ExpiresAt != nil {
+			mdPairs = append(mdPairs, MDKeyTokenExpiry, strconv.FormatInt(claims.ExpiresAt.Unix(), 10))
 		}
 		md := metadata.Pairs(mdPairs...)
 		ctx = metadata.NewOutgoingContext(ctx, md)

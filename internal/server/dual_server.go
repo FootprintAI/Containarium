@@ -1876,6 +1876,8 @@ skipAppHosting:
 	// TokensService is registered whether or not the JWT revocation list
 	// installs: it answers UNAVAILABLE until it does, and after a degraded
 	// start the late-install helper installs it in-process (#3328).
+	// IdentityService (#4678): whose token this is.
+	pb.RegisterIdentityServiceServer(grpcServer, NewIdentityServer())
 	revocationTokens := newRevocationTokensService()
 	pb.RegisterTokensServiceServer(grpcServer, revocationTokens)
 	// The model gateway's revocation reads and the expired-row cleanup loop
