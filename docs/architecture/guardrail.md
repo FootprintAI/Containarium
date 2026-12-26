@@ -1193,6 +1193,10 @@ with the text of each available file so the engine can judge a fragment
 (a grep line, a diff hunk, a compiler error). Together they are limited to 2 MiB
 per request (1 MiB per file).
 
+The units of a `Read` result are `<index>:<path>`. Both forms carry the path
+absolute with symlinks resolved, however the tool named the file, so an engine
+can join a fragment to the file's reference unit by path.
+
 A learned file that cannot be read, is over the per-file limit, or does not fit
 the 2 MiB limit (the manifest counts too, so two files of 1 MiB never both fit)
 is left out of the context of that scan and tried again on the next one. A file

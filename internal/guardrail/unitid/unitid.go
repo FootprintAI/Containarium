@@ -4,7 +4,8 @@
 //
 //   - A unit id is "<index>" or "<index>:<path>", where path is the file the
 //     text came from. The id is split at the first ":" so a path may itself
-//     contain one.
+//     contain one. The hook sends it absolute with symlinks resolved, the
+//     form it uses in "ref:<path>" too, so the two can be joined by path.
 //   - A unit id "ref:<path>" is a reference unit: the engine returns no
 //     findings for it and may use it as context for the other units of the
 //     same request.

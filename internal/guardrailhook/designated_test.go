@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/footprintai/containarium/internal/guardrail/guardrailtest"
+	"github.com/footprintai/containarium/internal/guardrail/unitid"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -312,6 +313,59 @@ func TestDesignated_FragmentReadThroughOtherNameGetsReference(t *testing.T) {
 				}
 			}
 			t.Errorf("fragment read of %s after learning %s got no ref: unit", tc.frag, tc.learn)
+		})
+	}
+}
+
+// However a Read names a file, the indexed unit carries the same path as the
+// file's reference unit, so an engine can join the two (#4454).
+func TestDesignated_IndexedUnitPathMatchesReference(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "Foo.java")
+	if err := os.WriteFile(file, []byte("class Foo { BODY-FOO }"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, filepath.Join(root, "Link.java")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, tc := range []struct{ name, read string }{
+		{"absolute", file},
+		{"relative", "Foo.java"},
+		{"relative, not clean", "./sub/../Foo.java"},
+		{"symlinked", filepath.Join(root, "Link.java")},
+		{"relative symlink", "Link.java"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := designatedEngine(designatedMark("BODY-FOO", "Foo.run"))
+			h, _ := newHandler(t, func(c *Config) { c.Engine = eng })
+			in := strings.Replace(readIn("s1", tc.read, "", "BODY-FOO"), `"cwd":"/w"`, `"cwd":`+q(root), 1)
+			fire(t, h, evPost, in) // teaches the path
+			fire(t, h, evPost, in)
+			indexed, references := 0, 0
+			for _, u := range eng.LastRequest().GetUnits() {
+				id := u.GetUnitId()
+				if unitid.IsManifest(id) {
+					continue
+				}
+				got, isRef := unitid.ParseReference(id)
+				if isRef {
+					references++
+				} else {
+					indexed++
+					if _, got, err = unitid.Parse(id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got != file {
+					t.Errorf("unit %q has path %q, want %q", id, got, file)
+				}
+			}
+			if indexed == 0 || references != 1 {
+				t.Errorf("%d indexed and %d reference units, want some and 1", indexed, references)
+			}
 		})
 	}
 }

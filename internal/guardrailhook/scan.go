@@ -163,12 +163,18 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 	if len(units) == 0 {
 		return res, nil
 	}
+	// The path goes out in the form a learned path has, so an engine can match
+	// an indexed unit to the reference unit of the same file (#4454).
+	pathKey := ""
+	if mode.path != "" {
+		pathKey = c.pathKey(mode.path)
+	}
 	req := &pb.GuardrailScanRequest{Kinds: scanKinds}
 	total := 0
 	for i, u := range units {
 		text := u.text()
 		total += len(text)
-		req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: unitid.Build(i, mode.path), Text: text})
+		req.Units = append(req.Units, &pb.GuardrailTextUnit{UnitId: unitid.Build(i, pathKey), Text: text})
 	}
 	// The paths learned to be designated go along as one manifest unit and a
 	// reference unit each, whatever the text came from, so the engine can
@@ -180,13 +186,13 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 	for _, u := range units {
 		texts = append(texts, u.text())
 	}
-	keyPath := ""
-	if mode.path != "" && !mode.remainder {
-		keyPath = c.pathKey(mode.path)
+	neededPath := pathKey
+	if mode.remainder {
+		neededPath = ""
 	}
 	// A scan that needs a file that is not available as context is not
 	// scanned, and no request is made for it; every other scan goes on.
-	needMsg := c.unavailableFor(missing, keyPath, mode.input, texts)
+	needMsg := c.unavailableFor(missing, neededPath, mode.input, texts)
 
 	var byUnit map[int][]span
 	var err error
@@ -232,8 +238,8 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 		// (scanValue).
 		return res, nil
 	}
-	if mode.path != "" && hasDesignated(byUnit) {
-		if err := c.state.learnDesignated(c.in.SessionID, c.pathKey(mode.path)); err != nil {
+	if pathKey != "" && hasDesignated(byUnit) {
+		if err := c.state.learnDesignated(c.in.SessionID, pathKey); err != nil {
 			// A path that is not remembered would not be protected from a
 			// write: the call fails instead.
 			return nil, fmt.Errorf("guardrail: could not record a designated path: %w", err)
