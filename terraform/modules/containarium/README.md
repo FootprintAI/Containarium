@@ -185,6 +185,12 @@ daemon — with two caveats that bit a prod sentinel-HA deployment ([#385]):
   > on its next boot, so reboot or `-replace` it (sentinel first) to roll a
   > version.
 
+**The SSH login wrapper is not reconciled.** `/usr/local/bin/containarium-shell`
+is written on a spot host's first boot only. A later boot logs a warning when it
+differs from the module's copy and leaves it as it is. To upgrade it, run
+`scripts/setup-ssh-container-proxy.sh` once on the host; see
+[UPGRADE-AND-ROLLBACK.md](../../../docs/UPGRADE-AND-ROLLBACK.md#ssh-login-wrapper).
+
 **Out-of-band swap** (when you can't reboot, e.g. a live upgrade): on the
 **sentinel first**, then the workhorse — `curl` the release binary to
 `/usr/local/bin/containariumd.new`, `chmod +x`, verify `.new version`, atomic

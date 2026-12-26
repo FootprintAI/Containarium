@@ -170,6 +170,141 @@ UNIT
     echo "✓ Container access to the cloud metadata server is blocked"
 }
 
+# BEGIN login_wrapper
+# Print this module's copy of the SSH login wrapper. The heredoc is a copy of
+# the one in scripts/setup-ssh-container-proxy.sh, with shell braces escaped
+# for Terraform. Edit the installer first;
+# TestTerraformSpotWrapperMatchesInstaller fails when the two differ.
+module_login_wrapper() {
+cat <<'SHELLEOF'
+#!/bin/bash
+# containarium-shell: Proxy SSH sessions into Incus containers
+
+USERNAME="$(whoami)"
+CONTAINER="$${USERNAME}-container"
+# Collaborator jump accounts are "<owner>-container-<collab>" (see
+# CollaboratorManager.AddCollaborator); the container they access is
+# "<owner>-container", NOT "<login>-container". Owner logins never contain the
+# "-container-" infix, so they are unaffected. Without this a collaborator
+# session resolves to "<owner>-container-<collab>-container" and dies with
+# "Container ... not found" — the SSH-session half of the #1140 fix (the other
+# half is the keysync orphan filter, fixed separately).
+case "$USERNAME" in
+    *-container-*) CONTAINER="$${USERNAME%-container-*}-container" ;;
+esac
+
+# Stdin belongs to the session. "incus exec" forwards its stdin to the command
+# it runs, so every command before the session reads /dev/null instead: a check
+# that reads it leaves piped data (tar, scp, rsync) cut short or gone.
+
+# Check if container exists and is running
+if ! sudo incus info "$CONTAINER" &>/dev/null; then
+    echo "Error: Container $CONTAINER not found" >&2
+    exit 1
+fi
+
+STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
+if [ "$STATE" != "RUNNING" ]; then
+    # wake-on-SSH (#539/#593): transparently start an auto-slept box on an
+    # inbound SSH connection, parity with wake-on-HTTP. The daemon starts it,
+    # never this wrapper (#4530), so an operator hold, boot.autostart, the
+    # stop bookkeeping and the storage unlock are handled in one place.
+    # ssh-wake takes no box name: the daemon knows the login from the socket
+    # and wakes only that login's box. If the daemon refuses or does not
+    # answer, the session is refused; there is no fallback.
+    # Then wait (bounded, ~30s like wake-on-HTTP) for the box to be RUNNING
+    # and exec-ready before proceeding.
+    echo "Waking $CONTAINER (was: $STATE)..." >&2
+    if ! /usr/local/bin/containariumd ssh-wake </dev/null >&2; then
+        echo "Error: $CONTAINER is stopped and was not started" >&2
+        exit 1
+    fi
+    READY=
+    for _ in $(seq 1 30); do
+        STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
+        if [ "$STATE" = "RUNNING" ] && sudo incus exec "$CONTAINER" --mode non-interactive -- true </dev/null >/dev/null 2>&1; then
+            READY=1
+            break
+        fi
+        sleep 1
+    done
+    if [ -z "$READY" ]; then
+        echo "Error: $CONTAINER did not become ready in time" >&2
+        exit 1
+    fi
+fi
+
+# Resolve the command to run, if any.
+# Three possible invocation modes:
+#   1. SSH_ORIGINAL_COMMAND is set: ForceCommand mode
+#   2. Called as "containarium-shell -c <cmd>": sshpiper forwarded exec request;
+#      the upstream sshd invokes the user's shell as "<shell> -c <cmd>"
+#   3. No command: interactive session
+COMMAND="$${SSH_ORIGINAL_COMMAND}"
+if [ -z "$COMMAND" ] && [ "$1" = "-c" ]; then
+    COMMAND="$2"
+fi
+
+# Verify the in-container account exists before handing off to su. A box
+# whose in-container provisioning never completed (#1487) otherwise dies
+# several layers down with a bare "su: user X does not exist", which says
+# nothing about which half of provisioning is missing or what to run next.
+if ! sudo incus exec "$CONTAINER" --mode non-interactive -- id "$USERNAME" </dev/null >/dev/null 2>&1; then
+    cat >&2 <<MSG
+Error: account '$USERNAME' does not exist inside $CONTAINER.
+  Host-side login succeeded, but the in-container half of provisioning
+  never completed, so there is no account to log in to.
+  Diagnose:  containarium debug $USERNAME
+  Details:   https://github.com/FootprintAI/Containarium/issues/1487
+MSG
+    exit 1
+fi
+
+if [ -n "$COMMAND" ]; then
+    exec sudo incus exec "$CONTAINER" --mode non-interactive -- su - "$USERNAME" -c "$COMMAND"
+fi
+
+# Show banner for interactive sessions
+IP=$(sudo incus info "$CONTAINER" 2>/dev/null | awk '/eth0:/,/inet:/{if(/inet:/) print $2}' | head -1 | cut -d/ -f1)
+
+cat << 'BANNER'
+
+   ____            _        _                 _
+  / ___|___  _ __ | |_ __ _(_)_ __   __ _ _ __(_)_   _ _ __ ___
+ | |   / _ \| '_ \| __/ _` | | '_ \ / _` | '__| | | | | '_ ` _ \
+ | |__| (_) | | | | || (_| | | | | | (_| | |  | | |_| | | | | | |
+  \____\___/|_| |_|\__\__,_|_|_| |_|\__,_|_|  |_|\__,_|_| |_| |_|
+
+BANNER
+
+echo "  Container:   $${CONTAINER}"
+echo "  User:        $${USERNAME}"
+[ -n "$IP" ] && echo "  IP:          $${IP}"
+echo "  Host:        $(hostname)"
+echo ""
+
+# Interactive shell
+exec sudo incus exec "$CONTAINER" -t -- su -l "$USERNAME"
+SHELLEOF
+}
+
+# Warn when the installed wrapper is not this module's copy, and leave it as it
+# is: it may be a newer copy installed by hand. Running
+# scripts/setup-ssh-container-proxy.sh once is the upgrade step (#4653).
+warn_if_login_wrapper_differs() {
+    local wrapper=/usr/local/bin/containarium-shell
+    if [ ! -e "$wrapper" ]; then
+        echo "⚠ WARNING: the SSH login wrapper $wrapper is not installed, and a restart does not install it."
+    elif module_login_wrapper | cmp -s - "$wrapper"; then
+        return 0
+    else
+        echo "⚠ WARNING: the SSH login wrapper $wrapper differs from the copy in this Terraform module (older, newer or edited). It was left as it is."
+    fi
+    echo "  To install the current wrapper, run once on this host: sudo bash scripts/setup-ssh-container-proxy.sh"
+    echo "  See docs/UPGRADE-AND-ROLLBACK.md, section \"SSH login wrapper\"."
+}
+# END login_wrapper
+
 # ==========================================================================
 # FAST PATH: If this is a restart (not first boot), skip software install.
 # The sentinel restarts the stopped VM — boot disk is preserved, everything
@@ -204,6 +339,9 @@ if [ -f /opt/containarium/.setup_complete ]; then
 
     # Existing VMs built before the block existed pick it up on their next restart.
     block_metadata_from_containers || true
+
+    # The wrapper is not updated here; say so when it is not the module's copy.
+    warn_if_login_wrapper_differs || true
 
     # Ensure critical services are running
     systemctl start incus 2>/dev/null || true
@@ -872,121 +1010,9 @@ echo "⚠ sentinel_ca_cert_pem is empty: the daemon cannot fetch its peer certif
 # users. The daemon creates host accounts with shell=containarium-shell;
 # without this file present, sshd rejects every login with
 # "User X not allowed because shell /usr/local/bin/containarium-shell does
-# not exist". The heredoc below is a copy of the one in
-# scripts/setup-ssh-container-proxy.sh, with shell braces escaped for
-# Terraform. Edit the installer first;
-# TestTerraformSpotWrapperMatchesInstaller fails when the two differ.
+# not exist".
 echo "==> Installing containarium-shell wrapper..."
-cat > /usr/local/bin/containarium-shell <<'SHELLEOF'
-#!/bin/bash
-# containarium-shell: Proxy SSH sessions into Incus containers
-
-USERNAME="$(whoami)"
-CONTAINER="$${USERNAME}-container"
-# Collaborator jump accounts are "<owner>-container-<collab>" (see
-# CollaboratorManager.AddCollaborator); the container they access is
-# "<owner>-container", NOT "<login>-container". Owner logins never contain the
-# "-container-" infix, so they are unaffected. Without this a collaborator
-# session resolves to "<owner>-container-<collab>-container" and dies with
-# "Container ... not found" — the SSH-session half of the #1140 fix (the other
-# half is the keysync orphan filter, fixed separately).
-case "$USERNAME" in
-    *-container-*) CONTAINER="$${USERNAME%-container-*}-container" ;;
-esac
-
-# Stdin belongs to the session. "incus exec" forwards its stdin to the command
-# it runs, so every command before the session reads /dev/null instead: a check
-# that reads it leaves piped data (tar, scp, rsync) cut short or gone.
-
-# Check if container exists and is running
-if ! sudo incus info "$CONTAINER" &>/dev/null; then
-    echo "Error: Container $CONTAINER not found" >&2
-    exit 1
-fi
-
-STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
-if [ "$STATE" != "RUNNING" ]; then
-    # wake-on-SSH (#539/#593): transparently start an auto-slept box on an
-    # inbound SSH connection, parity with wake-on-HTTP. The daemon starts it,
-    # never this wrapper (#4530), so an operator hold, boot.autostart, the
-    # stop bookkeeping and the storage unlock are handled in one place.
-    # ssh-wake takes no box name: the daemon knows the login from the socket
-    # and wakes only that login's box. If the daemon refuses or does not
-    # answer, the session is refused; there is no fallback.
-    # Then wait (bounded, ~30s like wake-on-HTTP) for the box to be RUNNING
-    # and exec-ready before proceeding.
-    echo "Waking $CONTAINER (was: $STATE)..." >&2
-    if ! /usr/local/bin/containariumd ssh-wake </dev/null >&2; then
-        echo "Error: $CONTAINER is stopped and was not started" >&2
-        exit 1
-    fi
-    READY=
-    for _ in $(seq 1 30); do
-        STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
-        if [ "$STATE" = "RUNNING" ] && sudo incus exec "$CONTAINER" --mode non-interactive -- true </dev/null >/dev/null 2>&1; then
-            READY=1
-            break
-        fi
-        sleep 1
-    done
-    if [ -z "$READY" ]; then
-        echo "Error: $CONTAINER did not become ready in time" >&2
-        exit 1
-    fi
-fi
-
-# Resolve the command to run, if any.
-# Three possible invocation modes:
-#   1. SSH_ORIGINAL_COMMAND is set: ForceCommand mode
-#   2. Called as "containarium-shell -c <cmd>": sshpiper forwarded exec request;
-#      the upstream sshd invokes the user's shell as "<shell> -c <cmd>"
-#   3. No command: interactive session
-COMMAND="$${SSH_ORIGINAL_COMMAND}"
-if [ -z "$COMMAND" ] && [ "$1" = "-c" ]; then
-    COMMAND="$2"
-fi
-
-# Verify the in-container account exists before handing off to su. A box
-# whose in-container provisioning never completed (#1487) otherwise dies
-# several layers down with a bare "su: user X does not exist", which says
-# nothing about which half of provisioning is missing or what to run next.
-if ! sudo incus exec "$CONTAINER" --mode non-interactive -- id "$USERNAME" </dev/null >/dev/null 2>&1; then
-    cat >&2 <<MSG
-Error: account '$USERNAME' does not exist inside $CONTAINER.
-  Host-side login succeeded, but the in-container half of provisioning
-  never completed, so there is no account to log in to.
-  Diagnose:  containarium debug $USERNAME
-  Details:   https://github.com/FootprintAI/Containarium/issues/1487
-MSG
-    exit 1
-fi
-
-if [ -n "$COMMAND" ]; then
-    exec sudo incus exec "$CONTAINER" --mode non-interactive -- su - "$USERNAME" -c "$COMMAND"
-fi
-
-# Show banner for interactive sessions
-IP=$(sudo incus info "$CONTAINER" 2>/dev/null | awk '/eth0:/,/inet:/{if(/inet:/) print $2}' | head -1 | cut -d/ -f1)
-
-cat << 'BANNER'
-
-   ____            _        _                 _
-  / ___|___  _ __ | |_ __ _(_)_ __   __ _ _ __(_)_   _ _ __ ___
- | |   / _ \| '_ \| __/ _` | | '_ \ / _` | '__| | | | | '_ ` _ \
- | |__| (_) | | | | || (_| | | | | | (_| | |  | | |_| | | | | | |
-  \____\___/|_| |_|\__\__,_|_|_| |_|\__,_|_|  |_|\__,_|_| |_| |_|
-
-BANNER
-
-echo "  Container:   $${CONTAINER}"
-echo "  User:        $${USERNAME}"
-[ -n "$IP" ] && echo "  IP:          $${IP}"
-echo "  Host:        $(hostname)"
-echo ""
-
-# Interactive shell
-exec sudo incus exec "$CONTAINER" -t -- su -l "$USERNAME"
-SHELLEOF
+module_login_wrapper > /usr/local/bin/containarium-shell
 chmod 755 /usr/local/bin/containarium-shell
 
 # /etc/shells gate: sshd refuses any user whose shell is not listed here.
