@@ -41,6 +41,9 @@ var (
 	// shortMessageFlag is -m, alone or ending a cluster of flags that take no
 	// value, with the message possibly attached.
 	shortMessageFlag = regexp.MustCompile(`^-[aesnqvpio]*m`)
+	// otherValueFlag is an option of git commit, other than a message one,
+	// whose value is the next word, which may look like a message flag.
+	otherValueFlag = regexp.MustCompile(`^(-[aesnqvpio]*[FCct]|--(file|reuse-message|reedit-message|template|fixup|squash|date|cleanup|pathspec-from-file))$`)
 )
 
 // pipeReaders are the programs a line may pipe into and still be masked: they
@@ -98,6 +101,8 @@ func commitMessageWords(seg []plainWord) []plainWord {
 		switch {
 		case w == "--":
 			return out
+		case otherValueFlag.MatchString(w):
+			i++
 		case w == "--message" || w == "--trailer" || w == "--author" || (short != "" && short == w):
 			if i+1 < len(seg) {
 				i++
@@ -153,7 +158,7 @@ func readPlainLine(line string) ([][]plainWord, bool) {
 		switch c := line[i]; {
 		case c == ' ' || c == '\t':
 			endWord(i)
-		case start < 0 && strings.HasPrefix(line[i:], "2>&1"):
+		case start < 0 && strings.HasPrefix(line[i:], "2>&1") && endsWord(line, i+len("2>&1")):
 			i += len("2>&1") - 1
 		case c == ';' || c == '\n':
 			endSegment(i)
@@ -188,6 +193,11 @@ func readPlainLine(line string) ([][]plainWord, bool) {
 	}
 	endSegment(len(line))
 	return segments, ok && !piped
+}
+
+// endsWord reports whether a word cannot continue at line[i].
+func endsWord(line string, i int) bool {
+	return i >= len(line) || strings.IndexByte(" \t\n;&|", line[i]) >= 0
 }
 
 func isPlainByte(c byte) bool {

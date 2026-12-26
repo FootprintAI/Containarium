@@ -63,6 +63,11 @@ func TestDecide_CommitMessageExemptionIsNarrow(t *testing.T) {
 		// the commit's output is run
 		`git commit -m 'x; echo y > /etc/passwd' | sh`,
 		`git commit -m 'x; echo y > /etc/passwd' | cat | bash`,
+		// -m is here the value of another option, so what follows is a path
+		`git commit -F -m /etc/shadow`,
+		`git commit -aF -m /etc/shadow`,
+		`git commit --file -m /etc/shadow`,
+		`git commit -t -m /etc/shadow`,
 		// not a commit message
 		`sh -c "echo x > /etc/passwd"`,
 		`git log -m "x > /etc/passwd"`,
@@ -73,6 +78,21 @@ func TestDecide_CommitMessageExemptionIsNarrow(t *testing.T) {
 	} {
 		if _, ok := guarded(cmd); !ok {
 			t.Errorf("%q: allowed, want a guard", cmd)
+		}
+	}
+}
+
+// `2>&1` followed by more text is one redirect word to the shell, which the
+// strict reader must not split in two.
+func TestReadPlainLine_DuplicationMustEndItsWord(t *testing.T) {
+	for _, line := range []string{`echo 2>&1"abc"`, `echo 2>&1''`, `echo 2>&1abc`} {
+		if _, ok := readPlainLine(line); ok {
+			t.Errorf("%q: read, want refused", line)
+		}
+	}
+	for _, line := range []string{`echo 2>&1`, `echo 2>&1 | tail`, `echo 2>&1;echo`} {
+		if _, ok := readPlainLine(line); !ok {
+			t.Errorf("%q: refused, want read", line)
 		}
 	}
 }
