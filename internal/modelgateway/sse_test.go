@@ -1,7 +1,9 @@
 package modelgateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -318,6 +320,28 @@ func TestSSE_LargeEventIsRelayed(t *testing.T) {
 		if u.InputTokens != 3 || u.OutputTokens != 9 {
 			t.Errorf("filter=%v: usage = %+v, want 3/9", sys != "", u)
 		}
+	}
+}
+
+// A client that leaves while the upstream is silent cancels the upstream read
+// with no SSE event to fail a write on; the stream must still end with an error
+// rather than [DONE].
+func TestSSE_CanceledWhileUpstreamSilentEndsWithError(t *testing.T) {
+	srcR, srcW := io.Pipe()
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		filterSSEStream(pw, srcR, "", func(map[string]any) Usage { return Usage{} }, nil)
+	}()
+	_ = srcW.CloseWithError(context.Canceled)
+	out, err := io.ReadAll(pr)
+	<-done
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("stream error = %v, want context.Canceled", err)
+	}
+	if strings.Contains(string(out), "[DONE]") {
+		t.Fatalf("cancelled stream was marked [DONE]: %q", out)
 	}
 }
 
