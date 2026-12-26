@@ -542,8 +542,9 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 		streamed  bool
 		metered   bool
 		lastU     Usage
-		proxyErr  error     // set when the upstream round trip itself failed
-		headersAt time.Time // when the upstream's response headers arrived
+		proxyErr  error            // set when the upstream round trip itself failed
+		headersAt time.Time        // when the upstream's response headers arrived
+		streamFlu *streamErrReader // filtered stream reader; reports a stream cut upstream
 	)
 	markStreamed := func() { mu.Lock(); streamed = true; mu.Unlock() }
 	captureUsage := func(u Usage) { mu.Lock(); metered = true; lastU = u; mu.Unlock() }
@@ -611,7 +612,11 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 				pr, pw := io.Pipe()
 				go filterSSEStream(pw, resp.Body, sysPrompt,
 					func(b map[string]any) Usage { return prov.parseUsage(b, meterModel) }, onUsage)
-				resp.Body = pr
+				sr := &streamErrReader{r: pr}
+				mu.Lock()
+				streamFlu = sr
+				mu.Unlock()
+				resp.Body = sr
 				resp.Header.Del("Content-Length")
 				resp.ContentLength = -1
 				return nil
@@ -734,6 +739,24 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 			lu.InputTokens, lu.OutputTokens, lu.CachedTokens, g.inflight.Add(-1), warn)
 	}()
 	proxy.ServeHTTP(sw, r)
+	mu.Lock()
+	// A stream the upstream cut ends its pipe with an error; the reader hides
+	// it from the proxy so we can record the call here.
+	cut := false
+	if streamFlu != nil {
+		if serr := streamFlu.Err(); serr != nil {
+			cut = true
+			if proxyErr == nil && r.Context().Err() == nil {
+				proxyErr = serr
+			}
+		}
+	}
+	mu.Unlock()
+	if cut {
+		// Abort the client connection: a cut stream must not end as a clean
+		// HTTP response the caller would take for a complete one.
+		panic(http.ErrAbortHandler)
+	}
 	aborted = false
 }
 

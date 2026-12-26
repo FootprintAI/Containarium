@@ -2,6 +2,7 @@ package modelgateway
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -335,5 +336,47 @@ func TestSSE_OversizedEventEndsWithError(t *testing.T) {
 	}
 	if strings.Contains(string(out), "[DONE]") {
 		t.Error("the cut stream was marked [DONE]")
+	}
+}
+
+// errReader yields its data, then fails with err — an upstream SSE stream cut
+// mid-flight (connection reset / truncated body).
+type errReader struct {
+	data []byte
+	err  error
+}
+
+func (r *errReader) Read(p []byte) (int, error) {
+	if len(r.data) > 0 {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	return 0, r.err
+}
+
+func (r *errReader) Close() error { return nil }
+
+// An upstream read error means the stream was cut: it must end with an error
+// for the caller and must NOT be closed out with [DONE] (#4704).
+func TestSSE_UpstreamReadErrorIsNotCompleted(t *testing.T) {
+	sse := chunk("hello", "") // no finish_reason, no [DONE]: upstream dies here
+	for _, sys := range []string{"", "a system prompt that is long enough for the leak filter to be switched on for it"} {
+		pr, pw := io.Pipe()
+		go filterSSEStream(pw, &errReader{data: []byte(sse), err: io.ErrUnexpectedEOF}, sys,
+			func(map[string]any) Usage { return Usage{} }, nil)
+		out, err := io.ReadAll(pr)
+		if err == nil {
+			t.Errorf("filter=%v: the cut stream ended without an error", sys != "")
+		}
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("filter=%v: error = %v, want unexpected EOF", sys != "", err)
+		}
+		if strings.Contains(string(out), "[DONE]") {
+			t.Errorf("filter=%v: the cut stream was marked [DONE]: %q", sys != "", string(out))
+		}
+		if got := sseContent(string(out)); got != "hello" {
+			t.Errorf("filter=%v: content before the cut = %q, want hello", sys != "", got)
+		}
 	}
 }
