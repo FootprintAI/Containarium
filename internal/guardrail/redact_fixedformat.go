@@ -527,33 +527,27 @@ func layoutFixed(lines []fixedLine, g *fixedGroup, identArea bool) (string, erro
 				q = openQuote(cellText(c), 0)
 			}
 		} else {
-			// The sequence area, the '-' and the reopening quote are
-			// layout only inside a value that began on an earlier line. A
-			// value that begins in them is not layout.
-			inside := func(off int) bool {
-				return slices.ContainsFunc(g.spans, func(s fixedSpan) bool { return s.start < lines[i].start && off < s.end })
-			}
+			// A word continued from the line above, or a comment there, is
+			// not handled.
 			all := lines[i].expand()
-			for _, x := range all[:len(seq)+1] {
-				if inside(x.off) {
-					joined[x.off] = true
-				}
-			}
 			for len(c) > 0 && c[0].r == ' ' {
 				c = c[1:]
 			}
-			if q != 0 {
-				if len(c) == 0 || c[0].r != rune(q) {
-					return "", errFixedSpan
-				}
-				if inside(c[0].off) {
-					joined[c[0].off] = true
-				}
-				c = c[1:]
-			} else {
-				// A word continued from the line above, or a comment there.
+			if q == 0 || len(c) == 0 || c[0].r != rune(q) {
 				return "", errFixedSpan
 			}
+			// The sequence area, the '-' and the reopening quote are layout
+			// only inside a value that began on an earlier line and goes on
+			// past the quote. A value that begins or ends in them is not.
+			quoteAt := c[0].off
+			for _, x := range append(slices.Clone(all[:len(seq)+1]), c[0]) {
+				if slices.ContainsFunc(g.spans, func(s fixedSpan) bool {
+					return s.start < lines[i].start && s.end > quoteAt+1 && x.off < s.end
+				}) {
+					joined[x.off] = true
+				}
+			}
+			c = c[1:]
 			q = openQuote(cellText(c), q)
 		}
 		code = append(code, c...)
@@ -809,9 +803,11 @@ func wrapFixed(ind rune, body string, room fixedRoom, before []string) ([]fixedO
 		if i > 0 {
 			out = append(out, fixedOut{ind, cur})
 			at = next
-			if at+room.width(w.text) > fixedCodeWidth {
-				at = fixedAreaB
-			}
+		}
+		// A word that does not fit where it would stand moves left to area B
+		// before any splitting.
+		if at > fixedAreaB && at+room.width(w.text) > fixedCodeWidth {
+			at = fixedAreaB
 		}
 		if at+room.width(w.text) <= fixedCodeWidth {
 			cur = strings.Repeat(" ", at) + w.text

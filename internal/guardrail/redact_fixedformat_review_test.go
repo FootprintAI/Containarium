@@ -35,6 +35,52 @@ func TestRedactFixedFormatFindingInContinuationSequenceArea(t *testing.T) {
 	wantUnfit(t, program([]string{first + strings.Repeat("=", 72-len(first)), `555123-    "4567".`}, nil), `555123-    "4567`)
 }
 
+// Nor is it layout when the finding stops there: a value that ends in columns
+// 1-7 of a continuation line, or at its reopening quote, is refused.
+func TestRedactFixedFormatFindingEndsInContinuationSequenceArea(t *testing.T) {
+	first := `           DISPLAY "`
+	src := program(nil, []string{first + strings.Repeat("=", 72-len(first)-7) + "02-2345", `678901-    "6789 x".`})
+	for _, end := range []string{"6", "678901", "678901-", `678901-    "`} {
+		from := strings.Index(src, "02-2345")
+		to := strings.Index(src, "\n678901") + 1 + len(end)
+		wantUnfit(t, src, src[from:to])
+	}
+	// One character into the continued text, the columns between are layout.
+	from := strings.Index(src, "02-2345")
+	value := src[from : strings.Index(src, `"6789 x"`)+2]
+	res := redactOne(t, "demo.cbl", src, findingsFor("demo.cbl", src, value))
+	if len(res.Unfit) != 0 {
+		t.Fatalf("unfit: %v", res.Unfit)
+	}
+	for _, e := range res.Vault {
+		if e.Value != "02-23456" {
+			t.Errorf("vault value %q", e.Value)
+		}
+	}
+}
+
+// A literal alone on a deeply indented line moves left to area B instead of
+// being refused.
+func TestRedactFixedFormatDeeplyIndentedLiteralMovesLeft(t *testing.T) {
+	src := program(nil, []string{
+		`           DISPLAY`,
+		strings.Repeat(" ", 49) + `"id jo@example.test".`,
+	})
+	want, _ := compileRun(t, src)
+	res := redactOne(t, "demo.cbl", src, findingsFor("demo.cbl", src, mailA))
+	if len(res.Unfit) != 0 {
+		t.Fatalf("unfit: %v", res.Unfit)
+	}
+	got := res.Wiped["demo.cbl"]
+	checkColumns(t, got)
+	if !strings.Contains(got, "\n           \"id [[") || strings.Contains(got, "&") {
+		t.Errorf("want the whole literal at column 12:\n%s", got)
+	}
+	if out, ok := compileRun(t, restore(got, res.Vault)); ok && out != want {
+		t.Errorf("restored program prints %q, want %q", out, want)
+	}
+}
+
 // A comment directly after code is still a comment: its words never become
 // code, and neither does the tail of an SQL comment.
 func TestRedactFixedFormatCommentNeverBecomesCode(t *testing.T) {

@@ -287,8 +287,9 @@ What is rewritten:
 
 A file is not written when, among others:
 
-- a finding is in the sequence or indicator area, or runs across statements
-  or across column 72;
+- a finding is in the sequence or indicator area (on a continuation line,
+  one that begins or ends there too), or runs across statements or across
+  column 72;
 - the placeholder's type name holds anything but letters, digits, `_`, `-`,
   `.` or `:`, or the engine supplies replacement text;
 - a literal would have to be split anywhere else (`ALL`, `CALL`, ...), or a
