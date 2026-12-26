@@ -45,8 +45,46 @@ func TestDetectReadyCorePostgres(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := detectReadyCorePostgres(tt.host); got != tt.wantIP {
+			got, err := detectReadyCorePostgres(tt.host)
+			if got != tt.wantIP {
 				t.Errorf("IP = %q, want %q", got, tt.wantIP)
+			}
+			// runDaemon starts without a DSN on this error and refuses any other.
+			if skipped := errors.Is(err, errNoReadyPostgres); skipped != (tt.wantIP == "") || !skipped && err != nil {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
+// The order a start resolves its DSN in. The saved-config probe uses the same
+// function, so this is also what the opt-in self-restart decides on (#4609).
+func TestResolvePostgresDSN(t *testing.T) {
+	ready := fakePostgresHost{ip: "10.0.0.2", config: map[string]string{}}
+	password := func() (string, string, error) { return "pw", "env", nil }
+	badPassword := func() (string, string, error) { return "", "", errors.New("unreadable") }
+	tests := []struct {
+		name, flag, env string
+		host            corePostgresHost
+		password        func() (string, string, error)
+		want            string
+		wantErr         bool
+		wantSkip        bool // the error is errNoReadyPostgres
+	}{
+		{"flag wins", "postgres://flag", "postgres://env", ready, password, "postgres://flag", false, false},
+		{"environment before the container", "", "postgres://env", ready, password, "postgres://env", false, false},
+		{"core container", "", "", ready, password, "postgres://containarium:pw@10.0.0.2:5432/containarium?sslmode=disable", false, false},
+		{"core container stopped", "", "", fakePostgresHost{}, password, "", true, true},
+		{"password unreadable", "", "", ready, badPassword, "", true, false},
+		{"no Incus", "", "", nil, password, "", false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CONTAINARIUM_POSTGRES_URL", tt.env)
+			t.Setenv("CONTAINARIUM_POSTGRES_URL_FILE", "")
+			got, err := resolvePostgresDSN(tt.flag, tt.host, tt.password, t.Logf)
+			if got != tt.want || (err != nil) != tt.wantErr || errors.Is(err, errNoReadyPostgres) != tt.wantSkip {
+				t.Errorf("got %q, %v; want %q (error %v, skip %v)", got, err, tt.want, tt.wantErr, tt.wantSkip)
 			}
 		})
 	}

@@ -193,7 +193,14 @@ type DualServerConfig struct {
 	// DaemonConfigUnread is true when this start tried to read the saved
 	// daemon config and could not. This config then holds flag defaults where
 	// the saved values belong, so it is not saved over them (#4617).
+	// NewDualServer also sets it when it found Postgres after the caller had
+	// not (#4609).
 	DaemonConfigUnread bool
+
+	// DaemonConfigProbe repeats the startup read of the saved daemon config
+	// and returns nil when a restart would now succeed at it. Used by the
+	// opt-in self-restart when this start did not read it (#4609); optional.
+	DaemonConfigProbe func(ctx context.Context) error
 
 	// Standalone mode: skip all PostgreSQL/core container dependencies
 	Standalone bool
@@ -3189,10 +3196,15 @@ skipAppHosting:
 		log.Printf("Store families: retrying the Postgres install in-process every %s, up to every %s, until it succeeds", policyStoreRetryInitial, policyStoreRetryMax)
 		go storeRecovery.Run(context.Background(), policyStorePool)
 	}
-	postgresRecovery := newPostgresRecoveryWatcher(pgGate.failedDSN())
-	if postgresRecovery != nil {
-		postgresRecovery.holdWhile = storeRecovery.holdsRestart
+	// The same watcher restarts a daemon that did not read its saved config
+	// (#4609), also when the startup check itself passed.
+	configUnread := markDaemonConfigUnread(config, postgresConnString)
+	var configProbe func(context.Context) error
+	if configUnread {
+		configProbe = config.DaemonConfigProbe
 	}
+	postgresRecovery := newPostgresRecoveryWatcher(pgGate.failedDSN(), configProbe, storeRecovery.holdsRestart)
+	reportDaemonConfigReadiness(policyStoreHealth, postgresConnString, configUnread, postgresRecovery != nil)
 
 	ds := &DualServer{
 		notifyServer:           notifyServer,
@@ -3567,7 +3579,7 @@ func (ds *DualServer) startCapabilityProfile(ctx context.Context) <-chan struct{
 
 func (ds *DualServer) Start(ctx context.Context) (err error) {
 	// #2824: with CONTAINARIUM_RESTART_ON_POSTGRES_RECOVERY=1 and a failed
-	// startup Postgres check, Postgres coming back cancels ctx (graceful
+	// startup Postgres check (or an unread saved config, #4609), Postgres coming back cancels ctx (graceful
 	// shutdown below) and Start returns ErrRestartForPostgresRecovery.
 	ctx, finish := ds.watchPostgresRecovery(ctx)
 	defer func() { err = finish(err) }()

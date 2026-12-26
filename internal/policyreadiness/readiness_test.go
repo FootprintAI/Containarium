@@ -38,6 +38,7 @@ func TestServices_OnePerPolicyServicePlusCorePostgres(t *testing.T) {
 		CorePostgresService,
 		OTelCollectorAuthService,
 		AuditAnchorService,
+		DaemonConfigService,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("Services() = %v, want %v", got, want)
@@ -68,6 +69,7 @@ func TestRegister_DrivesServicesAndNames(t *testing.T) {
 		CorePostgresService,
 		OTelCollectorAuthService,
 		AuditAnchorService,
+		DaemonConfigService,
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("Services() = %v, want %v", got, want)
@@ -122,6 +124,21 @@ func TestDetail_AuditAnchorRefusedNamesCauseAndRunbook(t *testing.T) {
 	}
 	if strings.Contains(d, "Postgres is configured but the store is not installed") {
 		t.Errorf("Detail() = %q, falls through to the store-family text", d)
+	}
+}
+
+// #4609: an unread daemon config says that the saved settings are not in
+// effect, that they are kept, and what recovers them.
+func TestDetail_DaemonConfigNamesSettingsAndRestart(t *testing.T) {
+	r := Result{Service: DaemonConfigService, Status: healthpb.HealthCheckResponse_NOT_SERVING}
+	if n := r.Name(); n != "daemon config store (saved settings)" {
+		t.Errorf("Name() = %q, want the operator-facing name", n)
+	}
+	d := r.Detail()
+	for _, want := range []string{"unavailable (DEGRADED)", "not applied", "left unchanged", "CONTAINARIUM_RESTART_ON_POSTGRES_RECOVERY=1"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("Detail() = %q, want it to mention %q", d, want)
+		}
 	}
 }
 
