@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -173,6 +174,29 @@ func TestRecoveryWatcher_RestartsOnceTheDaemonConfigIsReadable(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), denied.Error()); n != 1 {
 		t.Errorf("the reason was logged %d times, want once:\n%s", n, logs)
+	}
+}
+
+// The runbook tells operators to look for the reason in the log, so a new one
+// must get there as well, but not on every poll (#4661).
+func TestPostgresRecoveryCheck_LogsAChangedProbeError(t *testing.T) {
+	logs := captureDaemonConfigLog(t)
+	denied := errors.New("permission denied for table daemon_config")
+	probe := &pgScriptedPinger{script: []error{errDown, errDown, denied, denied, errDown, nil, errDown}}
+	c := &postgresRecoveryCheck{configProbe: probe.ping}
+	for range probe.script {
+		_ = c.ping(context.Background())
+	}
+
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		_, reason, _ := strings.Cut(line, "cannot be read yet: ")
+		got = append(got, reason)
+	}
+	// The last one is logged again because a read had succeeded before it.
+	want := []string{errDown.Error(), denied.Error(), errDown.Error(), errDown.Error()}
+	if !slices.Equal(got, want) {
+		t.Errorf("logged reasons = %q, want %q", got, want)
 	}
 }
 
