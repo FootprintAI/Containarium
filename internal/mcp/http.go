@@ -131,14 +131,42 @@ func (h *HTTPServer) ListenAndServe(addr string) error {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", h)
 	mux.Handle("/", h)
+	l, err := h.listen(addr)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
-		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	return srv.ListenAndServe()
+	return srv.Serve(l)
+}
+
+// listen opens the HTTP-mode listener. The server speaks plain HTTP, so an
+// address beyond loopback, where users' bearer tokens would cross the network
+// unencrypted, is refused without the opt-in.
+func (h *HTTPServer) listen(addr string) (net.Listener, error) {
+	if !h.config.HTTPAllowPlaintext && !isLoopbackListenAddr(addr) {
+		return nil, fmt.Errorf("HTTP mode serves plain HTTP, so it will not listen on %q: bearer tokens would cross the network unencrypted. "+
+			"Listen on a loopback address, or put TLS in front and set %s=true", addr, EnvMCPHTTPAllowPlaintext)
+	}
+	return net.Listen("tcp", addr)
+}
+
+// isLoopbackListenAddr reports whether addr names only this machine. A host
+// name other than localhost counts as reachable from elsewhere.
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 type statusWriter struct {
