@@ -14,6 +14,27 @@ func main() {
 	// stderr too (the printUsage path logs to whatever's wired up).
 	log.SetOutput(os.Stderr)
 
+	// Streamable HTTP mode is opted into by setting
+	// CONTAINARIUM_MCP_HTTP_ADDR. It never reads credentials.json and takes
+	// each user's token from that request's Authorization header.
+	if addr, httpMode := mcp.HTTPListenAddr(); httpMode {
+		config := mcp.LoadHTTPConfig()
+		if config.ServerURL == "" {
+			log.Fatal("no server URL found: set CONTAINARIUM_SERVER_URL")
+		}
+		server, err := mcp.NewHTTPServer(config)
+		if err != nil {
+			log.Fatalf("Failed to create MCP HTTP server: %v", err)
+		}
+		log.Printf("Starting Containarium MCP Server in Streamable HTTP mode (version %s, commit %s) on %s",
+			version.GetVersion(), version.GetCommitHash(), addr)
+		log.Printf("Server URL: %s", config.ServerURL)
+		if err := server.ListenAndServe(addr); err != nil {
+			log.Fatalf("MCP HTTP server error: %v", err)
+		}
+		return
+	}
+
 	// Read configuration from environment or config file
 	config := mcp.LoadConfig()
 
@@ -67,6 +88,10 @@ func printUsage() {
 	log.Println("  CONTAINARIUM_MCP_TOOLS       - Comma-separated tool allow-list (exact names")
 	log.Println("                                 and/or \"prefix_*\" globs, e.g. \"tracker_*\").")
 	log.Println("                                 Unset = every tool available (default).")
+	log.Println("  CONTAINARIUM_MCP_HTTP_ADDR   - Serve Streamable HTTP on this address instead")
+	log.Println("                                 of stdio (e.g. 127.0.0.1:8090). Requires an")
+	log.Println("                                 allow-list of read-only tools; the token comes")
+	log.Println("                                 from each request's Authorization: Bearer header.")
 	log.Println("")
 	log.Println("Example usage:")
 	log.Println("  export CONTAINARIUM_SERVER_URL='http://localhost:8080'")
