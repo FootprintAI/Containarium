@@ -983,7 +983,7 @@ message CrewRun {
   // by skill_id (#4672). TailRunLog reads a member's journal from this box
   // after a restart without searching the skill's owner boxes. Empty on a
   // standalone skill run's record and on a record written before the field
-  // existed. Internal: GetCrewRun does not return it.
+  // existed. Internal: neither GetCrewRun nor RunCrew returns it.
   map<string, string> member_boxes = 19;
 }
 

@@ -527,3 +527,38 @@ func TestTailRunLog_NoCallLogReturnsNoCalls(t *testing.T) {
 		t.Errorf("got calls %v next %d", resp.GatewayCalls, resp.GatewayNextSeq)
 	}
 }
+
+// A crew run records one box per member; a graph run records one per node, and
+// those need not have the owner shape known() looks for. Such a box is served
+// only while it still exists: one deleted since the record was written falls
+// through to the journal search, so the read reports the journal missing
+// instead of answering Unavailable from a box that is gone.
+func TestRunBox_RecordedGraphBoxMustStillExist(t *testing.T) {
+	t.Run("served while the box exists", func(t *testing.T) {
+		f := &fakeBoxes{}
+		s := newRunLogServer(f)
+		s.boxList = func() ([]incus.ContainerInfo, error) {
+			return []incus.ContainerInfo{{Name: "graph-node-7"}}, nil
+		}
+		s.crewRunBox = func(context.Context, string, string) (string, bool, error) {
+			return "graph-node-7", true, nil
+		}
+		got, err := s.runBox(context.Background(), f.exec, "run-graph", "hello-agent")
+		if err != nil || got != "graph-node-7" {
+			t.Fatalf("runBox = %q, %v; want the recorded box", got, err)
+		}
+	})
+
+	t.Run("a deleted box falls through to the search", func(t *testing.T) {
+		f := &fakeBoxes{}
+		s := newRunLogServer(f)
+		s.boxList = func() ([]incus.ContainerInfo, error) { return nil, nil }
+		s.crewRunBox = func(context.Context, string, string) (string, bool, error) {
+			return "graph-node-7", true, nil
+		}
+		got, err := s.runBox(context.Background(), f.exec, "run-graph", "hello-agent")
+		if err != nil || got != "agent-hello-agent-container" {
+			t.Fatalf("runBox = %q, %v; want the shared box", got, err)
+		}
+	})
+}

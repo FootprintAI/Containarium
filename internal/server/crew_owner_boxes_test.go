@@ -125,17 +125,28 @@ func TestRunCrew_RecordsMemberBoxesForTailRunLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	boxOf := func(skillID string) string { return boxContainerFor("org-a", skillID) }
-	_, err = h.crew.runCrew(ctxAs("admin", true), &pb.RunCrewRequest{CrewId: "test-crew", RunId: runID}, crew, runID, crewRunDeps{
+	resp, err := h.crew.runCrew(ctxAs("admin", true), &pb.RunCrewRequest{CrewId: "test-crew", RunId: runID}, crew, runID, crewRunDeps{
 		provision: func(_ context.Context, skill *pb.AgentSkill, _ *pb.RunCrewRequest, runID string) (runlease.Lease, string, error) {
 			lease := crewMemberLease(runID, skill.Id)
 			lease.Box = boxOf(skill.Id)
 			return lease, "commit-" + skill.Id, nil
 		},
 		send: func(_ context.Context, req *pb.SendAgentTaskRequest) (*pb.SendAgentTaskResponse, error) {
+			// The box is recorded per member, before the run ends: a daemon
+			// restarted while the run is still in progress must find it (#4672).
+			rec, ok, err := h.crew.runs.Get(context.Background(), runID)
+			if err != nil || !ok {
+				t.Errorf("run record while the run is in progress: found %v, err %v", ok, err)
+			} else if got := rec.GetMemberBoxes()[req.GetToPeerId()]; got != boxOf(req.GetToPeerId()) {
+				t.Errorf("member_boxes[%q] while the run is in progress = %q, want %q", req.GetToPeerId(), got, boxOf(req.GetToPeerId()))
+			}
 			return completed("out-of-" + req.ToPeerId), nil
 		},
 		wiper: h.wiper,
 	})
+	if len(resp.GetRun().GetMemberBoxes()) != 0 {
+		t.Errorf("RunCrew returned member_boxes %v", resp.GetRun().GetMemberBoxes())
+	}
 	if err != nil {
 		t.Fatalf("runCrew: %v", err)
 	}
