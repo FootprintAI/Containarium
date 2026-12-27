@@ -43,6 +43,10 @@ type Config struct {
 	// HTTP server itself only uses it as the default listen address.
 	HTTPAddr string
 
+	// HTTPAllowPlaintext lets HTTP mode listen beyond loopback although it
+	// serves plain HTTP, so bearer tokens cross that hop unencrypted.
+	HTTPAllowPlaintext bool
+
 	// MCPTools is the operator-facing tool allow-list (#1922 step 7):
 	// a comma-separated list of exact tool names and/or "prefix_*"
 	// globs. Empty (the default) means every registered tool is
@@ -137,6 +141,9 @@ func applyCredentialsFileFallback(cfg *Config) {
 // Stdio mode is unchanged when it is unset.
 const EnvMCPHTTPAddr = "CONTAINARIUM_MCP_HTTP_ADDR"
 
+// EnvMCPHTTPAllowPlaintext opts in to listening beyond loopback in HTTP mode.
+const EnvMCPHTTPAllowPlaintext = "CONTAINARIUM_MCP_HTTP_ALLOW_PLAINTEXT"
+
 // DefaultHTTPAddr is loopback so an HTTP-mode server is not exposed on the
 // network unless the operator explicitly gives another host.
 const DefaultHTTPAddr = "127.0.0.1:8090"
@@ -159,5 +166,7 @@ func LoadHTTPConfig() *Config {
 		Debug:        debug,
 		MCPTools:     os.Getenv(EnvMCPTools),
 		HTTPAddr:     os.Getenv(EnvMCPHTTPAddr),
+
+		HTTPAllowPlaintext: envOptIn(EnvMCPHTTPAllowPlaintext),
 	}
 }

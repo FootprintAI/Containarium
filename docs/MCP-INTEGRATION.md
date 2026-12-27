@@ -513,6 +513,40 @@ Rotating does not revoke the old token; it stays valid until it expires. See the
 - **Token lifecycle and leak response**: see the
   [operator security runbook](security/OPERATOR-SECURITY-RUNBOOK.md).
 
+## Serving over HTTP
+
+By default `mcp-server` talks over stdio. Set `CONTAINARIUM_MCP_HTTP_ADDR` to serve
+Streamable HTTP instead, so that each user's MCP client sends its own token in
+`Authorization: Bearer <token>`. In this mode:
+
+- `CONTAINARIUM_SERVER_URL` is required.
+- `CONTAINARIUM_MCP_TOOLS` is required, and may name only read-only tools.
+- The server refuses to start if `CONTAINARIUM_JWT_TOKEN`,
+  `CONTAINARIUM_JWT_TOKEN_FILE` or `CONTAINARIUM_DEBUG` is set.
+
+```bash
+export CONTAINARIUM_SERVER_URL='https://containarium.example.com'
+export CONTAINARIUM_MCP_TOOLS='list_containers,get_container'
+export CONTAINARIUM_MCP_HTTP_ADDR='127.0.0.1:8090'
+mcp-server
+```
+
+A bare port, or an address with no host, listens on loopback.
+
+### TLS
+
+`mcp-server` serves plain HTTP only. On a loopback address that traffic stays on
+the machine. **On any other address, put TLS in front**, with a reverse proxy or
+load balancer: every request carries a user's bearer token. A proxy on the same
+machine can forward to the loopback address, which needs no further setting.
+
+To listen beyond loopback, for example behind a load balancer or inside a
+container, set `CONTAINARIUM_MCP_HTTP_ALLOW_PLAINTEXT=true`. Without it the server
+refuses to start. Setting it does not encrypt anything: it states that the network
+between the TLS terminator and `mcp-server` is one you trust.
+
+The `Origin` header is not yet checked (#4726).
+
 ## Security Considerations
 
 ### Token Security
