@@ -9,6 +9,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/footprintai/containarium/internal/boxwake"
 )
 
 // Guards over the containarium-shell wrapper that
@@ -133,6 +138,44 @@ func TestSSHWrapper_RefusesWhenNotWoken(t *testing.T) {
 				t.Errorf("the wrapper went on after a refused wake:\n%s", r.calls)
 			}
 		})
+	}
+}
+
+// A wake timeout is not a refusal. The daemon finishes an admitted start after
+// the client gives up, so the wrapper must not tell the caller the box was not
+// started (#4663). The CLI sentence is the one boxwake.Explain returns.
+func TestSSHWrapper_TimeoutDoesNotClaimNotStarted(t *testing.T) {
+	const timeout = "Error: the Containarium daemon did not finish starting your box in time; try again in a minute"
+	r := runSSHWrapper(t, "alice", "STOPPED", `echo "`+timeout+`" >&2; exit 1`)
+	if r.err == nil {
+		t.Fatal("the session was not refused")
+	}
+	if !strings.Contains(r.stderr, timeout) {
+		t.Errorf("stderr = %q, want the daemon's timeout sentence", r.stderr)
+	}
+	if strings.Contains(r.stderr, "was not started") {
+		t.Errorf("stderr = %q, a timeout must not claim the box was not started", r.stderr)
+	}
+	if !strings.Contains(r.stderr, "alice-container") || !strings.Contains(r.stderr, "may still be starting") {
+		t.Errorf("stderr = %q, want the box name and that it may still be starting", r.stderr)
+	}
+	if strings.Contains(r.calls, "incus start") || strings.Contains(r.calls, "incus exec") {
+		t.Errorf("the wrapper went on after a timed-out wake:\n%s", r.calls)
+	}
+	if r.stdout != "" {
+		t.Errorf("stdout = %q, want no session output", r.stdout)
+	}
+}
+
+// The wrapper recognizes a timeout by the sentence the wake client prints.
+func TestSSHWrapper_TimeoutPhraseMatchesWakeClient(t *testing.T) {
+	const phrase = "did not finish starting your box in time"
+	got := boxwake.Explain(status.Error(codes.DeadlineExceeded, "deadline"))
+	if !strings.Contains(got, phrase) {
+		t.Fatalf("Explain = %q, want it to contain %q", got, phrase)
+	}
+	if !strings.Contains(sshWrapper(t), phrase) {
+		t.Fatal("the login wrapper does not recognize the wake client's timeout sentence")
 	}
 }
 
