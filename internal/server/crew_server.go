@@ -467,7 +467,14 @@ func (s *CrewServer) runCrew(ctx context.Context, req *pb.RunCrewRequest, crew *
 		leases = append(leases, lease)
 		// Keep the box each member journals in (#4672), so TailRunLog can
 		// read its journal after a restart without searching owner boxes.
+		// Persist immediately with a detached context so a restart or cancel
+		// during a later member's run does not drop this mapping.
 		run.MemberBoxes[sid] = lease.Box
+		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if err := s.runs.Put(persistCtx, run); err != nil {
+			log.Printf("[crew] record run %q member box for %q: %v", run.GetId(), sid, err)
+		}
+		persistCancel()
 		if peers != nil {
 			peers.issued(sid, lease)
 		}
@@ -525,7 +532,10 @@ func (s *CrewServer) runCrew(ctx context.Context, req *pb.RunCrewRequest, crew *
 	// and the workspace it was given for THIS run do not outlive it.
 	s.endMemberLeases(ctx, leases, deps.wiper, runExitReason)
 
-	return &pb.RunCrewResponse{Run: run}, nil
+	publicRun := proto.Clone(run).(*pb.CrewRun)
+	publicRun.SkillBox = ""
+	publicRun.MemberBoxes = nil
+	return &pb.RunCrewResponse{Run: publicRun}, nil
 }
 
 // taskSender delivers one A2A task — AgentSkillServer.SendAgentTask in

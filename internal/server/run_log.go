@@ -125,7 +125,7 @@ func (s *AgentSkillServer) runBox(ctx context.Context, exec boxScriptFunc, runID
 		if err != nil {
 			return "", status.Errorf(codes.Internal, "look up run %q: %v", runID, err)
 		}
-		if ok && known(box) {
+		if ok {
 			return box, nil
 		}
 	}
