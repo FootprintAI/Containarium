@@ -24,8 +24,8 @@ const defaultStopWait = time.Minute
 
 // boxStopGraceSeconds is how long `timeout` gives stopBuildScript to stop the
 // build before it kills the script itself. The script needs up to 10 s for
-// podman and is well below defaultStopWait.
-const boxStopGraceSeconds = 30
+// podman and is well below defaultStopWait. A variable so a test can cut it.
+var boxStopGraceSeconds = 30
 
 // stopBuildScript runs its arguments, a `podman build`, and on SIGTERM stops
 // them with every process they started, exiting 124 as `timeout` does.
@@ -230,11 +230,22 @@ func boundedInBox(limit time.Duration, command []string) []string {
 	}, command...)
 }
 
-// stoppedByTimeout reports whether err is the exit status of `timeout` for a
-// command it stopped: 124, or 137 if it had to kill it.
+// stoppedByTimeout reports whether err is the exit status of `timeout` for the
+// stop script it stopped and that finished: 124.
+//
+// `timeout`'s other stopping status, 137, is not a confirmed stop: it means the
+// grace period ran out and `timeout` killed the stop script itself, before its
+// last kill, so the build and its RUN step may still be running (#4697).
 func stoppedByTimeout(err error) bool {
 	var exit *incus.ExitError
-	return errors.As(err, &exit) && (exit.Code == 124 || exit.Code == 137)
+	return errors.As(err, &exit) && exit.Code == 124
+}
+
+// killedStopScript reports whether err is the exit status of `timeout` for a
+// stop script it had to kill after the grace period: 137.
+func killedStopScript(err error) bool {
+	var exit *incus.ExitError
+	return errors.As(err, &exit) && exit.Code == 137
 }
 
 // runBuild runs the build command for at most b.buildTimeout and returns by
@@ -282,6 +293,11 @@ func (b *Builder) runBuild(ctx context.Context, containerName string, command []
 	// ordinary build failure.
 	if stoppedByTimeout(o.err) && time.Since(start) >= b.buildTimeout {
 		return "", "", fmt.Errorf("%w (%s) and was stopped", ErrBuildTimeout, b.buildTimeout)
+	}
+	// 137: the stop script was cut short by the grace period, so nothing says
+	// the build ended (#4697).
+	if killedStopScript(o.err) && time.Since(start) >= b.buildTimeout {
+		return "", "", fmt.Errorf("%w (%s); it may still be running in the box", ErrBuildTimeout, b.buildTimeout)
 	}
 	return o.stdout, o.stderr, o.err
 }
