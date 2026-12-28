@@ -4,8 +4,9 @@
 open-source, Apache-2.0 sandbox platform for AI agents. Both projects are
 self-hostable and both serve agent workloads, but they are built around
 different units of work. This page explains the difference so you can pick
-the right tool. It describes OpenSandbox as of the commit read on
-2026-12-23; check the upstream repo for changes.
+the right tool. It describes OpenSandbox as of commit
+[`b437b312`](https://github.com/opensandbox-group/OpenSandbox/tree/b437b31254c47abe98c890fd176c04481eacbb5a)
+(2026-12-23); check the upstream repo for changes.
 
 **tl;dr:** OpenSandbox is an SDK-driven, Kubernetes-first runtime for many
 short-lived, per-task sandboxes. Containarium is an SSH-native platform for
@@ -23,9 +24,9 @@ environment.
 | Isolation | runc by default; gVisor or Kata via a secure-runtime option; Firecracker microVMs in a separate runtime project | Unprivileged LXC system containers by default; QEMU/KVM VM option on the LXC backend |
 | Pause / resume | Supported, including memory-preserving pause for the Firecracker and Docker paths | Stop / wake of persistent boxes. Ephemeral `sandbox` verb is cold-start only today |
 | Orchestration | Kubernetes controller (CRDs for batch sandboxes, pools, snapshots); Docker for a single host | Own daemon on Incus, sentinel fronting multi-backend pools; Kubernetes backend is experimental |
-| Egress control | DNS and nftables sidecar, default-deny, platform deny/allow floors | Per-tenant eBPF egress policy, opt-in |
+| Egress control | DNS and nftables sidecar, attached when a sandbox is created with a network policy (deny by default within it); platform deny/allow floors | Per-tenant eBPF egress policy, opt-in |
 | Secrets to agents | Credential vault: egress terminates TLS and injects headers, so real keys never enter the sandbox | Secrets API with optional KMS envelope encryption; model gateway keeps provider keys out of the box (opt-in) |
-| Tenancy and auth | API key mapped to a Kubernetes namespace (Kubernetes only) | Scoped JWTs with refresh and revocation, admin RBAC, ownership checks, collaborators |
+| Tenancy and auth | API key mapped to a Kubernetes namespace (Kubernetes only) | Scoped JWTs with refresh and revocation (revocation needs Postgres), admin RBAC, ownership checks, collaborators |
 | Backup / DR | Not documented in the upstream repo as of the commit read | Backup create, restore, verify, prune RPCs and a disaster-recovery runbook |
 | Without Kubernetes | Single-host Docker mode | Full feature set on bare-metal or VM hosts, including GPU passthrough and spot-instance recovery |
 
@@ -53,11 +54,14 @@ environment.
   part of the API, and disaster recovery is documented.
 - **Runs without Kubernetes.** The full feature set runs on a plain Linux host,
   including GPU passthrough and spot-instance recovery. OpenSandbox's
-  multi-tenancy and microVM paths require Kubernetes.
+  multi-tenancy and Firecracker paths require Kubernetes; it also documents
+  Kata on plain Docker.
 - **Auth depth.** Scoped, revocable tokens, RBAC and per-owner authorization,
   rather than a per-namespace API key.
-- **Detection and audit.** Kernel-level detection, file and exec policy, WAF
-  and scanning verbs, and a hash-chained audit log.
+- **Detection and audit.** Opt-in kernel-level detection and file and exec
+  policy, WAF and scanning verbs, and a hash-chained audit log (tamper-evident
+  against application or database access, not host root). Network isolation
+  between our own tenants is not on by default.
 - **Agent workflow layer.** Runs, crews, skills, a tracker broker and guardrails
   sit on top of the boxes.
 - **Stated security claims.** [`docs/security/CLAIMS.md`](security/CLAIMS.md)
@@ -72,8 +76,6 @@ environment.
 - Pick **Containarium** if the agent needs a persistent Linux machine it can
   SSH into, you want to self-host on plain Linux or VMs, and you need backup,
   recovery and tenancy controls around those machines.
-- The two can also complement each other. Containarium's Kubernetes backend
-  can use the upstream `agent-sandbox` project for warm pools.
 
 ## Open questions and caveats
 
@@ -83,4 +85,4 @@ environment.
   density and latency claims are not verified here.
 - Whether OpenSandbox's namespace-based tenancy holds against adversarial
   tenants is not documented in the upstream repo.
-- Our `sandbox` verb's warm pool is not part of the default deployment yet.
+- Our `sandbox` verb's warm pool is not wired into the daemon yet.
