@@ -899,7 +899,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// A settled answer clears the record an earlier create left.
 			switch respBody.GetContainer().GetState() {
 			case pb.ContainerState_CONTAINER_STATE_CREATING, pb.ContainerState_CONTAINER_STATE_PROVISIONING:
-				s.applyForwardedCreation(req.Username, seq, peer.ID)
+				s.applyForwardedCreation(req.Username, seq, peer.ID, s.otherPeersListing(authToken, req.Username, peer.ID)...)
 			default:
 				s.applyForwardedCreation(req.Username, seq, "")
 			}
@@ -1754,10 +1754,18 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 					proto := toProtoContainer(&st)
 					proto.Pool = s.resolvePool(proto.BackendId)
 					proto.SshHost = s.sshHost
-					// The box listed on another backend is the current one;
-					// a create remembered elsewhere is past (#4250).
 					if fwdRec != nil && fwdRec.backendID != proto.BackendId {
-						s.forgetForwardedCreation(req.Username, fwdRec)
+						if fwdRec.newerThanBoxOn(proto.BackendId) {
+							// The listed box predates the create, which
+							// is still the last thing that happened (#4615).
+							if c, ok := s.forwardedCreationState(ctx, req.Username); ok {
+								return &pb.GetContainerResponse{Container: c}, nil
+							}
+						} else {
+							// The box listed on another backend is the current
+							// one; a create remembered elsewhere is past (#4250).
+							s.forgetForwardedCreation(req.Username, fwdRec)
+						}
 					}
 					return &pb.GetContainerResponse{
 						Container: proto,

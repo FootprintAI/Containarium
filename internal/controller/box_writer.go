@@ -41,7 +41,13 @@ func NewBoxWriter(namespace string) (*BoxWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &BoxWriter{client: cl, namespace: namespace}, nil
+	return NewBoxWriterWithClient(cl, namespace), nil
+}
+
+// NewBoxWriterWithClient builds a BoxWriter over cl, whose scheme must know the
+// Box types.
+func NewBoxWriterWithClient(cl ctrlclient.Client, namespace string) *BoxWriter {
+	return &BoxWriter{client: cl, namespace: namespace}
 }
 
 // Upsert creates or updates the tenant's Box CR to match spec.

@@ -83,6 +83,7 @@ type peerScript struct {
 	onGet       func()                   // runs while the GetContainer is in flight
 	refuse      bool                     // the create is answered with an error
 	delStatus   int                      // what a delete is answered with; 0: 200
+	onDelete    func()                   // runs while a delete is in flight
 }
 
 func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
@@ -127,6 +128,9 @@ func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
 			body, _ := protojson.Marshal(get)
 			_, _ = w.Write(body)
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/containers/alice":
+			if sc.onDelete != nil {
+				sc.onDelete()
+			}
 			if sc.delStatus != 0 {
 				w.WriteHeader(sc.delStatus)
 			}
