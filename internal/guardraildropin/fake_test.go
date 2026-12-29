@@ -44,6 +44,8 @@ type fakeBox struct {
 	engineActive bool
 	socketDenied bool // the box user cannot reach the engine socket
 	smokeBroken  bool // the hook binary does not run in this box
+	// helpLacks is an event the hook binary does not know.
+	helpLacks string
 	// hookRejects: flags the hook binary does not know (a pinned copy older
 	// than the daemon). hookExit is its exit status for an accepted run.
 	hookRejects []string
@@ -283,7 +285,7 @@ func (f *fakeBox) asUser(user string, c []string) (string, string, int, error) {
 		if _, ok := f.files[bin]; !ok || f.smokeBroken {
 			return "", "cannot execute", 126, nil
 		}
-		return "Usage:\n  containarium guardrail hook <event> [flags]\n", "", 0, nil
+		return "Usage:\n  containarium guardrail hook <event> [flags]\n" + strings.ReplaceAll(strings.Join(HookEvents, "\n"), f.helpLacks, ""), "", 0, nil
 	case "--version":
 		f.versionCalls++
 		return f.version + "\n", "", 0, nil
