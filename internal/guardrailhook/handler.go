@@ -186,6 +186,8 @@ type hookInput struct {
 	ToolUseID    string          `json:"tool_use_id"`
 	ToolInput    json.RawMessage `json:"tool_input"`
 	ToolResponse json.RawMessage `json:"tool_response"`
+	// Error is, for PostToolUseFailure, the text of the failed call.
+	Error json.RawMessage `json:"error"`
 	// PostToolBatch.
 	ToolCalls []toolCall `json:"tool_calls"`
 	// UserPromptSubmit.
@@ -231,12 +233,13 @@ const (
 
 // eventNames maps the event to the name the agent uses for it.
 var eventNames = map[pb.GuardrailHookEvent]string{
-	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_SESSION_START:       "SessionStart",
-	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_PRE_TOOL_USE:        "PreToolUse",
-	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_USE:       "PostToolUse",
-	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_BATCH:     "PostToolBatch",
-	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_USER_PROMPT_SUBMIT:  "UserPromptSubmit",
-	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_INSTRUCTIONS_LOADED: "InstructionsLoaded",
+	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_SESSION_START:         "SessionStart",
+	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_PRE_TOOL_USE:          "PreToolUse",
+	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_USE:         "PostToolUse",
+	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_USE_FAILURE: "PostToolUseFailure",
+	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_BATCH:       "PostToolBatch",
+	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_USER_PROMPT_SUBMIT:    "UserPromptSubmit",
+	pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_INSTRUCTIONS_LOADED:   "InstructionsLoaded",
 }
 
 // ParseEvent turns the agent's event name into the enum.
@@ -305,6 +308,8 @@ func (h *Handler) Handle(ctx context.Context, ev pb.GuardrailHookEvent, stdin []
 		out, err = c.preToolUse(ctx)
 	case pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_USE:
 		out, err = c.postToolUse(ctx)
+	case pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_USE_FAILURE:
+		err = c.postToolUseFailure(ctx)
 	case pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_POST_TOOL_BATCH:
 		out, err = c.postToolBatch(ctx)
 	case pb.GuardrailHookEvent_GUARDRAIL_HOOK_EVENT_USER_PROMPT_SUBMIT:

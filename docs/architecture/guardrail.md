@@ -610,6 +610,7 @@ map all stay on the machine the agent runs on; no credential is read.
 | `SessionStart` | Adds context for the model: what a marker is, that an edit with a secret marker is refused, and that a marker cannot be used as the text an edit replaces. |
 | `PreToolUse` | The gate. Denies the call when the engine does not answer within `--engine-wait` (3 s). Denies `WebFetch`. Denies a file tool or a command that names the handler's own state directory (best effort for commands). Denies `Edit` / `Write` / `NotebookEdit` on a designated file (*Designated source write denial*). Restores **personal-data** markers in local file-path arguments and in the new content of `Edit` / `Write` / `NotebookEdit`, and returns the changed input with no permission decision, so the user's own permission rules decide. A **secret** marker, or one this machine did not issue, denies the call: a marker is never written literally into a file. A session-scoped marker (`[EMAIL#1]`, from `guardrail redact --session`) that the current session issued, in that new content, also denies the call (see *Session-scoped markers*). No other tool input is ever restored. Prefixes a `Bash` command with an `EXIT` trap that prints `[exit status N]` when the status is not 0 and then exits 0 (`--wrap-failed-commands`, **off by default**, opt-in; #3765; in the managed drop-in, `--guardrail-hook-wrap-failed-commands` on the daemon, "Managed hook drop-in" below), so a failed command's output takes the `PostToolUse` path below; what a failed command produces otherwise depends on the agent and its settings. **Only where Claude Code will run the wrapped command**: its permission check does not approve `trap` under any rule narrower than all of Bash, so a wrapped call under `Bash(git status *)` is refused outright. The hook wraps only when the session's `permission_mode` is `bypassPermissions`, or it is `default`, `acceptEdits` or `dontAsk` and the managed, user or project settings allow `Bash` or `Bash(*)`; and no settings file has a `Bash` ask rule (an ask rule that matches turns the wrapped call into a refusal) or fails to parse. In `plan` and `auto` mode, and in any mode the hook does not know, a wrapped command is not run, so it is not wrapped. When managed settings set `allowManagedPermissionRulesOnly`, only a managed allow counts. Deny rules still deny a wrapped command. Rules given with `--allowedTools` or `--settings` are not visible to a hook: outside `bypassPermissions`, an allow there does not make the session wrapped, and in any mode an ask rule there can turn a prompt for a wrapped command into a refusal. Not for a background command (`run_in_background`; its output is read later through another tool call), not for `PowerShell`, and not twice. The permission prompt and a denial message show the wrapped command. |
 | `PostToolUse` | Replaces the tool's result with a redacted copy of the same shape. Every string is content, for every tool including ones the handler has never seen; only a short per-tool list of enum-like fields is skipped, and never a path. An array of strings is scanned joined, so a key held as lines is seen whole, and keeps its length. Redaction never changes a JSON type or an object's keys in the result's own structure, because the agent rejects a replacement of the wrong shape whole: a finding in a number or a key there is recorded and left. A result that is one JSON string (how MCP results arrive) is decoded first, and inside it numbers and keys are rewritten too. An image or a PDF is passed and counted (*What is scanned as text*). |
+| `PostToolUseFailure` | Runs in place of `PostToolUse` for a call that failed, and can change nothing. It scans a text that holds NUL characters without them, because the agent sends a space for each, and leaves a note that stops the turn at `PostToolBatch` when the engine finds a value in it or cannot scan it. Any other text is left to `PostToolBatch`. |
 | `PostToolBatch` | The guarantee for tool results. It is the last hook before a batch of results is sent, the only one that is given what will actually be sent, and the only one whose block stops it. It rescans every result, whatever its size. A result the engine cannot scan stops the turn and holds the session, unless it is the handler's own replacement. So does a finding in a result `PostToolUse` did not scan. Any other finding still unredacted is recorded, and stops the turn only with `--block-on-batch-finding`. See *When the engine cannot scan a tool result*. |
 | `UserPromptSubmit` | Blocks a prompt that has a finding, naming the type and never the value. A prompt cannot be rewritten, so a typed prompt with any finding is always blocked, personal data included; the reason says so and points to the prompt wrapper (`containarium guardrail chat`, #4177), which redacts personal data before the prompt reaches the agent and refuses secrets. Background events (`<task-notification>`) arrive here too and are dropped whole. |
 | `InstructionsLoaded` | Scans the instruction file and records; this event cannot change anything. |
@@ -697,7 +698,8 @@ created on first use. The state directory
   process, so an operator can tell whether hooks are firing;
 - `calls/<hash>`, a note per tool call from its earlier hooks to
   `PostToolBatch`: that `PreToolUse` denied it, or whether `PostToolUse`
-  scanned its result and, if not, why, and what of its replacement must show.
+  scanned its result and, if not, why, what of its replacement must show, and
+  that the text of a failed call may not go on.
   Never text of the call. Written whole or not at all; removed once
   `PostToolBatch` has decided, or after a day, at the next session start;
 - `blocked-sessions/<hash>`, an empty file per held session (see *When the
@@ -773,6 +775,7 @@ content about to be sent to the model. It scans each one with the engine, whatev
 | it carries this call's notice and more that the engine cannot scan, or finds a value in | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
 | the engine cannot scan it and it does not carry this call's notice: a result no replacement was requested for, a result `PostToolUse` never saw, an error result, another call's notice, or anything else | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
 | the engine scans it and finds a value, and `PostToolUse` did not scan this result (it could not, it did not run, or its note for the call is missing, cannot be read or says neither) | **turn stopped, session held**, with a healthy engine too | `UNREDACTED_AT_BATCH`, detail says stopped; `NOT_SCANNED_TURN_STOPPED` too if what is sent carries this call's notice or `PostToolUse` recorded that it could not scan the result. A result `PostToolUse` never ran on gets the `UNREDACTED_AT_BATCH` row only |
+| `PostToolUseFailure` found a value in the text of the failed call without its NUL characters, or could not scan it, whatever the engine finds now | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
 | `PostToolUse` returned a replacement adding markers, none of them is in what is about to be sent, and the engine finds a value, or `PostToolUse` noted that it would find none in this form (*A replacement the agent did not use*): the agent did not use the replacement | **turn stopped, session held**, with no flag | `UNREDACTED_AT_BATCH`, detail says stopped |
 | the engine scans it and finds a value in a result `PostToolUse` scanned | sent; with `--block-on-batch-finding`, **turn stopped, session held** | `UNREDACTED_AT_BATCH`; when the flag stopped the turn, its detail says so |
 
@@ -852,7 +855,7 @@ so the guarantee has to sit where the result can be stopped.
 | Limit | Default | Applies to | When it runs out |
 | --- | --- | --- | --- |
 | `--engine-wait` | 3 s | `PreToolUse`, once, waiting for an engine that is still starting | the call is denied |
-| `--scan-timeout` | 2 s | each engine scan: one per `PostToolUse`, `UserPromptSubmit` and `InstructionsLoaded`, and one per tool call of a `PostToolBatch` | a tool result is not scanned (see *When the engine cannot scan a tool result*); a prompt exits 2, which blocks it; an instruction file is recorded `NOT_SCANNED_DELIVERED` |
+| `--scan-timeout` | 2 s | each engine scan: one per `PostToolUse`, `PostToolUseFailure` with a NUL character, `UserPromptSubmit` and `InstructionsLoaded`, and one per tool call of a `PostToolBatch` | a tool result is not scanned (see *When the engine cannot scan a tool result*); a prompt exits 2, which blocks it; an instruction file is recorded `NOT_SCANNED_DELIVERED` |
 | `--batch-budget` | 10 s | all the engine scans of one `PostToolBatch`, which makes one per tool call | the remaining calls are not scanned, so the turn is stopped unless what each carries is its own notice alone; each one is recorded |
 
 Keep the hook `timeout` above the largest of these with room to spare: 15 s
@@ -1268,7 +1271,7 @@ against a real engine before relying on either outcome.
 Every string of a tool result, and every prompt, goes to the engine. The
 characters a string is made of do not matter: a settings file or a list of
 keys that happens to use only the base64 alphabet is text, and so is a string
-with a NUL byte. Two forms are scanned beside the text itself:
+with a NUL byte. Other forms are scanned beside the text itself:
 
 - **Without its NUL characters**, when it has any, so that a value they split is
   found (UTF-16 text read as UTF-8 has one beside each character). The marker
@@ -1279,6 +1282,11 @@ with a NUL byte. Two forms are scanned beside the text itself:
   marker stands for the encoded string, which is what an edit puts back. Decoded
   text with NUL characters is scanned with them and without them: a NUL may
   separate two values (a process environment) or split one.
+- **Decoded line by line**, in the output of a failed command: text that starts
+  with the agent's line `Exit code N` or ends with the wrapper's
+  `[exit status N]`. Whole lines of base64 of the same length, with a shorter one
+  at the end, are decoded together, from any place in the encoded data, because
+  the agent cuts the middle out of long output. A finding covers those lines.
 
 **Passed without a scan**, and counted as `SKIPPED_BINARY`: an image (PNG, JPEG,
 GIF, WebP) or a PDF, only where the agent puts one, and only when the field holds
@@ -1430,10 +1438,13 @@ who owns the machine.
   reaches `PostToolBatch` without having been through `PostToolUse` (one
   case: `docs/verification/2026-W48-guardrail-hook.md`, step 3) is not
   redacted. A `PostToolUseFailure` hook sees the raw output but cannot replace it
-  (Claude Code 2.1.332: `updatedToolOutput` is ignored there, and a block
-  adds its reason beside the result). The `Bash` wrapper above turns a
-  failure into a normal result, so it is redacted, but only where it is
-  applied, and it is **off unless `--wrap-failed-commands` is passed**.
+  (Claude Code 2.1.332 and 2.1.358: `updatedToolOutput` is ignored there, and a
+  block adds its reason beside the result); the handler uses it to leave a note
+  for `PostToolBatch`. Without that event in the hook settings, or when the hook
+  fails there, a value split by a NUL character in a failed command's output is
+  sent, because `PostToolBatch` sees a space in its place. The `Bash`
+  wrapper above turns a failure into a normal result, so it is redacted, but
+  only where it is applied, and it is **off unless `--wrap-failed-commands` is passed**.
   Output that reaches `PostToolBatch` without having been through
   `PostToolUse` is sent if the engine finds nothing in it;
   if it finds a value, the turn is stopped and the session is held, so the
@@ -1520,8 +1531,8 @@ who owns the machine.
 - **Images and PDFs** are passed as they are: text in them is not scanned
   (*What is scanned as text*).
 - **Encoded text** is decoded only when it is base64 and makes up the whole
-  string. Base64 inside other text (a field of a YAML file, indented lines, a
-  file with line numbers in front, two encoded parts in one string), base64
+  string, or whole lines of the output of a failed command. Base64
+  inside other text (a field of a YAML file, indented lines, a file with line numbers in front, two encoded parts in one string), base64
   inside base64, and base64 of text that is not UTF-8 are scanned as they are
   written, and so is any other encoding (hex) or compressed data.
 - **Detection is only as good as the engine.** This repository ships none;
@@ -1746,11 +1757,14 @@ a running box and again at every start while the switch is on:
      must be at least v0.142.0 when `--guardrail-hook-wrap-failed-commands`
      is on**, the first release with `--wrap-failed-commands`; with the
      option off an older copy still installs. The smoke run enforces this:
-     refresh the pinned copy after an upgrade that adds a flag.
+     refresh the pinned copy after an upgrade that adds a flag. A copy that does
+     not know the event `PostToolUseFailure` installs too; it exits 2 there, the
+     agent adds that error beside the output of each failed command, and nothing
+     else changes. Refresh it as well.
 2. `/etc/claude-code/managed-settings.d/containarium-guardrail.json`:
    - one **exec-form** hook (`command` plus `args`, no shell) for each of
-     `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolBatch`,
-     `UserPromptSubmit` and `InstructionsLoaded`;
+     `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`,
+     `PostToolBatch`, `UserPromptSubmit` and `InstructionsLoaded`;
    - `--engine <address>` in each hook's `args`: `--guardrail-hook-engine`,
      or `unix:///run/containarium-engine/engine.sock` when
      `--guardrail-hook-engine-unit` names a unit. Without it the hook has

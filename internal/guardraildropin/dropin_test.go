@@ -21,7 +21,7 @@ func TestRenderDropIn(t *testing.T) {
 	if got.Env["CLAUDE_CODE_DISABLE_FILE_MENTIONS"] != "1" {
 		t.Errorf("env = %v, want CLAUDE_CODE_DISABLE_FILE_MENTIONS=1", got.Env)
 	}
-	want := []string{"SessionStart", "PreToolUse", "PostToolUse", "PostToolBatch", "UserPromptSubmit", "InstructionsLoaded"}
+	want := []string{"SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "UserPromptSubmit", "InstructionsLoaded"}
 	if len(got.Hooks) != len(want) {
 		t.Fatalf("hook events = %d, want %d", len(got.Hooks), len(want))
 	}
@@ -106,7 +106,8 @@ func TestOptionsDefaults(t *testing.T) {
 // #3851: with the wrap option off, Render's bytes are what they were before
 // the option existed. There is no golden file; these digests were taken from
 // Render at the commit before the change, so a drift in any hook's command,
-// args, timeout or onFailure shows here.
+// args, timeout or onFailure shows here. PostToolUseFailure was registered
+// later, so it is taken out first.
 func TestRenderWrapOffIsByteIdenticalToBeforeTheOption(t *testing.T) {
 	for _, tc := range []struct {
 		engine, sha string
@@ -119,7 +120,15 @@ func TestRenderWrapOffIsByteIdenticalToBeforeTheOption(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := sha256Hex(raw); got != tc.sha {
+		var s settings
+		if err := json.Unmarshal(raw, &s); err != nil {
+			t.Fatal(err)
+		}
+		delete(s.Hooks, "PostToolUseFailure")
+		if raw, err = json.MarshalIndent(s, "", "  "); err != nil {
+			t.Fatal(err)
+		}
+		if got := sha256Hex(append(raw, '\n')); got != tc.sha {
 			t.Errorf("engine %q: drop-in digest = %s, want %s\n%s", tc.engine, got, tc.sha, raw)
 		}
 	}
