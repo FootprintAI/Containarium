@@ -73,7 +73,7 @@ containarium app delete myapp --http --server <url> --user <username>
 ### Deployment Flow
 
 1. **Package**: Your source code is packaged into a tarball (excluding `node_modules`, `.git`, etc.)
-2. **Upload**: The tarball is uploaded to your container
+2. **Upload**: The tarball is uploaded to your container (see [Upload Size Limit](#upload-size-limit))
 3. **Detect**: If no Dockerfile is provided, the language is auto-detected
 4. **Build**: A Docker image is built inside your container
 5. **Run**: The Docker container is started with your app
@@ -103,6 +103,25 @@ Internet
 │  └───────────────────────────────────────┘  │
 └─────────────────────────────────────────────┘
 ```
+
+## Upload Size Limit
+
+A deploy request can be at most 4 MiB (4,194,304 bytes). The limit applies to
+the compressed tarball plus the other fields of the request, such as
+environment variables. `containarium app deploy` prints the tarball size as
+`Package size`, so keep that a little under 4096 KB.
+
+Over the REST API, `source_tarball` is base64 inside the JSON body. The limit
+applies to the decoded tarball, not to the longer base64 text.
+
+The CLI leaves these out of the tarball:
+
+- Files and directories whose name starts with a dot
+- Directories named `node_modules`, `__pycache__`, `vendor` or `target`
+
+Everything else under `--source` counts, including build output, media and
+datasets. The CLI does not read `.dockerignore`, so listing a file there does
+not make the upload smaller.
 
 ## Providing a Dockerfile
 
@@ -266,6 +285,18 @@ Common causes:
 - Missing dependencies in package.json/requirements.txt
 - Syntax errors in Dockerfile
 - Network issues during package installation
+
+### Deploy Refused: Message Larger Than Max
+
+```
+code = ResourceExhausted desc = grpc: received message larger than max (6292690 vs. 4194304)
+```
+
+The request is over the [upload size limit](#upload-size-limit). The first
+number is the size of your request in bytes. Move large files out of the
+`--source` directory, or point `--source` at a smaller one, then deploy again.
+If the app needs those files, download them in the Dockerfile or when the app
+starts.
 
 ### App Not Accessible
 
