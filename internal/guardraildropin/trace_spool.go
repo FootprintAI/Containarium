@@ -484,7 +484,8 @@ func isTraceRowID(id string) bool {
 
 // traceEventFromRow builds the event to store from one spool row, or nil.
 // Only what a hook or the prompt wrapper can know is taken from the row: ids,
-// the tool, the path, the command, the time and which of the two wrote it.
+// the tool, the path, the command, the time, which of the two wrote it, and
+// the wrapper's mark that claude refused the session.
 // Everything else is set here.
 func traceEventFromRow(line, container, tenant string, now time.Time) *pb.TraceEvent {
 	if len(line) > maxTraceRowBytes {
@@ -545,6 +546,8 @@ func traceEventFromRow(line, container, tenant string, now time.Time) *pb.TraceE
 		Attribution:    pb.TraceAttribution_TRACE_ATTRIBUTION_DIRECT,
 		IdentitySource: pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED,
 		OccurredAt:     at,
+		// Only the wrapper can know it: a hook runs in a session claude accepted.
+		SessionRefused: in.GetSessionRefused() && source == pb.TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER,
 	}
 	if _, err := trace.Prepare(ev, now); err != nil {
 		return nil

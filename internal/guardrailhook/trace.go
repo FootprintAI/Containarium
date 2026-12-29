@@ -100,12 +100,16 @@ func recordTraceRow(ctx context.Context, stateDir string, maxBytes int64, ev *pb
 	return err
 }
 
+// appendTrace gives ev a new event id unless it has one: a row that repeats an
+// id adds to the event an earlier row made.
 func appendTrace(ctx context.Context, stateDir string, maxBytes int64, ev *pb.TraceEvent) error {
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return err
+	if ev.GetEventId() == "" {
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return err
+		}
+		ev.EventId = hex.EncodeToString(id[:])
 	}
-	ev.EventId = hex.EncodeToString(id[:])
 	row, err := protojson.Marshal(ev)
 	if err != nil {
 		return err

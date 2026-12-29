@@ -52,7 +52,10 @@ func NewStore(ctx context.Context, pool *pgxpool.Pool) (*Store, error) {
 
 // Insert prepares and stores events. One event Storable rejects rejects the
 // batch, so a caller that must not lose the others checks each one first. An
-// event id already stored for the box is ignored.
+// event id already stored for the box is ignored, with one exception: a repeat
+// of a prompt wrapper's prompt that has session_refused set puts that mark, and
+// nothing else, on the stored event (#4420). The wrapper learns of the refusal
+// after it wrote the prompt, which may be stored by then.
 func (s *Store) Insert(ctx context.Context, events []*pb.TraceEvent) error {
 	now := time.Now()
 	batch := &pgx.Batch{}
@@ -64,7 +67,13 @@ func (s *Store) Insert(ctx context.Context, events []*pb.TraceEvent) error {
 		batch.Queue(`INSERT INTO trace_events
 			(container_name, event_id, tenant_id, session_id, prompt_id, occurred_at, observed_at, event)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			ON CONFLICT (container_name, event_id) DO NOTHING`,
+			ON CONFLICT (container_name, event_id) DO UPDATE
+				SET event = jsonb_set(trace_events.event, '{sessionRefused}', 'true')
+				WHERE EXCLUDED.event->>'sessionRefused' = 'true'
+				AND trace_events.session_id = EXCLUDED.session_id
+				AND trace_events.prompt_id = EXCLUDED.prompt_id
+				AND trace_events.event->>'type' = 'TRACE_EVENT_TYPE_PROMPT'
+				AND trace_events.event->>'source' = 'TRACE_EVENT_SOURCE_WRAPPER'`,
 			p.ContainerName, p.EventId, p.TenantId, p.SessionId, p.PromptId,
 			p.OccurredAt.AsTime(), p.ObservedAt.AsTime(), body)
 	}

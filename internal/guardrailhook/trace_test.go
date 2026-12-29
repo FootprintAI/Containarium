@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -168,7 +169,7 @@ func TestTrace_WrapperPromptIsNotRecordedTwice(t *testing.T) {
 func TestAppendWrapperPrompt(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	at := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
-	if err := AppendWrapperPrompt(context.Background(), dir, 0, "s1", "p1", at); err != nil {
+	if _, err := AppendWrapperPrompt(context.Background(), dir, 0, "s1", "p1", at); err != nil {
 		t.Fatal(err)
 	}
 	rows := traceRows(t, dir)
@@ -184,16 +185,48 @@ func TestAppendWrapperPrompt(t *testing.T) {
 		!isHexID(r.GetEventId()) {
 		t.Errorf("row = %v", r)
 	}
-	if err := AppendWrapperPrompt(context.Background(), dir, 0, "", "p1", at); err == nil {
+	if _, err := AppendWrapperPrompt(context.Background(), dir, 0, "", "p1", at); err == nil {
 		t.Error("a row with no session was written")
 	}
 
 	full := filepath.Join(t.TempDir(), "state")
-	if err := AppendWrapperPrompt(context.Background(), full, 10, "s1", "p1", at); err == nil {
+	if _, err := AppendWrapperPrompt(context.Background(), full, 10, "s1", "p1", at); err == nil {
 		t.Error("a row past the bound reported no error")
 	}
 	if _, err := os.Stat(filepath.Join(full, traceDroppedFile)); err != nil {
 		t.Errorf("a dropped row left no mark: %v", err)
+	}
+}
+
+// #4420: the refusal is a second row with the first one's event id, so it
+// also reaches a prompt the daemon already collected.
+func TestAppendWrapperPromptRefused(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	at := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	row, err := AppendWrapperPrompt(context.Background(), dir, 0, "s1", "p1", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendWrapperPromptRefused(context.Background(), dir, 0, row); err != nil {
+		t.Fatal(err)
+	}
+	rows := traceRows(t, dir)
+	if len(rows) != 2 || rows[0].GetSessionRefused() || !rows[1].GetSessionRefused() {
+		t.Fatalf("rows = %v, want the prompt, then its refusal", rows)
+	}
+	want := proto.Clone(rows[0]).(*pb.TraceEvent)
+	want.SessionRefused = true
+	if !proto.Equal(rows[1], want) {
+		t.Errorf("refusal = %v, want the prompt's row with only the mark added: %v", rows[1], want)
+	}
+	if err := AppendWrapperPromptRefused(context.Background(), dir, 0, nil); err == nil {
+		t.Error("a refusal of no prompt was written")
+	}
+	if err := AppendWrapperPromptRefused(context.Background(), dir, 10, row); err == nil {
+		t.Error("a refusal past the bound reported no error")
+	}
+	if _, err := os.Stat(filepath.Join(dir, traceDroppedFile)); err != nil {
+		t.Errorf("a dropped refusal left no mark: %v", err)
 	}
 }
 

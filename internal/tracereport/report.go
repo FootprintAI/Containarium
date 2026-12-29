@@ -201,14 +201,16 @@ func masked(ev *pb.TraceEvent) *pb.TraceEvent {
 
 // Coverage counts what the trace says about its own gaps.
 type Coverage struct {
-	Shown        int      `json:"shown"`
-	Incomplete   int      `json:"incomplete"`
-	Truncated    int      `json:"truncated"`
-	Unattributed int      `json:"unattributed"`
-	BoxInferred  int      `json:"box_inferred"`
-	NoToolCall   int      `json:"no_tool_call"`
-	Flows        int      `json:"network_flows"`
-	Notes        []string `json:"notes"`
+	Shown        int `json:"shown"`
+	Incomplete   int `json:"incomplete"`
+	Truncated    int `json:"truncated"`
+	Unattributed int `json:"unattributed"`
+	BoxInferred  int `json:"box_inferred"`
+	NoToolCall   int `json:"no_tool_call"`
+	// SessionRefused: prompts claude refused with their session id (#4420).
+	SessionRefused int      `json:"session_refused"`
+	Flows          int      `json:"network_flows"`
+	Notes          []string `json:"notes"`
 }
 
 // coverage counts the entries' gaps and writes the notes, which are printed
@@ -226,6 +228,9 @@ func (r *Report) coverage(entries []Entry) Coverage {
 		}
 		if e.NoToolCall {
 			c.NoToolCall++
+		}
+		if ev.GetSessionRefused() {
+			c.SessionRefused++
 		}
 		switch ev.GetAttribution() {
 		case pb.TraceAttribution_TRACE_ATTRIBUTION_UNATTRIBUTED:
@@ -262,6 +267,9 @@ func (r *Report) coverage(entries []Entry) Coverage {
 	}
 	if c.NoToolCall > 0 {
 		note("%d %s started by the agent with no Bash tool call before it in its prompt (no-tool-call)", c.NoToolCall, plural(c.NoToolCall, "process was", "processes were"))
+	}
+	if c.SessionRefused > 0 {
+		note("%d %s not received by this session: claude refused the session id as already in use (session-refused)", c.SessionRefused, plural(c.SessionRefused, "prompt was", "prompts were"))
 	}
 	if c.Unattributed+c.BoxInferred > 0 {
 		note("not tied to the agent (unattributed): %d; tied to the session only because the box runs one (box_inferred): %d", c.Unattributed, c.BoxInferred)
@@ -507,6 +515,9 @@ func flags(e Entry) string {
 	}
 	if e.NoToolCall {
 		f = append(f, "no-tool-call")
+	}
+	if e.Event.GetSessionRefused() {
+		f = append(f, "session-refused")
 	}
 	return strings.Join(f, ",")
 }
