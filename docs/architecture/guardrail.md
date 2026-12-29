@@ -1307,6 +1307,10 @@ a large file is read in parts (#4733).
 - **What is measured**: the bytes on disk of the lines the call asks for, from
   `offset` for `limit` lines, or to the end of the file without a `limit`. No
   other option of the tool changes the limit.
+- **A notebook** (`.ipynb`) is the exception: it is measured whole, whatever
+  `offset` and `limit` say, because they do not select lines of the file. The
+  client returns every cell despite them, and on a very large notebook it
+  counts cells with them.
 - **Where the numbers come from**: with Claude Code 2.1.358, a part of a file
   is treated as large from 25,000 characters (12,500 for JSON) under the
   default read output budget, and never below that in the sizes measured. A

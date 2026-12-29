@@ -21,15 +21,14 @@ const (
 	// 25,000: a byte is at least a character, so no allowed part has more
 	// characters than that.
 	readMaxBytes = 24_000
-	// readMaxBytesDense is the limit for the formats the agent sizes as
-	// twice as dense as other text.
-	readMaxBytesDense = readMaxBytes / 2
 )
 
 // readBudgetEnv is the agent setting for how much one Read may return.
 const readBudgetEnv = "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS"
 
-var denseReadExts = map[string]bool{".json": true, ".jsonl": true, ".jsonc": true, ".ipynb": true}
+// denseReadExts are the formats the agent sizes as twice as dense as other
+// text; their limit is half.
+var denseReadExts = map[string]bool{".json": true, ".jsonl": true, ".jsonc": true, notebookExt: true}
 
 // notTextReadExts are the files Read returns as an image or a document, not
 // as text. Their size on disk says nothing about a text part, and offset and
@@ -58,6 +57,10 @@ func (c *call) readLimit(ext string) int {
 // lineRange is the part of a file a Read asks for: count lines from line
 // first (1-based); count 0 is to the end.
 type lineRange struct{ first, count int }
+
+// notebookExt is the extension of a notebook, which is measured whole: offset
+// and limit do not select lines of the file there.
+const notebookExt = ".ipynb"
 
 // readRange is the range a Read input asks for. An offset or limit that is
 // not a whole number of 0 or more gives the whole file: what the tool would
@@ -166,18 +169,20 @@ func (c *call) oversizedReadDenial(fields map[string]json.RawMessage) (reason, d
 	}
 	defer func() { _ = f.Close() }()
 	limit := c.readLimit(ext)
-	over, err := rangeExceeds(f, readRange(fields), limit)
+	r := readRange(fields)
+	if ext == notebookExt {
+		r = lineRange{first: 1}
+	}
+	over, err := rangeExceeds(f, r, limit)
 	if err != nil {
 		return unsized, "read size not checked"
 	}
 	if !over {
 		return "", ""
 	}
-	advice := fmt.Sprintf("Read it in smaller parts: set offset (first line) and limit (number of lines) so that each part is at most %d bytes.", limit)
-	if ext == ".ipynb" {
-		advice += " A notebook cannot be divided that way: print the cells you need with a shell command instead."
-	} else {
-		advice += " For a single line longer than that, use a shell command instead."
+	advice := fmt.Sprintf("Read it in smaller parts: set offset (first line) and limit (number of lines) so that each part is at most %d bytes. For a single line longer than that, use a shell command instead.", limit)
+	if ext == notebookExt {
+		advice = "A notebook is measured whole: print the cells you need with a shell command instead."
 	}
 	return fmt.Sprintf("this read is larger than the limit of %d bytes, so nothing was read. %s", limit, advice), "read over the size limit"
 }
