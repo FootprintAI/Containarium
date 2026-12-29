@@ -420,9 +420,12 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	}
 	// The note tells PostToolBatch whether this result was scanned here.
 	// Without it the batch takes the result as not scanned.
+	// The flag of PostToolUseFailure stays in it.
+	failure, _ := c.state.callNoteFor(c.in.SessionID, c.in.ToolUseID)
 	note := callNote{Scanned: res.notScanned == "", NotScanned: res.notScanned, NoticeExpected: res.noticeExpected,
-		Markers:     addedMarkers(c.in.ToolResponse, redacted),
-		HiddenValue: res.hiddenValue && markerExpected(c.in.ToolName, c.in.ToolResponse)}
+		FailedHidden: failure.FailedHidden,
+		Markers:      addedMarkers(c.in.ToolResponse, redacted),
+		HiddenValue:  res.hiddenValue && markerExpected(c.in.ToolName, c.in.ToolResponse)}
 	c.state.noteCall(c.in.SessionID, c.in.ToolUseID, note)
 	c.recordScan(c.in.ToolName, c.in.ToolUseID, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT,
 		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING, res)
@@ -432,12 +435,13 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	return &hookOutput{HookSpecificOutput: &hookSpecific{HookEventName: c.eventName(), UpdatedToolOutput: redacted, AdditionalContext: res.userMessage}}, nil
 }
 
-// postToolUseFailure looks at the text of a failed call, for which PostToolUse
-// does not run. Nothing this event answers changes or stops that text; the
-// agent sends it with a space for each NUL character. PostToolBatch can read it
-// in that form, but not without the NULs. So a text that holds one is scanned
-// here without them, and a flag in the call's note tells PostToolBatch to stop
-// the turn.
+// postToolUseFailure looks at the text of a failed call. PostToolUse runs for
+// that call only where the agent has the hooks from its managed settings, and
+// gets the text after a prefix of the agent's own. Nothing this event answers
+// changes or stops that text; the agent sends it with a space for each NUL
+// character. PostToolBatch can read it in that form, but not without the NULs.
+// So a text that holds one is scanned here without them, and a flag in the
+// call's note tells PostToolBatch to stop the turn.
 func (c *call) postToolUseFailure(ctx context.Context) error {
 	if err := c.requireTool(); err != nil {
 		return err
@@ -456,6 +460,8 @@ func (c *call) postToolUseFailure(ctx context.Context) error {
 		return err
 	}
 	if len(res.hits) > 0 || res.notScanned != "" {
+		// In place of a note PostToolUse may have left: this one stops the
+		// turn whatever that one says.
 		c.state.noteCall(c.in.SessionID, c.in.ToolUseID, callNote{FailedHidden: true})
 	}
 	return nil
@@ -539,6 +545,9 @@ func (c *call) recordMarkersLeftInInput() {
 //     markers PostToolUse added are all missing from what is to be sent.
 //     Without a finding too, when PostToolUse noted that the engine would
 //     find none there (callNote.HiddenValue);
+//   - a finding in the output of a failed command when PostToolUse replaced
+//     nothing in it: the text it gets for one is not quite the text that is
+//     sent, so its scan does not count for this one;
 //   - a failed call when PostToolUseFailure noted that its text, with the NUL
 //     characters it had, holds a value or could not be scanned
 //     (callNote.FailedHidden), whatever the scan here says;
@@ -616,6 +625,11 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		foundHere := why != "" && len(res.hits) > 0
 		if why == "" && (len(res.hits) > 0 || note.HiddenValue && !savedOutput(tc.ToolName, tc.ToolResponse)) && replacementRejected(note.Markers, tc.ToolResponse) {
 			why = "the agent did not use the replacement PostToolUse returned"
+			foundHere = true
+		}
+		var text string
+		if why == "" && len(res.hits) > 0 && len(note.Markers) == 0 && json.Unmarshal(tc.ToolResponse, &text) == nil && failedOutput(text) {
+			why = "the command failed, and PostToolUse found nothing in the text it got"
 			foundHere = true
 		}
 		f := batchFinding{tool: tc.ToolName, id: tc.ToolUseID, res: res}
