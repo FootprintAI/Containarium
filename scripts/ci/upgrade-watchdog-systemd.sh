@@ -8,6 +8,7 @@
 #   - the old daemon answering /health while it is slow to stop is not taken for
 #     the new one: a bad release is still rolled back, a good one is kept
 #   - an upgrade started while an earlier watchdog still runs is judged on its own
+#   - auto-update does not install a rolled-back release again (#4767)
 #   - a daemon on another HTTP port is not rolled back by mistake, and its
 #     journal does not call the upgrade watched
 #
@@ -30,6 +31,7 @@ RELEASED="${3:+$(realpath "$3")}"
 
 BIN=/usr/local/bin/containariumd
 LOG=/usr/local/bin/upgrade-watchdog.log
+RECORD=/usr/local/bin/upgrade-record.json
 SENTINEL_PORT=18888
 PORT=8080
 W="$(mktemp -d /var/lib/upgrade-watchdog-test.XXXXXX)"
@@ -134,22 +136,32 @@ start_from() {
   systemctl stop 'containarium-upgrade-watchdog-*' 2>/dev/null || true
   pkill -f 'containariumd upgrade-watchdog' || true
   normal_stop
-  rm -f "$BIN.old" "$BIN.prev" "$BIN.new" "$LOG"
+  # The scenarios reuse the same bad release, which is skipped once rolled back.
+  rm -f "$BIN.old" "$BIN.prev" "$BIN.new" "$LOG" "$RECORD"
   install -m 0755 "$1" "$BIN.tmp" && mv "$BIN.tmp" "$BIN"
   dropin
   systemctl reset-failed containarium 2>/dev/null || true
   systemctl start containarium
   until_ok 60 healthy || { echo "daemon did not come up"; daemon_log; exit 1; }
 }
-request_upgrade() {
-  curl -fsS -m 10 -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d '{}' "http://127.0.0.1:$PORT/v1/backends/upgrade"
+# post_upgrade <json>: ask the running daemon; the answer is in $W/answer. A
+# daemon that is still starting answers /health, and 503 to the rest.
+post_upgrade() {
+  local code end=$((SECONDS + 20))
+  while :; do
+    code="$(curl -sS -m 10 -o "$W/answer" -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" \
+      -H 'Content-Type: application/json' -d "$1" "http://127.0.0.1:$PORT/v1/backends/upgrade")" || true
+    [ "$code" != 200 ] || return 0
+    [ "$code" = 503 ] && [ $SECONDS -lt $end ] || break
+    sleep 0.5
+  done
+  echo "upgrade request: status $code: $(cat "$W/answer" 2>/dev/null)"; daemon_log; exit 1
 }
+serve() { cp "$1" "$W/served.tmp" && mv "$W/served.tmp" "$W/served"; }
 # upgrade_to <binary>: ask the running daemon, and wait for the swap.
 upgrade_to() {
-  cp "$1" "$W/served.tmp" && mv "$W/served.tmp" "$W/served"
-  # A daemon that is still starting answers /health, and 503 to the rest.
-  until_ok 20 request_upgrade || { echo "upgrade request refused"; daemon_log; exit 1; }
+  serve "$1"
+  post_upgrade '{}'
   until_ok 60 same "$BIN" "$1" || { echo "binary not swapped"; daemon_log; exit 1; }
 }
 show() {
@@ -157,7 +169,8 @@ show() {
   echo "  --- daemon"; journalctl -u containarium --since "-3min" --no-pager -o cat 2>/dev/null | grep -i watchdog | tail -5 | sed 's/^/  | /' || true
 }
 journal_says() { grep -qF -- "$1" <<<"$(journalctl -u containarium --since "-1min" --no-pager -o cat)"; }
-private_log() { [ "$(stat -c %a "$LOG")" = 600 ]; }
+private() { [ "$(stat -c %a "$1")" = 600 ]; }
+private_log() { private "$LOG"; }
 no_file() { [ ! -e "$1" ]; }
 
 case_healthy() { # <label> <from> <to>
@@ -246,6 +259,44 @@ case_two_upgrades() {
   check "the first watchdog stood down" logged "replaced since this watchdog started"
   show
 }
+skips_logged() { journalctl -u containarium "_PID=$(systemctl show -p MainPID --value containarium)" --no-pager -o cat | grep -cF 'skipping the release the sentinel serves' || true; }
+skipped_once() { [ "$(skips_logged)" = 1 ]; }
+answered() { grep -qF -- "$1" "$W/answer"; }
+case_auto_update() {
+  say "auto-update: a release that is rolled back is not installed again"
+  serve "$W/good"; start_from "$W/good"
+  printf '[Service]\nEnvironment=CONTAINARIUM_AUTO_UPDATE_TEST_INTERVAL=3s\n' \
+    >/etc/systemd/system/containarium.service.d/slow-stop.conf
+  systemctl daemon-reload; systemctl restart containarium
+  until_ok 60 healthy || { echo "daemon did not come up"; daemon_log; exit 1; }
+  serve "$W/hangs"
+  check "auto-update installs the served release" until_ok 60 same "$BIN" "$W/hangs"
+  check "old binary is restored" until_ok 130 same "$BIN" "$W/good"
+  check "daemon answers /health again" until_ok 60 healthy
+  check "the release is skipped" until_ok 30 skipped_once
+  sleep 20
+  check "it is not installed again" same "$BIN" "$W/good"
+  check "the skip is logged once" skipped_once
+  check "record mode is 0600" private "$RECORD"
+  systemctl restart containarium
+  until_ok 60 healthy || true
+  check "a restarted daemon skips it too" until_ok 30 skipped_once
+  check "it is still not installed" same "$BIN" "$W/good"
+  post_upgrade '{}'
+  check "a manual upgrade answers noop" answered '"noop"'
+  check "and says why" answered "rolled back"
+  serve "$W/good2"
+  check "another release is installed" until_ok 60 same "$BIN" "$W/good2"
+  check ".prev appears" until_ok 60 test -e "$BIN.prev"
+  check "service runs it" running "$W/good2"
+  serve "$W/hangs"
+  sleep 15
+  check "the rolled-back release does not replace it" same "$BIN" "$W/good2"
+  post_upgrade '{"force":true}'
+  check "force installs it" until_ok 60 same "$BIN" "$W/hangs"
+  show
+  journalctl -u containarium --since "-6min" --no-pager -o cat | grep -E 'auto-update|\[upgrade\]' | tail -20 | sed 's/^/  | /' || true
+}
 case_other_port() {
   say "daemon on another HTTP port"
   PORT=8090; start_from "$W/good"; upgrade_to "$W/good2"
@@ -271,6 +322,7 @@ if [ -z "${ONLY_RELEASED:-}" ]; then
   case_slow_stop_healthy
   case_crashes
   case_two_upgrades
+  case_auto_update
   case_other_port
 fi
 

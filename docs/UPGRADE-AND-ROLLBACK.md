@@ -20,7 +20,7 @@ CI checks the commands and links on this page against the real CLI
 | Mechanism | What it does | Source |
 | --- | --- | --- |
 | Sentinel auto-update | When the daemon has a sentinel URL, it checks the sentinel every 5 minutes (first check 2 minutes after start) and installs a changed binary. | [autoupdate.go](../internal/server/autoupdate.go), [dual_server.go](../internal/server/dual_server.go) |
-| On-demand upgrade | `containarium backends upgrade [backend-id]` runs the same check now. `--github-tag` installs a named GitHub release tag instead; a tag older than the running version is refused unless `--allow-downgrade` is also given. The `upgrade_backend` MCP tool takes the same `github_tag` and `allow_downgrade` arguments. `--force` re-installs a matching binary. | [backends_upgrade.go](../internal/cmd/backends_upgrade.go), [github_upgrade.go](../internal/server/github_upgrade.go) |
+| On-demand upgrade | `containarium backends upgrade [backend-id]` runs the same check now. `--github-tag` installs a named GitHub release tag instead; a tag older than the running version is refused unless `--allow-downgrade` is also given. The `upgrade_backend` MCP tool takes the same `github_tag` and `allow_downgrade` arguments. `--force` re-installs a matching binary, and one that was rolled back on this host. | [backends_upgrade.go](../internal/cmd/backends_upgrade.go), [github_upgrade.go](../internal/server/github_upgrade.go) |
 | Pre-swap checks | The SHA-256 is checked, then the new binary must run `version`. The running binary is renamed to `.old` and the new one moved in. | [autoupdate.go](../internal/server/autoupdate.go) |
 | Upgrade watchdog | `containariumd upgrade-watchdog` (hidden) is started by the daemon before it restarts, and first moves itself into a systemd unit of its own (`containarium-upgrade-watchdog-*`), because the restart stops everything in the daemon's unit. It waits 10 s, then polls `/health` every 5 s. An answer counts only when the service's main process runs the new binary, because the old daemon goes on answering until it has stopped. The new daemon has 90 s from when the old one is gone; a daemon that crashes and is restarted gets no extra time. Its output is appended to `upgrade-watchdog.log` in the binary's directory (mode 0600). On success it renames `.old` to `.prev`, replacing the `.prev` of the earlier upgrade. On timeout it restores `.old`, allows up to 30 s for `systemctl try-restart containarium-waf.service` if the unit is running and unmasked, then runs `systemctl restart containarium` (or `containarium-daemon` if that fails) even if the WAF restart fails. | [upgrade_watchdog.go](../internal/cmd/upgrade_watchdog.go), [upgrade_watchdog_unit.go](../internal/server/upgrade_watchdog_unit.go), [autoupdate.go](../internal/server/autoupdate.go) |
 | Version overview | `containarium backends versions` lists each backend's version against the latest release. | [backends_versions.go](../internal/cmd/backends_versions.go) |
@@ -56,11 +56,29 @@ Limits a reader needs to know before relying on these:
   service's main process is not the installed binary (for example a wrapper
   script). It then logs a `WARNING`, rolls nothing back and leaves the previous
   binary as `.old`. Without an answer from `/health` for 90 s it does roll back.
-- **Auto-update installs a rolled-back release again.** If the sentinel still
-  serves it, the next check (within about 7 minutes of the rollback) installs
-  it again, and the host is down until the next rollback
-  ([#4767](https://github.com/FootprintAI/Containarium/issues/4767)).
-  After a rollback, first replace the binary on the sentinel.
+- **A rolled-back release is not installed again, if the daemon you went back
+  to knows how to skip it.** The daemon that installs a release records its
+  checksum and that of the binary it replaces in
+  `/usr/local/bin/upgrade-record.json` (mode 0600). When the replaced binary is
+  back, it skips the release, whether the sentinel or a GitHub tag offers it
+  ([upgrade_record.go](../internal/server/upgrade_record.go)). Auto-update logs
+  the skip once. `containarium backends upgrade`, with or without
+  `--github-tag`, answers `noop` with the reason; `--force` installs the
+  release anyway, and once the watchdog has seen it healthy it is no longer
+  skipped. Any other checksum is installed as usual.
+  What counts is the version you upgrade *from*, because that daemon is the one
+  that is restored:
+
+  | From | To | After a rollback |
+  | --- | --- | --- |
+  | without #4767 (v0.161.1 and older) | any | not skipped |
+  | with #4767 | with #4756 | skipped |
+  | with #4767 | without #4756 (v0.161.1 and older) | no automatic rollback (see above); skipped if you restore `.old` yourself |
+
+  Where it is not skipped, auto-update installs it again within about 7 minutes
+  and the host goes down until the next rollback, so first replace the binary
+  on the sentinel. The same holds if the record is lost or damaged: the daemon
+  logs a `WARNING` and updates as if there were no record.
 - **The watchdog only checks `/health`.** A release that answers `/health`
   but is broken in some other way stays installed. Its predecessor is kept
   as `.prev` (see Rollback), but nothing restores it automatically.
@@ -327,6 +345,9 @@ running binary fails with "text file busy"):
 sudo mv /usr/local/bin/containariumd.prev /usr/local/bin/containariumd
 sudo systemctl restart containarium
 ```
+
+Auto-update does not skip a release that passed `/health`. If the sentinel
+still serves it, replace the binary there first.
 
 **Manual, daemon still up.** Install the previous tag, then check again. `--allow-downgrade` is required because the tag is older than the running version:
 

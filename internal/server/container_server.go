@@ -3683,6 +3683,31 @@ func (s *ContainerServer) upgradeTargetVersion(ctx context.Context, githubTag st
 	return v
 }
 
+// rolledBackUpgrade returns why an upgrade would install nothing because its
+// release was rolled back on this host, or "". If the release's checksum
+// cannot be read, the upgrade job reports that.
+func (s *ContainerServer) rolledBackUpgrade(ctx context.Context, githubTag string) string {
+	binaryPath := s.binaryPath
+	checksum := func() (string, error) {
+		return releases.FetchSHA256(ctx, githubTag, githubUpgradeBinaryName)
+	}
+	if githubTag == "" {
+		binaryPath, checksum = s.autoUpdater.binaryPath, func() (string, error) { return s.autoUpdater.getRemoteChecksum(ctx) }
+	}
+	local, err := checksumFile(binaryPath)
+	if err != nil || len(rolledBackReleases(binaryPath, local)) == 0 {
+		return ""
+	}
+	remote, err := checksum()
+	if err != nil || remote == local {
+		return ""
+	}
+	if err := checkNotRolledBack(binaryPath, local, remote); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
 // ValidateGPU launches a throwaway nvidia.runtime LXC on the target backend,
 // runs nvidia-smi inside, tears it down, and reports whether the GPU is usable.
 // Admin-only. An empty (or local) backend_id runs the check on this daemon's
@@ -3844,6 +3869,14 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 	target := s.upgradeTargetVersion(ctx, githubTag)
 	backendKey := s.localBackendID()
 
+	// The job checks this too, but its outcome is only seen by a caller that
+	// polls. Answered as a noop rather than an error, because the daemon that
+	// forwards a request to a peer drops the text of an error.
+	skipped := ""
+	if !req.Force {
+		skipped = s.rolledBackUpgrade(ctx, githubTag)
+	}
+
 	s.upgradeMu.Lock()
 	if s.upgradeJobs == nil {
 		s.upgradeJobs = make(map[string]*upgradeJob)
@@ -3856,10 +3889,27 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 	id := fmt.Sprintf("upg-%d", time.Now().UnixNano())
 	job := &upgradeJob{id: id, backendID: req.BackendId, status: "in_progress", currentVersion: current, targetVersion: target}
 	s.upgradeJobs[id] = job
-	s.upgradeBusy[backendKey] = true
+	if skipped != "" {
+		job.status = "noop"
+		job.completedAt = time.Now().UTC().Format(time.RFC3339)
+	} else {
+		s.upgradeBusy[backendKey] = true
+	}
 	s.upgradeMu.Unlock()
 
 	subject, _, _ := auth.SubjectFromGRPCContext(ctx)
+	if skipped != "" {
+		log.Printf("[upgrade] job %s, triggered by %q on backend %q: %s", id, subject, backendKey, skipped)
+		s.logUpgradeAudit(ctx, subject, backendKey, id, "noop", skipped)
+		return &pb.TriggerUpgradeResponse{
+			UpgradeId:      id,
+			Status:         "noop",
+			CurrentVersion: current,
+			Message:        skipped,
+			BackendId:      req.BackendId,
+			TargetVersion:  target,
+		}, nil
+	}
 	if usingGitHub {
 		log.Printf("[upgrade] triggered by %q on backend %q (from %s, github_tag=%q, force=%v, job=%s)", subject, backendKey, current, req.GithubTag, req.Force, id)
 	} else {
