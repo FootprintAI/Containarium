@@ -2,7 +2,10 @@ package waflog_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -35,6 +38,47 @@ func line(t *testing.T, l caddyLine) string {
 	return string(b)
 }
 
+// logURIMax is where coraza 3.8.2 and later cut the URI in a rule line.
+const logURIMax = 280
+
+// uriField is a rule line's URI. Every other quote in the line is escaped.
+var uriField = regexp.MustCompile(`\[uri "(?:[^"\\]|\\.)*"\]`)
+
+// omittedMatches stands for the further matches of a rule that coraza 3.8.2 and
+// later leave out, after writing 16.
+var omittedMatches = regexp.MustCompile(`\[matches_omitted "(\d+)"\]`)
+
+// asIngressWrites is msg as the ingress Caddy writes it. It is built on a coraza
+// that neither decodes nor cuts the URI and writes every match of a rule, so the
+// long lines the reader has to handle are still written there.
+func asIngressWrites(msg, uri string) string {
+	msg = omittedMatches.ReplaceAllStringFunc(msg, func(field string) string {
+		n, _ := strconv.Atoi(omittedMatches.FindStringSubmatch(field)[1])
+		var more strings.Builder
+		for i := 17; i < 17+n; i++ {
+			fmt.Fprintf(&more, "[msg_match_%d %q] [data_match_%d %q]", i, "XSS Attack Detected via libinjection",
+				i, fmt.Sprintf("Matched Data: XSS data found within ARGS:p%d: <script>alert(%d)</script>", i, i))
+		}
+		return more.String()
+	})
+	if len(uri) <= logURIMax {
+		return msg
+	}
+	return uriField.ReplaceAllLiteralString(msg, fmt.Sprintf("[uri %q]", uri))
+}
+
+// finishingLine is the line that completes a request: the interruption, or the
+// marker. Lines of rules that run at logging time can follow it.
+func finishingLine(lines []string) int {
+	for i, l := range lines {
+		if strings.Contains(l, `"msg":"WAF rule violation detected"`) ||
+			strings.Contains(l, fmt.Sprintf(`[id \"%d\"]`, waflog.MarkerRuleID)) {
+			return i
+		}
+	}
+	return -1
+}
+
 // engine runs requests through Coraza with the ingress directives and returns
 // what coraza-caddy would log for each: one line per logged rule, and its own
 // line when the request is interrupted.
@@ -56,17 +100,18 @@ func patchEngine(t *testing.T, block bool, cves ...string) func(txID, host, uri,
 func engineWith(t *testing.T, directives string) func(txID, host, uri, header string) []string {
 	t.Helper()
 	var logged []string
+	var current string // the URI of the request being run
 	waf, err := coraza.NewWAF(coraza.NewWAFConfig().
 		WithRootFS(coreruleset.FS).
 		WithDirectives(directives).
 		WithErrorCallback(func(mr types.MatchedRule) {
-			logged = append(logged, line(t, caddyLine{Msg: mr.ErrorLog()}))
+			logged = append(logged, line(t, caddyLine{Msg: asIngressWrites(mr.ErrorLog(), current)}))
 		}))
 	if err != nil {
 		t.Fatalf("new waf: %v", err)
 	}
 	return func(txID, host, uri, header string) []string {
-		logged = nil
+		logged, current = nil, uri
 		tx := waf.NewTransactionWithID(txID)
 		tx.ProcessConnection("203.0.113.9", 40000, "", 0)
 		tx.ProcessURI(uri, "GET", "HTTP/1.1")
@@ -208,10 +253,11 @@ func TestAssemblerExpires(t *testing.T) {
 	send := engine(t, app.IngressWAFPolicy{Block: true})
 	lines := send("tx1", "app.example.com", "/", jndi)
 	a := waflog.NewAssembler()
-	collect(a, lines[:len(lines)-1])
+	at := finishingLine(lines)
+	collect(a, lines[:at])
 	a.Expire()
 	a.Expire()
-	got := collect(a, lines[len(lines)-1:])
+	got := collect(a, lines[at:])
 	if len(got) != 1 || len(got[0].RuleIDs) != 0 {
 		t.Errorf("after expiry: %+v, want the interruption alone", got)
 	}
