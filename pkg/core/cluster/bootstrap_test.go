@@ -95,6 +95,9 @@ func TestRenderCAUnitScript(t *testing.T) {
 		CAImage, // digest-pinned, never a floating tag
 		"--cloud-provider=externalgrpc",
 		"--cloud-config=" + CACloudConfigPath,
+		"ctr container rm cluster-autoscaler\n" +
+			"ExecStartPre=-/usr/local/bin/k3s ctr snapshots rm cluster-autoscaler\n" +
+			"ExecStart=/usr/local/bin/k3s ctr run",
 		"ctr run", // containerd task, not a Pod — outside the tenant-visible API
 	} {
 		if !strings.Contains(got, must) {
