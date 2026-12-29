@@ -1544,7 +1544,9 @@ who owns the machine.
   text (a field of a YAML file, indented lines, a file with line numbers in
   front, two encoded parts in one string), base64 inside base64, and base64 of
   text that is not UTF-8 are scanned as they are written, and so is any other
-  encoding (hex) or compressed data.
+  encoding (hex) or compressed data. In the output of a failed command, a value
+  that runs over two lines of base64 can be missed when two or more other lines
+  of exactly the same length and characters stand before them.
   Base64 in the text of a failed MCP call is not decoded when the agent adds
   words of its own to it. With `--wrap-failed-commands`, output long enough that
   the agent saves it to a file is sent as a preview without the status line, and
