@@ -43,6 +43,9 @@ type Config struct {
 	// HTTP server itself only uses it as the default listen address.
 	HTTPAddr string
 
+	// HTTPAllowedOrigins is a comma-separated list of exact Origin values.
+	HTTPAllowedOrigins string
+
 	// HTTPAllowPlaintext lets HTTP mode listen beyond loopback although it
 	// serves plain HTTP, so bearer tokens cross that hop unencrypted.
 	HTTPAllowPlaintext bool
@@ -141,6 +144,8 @@ func applyCredentialsFileFallback(cfg *Config) {
 // Stdio mode is unchanged when it is unset.
 const EnvMCPHTTPAddr = "CONTAINARIUM_MCP_HTTP_ADDR"
 
+const EnvMCPHTTPAllowedOrigins = "CONTAINARIUM_MCP_HTTP_ALLOWED_ORIGINS"
+
 // EnvMCPHTTPAllowPlaintext opts in to listening beyond loopback in HTTP mode.
 const EnvMCPHTTPAllowPlaintext = "CONTAINARIUM_MCP_HTTP_ALLOW_PLAINTEXT"
 
@@ -168,5 +173,6 @@ func LoadHTTPConfig() *Config {
 		HTTPAddr:     os.Getenv(EnvMCPHTTPAddr),
 
 		HTTPAllowPlaintext: envOptIn(EnvMCPHTTPAllowPlaintext),
+		HTTPAllowedOrigins: os.Getenv(EnvMCPHTTPAllowedOrigins),
 	}
 }
