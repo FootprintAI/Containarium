@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,12 +56,31 @@ type AutoUpdater struct {
 	// daemon downloads and executes, so it must be authenticated, not merely
 	// fetched. verifier checks the sentinel's signature on /containarium/checksum
 	// and /containarium/version. requireSigned (CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED=1)
-	// refuses an unsigned answer; by default (warn-only, first release) an unsigned
-	// answer is allowed with a loud log so a fleet can roll sentinels first. A
-	// signature that is present but invalid is always refused.
+	// refuses an answer this host cannot verify, unsigned or signed; by default
+	// (warn-only) authenticate allows some of those with a loud log so a fleet can
+	// roll sentinels first. A signature that is present but invalid is always
+	// refused.
 	verifier       auth.SentinelVerifier
 	requireSigned  bool
 	warnedUnsigned atomic.Bool
+}
+
+// envAutoUpdateRequireSigned is the operator opt-in for requireSigned.
+const envAutoUpdateRequireSigned = "CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED"
+
+// autoUpdateRequireSignedFromEnv reports the opt-in. A value that is not a
+// boolean leaves it off and is logged, like the other sentinel switches.
+func autoUpdateRequireSignedFromEnv() bool {
+	raw := strings.TrimSpace(os.Getenv(envAutoUpdateRequireSigned))
+	if raw == "" {
+		return false
+	}
+	on, err := strconv.ParseBool(raw)
+	if err != nil {
+		log.Printf("[auto-update] WARNING: %s=%q is not a boolean; the opt-in stays off (use 1 or true)", envAutoUpdateRequireSigned, raw)
+		return false
+	}
+	return on
 }
 
 // servedVersionTTL bounds how stale ServedVersion may be. A fetch-release on
@@ -74,7 +94,7 @@ func NewAutoUpdater(sentinelURL, binaryPath string, interval time.Duration) *Aut
 		binaryPath:    binaryPath,
 		interval:      interval,
 		verifier:      auth.NewSentinelVerifier(loadSentinelPublicKey(), loadSentinelHMACSecret()),
-		requireSigned: os.Getenv("CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED") == "1",
+		requireSigned: autoUpdateRequireSignedFromEnv(),
 	}
 }
 
@@ -107,9 +127,10 @@ func (u *AutoUpdater) authenticate(resp *http.Response, body []byte) error {
 				return fmt.Errorf("sentinel response is signed but this host has no usable key it accepts for that algorithm; refusing")
 			}
 			if u.requireSigned {
-				return fmt.Errorf("sentinel response is signed but this host has no key to verify it")
+				return fmt.Errorf("sentinel response is signed but this host has no key to verify it; install the sentinel's public key (CONTAINARIUM_SENTINEL_PUBLIC_KEY)")
 			}
-			u.warnUnsigned("response is signed with an algorithm this host has no key for; cannot verify")
+			u.warnUnauthenticated("response is signed with an algorithm this host has no key for; cannot verify",
+				"Install the sentinel's public key (CONTAINARIUM_SENTINEL_PUBLIC_KEY)")
 			return nil
 		}
 		if err := u.verifier.VerifyResponse(resp, body, time.Now()); err != nil {
@@ -120,13 +141,14 @@ func (u *AutoUpdater) authenticate(resp *http.Response, body []byte) error {
 	if u.requireSigned || u.verifier.Configured() {
 		return fmt.Errorf("sentinel response is unsigned but this host requires a signature; refusing")
 	}
-	u.warnUnsigned("response is unsigned and this host has no sentinel key configured")
+	u.warnUnauthenticated("response is unsigned and this host has no sentinel key configured",
+		"Upgrade the sentinel to sign it")
 	return nil
 }
 
-func (u *AutoUpdater) warnUnsigned(why string) {
+func (u *AutoUpdater) warnUnauthenticated(why, remedy string) {
 	if u.warnedUnsigned.CompareAndSwap(false, true) {
-		log.Printf("[auto-update] WARNING: sentinel %s — the update checksum is not authenticated. Upgrade the sentinel to sign it, then set CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED=1", why)
+		log.Printf("[auto-update] WARNING: sentinel %s — the update checksum is not authenticated. %s, then set %s=1 to refuse such answers", why, remedy, envAutoUpdateRequireSigned)
 	}
 }
 

@@ -298,6 +298,36 @@ set, so every rollback starts by making sure the opt-in is on.
   the signing key **before** the opt-in is on locks those daemons out of
   keysync, certsync, peer discovery and auto-update.
 
+## Hosts that hold only the shared secret
+
+A host with `CONTAINARIUM_SENTINEL_AUTH_SECRET` but no
+`CONTAINARIUM_SENTINEL_PUBLIC_KEY` cannot check an ed25519 signature. When its
+sentinel signs with ed25519, sentinel auto-update on that host logs one
+`cannot verify` warning and **accepts the answer unverified**, so a fleet can
+move the sentinel first. Someone who can alter traffic on a plain-HTTP sentinel
+hop can use this to choose the binary the host installs.
+
+The fix is Step 1: give the host the public key. To refuse such answers in the
+meantime, opt in on that host (#4573):
+
+```bash
+# As root on the daemon host.
+echo 'CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED=1' \
+  | sudo tee -a /etc/containarium/env.secrets >/dev/null
+sudo systemctl restart containarium
+```
+
+- Off by default. It takes `1` or `true`; a value that is not a boolean leaves
+  it off and is logged.
+- With it on, sentinel auto-update refuses every answer the host cannot verify.
+  If the sentinel signs with ed25519 and the host has no public key,
+  auto-update **stops** there until the key is installed. A host with no
+  sentinel key at all stops auto-updating too.
+- Each refusal is logged as `[auto-update] check failed: ...`. The first check
+  runs about 7 minutes after the daemon starts.
+- It covers sentinel auto-update only, not key sync, cert sync or peer
+  discovery.
+
 ## Troubleshooting
 
 | Symptom | Likely cause |
@@ -305,6 +335,7 @@ set, so every rollback starts by making sure the opt-in is on.
 | Daemon logs `sentinel auth failed` / keysync 401 right after Step 2 | A daemon didn't get the public key in Step 1 (skipped host, or not restarted). Re-do Step 1 on it. |
 | Daemon logs `sentinel auth failed` / keysync 401 right after Step 1, or after taking a release with #4567 | The daemon has the public key but not `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1`, while its sentinel still signs with HMAC. Set the opt-in and restart the daemon, or finish Step 2. |
 | `CONTAINARIUM_SENTINEL_PUBLIC_KEY is set but invalid` | The value is truncated or not the base64 from `keygen`. Re-copy the whole line and restart the daemon. Until then the daemon does not fall back to the shared secret (#4573): key sync, cert sync, peer discovery and auto-update are refused unless `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` is set and the sentinel signs with HMAC. |
+| `[auto-update] check failed: ... no key to verify it` | `CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED=1` is set and the host has no key for the algorithm the sentinel signs with. Install the public key (Step 1) and restart the daemon. |
 | Peer discovery `signature verify failed` | Sentinel signing key and daemon public key are from different `keygen` runs. Regenerate once and redistribute. |
 | Tenant SSH `Permission denied` after migration | The frozen-sshpiper-map failure mode (#341) — a daemon's keysync is 401-ing. Check the daemon's journal for `sentinel auth failed`. |
 
