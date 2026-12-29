@@ -1,0 +1,75 @@
+name: upgrade watchdog
+
+# The post-upgrade watchdog on the runner's own systemd (#4756): the real unit,
+# a real daemon upgraded through the API, and a new binary that never answers
+# /health, which must be rolled back. The unit tests fake systemd-run, so they
+# cannot see systemd stop a process with the service. Not part of
+# deploy-binary-rollback (security.yml): that path starts no watchdog.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'internal/server/autoupdate.go'
+      - 'internal/server/github_upgrade.go'
+      - 'internal/server/upgrade_watchdog_unit.go'
+      - 'internal/cmd/upgrade_watchdog.go'
+      - 'internal/cmd/service.go'
+      - 'scripts/ci/upgrade-watchdog-systemd.sh'
+      - '.github/workflows/upgrade-watchdog.yml'
+  # No `branches:` filter: stacked PRs must get checks too (#1215).
+  pull_request:
+    paths:
+      - 'internal/server/autoupdate.go'
+      - 'internal/server/github_upgrade.go'
+      - 'internal/server/upgrade_watchdog_unit.go'
+      - 'internal/cmd/upgrade_watchdog.go'
+      - 'internal/cmd/service.go'
+      - 'scripts/ci/upgrade-watchdog-systemd.sh'
+      - '.github/workflows/upgrade-watchdog.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  systemd:
+    name: rollback on a real systemd
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: shellcheck
+        run: shellcheck scripts/ci/upgrade-watchdog-systemd.sh
+
+      - name: Set up Go
+        uses: ./.github/actions/setup-go-cached
+        with:
+          go-version: '1.27.5'
+          cache-name: shared
+
+      - name: Build containariumd
+        run: go build -o "$RUNNER_TEMP/containariumd" ./cmd/containariumd
+
+      - name: Download a release from before the fix
+        # Its daemon launches the new binary's watchdog, as on the first
+        # upgrade from it. Pinned: a later release would not test that.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASED_SHA256: b88a74f09910e61ee15a2687bdd486fb18495172a2b97f647efec5ac5cd9f4e1
+        run: |
+          set -euo pipefail
+          gh release download v0.161.1 --repo FootprintAI/Containarium \
+            --pattern containariumd-linux-amd64 --dir "$RUNNER_TEMP/released"
+          echo "$RELEASED_SHA256  $RUNNER_TEMP/released/containariumd-linux-amd64" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/released/containariumd-linux-amd64"
+
+      - name: Upgrade, roll back, upgrade twice
+        run: |
+          sudo DISPOSABLE_HOST=1 scripts/ci/upgrade-watchdog-systemd.sh \
+            "$RUNNER_TEMP/containariumd" "$RUNNER_TEMP/released/containariumd-linux-amd64"

@@ -49,8 +49,9 @@ Rules of thumb:
 - A change to **LXC, storage, network or the recipe's box-level behavior**
   is Tier 2 or 3.
 - A change to **the daemon's own upgrade path** (`backends upgrade`, the
-  watchdog, the binary swap) can only be proven at Tier 3, on a daemon that
-  actually restarts.
+  watchdog, the binary swap) needs a daemon that actually restarts. The
+  `upgrade-watchdog.yml` lane does that on a CI runner's systemd, for the
+  sentinel path and without Incus; the rest is Tier 3.
 
 A row verified at a lower tier is verified for what that tier proves. If
 the row's checks need more (a box-level check on a Tier 0 result), the

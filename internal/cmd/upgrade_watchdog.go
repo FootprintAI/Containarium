@@ -17,6 +17,7 @@ import (
 var (
 	watchdogBinaryPath string
 	watchdogHealthURL  string
+	watchdogInOwnUnit  bool
 )
 
 var upgradeWatchdogCmd = &cobra.Command{
@@ -24,9 +25,11 @@ var upgradeWatchdogCmd = &cobra.Command{
 	Hidden: true,
 	Short:  "Post-upgrade liveness watchdog — restores .old binary if daemon doesn't come up (#507)",
 	Long: `upgrade-watchdog is launched by the daemon itself before it triggers a
-systemctl restart after a successful binary swap. It runs detached from the
-daemon process group so it survives the restart, then polls the health endpoint
-until the new binary is confirmed healthy or a timeout expires.
+systemctl restart after a successful binary swap. It first starts itself again
+as a transient systemd unit (systemd-run), because systemd stops everything in
+the daemon's control group on that restart. The unit then polls the health
+endpoint until the new binary is confirmed healthy or a timeout expires. Where
+systemd-run does not work it logs that and polls from where it is.
 
 If the daemon fails to become healthy within the timeout AND a .old binary is
 present, the watchdog atomically restores .old and restarts the service.
@@ -43,11 +46,16 @@ func init() {
 		"/usr/local/bin/containariumd", "Path to the binary being watched")
 	upgradeWatchdogCmd.Flags().StringVar(&watchdogHealthURL, "health-url",
 		"http://localhost:8080/health", "URL to poll for daemon health")
+	upgradeWatchdogCmd.Flags().BoolVar(&watchdogInOwnUnit, server.WatchdogInOwnUnitFlag,
+		false, "Already running in a unit of its own; do not start another")
 }
 
 func runUpgradeWatchdog(cmd *cobra.Command, args []string) error {
 	log.SetFlags(log.Ltime)
 	log.SetPrefix("[upgrade-watchdog] ")
+	if !watchdogInOwnUnit && server.HandOverUpgradeWatchdog(watchdogBinaryPath, watchdogHealthURL) {
+		return nil
+	}
 	return server.RunUpgradeWatchdog(
 		watchdogBinaryPath,
 		watchdogHealthURL,

@@ -28,8 +28,15 @@ var (
 	watchdogRestartWAF = func(ctx context.Context) (bool, error) {
 		return wafunit.Local().TryRestart(ctx)
 	}
+	// Same two unit names as the restart after an upgrade.
 	watchdogRestartDaemon = func() ([]byte, error) {
-		return exec.Command("systemctl", "restart", "containarium").CombinedOutput() // #nosec G204
+		out, err := exec.Command("systemctl", "restart", "containarium").CombinedOutput() // #nosec G204
+		if err != nil {
+			var out2 []byte
+			out2, err = exec.Command("systemctl", "restart", "containarium-daemon").CombinedOutput() // #nosec G204
+			out = append(out, out2...)
+		}
+		return out, err
 	}
 )
 
@@ -248,10 +255,10 @@ func (u *AutoUpdater) checkAndUpdate(ctx context.Context, force bool) (bool, err
 
 	log.Printf("[auto-update] binary replaced successfully, restarting...")
 
-	// 8. Launch a detached upgrade watchdog before restarting. The watchdog
-	// outlives this process (new session via Setsid) and polls the health
-	// endpoint; if the new binary doesn't become healthy within 90s it
-	// restores .old and restarts the service automatically (#507).
+	// 8. Launch the upgrade watchdog before restarting. It moves itself into a
+	// systemd unit of its own, so the restart does not stop it (#4756), and
+	// polls the health endpoint; if the new binary doesn't become healthy
+	// within 90s it restores .old and restarts the service (#507).
 	u.launchWatchdog()
 
 	// 9. Restart services via systemd (async — we'll be killed)
@@ -384,6 +391,16 @@ func (u *AutoUpdater) downloadBinary(ctx context.Context, destPath string) error
 // This is the testable core called by both the daemon and the CLI subcommand.
 func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pollInterval time.Duration, dryRun bool) error {
 	oldPath := binaryPath + ".old"
+	// A later upgrade, or an operator, can replace the binary while this
+	// watchdog waits. Then .old is no longer this upgrade's.
+	watched, _ := os.Stat(binaryPath)
+	standDown := func() bool {
+		if !binaryReplaced(watched, binaryPath) {
+			return false
+		}
+		log.Printf("[upgrade-watchdog] %s was replaced since this watchdog started — standing down", binaryPath)
+		return true
+	}
 
 	if initialDelay > 0 {
 		time.Sleep(initialDelay)
@@ -398,6 +415,11 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 		resp, err := client.Get(healthURL) //nolint:noctx
 		if err == nil {
 			_ = resp.Body.Close()
+		}
+		if standDown() {
+			return nil
+		}
+		if err == nil {
 			if resp.StatusCode == http.StatusOK {
 				log.Printf("[upgrade-watchdog] daemon is healthy — upgrade succeeded")
 				// Keep the previous binary as .prev (#3058): /health only
@@ -417,6 +439,9 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 		time.Sleep(pollInterval)
 	}
 
+	if standDown() {
+		return nil
+	}
 	if _, err := os.Stat(oldPath); os.IsNotExist(err) {
 		return fmt.Errorf("[upgrade-watchdog] daemon not healthy after %s and no .old binary; manual intervention required", timeout)
 	}
@@ -460,10 +485,12 @@ func WatchdogLogPath(binaryPath string) string {
 	return filepath.Join(filepath.Dir(binaryPath), "upgrade-watchdog.log")
 }
 
-// launchWatchdog spawns the upgrade-watchdog subcommand in a detached process
-// (new session via Setsid) so it outlives the current daemon process through
-// the systemctl restart (#507). Errors are best-effort logged — a watchdog
-// launch failure is not fatal to the upgrade itself.
+// launchWatchdog spawns the upgrade-watchdog subcommand of the binary just
+// installed (#507). Setsid gives it a new session but leaves it in the control
+// group of this service, which systemd empties on the restart that follows;
+// the subcommand therefore first starts itself again as a unit of its own
+// (HandOverUpgradeWatchdog) and exits, and this waits for that. Errors are
+// logged only: a watchdog launch failure is not fatal to the upgrade itself.
 func (u *AutoUpdater) launchWatchdog() {
 	healthURL := u.watchdogHealthURL
 	if healthURL == "" {
@@ -478,10 +505,9 @@ func (u *AutoUpdater) launchWatchdog() {
 	// #3058: the child is detached, so without a file its log output (and
 	// any rollback trace) is lost. Append to a 0600 file beside the binary.
 	logPath := WatchdogLogPath(u.binaryPath)
-	if lf, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err != nil { // #nosec G304 -- derived from trusted binaryPath config
+	if lf, err := openWatchdogLog(logPath); err != nil {
 		log.Printf("[auto-update] WARNING: cannot open watchdog log %s: %v — watchdog output will be lost", logPath, err)
 	} else {
-		_ = lf.Chmod(0o600)
 		cmd.Stdout = lf
 		cmd.Stderr = lf
 		defer func() { _ = lf.Close() }() // child holds its own dup after Start
@@ -490,8 +516,19 @@ func (u *AutoUpdater) launchWatchdog() {
 		log.Printf("[auto-update] WARNING: failed to launch upgrade watchdog: %v — rollback on failure will not be available", err)
 		return
 	}
-	log.Printf("[auto-update] upgrade watchdog launched (pid %d)", cmd.Process.Pid)
-	// Do NOT cmd.Wait() — the watchdog outlives this process intentionally.
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		if err != nil {
+			log.Printf("[auto-update] WARNING: upgrade watchdog exited: %v — see %s; rollback on failure will not be available", err, logPath)
+			return
+		}
+		log.Printf("[auto-update] upgrade watchdog launched, output in %s", logPath)
+	case <-time.After(watchdogHandOverWait):
+		// No systemd-run, or the installed release predates #4756.
+		log.Printf("[auto-update] WARNING: upgrade watchdog (pid %d) is still in this service's control group; if systemd restarts the service it is stopped too, and rollback on failure will not be available — see %s", cmd.Process.Pid, logPath)
+	}
 }
 
 func checksumFile(path string) (string, error) {
