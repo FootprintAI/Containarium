@@ -3248,7 +3248,7 @@ type CrewRun struct {
 	// by skill_id (#4672). TailRunLog reads a member's journal from this box
 	// after a restart without searching the skill's owner boxes. Empty on a
 	// standalone skill run's record and on a record written before the field
-	// existed. Internal: GetCrewRun does not return it.
+	// existed. Internal: neither GetCrewRun nor RunCrew returns it.
 	MemberBoxes   map[string]string `protobuf:"bytes,19,rep,name=member_boxes,json=memberBoxes,proto3" json:"member_boxes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

@@ -159,12 +159,12 @@ func TestRunCrew_RecordsMemberBoxesForTailRunLog(t *testing.T) {
 			t.Errorf("member_boxes[%q] = %q, want %q", sid, got, boxOf(sid))
 		}
 	}
-	resp, err := h.crew.GetCrewRun(ctxAs("admin", true), &pb.GetCrewRunRequest{Id: runID})
+	got, err := h.crew.GetCrewRun(ctxAs("admin", true), &pb.GetCrewRunRequest{Id: runID})
 	if err != nil {
 		t.Fatalf("GetCrewRun: %v", err)
 	}
-	if len(resp.GetRun().GetMemberBoxes()) != 0 {
-		t.Errorf("GetCrewRun returned member_boxes %v", resp.GetRun().GetMemberBoxes())
+	if len(got.GetRun().GetMemberBoxes()) != 0 {
+		t.Errorf("GetCrewRun returned member_boxes %v", got.GetRun().GetMemberBoxes())
 	}
 
 	// A fresh daemon: no in-memory run index, only the durable record.
