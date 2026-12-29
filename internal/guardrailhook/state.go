@@ -361,6 +361,13 @@ type callNote struct {
 	// adds to the result. None of them in the batch means the agent sent
 	// something else. A marker names a type and a keyed hash, no value.
 	Markers []string `json:"markers,omitempty"`
+	// HiddenValue: a value was replaced that the engine finds only in another
+	// form of the text, so not in what the agent sends, and its marker must be
+	// there (markerExpected).
+	HiddenValue bool `json:"hidden_value,omitempty"`
+	// NoticeExpected: the result was not scanned, and what is sent must hold
+	// the withheld notice (noticeExpected).
+	NoticeExpected bool `json:"notice_expected,omitempty"`
 }
 
 func (s *state) callPath(session, toolUseID string) string {

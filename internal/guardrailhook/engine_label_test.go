@@ -92,7 +92,7 @@ func TestRecords_ASkippedBinaryRowNamesTheScanThatSkippedIt(t *testing.T) {
 	eng := testEngine()
 	eng.ID, eng.Version = "ext", "v2"
 	h, dir := newHandler(t, func(c *Config) { c.Engine = eng })
-	blob := q(strings.Repeat("QUJDREVGR0g=", 40))
+	blob := q(b64(pngMagic + strings.Repeat("\xff", 400)))
 	fire(t, h, evPost, postInput("Read", `{}`, `{"type":"image","file":{"base64":`+blob+`},"note":"k=`+synthKey+`"}`))
 	var skipped *pb.GuardrailHookRecord
 	for _, r := range spoolRows(t, dir) {

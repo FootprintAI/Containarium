@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // A tool result has no schema the handler can rely on: every tool has its
@@ -54,13 +53,10 @@ var verbatimTextTools = map[string]bool{
 	"Read": true, "Edit": true, "Write": true, "NotebookEdit": true, "Bash": true, "PowerShell": true,
 }
 
-// binaryMinLen is the length from which a string made only of base64
-// characters is taken to be encoded binary, not text.
-const binaryMinLen = 256
-
 type walker struct {
-	tool          string
-	units         []*unit
+	tool  string
+	units []*unit
+	// skippedBinary counts the images and PDFs passed without a scan.
 	skippedBinary int64
 	// finalizers re-encode embedded JSON documents, innermost first.
 	finalizers []func() error
@@ -103,6 +99,12 @@ func (w *walker) walk(v any, key string, set func(any), dirty []*bool) {
 			w.walk(t[i], key, func(nv any) { t[i] = nv }, dirty)
 		}
 	case map[string]any:
+		// Not in an embedded document: that is text for the model.
+		if !embedded {
+			for _, m := range mediaIn(w.tool, t) {
+				defer w.media(m, dirty)()
+			}
+		}
 		keys := make([]string, 0, len(t))
 		for k := range t {
 			keys = append(keys, k)
@@ -112,7 +114,7 @@ func (w *walker) walk(v any, key string, set func(any), dirty []*bool) {
 			// It is renamed when redacted, so the value's setter follows the
 			// key's current name.
 			name := k
-			if k != "" && !isBinary(k) {
+			if k != "" {
 				w.units = append(w.units, &unit{lines: []string{k}, fixed: fixedUnless(embedded, "an object key"), set: func(_ int, nk string) {
 					v := t[name]
 					delete(t, name)
@@ -128,6 +130,46 @@ func (w *walker) walk(v any, key string, set func(any), dirty []*bool) {
 		w.units = append(w.units, &unit{lines: []string{t.String()}, fixed: fixedUnless(embedded, "a number"), set: func(_ int, ns string) { set(ns) }, dirty: dirty})
 	}
 	// Booleans and null carry no text.
+}
+
+// media takes the strings of m out of the walk and returns what puts them
+// back. Data that is not passed is scanned; a finding in it takes the whole
+// image out, and its marker goes into the text.
+func (w *walker) media(m mediaField, dirty []*bool) (restore func()) {
+	if m.pass {
+		w.skippedBinary++
+	} else if m.drop == nil {
+		return func() {} // walked like any other text
+	}
+	was := map[string]string{}
+	var markers []string
+	for _, k := range []string{m.key, "media_type"} {
+		s, ok := m.holder[k].(string)
+		if !ok || s == "" {
+			continue
+		}
+		was[k] = s
+		m.holder[k] = ""
+		if !m.pass {
+			w.units = append(w.units, &unit{lines: []string{s}, set: func(_ int, ns string) {
+				markers = append(markers, markerRE.FindAllString(ns, -1)...)
+			}, dirty: dirty})
+		}
+	}
+	if !m.pass {
+		// After the walk's own replacements: one may be in the same text.
+		w.finalizers = append(w.finalizers, func() error {
+			if len(markers) > 0 {
+				m.drop(strings.Join(markers, " "))
+			}
+			return nil
+		})
+	}
+	return func() {
+		for k, s := range was {
+			m.holder[k] = s
+		}
+	}
 }
 
 func fixedUnless(embedded bool, what string) string {
@@ -149,10 +191,6 @@ func freeKey(t map[string]any, k string) string {
 
 func (w *walker) leaf(s, key string, set func(any), dirty []*bool) {
 	if s == "" || w.structural(key) {
-		return
-	}
-	if isBinary(s) {
-		w.skippedBinary++
 		return
 	}
 	if !verbatimTextTools[w.tool] {
@@ -208,31 +246,6 @@ func embeddedJSON(s string) (any, bool) {
 		return nil, false
 	}
 	return v, true
-}
-
-// isBinary reports whether s is binary or encoded binary: not text an
-// engine can judge. Such a leaf is skipped and counted, never passed off as
-// scanned.
-func isBinary(s string) bool {
-	if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
-		return true
-	}
-	if strings.HasPrefix(s, "data:") && strings.Contains(s[:min(len(s), 128)], ";base64,") {
-		return true
-	}
-	if len(s) < binaryMinLen {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
-		case c == '+', c == '/', c == '=', c == '-', c == '_', c == '\n', c == '\r':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 func sortedStrings(s []string) []string {
