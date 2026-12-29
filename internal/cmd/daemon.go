@@ -504,17 +504,6 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Auto-detect VictoriaMetrics container IP (incus-only; skipped on k8s runtime).
-	var victoriaMetricsURL string
-	if incusClient != nil {
-		if vmInfo, err := incusClient.FindContainerByRole(incus.RoleVictoriaMetrics); err == nil {
-			victoriaMetricsURL = fmt.Sprintf("http://%s:%d", vmInfo.IPAddress, server.DefaultVMPort)
-			log.Printf("Detected VictoriaMetrics at: %s", victoriaMetricsURL)
-		} else {
-			log.Printf("VictoriaMetrics auto-detect: no core-victoriametrics container found")
-		}
-	}
-
 	// The --postgres flag, then a DSN from the environment or a secret file,
 	// then (incus-only) the core Postgres container. The probe repeats these
 	// steps from the flag's own value, so it is made before that is replaced.
@@ -644,6 +633,13 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	sentinelURL = resolveSentinelURL(sentinelURL, os.Getenv(config.EnvSentinelURL))
 	if w := server.SentinelConfigWarning(sentinelURL); w != "" {
 		log.Print(w)
+	}
+
+	// Auto-detect VictoriaMetrics container IP (incus-only; skipped on k8s
+	// runtime). After the saved config, which can turn app hosting on.
+	var victoriaMetricsURL string
+	if incusClient != nil {
+		victoriaMetricsURL = detectCoreVictoriaMetricsURL(incusClient, enableAppHosting, log.Printf)
 	}
 
 	// Create dual server config
