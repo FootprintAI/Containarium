@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1076,6 +1077,14 @@ func (cs *CoreServices) EnsureVictoriaMetrics(ctx context.Context, postgresIP st
 		// Container exists
 		if info.State == "Running" {
 			cs.victoriaMetricsIP = info.IPAddress
+			if cs.victoriaMetricsIP == "" {
+				// Running but not addressed yet (#4765).
+				ip, err := cs.incusClient.WaitForNetwork(CoreVictoriaMetricsContainer, 60*time.Second)
+				if err != nil {
+					return "", fmt.Errorf("failed to get victoriametrics IP: %w", err)
+				}
+				cs.victoriaMetricsIP = ip
+			}
 			pending, err := cs.setupPending(CoreVictoriaMetricsContainer)
 			if err != nil {
 				return "", err
@@ -1203,11 +1212,34 @@ func (cs *CoreServices) resumeVictoriaMetricsSetup(ctx context.Context, postgres
 // metricsHealth asks Victoria Metrics and Grafana once whether they are healthy.
 func (cs *CoreServices) metricsHealth(context.Context) error {
 	for _, url := range []string{victoriaMetricsHealthURL, grafanaHealthURL} {
-		if err := cs.incusClient.Exec(CoreVictoriaMetricsContainer, []string{"curl", "-sf", url}); err != nil {
+		if err := cs.probeMetricsHealth(url); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Deadlines of one health probe in the metrics container: what curl waits for
+// an answer, and what the daemon waits for the exec that runs it, which
+// otherwise has a day (#4765).
+const (
+	healthProbeMaxTime     = 5 * time.Second
+	healthProbeExecTimeout = 15 * time.Second
+)
+
+// timedExecer is the deadline-bounded exec the Incus client has and
+// incus.Backend does not require.
+type timedExecer interface {
+	ExecWithTimeout(containerName string, command []string, timeout time.Duration) error
+}
+
+// probeMetricsHealth asks one health endpoint inside the metrics container.
+func (cs *CoreServices) probeMetricsHealth(url string) error {
+	command := []string{"curl", "-sf", "--max-time", strconv.Itoa(int(healthProbeMaxTime / time.Second)), url}
+	if te, ok := cs.incusClient.(timedExecer); ok {
+		return te.ExecWithTimeout(CoreVictoriaMetricsContainer, command, healthProbeExecTimeout)
+	}
+	return cs.incusClient.Exec(CoreVictoriaMetricsContainer, command)
 }
 
 // setupVictoriaMetrics installs Victoria Metrics and Grafana in the container
@@ -1392,9 +1424,7 @@ func (cs *CoreServices) waitForVictoriaMetrics(ctx context.Context) error {
 		default:
 		}
 
-		if err := cs.incusClient.Exec(CoreVictoriaMetricsContainer, []string{
-			"curl", "-sf", victoriaMetricsHealthURL,
-		}); err == nil {
+		if err := cs.probeMetricsHealth(victoriaMetricsHealthURL); err == nil {
 			log.Printf("Victoria Metrics is ready")
 			return nil
 		}
@@ -1416,9 +1446,7 @@ func (cs *CoreServices) waitForGrafana(ctx context.Context) error {
 		default:
 		}
 
-		if err := cs.incusClient.Exec(CoreVictoriaMetricsContainer, []string{
-			"curl", "-sf", grafanaHealthURL,
-		}); err == nil {
+		if err := cs.probeMetricsHealth(grafanaHealthURL); err == nil {
 			log.Printf("Grafana is ready")
 			return nil
 		}

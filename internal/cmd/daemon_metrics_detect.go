@@ -14,7 +14,8 @@ import (
 // runs EnsureVictoriaMetrics only when it gets "", so a container whose
 // first-time setup is unfinished is skipped: the server then marks it complete
 // if its services answer, and runs setup again if not (#4746). That happens
-// only with app hosting, so without it the address is kept.
+// only with app hosting, so without it the address is kept. A container with no
+// IP address yet gives none either way.
 func detectCoreVictoriaMetricsURL(host corePostgresHost, appHosting bool, logf func(string, ...any)) string {
 	info, err := host.FindContainerByRole(incus.RoleVictoriaMetrics)
 	if err != nil {
@@ -31,6 +32,10 @@ func detectCoreVictoriaMetricsURL(host corePostgresHost, appHosting bool, logf f
 			logf("VictoriaMetrics auto-detect: %s has not finished its first-time setup", info.Name)
 			return ""
 		}
+	}
+	if info.IPAddress == "" {
+		logf("VictoriaMetrics auto-detect: %s has no IP address yet", info.Name)
+		return ""
 	}
 	url := fmt.Sprintf("http://%s:%d", info.IPAddress, server.DefaultVMPort)
 	logf("Detected VictoriaMetrics at: %s", url)
