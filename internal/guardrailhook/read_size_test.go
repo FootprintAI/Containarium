@@ -19,6 +19,27 @@ func writeLines(t *testing.T, name string, n, width int) string {
 	return p
 }
 
+func TestPreToolUse_ReadSizeLimit_UTF16(t *testing.T) {
+	h, _ := newHandler(t, nil)
+	for _, data := range []string{
+		"\xff\xfe" + strings.Repeat("a\x00\n\x00", 6000),
+		"\xfe\xff" + strings.Repeat("\x00a\x00\n", 6000),
+	} {
+		p := filepath.Join(t.TempDir(), "a.txt")
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := fire(t, h, evPre, preInput("Read", `{"file_path":`+q(p)+`,"offset":2,"limit":1}`))
+		if out.HookSpecificOutput == nil || out.HookSpecificOutput.PermissionDecision != permissionDeny {
+			t.Fatal("expected denial for oversized UTF-16 file")
+		}
+		reason := out.HookSpecificOutput.PermissionDecisionReason
+		if !strings.Contains(reason, "shell command") || strings.Contains(reason, "offset") {
+			t.Errorf("unexpected advice: %q", reason)
+		}
+	}
+}
+
 func TestPreToolUse_ReadSizeLimit(t *testing.T) {
 	const w = 100 // bytes per line
 	cases := []struct {
