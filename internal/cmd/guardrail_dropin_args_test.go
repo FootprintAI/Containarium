@@ -46,6 +46,10 @@ func TestGuardrailDropInHookArgsResolveInTheCommandTree(t *testing.T) {
 		if !strings.Contains(hook.UseLine(), guardraildropin.SmokeMarker) {
 			t.Fatalf("`guardrail hook` usage %q lacks %q, which the install's smoke test looks for", hook.UseLine(), guardraildropin.SmokeMarker)
 		}
+		// And for each event, to log one the binary does not know.
+		if !strings.Contains(hook.Long, event) {
+			t.Errorf("`guardrail hook` help does not name the event %s", event)
+		}
 		engine := hook.Flags().Lookup("engine")
 		if engine == nil {
 			t.Fatalf("%s: `guardrail hook` has no --engine flag", event)

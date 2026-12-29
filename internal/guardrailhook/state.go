@@ -365,6 +365,10 @@ type callNote struct {
 	// form of the text, so not in what the agent sends, and its marker must be
 	// there (markerExpected).
 	HiddenValue bool `json:"hidden_value,omitempty"`
+	// FailedHidden: the call failed, its text held a NUL character, and without
+	// those the engine found a value or could not look. The agent sends a space
+	// for a NUL, so the batch may not find the value.
+	FailedHidden bool `json:"failed_hidden,omitempty"`
 	// NoticeExpected: the result was not scanned, and what is sent must hold
 	// the withheld notice (noticeExpected).
 	NoticeExpected bool `json:"notice_expected,omitempty"`

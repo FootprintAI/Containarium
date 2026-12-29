@@ -432,6 +432,35 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	return &hookOutput{HookSpecificOutput: &hookSpecific{HookEventName: c.eventName(), UpdatedToolOutput: redacted, AdditionalContext: res.userMessage}}, nil
 }
 
+// postToolUseFailure looks at the text of a failed call, for which PostToolUse
+// does not run. Nothing this event answers changes or stops that text; the
+// agent sends it with a space for each NUL character. PostToolBatch can read it
+// in that form, but not without the NULs. So a text that holds one is scanned
+// here without them, and a flag in the call's note tells PostToolBatch to stop
+// the turn.
+func (c *call) postToolUseFailure(ctx context.Context) error {
+	if err := c.requireTool(); err != nil {
+		return err
+	}
+	var text string
+	if json.Unmarshal(c.in.Error, &text) != nil || !strings.Contains(text, "\x00") {
+		return nil
+	}
+	bare, err := marshalJSON(strings.ReplaceAll(text, "\x00", ""))
+	if err != nil {
+		return err
+	}
+	_, res, err := c.scanValue(ctx, c.in.ToolName, bare,
+		scanMode{anySize: true, path: resultPath(c.in.ToolName, c.in.ToolInput), input: toolInputStrings(c.in.ToolInput)})
+	if err != nil {
+		return err
+	}
+	if len(res.hits) > 0 || res.notScanned != "" {
+		c.state.noteCall(c.in.SessionID, c.in.ToolUseID, callNote{FailedHidden: true})
+	}
+	return nil
+}
+
 // addedMarkers lists the markers replacement holds and original did not.
 func addedMarkers(original, replacement []byte) []string {
 	var added []string
@@ -510,6 +539,9 @@ func (c *call) recordMarkersLeftInInput() {
 //     markers PostToolUse added are all missing from what is to be sent.
 //     Without a finding too, when PostToolUse noted that the engine would
 //     find none there (callNote.HiddenValue);
+//   - a failed call when PostToolUseFailure noted that its text, with the NUL
+//     characters it had, holds a value or could not be scanned
+//     (callNote.FailedHidden), whatever the scan here says;
 //   - a result PostToolUse could not scan, when the notice that was to
 //     replace it is not in what is to be sent, whatever the scan here says.
 //
@@ -582,7 +614,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 			}
 		}
 		foundHere := why != "" && len(res.hits) > 0
-		if why == "" && (len(res.hits) > 0 || note.HiddenValue) && replacementRejected(note.Markers, tc.ToolResponse) {
+		if why == "" && (len(res.hits) > 0 || note.HiddenValue && !savedOutput(tc.ToolName, tc.ToolResponse)) && replacementRejected(note.Markers, tc.ToolResponse) {
 			why = "the agent did not use the replacement PostToolUse returned"
 			foundHere = true
 		}
@@ -612,6 +644,11 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 				row.Detail = why + "; the engine found a value at the batch in what was about to be sent for this call"
 				stopped = append(stopped, row)
 			}
+		case note.FailedHidden:
+			row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED
+			row.Detail = "the call failed, and its text without its NUL characters held a value or could not be scanned"
+			stopped = append(stopped, row)
+			stop = true
 		case note.NoticeExpected && !replaced:
 			// Whatever the scan says: the text may have changed since
 			// PostToolUse in a way that hides a value from the engine.
@@ -666,7 +703,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		for _, row := range sent {
 			c.record(row)
 		}
-		c.clearBatchNotes()
+		c.settleBatchNotes()
 		return nil, nil
 	}
 	// Stopping here ends the turn but does not take the result out of the
@@ -678,7 +715,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		c.recordFindings(findings, batchNotHeld)
 		return nil, fmt.Errorf("guardrail: could not hold the session: %w", err)
 	}
-	c.clearBatchNotes()
+	c.settleBatchNotes()
 	if stop {
 		c.recordFindings(findings, batchHeld)
 	} else {
@@ -703,11 +740,16 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 	return &hookOutput{Decision: decisionBlock, Reason: "Guardrail: a tool result that could not be checked or redacted was about to reach the model, so the turn was stopped. " + heldAdvice}, nil
 }
 
-// clearBatchNotes removes the notes of the batch's calls: it is decided, and
-// nothing reads them later.
-func (c *call) clearBatchNotes() {
+// settleBatchNotes takes the markers out of the notes of the batch's calls: it
+// is decided. The rest stays until the daily cleanup, because where the hook is
+// installed twice on one state directory another PostToolBatch for the same
+// calls may still have to read it.
+func (c *call) settleBatchNotes() {
 	for _, tc := range c.in.ToolCalls {
-		c.state.clearCallNote(c.in.SessionID, tc.ToolUseID)
+		if note, _ := c.state.callNoteFor(c.in.SessionID, tc.ToolUseID); len(note.Markers) > 0 {
+			note.Markers, note.HiddenValue = nil, false
+			c.state.noteCall(c.in.SessionID, tc.ToolUseID, note)
+		}
 	}
 }
 

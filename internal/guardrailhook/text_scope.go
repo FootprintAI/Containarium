@@ -165,10 +165,13 @@ const minEncodedText = 16
 // textView is another form of a unit's text, scanned beside it.
 type textView struct {
 	text string
-	// at maps each code point of text to its place in the unit's text. nil
-	// when there is no such place: a finding then covers the whole unit.
-	at []int
+	// at maps each code point of text to the part of the unit's text it comes
+	// from. nil when that is all of it.
+	at []extent
 }
+
+// extent is a part of a text, in code points: from, up to but not to.
+type extent struct{ from, to int }
 
 // textViews returns the other forms in which text is scanned:
 //
@@ -177,19 +180,22 @@ type textView struct {
 //     is goes too: there a NUL separates words;
 //   - decoded, when all of text is base64, or a base64 data URI, of UTF-8
 //     text, with its NUL characters and without them. A finding there is a
-//     finding in all of the encoded string.
+//     finding in all of the encoded string;
+//   - for the output of a failed command, which the agent or the wrapper puts
+//     a line of its own beside, decoded where whole lines of it are base64
+//     (encodedLines).
 //
-// Encoded text that is only a part of a string is not decoded.
+// Other encoded text that is only a part of a string is not decoded.
 func textViews(text string) []textView {
 	var views []textView
 	if strings.ContainsRune(text, 0) {
-		v := textView{at: []int{}}
+		v := textView{at: []extent{}}
 		var b strings.Builder
 		i := 0
 		for _, r := range text {
 			if r != 0 {
 				b.WriteRune(r)
-				v.at = append(v.at, i)
+				v.at = append(v.at, extent{i, i + 1})
 			}
 			i++
 		}
@@ -213,7 +219,183 @@ func textViews(text string) []textView {
 			}
 		}
 	}
+	if failedOutput(text) {
+		views = append(views, encodedLines(text)...)
+	}
 	return views
+}
+
+// failedOutput reports whether text is the output of a failed command: the
+// agent puts a line with the exit code before it, commandWrapper one with the
+// exit status after it.
+func failedOutput(text string) bool {
+	number := func(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
+	first, _, _ := strings.Cut(text, "\n")
+	code, ok := strings.CutPrefix(strings.TrimSuffix(first, "\r"), "Exit code ")
+	if ok && number(code) {
+		return true
+	}
+	text = strings.TrimSuffix(text, "\n")
+	status, ok := strings.CutPrefix(text[strings.LastIndexByte(text, '\n')+1:], "[exit status ")
+	return ok && strings.HasSuffix(status, "]") && number(strings.TrimSuffix(status, "]"))
+}
+
+// encodedLine is one line of base64 and its place in the text.
+type encodedLine struct {
+	text string
+	at   extent
+}
+
+// encodedLines returns the lines of text that are base64 of UTF-8 text,
+// decoded: all in one view, and without the NUL characters in a second one when
+// there are any. A finding covers the lines it was decoded from.
+//
+// Lines belong together when they have the same length, with a shorter one at
+// the end. A word beside the encoded text can look like one of its lines, and
+// the first line may be cut, so a group is also tried without its first or last
+// line, and joined to the line before it. A line goes into the view once, or a
+// few times when it is next to such a neighbour, so what is added to a scan is
+// bounded by the text itself.
+func encodedLines(text string) []textView {
+	var whole, bare strings.Builder
+	var wholeAt, bareAt []extent
+	// add decodes lines as one piece.
+	add := func(lines []encodedLine) bool {
+		b, ok := decodeLines(lines)
+		if !ok {
+			return false
+		}
+		at := extent{lines[0].at.from, lines[len(lines)-1].at.to}
+		// A line end apart, so that no two pieces make up a value.
+		for _, r := range string(b) + "\n" {
+			whole.WriteRune(r)
+			wholeAt = append(wholeAt, at)
+			if r != 0 {
+				bare.WriteRune(r)
+				bareAt = append(bareAt, at)
+			}
+		}
+		return true
+	}
+	var group []encodedLine
+	var before []encodedLine // the line before the group, when it is base64 too
+	flush := func() {
+		if len(group) == 0 {
+			return
+		}
+		from, to := decodable(group)
+		if from == to {
+			from, to = 0, 1 // nothing decodes together: line by line
+		}
+		joined := false
+		if len(before) > 0 {
+			joined = add(append(before[:1:1], group[:to]...))
+		}
+		if !joined {
+			add(group[:to][from:])
+		}
+		// A short line that decodes along may be a word, and what it decodes to
+		// may touch a value: the two lines next to it go in without it too.
+		if joined && len(before[0].text) < minEncodedText {
+			add(group[:min(2, to)])
+		}
+		if to-from > 1 && len(group[to-1].text) < minEncodedText {
+			add(group[max(from, to-3) : to-1])
+		}
+		for k := range group {
+			if k < from || k >= to {
+				add(group[k : k+1])
+			}
+		}
+		before, group = group[len(group)-1:], nil
+	}
+	pos := 0 // in code points
+	for _, line := range strings.SplitAfter(text, "\n") {
+		l := encodedLine{strings.TrimRight(line, "\r\n"), extent{pos, pos}}
+		pos += utf8.RuneCountInString(line)
+		if !base64Line(l.text) {
+			flush()
+			before = nil
+			continue
+		}
+		l.at.to += len(l.text)
+		if len(group) > 0 && len(l.text) > len(group[0].text) {
+			flush()
+		}
+		group = append(group, l)
+		if strings.HasSuffix(l.text, "=") {
+			flush()
+			before = nil
+		} else if len(l.text) < len(group[0].text) {
+			flush()
+		}
+	}
+	flush()
+	var views []textView
+	if whole.Len() > 0 {
+		views = append(views, textView{text: whole.String(), at: wholeAt})
+	}
+	if bare.Len() > 0 && bare.Len() != whole.Len() {
+		views = append(views, textView{text: bare.String(), at: bareAt})
+	}
+	return views
+}
+
+// decodable returns the part of a group that decodes: all of it, or without its
+// last line, its first, or both. from == to when none does.
+func decodable(group []encodedLine) (from, to int) {
+	n := len(group)
+	for _, part := range [][2]int{{0, n}, {0, n - 1}, {1, n}, {1, n - 1}} {
+		if part[0] < part[1] {
+			if _, ok := decodeLines(group[part[0]:part[1]]); ok {
+				return part[0], part[1]
+			}
+		}
+	}
+	return 0, 0
+}
+
+func decodeLines(lines []encodedLine) ([]byte, bool) {
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString(l.text)
+	}
+	return decodeCut(b.String())
+}
+
+// base64Line reports whether s can be a line of base64. A long hexadecimal
+// number, such as a hash, is not taken for one.
+func base64Line(s string) bool {
+	const hex = "0123456789abcdefABCDEF"
+	if len(s) >= 32 && strings.Trim(s, hex) == "" {
+		return false
+	}
+	return s != "" && strings.Trim(strings.TrimRight(s, "="), "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_") == ""
+}
+
+// decodeCut decodes base64 of UTF-8 text that may start and end anywhere: the
+// agent cuts the middle out of long output.
+func decodeCut(s string) ([]byte, bool) {
+	for skip := 0; skip < 4 && len(s)-skip >= minEncodedText; skip++ {
+		b, ok := decodeBase64(s[skip:])
+		if !ok {
+			return nil, false
+		}
+		// A character cut in two.
+		for i := 0; i < utf8.UTFMax-1 && len(b) > 0 && !utf8.RuneStart(b[0]); i++ {
+			b = b[1:]
+		}
+		for i := 0; i < utf8.UTFMax-1; i++ {
+			if r, size := utf8.DecodeLastRune(b); r != utf8.RuneError || size != 1 {
+				break
+			}
+			b = b[:len(b)-1]
+		}
+		if len(b) > 0 && utf8.Valid(b) {
+			return b, true
+		}
+	}
+	return nil, false
 }
 
 // addViews appends to req, which holds one unit per text and nothing else,
@@ -241,7 +423,7 @@ func foldViews(byUnit map[int][]span, units int, texts []string, owner []int, vi
 			if v.at == nil {
 				s.start, s.end, s.repl = 0, utf8.RuneCountInString(texts[o]), ""
 			} else {
-				s.start, s.end = v.at[s.start], v.at[s.end-1]+1
+				s.start, s.end = v.at[s.start].from, v.at[s.end-1].to
 			}
 			if !hasSpan(byUnit[o], s) {
 				byUnit[o] = append(byUnit[o], s)
