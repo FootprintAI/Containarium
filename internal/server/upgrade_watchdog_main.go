@@ -28,56 +28,111 @@ const (
 	mainInstalled
 )
 
+// watchdogLook is the daemon's service at one moment.
+type watchdogLook struct {
+	main watchdogMain
+	// stopping: systemd is stopping the service, or waiting for what a main
+	// process that has already exited left behind.
+	stopping bool
+	// invocation identifies one start of the service. systemd gives each
+	// start, also an automatic one after a crash, a new ID.
+	invocation string
+}
+
+// watchdogView turns successive looks into what they say about the upgrade.
+// One look cannot tell whose end it sees when the service is stopping: the
+// previous daemon's, or that of a new one that crashed.
+type watchdogView struct {
+	previous string // invocation of the previous daemon, "" if not seen
+	gone     bool   // the previous daemon has ended; it does not come back
+}
+
+func (v *watchdogView) see(l watchdogLook) watchdogMain {
+	switch l.main {
+	case mainInstalled:
+		v.gone = true
+		return mainInstalled
+	case mainPrevious:
+		if v.gone {
+			return mainNone
+		}
+		v.previous = l.invocation
+		return mainPrevious
+	case mainNone:
+		if !l.stopping {
+			v.gone = true
+		}
+	case mainUnknown:
+	}
+	if v.previous == "" && !v.gone {
+		// The watchdog starts before the restart, so this is the previous
+		// daemon even if its executable does not show it.
+		v.previous = l.invocation
+	}
+	// The change of invocation shows the end of the previous daemon also when
+	// no look fell between that and the new one's start.
+	if v.previous != "" && l.invocation != "" && l.invocation != v.previous {
+		v.gone = true
+	}
+	if l.stopping && !v.gone {
+		return mainPrevious
+	}
+	return l.main
+}
+
 // watchdogUnits are the names the daemon's service can have, in the order an
 // upgrade tries to restart them.
 var watchdogUnits = []string{"containarium.service", "containarium-daemon.service"}
 
 const watchdogSystemctlTimeout = 5 * time.Second
 
-// watchdogMainProcess reports what the daemon's service runs. The error is
-// the reason for mainUnknown. A var so tests can stand in for systemd.
-var watchdogMainProcess = func(binaryPath string) (watchdogMain, error) {
+// watchdogMainProcess looks at the daemon's service. The error is the reason
+// for mainUnknown. A var so tests can stand in for systemd.
+var watchdogMainProcess = func(binaryPath string) (watchdogLook, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), watchdogSystemctlTimeout)
 	defer cancel()
 	found := unitState{}
 	for _, name := range watchdogUnits {
 		out, err := exec.CommandContext(ctx, "systemctl", "show", // #nosec G204 -- constant arguments
-			"--property=LoadState", "--property=ActiveState", "--property=MainPID", name).Output()
+			"--property=LoadState", "--property=ActiveState", "--property=MainPID", "--property=InvocationID", name).Output()
 		if err != nil {
-			return mainUnknown, fmt.Errorf("systemctl show %q: %w", name, err)
+			return watchdogLook{}, fmt.Errorf("systemctl show %q: %w", name, err)
 		}
 		st := parseUnitState(string(out))
 		if !st.loaded {
 			continue
 		}
-		// A unit with a main process wins over one that is only installed.
-		if !found.loaded || (found.pid == 0 && st.pid != 0) {
+		// A unit with a main process, or still being stopped, wins over one
+		// that is only installed.
+		if !found.loaded || (found.pid == 0 && (st.pid != 0 || (st.stopping && !found.stopping))) {
 			found = st
 		}
 	}
 	if !found.loaded {
-		return mainUnknown, fmt.Errorf("no unit named %q", watchdogUnits)
+		return watchdogLook{}, fmt.Errorf("no unit named %q", watchdogUnits)
 	}
-	if found.stopping {
-		return mainPrevious, nil // also when only its child processes are left
-	}
+	look := watchdogLook{stopping: found.stopping, invocation: found.invocation}
 	if found.pid == 0 {
-		return mainNone, nil
+		look.main = mainNone
+		return look, nil
 	}
 	exe := "/proc/" + strconv.Itoa(found.pid) + "/exe"
 	switch {
 	case sameFile(exe, binaryPath):
-		return mainInstalled, nil
+		look.main = mainInstalled
+		return look, nil
 	case sameFile(exe, binaryPath+".old"):
-		return mainPrevious, nil
+		look.main = mainPrevious
+		return look, nil
 	}
-	return mainUnknown, fmt.Errorf("main process %d runs neither %q nor the binary it replaced", found.pid, binaryPath)
+	return look, fmt.Errorf("main process %d runs neither %q nor the binary it replaced", found.pid, binaryPath)
 }
 
 type unitState struct {
-	loaded   bool
-	stopping bool
-	pid      int
+	loaded     bool
+	stopping   bool
+	pid        int
+	invocation string
 }
 
 func parseUnitState(show string) unitState {
@@ -91,6 +146,8 @@ func parseUnitState(show string) unitState {
 			st.stopping = v == "deactivating"
 		case "MainPID":
 			st.pid, _ = strconv.Atoi(v)
+		case "InvocationID":
+			st.invocation = v
 		}
 	}
 	return st

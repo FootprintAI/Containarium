@@ -414,6 +414,10 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 		return true
 	}
 
+	var view watchdogView
+	look, _ := watchdogMainProcess(binaryPath)
+	view.see(look) // the previous daemon, before its restart
+
 	if initialDelay > 0 {
 		time.Sleep(initialDelay)
 	}
@@ -428,7 +432,8 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 	for time.Since(failingSince) < timeout {
 		// Look at the process first: a 200 that follows is then the new
 		// daemon's, because systemd starts it only once the old one is gone.
-		running, reason := watchdogMainProcess(binaryPath)
+		look, reason := watchdogMainProcess(binaryPath)
+		running := view.see(look)
 		resp, err := client.Get(healthURL) //nolint:noctx
 		healthy := err == nil && resp.StatusCode == http.StatusOK
 		if err == nil {

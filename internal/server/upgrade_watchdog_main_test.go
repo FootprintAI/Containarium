@@ -16,26 +16,26 @@ import (
 // Tests have no service. Unless one says otherwise, the service runs the
 // installed binary, and no test asks the machine's own systemd.
 func init() {
-	watchdogMainProcess = func(string) (watchdogMain, error) { return mainInstalled, nil }
+	watchdogMainProcess = func(string) (watchdogLook, error) { return watchdogLook{main: mainInstalled}, nil }
 }
 
 var realWatchdogMainProcess = watchdogMainProcess
 
 // watchdogRun runs the watchdog over a scripted upgrade. at returns, for the
 // time since the start, what the service runs and whether /health answers.
-func watchdogRun(t *testing.T, timeout, restartWait time.Duration, at func(time.Duration) (watchdogMain, bool)) (bin, logged string, took time.Duration) {
+func watchdogRun(t *testing.T, timeout, restartWait time.Duration, at func(time.Duration) (watchdogLook, bool)) (bin, logged string, took time.Duration) {
 	t.Helper()
 	origMain, origWait := watchdogMainProcess, watchdogRestartWait
 	t.Cleanup(func() { watchdogMainProcess, watchdogRestartWait = origMain, origWait })
 	watchdogRestartWait = restartWait
 
 	start := time.Now()
-	watchdogMainProcess = func(string) (watchdogMain, error) {
-		m, _ := at(time.Since(start))
-		if m == mainUnknown {
-			return m, errors.New("no systemctl")
+	watchdogMainProcess = func(string) (watchdogLook, error) {
+		l, _ := at(time.Since(start))
+		if l.main == mainUnknown {
+			return l, errors.New("no systemctl")
 		}
-		return m, nil
+		return l, nil
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := at(time.Since(start)); !ok {
@@ -63,17 +63,17 @@ func watchdogRun(t *testing.T, timeout, restartWait time.Duration, at func(time.
 // nothing about the new one, and uses up none of its time.
 func TestWatchdogWaitsForPreviousDaemon(t *testing.T) {
 	const ms = time.Millisecond
-	previousFor := func(d time.Duration, then watchdogMain, healthyAt time.Duration) func(time.Duration) (watchdogMain, bool) {
-		return func(at time.Duration) (watchdogMain, bool) {
+	previousFor := func(d time.Duration, then watchdogMain, healthyAt time.Duration) func(time.Duration) (watchdogLook, bool) {
+		return func(at time.Duration) (watchdogLook, bool) {
 			if at < d {
-				return mainPrevious, true
+				return watchdogLook{main: mainPrevious, invocation: "previous"}, true
 			}
-			return then, at >= healthyAt
+			return watchdogLook{main: then, invocation: "new"}, at >= healthyAt
 		}
 	}
 	const never = time.Hour
 	for name, tc := range map[string]struct {
-		at      func(time.Duration) (watchdogMain, bool)
+		at      func(time.Duration) (watchdogLook, bool)
 		want    string
 		wantLog string
 	}{
@@ -99,15 +99,75 @@ func TestWatchdogWaitsForPreviousDaemon(t *testing.T) {
 
 // The clock runs across the restarts of a daemon that crashes on start.
 func TestWatchdogCrashLoopDoesNotRestartClock(t *testing.T) {
-	flip := func(at time.Duration) (watchdogMain, bool) {
+	flip := func(at time.Duration) (watchdogLook, bool) {
 		if at/(50*time.Millisecond)%2 == 0 {
-			return mainInstalled, false
+			return watchdogLook{main: mainInstalled}, false
 		}
-		return mainNone, false
+		return watchdogLook{main: mainNone}, false
 	}
 	bin, _, took := watchdogRun(t, 400*time.Millisecond, time.Minute, flip)
 	if bin != "old" || took > 5*time.Second {
 		t.Errorf("binary %q after %s, want a rollback after the timeout", bin, took)
+	}
+}
+
+// A crashing daemon that leaves a child process behind keeps the service
+// stopping, like the previous daemon did before it. It is still the new one.
+func TestWatchdogCrashLoopThatIsSlowToStop(t *testing.T) {
+	const ms = time.Millisecond
+	for name, gap := range map[string]time.Duration{"gap seen": 60 * ms, "gap never seen": 0} {
+		t.Run(name, func(t *testing.T) {
+			bin, logged, _ := watchdogRun(t, 400*ms, 1500*ms, func(at time.Duration) (watchdogLook, bool) {
+				if at < 100*ms {
+					return watchdogLook{main: mainPrevious, invocation: "previous"}, true
+				}
+				if at < 200*ms { // its main process has ended, a child has not
+					return watchdogLook{main: mainNone, stopping: true, invocation: "previous"}, false
+				}
+				if at < 200*ms+gap {
+					return watchdogLook{main: mainNone, invocation: "previous"}, false
+				}
+				start := (at - 200*ms) / (150 * ms)
+				return watchdogLook{main: mainNone, stopping: true, invocation: "new-" + strconv.Itoa(int(start))}, false
+			})
+			if bin != "old" {
+				t.Errorf("not rolled back: %s", logged)
+			}
+			if strings.Count(logged, "previous daemon is still running") != 1 {
+				t.Errorf("the new daemon was taken for the previous one: %s", logged)
+			}
+		})
+	}
+}
+
+func TestWatchdogView(t *testing.T) {
+	previous := watchdogLook{main: mainPrevious, invocation: "a"}
+	previousStopping := watchdogLook{main: mainPrevious, stopping: true, invocation: "a"}
+	leftBehind := func(id string) watchdogLook { return watchdogLook{main: mainNone, stopping: true, invocation: id} }
+	wrapper := func(id string, stopping bool) watchdogLook {
+		return watchdogLook{main: mainUnknown, stopping: stopping, invocation: id}
+	}
+	for name, tc := range map[string]struct {
+		looks []watchdogLook
+		want  []watchdogMain
+	}{
+		"slow stop, then children":     {[]watchdogLook{previous, previousStopping, leftBehind("a")}, []watchdogMain{mainPrevious, mainPrevious, mainPrevious}},
+		"new one crashed, gap seen":    {[]watchdogLook{previous, {main: mainNone, invocation: "a"}, leftBehind("")}, []watchdogMain{mainPrevious, mainNone, mainNone}},
+		"new one crashed, no gap seen": {[]watchdogLook{previous, leftBehind("b"), leftBehind("c")}, []watchdogMain{mainPrevious, mainNone, mainNone}},
+		"new one seen running":         {[]watchdogLook{previous, {main: mainInstalled, invocation: "b"}, leftBehind("b")}, []watchdogMain{mainPrevious, mainInstalled, mainNone}},
+		"new one stopping":             {[]watchdogLook{previous, {main: mainInstalled, stopping: true, invocation: "b"}}, []watchdogMain{mainPrevious, mainInstalled}},
+		"wrapper, slow stop":           {[]watchdogLook{wrapper("a", false), wrapper("a", true)}, []watchdogMain{mainUnknown, mainPrevious}},
+		"wrapper, new one stopping":    {[]watchdogLook{wrapper("a", false), wrapper("b", true)}, []watchdogMain{mainUnknown, mainUnknown}},
+		"no invocation IDs":            {[]watchdogLook{leftBehind(""), leftBehind("")}, []watchdogMain{mainPrevious, mainPrevious}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var v watchdogView
+			for i, l := range tc.looks {
+				if got := v.see(l); got != tc.want[i] {
+					t.Errorf("look %d: got %v, want %v", i, got, tc.want[i])
+				}
+			}
+		})
 	}
 }
 
@@ -123,7 +183,7 @@ func TestWatchdogUnknownMainProcess(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			bin, logged, _ := watchdogRun(t, 300*time.Millisecond, 700*time.Millisecond,
-				func(time.Duration) (watchdogMain, bool) { return mainUnknown, tc.healthy })
+				func(time.Duration) (watchdogLook, bool) { return watchdogLook{}, tc.healthy })
 			if bin != tc.want {
 				t.Errorf("installed binary = %q, want %q", bin, tc.want)
 			}
@@ -169,7 +229,7 @@ func TestWatchdogMainProcess(t *testing.T) {
 	newPID := start()
 
 	show := func(load, active, pid string) string {
-		return "LoadState=" + load + "\nActiveState=" + active + "\nMainPID=" + pid
+		return "LoadState=" + load + "\nActiveState=" + active + "\nMainPID=" + pid + "\nInvocationID=id-" + pid
 	}
 	absent := show("not-found", "inactive", "0")
 	for name, tc := range map[string]struct {
@@ -179,7 +239,7 @@ func TestWatchdogMainProcess(t *testing.T) {
 		"installed":             {show("loaded", "active", newPID), absent, mainInstalled},
 		"previous":              {show("loaded", "active", oldPID), absent, mainPrevious},
 		"previous stopping":     {show("loaded", "deactivating", oldPID), absent, mainPrevious},
-		"only children left":    {show("loaded", "deactivating", "0"), absent, mainPrevious},
+		"only children left":    {show("loaded", "deactivating", "0"), absent, mainNone},
 		"crash loop":            {show("loaded", "activating", "0"), absent, mainNone},
 		"failed":                {show("loaded", "failed", "0"), absent, mainNone},
 		"something else":        {show("loaded", "active", strconv.Itoa(os.Getpid())), absent, mainUnknown},
@@ -187,6 +247,7 @@ func TestWatchdogMainProcess(t *testing.T) {
 		"no unit":               {absent, absent, mainUnknown},
 		"other name":            {absent, show("loaded", "active", oldPID), mainPrevious},
 		"other name, installed": {absent, show("loaded", "active", newPID), mainInstalled},
+		"other name, children":  {show("loaded", "inactive", "0"), show("loaded", "deactivating", "0"), mainNone},
 		"other name running":    {show("loaded", "inactive", "0"), show("loaded", "active", newPID), mainInstalled},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -195,15 +256,21 @@ func TestWatchdogMainProcess(t *testing.T) {
 				"#!/bin/sh\nfor u; do :; done\nif [ \"$u\" = containarium.service ]; then echo '"+tc.main+"'; else echo '"+tc.other+"'; fi\n")
 			t.Setenv("PATH", path)
 			got, err := realWatchdogMainProcess(bin)
-			if got != tc.want || (err != nil) != (tc.want == mainUnknown) {
-				t.Errorf("got %v (%v), want %v", got, err, tc.want)
+			if got.main != tc.want || (err != nil) != (tc.want == mainUnknown) {
+				t.Errorf("got %v (%v), want %v", got.main, err, tc.want)
+			}
+			if strings.Contains(tc.main+tc.other, "deactivating") != got.stopping {
+				t.Errorf("stopping = %v", got.stopping)
+			}
+			if name == "previous" && got.invocation != "id-"+oldPID {
+				t.Errorf("invocation = %q", got.invocation)
 			}
 		})
 	}
 	t.Run("no systemctl", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
-		if got, err := realWatchdogMainProcess(bin); got != mainUnknown || err == nil {
-			t.Errorf("got %v (%v), want unknown with a reason", got, err)
+		if got, err := realWatchdogMainProcess(bin); got.main != mainUnknown || err == nil {
+			t.Errorf("got %v (%v), want unknown with a reason", got.main, err)
 		}
 	})
 }

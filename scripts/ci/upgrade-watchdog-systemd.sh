@@ -3,6 +3,7 @@
 # (`containariumd service install`), upgrades the running daemon through
 # POST /v1/backends/upgrade against a stand-in sentinel, and checks that:
 #   - an upgrade to a daemon that never answers /health is rolled back
+#   - so is one that keeps crashing and leaves a child that is slow to die
 #   - a healthy upgrade keeps the previous binary as .prev and writes the log
 #   - the old daemon answering /health while it is slow to stop is not taken for
 #     the new one: a bad release is still rolled back, a good one is kept
@@ -10,7 +11,9 @@
 #   - a daemon on another HTTP port is not rolled back by mistake, and its
 #     journal does not call the upgrade watched
 #
-# Usage: DISPOSABLE_HOST=1 upgrade-watchdog-systemd.sh <binary-under-test> [released-binary]
+# Usage: DISPOSABLE_HOST=1 upgrade-watchdog-systemd.sh <binary-under-test> <bad-dir> [released-binary]
+# bad-dir holds the bad releases `hangs` and `crashes`, built from
+# scripts/ci/testdata/upgrade-watchdog-bad (see the workflow).
 # With released-binary the same upgrades also start from that release: its
 # daemon launches the binary under test's watchdog, as on a first upgrade to it.
 #
@@ -22,7 +25,8 @@ set -euo pipefail
 [ "${DISPOSABLE_HOST:-}" = 1 ] || { echo "refusing: set DISPOSABLE_HOST=1 on a machine you can throw away" >&2; exit 2; }
 [ "$(id -u)" = 0 ] && [ -d /run/systemd/system ] || { echo "needs root and systemd as PID 1" >&2; exit 2; }
 NEW="$(realpath "$1")"
-RELEASED="${2:+$(realpath "$2")}"
+BAD="$(realpath "$2")"
+RELEASED="${3:+$(realpath "$3")}"
 
 BIN=/usr/local/bin/containariumd
 LOG=/usr/local/bin/upgrade-watchdog.log
@@ -36,7 +40,7 @@ FAILED=0
 cleanup() {
   [ -z "$SENTINEL_PID" ] || kill "$SENTINEL_PID" 2>/dev/null || true
   systemctl stop containarium 2>/dev/null || true
-  rm -rf "$W"
+  rm -rf "$W" /run/upgrade-watchdog-test-good
 }
 trap cleanup EXIT
 
@@ -65,7 +69,10 @@ daemon_log() { journalctl -u containarium --no-pager -o cat | grep -v '^  ' | ta
 cp "$NEW" "$W/good"
 cp "$NEW" "$W/good2" && printf 'second build' >>"$W/good2"
 # Everything works (smoke test, watchdog) except that the daemon never serves.
-cat >"$W/hangs" <<SH
+cp "$BAD/hangs" "$BAD/crashes" "$W/"
+ln -sfn "$W/good" /run/upgrade-watchdog-test-good
+# The same as a script: its main process is not the installed binary.
+cat >"$W/hangs-script" <<SH
 #!/bin/sh
 [ "\$1" = daemon ] && exec sleep infinity
 exec $W/good "\$@"
@@ -208,11 +215,28 @@ case_slow_stop_healthy() {
   check "log says the upgrade succeeded" logged "upgrade succeeded"
   show
 }
+case_crashes() {
+  say "daemon under test: the new daemon crashes, and each time a child holds the stop"
+  start_from "$W/good"
+  # No pause between two starts, so the watchdog's 5 s polls see little else
+  # than a service that is stopping.
+  printf '[Service]\nTimeoutStopSec=20\nRestartSec=100ms\nRestartSteps=0\n' \
+    >/etc/systemd/system/containarium.service.d/slow-stop.conf
+  systemctl daemon-reload
+  upgrade_to "$W/crashes"
+  check "new daemon is down after the restart" until_ok 15 not_healthy
+  check "the service is being stopped" until_ok 15 stopping
+  check "old binary is restored" until_ok 130 same "$BIN" "$W/good"
+  check "daemon answers /health again" until_ok 60 healthy
+  check "service runs the old binary" running "$W/good"
+  check "log gives the reason" logged "rolling back to .old"
+  show
+}
 case_two_upgrades() {
   say "second upgrade inside the first one's watchdog window"
   start_from "$W/good"; upgrade_to "$W/good2"
   until_ok 30 running "$W/good2" && until_ok 30 healthy
-  upgrade_to "$W/hangs"
+  upgrade_to "$W/hangs-script"
   check "rolled back to the first upgrade" until_ok 130 same "$BIN" "$W/good2"
   check "daemon answers /health again" until_ok 60 healthy
   check "the first watchdog stood down" logged "replaced since this watchdog started"
@@ -241,6 +265,7 @@ if [ -z "${ONLY_RELEASED:-}" ]; then
   case_hangs "daemon under test" "$W/good"
   case_slow_stop_hangs "daemon under test" "$W/good"
   case_slow_stop_healthy
+  case_crashes
   case_two_upgrades
   case_other_port
 fi

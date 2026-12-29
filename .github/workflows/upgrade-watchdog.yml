@@ -17,6 +17,7 @@ on:
       - 'internal/cmd/upgrade_watchdog.go'
       - 'internal/cmd/service.go'
       - 'scripts/ci/upgrade-watchdog-systemd.sh'
+      - 'scripts/ci/testdata/upgrade-watchdog-bad/**'
       - '.github/workflows/upgrade-watchdog.yml'
   # No `branches:` filter: stacked PRs must get checks too (#1215).
   pull_request:
@@ -28,6 +29,7 @@ on:
       - 'internal/cmd/upgrade_watchdog.go'
       - 'internal/cmd/service.go'
       - 'scripts/ci/upgrade-watchdog-systemd.sh'
+      - 'scripts/ci/testdata/upgrade-watchdog-bad/**'
       - '.github/workflows/upgrade-watchdog.yml'
 
 permissions:
@@ -55,8 +57,14 @@ jobs:
           go-version: '1.27.5'
           cache-name: shared
 
-      - name: Build containariumd
-        run: go build -o "$RUNNER_TEMP/containariumd" ./cmd/containariumd
+      - name: Build containariumd and two bad releases
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/containariumd" ./cmd/containariumd
+          mkdir "$RUNNER_TEMP/bad"
+          for mode in hangs crashes; do
+            go build -ldflags "-X main.mode=$mode" -o "$RUNNER_TEMP/bad/$mode" ./scripts/ci/testdata/upgrade-watchdog-bad
+          done
 
       - name: Download a release from before the fix
         # Its daemon launches the new binary's watchdog, as on the first
@@ -74,4 +82,4 @@ jobs:
       - name: Upgrade, roll back, upgrade twice
         run: |
           sudo DISPOSABLE_HOST=1 scripts/ci/upgrade-watchdog-systemd.sh \
-            "$RUNNER_TEMP/containariumd" "$RUNNER_TEMP/released/containariumd-linux-amd64"
+            "$RUNNER_TEMP/containariumd" "$RUNNER_TEMP/bad" "$RUNNER_TEMP/released/containariumd-linux-amd64"
