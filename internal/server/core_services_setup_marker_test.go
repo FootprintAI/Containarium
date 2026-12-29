@@ -517,3 +517,23 @@ func TestEnsureVictoriaMetrics_SlowAnsweringPendingServiceIsRetried(t *testing.T
 		})
 	}
 }
+
+// A daemon stopped in the middle of first-time setup leaves a pending container
+// where Victoria Metrics runs and Grafana does not. The next start must run
+// setup again and leave Grafana up (#4746).
+func TestEnsureVictoriaMetrics_PendingWithGrafanaDownIsSetUpAgain(t *testing.T) {
+	b := newSetupBox(t)
+	b.addRunning(CoreVictoriaMetricsContainer, coreSetupPending)
+	b.vmUp = true
+	cs := newSetupServices(t, b)
+
+	if _, err := cs.EnsureVictoriaMetrics(t.Context(), "10.100.0.242"); err != nil {
+		t.Fatal(err)
+	}
+	if b.ran(vmInstallStep) != 1 || !b.grafanaUp {
+		t.Errorf("setup did not run again and start Grafana; execs:\n%s", strings.Join(b.execs, "\n"))
+	}
+	if got := b.setupState(CoreVictoriaMetricsContainer); got != coreSetupComplete {
+		t.Errorf("marker = %q, want %q", got, coreSetupComplete)
+	}
+}
