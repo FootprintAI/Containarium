@@ -97,6 +97,7 @@ func newFPFixture(t *testing.T, enforceSwitch bool) *fpFixture {
 	}
 	f.w.resolveLevel = func(int64) (uint32, error) { return 1, nil }
 	f.w.statInBox = f.fs.stat
+	f.w.boxReason = func(int64) (pb.FilePolicyBoxUnavailableReason, error) { return boxAvailable, nil }
 	return f
 }
 

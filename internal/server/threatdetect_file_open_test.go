@@ -255,6 +255,9 @@ func TestGetSentryStatus_FilePolicy(t *testing.T) {
 	hub.SetStatsSource(func() (netbpf.FileStats, error) {
 		return netbpf.FileStats{Decisions: 9, Emitted: 8, Suppressed: 1, RingFull: 3, Allowed: 4}, nil
 	})
+	hub.SetUnavailableBoxesSource(func() []*pb.FilePolicyUnavailableBox {
+		return []*pb.FilePolicyUnavailableBox{{Container: "alice-container", Reason: onBtrfs}}
+	})
 	s.SetFilePolicyEvents(hub)
 	resp, err = s.GetSentryStatus(adminCtx(), &pb.GetSentryStatusRequest{})
 	if err != nil {
@@ -267,6 +270,9 @@ func TestGetSentryStatus_FilePolicy(t *testing.T) {
 	if got := resp.GetFilePolicyHookPath(); got != pb.FilePolicyHookPath_FILE_POLICY_HOOK_PATH_BPF_LSM {
 		t.Fatalf("hook path = %v", got)
 	}
+	if b := resp.GetFilePolicyUnavailableBoxes(); len(b) != 1 || b[0].GetContainer() != "alice-container" || b[0].GetReason() != onBtrfs {
+		t.Fatalf("unavailable boxes = %v", b)
+	}
 
 	hub.SetStatus("unavailable (kernel does not support fmod_ret)")
 	resp, _ = s.GetSentryStatus(adminCtx(), &pb.GetSentryStatusRequest{})
@@ -275,5 +281,8 @@ func TestGetSentryStatus_FilePolicy(t *testing.T) {
 	}
 	if got := resp.GetFilePolicyHookPath(); got != pb.FilePolicyHookPath_FILE_POLICY_HOOK_PATH_UNSPECIFIED {
 		t.Fatalf("an unavailable file policy reports hook path %v", got)
+	}
+	if b := resp.GetFilePolicyUnavailableBoxes(); len(b) != 0 {
+		t.Fatalf("a file policy unavailable everywhere lists single boxes: %v", b)
 	}
 }

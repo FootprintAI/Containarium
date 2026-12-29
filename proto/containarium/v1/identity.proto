@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package containarium.v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option go_package = "github.com/footprintai/containarium/pkg/pb/containarium/v1;containariumv1";
+
+// IdentityService answers who the presented credential belongs to (#4678).
+service IdentityService {
+  // WhoAmI reports the identity in the caller's verified token. Any valid
+  // access token may call it; no scope is needed. The token itself is never
+  // returned.
+  rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse) {
+    option (google.api.http) = {
+      get: "/v1/whoami"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Report whose token this is";
+      description: "Returns the username, roles, scopes, expiry and run binding of the verified token the request carries. Any valid access token may call it; no scope is needed. The token is never returned.";
+      tags: "Identity";
+    };
+  }
+}
+
+message WhoAmIRequest {}
+
+message WhoAmIResponse {
+  // The token's subject.
+  string username = 1;
+
+  // The token's roles. Empty when it carries none.
+  repeated string roles = 2;
+
+  // The token's scopes. Empty when scopes_restricted is false.
+  repeated string scopes = 3;
+
+  // False when the token has no scopes claim.
+  bool scopes_restricted = 4;
+
+  // The token's exp claim. Unset when the call was not authenticated by a
+  // token (a gRPC client certificate).
+  google.protobuf.Timestamp expires_at = 5;
+
+  // True when the token is bound to one run.
+  bool run_bound = 6;
+}

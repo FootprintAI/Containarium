@@ -3,7 +3,9 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -45,6 +47,8 @@ const (
 	MDKeyRunID       = "run_id"
 	MDKeyTrackerConn = "tracker_conn"
 	MDKeyRunTenant   = "run_tenant"
+	// MDKeyTokenExpiry is the token's `exp` claim in Unix seconds (#4678).
+	MDKeyTokenExpiry = "token_exp"
 )
 
 // RoleAdmin is the role granted to operator / system tokens. Holders
@@ -292,6 +296,20 @@ func TrackerConnFromGRPCContext(ctx context.Context) (conn string, present bool)
 		return c, true
 	}
 	return "", false
+}
+
+// TokenExpiryFromGRPCContext returns the authenticated token's `exp` claim,
+// propagated through metadata or context the same way JTIFromGRPCContext's
+// claim is. Returns false when the caller was not authenticated by a token.
+func TokenExpiryFromGRPCContext(ctx context.Context) (time.Time, bool) {
+	if md, mdOk := metadata.FromIncomingContext(ctx); mdOk {
+		if vals := md.Get(MDKeyTokenExpiry); len(vals) > 0 {
+			if secs, err := strconv.ParseInt(vals[0], 10, 64); err == nil {
+				return time.Unix(secs, 0), true
+			}
+		}
+	}
+	return TokenExpiryFromContext(ctx)
 }
 
 // RunTenantFromGRPCContext returns the authenticated token's `run_tenant`

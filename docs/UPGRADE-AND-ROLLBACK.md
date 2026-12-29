@@ -159,6 +159,7 @@ containarium backends upgrade <backend-id> --server http://<host>:8080
 - [ ] `sudo containarium doctor` passes on each host.
 - [ ] `containarium list --server <host>` shows the containers in the state they were in before.
 - [ ] `containarium debug <username>` is clean for a sample tenant.
+- [ ] On each backend host, the SSH login wrapper is current (see [SSH login wrapper](#ssh-login-wrapper)).
 - [ ] On a BYOC backend, run the checks in [BYOC-BACKEND-BRINGUP.md](BYOC-BACKEND-BRINGUP.md#verify).
 - [ ] On each Incus host upgraded to v0.123.0 or later, a managed toolchain release is active (see [Managed toolchain](#managed-toolchain-v01230-and-later)).
 
@@ -188,6 +189,42 @@ It prints `releases/<release>`. No such file means no release is active,
 and `BUILD_TOOLS` runs on this host will be refused. Rolling the daemon back
 does not remove the toolchain; to roll the toolchain back, see
 [MANAGED-TOOLCHAINS.md](MANAGED-TOOLCHAINS.md#update-and-rollback).
+
+### SSH login wrapper
+
+`/usr/local/bin/containarium-shell`, the wrapper that takes an SSH login into
+its box, is not part of the daemon binary. No daemon upgrade, `terraform apply`
+or reboot updates it on a host that is already set up. To upgrade it, run the
+installer once on each backend host, from a checkout of the release you
+upgraded to, after the daemon upgrade:
+
+```bash
+sudo bash scripts/setup-ssh-container-proxy.sh
+```
+
+If it reports that the daemon is not serving the wake socket yet, run
+`sudo systemctl restart containarium`.
+
+On a spot host built by the Terraform module, each restart compares the
+installed wrapper with the module's copy
+([startup-spot.sh](../terraform/modules/containarium/scripts/startup-spot.sh)).
+If they differ, or no wrapper is installed, it logs a warning and changes
+nothing, because the installed wrapper may be a newer copy you installed by
+hand (#4653). Look for it on the host:
+
+```bash
+sudo journalctl -b -t containarium-startup | grep -A2 'SSH login wrapper'
+```
+
+- No output: the wrapper is the module's copy, or the host still runs a
+  startup script from before this check. A new script reaches the host with
+  `terraform apply` and runs from the next boot.
+- `differs from the copy in this Terraform module`: run the installer, unless
+  you know the installed wrapper is newer than the module. In that case the
+  warning stops once the module is updated to the same release and applied.
+
+The module's non-spot startup script installs no wrapper and does not check for
+one. Run the installer on such a host too.
 
 ### Sentinel sshpiperd unit
 

@@ -255,8 +255,46 @@ func waitForOutcome(t *testing.T, s *ContainerServer, username, name string, wan
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("run %q never reached outcome %v; last seen: %v", name, want, last)
+	t.Fatalf("run %q never reached outcome %v within %s; last seen: %v\n%s", name, want, timeout, last, boxRunState(s.boxRunLogDir, name))
 	return nil
+}
+
+// boxRunState describes a test run for a timeout message (#4620): each of its
+// files with size, mtime and the start of its content (which step it got to),
+// and the processes still working in dir with their state and kernel wait
+// channel (what it is stuck on).
+func boxRunState(dir, name string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "state of run %q at %s:\n", name, time.Now().UTC().Format(time.RFC3339Nano))
+	files, _ := filepath.Glob(filepath.Join(dir, name+".*"))
+	for _, f := range files {
+		info, err := os.Stat(f)
+		if err != nil {
+			fmt.Fprintf(&b, "  %s: %v\n", filepath.Base(f), err)
+			continue
+		}
+		data, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintf(&b, "  %s: %v\n", filepath.Base(f), err)
+			continue
+		}
+		fmt.Fprintf(&b, "  %s: %d bytes, modified %s: %.300q\n", filepath.Base(f), info.Size(), info.ModTime().UTC().Format(time.RFC3339Nano), data)
+	}
+	if _, err := os.Stat(filepath.Join(dir, name+".exit")); err != nil {
+		fmt.Fprintf(&b, "  no exit sidecar: %v\n", err)
+	}
+	out, err := exec.Command("ps", "-eo", "pid,ppid,pgid,stat,wchan:24,args").CombinedOutput()
+	if err != nil {
+		fmt.Fprintf(&b, "  ps: %v: %s\n", err, out)
+		return b.String()
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		// ps prints newlines in args as '?' or spaces, so a process is one line.
+		if strings.Contains(line, dir) {
+			fmt.Fprintf(&b, "  process: %.300s\n", line)
+		}
+	}
+	return b.String()
 }
 
 // TestStartBoxRun_ProducesARecordListAndTailCanRead is #2193's own required

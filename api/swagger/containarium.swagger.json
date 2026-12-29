@@ -121,6 +121,10 @@
       "description": "EventService provides real-time event streaming"
     },
     {
+      "name": "IdentityService",
+      "description": "IdentityService answers who the presented credential belongs to (#4678)."
+    },
+    {
       "name": "KmsService",
       "description": "KmsService exposes read + migration-trigger operations for the\ntenant-secrets envelope-encryption layer (see\ndocs/security/KMS-ENVELOPE-DESIGN.md). It deliberately does NOT\nexpose backend *configuration* — selecting a KMS backend and\nsupplying its credentials stays an operator/systemd concern\n(CONTAINARIUM_KMS_BACKEND + the per-backend env vars), never an\nover-the-wire action. Every RPC requires the `kms:admin` scope\nAND the admin role; these are platform-wide, not tenant-scoped."
     },
@@ -11697,6 +11701,30 @@
         ]
       }
     },
+    "/v1/whoami": {
+      "get": {
+        "summary": "Report whose token this is",
+        "description": "Returns the username, roles, scopes, expiry and run binding of the verified token the request carries. Any valid access token may call it; no scope is needed. The token is never returned.",
+        "operationId": "IdentityService_WhoAmI",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/WhoAmIResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpc.Status"
+            }
+          }
+        },
+        "tags": [
+          "Identity"
+        ]
+      }
+    },
     "/v1/zap/alerts": {
       "get": {
         "summary": "List ZAP alerts",
@@ -17042,6 +17070,15 @@
       },
       "description": "FilePolicy is a box's file policy (#4002). Stored per backend (the\ndefault) and optionally per container (an override written by\nSetFilePolicy with `container` set), like ProcessPolicy: effective policy\nis override -\u003e backend default -\u003e built-in {LOG_ONLY, no entries}."
     },
+    "FilePolicyBoxUnavailableReason": {
+      "type": "string",
+      "enum": [
+        "FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED",
+        "FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS"
+      ],
+      "default": "FILE_POLICY_BOX_UNAVAILABLE_REASON_UNSPECIFIED",
+      "description": "FilePolicyBoxUnavailableReason is why the file policy cannot work in one box\nof a backend whose kernel side is running.\n\n - FILE_POLICY_BOX_UNAVAILABLE_REASON_BTRFS: The box's root file system is btrfs (a box on a btrfs pool). Each btrfs\nsubvolume reports a device of its own, which is not the one the kernel\nhooks see, so no listed file is expected to match (#4144). The deny list\nrefuses nothing there. An exec allow list stays armed: in an enforced\npolicy it is expected to refuse every program, admitted ones included\n(not yet checked on a real btrfs pool)."
+    },
     "FilePolicyCounters": {
       "type": "object",
       "properties": {
@@ -17222,6 +17259,18 @@
       ],
       "default": "FILE_POLICY_OP_UNSPECIFIED",
       "description": "FilePolicyOp is the operation a policy entry governs.\n\n - FILE_POLICY_OP_OPEN: Opening the file (security_file_open).\n - FILE_POLICY_OP_EXEC: Executing the file (security_bprm_check).\n - FILE_POLICY_OP_WRITE: Events only, in an exec allow-list box: an admitted file was opened for\nwriting. Not a value a policy entry may carry.\n - FILE_POLICY_OP_MMAP: Events only, in an exec allow-list box: a file that is not admitted was\nmapped executable (for example through the dynamic loader)."
+    },
+    "FilePolicyUnavailableBox": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/definitions/FilePolicyBoxUnavailableReason"
+        }
+      },
+      "description": "FilePolicyUnavailableBox is one box the file policy is unavailable for."
     },
     "Finding": {
       "type": "object",
@@ -17571,7 +17620,7 @@
         },
         "transportError": {
           "$ref": "#/definitions/GatewayTransportError",
-          "description": "Set when the call failed before any upstream response (dial, TLS,\ntimeout, ...); UNSPECIFIED otherwise."
+          "description": "Set when the call failed before any upstream response (dial, TLS,\ntimeout, ...), or when a response was cut after its status was sent\n(status is not 0 then); UNSPECIFIED otherwise."
         },
         "latencyMs": {
           "type": "string",
@@ -17625,7 +17674,7 @@
         "GATEWAY_TRANSPORT_ERROR_OTHER"
       ],
       "default": "GATEWAY_TRANSPORT_ERROR_UNSPECIFIED",
-      "description": "GatewayTransportError classifies a call that produced no upstream response.\n\n - GATEWAY_TRANSPORT_ERROR_CANCELED: The caller went away before the upstream answered.\n - GATEWAY_TRANSPORT_ERROR_NO_KEY: The gateway held no key for the provider, so nothing was sent."
+      "description": "GatewayTransportError classifies a call that produced no complete response.\n\n - GATEWAY_TRANSPORT_ERROR_CANCELED: The caller went away before the upstream's answer was complete.\n - GATEWAY_TRANSPORT_ERROR_NO_KEY: The gateway held no key for the provider, so nothing was sent."
     },
     "GetAgentSkillResponse": {
       "type": "object",
@@ -18527,7 +18576,7 @@
         },
         "filePolicy": {
           "type": "string",
-          "description": "Host-side file policy (#4014, design #4002): \"ok\" while the fmod_ret\nprograms are attached and their decisions are flowing, or \"unavailable\n(\u003creason\u003e)\" when they could not be loaded or attached, or the decision\nconsumer died. Nothing is refused while unavailable; the flow rules and\nthe exec and file-open telemetry keep running either way."
+          "description": "Host-side file policy (#4014, design #4002): \"ok\" while the fmod_ret\nprograms are attached and their decisions are flowing, or \"unavailable\n(\u003creason\u003e)\" when they could not be loaded or attached, or the decision\nconsumer died. Nothing is refused while unavailable; the flow rules and\nthe exec and file-open telemetry keep running either way. \"ok\" is about\nthe backend: file_policy_unavailable_boxes lists the boxes it does not\nwork in."
         },
         "filePolicyCounters": {
           "$ref": "#/definitions/FilePolicyCounters",
@@ -18546,6 +18595,14 @@
           "type": "string",
           "format": "int64",
           "description": "Opens in a workspace-watched box whose path the kernel could not\nresolve, so the prefix was never checked; cumulative since the object\nloaded. They also mark the period's trace records incomplete."
+        },
+        "filePolicyUnavailableBoxes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/FilePolicyUnavailableBox"
+          },
+          "description": "Running boxes the file policy is unavailable for although it is \"ok\" on\nthis backend (#4144), as of the last reconcile pass, sorted by container.\nTheir policy is still applied to the kernel; the reason says what follows.\nEmpty while file_policy is not \"ok\": it is then unavailable everywhere."
         }
       }
     },
@@ -27937,6 +27994,42 @@
         }
       },
       "title": "WebhookDelivery represents a single webhook delivery attempt"
+    },
+    "WhoAmIResponse": {
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "description": "The token's subject."
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The token's roles. Empty when it carries none."
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The token's scopes. Empty when scopes_restricted is false."
+        },
+        "scopesRestricted": {
+          "type": "boolean",
+          "description": "False when the token has no scopes claim."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The token's exp claim. Unset when the call was not authenticated by a\ntoken (a gRPC client certificate)."
+        },
+        "runBound": {
+          "type": "boolean",
+          "description": "True when the token is bound to one run."
+        }
+      }
     },
     "WithdrawCapacityResponse": {
       "type": "object",

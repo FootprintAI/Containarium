@@ -624,10 +624,12 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 	filePolicyStatus := "unavailable (not started)"
 	var filePolicyCounters *pb.FilePolicyCounters
 	var filePolicyHook pb.FilePolicyHookPath
+	var filePolicyUnavailable []*pb.FilePolicyUnavailableBox
 	if filePolicySrc != nil {
 		filePolicyStatus = filePolicySrc.Status()
 		if filePolicyStatus == "ok" {
 			filePolicyHook = filePolicySrc.HookPath()
+			filePolicyUnavailable = filePolicySrc.UnavailableBoxes()
 		}
 		if c, ok := filePolicySrc.Counters(); ok && filePolicyStatus == "ok" {
 			filePolicyCounters = &pb.FilePolicyCounters{
@@ -684,6 +686,8 @@ func (s *ThreatDetectionServer) sentryStatus() *pb.GetSentryStatusResponse {
 		FilePolicy:         filePolicyStatus,
 		FilePolicyCounters: filePolicyCounters,
 		FilePolicyHookPath: filePolicyHook,
+
+		FilePolicyUnavailableBoxes: filePolicyUnavailable,
 
 		WorkspaceOpenEventsLost:      wsLost,
 		WorkspaceOpenPathsUnresolved: wsUnresolved,

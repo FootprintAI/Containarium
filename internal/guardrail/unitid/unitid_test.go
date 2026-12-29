@@ -1,6 +1,9 @@
 package unitid
 
-import "testing"
+import (
+	"path"
+	"testing"
+)
 
 func TestBuild(t *testing.T) {
 	for _, c := range []struct {
@@ -148,5 +151,39 @@ func TestIsContextOnly(t *testing.T) {
 		if got := IsContextOnly(id); got != want {
 			t.Fatalf("IsContextOnly(%q) = %v, want %v", id, got, want)
 		}
+	}
+}
+
+// A file path never becomes a reserved id, stays the same file as a path,
+// and two different paths never share an id.
+func TestFromFilePath(t *testing.T) {
+	seen := map[string]string{}
+	for p, want := range map[string]string{
+		"a.txt":          "a.txt",
+		"0:a.txt":        "0:a.txt",
+		"sub/ref:x":      "sub/ref:x",
+		"Ref:x":          "Ref:x",
+		"reference":      "reference",
+		"ref:x":          "./ref:x",
+		"ref:":           "./ref:",
+		"ref:d/x":        "./ref:d/x",
+		"ref:ref:x":      "./ref:ref:x",
+		"manifest:x":     "./manifest:x",
+		"manifest:paths": "./manifest:paths",
+	} {
+		got := FromFilePath(p)
+		if got != want {
+			t.Errorf("FromFilePath(%q) = %q, want %q", p, got, want)
+		}
+		if IsContextOnly(got) {
+			t.Errorf("FromFilePath(%q) = %q, a reserved id", p, got)
+		}
+		if path.Clean(got) != p {
+			t.Errorf("FromFilePath(%q) = %q, which names the file %q", p, got, path.Clean(got))
+		}
+		if other, dup := seen[got]; dup {
+			t.Errorf("%q and %q share the id %q", p, other, got)
+		}
+		seen[got] = p
 	}
 }

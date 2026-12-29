@@ -735,8 +735,9 @@ recipes:
         label: Model-gateway provider
         description: >-
           Overrides which model-gateway provider this workspace runs on
-          (a provider name the daemon's model-gateway knows, lower case,
-          e.g. "gemini-openai" or an operator-registered upstream). Empty
+          (a provider name the daemon's model-gateway knows, lower case, that
+          speaks OpenAI's chat-completions protocol: "openai",
+          "gemini-openai" or an operator-registered upstream). Empty
           keeps the recipe's default (Gemini). Requires the org/user to
           have a key registered for that provider — otherwise the box comes
           up unconfigured, same as no gateway at all.

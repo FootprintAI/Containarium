@@ -57,6 +57,7 @@ var (
 	logoutAll        bool
 	configTokenSrv   string
 	whoamiServerFlag string
+	whoamiVerify     bool
 
 	// Sub-task A7 (umbrella-issue #100): post-login SSH-key
 	// auto-registration. Default behaviour is "prompt the user with
@@ -153,7 +154,14 @@ default, what email + org are associated with it, and when the
 token was issued / expires.
 
 Exit code is non-zero when no credentials are stored for the
-selected server (useful in shell scripts: ` + "`containarium whoami || containarium login`" + `).`,
+selected server (useful in shell scripts: ` + "`containarium whoami || containarium login`" + `).
+
+Without --verify nothing is sent to the server. With --verify the daemon is
+asked whose the token is (--token, CONTAINARIUM_TOKEN, else the stored one) and
+its answer is printed: username, roles, scopes, expiry and whether the token is
+bound to a run. The exit code is non-zero when the daemon refuses the token.
+Without a token, a host:port --server is asked over gRPC and answers for the
+client certificate.`,
 	RunE: runWhoami,
 }
 
@@ -189,6 +197,7 @@ func init() {
 	logoutCmd.Flags().BoolVar(&logoutAll, "all", false, "wipe credentials for all servers")
 
 	whoamiCmd.Flags().StringVar(&whoamiServerFlag, "server", "", "server to query (default: default_server)")
+	whoamiCmd.Flags().BoolVar(&whoamiVerify, "verify", false, "ask the daemon whose the token is, instead of reading the local credentials file")
 
 	configGetTokenCmd.Flags().StringVar(&configTokenSrv, "server", "", "server to read the token for (default: default_server)")
 
@@ -1021,6 +1030,9 @@ func runLogout(cmd *cobra.Command, args []string) error {
 var errNoSession = errors.New("no stored credentials")
 
 func runWhoami(cmd *cobra.Command, args []string) error {
+	if whoamiVerify {
+		return runWhoamiVerify(cmd)
+	}
 	out := cmd.OutOrStdout()
 	path, err := credentials.DefaultPath()
 	if err != nil {

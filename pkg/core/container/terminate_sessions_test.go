@@ -68,7 +68,7 @@ func TestRemoveCollaboratorUser_UsesSharedSessionKill(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := [][]string{
-		{"rm", "-f", "/etc/sudoers.d/owner-container-alice"},
+		{"rm", "/etc/sudoers.d/owner-container-alice", "/run/containarium.authorized_keys.owner-container-alice"},
 		{"loginctl", "terminate-user", "owner-container-alice"},
 		{"pkill", "-KILL", "-u", "owner-container-alice"},
 		{"userdel", "-rf", "owner-container-alice"},
@@ -77,8 +77,8 @@ func TestRemoveCollaboratorUser_UsesSharedSessionKill(t *testing.T) {
 		t.Fatalf("calls = %v, want %v", fake.calls, want)
 	}
 	for i := range want {
-		if !equalArgs(fake.calls[i], want[i]) {
-			t.Errorf("call %d = %v, want %v", i, fake.calls[i], want[i])
+		if got := boxStep(fake.calls[i]); !equalArgs(got, want[i]) {
+			t.Errorf("call %d = %v, want %v", i, got, want[i])
 		}
 	}
 }

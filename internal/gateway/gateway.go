@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -704,6 +705,11 @@ func (gs *GatewayServer) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to register threat-detection service gateway: %w", err)
 	}
 
+	// IdentityService (#4678): whose token this is.
+	if err := pb.RegisterIdentityServiceHandlerFromEndpoint(ctx, mux, grpcTarget, opts); err != nil {
+		return fmt.Errorf("failed to register identity service gateway: %w", err)
+	}
+
 	// Register TrackerService gateway handler — tracker connection CRUD
 	// (#1921 step 2). Verbs against the tracker itself land in #1922.
 	if err := pb.RegisterTrackerServiceHandlerFromEndpoint(ctx, mux, grpcTarget, opts); err != nil {
@@ -1275,6 +1281,10 @@ func annotateContext(ctx context.Context, req *http.Request) metadata.MD {
 	}
 	if tenant, ok := auth.RunTenantFromContext(ctx); ok && tenant != "" {
 		md.Set(auth.MDKeyRunTenant, tenant)
+	}
+	// #4678 — the token's exp, so WhoAmI can report it.
+	if exp, ok := auth.TokenExpiryFromContext(ctx); ok {
+		md.Set(auth.MDKeyTokenExpiry, strconv.FormatInt(exp.Unix(), 10))
 	}
 	return md
 }

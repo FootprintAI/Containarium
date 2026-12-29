@@ -168,6 +168,7 @@ type filePolicyEventSource interface {
 	Status() string
 	Counters() (netbpf.FileStats, bool)
 	HookPath() pb.FilePolicyHookPath
+	UnavailableBoxes() []*pb.FilePolicyUnavailableBox
 	Subscribe(container string, since time.Time, buffer int) (replay []FilePolicyRecord, ch <-chan FilePolicyRecord, cancel func())
 }
 

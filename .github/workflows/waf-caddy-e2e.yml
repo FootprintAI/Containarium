@@ -103,7 +103,7 @@ jobs:
               -run '^TestWAFRealCaddy' ./internal/app/ ./internal/server/ | tee "$RUNNER_TEMP/waf-e2e.log"
           for t in TestWAFRealCaddy TestWAFRealCaddy_StockCaddy TestWAFRealCaddy_EngineMemory TestWAFRealCaddy_TenantPolicy \
               TestWAFRealCaddy_Audit TestWAFRealCaddy_Audit/systemd_journal TestWAFRealCaddy_VirtualPatch TestWAFRealCaddy_VirtualPatchCatalog \
-              TestWAFRealCaddy_VirtualPatchService; do
+              TestWAFRealCaddy_VirtualPatchService TestWAFRealCaddy_VirtualPatchAudit; do
             grep -q -- "--- PASS: ${t} (" "$RUNNER_TEMP/waf-e2e.log" \
               || { echo "::error::${t} did not run and pass"; exit 1; }
           done

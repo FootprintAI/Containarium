@@ -62,6 +62,12 @@ func WriteGatewayCalls(w io.Writer, calls []*pb.GatewayCall) error {
 // typed fields only: "Model call refused: credential invalid (401)".
 func DescribeGatewayCall(c *pb.GatewayCall) string {
 	if te := c.GetTransportError(); te != pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_UNSPECIFIED {
+		if st := c.GetStatus(); st != 0 { // the response had started
+			if te == pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_CANCELED {
+				return fmt.Sprintf("Model call cut off: the caller left before the response ended (%d)", st)
+			}
+			return fmt.Sprintf("Model call cut off: the response did not end properly (%d)", st)
+		}
 		switch te {
 		case pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_NO_KEY:
 			return "Model call refused: the gateway holds no key for " + c.GetProvider()

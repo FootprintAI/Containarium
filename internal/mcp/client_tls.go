@@ -87,6 +87,11 @@ func buildMCPTLSConfig(baseURL string) (*tls.Config, error) {
 }
 
 func mcpInsecureAllowed() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv(mcpAllowInsecureEnv)))
+	return envOptIn(mcpAllowInsecureEnv)
+}
+
+// envOptIn reports whether an opt-in environment variable is switched on.
+func envOptIn(name string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
 	return v == "true" || v == "1" || v == "yes"
 }

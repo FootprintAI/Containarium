@@ -1198,8 +1198,22 @@ func addSSHKeysStagingPath(username string) string {
 // the script only as a positional parameter, never spliced into the
 // script text — same idiom as enablePodmanRestartDurability.
 func (m *Manager) addSSHKeys(containerName, username string, sshKeys []string) error {
-	sshDir := fmt.Sprintf("/home/%s/.ssh", username)
+	content, err := authorizedKeysContent(sshKeys)
+	if err != nil {
+		return err
+	}
+	staging := addSSHKeysStagingPath(username)
+	if err := m.incus.WriteFile(containerName, staging, content, "0600"); err != nil {
+		return fmt.Errorf("failed to write authorized_keys: %w", err)
+	}
+	if err := m.incus.Exec(containerName, placeSSHKeysCmd(username, staging)); err != nil {
+		return fmt.Errorf("failed to install authorized_keys: %w", err)
+	}
+	return nil
+}
 
+// authorizedKeysContent builds an authorized_keys file, one key per line.
+func authorizedKeysContent(sshKeys []string) ([]byte, error) {
 	// Build authorized_keys content safely (no shell involved).
 	// Validate each key to prevent placeholder/template strings (e.g., "YOUR_KEY")
 	// from being written as if they were valid SSH keys.
@@ -1210,27 +1224,24 @@ func (m *Manager) addSSHKeys(containerName, username string, sshKeys []string) e
 			continue
 		}
 		if err := ValidateSSHPublicKey(key); err != nil {
-			return fmt.Errorf("invalid SSH key: %w", err)
+			return nil, fmt.Errorf("invalid SSH key: %w", err)
 		}
 		keysContent.WriteString(key)
 		keysContent.WriteString("\n")
 	}
 
-	staging := addSSHKeysStagingPath(username)
-	if err := m.incus.WriteFile(containerName, staging, []byte(keysContent.String()), "0600"); err != nil {
-		return fmt.Errorf("failed to write authorized_keys: %w", err)
-	}
+	return []byte(keysContent.String()), nil
+}
 
+// placeSSHKeysCmd is the in-box command that installs the staged file as the
+// user's authorized_keys and removes it.
+func placeSSHKeysCmd(username, staging string) []string {
 	// $1 = .ssh dir, $2 = username, $3 = staged content.
 	const placeKeys = `set -e
 install -d -m 700 -o "$2" -g "$2" "$1"
 install -m 600 -o "$2" -g "$2" "$3" "$1/authorized_keys"
 rm -f "$3"`
-	if err := m.incus.Exec(containerName, []string{"/bin/sh", "-c", placeKeys, "sh", sshDir, username, staging}); err != nil {
-		return fmt.Errorf("failed to install authorized_keys: %w", err)
-	}
-
-	return nil
+	return []string{"/bin/sh", "-c", placeKeys, "sh", fmt.Sprintf("/home/%s/.ssh", username), username, staging}
 }
 
 // List lists all containers

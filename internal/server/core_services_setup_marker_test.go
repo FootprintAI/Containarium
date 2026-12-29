@@ -33,6 +33,12 @@ type setupBox struct {
 	postgresUp bool
 	vmUp       bool
 	grafanaUp  bool
+
+	// loginFailures and healthFailures make the corresponding readiness probe
+	// fail that many times before answering, to model a service that is still
+	// starting up.
+	loginFailures  int
+	healthFailures int
 }
 
 func newSetupBox(t *testing.T) *setupBox {
@@ -75,6 +81,10 @@ func newSetupBox(t *testing.T) *setupBox {
 		}
 		if b.offline && (strings.Contains(line, "apt-get ") || strings.Contains(line, "wget ")) {
 			return &incus.ExitError{Code: 100}
+		}
+		if (strings.Contains(line, "localhost:8428/health") || strings.Contains(line, "localhost:3000/api/health")) && b.healthFailures > 0 {
+			b.healthFailures--
+			return &incus.ExitError{Code: 7}
 		}
 		switch {
 		case strings.Contains(line, "CREATE DATABASE d "):
@@ -129,6 +139,10 @@ func newSetupServices(t *testing.T, b *setupBox) *CoreServices {
 	cs := NewCoreServices(b, CoreServicesConfig{PostgresUser: "u", PostgresPassword: "p", PostgresDB: "d"})
 	cs.sleep = func(time.Duration) {}
 	cs.pgLoginProbe = func(context.Context) error {
+		if b.loginFailures > 0 {
+			b.loginFailures--
+			return errors.New("connection refused")
+		}
 		if !b.postgresUp {
 			return errors.New("connection refused")
 		}
@@ -429,6 +443,73 @@ func TestEnsureVictoriaMetrics_PendingButAnsweringIsNotInstalledAgain(t *testing
 			}
 			if b.ran("apt-get") != 0 || b.ran("wget") != 0 {
 				t.Errorf("a working service was installed again; execs:\n%s", strings.Join(b.execs, "\n"))
+			}
+			if got := b.setupState(CoreVictoriaMetricsContainer); got != coreSetupComplete {
+				t.Errorf("marker = %q, want %q", got, coreSetupComplete)
+			}
+		})
+	}
+}
+
+// A pending service whose process is still starting when the daemon comes up
+// must be given its retries before the daemon decides it is broken and runs
+// first-time setup again (#4695).
+func TestEnsurePostgres_SlowAnsweringPendingServiceIsRetried(t *testing.T) {
+	for _, state := range []string{"Running", "Stopped"} {
+		t.Run(state, func(t *testing.T) {
+			b := newSetupBox(t)
+			cs := newSetupServices(t, b)
+
+			b.failMarker = true
+			if _, err := cs.EnsurePostgres(t.Context()); err != nil {
+				t.Fatalf("first start: %v", err)
+			}
+
+			b.failMarker, b.offline = false, true
+			b.Containers[CorePostgresContainer].State = state
+			b.loginFailures = 2
+			b.execs = nil
+			dsn, err := cs.EnsurePostgres(t.Context())
+			if err != nil || dsn == "" {
+				t.Fatalf("slow-starting Postgres was not accepted: dsn set=%t err=%v", dsn != "", err)
+			}
+			if b.loginFailures != 0 {
+				t.Errorf("login probe ran %d times before answering, want all 2 failures consumed", 2-b.loginFailures)
+			}
+			if b.ran("apt-get") != 0 {
+				t.Errorf("a service that answered on a later attempt was installed again; execs:\n%s", strings.Join(b.execs, "\n"))
+			}
+			if got := b.setupState(CorePostgresContainer); got != coreSetupComplete {
+				t.Errorf("marker = %q, want %q", got, coreSetupComplete)
+			}
+		})
+	}
+}
+
+func TestEnsureVictoriaMetrics_SlowAnsweringPendingServiceIsRetried(t *testing.T) {
+	for _, state := range []string{"Running", "Stopped"} {
+		t.Run(state, func(t *testing.T) {
+			b := newSetupBox(t)
+			cs := newSetupServices(t, b)
+
+			b.failMarker = true
+			if _, err := cs.EnsureVictoriaMetrics(t.Context(), "10.100.0.242"); err != nil {
+				t.Fatalf("first start: %v", err)
+			}
+
+			b.failMarker, b.offline = false, true
+			b.Containers[CoreVictoriaMetricsContainer].State = state
+			b.healthFailures = 2
+			b.execs = nil
+			ip, err := cs.EnsureVictoriaMetrics(t.Context(), "10.100.0.242")
+			if err != nil || ip == "" {
+				t.Fatalf("slow-starting metrics services were not accepted: ip=%q err=%v", ip, err)
+			}
+			if b.healthFailures != 0 {
+				t.Errorf("health probe ran %d times before answering, want all 2 failures consumed", 2-b.healthFailures)
+			}
+			if b.ran("apt-get") != 0 || b.ran("wget") != 0 {
+				t.Errorf("a service that answered on a later attempt was installed again; execs:\n%s", strings.Join(b.execs, "\n"))
 			}
 			if got := b.setupState(CoreVictoriaMetricsContainer); got != coreSetupComplete {
 				t.Errorf("marker = %q, want %q", got, coreSetupComplete)

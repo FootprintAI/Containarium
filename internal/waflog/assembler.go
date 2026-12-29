@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/footprintai/containarium/internal/waf/vpatch"
 )
 
 // MarkerRuleID is the rule MarkerDirective defines.
@@ -33,6 +35,8 @@ type Match struct {
 	Host    string
 	RuleIDs []int
 	Blocked bool
+	// VirtualPatch says a virtual patch rule matched, not the tenant's WAF.
+	VirtualPatch bool
 }
 
 const (
@@ -92,7 +96,7 @@ func (a *Assembler) Add(line string) (Match, bool) {
 		return Match{}, false
 	}
 	if l.Msg == violationMsg {
-		return Match{Host: normalizeHost(l.Hostname), RuleIDs: a.take(l.UniqueID), Blocked: true}, true
+		return newMatch(l.Hostname, a.take(l.UniqueID), true), true
 	}
 	if !strings.HasPrefix(l.Msg, "[client ") {
 		return Match{}, false
@@ -115,13 +119,21 @@ func (a *Assembler) Add(line string) (Match, bool) {
 		if err != nil || !slices.ContainsFunc(rules, rejects) {
 			return Match{}, false
 		}
-		return Match{Host: normalizeHost(host), RuleIDs: rules}, true
+		return newMatch(host, rules, false), true
 	}
 	msg, err := strconv.Unquote(l.Msg[at[4]:at[5]])
 	if err == nil && (rejects(id) || (id >= 911000 && id < 949000 && msg != "")) {
 		a.add(tx[1], id)
 	}
 	return Match{}, false
+}
+
+// newMatch is a finished request's match. The patch handler and the tenant's
+// WAF are engines of their own, each with its own id for the request, so the
+// rules of one match are never of both.
+func newMatch(host string, rules []int, blocked bool) Match {
+	return Match{Host: normalizeHost(host), RuleIDs: rules, Blocked: blocked,
+		VirtualPatch: slices.ContainsFunc(rules, vpatch.IsRule)}
 }
 
 // Pending is how many requests are waiting for their last line.
@@ -192,9 +204,10 @@ func (a *Assembler) remove(e *list.Element) *request {
 }
 
 // rejects reports a rule whose match means the request is rejected: the CRS
-// anomaly score reaching the threshold, or a recommended unusable-body rule.
+// anomaly score reaching the threshold, a recommended unusable-body rule, or a
+// virtual patch rule.
 func rejects(id int) bool {
-	return id == 949110 || id == 949111 || (id >= 200002 && id <= 200005)
+	return vpatch.IsRule(id) || id == 949110 || id == 949111 || (id >= 200002 && id <= 200005)
 }
 
 // normalizeHost is the Host header as a route names it.

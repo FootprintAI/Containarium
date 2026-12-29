@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/footprintai/containarium/internal/waf/vpatch"
+	"github.com/footprintai/containarium/internal/waflog"
 )
 
 // IngressPatch is one virtual patch stored as active for a host.
@@ -38,6 +39,17 @@ type PatchOutcome struct {
 	Reason string
 }
 
+// VirtualPatchDirectives is the SecLang of the patch handler for cves: the
+// catalog rules, then, for the audit log, the marker that names the host of a
+// match that nothing interrupted.
+func VirtualPatchDirectives(block bool, cves ...string) (string, error) {
+	directives, err := vpatch.Directives(block, cves...)
+	if err != nil {
+		return "", err
+	}
+	return directives + "\n" + waflog.MarkerDirective, nil
+}
+
 // newCaddyPatchHandler is the patch handler: no CRS, only the patch rules.
 func newCaddyPatchHandler(directives string) CaddyWAFHandler {
 	return CaddyWAFHandler{Handler: "waf", Directives: directives}
@@ -58,7 +70,7 @@ func (p *ProxyManager) planPatches(plan *routePlan, snap IngressWAFSnapshot, pro
 	var handler *CaddyWAFHandler
 	if out != nil {
 		plan.patches = out
-		directives, err := vpatch.Directives(out.Block, cves...)
+		directives, err := VirtualPatchDirectives(out.Block, cves...)
 		if err != nil {
 			out.Reason = err.Error()
 		} else {

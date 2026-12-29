@@ -541,7 +541,8 @@ message GatewayCall {
   // produced (see transport_error).
   int32 status = 7;
   // Set when the call failed before any upstream response (dial, TLS,
-  // timeout, ...); UNSPECIFIED otherwise.
+  // timeout, ...), or when a response was cut after its status was sent
+  // (status is not 0 then); UNSPECIFIED otherwise.
   GatewayTransportError transport_error = 8;
   // Time from the gateway accepting the call to the upstream's response
   // headers (to the failure, when there were none).
@@ -559,13 +560,13 @@ enum GatewayKeyOwner {
   GATEWAY_KEY_OWNER_OPERATOR_FALLBACK = 3;
 }
 
-// GatewayTransportError classifies a call that produced no upstream response.
+// GatewayTransportError classifies a call that produced no complete response.
 enum GatewayTransportError {
   GATEWAY_TRANSPORT_ERROR_UNSPECIFIED = 0;
   GATEWAY_TRANSPORT_ERROR_DIAL = 1;
   GATEWAY_TRANSPORT_ERROR_TLS = 2;
   GATEWAY_TRANSPORT_ERROR_TIMEOUT = 3;
-  // The caller went away before the upstream answered.
+  // The caller went away before the upstream's answer was complete.
   GATEWAY_TRANSPORT_ERROR_CANCELED = 4;
   // The gateway held no key for the provider, so nothing was sent.
   GATEWAY_TRANSPORT_ERROR_NO_KEY = 5;

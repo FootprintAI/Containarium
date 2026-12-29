@@ -104,6 +104,9 @@ var registeredServices = []rpcSurface{
 	{pb.SecurityService_ServiceDesc, "SecurityServer"},
 	{pb.PentestService_ServiceDesc, "PentestServer"},
 	{pb.ZapService_ServiceDesc, "ZapServer"},
+	// #4678 — WhoAmI needs only an authenticated subject: it reports the caller's
+	// own claims, so a token of any scope may call it.
+	{pb.IdentityService_ServiceDesc, "IdentityServer"},
 	{pb.TokensService_ServiceDesc, "TokensServer"},
 	{pb.ThreatDetectionService_ServiceDesc, "ThreatDetectionServer"},
 	{pb.TrackerService_ServiceDesc, "ContainerServer"},
