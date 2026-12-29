@@ -60,11 +60,21 @@ type forwardedCreation struct {
 	listedBefore []string
 }
 
-// newerThanBoxOn reports whether the box backendID lists is older than the
-// create: it was listed there before the create was accepted, or a create sent
-// there earlier is still recorded.
-func (r *forwardedCreation) newerThanBoxOn(backendID string) bool {
-	return slices.Contains(r.listedBefore, backendID) || (r.older != nil && r.older.backendID == backendID)
+// olderBoxBackends returns the backends whose box of the user is older than
+// rec's create: they listed it when the create was accepted, or a create sent
+// there earlier is still recorded. It returns nil for a nil rec. The answer is
+// a copy, since a delete or a late reply changes rec.older.
+func (s *ContainerServer) olderBoxBackends(rec *forwardedCreation) []string {
+	if rec == nil {
+		return nil
+	}
+	s.forwardedMu.Lock()
+	defer s.forwardedMu.Unlock()
+	ids := slices.Clone(rec.listedBefore)
+	if rec.older != nil {
+		ids = append(ids, rec.older.backendID)
+	}
+	return ids
 }
 
 // otherPeersListing returns the peers other than target that list username's
@@ -100,7 +110,7 @@ func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, ba
 	cur := s.forwardedCreations[username]
 	if cur != nil && cur.seq > seq {
 		if backendID != "" && backendID != cur.backendID && (cur.older == nil || cur.older.seq < seq) {
-			cur.older = &forwardedCreation{backendID: backendID, seq: seq}
+			cur.older = &forwardedCreation{backendID: backendID, seq: seq, listedBefore: listedBefore}
 		}
 		return nil
 	}

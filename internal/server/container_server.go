@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1744,6 +1745,9 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		// Not found locally — try peers. The forwarded-create record is read
 		// before the lists, so one stored during the call is kept (#4250).
 		fwdRec := s.loadForwardedCreation(req.Username)
+		// Also read before the lists: a delete applied while they are
+		// fetched forgets the older create, but a list may still name its box.
+		olderBoxes := s.olderBoxBackends(fwdRec)
 		if s.peerPool != nil {
 			authToken := extractAuthToken(ctx)
 			peerContainers, _ := s.peerPool.ListContainers(authToken)
@@ -1755,7 +1759,10 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 					proto.Pool = s.resolvePool(proto.BackendId)
 					proto.SshHost = s.sshHost
 					if fwdRec != nil && fwdRec.backendID != proto.BackendId {
-						if fwdRec.newerThanBoxOn(proto.BackendId) {
+						// Read again for an older create that answered
+						// while the lists were fetched.
+						if slices.Contains(olderBoxes, proto.BackendId) ||
+							slices.Contains(s.olderBoxBackends(fwdRec), proto.BackendId) {
 							// The listed box predates the create, which
 							// is still the last thing that happened (#4615).
 							if c, ok := s.forwardedCreationState(ctx, req.Username); ok {
