@@ -922,6 +922,15 @@ recipes:
         curl -fsS -A "$UA" -X POST http://127.0.0.1:3080/api/auth/register -H 'Content-Type: application/json' \
           -d "{\"name\":\"$CONTAINARIUM_PARAM_AUTH_NAME\",\"username\":\"$LC_USER\",\"email\":\"$CONTAINARIUM_PARAM_AUTH_EMAIL\",\"password\":\"$CONTAINARIUM_PARAM_AUTH_PASSWORD\",\"confirm_password\":\"$CONTAINARIUM_PARAM_AUTH_PASSWORD\"}" \
           >/dev/null 2>&1 || echo 'librechat: owner register failed (may already exist)' >&2
+      # Keep the chosen provider and model in the box for the model-spec
+      # generator: the live-sync timer re-runs it without the deploy's
+      # parameters (#4750). No file means the default provider.
+      - |
+        if [ -n "${CONTAINARIUM_PARAM_INFERENCE_PROVIDER:-}" ] && [ "${CONTAINARIUM_PARAM_INFERENCE_PROVIDER}" != "gemini-openai" ]; then
+          printf '%s\n%s\n' "$CONTAINARIUM_PARAM_INFERENCE_PROVIDER" "$CONTAINARIUM_PARAM_INFERENCE_MODEL" > /opt/lc/inference
+        else
+          rm -f /opt/lc/inference
+        fi
       # Model-specs = SKILLS as hidden personas. Each installed skill becomes a
       # model-spec the user picks BY NAME in LibreChat's selector; the whole
       # conversation then runs under that skill's `promptPrefix` (its hidden
@@ -961,6 +970,18 @@ recipes:
         except Exception:
             skills = []
         MCP_WIRED = os.path.exists("/opt/lc/mcp-server")
+        # Every preset names the endpoint and a model of the deploy's provider
+        # (#4750); the names must match the endpoint block written above.
+        ENDPOINT, MODEL, TOOL_MODEL = "Containarium (Gemini)", "gemini-flash-latest", "gemini-2.5-flash-lite"
+        TOOL_EFFORT = None
+        if os.path.exists("/opt/lc/inference"):
+            with open("/opt/lc/inference") as f:
+                provider, MODEL = f.read().split()
+            ENDPOINT, TOOL_MODEL = "Containarium (your key)", MODEL
+            # OpenAI's gpt-6-luna takes function calling on chat completions
+            # only with reasoning_effort none. Other models may refuse it.
+            if provider == "openai" and MODEL == "gpt-6-luna":
+                TOOL_EFFORT = "none"
         def slug(name):
             s = "".join(c.lower() if c.isalnum() else "-" for c in name).strip("-")
             while "--" in s:
@@ -987,7 +1008,7 @@ recipes:
             out.append("      label: " + json.dumps(label))
             out.append("      default: " + ("true" if dflt else "false"))
             out.append("      preset:")
-            out.append('        endpoint: "Containarium (Gemini)"')
+            out.append("        endpoint: " + json.dumps(ENDPOINT))
             out.append('        endpointType: "custom"')
             if dflt and MCP_WIRED:
                 # Tool-equipped default: custom endpoint + ephemeralAgent.mcp
@@ -995,14 +1016,16 @@ recipes:
                 # (enforced specs don't route there — #773). gemini-2.5-flash-lite
                 # uses standard function-calling; the thinking model requires a
                 # thought_signature echo that LibreChat can't carry (#771).
-                out.append('        model: "gemini-2.5-flash-lite"')
+                out.append("        model: " + json.dumps(TOOL_MODEL))
+                if TOOL_EFFORT:
+                    out.append("        reasoning_effort: " + json.dumps(TOOL_EFFORT))
                 out.append("        promptPrefix: " + json.dumps(instr))
                 out.append('        ephemeralAgent:')
                 out.append('          mcp:')
                 out.append('            - "containarium"')
             else:
                 # Chat-only persona (skills) or no-MCP fallback.
-                out.append('        model: "gemini-flash-latest"')
+                out.append("        model: " + json.dumps(MODEL))
                 out.append("        promptPrefix: " + json.dumps(instr))
         print("\n".join(out))
         PYEOF

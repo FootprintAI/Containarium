@@ -1,0 +1,24 @@
+version: 1.2.1
+modelSpecs:
+  enforce: true
+  prioritize: true
+  list:
+    - name: "skill-code-review"
+      label: "Code Review"
+      default: false
+      preset:
+        endpoint: "Containarium (Gemini)"
+        endpointType: "custom"
+        model: "gemini-flash-latest"
+        promptPrefix: "review"
+    - name: "containarium-workspace"
+      label: "Containarium Workspace"
+      default: true
+      preset:
+        endpoint: "Containarium (Gemini)"
+        endpointType: "custom"
+        model: "gemini-2.5-flash-lite"
+        promptPrefix: "You are the Containarium workspace assistant. Help the user with software development, DevOps, system design, and general technical questions. Be concise and helpful. If you genuinely should not do something, explain why on the merits."
+        ephemeralAgent:
+          mcp:
+            - "containarium"
