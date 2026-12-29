@@ -7,6 +7,180 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.161.0] - 2026-12-29
+
+
+### Added
+
+- **`containarium whoami --verify` asks the daemon whose a token is** (#4678).
+  A new call, `GET /v1/whoami` (`IdentityService.WhoAmI`), answers from the
+  verified token with its username, roles, scopes, expiry and run binding. Any
+  valid access token may call it, and the token is never returned. Without
+  `--verify`, `whoami` still only reads the local credentials file.
+- **`mcp-server` can serve MCP over HTTP** (#4679). It is off by default: set `CONTAINARIUM_MCP_HTTP_ADDR` to switch it
+  on. Each request carries its own bearer token, and only tools on a read-only allow-list are served. Stdio mode stays
+  the default and is unchanged.
+
+### Changed
+
+- **The guardrail hook limits how much one `Read` can ask for** (#4733). `containarium guardrail hook PreToolUse`
+  refuses a `Read` whose requested part is over 24,000 bytes (12,000 for `.json`, `.jsonl`, `.jsonc` and `.ipynb`)
+  and tells the agent to read in smaller parts with `offset` and `limit`. A notebook is measured whole, so one over
+  the limit is read with a shell command instead. The limit drops with a lower
+  `CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS`. Images and PDFs are not affected.
+- **The guardrail hook scans every string of a tool result as text** (#4738). Text that uses only the base64
+  alphabet or holds a NUL byte is no longer passed over; only images and PDFs are, where the agent delivers them as
+  such. A result whose replacement the agent does not use now stops the turn. On a slow machine the detector's default
+  mode can take longer than `--scan-timeout` (2 s) for text from a few KB; the result is then withheld or stops the
+  turn. Raise `--scan-timeout` there, and keep the hook's own `timeout` above it.
+
+### Removed
+
+- **`web-ui/Dockerfile` is removed** (#4369). It could not build: it copied a
+  standalone server that the statically exported web UI does not produce. The
+  web UI is still embedded in the daemon binary (`make web-ui`).
+
+### Fixed
+
+- **The file policy reports itself as unavailable for boxes on btrfs pools**
+  (#4144). A btrfs subvolume reports a device the kernel hooks do not see, so
+  a deny entry refuses nothing in a box whose root file system is btrfs. An
+  armed exec allow list stays armed there and is expected to refuse every
+  program, admitted ones included (not yet checked on a real btrfs pool).
+  `containarium security sentry status` names each running box on btrfs and
+  says so.
+- **Requests matched by a virtual patch are in the audit log** (#4159). Each is
+  recorded as `virtual_patch.blocked` or `virtual_patch.detected` (resource type
+  `virtual_patch_match`) with the hostname and rule ids, under the tenant that
+  owns the hostname, or without a tenant when a current listing of the boxes and
+  routes does not confirm the owner. Before, a detected match was not recorded at all, and a
+  blocked one looked like a tenant WAF block with no rule ids.
+- **A core container whose setup marker was not saved is no longer installed
+  again** (#4257). If the service already answers, the next start skips the
+  package installs and downloads, so a host without outbound network keeps its
+  working database and monitoring. For PostgreSQL the access rules are applied
+  again first: repeated setup now leaves one copy of each `pg_hba.conf` rule and
+  removes a subnet-wide rule an earlier run left behind.
+- **`guardrail scan` and `apply` can no longer skip a file because of its
+  name** (#4440). A file whose path starts with `ref:` or `manifest:` had the
+  id of a context-only unit, so an engine that follows the unit-id convention
+  returned no finding and no gap for it. Such a file is now sent as
+  `./ref:x`, and that is the id `scan --json` shows; `--out` keeps the
+  original name.
+- **An app build over its 60-minute deadline is stopped in the box** (#4606).
+  Only the daemon's wait ended before: `podman build` could keep running and
+  move the app's image tag after a newer deploy. The build and every process it
+  started are now killed.
+- **A deploy whose client has disconnected records how it ended** (#4606). The
+  CLI stops waiting after 10 minutes; an app whose build took longer could stay
+  `BUILDING` although it was running.
+- **Retrying a collaborator add that ran out of time no longer brings back what
+  the first attempt asked for** (#4614). A docker or podman group membership, or
+  a set of SSH keys, from the abandoned attempt could still be applied after the
+  retry had succeeded without it. Those steps are now skipped once a retry has
+  started.
+- **Removing a collaborator also deletes sudoers files that were staged but
+  never installed** (#4614). `sudo` ignored them, but they stayed in the box.
+  The rollback of a failed add deletes them too.
+- **Reusing a box that an earlier run left half prepared no longer loses the
+  unresolved model gateway warning** (#4619). When the daemon ran `post_start`
+  again on such a box and the gateway host could not be resolved, its log line
+  depended on the script's error output arriving in time. The daemon now checks
+  the box, as an async deploy does.
+- **A finished box run is reported finished promptly on a busy disk** (#4620).
+  The run's log was truncated a second time as the run started, which on ext4
+  forces a disk write before the run's exit status is recorded, so an ended run
+  could stay `RUNNING` for seconds.
+- **An otel sidecar image built from a checkout with a strict umask starts
+  again** (#4621). The image kept the file mode of `config.yaml`, so the
+  non-root collector could not read it.
+- **A chat workspace deployed with `inference_provider=openai` can now list
+  models and chat** (#4623). The `librechat` recipe left `/v1` out of the
+  endpoint's base URL, so the model gateway refused every call with a 403.
+  Providers registered through `<NAME>_UPSTREAM_URL` keep their base URL.
+  Redeploy an affected workspace to pick up the fix.
+- **A removed backend no longer comes back from a key sync in flight**
+  (#4643). A sync that was running while the sentinel dropped a backend added
+  it back and could bind released logins to it again. Its result is now
+  dropped.
+  A late disconnect of a tunnel's earlier session no longer
+  removes the backend, keys and certificates of the session that replaced it.
+- **A Terraform-built spot host warns when its SSH login wrapper is not the
+  module's** (#4653). A restart never updated
+  `/usr/local/bin/containarium-shell` on a host that was already set up, and
+  said nothing about it. It still does not replace the wrapper, but it now logs
+  a warning when the wrapper differs from the module's copy or is missing. To
+  upgrade the wrapper, run `scripts/setup-ssh-container-proxy.sh` once on the
+  host (`docs/UPGRADE-AND-ROLLBACK.md`).
+- **RemoveSSHKey can remove a public key whose body contains `/`** (#4656).
+  The REST route treated the key as one path segment, so a `/` (sent as
+  `%2F` and decoded before routing) made the call return 404 and left the
+  key in `authorized_keys`. The route now accepts the rest of the path as
+  the key, the same way a CIDR with a slash is removed.
+- **The daemon logs why it cannot read its saved config again when the reason
+  changes** (#4661). While waiting for PostgreSQL, only the first reason was
+  logged, so a later one, such as a missing privilege, was never shown.
+- **The model gateway no longer empties a streamed response with a large
+  event** (#4662). One event over 4 MiB, such as a generated image, ended the
+  stream as if it were complete and its usage was not counted. The limit is now
+  32 MiB per event, and a larger one ends the stream with an error.
+- **The SSH login wrapper no longer says a box was not started when wake-on-SSH
+  only timed out** (#4663). The daemon can still finish an admitted start after
+  the login gives up, so the wrapper now says the box may still be starting. An
+  explicit refusal still says the box was not started. A host that was already
+  set up keeps its old wrapper: run `scripts/setup-ssh-container-proxy.sh` on
+  it once. A new Terraform spot host gets the updated wrapper from the module.
+- **A collaborator name that starts with `container-` is refused** (#4667).
+  It was accepted before, but its login looked for a box of
+  `<owner>-container` and failed. `audit names` reports existing ones.
+- **The model gateway accounts for a response that is cut part-way** (#4676).
+  When a client left in the middle of a response, the call stayed in the
+  in-flight count for ever and was missing from the call log and the
+  completed/failed counts. It now counts as failed, ends with
+  `END status=aborted` in the log, and is shown as cut off in the call log.
+- **A chat workspace is no longer deployed with an inference provider it cannot
+  use** (#4692). The `librechat` recipe accepted `inference_provider=anthropic`
+  and `=gemini`, and the model gateway then refused every call with a 403. The
+  deploy now fails with a message that names the kinds of provider that work.
+- **`guardrail apply` keeps fixed-format source within column 72** (#4691). A
+  placeholder longer than the value it replaced could push code past column
+  72, so the written copy no longer compiled. Such lines are now broken
+  between words, long literals are split with `&` (the compiler must accept
+  it), and columns 73-80 stay in place. A file that cannot be laid out safely
+  is not written and fails the run.
+  Free-format source and other languages are written as before. Files are
+  taken as fixed format by their extension (`.cbl`, `.cob`, `.cpy`); more can be
+  added with `CONTAINARIUM_GUARDRAIL_FIXED_FORMAT_EXTENSIONS`.
+
+### Security
+
+- **Crew runs made for an org get boxes of their own** (#4641). A `RunCrew` run that carries `on_behalf_of_org_id` provisions its members and its pack producer in that org's boxes (the naming and stamp checks of #4598), and the run's peer sends, peer address lookup and allowed-peers policy resolve boxes through that org (each member's policy is applied again once every member box exists, so a peer whose org box was created later in the run is included), so two orgs running one crew no longer share member boxes. The run-log reader finds a crew member's journal in its recorded box. Runs with no org, graph-runtime members, queue workers, tracker-dispatched runs and the task planner keep the shared boxes. Each org box also holds an A2A credential of its own, so one org's box cannot deliver a task to another's.
+- **`mcp-server` HTTP mode refuses plain HTTP beyond loopback** (#4727). HTTP mode,
+  switched on by `CONTAINARIUM_MCP_HTTP_ADDR`, now refuses to listen on a
+  non-loopback address unless `CONTAINARIUM_MCP_HTTP_ALLOW_PLAINTEXT=true`, because
+  users' bearer tokens would cross the network unencrypted. Put TLS in front of
+  any such address.
+
+### Upgrading
+
+- **An org's next crew run creates its own member boxes** (#4641). Nothing is moved or cleaned: the skills' shared boxes keep the files earlier crew runs left in them. One box is created per org per crew-member skill, with no cap and no automatic cleanup, so delete org boxes that are no longer needed. A crew member that needs a secret or an interactive sign-in set on the shared `agent-<skill>` box has neither in its org box.
+- **Backends with the SSH login wrapper: re-run its installer for the new messages** (#4663). A daemon upgrade does
+  not update an installed wrapper. Run `sudo bash scripts/setup-ssh-container-proxy.sh` once on each backend host. The
+  old wrapper keeps working.
+- **The guardrail hook on each box changes with the daemon** (#4733, #4738). Upgrade the daemon: at its next check it
+  replaces the hook of every running box that has the hook on. If you configured the hook by hand, or point the daemon
+  at a client with `--guardrail-hook-binary`, upgrade that client binary too. Agents are then told to read files over
+  24,000 bytes (12,000 for JSON) in parts. On a slow machine, raise `--scan-timeout` in a hook configured by hand if
+  results of a few KB are withheld.
+
+### Documentation
+
+- **The Terraform module states the minimum scope the sentinel needs** (#4633).
+  The sentinel must have `compute-rw` or `cloud-platform` to start a
+  preempted spot host; `compute-ro` or logging scopes alone break spot
+  recovery. Changing its scopes stops and restarts the sentinel, which
+  interrupts ingress.
+
 ## [0.160.5] - 2026-12-26
 
 ### Fixed
