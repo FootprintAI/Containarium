@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"log"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/footprintai/containarium/internal/auth"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -56,6 +59,8 @@ func watchLog(t *testing.T) *bytes.Buffer {
 // the content of *served.
 func upgradeHost(t *testing.T) (u *AutoUpdater, served *string) {
 	t.Helper()
+	setSentinelPublicKeyEnv(t, "")
+	setDiscoverySecret(t, "")
 	content := goodBinary
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -322,5 +327,57 @@ func TestAutoUpdateTestInterval(t *testing.T) {
 	t.Setenv("CONTAINARIUM_AUTO_UPDATE_TEST_INTERVAL", "3s")
 	if u := NewAutoUpdater("", "", 5*time.Minute); u.firstDelay != 3*time.Second || u.interval != 3*time.Second {
 		t.Errorf("set: %s, %s", u.firstDelay, u.interval)
+	}
+}
+
+// The signature is checked before the record (#4573): an answer this host
+// refuses neither counts as a rolled-back release nor is installed by force.
+func TestRolledBackReleaseAndRequiredSignature(t *testing.T) {
+	ctx := context.Background()
+	u, served := upgradeHost(t)
+	bin := u.binaryPath
+	*served = badBinary
+	u.tick(ctx)
+	watch(t, bin, false)
+	_ = rolledBackReleases(bin, binarySum(t, goodBinary))
+	record := installed(t, UpgradeRecordPath(bin))
+
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/containarium/checksum" {
+			auth.SignSentinelResponseEd25519(w, priv, []byte(binarySum(t, *served)))
+			_, _ = w.Write([]byte(binarySum(t, *served)))
+			return
+		}
+		_, _ = w.Write([]byte(*served))
+	}))
+	t.Cleanup(signed.Close)
+	u.SetVerifier(auth.NewSentinelVerifier(pub, nil), true)
+
+	var skipped *rolledBackError
+	for _, force := range []bool{false, true} {
+		changed, err := u.TriggerNow(ctx, force)
+		if changed || err == nil || errors.As(err, &skipped) || !strings.Contains(err.Error(), "signature") {
+			t.Errorf("unsigned, force=%v: changed=%v err=%v", force, changed, err)
+		}
+	}
+	s := &ContainerServer{}
+	s.SetAutoUpdater(u)
+	if why := s.rolledBackUpgrade(ctx, ""); why != "" {
+		t.Errorf("unsigned answer reported as rolled back: %s", why)
+	}
+	if got := installed(t, UpgradeRecordPath(bin)); got != record || installed(t, bin) != goodBinary {
+		t.Errorf("a refused answer changed the host; record %s", got)
+	}
+
+	u.sentinelURL = signed.URL
+	if _, err := u.TriggerNow(ctx, false); !errors.As(err, &skipped) {
+		t.Errorf("signed: err = %v, want the skip", err)
+	}
+	if s.rolledBackUpgrade(ctx, "") == "" {
+		t.Error("signed answer not reported as rolled back")
+	}
+	if changed, err := u.TriggerNow(ctx, true); !changed || err != nil {
+		t.Errorf("signed, with force: changed=%v err=%v", changed, err)
 	}
 }
