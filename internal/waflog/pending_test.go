@@ -133,7 +133,7 @@ func TestFullPendingTableKeepsNewRequests(t *testing.T) {
 	// when the request is abandoned before phase 2.
 	for i := range 4096 {
 		lines := send(fmt.Sprintf("dangling%d", i), "203.0.113.1", "/", "")
-		for _, l := range lines[:len(lines)-1] { // without the marker
+		for _, l := range lines[:finishingLine(lines)] { // without the marker
 			a.Add(l)
 		}
 	}
