@@ -614,7 +614,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 			}
 		}
 		foundHere := why != "" && len(res.hits) > 0
-		if why == "" && (len(res.hits) > 0 || note.HiddenValue) && replacementRejected(note.Markers, tc.ToolResponse) {
+		if why == "" && (len(res.hits) > 0 || note.HiddenValue && !savedOutput(tc.ToolName, tc.ToolResponse)) && replacementRejected(note.Markers, tc.ToolResponse) {
 			why = "the agent did not use the replacement PostToolUse returned"
 			foundHere = true
 		}

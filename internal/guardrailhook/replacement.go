@@ -2,6 +2,7 @@ package guardrailhook
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 )
 
@@ -90,4 +91,13 @@ func markerExpected(tool string, raw []byte) bool {
 		return !bytes.Contains(raw, []byte(`"persistedOutputPath"`))
 	}
 	return false
+}
+
+// savedOutput reports whether sent is the start of a command's output with the
+// name of the file the agent saved all of it to. With a raised output limit
+// the agent does that after PostToolUse, whose input then does not say so
+// (markerExpected).
+func savedOutput(tool string, sent []byte) bool {
+	var text string
+	return tool == bashTool && json.Unmarshal(sent, &text) == nil && strings.HasPrefix(text, "<persisted-output>\nOutput too large")
 }

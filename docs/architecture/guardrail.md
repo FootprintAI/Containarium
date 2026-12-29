@@ -792,8 +792,10 @@ find nothing in that form. So `PostToolUse` leaves a note for the batch:
 - For a redacted result: the markers. When all are missing and the engine finds a
   value, the turn is stopped. When a value was found only without its NUL
   characters or in decoded text, a flag says so, and the turn is stopped without
-  a finding too. The flag is set only for a `Read` and for a command whose output
-  the agent did not save to a file, because it sends all of their text. After an
+  a finding too. The flag counts only for a `Read` and for a command, because the
+  agent sends all of their text, unless it saved the command's output to a file
+  and sends the start of it: the result says so, or, with a raised
+  `BASH_MAX_OUTPUT_LENGTH`, only what is sent (`<persisted-output>`). After an
   `Edit`, or with long output it cuts, a missing marker means nothing, and only
   the engine's finding counts.
 
