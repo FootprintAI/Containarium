@@ -10,7 +10,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/footprintai/containarium/internal/guardrail"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -421,8 +420,10 @@ func (c *call) postToolUse(ctx context.Context) (*hookOutput, error) {
 	}
 	// The note tells PostToolBatch whether this result was scanned here.
 	// Without it the batch takes the result as not scanned.
-	c.state.noteCall(c.in.SessionID, c.in.ToolUseID, callNote{Scanned: res.notScanned == "", NotScanned: res.notScanned,
-		Markers: addedMarkers(c.in.ToolResponse, redacted)})
+	note := callNote{Scanned: res.notScanned == "", NotScanned: res.notScanned, NoticeExpected: res.noticeExpected,
+		Markers:     addedMarkers(c.in.ToolResponse, redacted),
+		HiddenValue: res.hiddenValue && markerExpected(c.in.ToolName, c.in.ToolResponse)}
+	c.state.noteCall(c.in.SessionID, c.in.ToolUseID, note)
 	c.recordScan(c.in.ToolName, c.in.ToolUseID, pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_TOOL_RESULT,
 		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_REDACTED, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_PENDING, res)
 	if redacted == nil && res.userMessage == "" {
@@ -507,6 +508,10 @@ func (c *call) recordMarkersLeftInInput() {
 //     redacted it, and this event cannot.
 //   - a finding in a result whose replacement the agent did not use: the
 //     markers PostToolUse added are all missing from what is to be sent.
+//     Without a finding too, when PostToolUse noted that the engine would
+//     find none there (callNote.HiddenValue);
+//   - a result PostToolUse could not scan, when the notice that was to
+//     replace it is not in what is to be sent, whatever the scan here says.
 //
 // Any other finding is recorded (UNREDACTED_AT_BATCH) and stops the turn
 // only with BlockOnBatchFinding.
@@ -577,7 +582,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 			}
 		}
 		foundHere := why != "" && len(res.hits) > 0
-		if why == "" && len(res.hits) > 0 && replacementRejected(note.Markers, tc.ToolResponse) {
+		if why == "" && (len(res.hits) > 0 || note.HiddenValue) && replacementRejected(note.Markers, tc.ToolResponse) {
 			why = "the agent did not use the replacement PostToolUse returned"
 			foundHere = true
 		}
@@ -597,12 +602,23 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 			why = "PostToolUse scanned this result"
 		}
 		switch {
+		case foundHere && len(res.hits) == 0:
+			row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED
+			row.Detail = why + "; it replaced a value the engine does not find in the form the agent sends"
+			stopped = append(stopped, row)
 		case foundHere:
 			if replaced || note.NotScanned != "" {
 				row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED
 				row.Detail = why + "; the engine found a value at the batch in what was about to be sent for this call"
 				stopped = append(stopped, row)
 			}
+		case note.NoticeExpected && !replaced:
+			// Whatever the scan says: the text may have changed since
+			// PostToolUse in a way that hides a value from the engine.
+			row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_TURN_STOPPED
+			row.Detail = why + "; the notice that was to replace the result is not in what was about to be sent for this call"
+			stopped = append(stopped, row)
+			stop = true
 		case replaced && res.notScanned == "":
 			row.Outcome = pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_WITHHELD
 			row.Detail = why + "; the replacement was confirmed at the batch, and what was sent in its place was scanned"
@@ -650,6 +666,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		for _, row := range sent {
 			c.record(row)
 		}
+		c.clearBatchNotes()
 		return nil, nil
 	}
 	// Stopping here ends the turn but does not take the result out of the
@@ -661,6 +678,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		c.recordFindings(findings, batchNotHeld)
 		return nil, fmt.Errorf("guardrail: could not hold the session: %w", err)
 	}
+	c.clearBatchNotes()
 	if stop {
 		c.recordFindings(findings, batchHeld)
 	} else {
@@ -683,6 +701,14 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 			" was about to reach the model unredacted, so the turn was stopped. " + heldAdvice}, nil
 	}
 	return &hookOutput{Decision: decisionBlock, Reason: "Guardrail: a tool result that could not be checked or redacted was about to reach the model, so the turn was stopped. " + heldAdvice}, nil
+}
+
+// clearBatchNotes removes the notes of the batch's calls: it is decided, and
+// nothing reads them later.
+func (c *call) clearBatchNotes() {
+	for _, tc := range c.in.ToolCalls {
+		c.state.clearCallNote(c.in.SessionID, tc.ToolUseID)
+	}
 }
 
 // batchFinding is what the engine found at PostToolBatch in one call. why
@@ -867,11 +893,10 @@ func (c *call) instructionsLoaded(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("guardrail: read instruction file: %w", err)
 	}
-	res := &scanned{skippedBinary: 1}
-	if utf8.Valid(b) {
-		if res, err = c.scanUnits(ctx, []*unit{{lines: []string{string(b)}}}, scanMode{}); err != nil {
-			return err
-		}
+	// A string field of the request must be UTF-8.
+	res, err := c.scanUnits(ctx, []*unit{{lines: []string{strings.ToValidUTF8(string(b), "\uFFFD")}}}, scanMode{})
+	if err != nil {
+		return err
 	}
 	c.recordScan("", "", pb.GuardrailHookSource_GUARDRAIL_HOOK_SOURCE_INSTRUCTIONS,
 		pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_RECORDED, pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_NOT_SCANNED_DELIVERED, res)

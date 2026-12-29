@@ -609,7 +609,7 @@ map all stay on the machine the agent runs on; no credential is read.
 | --- | --- |
 | `SessionStart` | Adds context for the model: what a marker is, that an edit with a secret marker is refused, and that a marker cannot be used as the text an edit replaces. |
 | `PreToolUse` | The gate. Denies the call when the engine does not answer within `--engine-wait` (3 s). Denies `WebFetch`. Denies a file tool or a command that names the handler's own state directory (best effort for commands). Denies `Edit` / `Write` / `NotebookEdit` on a designated file (*Designated source write denial*). Restores **personal-data** markers in local file-path arguments and in the new content of `Edit` / `Write` / `NotebookEdit`, and returns the changed input with no permission decision, so the user's own permission rules decide. A **secret** marker, or one this machine did not issue, denies the call: a marker is never written literally into a file. A session-scoped marker (`[EMAIL#1]`, from `guardrail redact --session`) that the current session issued, in that new content, also denies the call (see *Session-scoped markers*). No other tool input is ever restored. Prefixes a `Bash` command with an `EXIT` trap that prints `[exit status N]` when the status is not 0 and then exits 0 (`--wrap-failed-commands`, **off by default**, opt-in; #3765; in the managed drop-in, `--guardrail-hook-wrap-failed-commands` on the daemon, "Managed hook drop-in" below), so a failed command's output takes the `PostToolUse` path below; what a failed command produces otherwise depends on the agent and its settings. **Only where Claude Code will run the wrapped command**: its permission check does not approve `trap` under any rule narrower than all of Bash, so a wrapped call under `Bash(git status *)` is refused outright. The hook wraps only when the session's `permission_mode` is `bypassPermissions`, or it is `default`, `acceptEdits` or `dontAsk` and the managed, user or project settings allow `Bash` or `Bash(*)`; and no settings file has a `Bash` ask rule (an ask rule that matches turns the wrapped call into a refusal) or fails to parse. In `plan` and `auto` mode, and in any mode the hook does not know, a wrapped command is not run, so it is not wrapped. When managed settings set `allowManagedPermissionRulesOnly`, only a managed allow counts. Deny rules still deny a wrapped command. Rules given with `--allowedTools` or `--settings` are not visible to a hook: outside `bypassPermissions`, an allow there does not make the session wrapped, and in any mode an ask rule there can turn a prompt for a wrapped command into a refusal. Not for a background command (`run_in_background`; its output is read later through another tool call), not for `PowerShell`, and not twice. The permission prompt and a denial message show the wrapped command. |
-| `PostToolUse` | Replaces the tool's result with a redacted copy of the same shape. Every string is content, for every tool including ones the handler has never seen; only a short per-tool list of enum-like fields is skipped, and never a path. An array of strings is scanned joined, so a key held as lines is seen whole, and keeps its length. Redaction never changes a JSON type or an object's keys in the result's own structure, because the agent rejects a replacement of the wrong shape whole: a finding in a number or a key there is recorded and left. A result that is one JSON string (how MCP results arrive) is decoded first, and inside it numbers and keys are rewritten too. Binary and base64 strings are skipped and counted. |
+| `PostToolUse` | Replaces the tool's result with a redacted copy of the same shape. Every string is content, for every tool including ones the handler has never seen; only a short per-tool list of enum-like fields is skipped, and never a path. An array of strings is scanned joined, so a key held as lines is seen whole, and keeps its length. Redaction never changes a JSON type or an object's keys in the result's own structure, because the agent rejects a replacement of the wrong shape whole: a finding in a number or a key there is recorded and left. A result that is one JSON string (how MCP results arrive) is decoded first, and inside it numbers and keys are rewritten too. An image or a PDF is passed and counted (*What is scanned as text*). |
 | `PostToolBatch` | The guarantee for tool results. It is the last hook before a batch of results is sent, the only one that is given what will actually be sent, and the only one whose block stops it. It rescans every result, whatever its size. A result the engine cannot scan stops the turn and holds the session, unless it is the handler's own replacement. So does a finding in a result `PostToolUse` did not scan. Any other finding still unredacted is recorded, and stops the turn only with `--block-on-batch-finding`. See *When the engine cannot scan a tool result*. |
 | `UserPromptSubmit` | Blocks a prompt that has a finding, naming the type and never the value. A prompt cannot be rewritten, so a typed prompt with any finding is always blocked, personal data included; the reason says so and points to the prompt wrapper (`containarium guardrail chat`, #4177), which redacts personal data before the prompt reaches the agent and refuses secrets. Background events (`<task-notification>`) arrive here too and are dropped whole. |
 | `InstructionsLoaded` | Scans the instruction file and records; this event cannot change anything. |
@@ -697,8 +697,9 @@ created on first use. The state directory
   process, so an operator can tell whether hooks are firing;
 - `calls/<hash>`, a note per tool call from its earlier hooks to
   `PostToolBatch`: that `PreToolUse` denied it, or whether `PostToolUse`
-  scanned its result and, if not, why. Never text of the call. Written whole
-  or not at all; removed after a day, at the next session start;
+  scanned its result and, if not, why, and what of its replacement must show.
+  Never text of the call. Written whole or not at all; removed once
+  `PostToolBatch` has decided, or after a day, at the next session start;
 - `blocked-sessions/<hash>`, an empty file per held session (see *When the
   engine cannot scan a tool result*). The hold is per session id and is
   removed after 30 days unused; `/clear` starts a new one.
@@ -747,6 +748,12 @@ requested, not what the model received.
   short relative path such as `docs/readme` included. A string holding an
   embedded JSON document is replaced as one string. The row counts the
   numbers, keys and type tokens kept.
+- It also keeps the fixed words the agent itself puts in a result: `notText` in
+  the `file` of a `Read`, and `kind` and `action` in the entries of a `Bash`
+  result's `gitOperation`, each when it is a lowercase word of at most 20 bytes
+  (letters, digits, `_` and `-`). The agent checks a replacement against the
+  shape of the result; with another value there it would drop the replacement
+  and send the original. No marker is written there either.
 - A replacement is requested for the tools in the allowlist. For any other
   result, `PostToolBatch` decides as for any result that is not the
   handler's replacement (below). A result is never replaced by a bare
@@ -759,14 +766,36 @@ content about to be sent to the model. It scans each one with the engine, whatev
 | What is about to be sent for the call | Result | Row |
 | --- | --- | --- |
 | the engine scans it, nothing found; content the scanner does not scan (see *What the hooks do not cover*) is outside this guarantee | sent | none |
+| `PostToolUse` could not scan the result, and the notice that was to replace it is not there, whatever the engine finds now (*A replacement the agent did not use*) | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
 | it carries this call's notice, and the engine scans it and finds nothing | sent | `NOT_SCANNED_WITHHELD` |
 | it carries this call's notice, the engine cannot scan it, and it is only the notice | sent | `NOT_SCANNED_WITHHELD` |
 | it carries this call's notice, the engine cannot scan it as a whole, and there is more (numbers and type tokens the replacement kept, the agent's own framing such as a line number or "has been updated") that the engine then scans on its own and finds nothing in | sent | `NOT_SCANNED_PARTLY_WITHHELD` |
 | it carries this call's notice and more that the engine cannot scan, or finds a value in | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
 | the engine cannot scan it and it does not carry this call's notice: a result no replacement was requested for, a result `PostToolUse` never saw, an error result, another call's notice, or anything else | **turn stopped, session held** | `NOT_SCANNED_TURN_STOPPED` |
 | the engine scans it and finds a value, and `PostToolUse` did not scan this result (it could not, it did not run, or its note for the call is missing, cannot be read or says neither) | **turn stopped, session held**, with a healthy engine too | `UNREDACTED_AT_BATCH`, detail says stopped; `NOT_SCANNED_TURN_STOPPED` too if what is sent carries this call's notice or `PostToolUse` recorded that it could not scan the result. A result `PostToolUse` never ran on gets the `UNREDACTED_AT_BATCH` row only |
-| `PostToolUse` returned a replacement adding markers, none of them is in what is about to be sent, and the engine finds a value: the agent did not use the replacement | **turn stopped, session held**, with no flag | `UNREDACTED_AT_BATCH`, detail says stopped |
+| `PostToolUse` returned a replacement adding markers, none of them is in what is about to be sent, and the engine finds a value, or `PostToolUse` noted that it would find none in this form (*A replacement the agent did not use*): the agent did not use the replacement | **turn stopped, session held**, with no flag | `UNREDACTED_AT_BATCH`, detail says stopped |
 | the engine scans it and finds a value in a result `PostToolUse` scanned | sent; with `--block-on-batch-finding`, **turn stopped, session held** | `UNREDACTED_AT_BATCH`; when the flag stopped the turn, its detail says so |
+
+**A replacement the agent did not use.** The agent says nothing when it drops a
+replacement, and what it then sends can differ from what `PostToolUse` was
+given: a space for each NUL character, a number before each line. The engine may
+find nothing in that form. So `PostToolUse` leaves a note for the batch:
+
+- For a result it could not scan: that the notice must be there. Not when the
+  notice replaced only text the agent does not send (the path of a `Read` of an
+  empty file, what an exit status means), and not when no replacement was asked
+  for, unless the result holds a NUL character. Then the scan at the batch
+  decides.
+- For a redacted result: the markers. When all are missing and the engine finds a
+  value, the turn is stopped. When a value was found only without its NUL
+  characters or in decoded text, a flag says so, and the turn is stopped without
+  a finding too. The flag is set only for a `Read` and for a command whose output
+  the agent did not save to a file, because it sends all of their text. After an
+  `Edit`, or with long output it cuts, a missing marker means nothing, and only
+  the engine's finding counts.
+
+The note holds no value and nothing computed from one but the markers. It is
+removed once the batch is decided.
 
 When the turn is stopped, for any call of the batch or by
 `--block-on-batch-finding`, nothing of the batch is sent: a call whose
@@ -1234,6 +1263,50 @@ labelled with a path whose reference unit is missing (finds nothing, or fails
 the request) is not known: only the fake engine runs in the tests. Measure it
 against a real engine before relying on either outcome.
 
+### What is scanned as text
+
+Every string of a tool result, and every prompt, goes to the engine. The
+characters a string is made of do not matter: a settings file or a list of
+keys that happens to use only the base64 alphabet is text, and so is a string
+with a NUL byte. Two forms are scanned beside the text itself:
+
+- **Without its NUL characters**, when it has any, so that a value they split is
+  found (UTF-16 text read as UTF-8 has one beside each character). The marker
+  goes in the place the value had.
+- **Decoded**, when the whole string, of at least 16 characters, is base64 (either
+  alphabet, line ends allowed) or a base64 data URI, and decodes to UTF-8 text. A
+  finding replaces the whole encoded string by one marker; for personal data the
+  marker stands for the encoded string, which is what an edit puts back. Decoded
+  text with NUL characters is scanned with them and without them: a NUL may
+  separate two values (a process environment) or split one.
+
+**Passed without a scan**, and counted as `SKIPPED_BINARY`: an image (PNG, JPEG,
+GIF, WebP) or a PDF, only where the agent puts one, and only when the field holds
+nothing but base64 data that opens as that format:
+
+| Result | Field |
+| --- | --- |
+| a `Read` of type `image` or `pdf` | `file.base64` |
+| a `Read` of a notebook | `file.cells[].outputs[].image.image_data`, an image only |
+| a content block of type `image` or `document` with a `base64` source | `source.data` |
+| a `Bash` result with `isImage` | `stdout`, a data URI |
+
+In a notebook and a content block the `media_type` beside the data must be one of
+the five types, or absent. The text of a notebook (sources, text outputs) is
+scanned like any other.
+
+A marker or the notice is never written into the image of a notebook or of a
+content block, because the agent would send it as a broken image. A finding there
+takes the whole image out and leaves its marker in the output's text, or in a
+text block. When a result with an image cannot be scanned, no replacement is
+requested and `PostToolBatch` decides (*When the engine cannot scan a tool
+result*).
+
+The same data anywhere else is scanned as text. Long runs of base64 take an
+engine longer than prose of the same size, so a large encoded result can run
+into `--scan-timeout` and is then withheld or stops the turn like any other
+(*When the engine cannot scan a tool result*).
+
 ### Designated source write denial
 
 `PreToolUse` denies `Edit`, `Write` and `NotebookEdit` on a designated file.
@@ -1444,7 +1517,13 @@ who owns the machine.
   cannot be replaced without changing the result's shape. It is recorded.
 - **A file that documents markers** cannot be written with file tools: an
   example marker is one this machine did not issue, so the write is denied.
-- **Binary and base64 content** is not scanned.
+- **Images and PDFs** are passed as they are: text in them is not scanned
+  (*What is scanned as text*).
+- **Encoded text** is decoded only when it is base64 and makes up the whole
+  string. Base64 inside other text (a field of a YAML file, indented lines, a
+  file with line numbers in front, two encoded parts in one string), base64
+  inside base64, and base64 of text that is not UTF-8 are scanned as they are
+  written, and so is any other encoding (hex) or compressed data.
 - **Detection is only as good as the engine.** This repository ships none;
   the mock engine detects nothing.
 - **A tool result the engine cannot scan is withheld or stops the turn**,

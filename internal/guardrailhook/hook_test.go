@@ -439,9 +439,9 @@ func TestPostToolUse_BareStringFromUnknownTool(t *testing.T) {
 	}
 }
 
-func TestPostToolUse_BinaryIsSkippedAndCounted(t *testing.T) {
+func TestPostToolUse_ImageIsSkippedAndCounted(t *testing.T) {
 	h, dir := newHandler(t, nil)
-	blob := strings.Repeat("QUJDREVGR0g=", 40)
+	blob := b64(pngMagic + strings.Repeat("\xff", 400))
 	out := fire(t, h, evPost, postInput("Read", `{}`, `{"type":"image","file":{"base64":`+q(blob)+`},"note":"\u0000raw"}`))
 	if out.HookSpecificOutput != nil {
 		t.Errorf("nothing to redact: %+v", out)
@@ -452,8 +452,8 @@ func TestPostToolUse_BinaryIsSkippedAndCounted(t *testing.T) {
 			skipped = r
 		}
 	}
-	if skipped == nil || skipped.GetCount() != 2 {
-		t.Errorf("want one SKIPPED_BINARY row counting 2 leaves, got %v", skipped)
+	if skipped == nil || skipped.GetCount() != 1 {
+		t.Errorf("want one SKIPPED_BINARY row counting the image, got %v", skipped)
 	}
 }
 
@@ -884,6 +884,7 @@ func TestPostToolBatch_RescanRecordsWhatIsStillUnredacted(t *testing.T) {
 	}
 	// The replacement's marker is still there, so this is an extra finding and
 	// not a replacement the agent dropped.
+	seedMarkers(t, h) // the note of the call went with the first batch
 	out := fire(t, h, evBatch, batchInput(`[{"type":"text","text":`+q("1\tAWS="+secret+" "+synthKey)+`}]`))
 	if out.Decision != "" {
 		t.Errorf("blocking at the batch is off by default: %+v", out)

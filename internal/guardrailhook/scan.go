@@ -68,6 +68,12 @@ type scanned struct {
 	// could not scan: the replacement it requested and what that kept, or
 	// why it requested none. Empty on every other path.
 	asked string
+	// noticeExpected is set by PostToolUse for a result it could not scan
+	// (noticeExpected).
+	noticeExpected bool
+	// hiddenValue is set when a value was found only in another form of the
+	// text (textViews).
+	hiddenValue bool
 	// hitDetail is the note every finding row of this scan carries, "" for
 	// none. A finding left in place has its own note instead.
 	hitDetail     string
@@ -175,6 +181,7 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 	// judge a fragment (a grep line, a diff hunk, a compiler error). When that
 	// cannot be arranged the text is not scanned.
 	ctxUnits, missing, refErr := c.designatedContext()
+	owner, views := addViews(req, mode.path)
 	req.Units = append(req.Units, ctxUnits...)
 	var texts []string
 	for _, u := range units {
@@ -224,6 +231,8 @@ func (c *call) scanUnits(ctx context.Context, units []*unit, mode scanMode) (*sc
 				return nil, fmt.Errorf("guardrail engine: %w", err)
 			}
 			res.notScanned = engineFailureCause(err)
+		} else {
+			res.hiddenValue = foldViews(byUnit, len(units), texts, owner, views)
 		}
 	}
 	if res.notScanned != "" {
@@ -304,6 +313,8 @@ func engineFailureCause(err error) string {
 // its shape.
 type kept struct {
 	numbers, keys, tokens int
+	// shown is set when the notice replaced text the agent sends (notShown).
+	shown bool
 }
 
 func (k kept) String() string {
@@ -358,8 +369,11 @@ func withholdValue(tool string, raw []byte, notice string) (out []byte, k kept, 
 	if err != nil {
 		return nil, kept{}, "", err
 	}
-	w := withholding{notice: notice}
+	w := withholding{tool: tool, notice: notice}
+	n, restore := hideFixedValues(tool, tree)
+	w.kept.tokens += n
 	tree = w.walk(tree, "")
+	restore()
 	switch {
 	case w.media:
 		return nil, kept{}, noReplaceMedia, nil
@@ -421,11 +435,14 @@ func lowerWord(s string) bool {
 }
 
 type withholding struct {
+	tool     string
 	notice   string
 	replaced bool
 	// media is set when no replacement is requested for the result.
 	media bool
-	kept  kept
+	// hidden is set inside a field of notShown.
+	hidden bool
+	kept   kept
 }
 
 func (w *withholding) walk(v any, key string) any {
@@ -434,7 +451,7 @@ func (w *withholding) walk(v any, key string) any {
 		switch {
 		case t == "":
 			return t
-		case mediaFieldNames[key] || isBinary(t):
+		case mediaFieldNames[key]:
 			w.media = true
 			return t
 		case structuralToken(key, t):
@@ -442,10 +459,18 @@ func (w *withholding) walk(v any, key string) any {
 			return t
 		}
 		w.replaced = true
+		w.kept.shown = w.kept.shown || !w.hidden
 		return w.notice
 	case json.Number:
 		w.kept.numbers++
 	case map[string]any:
+		media := mediaIn(w.tool, t)
+		for _, m := range media {
+			if m.pass {
+				w.media = true
+				return v
+			}
+		}
 		if typ, _ := t["type"].(string); mediaBlockTypes[typ] {
 			w.media = true
 			return v
@@ -454,7 +479,15 @@ func (w *withholding) walk(v any, key string) any {
 			if k != "" {
 				w.kept.keys++
 			}
+			was := w.hidden
+			w.hidden = was || notShown[w.tool][k]
 			t[k] = w.walk(e, k)
+			w.hidden = was
+		}
+		for _, m := range media {
+			if m.drop != nil {
+				m.drop(w.notice)
+			}
 		}
 	case []any:
 		for i, e := range t {
@@ -685,7 +718,9 @@ func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scan
 	}
 	w := &walker{tool: tool}
 	rootChanged := new(bool)
+	_, restore := hideFixedValues(tool, tree)
 	w.walk(tree, "", func(nv any) { tree = nv }, []*bool{rootChanged})
+	restore()
 	res, err := c.scanUnits(ctx, w.units, mode)
 	if err != nil {
 		return nil, nil, err
@@ -704,6 +739,7 @@ func (c *call) scanValue(ctx context.Context, tool string, raw []byte, mode scan
 		} else {
 			res.asked = "a replacement was requested; " + k.String()
 		}
+		res.noticeExpected = noticeExpected(k, raw)
 		return out, res, nil
 	}
 	if !*rootChanged {
