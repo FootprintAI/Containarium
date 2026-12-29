@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/footprintai/containarium/internal/client"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"github.com/spf13/cobra"
 )
@@ -23,13 +22,13 @@ var appListCmd = &cobra.Command{
 
 Examples:
   # List all apps
-  containarium app list --server <host:port> --user alice
+  containarium app list --http --server <url> --user alice
 
   # List in JSON format
-  containarium app list --format json
+  containarium app list --format json --http --server <url> --user alice
 
   # Filter by state
-  containarium app list --state running`,
+  containarium app list --state running --http --server <url> --user alice`,
 	Aliases: []string{"ls"},
 	RunE:    runAppList,
 }
@@ -47,11 +46,11 @@ func runAppList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--server is required")
 	}
 
-	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
+	apps, err := newAppClient()
 	if err != nil {
 		return fmt.Errorf("failed to connect to server: %w", err)
 	}
-	defer func() { _ = grpcClient.Close() }()
+	defer func() { _ = apps.Close() }()
 
 	// Parse state filter
 	stateFilter := pb.AppState_APP_STATE_UNSPECIFIED
@@ -72,7 +71,7 @@ func runAppList(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	apps, totalCount, err := grpcClient.ListApps(appListUsername, stateFilter)
+	list, totalCount, err := apps.ListApps(appListUsername, stateFilter)
 	if err != nil {
 		return fmt.Errorf("failed to list apps: %w", err)
 	}
@@ -80,9 +79,9 @@ func runAppList(cmd *cobra.Command, args []string) error {
 	// Output based on format
 	switch appListFormat {
 	case "table":
-		printAppTableFormat(apps, totalCount)
+		printAppTableFormat(list, totalCount)
 	case "json":
-		return printAppJSONFormat(apps)
+		return printAppJSONFormat(list)
 	default:
 		return fmt.Errorf("unknown format: %s (use: table, json)", appListFormat)
 	}

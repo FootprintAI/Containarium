@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/footprintai/containarium/internal/client"
 	"github.com/spf13/cobra"
 )
 
@@ -21,7 +20,7 @@ var appStopCmd = &cobra.Command{
 The application can be started again later using 'containarium app start'.
 
 Examples:
-  containarium app stop myapp --server <host:port> --user alice`,
+  containarium app stop myapp --http --server <url> --user alice`,
 	Args: cobra.ExactArgs(1),
 	RunE: runAppStop,
 }
@@ -33,7 +32,7 @@ var appStartCmd = &cobra.Command{
 	Long: `Start a previously stopped application.
 
 Examples:
-  containarium app start myapp --server <host:port> --user alice`,
+  containarium app start myapp --http --server <url> --user alice`,
 	Args: cobra.ExactArgs(1),
 	RunE: runAppStart,
 }
@@ -45,7 +44,7 @@ var appRestartCmd = &cobra.Command{
 	Long: `Restart an application by stopping and starting it.
 
 Examples:
-  containarium app restart myapp --server <host:port> --user alice`,
+  containarium app restart myapp --http --server <url> --user alice`,
 	Args: cobra.ExactArgs(1),
 	RunE: runAppRestart,
 }
@@ -72,13 +71,13 @@ func runAppStop(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--user is required")
 	}
 
-	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
+	apps, err := newAppClient()
 	if err != nil {
 		return fmt.Errorf("failed to connect to server: %w", err)
 	}
-	defer func() { _ = grpcClient.Close() }()
+	defer func() { _ = apps.Close() }()
 
-	app, err := grpcClient.StopApp(lifecycleUsername, appName)
+	app, err := apps.StopApp(lifecycleUsername, appName)
 	if err != nil {
 		return fmt.Errorf("failed to stop app: %w", err)
 	}
@@ -100,13 +99,13 @@ func runAppStart(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--user is required")
 	}
 
-	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
+	apps, err := newAppClient()
 	if err != nil {
 		return fmt.Errorf("failed to connect to server: %w", err)
 	}
-	defer func() { _ = grpcClient.Close() }()
+	defer func() { _ = apps.Close() }()
 
-	app, err := grpcClient.StartApp(lifecycleUsername, appName)
+	app, err := apps.StartApp(lifecycleUsername, appName)
 	if err != nil {
 		return fmt.Errorf("failed to start app: %w", err)
 	}
@@ -129,14 +128,14 @@ func runAppRestart(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--user is required")
 	}
 
-	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
+	apps, err := newAppClient()
 	if err != nil {
 		return fmt.Errorf("failed to connect to server: %w", err)
 	}
-	defer func() { _ = grpcClient.Close() }()
+	defer func() { _ = apps.Close() }()
 
 	fmt.Printf("Restarting application %s...\n", appName)
-	app, err := grpcClient.RestartApp(lifecycleUsername, appName)
+	app, err := apps.RestartApp(lifecycleUsername, appName)
 	if err != nil {
 		return fmt.Errorf("failed to restart app: %w", err)
 	}
