@@ -742,6 +742,17 @@ recipes:
           have a key registered for that provider — otherwise the box comes
           up unconfigured, same as no gateway at all.
         type: string
+      # inference_model (#4749): LibreChat refuses a custom endpoint whose
+      # models.default is missing or empty. The daemon fills the fallback in
+      # before post_start (resolveInferenceModel).
+      - name: inference_model
+        label: Model
+        description: >-
+          Model to use when inference_provider is not the default; the live
+          model list is still fetched from the provider. "openai" falls back to
+          "gpt-6-luna"; any other provider requires it. Ignored on the default
+          provider.
+        type: string
       - name: skills
         label: Installed skills (hidden personas)
         description: >-
@@ -782,8 +793,9 @@ recipes:
       # explicitly "gemini-openai", the recipe's own default) keeps the curated
       # Gemini model list below byte-for-byte; anything else is an
       # OpenAI-compatible provider the org/user registered their own key for,
-      # so LibreChat fetches its live model list through the gateway instead of
-      # a hard-coded one (`models: { fetch: true }`) — the daemon only minted
+      # so LibreChat fetches its live model list through the gateway
+      # (`fetch: true`); `default` holds the one inference_model, because
+      # LibreChat exits on a missing or empty list (#4749). The daemon only minted
       # this box a token for that provider if it actually holds a key for it
       # (gatewayEnvForRecipe), so this branch never runs without one.
       # The built-in "openai" serves its calls under /v1 and the gateway refuses
@@ -795,7 +807,8 @@ recipes:
           if [ -n "${CONTAINARIUM_PARAM_INFERENCE_PROVIDER:-}" ] && [ "${CONTAINARIUM_PARAM_INFERENCE_PROVIDER}" != "gemini-openai" ]; then
             BASE="$CONTAINARIUM_MODEL_GATEWAY_URL"
             if [ "${CONTAINARIUM_PARAM_INFERENCE_PROVIDER}" = "openai" ]; then BASE="$BASE/v1"; fi
-            printf 'version: 1.2.1\ncache: true\nendpoints:\n  custom:\n    - name: "Containarium (your key)"\n      apiKey: "${CTN_GATEWAY_TOKEN}"\n      baseURL: "%s"\n      models: { fetch: true }\n' "$BASE" > /opt/lc/librechat.yaml
+            LC_MODEL="${CONTAINARIUM_PARAM_INFERENCE_MODEL:?librechat: inference_model is required for this provider}"
+            printf 'version: 1.2.1\ncache: true\nendpoints:\n  custom:\n    - name: "Containarium (your key)"\n      apiKey: "${CTN_GATEWAY_TOKEN}"\n      baseURL: "%s"\n      models:\n        default: ["%s"]\n        fetch: true\n' "$BASE" "$LC_MODEL" > /opt/lc/librechat.yaml
           else
             printf 'version: 1.2.1\ncache: true\nendpoints:\n  custom:\n    - name: "Containarium (Gemini)"\n      apiKey: "${CTN_GATEWAY_TOKEN}"\n      baseURL: "%s/v1beta/openai"\n      models:\n        default: ["gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-2.5-flash"]\n        fetch: false\n      titleConvo: true\n      titleModel: "gemini-flash-latest"\n      modelDisplayLabel: "Containarium Gemini"\n' "$CONTAINARIUM_MODEL_GATEWAY_URL" > /opt/lc/librechat.yaml
           fi
@@ -887,17 +900,22 @@ recipes:
       - podman rm -f mongo librechat 2>/dev/null || true
       - podman run -d --name mongo --restart=always --network host -v /opt/lc/mongo:/data/db docker.io/library/mongo:7 >/dev/null
       - 'podman run -d --name librechat --restart=always --network host --env-file /opt/lc/.env -v /opt/lc/librechat.yaml:/app/librechat.yaml:ro ${LC_MCP_MOUNTS:-} "ghcr.io/danny-avila/librechat:${CONTAINARIUM_PARAM_LIBRECHAT_VERSION}" >/dev/null'
-      # Wait for the API, create the OWNER from params (first user = owner), named
+      # Wait (bounded) for the API, failing the deploy if it never answers
+      # (#4749), then create the OWNER from params (first user = owner), named
       # after the deploying user (the cloud passes auth_name/auth_email). NOTE: the
       # agents API rejects requests with no User-Agent ("Illegal request"), so all
       # agent/auth calls below send one.
       - |
         UA="Mozilla/5.0 (X11; Linux x86_64) Chrome/120 Safari/537.36"
         for i in $(seq 1 60); do
-          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3080/ 2>/dev/null || echo 000)
+          code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:3080/ 2>/dev/null || true)
           if [ "$code" = "200" ]; then break; fi
           sleep 3
         done
+        if [ "$code" != "200" ]; then
+          echo 'librechat: the workspace did not answer on port 3080; see "podman logs librechat" in the box' >&2
+          exit 1
+        fi
         # Username derived from the email local-part (sanitized to a valid handle).
         LC_USER=$(printf '%s' "${CONTAINARIUM_PARAM_AUTH_EMAIL%%@*}" | tr -cd 'a-zA-Z0-9._-' | cut -c1-40)
         [ -n "$LC_USER" ] || LC_USER=owner
@@ -1220,6 +1238,18 @@ recipes:
         podman run -d --name lcproxy --restart=always --network host \
           -v /opt/wsauth/Caddyfile:/etc/caddy/Caddyfile:ro \
           docker.io/library/caddy:2 >/dev/null
+      # The deploy succeeds only once the workspace answers on the port it
+      # exposes: LibreChat was restarted above and the proxy is new (#4749).
+      - |
+        for i in $(seq 1 60); do
+          code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/ 2>/dev/null || true)
+          if [ "$code" = "200" ]; then break; fi
+          sleep 3
+        done
+        if [ "$code" != "200" ]; then
+          echo 'librechat: the workspace did not answer on port 8080; see "podman logs librechat" and "podman logs lcproxy" in the box' >&2
+          exit 1
+        fi
 
   # RisingWave is a streaming database that speaks the Postgres wire protocol.
   # `single_node` collapses meta + compute + frontend + compactor into one

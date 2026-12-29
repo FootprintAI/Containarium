@@ -125,17 +125,27 @@ func TestLibreChatPostStart_GeminiExplicit_Golden(t *testing.T) {
 // the gateway instead of a literal list. An operator-registered provider keeps
 // the gateway URL as it is; the built-in openai gets its /v1 (#4623).
 func TestLibreChatPostStart_CustomProvider_Golden(t *testing.T) {
-	for _, tc := range []struct{ provider, golden string }{
-		{"acmeai", "librechat-custom-provider.yaml.golden"},
-		{"openai", "librechat-openai.yaml.golden"},
+	for _, tc := range []struct{ provider, model, golden string }{
+		{"acmeai", "acme-org/acme-small:7b", "librechat-custom-provider.yaml.golden"},
+		{"openai", defaultInferenceModels["openai"], "librechat-openai.yaml.golden"},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			got := runLibreChatConfigStep(t, map[string]string{
 				"CONTAINARIUM_MODEL_GATEWAY_URL":        "http://10.0.0.1:8080/v1/model/" + tc.provider,
 				"CONTAINARIUM_GATEWAY_TOKEN":            "test-gateway-token",
 				"CONTAINARIUM_PARAM_INFERENCE_PROVIDER": tc.provider,
+				"CONTAINARIUM_PARAM_INFERENCE_MODEL":    tc.model,
 			})
 			librechatGolden(t, tc.golden, got)
+			// LibreChat refuses the file, and exits, without a non-empty
+			// models.default (#4749).
+			var cfg librechatEndpointConfig
+			if err := yaml.Unmarshal([]byte(got), &cfg); err != nil {
+				t.Fatalf("parse librechat.yaml: %v\n%s", err, got)
+			}
+			if len(cfg.Endpoints.Custom) != 1 || !slices.Equal(cfg.Endpoints.Custom[0].Models.Default, []string{tc.model}) {
+				t.Errorf("models.default is not [%q]:\n%s", tc.model, got)
+			}
 			if !strings.Contains(got, `fetch: true`) {
 				t.Errorf("custom endpoint missing models.fetch=true: %s", got)
 			}
@@ -155,6 +165,9 @@ type librechatEndpointConfig struct {
 	Endpoints struct {
 		Custom []struct {
 			BaseURL string `yaml:"baseURL"`
+			Models  struct {
+				Default []string `yaml:"default"`
+			} `yaml:"models"`
 		} `yaml:"custom"`
 	} `yaml:"endpoints"`
 }
@@ -225,6 +238,7 @@ func TestLibreChatPostStart_BaseURLReachesUpstream(t *testing.T) {
 				"CONTAINARIUM_MODEL_GATEWAY_URL":        gw.URL + "/v1/model/" + tc.provider,
 				"CONTAINARIUM_GATEWAY_TOKEN":            tok,
 				"CONTAINARIUM_PARAM_INFERENCE_PROVIDER": tc.provider,
+				"CONTAINARIUM_PARAM_INFERENCE_MODEL":    "m",
 			})
 			if err := yaml.Unmarshal([]byte(rendered), &cfg); err != nil {
 				t.Fatalf("parse librechat.yaml: %v\n%s", err, rendered)
