@@ -33,7 +33,8 @@ timeout; it is not meant to be run by hand.
   PreToolUse          deny the call if the engine is not ready; deny WebFetch;
                       restore personal-data markers in file paths and in the
                       new content of Edit / Write / NotebookEdit; deny a
-                      secret marker or an unknown one; where the settings
+                      secret marker or an unknown one; refuse a Read whose
+                      requested part is over the size limit; where the settings
                       allow all of Bash, prefix a Bash command so a failed
                       one is redacted too (--wrap-failed-commands, off by default)
   PostToolUse         replace the tool's result with a redacted copy; when

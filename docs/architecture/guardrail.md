@@ -1293,6 +1293,33 @@ a filesystem restriction. It does not cover:
 Do not rely on the hook as the only control for such files; use filesystem
 permissions or a mount that is read-only to the agent.
 
+### Read size check
+
+`PreToolUse` refuses a `Read` whose requested part is larger than a limit, so
+a large file is read in parts (#4733).
+
+| File | Limit |
+|---|---|
+| `.json`, `.jsonl`, `.jsonc`, `.ipynb` | 12,000 bytes |
+| other text | 24,000 bytes |
+| `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.pdf` | not checked: not returned as text |
+
+- **What is measured**: the bytes on disk of the lines the call asks for, from
+  `offset` for `limit` lines, or to the end of the file without a `limit`. No
+  other option of the tool changes the limit.
+- **Where the numbers come from**: with Claude Code 2.1.358, a part of a file
+  is treated as large from 25,000 characters (12,500 for JSON) under the
+  default read output budget, and never below that in the sizes measured. A
+  byte is at least one character, so an allowed part stays under it. A lower
+  `CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS` lowers both limits in proportion;
+  a higher one does not raise them. Measure again after a client upgrade.
+- **Cannot be divided**: a line longer than the limit, and a notebook over it,
+  cannot be read with `Read`; the refusal points to a shell command.
+- **A UTF-16 file** is measured whole.
+- **Not covered**: a file the client takes in without a `Read` call (an
+  `@`-mention, for example), and a read budget the client changes without the
+  environment variable.
+
 ### What the hooks do not cover
 
 The hooks protect against **accidental disclosure by a cooperative agent**.
