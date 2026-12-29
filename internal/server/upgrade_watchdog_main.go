@@ -44,7 +44,7 @@ var watchdogMainProcess = func(binaryPath string) (watchdogMain, error) {
 		out, err := exec.CommandContext(ctx, "systemctl", "show", // #nosec G204 -- constant arguments
 			"--property=LoadState", "--property=ActiveState", "--property=MainPID", name).Output()
 		if err != nil {
-			return mainUnknown, fmt.Errorf("systemctl show %s: %w", name, err)
+			return mainUnknown, fmt.Errorf("systemctl show %q: %w", name, err)
 		}
 		st := parseUnitState(string(out))
 		if !st.loaded {
@@ -56,7 +56,7 @@ var watchdogMainProcess = func(binaryPath string) (watchdogMain, error) {
 		}
 	}
 	if !found.loaded {
-		return mainUnknown, fmt.Errorf("no unit named %s", strings.Join(watchdogUnits, " or "))
+		return mainUnknown, fmt.Errorf("no unit named %q", watchdogUnits)
 	}
 	if found.stopping {
 		return mainPrevious, nil // also when only its child processes are left
@@ -71,7 +71,7 @@ var watchdogMainProcess = func(binaryPath string) (watchdogMain, error) {
 	case sameFile(exe, binaryPath+".old"):
 		return mainPrevious, nil
 	}
-	return mainUnknown, fmt.Errorf("main process %d runs neither %s nor the binary it replaced", found.pid, binaryPath)
+	return mainUnknown, fmt.Errorf("main process %d runs neither %q nor the binary it replaced", found.pid, binaryPath)
 }
 
 type unitState struct {

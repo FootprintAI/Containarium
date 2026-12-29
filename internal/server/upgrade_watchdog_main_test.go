@@ -135,25 +135,31 @@ func TestWatchdogUnknownMainProcess(t *testing.T) {
 }
 
 func TestWatchdogMainProcess(t *testing.T) {
-	sleepPath, err := exec.LookPath("sleep")
+	// A shell, because it is a program of its own on every distribution, while
+	// sleep can be a multi-call binary that does not work from a copy.
+	shell, err := filepath.EvalSymlinks("/bin/sh")
 	if err != nil {
-		t.Skip("no sleep")
+		t.Fatal(err)
 	}
 	// A real process whose executable is moved to .old, as an upgrade does.
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "containariumd")
-	content, err := os.ReadFile(sleepPath)
+	content, err := os.ReadFile(shell)
 	if err != nil {
 		t.Fatal(err)
 	}
 	start := func() string {
 		writeExecutable(t, bin, string(content))
-		cmd := exec.Command(bin, "60")
-		cmd.Args[0] = "sleep"
+		cmd := exec.Command(bin, "-c", "read line") // until stdin closes
+		cmd.Args[0] = "sh"
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Wait() })
 		return strconv.Itoa(cmd.Process.Pid)
 	}
 	oldPID := start()
