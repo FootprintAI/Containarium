@@ -284,7 +284,7 @@ func TestJournalReadShortensACutLine(t *testing.T) {
 	send := engine(t, app.IngressWAFPolicy{Block: true})
 	uri := "/?q=" + strings.Repeat("x", 200<<10)
 	lines := send("tx1", "app.example.com", uri, jndi)
-	rule, violation := lines[0], lines[len(lines)-1]
+	rule, violation := lines[0], lines[finishingLine(lines)]
 	encoded, _ := json.Marshal(strconv.Quote(uri))
 	inRule := string(encoded[1 : len(encoded)-1]) // the URI as the rule line carries it
 	inViolation, _ := json.Marshal(uri)
@@ -376,8 +376,6 @@ func ruleLine(id string) func([]string) int {
 	}
 }
 
-func lastLine(lines []string) int { return len(lines) - 1 }
-
 func readAll(t *testing.T, entries []string) waflog.Batch {
 	t.Helper()
 	got, err := waflog.Journal{Exec: standIn(t, strings.Join(append(entries, "-- cursor: end"), "\n")),
@@ -425,7 +423,7 @@ func TestJournalScriptAnyLastPiece(t *testing.T) {
 	}{
 		{"detect, 949110 line", false, ruleLine("949110")},
 		{"detect, 944150 line", false, ruleLine("944150")},
-		{"block, interruption line", true, lastLine},
+		{"block, interruption line", true, finishingLine},
 		{"block, 949110 line", true, ruleLine("949110")},
 	} {
 		send := engine(t, app.IngressWAFPolicy{Block: tc.block})
