@@ -16,7 +16,8 @@ func auditTraceTools() []Tool {
 		Description: "Read one coding agent session's task trace on a box, oldest first: prompts and tool " +
 			"calls from the guardrail hook, and process starts and file opens observed for the session. " +
 			"Each event carries its attribution and identity source; no_tool_call marks a process the agent " +
-			"started with no Bash tool call before it in its prompt. The coverage notes say what is incomplete " +
+			"started with no Bash tool call before it in its prompt, and sessionRefused a prompt the session did " +
+			"not receive because claude refused its id as already in use. The coverage notes say what is incomplete " +
 			"and what the trace cannot contain (records with no session, network flows). Masked; never prompt " +
 			"text or file contents. Read-only; needs audit:read and access to the box. Mirrors " +
 			"`containarium audit trace --json`.",

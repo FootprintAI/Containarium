@@ -5,6 +5,8 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,5 +124,72 @@ func TestChatTrace_HookUnderTheWrapperDoesNotRecordThePromptAgain(t *testing.T) 
 	rows, _ := chatTraceRows(t, stateDir)
 	if len(rows) != 1 || rows[0].GetSource() != pb.TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER {
 		t.Fatalf("rows = %v, want the wrapper's one", rows)
+	}
+}
+
+// #4420: when claude refuses a session id as already in use, that session's
+// PROMPT row is marked refused and the session that got the prompt has a row
+// without the mark. Each row is still there before its claude starts: the
+// daemon ties the processes claude starts to it.
+func TestChatTrace_SessionClaudeRefusedIsMarked(t *testing.T) {
+	inUse := fakeReply{stderr: "Error: Session ID is already in use"}
+	for name, tc := range map[string]struct {
+		replies []fakeReply
+		refused map[string]bool // session id -> its prompt was refused
+	}{
+		"retry answered":     {[]fakeReply{inUse, {out: "fine"}}, map[string]bool{chatID1: true, chatID2: false}},
+		"retry refused too":  {[]fakeReply{inUse, inUse}, map[string]bool{chatID1: true, chatID2: true}},
+		"another failure":    {[]fakeReply{{stderr: "no credit"}}, map[string]bool{chatID1: false}},
+		"answered first try": {[]fakeReply{{out: "fine"}}, map[string]bool{chatID1: false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fc := &fakeClaude{replies: tc.replies}
+			s, _, stateDir := chatTestSession(t, fc)
+			s.trace = true
+			run := s.claude
+			s.claude = func(ctx context.Context, args, env []string, stdin string) (string, string, error) {
+				rows, _ := chatTraceRows(t, stateDir)
+				if len(rows) == 0 || rows[len(rows)-1].GetSessionId() != s.id || rows[len(rows)-1].GetSessionRefused() {
+					t.Errorf("rows when claude starts = %v, want the last to be session %s's prompt", rows, s.id)
+				}
+				return run(ctx, args, env, stdin)
+			}
+			_ = s.turn(context.Background(), "hello")
+
+			rows, _ := chatTraceRows(t, stateDir)
+			got, events, prompts := map[string]bool{}, map[string]string{}, map[string]bool{}
+			for _, r := range rows {
+				id := r.GetSessionId()
+				if first, ok := events[id]; ok && first != r.GetEventId() {
+					t.Errorf("session %s has two events: %v", id, rows)
+				}
+				events[id] = r.GetEventId()
+				got[id] = got[id] || r.GetSessionRefused()
+				prompts[r.GetPromptId()] = true
+			}
+			if !maps.Equal(got, tc.refused) || len(prompts) != 1 {
+				t.Errorf("refused by session = %v, want %v under one prompt id; rows %v", got, tc.refused, rows)
+			}
+		})
+	}
+}
+
+// The refusal is recorded even when the turn was cancelled, or its deadline
+// passed, while claude was answering.
+func TestChatTrace_RefusalIsRecordedAfterTheTurnIsCancelled(t *testing.T) {
+	s, _, stateDir := chatTestSession(t, &fakeClaude{})
+	s.trace = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.claude = func(context.Context, []string, []string, string) (string, string, error) {
+		cancel()
+		return "", "already in use", errors.New("exit status 1")
+	}
+	if err := s.turn(ctx, "hello"); err == nil {
+		t.Fatal("want an error from a cancelled turn")
+	}
+	rows, _ := chatTraceRows(t, stateDir)
+	if len(rows) != 2 || !rows[1].GetSessionRefused() || rows[1].GetEventId() != rows[0].GetEventId() {
+		t.Fatalf("rows = %v, want the prompt and its refusal", rows)
 	}
 }

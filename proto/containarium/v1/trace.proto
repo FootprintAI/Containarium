@@ -120,6 +120,12 @@ message TraceEvent {
   // response: long text (command arguments first) was shortened or left out.
   // The stored event is unchanged.
   bool truncated = 24;
+  // Set on a PROMPT event from the prompt wrapper when claude refused
+  // session_id as already in use (#4420): the prompt was offered to this
+  // session and this session did not receive it. The wrapper offers it again
+  // under a new session id at most once, as an event of its own with the same
+  // prompt_id. Not set for a prompt the wrapper itself refused.
+  bool session_refused = 25;
 }
 
 // TraceFileIdentity names a file by the filesystem it lives on and its inode.
