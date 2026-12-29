@@ -1290,7 +1290,12 @@ with a NUL byte. Other forms are scanned beside the text itself:
   with the agent's line `Exit code N` or ends with the wrapper's
   `[exit status N]`. Whole lines of base64 of the same length, with a shorter one
   at the end, are decoded together, from any place in the encoded data, because
-  the agent cuts the middle out of long output. A finding covers those lines.
+  the agent cuts the middle out of long output. A word beside them can look like
+  one of the lines and a cut one is shorter, so they are also tried without the
+  first or last line and joined to the line before; a line of only 32 or more
+  hexadecimal digits is taken for a hash. The decoded text is one more text to
+  scan (two when it has NUL characters), of at most about twice the length of the
+  output. A finding covers the lines it was decoded from.
 
 **Passed without a scan**, and counted as `SKIPPED_BINARY`: an image (PNG, JPEG,
 GIF, WebP) or a PDF, only where the agent puts one, and only when the field holds
@@ -1535,10 +1540,15 @@ who owns the machine.
 - **Images and PDFs** are passed as they are: text in them is not scanned
   (*What is scanned as text*).
 - **Encoded text** is decoded only when it is base64 and makes up the whole
-  string, or whole lines of the output of a failed command. Base64
-  inside other text (a field of a YAML file, indented lines, a file with line numbers in front, two encoded parts in one string), base64
-  inside base64, and base64 of text that is not UTF-8 are scanned as they are
-  written, and so is any other encoding (hex) or compressed data.
+  string, or whole lines of the output of a failed command. Base64 inside other
+  text (a field of a YAML file, indented lines, a file with line numbers in
+  front, two encoded parts in one string), base64 inside base64, and base64 of
+  text that is not UTF-8 are scanned as they are written, and so is any other
+  encoding (hex) or compressed data.
+  Base64 in the text of a failed MCP call is not decoded when the agent adds
+  words of its own to it. With `--wrap-failed-commands`, output long enough that
+  the agent saves it to a file is sent as a preview without the status line, and
+  base64 lines in that preview are not decoded, as for a command that succeeded.
 - **Detection is only as good as the engine.** This repository ships none;
   the mock engine detects nothing.
 - **A tool result the engine cannot scan is withheld or stops the turn**,
@@ -1764,7 +1774,8 @@ a running box and again at every start while the switch is on:
      refresh the pinned copy after an upgrade that adds a flag. A copy that does
      not know the event `PostToolUseFailure` installs too; it exits 2 there, the
      agent adds that error beside the output of each failed command, and nothing
-     else changes. Refresh it as well.
+     else changes. The daemon logs a warning when it installs such a copy; the
+     box can still report `COVERED`. Refresh it as well.
 2. `/etc/claude-code/managed-settings.d/containarium-guardrail.json`:
    - one **exec-form** hook (`command` plus `args`, no shell) for each of
      `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`,
