@@ -158,8 +158,12 @@ func (s *wafIngressSource) confirmedTenants(ctx context.Context) (map[string]str
 	out := make(map[string]string, len(now.records))
 	for host, r := range now.records {
 		name := r.ContainerName
+		target := now.byIP[r.TargetIP]
 		if name == "" {
-			name = now.byIP[r.TargetIP]
+			name = target
+		} else if target != "" && target != name {
+			// The route sends traffic to a different listed box.
+			continue
 		}
 		if tenant, listed := now.tenants[name]; listed {
 			out[host] = tenant
