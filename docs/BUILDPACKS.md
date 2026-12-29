@@ -310,7 +310,7 @@ Specify language versions during deployment:
 ```bash
 containarium app deploy myapp --source . \
   --buildpack-node-version 18 \
-  --server <host:port> --user <username>
+  --http --server <url> --user <username>
 ```
 
 ### Provide Your Own Dockerfile

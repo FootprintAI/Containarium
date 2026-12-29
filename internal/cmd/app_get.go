@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/footprintai/containarium/internal/client"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"github.com/spf13/cobra"
 )
@@ -22,10 +21,10 @@ var appGetCmd = &cobra.Command{
 
 Examples:
   # Get app details
-  containarium app get myapp --server <host:port> --user alice
+  containarium app get myapp --http --server <url> --user alice
 
   # Get in JSON format
-  containarium app get myapp --format json`,
+  containarium app get myapp --format json --http --server <url> --user alice`,
 	Args: cobra.ExactArgs(1),
 	RunE: runAppGet,
 }
@@ -48,13 +47,13 @@ func runAppGet(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--user is required")
 	}
 
-	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
+	apps, err := newAppClient()
 	if err != nil {
 		return fmt.Errorf("failed to connect to server: %w", err)
 	}
-	defer func() { _ = grpcClient.Close() }()
+	defer func() { _ = apps.Close() }()
 
-	app, err := grpcClient.GetApp(getUsername, appName)
+	app, err := apps.GetApp(getUsername, appName)
 	if err != nil {
 		return fmt.Errorf("failed to get app: %w", err)
 	}

@@ -103,35 +103,37 @@ Containarium's App Hosting feature enables users to deploy web applications dire
 
 ## CLI Commands
 
+Pass a token for the user or an admin; see [Connecting](APP-HOSTING.md#connecting).
+
 ```bash
 # Deploy application
-containarium app deploy myapp --source . --server <host:port> --user <username>
+containarium app deploy myapp --source . --http --server <url> --user <username>
 
 # Deploy with options
 containarium app deploy myapp --source ./app --port 8080 \
   --env "DATABASE_URL=postgres://..." \
   --subdomain custom-subdomain \
-  --server <host:port> --user <username>
+  --http --server <url> --user <username>
 
 # List all apps
-containarium app list --server <host:port> --user <username>
-containarium app list --state running --json  # Filtered, JSON output
+containarium app list --http --server <url> --user <username>
+containarium app list --state running --format json --http --server <url> --user <username>  # Filtered, JSON output
 
 # Get app details
-containarium app get myapp --server <host:port> --user <username>
+containarium app get myapp --http --server <url> --user <username>
 
 # View logs
-containarium app logs myapp --server <host:port> --user <username>
-containarium app logs myapp --tail 500  # Last 500 lines
+containarium app logs myapp --http --server <url> --user <username>
+containarium app logs myapp --tail 500 --http --server <url> --user <username>  # Last 500 lines
 
 # Lifecycle management
-containarium app stop myapp --server <host:port> --user <username>
-containarium app start myapp --server <host:port> --user <username>
-containarium app restart myapp --server <host:port> --user <username>
+containarium app stop myapp --http --server <url> --user <username>
+containarium app start myapp --http --server <url> --user <username>
+containarium app restart myapp --http --server <url> --user <username>
 
 # Delete
-containarium app delete myapp --server <host:port> --user <username>
-containarium app delete myapp --force --remove-data  # No confirmation, cleanup data
+containarium app delete myapp --http --server <url> --user <username>
+containarium app delete myapp --force --remove-data --http --server <url> --user <username>  # No confirmation, cleanup data
 ```
 
 ## Supported Languages (Buildpacks)
@@ -243,23 +245,24 @@ const server = http.createServer((req, res) => {
 server.listen(3000, () => console.log('Server running on port 3000'));
 EOF
 
-# Deploy
+# Deploy (the token must be testuser's or an admin's)
+export CONTAINARIUM_TOKEN=<token>
 containarium app deploy sample-app \
   --source /tmp/sample-app \
-  --server localhost:50051 \
+  --http --server http://localhost:8080 \
   --user testuser
 
 # Verify deployment
-containarium app get sample-app --server localhost:50051 --user testuser
+containarium app get sample-app --http --server http://localhost:8080 --user testuser
 
 # Test the app
 curl https://testuser-sample-app.containarium.dev/
 
 # View logs
-containarium app logs sample-app --server localhost:50051 --user testuser
+containarium app logs sample-app --http --server http://localhost:8080 --user testuser
 
 # Cleanup
-containarium app delete sample-app --force --server localhost:50051 --user testuser
+containarium app delete sample-app --force --http --server http://localhost:8080 --user testuser
 ```
 
 **Deploy a Python Flask App:**
@@ -286,7 +289,7 @@ EOF
 containarium app deploy flask-app \
   --source /tmp/flask-app \
   --port 8000 \
-  --server localhost:50051 \
+  --http --server http://localhost:8080 \
   --user testuser
 ```
 

@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/footprintai/containarium/internal/client"
 	"github.com/spf13/cobra"
 )
 
@@ -20,13 +19,13 @@ var appLogsCmd = &cobra.Command{
 
 Examples:
   # View last 100 lines (default)
-  containarium app logs myapp --server <host:port> --user alice
+  containarium app logs myapp --http --server <url> --user alice
 
   # View last 500 lines
-  containarium app logs myapp --tail 500
+  containarium app logs myapp --tail 500 --http --server <url> --user alice
 
   # Follow logs in real-time (coming soon)
-  containarium app logs myapp --follow`,
+  containarium app logs myapp --follow --http --server <url> --user alice`,
 	Args: cobra.ExactArgs(1),
 	RunE: runAppLogs,
 }
@@ -50,13 +49,13 @@ func runAppLogs(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--user is required")
 	}
 
-	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
+	apps, err := newAppClient()
 	if err != nil {
 		return fmt.Errorf("failed to connect to server: %w", err)
 	}
-	defer func() { _ = grpcClient.Close() }()
+	defer func() { _ = apps.Close() }()
 
-	logs, err := grpcClient.GetAppLogs(logsUsername, appName, logsTailLines)
+	logs, err := apps.GetAppLogs(logsUsername, appName, logsTailLines)
 	if err != nil {
 		return fmt.Errorf("failed to get logs: %w", err)
 	}

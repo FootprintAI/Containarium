@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/footprintai/containarium/internal/client"
 	"github.com/spf13/cobra"
 )
 
@@ -29,13 +28,13 @@ This will:
 
 Examples:
   # Delete an app (will prompt for confirmation)
-  containarium app delete myapp --server <host:port> --user alice
+  containarium app delete myapp --http --server <url> --user alice
 
   # Delete without confirmation
-  containarium app delete myapp --force
+  containarium app delete myapp --force --http --server <url> --user alice
 
   # Delete and remove all data
-  containarium app delete myapp --remove-data`,
+  containarium app delete myapp --remove-data --http --server <url> --user alice`,
 	Args: cobra.ExactArgs(1),
 	RunE: runAppDelete,
 }
@@ -75,14 +74,14 @@ func runAppDelete(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
+	apps, err := newAppClient()
 	if err != nil {
 		return fmt.Errorf("failed to connect to server: %w", err)
 	}
-	defer func() { _ = grpcClient.Close() }()
+	defer func() { _ = apps.Close() }()
 
 	fmt.Printf("Deleting application %s...\n", appName)
-	if err := grpcClient.DeleteApp(deleteUsername, appName, deleteRemoveData); err != nil {
+	if err := apps.DeleteApp(deleteUsername, appName, deleteRemoveData); err != nil {
 		return fmt.Errorf("failed to delete app: %w", err)
 	}
 
