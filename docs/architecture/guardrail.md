@@ -1400,12 +1400,15 @@ who owns the machine.
   request. No hook event carries that text, so it is not redacted, whoever made
   the change. A deny rule on tools cannot close this, because the change need
   not come from a tool. `CLAUDE_CODE_DISABLE_ATTACHMENTS=1` stops the client
-  adding it (`--guardrail-hook-disable-attachments` on the daemon, "Managed
-  hook drop-in"). It also stops the client's other attachments: with Claude Code
+  adding it; the managed drop-in sets it by default
+  (`--guardrail-hook-disable-attachments` on the daemon, "Managed hook
+  drop-in"), and an operator who turns it off has this gap. A hook configured
+  by hand has it unless the variable is set. It also stops the client's other
+  attachments: with Claude Code
   2.1.358, plan mode instructions, the skill and deferred tool listings and
   nested `CLAUDE.md` files were no longer sent, while hook context, the root
   `CLAUDE.md` and the agent's tools were unchanged. Other attachments were not
-  measured. That cost is why it is off by default.
+  measured.
 - **A skill's body**: text a skill loads into the conversation is not passed through these hooks.
 - **`WebFetch`** hands the page to the model inside the tool, so it is denied
   rather than redacted. A fetch through a shell command is covered.
@@ -1685,11 +1688,15 @@ a running box and again at every start while the switch is on:
    - `env.CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`, so an `@`-mentioned file is
      read through the `Read` tool, where the hook sees it, instead of being
      inlined with no tool call;
-   - `env.CLAUDE_CODE_DISABLE_ATTACHMENTS=1`, only with
-     `--guardrail-hook-disable-attachments` (**off by default**): the client
-     then adds no changed-file notes, which no hook sees (see "What the hooks
-     do not cover" for what else it turns off). Changing the option repairs
-     boxes, as for the wrapper option.
+   - `env.CLAUDE_CODE_DISABLE_ATTACHMENTS=1`
+     (`--guardrail-hook-disable-attachments`, **on by default**, #4735;
+     `=false` leaves it out): the client then adds no changed-file notes,
+     which no hook sees (see "What the hooks do not cover" for what else it
+     turns off). Changing the option repairs boxes, as for the wrapper
+     option. A daemon upgrade from a release where it was off by default
+     does the same: at each hook-on box's next check the drop-in reads as
+     from an earlier daemon configuration, not tampering, and is written
+     again. Boxes with the hook off are not touched.
 
    It sets nothing else: no `allowManagedHooksOnly`, no `forceLoginMethod`,
    no `forceLoginOrgUUID`. Any other managed policy in the box is left as it

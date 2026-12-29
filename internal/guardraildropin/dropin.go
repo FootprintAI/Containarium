@@ -110,7 +110,7 @@ func HookArgs(event, engineAddr string, wrapFailedCommands bool) []string {
 // text to a request on its own, the changed lines of a file it is tracking
 // among it, and no hook event carries that text, so the hook cannot redact
 // it: the variable stops the client adding it. It also stops the client's
-// other attachments, so it is off unless asked for.
+// other attachments. The daemon's flag is on by default (#4735).
 func Render(timeout time.Duration, engineAddr string, wrapFailedCommands, disableAttachments bool) ([]byte, error) {
 	if timeout < time.Second {
 		return nil, fmt.Errorf("guardrail hook timeout %s is under one second", timeout)

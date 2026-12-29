@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"bytes"
 	"io"
 	"reflect"
 	"strings"
@@ -151,23 +152,35 @@ func TestCheckGuardrailHookFlagsRefusesAConflict(t *testing.T) {
 	}
 }
 
-// --guardrail-hook-disable-attachments is off by default and fills the
-// Options field that the drop-in renderer reads.
+// --guardrail-hook-disable-attachments is on by default, so the drop-in the
+// daemon renders turns the client's attachments off; =false turns that off.
 func TestGuardrailHookDisableAttachmentsFlag(t *testing.T) {
 	f := daemonCmd.Flags().Lookup("guardrail-hook-disable-attachments")
 	if f == nil {
 		t.Fatal("flag --guardrail-hook-disable-attachments is not registered")
 	}
-	if f.DefValue != "false" || daemonGuardrailHook.DisableAttachments {
-		t.Fatalf("default = %q, field = %v; the option must be off by default", f.DefValue, daemonGuardrailHook.DisableAttachments)
+	if f.DefValue != "true" || !daemonGuardrailHook.DisableAttachments {
+		t.Fatalf("default = %q, field = %v; the option must be on by default", f.DefValue, daemonGuardrailHook.DisableAttachments)
 	}
-	t.Cleanup(func() { daemonGuardrailHook.DisableAttachments = false })
-	fs := pflag.NewFlagSet("t", pflag.ContinueOnError)
-	fs.AddFlag(f)
-	if err := fs.Parse([]string{"--guardrail-hook-disable-attachments"}); err != nil {
-		t.Fatal(err)
-	}
-	if !daemonGuardrailHook.DisableAttachments {
-		t.Fatal("the flag did not reach daemonGuardrailHook.DisableAttachments")
+	t.Cleanup(func() { daemonGuardrailHook.DisableAttachments = true })
+	for _, tc := range []struct {
+		arg  string
+		want bool
+	}{
+		{"--guardrail-hook-disable-attachments=false", false},
+		{"--guardrail-hook-disable-attachments", true},
+	} {
+		fs := pflag.NewFlagSet("t", pflag.ContinueOnError)
+		fs.AddFlag(f)
+		if err := fs.Parse([]string{tc.arg}); err != nil {
+			t.Fatal(err)
+		}
+		dropIn, err := guardraildropin.Render(guardraildropin.DefaultHookTimeout, "", false, daemonGuardrailHook.DisableAttachments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := bytes.Contains(dropIn, []byte(`"CLAUDE_CODE_DISABLE_ATTACHMENTS": "1"`)); got != tc.want {
+			t.Errorf("%s: drop-in sets the variable = %v, want %v\n%s", tc.arg, got, tc.want, dropIn)
+		}
 	}
 }
