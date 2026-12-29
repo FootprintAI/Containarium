@@ -141,11 +141,15 @@ start_from() {
   systemctl start containarium
   until_ok 60 healthy || { echo "daemon did not come up"; daemon_log; exit 1; }
 }
+request_upgrade() {
+  curl -fsS -m 10 -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{}' "http://127.0.0.1:$PORT/v1/backends/upgrade"
+}
 # upgrade_to <binary>: ask the running daemon, and wait for the swap.
 upgrade_to() {
   cp "$1" "$W/served.tmp" && mv "$W/served.tmp" "$W/served"
-  curl -fsS -m 10 -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d '{}' "http://127.0.0.1:$PORT/v1/backends/upgrade" >/dev/null
+  # A daemon that is still starting answers /health, and 503 to the rest.
+  until_ok 20 request_upgrade || { echo "upgrade request refused"; daemon_log; exit 1; }
   until_ok 60 same "$BIN" "$1" || { echo "binary not swapped"; daemon_log; exit 1; }
 }
 show() {
