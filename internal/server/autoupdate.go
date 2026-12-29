@@ -257,8 +257,8 @@ func (u *AutoUpdater) checkAndUpdate(ctx context.Context, force bool) (bool, err
 
 	// 8. Launch the upgrade watchdog before restarting. It moves itself into a
 	// systemd unit of its own, so the restart does not stop it (#4756), and
-	// polls the health endpoint; if the new binary doesn't become healthy
-	// within 90s it restores .old and restarts the service (#507).
+	// polls the health endpoint; if the new daemon doesn't become healthy
+	// within 90s of the old one's end it restores .old and restarts the service (#507).
 	u.launchWatchdog()
 
 	// 9. Restart services via systemd (async — we'll be killed)
@@ -384,11 +384,23 @@ func (u *AutoUpdater) downloadBinary(ctx context.Context, destPath string) error
 	return f.Close()
 }
 
-// RunUpgradeWatchdog polls healthURL until the daemon is healthy or timeout
-// elapses. On success the previous binary (.old) is kept as .prev. On
-// timeout, if binaryPath+".old" exists, it restores .old and
+// watchdogRestartWait bounds how long the watchdog waits for the previous
+// daemon to be gone. The tunnel is restarted first and systemd allows each
+// unit 90 s to stop by default. A var so tests can shorten it.
+var watchdogRestartWait = 5 * time.Minute
+
+// RunUpgradeWatchdog polls healthURL until the new daemon is healthy or has
+// not been for timeout. On success the previous binary (.old) is kept as
+// .prev. On timeout, if binaryPath+".old" exists, it restores .old and
 // optionally restarts the service. dryRun skips the systemctl restart.
 // This is the testable core called by both the daemon and the CLI subcommand.
+//
+// The previous daemon keeps answering healthURL until it has stopped, so an
+// answer counts only when the service runs the installed binary, and timeout
+// runs from when the previous daemon was gone. It does not start again when a
+// crashing daemon is restarted. If it cannot be told which daemon answers, an
+// answer neither confirms the upgrade nor lets it be rolled back. The whole
+// watch ends within watchdogRestartWait plus timeout, about.
 func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pollInterval time.Duration, dryRun bool) error {
 	oldPath := binaryPath + ".old"
 	// A later upgrade, or an operator, can replace the binary while this
@@ -408,33 +420,66 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 
 	log.Printf("[upgrade-watchdog] polling %s (timeout %s, interval %s)", healthURL, timeout, pollInterval)
 
-	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 3 * time.Second}
+	started := time.Now()
+	failingSince := started // nothing has answered for the new daemon since
+	var previousSeen, unknownLogged bool
 
-	for time.Now().Before(deadline) {
+	for time.Since(failingSince) < timeout {
+		// Look at the process first: a 200 that follows is then the new
+		// daemon's, because systemd starts it only once the old one is gone.
+		running, reason := watchdogMainProcess(binaryPath)
 		resp, err := client.Get(healthURL) //nolint:noctx
+		healthy := err == nil && resp.StatusCode == http.StatusOK
 		if err == nil {
 			_ = resp.Body.Close()
 		}
 		if standDown() {
 			return nil
 		}
-		if err == nil {
-			if resp.StatusCode == http.StatusOK {
-				log.Printf("[upgrade-watchdog] daemon is healthy — upgrade succeeded")
-				// Keep the previous binary as .prev (#3058): /health only
-				// proves liveness, so the release may still be broken and
-				// this is the only rollback binary. Overwrites the .prev of
-				// the previous upgrade.
-				if _, err := os.Stat(oldPath); err == nil {
-					if err := os.Rename(oldPath, binaryPath+".prev"); err != nil {
-						log.Printf("[upgrade-watchdog] WARNING: keep previous binary as .prev: %v", err)
-					} else {
-						log.Printf("[upgrade-watchdog] previous binary kept as %s.prev", binaryPath)
-					}
+		if running == mainUnknown && !unknownLogged {
+			unknownLogged = true
+			log.Printf("[upgrade-watchdog] WARNING: cannot tell which daemon is running: %v", reason)
+		}
+
+		switch {
+		case running == mainInstalled && healthy:
+			log.Printf("[upgrade-watchdog] daemon is healthy — upgrade succeeded")
+			// Keep the previous binary as .prev (#3058): /health only
+			// proves liveness, so the release may still be broken and
+			// this is the only rollback binary. Overwrites the .prev of
+			// the previous upgrade.
+			if _, err := os.Stat(oldPath); err == nil {
+				if err := os.Rename(oldPath, binaryPath+".prev"); err != nil {
+					log.Printf("[upgrade-watchdog] WARNING: keep previous binary as .prev: %v", err)
+				} else {
+					log.Printf("[upgrade-watchdog] previous binary kept as %s.prev", binaryPath)
 				}
+			}
+			return nil
+
+		case running == mainPrevious:
+			if !previousSeen {
+				previousSeen = true
+				log.Printf("[upgrade-watchdog] the previous daemon is still running — waiting up to %s for it to stop", watchdogRestartWait)
+			}
+			failingSince = time.Now()
+			if time.Since(started) >= watchdogRestartWait {
+				log.Printf("[upgrade-watchdog] WARNING: the previous daemon still runs after %s — the new binary was not tried and is no longer watched; the previous one stays at %s", watchdogRestartWait, oldPath)
 				return nil
 			}
+
+		case running == mainUnknown && healthy:
+			failingSince = time.Now()
+			if time.Since(started) >= watchdogRestartWait {
+				log.Printf("[upgrade-watchdog] WARNING: %s answers, but not certainly from the new daemon — no rollback, and no longer watched; the previous binary stays at %s", healthURL, oldPath)
+				return nil
+			}
+
+		case previousSeen:
+			previousSeen = false
+			failingSince = time.Now()
+			log.Printf("[upgrade-watchdog] the previous daemon is gone — the new one has %s to become healthy", timeout)
 		}
 		time.Sleep(pollInterval)
 	}

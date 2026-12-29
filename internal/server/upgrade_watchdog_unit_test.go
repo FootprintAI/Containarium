@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,8 +41,8 @@ func TestHandOverUpgradeWatchdog_StartsTransientUnit(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "containariumd")
 	url := healthServer(t, http.StatusOK)
 
-	if !HandOverUpgradeWatchdog(bin, url) {
-		t.Fatal("not handed over although systemd-run succeeded")
+	if ok, err := HandOverUpgradeWatchdog(bin, url); !ok || err != nil {
+		t.Fatalf("not handed over although systemd-run succeeded: %v", err)
 	}
 	raw, err := os.ReadFile(argsFile)
 	if err != nil {
@@ -72,8 +73,8 @@ func TestHandOverUpgradeWatchdog_UnitNamesDiffer(t *testing.T) {
 	url := healthServer(t, http.StatusOK)
 	seen := map[string]bool{}
 	for range 3 {
-		if !HandOverUpgradeWatchdog(bin, url) {
-			t.Fatal("not handed over")
+		if ok, err := HandOverUpgradeWatchdog(bin, url); !ok || err != nil {
+			t.Fatalf("not handed over: %v", err)
 		}
 		raw, _ := os.ReadFile(argsFile)
 		name := regexp.MustCompile(`(?m)^--unit=containarium-upgrade-watchdog-.+$`).FindString(string(raw))
@@ -93,8 +94,9 @@ func TestHandOverUpgradeWatchdog_FallsBack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fakeSystemdRun(t, tc.body)
 			out := captureLogs(t)
-			if HandOverUpgradeWatchdog(filepath.Join(t.TempDir(), "containariumd"), healthServer(t, http.StatusOK)) {
-				t.Fatal("reported a hand-over that did not happen")
+			ok, err := HandOverUpgradeWatchdog(filepath.Join(t.TempDir(), "containariumd"), healthServer(t, http.StatusOK))
+			if ok || err != nil {
+				t.Fatalf("must watch in place: handed over %v, %v", ok, err)
 			}
 			if s := out.String(); !strings.Contains(s, tc.want) || !strings.Contains(s, "no automatic rollback") {
 				t.Errorf("log does not give the reason and the consequence: %q", s)
@@ -127,10 +129,13 @@ func TestHandOverUpgradeWatchdog_Baseline(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			argsFile := fakeSystemdRun(t, "exit 0")
 			out := captureLogs(t)
-			if !HandOverUpgradeWatchdog(filepath.Join(t.TempDir(), "containariumd"), tc.url) {
-				t.Fatal("the caller must not go on watching")
+			// Not watched is an error, so that the daemon's journal does not
+			// report the upgrade as protected.
+			ok, err := HandOverUpgradeWatchdog(filepath.Join(t.TempDir(), "containariumd"), tc.url)
+			if ok != tc.unitWants || errors.Is(err, ErrUpgradeNotWatched) == tc.unitWants {
+				t.Fatalf("handed over = %v, %v; want %v", ok, err, tc.unitWants)
 			}
-			_, err := os.Stat(argsFile)
+			_, err = os.Stat(argsFile)
 			if started := err == nil; started != tc.unitWants {
 				t.Errorf("unit started = %v, want %v", started, tc.unitWants)
 			}
@@ -168,6 +173,22 @@ func TestWatchdogStandsDownWhenBinaryReplaced(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Between the two renames of an upgrade there is no file at the path.
+func TestBinaryReplaced_Missing(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "containariumd")
+	writeExecutable(t, bin, "x")
+	before, _ := os.Stat(bin)
+	if binaryReplaced(before, bin) {
+		t.Error("unchanged file reported as replaced")
+	}
+	if err := os.Rename(bin, bin+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if !binaryReplaced(before, bin) {
+		t.Error("missing file reported as unchanged")
 	}
 }
 

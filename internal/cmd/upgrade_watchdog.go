@@ -28,7 +28,8 @@ var upgradeWatchdogCmd = &cobra.Command{
 systemctl restart after a successful binary swap. It first starts itself again
 as a transient systemd unit (systemd-run), because systemd stops everything in
 the daemon's control group on that restart. The unit then polls the health
-endpoint until the new binary is confirmed healthy or a timeout expires. Where
+endpoint until the new daemon is confirmed healthy or a timeout, counted from
+when the previous daemon was gone, expires. Where
 systemd-run does not work it logs that and polls from where it is.
 
 If the daemon fails to become healthy within the timeout AND a .old binary is
@@ -53,8 +54,11 @@ func init() {
 func runUpgradeWatchdog(cmd *cobra.Command, args []string) error {
 	log.SetFlags(log.Ltime)
 	log.SetPrefix("[upgrade-watchdog] ")
-	if !watchdogInOwnUnit && server.HandOverUpgradeWatchdog(watchdogBinaryPath, watchdogHealthURL) {
-		return nil
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true // stderr is the watchdog log; main prints the error
+	if !watchdogInOwnUnit {
+		if handedOver, err := server.HandOverUpgradeWatchdog(watchdogBinaryPath, watchdogHealthURL); handedOver || err != nil {
+			return err
+		}
 	}
 	return server.RunUpgradeWatchdog(
 		watchdogBinaryPath,

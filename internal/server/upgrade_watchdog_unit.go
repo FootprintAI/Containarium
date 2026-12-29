@@ -17,6 +17,10 @@ import (
 // HandOverUpgradeWatchdog starts: it already runs in its own unit.
 const WatchdogInOwnUnitFlag = "in-own-unit"
 
+// ErrUpgradeNotWatched makes the subcommand exit non-zero, so the daemon that
+// launched it does not log the upgrade as protected.
+var ErrUpgradeNotWatched = errors.New("this upgrade is not watched")
+
 const (
 	watchdogBaselineTimeout   = 300 * time.Millisecond
 	watchdogSystemdRunTimeout = 10 * time.Second
@@ -37,15 +41,15 @@ var watchdogHandOverWait = 5 * time.Second
 // to a release with this function is protected too. That daemon restarts the
 // service about 1 s after launching, so nothing slow may come before it.
 //
-// It returns true when the caller has nothing left to do: the unit runs, or
-// the upgrade cannot be judged. On false the caller watches in place.
-func HandOverUpgradeWatchdog(binaryPath, healthURL string) bool {
+// It returns true when the unit runs, and false when the caller must watch in
+// place. ErrUpgradeNotWatched means that nobody should.
+func HandOverUpgradeWatchdog(binaryPath, healthURL string) (bool, error) {
 	// The daemon being replaced still runs. If /health does not answer now,
 	// it will not answer for a good release either (another --http-port,
 	// --rest=false), and rolling back on that would undo a working upgrade.
 	if err := watchdogBaseline(healthURL); err != nil {
 		log.Printf("[upgrade-watchdog] WARNING: %s did not answer before the restart (%v) — cannot judge this upgrade, so it is not watched and there is no automatic rollback; the previous binary stays at %s.old", healthURL, err, binaryPath)
-		return true
+		return false, ErrUpgradeNotWatched
 	}
 
 	unit := fmt.Sprintf("containarium-upgrade-watchdog-%d-%d", os.Getpid(), time.Now().UnixNano())
@@ -71,10 +75,10 @@ func HandOverUpgradeWatchdog(binaryPath, healthURL string) bool {
 	out, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput() // #nosec G204 -- fixed options; paths are the daemon's own trusted config
 	if err != nil {
 		log.Printf("[upgrade-watchdog] WARNING: cannot start a unit of its own (systemd-run: %v; %s) — watching from inside the service; if systemd restarts the service it stops this watchdog, and there is no automatic rollback", err, strings.TrimSpace(string(out)))
-		return false
+		return false, nil
 	}
 	log.Printf("[upgrade-watchdog] watching as %s.service", unit)
-	return true
+	return true, nil
 }
 
 // watchdogBaseline returns an error when healthURL certainly does not serve
@@ -107,11 +111,15 @@ func openWatchdogLog(path string) (*os.File, error) {
 }
 
 // binaryReplaced reports whether path is no longer the file described by
-// before. Upgrades rename a new file into place, so its identity changes.
+// before. Upgrades rename a new file into place, so its identity changes;
+// between their two renames there is no file at all.
 func binaryReplaced(before os.FileInfo, path string) bool {
 	now, err := os.Stat(path)
-	if before == nil || err != nil {
+	if before == nil {
 		return false
+	}
+	if err != nil {
+		return os.IsNotExist(err)
 	}
 	return !os.SameFile(before, now) || !now.ModTime().Equal(before.ModTime())
 }

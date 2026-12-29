@@ -4,8 +4,11 @@
 # POST /v1/backends/upgrade against a stand-in sentinel, and checks that:
 #   - an upgrade to a daemon that never answers /health is rolled back
 #   - a healthy upgrade keeps the previous binary as .prev and writes the log
+#   - the old daemon answering /health while it is slow to stop is not taken for
+#     the new one: a bad release is still rolled back, a good one is kept
 #   - an upgrade started while an earlier watchdog still runs is judged on its own
-#   - a daemon on another HTTP port is not rolled back by mistake
+#   - a daemon on another HTTP port is not rolled back by mistake, and its
+#     journal does not call the upgrade watched
 #
 # Usage: DISPOSABLE_HOST=1 upgrade-watchdog-systemd.sh <binary-under-test> [released-binary]
 # With released-binary the same upgrades also start from that release: its
@@ -123,6 +126,7 @@ start_from() {
   # A watchdog of the previous scenario must not reach into this one.
   systemctl stop 'containarium-upgrade-watchdog-*' 2>/dev/null || true
   pkill -f 'containariumd upgrade-watchdog' || true
+  normal_stop
   rm -f "$BIN.old" "$BIN.prev" "$BIN.new" "$LOG"
   install -m 0755 "$1" "$BIN.tmp" && mv "$BIN.tmp" "$BIN"
   dropin
@@ -141,6 +145,7 @@ show() {
   echo "  --- upgrade-watchdog.log"; sed 's/^/  | /' "$LOG" 2>/dev/null || true
   echo "  --- daemon"; journalctl -u containarium --since "-3min" --no-pager -o cat 2>/dev/null | grep -i watchdog | tail -5 | sed 's/^/  | /' || true
 }
+journal_says() { grep -qF -- "$1" <<<"$(journalctl -u containarium --since "-1min" --no-pager -o cat)"; }
 private_log() { [ "$(stat -c %a "$LOG")" = 600 ]; }
 no_file() { [ ! -e "$1" ]; }
 
@@ -168,6 +173,41 @@ case_hangs() { # <label> <from>
   show
 }
 not_healthy() { ! healthy; }
+# slow_stop <seconds>: the running daemon goes on serving that long after
+# systemd is asked to stop it, like one with a gRPC call in flight.
+slow_stop() {
+  printf '[Service]\nExecStop=/bin/sleep %s\nTimeoutStopSec=200\n' "$1" \
+    >/etc/systemd/system/containarium.service.d/slow-stop.conf
+  systemctl daemon-reload
+}
+normal_stop() { rm -f /etc/systemd/system/containarium.service.d/slow-stop.conf; systemctl daemon-reload; }
+stopping() { [ "$(systemctl show -p ActiveState --value containarium)" = deactivating ]; }
+case_slow_stop_hangs() { # <label> <from>
+  say "$1: takes 25 s to stop, and the new daemon never answers /health"
+  start_from "$2"; slow_stop 25; upgrade_to "$W/hangs"
+  check "old daemon is being stopped" until_ok 15 stopping
+  sleep 15
+  check "it still answers /health" healthy
+  check "that is not taken for success" no_file "$BIN.prev"
+  check "new daemon is down after the restart" until_ok 30 not_healthy
+  normal_stop
+  check "old binary is restored" until_ok 130 same "$BIN" "$2"
+  check "daemon answers /health again" until_ok 60 healthy
+  check "service runs the old binary" running "$2"
+  show
+}
+case_slow_stop_healthy() {
+  # Longer than the 10 s + 90 s the watchdog gives a daemon.
+  say "daemon under test: takes 110 s to stop, healthy upgrade"
+  start_from "$W/good"; slow_stop 110; upgrade_to "$W/good2"
+  check "old daemon is being stopped" until_ok 15 stopping
+  check ".prev appears" until_ok 160 test -e "$BIN.prev"
+  normal_stop
+  check "service runs the new binary by then" running "$W/good2"
+  check "daemon answers /health" healthy
+  check "log says the upgrade succeeded" logged "upgrade succeeded"
+  show
+}
 case_two_upgrades() {
   say "second upgrade inside the first one's watchdog window"
   start_from "$W/good"; upgrade_to "$W/good2"
@@ -182,6 +222,7 @@ case_other_port() {
   say "daemon on another HTTP port"
   PORT=8090; start_from "$W/good"; upgrade_to "$W/good2"
   check "log says it cannot judge the upgrade" until_ok 30 logged "cannot judge this upgrade"
+  check "journal says there is no rollback" until_ok 10 journal_says "rollback on failure will not be available"
   sleep 110
   check "the healthy upgrade stays installed" same "$BIN" "$W/good2"
   check "daemon answers /health" healthy
@@ -193,10 +234,13 @@ if [ -n "$RELEASED" ]; then
   cp "$RELEASED" "$W/released"
   case_healthy "released daemon ($("$RELEASED" version 2>/dev/null | head -1))" "$W/released" "$W/good"
   case_hangs "released daemon" "$W/released"
+  case_slow_stop_hangs "released daemon" "$W/released"
 fi
 if [ -z "${ONLY_RELEASED:-}" ]; then
   case_healthy "daemon under test" "$W/good" "$W/good2"
   case_hangs "daemon under test" "$W/good"
+  case_slow_stop_hangs "daemon under test" "$W/good"
+  case_slow_stop_healthy
   case_two_upgrades
   case_other_port
 fi

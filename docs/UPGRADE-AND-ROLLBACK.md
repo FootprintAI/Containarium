@@ -22,7 +22,7 @@ CI checks the commands and links on this page against the real CLI
 | Sentinel auto-update | When the daemon has a sentinel URL, it checks the sentinel every 5 minutes (first check 2 minutes after start) and installs a changed binary. | [autoupdate.go](../internal/server/autoupdate.go), [dual_server.go](../internal/server/dual_server.go) |
 | On-demand upgrade | `containarium backends upgrade [backend-id]` runs the same check now. `--github-tag` installs a named GitHub release tag instead; a tag older than the running version is refused unless `--allow-downgrade` is also given. The `upgrade_backend` MCP tool takes the same `github_tag` and `allow_downgrade` arguments. `--force` re-installs a matching binary. | [backends_upgrade.go](../internal/cmd/backends_upgrade.go), [github_upgrade.go](../internal/server/github_upgrade.go) |
 | Pre-swap checks | The SHA-256 is checked, then the new binary must run `version`. The running binary is renamed to `.old` and the new one moved in. | [autoupdate.go](../internal/server/autoupdate.go) |
-| Upgrade watchdog | `containariumd upgrade-watchdog` (hidden) is started by the daemon before it restarts, and first moves itself into a systemd unit of its own (`containarium-upgrade-watchdog-*`), because the restart stops everything in the daemon's unit. It waits 10 s, then polls `/health` every 5 s for 90 s. Its output is appended to `upgrade-watchdog.log` in the binary's directory (mode 0600). On success it renames `.old` to `.prev`, replacing the `.prev` of the earlier upgrade. On timeout it restores `.old`, allows up to 30 s for `systemctl try-restart containarium-waf.service` if the unit is running and unmasked, then runs `systemctl restart containarium` (or `containarium-daemon` if that fails) even if the WAF restart fails. | [upgrade_watchdog.go](../internal/cmd/upgrade_watchdog.go), [upgrade_watchdog_unit.go](../internal/server/upgrade_watchdog_unit.go), [autoupdate.go](../internal/server/autoupdate.go) |
+| Upgrade watchdog | `containariumd upgrade-watchdog` (hidden) is started by the daemon before it restarts, and first moves itself into a systemd unit of its own (`containarium-upgrade-watchdog-*`), because the restart stops everything in the daemon's unit. It waits 10 s, then polls `/health` every 5 s. An answer counts only when the service's main process runs the new binary, because the old daemon goes on answering until it has stopped. The new daemon has 90 s from when the old one is gone; a daemon that crashes and is restarted gets no extra time. Its output is appended to `upgrade-watchdog.log` in the binary's directory (mode 0600). On success it renames `.old` to `.prev`, replacing the `.prev` of the earlier upgrade. On timeout it restores `.old`, allows up to 30 s for `systemctl try-restart containarium-waf.service` if the unit is running and unmasked, then runs `systemctl restart containarium` (or `containarium-daemon` if that fails) even if the WAF restart fails. | [upgrade_watchdog.go](../internal/cmd/upgrade_watchdog.go), [upgrade_watchdog_unit.go](../internal/server/upgrade_watchdog_unit.go), [autoupdate.go](../internal/server/autoupdate.go) |
 | Version overview | `containarium backends versions` lists each backend's version against the latest release. | [backends_versions.go](../internal/cmd/backends_versions.go) |
 | Container snapshots | `containarium snapshot create`, `list` and `rollback`. ZFS backends only. | [snapshot.go](../internal/cmd/snapshot.go), [container_rollback.go](../internal/server/container_rollback.go) |
 | Database backups | `containarium backup create`, `verify` and `restore`. These are logical Postgres dumps of tenant databases only (#2372). | [backup_restore.go](../internal/cmd/backup_restore.go), [DB-BACKUP-OPERATIONS.md](DB-BACKUP-OPERATIONS.md) |
@@ -46,9 +46,21 @@ Limits a reader needs to know before relying on these:
   working `systemd-run` it stays inside the daemon's unit and is stopped with
   it. If `http://localhost:8080/health` does not answer just before the
   restart, for example because the daemon runs with another `--http-port`, it
-  does not watch the upgrade at all, rather than undo a good one. Both are
-  written to `upgrade-watchdog.log` as a `WARNING`. A reboot of the host within
-  the window also ends the watch.
+  does not watch the upgrade at all, rather than undo a good one
+  ([#4768](https://github.com/FootprintAI/Containarium/issues/4768)).
+  Both are written to `upgrade-watchdog.log` as a `WARNING`, and the daemon's
+  journal says that rollback is not available. A reboot of the host within the
+  window also ends the watch.
+- **The watchdog gives up after about 5 minutes if it cannot tell.** That is
+  when the old daemon still has not stopped, or when `/health` answers but the
+  service's main process is not the installed binary (for example a wrapper
+  script). It then logs a `WARNING`, rolls nothing back and leaves the previous
+  binary as `.old`. Without an answer from `/health` for 90 s it does roll back.
+- **Auto-update installs a rolled-back release again.** If the sentinel still
+  serves it, the next check (within about 7 minutes of the rollback) installs
+  it again, and the host is down until the next rollback
+  ([#4767](https://github.com/FootprintAI/Containarium/issues/4767)).
+  After a rollback, first replace the binary on the sentinel.
 - **The watchdog only checks `/health`.** A release that answers `/health`
   but is broken in some other way stays installed. Its predecessor is kept
   as `.prev` (see Rollback), but nothing restores it automatically.
@@ -278,7 +290,8 @@ operator runs; the self-update path does not run it (#3125).
 
 ## Rollback
 
-**Automatic.** If `/health` does not return 200 within the watchdog window,
+**Automatic.** If `/health` does not return 200 from the new daemon within 90 s
+of the old one's end,
 the watchdog restores `.old`. If there is no `.old`, it gives up with
 "manual intervention required". If the binary was replaced again in the
 meantime, by a second upgrade or by hand, it leaves everything as it is. The
@@ -352,7 +365,7 @@ something a drill has shown.
 
 | Component | Recovered by | RTO | RPO | Bound from code or config |
 | --- | --- | --- | --- | --- |
-| Daemon binary, health check fails | Watchdog | TBD — measured by drill | No data involved | The watchdog stops waiting after 10 s + 90 s. |
+| Daemon binary, health check fails | Watchdog | TBD — measured by drill | No data involved | The watchdog rolls back 90 s after the old daemon is gone, and polls every 5 s from 10 s after the swap. The old daemon can take up to its stop timeout (90 s by default) to go, and still serves meanwhile. |
 | Daemon binary, health check passes but the release is bad | `backends upgrade --github-tag <previous-tag> --allow-downgrade` | TBD — measured by drill | No data involved | — |
 | Tenant container storage | `snapshot rollback` | TBD — measured by drill | TBD — measured by drill | Only as recent as the last snapshot. Nothing in this repo schedules snapshots. |
 | Tenant database | `backup restore` | TBD — measured by drill | TBD — measured by drill | The shipped timer runs daily at 02:30 ([containarium-backup.timer](../scripts/containarium-backup.timer)). WAL archiving is not provided. |
