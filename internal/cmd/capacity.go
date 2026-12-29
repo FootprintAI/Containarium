@@ -67,8 +67,8 @@ type capacityPolicyJSON struct {
 type capacityHeadroomJSON struct {
 	Advertised       bool                `json:"advertised"`
 	SpareCpus        int32               `json:"spareCpus,omitempty"`
-	SpareMemoryBytes int64               `json:"spareMemoryBytes,omitempty"`
-	SpareDiskBytes   int64               `json:"spareDiskBytes,omitempty"`
+	SpareMemoryBytes flexInt64           `json:"spareMemoryBytes,omitempty"`
+	SpareDiskBytes   flexInt64           `json:"spareDiskBytes,omitempty"`
 	IdleFraction     float64             `json:"idleFraction,omitempty"`
 	AdvertisedAt     string              `json:"advertisedAt,omitempty"`
 	Policy           *capacityPolicyJSON `json:"policy,omitempty"`
