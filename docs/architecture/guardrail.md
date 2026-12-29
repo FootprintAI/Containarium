@@ -1403,12 +1403,13 @@ who owns the machine.
   adding it; the managed drop-in sets it by default
   (`--guardrail-hook-disable-attachments` on the daemon, "Managed hook
   drop-in"), and an operator who turns it off has this gap. A hook configured
-  by hand has it unless the variable is set. It also stops the client's other
-  attachments: with Claude Code
-  2.1.358, plan mode instructions, the skill and deferred tool listings and
-  nested `CLAUDE.md` files were no longer sent, while hook context, the root
-  `CLAUDE.md` and the agent's tools were unchanged. Other attachments were not
-  measured.
+  by hand has it unless the variable is set. The variable also stops the
+  client's other attachments: with Claude Code 2.1.358, plan mode
+  instructions, the skill and deferred tool listings, nested `CLAUDE.md` files
+  and, with file mentions also off, the note that names an `@`-mentioned file
+  and tells the model to read it were no longer sent, while hook context, the
+  root `CLAUDE.md` and the agent's tools were unchanged. Other attachments were
+  not measured.
 - **A skill's body**: text a skill loads into the conversation is not passed through these hooks.
 - **`WebFetch`** hands the page to the model inside the tool, so it is denied
   rather than redacted. A fetch through a shell command is covered.
@@ -1686,8 +1687,11 @@ a running box and again at every start while the switch is on:
    - `onFailure: "block"` and an explicit timeout on each
      (`--guardrail-hook-timeout`, default 15 s);
    - `env.CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`, so an `@`-mentioned file is
-     read through the `Read` tool, where the hook sees it, instead of being
-     inlined with no tool call;
+     not inlined into the prompt with no tool call. With only this variable
+     set, the client adds a note telling the model to read the file. With
+     the next one also set, which is the default, that note is not sent: the
+     model gets the mention as plain text and is not told to read the file.
+     A file it does read with a tool is seen by the hook;
    - `env.CLAUDE_CODE_DISABLE_ATTACHMENTS=1`
      (`--guardrail-hook-disable-attachments`, **on by default**, #4735;
      `=false` leaves it out): the client then adds no changed-file notes,
@@ -1710,8 +1714,12 @@ written under a temporary name in its directory and renamed into place,
 which replaces a link at the final path and never exposes a half-written
 file.
 
-Running sessions pick a change up at their next tool call; nothing is
-restarted.
+Nothing is restarted. Running sessions pick a hook change up at their next
+tool call, and a newly set environment variable too. A removed variable is
+different: a running session keeps behaving as if it were set until Claude
+Code is launched again. So after
+`--guardrail-hook-disable-attachments=false`, a session that was already
+running keeps attachments off until it is relaunched.
 
 **Timeouts.** The deadline that applies to a scan is the hook's own: it
 waits up to 3 s for the engine and gives one scan 2 s by default, sending

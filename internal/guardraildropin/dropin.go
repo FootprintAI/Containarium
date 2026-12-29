@@ -117,8 +117,9 @@ func Render(timeout time.Duration, engineAddr string, wrapFailedCommands, disabl
 	}
 	s := settings{
 		// Without this an @-mentioned file is inlined into the prompt with
-		// no tool call, so no hook sees it; with it the client reads the
-		// file through its Read tool.
+		// no tool call, so no hook sees it. With it the client adds a note
+		// telling the model to read the file; disableAttachments below drops
+		// that note too, and the model then gets the mention as plain text.
 		Env:   map[string]string{"CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1"},
 		Hooks: map[string][]hookGroup{},
 	}

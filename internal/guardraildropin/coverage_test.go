@@ -428,7 +428,7 @@ func TestCheckAttachmentsOptionChangeIsStaleBothDirections(t *testing.T) {
 			if err := c.install(testBox, testUser); err != nil {
 				t.Fatal(err)
 			}
-			if got := c.check(testBox, testUser, mustCurrent(t, c)); got.stale || got.repair {
+			if got := c.check(testBox, testUser, mustCurrent(t, c)); got.stale || got.repair || got.Coverage != covered {
 				t.Fatalf("after repair: %+v", got)
 			}
 		})
