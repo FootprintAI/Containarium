@@ -112,6 +112,9 @@ type Config struct {
 
 	// ReadFile reads an instruction file. Defaults to os.ReadFile.
 	ReadFile func(string) ([]byte, error)
+	// Getenv reads the agent's environment, which the hook inherits.
+	// Defaults to os.Getenv.
+	Getenv func(string) string
 	// ParentPID and Proc locate the agent process for the stamp. Default to
 	// os.Getppid and /proc.
 	ParentPID int
@@ -148,6 +151,9 @@ func New(cfg Config) *Handler {
 	}
 	if cfg.ReadFile == nil {
 		cfg.ReadFile = os.ReadFile
+	}
+	if cfg.Getenv == nil {
+		cfg.Getenv = os.Getenv
 	}
 	if cfg.SettingsFiles == nil {
 		cfg.SettingsFiles = claudeSettingsFiles

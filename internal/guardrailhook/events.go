@@ -245,6 +245,11 @@ func (c *call) preToolUse(ctx context.Context) (*hookOutput, error) {
 	if reason, detail := c.designatedWriteDenial(ctx, tool, fields); reason != "" {
 		return c.deny(reason, detail)
 	}
+	if tool == "Read" {
+		if reason, detail := c.oversizedReadDenial(fields); reason != "" {
+			return c.deny(reason, detail)
+		}
+	}
 	if tool == "Glob" {
 		root, _ := stringField(fields, "path")
 		pattern, _ := stringField(fields, "pattern")
