@@ -703,7 +703,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		for _, row := range sent {
 			c.record(row)
 		}
-		c.clearBatchNotes()
+		c.settleBatchNotes()
 		return nil, nil
 	}
 	// Stopping here ends the turn but does not take the result out of the
@@ -715,7 +715,7 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 		c.recordFindings(findings, batchNotHeld)
 		return nil, fmt.Errorf("guardrail: could not hold the session: %w", err)
 	}
-	c.clearBatchNotes()
+	c.settleBatchNotes()
 	if stop {
 		c.recordFindings(findings, batchHeld)
 	} else {
@@ -740,11 +740,16 @@ func (c *call) postToolBatch(ctx context.Context) (*hookOutput, error) {
 	return &hookOutput{Decision: decisionBlock, Reason: "Guardrail: a tool result that could not be checked or redacted was about to reach the model, so the turn was stopped. " + heldAdvice}, nil
 }
 
-// clearBatchNotes removes the notes of the batch's calls: it is decided, and
-// nothing reads them later.
-func (c *call) clearBatchNotes() {
+// settleBatchNotes takes the markers out of the notes of the batch's calls: it
+// is decided. The rest stays until the daily cleanup, because where the hook is
+// installed twice on one state directory another PostToolBatch for the same
+// calls may still have to read it.
+func (c *call) settleBatchNotes() {
 	for _, tc := range c.in.ToolCalls {
-		c.state.clearCallNote(c.in.SessionID, tc.ToolUseID)
+		if note, _ := c.state.callNoteFor(c.in.SessionID, tc.ToolUseID); len(note.Markers) > 0 {
+			note.Markers, note.HiddenValue = nil, false
+			c.state.noteCall(c.in.SessionID, tc.ToolUseID, note)
+		}
 	}
 }
 

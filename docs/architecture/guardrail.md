@@ -700,8 +700,9 @@ created on first use. The state directory
   `PostToolBatch`: that `PreToolUse` denied it, or whether `PostToolUse`
   scanned its result and, if not, why, what of its replacement must show, and
   that the text of a failed call may not go on.
-  Never text of the call. Written whole or not at all; removed once
-  `PostToolBatch` has decided, or after a day, at the next session start;
+  Never text of the call. Written whole or not at all. Its markers are taken
+  out once `PostToolBatch` has decided; the rest is removed after a day, at the
+  next session start;
 - `blocked-sessions/<hash>`, an empty file per held session (see *When the
   engine cannot scan a tool result*). The hold is per session id and is
   removed after 30 days unused; `/clear` starts a new one.
@@ -799,8 +800,9 @@ find nothing in that form. So `PostToolUse` leaves a note for the batch:
   `Edit`, or with long output it cuts, a missing marker means nothing, and only
   the engine's finding counts.
 
-The note holds no value and nothing computed from one but the markers. It is
-removed once the batch is decided.
+The note holds no value and nothing computed from one but the markers, which are
+taken out once the batch is decided. The rest stays for a day, for a second
+`PostToolBatch` where the hook is installed twice on one state directory.
 
 When the turn is stopped, for any call of the batch or by
 `--block-on-batch-finding`, nothing of the batch is sent: a call whose

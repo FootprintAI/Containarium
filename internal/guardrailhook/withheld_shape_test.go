@@ -214,7 +214,7 @@ func TestBatch_GoesOnWhenNoMarkerCanShow(t *testing.T) {
 
 // The note of a call and the records hold nothing that comes from a value but
 // its marker: with the markers taken out they are the same for two values.
-// The note is gone once the batch is decided.
+// Once the batch is decided the markers are gone too.
 func TestCallNote_HoldsNothingOfAValue(t *testing.T) {
 	notes := func(dir string) (all string) {
 		entries, _ := os.ReadDir(filepath.Join(dir, callsDir))
@@ -242,16 +242,39 @@ func TestCallNote_HoldsNothingOfAValue(t *testing.T) {
 		}
 		seen[note+rows] = true
 		fire(t, h, evBatch, batchCall("Read", "t1", sent))
-		if left := notes(dir); left != "" {
-			t.Errorf("the note is still there: %s", left)
+		if left := notes(dir); left != `{"scanned":true}` {
+			t.Errorf("the note of a decided batch: %s", left)
 		}
 	}
 	if len(seen) != 1 {
 		t.Errorf("notes and records differ with the value: %v", seen)
 	}
 	// Also when the turn was stopped.
-	if _, stopped, dir := postThenBatch(t, "Read", readWithNotText("a", "nul"), `"a"`, true); !stopped || notes(dir) != "" {
+	if _, stopped, dir := postThenBatch(t, "Read", readWithNotText("a", "nul"), `"a"`, true); !stopped || markerRE.MatchString(notes(dir)) {
 		t.Errorf("stopped %v, note %q", stopped, notes(dir))
+	}
+}
+
+// With the hook installed twice on one state directory, the second
+// PostToolBatch decides like the first: a finding in a result PostToolUse
+// scanned is recorded and does not stop the turn.
+func TestBatch_TwiceForOneCall(t *testing.T) {
+	h, dir := newHandler(t, nil)
+	sent := resultText(t, h, "mcp__srv__get", `[{"type":"text","text":`+q("a "+synthKey)+`}]`)
+	sent = strings.Replace(sent, `"a `, `"saved to /s/`+synthEmail+`.txt, a `, 1)
+	for i := 1; i <= 2; i++ {
+		if out := fire(t, h, evBatch, batchCall("mcp__srv__get", "t1", sent)); out.Decision != "" {
+			t.Errorf("batch %d stopped the turn: %+v", i, out)
+		}
+	}
+	if !hasRow(spoolRows(t, dir), pb.GuardrailHookOutcome_GUARDRAIL_HOOK_OUTCOME_UNREDACTED_AT_BATCH, "EMAIL") {
+		t.Error("the finding is not recorded")
+	}
+	// No note is written for a call that had none.
+	h, dir = newHandler(t, nil)
+	fire(t, h, evBatch, batchCall("Bash", "t1", q("a")))
+	if entries, _ := os.ReadDir(filepath.Join(dir, callsDir)); len(entries) != 0 {
+		t.Errorf("%d notes", len(entries))
 	}
 }
 
