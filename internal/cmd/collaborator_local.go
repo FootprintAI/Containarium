@@ -10,6 +10,16 @@ import (
 	"github.com/footprintai/containarium/pkg/core/container"
 )
 
+// openLocalCollaboratorStore opens the collaborator store in the database a
+// local command uses.
+func openLocalCollaboratorStore() (*collaborator.Store, error) {
+	dsn, err := getPostgresConnString()
+	if err != nil {
+		return nil, err
+	}
+	return collaborator.NewStore(context.Background(), dsn)
+}
+
 func addCollaboratorLocal(ownerUsername, collaboratorUsername string, sshPublicKeys []string) error {
 	// Create container manager
 	containerMgr, err := container.New()
@@ -24,7 +34,7 @@ func addCollaboratorLocal(ownerUsername, collaboratorUsername string, sshPublicK
 	}
 
 	// Create collaborator store
-	collaboratorStore, err := collaborator.NewStore(context.Background(), getPostgresConnString())
+	collaboratorStore, err := openLocalCollaboratorStore()
 	if err != nil {
 		return fmt.Errorf("failed to connect to collaborator database: %w\n(Is PostgreSQL running? Set CONTAINARIUM_POSTGRES_URL if using non-default location)", err)
 	}
@@ -63,7 +73,7 @@ func removeCollaboratorLocal(ownerUsername, collaboratorUsername string) error {
 	}
 
 	// Create collaborator store
-	collaboratorStore, err := collaborator.NewStore(context.Background(), getPostgresConnString())
+	collaboratorStore, err := openLocalCollaboratorStore()
 	if err != nil {
 		return fmt.Errorf("failed to connect to collaborator database: %w\n(Is PostgreSQL running? Set CONTAINARIUM_POSTGRES_URL if using non-default location)", err)
 	}
@@ -91,7 +101,7 @@ func listCollaboratorsLocal(ownerUsername string) ([]collaboratorRow, error) {
 	containerName := ownerUsername + "-container"
 
 	// Create collaborator store
-	collaboratorStore, err := collaborator.NewStore(context.Background(), getPostgresConnString())
+	collaboratorStore, err := openLocalCollaboratorStore()
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to collaborator database: %w\n(Is PostgreSQL running? Set CONTAINARIUM_POSTGRES_URL if using non-default location)", err)
 	}

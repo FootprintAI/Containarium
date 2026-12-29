@@ -838,7 +838,10 @@ func recoverJumpServerAccounts() {
 	// restored (logged below), rather than seeding one from unchecked keys.
 	dsn := postgresConnString
 	if dsn == "" {
-		dsn = getPostgresConnString()
+		var dsnErr error
+		if dsn, dsnErr = getPostgresConnString(); dsnErr != nil {
+			log.Printf("[account-sync] %v", dsnErr)
+		}
 	}
 	res, err := syncOwnerAccountsFiltered(mgr, dsn, container.OwnerSyncOptions{})
 	if err != nil {
