@@ -205,13 +205,13 @@ func init() {
 }
 
 // openAuditStore connects to Postgres using the same DSN
-// resolution chain the daemon uses (URL_FILE → URL → auto-
-// detect default with PASSWORD_FILE/PASSWORD/default).
+// resolution chain the daemon uses (URL_FILE → URL → the core
+// Postgres container with PASSWORD_FILE/PASSWORD/default).
 // Returns a cleanup that closes the pool.
 func openAuditStore(ctx context.Context) (*audit.Store, func(), error) {
-	dsn := getPostgresConnString()
-	if dsn == "" {
-		return nil, nil, fmt.Errorf("no postgres DSN configured; set CONTAINARIUM_POSTGRES_URL_FILE or CONTAINARIUM_POSTGRES_URL")
+	dsn, err := getPostgresConnString()
+	if err != nil {
+		return nil, nil, err
 	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/footprintai/containarium/internal/collaborator"
 	"github.com/footprintai/containarium/internal/sshauthz"
 	"github.com/footprintai/containarium/pkg/core/container"
 	"github.com/spf13/cobra"
@@ -395,7 +394,7 @@ func syncSSHAccounts() error {
 	// The ssh_keys registry records revocations; the box's own authorized_keys
 	// does not (revoking only edits the host file and the registry), so keys
 	// read from the box must be filtered through it (#3347).
-	collabStore, storeErr := collaborator.NewStore(context.Background(), getPostgresConnString())
+	collabStore, storeErr := openLocalCollaboratorStore()
 	var registry sshauthz.KeyLookup
 	if storeErr == nil {
 		defer collabStore.Close()

@@ -190,7 +190,10 @@ func openSecretsStoreWithKMS(ctx context.Context, masterKeyPath string) (*intern
 	}
 	fmt.Fprintf(os.Stderr, "[migrate] KMS backend: %s\n", kmsDesc)
 
-	dsn := getPostgresConnString()
+	dsn, err := getPostgresConnString()
+	if err != nil {
+		return nil, nil, err
+	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect postgres: %w", err)

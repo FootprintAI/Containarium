@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/footprintai/containarium/internal/collaborator"
 	"github.com/footprintai/containarium/pkg/core/container"
 	"github.com/spf13/cobra"
 )
@@ -66,7 +65,13 @@ func runSyncAccounts(cmd *cobra.Command, args []string) error {
 	// container. The shared helper classifies "no extractable key" (benign —
 	// infra/CP/workspace boxes) separately from real create failures, so the
 	// command no longer fails-closed on the former. See #1010.
-	res, err := syncOwnerAccountsFiltered(mgr, getPostgresConnString(), container.OwnerSyncOptions{
+	// Without a database the sync below restores no owner account (the key
+	// registry cannot be read) and says so; this names the reason.
+	dsn, dsnErr := getPostgresConnString()
+	if dsnErr != nil {
+		fmt.Printf("  ! %v\n", dsnErr)
+	}
+	res, err := syncOwnerAccountsFiltered(mgr, dsn, container.OwnerSyncOptions{
 		Force:    syncForce,
 		DryRun:   syncDryRun,
 		Verbose:  verbose,
@@ -176,7 +181,7 @@ func syncCollaboratorAccounts(mgr *container.Manager) (restored, skipped, failed
 	fmt.Println("Syncing collaborator accounts from database...")
 
 	// Create collaborator store
-	collaboratorStore, err := collaborator.NewStore(context.Background(), getPostgresConnString())
+	collaboratorStore, err := openLocalCollaboratorStore()
 	if err != nil {
 		fmt.Printf("  ⚠ Failed to connect to collaborator database: %v\n", err)
 		fmt.Println("  Skipping collaborator sync (database not available)")
