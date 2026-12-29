@@ -325,6 +325,7 @@ Requires=k3s.service
 ExecStartPre=%[1]s ctr images pull %[2]s
 ExecStartPre=-%[1]s ctr task kill --signal SIGKILL cluster-autoscaler
 ExecStartPre=-%[1]s ctr container rm cluster-autoscaler
+ExecStartPre=-%[1]s ctr snapshots rm cluster-autoscaler
 ExecStart=%[1]s ctr run --rm --net-host --user 0 \
   --mount type=bind,src=%[3]s,dst=%[3]s,options=rbind:ro \
   --mount type=bind,src=/etc/rancher/k3s/k3s.yaml,dst=/etc/kubeconfig,options=rbind:ro \
