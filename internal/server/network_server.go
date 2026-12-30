@@ -166,6 +166,12 @@ func (s *NetworkServer) GetRoutes(ctx context.Context, req *pb.GetRoutesRequest)
 				containerName = ipToContainer[route.TargetIP]
 			}
 
+			// req.Username is always set for non-admins. A route that cannot
+			// be attributed to that tenant's box is not returned.
+			if req.Username != "" && containerName != req.Username+"-container" {
+				continue
+			}
+
 			protocol := pb.RouteProtocol_ROUTE_PROTOCOL_HTTP
 			switch route.Protocol {
 			case "grpc":
