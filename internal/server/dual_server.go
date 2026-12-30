@@ -1283,6 +1283,7 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 		}
 	}
 skipAppHosting:
+	warnMonitoringOff(config.EnableAppHosting, config.VictoriaMetricsURL, log.Printf)
 
 	// For standalone peers (or any daemon without app hosting), ensure
 	// core-postgres is provisioned so security scanning and other DB-dependent
