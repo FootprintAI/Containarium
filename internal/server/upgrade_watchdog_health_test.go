@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func TestWatchdogWaitsForStartup(t *testing.T) {
 			return down, ""
 		}
 		n := int(d/(150*ms)) + 1
-		return watchdogLook{main: mainInstalled, invocation: string(rune('a' + n)), restarts: n}, body
+		return watchdogLook{main: mainInstalled, invocation: "restart-" + strconv.Itoa(n), restarts: n}, body
 	}
 	for name, tc := range map[string]struct {
 		at      func(time.Duration) (watchdogLook, string)
