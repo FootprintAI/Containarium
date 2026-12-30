@@ -275,7 +275,7 @@ case_slow_start() {
   systemctl daemon-reload
   upgrade_to "$W/good2"
   check "new daemon is starting" until_ok 30 logged "is still starting"
-  systemctl kill -s KILL containarium
+  kill -KILL "$(systemctl show -p MainPID --value containarium)"
   check "systemd restarts it" until_ok 20 restarted_once
   sleep 110
   check "it is still not taken for healthy" no_file "$BIN.prev"
