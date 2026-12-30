@@ -19,6 +19,8 @@ type fakeForceDaemon struct {
 	rejectDryRun bool
 	state        string // alice's state; "" is RUNNING
 	failDelete   bool
+	leavePeerBox bool // the delete clears a failed create and leaves the peer's box
+	gone         bool
 	srv          *httptest.Server
 }
 
@@ -32,11 +34,16 @@ func newFakeForceDaemon(t *testing.T) *fakeForceDaemon {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/containers/alice":
 			d.calls = append(d.calls, "GET")
+			if d.gone {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"not found"}`))
+				return
+			}
 			state := d.state
 			if state == "" {
 				state = "CONTAINER_STATE_RUNNING"
 			}
-			_, _ = w.Write([]byte(`{"container":{"name":"alice-container","username":"alice","state":"` + state + `"}}`))
+			_, _ = w.Write([]byte(`{"container":{"name":"alice-container","username":"alice","backendId":"remote","state":"` + state + `"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/containers":
 			raw, _ := io.ReadAll(r.Body)
 			var body struct {
@@ -45,6 +52,11 @@ func newFakeForceDaemon(t *testing.T) *fakeForceDaemon {
 			_ = json.Unmarshal(raw, &body)
 			if !body.DryRun {
 				d.calls = append(d.calls, "CREATE")
+				if d.leavePeerBox && !d.gone {
+					w.WriteHeader(http.StatusConflict)
+					_, _ = w.Write([]byte(`{"error":"a container for user \"alice\" already exists"}`))
+					return
+				}
 				_, _ = w.Write([]byte(`{"container":{"name":"alice-container","username":"alice","state":"CONTAINER_STATE_CREATING"}}`))
 				return
 			}
@@ -62,6 +74,12 @@ func newFakeForceDaemon(t *testing.T) *fakeForceDaemon {
 				_, _ = w.Write([]byte(`{"error":"instance is busy"}`))
 				return
 			}
+			if d.leavePeerBox && d.state == "CONTAINER_STATE_ERROR" {
+				// The failed create is cleared; the peer still has the box.
+				d.state = "CONTAINER_STATE_RUNNING"
+			} else {
+				d.gone = true
+			}
 			_, _ = w.Write([]byte(`{}`))
 		default:
 			d.calls = append(d.calls, "UNEXPECTED "+r.Method+" "+r.URL.Path)
@@ -76,6 +94,12 @@ func (d *fakeForceDaemon) sequence() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return strings.Join(d.calls, ",")
+}
+
+func (d *fakeForceDaemon) boxPresent() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return !d.gone
 }
 
 func forceCreateAgainst(t *testing.T, d *fakeForceDaemon) error {
@@ -138,6 +162,29 @@ func TestRunCreate_ForceReplacesAFailedCreate(t *testing.T) {
 				t.Fatalf("daemon saw %q, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// #4811: after a create failed on the daemon, the delete `create --force`
+// sends can clear that failure and leave a box of the same user on a peer.
+// Aimed at that peer, the first force run must delete the box that is still
+// there; otherwise the peer refuses the create and nothing is replaced.
+func TestRunCreate_ForceAimedAtAPeerDeletesTheBoxLeftAfterAFailedCreate(t *testing.T) {
+	d := newFakeForceDaemon(t)
+	d.state = "CONTAINER_STATE_ERROR"
+	d.leavePeerBox = true
+	savedBackend := createBackendID
+	createBackendID = "remote"
+	defer func() { createBackendID = savedBackend }()
+
+	if err := forceCreateAgainst(t, d); err != nil {
+		t.Fatalf("runCreate = %v", err)
+	}
+	if got := d.sequence(); got != "GET,DRYRUN,DELETE,GET,DELETE,CREATE" {
+		t.Fatalf("daemon saw %q, want GET,DRYRUN,DELETE,GET,DELETE,CREATE", got)
+	}
+	if d.boxPresent() {
+		t.Fatal("the peer's box was still there after create --force")
 	}
 }
 
