@@ -145,11 +145,19 @@ func (u *AutoUpdater) authenticate(resp *http.Response, body []byte) error {
 			if u.verifier.HasEd25519() {
 				return fmt.Errorf("sentinel response is signed but this host has no usable key it accepts for that algorithm; refusing")
 			}
-			if u.requireSigned {
-				return fmt.Errorf("sentinel response is signed but this host has no key to verify it; install the sentinel's public key (CONTAINARIUM_SENTINEL_PUBLIC_KEY)")
+			var key, remedy string
+			switch auth.SentinelSignatureAlgorithm(sig) {
+			case auth.SentinelSigEd25519:
+				key = "sentinel's public key (CONTAINARIUM_SENTINEL_PUBLIC_KEY)"
+				remedy = "Install the sentinel's public key (CONTAINARIUM_SENTINEL_PUBLIC_KEY)"
+			case auth.SentinelSigHMAC:
+				key = "sentinel's shared secret (CONTAINARIUM_SENTINEL_AUTH_SECRET)"
+				remedy = "Install the sentinel's shared secret (CONTAINARIUM_SENTINEL_AUTH_SECRET)"
 			}
-			u.warnUnauthenticated("response is signed with an algorithm this host has no key for; cannot verify",
-				"Install the sentinel's public key (CONTAINARIUM_SENTINEL_PUBLIC_KEY)")
+			if u.requireSigned {
+				return fmt.Errorf("sentinel response is signed but this host has no key to verify it; install the %s", key)
+			}
+			u.warnUnauthenticated("response is signed with an algorithm this host has no key for; cannot verify", remedy)
 			return nil
 		}
 		if err := u.verifier.VerifyResponse(resp, body, time.Now()); err != nil {
