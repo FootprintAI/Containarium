@@ -122,7 +122,11 @@ func TestWatchdogKeepsOldAndRecordUntilStarted(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- RunUpgradeWatchdog(bin, srv.URL, time.Minute, 0, 10*time.Millisecond, true) }()
 	for range 3 {
-		<-polled
+		select {
+		case <-polled:
+		case err := <-done:
+			t.Fatalf("the watch ended while the daemon was starting: %v", err)
+		}
 	}
 	for _, f := range []string{bin + ".old", UpgradeRecordPath(bin)} {
 		if _, err := os.Stat(f); err != nil {
