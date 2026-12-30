@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`containarium backends upgrade-status <job-id>` shows whether an upgrade failed, and why** (#4797). It exits non-zero
+  for a failed upgrade. `backends upgrade` prints the command for an upgrade of the local daemon.
+
+### Fixed
+
+- **A slow `--github-tag` download is no longer cut off after 5 minutes** (#4797). It now fails only when no data arrives
+  for one minute.
+
 ## [0.161.1] - 2026-12-29
 
 
