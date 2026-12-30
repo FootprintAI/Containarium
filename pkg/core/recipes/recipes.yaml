@@ -818,7 +818,7 @@ recipes:
         fi
       # Optional MCP injection: when mcp_server_url + mcp_token are set, install
       # the Containarium MCP (stdio) and wire it into LibreChat so the chat agent
-      # can operate the platform (list/deploy boxes, expose ports, run skills),
+      # can operate the platform (list/deploy boxes, run skills and code),
       # scoped to whatever the token allows (enforced server-side). LibreChat
       # spawns the MCP command INSIDE its own container, so the binary + token are
       # mounted in via $LC_MCP_MOUNTS (added to the librechat run below).
@@ -873,7 +873,10 @@ recipes:
             else
               MCP_URL="$CONTAINARIUM_PARAM_MCP_SERVER_URL"
             fi
-            printf 'mcpServers:\n  containarium:\n    type: stdio\n    command: /usr/local/bin/mcp-server\n    args: []\n    env:\n      CONTAINARIUM_SERVER_URL: "%s"\n      CONTAINARIUM_JWT_TOKEN_FILE: "/opt/lc/ctn-token"\n' "$MCP_URL" >> /opt/lc/librechat.yaml
+            # A short tool list (#4813): every tool's definition is sent with
+            # each chat request, and the full catalog is larger than the context
+            # LibreChat allows a model it does not know. No delete, no secrets.
+            printf 'mcpServers:\n  containarium:\n    type: stdio\n    command: /usr/local/bin/mcp-server\n    args: []\n    env:\n      CONTAINARIUM_SERVER_URL: "%s"\n      CONTAINARIUM_JWT_TOKEN_FILE: "/opt/lc/ctn-token"\n      CONTAINARIUM_MCP_TOOLS: "list_containers,get_container,create_container,start_container,stop_container,debug_container,get_metrics,get_system_info,list_recipes,deploy_recipe,list_routes,list_agent_skills,run_agent_skill,code_run,code_status,code_logs,code_runs"\n' "$MCP_URL" >> /opt/lc/librechat.yaml
             LC_MCP_MOUNTS="-v /opt/lc/mcp-server:/usr/local/bin/mcp-server:ro -v /opt/lc/ctn-token:/opt/lc/ctn-token:ro"
             # Drop the live-sync config (URL + token path + apex host for the sync
             # script /etc/hosts self-heal). This file's PRESENCE later arms the
@@ -941,7 +944,7 @@ recipes:
       # Workspace" general assistant is always present and is the default pick.
       #
       # The DEFAULT "Containarium Workspace" spec uses the CUSTOM endpoint with
-      # ephemeralAgent.mcp: ["containarium"] when MCP is wired (#773). This
+      # mcpServers: ["containarium"] on the spec when MCP is wired (#773). This
       # auto-attaches the in-box MCP tools without routing through the agents
       # endpoint (which enforced specs don't reach — #771). Skill personas stay on
       # the custom endpoint (chat-only, advisory — no tools); with no MCP the
@@ -1011,7 +1014,7 @@ recipes:
             out.append("        endpoint: " + json.dumps(ENDPOINT))
             out.append('        endpointType: "custom"')
             if dflt and MCP_WIRED:
-                # Tool-equipped default: custom endpoint + ephemeralAgent.mcp
+                # Tool-equipped default: custom endpoint + the spec's mcpServers
                 # auto-attaches the in-box MCP server without the agents endpoint
                 # (enforced specs don't route there — #773). gemini-2.5-flash-lite
                 # uses standard function-calling; the thinking model requires a
@@ -1020,9 +1023,10 @@ recipes:
                 if TOOL_EFFORT:
                     out.append("        reasoning_effort: " + json.dumps(TOOL_EFFORT))
                 out.append("        promptPrefix: " + json.dumps(instr))
-                out.append('        ephemeralAgent:')
-                out.append('          mcp:')
-                out.append('            - "containarium"')
+                # On the spec, not in preset: LibreChat drops unknown preset
+                # keys, so tools named there are never attached (#4813).
+                out.append("      mcpServers:")
+                out.append('        - "containarium"')
             else:
                 # Chat-only persona (skills) or no-MCP fallback.
                 out.append("        model: " + json.dumps(MODEL))
