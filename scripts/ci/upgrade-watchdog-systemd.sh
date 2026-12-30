@@ -4,6 +4,8 @@
 # POST /v1/backends/upgrade against a stand-in sentinel, and checks that:
 #   - an upgrade to a daemon that never answers /health is rolled back
 #   - so is one that keeps crashing and leaves a child that is slow to die
+#   - a daemon that is still starting is not taken for healthy: if its startup
+#     fails it is rolled back, if it only takes minutes it is kept (#4796)
 #   - a healthy upgrade keeps the previous binary as .prev and writes the log
 #   - the old daemon answering /health while it is slow to stop is not taken for
 #     the new one: a bad release is still rolled back, a good one is kept
@@ -13,7 +15,7 @@
 #     journal does not call the upgrade watched
 #
 # Usage: DISPOSABLE_HOST=1 upgrade-watchdog-systemd.sh <binary-under-test> <bad-dir> [released-binary]
-# bad-dir holds the bad releases `hangs` and `crashes`, built from
+# bad-dir holds the bad releases `hangs`, `crashes` and `early`, built from
 # scripts/ci/testdata/upgrade-watchdog-bad (see the workflow).
 # With released-binary the same upgrades also start from that release: its
 # daemon launches the binary under test's watchdog, as on a first upgrade to it.
@@ -71,7 +73,7 @@ daemon_log() { journalctl -u containarium --no-pager -o cat | grep -v '^  ' | ta
 cp "$NEW" "$W/good"
 cp "$NEW" "$W/good2" && printf 'second build' >>"$W/good2"
 # Everything works (smoke test, watchdog) except that the daemon never serves.
-cp "$BAD/hangs" "$BAD/crashes" "$W/"
+cp "$BAD/hangs" "$BAD/crashes" "$BAD/early" "$W/"
 ln -sfn "$W/good" /run/upgrade-watchdog-test-good
 # The same as a script: its main process is not the installed binary.
 cat >"$W/hangs-script" <<SH
@@ -177,7 +179,7 @@ case_healthy() { # <label> <from> <to>
   say "$1: healthy upgrade"
   start_from "$2"; upgrade_to "$3"
   check "watchdog runs in its own unit" until_ok 5 in_own_unit
-  check ".prev appears" until_ok 45 test -e "$BIN.prev"
+  check ".prev appears" until_ok 60 test -e "$BIN.prev"
   check ".prev is the previous binary" same "$BIN.prev" "$2"
   check "service runs the new binary" running "$3"
   check "daemon answers /health" healthy
@@ -249,6 +251,39 @@ case_crashes() {
   check "log gives the reason" logged "rolling back to .old"
   show
 }
+case_startup_fails() {
+  say "daemon under test: the new daemon answers /health, then its startup fails"
+  start_from "$W/good"; upgrade_to "$W/early"
+  check "new daemon runs and answers /health" until_ok 15 early_answers
+  check "old binary is restored" until_ok 170 same "$BIN" "$W/good"
+  check "daemon answers /health again" until_ok 60 healthy
+  check "service runs the old binary" running "$W/good"
+  check "log says it was starting" logged "is still starting"
+  check "log gives the reason" logged "rolling back to .old"
+  check "it was never taken for healthy" no_file "$BIN.prev"
+  show
+}
+early_answers() { running "$W/early" && healthy; }
+case_slow_start() {
+  # The daemon waits 2 minutes for Postgres, then runs without it. That is
+  # longer than the 10 s + 90 s a daemon has that does not say it is starting.
+  say "daemon under test: takes 2 minutes to start, and stays degraded"
+  start_from "$W/good"
+  printf '[Service]\nEnvironment=CONTAINARIUM_POSTGRES_URL=postgres://none:none@127.0.0.1:1/none\n' \
+    >/etc/systemd/system/containarium.service.d/slow-stop.conf
+  systemctl daemon-reload
+  upgrade_to "$W/good2"
+  check "new daemon is starting" until_ok 30 logged "is still starting"
+  sleep 80
+  check "it is still not taken for healthy" no_file "$BIN.prev"
+  check "nor rolled back" running "$W/good2"
+  check ".prev appears once it has started" until_ok 90 test -e "$BIN.prev"
+  check "service runs the new binary" running "$W/good2"
+  check "/health is still degraded" degraded
+  check "log says the upgrade succeeded" logged "upgrade succeeded"
+  show
+}
+degraded() { grep -q '"status":"degraded"' <<<"$(curl -fsS -m 3 "http://127.0.0.1:$PORT/health" 2>/dev/null)"; }
 case_two_upgrades() {
   say "second upgrade inside the first one's watchdog window"
   start_from "$W/good"; upgrade_to "$W/good2"
@@ -321,6 +356,8 @@ if [ -z "${ONLY_RELEASED:-}" ]; then
   case_slow_stop_hangs "daemon under test" "$W/good"
   case_slow_stop_healthy
   case_crashes
+  case_startup_fails
+  case_slow_start
   case_two_upgrades
   case_auto_update
   case_other_port

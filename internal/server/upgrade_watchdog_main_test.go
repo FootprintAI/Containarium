@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 // installed binary, and no test asks the machine's own systemd.
 func init() {
 	watchdogMainProcess = func(string) (watchdogLook, error) { return watchdogLook{main: mainInstalled}, nil }
+	watchdogSettle = 0
 }
 
 var realWatchdogMainProcess = watchdogMainProcess
@@ -24,6 +26,18 @@ var realWatchdogMainProcess = watchdogMainProcess
 // watchdogRun runs the watchdog over a scripted upgrade. at returns, for the
 // time since the start, what the service runs and whether /health answers.
 func watchdogRun(t *testing.T, timeout, restartWait time.Duration, at func(time.Duration) (watchdogLook, bool)) (bin, logged string, took time.Duration) {
+	t.Helper()
+	return watchdogRunHealth(t, timeout, restartWait, func(d time.Duration) (watchdogLook, string) {
+		l, ok := at(d)
+		if !ok {
+			return l, ""
+		}
+		return l, `{"status":"healthy"}`
+	})
+}
+
+// watchdogRunHealth is watchdogRun with the text /health answers, "" for none.
+func watchdogRunHealth(t *testing.T, timeout, restartWait time.Duration, at func(time.Duration) (watchdogLook, string)) (bin, logged string, took time.Duration) {
 	t.Helper()
 	origMain, origWait := watchdogMainProcess, watchdogRestartWait
 	t.Cleanup(func() { watchdogMainProcess, watchdogRestartWait = origMain, origWait })
@@ -38,9 +52,11 @@ func watchdogRun(t *testing.T, timeout, restartWait time.Duration, at func(time.
 		return l, nil
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := at(time.Since(start)); !ok {
+		_, body := at(time.Since(start))
+		if body == "" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
+		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -229,7 +245,7 @@ func TestWatchdogMainProcess(t *testing.T) {
 	newPID := start()
 
 	show := func(load, active, pid string) string {
-		return "LoadState=" + load + "\nActiveState=" + active + "\nMainPID=" + pid + "\nInvocationID=id-" + pid
+		return "LoadState=" + load + "\nActiveState=" + active + "\nMainPID=" + pid + "\nInvocationID=id-" + pid + "\nNRestarts=3"
 	}
 	absent := show("not-found", "inactive", "0")
 	for name, tc := range map[string]struct {
@@ -262,8 +278,8 @@ func TestWatchdogMainProcess(t *testing.T) {
 			if strings.Contains(tc.main+tc.other, "deactivating") != got.stopping {
 				t.Errorf("stopping = %v", got.stopping)
 			}
-			if name == "previous" && got.invocation != "id-"+oldPID {
-				t.Errorf("invocation = %q", got.invocation)
+			if name == "previous" && (got.invocation != "id-"+oldPID || got.restarts != 3) {
+				t.Errorf("invocation = %q, restarts = %d", got.invocation, got.restarts)
 			}
 		})
 	}

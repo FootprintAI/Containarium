@@ -31,7 +31,7 @@ const startupRetryAfterSeconds = "5"
 // StartupListener binds the daemon's HTTP port before the startup waits
 // (core containers, Postgres) so the backend is reachable while they run
 // (#3130). Until Serve hands it the real gateway handler it answers /health
-// with status "degraded" and the current reason, and every other path with
+// with status "degraded", the current reason and "starting": true, and every other path with
 // 503 Service Unavailable — nothing that needs a not-yet-ready dependency is
 // served half-initialised.
 //
@@ -123,9 +123,10 @@ func (sl *StartupListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/health" {
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(healthResponse{
-			Status:  healthStatusDegraded,
-			Reason:  reason,
-			Version: version.GetVersion(),
+			Status:   healthStatusDegraded,
+			Reason:   reason,
+			Starting: true,
+			Version:  version.GetVersion(),
 		})
 		return
 	}
