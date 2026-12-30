@@ -905,14 +905,16 @@ The file is written by the box's users, so the daemon trusts none of it:
 - The box name and the tenant come from the daemon's record of the box. Every
   row is stored as identity `BOX_REPORTED` and source `HOOK`, except a prompt
   row that says it is the prompt wrapper's, stored as source `WRAPPER` (below).
-  Only the ids, the tool, the path, the command, the time and that source are
-  taken from the row, and only a prompt or a tool call is accepted.
+  Only the ids, the tool, the path, the command, the time, that source and the
+  wrapper's refused mark are taken from the row, and only a prompt or a tool
+  call is accepted.
 - One read is at most 4 MiB and one row at most 64 KiB. A row that is
   malformed or too long is skipped and the rest are stored.
 
 The daemon renames the spool aside under the hook's spool lock and removes it
 only after the store took its rows. A round that fails reads the same rows
-again, and the store keeps one copy of each event id.
+again, and the store keeps one copy of each event id. A repeated row changes the
+stored event in one case only: the prompt wrapper's refused mark (below).
 
 A trace is known to be incomplete when the hook left `trace.dropped`, when the
 spool was not a file the daemon may read, or when it was larger than one read.
@@ -942,7 +944,20 @@ When the wrapper records, the claude it starts gets
 hook that sees its own session id there records no prompt row: the wrapper's
 row is the prompt, recorded once. Its other rows are unchanged. A wrapper that
 starts a new session id for the same prompt because claude said the first
-was already in use records the prompt under each id it was given to.
+was already in use records the prompt under each id, with one prompt id.
+
+A session claude refused that way did not receive the prompt, and its row says
+so (#4420): the event has `session_refused` set, and `containarium audit trace`
+flags it `session-refused`. The row is still written before claude starts, as
+every wrapper row is: the daemon ties the processes claude starts to the rows
+it has collected, so a row written only once claude has answered could come too
+late for them. When claude refuses the session, the wrapper appends the same
+row again, with the same event id and the mark. The store then puts the mark on
+the event it has, whether or not the first row was already collected, and the
+trace shows one event. The mark is taken only from a wrapper's prompt row. If
+it cannot be written, the wrapper warns and leaves `trace.dropped`. A wrapper
+killed before it writes the mark leaves the row unmarked. A daemon older than
+the mark ignores it and shows the prompt without it.
 
 ### Exec events in the trace (#4383)
 

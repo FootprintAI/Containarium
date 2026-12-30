@@ -181,3 +181,49 @@ func TestStore_CursorPagingUnderInsertAndDelete(t *testing.T) {
 		t.Fatalf("after a delete, page 3 = %v total %d, %v; want [e4 e5] 4", ids(page3), total, err)
 	}
 }
+
+// #4420: a repeat of a wrapper prompt that says claude refused the session
+// puts that mark on the stored event and changes nothing else. A repeat
+// without the mark (a round read again) does not take it off, and no other
+// event can be marked.
+func TestStore_SessionRefusedMarksTheStoredPrompt(t *testing.T) {
+	s, _, box := testStore(t)
+	ctx := context.Background()
+	mk := func(id, prompt string, refused bool, sec int) *pb.TraceEvent {
+		e := validEvent(box, id)
+		e.Type, e.Source = pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT, pb.TraceEventSource_TRACE_EVENT_SOURCE_WRAPPER
+		e.PromptId, e.SessionRefused = prompt, refused
+		e.OccurredAt = timestamppb.New(t0.Add(time.Duration(sec) * time.Second))
+		return e
+	}
+	exec := validEvent(box, "x")
+	exec.OccurredAt = timestamppb.New(t0.Add(time.Minute))
+	execMarked := validEvent(box, "x")
+	execMarked.SessionRefused = true
+	for i, batch := range [][]*pb.TraceEvent{
+		{mk("a", "p1", false, 1), mk("b", "p1", false, 2), mk("c", "p1", false, 3), exec},
+		// Another time, prompt or type: only a's mark is taken.
+		{mk("a", "p1", true, 40), mk("b", "p-other", true, 2), execMarked},
+		{mk("a", "p1", false, 1)},
+		// Both rows in one batch, and a mark whose first row was lost.
+		{mk("d", "p1", false, 4), mk("d", "p1", true, 4), mk("e", "p1", true, 5)},
+	} {
+		if err := s.Insert(ctx, batch); err != nil {
+			t.Fatalf("Insert %d: %v", i, err)
+		}
+	}
+	got, total, err := s.Query(ctx, Filter{ContainerName: box, SessionID: "s1", Limit: 20})
+	if err != nil || total != 6 {
+		t.Fatalf("total %d err %v, want 6 events", total, err)
+	}
+	var marks []string
+	for _, e := range got {
+		marks = append(marks, fmt.Sprintf("%s:%v", e.GetEventId(), e.GetSessionRefused()))
+	}
+	if want := "[a:true b:false c:false d:true e:true x:false]"; fmt.Sprint(marks) != want {
+		t.Errorf("events = %v, want %s", marks, want)
+	}
+	if at := got[0].GetOccurredAt().AsTime(); !at.Equal(t0.Add(time.Second)) {
+		t.Errorf("the mark moved the event to %v", at)
+	}
+}

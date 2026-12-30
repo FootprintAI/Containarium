@@ -515,6 +515,30 @@ func TestTraceCollector_WrapperPromptRows(t *testing.T) {
 	}
 }
 
+// #4420: the wrapper's mark that claude refused the session is taken from its
+// prompt row, under the same event id as the prompt's first row. A hook row
+// cannot carry it: a hook runs only in a session claude accepted.
+func TestTraceCollector_SessionRefusedMark(t *testing.T) {
+	wrapperID, hookID := strings.Repeat("c", 32), strings.Repeat("d", 32)
+	row := func(id, source, more string) string {
+		return `{"eventId":"` + id + `","sessionId":"s1","promptId":"p1","type":"TRACE_EVENT_TYPE_PROMPT",` +
+			`"source":"` + source + `","occurredAt":"` + rowAt + `"` + more + `}`
+	}
+	const refused = `,"sessionRefused":true`
+	sink := &fakeSink{}
+	c := newTraceCollector(&spoolBox{reads: map[string]string{"alice": spoolOut(
+		row(wrapperID, "TRACE_EVENT_SOURCE_WRAPPER", ""),
+		row(wrapperID, "TRACE_EVENT_SOURCE_WRAPPER", refused),
+		row(hookID, "TRACE_EVENT_SOURCE_HOOK", refused))}}, sink, hookOnBox(traceBox))
+	c.tick(context.Background())
+	if len(sink.events) != 3 {
+		t.Fatalf("stored %v, want 3 rows", sink.events)
+	}
+	if e := sink.events; e[0].GetSessionRefused() || !e[1].GetSessionRefused() || e[2].GetSessionRefused() || e[0].GetEventId() != e[1].GetEventId() {
+		t.Errorf("stored %v, want only the wrapper's second row marked, under the first one's id", e)
+	}
+}
+
 // #4385: rows lost in the box are a box gap in the agent's records, dated from
 // the start of the box's last good round; with none before, the start is not
 // known and the gap says so. A gap that cannot be recorded leaves the spool and

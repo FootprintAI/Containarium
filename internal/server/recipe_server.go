@@ -495,21 +495,26 @@ func (s *RecipeServer) DeployRecipe(ctx context.Context, req *pb.DeployRecipeReq
 	return s.deploy(ctx, req)
 }
 
-// deploy is the provisioning body shared by DeployRecipe and the skill and
-// crew run paths. Every caller MUST authorise the caller for req.Name before
-// calling it — DeployRecipe with containers:write, a skill run with
+// deploy is DeployRecipe's deploy: the caller gets the end of a failed
+// post_start's stderr. The skill and crew run paths share the body, deployWith,
+// and do not, because they store their errors in run records (#4766). Every caller MUST authorise the caller for req.Name before
+// calling either — DeployRecipe with containers:write, a skill run with
 // agents:run and a crew run with crews:run, each followed by
 // AuthorizeTenant(ctx, req.Name) — because the create below runs under the
 // daemon's own authority and does not re-check the caller's scopes (#2504).
 // What is left here is the one check no caller can forget on our behalf: an
 // authenticated subject must be present at all.
 func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) (*pb.DeployRecipeResponse, error) {
-	return s.deployWith(ctx, req, recipeDeployOptions{})
+	return s.deployWith(ctx, req, recipeDeployOptions{stderrToCaller: true})
 }
 
 // recipeDeployOptions are the internal knobs of a deploy that the public
 // DeployRecipe contract does not expose.
 type recipeDeployOptions struct {
+	// stderrToCaller puts the scrubbed end of a failed post_start's stderr
+	// in the returned error. Off unless the error goes straight back to
+	// whoever asked for the deploy.
+	stderrToCaller bool
 	// agentBoxOwner, when set, is written into the box's instance config by
 	// the create call itself and read back before post_start: an agent
 	// skill's owner box (agent_box_owner.go). A box that comes up without it
@@ -770,11 +775,13 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 			if len(recipe.PostStart) > 0 {
 				script := buildPostStartScript(recipe, params, gatewayEnv, workspace)
 				if err := completePostStart(s.boxOps(), containerName, script); err != nil {
+					// Step and cause only: stderr is never logged.
+					summary, _ := describePostStartFailure(s.boxOps(), containerName, recipe, params, err)
 					note := ""
 					if len(recipe.Ports) > 0 {
 						note = "; ports were not exposed"
 					}
-					log.Printf("[recipe] async post_start failed on %q (recipe %q): %v%s", containerName, recipe.Id, err, note)
+					log.Printf("[recipe] async post_start failed on %q (recipe %q): %s%s", containerName, recipe.Id, summary, note)
 					return
 				}
 				// The response has already gone, so the log stands in for its
@@ -808,10 +815,14 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 	if len(recipe.PostStart) > 0 {
 		script := buildPostStartScript(recipe, params, gatewayEnv, workspace)
 		if err := completePostStart(s.boxOps(), containerName, script); err != nil {
+			summary, tail := describePostStartFailure(s.boxOps(), containerName, recipe, params, err)
 			if markErr != nil {
-				return nil, status.Errorf(codes.Internal, "post_start failed on %s: %v; %s", containerName, err, unmarkedNote(containerName, markErr))
+				summary += "; " + unmarkedNote(containerName, markErr)
 			}
-			return nil, status.Errorf(codes.Internal, "post_start failed on %s: %v", containerName, err)
+			if !opts.stderrToCaller {
+				tail = ""
+			}
+			return nil, status.Errorf(codes.Internal, "post_start failed on %s: %s%s", containerName, summary, tail)
 		}
 		if gatewayEnv != "" && gatewayUnresolved(s.boxOps(), containerName) {
 			deployWarnings = append(deployWarnings, &pb.RecipeDeployWarning{
@@ -989,7 +1000,9 @@ func (s *RecipeServer) rerunPendingPostStart(ctx context.Context, recipeID, name
 	script := buildPostStartScript(recipe, params, gatewayEnv, workspace)
 	log.Printf("[recipe] %q was not fully prepared by an earlier run; running post_start again", containerName)
 	if err := completePostStart(s.boxOps(), containerName, script); err != nil {
-		return nil, notPrepared("running it again failed: %v", err)
+		// No stderr: a skill or crew run stores this error (#4766).
+		summary, _ := describePostStartFailure(s.boxOps(), containerName, recipe, params, err)
+		return nil, notPrepared("running it again failed: %s", summary)
 	}
 	// The run has no warnings to return this in, so it is logged, as an async
 	// deploy does (#4619).
@@ -1004,13 +1017,14 @@ func (s *RecipeServer) rerunPendingPostStart(ctx context.Context, recipeID, name
 }
 
 // runPostStart runs a post_start script in the box and fails on a non-zero
-// exit (#3542). Its output is not returned or logged: a step may print what
-// a deploy supplied. Output past the exec capture cap is not a failure on its
+// exit (#3542). Its output is never logged, as a step may print what a deploy
+// supplied; the error carries stderr for describePostStartFailure to scrub
+// (#4766). Output past the exec capture cap is not a failure on its
 // own; the exit status decides. It is tolerated only when it is the only
 // problem: the exec path joins a wait/transport error with the cap error and
 // reports exit 0 then, so errors.Is alone would hide a timeout (#3545).
 //
-// The one thing read from the output is recipeGatewaySkippedMarker, which is
+// The only thing logged from the output is for recipeGatewaySkippedMarker, which is
 // answered with a fixed daemon log line (#4248).
 func runPostStart(boxes recipeBoxes, containerName, script string) error {
 	_, stderr, code, err := boxes.ExecWithExitCode(containerName, []string{"bash", "-c", script})
@@ -1018,10 +1032,15 @@ func runPostStart(boxes recipeBoxes, containerName, script string) error {
 		log.Printf("[recipe] model-gateway setup skipped on %q: the gateway host could not be resolved in the box; gateway env not exported", containerName)
 	}
 	if err != nil && !onlyOutputCapErr(err) {
-		return err
+		// No stderr: it may be partial, and half a secret cannot be scrubbed.
+		return &postStartError{cause: err}
 	}
 	if code != 0 {
-		return fmt.Errorf("exit status %d", code)
+		failed := &postStartError{cause: fmt.Errorf("exit status %d", code)}
+		if err == nil { // output over the capture cap has lost its end
+			failed.stderr = stderr
+		}
+		return failed
 	}
 	return nil
 }
@@ -1103,6 +1122,7 @@ func resourceLimits(recipe *pb.Recipe, override *pb.RecipeResources) *pb.Resourc
 func buildPostStartScript(recipe *pb.Recipe, params map[string]string, gatewayEnv string, ws recipeWorkspace) string {
 	var b strings.Builder
 	b.WriteString("set -euo pipefail\n")
+	b.WriteString(postStartStepMarker(0)) // drop an earlier run's step
 	// The context directory comes first, so a failure here stops post_start
 	// before the app runs (#3726).
 	b.WriteString(contextSetupScript(recipe, params, contextProfileScript))
@@ -1120,7 +1140,8 @@ func buildPostStartScript(recipe *pb.Recipe, params map[string]string, gatewayEn
 	// non-release build, so `set -u` steps can test it.
 	fmt.Fprintf(&b, "export %s=%s\n", recipes.ReleaseEnvName, shellSingleQuote(version.ReleaseTag()))
 	b.WriteString(ws.env())
-	for _, line := range recipe.PostStart {
+	for i, line := range recipe.PostStart {
+		b.WriteString(postStartStepMarker(i + 1))
 		b.WriteString(line)
 		b.WriteString("\n")
 	}

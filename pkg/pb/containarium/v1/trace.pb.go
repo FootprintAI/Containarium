@@ -760,9 +760,15 @@ type TraceEvent struct {
 	// Set on a read when this event was larger than one event may be in a
 	// response: long text (command arguments first) was shortened or left out.
 	// The stored event is unchanged.
-	Truncated     bool `protobuf:"varint,24,opt,name=truncated,proto3" json:"truncated,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Truncated bool `protobuf:"varint,24,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	// Set on a PROMPT event from the prompt wrapper when claude refused
+	// session_id as already in use (#4420): the prompt was offered to this
+	// session and this session did not receive it. The wrapper offers it again
+	// under a new session id at most once, as an event of its own with the same
+	// prompt_id. Not set for a prompt the wrapper itself refused.
+	SessionRefused bool `protobuf:"varint,25,opt,name=session_refused,json=sessionRefused,proto3" json:"session_refused,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *TraceEvent) Reset() {
@@ -959,6 +965,13 @@ func (x *TraceEvent) GetIncomplete() bool {
 func (x *TraceEvent) GetTruncated() bool {
 	if x != nil {
 		return x.Truncated
+	}
+	return false
+}
+
+func (x *TraceEvent) GetSessionRefused() bool {
+	if x != nil {
+		return x.SessionRefused
 	}
 	return false
 }
@@ -1603,7 +1616,7 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\thost_ppid\x18\x02 \x01(\rR\bhostPpid\x12\x1f\n" +
 	"\vstart_ticks\x18\x03 \x01(\x04R\n" +
 	"startTicks\x12\x12\n" +
-	"\x04comm\x18\x04 \x01(\tR\x04comm\"\x84\b\n" +
+	"\x04comm\x18\x04 \x01(\tR\x04comm\"\xad\b\n" +
 	"\n" +
 	"TraceEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12%\n" +
@@ -1637,7 +1650,8 @@ const file_containarium_v1_trace_proto_rawDesc = "" +
 	"\n" +
 	"incomplete\x18\x17 \x01(\bR\n" +
 	"incomplete\x12\x1c\n" +
-	"\ttruncated\x18\x18 \x01(\bR\ttruncated\"\x9e\x01\n" +
+	"\ttruncated\x18\x18 \x01(\bR\ttruncated\x12'\n" +
+	"\x0fsession_refused\x18\x19 \x01(\bR\x0esessionRefused\"\x9e\x01\n" +
 	"\x11TraceFileIdentity\x12\x19\n" +
 	"\bmount_id\x18\x01 \x01(\rR\amountId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\x04R\x06device\x12\x14\n" +
