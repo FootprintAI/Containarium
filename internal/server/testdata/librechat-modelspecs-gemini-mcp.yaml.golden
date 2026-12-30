@@ -19,6 +19,5 @@ modelSpecs:
         endpointType: "custom"
         model: "gemini-2.5-flash-lite"
         promptPrefix: "You are the Containarium workspace assistant. Help the user with software development, DevOps, system design, and general technical questions. Be concise and helpful. If you genuinely should not do something, explain why on the merits."
-        ephemeralAgent:
-          mcp:
-            - "containarium"
+      mcpServers:
+        - "containarium"

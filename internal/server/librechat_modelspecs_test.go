@@ -13,14 +13,14 @@ import (
 )
 
 type librechatSpec struct {
-	Name   string `yaml:"name"`
-	Preset struct {
+	Name string `yaml:"name"`
+	// MCPServers is where LibreChat reads a spec's tool attachment from. A
+	// key inside preset is dropped by its schema (#4813).
+	MCPServers []string `yaml:"mcpServers"`
+	Preset     struct {
 		Endpoint        string `yaml:"endpoint"`
 		Model           string `yaml:"model"`
 		ReasoningEffort string `yaml:"reasoning_effort"`
-		EphemeralAgent  struct {
-			MCP []string `yaml:"mcp"`
-		} `yaml:"ephemeralAgent"`
 	} `yaml:"preset"`
 }
 
@@ -150,7 +150,7 @@ func TestLibreChatModelSpecs_ChosenProvider(t *testing.T) {
 							t.Errorf("%s: endpoint %q model %q, want the chosen provider's with %q", spec.Name, p.Endpoint, p.Model, tc.model)
 						}
 						wantEffort := ""
-						if len(p.EphemeralAgent.MCP) > 0 {
+						if len(spec.MCPServers) > 0 {
 							wantEffort = tc.toolEffort
 						}
 						if p.ReasoningEffort != wantEffort {
@@ -176,6 +176,33 @@ func TestLibreChatModelSpecs_DefaultProvider_Golden(t *testing.T) {
 		} {
 			deployed, _ := renderLibreChatModelSpecs(t, tc.mcpWired, map[string]string{"inference_provider": provider})
 			librechatGolden(t, tc.golden, deployed)
+		}
+	}
+}
+
+// TestLibreChatModelSpecs_DefaultPresetAttachesTools: with the in-box MCP
+// server wired, the default spec, and only it, names that server where
+// LibreChat reads it (#4813).
+func TestLibreChatModelSpecs_DefaultPresetAttachesTools(t *testing.T) {
+	for _, mcpWired := range []bool{true, false} {
+		deployed, synced := renderLibreChatModelSpecs(t, mcpWired, nil)
+		configs := []string{deployed}
+		if mcpWired {
+			configs = append(configs, synced)
+		}
+		for _, config := range configs {
+			for _, spec := range parseLibreChatSpecs(t, config) {
+				want := ""
+				if mcpWired && spec.Name == "containarium-workspace" {
+					want = "containarium"
+				}
+				if got := strings.Join(spec.MCPServers, ","); got != want {
+					t.Errorf("tools=%v %s: mcpServers = %q, want %q", mcpWired, spec.Name, got, want)
+				}
+			}
+			if strings.Contains(config, "ephemeralAgent") {
+				t.Errorf("config still writes ephemeralAgent, which LibreChat drops:\n%s", config)
+			}
 		}
 	}
 }
