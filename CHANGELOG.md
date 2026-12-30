@@ -7,6 +7,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.161.2] - 2026-12-30
+
+### Upgrading
+
+- **A host with `CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED=true` starts refusing update answers it cannot verify**
+  (#4573). Until now only `1` had an effect. Before you upgrade such a host, check that it can verify its sentinel. If
+  the sentinel signs with ed25519, the host needs `CONTAINARIUM_SENTINEL_PUBLIC_KEY`. If the sentinel still signs with
+  the shared secret, do not add that key on its own, because the host then refuses the sentinel: follow
+  `docs/SENTINEL-ED25519-MIGRATION-RUNBOOK.md`. A host with no sentinel key at all stops auto-updating.
+- **This upgrade is the first one the upgrade watchdog can roll back** (#4756). Check the daemon after it all the
+  same: a release that answers `/health` while it is still starting and fails after that is not rolled back yet
+  (#4796). To go back by hand, see `docs/UPGRADE-AND-ROLLBACK.md`.
+- **If this release is rolled back on a host that updates from a sentinel, first put the earlier binary back on the
+  sentinel** (#4767). The version you came from does not skip a rolled-back release and installs it again within
+  minutes.
+- **Deploys of the `librechat` recipe on your own provider may need `inference_model`** (#4749). Only the default
+  provider and `openai` go without it. Add it to scripts that deploy the recipe with another provider.
+- **Host commands that open the database may ask for its URL** (#4748). They no longer fall back to `10.100.0.2`. If
+  they do not find the core PostgreSQL container, set `CONTAINARIUM_POSTGRES_URL` or `CONTAINARIUM_POSTGRES_URL_FILE`.
+
+### Fixed
+
+- **The agent trace says when claude refused a prompt's session** (#4420). When claude answered that a session id
+  was already in use, `guardrail chat` sent the prompt again under a new one, but the trace still showed it in the
+  first session as if it had been received. That event now has `session_refused` set, and `containarium audit trace`
+  flags it `session-refused`.
+- **A create sent to another backend stays visible while an older box of the same user is listed elsewhere** (#4615).
+  Reading the container showed the older box and dropped the newer create, so its failure was lost.
+  It now reports the newer create, in progress or failed, with its cause.
+  A delete then acts on that create and leaves the older box running; it is refused while the create's backend gives
+  no usable answer.
+- **A metrics container whose first-time setup was not recorded as finished now recovers on the next start** (#4746).
+  With app hosting on, a running container marked `pending` is marked complete when Victoria Metrics and Grafana
+  answer, and set up again when they do not.
+- **The cluster autoscaler starts again after an unclean stop** (#4740). A snapshot left over from the earlier run
+  made each restart fail. It is now removed before the start. This applies to clusters set up from this release on;
+  clusters that are already running keep their autoscaler unit.
+- **`containarium app` commands work over `--http` with a token** (#4747).
+  `app deploy`, `list`, `get`, `logs`, `stop`, `start`, `restart` and `delete`
+  ignored `--http` and `--token` and only spoke gRPC with a client
+  certificate, which the daemon refuses for every user. Use
+  `--http --server <url>` with a token for the user or an admin. Certificate
+  calls are still refused.
+- **`audit query` finds the host's core PostgreSQL** (#4748). Without
+  `CONTAINARIUM_POSTGRES_URL` or `CONTAINARIUM_POSTGRES_URL_FILE`, the
+  commands that open the database on the host (`audit`, `collaborator`,
+  `sync-accounts`, `recover`, `secrets` migration) now look up the core
+  PostgreSQL container as the daemon does, instead of dialing a fixed address.
+  When none is found they stop and name the variable to set.
+- **The chat workspace starts on your own provider key** (#4749). With `inference_provider` set, the `librechat`
+  recipe wrote a config LibreChat refused. It now takes an `inference_model` parameter: `openai` falls back to
+  `gpt-6-luna`, and any other non-default provider requires it, so a deploy without one is refused. For every
+  provider, the recipe now fails when the workspace does not answer on its port.
+- **The chat workspace on your own provider key opens with working presets** (#4750). The default and skill presets named the Gemini endpoint, which the client dropped, leaving an enforced empty list. They now name your provider's endpoint and `inference_model`, also after a skill sync. On the `openai` fallback model the preset that attaches tools sets `reasoning_effort` to `none`, which that model needs for function calling.
+- **`backends list`, `backends get`, `backends versions` and `capacity` work against the daemon's JSON** (#4752). They no longer fail with `cannot unmarshal string` on 64-bit fields such as `uptimeSeconds`, GPU `vramBytes` and the capacity spare memory and disk sizes.
+- **A failed upgrade is rolled back again** (#4756). The upgrade watchdog ran
+  in the control group of the daemon's service, so systemd stopped it with the
+  restart it was there to watch: a new version that never answered `/health`
+  stayed installed, and after a good upgrade no `.prev` was kept. The watchdog
+  now starts itself as a systemd unit of its own. Because the new version's
+  watchdog does this, the first upgrade to a release with this fix is covered
+  too; upgrades to v0.161.1 and older are not. Where `systemd-run` does not
+  work, and where `/health` did not answer on port 8080 before the upgrade,
+  the reason is in `upgrade-watchdog.log` and there is no automatic rollback.
+  Only an answer from the new daemon counts: the old one can go on answering
+  while it stops, and the 90 s start when it is gone. The watchdog
+  also leaves the binary alone if a later upgrade replaced it, and its rollback
+  restarts a daemon unit named `containarium-daemon`.
+- **Daemon start handles a metrics container that is not ready** (#4765, #4787).
+  With app hosting on, a start that ends without a metrics address now logs that monitoring is off and, when no local
+  PostgreSQL address is the cause, says so. The Victoria
+  Metrics and Grafana health probes now have their own deadline. A metrics container with no IP address yet is no
+  longer detected as `http://:8428`.
+- **A failed recipe deploy says why** (#4766). When a recipe's `post_start` fails, the deploy error now names the
+  step that failed and ends with the last lines of its error output, instead of only
+  `exit status 1`. Known forms of passwords, keys and tokens are redacted, but not every form is recognised: check the
+  text before you share it. A skill or crew run names the step and exit status, with no script output.
+- **Auto-update does not install a rolled-back release again** (#4767). After
+  the upgrade watchdog had restored the previous version, the next check
+  installed the same release again for as long as the sentinel served it, and
+  the host went down each time. The daemon now records what it installs in
+  `upgrade-record.json` beside its binary and skips a release that was undone.
+  `containarium backends upgrade` answers `noop` with the reason, and `--force`
+  installs the release anyway. This works when the version you upgrade *from*
+  has this fix; the first upgrade to it is not covered.
+
+### Security
+
+- **Refusing an auto-update answer the host cannot verify is a documented opt-in** (#4573). A host that holds only the shared
+  sentinel secret cannot check an ed25519-signed answer and, by default, still warns and accepts it. Set
+  `CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED=1` on the host to refuse it. The setting now also accepts `true`; before, anything but
+  `1` was silently ignored, so **a host that already has it set to `true` starts refusing after this upgrade**. A value that is
+  not a boolean leaves it off and is logged. The warning and the refusal now name the missing `CONTAINARIUM_SENTINEL_PUBLIC_KEY`.
+  With the setting on, a host that cannot verify its sentinel stops auto-updating; see "Upgrading" before you add a key. See
+  `docs/SENTINEL-ED25519-MIGRATION-RUNBOOK.md`.
+
+### Documentation
+
+- **The app hosting guide documents the deploy size limit** (#4778). A
+  deploy request over 4 MiB is refused with `ResourceExhausted`.
+  `docs/APP-HOSTING.md` now says what counts towards the limit, what the CLI
+  leaves out of the package, and what to do about the error.
+
+### Internal
+
+- `github.com/corazawaf/coraza/v3` moves from 3.8.1 to 3.9.0 (#4731).
+
 ## [0.161.1] - 2026-12-29
 
 
