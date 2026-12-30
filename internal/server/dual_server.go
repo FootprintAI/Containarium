@@ -1063,6 +1063,8 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 						victoriaMetricsURL = fmt.Sprintf("http://%s:%d", vmIP, DefaultVMPort)
 						log.Printf("VictoriaMetrics ready: %s", vmIP)
 					}
+				} else {
+					log.Printf("Warning: VictoriaMetrics is not set up: no local PostgreSQL address was found. Monitoring disabled.")
 				}
 			}
 			config.VictoriaMetricsURL = victoriaMetricsURL
