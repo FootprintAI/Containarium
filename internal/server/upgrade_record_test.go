@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -324,6 +325,12 @@ func TestAutoUpdateTestInterval(t *testing.T) {
 	if u := NewAutoUpdater("", "", 5*time.Minute); u.firstDelay != 2*time.Minute || u.interval != 5*time.Minute {
 		t.Errorf("defaults: %s, %s", u.firstDelay, u.interval)
 	}
+	for _, v := range []string{"1ns", "999ms", "-3s", "x"} {
+		t.Setenv("CONTAINARIUM_AUTO_UPDATE_TEST_INTERVAL", v)
+		if u := NewAutoUpdater("", "", 5*time.Minute); u.firstDelay != 2*time.Minute || u.interval != 5*time.Minute {
+			t.Errorf("%s: %s, %s, want the defaults", v, u.firstDelay, u.interval)
+		}
+	}
 	t.Setenv("CONTAINARIUM_AUTO_UPDATE_TEST_INTERVAL", "3s")
 	if u := NewAutoUpdater("", "", 5*time.Minute); u.firstDelay != 3*time.Second || u.interval != 3*time.Second {
 		t.Errorf("set: %s, %s", u.firstDelay, u.interval)
@@ -379,5 +386,40 @@ func TestRolledBackReleaseAndRequiredSignature(t *testing.T) {
 	}
 	if changed, err := u.TriggerNow(ctx, true); !changed || err != nil {
 		t.Errorf("signed, with force: changed=%v err=%v", changed, err)
+	}
+}
+
+// A second upgrade can start as soon as the first is healthy, and .old is then
+// its rollback binary. So .old must be moved first, and the record, which
+// needs a checksum of the whole binary, only after that.
+func TestWatchdogMovesOldBeforeTheRecord(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "containariumd")
+	writeExecutable(t, bin, goodBinary)
+	writeExecutable(t, bin+".old", otherBinary)
+	// The watchdog stops at this pipe until the test writes to it.
+	pipe := UpgradeRecordPath(bin)
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	done := make(chan error, 1)
+	go func() { done <- RunUpgradeWatchdog(bin, srv.URL, 5*time.Second, 0, 10*time.Millisecond, true) }()
+
+	var w *os.File
+	for end := time.Now().Add(5 * time.Second); w == nil; time.Sleep(time.Millisecond) {
+		var err error
+		// Fails until the watchdog has opened the other end.
+		if w, err = os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err != nil && time.Now().After(end) {
+			t.Fatalf("the watchdog did not read the record: %v", err)
+		}
+	}
+	if _, err := os.Stat(bin + ".prev"); err != nil {
+		t.Errorf(".old not moved yet when the record is read: %v", err)
+	}
+	_, _ = w.WriteString("{}")
+	_ = w.Close()
+	if err := <-done; err != nil {
+		t.Error(err)
 	}
 }

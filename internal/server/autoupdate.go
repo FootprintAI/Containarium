@@ -102,8 +102,9 @@ const servedVersionTTL = time.Minute
 // NewAutoUpdater creates a new auto-updater.
 func NewAutoUpdater(sentinelURL, binaryPath string, interval time.Duration) *AutoUpdater {
 	firstDelay := 2 * time.Minute // let the daemon fully start
-	// Only for tests of the real daemon; not an operator setting.
-	if d, err := time.ParseDuration(os.Getenv("CONTAINARIUM_AUTO_UPDATE_TEST_INTERVAL")); err == nil && d > 0 {
+	// Only for tests of the real daemon; not an operator setting, so shorter
+	// than a second is ignored.
+	if d, err := time.ParseDuration(os.Getenv("CONTAINARIUM_AUTO_UPDATE_TEST_INTERVAL")); err == nil && d >= time.Second {
 		firstDelay, interval = d, d
 	}
 	return &AutoUpdater{
@@ -511,7 +512,6 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 		switch {
 		case running == mainInstalled && healthy:
 			log.Printf("[upgrade-watchdog] daemon is healthy — upgrade succeeded")
-			recordHealthy(binaryPath)
 			// Keep the previous binary as .prev (#3058): /health only
 			// proves liveness, so the release may still be broken and
 			// this is the only rollback binary. Overwrites the .prev of
@@ -523,6 +523,9 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 					log.Printf("[upgrade-watchdog] previous binary kept as %s.prev", binaryPath)
 				}
 			}
+			// Last: it reads the whole binary, and .old already belongs to a
+			// second upgrade if one starts meanwhile.
+			recordHealthy(binaryPath)
 			return nil
 
 		case running == mainPrevious:

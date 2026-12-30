@@ -79,6 +79,10 @@ Limits a reader needs to know before relying on these:
   and the host goes down until the next rollback, so first replace the binary
   on the sentinel. The same holds if the record is lost or damaged: the daemon
   logs a `WARNING` and updates as if there were no record.
+  A healthy release can also be reported as rolled back: if you go from it back
+  to a release without #4767, which never clears the record, or if its upgrade
+  was not watched and you put the earlier binary back by hand. Install it with
+  `--force` then.
 - **The watchdog only checks `/health`.** A release that answers `/health`
   but is broken in some other way stays installed. Its predecessor is kept
   as `.prev` (see Rollback), but nothing restores it automatically.
