@@ -57,6 +57,32 @@ func TestDetectReadyCorePostgres(t *testing.T) {
 	}
 }
 
+// The Incus error is kept, and runDaemon still starts without a DSN on it
+// (#4775). Only a container that is absent or has no address reads as such.
+func TestDetectReadyCorePostgresKeepsTheIncusError(t *testing.T) {
+	findErr := errors.New("incus: connection refused")
+	_, err := detectReadyCorePostgres(fakePostgresHost{findErr: findErr})
+	if !errors.Is(err, errNoReadyPostgres) || !errors.Is(err, findErr) {
+		t.Fatalf("err = %v, want both errNoReadyPostgres and the Incus error", err)
+	}
+	if got, want := err.Error(), "no PostgreSQL to use yet: look up core-postgres container: incus: connection refused"; got != want {
+		t.Errorf("err = %q, want %q", got, want)
+	}
+
+	_, err = detectReadyCorePostgres(nilInfoHost{})
+	if !errors.Is(err, errNoReadyPostgres) {
+		t.Fatalf("err = %v, want errNoReadyPostgres", err)
+	}
+	if got, want := err.Error(), "no PostgreSQL to use yet: no core-postgres container found or has no IP"; got != want {
+		t.Errorf("err = %q, want %q", got, want)
+	}
+}
+
+// nilInfoHost reports neither a container nor an error.
+type nilInfoHost struct{ fakePostgresHost }
+
+func (nilInfoHost) FindContainerByRole(incus.Role) (*incus.ContainerInfo, error) { return nil, nil }
+
 // The order a start resolves its DSN in. The saved-config probe uses the same
 // function, so this is also what the opt-in self-restart decides on (#4609).
 func TestResolvePostgresDSN(t *testing.T) {
