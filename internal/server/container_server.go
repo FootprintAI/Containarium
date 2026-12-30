@@ -1924,8 +1924,10 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		instanceMayRemain = !noInstance
 		leftNothing := noInstance && failedCreate != nil
 		// Not found locally — try peers, unless the caller asked for this
-		// daemon's box only.
-		if s.peerPool != nil && reach == deleteOnAnyBackend {
+		// daemon's box only. A create that failed on this daemon is what a
+		// read reports, so its delete stays here too: a box of the user that
+		// a peer lists is not the one meant (#4793).
+		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 			// A delete acts on what a read reports (#4615). Beside a box older
@@ -1981,9 +1983,8 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 			// #1905: the container may genuinely be nowhere, or it may be
 			// sitting on one of these unreachable backends — reporting
 			// "deleted"/"not found" here would be a false positive/negative
-			// on a real container. A failed create of this daemon's own is
-			// not in doubt: it ran here.
-			if len(unreachablePeers) > 0 && !leftNothing {
+			// on a real container.
+			if len(unreachablePeers) > 0 {
 				s.uncancelPendingCreation(req.Username, cancelledCreate)
 				return nil, fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)

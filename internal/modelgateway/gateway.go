@@ -590,12 +590,17 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 					defer bl.watch(resp)
 				}
 			}
+			// The request's model name is the client's own text until the
+			// upstream accepts the call. On a failed one it is not metered:
+			// each new name would add a meter row and metric series.
+			ok := resp.StatusCode >= 200 && resp.StatusCode <= 299
+			answeredPath, answeredLog := pathModel, logModel
+			if !ok {
+				answeredPath, answeredLog = "", ""
+			}
 			// Streaming (SSE): intercept to meter usage + redact prompt leakage.
 			if strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-				meterModel := reqModel
-				if meterModel == "" {
-					meterModel = pathModel
-				}
+				meterModel := answeredLog
 				markStreamed()
 				onUsage := func(u Usage) {
 					if u.Model == "" {
@@ -635,12 +640,10 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 
 			var decoded map[string]any
 			if json.Unmarshal(body, &decoded) == nil {
-				u := prov.parseUsage(decoded, pathModel)
-				// Compaction and media results carry no model. Only a successful
-				// call takes the request's: on a failed one it is the client's own
-				// text, and would add a meter row and metric series per name.
-				if u.Model == "" && resp.StatusCode >= 200 && resp.StatusCode <= 299 {
-					u.Model = logModel
+				u := prov.parseUsage(decoded, answeredPath)
+				// Compaction and media results carry no model.
+				if u.Model == "" {
+					u.Model = answeredLog
 				}
 				g.meter.record(claims.Tenant, claims.SkillID, provName, u)
 				g.policy.RecordUsage(claims.Tenant, u)
