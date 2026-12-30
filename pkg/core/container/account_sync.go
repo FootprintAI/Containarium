@@ -179,7 +179,7 @@ func (m *Manager) SyncOwnerAccounts(opts OwnerSyncOptions) (OwnerSyncResult, err
 		// the same shape the create path (manager.go) and the collaborator
 		// path use. Recovery previously stopped at the seed, which is what
 		// made it revoke every other key on the box (#1477).
-		if err := createJumpServerAccountFn(username, sshKeys[0], opts.Verbose); err != nil {
+		if err := createJumpServerAccountFn(username, c.Name, sshKeys[0], opts.Verbose); err != nil {
 			res.Failed = append(res.Failed, username)
 			res.FailReasons[username] = err.Error()
 			continue

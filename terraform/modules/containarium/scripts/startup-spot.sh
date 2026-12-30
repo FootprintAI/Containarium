@@ -181,6 +181,9 @@ cat <<'SHELLEOF'
 # containarium-shell: Proxy SSH sessions into Incus containers
 
 USERNAME="$(whoami)"
+# The box this login reaches is fixed by a root-owned record that box-exec
+# reads; CONTAINER is only used in messages here.
+BOX_EXEC=(sudo -n /usr/local/bin/containariumd box-exec)
 CONTAINER="$${USERNAME}-container"
 # Collaborator jump accounts are "<owner>-container-<collab>" (see
 # CollaboratorManager.AddCollaborator); the container they access is
@@ -198,12 +201,12 @@ esac
 # that reads it leaves piped data (tar, scp, rsync) cut short or gone.
 
 # Check if container exists and is running
-if ! sudo incus info "$CONTAINER" &>/dev/null; then
+if ! "$${BOX_EXEC[@]}" status </dev/null >/dev/null 2>&1; then
     echo "Error: Container $CONTAINER not found" >&2
     exit 1
 fi
 
-STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
+STATE=$("$${BOX_EXEC[@]}" status </dev/null 2>/dev/null | grep "^Status:" | awk '{print $2}')
 if [ "$STATE" != "RUNNING" ]; then
     # wake-on-SSH (#539/#593): transparently start an auto-slept box on an
     # inbound SSH connection, parity with wake-on-HTTP. The daemon starts it,
@@ -233,8 +236,8 @@ if [ "$STATE" != "RUNNING" ]; then
     fi
     READY=
     for _ in $(seq 1 30); do
-        STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
-        if [ "$STATE" = "RUNNING" ] && sudo incus exec "$CONTAINER" --mode non-interactive -- true </dev/null >/dev/null 2>&1; then
+        STATE=$("$${BOX_EXEC[@]}" status </dev/null 2>/dev/null | grep "^Status:" | awk '{print $2}')
+        if [ "$STATE" = "RUNNING" ] && "$${BOX_EXEC[@]}" ready </dev/null >/dev/null 2>&1; then
             READY=1
             break
         fi
@@ -261,7 +264,7 @@ fi
 # whose in-container provisioning never completed (#1487) otherwise dies
 # several layers down with a bare "su: user X does not exist", which says
 # nothing about which half of provisioning is missing or what to run next.
-if ! sudo incus exec "$CONTAINER" --mode non-interactive -- id "$USERNAME" </dev/null >/dev/null 2>&1; then
+if ! "$${BOX_EXEC[@]}" has-account </dev/null >/dev/null 2>&1; then
     cat >&2 <<MSG
 Error: account '$USERNAME' does not exist inside $CONTAINER.
   Host-side login succeeded, but the in-container half of provisioning
@@ -273,11 +276,11 @@ MSG
 fi
 
 if [ -n "$COMMAND" ]; then
-    exec sudo incus exec "$CONTAINER" --mode non-interactive -- su - "$USERNAME" -c "$COMMAND"
+    exec "$${BOX_EXEC[@]}" run "$COMMAND"
 fi
 
 # Show banner for interactive sessions
-IP=$(sudo incus info "$CONTAINER" 2>/dev/null | awk '/eth0:/,/inet:/{if(/inet:/) print $2}' | head -1 | cut -d/ -f1)
+IP=$("$${BOX_EXEC[@]}" status </dev/null 2>/dev/null | awk '/eth0:/,/inet:/{if(/inet:/) print $2}' | head -1 | cut -d/ -f1)
 
 cat << 'BANNER'
 
@@ -296,7 +299,7 @@ echo "  Host:        $(hostname)"
 echo ""
 
 # Interactive shell
-exec sudo incus exec "$CONTAINER" -t -- su -l "$USERNAME"
+exec "$${BOX_EXEC[@]}" shell
 SHELLEOF
 }
 
@@ -336,6 +339,43 @@ containarium_should_start() {
     [ "$autostart" = "true" ] || { [ -z "$autostart" ] && [ "$last" = "RUNNING" ]; }
 }
 
+# Install containarium-shell wrapper so sshd accepts logins for container
+# users. The daemon creates host accounts with shell=containarium-shell;
+# without this file present, sshd rejects every login with
+# "User X not allowed because shell /usr/local/bin/containarium-shell does
+# not exist". Mirrors scripts/setup-ssh-container-proxy.sh; keep in sync.
+# Called where `set -e` is suspended, so failures are checked explicitly.
+install_box_login_wrapper() {
+if ! /usr/local/bin/containariumd box-exec version >/dev/null 2>&1; then
+    echo "WARNING: containariumd has no box-exec command: login wrapper not installed. Upgrade containarium_version."
+    return 1
+fi
+echo "==> Installing containarium-shell wrapper..."
+groupadd -f -r containarium-box
+
+# Box logins may run the helper as root, and nothing else. Written first, so
+# the wrapper is never in place without its rule. sudo before 1.9.3 has no CWD=.
+local rule=/etc/sudoers.d/containarium-incus cwd
+for cwd in "CWD=/ " ""; do
+    rm -f "$rule.tmp"
+    echo "%containarium-box ALL=(root) $${cwd}NOPASSWD: /usr/local/bin/containariumd box-exec *" > "$rule.tmp"
+    visudo -cf "$rule.tmp" >/dev/null 2>&1 && break
+done
+if ! { chmod 0440 "$rule.tmp" && visudo -cf "$rule.tmp" >/dev/null && mv -f "$rule.tmp" "$rule"; }; then
+    echo "WARNING: could not write $rule: login wrapper not installed."
+    return 1
+fi
+
+module_login_wrapper > /usr/local/bin/containarium-shell
+chmod 755 /usr/local/bin/containarium-shell
+
+# /etc/shells gate: sshd refuses any user whose shell is not listed here.
+if ! grep -qxF /usr/local/bin/containarium-shell /etc/shells 2>/dev/null; then
+    echo /usr/local/bin/containarium-shell >> /etc/shells
+fi
+}
+# end install_box_login_wrapper
+
 if [ -f /opt/containarium/.setup_complete ]; then
     echo "==> RESTART detected (setup_complete marker exists), using fast path"
     date > /opt/containarium/.last_restart_timestamp
@@ -351,9 +391,6 @@ if [ -f /opt/containarium/.setup_complete ]; then
 
     # Existing VMs built before the block existed pick it up on their next restart.
     block_metadata_from_containers || true
-
-    # The wrapper is not updated here; say so when it is not the module's copy.
-    warn_if_login_wrapper_differs || true
 
     # Ensure critical services are running
     systemctl start incus 2>/dev/null || true
@@ -374,6 +411,15 @@ if [ -f /opt/containarium/.setup_complete ]; then
         /usr/local/bin/containariumd sync-accounts --verbose 2>/dev/null || true
         systemctl start google-guest-agent 2>/dev/null || true
     fi
+
+    # A VM built before box-exec still has the wrapper that runs incus as root,
+    # and one first booted with a daemon too old for box-exec has none. Both get
+    # the module's wrapper; the daemon restart records existing logins and drops
+    # their old entries. Any other wrapper is left as it is, with a warning.
+    if [ ! -e /usr/local/bin/containarium-shell ] || grep -q 'sudo incus' /usr/local/bin/containarium-shell 2>/dev/null; then
+        install_box_login_wrapper && systemctl try-restart containarium || true
+    fi
+    warn_if_login_wrapper_differs || true
 
     echo "==> Fast path complete — services running"
     exit 0
@@ -1018,25 +1064,7 @@ echo "⚠ sentinel_ca_cert_pem is empty: the daemon cannot fetch its peer certif
 %{ endif ~}
 %{ endif ~}
 
-# Install containarium-shell wrapper so sshd accepts logins for container
-# users. The daemon creates host accounts with shell=containarium-shell;
-# without this file present, sshd rejects every login with
-# "User X not allowed because shell /usr/local/bin/containarium-shell does
-# not exist".
-echo "==> Installing containarium-shell wrapper..."
-module_login_wrapper > /usr/local/bin/containarium-shell
-chmod 755 /usr/local/bin/containarium-shell
-
-# /etc/shells gate: sshd refuses any user whose shell is not listed here.
-if ! grep -qxF /usr/local/bin/containarium-shell /etc/shells 2>/dev/null; then
-    echo /usr/local/bin/containarium-shell >> /etc/shells
-fi
-
-# Sudoers for passwordless `incus exec/info`.
-cat > /etc/sudoers.d/containarium-incus <<'SUDOEOF'
-ALL ALL=(root) NOPASSWD: /usr/bin/incus exec *, /usr/bin/incus info *
-SUDOEOF
-chmod 0440 /etc/sudoers.d/containarium-incus
+install_box_login_wrapper || true
 
 # Suppress host MOTD / last-login banner.
 # NOTE: PrintMotd and PrintLastLog are NOT valid inside a `Match` block — sshd
@@ -1056,7 +1084,9 @@ SSHDEOF
         rm -f "$SSHD_DROPIN"
     fi
 fi
-echo "✓ containarium-shell wrapper installed"
+if [ -x /usr/local/bin/containarium-shell ]; then
+    echo "✓ containarium-shell wrapper installed"
+fi
 
 # Install systemd service via the binary's built-in command if available,
 # otherwise create the service file directly.

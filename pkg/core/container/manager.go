@@ -462,7 +462,7 @@ func (m *Manager) Create(opts CreateOptions) (*incus.ContainerInfo, error) {
 		go func() {
 			jumpAccountDone <- m.timed(StageJumpAccount, func() error {
 				// Seed the jump-server account with the first key.
-				if err := createJumpServerAccountFn(opts.Username, opts.SSHKeys[0], opts.Verbose); err != nil {
+				if err := createJumpServerAccountFn(opts.Username, opts.Username+"-container", opts.SSHKeys[0], opts.Verbose); err != nil {
 					return fmt.Errorf("failed to create jump server account: %w", err)
 				}
 				// Then authorize the REST of the keys host-side. CreateJumpServerAccount

@@ -18,7 +18,7 @@ func keepAll(_ context.Context, keys []string) ([]string, int, error) { return k
 func TestSyncOwnerAccounts_LegacyOwnerIsNotCreated(t *testing.T) {
 	var created []string
 	prevC, prevE := createJumpServerAccountFn, jumpUserExists
-	createJumpServerAccountFn = func(u, _ string, _ bool) error { created = append(created, u); return nil }
+	createJumpServerAccountFn = func(u, _, _ string, _ bool) error { created = append(created, u); return nil }
 	jumpUserExists = func(string) bool { return false }
 	t.Cleanup(func() { createJumpServerAccountFn, jumpUserExists = prevC, prevE })
 
@@ -46,7 +46,7 @@ func TestSyncOwnerAccounts_LegacyOwnerIsNotCreated(t *testing.T) {
 func TestSyncOwnerAccounts_LegacyOwnerWithAccountIsNotRefused(t *testing.T) {
 	var created []string
 	prevC, prevA, prevE := createJumpServerAccountFn, addAuthorizedKeyFn, jumpUserExists
-	createJumpServerAccountFn = func(u, _ string, _ bool) error { created = append(created, u); return nil }
+	createJumpServerAccountFn = func(u, _, _ string, _ bool) error { created = append(created, u); return nil }
 	addAuthorizedKeyFn = func(string, string) error { return nil }
 	jumpUserExists = func(string) bool { return true }
 	t.Cleanup(func() { createJumpServerAccountFn, addAuthorizedKeyFn, jumpUserExists = prevC, prevA, prevE })
@@ -64,7 +64,7 @@ func TestSyncOwnerAccounts_LegacyOwnerWithAccountIsNotRefused(t *testing.T) {
 // The cause of any other failed create is kept, so the daemon can log it.
 func TestSyncOwnerAccounts_KeepsCreateError(t *testing.T) {
 	prevC, prevE := createJumpServerAccountFn, jumpUserExists
-	createJumpServerAccountFn = func(string, string, bool) error { return errors.New("useradd failed: exit 16") }
+	createJumpServerAccountFn = func(string, string, string, bool) error { return errors.New("useradd failed: exit 16") }
 	jumpUserExists = func(string) bool { return false }
 	t.Cleanup(func() { createJumpServerAccountFn, jumpUserExists = prevC, prevE })
 

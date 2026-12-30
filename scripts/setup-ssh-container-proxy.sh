@@ -12,7 +12,8 @@
 #   1. containarium-shell wrapper (replaces nologin for containarium users)
 #      - Interactive: incus exec <container> -t -- su -l <user>
 #      - Non-interactive (ssh host "cmd"): handles -c arg and SSH_ORIGINAL_COMMAND
-#   2. Sudoers for passwordless incus exec/info
+#   2. Sudoers letting box logins run one command as root: the box-exec helper,
+#      which reaches only the caller's own box
 #   3. sshd config to suppress host MOTD for containarium users
 #   4. Containarium MOTD banner
 #   5. The daemon's runtime directory for the wake socket: the wrapper asks
@@ -24,11 +25,82 @@
 set -e
 
 WRAPPER_SCRIPT="/usr/local/bin/containarium-shell"
-INCUS_BIN=$(which incus 2>/dev/null || echo "/usr/bin/incus")
-INCUS_REAL=$(readlink -f "$INCUS_BIN" 2>/dev/null || echo "$INCUS_BIN")
+HELPER="/usr/local/bin/containariumd"
+BOX_GROUP="containarium-box"
+RECORD_DIR="/etc/containarium/box-accounts"
+SUDOERS_FILE="/etc/sudoers.d/containarium-incus"
 
 echo "==> Setting up SSH container proxy..."
-echo "  Incus binary: $INCUS_BIN (real: $INCUS_REAL)"
+
+# Nothing is changed unless the helper can take over.
+if ! "$HELPER" box-exec version >/dev/null 2>&1; then
+    echo "ERROR: $HELPER has no box-exec command. Upgrade the daemon first." >&2
+    exit 1
+fi
+if [ "$(stat -c %u "$HELPER")" != 0 ] || [ -n "$(find "$HELPER" -perm /022)" ]; then
+    echo "ERROR: $HELPER must be owned by root and writable only by root." >&2
+    exit 1
+fi
+
+groupadd -f -r "$BOX_GROUP"
+
+# A login with no record or group cannot reach its box once the new wrapper is in.
+UNRECORDED=""
+for u in $(getent passwd | awk -F: -v s="$WRAPPER_SCRIPT" '$7==s{print $1}'); do
+    if [ ! -f "$RECORD_DIR/$u" ] || ! id -nG "$u" | tr ' ' '\n' | grep -qx "$BOX_GROUP"; then
+        UNRECORDED="$UNRECORDED $u"
+    fi
+done
+if [ -n "$UNRECORDED" ] && [ "${CONTAINARIUM_ALLOW_UNRECORDED:-}" != 1 ]; then
+    cat >&2 <<MSG
+ERROR: these logins have no box record or are not in $BOX_GROUP:$UNRECORDED
+  Restart the upgraded daemon (systemctl restart containarium), which records
+  them, and run this again. For a login the daemon does not know, write the box
+  name to $RECORD_DIR/<login> and add it to the $BOX_GROUP group.
+  To continue and refuse those logins: CONTAINARIUM_ALLOW_UNRECORDED=1
+MSG
+    exit 1
+fi
+
+# Sudoers before the wrapper: box logins may run the helper, and nothing else.
+# Written beside the target (sudo ignores names with a dot), checked, moved in.
+write_rule() {
+    rm -f "$SUDOERS_FILE.tmp"
+    cat > "$SUDOERS_FILE.tmp" << SUDOEOF
+# containarium-shell reaches the caller's own box through this helper only.
+%$BOX_GROUP ALL=(root) ${1}NOPASSWD: $HELPER box-exec *
+SUDOEOF
+}
+write_rule "CWD=/ "
+if ! visudo -cf "$SUDOERS_FILE.tmp" >/dev/null 2>&1; then
+    # sudo before 1.9.3 has no CWD=; box-exec changes to / itself.
+    write_rule ""
+fi
+chmod 440 "$SUDOERS_FILE.tmp"
+visudo -cf "$SUDOERS_FILE.tmp" >/dev/null
+rm -f "$SUDOERS_FILE.prev"
+if [ -f "$SUDOERS_FILE" ]; then
+    cp -p "$SUDOERS_FILE" "$SUDOERS_FILE.prev"
+fi
+mv -f "$SUDOERS_FILE.tmp" "$SUDOERS_FILE"
+
+# visudo accepting a rule does not show this sudo matches it (sudo-rs 0.2.8
+# does not match the trailing "*"). Ask as one real box login.
+for u in $(getent passwd | awk -F: -v s="$WRAPPER_SCRIPT" '$7==s{print $1}'); do
+    id -nG "$u" | tr ' ' '\n' | grep -qx "$BOX_GROUP" || continue
+    if ! runuser -u "$u" -- sudo -n "$HELPER" box-exec version >/dev/null 2>&1; then
+        if [ -f "$SUDOERS_FILE.prev" ]; then
+            mv -f "$SUDOERS_FILE.prev" "$SUDOERS_FILE"
+        else
+            rm -f "$SUDOERS_FILE"
+        fi
+        echo "ERROR: $u cannot run $HELPER box-exec through sudo. Nothing was changed; this sudo may not support the rule." >&2
+        exit 1
+    fi
+    break
+done
+rm -f "$SUDOERS_FILE.prev"
+echo "  Wrote $SUDOERS_FILE"
 
 # ============================================================
 # 1. Create containarium-shell wrapper
@@ -38,6 +110,9 @@ cat > "$WRAPPER_SCRIPT" << 'SHELLEOF'
 # containarium-shell: Proxy SSH sessions into Incus containers
 
 USERNAME="$(whoami)"
+# The box this login reaches is fixed by a root-owned record that box-exec
+# reads; CONTAINER is only used in messages here.
+BOX_EXEC=(sudo -n /usr/local/bin/containariumd box-exec)
 CONTAINER="${USERNAME}-container"
 # Collaborator jump accounts are "<owner>-container-<collab>" (see
 # CollaboratorManager.AddCollaborator); the container they access is
@@ -55,12 +130,12 @@ esac
 # that reads it leaves piped data (tar, scp, rsync) cut short or gone.
 
 # Check if container exists and is running
-if ! sudo incus info "$CONTAINER" &>/dev/null; then
+if ! "${BOX_EXEC[@]}" status </dev/null >/dev/null 2>&1; then
     echo "Error: Container $CONTAINER not found" >&2
     exit 1
 fi
 
-STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
+STATE=$("${BOX_EXEC[@]}" status </dev/null 2>/dev/null | grep "^Status:" | awk '{print $2}')
 if [ "$STATE" != "RUNNING" ]; then
     # wake-on-SSH (#539/#593): transparently start an auto-slept box on an
     # inbound SSH connection, parity with wake-on-HTTP. The daemon starts it,
@@ -90,8 +165,8 @@ if [ "$STATE" != "RUNNING" ]; then
     fi
     READY=
     for _ in $(seq 1 30); do
-        STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
-        if [ "$STATE" = "RUNNING" ] && sudo incus exec "$CONTAINER" --mode non-interactive -- true </dev/null >/dev/null 2>&1; then
+        STATE=$("${BOX_EXEC[@]}" status </dev/null 2>/dev/null | grep "^Status:" | awk '{print $2}')
+        if [ "$STATE" = "RUNNING" ] && "${BOX_EXEC[@]}" ready </dev/null >/dev/null 2>&1; then
             READY=1
             break
         fi
@@ -118,7 +193,7 @@ fi
 # whose in-container provisioning never completed (#1487) otherwise dies
 # several layers down with a bare "su: user X does not exist", which says
 # nothing about which half of provisioning is missing or what to run next.
-if ! sudo incus exec "$CONTAINER" --mode non-interactive -- id "$USERNAME" </dev/null >/dev/null 2>&1; then
+if ! "${BOX_EXEC[@]}" has-account </dev/null >/dev/null 2>&1; then
     cat >&2 <<MSG
 Error: account '$USERNAME' does not exist inside $CONTAINER.
   Host-side login succeeded, but the in-container half of provisioning
@@ -130,11 +205,11 @@ MSG
 fi
 
 if [ -n "$COMMAND" ]; then
-    exec sudo incus exec "$CONTAINER" --mode non-interactive -- su - "$USERNAME" -c "$COMMAND"
+    exec "${BOX_EXEC[@]}" run "$COMMAND"
 fi
 
 # Show banner for interactive sessions
-IP=$(sudo incus info "$CONTAINER" 2>/dev/null | awk '/eth0:/,/inet:/{if(/inet:/) print $2}' | head -1 | cut -d/ -f1)
+IP=$("${BOX_EXEC[@]}" status </dev/null 2>/dev/null | awk '/eth0:/,/inet:/{if(/inet:/) print $2}' | head -1 | cut -d/ -f1)
 
 cat << 'BANNER'
 
@@ -153,7 +228,7 @@ echo "  Host:        $(hostname)"
 echo ""
 
 # Interactive shell
-exec sudo incus exec "$CONTAINER" -t -- su -l "$USERNAME"
+exec "${BOX_EXEC[@]}" shell
 SHELLEOF
 
 chmod 755 "$WRAPPER_SCRIPT"
@@ -164,24 +239,6 @@ if ! grep -q "$WRAPPER_SCRIPT" /etc/shells 2>/dev/null; then
     echo "$WRAPPER_SCRIPT" >> /etc/shells
     echo "  Added $WRAPPER_SCRIPT to /etc/shells"
 fi
-
-# ============================================================
-# 2. Sudoers — passwordless incus exec/info for all users
-# ============================================================
-SUDOERS_FILE="/etc/sudoers.d/containarium-incus"
-cat > "$SUDOERS_FILE" << SUDOEOF
-# Allow containarium users to exec into their containers via incus
-# This is used by containarium-shell to proxy SSH sessions
-ALL ALL=(root) NOPASSWD: $INCUS_BIN exec *, $INCUS_BIN info *
-SUDOEOF
-
-# Also allow the real binary path if it's different (e.g., /opt/incus/bin/incus)
-if [ "$INCUS_REAL" != "$INCUS_BIN" ]; then
-    echo "ALL ALL=(root) NOPASSWD: $INCUS_REAL exec *, $INCUS_REAL info *" >> "$SUDOERS_FILE"
-fi
-
-chmod 440 "$SUDOERS_FILE"
-echo "  Created $SUDOERS_FILE"
 
 # ============================================================
 # 3. sshd config — suppress host MOTD for containarium users
@@ -335,6 +392,13 @@ if [ ! -S "$WAKE_SOCKET" ]; then
     echo "  NOTE: the daemon is not serving $WAKE_SOCKET yet." >&2
     echo "        Until it does, SSH to a stopped box is refused. Running boxes are not affected." >&2
     echo "        Upgrade the daemon if needed, then: systemctl restart containarium" >&2
+fi
+
+# The daemon removes the old wrapper's broader per-account sudoers entries when
+# it starts and finds the new wrapper.
+if systemctl cat containarium.service &>/dev/null; then
+    echo "  Restarting containarium"
+    systemctl try-restart containarium.service
 fi
 
 echo ""

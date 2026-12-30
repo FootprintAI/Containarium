@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/lxc/incus/v7/shared/api"
@@ -368,5 +369,70 @@ func TestDeleteContainerAuthorized_LocalOnlyDoesNotReachPeers(t *testing.T) {
 	}
 	if peer.hasInstance() {
 		t.Fatal("the delete RPC's reach did not forward to the peer (test setup is wrong)")
+	}
+}
+
+// #4793: a read of a create that failed on this daemon answers ERROR, also
+// while a peer lists a box of the same user. A delete acts on what the read
+// reports: it clears the ERROR and sends the peer nothing.
+func TestDeleteContainer_LocalFailedCreateLeavesAPeersBox(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		leaves, forwarded bool // forwarded: this daemon also sent the peer's create
+	}{
+		{name: "nothing left"},
+		{name: "instance left", leaves: true},
+		{name: "nothing left, peer's create still recorded", forwarded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFailedCreateHost(t, tc.leaves)
+			var onPeer atomic.Int32
+			h.s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed, onDelete: func() { onPeer.Add(1) }})
+			if tc.forwarded {
+				createAlice(t, h.s, "remote")
+			}
+			createAlice(t, h.s, "")
+			waitPendingDone(t, h.s, "alice")
+			wantFailedCreate(t, h.s, "after the failed create")
+
+			deleteAliceOK(t, h.s)
+
+			if n := onPeer.Load(); n != 0 {
+				t.Errorf("the peer was sent %d deletes, want none", n)
+			}
+			if h.hasInstance() {
+				t.Error("the failed create's instance is still there after the delete")
+			}
+			// The ERROR is gone: the read answers with the peer's box.
+			wantAlice(t, h.s, pb.ContainerState_CONTAINER_STATE_RUNNING, "remote", "")
+		})
+	}
+}
+
+// When this daemon cannot remove what its failed create left, or cannot tell,
+// the delete reports that and still sends the peer nothing.
+func TestDeleteContainer_LocalFailedCreateErrorDoesNotReachAPeersBox(t *testing.T) {
+	for name, breakIt := range map[string]func(*failedCreateHost){
+		"lookup fails": func(h *failedCreateHost) { h.getErr = errors.New("incus is not answering") },
+		"remove fails": func(h *failedCreateHost) { h.deleteErr = errors.New("instance is busy") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFailedCreateHost(t, true)
+			var onPeer atomic.Int32
+			h.s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed, onDelete: func() { onPeer.Add(1) }})
+			createAlice(t, h.s, "")
+			waitPendingDone(t, h.s, "alice")
+			h.mu.Lock()
+			breakIt(h)
+			h.mu.Unlock()
+
+			if err := deleteAlice(h.s); err == nil {
+				t.Error("the delete reported success")
+			}
+			if n := onPeer.Load(); n != 0 {
+				t.Errorf("the peer was sent %d deletes, want none", n)
+			}
+			wantFailedCreate(t, h.s, "after the failed delete")
+		})
 	}
 }

@@ -77,7 +77,7 @@ func TestAddCollaborator_HungInBoxCommandFailsWithinBound(t *testing.T) {
 	for _, hang := range []string{"claim", "adduser", "WriteFile", "mkdir", "chmod", "usermod", "/bin/sh"} {
 		t.Run(hang, func(t *testing.T) {
 			shrinkCollaboratorBounds(t, 100*time.Millisecond, 5*time.Second, 5*time.Second)
-			stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+			stubHostJumpAccounts(t, func(string, string, string, bool) error { return nil })
 			fake := newHangingBackend(t, hang)
 			rows := newRowTable()
 			unlocked := 0
@@ -122,7 +122,7 @@ func TestAddCollaborator_HungInBoxCommandFailsWithinBound(t *testing.T) {
 // return, the add stops waiting for it within the bound and still succeeds.
 func TestAddCollaborator_HungLogrotatePushDoesNotHoldTheLock(t *testing.T) {
 	shrinkCollaboratorBounds(t, 500*time.Millisecond, 5*time.Second, 5*time.Second)
-	stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+	stubHostJumpAccounts(t, func(string, string, string, bool) error { return nil })
 	fake := newHangingBackend(t, "/etc/logrotate.d/sudo-io")
 	rows := newRowTable()
 	unlocked := make(chan struct{})

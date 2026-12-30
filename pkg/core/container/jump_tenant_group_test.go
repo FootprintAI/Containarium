@@ -192,12 +192,12 @@ func TestFinishNewJumpAccount_RollsBackEveryFailedStep(t *testing.T) {
 				func(string) error { removals++; return errors.New("userdel: cannot lock /etc/passwd") })
 			prev := newAccountSteps
 			newAccountSteps = jumpAccountSteps{
-				unlock:  func(string) error { ran = append(ran, "unlock"); return errIf(failAt == "unlock", boom) },
-				sshKey:  func(string, string, bool) error { ran = append(ran, "sshkey"); return errIf(failAt == "sshkey", boom) },
-				sudoers: func(string) error { ran = append(ran, "sudoers"); return errIf(failAt == "sudoers", boom) },
+				unlock: func(string) error { ran = append(ran, "unlock"); return errIf(failAt == "unlock", boom) },
+				sshKey: func(string, string, bool) error { ran = append(ran, "sshkey"); return errIf(failAt == "sshkey", boom) },
+				access: func(_, _ string) error { ran = append(ran, "sudoers"); return errIf(failAt == "sudoers", boom) },
 			}
 			t.Cleanup(func() { newAccountSteps = prev })
-			err := finishNewJumpAccount("alice", testSSHKey, false)
+			err := finishNewJumpAccount("alice", "alice-container", testSSHKey, false)
 			if !errors.Is(err, boom) || removals != 1 {
 				t.Fatalf("err = %v removals = %d, want the step's error and exactly one rollback", err, removals)
 			}
@@ -213,12 +213,12 @@ func TestFinishNewJumpAccount_RollsBackEveryFailedStep(t *testing.T) {
 		stubTenantGroup(t, func(string) (bool, error) { return false, nil }, func(string) error { t.Fatal("removed"); return nil })
 		prev := newAccountSteps
 		newAccountSteps = jumpAccountSteps{
-			unlock:  func(string) error { return nil },
-			sshKey:  func(string, string, bool) error { return nil },
-			sudoers: func(string) error { return nil },
+			unlock: func(string) error { return nil },
+			sshKey: func(string, string, bool) error { return nil },
+			access: func(_, _ string) error { return nil },
 		}
 		t.Cleanup(func() { newAccountSteps = prev })
-		if err := finishNewJumpAccount("alice", testSSHKey, false); err != nil {
+		if err := finishNewJumpAccount("alice", "alice-container", testSSHKey, false); err != nil {
 			t.Fatal(err)
 		}
 	})

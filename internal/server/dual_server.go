@@ -1340,6 +1340,7 @@ skipAppHosting:
 	// to storeRecovery, which retries it in-process (no per-store boot retry).
 	var collabStore *collaborator.Store
 	collabFamily := newCollaboratorFamily(containerServer, lxcCollaboratorConfig(config.Runtime != RuntimeK8s, containerServer.GetManager(), config.SSHAuthzMaxKeyAge))
+	collabFamily.onLateInstall = containerServer.syncBoxAccess
 	if postgresConnString != "" {
 		if st, cerr := gatedStore(pgGate, postgresConnString, collaborator.NewStore); cerr != nil {
 			log.Printf("Warning: Failed to create collaborator store: %v", cerr)
@@ -4022,6 +4023,12 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 			ttlsweeper.Options{},
 		)
 		ds.sandboxTTLSweeperManager.Start(ctx)
+	}
+
+	// Record which box each login may reach, before anyone needs it. Accounts
+	// created before box-exec have no record until this runs.
+	if ds.containerServer != nil && ds.containerServer.boxes().Kind() != box.KindK8s {
+		ds.containerServer.syncBoxAccess()
 	}
 
 	// Wake-on-SSH (#4530): the login wrapper asks for a wake over a local

@@ -68,6 +68,12 @@ type recordSkillRunFunc func(ctx context.Context, runID, skillID, box string) er
 // names no box (a record written before the box was kept).
 type skillRunBoxFunc func(ctx context.Context, runID string) (skillID, box string, ok bool, err error)
 
+// crewRunBoxFunc reads back the box a crew run's durable record names for one
+// of its members (#4672). ok=false when there is no crew-run record for runID
+// or it names no box for skillID (a record written before member boxes were
+// kept).
+type crewRunBoxFunc func(ctx context.Context, runID, skillID string) (box string, ok bool, err error)
+
 // reapSkillRunFunc removes a standalone skill run's durable record, called by
 // the run-journal reaper for every run id whose journal directory it reaps
 // (#2122) — crew and skill run ids alike. Implementations must ignore any id
@@ -114,6 +120,20 @@ func (s *AgentSkillServer) runBox(ctx context.Context, exec boxScriptFunc, runID
 			return box, nil
 		}
 	}
+	if s.crewRunBox != nil {
+		box, ok, err := s.crewRunBox(ctx, runID, skillID)
+		if err != nil {
+			return "", status.Errorf(codes.Internal, "look up run %q: %v", runID, err)
+		}
+		// A crew member's box has the owner shape, so known() settles it without a
+		// listing. A graph run keeps one box per node, which need not, so such a
+		// box is served only while it still exists: serving one deleted since the
+		// record was written makes the read answer Unavailable instead of
+		// reporting the journal missing.
+		if ok && (known(box) || s.boxStillExists(box)) {
+			return box, nil
+		}
+	}
 	list := s.listBoxes()
 	if list == nil {
 		return shared, nil
@@ -156,6 +176,29 @@ func (s *AgentSkillServer) runBox(ctx context.Context, exec boxScriptFunc, runID
 		return "", status.Errorf(codes.FailedPrecondition,
 			"the journal of run %q for skill %q is present in %d boxes; refusing to choose one", runID, skillID, len(holders))
 	}
+}
+
+// boxStillExists reports whether a box a run record names is still there. A
+// listing that cannot be taken answers true, so an unreadable daemon keeps
+// serving the recorded box rather than losing it.
+func (s *AgentSkillServer) boxStillExists(name string) bool {
+	if name == "" {
+		return false
+	}
+	list := s.listBoxes()
+	if list == nil {
+		return true
+	}
+	boxes, err := list()
+	if err != nil {
+		return true
+	}
+	for _, c := range boxes {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // listBoxes is the container listing runBox searches: the boxList override,

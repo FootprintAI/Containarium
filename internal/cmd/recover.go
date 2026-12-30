@@ -453,7 +453,7 @@ func syncSSHAccounts() error {
 		}
 
 		// Seed the account, then authorize the remaining keys.
-		if err := container.CreateJumpServerAccount(username, sshKeys[0], false); err != nil {
+		if err := container.CreateJumpServerAccount(username, username+"-container", sshKeys[0], false); err != nil {
 			failed++
 			continue
 		}

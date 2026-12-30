@@ -24,7 +24,7 @@ func TestCreate_NoSSHKeysStillCreatesJumpAccount(t *testing.T) {
 
 	var ensured []string
 	stubEnsureJumpAccount(t, func(u string) error { ensured = append(ensured, u); return nil })
-	stubJumpAccount(t, func(string, string, bool) error {
+	stubJumpAccount(t, func(string, string, string, bool) error {
 		t.Error("key-seeded CreateJumpServerAccount must not run when there are no keys")
 		return nil
 	})

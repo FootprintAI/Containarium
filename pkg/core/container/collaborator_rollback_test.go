@@ -195,7 +195,7 @@ func TestCreateCollaboratorUser_ReAddAfterFailedUserdel(t *testing.T) {
 // The same re-add through AddCollaborator: it takes the account lock, so the
 // leftover is cleared and the collaborator is back.
 func TestAddCollaborator_ReAddAfterFailedUserdel(t *testing.T) {
-	stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+	stubHostJumpAccounts(t, func(string, string, string, bool) error { return nil })
 	fake := newAccountBackend()
 	fake.accounts[rbAccount] = true
 	fake.gecos[rbAccount] = "Collaborator " + rbAccount
@@ -217,7 +217,7 @@ func TestAddCollaborator_ReAddAfterFailedUserdel(t *testing.T) {
 // No account lock, no add: a lock that cannot be taken fails the add before it
 // touches the box.
 func TestAddCollaborator_NoAccountLockTouchesNothing(t *testing.T) {
-	stubHostJumpAccounts(t, func(string, string, bool) error {
+	stubHostJumpAccounts(t, func(string, string, string, bool) error {
 		t.Error("jump-server account created without the account lock")
 		return nil
 	})
@@ -346,7 +346,7 @@ func (l *accountLocks) lock(_ context.Context, container, user string) (func(), 
 }
 
 // stubHostJumpAccounts keeps the jump-server account steps off the host.
-func stubHostJumpAccounts(t *testing.T, create func(username, key string, verbose bool) error) {
+func stubHostJumpAccounts(t *testing.T, create func(username, box, key string, verbose bool) error) {
 	t.Helper()
 	stubJumpAccount(t, create)
 	prev := deleteJumpServerAccountFn
@@ -361,7 +361,7 @@ func TestAddCollaborator_SecondAddMidFlightRunsNoUserdel(t *testing.T) {
 	inJumpStep := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
-	stubHostJumpAccounts(t, func(string, string, bool) error {
+	stubHostJumpAccounts(t, func(string, string, string, bool) error {
 		first := false
 		once.Do(func() { first = true })
 		if first {
@@ -472,7 +472,7 @@ func TestRemoveCollaborator_NoAccountLockStillRevokes(t *testing.T) {
 func TestAddCollaborator_Step2FailedRollbackIsLogged(t *testing.T) {
 	logs := captureRollbackLog(t)
 	errJump := errors.New("jump server unavailable")
-	stubHostJumpAccounts(t, func(string, string, bool) error { return errJump })
+	stubHostJumpAccounts(t, func(string, string, string, bool) error { return errJump })
 	fake := newAccountBackend()
 	rows := newRowTable()
 	cm := &CollaboratorManager{manager: &Manager{incus: &userdelFailsBackend{accountBackend: fake}},
@@ -498,7 +498,7 @@ func TestAddCollaborator_Step2FailedRollbackIsLogged(t *testing.T) {
 // and the step 3 error is still the one returned, joined with the rollback's.
 func TestAddCollaborator_Step3FailedRollbackIsLogged(t *testing.T) {
 	logs := captureRollbackLog(t)
-	stubJumpAccount(t, func(string, string, bool) error { return nil })
+	stubJumpAccount(t, func(string, string, string, bool) error { return nil })
 	errJumpDelete := errors.New("userdel: user is currently used")
 	prev := deleteJumpServerAccountFn
 	deleteJumpServerAccountFn = func(string, bool) error { return errJumpDelete }

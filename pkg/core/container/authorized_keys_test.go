@@ -452,7 +452,7 @@ func TestCreateJumpServerAccount_CapIsPerLineAndBeforeUseradd(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			useradd, _ := stubJumpHostSteps(t, false)
-			err := CreateJumpServerAccount("alice", tt.value, false)
+			err := CreateJumpServerAccount("alice", "alice-container", tt.value, false)
 			if got := err != nil && strings.Contains(err.Error(), "byte limit"); got != tt.wantCapErr {
 				t.Fatalf("err = %v, want byte-limit error %v", err, tt.wantCapErr)
 			}
@@ -479,7 +479,7 @@ func TestCreateJumpServerAccount_ExistingAccountSelfHealsAndKeepsNoOp(t *testing
 	}
 
 	useradd, healed := stubJumpHostSteps(t, true)
-	if err := CreateJumpServerAccount("alice", stored, false); err != nil {
+	if err := CreateJumpServerAccount("alice", "alice-container", stored, false); err != nil {
 		t.Fatalf("re-seeding a stored over-cap key: %v, want no-op", err)
 	}
 	if !*healed || *useradd {
@@ -487,7 +487,7 @@ func TestCreateJumpServerAccount_ExistingAccountSelfHealsAndKeepsNoOp(t *testing
 	}
 
 	many := padKey(MaxAuthorizedKeyBytes-10) + "\n" + validTestKey2 + " " + strings.Repeat("d", MaxAuthorizedKeyBytes-200)
-	if err := CreateJumpServerAccount("alice", many, false); err != nil {
+	if err := CreateJumpServerAccount("alice", "alice-container", many, false); err != nil {
 		t.Fatalf("multi-key value with each line under the cap: %v", err)
 	}
 }

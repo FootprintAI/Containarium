@@ -245,10 +245,11 @@ does not remove the toolchain; to roll the toolchain back, see
 ### SSH login wrapper
 
 `/usr/local/bin/containarium-shell`, the wrapper that takes an SSH login into
-its box, is not part of the daemon binary. No daemon upgrade, `terraform apply`
-or reboot updates it on a host that is already set up. To upgrade it, run the
-installer once on each backend host, from a checkout of the release you
-upgraded to, after the daemon upgrade:
+its box, is not part of the daemon binary. No daemon upgrade updates it. A spot
+host built by the Terraform module replaces it at restart in two cases only: the
+installed wrapper still runs `incus` through sudo, or none is installed. To
+upgrade it anywhere else, run the installer once on each backend host, from a
+checkout of the release you upgraded to, after the daemon upgrade:
 
 ```bash
 sudo bash scripts/setup-ssh-container-proxy.sh
@@ -257,11 +258,10 @@ sudo bash scripts/setup-ssh-container-proxy.sh
 If it reports that the daemon is not serving the wake socket yet, run
 `sudo systemctl restart containarium`.
 
-On a spot host built by the Terraform module, each restart compares the
-installed wrapper with the module's copy
+On such a host each restart also compares the installed wrapper with the
+module's copy
 ([startup-spot.sh](../terraform/modules/containarium/scripts/startup-spot.sh)).
-If they differ, or no wrapper is installed, it logs a warning and changes
-nothing, because the installed wrapper may be a newer copy you installed by
+If they differ it logs a warning and leaves the wrapper as it is, because the installed wrapper may be a newer copy you installed by
 hand (#4653). Look for it on the host:
 
 ```bash

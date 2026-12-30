@@ -125,58 +125,9 @@ echo "==> Step 6/8: Install /usr/local/bin/containarium-shell wrapper"
 # creating per-container host users (see internal/container/jump_server.go
 # getUserShell()), and SSH lands at the host with "This account is
 # currently not available" instead of inside the container.
-if [[ ! -x /usr/local/bin/containarium-shell ]]; then
-    cat > /usr/local/bin/containarium-shell <<'SHELL'
-#!/bin/bash
-# containarium-shell: Proxy SSH sessions into Incus containers.
-# The user's host account uses this as its login shell; on connection it
-# re-execs into ${USERNAME}-container, dropping the user into a real shell
-# inside the container.
-USERNAME="$(whoami)"
-CONTAINER="${USERNAME}-container"
-
-if ! sudo incus info "$CONTAINER" &>/dev/null; then
-    echo "Error: Container $CONTAINER not found" >&2
-    exit 1
-fi
-
-STATE=$(sudo incus info "$CONTAINER" 2>/dev/null | grep "^Status:" | awk '{print $2}')
-if [ "$STATE" != "RUNNING" ]; then
-    echo "Error: Container $CONTAINER is not running (status: $STATE)" >&2
-    exit 1
-fi
-
-COMMAND="${SSH_ORIGINAL_COMMAND}"
-if [ -z "$COMMAND" ] && [ "$1" = "-c" ]; then
-    COMMAND="$2"
-fi
-
-# Verify the in-container account exists before handing off to su. A box
-# whose in-container provisioning never completed (#1487) otherwise dies
-# several layers down with a bare "su: user X does not exist", which says
-# nothing about which half of provisioning is missing or what to run next.
-if ! sudo incus exec "$CONTAINER" --mode non-interactive -- id "$USERNAME" </dev/null >/dev/null 2>&1; then
-    cat >&2 <<MSG
-Error: account '$USERNAME' does not exist inside $CONTAINER.
-  Host-side login succeeded, but the in-container half of provisioning
-  never completed, so there is no account to log in to.
-  Diagnose:  containarium debug $USERNAME
-  Details:   https://github.com/FootprintAI/Containarium/issues/1487
-MSG
-    exit 1
-fi
-
-if [ -n "$COMMAND" ]; then
-    exec sudo incus exec "$CONTAINER" --mode non-interactive -- su - "$USERNAME" -c "$COMMAND"
-fi
-
-exec sudo incus exec "$CONTAINER" -t -- su -l "$USERNAME"
-SHELL
-    chmod +x /usr/local/bin/containarium-shell
-    echo "    Installed /usr/local/bin/containarium-shell"
-else
-    echo "    Already installed: /usr/local/bin/containarium-shell"
-fi
+# The wrapper and its sudoers rule are in setup-ssh-container-proxy.sh, which
+# must sit next to this script.
+bash "$(dirname "$0")/setup-ssh-container-proxy.sh"
 
 echo
 echo "==> Step 7/8: Install /etc/motd banner"
