@@ -495,21 +495,26 @@ func (s *RecipeServer) DeployRecipe(ctx context.Context, req *pb.DeployRecipeReq
 	return s.deploy(ctx, req)
 }
 
-// deploy is the provisioning body shared by DeployRecipe and the skill and
-// crew run paths. Every caller MUST authorise the caller for req.Name before
-// calling it — DeployRecipe with containers:write, a skill run with
+// deploy is DeployRecipe's deploy: the caller gets the end of a failed
+// post_start's stderr. The skill and crew run paths share the body, deployWith,
+// and do not, because they store their errors in run records (#4766). Every caller MUST authorise the caller for req.Name before
+// calling either — DeployRecipe with containers:write, a skill run with
 // agents:run and a crew run with crews:run, each followed by
 // AuthorizeTenant(ctx, req.Name) — because the create below runs under the
 // daemon's own authority and does not re-check the caller's scopes (#2504).
 // What is left here is the one check no caller can forget on our behalf: an
 // authenticated subject must be present at all.
 func (s *RecipeServer) deploy(ctx context.Context, req *pb.DeployRecipeRequest) (*pb.DeployRecipeResponse, error) {
-	return s.deployWith(ctx, req, recipeDeployOptions{})
+	return s.deployWith(ctx, req, recipeDeployOptions{stderrToCaller: true})
 }
 
 // recipeDeployOptions are the internal knobs of a deploy that the public
 // DeployRecipe contract does not expose.
 type recipeDeployOptions struct {
+	// stderrToCaller puts the scrubbed end of a failed post_start's stderr
+	// in the returned error. Off unless the error goes straight back to
+	// whoever asked for the deploy.
+	stderrToCaller bool
 	// agentBoxOwner, when set, is written into the box's instance config by
 	// the create call itself and read back before post_start: an agent
 	// skill's owner box (agent_box_owner.go). A box that comes up without it
@@ -814,6 +819,9 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 			if markErr != nil {
 				summary += "; " + unmarkedNote(containerName, markErr)
 			}
+			if !opts.stderrToCaller {
+				tail = ""
+			}
 			return nil, status.Errorf(codes.Internal, "post_start failed on %s: %s%s", containerName, summary, tail)
 		}
 		if gatewayEnv != "" && gatewayUnresolved(s.boxOps(), containerName) {
@@ -992,9 +1000,9 @@ func (s *RecipeServer) rerunPendingPostStart(ctx context.Context, recipeID, name
 	script := buildPostStartScript(recipe, params, gatewayEnv, workspace)
 	log.Printf("[recipe] %q was not fully prepared by an earlier run; running post_start again", containerName)
 	if err := completePostStart(s.boxOps(), containerName, script); err != nil {
-		summary, tail := describePostStartFailure(s.boxOps(), containerName, recipe, params, err)
-		return nil, status.Errorf(codes.FailedPrecondition, "%s%s",
-			status.Convert(notPrepared("running it again failed: %s", summary)).Message(), tail)
+		// No stderr: a skill or crew run stores this error (#4766).
+		summary, _ := describePostStartFailure(s.boxOps(), containerName, recipe, params, err)
+		return nil, notPrepared("running it again failed: %s", summary)
 	}
 	// The run has no warnings to return this in, so it is logged, as an async
 	// deploy does (#4619).

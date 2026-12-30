@@ -57,7 +57,8 @@ func (e *postStartError) Unwrap() error { return e.cause }
 
 // describePostStartFailure returns the failed step and cause, which is safe to
 // log, and the scrubbed end of its stderr ("" when there is none), which is
-// for the caller only.
+// only for the caller of DeployRecipe: it is never logged, nor put in an error
+// a skill or crew run may store.
 func describePostStartFailure(boxes recipeBoxes, containerName string, recipe *pb.Recipe, params map[string]string, err error) (summary, tail string) {
 	summary = err.Error()
 	if where := failedPostStartStep(boxes, containerName, recipe); where != "" {
@@ -115,27 +116,62 @@ func secretParamValues(recipe *pb.Recipe, params map[string]string) []string {
 	return out
 }
 
+// secretForm is one way of printing a secret. foldCase is set for the
+// percent-encoded forms, whose hex digits tools print in either case.
+type secretForm struct {
+	text     string
+	foldCase bool
+}
+
 // secretForms are the ways a tool may print secret: as is, line by line,
-// URL-encoded, JSON-escaped or base64.
-func secretForms(secret string) []string {
-	forms := []string{
+// shell-quoted, URL-encoded, JSON-escaped or base64.
+func secretForms(secret string) []secretForm {
+	texts := []string{
 		secret,
-		url.QueryEscape(secret),
-		url.PathEscape(secret),
+		// Inside single quotes, as buildPostStartScript exports it and
+		// `set -x` prints it.
+		strings.Trim(shellSingleQuote(secret), "'"),
+		strings.ReplaceAll(secret, "'", `'\''`),
 		base64.StdEncoding.EncodeToString([]byte(secret)),
 		base64.RawStdEncoding.EncodeToString([]byte(secret)),
 	}
-	if j, err := json.Marshal(secret); err == nil {
-		forms = append(forms, strings.Trim(string(j), `"`))
+	// Go escapes &, < and > in JSON by default; jq, Python and Node do not.
+	for _, escapeHTML := range []bool{true, false} {
+		var b strings.Builder
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(escapeHTML)
+		if err := enc.Encode(secret); err == nil {
+			texts = append(texts, strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(b.String(), "\n"), `"`), `"`))
+		}
 	}
 	if strings.Contains(secret, "\n") {
 		for _, line := range strings.Split(secret, "\n") {
 			if line = strings.TrimSpace(line); len(line) >= 4 {
-				forms = append(forms, line)
+				texts = append(texts, line)
 			}
 		}
 	}
+	forms := make([]secretForm, 0, len(texts)+2)
+	for _, t := range texts {
+		forms = append(forms, secretForm{text: t})
+	}
+	for _, t := range []string{url.QueryEscape(secret), url.PathEscape(secret)} {
+		forms = append(forms, secretForm{text: t, foldCase: t != secret})
+	}
 	return forms
+}
+
+// plainText is s without terminal escape sequences or control characters
+// other than newline and tab: the tail ends up on the caller's terminal.
+func plainText(s string) string {
+	s = strings.ToValidUTF8(strings.ReplaceAll(s, "\r", "\n"), "?")
+	s = ansiEscape.ReplaceAllString(s, "")
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 var (
@@ -176,18 +212,24 @@ func postStartStderrTail(stderr string, secrets []string) string {
 	// An unterminated last line may still be arriving (#4529), and half a
 	// secret matches nothing.
 	stderr = stderr[:strings.LastIndexByte(stderr, '\n')+1]
-	s := ansiEscape.ReplaceAllString(stderr, "")
-	s = strings.ToValidUTF8(strings.ReplaceAll(s, "\r", "\n"), "?")
+	s := plainText(stderr)
 
-	var forms []string
+	var forms []secretForm
 	for _, secret := range secrets {
 		forms = append(forms, secretForms(secret)...)
 	}
 	// Longest first, so a short form never splits a longer one.
-	slices.SortFunc(forms, func(a, b string) int { return len(b) - len(a) })
+	slices.SortFunc(forms, func(a, b secretForm) int { return len(b.text) - len(a.text) })
 	for _, f := range forms {
-		if f != "" {
-			s = strings.ReplaceAll(s, f, postStartRedacted)
+		// The same cleaning as s, or a secret with such a character in it
+		// would no longer match.
+		text := plainText(f.text)
+		switch {
+		case text == "":
+		case f.foldCase:
+			s = regexp.MustCompile("(?i)"+regexp.QuoteMeta(text)).ReplaceAllLiteralString(s, postStartRedacted)
+		default:
+			s = strings.ReplaceAll(s, text, postStartRedacted)
 		}
 	}
 	s = privateKeyBlock.ReplaceAllString(s, postStartRedacted)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -185,12 +186,87 @@ func TestPostStartStderrTail(t *testing.T) {
 			t.Errorf("got %q", got)
 		}
 	})
+	// Encodings common tools print that Go's own encoders do not.
+	for _, tc := range []struct{ name, secret, line, leak string }{
+		{"JSON without HTML escaping", `pa"ss&word`, `{"error":"bad password pa\"ss&word"}`, "ss&word"},
+		{"shell-quoted", testPassword, `+ export CONTAINARIUM_PARAM_AUTH_PASSWORD=` + shellSingleQuote(testPassword), "ss&word"},
+		{"shell-quoted without a known name", testPassword, `+ X=` + shellSingleQuote(testPassword), "ss&word"},
+		{"lower-case percent-encoding", "a/b=c", "GET /?p=a%2fb%3dc", "a%2f"},
+		{"colour code inside the secret", "hunter2", "bad hun\x1b[31mter2", "ter2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := postStartStderrTail(tc.line+"\n", []string{tc.secret})
+			if strings.Contains(got, tc.leak) || !strings.Contains(got, postStartRedacted) {
+				t.Errorf("got %q", got)
+			}
+		})
+	}
+	// stderr ends up on the caller's terminal.
+	t.Run("control characters are removed", func(t *testing.T) {
+		got := postStartStderrTail("ok \x1b]0;title\x07 \x1b]52;c;aGVsbG8=\x07 bs\x08\x08 \x00\x7f\u009b\x9b\tdone\r\nnext\n", nil)
+		for _, r := range got {
+			if unicode.IsControl(r) && r != '\n' && r != '\t' {
+				t.Errorf("control character %U survives: %q", r, got)
+			}
+		}
+		if !strings.Contains(got, "\tdone") || !strings.HasSuffix(got, "\nnext") {
+			t.Errorf("tab or newline lost: %q", got)
+		}
+	})
 	t.Run("ordinary diagnostics survive", func(t *testing.T) {
 		const line = "E: Unable to locate package python3-venv in /usr/lib/x86_64-linux-gnu"
 		if got := postStartStderrTail(line+"\n", nil); got != line {
 			t.Errorf("got %q", got)
 		}
 	})
+}
+
+// stderrSkillBoxes is postStartBoxes whose post_start also prints stderr.
+type stderrSkillBoxes struct {
+	*postStartBoxes
+	stderr string
+}
+
+func (b stderrSkillBoxes) ExecWithExitCode(name string, command []string) (string, string, int, error) {
+	if len(command) > 0 && command[0] == "sh" {
+		return "", "", 1, nil // the failed-step probe
+	}
+	_, _, code, err := b.postStartBoxes.ExecWithExitCode(name, command)
+	return "", b.stderr, code, err
+}
+
+// Skill and crew runs store their error in the run record, so it names the
+// step and exit status and carries no script output: on the first provision
+// and on the re-run of a box left not prepared.
+func TestSkillBox_PostStartFailureCarriesNoScriptOutput(t *testing.T) {
+	const output = "script output line"
+	boxes := newPostStartBoxes(1)
+	s, skill := newPostStartSkillServer(t, boxes)
+	s.recipes.boxes = stderrSkillBoxes{boxes, output + "\n"}
+
+	for _, run := range []struct {
+		name string
+		code codes.Code
+	}{{"first provision", codes.Internal}, {"re-run", codes.FailedPrecondition}} {
+		_, _, _, err := s.provisionBoxOnly(ctxAs("admin", true), skill, "", "", "")
+		if status.Code(err) != run.code {
+			t.Fatalf("%s: got %v, want %v", run.name, err, run.code)
+		}
+		msg := status.Convert(err).Message()
+		for _, want := range []string{"step 1 of 1 (install-the-runtime)", "exit status 1"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("%s: error lacks %q:\n%s", run.name, want, msg)
+			}
+		}
+		for _, bad := range []string{output, "last stderr lines"} {
+			if strings.Contains(msg, bad) {
+				t.Errorf("%s: error carries %q:\n%s", run.name, bad, msg)
+			}
+		}
+	}
+	if got := boxes.runs(); got != 2 {
+		t.Errorf("post_start ran %d time(s), want 2", got)
+	}
 }
 
 // The built script records the step it is in, and the probe reads it back as
