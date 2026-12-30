@@ -77,12 +77,13 @@ Limits a reader needs to know before relying on these:
 
   Where it is not skipped, auto-update installs it again within about 7 minutes
   and the host goes down until the next rollback, so first replace the binary
-  on the sentinel. The same holds if the record is lost or damaged: the daemon
-  logs a `WARNING` and updates as if there were no record.
-  A healthy release can also be reported as rolled back: if you go from it back
-  to a release without #4767, which never clears the record, or if its upgrade
-  was not watched and you put the earlier binary back by hand. Install it with
-  `--force` then.
+  on the sentinel. The same holds if the record is missing, damaged or
+  unreadable: the daemon updates as if there were no record, and logs a
+  `WARNING` unless the file is simply missing.
+  A healthy release can also be reported as rolled back: a release without
+  #4767, which never clears the record, once you have gone to it and back
+  again; or any release whose upgrade was not watched, if you put the earlier
+  binary back by hand. Install it with `--force` then.
 - **The watchdog only checks `/health`.** A release that answers `/health`
   but is broken in some other way stays installed. Its predecessor is kept
   as `.prev` (see Rollback), but nothing restores it automatically.
