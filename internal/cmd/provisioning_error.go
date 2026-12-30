@@ -51,6 +51,47 @@ func forceReadErr(username string, err error) error {
 	return nil
 }
 
+// deletePeerBoxLeftByFailedCreate removes a box a peer still lists after
+// `create --force` deleted a failed create. That delete clears the local
+// failure and leaves the peer's box, and a create aimed at the peer is then
+// refused while the box remains.
+func deletePeerBoxLeftByFailedCreate(username string) error {
+	var (
+		info *incus.ContainerInfo
+		err  error
+	)
+	if httpMode && serverAddr != "" {
+		httpClient, clientErr := client.NewHTTPClient(serverAddr, authToken)
+		if clientErr != nil {
+			return fmt.Errorf("failed to create HTTP client: %w", clientErr)
+		}
+		defer func() { _ = httpClient.Close() }()
+		info, err = httpClient.GetContainer(username)
+		exists, failedCreate := existsForForce(info, err)
+		if !exists {
+			return nil
+		}
+		if info.BackendID != "" && info.BackendID != createBackendID {
+			return nil
+		}
+		return forceDeleteErr(username, failedCreate, httpClient.DeleteContainer(username, true))
+	}
+	grpcClient, clientErr := client.NewGRPCClient(serverAddr, certsDir, insecure)
+	if clientErr != nil {
+		return fmt.Errorf("failed to connect to remote server: %w", clientErr)
+	}
+	defer func() { _ = grpcClient.Close() }()
+	info, err = grpcClient.GetContainer(username)
+	exists, failedCreate := existsForForce(info, err)
+	if !exists {
+		return nil
+	}
+	if info.BackendID != "" && info.BackendID != createBackendID {
+		return nil
+	}
+	return forceDeleteErr(username, failedCreate, grpcClient.DeleteContainer(username, true))
+}
+
 // forceDeleteErr is the error that stops `create --force` when deleting the
 // existing box failed, nil when the delete succeeded. A failed delete always
 // stops the replacement create, a failed create's box included. A daemon

@@ -498,6 +498,16 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				}
 			}
 
+			// A delete of a failed create stays on this daemon and can leave a
+			// box of the same user on a peer (#4793). Aimed at that peer,
+			// create --force must remove the box that is still there, or the
+			// peer refuses the create (#4811).
+			if failedCreate && createBackendID != "" && serverAddr != "" {
+				if err := deletePeerBoxLeftByFailedCreate(username); err != nil {
+					return err
+				}
+			}
+
 			fmt.Println("✓ Existing container deleted")
 			if verbose {
 				fmt.Println()
