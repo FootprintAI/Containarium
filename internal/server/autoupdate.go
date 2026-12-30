@@ -461,8 +461,9 @@ var watchdogRestartWait = 5 * time.Minute
 // answer counts only when the service runs the installed binary, and timeout
 // runs from when the previous daemon was gone. It does not start again when a
 // crashing daemon is restarted. While the daemon says that it is still
-// starting, timeout does not run, for up to watchdogStartWait; that ends when
-// the daemon exits and systemd restarts it. If it cannot be told which daemon answers, an
+// starting, timeout does not run, for up to watchdogStartWait in all. That also
+// holds for one restart by systemd, so that a single failed attempt does not
+// cost a release that starts slowly; further restarts get only timeout. If it cannot be told which daemon answers, an
 // answer neither confirms the upgrade nor lets it be rolled back. The whole
 // watch ends within watchdogRestartWait, watchdogStartWait and twice timeout,
 // about.
@@ -497,6 +498,7 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 	var startingReason string
 	var runningSince time.Time // it has answered as started since, without a gap
 	var runningStart string    // the invocation of that daemon
+	var unknownSince time.Time // the first of the looks in a row that failed
 
 	// A daemon that started in time gets its settling time in full.
 	inTime := func() bool { return !runningSince.IsZero() && runningSince.Sub(failingSince) < timeout }
@@ -508,6 +510,11 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 		health := getWatchdogHealth(client, healthURL)
 		if standDown() {
 			return nil
+		}
+		if running != mainUnknown {
+			unknownSince = time.Time{}
+		} else if unknownSince.IsZero() {
+			unknownSince = time.Now()
 		}
 		if running == mainUnknown && !unknownLogged {
 			unknownLogged = true
@@ -557,7 +564,7 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 				startingReason = health.reason
 				log.Printf("[upgrade-watchdog] still starting: %q", health.reason)
 			}
-			if look.restarts == 0 && time.Since(startingSince) < watchdogStartWait {
+			if look.restarts <= 1 && time.Since(startingSince) < watchdogStartWait {
 				failingSince = time.Now()
 			}
 
@@ -574,7 +581,9 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 
 		case running == mainUnknown && health.ok:
 			failingSince = time.Now()
-			if time.Since(started) >= watchdogRestartWait {
+			// The second limit ends the watch if looks fail again and again. No
+			// other wait lasts that long.
+			if time.Since(unknownSince) >= watchdogRestartWait || time.Since(started) >= 2*(watchdogRestartWait+watchdogStartWait) {
 				log.Printf("[upgrade-watchdog] WARNING: %s answers, but not certainly from the new daemon — no rollback, and no longer watched; the previous binary stays at %s", healthURL, oldPath)
 				return nil
 			}

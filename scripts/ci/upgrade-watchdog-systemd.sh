@@ -5,7 +5,8 @@
 #   - an upgrade to a daemon that never answers /health is rolled back
 #   - so is one that keeps crashing and leaves a child that is slow to die
 #   - a daemon that is still starting is not taken for healthy: if its startup
-#     fails it is rolled back, if it only takes minutes it is kept (#4796)
+#     fails it is rolled back, if it only takes minutes it is kept, also after
+#     one failed attempt (#4796)
 #   - a healthy upgrade keeps the previous binary as .prev and writes the log
 #   - the old daemon answering /health while it is slow to stop is not taken for
 #     the new one: a bad release is still rolled back, a good one is kept
@@ -267,14 +268,16 @@ early_answers() { running "$W/early" && healthy; }
 case_slow_start() {
   # The daemon waits 2 minutes for Postgres, then runs without it. That is
   # longer than the 10 s + 90 s a daemon has that does not say it is starting.
-  say "daemon under test: takes 2 minutes to start, and stays degraded"
+  say "daemon under test: first start fails, second takes 2 minutes and stays degraded"
   start_from "$W/good"
   printf '[Service]\nEnvironment=CONTAINARIUM_POSTGRES_URL=postgres://none:none@127.0.0.1:1/none\n' \
     >/etc/systemd/system/containarium.service.d/slow-stop.conf
   systemctl daemon-reload
   upgrade_to "$W/good2"
   check "new daemon is starting" until_ok 30 logged "is still starting"
-  sleep 80
+  systemctl kill -s KILL containarium
+  check "systemd restarts it" until_ok 20 restarted_once
+  sleep 110
   check "it is still not taken for healthy" no_file "$BIN.prev"
   check "nor rolled back" running "$W/good2"
   check ".prev appears once it has started" until_ok 90 test -e "$BIN.prev"
@@ -283,6 +286,7 @@ case_slow_start() {
   check "log says the upgrade succeeded" logged "upgrade succeeded"
   show
 }
+restarted_once() { [ "$(systemctl show -p NRestarts --value containarium)" = 1 ] && running "$W/good2"; }
 degraded() { grep -q '"status":"degraded"' <<<"$(curl -fsS -m 3 "http://127.0.0.1:$PORT/health" 2>/dev/null)"; }
 case_two_upgrades() {
   say "second upgrade inside the first one's watchdog window"

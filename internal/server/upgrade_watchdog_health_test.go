@@ -55,6 +55,24 @@ func TestWatchdogWaitsForStartup(t *testing.T) {
 			}
 			return loop(d-900*ms, starting)
 		}, "old", "rolling back"},
+		"first start fails, second is slow and good": {func(d time.Duration) (watchdogLook, string) {
+			switch {
+			case d < 200*ms:
+				return first, starting
+			case d < 250*ms:
+				return down, ""
+			case d < 1100*ms:
+				return watchdogLook{main: mainInstalled, invocation: "2", restarts: 1}, starting
+			}
+			return watchdogLook{main: mainInstalled, invocation: "2", restarts: 1}, healthy
+		}, "new", "upgrade succeeded"},
+		"every start fails slowly": {func(d time.Duration) (watchdogLook, string) {
+			if d%(600*ms) >= 550*ms {
+				return down, ""
+			}
+			n := int(d / (600 * ms))
+			return watchdogLook{main: mainInstalled, invocation: strconv.Itoa(n), restarts: n}, starting
+		}, "old", "rolling back"},
 		"never finishes starting": {func(time.Duration) (watchdogLook, string) {
 			return first, starting
 		}, "old", "rolling back"},
@@ -95,6 +113,42 @@ func TestWatchdogWaitsForStartup(t *testing.T) {
 				t.Errorf("the same reason logged %d times", n)
 			}
 		})
+	}
+}
+
+// One look that fails, late in a slow start, says nothing about the daemon.
+func TestWatchdogUnknownLookLateInTheStart(t *testing.T) {
+	const ms = time.Millisecond
+	const starting = `{"status":"degraded","starting":true}`
+	bin, logged, took := watchdogRunHealth(t, 400*ms, 300*ms, func(d time.Duration) (watchdogLook, string) {
+		switch {
+		case d >= 500*ms && d < 600*ms:
+			return watchdogLook{}, starting
+		case d < 800*ms:
+			return watchdogLook{main: mainInstalled, invocation: "1"}, starting
+		}
+		return watchdogLook{main: mainNone, invocation: "1"}, "" // the startup failed
+	})
+	if bin != "old" || took > 5*time.Second {
+		t.Errorf("not rolled back after %s:\n%s", took, logged)
+	}
+}
+
+// The watch ends also if looks keep failing now and then.
+func TestWatchdogEndsWithUnsteadyLooks(t *testing.T) {
+	const ms = time.Millisecond
+	orig := watchdogStartWait
+	t.Cleanup(func() { watchdogStartWait = orig })
+	watchdogStartWait = 300 * ms
+	_, logged, took := watchdogRunHealth(t, 200*ms, 300*ms, func(d time.Duration) (watchdogLook, string) {
+		l := watchdogLook{main: mainInstalled, invocation: "1", restarts: 5}
+		if d%(150*ms) < 75*ms {
+			l = watchdogLook{}
+		}
+		return l, `{"status":"degraded","starting":true}`
+	})
+	if took > 5*time.Second {
+		t.Errorf("took %s:\n%s", took, logged)
 	}
 }
 
