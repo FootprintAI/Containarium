@@ -38,7 +38,7 @@ func stubAccountLifecycle(t *testing.T, existed bool, createDelay time.Duration)
 	log := &accountLog{}
 	prevCreate, prevAdd, prevEnsure, prevExists, prevDelete :=
 		createJumpServerAccountFn, addAuthorizedKeyFn, ensureJumpServerAccountFn, userExistsFn, deleteJumpServerAccountFn
-	createJumpServerAccountFn = func(string, string, bool) error {
+	createJumpServerAccountFn = func(string, string, string, bool) error {
 		log.add("create:start")
 		time.Sleep(createDelay)
 		log.add("create:end")
@@ -148,7 +148,7 @@ func TestCreate_SuccessKeepsTheAccount(t *testing.T) {
 func TestCreate_FailedAccountCreationAlsoRemovesAnyPartialAccount(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	log := stubAccountLifecycle(t, false, 0)
-	createJumpServerAccountFn = func(string, string, bool) error {
+	createJumpServerAccountFn = func(string, string, string, bool) error {
 		log.add("create:partial")
 		return errors.New("useradd exploded")
 	}
@@ -188,7 +188,7 @@ func TestCreate_FailureDoesNotWaitForeverOnAHungAccountStep(t *testing.T) {
 	log := stubAccountLifecycle(t, false, 0)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	createJumpServerAccountFn = func(string, string, bool) error {
+	createJumpServerAccountFn = func(string, string, string, bool) error {
 		log.add("create:start")
 		<-release
 		return nil

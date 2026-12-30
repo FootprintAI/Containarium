@@ -215,6 +215,9 @@ func TestNewDualServer_HasNoCompiledInPostgres(t *testing.T) {
 		"newStoreRecovery(policyStoreHealth, func() (string, error) { return pgSource.resolve() })",
 		"pgSource = newPostgresSource(postgresConnString, config.Runtime != RuntimeK8s, config.PostgresLookup)",
 		"npServer.SetDurable(!postgresWanted)",
+		// The collaborator store registers for late install while the lookup
+		// is still pending.
+		"collabFamily.onLateInstall = containerServer.syncBoxAccess if postgresWanted { if st, cerr := gatedStore(pgGate, postgresConnString, collaborator.NewStore); cerr != nil {",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("dual_server.go does not have %q", want)

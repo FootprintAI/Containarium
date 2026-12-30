@@ -196,7 +196,7 @@ func (cm *CollaboratorManager) AddCollaborator(ownerUsername, collaboratorUserna
 	// Step 2: Create jump server account for SSH ProxyJump access.
 	// Seed it with the first key, then authorize the rest so the
 	// collaborator can ProxyJump from any of their machines (#369).
-	if err := createJumpServerAccountFn(accountName, keys[0], true); err != nil {
+	if err := createJumpServerAccountFn(accountName, containerName, keys[0], true); err != nil {
 		// Rollback: remove user from container
 		return nil, cm.rollbackAdd(containerName, accountName, false, fmt.Errorf("failed to create jump server account: %w", err))
 	}
@@ -736,6 +736,37 @@ func isValidCollaboratorUsername(username string) bool {
 	return naming.ValidateTenantName(username) == nil
 }
 
+// AccountBoxes maps each collaborator account to the box it was added to.
+func (cm *CollaboratorManager) AccountBoxes() (map[string]string, error) {
+	collaborators, err := cm.store.ListAll(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	pairs := make([][2]string, 0, len(collaborators))
+	for _, c := range collaborators {
+		pairs = append(pairs, [2]string{c.AccountName, c.ContainerName})
+	}
+	return accountBoxes(pairs), nil
+}
+
+// accountBoxes maps {account, box} pairs, leaving out any account name that
+// two boxes claim: it cannot be told which one the login is for.
+func accountBoxes(pairs [][2]string) map[string]string {
+	out := make(map[string]string, len(pairs))
+	ambiguous := map[string]bool{}
+	for _, p := range pairs {
+		if box, ok := out[p[0]]; ok && box != p[1] {
+			ambiguous[p[0]] = true
+		}
+		out[p[0]] = p[1]
+	}
+	for account := range ambiguous {
+		log.Printf("[box-access] %q not recorded: more than one box claims this account name", account)
+		delete(out, account)
+	}
+	return out
+}
+
 // SyncCollaboratorAccounts recreates jump server accounts for all collaborators.
 // When force is true, accounts are recreated even if they already exist.
 func (cm *CollaboratorManager) SyncCollaboratorAccounts(verbose, force bool) (restored, skipped, failed int) {
@@ -758,7 +789,7 @@ func (cm *CollaboratorManager) SyncCollaboratorAccounts(verbose, force bool) (re
 		}
 
 		// Create jump server account
-		if err := CreateJumpServerAccount(c.AccountName, c.SSHPublicKey, verbose); err != nil {
+		if err := CreateJumpServerAccount(c.AccountName, c.ContainerName, c.SSHPublicKey, verbose); err != nil {
 			if verbose {
 				fmt.Printf("  ✗ Failed to create jump server account for %s: %v\n", c.AccountName, err)
 			}

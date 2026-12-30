@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.161.3] - 2026-12-31
+
+### Upgrading
+
+- **Backend hosts that use the SSH login wrapper need a host-side step** (GHSA-9xvv-4r3h-9r8f).
+  Upgrade the daemon, run `systemctl restart containarium`, then run
+  `scripts/setup-ssh-container-proxy.sh` from this release. Run the script only
+  after the new daemon is confirmed healthy: an automatic rollback to v0.161.2
+  after the script has run would leave every box login failing, because that
+  daemon has no `box-exec`. A host that does not run the script stays exposed. A login the daemon cannot record is reported by
+  the script, which then changes nothing. To roll the daemon back, first run the
+  older release's setup script; see the Security entry for details.
+
+### Fixed
+
+- **Crew member journals stay readable after a daemon restart** (#4672). A crew run now records the box each member was provisioned in, so `TailRunLog` reads a member's journal from that box instead of searching the skill's owner boxes, which failed when a skill had more than 32 of them.
+- **Deleting a create that failed on this daemon no longer removes a box of the same user on another backend**
+  (#4793). The container read as `ERROR`, but the delete was forwarded and removed the other backend's box.
+  The delete now clears the failed create and leaves that box. If this daemon cannot remove what the create left,
+  the delete returns that error and is not forwarded.
+
+### Security
+
+- **Route listing is scoped to the caller** (GHSA-h999-39vq-g6g9). With persisted
+  routes, a non-admin now sees only the routes of their own box, and routes with
+  no established owner are left out. An admin who passes `username` gets only
+  that user's routes.
+- **A box login can no longer run `incus exec` on other boxes** (GHSA-9xvv-4r3h-9r8f).
+  The sudoers rule the SSH login wrapper used let every user on a backend host run
+  `incus exec` on any instance. Box logins may now run only `containariumd box-exec`,
+  which reaches the one box recorded for that login.
+  **Action required on backend hosts that use the login wrapper:** upgrade the daemon,
+  `systemctl restart containarium`, then run `scripts/setup-ssh-container-proxy.sh`
+  (it restarts the daemon again). A host that does not run the script stays exposed.
+  **To roll the daemon back** to a version without `box-exec`, first run that
+  version's `scripts/setup-ssh-container-proxy.sh`; otherwise every box login fails.
+  The old script also restores the vulnerable sudoers rule.
+  On a Terraform-managed VM, apply the new version and reboot: the boot script
+  replaces the old wrapper and rule. Before the
+  reboot, check for logins the daemon cannot record (an owner name containing
+  `-container-`, or one that breaks the naming rule): they are refused until you
+  write the box name to `/etc/containarium/box-accounts/<login>` and add the
+  login to the `containarium-box` group.
+- **Failed Gemini calls are no longer metered under the caller's model name**
+  (GHSA-4gwx-h7xh-3hv4). The model gateway takes the model from the request
+  only when the upstream call succeeds, so made-up names no longer add meter
+  rows or metric series.
+
 ## [0.161.2] - 2026-12-30
 
 ### Upgrading

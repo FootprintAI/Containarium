@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 )
@@ -133,5 +134,23 @@ func TestDaemonPostgresLookup(t *testing.T) {
 	}
 	if len(logs) != 1 || !strings.Contains(logs[0], "192.0.2.242") {
 		t.Errorf("logged %q, want the detected address once", logs)
+	}
+}
+
+// runDaemon needs Incus, so its wiring is checked in the source: without the
+// lookup the server's retries could never find a container (#4769).
+func TestDaemonPassesThePostgresLookupToTheServer(t *testing.T) {
+	src, err := os.ReadFile("daemon.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := strings.Join(strings.Fields(string(src)), " ")
+	for _, want := range []string{
+		"lookupHost := probePostgresHost(incusClient)",
+		"PostgresLookup: newDaemonPostgresLookup(lookupHost, log.Printf),",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("daemon.go does not have %q", want)
+		}
 	}
 }

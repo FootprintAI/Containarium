@@ -193,7 +193,7 @@ func TestAddCollaborator_LateSudoersCallKeepsLatestGrant(t *testing.T) {
 	for _, hold := range []string{"push", "install"} {
 		t.Run(hold, func(t *testing.T) {
 			shrinkCollaboratorBounds(t, time.Second, 10*time.Second, 10*time.Second)
-			stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+			stubHostJumpAccounts(t, func(string, string, string, bool) error { return nil })
 			fake := newLateSudoersBackend(t, hold)
 			release := sync.OnceFunc(func() { close(fake.release) })
 			t.Cleanup(release)
@@ -317,7 +317,7 @@ func TestCollaboratorRemovalAndRollback_DeleteStagedFiles(t *testing.T) {
 	}
 	for name, run := range cases {
 		t.Run(name, func(t *testing.T) {
-			stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+			stubHostJumpAccounts(t, func(string, string, string, bool) error { return nil })
 			fake := newLateSudoersBackend(t, "")
 			t.Cleanup(func() { close(fake.release) })
 			fake.accounts[rbAccount] = true
@@ -355,7 +355,7 @@ func TestAddCollaborator_LateRuntimeAndKeyStepsAreSkipped(t *testing.T) {
 	for _, hold := range []string{"usermod", "push keys", "place keys"} {
 		t.Run(hold, func(t *testing.T) {
 			shrinkCollaboratorBounds(t, time.Second, 10*time.Second, 10*time.Second)
-			stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+			stubHostJumpAccounts(t, func(string, string, string, bool) error { return nil })
 			fake := newLateSudoersBackend(t, hold)
 			release := sync.OnceFunc(func() { close(fake.release) })
 			t.Cleanup(release)

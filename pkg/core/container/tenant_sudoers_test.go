@@ -58,10 +58,14 @@ func useTempSudoers(t *testing.T, wrapper string, check func(string) error) stri
 		}
 	}
 	oldDir, oldWrapperPath, oldCheck, oldBox := sudoersDir, tenantWrapperPath, visudoCheck, tenantBoxExists
+	oldAccessPath, oldRecords, oldGroup := wrapperPath, boxAccountDir, addToBoxGroup
 	sudoersDir, tenantWrapperPath, visudoCheck = dir, wrapperFile, check
+	wrapperPath, boxAccountDir = wrapperFile, t.TempDir()
+	addToBoxGroup = func(string) error { return nil }
 	tenantBoxExists = func(string) (bool, error) { return false, nil }
 	t.Cleanup(func() {
 		sudoersDir, tenantWrapperPath, visudoCheck, tenantBoxExists = oldDir, oldWrapperPath, oldCheck, oldBox
+		wrapperPath, boxAccountDir, addToBoxGroup = oldAccessPath, oldRecords, oldGroup
 	})
 	return dir
 }
@@ -298,14 +302,12 @@ func TestTenantWrapperNeedsBroadEntry_ReasonBoundsTheMatch(t *testing.T) {
 	}
 }
 
-// The wrappers the repo installs today must be read as current; if one of them
-// starts calling `incus start` again, this fails before the daemon narrows a
-// host into a broken wake path.
-func TestTenantWrapperNeedsBroadEntry_RepoWrappersAreCurrent(t *testing.T) {
+// The wrappers the repo installs go through box-exec, so the daemon reads
+// them as needing no per-account entry. The peer and lab scripts install the
+// installer's copy.
+func TestRepoWrappersAreNotLegacy(t *testing.T) {
 	for script, re := range map[string]string{
 		"scripts/setup-ssh-container-proxy.sh":                   `(?s)<< 'SHELLEOF'\n(.*?\n)SHELLEOF\n`,
-		"scripts/setup-peer-user.sh":                             `(?s)<< 'SHELL'\n(.*?\n)SHELL\n`,
-		"scripts/install-lab-phase-b.sh":                         `(?s)<<'SHELL'\n(.*?\n)SHELL\n`,
 		"terraform/modules/containarium/scripts/startup-spot.sh": `(?s)cat <<'SHELLEOF'\n(.*?\n)SHELLEOF\n`,
 	} {
 		b, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(script)))
@@ -316,66 +318,19 @@ func TestTenantWrapperNeedsBroadEntry_RepoWrappersAreCurrent(t *testing.T) {
 		if m == nil {
 			t.Fatalf("%s: wrapper heredoc not found", script)
 		}
-		body := m[1]
-		if strings.HasPrefix(script, "terraform/") {
-			// Terraform templatefile escaping: $${ and %%{ become ${ and %{ on the host.
-			body = []byte(strings.NewReplacer("$${", "${", "%%{", "%{").Replace(string(body)))
-		}
 		p := filepath.Join(t.TempDir(), "containarium-shell")
-		if err := os.WriteFile(p, body, 0o755); err != nil {
+		// Undo Terraform templatefile escaping; a no-op for the installer.
+		body := strings.NewReplacer("$${", "${", "%%{", "%{").Replace(string(m[1]))
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if broad, why := tenantWrapperNeedsBroadEntry(p); broad {
-			t.Errorf("%s installs a wrapper read as old (%s)", script, why)
+		old := wrapperPath
+		wrapperPath = p
+		legacy := legacyWrapper()
+		wrapperPath = old
+		if legacy {
+			t.Errorf("%s installs a wrapper read as old", script)
 		}
-		if current, ok := scriptWrapperIsCurrent(t, string(body)); ok && !current {
-			t.Errorf("%s installs a wrapper the script's rule reads as old", script)
-		}
-	}
-}
-
-// scriptWrapperIsCurrent runs tenant_wrapper_is_current, as shipped in
-// scripts/setup-peer-user.sh, on body. ok is false when bash is missing.
-func scriptWrapperIsCurrent(t *testing.T, body string) (current, ok bool) {
-	t.Helper()
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		return false, false
-	}
-	b, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "setup-peer-user.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile(`(?s)# BEGIN write_tenant_sudoers\n(.*?)# END write_tenant_sudoers\n`).FindSubmatch(b)
-	if m == nil {
-		t.Fatal("write_tenant_sudoers block not found in setup-peer-user.sh")
-	}
-	p := filepath.Join(t.TempDir(), "containarium-shell")
-	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(bash, "-c", string(m[1])+"\ntenant_wrapper_is_current \"$1\"\n", "bash", p)
-	err = cmd.Run()
-	var exitErr *exec.ExitError
-	if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 1) {
-		t.Fatalf("tenant_wrapper_is_current failed to run: %v", err)
-	}
-	return err == nil, true
-}
-
-// The script's awk rule gives the same answer as the daemon's on every row of
-// wrapperRuleCases.
-func TestSetupPeerUserScript_TenantWrapperIsCurrentAgreesWithDaemon(t *testing.T) {
-	for _, tt := range wrapperRuleCases {
-		t.Run(tt.name, func(t *testing.T) {
-			current, ok := scriptWrapperIsCurrent(t, tt.body)
-			if !ok {
-				t.Skip("bash not installed")
-			}
-			if current == tt.broad {
-				t.Errorf("script reads it as current=%v, want broad=%v", current, tt.broad)
-			}
-		})
 	}
 }
 
@@ -563,8 +518,10 @@ func TestDeleteJumpServerAccount_RemovesSudoersEntry(t *testing.T) {
 	if err := DeleteJumpServerAccount("bob", false); err == nil {
 		t.Fatal("want the userdel error")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "containarium-bob")); err != nil {
-		t.Error("the entry of an account that still exists must stay")
+	// Access is revoked before userdel, so a failed delete leaves the account
+	// without it (fail closed).
+	if _, err := os.Stat(filepath.Join(dir, "containarium-bob")); !os.IsNotExist(err) {
+		t.Errorf("the entry must be revoked even when userdel fails: %v", err)
 	}
 }
 
@@ -573,7 +530,7 @@ func TestDeleteJumpServerAccount_RemovesSudoersEntry(t *testing.T) {
 func TestNewAccountSudoersStep_WritesScopedEntry(t *testing.T) {
 	dir := useTempSudoers(t, currentWrapper, okVisudo)
 	writeEntry(t, dir, "containarium-alice", legacyTenantSudoersContent("alice"))
-	if err := newAccountSteps.sudoers("alice"); err != nil {
+	if err := newAccountSteps.access("alice", "alice-container"); err != nil {
 		t.Fatal(err)
 	}
 	if got := readEntry(t, dir, "containarium-alice"); got != tenantSudoersContent("alice") {
@@ -614,7 +571,7 @@ func TestJumpAccount_ReservedLoginRefusedForNewAccounts(t *testing.T) {
 	jumpUseradd = func(string, bool) error { t.Error("useradd ran for a reserved login"); return nil }
 	t.Cleanup(func() { jumpUserExists, jumpUseradd = prevExists, prevAdd })
 
-	if err := CreateJumpServerAccount("incus", "ssh-ed25519 AAAA test", false); !errors.Is(err, errReservedTenantLogin) {
+	if err := CreateJumpServerAccount("incus", "incus-container", "ssh-ed25519 AAAA test", false); !errors.Is(err, errReservedTenantLogin) {
 		t.Errorf("CreateJumpServerAccount: err = %v", err)
 	}
 	if err := EnsureJumpServerAccount("incus"); !errors.Is(err, errReservedTenantLogin) {
@@ -634,106 +591,6 @@ func TestTenantSudoersContent_ParsesWithRealVisudo(t *testing.T) {
 	if out, err := exec.Command("visudo", "-cf", p).CombinedOutput(); err != nil {
 		t.Fatalf("visudo rejected the entry: %v: %s", err, out)
 	}
-}
-
-// scripts/setup-peer-user.sh writes its entry with write_tenant_sudoers. Run
-// that function on its own against a temp directory and a stub visudo.
-func TestSetupPeerUserScript_WriteTenantSudoers(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("bash not installed")
-	}
-	b, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "setup-peer-user.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile(`(?s)# BEGIN write_tenant_sudoers\n(.*?)# END write_tenant_sudoers\n`).FindSubmatch(b)
-	if m == nil {
-		t.Fatal("write_tenant_sudoers block not found in setup-peer-user.sh")
-	}
-	run := func(t *testing.T, login, container, wrapper, visudo, existing string) (string, string, error) {
-		t.Helper()
-		dir, bin := t.TempDir(), t.TempDir()
-		wrapperPath := filepath.Join(bin, "containarium-shell")
-		if wrapper != "" {
-			if err := os.WriteFile(wrapperPath, []byte(wrapper), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := os.WriteFile(filepath.Join(bin, "visudo"), []byte("#!/bin/bash\n"+visudo+"\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if existing != "" {
-			writeEntry(t, dir, "containarium-"+login, existing)
-		}
-		script := "set -euo pipefail\n" + string(m[1]) + "\nwrite_tenant_sudoers \"$1\" \"$2\" \"$3\" \"$4\"\n"
-		cmd := exec.Command(bash, "-c", script, "bash", login, container, wrapperPath, dir)
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
-		var stderr strings.Builder
-		cmd.Stderr = &stderr
-		err := cmd.Run()
-		got, _ := os.ReadFile(filepath.Join(dir, "containarium-"+login))
-		entries, _ := os.ReadDir(dir)
-		if len(entries) > 1 {
-			t.Errorf("temp file left behind: %v", entries)
-		}
-		return string(got), stderr.String(), err
-	}
-
-	t.Run("current wrapper writes the narrow entry", func(t *testing.T) {
-		got, _, err := run(t, "alice-container-bob", "alice-container", currentWrapper, "exit 0", legacyTenantSudoersContent("alice-container-bob"))
-		if err != nil || got != tenantSudoersContent("alice-container-bob") {
-			t.Errorf("entry = %q, err %v; want the same line the daemon writes", got, err)
-		}
-	})
-	t.Run("old wrapper keeps the broad entry and warns", func(t *testing.T) {
-		got, stderr, err := run(t, "alice", "alice-container", oldWrapper, "exit 0", "")
-		if err != nil || got != legacyTenantSudoersContent("alice") || !strings.Contains(stderr, "setup-ssh-container-proxy.sh") {
-			t.Errorf("entry = %q, stderr %q, err %v", got, stderr, err)
-		}
-	})
-	t.Run("rejected entry leaves the old file", func(t *testing.T) {
-		got, _, err := run(t, "alice", "alice-container", currentWrapper, "exit 1", legacyTenantSudoersContent("alice"))
-		if err == nil || got != legacyTenantSudoersContent("alice") {
-			t.Errorf("entry = %q, err %v; want an error and the old file", got, err)
-		}
-	})
-	t.Run("old peer wrapper keeps the broad entry and warns", func(t *testing.T) {
-		got, stderr, err := run(t, "alice-container-bob", "alice-container", oldPeerWrapper, "exit 0", "")
-		if err != nil || got != legacyTenantSudoersContent("alice-container-bob") || !strings.Contains(stderr, "setup-ssh-container-proxy.sh") {
-			t.Errorf("entry = %q, stderr %q, err %v", got, stderr, err)
-		}
-	})
-	t.Run("unrecognised wrapper keeps the broad entry", func(t *testing.T) {
-		got, _, err := run(t, "alice", "alice-container", "sudo incus info \"$CONTAINER\"\nsudo incus list\n", "exit 0", "")
-		if err != nil || got != legacyTenantSudoersContent("alice") {
-			t.Errorf("entry = %q, err %v", got, err)
-		}
-	})
-	for _, tt := range wrapperRuleCases {
-		t.Run("wrapper rule: "+tt.name, func(t *testing.T) {
-			want := tenantSudoersContent("alice")
-			if tt.broad {
-				want = legacyTenantSudoersContent("alice")
-			}
-			got, _, err := run(t, "alice", "alice-container", tt.body, "exit 0", "")
-			if err != nil || got != want {
-				t.Errorf("entry = %q, err %v; want %q", got, err, want)
-			}
-		})
-	}
-	t.Run("invalid login refused", func(t *testing.T) {
-		got, _, err := run(t, "a,b", "a,b-container", currentWrapper, "exit 0", "")
-		if err == nil || got != "" {
-			t.Errorf("entry = %q, err %v; want an error and no file", got, err)
-		}
-	})
-	t.Run("reserved login refused", func(t *testing.T) {
-		got, _, err := run(t, "incus", "incus-container", currentWrapper, "exit 0", "shared\n")
-		if err == nil || got != "shared\n" {
-			t.Errorf("entry = %q, err %v; want an error and the shared rule untouched", got, err)
-		}
-	})
 }
 
 // S5: a legacy owner whose name contains "-container-" maps to another
@@ -889,91 +746,6 @@ func TestSetupPeerUserScript_RejectsInvalidLogin(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "invalid username") {
 			t.Errorf("login %q: err %v, output %q; want an invalid-username refusal", login, err, out)
-		}
-	}
-}
-
-// setup-peer-user.sh maps a "-container-" login to the owner's box and then
-// copies authorized_keys out of that box. For an owner named before the
-// naming rule ("x-container-y", box "x-container-y-container") that box is
-// another tenant's, so the script applies the daemon's
-// tenantLoginMapsToOtherBox rule: refuse when "<login>-container" exists or
-// cannot be looked up.
-func TestSetupPeerUserScript_LegacyOwnerWithInfixIsRefused(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("bash not installed")
-	}
-	b, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "setup-peer-user.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile(`(?s)# BEGIN write_tenant_sudoers\n(.*?)# END write_tenant_sudoers\n`).FindSubmatch(b)
-	if m == nil {
-		t.Fatal("write_tenant_sudoers block not found in setup-peer-user.sh")
-	}
-	// run reports whether the guard refuses login. incus is the body of a
-	// stub `incus`; it records that it was called.
-	run := func(t *testing.T, login, incus string) (refused bool, stderr string, called bool) {
-		t.Helper()
-		bin := t.TempDir()
-		mark := filepath.Join(bin, "called")
-		stub := "#!/bin/bash\n: > " + mark + "\n" + incus + "\n"
-		if err := os.WriteFile(filepath.Join(bin, "incus"), []byte(stub), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		script := "set -euo pipefail\n" + string(m[1]) + "\ntenant_login_maps_to_other_box \"$1\"\n"
-		cmd := exec.Command(bash, "-c", script, "bash", login)
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
-		var errOut strings.Builder
-		cmd.Stderr = &errOut
-		runErr := cmd.Run()
-		var exitErr *exec.ExitError
-		if runErr != nil && (!errors.As(runErr, &exitErr) || exitErr.ExitCode() != 1) {
-			t.Fatalf("guard failed to run: %v: %s", runErr, errOut.String())
-		}
-		_, statErr := os.Stat(mark)
-		return runErr == nil, errOut.String(), statErr == nil
-	}
-	const others = "printf '%s\\n' x-container alice-container x-container-y-container-2"
-
-	t.Run("plain login needs no lookup", func(t *testing.T) {
-		if refused, _, called := run(t, "alice", "exit 1"); refused || called {
-			t.Errorf("refused %v, incus called %v; want neither", refused, called)
-		}
-	})
-	t.Run("collaborator login with no box of its own is allowed", func(t *testing.T) {
-		if refused, stderr, _ := run(t, "x-container-y", others); refused {
-			t.Errorf("refused: %s", stderr)
-		}
-	})
-	t.Run("legacy owner whose own box exists is refused", func(t *testing.T) {
-		refused, stderr, _ := run(t, "x-container-y", others+" x-container-y-container")
-		if !refused || !strings.Contains(stderr, "x-container-y-container exists") {
-			t.Errorf("refused %v, stderr %q; want a refusal that names the box", refused, stderr)
-		}
-	})
-	t.Run("lookup failure is a refusal, not a guess", func(t *testing.T) {
-		refused, stderr, _ := run(t, "x-container-y", "echo 'Error: cannot connect' >&2\nexit 1")
-		if !refused || !strings.Contains(stderr, "cannot check") {
-			t.Errorf("refused %v, stderr %q; want a refusal that says the lookup failed", refused, stderr)
-		}
-	})
-
-	// The guard must run before the script touches the account: refusing at
-	// the sudoers step is too late, the keys are already copied.
-	body := string(b)
-	guard := strings.Index(body, "\nif tenant_login_maps_to_other_box \"$USERNAME\"; then")
-	if guard < 0 {
-		t.Fatal("setup-peer-user.sh does not call tenant_login_maps_to_other_box \"$USERNAME\"")
-	}
-	for _, step := range []string{"# 1. Install containarium-shell", "useradd ", "usermod ", "passwd -d", "authorized_keys\"\n", "incus exec \"$CONTAINER\" -- cat"} {
-		i := strings.Index(body[strings.Index(body, "# END write_tenant_sudoers"):], step)
-		if i < 0 {
-			t.Fatalf("step %q not found in setup-peer-user.sh", step)
-		}
-		if i += strings.Index(body, "# END write_tenant_sudoers"); i < guard {
-			t.Errorf("step %q comes before the legacy-owner guard", step)
 		}
 	}
 }

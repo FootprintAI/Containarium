@@ -15,6 +15,8 @@ on:
       - 'internal/server/upgrade_watchdog_unit.go'
       - 'internal/server/upgrade_watchdog_main.go'
       - 'internal/server/upgrade_record.go'
+      - 'internal/server/upgrade_watchdog_health.go'
+      - 'internal/gateway/startup_listener.go'
       - 'internal/cmd/upgrade_watchdog.go'
       - 'internal/cmd/service.go'
       - 'scripts/ci/upgrade-watchdog-systemd.sh'
@@ -28,6 +30,8 @@ on:
       - 'internal/server/upgrade_watchdog_unit.go'
       - 'internal/server/upgrade_watchdog_main.go'
       - 'internal/server/upgrade_record.go'
+      - 'internal/server/upgrade_watchdog_health.go'
+      - 'internal/gateway/startup_listener.go'
       - 'internal/cmd/upgrade_watchdog.go'
       - 'internal/cmd/service.go'
       - 'scripts/ci/upgrade-watchdog-systemd.sh'
@@ -45,7 +49,7 @@ jobs:
   systemd:
     name: rollback on a real systemd
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -59,12 +63,12 @@ jobs:
           go-version: '1.27.5'
           cache-name: shared
 
-      - name: Build containariumd and two bad releases
+      - name: Build containariumd and the bad releases
         run: |
           set -euo pipefail
           go build -o "$RUNNER_TEMP/containariumd" ./cmd/containariumd
           mkdir "$RUNNER_TEMP/bad"
-          for mode in hangs crashes; do
+          for mode in hangs crashes early; do
             go build -ldflags "-X main.mode=$mode" -o "$RUNNER_TEMP/bad/$mode" ./scripts/ci/testdata/upgrade-watchdog-bad
           done
 

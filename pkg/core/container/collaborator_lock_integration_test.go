@@ -49,7 +49,7 @@ func TestAddCollaborator_PoolSizedConcurrentAddsAllReturn(t *testing.T) {
 	var arrived sync.WaitGroup
 	arrived.Add(maxConns)
 	release := make(chan struct{})
-	stubHostJumpAccounts(t, func(string, string, bool) error {
+	stubHostJumpAccounts(t, func(string, string, string, bool) error {
 		arrived.Done()
 		<-release
 		return nil

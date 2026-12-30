@@ -22,7 +22,7 @@ CI checks the commands and links on this page against the real CLI
 | Sentinel auto-update | When the daemon has a sentinel URL, it checks the sentinel every 5 minutes (first check 2 minutes after start) and installs a changed binary. | [autoupdate.go](../internal/server/autoupdate.go), [dual_server.go](../internal/server/dual_server.go) |
 | On-demand upgrade | `containarium backends upgrade [backend-id]` runs the same check now. `--github-tag` installs a named GitHub release tag instead; a tag older than the running version is refused unless `--allow-downgrade` is also given. The `upgrade_backend` MCP tool takes the same `github_tag` and `allow_downgrade` arguments. `--force` re-installs a matching binary, and one that was rolled back on this host. | [backends_upgrade.go](../internal/cmd/backends_upgrade.go), [github_upgrade.go](../internal/server/github_upgrade.go) |
 | Pre-swap checks | The SHA-256 is checked, then the new binary must run `version`. The running binary is renamed to `.old` and the new one moved in. | [autoupdate.go](../internal/server/autoupdate.go) |
-| Upgrade watchdog | `containariumd upgrade-watchdog` (hidden) is started by the daemon before it restarts, and first moves itself into a systemd unit of its own (`containarium-upgrade-watchdog-*`), because the restart stops everything in the daemon's unit. It waits 10 s, then polls `/health` every 5 s. An answer counts only when the service's main process runs the new binary, because the old daemon goes on answering until it has stopped. The new daemon has 90 s from when the old one is gone; a daemon that crashes and is restarted gets no extra time. Its output is appended to `upgrade-watchdog.log` in the binary's directory (mode 0600). On success it renames `.old` to `.prev`, replacing the `.prev` of the earlier upgrade. On timeout it restores `.old`, allows up to 30 s for `systemctl try-restart containarium-waf.service` if the unit is running and unmasked, then runs `systemctl restart containarium` (or `containarium-daemon` if that fails) even if the WAF restart fails. | [upgrade_watchdog.go](../internal/cmd/upgrade_watchdog.go), [upgrade_watchdog_unit.go](../internal/server/upgrade_watchdog_unit.go), [autoupdate.go](../internal/server/autoupdate.go) |
+| Upgrade watchdog | `containariumd upgrade-watchdog` (hidden) is started by the daemon before it restarts, and first moves itself into a systemd unit of its own (`containarium-upgrade-watchdog-*`), because the restart stops everything in the daemon's unit. It waits 10 s, then polls `/health` every 5 s. An answer counts only when the service's main process runs the new binary, because the old daemon goes on answering until it has stopped. The new daemon counts as healthy when it has finished its startup and has run on for 15 s (see "What counts as healthy" below). It has 90 s for that from when the old one is gone, plus up to 10 min while it says that it is still starting; a daemon that keeps crashing gets no extra time. Its output is appended to `upgrade-watchdog.log` in the binary's directory (mode 0600). On success it renames `.old` to `.prev`, replacing the `.prev` of the earlier upgrade. On timeout it restores `.old`, allows up to 30 s for `systemctl try-restart containarium-waf.service` if the unit is running and unmasked, then runs `systemctl restart containarium` (or `containarium-daemon` if that fails) even if the WAF restart fails. | [upgrade_watchdog.go](../internal/cmd/upgrade_watchdog.go), [upgrade_watchdog_unit.go](../internal/server/upgrade_watchdog_unit.go), [autoupdate.go](../internal/server/autoupdate.go) |
 | Version overview | `containarium backends versions` lists each backend's version against the latest release. | [backends_versions.go](../internal/cmd/backends_versions.go) |
 | Container snapshots | `containarium snapshot create`, `list` and `rollback`. ZFS backends only. | [snapshot.go](../internal/cmd/snapshot.go), [container_rollback.go](../internal/server/container_rollback.go) |
 | Database backups | `containarium backup create`, `verify` and `restore`. These are logical Postgres dumps of tenant databases only (#2372). | [backup_restore.go](../internal/cmd/backup_restore.go), [DB-BACKUP-OPERATIONS.md](DB-BACKUP-OPERATIONS.md) |
@@ -84,6 +84,19 @@ Limits a reader needs to know before relying on these:
   #4767, which never clears the record, once you have gone to it and back
   again; or any release whose upgrade was not watched, if you put the earlier
   binary back by hand. Install it with `--force` then.
+- **What counts as healthy.** The daemon
+  opens its port early: while it waits for the core containers and for Postgres
+  (up to 2 minutes each), `/health` answers 200 with `"status":"degraded"` and
+  `"starting":true`. The watchdog waits for the end of that, for up to 10 min,
+  and logs what the daemon waits for. If the daemon exits meanwhile, systemd
+  starts it again, and one such restart may take its time too, within the same
+  10 min. After any further restart only the usual 90 s run, and then it is
+  rolled back. So a release whose startup always fails is rolled back at the
+  latest about 12 min after the new daemon first answered. Once `starting` is
+  gone the daemon must run on for 15 s without a restart. `degraded` alone is no
+  failure: a daemon that goes on without Postgres is kept. If the host itself
+  restarts during the watch, the release is no longer watched; `.old` is still
+  there.
 - **The watchdog only checks `/health`.** A release that answers `/health`
   but is broken in some other way stays installed. Its predecessor is kept
   as `.prev` (see Rollback), but nothing restores it automatically.
@@ -165,7 +178,11 @@ containarium backends upgrade <backend-id> --server http://<host>:8080
 ```
 
 - **The upgrade is asynchronous.** The command returns a job id and the
-  daemon restarts. A peer restarts `containarium-tunnel` first, then
+  daemon restarts. If the version does not change, run
+  `containarium backends upgrade-status <job-id>`: it shows whether the upgrade
+  failed, and why. It knows only jobs of the daemon it asks, and only until that
+  daemon restarts. A `--github-tag` download has no overall time limit; it fails
+  after one minute without data. A peer restarts `containarium-tunnel` first, then
   `containarium` (`checkAndUpdate` in [autoupdate.go](../internal/server/autoupdate.go)).
 - **Auto-update writes beside the running binary.** The updater stages
   `<binary>.new` and renames it into place, so the generated unit
@@ -245,10 +262,11 @@ does not remove the toolchain; to roll the toolchain back, see
 ### SSH login wrapper
 
 `/usr/local/bin/containarium-shell`, the wrapper that takes an SSH login into
-its box, is not part of the daemon binary. No daemon upgrade, `terraform apply`
-or reboot updates it on a host that is already set up. To upgrade it, run the
-installer once on each backend host, from a checkout of the release you
-upgraded to, after the daemon upgrade:
+its box, is not part of the daemon binary. No daemon upgrade updates it. A spot
+host built by the Terraform module replaces it at restart in two cases only: the
+installed wrapper still runs `incus` through sudo, or none is installed. To
+upgrade it anywhere else, run the installer once on each backend host, from a
+checkout of the release you upgraded to, after the daemon upgrade:
 
 ```bash
 sudo bash scripts/setup-ssh-container-proxy.sh
@@ -257,11 +275,10 @@ sudo bash scripts/setup-ssh-container-proxy.sh
 If it reports that the daemon is not serving the wake socket yet, run
 `sudo systemctl restart containarium`.
 
-On a spot host built by the Terraform module, each restart compares the
-installed wrapper with the module's copy
+On such a host each restart also compares the installed wrapper with the
+module's copy
 ([startup-spot.sh](../terraform/modules/containarium/scripts/startup-spot.sh)).
-If they differ, or no wrapper is installed, it logs a warning and changes
-nothing, because the installed wrapper may be a newer copy you installed by
+If they differ it logs a warning and leaves the wrapper as it is, because the installed wrapper may be a newer copy you installed by
 hand (#4653). Look for it on the host:
 
 ```bash
@@ -391,7 +408,7 @@ something a drill has shown.
 
 | Component | Recovered by | RTO | RPO | Bound from code or config |
 | --- | --- | --- | --- | --- |
-| Daemon binary, health check fails | Watchdog | TBD — measured by drill | No data involved | The watchdog rolls back 90 s after the old daemon is gone, and polls every 5 s from 10 s after the swap. The old daemon can take up to its stop timeout (90 s by default) to go, and still serves meanwhile. |
+| Daemon binary, health check fails | Watchdog | TBD — measured by drill | No data involved | The watchdog rolls back 90 s after the old daemon is gone, or after the startups that `/health` reported (two at most, 10 min in all) have failed, and polls every 5 s from 10 s after the swap. The old daemon can take up to its stop timeout (90 s by default) to go, and still serves meanwhile. |
 | Daemon binary, health check passes but the release is bad | `backends upgrade --github-tag <previous-tag> --allow-downgrade` | TBD — measured by drill | No data involved | — |
 | Tenant container storage | `snapshot rollback` | TBD — measured by drill | TBD — measured by drill | Only as recent as the last snapshot. Nothing in this repo schedules snapshots. |
 | Tenant database | `backup restore` | TBD — measured by drill | TBD — measured by drill | The shipped timer runs daily at 02:30 ([containarium-backup.timer](../scripts/containarium-backup.timer)). WAL archiving is not provided. |

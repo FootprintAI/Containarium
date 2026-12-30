@@ -28,6 +28,7 @@ backends list
 backends profile
 backends self-measurement
 backends upgrade
+backends upgrade-status
 backends validate-gpu
 backends versions
 backup create

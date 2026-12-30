@@ -38,7 +38,7 @@ func newPostgresSource(known string, expected bool, lookup func() (string, error
 	}
 	if lookup == nil {
 		lookup = func() (string, error) {
-			return "", fmt.Errorf("no PostgreSQL connection string; set %s or %s", envPostgresURL, envPostgresURLFile)
+			return "", fmt.Errorf("no PostgreSQL connection string; set %q or %q", envPostgresURL, envPostgresURLFile)
 		}
 	}
 	dsn, err := lookup()

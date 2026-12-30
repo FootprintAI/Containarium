@@ -102,9 +102,10 @@ var (
 // RHEL installs silently fall back to Debian package names). The embedded catalog
 // plus the /etc/containarium override covers every real case; the repo copy is
 // gone. See #1131.
+// No entry may be relative: this is read at process start-up, including by
+// `containariumd box-exec`, which runs as root in a directory the caller chose.
 var DefaultConfigPaths = []string{
 	"/etc/containarium/stacks.yaml",
-	"./stacks.yaml",
 }
 
 // New creates a new stack manager

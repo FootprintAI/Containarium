@@ -119,6 +119,7 @@ func TestTerraformSpotFastPathWarnsAboutWrapperAndKeepsIt(t *testing.T) {
 		"reconcile_containarium_binary() { :; }",
 		"block_metadata_from_containers() { :; }",
 		"containarium_should_start() { false; }",
+		"install_box_login_wrapper() { echo INSTALL CALLED; }",
 		spotScriptBlock(t, script, "# BEGIN login_wrapper", "# END login_wrapper"),
 		spotScriptBlock(t, script, "if [ -f /opt/containarium/.setup_complete ]; then", "fi"),
 		"echo FULL INSTALL REACHED",
@@ -132,7 +133,7 @@ func TestTerraformSpotFastPathWarnsAboutWrapperAndKeepsIt(t *testing.T) {
 	}{
 		{"installed by the current installer", sshWrapper(t), ""},
 		{"different wrapper", older, "differs from the copy in this Terraform module"},
-		{"no wrapper", "", "is not installed"},
+		{"no wrapper", "", "is not installed"}, // the stubbed install writes nothing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -178,6 +179,9 @@ func TestTerraformSpotFastPathWarnsAboutWrapperAndKeepsIt(t *testing.T) {
 			if !strings.Contains(out, "Fast path complete") || strings.Contains(out, "FULL INSTALL REACHED") {
 				t.Errorf("the boot did not finish on the fast path:\n%s", out)
 			}
+			if want := tc.installed == ""; strings.Contains(out, "INSTALL CALLED") != want {
+				t.Errorf("wrapper install called = %v, want %v:\n%s", !want, want, out)
+			}
 			if tc.warning == "" {
 				if strings.Contains(out, "WARNING") {
 					t.Errorf("unexpected warning:\n%s", out)
@@ -193,7 +197,7 @@ func TestTerraformSpotFastPathWarnsAboutWrapperAndKeepsIt(t *testing.T) {
 			got, err := os.ReadFile(wrapper) // #nosec G304 -- test temp dir
 			if tc.installed == "" {
 				if !os.IsNotExist(err) {
-					t.Errorf("the boot installed a wrapper (read error: %v)", err)
+					t.Errorf("the stubbed install wrote a wrapper (read error: %v)", err)
 				}
 			} else if err != nil || string(got) != tc.installed {
 				t.Errorf("the boot changed the installed wrapper (read error: %v)", err)
@@ -208,7 +212,9 @@ func TestTerraformSpotFullInstallWritesWrapper(t *testing.T) {
 	if !ok {
 		t.Fatal("startup-spot.sh has no full-install section")
 	}
-	if !strings.Contains(full, "\nmodule_login_wrapper > /usr/local/bin/containarium-shell\nchmod 755 /usr/local/bin/containarium-shell\n") {
+	install := spotScriptBlock(t, readSpotStartupScript(t), "install_box_login_wrapper() {", "# end install_box_login_wrapper")
+	if !strings.Contains(full, "\ninstall_box_login_wrapper || true\n") ||
+		!strings.Contains(install, "\nmodule_login_wrapper > /usr/local/bin/containarium-shell\nchmod 755 /usr/local/bin/containarium-shell\n") {
 		t.Error("the full install does not write the module's wrapper")
 	}
 }

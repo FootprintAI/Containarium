@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -51,9 +50,10 @@ func selfHealJumpAccount(username string, verbose bool) error {
 }
 
 // CreateJumpServerAccount creates a proxy-only user account on the jump server
+// that reaches box.
 // The account is configured with /usr/sbin/nologin shell, preventing direct shell access
 // while still allowing SSH ProxyJump to work for accessing containers.
-func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool) error {
+func CreateJumpServerAccount(username, box, sshPublicKey string, verbose bool) error {
 	if verbose {
 		fmt.Printf("  Creating jump server account: %s (proxy-only)\n", username)
 	}
@@ -83,6 +83,9 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 		if err := jumpSelfHeal(username, verbose); err != nil {
 			return err
 		}
+		if err := grantBoxAccess(username, box); err != nil {
+			return err
+		}
 		// updateUserSSHKey applies the cap after its already-present check,
 		// so re-seeding a stored value is a no-op whatever its length.
 		if err := updateUserSSHKey(username, sshPublicKey, verbose); err != nil {
@@ -104,7 +107,7 @@ func CreateJumpServerAccount(username string, sshPublicKey string, verbose bool)
 		return err
 	}
 
-	if err := finishNewJumpAccount(username, sshPublicKey, verbose); err != nil {
+	if err := finishNewJumpAccount(username, box, sshPublicKey, verbose); err != nil {
 		return err
 	}
 
@@ -180,22 +183,12 @@ func rollBackNewAccount(username string, cause error) error {
 // jumpAccountSteps are the steps after CreateJumpServerAccount's own useradd;
 // a seam so tests can fail each one.
 type jumpAccountSteps struct {
-	unlock  func(username string) error
-	sshKey  func(username, key string, verbose bool) error
-	sudoers func(username string) error
+	unlock func(username string) error
+	sshKey func(username, key string, verbose bool) error
+	access func(username, box string) error
 }
 
-var newAccountSteps = jumpAccountSteps{unlock: ensureAccountUnlocked, sshKey: setupUserSSHKey, sudoers: writeJumpSudoers}
-
-// writeJumpSudoers installs the sudoers entry for a new account (see
-// ensureTenantSudoers): always a fresh file, validated with visudo before it
-// is renamed into place.
-func writeJumpSudoers(username string) error {
-	if _, err := ensureTenantSudoers(username, true); err != nil {
-		return fmt.Errorf("failed to write sudoers: %w", err)
-	}
-	return nil
-}
+var newAccountSteps = jumpAccountSteps{unlock: ensureAccountUnlocked, sshKey: setupUserSSHKey, access: grantNewBoxAccess}
 
 // finishNewJumpAccount runs the steps after CreateJumpServerAccount's own
 // useradd. Any failure removes the new account through rollBackNewAccount
@@ -206,16 +199,15 @@ func writeJumpSudoers(username string) error {
 // public-key auth (#687/#808). The Manager creates boxes through
 // CreateJumpServerAccount, so the unlock lives here too.
 //
-// Sudoers entry for incus access: required when the login shell is
-// containarium-shell (`sudo incus exec`); harmless with nologin.
-func finishNewJumpAccount(username, sshPublicKey string, verbose bool) error {
+// Box access: the record and group membership box-exec needs.
+func finishNewJumpAccount(username, box, sshPublicKey string, verbose bool) error {
 	if err := newAccountSteps.unlock(username); err != nil {
 		return rollBackNewAccount(username, err)
 	}
 	if err := newAccountSteps.sshKey(username, sshPublicKey, verbose); err != nil {
 		return rollBackNewAccount(username, err)
 	}
-	if err := newAccountSteps.sudoers(username); err != nil {
+	if err := newAccountSteps.access(username, box); err != nil {
 		return rollBackNewAccount(username, err)
 	}
 	return joinTenantGroupOrRollBack(username, true)
@@ -245,7 +237,7 @@ func completeJumpAccount(username string, created bool) error {
 
 // removeNewJumpAccount undoes an account this package just created: userdel
 // under useraddMu and the account flock with the lock-error retry (the join
-// that just failed most likely hit the same lock), then its sudoers entry.
+// that just failed most likely hit the same lock), then its box access.
 // Both failures are returned.
 func removeNewJumpAccount(username string) error {
 	if !isValidUsername(username) {
@@ -254,8 +246,8 @@ func removeNewJumpAccount(username string) error {
 	useraddMu.Lock()
 	err := accountLockRunFn("userdel", "-r", username)
 	useraddMu.Unlock()
-	if rerr := removeTenantSudoers(username); rerr != nil {
-		err = errors.Join(err, rerr)
+	if rerr := revokeBoxAccess(username); rerr != nil {
+		err = errors.Join(err, fmt.Errorf("revoke box access: %w", rerr))
 	}
 	return err
 }
@@ -266,13 +258,15 @@ func DeleteJumpServerAccount(username string, verbose bool) error {
 		return fmt.Errorf("username cannot be empty")
 	}
 
+	if err := revokeBoxAccess(username); err != nil {
+		return fmt.Errorf("revoke box access for %s: %w", username, err)
+	}
+
 	if !jumpUserExists(username) {
 		if verbose {
 			fmt.Printf("  Jump server account %s does not exist, skipping\n", username)
 		}
-		// Already deleted or never existed; an entry left from an earlier
-		// attempt still goes.
-		return removeTenantSudoers(username)
+		return nil
 	}
 
 	if verbose {
@@ -283,11 +277,6 @@ func DeleteJumpServerAccount(username string, verbose bool) error {
 	if err := waitForLocksAndRun(func() error {
 		return jumpUserdel(username, verbose)
 	}, verbose); err != nil {
-		return err
-	}
-
-	// A later account with the same login must not find this entry.
-	if err := removeTenantSudoers(username); err != nil {
 		return err
 	}
 
@@ -402,18 +391,16 @@ func ensureJumpAccountState(username string, created bool) error {
 		return err
 	}
 
-	// Sudoers entry for incus access (containarium-shell needs it). An
-	// existing account named "incus" (refused for new accounts) is skipped:
+	// An old login wrapper still needs a per-account sudoers entry. An
+	// existing account named "incus" (refused for new accounts) gets none:
 	// its file name is the shared rule's.
-	if username == sharedIncusSudoersLogin && !created {
-		log.Printf("[sudoers] account %q: no entry written, the name is reserved for the shared rule", username)
-		return nil
-	}
-	if _, err := ensureTenantSudoers(username, created); err != nil {
-		return fmt.Errorf("failed to write sudoers: %w", err)
+	if legacyWrapper() && username != sharedIncusSudoersLogin {
+		if _, err := ensureTenantSudoers(username, created); err != nil {
+			return fmt.Errorf("failed to write sudoers: %w", err)
+		}
 	}
 
-	return nil
+	return grantBoxAccess(username, username+"-container")
 }
 
 // prepareJumpAccount is ensureJumpAccountState's account part: unlocked,

@@ -31,7 +31,7 @@ func containerExistsLocal(username string) (bool, error) {
 // provided (a keyless service tenant has no SSH path, so there's no jump
 // account to seed).
 func createJumpServerAccountLocal(username, sshKey string, verbose bool) error {
-	if err := container.CreateJumpServerAccount(username, sshKey, verbose); err != nil {
+	if err := container.CreateJumpServerAccount(username, username+"-container", sshKey, verbose); err != nil {
 		return fmt.Errorf("failed to create jump server account: %w\nNote: This command must be run with sudo/root privileges", err)
 	}
 	return nil

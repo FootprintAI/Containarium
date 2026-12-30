@@ -38,7 +38,7 @@ func recordAccounts(t *testing.T) *[]string {
 	t.Helper()
 	var installed []string
 	prevC, prevA := createJumpServerAccountFn, addAuthorizedKeyFn
-	createJumpServerAccountFn = func(_, key string, _ bool) error { installed = append(installed, key); return nil }
+	createJumpServerAccountFn = func(_, _, key string, _ bool) error { installed = append(installed, key); return nil }
 	addAuthorizedKeyFn = func(_, key string) error { installed = append(installed, key); return nil }
 	t.Cleanup(func() { createJumpServerAccountFn, addAuthorizedKeyFn = prevC, prevA })
 	return &installed

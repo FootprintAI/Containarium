@@ -64,9 +64,7 @@ func tenantSudoersContent(login string) string {
 	return fmt.Sprintf("%s ALL=(root) NOPASSWD: %s info %s, %s exec %s *\n", login, incusSudoPath, c, incusSudoPath, c)
 }
 
-// The pieces of a wrapper line the rule reads; tenant_wrapper_is_current in
-// scripts/setup-peer-user.sh applies the same rule in awk, and the tests run
-// both over one table.
+// The pieces of a wrapper line the rule reads.
 var (
 	// wrapperIncusTail is what follows the word `incus`: subcommand,
 	// instance argument, rest of the line. Each is a run of non-blanks, so an
@@ -507,18 +505,6 @@ func writeSudoersFile(final, content string) error {
 	return nil
 }
 
-// removeTenantSudoers deletes an account's entry. A missing file is fine; the
-// shared rule's name is never removed.
-func removeTenantSudoers(login string) error {
-	if !isValidUsername(login) || login == sharedIncusSudoersLogin {
-		return nil
-	}
-	if err := os.Remove(filepath.Join(sudoersDir, "containarium-"+login)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove sudoers entry: %w", err)
-	}
-	return nil
-}
-
 // tenantSudoersReport is what narrowTenantSudoers did, by login.
 type tenantSudoersReport struct {
 	Narrowed          []string
@@ -584,6 +570,11 @@ func narrowTenantSudoers() tenantSudoersReport {
 // NarrowTenantSudoers is the daemon-start pass of narrowTenantSudoers, with
 // its outcome logged.
 func NarrowTenantSudoers() {
+	// With the box-exec wrapper no account needs an entry; SyncBoxAccess
+	// removes them.
+	if !legacyWrapper() {
+		return
+	}
 	rep := narrowTenantSudoers()
 	if len(rep.Narrowed) > 0 {
 		log.Printf("[sudoers] narrowed the sudo entry of %d tenant account(s) to incus info/exec on their own container: %q", len(rep.Narrowed), rep.Narrowed)
