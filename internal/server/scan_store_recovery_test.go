@@ -177,11 +177,11 @@ func (o *fakeScanOpeners) seenPools(service string) []*pgxpool.Pool {
 
 func (o *fakeScanOpeners) setup(connect func() (*pgxpool.Pool, error)) scanStoreSetup {
 	return scanStoreSetup{
-		PostgresDSN:  "postgres://unused",
-		Connect:      connect,
-		OpenSecurity: o.openSecurity,
-		OpenPentest:  o.openPentest,
-		OpenZap:      o.openZap,
+		PostgresWanted: true,
+		Connect:        connect,
+		OpenSecurity:   o.openSecurity,
+		OpenPentest:    o.openPentest,
+		OpenZap:        o.openZap,
 	}
 }
 
@@ -469,7 +469,7 @@ func TestScanRecovery_DisabledScannerHasNoReadinessEntry(t *testing.T) {
 	}
 	// No Postgres configured: nothing is registered either.
 	noPG := op.setup(scanConnectRefused)
-	noPG.PostgresDSN = ""
+	noPG.PostgresWanted = false
 	h := newStoreRecoveryFixture(t, &fakePostgres{})
 	hReg := &fakeRegistrar{}
 	setupScanStores(h.r, hReg, noPG)
@@ -497,11 +497,11 @@ func TestScanRecovery_IncusFailureIsConfigRefusal(t *testing.T) {
 	f.clock.stopAfter = 4
 	reg := &fakeRegistrar{}
 	c := scanStoreSetup{
-		PostgresDSN:  "postgres://unused",
-		Connect:      scanConnectRefused,
-		OpenSecurity: openSecurityScan(securityScanDeps{NewIncus: noIncus}),
-		OpenPentest:  openPentestScan(pentestScanDeps{NewIncus: noIncus}),
-		DisableZap:   true,
+		PostgresWanted: true,
+		Connect:        scanConnectRefused,
+		OpenSecurity:   openSecurityScan(securityScanDeps{NewIncus: noIncus}),
+		OpenPentest:    openPentestScan(pentestScanDeps{NewIncus: noIncus}),
+		DisableZap:     true,
 	}
 	s := setupScanStores(f.r, reg, c)
 	f.r.Run(f.ctx, nil)

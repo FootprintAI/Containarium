@@ -70,7 +70,7 @@ func openAlertBackends(newIncus func() (*incus.Client, error)) openAlertBackends
 
 // alertFamilySetup is what NewDualServer hands setupAlertFamily.
 type alertFamilySetup struct {
-	PostgresDSN        string
+	PostgresWanted     bool // a database is configured or being looked for
 	VictoriaMetricsURL string
 	WebhookURL         string
 	WebhookSecret      string
@@ -82,8 +82,8 @@ type alertFamilySetup struct {
 }
 
 // alertFamilyConfigured reports whether the alert family exists at all.
-func alertFamilyConfigured(postgresDSN, victoriaMetricsURL string) bool {
-	return postgresDSN != "" && victoriaMetricsURL != ""
+func alertFamilyConfigured(postgresWanted bool, victoriaMetricsURL string) bool {
+	return postgresWanted && victoriaMetricsURL != ""
 }
 
 // setupAlertFamily installs the alert family at startup, or registers it
@@ -91,7 +91,7 @@ func alertFamilyConfigured(postgresDSN, victoriaMetricsURL string) bool {
 // shutdown, or nil. Not configured: nothing is registered and nothing is
 // pending.
 func setupAlertFamily(r *storeRecovery, cs *ContainerServer, c alertFamilySetup) *pgxpool.Pool {
-	if !alertFamilyConfigured(c.PostgresDSN, c.VictoriaMetricsURL) {
+	if !alertFamilyConfigured(c.PostgresWanted, c.VictoriaMetricsURL) {
 		return nil
 	}
 	cs.configureAlerting(c.WebhookURL, c.WebhookSecret, c.CoreServices, c.DaemonConfig)

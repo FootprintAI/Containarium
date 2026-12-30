@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -102,5 +103,35 @@ func TestAuditStoreNotOpenedWithoutADatabase(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "CONTAINARIUM_POSTGRES_URL") {
 		t.Errorf("error %q does not name the variable to set", err)
+	}
+}
+
+// The server repeats this lookup until it finds a database (#4769).
+func TestDaemonPostgresLookup(t *testing.T) {
+	stubCorePostgresHost(t, nil, errors.New("must not open another client"))
+	var logs []string
+	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+
+	if newDaemonPostgresLookup(nil, logf) != nil {
+		t.Error("got a lookup on a runtime without Incus")
+	}
+
+	dsn, err := newDaemonPostgresLookup(fakePostgresHost{findErr: errors.New("not found")}, logf)()
+	if err == nil || dsn != "" || !strings.Contains(err.Error(), "CONTAINARIUM_POSTGRES_URL_FILE") {
+		t.Fatalf("got dsn set=%t err=%v, want an error naming the variable", dsn != "", err)
+	}
+
+	lookup := newDaemonPostgresLookup(fakePostgresHost{ip: "192.0.2.242"}, logf)
+	for range 3 {
+		dsn, err := lookup()
+		if err != nil {
+			t.Fatalf("lookup: %v", err)
+		}
+		if u, err := url.Parse(dsn); err != nil || u.Host != "192.0.2.242:5432" {
+			t.Fatalf("lookup did not return the container's address (%v)", err)
+		}
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "192.0.2.242") {
+		t.Errorf("logged %q, want the detected address once", logs)
 	}
 }

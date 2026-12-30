@@ -101,7 +101,7 @@ func newRecoveryFixture(t *testing.T) *recoveryFixture {
 		logs:   &retryLogSink{},
 		ctx:    ctx,
 	}
-	f.r = newPolicyStoreRecovery(f.gp, f.ce, f.health, "postgres://unused")
+	f.r = newPolicyStoreRecovery(f.gp, f.ce, f.health, func() (string, error) { return "postgres://unused", nil })
 	f.r.after = f.clock.after
 	f.r.logf = f.logs.logf
 	f.r.connect = func(context.Context) (*pgxpool.Pool, error) {
@@ -255,7 +255,7 @@ func TestPolicyStoreRecovery_NothingToRecover(t *testing.T) {
 	f := newRecoveryFixture(t)
 	f.gp = NewGuardrailPolicyServer(guardrailPolicyStartupStore(false, nil))
 	f.ce, _ = newTestCodeEgressServer()
-	f.r = newPolicyStoreRecovery(f.gp, f.ce, f.health, "")
+	f.r = newPolicyStoreRecovery(f.gp, f.ce, f.health, func() (string, error) { return "", errNoPostgresFound })
 	f.r.after = f.clock.after
 	f.r.logf = f.logs.logf
 	f.r.Run(f.ctx, nil)

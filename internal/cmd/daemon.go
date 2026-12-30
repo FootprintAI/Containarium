@@ -507,7 +507,8 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	// The --postgres flag, then a DSN from the environment or a secret file,
 	// then (incus-only) the core Postgres container. The probe repeats these
 	// steps from the flag's own value, so it is made before that is replaced.
-	savedConfigProbe := newSavedConfigProbe(postgresConnString, probePostgresHost(incusClient), readSavedDaemonConfig)
+	lookupHost := probePostgresHost(incusClient)
+	savedConfigProbe := newSavedConfigProbe(postgresConnString, lookupHost, readSavedDaemonConfig)
 	var pgHost corePostgresHost // stays nil on k8s: a nil *incus.Client is not a nil interface
 	if incusClient != nil {
 		pgHost = incusClient
@@ -656,6 +657,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		SwaggerDir:          swaggerDir,
 		EnableAppHosting:    enableAppHosting,
 		PostgresConnString:  postgresConnString,
+		PostgresLookup:      newDaemonPostgresLookup(lookupHost, log.Printf),
 		BaseDomain:          baseDomain,
 		AnonClaimURLBase:    anonClaimURLBase,
 		AnonReminderWebhook: anonReminderWebhook,

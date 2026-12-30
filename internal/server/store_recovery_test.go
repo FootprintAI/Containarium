@@ -136,7 +136,7 @@ func newStoreRecoveryFixture(t *testing.T, pg *fakePostgres) *storeRecoveryFixtu
 		readiness: &readinessRecorder{},
 		ctx:       ctx,
 	}
-	f.r = newStoreRecovery(f.health, func() string { return "postgres://unused" })
+	f.r = newStoreRecovery(f.health, func() (string, error) { return "postgres://unused", nil })
 	f.r.after = f.clock.after
 	f.r.logf = f.logs.logf
 	f.r.connect = pg.connect
@@ -371,7 +371,7 @@ func TestStoreRecovery_DuplicateServicePanics(t *testing.T) {
 
 // The production constructor wires the real registry and the real dial.
 func TestNewStoreRecovery_Defaults(t *testing.T) {
-	r := newStoreRecovery(health.NewServer(), func() string { return "postgres://unused" })
+	r := newStoreRecovery(health.NewServer(), func() (string, error) { return "postgres://unused", nil })
 	if r.connect == nil || r.publish == nil || r.after == nil || r.logf == nil {
 		t.Fatal("newStoreRecovery left a hook nil")
 	}

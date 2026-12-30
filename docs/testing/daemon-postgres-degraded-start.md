@@ -10,7 +10,7 @@ The tests below do not replace this deployed control-plane verification.
 
 ```bash
 go test -race -count=1 ./internal/gateway ./internal/cmd ./internal/server ./internal/pentest ./internal/zap \
-  -run 'TestHealthEndpoint_|TestStartupListener_|TestGatewayStart_|TestStartupHealth_|TestBindStartupHealth|TestWaitForPostgres_|TestPostgresStartupGate_|TestNetworkPolicy_Degraded|TestNetworkPolicy_InstallDurableStore|TestRecoveryWatcher_|TestNewPostgresRecoveryWatcher_|TestDualServer_RecoveryWatcher|TestMarkDaemonConfigUnread|TestReportDaemonConfigReadiness|TestPostgresRecoveryCheck|TestSavedConfigProbe|TestStoreRecovery_|TestSecretsRecovery_|TestTrackerRecovery_|TestStoreConfigRefusal_|TestPassthroughRecovery_|TestCascadeContainerCleanup_|TestExposePorts_|TestAppRouteRecovery_|TestCollaboratorRecovery_|TestTrafficRecovery_|TestLiveTrafficSource_|TestScanRecovery_|TestTargetCollector_|TestCollectTargets_'
+  -run 'TestHealthEndpoint_|TestStartupListener_|TestGatewayStart_|TestStartupHealth_|TestBindStartupHealth|TestWaitForPostgres_|TestPostgresStartupGate_|TestPostgresSource_|TestDaemonPostgresLookup|TestNewDualServer_HasNoCompiledInPostgres|TestNetworkPolicy_Degraded|TestNetworkPolicy_InstallDurableStore|TestRecoveryWatcher_|TestNewPostgresRecoveryWatcher_|TestDualServer_RecoveryWatcher|TestMarkDaemonConfigUnread|TestReportDaemonConfigReadiness|TestPostgresRecoveryCheck|TestSavedConfigProbe|TestStoreRecovery_|TestSecretsRecovery_|TestTrackerRecovery_|TestStoreConfigRefusal_|TestPassthroughRecovery_|TestCascadeContainerCleanup_|TestExposePorts_|TestAppRouteRecovery_|TestCollaboratorRecovery_|TestTrafficRecovery_|TestLiveTrafficSource_|TestScanRecovery_|TestTargetCollector_|TestCollectTargets_'
 go test -race -count=1 ./internal/traffic -run 'TestCollectorSetStore_|TestCollectorStart_|TestCollectorStop_'
 ```
 
@@ -45,6 +45,12 @@ the family enters it, not on every retry. The tracker family's wait on a
 config-refused secrets store is a config refusal too (#3387), so that
 degraded start lets the watcher restart; a wait on a secrets store that is
 pending for any other reason still holds it.
+
+The Postgres-source tests (#4769) cover a start with no connection string:
+the daemon uses the core PostgreSQL container it finds; with none to use it
+dials nothing, logs the variables to set, and repeats the lookup on every
+retry, so a container that appears later brings the stores back with no
+restart.
 
 The passthrough-recovery tests
 (#3333) cover the passthrough route store: while Postgres is down,

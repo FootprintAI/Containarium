@@ -23,12 +23,13 @@ import (
 // the state is reported, and the opt-in self-restart applies them.
 
 // markDaemonConfigUnread sets config.DaemonConfigUnread when this start has a
-// Postgres (dsn is final) but did not read the saved config from it, and
-// reports whether that is so. The command alone cannot tell: when it skipped
-// core Postgres it had no DSN. The flag keeps persistDaemonConfig from writing
-// this start's flag defaults over the saved values.
-func markDaemonConfigUnread(config *DualServerConfig, dsn string) bool {
-	if dsn != "" && config.DaemonConfigStore == nil {
+// Postgres, or is still looking for one (#4769), but did not read the saved
+// config from it, and reports whether that is so. The command alone cannot
+// tell: when it skipped core Postgres it had no DSN. The flag keeps
+// persistDaemonConfig from writing this start's flag defaults over the saved
+// values.
+func markDaemonConfigUnread(config *DualServerConfig, postgresWanted bool) bool {
+	if postgresWanted && config.DaemonConfigStore == nil {
 		config.DaemonConfigUnread = true
 	}
 	return config.DaemonConfigUnread
@@ -36,8 +37,8 @@ func markDaemonConfigUnread(config *DualServerConfig, dsn string) bool {
 
 // reportDaemonConfigReadiness publishes the daemon config readiness entry and
 // logs an unread config. A daemon with no Postgres does not report it.
-func reportDaemonConfigReadiness(h *health.Server, dsn string, unread, willRestart bool) {
-	if dsn == "" {
+func reportDaemonConfigReadiness(h *health.Server, postgresWanted bool, unread, willRestart bool) {
+	if !postgresWanted {
 		return
 	}
 	if !unread {
@@ -93,8 +94,8 @@ func (c *postgresRecoveryCheck) ping(ctx context.Context) error {
 }
 
 // hold keeps the restart back while store families recover in-process, unless
-// the DSN they dial is still down. That DSN can be a fallback that never
-// answers, while the next start would find Postgres elsewhere.
+// the DSN they dial is still down. That DSN can be an old address that
+// never answers, while the next start would find Postgres elsewhere.
 func (c *postgresRecoveryCheck) hold() bool {
 	return !c.dsnDown && c.holdsRestart != nil && c.holdsRestart()
 }
