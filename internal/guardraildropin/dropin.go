@@ -55,7 +55,7 @@ const (
 // HookEvents are the events the drop-in registers, each as
 // `containarium guardrail hook <event>`.
 var HookEvents = []string{
-	"SessionStart", "PreToolUse", "PostToolUse", "PostToolBatch", "UserPromptSubmit", "InstructionsLoaded",
+	"SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "UserPromptSubmit", "InstructionsLoaded",
 }
 
 // settings is the drop-in file. Only the keys this package sets: a drop-in

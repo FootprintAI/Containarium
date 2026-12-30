@@ -52,9 +52,9 @@ func (cs *CoreServices) localPostgres(ctx context.Context, finder coreRoleFinder
 	return connString, true, nil
 }
 
-// CorePostgresSetupPending reports whether the core Postgres container name
-// still needs its first-time setup, so must not be used as a database yet. An
-// error means that could not be read.
-func CorePostgresSetupPending(backend rawInstanceReader, name string) (bool, error) {
+// CoreSetupPending reports whether the core container name still needs its
+// first-time setup, so must not be used as it is yet. An error means that could
+// not be read.
+func CoreSetupPending(backend rawInstanceReader, name string) (bool, error) {
 	return coreSetupUnfinished(backend, name)
 }

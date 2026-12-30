@@ -61,7 +61,7 @@ type backendInfo struct {
 	// the backend could not report it.
 	IncusVersion   string       `json:"incusVersion,omitempty"`
 	Hostname       string       `json:"hostname,omitempty"`
-	UptimeSeconds  int64        `json:"uptimeSeconds,omitempty"`
+	UptimeSeconds  flexInt64    `json:"uptimeSeconds,omitempty"`
 	LastSeenAt     string       `json:"lastSeenAt,omitempty"`
 	OS             string       `json:"os,omitempty"`
 	ContainerCount int32        `json:"containerCount"`
@@ -99,9 +99,9 @@ type hostLoad struct {
 }
 
 type backendGPU struct {
-	Vendor    string `json:"vendor,omitempty"`
-	ModelName string `json:"modelName,omitempty"`
-	VRAMBytes int64  `json:"vramBytes,omitempty"`
+	Vendor    string    `json:"vendor,omitempty"`
+	ModelName string    `json:"modelName,omitempty"`
+	VRAMBytes flexInt64 `json:"vramBytes,omitempty"`
 }
 
 type backendsListResponse struct {

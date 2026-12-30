@@ -40,6 +40,8 @@ timeout; it is not meant to be run by hand.
   PostToolUse         replace the tool's result with a redacted copy; when
                       the engine cannot scan it, ask for it to be withheld
                       where the result's shape is known (a request, not an outcome)
+  PostToolUseFailure  scan the text of a failed call that holds a NUL
+                      character and note for PostToolBatch whether to stop
   PostToolBatch       rescan what is about to reach the model and confirm
                       it: stop the turn and hold the session for a result
                       the engine cannot scan that is not the hook's own

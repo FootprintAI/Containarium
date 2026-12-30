@@ -213,6 +213,46 @@ func (s *RecipeServer) validateInferenceProvider(name string) error {
 	return fmt.Errorf("inference_provider %q is not a recognized model-gateway provider", name)
 }
 
+// inferenceModelParam is the librechat recipe parameter naming the model the
+// workspace uses on a provider other than the recipe's default (#4749). The
+// client requires a non-empty model list in its config file, so post_start
+// needs one name even though the list itself is fetched live.
+const inferenceModelParam = "inference_model"
+
+// defaultInferenceModels is the model used for a provider when a deploy sets
+// no inference_model. A provider not listed here has no model the daemon could
+// know, so the parameter is required for it.
+var defaultInferenceModels = map[string]string{
+	"openai": "gpt-6-luna",
+}
+
+// inferenceModelName is what a model name may hold. The recipe splices it into
+// a quoted string in the client's config file.
+var inferenceModelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$`)
+
+// resolveInferenceModel sets params[inference_model] to the model a deploy on a
+// non-default inference_provider uses, so every post_start step sees the same
+// one in CONTAINARIUM_PARAM_INFERENCE_MODEL. On the recipe's default provider
+// it does nothing.
+func resolveInferenceModel(recipe *pb.Recipe, params map[string]string) error {
+	provider := strings.TrimSpace(params[inferenceProviderParam])
+	if provider == "" || provider == recipe.ModelGatewayProvider {
+		return nil
+	}
+	model := strings.TrimSpace(params[inferenceModelParam])
+	if model == "" {
+		model = defaultInferenceModels[provider]
+	}
+	if model == "" {
+		return fmt.Errorf("inference_model is required with inference_provider %q: name a model that provider serves", provider)
+	}
+	if !inferenceModelName.MatchString(model) {
+		return fmt.Errorf("inference_model %q is not a model name: use letters, digits and . _ : / @ + -", model)
+	}
+	params[inferenceModelParam] = model
+	return nil
+}
+
 // resolveRecipeGatewayProvider returns the model-gateway provider a recipe
 // deploy targets and, when the deploy overrides it via the inference_provider
 // parameter, the key_owner the mint should carry.
@@ -538,6 +578,9 @@ func (s *RecipeServer) deployWith(ctx context.Context, req *pb.DeployRecipeReque
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if err := s.validateInferenceProvider(params[inferenceProviderParam]); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if err := resolveInferenceModel(recipe, params); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
@@ -923,6 +966,9 @@ func (s *RecipeServer) rerunPendingPostStart(ctx context.Context, recipeID, name
 	}
 	params, err := recipes.ResolveParameters(recipe, parameters)
 	if err != nil {
+		return nil, notPrepared("its parameters no longer resolve: %v", err)
+	}
+	if err := resolveInferenceModel(recipe, params); err != nil {
 		return nil, notPrepared("its parameters no longer resolve: %v", err)
 	}
 	if len(recipe.PostStart) == 0 {

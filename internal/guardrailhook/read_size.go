@@ -90,14 +90,15 @@ func readRange(fields map[string]json.RawMessage) lineRange {
 	return lineRange{first: max(first, 1), count: count}
 }
 
+// isUTF16 checks the byte order mark without consuming it.
+func isUTF16(br *bufio.Reader) bool {
+	bom, _ := br.Peek(2)
+	return bytes.Equal(bom, []byte{0xff, 0xfe}) || bytes.Equal(bom, []byte{0xfe, 0xff})
+}
+
 // rangeExceeds reports whether the lines of r in f hold more than limit
 // bytes. It stops reading as soon as they do.
-func rangeExceeds(f io.Reader, r lineRange, limit int) (bool, error) {
-	br := bufio.NewReader(f)
-	// UTF-16 lines cannot be told apart by their bytes: measure it whole.
-	if bom, _ := br.Peek(2); bytes.Equal(bom, []byte{0xff, 0xfe}) || bytes.Equal(bom, []byte{0xfe, 0xff}) {
-		r = lineRange{first: 1}
-	}
+func rangeExceeds(br *bufio.Reader, r lineRange, limit int) (bool, error) {
 	line, size := 1, 0
 	for {
 		// A part of one line: a long line never has to fit in memory.
@@ -173,7 +174,13 @@ func (c *call) oversizedReadDenial(fields map[string]json.RawMessage) (reason, d
 	if ext == notebookExt {
 		r = lineRange{first: 1}
 	}
-	over, err := rangeExceeds(f, r, limit)
+	br := bufio.NewReader(f)
+	// UTF-16 lines cannot be told apart by their bytes: measure it whole.
+	utf16 := isUTF16(br)
+	if utf16 {
+		r = lineRange{first: 1}
+	}
+	over, err := rangeExceeds(br, r, limit)
 	if err != nil {
 		return unsized, "read size not checked"
 	}
@@ -183,6 +190,8 @@ func (c *call) oversizedReadDenial(fields map[string]json.RawMessage) (reason, d
 	advice := fmt.Sprintf("Read it in smaller parts: set offset (first line) and limit (number of lines) so that each part is at most %d bytes. For a single line longer than that, use a shell command instead.", limit)
 	if ext == notebookExt {
 		advice = "A notebook is measured whole: print the cells you need with a shell command instead."
+	} else if utf16 {
+		advice = "A UTF-16 file is measured whole: use a shell command to print the lines you need instead."
 	}
 	return fmt.Sprintf("this read is larger than the limit of %d bytes, so nothing was read. %s", limit, advice), "read over the size limit"
 }

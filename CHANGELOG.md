@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.161.1] - 2026-12-29
+
+
+### Changed
+
+- **The guardrail hook scans the output of a failed command in more forms** (#4751): without its NUL characters, and
+  decoded where whole lines are base64. A finding stops the turn. The hook handles one more event for this,
+  `PostToolUseFailure`.
+
+### Fixed
+
+- **A virtual patch match is no longer recorded under the wrong tenant** (#4725). When a route's name and address point
+  to different boxes, the audit entry names no tenant.
+- **The guardrail hook gives usable advice for a large UTF-16 file** (#4737). Such a file is measured whole, so the
+  refusal now points to a shell command and no longer to `offset` and `limit`.
+- **The guardrail hook no longer stops a turn in two cases where it need not** (#4751): long command output that is saved
+  to a file with a raised `BASH_MAX_OUTPUT_LENGTH`, and a hook installed twice on one state directory.
+
+### Security
+
+- **`mcp-server` over HTTP checks where a browser request comes from** (#4744). Origins that are not on the operator's
+  list are refused before anything else is looked at.
+
+### Upgrading
+
+- **Web pages that call `mcp-server` over HTTP must be on an allow-list** (#4744). A request with an `Origin` header,
+  which browsers send, is refused with 403 unless `CONTAINARIUM_MCP_HTTP_ALLOWED_ORIGINS` names that origin exactly
+  (comma-separated). Clients that send no `Origin` are not affected.
+- **Add `PostToolUseFailure` to a guardrail hook you configured by hand** (#4751). Give it the same command as the other
+  events, with `PostToolUseFailure` as the argument, after you upgrade the `containarium` binary. Boxes the daemon
+  manages get it at the next check after the daemon is upgraded. If you point the daemon at a client with
+  `--guardrail-hook-binary`, upgrade that client too: an older one reports an error beside every failed command.
+
+### Documentation
+
+- **Known issue: a chat workspace with `inference_provider=openai` still does not start** (#4749). The changelog of
+  v0.161.0 says that it can list models and chat (#4623); the recipe's configuration is refused by LibreChat.
+
 ## [0.161.0] - 2026-12-29
 
 

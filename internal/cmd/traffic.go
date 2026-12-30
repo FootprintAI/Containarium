@@ -116,8 +116,9 @@ func init() {
 }
 
 // flexInt64 decodes a proto3-JSON int64, which grpc-gateway emits as a QUOTED
-// string (e.g. "8456"), while still tolerating a bare number. Without this the
-// bytes_sent/received + packet fields fail to decode.
+// string (e.g. "8456"), while still tolerating a bare number. A plain int64 field
+// fails to decode the quoted form, so CLI response structs use this for every
+// 64-bit field the daemon sends. It marshals back out as a number.
 type flexInt64 int64
 
 func (v *flexInt64) UnmarshalJSON(b []byte) error {

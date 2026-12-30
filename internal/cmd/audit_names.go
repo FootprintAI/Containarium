@@ -8,7 +8,6 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/footprintai/containarium/internal/collaborator"
 	"github.com/footprintai/containarium/pkg/core/container"
 	"github.com/footprintai/containarium/pkg/core/naming"
 	"github.com/spf13/cobra"
@@ -51,7 +50,7 @@ func runAuditNames(cmd *cobra.Command, _ []string) error {
 	}
 
 	var pairs []naming.CollaboratorPair
-	store, err := collaborator.NewStore(context.Background(), getPostgresConnString())
+	store, err := openLocalCollaboratorStore()
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: collaborator database unavailable, auditing owners only: %v\n", err)
 	} else {

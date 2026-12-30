@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,8 +30,15 @@ var (
 	watchdogRestartWAF = func(ctx context.Context) (bool, error) {
 		return wafunit.Local().TryRestart(ctx)
 	}
+	// Same two unit names as the restart after an upgrade.
 	watchdogRestartDaemon = func() ([]byte, error) {
-		return exec.Command("systemctl", "restart", "containarium").CombinedOutput() // #nosec G204
+		out, err := exec.Command("systemctl", "restart", "containarium").CombinedOutput() // #nosec G204
+		if err != nil {
+			var out2 []byte
+			out2, err = exec.Command("systemctl", "restart", "containarium-daemon").CombinedOutput() // #nosec G204
+			out = append(out, out2...)
+		}
+		return out, err
 	}
 )
 
@@ -42,6 +51,7 @@ type AutoUpdater struct {
 	sentinelURL       string // e.g. "http://10.130.0.13:8888"
 	binaryPath        string // e.g. "/usr/local/bin/containariumd" (#1779)
 	interval          time.Duration
+	firstDelay        time.Duration
 	watchdogHealthURL string // polled by upgrade-watchdog to confirm liveness (#507); defaults to http://localhost:8080/health
 
 	// Short-lived cache of the sentinel-served version (#2171). Callers such
@@ -55,12 +65,34 @@ type AutoUpdater struct {
 	// daemon downloads and executes, so it must be authenticated, not merely
 	// fetched. verifier checks the sentinel's signature on /containarium/checksum
 	// and /containarium/version. requireSigned (CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED=1)
-	// refuses an unsigned answer; by default (warn-only, first release) an unsigned
-	// answer is allowed with a loud log so a fleet can roll sentinels first. A
-	// signature that is present but invalid is always refused.
+	// refuses an answer this host cannot verify, unsigned or signed; by default
+	// (warn-only) authenticate allows some of those with a loud log so a fleet can
+	// roll sentinels first. A signature that is present but invalid is always
+	// refused.
 	verifier       auth.SentinelVerifier
 	requireSigned  bool
 	warnedUnsigned atomic.Bool
+
+	// skipLogged is the rolled-back release Run last logged as skipped.
+	skipLogged string
+}
+
+// envAutoUpdateRequireSigned is the operator opt-in for requireSigned.
+const envAutoUpdateRequireSigned = "CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED"
+
+// autoUpdateRequireSignedFromEnv reports the opt-in. A value that is not a
+// boolean leaves it off and is logged, like the other sentinel switches.
+func autoUpdateRequireSignedFromEnv() bool {
+	raw := strings.TrimSpace(os.Getenv(envAutoUpdateRequireSigned))
+	if raw == "" {
+		return false
+	}
+	on, err := strconv.ParseBool(raw)
+	if err != nil {
+		log.Printf("[auto-update] WARNING: %s=%q is not a boolean; the opt-in stays off (use 1 or true)", envAutoUpdateRequireSigned, raw)
+		return false
+	}
+	return on
 }
 
 // servedVersionTTL bounds how stale ServedVersion may be. A fetch-release on
@@ -69,12 +101,19 @@ const servedVersionTTL = time.Minute
 
 // NewAutoUpdater creates a new auto-updater.
 func NewAutoUpdater(sentinelURL, binaryPath string, interval time.Duration) *AutoUpdater {
+	firstDelay := 2 * time.Minute // let the daemon fully start
+	// Only for tests of the real daemon; not an operator setting, so shorter
+	// than a second is ignored.
+	if d, err := time.ParseDuration(os.Getenv("CONTAINARIUM_AUTO_UPDATE_TEST_INTERVAL")); err == nil && d >= time.Second {
+		firstDelay, interval = d, d
+	}
 	return &AutoUpdater{
 		sentinelURL:   sentinelURL,
 		binaryPath:    binaryPath,
 		interval:      interval,
+		firstDelay:    firstDelay,
 		verifier:      auth.NewSentinelVerifier(loadSentinelPublicKey(), loadSentinelHMACSecret()),
-		requireSigned: os.Getenv("CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED") == "1",
+		requireSigned: autoUpdateRequireSignedFromEnv(),
 	}
 }
 
@@ -107,9 +146,10 @@ func (u *AutoUpdater) authenticate(resp *http.Response, body []byte) error {
 				return fmt.Errorf("sentinel response is signed but this host has no usable key it accepts for that algorithm; refusing")
 			}
 			if u.requireSigned {
-				return fmt.Errorf("sentinel response is signed but this host has no key to verify it")
+				return fmt.Errorf("sentinel response is signed but this host has no key to verify it; install the sentinel's public key (CONTAINARIUM_SENTINEL_PUBLIC_KEY)")
 			}
-			u.warnUnsigned("response is signed with an algorithm this host has no key for; cannot verify")
+			u.warnUnauthenticated("response is signed with an algorithm this host has no key for; cannot verify",
+				"Install the sentinel's public key (CONTAINARIUM_SENTINEL_PUBLIC_KEY)")
 			return nil
 		}
 		if err := u.verifier.VerifyResponse(resp, body, time.Now()); err != nil {
@@ -120,13 +160,14 @@ func (u *AutoUpdater) authenticate(resp *http.Response, body []byte) error {
 	if u.requireSigned || u.verifier.Configured() {
 		return fmt.Errorf("sentinel response is unsigned but this host requires a signature; refusing")
 	}
-	u.warnUnsigned("response is unsigned and this host has no sentinel key configured")
+	u.warnUnauthenticated("response is unsigned and this host has no sentinel key configured",
+		"Upgrade the sentinel to sign it")
 	return nil
 }
 
-func (u *AutoUpdater) warnUnsigned(why string) {
+func (u *AutoUpdater) warnUnauthenticated(why, remedy string) {
 	if u.warnedUnsigned.CompareAndSwap(false, true) {
-		log.Printf("[auto-update] WARNING: sentinel %s — the update checksum is not authenticated. Upgrade the sentinel to sign it, then set CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED=1", why)
+		log.Printf("[auto-update] WARNING: sentinel %s — the update checksum is not authenticated. %s, then set %s=1 to refuse such answers", why, remedy, envAutoUpdateRequireSigned)
 	}
 }
 
@@ -140,9 +181,8 @@ func (u *AutoUpdater) SetWatchdogHealthURL(url string) {
 func (u *AutoUpdater) Run(ctx context.Context) {
 	log.Printf("[auto-update] started (check interval: %s, sentinel: %s)", u.interval, u.sentinelURL)
 
-	// Wait before first check to let the daemon fully start
 	select {
-	case <-time.After(2 * time.Minute):
+	case <-time.After(u.firstDelay):
 	case <-ctx.Done():
 		return
 	}
@@ -156,17 +196,34 @@ func (u *AutoUpdater) Run(ctx context.Context) {
 			log.Printf("[auto-update] stopped")
 			return
 		case <-ticker.C:
-			if _, err := u.checkAndUpdate(ctx, false); err != nil {
-				log.Printf("[auto-update] check failed: %v", err)
-			}
+			u.tick(ctx)
 		}
+	}
+}
+
+// tick runs one periodic check. A skipped release is logged once, not at
+// every check.
+func (u *AutoUpdater) tick(ctx context.Context) {
+	_, err := u.checkAndUpdate(ctx, false)
+	var skipped *rolledBackError
+	switch {
+	case errors.As(err, &skipped):
+		if u.skipLogged != skipped.checksum {
+			u.skipLogged = skipped.checksum
+			log.Printf("[auto-update] skipping the release the sentinel serves: %v", err)
+		}
+	case err != nil:
+		log.Printf("[auto-update] check failed: %v", err)
+	default:
+		u.skipLogged = ""
 	}
 }
 
 // TriggerNow runs an upgrade check immediately instead of waiting for the next
 // tick. Returns whether the binary was swapped. With force=true it re-pulls and
 // swaps even when the sentinel-served binary already matches the running one
-// (useful to force a restart onto the sentinel's binary). On success the daemon
+// (useful to force a restart onto the sentinel's binary), and when that binary
+// was rolled back on this host; without force that is an error. On success the daemon
 // restarts, so callers should treat a nil error as "upgrade started" and
 // confirm via the post-restart version. #354 Phase B.
 func (u *AutoUpdater) TriggerNow(ctx context.Context, force bool) (bool, error) {
@@ -189,6 +246,11 @@ func (u *AutoUpdater) checkAndUpdate(ctx context.Context, force bool) (bool, err
 	// 3. Compare
 	if remoteChecksum == localChecksum && !force {
 		return false, nil // up to date
+	}
+	if !force {
+		if err := checkNotRolledBack(u.binaryPath, localChecksum, remoteChecksum); err != nil {
+			return false, err
+		}
 	}
 	if remoteChecksum == localChecksum {
 		log.Printf("[auto-update] forced upgrade; binary already matches sentinel (%s...)", localChecksum[:12])
@@ -246,12 +308,21 @@ func (u *AutoUpdater) checkAndUpdate(ctx context.Context, force bool) (bool, err
 		return false, fmt.Errorf("rename new binary: %w", err)
 	}
 
-	log.Printf("[auto-update] binary replaced successfully, restarting...")
+	recordInstall(u.binaryPath, remoteChecksum, localChecksum)
 
-	// 8. Launch a detached upgrade watchdog before restarting. The watchdog
-	// outlives this process (new session via Setsid) and polls the health
-	// endpoint; if the new binary doesn't become healthy within 90s it
-	// restores .old and restarts the service automatically (#507).
+	log.Printf("[auto-update] binary replaced successfully, restarting...")
+	restartAfterSentinelSwap(u)
+
+	return true, nil
+}
+
+// restartAfterSentinelSwap launches the watchdog and restarts the services.
+// A var so tests can swap a binary without touching systemd.
+var restartAfterSentinelSwap = func(u *AutoUpdater) {
+	// 8. Launch the upgrade watchdog before restarting. It moves itself into a
+	// systemd unit of its own, so the restart does not stop it (#4756), and
+	// polls the health endpoint; if the new daemon doesn't become healthy
+	// within 90s of the old one's end it restores .old and restarts the service (#507).
 	u.launchWatchdog()
 
 	// 9. Restart services via systemd (async — we'll be killed)
@@ -269,8 +340,6 @@ func (u *AutoUpdater) checkAndUpdate(ctx context.Context, force bool) (bool, err
 			_ = exec.Command("systemctl", "restart", "containarium-daemon").Run() // #nosec G204
 		}
 	}()
-
-	return true, nil
 }
 
 // ServedVersion returns the version of the binary the sentinel currently
@@ -377,13 +446,39 @@ func (u *AutoUpdater) downloadBinary(ctx context.Context, destPath string) error
 	return f.Close()
 }
 
-// RunUpgradeWatchdog polls healthURL until the daemon is healthy or timeout
-// elapses. On success the previous binary (.old) is kept as .prev. On
-// timeout, if binaryPath+".old" exists, it restores .old and
+// watchdogRestartWait bounds how long the watchdog waits for the previous
+// daemon to be gone. The tunnel is restarted first and systemd allows each
+// unit 90 s to stop by default. A var so tests can shorten it.
+var watchdogRestartWait = 5 * time.Minute
+
+// RunUpgradeWatchdog polls healthURL until the new daemon is healthy or has
+// not been for timeout. On success the previous binary (.old) is kept as
+// .prev. On timeout, if binaryPath+".old" exists, it restores .old and
 // optionally restarts the service. dryRun skips the systemctl restart.
 // This is the testable core called by both the daemon and the CLI subcommand.
+//
+// The previous daemon keeps answering healthURL until it has stopped, so an
+// answer counts only when the service runs the installed binary, and timeout
+// runs from when the previous daemon was gone. It does not start again when a
+// crashing daemon is restarted. If it cannot be told which daemon answers, an
+// answer neither confirms the upgrade nor lets it be rolled back. The whole
+// watch ends within watchdogRestartWait plus timeout, about.
 func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pollInterval time.Duration, dryRun bool) error {
 	oldPath := binaryPath + ".old"
+	// A later upgrade, or an operator, can replace the binary while this
+	// watchdog waits. Then .old is no longer this upgrade's.
+	watched, _ := os.Stat(binaryPath)
+	standDown := func() bool {
+		if !binaryReplaced(watched, binaryPath) {
+			return false
+		}
+		log.Printf("[upgrade-watchdog] %s was replaced since this watchdog started — standing down", binaryPath)
+		return true
+	}
+
+	var view watchdogView
+	look, _ := watchdogMainProcess(binaryPath)
+	view.see(look) // the previous daemon, before its restart
 
 	if initialDelay > 0 {
 		time.Sleep(initialDelay)
@@ -391,32 +486,77 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 
 	log.Printf("[upgrade-watchdog] polling %s (timeout %s, interval %s)", healthURL, timeout, pollInterval)
 
-	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 3 * time.Second}
+	started := time.Now()
+	failingSince := started // nothing has answered for the new daemon since
+	var previousSeen, unknownLogged bool
 
-	for time.Now().Before(deadline) {
+	for time.Since(failingSince) < timeout {
+		// Look at the process first: a 200 that follows is then the new
+		// daemon's, because systemd starts it only once the old one is gone.
+		look, reason := watchdogMainProcess(binaryPath)
+		running := view.see(look)
 		resp, err := client.Get(healthURL) //nolint:noctx
+		healthy := err == nil && resp.StatusCode == http.StatusOK
 		if err == nil {
 			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				log.Printf("[upgrade-watchdog] daemon is healthy — upgrade succeeded")
-				// Keep the previous binary as .prev (#3058): /health only
-				// proves liveness, so the release may still be broken and
-				// this is the only rollback binary. Overwrites the .prev of
-				// the previous upgrade.
-				if _, err := os.Stat(oldPath); err == nil {
-					if err := os.Rename(oldPath, binaryPath+".prev"); err != nil {
-						log.Printf("[upgrade-watchdog] WARNING: keep previous binary as .prev: %v", err)
-					} else {
-						log.Printf("[upgrade-watchdog] previous binary kept as %s.prev", binaryPath)
-					}
+		}
+		if standDown() {
+			return nil
+		}
+		if running == mainUnknown && !unknownLogged {
+			unknownLogged = true
+			log.Printf("[upgrade-watchdog] WARNING: cannot tell which daemon is running: %v", reason)
+		}
+
+		switch {
+		case running == mainInstalled && healthy:
+			log.Printf("[upgrade-watchdog] daemon is healthy — upgrade succeeded")
+			// Keep the previous binary as .prev (#3058): /health only
+			// proves liveness, so the release may still be broken and
+			// this is the only rollback binary. Overwrites the .prev of
+			// the previous upgrade.
+			if _, err := os.Stat(oldPath); err == nil {
+				if err := os.Rename(oldPath, binaryPath+".prev"); err != nil {
+					log.Printf("[upgrade-watchdog] WARNING: keep previous binary as .prev: %v", err)
+				} else {
+					log.Printf("[upgrade-watchdog] previous binary kept as %s.prev", binaryPath)
 				}
+			}
+			// Last: it reads the whole binary, and .old already belongs to a
+			// second upgrade if one starts meanwhile.
+			recordHealthy(binaryPath)
+			return nil
+
+		case running == mainPrevious:
+			if !previousSeen {
+				previousSeen = true
+				log.Printf("[upgrade-watchdog] the previous daemon is still running — waiting up to %s for it to stop", watchdogRestartWait)
+			}
+			failingSince = time.Now()
+			if time.Since(started) >= watchdogRestartWait {
+				log.Printf("[upgrade-watchdog] WARNING: the previous daemon still runs after %s — the new binary was not tried and is no longer watched; the previous one stays at %s", watchdogRestartWait, oldPath)
 				return nil
 			}
+
+		case running == mainUnknown && healthy:
+			failingSince = time.Now()
+			if time.Since(started) >= watchdogRestartWait {
+				log.Printf("[upgrade-watchdog] WARNING: %s answers, but not certainly from the new daemon — no rollback, and no longer watched; the previous binary stays at %s", healthURL, oldPath)
+				return nil
+			}
+
+		case previousSeen:
+			previousSeen = false
+			failingSince = time.Now()
+			log.Printf("[upgrade-watchdog] the previous daemon is gone — the new one has %s to become healthy", timeout)
 		}
 		time.Sleep(pollInterval)
 	}
 
+	if standDown() {
+		return nil
+	}
 	if _, err := os.Stat(oldPath); os.IsNotExist(err) {
 		return fmt.Errorf("[upgrade-watchdog] daemon not healthy after %s and no .old binary; manual intervention required", timeout)
 	}
@@ -460,10 +600,12 @@ func WatchdogLogPath(binaryPath string) string {
 	return filepath.Join(filepath.Dir(binaryPath), "upgrade-watchdog.log")
 }
 
-// launchWatchdog spawns the upgrade-watchdog subcommand in a detached process
-// (new session via Setsid) so it outlives the current daemon process through
-// the systemctl restart (#507). Errors are best-effort logged — a watchdog
-// launch failure is not fatal to the upgrade itself.
+// launchWatchdog spawns the upgrade-watchdog subcommand of the binary just
+// installed (#507). Setsid gives it a new session but leaves it in the control
+// group of this service, which systemd empties on the restart that follows;
+// the subcommand therefore first starts itself again as a unit of its own
+// (HandOverUpgradeWatchdog) and exits, and this waits for that. Errors are
+// logged only: a watchdog launch failure is not fatal to the upgrade itself.
 func (u *AutoUpdater) launchWatchdog() {
 	healthURL := u.watchdogHealthURL
 	if healthURL == "" {
@@ -478,10 +620,9 @@ func (u *AutoUpdater) launchWatchdog() {
 	// #3058: the child is detached, so without a file its log output (and
 	// any rollback trace) is lost. Append to a 0600 file beside the binary.
 	logPath := WatchdogLogPath(u.binaryPath)
-	if lf, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err != nil { // #nosec G304 -- derived from trusted binaryPath config
+	if lf, err := openWatchdogLog(logPath); err != nil {
 		log.Printf("[auto-update] WARNING: cannot open watchdog log %s: %v — watchdog output will be lost", logPath, err)
 	} else {
-		_ = lf.Chmod(0o600)
 		cmd.Stdout = lf
 		cmd.Stderr = lf
 		defer func() { _ = lf.Close() }() // child holds its own dup after Start
@@ -490,8 +631,19 @@ func (u *AutoUpdater) launchWatchdog() {
 		log.Printf("[auto-update] WARNING: failed to launch upgrade watchdog: %v — rollback on failure will not be available", err)
 		return
 	}
-	log.Printf("[auto-update] upgrade watchdog launched (pid %d)", cmd.Process.Pid)
-	// Do NOT cmd.Wait() — the watchdog outlives this process intentionally.
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		if err != nil {
+			log.Printf("[auto-update] WARNING: upgrade watchdog exited: %v — see %s; rollback on failure will not be available", err, logPath)
+			return
+		}
+		log.Printf("[auto-update] upgrade watchdog launched, output in %s", logPath)
+	case <-time.After(watchdogHandOverWait):
+		// No systemd-run, or the installed release predates #4756.
+		log.Printf("[auto-update] WARNING: upgrade watchdog (pid %d) is still in this service's control group; if systemd restarts the service it is stopped too, and rollback on failure will not be available — see %s", cmd.Process.Pid, logPath)
+	}
 }
 
 func checksumFile(path string) (string, error) {

@@ -417,8 +417,12 @@ func TestWafMatchCollectorFilesPatchHitsOnlyUnderAConfirmedTenant(t *testing.T) 
 					if i == 2 {
 						want = "alice"
 					}
-					if d := wafDetail(t, e); e.ResourceID != want || d.Host != "a.example.com" || d.Overflow != overflow {
+					d := wafDetail(t, e)
+					if e.ResourceID != want || d.Host != "a.example.com" || d.Overflow != overflow {
 						t.Errorf("%s: tenant %q, detail %+v, want tenant %q", e.Action, e.ResourceID, d, want)
+					}
+					if i < 2 && !overflow && !slices.Equal(d.RuleIDs, []int{41001}) {
+						t.Errorf("%s: rule ids = %v, want [41001]", e.Action, d.RuleIDs)
 					}
 				}
 				if f.listings != 1 {

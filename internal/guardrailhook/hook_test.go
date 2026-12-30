@@ -884,7 +884,6 @@ func TestPostToolBatch_RescanRecordsWhatIsStillUnredacted(t *testing.T) {
 	}
 	// The replacement's marker is still there, so this is an extra finding and
 	// not a replacement the agent dropped.
-	seedMarkers(t, h) // the note of the call went with the first batch
 	out := fire(t, h, evBatch, batchInput(`[{"type":"text","text":`+q("1\tAWS="+secret+" "+synthKey)+`}]`))
 	if out.Decision != "" {
 		t.Errorf("blocking at the batch is off by default: %+v", out)

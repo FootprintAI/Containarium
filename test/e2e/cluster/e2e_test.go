@@ -925,7 +925,7 @@ func truncate(s string, n int) string {
 // the run is torn down.
 func (l *lane) dumpNodeJournals() {
 	units := map[string][]string{
-		"cp":     {"k3s", "k3s-cluster-autoscaler"},
+		"cp":     {"k3s"},
 		"worker": {"k3s-agent"},
 	}
 	for _, name := range l.clusterInstances() {
@@ -950,6 +950,14 @@ func (l *lane) dumpNodeJournals() {
 	for _, name := range l.clusterInstances() {
 		if !strings.HasSuffix(name, "-cp") {
 			continue
+		}
+		// Keep the first failure even when repeated restarts fill the journal tail.
+		journal, stderr, err := l.incus.ExecWithOutput(name,
+			[]string{"journalctl", "--no-pager", "-b", "-u", "k3s-cluster-autoscaler"})
+		if err != nil {
+			l.t.Logf("autoscaler journal %s: %v\n%s", name, err, stderr)
+		} else {
+			l.t.Logf("journal %s (k3s-cluster-autoscaler):\n%s", name, journal)
 		}
 		stdout, _, _ := l.incus.ExecWithOutput(name,
 			[]string{"systemctl", "is-active", "k3s-cluster-autoscaler"})

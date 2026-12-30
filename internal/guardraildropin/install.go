@@ -167,6 +167,12 @@ func (c *checker) smoke(container, user, path string) error {
 	if code != 0 || !strings.Contains(out, SmokeMarker) {
 		return fmt.Errorf("%w (exit %d running `guardrail hook --help` as the box user)", errNotRunnable, code)
 	}
+	// Not refused: only that event fails with such a binary.
+	for _, ev := range HookEvents {
+		if !strings.Contains(out, ev) {
+			log.Printf("[guardrail-hook] WARNING %q: the hook binary does not know the event %s, so it fails there; refresh the copy at --guardrail-hook-binary", container, ev)
+		}
+	}
 
 	args := SmokeArgs(c.opts.EngineAddr, c.opts.WrapFailedCommands)
 	argv := append([]string{"runuser", "-u", user, "--", "sh", "-c", smokeRunScript, "sh", SmokeEvent, path}, args...)

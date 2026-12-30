@@ -1,8 +1,10 @@
 package guardraildropin
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,5 +213,25 @@ func TestSmokeRunScriptRunsTheHookCleanly(t *testing.T) {
 	}
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatalf("the smoke run left %s behind (stat err %v)", home, err)
+	}
+}
+
+// A pinned binary that does not know an event of the drop-in is installed: the
+// event only fails there. The log names it.
+func TestInstallLogsAnEventTheBinaryDoesNotKnow(t *testing.T) {
+	for _, lacks := range []string{"", "PostToolUseFailure"} {
+		var logs bytes.Buffer
+		log.SetOutput(&logs)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
+		box := newFakeBox()
+		box.helpLacks = lacks
+		c := newWrapChecker(t, box, false)
+		box.files[HookBinaryPath] = []byte("an older binary") // forces a new push
+		if err := c.install(testBox, testUser); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(logs.String(), "does not know the event PostToolUseFailure"); got != (lacks != "") {
+			t.Errorf("binary lacks %q, log: %s", lacks, logs.String())
+		}
 	}
 }

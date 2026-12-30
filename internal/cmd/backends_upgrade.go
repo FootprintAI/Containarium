@@ -37,6 +37,10 @@ also pass --allow-downgrade (a deliberate rollback). Only a tag and a running
 version that both parse as semver can be refused; dev builds are not blocked.
 "latest" follows the same rule, using the tag it resolves to. See #3059.
 
+A release that was installed on this host before and rolled back is not
+installed again: the command says so and changes nothing. --force installs it
+anyway. See #4767.
+
 The upgrade is asynchronous: on a successful swap the daemon restarts, so this
 command returns an upgrade id immediately. Confirm the result with
 'containarium backends versions' once the daemon is back. See #354.
@@ -49,7 +53,7 @@ Requires --server pointing at the daemon's HTTP address.`,
 func init() {
 	backendsCmd.AddCommand(backendsUpgradeCmd)
 	backendsUpgradeCmd.Flags().BoolVar(&upgradeForce, "force", false,
-		"Upgrade even if the sentinel-served binary already matches the running one.")
+		"Upgrade even if the sentinel-served binary already matches the running one, or the release was rolled back on this host.")
 	backendsUpgradeCmd.Flags().StringVar(&upgradeGithubTag, "github-tag", "",
 		"Pull this GitHub release tag directly from GitHub Releases instead of the sentinel-served binary (e.g. v0.82.0).")
 	backendsUpgradeCmd.Flags().BoolVar(&upgradeAllowDowngrade, "allow-downgrade", false,

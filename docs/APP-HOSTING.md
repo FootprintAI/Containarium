@@ -2,47 +2,70 @@
 
 Containarium provides a simple way to deploy and host web applications. Apps are deployed to user containers and are accessible via HTTPS subdomains.
 
+## Connecting
+
+The `containarium app` commands work against a daemon over its REST API, with
+`--http` and a token:
+
+```bash
+export CONTAINARIUM_TOKEN=<token for the user, or an admin>
+containarium app list --http --server <url> --user <username>
+```
+
+- `<url>` is the daemon's REST endpoint, for example `https://<server>`, or
+  `http://localhost:8080` on the daemon's host. A token is not sent to a remote
+  `http://` server.
+- The token must be the user's own or an admin's. `--token` and the token saved
+  by `containarium login` work too. To issue one on the daemon's host:
+  `containarium token generate --username <username> --secret-file /etc/containarium/jwt.secret --raw`.
+- Set `CONTAINARIUM_HTTP=true` to leave out `--http`.
+
+Without `--http` the commands connect over gRPC with a client certificate. A
+certificate carries no user and no role, so the daemon refuses every call that
+acts for a user with `not authorized for this tenant`, whatever the
+certificate's name is (and `app list` without `--user` shows nothing).
+
 ## Quick Start
 
 ### 1. Deploy an Application
 
 ```bash
 # Deploy from current directory
-containarium app deploy myapp --source . --server <host:port> --user <username>
+containarium app deploy myapp --source . --http --server <url> --user <username>
 
 # Deploy with custom port
-containarium app deploy myapp --source ./app --port 8080 --server <host:port> --user <username>
+containarium app deploy myapp --source ./app --port 8080 --http --server <url> --user <username>
 
 # Deploy with environment variables
 containarium app deploy myapp --source . \
   --env "DATABASE_URL=postgres://..." \
   --env "API_KEY=secret" \
-  --server <host:port> --user <username>
+  --http --server <url> --user <username>
 ```
 
 ### 2. View Your Apps
 
 ```bash
 # List all apps
-containarium app list --server <host:port> --user <username>
+containarium app list --http --server <url> --user <username>
 
 # Get detailed info
-containarium app get myapp --server <host:port> --user <username>
+containarium app get myapp --http --server <url> --user <username>
 ```
 
 ### 3. Manage Your App
 
 ```bash
 # View logs
-containarium app logs myapp --server <host:port> --user <username>
+containarium app logs myapp --http --server <url> --user <username>
 
 # Stop/start/restart
-containarium app stop myapp --server <host:port> --user <username>
-containarium app start myapp --server <host:port> --user <username>
-containarium app restart myapp --server <host:port> --user <username>
+containarium app stop myapp --http --server <url> --user <username>
+containarium app start myapp --http --server <url> --user <username>
+containarium app restart myapp --http --server <url> --user <username>
 
 # Delete
-containarium app delete myapp --server <host:port> --user <username>
+containarium app delete myapp --http --server <url> --user <username>
 ```
 
 ## How It Works
@@ -119,7 +142,7 @@ containarium app deploy myapp --source . \
   --env "NODE_ENV=production" \
   --env "DATABASE_URL=postgres://user:pass@host:5432/db" \
   --env "SECRET_KEY=your-secret-key" \
-  --server <host:port> --user <username>
+  --http --server <url> --user <username>
 ```
 
 Environment variables are securely passed to your Docker container at runtime.
@@ -131,7 +154,7 @@ By default, your app is accessible at `<username>-<appname>.containarium.dev`. Y
 ```bash
 containarium app deploy myapp --source . \
   --subdomain my-custom-app \
-  --server <host:port> --user <username>
+  --http --server <url> --user <username>
 ```
 
 Your app will be accessible at `my-custom-app.containarium.dev`.
@@ -202,7 +225,7 @@ FROM apps GROUP BY 1 HAVING count(*) > 1;
 The default port is 3000. Specify a different port with `--port`:
 
 ```bash
-containarium app deploy myapp --source . --port 8080 --server <host:port> --user <username>
+containarium app deploy myapp --source . --port 8080 --http --server <url> --user <username>
 ```
 
 Your app must listen on this port inside the container.
@@ -213,10 +236,10 @@ View application logs:
 
 ```bash
 # Last 100 lines (default)
-containarium app logs myapp --server <host:port> --user <username>
+containarium app logs myapp --http --server <url> --user <username>
 
 # Last 500 lines
-containarium app logs myapp --tail 500 --server <host:port> --user <username>
+containarium app logs myapp --tail 500 --http --server <url> --user <username>
 ```
 
 ## App States
@@ -236,7 +259,7 @@ containarium app logs myapp --tail 500 --server <host:port> --user <username>
 
 Check the build logs:
 ```bash
-containarium app logs myapp --server <host:port> --user <username>
+containarium app logs myapp --http --server <url> --user <username>
 ```
 
 Common causes:
@@ -246,7 +269,7 @@ Common causes:
 
 ### App Not Accessible
 
-1. Check app state: `containarium app get myapp ...`
+1. Check app state: `containarium app get myapp --http --server <url> --user <username>`
 2. Verify port matches your app's listening port
 3. Check logs for startup errors
 

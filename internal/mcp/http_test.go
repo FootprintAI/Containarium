@@ -594,3 +594,41 @@ func TestHTTP_LogRedactsUnknownToolName(t *testing.T) {
 		t.Fatalf("expected <unknown> marker in logs, got %q", got)
 	}
 }
+
+func TestHTTP_Origin(t *testing.T) {
+	clearHTTPAmbientEnv(t)
+	t.Setenv("CONTAINARIUM_SERVER_URL", "http://127.0.0.1:1")
+	t.Setenv(EnvMCPTools, "list_containers")
+	for _, addr := range []string{"127.0.0.1:8090", "0.0.0.0:8090"} {
+		t.Setenv(EnvMCPHTTPAddr, addr)
+		for _, tc := range []struct {
+			allowed string
+			origins []string
+			want    int
+		}{
+			{"", nil, http.StatusOK},
+			{"", []string{"https://example.com"}, http.StatusForbidden},
+			{"https://a.example, https://example.com", []string{"https://example.com"}, http.StatusOK},
+			{"https://example.com", []string{"https://example.com.evil"}, http.StatusForbidden},
+			{"https://example.com", []string{"https://example.com", "https://other.example"}, http.StatusForbidden},
+			{"", []string{""}, http.StatusForbidden},
+		} {
+			t.Setenv(EnvMCPHTTPAllowedOrigins, tc.allowed)
+			h, err := NewHTTPServer(LoadHTTPConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+			req.Header.Set("Authorization", "Bearer user-token")
+			req.Header.Set("Content-Type", "application/json")
+			for _, origin := range tc.origins {
+				req.Header.Add("Origin", origin)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Errorf("%s Origin %q with allow-list %q: got %d, want %d", addr, tc.origins, tc.allowed, rec.Code, tc.want)
+			}
+		}
+	}
+}

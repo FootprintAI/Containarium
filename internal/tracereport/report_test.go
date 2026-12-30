@@ -509,3 +509,38 @@ func TestJSON_IsTypedAndMasked(t *testing.T) {
 		t.Fatalf("%s", b)
 	}
 }
+
+// #4420: a prompt claude refused with its session id must not read as one the
+// session received, in the table or in the JSON.
+func TestRender_SaysWhenTheSessionRefusedAPrompt(t *testing.T) {
+	refused := prompt("pA", 1)
+	refused.SessionRefused = true
+	r := &Report{Container: "box-1", Session: "s1", Total: 2, Events: []*pb.TraceEvent{refused, prompt("pB", 2)}}
+	var out bytes.Buffer
+	if err := Render(&out, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.Contains(line, " pA ") != strings.HasSuffix(line, "session-refused") {
+			t.Errorf("only pA's row should be flagged: %q", line)
+		}
+	}
+	if !strings.Contains(out.String(), "1 prompt was not received by this session") {
+		t.Errorf("no note on the refused prompt:\n%s", out.String())
+	}
+	b, err := JSON(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Coverage struct {
+			SessionRefused int `json:"session_refused"`
+		} `json:"coverage"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Coverage.SessionRefused != 1 || !strings.Contains(string(b), `"sessionRefused"`) {
+		t.Errorf("json does not say the prompt was refused: %s", b)
+	}
+}

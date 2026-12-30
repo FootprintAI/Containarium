@@ -60,7 +60,7 @@ func detectReadyCorePostgres(host corePostgresHost) (string, error) {
 	if err != nil || info.IPAddress == "" {
 		return "", fmt.Errorf("%w: no core-postgres container found or has no IP", errNoReadyPostgres)
 	}
-	pending, err := server.CorePostgresSetupPending(host, info.Name)
+	pending, err := server.CoreSetupPending(host, info.Name)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w; not using it until setup is confirmed", errNoReadyPostgres, err)
 	}

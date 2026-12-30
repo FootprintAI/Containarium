@@ -29,10 +29,11 @@ const maxHTTPRequestBody = 4 << 20
 // the request ends. No token is stored on the handler, in a cache or in a
 // session.
 type HTTPServer struct {
-	config    *Config
-	tools     []Tool
-	toolNames map[string]struct{}
-	logger    *log.Logger
+	config         *Config
+	tools          []Tool
+	toolNames      map[string]struct{}
+	allowedOrigins map[string]bool
+	logger         *log.Logger
 }
 
 // NewHTTPServer validates HTTP-mode configuration and builds the read-only
@@ -76,7 +77,13 @@ func NewHTTPServerWithLogger(config *Config, logger *log.Logger) (*HTTPServer, e
 	if logger == nil {
 		logger = log.Default()
 	}
-	return &HTTPServer{config: config, tools: tools, toolNames: toolNames, logger: logger}, nil
+	allowedOrigins := make(map[string]bool)
+	for raw := range strings.SplitSeq(config.HTTPAllowedOrigins, ",") {
+		if origin := strings.TrimSpace(raw); origin != "" {
+			allowedOrigins[origin] = true
+		}
+	}
+	return &HTTPServer{config: config, tools: tools, toolNames: toolNames, allowedOrigins: allowedOrigins, logger: logger}, nil
 }
 
 func envDebugEnabled() bool {
@@ -201,6 +208,11 @@ func (h *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logger.Printf("mcp http method=%s tool=%q status=%d duration=%s",
 			r.Method, toolName, status, time.Since(start).Round(time.Millisecond))
 	}()
+
+	if origins := r.Header.Values("Origin"); len(origins) > 0 && (len(origins) != 1 || !h.allowedOrigins[origins[0]]) {
+		http.Error(sw, "forbidden origin", http.StatusForbidden)
+		return
+	}
 
 	if r.Method != http.MethodPost {
 		sw.Header().Set("Allow", "POST")

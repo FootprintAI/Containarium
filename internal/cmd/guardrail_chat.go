@@ -209,8 +209,10 @@ func (c *chatSession) turn(ctx context.Context, prompt string) error {
 	for attempt := 0; ; attempt++ {
 		// Before the scan, so a refused prompt is recorded too. A new session
 		// id below is a new session that is given the prompt, so it gets its
-		// own row.
-		c.recordPrompt(ctx, promptID)
+		// own row; the row of a session claude refused is marked below. Never
+		// later than claude's start: the daemon ties the processes claude starts
+		// to the rows it has collected by then (#4420).
+		row := c.recordPrompt(ctx, promptID)
 		resp, err := guardrail.RedactTextInSession(ctx, c.engine, &pb.GuardrailRedactRequest{
 			Text:        prompt,
 			RedactKinds: []pb.GuardrailKind{pb.GuardrailKind_GUARDRAIL_KIND_PII},
@@ -240,6 +242,7 @@ func (c *chatSession) turn(ctx context.Context, prompt string) error {
 			return werr
 		}
 		if !c.started && strings.Contains(strings.ToLower(stderr), "already in use") {
+			c.recordRefused(ctx, row)
 			if c.renewed || attempt > 0 {
 				return fmt.Errorf("%w: claude reports the new session id is also in use: %s", errChatStop, firstLine(stderr))
 			}
@@ -260,13 +263,35 @@ func (c *chatSession) renew(why string) {
 
 // recordPrompt writes the prompt's trace row when tracing is on: session,
 // prompt id and time, no text. A row that cannot be written is a warning and
-// leaves the spool's dropped mark, so the trace reads as incomplete.
-func (c *chatSession) recordPrompt(ctx context.Context, promptID string) {
+// leaves the spool's dropped mark, so the trace reads as incomplete. It
+// returns the row, for recordRefused; nil when tracing is off.
+func (c *chatSession) recordPrompt(ctx context.Context, promptID string) *pb.TraceEvent {
 	if !c.trace {
+		return nil
+	}
+	row, err := guardrailhook.AppendWrapperPrompt(ctx, c.stateDir, 0, c.id, promptID, time.Now())
+	if err != nil {
+		fmt.Fprintln(c.errOut, "guardrail chat: warning: the prompt was not recorded in the trace: "+err.Error())
+	}
+	return row
+}
+
+// chatRefusedRecordTimeout bounds the wait for the spool lock in
+// recordRefused.
+const chatRefusedRecordTimeout = 5 * time.Second
+
+// recordRefused marks row, the prompt's trace row, as refused: claude said
+// its session id is already in use, so that session never got the prompt
+// (#4420). It has its own deadline: the turn's may have passed, or the turn
+// been cancelled, while claude was answering.
+func (c *chatSession) recordRefused(ctx context.Context, row *pb.TraceEvent) {
+	if row == nil {
 		return
 	}
-	if err := guardrailhook.AppendWrapperPrompt(ctx, c.stateDir, 0, c.id, promptID, time.Now()); err != nil {
-		fmt.Fprintln(c.errOut, "guardrail chat: warning: the prompt was not recorded in the trace: "+err.Error())
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chatRefusedRecordTimeout)
+	defer cancel()
+	if err := guardrailhook.AppendWrapperPromptRefused(ctx, c.stateDir, 0, row); err != nil {
+		fmt.Fprintln(c.errOut, "guardrail chat: warning: the trace does not say that claude refused the prompt's session: "+err.Error())
 	}
 }
 

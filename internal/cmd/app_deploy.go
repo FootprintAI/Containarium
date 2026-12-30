@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/footprintai/containarium/internal/client"
 	"github.com/spf13/cobra"
 )
 
@@ -41,16 +40,16 @@ Supported languages for auto-detection:
 
 Examples:
   # Deploy from current directory
-  containarium app deploy myapp --source .
+  containarium app deploy myapp --source . --http --server <url> --user alice
 
   # Deploy with custom port
-  containarium app deploy myapp --source ./app --port 8080
+  containarium app deploy myapp --source ./app --port 8080 --http --server <url> --user alice
 
   # Deploy with environment variables
-  containarium app deploy myapp --source . --env "DB_HOST=localhost" --env "DEBUG=true"
+  containarium app deploy myapp --source . --env "DB_HOST=localhost" --env "DEBUG=true" --http --server <url> --user alice
 
   # Deploy with custom subdomain
-  containarium app deploy myapp --source . --subdomain my-custom-app`,
+  containarium app deploy myapp --source . --subdomain my-custom-app --http --server <url> --user alice`,
 	Args: cobra.ExactArgs(1),
 	RunE: runAppDeploy,
 }
@@ -96,19 +95,18 @@ func runAppDeploy(cmd *cobra.Command, args []string) error {
 		envVars[parts[0]] = parts[1]
 	}
 
-	// Deploy via gRPC
 	if serverAddr == "" {
 		return fmt.Errorf("--server is required for app deployment (remote deployment only)")
 	}
 
-	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
+	apps, err := newAppClient()
 	if err != nil {
 		return fmt.Errorf("failed to connect to server: %w", err)
 	}
-	defer func() { _ = grpcClient.Close() }()
+	defer func() { _ = apps.Close() }()
 
 	fmt.Printf("Deploying %s...\n", appName)
-	app, detectedLang, err := grpcClient.DeployApp(deployUsername, appName, tarball, deployPort, envVars, deploySubdomain)
+	app, detectedLang, err := apps.DeployApp(deployUsername, appName, tarball, deployPort, envVars, deploySubdomain)
 	if err != nil {
 		return fmt.Errorf("deployment failed: %w", err)
 	}
@@ -131,7 +129,11 @@ func runAppDeploy(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Println()
-	fmt.Printf("View logs: containarium app logs %s --server %s --user %s\n", appName, serverAddr, deployUsername)
+	transport := ""
+	if httpMode {
+		transport = " --http"
+	}
+	fmt.Printf("View logs: containarium app logs %s%s --server %s --user %s\n", appName, transport, serverAddr, deployUsername)
 
 	return nil
 }

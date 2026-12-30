@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -100,18 +101,16 @@ const WrapperTraceSessionEnv = "CONTAINARIUM_GUARDRAIL_CHAT_SESSION"
 // given, never its text. It goes through the hook's own append, so the
 // spool's size bound and lock apply (maxBytes, or DefaultSpoolMaxBytes when
 // it is 0 or less). A row that cannot be written leaves the spool's dropped
-// mark, as the hook's does, and is returned as an error.
-func AppendWrapperPrompt(ctx context.Context, stateDir string, maxBytes int64, sessionID, promptID string, at time.Time) error {
+// mark, as the hook's does, and is returned as an error. The row is returned
+// with the error too, for AppendWrapperPromptRefused.
+func AppendWrapperPrompt(ctx context.Context, stateDir string, maxBytes int64, sessionID, promptID string, at time.Time) (*pb.TraceEvent, error) {
 	if sessionID == "" {
-		return fmt.Errorf("guardrail wrapper prompt: no session id")
+		return nil, fmt.Errorf("guardrail wrapper prompt: no session id")
 	}
 	if maxBytes <= 0 {
 		maxBytes = DefaultSpoolMaxBytes
 	}
-	if err := ensureStateDir(stateDir); err != nil {
-		return err
-	}
-	return recordTraceRow(ctx, stateDir, maxBytes, &pb.TraceEvent{
+	ev := &pb.TraceEvent{
 		SessionId:      sessionID,
 		PromptId:       promptID,
 		Type:           pb.TraceEventType_TRACE_EVENT_TYPE_PROMPT,
@@ -119,5 +118,30 @@ func AppendWrapperPrompt(ctx context.Context, stateDir string, maxBytes int64, s
 		Attribution:    pb.TraceAttribution_TRACE_ATTRIBUTION_DIRECT,
 		IdentitySource: pb.TraceIdentitySource_TRACE_IDENTITY_SOURCE_BOX_REPORTED,
 		OccurredAt:     timestamppb.New(at),
-	})
+	}
+	if err := ensureStateDir(stateDir); err != nil {
+		return ev, err
+	}
+	return ev, recordTraceRow(ctx, stateDir, maxBytes, ev)
+}
+
+// AppendWrapperPromptRefused records that claude refused the session of row,
+// which AppendWrapperPrompt returned, as already in use (#4420). It appends
+// the row again with the same event id and session_refused set, rather than
+// changing the first one: the daemon may have collected that already, and its
+// store puts the mark on the event it has. Bounds and errors are as for
+// AppendWrapperPrompt.
+func AppendWrapperPromptRefused(ctx context.Context, stateDir string, maxBytes int64, row *pb.TraceEvent) error {
+	if row.GetSessionId() == "" {
+		return fmt.Errorf("guardrail wrapper prompt: no prompt row to mark refused")
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultSpoolMaxBytes
+	}
+	if err := ensureStateDir(stateDir); err != nil {
+		return err
+	}
+	refused := proto.Clone(row).(*pb.TraceEvent)
+	refused.SessionRefused = true
+	return recordTraceRow(ctx, stateDir, maxBytes, refused)
 }

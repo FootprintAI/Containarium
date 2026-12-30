@@ -51,7 +51,8 @@ Each event shows its source, how strongly it is tied to the session and
 prompt (ATTRIBUTION), and who vouches for its ids (IDENTITY; box_reported ids
 come from inside the box and can be forged by a box user with sudo). A
 process the agent started with no Bash tool call before it in its prompt is
-flagged no-tool-call.
+flagged no-tool-call. A prompt this session did not receive, because claude
+refused the session id as already in use, is flagged session-refused.
 
 The Coverage section is always printed. It says which events are marked
 incomplete, shortened (truncated), or not tied to the agent, and what the

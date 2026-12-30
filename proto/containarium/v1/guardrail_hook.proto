@@ -27,6 +27,9 @@ enum GuardrailHookEvent {
   // refused before the prompt reached the agent. Its source is PROMPT and its
   // outcome REDACTED or BLOCKED.
   GUARDRAIL_HOOK_EVENT_WRAPPER = 7;
+  // A tool call that failed. The handler leaves a note for PostToolBatch and
+  // writes no row of its own.
+  GUARDRAIL_HOOK_EVENT_POST_TOOL_USE_FAILURE = 8;
 }
 
 // GuardrailHookSource is where the scanned text came from.

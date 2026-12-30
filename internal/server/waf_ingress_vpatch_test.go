@@ -105,10 +105,12 @@ func TestWafIngressSource_ConfirmedTenants(t *testing.T) {
 	f := newWafIngressFixture(true)
 	f.containers = []incus.ContainerInfo{
 		{Name: "box-7", Tenant: "labelled", IPAddress: "10.0.0.3"},
+		{Name: "box-8", Tenant: "other", IPAddress: "10.0.0.4"},
 		{Name: "infra", IPAddress: "10.0.0.9"},
 	}
 	f.routes.records = []*app.RouteRecord{
 		{FullDomain: "Shop.example.com", ContainerName: "box-7", TargetIP: "10.0.0.3"},
+		{FullDomain: "mismatch.example.com", ContainerName: "box-7", TargetIP: "10.0.0.4"},
 		{FullDomain: "byip.example.com", TargetIP: "10.0.0.3"},
 		{FullDomain: "infra.example.com", ContainerName: "infra", TargetIP: "10.0.0.9"},
 		// Not in the listing: on a peer, or its details could not be read.
@@ -121,7 +123,7 @@ func TestWafIngressSource_ConfirmedTenants(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
-		for _, host := range []string{"shop.example.com", "byip.example.com", "infra.example.com", "peer.example.com", "gone.example.com"} {
+		for _, host := range []string{"shop.example.com", "byip.example.com", "infra.example.com", "peer.example.com", "gone.example.com", "mismatch.example.com"} {
 			if got[host] != want[host] {
 				t.Errorf("%s: tenant of %s = %q, want %q", step, host, got[host], want[host])
 			}
