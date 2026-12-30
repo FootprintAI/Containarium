@@ -451,8 +451,8 @@ func (u *AutoUpdater) downloadBinary(ctx context.Context, destPath string) error
 // unit 90 s to stop by default. A var so tests can shorten it.
 var watchdogRestartWait = 5 * time.Minute
 
-// RunUpgradeWatchdog polls healthURL until the new daemon is healthy or has
-// not been for timeout. On success the previous binary (.old) is kept as
+// RunUpgradeWatchdog polls healthURL until the new daemon has started and run
+// on for watchdogSettle, or has not for timeout. On success the previous binary (.old) is kept as
 // .prev. On timeout, if binaryPath+".old" exists, it restores .old and
 // optionally restarts the service. dryRun skips the systemctl restart.
 // This is the testable core called by both the daemon and the CLI subcommand.
@@ -460,9 +460,13 @@ var watchdogRestartWait = 5 * time.Minute
 // The previous daemon keeps answering healthURL until it has stopped, so an
 // answer counts only when the service runs the installed binary, and timeout
 // runs from when the previous daemon was gone. It does not start again when a
-// crashing daemon is restarted. If it cannot be told which daemon answers, an
+// crashing daemon is restarted. While the daemon says that it is still
+// starting, timeout does not run, for up to watchdogStartWait in all. That also
+// holds for one restart by systemd, so that a single failed attempt does not
+// cost a release that starts slowly; further restarts get only timeout. If it cannot be told which daemon answers, an
 // answer neither confirms the upgrade nor lets it be rolled back. The whole
-// watch ends within watchdogRestartWait plus timeout, about.
+// watch ends within watchdogRestartWait, watchdogStartWait and twice timeout,
+// about.
 func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pollInterval time.Duration, dryRun bool) error {
 	oldPath := binaryPath + ".old"
 	// A later upgrade, or an operator, can replace the binary while this
@@ -490,27 +494,49 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 	started := time.Now()
 	failingSince := started // nothing has answered for the new daemon since
 	var previousSeen, unknownLogged bool
+	var startingSince time.Time // the first answer that says so
+	var startingReason string
+	var runningSince time.Time // it has answered as started since, without a gap
+	var runningStart string    // the invocation of that daemon
+	var unknownSince time.Time // the first of the looks in a row that failed
 
-	for time.Since(failingSince) < timeout {
+	// A daemon that started in time gets its settling time in full.
+	inTime := func() bool { return !runningSince.IsZero() && runningSince.Sub(failingSince) < timeout }
+	for time.Since(failingSince) < timeout || inTime() {
 		// Look at the process first: a 200 that follows is then the new
 		// daemon's, because systemd starts it only once the old one is gone.
 		look, reason := watchdogMainProcess(binaryPath)
 		running := view.see(look)
-		resp, err := client.Get(healthURL) //nolint:noctx
-		healthy := err == nil && resp.StatusCode == http.StatusOK
-		if err == nil {
-			_ = resp.Body.Close()
-		}
+		health := getWatchdogHealth(client, healthURL)
 		if standDown() {
 			return nil
+		}
+		if running != mainUnknown {
+			unknownSince = time.Time{}
+		} else if unknownSince.IsZero() {
+			unknownSince = time.Now()
 		}
 		if running == mainUnknown && !unknownLogged {
 			unknownLogged = true
 			log.Printf("[upgrade-watchdog] WARNING: cannot tell which daemon is running: %v", reason)
 		}
 
+		up := running == mainInstalled && health.ok && !health.starting
+		if !runningSince.IsZero() && (!up || look.invocation != runningStart) {
+			runningSince = time.Time{}
+			log.Printf("[upgrade-watchdog] the new daemon did not run on after its startup")
+		}
+
 		switch {
-		case running == mainInstalled && healthy:
+		case up:
+			previousSeen = false
+			if runningSince.IsZero() {
+				runningSince, runningStart = time.Now(), look.invocation
+				log.Printf("[upgrade-watchdog] the new daemon has started%s — watching it for another %s", degradedNote(health.reason), watchdogSettle)
+			}
+			if time.Since(runningSince) < watchdogSettle {
+				break
+			}
 			log.Printf("[upgrade-watchdog] daemon is healthy — upgrade succeeded")
 			// Keep the previous binary as .prev (#3058): /health only
 			// proves liveness, so the release may still be broken and
@@ -528,6 +554,20 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 			recordHealthy(binaryPath)
 			return nil
 
+		case running == mainInstalled && health.starting:
+			previousSeen = false
+			if startingSince.IsZero() {
+				startingSince = time.Now()
+				log.Printf("[upgrade-watchdog] the new daemon answers, but is still starting — waiting up to %s for that", watchdogStartWait)
+			}
+			if health.reason != startingReason {
+				startingReason = health.reason
+				log.Printf("[upgrade-watchdog] still starting: %q", health.reason)
+			}
+			if look.restarts <= 1 && time.Since(startingSince) < watchdogStartWait {
+				failingSince = time.Now()
+			}
+
 		case running == mainPrevious:
 			if !previousSeen {
 				previousSeen = true
@@ -539,9 +579,11 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 				return nil
 			}
 
-		case running == mainUnknown && healthy:
+		case running == mainUnknown && health.ok:
 			failingSince = time.Now()
-			if time.Since(started) >= watchdogRestartWait {
+			// The second limit ends the watch if looks fail again and again. No
+			// other wait lasts that long.
+			if time.Since(unknownSince) >= watchdogRestartWait || time.Since(started) >= 2*(watchdogRestartWait+watchdogStartWait) {
 				log.Printf("[upgrade-watchdog] WARNING: %s answers, but not certainly from the new daemon — no rollback, and no longer watched; the previous binary stays at %s", healthURL, oldPath)
 				return nil
 			}
@@ -592,6 +634,13 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 	}
 	log.Printf("[upgrade-watchdog] rollback complete")
 	return nil
+}
+
+func degradedNote(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (degraded: %q)", reason)
 }
 
 // WatchdogLogPath is the file the detached upgrade watchdog appends its

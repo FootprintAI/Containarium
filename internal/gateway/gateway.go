@@ -1362,6 +1362,11 @@ type healthResponse struct {
 	// so this unauthenticated endpoint cannot leak a DSN, an address, or a
 	// container name. Empty when healthy.
 	Reason string `json:"reason,omitempty"`
+	// Starting is set until the daemon has finished its startup, which can
+	// still fail. Status and Reason cannot tell that: a daemon also runs on
+	// "degraded" for good, for example without Postgres. The upgrade watchdog
+	// reads it (#4796).
+	Starting bool `json:"starting,omitempty"`
 	// Sentry is the threat-detection sentry's state only (#3940).
 	Sentry *HealthSentry `json:"sentry,omitempty"`
 	// Version answers "what is this box running" without shell access (#1647).

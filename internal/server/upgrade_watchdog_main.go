@@ -37,6 +37,9 @@ type watchdogLook struct {
 	// invocation identifies one start of the service. systemd gives each
 	// start, also an automatic one after a crash, a new ID.
 	invocation string
+	// restarts counts the restarts systemd made by itself, because the daemon
+	// had exited. A requested start, like the one of an upgrade, sets it to 0.
+	restarts int
 }
 
 // watchdogView turns successive looks into what they say about the upgrade.
@@ -94,7 +97,7 @@ var watchdogMainProcess = func(binaryPath string) (watchdogLook, error) {
 	found := unitState{}
 	for _, name := range watchdogUnits {
 		out, err := exec.CommandContext(ctx, "systemctl", "show", // #nosec G204 -- constant arguments
-			"--property=LoadState", "--property=ActiveState", "--property=MainPID", "--property=InvocationID", name).Output()
+			"--property=LoadState", "--property=ActiveState", "--property=MainPID", "--property=InvocationID", "--property=NRestarts", name).Output()
 		if err != nil {
 			return watchdogLook{}, fmt.Errorf("systemctl show %q: %w", name, err)
 		}
@@ -111,7 +114,7 @@ var watchdogMainProcess = func(binaryPath string) (watchdogLook, error) {
 	if !found.loaded {
 		return watchdogLook{}, fmt.Errorf("no unit named %q", watchdogUnits)
 	}
-	look := watchdogLook{stopping: found.stopping, invocation: found.invocation}
+	look := watchdogLook{stopping: found.stopping, invocation: found.invocation, restarts: found.restarts}
 	if found.pid == 0 {
 		look.main = mainNone
 		return look, nil
@@ -133,6 +136,7 @@ type unitState struct {
 	stopping   bool
 	pid        int
 	invocation string
+	restarts   int
 }
 
 func parseUnitState(show string) unitState {
@@ -148,6 +152,8 @@ func parseUnitState(show string) unitState {
 			st.pid, _ = strconv.Atoi(v)
 		case "InvocationID":
 			st.invocation = v
+		case "NRestarts":
+			st.restarts, _ = strconv.Atoi(v)
 		}
 	}
 	return st

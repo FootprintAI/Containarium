@@ -6,6 +6,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -18,6 +19,8 @@ var (
 	//   hangs    the daemon runs and never answers /health
 	//   crashes  it exits at once and leaves a child that ignores SIGTERM, so
 	//            systemd takes until the stop timeout to clear the service
+	//   early    it answers /health while it is starting, as the real daemon
+	//            does, and its startup fails after 20 s
 	mode = "hangs"
 	// working is the binary that does everything except the daemon.
 	working = "/run/upgrade-watchdog-test-good"
@@ -37,6 +40,14 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 		}
 		time.Sleep(200 * time.Millisecond) // until the child ignores SIGTERM
+		os.Exit(1)
+	case arg == "daemon" && mode == "early":
+		go func() {
+			fmt.Fprintln(os.Stderr, http.ListenAndServe(":8080", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { // #nosec G114 -- test program
+				fmt.Fprintln(w, `{"status":"degraded","reason":"waiting for postgres","starting":true}`)
+			})))
+		}()
+		time.Sleep(20 * time.Second)
 		os.Exit(1)
 	case arg == "daemon":
 		time.Sleep(time.Hour)
