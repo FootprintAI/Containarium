@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -169,14 +170,47 @@ func runGitHubUpgrade(ctx context.Context, binaryPath, tag string, force, allowD
 	return true, nil
 }
 
+// githubDownloadIdleTimeout ends a release download that receives nothing for
+// this long. There is no limit on the whole download, so a slow link that still
+// makes progress is not cut off (#4797). A var so tests can shorten it.
+var githubDownloadIdleTimeout = time.Minute
+
+// progressReader calls onProgress after every read that returned data.
+type progressReader struct {
+	r          io.Reader
+	onProgress func()
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.onProgress()
+	}
+	return n, err
+}
+
 func downloadGitHubBinary(ctx context.Context, tag, destPath string) error {
-	url := releases.BinaryDownloadURL(tag, githubUpgradeBinaryName)
+	return downloadWithIdleTimeout(ctx, releases.BinaryDownloadURL(tag, githubUpgradeBinaryName), destPath, githubDownloadIdleTimeout)
+}
+
+// downloadWithIdleTimeout saves url to destPath. It fails when the server sends
+// nothing for idle, before or during the body.
+func downloadWithIdleTimeout(ctx context.Context, url, destPath string, idle time.Duration) (err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	errStalled := errors.New("no data received for " + idle.String())
+	timer := time.AfterFunc(idle, func() { cancel(errStalled) })
+	defer timer.Stop()
+	defer func() {
+		if err != nil && errors.Is(context.Cause(ctx), errStalled) {
+			err = errStalled // not a bare "context canceled"
+		}
+	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := client.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -191,7 +225,7 @@ func downloadGitHubBinary(ctx context.Context, tag, destPath string) error {
 	}
 	defer func() { _ = f.Close() }()
 
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	if _, err := io.Copy(f, progressReader{r: resp.Body, onProgress: func() { timer.Reset(idle) }}); err != nil {
 		return err
 	}
 	return f.Close()
