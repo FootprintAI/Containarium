@@ -93,6 +93,15 @@ func TestWarnMonitoringOff(t *testing.T) {
 			if warned := len(lines) == 1 && strings.Contains(lines[0], "Monitoring is off"); warned != tt.wantWarn {
 				t.Errorf("warned=%t, want %t; lines=%q", warned, tt.wantWarn, lines)
 			}
+			if tt.wantWarn {
+				// On the no-PostgreSQL and EnsureVictoriaMetrics paths there is no
+				// earlier fixable error naming an Incus client or PostgreSQL (#4787).
+				for _, wrong := range []string{"fix the earlier error", "Incus client", "PostgreSQL"} {
+					if strings.Contains(lines[0], wrong) {
+						t.Errorf("warning names inapplicable cause %q: %q", wrong, lines[0])
+					}
+				}
+			}
 		})
 	}
 }

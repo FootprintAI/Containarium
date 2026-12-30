@@ -8,6 +8,6 @@ package server
 func warnMonitoringOff(appHosting bool, victoriaMetricsURL string, logf func(string, ...any)) {
 	if appHosting && victoriaMetricsURL == "" {
 		logf("Warning: Monitoring is off: VictoriaMetrics was not set up on this start. " +
-			"It needs an Incus client and a ready PostgreSQL; fix the earlier error and restart the daemon.")
+			"Restart the daemon to retry setting it up.")
 	}
 }
