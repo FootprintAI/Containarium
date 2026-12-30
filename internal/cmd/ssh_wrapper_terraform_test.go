@@ -52,7 +52,7 @@ func TestTerraformSpotWrapperMatchesInstaller(t *testing.T) {
 }
 
 // A host built by Terraform needs the daemon's wake-socket directory, set
-// before the daemon's last restart so that it takes effect on first boot.
+// before the daemon restarts on first boot.
 func TestTerraformSpotProvidesWakeSocketDirectory(t *testing.T) {
 	dropin := regexp.MustCompile(`(?s)cat > /etc/systemd/system/containarium\.service\.d/50-containarium-ssh-wake\.conf <<\s*'WAKEEOF'\n(.*?\n)WAKEEOF\n`)
 	want := dropin.FindStringSubmatch(readSSHProxyScript(t))
@@ -67,10 +67,29 @@ func TestTerraformSpotProvidesWakeSocketDirectory(t *testing.T) {
 	if got := script[loc[2]:loc[3]]; got != want[1] {
 		t.Errorf("wake drop-in = %q, want %q", got, want[1])
 	}
-	after := script[loc[1]:]
-	reload := strings.Index(after, "systemctl daemon-reload")
-	if reload < 0 || !strings.Contains(after[reload:], "systemctl restart containarium.service") {
+	if !restartsAfterWakeDropIn(script[loc[1]:]) {
 		t.Error("the daemon is not restarted after the wake drop-in is written")
+	}
+}
+
+func restartsAfterWakeDropIn(after string) bool {
+	// The optional SSH authorization block reloads and restarts the daemon separately.
+	after, _, found := strings.Cut(after, "# SSH live authorization for direct logins")
+	if !found {
+		return false
+	}
+	reload := strings.Index(after, "systemctl daemon-reload")
+	return reload >= 0 && strings.Contains(after[reload:], "systemctl restart containarium.service")
+}
+
+func TestTerraformSpotWakeRestartIgnoresSSHAuthz(t *testing.T) {
+	const commands = "    systemctl daemon-reload\n    systemctl restart containarium.service\n"
+	const authz = "# SSH live authorization for direct logins to this backend (#2527).\n" + commands
+	if !restartsAfterWakeDropIn(commands + authz) {
+		t.Fatal("expected the restart before SSH authorization to count")
+	}
+	if restartsAfterWakeDropIn("    systemctl daemon-reload\n" + authz) {
+		t.Error("the SSH authorization restart counted as the wake restart")
 	}
 }
 
