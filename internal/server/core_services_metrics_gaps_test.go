@@ -122,3 +122,53 @@ func TestNewDualServerWarnsMonitoringOffOnEveryPath(t *testing.T) {
 		t.Error("the statement at skipAppHosting is not the warnMonitoringOff call")
 	}
 }
+
+// Several paths end in this warning, so it must not name a cause of its own
+// (#4787). Each path logs its cause where it happens.
+func TestWarnMonitoringOffNamesNoCause(t *testing.T) {
+	var lines []string
+	warnMonitoringOff(true, "", func(format string, args ...any) {
+		lines = append(lines, fmt.Sprintf(format, args...))
+	})
+	if len(lines) != 1 {
+		t.Fatalf("lines=%q, want one", lines)
+	}
+	for _, cause := range []string{"Incus", "PostgreSQL", "earlier error"} {
+		if strings.Contains(lines[0], cause) {
+			t.Errorf("warning names %q, which is wrong on some paths: %q", cause, lines[0])
+		}
+	}
+}
+
+// With no local PostgreSQL address, VictoriaMetrics is not set up and nothing
+// has failed before it, so that branch has to say why (#4787).
+func TestNewDualServerLogsNoPostgresAddressForMetrics(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "dual_server.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		stmt, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		cond, ok := stmt.Cond.(*ast.BinaryExpr)
+		if !ok || cond.Op != token.NEQ {
+			return true
+		}
+		if id, ok := cond.X.(*ast.Ident); !ok || id.Name != "postgresIP" || stmt.Else == nil {
+			return true
+		}
+		ast.Inspect(stmt.Else, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && strings.Contains(lit.Value, "no local PostgreSQL address") {
+				found = true
+			}
+			return true
+		})
+		return true
+	})
+	if !found {
+		t.Error(`the "if postgresIP != """ branch has no else that logs why VictoriaMetrics is skipped`)
+	}
+}
