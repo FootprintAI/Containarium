@@ -75,9 +75,9 @@ export default function AppsView({ apps, isLoading, error, onStopApp, onStartApp
       {apps.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 py-16">
           <p className="text-sm text-[var(--text-secondary)]">No applications found</p>
-          <p className="text-xs text-[var(--text-muted)]">Deploy your first app using the CLI:</p>
-          <pre className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-2 text-xs text-[var(--text-secondary)]">
-            containarium app deploy myapp --source .
+          <p className="text-xs text-[var(--text-muted)]">Deploy your first app using the CLI, with a token for the user or an admin (CONTAINARIUM_TOKEN or containarium login):</p>
+          <pre className="max-w-full whitespace-pre-wrap rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-2 text-xs text-[var(--text-secondary)]">
+            containarium app deploy myapp --source . --port 3000 --http --server &lt;url&gt; --user &lt;username&gt;
           </pre>
         </div>
       ) : (
