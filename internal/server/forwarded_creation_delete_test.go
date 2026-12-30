@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -249,5 +250,35 @@ func TestForgetForwardedCreation_KeepsTheOlderCreate(t *testing.T) {
 
 	if got := recordedBackend(s); got != "remote" {
 		t.Errorf("record names %q, want %q", got, "remote")
+	}
+}
+
+// A delete sent to a forwarded create's peer ends that create's record,
+// whether or not a box of the user is listed on another backend.
+func TestDeleteContainer_SentToTheCreatesPeerEndsItsRecord(t *testing.T) {
+	failed := aliceAnswer(pb.ContainerState_CONTAINER_STATE_ERROR, pullFailure)
+	for _, tc := range []struct {
+		name  string
+		older string // what "remote" lists when the create is accepted
+	}{
+		{name: "no box listed anywhere"},
+		{name: "beside an older box", older: aliceListed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newFailedCreateHost(t, false).s
+			s.peerPool, _ = fakePeerWith(t, peerScript{list: tc.older})
+			var onNewer atomic.Int32
+			joinPeer(t, s.peerPool, peerScript{id: "other", get: failed, onDelete: func() { onNewer.Add(1) }})
+			createAlice(t, s, "other")
+
+			deleteAliceOK(t, s)
+
+			if n := onNewer.Load(); n != 1 {
+				t.Errorf("the create's peer was sent %d deletes, want 1", n)
+			}
+			if got := recordedBackend(s); got != "" {
+				t.Errorf("record names %q, want none", got)
+			}
+		})
 	}
 }
