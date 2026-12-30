@@ -85,6 +85,7 @@ type peerScript struct {
 	delStatus   int                      // what a delete is answered with; 0: 200
 	onDelete    func()                   // runs while a delete is in flight
 	onList      func()                   // runs while a list is in flight
+	getStatus   int                      // when set, GetContainer is answered with it
 }
 
 func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
@@ -124,6 +125,10 @@ func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
 			atomic.AddInt32(&gets, 1)
 			if sc.onGet != nil {
 				sc.onGet()
+			}
+			if sc.getStatus != 0 {
+				w.WriteHeader(sc.getStatus)
+				return
 			}
 			if get == nil {
 				http.Error(w, `{"code":5,"message":"container not found"}`, http.StatusNotFound)

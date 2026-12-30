@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1759,10 +1758,7 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 					proto.Pool = s.resolvePool(proto.BackendId)
 					proto.SshHost = s.sshHost
 					if fwdRec != nil && fwdRec.backendID != proto.BackendId {
-						// Read again for an older create that answered
-						// while the lists were fetched.
-						if slices.Contains(olderBoxes, proto.BackendId) ||
-							slices.Contains(s.olderBoxBackends(fwdRec), proto.BackendId) {
+						if s.olderThanCreate(fwdRec, olderBoxes, proto.BackendId) {
 							// The listed box predates the create, which
 							// is still the last thing that happened (#4615).
 							if c, ok := s.forwardedCreationState(ctx, req.Username); ok {
@@ -1869,6 +1865,8 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	// again (#4558). deletedOn is the peer it acted on, "" for this daemon.
 	deleteSeq := s.nextForwardedCreationSeq()
 	fwdRec := s.loadForwardedCreation(req.Username)
+	// Read before any peer is listed, as GetContainer does.
+	olderBoxes := s.olderBoxBackends(fwdRec)
 	deletedOn := ""
 	defer func() {
 		if err == nil {
@@ -1930,6 +1928,31 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		if s.peerPool != nil && reach == deleteOnAnyBackend {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
+			// A delete acts on what a read reports (#4615). Beside a box older
+			// than a forwarded create, that is the create: the listed box is
+			// left alone.
+			if peer != nil && fwdRec != nil && fwdRec.backendID != peer.ID && s.olderThanCreate(fwdRec, olderBoxes, peer.ID) {
+				c, gone := s.askForwardedCreation(ctx, req.Username, fwdRec)
+				switch {
+				case c != nil:
+					if fwdErr := s.deleteForwardedCreation(fwdRec, req, authToken); fwdErr != nil {
+						s.uncancelPendingCreation(req.Username, cancelledCreate)
+						return nil, fwdErr
+					}
+					deletedOn = fwdRec.backendID
+					return &pb.DeleteContainerResponse{
+						Message:       fmt.Sprintf("Container for user %s deleted on backend %s", req.Username, fwdRec.backendID),
+						ContainerName: containerName,
+					}, nil
+				case gone:
+					// The create left nothing, so the listed box is what a
+					// read reports.
+					s.forgetForwardedCreation(req.Username, fwdRec)
+				default:
+					s.uncancelPendingCreation(req.Username, cancelledCreate)
+					return nil, fmt.Errorf("cannot confirm delete for %q: backend %q, which its create was sent to, gave no usable answer; the box on %q was not deleted", req.Username, fwdRec.backendID, peer.ID)
+				}
+			}
 			if peer != nil {
 				if fwdErr := forwardDelete(peer, req, authToken); fwdErr != nil {
 					s.uncancelPendingCreation(req.Username, cancelledCreate)

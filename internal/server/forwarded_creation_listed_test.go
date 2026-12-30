@@ -2,7 +2,10 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -96,17 +99,113 @@ func TestGetContainer_OlderListedBoxAnswersOnceTheNewerCreateIsGone(t *testing.T
 	}
 }
 
-// Deleting the older box leaves the newer create's failure to be read.
-func TestDeleteContainer_OfABoxListedBeforeTheCreateKeepsTheNewerFailure(t *testing.T) {
-	s := newFailedCreateHost(t, false).s
-	s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed})
-	joinPeer(t, s.peerPool, peerScript{id: "other", get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_ERROR, pullFailure)})
+// countedPeers is a daemon with a box listed on "remote" and a peer "other"
+// scripted by newer, counting the deletes each peer is sent.
+func countedPeers(t *testing.T, newer peerScript) (s *ContainerServer, onOlder, onNewer *atomic.Int32) {
+	t.Helper()
+	onOlder, onNewer = new(atomic.Int32), new(atomic.Int32)
+	s = newFailedCreateHost(t, false).s
+	s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed, onDelete: func() { onOlder.Add(1) }})
+	newer.id, newer.onDelete = "other", func() { onNewer.Add(1) }
+	joinPeer(t, s.peerPool, newer)
+	return s, onOlder, onNewer
+}
+
+func wantDeletes(t *testing.T, onOlder, onNewer *atomic.Int32, older, newer int32) {
+	t.Helper()
+	if o, n := onOlder.Load(), onNewer.Load(); o != older || n != newer {
+		t.Errorf("deletes sent: %d to the older box's peer and %d to the create's, want %d and %d", o, n, older, newer)
+	}
+}
+
+// A delete acts on what a read reports: the newer create, not the older box
+// that is listed beside it.
+func TestDeleteContainer_ActsOnTheNewerCreateNotTheOlderListedBox(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state pb.ContainerState
+		cause string
+		older bool // this daemon also sent the older box's create
+	}{
+		{name: "failed", state: pb.ContainerState_CONTAINER_STATE_ERROR, cause: pullFailure},
+		{name: "still creating", state: pb.ContainerState_CONTAINER_STATE_CREATING},
+		{name: "failed, older create recorded", state: pb.ContainerState_CONTAINER_STATE_ERROR, cause: pullFailure, older: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, onOlder, onNewer := countedPeers(t, peerScript{get: aliceAnswer(tc.state, tc.cause)})
+			if tc.older {
+				createAlice(t, s, "remote")
+			}
+			createAlice(t, s, "other")
+			wantAlice(t, s, tc.state, "other", tc.cause)
+
+			deleteAliceOK(t, s)
+
+			wantDeletes(t, onOlder, onNewer, 0, 1)
+		})
+	}
+}
+
+// Once the create's peer no longer has it, the read reports the older box, and
+// a delete removes that box.
+func TestDeleteContainer_RemovesTheOlderBoxOnceTheNewerCreateIsGone(t *testing.T) {
+	s, onOlder, onNewer := countedPeers(t, peerScript{}) // answers 404
 	createAlice(t, s, "other")
 
-	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_ERROR, "other", pullFailure)
 	deleteAliceOK(t, s)
-	joinPeer(t, s.peerPool, peerScript{id: "remote"}) // the deleted box is gone from its list
-	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_ERROR, "other", pullFailure)
+
+	wantDeletes(t, onOlder, onNewer, 1, 0)
+}
+
+// While the create's peer cannot say what it has, the delete removes nothing:
+// the box listed elsewhere is not known to be what the caller means.
+func TestDeleteContainer_RefusesWhileTheNewerCreatesPeerCannotAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gone func(*ContainerServer)
+		peer peerScript
+	}{
+		{name: "it answers an error", peer: peerScript{getStatus: http.StatusServiceUnavailable}},
+		{name: "it left the pool", gone: func(s *ContainerServer) {
+			s.peerPool.mu.Lock()
+			defer s.peerPool.mu.Unlock()
+			delete(s.peerPool.peers, "other")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, onOlder, onNewer := countedPeers(t, tc.peer)
+			createAlice(t, s, "other")
+			if tc.gone != nil {
+				tc.gone(s)
+			}
+
+			if err := deleteAlice(s); err == nil || !strings.Contains(err.Error(), `"other"`) {
+				t.Fatalf("err = %v, want one naming the create's backend", err)
+			}
+
+			wantDeletes(t, onOlder, onNewer, 0, 0)
+			if got := recordedBackend(s); got != "other" {
+				t.Errorf("record names %q, want %q", got, "other")
+			}
+		})
+	}
+}
+
+// The older box's create is forgotten while the delete lists the peers: its box
+// is still the older one.
+func TestDeleteContainer_OlderCreateForgottenDuringTheListKeepsItsBox(t *testing.T) {
+	s, onOlder, onNewer := countedPeers(t, peerScript{get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_ERROR, pullFailure)})
+	joinPeer(t, s.peerPool, peerScript{id: "remote"})
+	createAlice(t, s, "remote") // unlisted: only the send order knows it is older
+	createAlice(t, s, "other")
+	var once sync.Once
+	joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceListed, onDelete: func() { onOlder.Add(1) }, onList: func() {
+		once.Do(func() { s.applyForwardedDelete("alice", s.nextForwardedCreationSeq(), "remote") })
+	}})
+
+	deleteAliceOK(t, s)
+
+	wantDeletes(t, onOlder, onNewer, 0, 1)
 }
 
 // A create brought back by a delete of a newer one still knows which boxes are

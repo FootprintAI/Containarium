@@ -189,18 +189,45 @@ func (s *ContainerServer) forgetForwardedCreation(username string, rec *forwarde
 	}
 }
 
+// olderThanCreate reports whether the box backendID lists is older than rec's
+// create. atLoad is olderBoxBackends(rec) from before the peers were listed; it
+// is read again for an older create that answered while they were.
+func (s *ContainerServer) olderThanCreate(rec *forwardedCreation, atLoad []string, backendID string) bool {
+	return slices.Contains(atLoad, backendID) || slices.Contains(s.olderBoxBackends(rec), backendID)
+}
+
 // forwardedCreationState asks the peer a create for username was forwarded
 // to for the box, and reports false when there is no record or the peer gives
 // no usable answer. GetContainer calls it when no peer lists the box, which is
 // what a failed create looks like, or when the box listed is older than the
-// create (#4615). The record is dropped once the
-// box has settled or the peer no longer has it; a failed create keeps it, so
-// every poll reads the cause.
+// create (#4615). The record is dropped once the box has settled or the peer no
+// longer has it; a failed create keeps it, so every poll reads the cause.
 func (s *ContainerServer) forwardedCreationState(ctx context.Context, username string) (*pb.Container, bool) {
 	rec := s.loadForwardedCreation(username)
 	if rec == nil || s.peerPool == nil {
 		return nil, false
 	}
+	c, gone := s.askForwardedCreation(ctx, username, rec)
+	if gone {
+		s.forgetForwardedCreation(username, rec)
+	}
+	if c == nil {
+		return nil, false
+	}
+	switch c.GetState() {
+	case pb.ContainerState_CONTAINER_STATE_ERROR,
+		pb.ContainerState_CONTAINER_STATE_CREATING,
+		pb.ContainerState_CONTAINER_STATE_PROVISIONING:
+	default:
+		s.forgetForwardedCreation(username, rec)
+	}
+	return c, true
+}
+
+// askForwardedCreation reads username's box from the peer rec's create went to.
+// gone says that peer has no such box; a nil box without it, that the peer gave
+// no usable answer. The record is not changed.
+func (s *ContainerServer) askForwardedCreation(ctx context.Context, username string, rec *forwardedCreation) (c *pb.Container, gone bool) {
 	// A peer missing from the pool may be reconnecting (a tunnel drop
 	// removes it until discovery adds it back): keep the record.
 	peer := s.peerPool.Get(rec.backendID)
@@ -215,8 +242,7 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 		return nil, false
 	}
 	if code == http.StatusNotFound {
-		s.forgetForwardedCreation(username, rec)
-		return nil, false
+		return nil, true
 	}
 	if code != http.StatusOK {
 		return nil, false
@@ -225,7 +251,7 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &resp); err != nil || resp.GetContainer() == nil {
 		return nil, false
 	}
-	c := resp.GetContainer()
+	c = resp.GetContainer()
 	switch c.GetState() {
 	case pb.ContainerState_CONTAINER_STATE_ERROR:
 		c.ProvisioningError = provisioningErrorFor(ctx, c.ProvisioningError)
@@ -233,12 +259,11 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 		c.ProvisioningError = ""
 	default:
 		c.ProvisioningError = ""
-		s.forgetForwardedCreation(username, rec)
 	}
 	c.BackendId = peer.ID
 	c.Pool = s.resolvePool(c.BackendId)
 	c.SshHost = s.sshHost
-	return c, true
+	return c, false
 }
 
 // deleteForwardedCreation sends the delete of a box no peer lists to the peer

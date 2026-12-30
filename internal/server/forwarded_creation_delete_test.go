@@ -182,21 +182,20 @@ func TestCreateContainer_CreateRefusedByAPeerLeavesTheOlderOneTracked(t *testing
 	}
 }
 
-// The same the other way round: the delete acts on the older box, which is
-// listed, and the newer create on another peer keeps its ERROR and cause.
-func TestDeleteContainer_OfAnOlderListedBoxKeepsTheNewerFailureOnAnotherPeer(t *testing.T) {
+// The same the other way round: the delete acts on a listed box that is not
+// older than the create, and the newer create on another peer keeps its ERROR
+// and cause. A box that is older is left alone instead (#4615).
+func TestDeleteContainer_OfAListedBoxKeepsTheNewerFailureOnAnotherPeer(t *testing.T) {
 	s := newFailedCreateHost(t, false).s
-	s.peerPool, _ = fakePeerWith(t, peerScript{
-		list: `{"containers":[{"name":"alice-container","username":"alice","state":"CONTAINER_STATE_RUNNING"}]}`,
-	})
+	s.peerPool, _ = fakePeerWith(t, peerScript{})
 	joinPeer(t, s.peerPool, peerScript{id: "other", get: &pb.GetContainerResponse{Container: &pb.Container{
 		Name: aliceBox, Username: "alice",
 		State:             pb.ContainerState_CONTAINER_STATE_ERROR,
 		ProvisioningError: pullFailure,
 	}}})
 
-	createAlice(t, s, "remote")
 	createAlice(t, s, "other")
+	joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceListed}) // listed after the create
 	deleteAliceOK(t, s)
 	joinPeer(t, s.peerPool, peerScript{id: "remote"}) // the deleted box is gone from its list
 
@@ -210,8 +209,8 @@ func TestDeleteContainer_OfAnOlderListedBoxKeepsTheNewerFailureOnAnotherPeer(t *
 	}
 }
 
-// The delete that removes the newer create also ends the older one on the peer
-// it acted on: deleting the newer box afterwards brings nothing back.
+// A delete of the older box, once the newer create's peer no longer has it,
+// ends the older create too: nothing is brought back.
 func TestDeleteContainer_AnOlderCreateItDeletedDoesNotComeBack(t *testing.T) {
 	s := newFailedCreateHost(t, false).s
 	s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed})
@@ -219,9 +218,7 @@ func TestDeleteContainer_AnOlderCreateItDeletedDoesNotComeBack(t *testing.T) {
 	createAlice(t, s, "remote")
 	createAlice(t, s, "other")
 
-	deleteAliceOK(t, s) // the listed box, on "remote"
-	joinPeer(t, s.peerPool, peerScript{id: "remote"})
-	deleteAliceOK(t, s) // the newer create, on "other"
+	deleteAliceOK(t, s) // "other" answers 404, so this removes the box on "remote"
 
 	if got := recordedBackend(s); got != "" {
 		t.Errorf("record names %q, want none", got)
