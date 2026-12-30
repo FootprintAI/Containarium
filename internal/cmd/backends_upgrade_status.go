@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/footprintai/containarium/internal/coderun"
 	"github.com/spf13/cobra"
 )
 
@@ -71,7 +72,17 @@ func runBackendsUpgradeStatus(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("upgrade failed: %s", escapeControl(st.Error))
 	case "unknown":
 		fmt.Fprintln(w, "  This daemon does not know the job: it restarted since, or the job is on a peer.")
-		fmt.Fprintln(w, "  Check the version with: containarium backends versions")
+		fmt.Fprintf(w, "  Check the version with: containarium backends versions%s\n", serverFlagForHint(cmd))
 	}
 	return nil
+}
+
+// serverFlagForHint returns the --server flag for a suggested command when the
+// operator used it for this one. Without it the copied command would ask another
+// daemon, or none.
+func serverFlagForHint(cmd *cobra.Command) string {
+	if !cmd.Flags().Changed("server") {
+		return ""
+	}
+	return " --server " + coderun.ShellQuoteSingle(serverAddr)
 }

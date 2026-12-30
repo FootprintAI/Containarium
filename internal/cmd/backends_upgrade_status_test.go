@@ -79,3 +79,46 @@ func TestRunBackendsUpgrade_StatusHint(t *testing.T) {
 		}
 	}
 }
+
+func TestBackendsUpgradeHintsKeepServerFlag(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			_, _ = w.Write([]byte(`{"upgradeId":"upg-1","status":"in_progress"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"unknown"}`))
+	}))
+	defer srv.Close()
+	origServer, origToken := serverAddr, authToken
+	t.Cleanup(func() { serverAddr, authToken = origServer, origToken })
+	authToken = ""
+
+	for _, tc := range []struct {
+		name string
+		run  func(*cobra.Command) error
+		hint string
+	}{
+		{"upgrade", func(c *cobra.Command) error { return runBackendsUpgrade(c, nil) }, "containarium backends upgrade-status upg-1"},
+		{"upgrade-status", func(c *cobra.Command) error { return runBackendsUpgradeStatus(c, []string{"upg-1"}) }, "containarium backends versions"},
+	} {
+		for _, withFlag := range []bool{true, false} {
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&out)
+			cmd.Flags().StringVar(&serverAddr, "server", srv.URL, "")
+			want := tc.hint + "\n"
+			if withFlag {
+				if err := cmd.Flags().Set("server", srv.URL); err != nil {
+					t.Fatal(err)
+				}
+				want = tc.hint + " --server '" + srv.URL + "'\n"
+			}
+			if err := tc.run(cmd); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%s, --server given = %v: want %q in %q", tc.name, withFlag, want, out.String())
+			}
+		}
+	}
+}

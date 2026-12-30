@@ -141,7 +141,7 @@ func runBackendsUpgrade(cmd *cobra.Command, args []string) error {
 	}
 	// A peer keeps its own jobs, so this daemon cannot answer for them.
 	if out.Status == "in_progress" && backendID == "" {
-		fmt.Fprintf(cmd.OutOrStdout(), "  Check it with: containarium backends upgrade-status %s\n", out.UpgradeID)
+		fmt.Fprintf(cmd.OutOrStdout(), "  Check it with: containarium backends upgrade-status %s%s\n", out.UpgradeID, serverFlagForHint(cmd))
 	}
 	return nil
 }
