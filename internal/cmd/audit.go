@@ -66,18 +66,25 @@ everything in that dimension.
 
 The timestamp / action / username / resource / run id columns
 are indexed, so even an unfiltered query against a
-multi-million-row table returns within a few seconds.`,
+multi-million-row table returns within a few seconds.
+
+A REST call is recorded as api_get, api_post, api_put or
+api_delete, with the method and path as the resource id. A box
+lifecycle event is recorded under its event type, such as
+EVENT_TYPE_CONTAINER_CREATED, and carries no username.`,
 	Example: `  # Everything an admin did in the last hour
   containarium audit query --username ops \
       --from "$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)" \
       --limit 100
 
-  # All token revocations this month
-  containarium audit query --action token_revoke \
-      --from "$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+  # Token revocations made over REST this month
+  containarium audit query --action api_post --limit 1000 --raw \
+      --from "$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)" \
+      | grep '/v1/tokens/revoke'
 
-  # Tab-separated for grep/awk piping
-  containarium audit query --action create_container --raw | awk '{print $2}'`,
+  # Names of the boxes created, from tab-separated output
+  containarium audit query --action EVENT_TYPE_CONTAINER_CREATED --raw \
+      | awk -F'\t' '{print $5}'`,
 	RunE: runAuditQuery,
 }
 
@@ -192,7 +199,7 @@ func init() {
 		"Also check the RFC 3161 timestamp tokens in <anchor-path>.tsa/ against this PEM bundle of TSA root certificates (default: $CONTAINARIUM_AUDIT_ANCHOR_TSA_TRUST_BUNDLE; unset skips the token check)")
 
 	auditQueryCmd.Flags().StringVar(&auditQueryUsername, "username", "", "Filter by username (exact match)")
-	auditQueryCmd.Flags().StringVar(&auditQueryAction, "action", "", "Filter by action (exact match, e.g. create_container)")
+	auditQueryCmd.Flags().StringVar(&auditQueryAction, "action", "", "Filter by action (exact match, e.g. EVENT_TYPE_CONTAINER_CREATED, api_post, ssh_login)")
 	auditQueryCmd.Flags().StringVar(&auditQueryResource, "resource-type", "", "Filter by resource type (e.g. container, secret, api)")
 	auditQueryCmd.Flags().StringVar(&auditQueryRunID, "run-id", "", "Filter by run id (exact match, e.g. an agent skill run)")
 	auditQueryCmd.Flags().StringVar(&auditQueryFrom, "from", "", "Start of time range (RFC3339)")

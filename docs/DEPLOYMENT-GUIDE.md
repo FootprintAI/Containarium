@@ -468,7 +468,8 @@ containarium audit verify
 # Expected: "✓ Audit-log chain intact (verified through id=N)"
 
 # Investigate administrative actions
-containarium audit query --action revoke_token --from "$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+containarium audit query --action api_post --limit 1000 --raw \
+    --from "$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)" | grep '/v1/tokens/revoke'
 ```
 
 #### 5.6. Sentinel `/wake/` allowlist (only if scale-down is enabled)
