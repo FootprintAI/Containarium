@@ -636,7 +636,7 @@ func (s *Server) registerTools() {
 					},
 					"force": map[string]interface{}{
 						"type":        "boolean",
-						"description": "Upgrade even if the sentinel-served binary already matches the running one. Default false.",
+						"description": "Upgrade even if the sentinel-served binary already matches the running one, or if the release was rolled back on this host before (otherwise the answer is noop with the reason). Default false.",
 					},
 					"github_tag": map[string]interface{}{
 						"type":        "string",

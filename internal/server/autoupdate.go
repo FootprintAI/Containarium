@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -50,6 +51,7 @@ type AutoUpdater struct {
 	sentinelURL       string // e.g. "http://10.130.0.13:8888"
 	binaryPath        string // e.g. "/usr/local/bin/containariumd" (#1779)
 	interval          time.Duration
+	firstDelay        time.Duration
 	watchdogHealthURL string // polled by upgrade-watchdog to confirm liveness (#507); defaults to http://localhost:8080/health
 
 	// Short-lived cache of the sentinel-served version (#2171). Callers such
@@ -70,6 +72,9 @@ type AutoUpdater struct {
 	verifier       auth.SentinelVerifier
 	requireSigned  bool
 	warnedUnsigned atomic.Bool
+
+	// skipLogged is the rolled-back release Run last logged as skipped.
+	skipLogged string
 }
 
 // envAutoUpdateRequireSigned is the operator opt-in for requireSigned.
@@ -96,10 +101,17 @@ const servedVersionTTL = time.Minute
 
 // NewAutoUpdater creates a new auto-updater.
 func NewAutoUpdater(sentinelURL, binaryPath string, interval time.Duration) *AutoUpdater {
+	firstDelay := 2 * time.Minute // let the daemon fully start
+	// Only for tests of the real daemon; not an operator setting, so shorter
+	// than a second is ignored.
+	if d, err := time.ParseDuration(os.Getenv("CONTAINARIUM_AUTO_UPDATE_TEST_INTERVAL")); err == nil && d >= time.Second {
+		firstDelay, interval = d, d
+	}
 	return &AutoUpdater{
 		sentinelURL:   sentinelURL,
 		binaryPath:    binaryPath,
 		interval:      interval,
+		firstDelay:    firstDelay,
 		verifier:      auth.NewSentinelVerifier(loadSentinelPublicKey(), loadSentinelHMACSecret()),
 		requireSigned: autoUpdateRequireSignedFromEnv(),
 	}
@@ -169,9 +181,8 @@ func (u *AutoUpdater) SetWatchdogHealthURL(url string) {
 func (u *AutoUpdater) Run(ctx context.Context) {
 	log.Printf("[auto-update] started (check interval: %s, sentinel: %s)", u.interval, u.sentinelURL)
 
-	// Wait before first check to let the daemon fully start
 	select {
-	case <-time.After(2 * time.Minute):
+	case <-time.After(u.firstDelay):
 	case <-ctx.Done():
 		return
 	}
@@ -185,17 +196,34 @@ func (u *AutoUpdater) Run(ctx context.Context) {
 			log.Printf("[auto-update] stopped")
 			return
 		case <-ticker.C:
-			if _, err := u.checkAndUpdate(ctx, false); err != nil {
-				log.Printf("[auto-update] check failed: %v", err)
-			}
+			u.tick(ctx)
 		}
+	}
+}
+
+// tick runs one periodic check. A skipped release is logged once, not at
+// every check.
+func (u *AutoUpdater) tick(ctx context.Context) {
+	_, err := u.checkAndUpdate(ctx, false)
+	var skipped *rolledBackError
+	switch {
+	case errors.As(err, &skipped):
+		if u.skipLogged != skipped.checksum {
+			u.skipLogged = skipped.checksum
+			log.Printf("[auto-update] skipping the release the sentinel serves: %v", err)
+		}
+	case err != nil:
+		log.Printf("[auto-update] check failed: %v", err)
+	default:
+		u.skipLogged = ""
 	}
 }
 
 // TriggerNow runs an upgrade check immediately instead of waiting for the next
 // tick. Returns whether the binary was swapped. With force=true it re-pulls and
 // swaps even when the sentinel-served binary already matches the running one
-// (useful to force a restart onto the sentinel's binary). On success the daemon
+// (useful to force a restart onto the sentinel's binary), and when that binary
+// was rolled back on this host; without force that is an error. On success the daemon
 // restarts, so callers should treat a nil error as "upgrade started" and
 // confirm via the post-restart version. #354 Phase B.
 func (u *AutoUpdater) TriggerNow(ctx context.Context, force bool) (bool, error) {
@@ -218,6 +246,11 @@ func (u *AutoUpdater) checkAndUpdate(ctx context.Context, force bool) (bool, err
 	// 3. Compare
 	if remoteChecksum == localChecksum && !force {
 		return false, nil // up to date
+	}
+	if !force {
+		if err := checkNotRolledBack(u.binaryPath, localChecksum, remoteChecksum); err != nil {
+			return false, err
+		}
 	}
 	if remoteChecksum == localChecksum {
 		log.Printf("[auto-update] forced upgrade; binary already matches sentinel (%s...)", localChecksum[:12])
@@ -275,8 +308,17 @@ func (u *AutoUpdater) checkAndUpdate(ctx context.Context, force bool) (bool, err
 		return false, fmt.Errorf("rename new binary: %w", err)
 	}
 
-	log.Printf("[auto-update] binary replaced successfully, restarting...")
+	recordInstall(u.binaryPath, remoteChecksum, localChecksum)
 
+	log.Printf("[auto-update] binary replaced successfully, restarting...")
+	restartAfterSentinelSwap(u)
+
+	return true, nil
+}
+
+// restartAfterSentinelSwap launches the watchdog and restarts the services.
+// A var so tests can swap a binary without touching systemd.
+var restartAfterSentinelSwap = func(u *AutoUpdater) {
 	// 8. Launch the upgrade watchdog before restarting. It moves itself into a
 	// systemd unit of its own, so the restart does not stop it (#4756), and
 	// polls the health endpoint; if the new daemon doesn't become healthy
@@ -298,8 +340,6 @@ func (u *AutoUpdater) checkAndUpdate(ctx context.Context, force bool) (bool, err
 			_ = exec.Command("systemctl", "restart", "containarium-daemon").Run() // #nosec G204
 		}
 	}()
-
-	return true, nil
 }
 
 // ServedVersion returns the version of the binary the sentinel currently
@@ -483,6 +523,9 @@ func RunUpgradeWatchdog(binaryPath, healthURL string, timeout, initialDelay, pol
 					log.Printf("[upgrade-watchdog] previous binary kept as %s.prev", binaryPath)
 				}
 			}
+			// Last: it reads the whole binary, and .old already belongs to a
+			// second upgrade if one starts meanwhile.
+			recordHealthy(binaryPath)
 			return nil
 
 		case running == mainPrevious:

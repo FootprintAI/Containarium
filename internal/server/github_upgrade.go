@@ -74,6 +74,9 @@ var restartAfterGitHubSwap = func(binaryPath string) {
 // downloaded. "latest" is resolved to a concrete tag first, and that tag is
 // held to the same two rules.
 //
+// A release that was rolled back on this host is refused unless force
+// (#4767). It has the same checksum whichever source it comes from.
+//
 // Returns whether the binary was swapped (false only on a non-force no-op
 // match against the tag's published checksum). On success the daemon
 // restarts via restartAfterGitHubSwap, so the caller should treat a nil
@@ -104,6 +107,11 @@ func runGitHubUpgrade(ctx context.Context, binaryPath, tag string, force, allowD
 
 	if remoteChecksum == localChecksum && !force {
 		return false, nil
+	}
+	if !force {
+		if err := checkNotRolledBack(binaryPath, localChecksum, remoteChecksum); err != nil {
+			return false, err
+		}
 	}
 	if remoteChecksum == localChecksum {
 		log.Printf("[github-upgrade] forced upgrade; binary already matches %s (%s...)", tag, localChecksum[:12])
@@ -152,6 +160,8 @@ func runGitHubUpgrade(ctx context.Context, binaryPath, tag string, force, allowD
 		_ = os.Rename(oldPath, binaryPath)
 		return false, fmt.Errorf("rename new binary: %w", err)
 	}
+
+	recordInstall(binaryPath, remoteChecksum, localChecksum)
 
 	log.Printf("[github-upgrade] binary replaced with %s, restarting...", tag)
 	restartAfterGitHubSwap(binaryPath)
