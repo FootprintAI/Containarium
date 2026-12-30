@@ -94,9 +94,15 @@ func TestGetContainer_CreateNotAcceptedKeepsTheOlderFailure(t *testing.T) {
 // to that create's peer, not clear the older failure here.
 func TestDeleteContainer_AfterANewerForwardedCreateDoesNotReadTheOlderFailure(t *testing.T) {
 	s, _ := failedEarlierCreate(t)
+	var deletes atomic.Int32
+	s.peerPool, _ = fakePeerWith(t, peerScript{onDelete: func() { deletes.Add(1) }})
 	createAlice(t, s, "remote")
 	if s.loadFailedCreation("alice") != nil {
 		t.Fatal("the older create's failure is still there for a delete to read")
+	}
+	deleteAliceOK(t, s)
+	if n := deletes.Load(); n != 1 {
+		t.Errorf("the newer create's peer was sent %d delete(s), want 1", n)
 	}
 }
 

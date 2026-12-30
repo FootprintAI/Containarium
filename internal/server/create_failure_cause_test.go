@@ -83,6 +83,9 @@ type peerScript struct {
 	onGet       func()                   // runs while the GetContainer is in flight
 	refuse      bool                     // the create is answered with an error
 	delStatus   int                      // what a delete is answered with; 0: 200
+	onDelete    func()                   // runs while a delete is in flight
+	onList      func()                   // runs while a list is in flight
+	getStatus   int                      // when set, GetContainer is answered with it
 }
 
 func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
@@ -114,11 +117,18 @@ func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
 			}})
 			_, _ = w.Write(body)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/containers":
+			if sc.onList != nil {
+				sc.onList()
+			}
 			_, _ = w.Write([]byte(sc.list))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/containers/alice":
 			atomic.AddInt32(&gets, 1)
 			if sc.onGet != nil {
 				sc.onGet()
+			}
+			if sc.getStatus != 0 {
+				w.WriteHeader(sc.getStatus)
+				return
 			}
 			if get == nil {
 				http.Error(w, `{"code":5,"message":"container not found"}`, http.StatusNotFound)
@@ -127,6 +137,9 @@ func fakePeerWith(t *testing.T, sc peerScript) (*PeerPool, *int32) {
 			body, _ := protojson.Marshal(get)
 			_, _ = w.Write(body)
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/containers/alice":
+			if sc.onDelete != nil {
+				sc.onDelete()
+			}
 			if sc.delStatus != 0 {
 				w.WriteHeader(sc.delStatus)
 			}

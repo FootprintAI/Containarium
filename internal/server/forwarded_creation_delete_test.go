@@ -182,21 +182,20 @@ func TestCreateContainer_CreateRefusedByAPeerLeavesTheOlderOneTracked(t *testing
 	}
 }
 
-// The same the other way round: the delete acts on the older box, which is
-// listed, and the newer create on another peer keeps its ERROR and cause.
-func TestDeleteContainer_OfAnOlderListedBoxKeepsTheNewerFailureOnAnotherPeer(t *testing.T) {
+// The same the other way round: the delete acts on a listed box that is not
+// older than the create, and the newer create on another peer keeps its ERROR
+// and cause. A box that is older is left alone instead (#4615).
+func TestDeleteContainer_OfAListedBoxKeepsTheNewerFailureOnAnotherPeer(t *testing.T) {
 	s := newFailedCreateHost(t, false).s
-	s.peerPool, _ = fakePeerWith(t, peerScript{
-		list: `{"containers":[{"name":"alice-container","username":"alice","state":"CONTAINER_STATE_RUNNING"}]}`,
-	})
+	s.peerPool, _ = fakePeerWith(t, peerScript{})
 	joinPeer(t, s.peerPool, peerScript{id: "other", get: &pb.GetContainerResponse{Container: &pb.Container{
 		Name: aliceBox, Username: "alice",
 		State:             pb.ContainerState_CONTAINER_STATE_ERROR,
 		ProvisioningError: pullFailure,
 	}}})
 
-	createAlice(t, s, "remote")
 	createAlice(t, s, "other")
+	joinPeer(t, s.peerPool, peerScript{id: "remote", list: aliceListed}) // listed after the create
 	deleteAliceOK(t, s)
 	joinPeer(t, s.peerPool, peerScript{id: "remote"}) // the deleted box is gone from its list
 
@@ -207,5 +206,48 @@ func TestDeleteContainer_OfAnOlderListedBoxKeepsTheNewerFailureOnAnotherPeer(t *
 	c := got.GetContainer()
 	if c.GetState() != pb.ContainerState_CONTAINER_STATE_ERROR || c.GetBackendId() != "other" || c.GetProvisioningError() != pullFailure {
 		t.Fatalf("state = %v on %q (%q), want the newer create's ERROR on other", c.GetState(), c.GetBackendId(), c.GetProvisioningError())
+	}
+}
+
+// A delete of the older box, once the newer create's peer no longer has it,
+// ends the older create too: nothing is brought back.
+func TestDeleteContainer_AnOlderCreateItDeletedDoesNotComeBack(t *testing.T) {
+	s := newFailedCreateHost(t, false).s
+	s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed})
+	joinPeer(t, s.peerPool, peerScript{id: "other"})
+	createAlice(t, s, "remote")
+	createAlice(t, s, "other")
+
+	deleteAliceOK(t, s) // "other" answers 404, so this removes the box on "remote"
+
+	if got := recordedBackend(s); got != "" {
+		t.Errorf("record names %q, want none", got)
+	}
+}
+
+// A create sent while a delete is in flight is not the delete's to end, even on
+// the peer the delete acts on.
+func TestDeleteContainer_KeepsACreateSentWhileItRuns(t *testing.T) {
+	s := newFailedCreateHost(t, false).s
+	s.peerPool, _ = fakePeerWith(t, peerScript{list: aliceListed, onDelete: func() { createAlice(t, s, "remote") }})
+
+	deleteAliceOK(t, s)
+
+	if got := recordedBackend(s); got != "remote" {
+		t.Errorf("record names %q, want %q", got, "remote")
+	}
+}
+
+// Forgetting the newer create keeps the older one behind it, so a later delete
+// elsewhere still tracks it again.
+func TestForgetForwardedCreation_KeepsTheOlderCreate(t *testing.T) {
+	s := asyncTestServer(&slowBoxes{release: make(chan struct{})})
+	s.recordForwardedCreation("alice", "remote")
+	s.forgetForwardedCreation("alice", s.recordForwardedCreation("alice", "other"))
+
+	s.applyForwardedDelete("alice", s.nextForwardedCreationSeq(), "")
+
+	if got := recordedBackend(s); got != "remote" {
+		t.Errorf("record names %q, want %q", got, "remote")
 	}
 }

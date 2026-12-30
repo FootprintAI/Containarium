@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -22,6 +23,10 @@ import (
 // remembers which peer each in-flight forwarded create went to, and
 // GetContainer asks that peer for the box directly: its answer carries the
 // ERROR state and the cause.
+//
+// A box another peer listed before the create was sent is older than the
+// create, so it does not replace it: the create stays visible, in flight or
+// failed, while that box is listed (#4615).
 //
 // The record lives in memory (s.forwardedCreations, keyed by username):
 // a restart forgets it, and GetContainer then falls back to the list lookup.
@@ -50,6 +55,39 @@ type forwardedCreation struct {
 	// flight on another peer: a delete that removes this one brings it back
 	// (#4558). Guarded by forwardedMu.
 	older *forwardedCreation
+	// listedBefore names the other peers that listed the user's box when this
+	// create was accepted (#4615). Not changed once the record is stored.
+	listedBefore []string
+}
+
+// olderBoxBackends returns the backends whose box of the user is older than
+// rec's create: they listed it when the create was accepted, or a create sent
+// there earlier is still recorded. It returns nil for a nil rec. The answer is
+// a copy, since a delete or a late reply changes rec.older.
+func (s *ContainerServer) olderBoxBackends(rec *forwardedCreation) []string {
+	if rec == nil {
+		return nil
+	}
+	s.forwardedMu.Lock()
+	defer s.forwardedMu.Unlock()
+	ids := slices.Clone(rec.listedBefore)
+	if rec.older != nil {
+		ids = append(ids, rec.older.backendID)
+	}
+	return ids
+}
+
+// otherPeersListing returns the peers other than target that list username's
+// box. A peer that cannot be listed is left out.
+func (s *ContainerServer) otherPeersListing(authToken, username, target string) []string {
+	containers, _ := s.peerPool.ListContainers(authToken)
+	var ids []string
+	for _, c := range containers {
+		if c.Name == username+"-container" && c.BackendID != target {
+			ids = append(ids, c.BackendID)
+		}
+	}
+	return ids
 }
 
 // nextForwardedCreationSeq orders a create or delete among this daemon's
@@ -59,10 +97,11 @@ func (s *ContainerServer) nextForwardedCreationSeq() uint64 {
 }
 
 // applyForwardedCreation records how the create numbered seq was accepted: in
-// flight on backendID, or, with "", leaving nothing to track here. It returns
+// flight on backendID, or, with "", leaving nothing to track here.
+// listedBefore is what otherPeersListing found for it. It returns
 // nil, leaving the record as it was, if a newer create of username has been
 // applied, or if a delete sent after this create has acted on backendID.
-func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, backendID string) *forwardedCreation {
+func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, backendID string, listedBefore ...string) *forwardedCreation {
 	s.forwardedMu.Lock()
 	defer s.forwardedMu.Unlock()
 	if backendID != "" && seq < s.forwardedDeletes[username][backendID] {
@@ -71,18 +110,18 @@ func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, ba
 	cur := s.forwardedCreations[username]
 	if cur != nil && cur.seq > seq {
 		if backendID != "" && backendID != cur.backendID && (cur.older == nil || cur.older.seq < seq) {
-			cur.older = &forwardedCreation{backendID: backendID, seq: seq}
+			cur.older = &forwardedCreation{backendID: backendID, seq: seq, listedBefore: listedBefore}
 		}
 		return nil
 	}
 	if s.forwardedCreations == nil {
 		s.forwardedCreations = map[string]*forwardedCreation{}
 	}
-	rec := &forwardedCreation{backendID: backendID, seq: seq}
+	rec := &forwardedCreation{backendID: backendID, seq: seq, listedBefore: listedBefore}
 	if cur != nil {
 		older := cur.older
 		if cur.backendID != "" {
-			older = &forwardedCreation{backendID: cur.backendID, seq: cur.seq}
+			older = &forwardedCreation{backendID: cur.backendID, seq: cur.seq, listedBefore: cur.listedBefore}
 		}
 		// On the same peer the newer create replaces the older one.
 		if older != nil && older.backendID != backendID {
@@ -150,17 +189,45 @@ func (s *ContainerServer) forgetForwardedCreation(username string, rec *forwarde
 	}
 }
 
+// olderThanCreate reports whether the box backendID lists is older than rec's
+// create. atLoad is olderBoxBackends(rec) from before the peers were listed; it
+// is read again for an older create that answered while they were.
+func (s *ContainerServer) olderThanCreate(rec *forwardedCreation, atLoad []string, backendID string) bool {
+	return slices.Contains(atLoad, backendID) || slices.Contains(s.olderBoxBackends(rec), backendID)
+}
+
 // forwardedCreationState asks the peer a create for username was forwarded
 // to for the box, and reports false when there is no record or the peer gives
-// no usable answer. GetContainer calls it only when no peer lists the box,
-// which is what a failed create looks like. The record is dropped once the
-// box has settled or the peer no longer has it; a failed create keeps it, so
-// every poll reads the cause.
+// no usable answer. GetContainer calls it when no peer lists the box, which is
+// what a failed create looks like, or when the box listed is older than the
+// create (#4615). The record is dropped once the box has settled or the peer no
+// longer has it; a failed create keeps it, so every poll reads the cause.
 func (s *ContainerServer) forwardedCreationState(ctx context.Context, username string) (*pb.Container, bool) {
 	rec := s.loadForwardedCreation(username)
 	if rec == nil || s.peerPool == nil {
 		return nil, false
 	}
+	c, gone := s.askForwardedCreation(ctx, username, rec)
+	if gone {
+		s.forgetForwardedCreation(username, rec)
+	}
+	if c == nil {
+		return nil, false
+	}
+	switch c.GetState() {
+	case pb.ContainerState_CONTAINER_STATE_ERROR,
+		pb.ContainerState_CONTAINER_STATE_CREATING,
+		pb.ContainerState_CONTAINER_STATE_PROVISIONING:
+	default:
+		s.forgetForwardedCreation(username, rec)
+	}
+	return c, true
+}
+
+// askForwardedCreation reads username's box from the peer rec's create went to.
+// gone says that peer has no such box; a nil box without it, that the peer gave
+// no usable answer. The record is not changed.
+func (s *ContainerServer) askForwardedCreation(ctx context.Context, username string, rec *forwardedCreation) (c *pb.Container, gone bool) {
 	// A peer missing from the pool may be reconnecting (a tunnel drop
 	// removes it until discovery adds it back): keep the record.
 	peer := s.peerPool.Get(rec.backendID)
@@ -175,8 +242,7 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 		return nil, false
 	}
 	if code == http.StatusNotFound {
-		s.forgetForwardedCreation(username, rec)
-		return nil, false
+		return nil, true
 	}
 	if code != http.StatusOK {
 		return nil, false
@@ -185,7 +251,7 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &resp); err != nil || resp.GetContainer() == nil {
 		return nil, false
 	}
-	c := resp.GetContainer()
+	c = resp.GetContainer()
 	switch c.GetState() {
 	case pb.ContainerState_CONTAINER_STATE_ERROR:
 		c.ProvisioningError = provisioningErrorFor(ctx, c.ProvisioningError)
@@ -193,12 +259,11 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 		c.ProvisioningError = ""
 	default:
 		c.ProvisioningError = ""
-		s.forgetForwardedCreation(username, rec)
 	}
 	c.BackendId = peer.ID
 	c.Pool = s.resolvePool(c.BackendId)
 	c.SshHost = s.sshHost
-	return c, true
+	return c, false
 }
 
 // deleteForwardedCreation sends the delete of a box no peer lists to the peer
