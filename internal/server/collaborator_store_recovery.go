@@ -112,6 +112,9 @@ type collaboratorFamilyConfig struct {
 // collaboratorFamily carries the install's progress, so a retry resumes
 // after the last completed step.
 type collaboratorFamily struct {
+	// onLateInstall runs when the store arrives after a degraded start.
+	onLateInstall func()
+
 	cs   *ContainerServer
 	cfg  collaboratorFamilyConfig
 	deps collaboratorFamilyDeps
@@ -203,6 +206,10 @@ func (f *collaboratorFamily) adoptLocked(st *collaborator.Store) {
 
 // finishLocked runs steps 2 and 3, skipping what an earlier attempt did.
 func (f *collaboratorFamily) finishLocked(ctx context.Context, late bool) error {
+	if late && f.onLateInstall != nil {
+		// Collaborator accounts could not be recorded at start.
+		f.onLateInstall()
+	}
 	if !f.cfg.Registry {
 		return nil
 	}

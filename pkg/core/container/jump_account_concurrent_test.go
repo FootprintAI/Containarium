@@ -11,7 +11,7 @@ const testSSHKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMw0GUYQZVPWxSAC4T8RdKFG
 // stubJumpAccount replaces the host-side jump-account functions for the
 // duration of the test. Not parallel-safe (package-level seam), so the
 // tests that use it must not call t.Parallel.
-func stubJumpAccount(t *testing.T, create func(username, key string, verbose bool) error) {
+func stubJumpAccount(t *testing.T, create func(username, box, key string, verbose bool) error) {
 	t.Helper()
 	prevCreate, prevAdd := createJumpServerAccountFn, addAuthorizedKeyFn
 	createJumpServerAccountFn = create
@@ -40,7 +40,7 @@ func TestCreate_JumpAccountRunsConcurrentlyWithGuestStages(t *testing.T) {
 		}
 	}
 
-	stubJumpAccount(t, func(string, string, bool) error {
+	stubJumpAccount(t, func(string, string, string, bool) error {
 		select {
 		case <-networkWaited:
 			return nil
@@ -64,7 +64,7 @@ func TestCreate_JumpAccountRunsConcurrentlyWithGuestStages(t *testing.T) {
 func TestCreate_JumpAccountFailureStillFailsCreate(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
-	stubJumpAccount(t, func(string, string, bool) error {
+	stubJumpAccount(t, func(string, string, string, bool) error {
 		return errors.New("useradd exploded")
 	})
 

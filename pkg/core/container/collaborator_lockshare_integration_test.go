@@ -36,7 +36,7 @@ func holdInStep2(t *testing.T, prefix string) (arrived chan struct{}, release fu
 	t.Helper()
 	arrived = make(chan struct{}, 10*collaborator.MaxLockConns)
 	gate := make(chan struct{})
-	stubHostJumpAccounts(t, func(account, _ string, _ bool) error {
+	stubHostJumpAccounts(t, func(account, _, _ string, _ bool) error {
 		if strings.HasPrefix(account, prefix) {
 			arrived <- struct{}{}
 			<-gate
@@ -171,7 +171,7 @@ func TestRemoveCollaborator_WaitsForAddOfSameAccount(t *testing.T) {
 		hold func(t *testing.T, owner string) (incus.Backend, func(n int), func())
 	}{
 		{"add held in adduser", func(t *testing.T, owner string) (incus.Backend, func(int), func()) {
-			stubHostJumpAccounts(t, func(string, string, bool) error { return nil })
+			stubHostJumpAccounts(t, func(string, string, string, bool) error { return nil })
 			fake := newHangingBackend(t, "adduser")
 			return fake, func(n int) {
 				deadline := time.Now().Add(20 * time.Second)

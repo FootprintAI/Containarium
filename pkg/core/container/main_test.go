@@ -2,6 +2,7 @@ package container
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -15,5 +16,15 @@ func TestMain(m *testing.M) {
 	// is removed) unless a test stubs the lifecycle itself.
 	userExistsFn = func(string) bool { return true }
 	deleteJumpServerAccountFn = func(string, bool) error { return nil }
-	os.Exit(m.Run())
+	// No test may write the host's box records, groups or sudoers entries.
+	tmp, err := os.MkdirTemp("", "box-access-*")
+	if err != nil {
+		panic(err)
+	}
+	boxAccountDir, sudoersDir = filepath.Join(tmp, "records"), tmp
+	wrapperPath = filepath.Join(tmp, "containarium-shell")
+	addToBoxGroup = func(string) error { return nil }
+	code := m.Run()
+	_ = os.RemoveAll(tmp)
+	os.Exit(code)
 }

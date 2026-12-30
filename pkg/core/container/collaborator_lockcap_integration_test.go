@@ -63,7 +63,7 @@ func TestAddCollaborator_BurstOfAddsStaysWithinLockConnCap(t *testing.T) {
 
 	// Every add holds its lock for a while in step 2, so a burst without a cap
 	// has all of them open at once.
-	stubHostJumpAccounts(t, func(string, string, bool) error {
+	stubHostJumpAccounts(t, func(string, string, string, bool) error {
 		time.Sleep(100 * time.Millisecond)
 		return nil
 	})
