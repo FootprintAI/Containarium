@@ -13,7 +13,8 @@
 #   - an upgrade started while an earlier watchdog still runs is judged on its own
 #   - auto-update does not install a rolled-back release again (#4767)
 #   - on another HTTP port a bad release is rolled back and a good one kept, a
-#     bad one also when the release upgraded from passes port 8080 (#4768)
+#     bad one also when the release upgraded from passes port 8080 and another
+#     program answers there (#4768)
 #   - a good release is not rolled back because the restart moved it to another
 #     port
 #
@@ -42,10 +43,12 @@ PORT=8080
 W="$(mktemp -d /var/lib/upgrade-watchdog-test.XXXXXX)"
 chmod 0755 "$W"
 SENTINEL_PID=""
+OTHER_PID=""
 FAILED=0
 
 cleanup() {
   [ -z "$SENTINEL_PID" ] || kill "$SENTINEL_PID" 2>/dev/null || true
+  [ -z "$OTHER_PID" ] || kill "$OTHER_PID" 2>/dev/null || true
   systemctl stop containarium 2>/dev/null || true
   rm -rf "$W" /run/upgrade-watchdog-test-good
 }
@@ -337,21 +340,32 @@ case_auto_update() {
   show
   journalctl -u containarium --since "-6min" --no-pager -o cat | grep -E 'auto-update|\[upgrade\]' | tail -20 | sed 's/^/  | /' || true
 }
-# The unit gets another port after the daemon started, so the
-# old daemon passes PORT and the new one serves the other.
+# The unit gets another port after the daemon started, so the old daemon passes
+# PORT and the new one serves the other.
 case_port_moves() {
   say "the unit moves the daemon to another HTTP port with the restart"
-  PORT=8080; start_from "$W/good"
-  PORT=8090; dropin
-  PORT=8080; upgrade_to "$W/good2"
-  PORT=8090
+  start_from "$W/good"
+  PORT=8091; dropin
+  PORT=8090; upgrade_to "$W/good2"
+  PORT=8091
   check "log says the upgrade succeeded" until_ok 60 logged "upgrade succeeded"
-  check "log names the port" logged "serves /health on port 8090"
+  check "log names the port" logged "serves /health on port 8091"
   check "the healthy upgrade stays installed" same "$BIN" "$W/good2"
   check "daemon answers /health there" healthy
   show
-  PORT=8080
 }
+# Another program holds 8080, and answers everything with 200.
+other_on_8080() {
+  python3 -c '
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(("", 8080), H).serve_forever()' &
+  OTHER_PID=$!
+  until_ok 10 healthy || { echo "the other program did not come up"; exit 1; }
+}
+other_gone() { kill "$OTHER_PID"; wait "$OTHER_PID" 2>/dev/null || true; OTHER_PID=""; }
 
 if [ -n "$RELEASED" ]; then
   cp "$RELEASED" "$W/released"
@@ -359,9 +373,9 @@ if [ -n "$RELEASED" ]; then
   case_hangs "released daemon" "$W/released"
   case_slow_stop_hangs "released daemon" "$W/released"
   # It passes port 8080 whatever it serves (#4768).
-  PORT=8090
-  case_hangs "released daemon on another HTTP port" "$W/released"
-  PORT=8080
+  systemctl stop containarium; other_on_8080; PORT=8090
+  case_hangs "released daemon on another HTTP port, 8080 taken" "$W/released"
+  other_gone; PORT=8080
 fi
 if [ -z "${ONLY_RELEASED:-}" ]; then
   case_healthy "daemon under test" "$W/good" "$W/good2"
@@ -374,9 +388,7 @@ if [ -z "${ONLY_RELEASED:-}" ]; then
   case_two_upgrades
   case_auto_update
   PORT=8090
-  case_healthy "another HTTP port" "$W/good" "$W/good2"
   case_hangs "another HTTP port" "$W/good"
-  PORT=8080
   case_port_moves
 fi
 

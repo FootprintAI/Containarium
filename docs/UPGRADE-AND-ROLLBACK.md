@@ -49,19 +49,32 @@ Limits a reader needs to know before relying on these:
   rollback is not available. A reboot of the host within the window also ends
   the watch.
 - **Any `--http-port` works, from the first release with #4768 on.** The daemon
-  passes the watchdog the port it serves. If nothing answers there, the
-  watchdog asks the ports the new daemon listens on, because the restart can
+  passes the watchdog the port it serves. If the new daemon does not listen
+  there, the watchdog asks the ports it does listen on, because the restart can
   change the port: an edited unit counts from then on, and a port that is only
   in the saved daemon config is served once the daemon has read it from
-  Postgres (until then, or if it cannot, it serves the default 8080). What
-  counts is the version you upgrade *to*. Upgrading to an older release on
-  another port than 8080 is watched only if the daemon you upgrade from has
-  #4768, and then only on the port that one serves: do not change the port with
-  the same restart, or a good release is rolled back. To a release with #4768
-  that can still happen in three cases: the daemon runs behind a wrapper script
-  and the restart changes the port; REST was switched off by hand in the saved
-  config, not by a flag; or the port is only in the saved config, another
-  program holds 8080, and the daemon needs more than 90 s to start.
+  Postgres. Until then, or if it cannot read it, it serves the default 8080. An
+  answer from another program on the port does not count.
+- **A good release can still be rolled back because of its port** in these cases.
+  Upgrading to a release with #4768:
+  - The port is only in the saved config, another program holds 8080, and the
+    daemon needs more than 90 s to read that config (it waits for the core
+    containers and Postgres first).
+  - The watchdog cannot see the daemon's ports, for example behind a wrapper
+    script, and for more than 90 s the daemon does not serve the port of the
+    one it replaces: the restart changed the port, or the port is only in the
+    saved config. (Another program that answers on that port is then taken for
+    the daemon, and a bad release stays.)
+  - REST was switched off by hand in the saved config, not by a flag.
+
+  Installing an older release that has a working watchdog, from a daemon with
+  #4768 on another port than 8080 (what counts is the version you upgrade *to*):
+  - The same restart changes the port or switches REST off.
+  - The port is only in the saved config, and the start takes more than 90 s or
+    cannot read that config.
+
+  An explicit `--http-port` in the unit, not changed with the upgrade, avoids
+  all of these but the two about REST.
 - **The watchdog gives up after about 5 minutes if it cannot tell.** That is
   when the old daemon still has not stopped, or when `/health` answers but the
   service's main process is not the installed binary (for example a wrapper

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -137,28 +138,43 @@ func closedHealthURL(t *testing.T) string {
 const daemonAnswer = `{"status":"healthy","version":"v0.0.0-test"}`
 
 // The new daemon can serve another port than the replaced one: a good release
-// must not be rolled back for it.
-func TestWatchdogFindsNewDaemonOnAnotherPort(t *testing.T) {
+// must not be rolled back for it. Another program can hold the passed port: a
+// bad release must not be kept for its answer.
+func TestWatchdogJudgesNewDaemonByItsPorts(t *testing.T) {
+	const noPID = 1 << 30 // above the highest process ID, so /proc has nothing on it
 	for name, tc := range map[string]struct {
-		body string
-		main watchdogMain
-		want string
+		body    string // what the daemon answers, on another port than the passed one
+		foreign bool   // another program answers 200 at the passed address
+		main    watchdogMain
+		pid     int // 0: the daemon's
+		want    string
 	}{
-		"moved": {daemonAnswer, mainInstalled, "new"},
+		"moved":                      {body: daemonAnswer, main: mainInstalled, want: "new"},
+		"moved, other program there": {body: daemonAnswer, foreign: true, main: mainInstalled, want: "new"},
 		// Other listeners of the process are not its /health.
-		"answers something else": {"ok", mainInstalled, "old"},
+		"answers something else": {body: "ok", main: mainInstalled, want: "old"},
+		"only another program":   {body: "ok", foreign: true, main: mainInstalled, want: "old"},
 		// Only the new daemon may confirm the upgrade.
-		"nothing runs": {daemonAnswer, mainNone, "old"},
+		"nothing runs": {body: daemonAnswer, main: mainNone, want: "old"},
+		// Without a view of its ports the passed address decides, as ever.
+		"ports not readable": {body: daemonAnswer, foreign: true, main: mainInstalled, pid: noPID, want: "new"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pid, _ := standInDaemon(t, tc.body)
+			if tc.pid != 0 {
+				pid = tc.pid
+			}
+			passed := closedHealthURL(t)
+			if tc.foreign {
+				passed = healthServer(t, http.StatusOK)
+			}
 			orig := watchdogMainProcess
 			t.Cleanup(func() { watchdogMainProcess = orig })
 			watchdogMainProcess = func(string) (watchdogLook, error) { return watchdogLook{main: tc.main, pid: pid}, nil }
 			bin := filepath.Join(t.TempDir(), "containariumd")
 			writeExecutable(t, bin, "new")
 			writeExecutable(t, bin+".old", "old")
-			if err := RunUpgradeWatchdog(bin, closedHealthURL(t), 300*time.Millisecond, 0, 20*time.Millisecond, true); err != nil {
+			if err := RunUpgradeWatchdog(bin, passed, 300*time.Millisecond, 0, 20*time.Millisecond, true); err != nil {
 				t.Fatal(err)
 			}
 			if got, _ := os.ReadFile(bin); string(got) != tc.want {
@@ -203,22 +219,52 @@ func TestWatchdogDoesNotJudgeDaemonWithoutREST(t *testing.T) {
 	}
 }
 
-// A daemon from before #4768 passes port 8080, whatever it serves. The new
-// binary's watchdog then finds the address itself.
-func TestHandOverFindsRunningDaemonOnAnotherPort(t *testing.T) {
-	pid, port := standInDaemon(t, daemonAnswer)
-	orig := watchdogMainProcess
-	t.Cleanup(func() { watchdogMainProcess = orig })
-	watchdogMainProcess = func(string) (watchdogLook, error) {
-		return watchdogLook{main: mainPrevious, pid: pid}, nil
+// A daemon from before #4768 passes port 8080, whatever it serves, and another
+// program may hold that. The new binary's watchdog finds the address itself.
+func TestHandOverFindsTheRunningDaemon(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body    string
+		foreign bool
+		watched bool
+	}{
+		"another port":                        {daemonAnswer, false, true},
+		"another port, other program on 8080": {daemonAnswer, true, true},
+		"no /health, other program on 8080":   {"ok", true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pid, port := standInDaemon(t, tc.body)
+			passed := closedHealthURL(t)
+			if tc.foreign {
+				passed = healthServer(t, http.StatusOK)
+			}
+			orig := replacedDaemonPID
+			t.Cleanup(func() { replacedDaemonPID = orig })
+			replacedDaemonPID = func(string) int { return pid }
+			argsFile := fakeSystemdRun(t, "exit 0")
+			ok, err := HandOverUpgradeWatchdog(filepath.Join(t.TempDir(), "containariumd"), passed)
+			if ok != tc.watched || errors.Is(err, ErrUpgradeNotWatched) == tc.watched {
+				t.Fatalf("handed over = %v, %v; want %v", ok, err, tc.watched)
+			}
+			args, _ := os.ReadFile(argsFile)
+			if want := localHealthURL(port); tc.watched && !strings.Contains(string(args), want) {
+				t.Errorf("unit does not watch %s:\n%s", want, args)
+			}
+		})
 	}
-	argsFile := fakeSystemdRun(t, "exit 0")
-	if ok, err := HandOverUpgradeWatchdog(filepath.Join(t.TempDir(), "containariumd"), closedHealthURL(t)); !ok || err != nil {
-		t.Fatalf("handed over = %v, %v", ok, err)
+}
+
+// The watchdog's parent counts as the daemon only if it runs the replaced
+// binary: started by hand, it is a shell.
+func TestReplacedDaemonPID(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "containariumd")
+	if got := replacedDaemonPID(bin); got != 0 {
+		t.Errorf("no replaced binary: pid = %d, want 0", got)
 	}
-	args, _ := os.ReadFile(argsFile)
-	if want := localHealthURL(port); !strings.Contains(string(args), want) {
-		t.Errorf("unit does not watch %s:\n%s", want, args)
+	if err := os.Symlink("/proc/"+strconv.Itoa(os.Getppid())+"/exe", bin+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if got := replacedDaemonPID(bin); got != os.Getppid() {
+		t.Errorf("pid = %d, want the parent %d", got, os.Getppid())
 	}
 }
 
@@ -232,15 +278,30 @@ func TestListeningPorts(t *testing.T) {
 		defer func() { _ = lis.Close() }()
 		want = append(want, lis.Addr().(*net.TCPAddr).Port)
 	}
-	got := listeningPorts("/proc", os.Getpid())
+	got, known := listeningPorts("/proc", os.Getpid())
+	if !known {
+		t.Fatal("own ports not readable")
+	}
 	for _, p := range want {
 		if !slices.Contains(got, p) {
 			t.Errorf("port %d missing in %v", p, got)
 		}
 	}
 	// Only the process's own sockets, not all of its network namespace.
-	if other := listeningPorts("/proc", os.Getppid()); slices.Contains(other, want[0]) {
+	if other, _ := listeningPorts("/proc", os.Getppid()); slices.Contains(other, want[0]) {
 		t.Errorf("port %d of this process reported for its parent", want[0])
+	}
+
+	// Nothing read is not the same as no port.
+	proc := t.TempDir()
+	if _, known := listeningPorts(proc, 7); known {
+		t.Error("no such process, but its ports are known")
+	}
+	if err := os.MkdirAll(filepath.Join(proc, "7", "fd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, known := listeningPorts(proc, 7); known {
+		t.Error("no socket table, but the ports are known")
 	}
 }
 

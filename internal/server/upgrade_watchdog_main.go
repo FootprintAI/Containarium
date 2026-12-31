@@ -31,7 +31,7 @@ const (
 // watchdogLook is the daemon's service at one moment.
 type watchdogLook struct {
 	main watchdogMain
-	// pid is the main process if it is a daemon known by its binary, else 0.
+	// pid is the main process if it runs the installed binary, else 0.
 	pid int
 	// stopping: systemd is stopping the service, or waiting for what a main
 	// process that has already exited left behind.
@@ -127,7 +127,7 @@ var watchdogMainProcess = func(binaryPath string) (watchdogLook, error) {
 		look.main, look.pid = mainInstalled, found.pid
 		return look, nil
 	case sameFile(exe, binaryPath+".old"):
-		look.main, look.pid = mainPrevious, found.pid
+		look.main = mainPrevious
 		return look, nil
 	}
 	return look, fmt.Errorf("main process %d runs neither %q nor the binary it replaced", found.pid, binaryPath)

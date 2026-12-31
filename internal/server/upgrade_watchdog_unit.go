@@ -47,10 +47,9 @@ func HandOverUpgradeWatchdog(binaryPath, healthURL string) (bool, error) {
 	// The daemon being replaced still runs. If its /health does not answer
 	// now, it will not answer for a good release either (--rest=false), and
 	// rolling back on that would undo a working upgrade.
-	passed := healthURL
-	healthURL, err := runningHealthURL(binaryPath, passed)
+	healthURL, err := runningHealthURL(binaryPath, healthURL)
 	if err != nil {
-		log.Printf("[upgrade-watchdog] WARNING: %s did not answer before the restart (%v) — cannot judge this upgrade, so it is not watched and there is no automatic rollback; the previous binary stays at %s.old", passed, err, binaryPath)
+		log.Printf("[upgrade-watchdog] WARNING: %s did not answer before the restart (%v) — cannot judge this upgrade, so it is not watched and there is no automatic rollback; the previous binary stays at %s.old", healthURL, err, binaryPath)
 		return false, ErrUpgradeNotWatched
 	}
 
