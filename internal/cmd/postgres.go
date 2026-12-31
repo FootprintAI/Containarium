@@ -139,8 +139,9 @@ func corePostgresDSN(host corePostgresHost, password func() (string, string, err
 
 // newDaemonPostgresLookup is the lookup the server repeats while it has no
 // connection string (#4769). It keeps one Incus client, and logs a line only
-// when it differs from the last one, because it runs on every retry. nil on a
-// runtime without Incus.
+// when it differs from the last one, because it runs on every retry. For the
+// same reason it warns about the compiled-in default password only the first
+// time it uses it (#4827). nil on a runtime without Incus.
 func newDaemonPostgresLookup(host corePostgresHost, logf func(string, ...any)) func() (string, error) {
 	if host == nil {
 		return nil
@@ -156,7 +157,18 @@ func newDaemonPostgresLookup(host corePostgresHost, logf func(string, ...any)) f
 			logf("%s", line)
 		}
 	}
+	warned := false
+	password := func() (string, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if warned {
+			return server.ResolvePostgresPasswordQuiet()
+		}
+		pw, source, err := server.ResolvePostgresPassword()
+		warned = err == nil && source == "default"
+		return pw, source, err
+	}
 	return func() (string, error) {
-		return corePostgresDSN(host, server.ResolvePostgresPasswordQuiet, onChange)
+		return corePostgresDSN(host, password, onChange)
 	}
 }
