@@ -240,11 +240,30 @@ func (v SentinelVerifier) HasEd25519() bool { return v.hasEd25519() || v.pubUnus
 // hasHMAC reports whether a usable legacy HMAC secret is configured.
 func (v SentinelVerifier) hasHMAC() bool { return len(v.secret) >= SentinelMinSecretLen }
 
+// SentinelSigAlgorithm names the algorithm a sentinel signature header value
+// was made with.
+type SentinelSigAlgorithm string
+
+const (
+	SentinelSigEd25519 SentinelSigAlgorithm = "ed25519"
+	SentinelSigHMAC    SentinelSigAlgorithm = "hmac"
+)
+
+// SentinelSignatureAlgorithm returns the algorithm named by a sentinel
+// signature header value: ed25519 for the tagged form, legacy HMAC for
+// anything else. CanVerify uses the same rule.
+func SentinelSignatureAlgorithm(sig string) SentinelSigAlgorithm {
+	if strings.HasPrefix(sig, sentinelEd25519SigPrefix) {
+		return SentinelSigEd25519
+	}
+	return SentinelSigHMAC
+}
+
 // CanVerify reports whether this verifier holds the key needed to check a
 // signature of the given header value: ed25519-tagged needs the public key,
 // anything else needs the HMAC secret.
 func (v SentinelVerifier) CanVerify(sig string) bool {
-	if strings.HasPrefix(sig, sentinelEd25519SigPrefix) {
+	if SentinelSignatureAlgorithm(sig) == SentinelSigEd25519 {
 		return v.hasEd25519()
 	}
 	return v.hasHMAC()

@@ -307,8 +307,11 @@ sentinel signs with ed25519, sentinel auto-update on that host logs one
 move the sentinel first. Someone who can alter traffic on a plain-HTTP sentinel
 hop can use this to choose the binary the host installs.
 
-The fix is Step 1: give the host the public key. To refuse such answers in the
-meantime, opt in on that host (#4573):
+The fix is Step 1: give the host the public key and the HMAC opt-in, so it
+keeps accepting the sentinel's HMAC signatures until Step 2. If the sentinel
+already signs with ed25519, adding only the public key is enough; if you follow
+Step 1 while the sentinel still signs with HMAC, remove the opt-in in Step 3b
+later. To refuse such answers in the meantime, opt in on that host (#4573):
 
 ```bash
 # As root on the daemon host.
@@ -335,7 +338,7 @@ sudo systemctl restart containarium
 | Daemon logs `sentinel auth failed` / keysync 401 right after Step 2 | A daemon didn't get the public key in Step 1 (skipped host, or not restarted). Re-do Step 1 on it. |
 | Daemon logs `sentinel auth failed` / keysync 401 right after Step 1, or after taking a release with #4567 | The daemon has the public key but not `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1`, while its sentinel still signs with HMAC. Set the opt-in and restart the daemon, or finish Step 2. |
 | `CONTAINARIUM_SENTINEL_PUBLIC_KEY is set but invalid` | The value is truncated or not the base64 from `keygen`. Re-copy the whole line and restart the daemon. Until then the daemon does not fall back to the shared secret (#4573): key sync, cert sync, peer discovery and auto-update are refused unless `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` is set and the sentinel signs with HMAC. |
-| `[auto-update] check failed: ... no key to verify it` | `CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED=1` is set and the host has no key for the algorithm the sentinel signs with. Install the public key (Step 1) and restart the daemon. |
+| `[auto-update] check failed: ... no key to verify it` | `CONTAINARIUM_AUTO_UPDATE_REQUIRE_SIGNED=1` is set and the host has no key for the algorithm the sentinel signs with. If the sentinel signs with ed25519, install the public key (Step 1). If it still signs with HMAC, install the shared secret (`CONTAINARIUM_SENTINEL_AUTH_SECRET`); a host that also has the public key needs `CONTAINARIUM_SENTINEL_ALLOW_HMAC=1` until Step 2. Restart the daemon. |
 | Peer discovery `signature verify failed` | Sentinel signing key and daemon public key are from different `keygen` runs. Regenerate once and redistribute. |
 | Tenant SSH `Permission denied` after migration | The frozen-sshpiper-map failure mode (#341) — a daemon's keysync is 401-ing. Check the daemon's journal for `sentinel auth failed`. |
 
