@@ -161,3 +161,60 @@ func post(t *testing.T, url, tok string) (int, string) {
 	}
 	return resp.StatusCode, string(b)
 }
+
+// Over HTTP: a restricted registered provider refuses a management path before
+// the key is spent, and still serves the model calls.
+func TestGateway_RestrictedRegisteredProvider(t *testing.T) {
+	var got []string
+	up := fakeUpstream(t, func(r *http.Request) { got = append(got, r.Method+" "+r.URL.Path) }, `{"usage":{}}`)
+	defer up.Close()
+	provs, err := ProvidersFromEnv([]string{"ACMEAI_UPSTREAM_URL=" + up.URL, "CONTAINARIUM_GATEWAY_RESTRICT_REGISTERED=1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := []byte("s")
+	srv := httptest.NewServer(New(Config{Secret: secret, Providers: provs, ProviderKeys: map[string]string{"acmeai": "REAL"}}).Handler())
+	defer srv.Close()
+	tok, err := MintToken(secret, GatewayClaims{Tenant: "t", Provider: "acmeai"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{
+		"/v1/chat/completions": http.StatusOK,
+		"/props":               http.StatusForbidden,
+		"/slots/0":             http.StatusForbidden,
+		"/v1/models":           http.StatusForbidden, // POST: the list is GET only
+	} {
+		if status, body := post(t, srv.URL+"/v1/model/acmeai"+path, tok); status != want {
+			t.Errorf("POST %s: status = %d %q, want %d", path, status, body, want)
+		}
+	}
+	if len(got) != 1 || got[0] != "POST /v1/chat/completions" {
+		t.Errorf("upstream saw %v, want only the chat call", got)
+	}
+}
+
+// slowRevocations answers only when the lookup's own deadline ends it.
+type slowRevocations struct{}
+
+func (slowRevocations) IsRevoked(ctx context.Context, _ string) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+func TestIsRevoked_UnknownCases(t *testing.T) {
+	for name, tc := range map[string]struct {
+		revs RevocationChecker
+		jti  string
+	}{
+		"token without an id": {NewMemRevocations(), ""},
+		"lookup times out":    {slowRevocations{}, "abc"},
+	} {
+		for _, failClosed := range []bool{false, true} {
+			g := New(Config{Secret: []byte("s"), Revocations: tc.revs, RevocationFailClosed: failClosed})
+			if revoked, unknown := g.isRevoked(context.Background(), tc.jti); revoked || unknown != failClosed {
+				t.Errorf("%s, failClosed=%v: revoked=%v unknown=%v", name, failClosed, revoked, unknown)
+			}
+		}
+	}
+}

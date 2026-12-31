@@ -2827,7 +2827,12 @@ skipAppHosting:
 				log.Printf("Warning: model-gateway revocation check is off until the JWT revocation list installs in-process (Postgres unavailable at startup); revoked gateway tokens are rejected from the install on, with no restart")
 			} else {
 				log.Printf("Warning: model-gateway has no revocation store (no Postgres) — issued gateway tokens cannot be killed before they expire")
+				if revocationFailClosed {
+					log.Printf("Warning: %s is on and there is no revocation store: every model call is refused", appconfig.EnvGatewayRevocationFailClosed)
+				}
 			}
+			log.Printf("model-gateway: revocation fail-closed=%t, registered providers restricted=%t (each is on only when its variable is exactly \"1\")",
+				revocationFailClosed, os.Getenv(appconfig.EnvGatewayRestrictRegistered) == "1")
 			// Per-tenant quota + the graduated response ladder. Nil unless the
 			// operator configured a budget or turned the detectors on, so an
 			// existing deployment's behavior is unchanged by the upgrade.
@@ -2875,7 +2880,7 @@ skipAppHosting:
 				gwOwnerRevocations = gatewayRevocationsLive.owners
 				log.Printf("Warning: model-gateway owner revocations are in-memory until the JWT revocation list installs in-process (Postgres unavailable at startup); cutoffs recorded meanwhile are carried into Postgres then")
 			} else {
-				gwOwnerRevocations = gatewayOwnerRevocations(ownerRevocationStoreLocal)
+				gwOwnerRevocations = gatewayOwnerRevocations(ownerRevocationStoreLocal, revocationFailClosed)
 			}
 			// One typed event per proxied call, read back by TailRunLog (#2928).
 			gwCalls := modelgateway.NewCallLog()

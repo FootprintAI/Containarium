@@ -349,7 +349,7 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 	// revoked token never causes the real provider key to be touched.
 	revoked, unknown := g.isRevoked(r.Context(), claims.ID)
 	if unknown {
-		http.Error(w, revocationUnknownMessage, http.StatusServiceUnavailable)
+		g.refuseUnknownRevocation(w, claims, provName)
 		return
 	}
 	if revoked {
@@ -365,7 +365,7 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 	// — a revoked token must never cause a real provider key to be touched.
 	ownerRevoked, unknown := g.isOwnerRevoked(r.Context(), claims)
 	if unknown {
-		http.Error(w, revocationUnknownMessage, http.StatusServiceUnavailable)
+		g.refuseUnknownRevocation(w, claims, provName)
 		return
 	}
 	if ownerRevoked {
@@ -695,7 +695,7 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 			// err can name the upstream's address, which a box has no need to
 			// know, so the text goes to the operator's log only.
 			g.cfg.Logger.Printf("model-gateway: upstream call failed tenant=%q provider=%s: %v", claims.Tenant, provName, err)
-			http.Error(w, "upstream error: "+transportErrorText(classifyTransportError(err)), http.StatusBadGateway)
+			http.Error(w, "upstream error: "+UpstreamFailureText(err), http.StatusBadGateway)
 		},
 	}
 
@@ -758,6 +758,15 @@ func (g *Gateway) handleModel(w http.ResponseWriter, r *http.Request) {
 	}()
 	proxy.ServeHTTP(sw, r)
 	aborted = false
+}
+
+// refuseUnknownRevocation answers a call refused because RevocationFailClosed is
+// on and the revocation check could not be made.
+func (g *Gateway) refuseUnknownRevocation(w http.ResponseWriter, claims *GatewayClaims, provider string) {
+	g.cfg.Logger.Printf("model-gateway: REFUSED tenant=%q skill=%q provider=%s jti=%s: cannot check revocation and fail-closed is on",
+		claims.Tenant, claims.SkillID, provider, claims.ID)
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, revocationUnknownMessage, http.StatusServiceUnavailable)
 }
 
 // statusWriter wraps http.ResponseWriter to capture the response status code for

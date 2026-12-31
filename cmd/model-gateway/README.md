@@ -153,6 +153,13 @@ refused. A socket carries the same `response.create` payloads as
 frames the gateway's metering and inbound scan do not read, so it is not
 forwarded. A Codex CLI that prefers the socket must fall back to HTTP.
 
+### When revocation cannot be checked
+
+By default a call is allowed, with a warning in the log, when the revocation
+store does not answer. `CONTAINARIUM_GATEWAY_REVOCATION_FAIL_CLOSED=1` refuses
+it instead, with a `503` and `Retry-After`. It also refuses when there is no
+store at all, so on a daemon without Postgres it stops every model call.
+
 ### Revoking a token
 
 ```

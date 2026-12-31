@@ -34,7 +34,7 @@ func TestGatewayOwnerRevocations_WiringChoice(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := gatewayOwnerRevocations(tc.pg)
+			got := gatewayOwnerRevocations(tc.pg, false)
 			if got == nil {
 				t.Fatal("no owner-revocation store at all — RevokeByKeyOwner would always refuse")
 			}

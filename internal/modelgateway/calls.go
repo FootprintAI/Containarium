@@ -149,7 +149,11 @@ func newCall(claims *GatewayClaims, provider, model string, owner pb.GatewayKeyO
 	}
 }
 
-// transportErrorText says in words what kind of failure e is, for the box.
+// UpstreamFailureText says what kind of failure err is without its text, which
+// can name the upstream's address. For answers a box or a client reads.
+func UpstreamFailureText(err error) string { return transportErrorText(classifyTransportError(err)) }
+
+// transportErrorText is UpstreamFailureText for an already classified error.
 func transportErrorText(e pb.GatewayTransportError) string {
 	switch e {
 	case pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_DIAL:

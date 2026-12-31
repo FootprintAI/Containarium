@@ -226,13 +226,13 @@ const ownerRevocationLookupTimeout = 500 * time.Millisecond
 // revoked.
 //
 // By default it fails OPEN on a lookup error, for the same reason and with the
-// same consequences as isRevoked (unknown means the same as there): signature, issuer, expiry and provider binding
-// have all been checked by the time this runs, so a store outage degrades to
+// same consequences as isRevoked (unknown means the same as there):
+// signature, issuer, expiry and provider binding have all been checked by the time this runs, so a store outage degrades to
 // the protection that existed before this check rather than taking every
 // tenant's model traffic down with the database.
 //
-// A token with no key_owner, or a gateway with no owner-revocation store, skips
-// the lookup entirely.
+// A token with no key_owner skips the lookup. So does a gateway with no
+// owner-revocation store, unless RevocationFailClosed is on.
 func (g *Gateway) isOwnerRevoked(ctx context.Context, claims *GatewayClaims) (revoked, unknown bool) {
 	if claims.KeyOwner == "" {
 		return false, false
