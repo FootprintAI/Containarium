@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -537,5 +538,62 @@ func TestMintVerify_RoundTrip(t *testing.T) {
 	}
 	if _, err := VerifyToken([]byte("nope"), tok); err == nil {
 		t.Error("verify with wrong secret should fail")
+	}
+}
+
+// TestGateway_CutStreamIsNotCompleted: an upstream SSE stream the upstream cuts
+// mid-flight (connection dropped before the chunked body terminates) must not
+// reach the caller as a finished response ([DONE]) nor count as a completed
+// call (#4704).
+func TestGateway_CutStreamIsNotCompleted(t *testing.T) {
+	secret := []byte("s")
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("upstream ResponseWriter cannot hijack")
+			return
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		ev := `data: {"choices":[{"delta":{"content":"hello"}}]}` + "\n\n"
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+		_, _ = buf.WriteString(strings.ToLower(strconv.FormatInt(int64(len(ev)), 16)) + "\r\n" + ev + "\r\n")
+		_ = buf.Flush()
+		_ = conn.Close() // cut: no terminating 0-length chunk, no [DONE]
+	}))
+	defer up.Close()
+
+	providers := DefaultProviders()
+	providers["gemini-openai"].UpstreamURL = up.URL
+	gw := New(Config{Secret: secret, Providers: providers, ProviderKeys: map[string]string{"gemini-openai": "K"}})
+	srv := httptest.NewServer(gw.Handler())
+	defer srv.Close()
+
+	tok, _ := MintToken(secret, GatewayClaims{Tenant: "t", Provider: "gemini-openai"}, time.Minute)
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/model/gemini-openai/v1beta/openai/chat/completions",
+		strings.NewReader(`{"model":"m","stream":true}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, rerr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if rerr == nil {
+		t.Error("the cut stream reached the caller as a clean read")
+	}
+	if strings.Contains(string(body), "[DONE]") {
+		t.Errorf("the cut stream was marked [DONE]: %q", string(body))
+	}
+	waitFor(t, "failed=1", func() bool {
+		inflight, _, failed := gatewayStatus(t, srv.URL)
+		return inflight == 0 && failed == 1
+	})
+	if _, completed, _ := gatewayStatus(t, srv.URL); completed != 0 {
+		t.Errorf("completed = %d, want 0 (a cut stream is not a completed call)", completed)
 	}
 }

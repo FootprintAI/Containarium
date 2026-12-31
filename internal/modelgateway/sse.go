@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"strings"
+	"sync"
 )
 
 // SSE (server-sent events) interception for the OpenAI-compatible streaming
@@ -363,6 +364,39 @@ func normalizeNonStreamToolFinish(decoded map[string]any) bool {
 // whole. Generated images arrive as a single event of many MiB.
 const maxSSELine = 32 * 1024 * 1024
 
+// streamErrReader wraps the filtered stream's pipe reader for the reverse
+// proxy. A stream cut by the upstream (filterSSEStream closes the pipe with an
+// error) reads as a clean EOF here so the proxy returns to the gateway, which
+// records the cut call and then aborts the client connection itself. Without
+// this the proxy would take the cut stream as a finished response.
+type streamErrReader struct {
+	r   io.ReadCloser
+	mu  sync.Mutex
+	err error
+}
+
+func (s *streamErrReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		s.mu.Lock()
+		if s.err == nil {
+			s.err = err
+		}
+		s.mu.Unlock()
+		return n, io.EOF
+	}
+	return n, err
+}
+
+func (s *streamErrReader) Close() error { return s.r.Close() }
+
+// Err reports the error the filtered stream ended with, nil for a whole one.
+func (s *streamErrReader) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
 // filterSSEStream copies an OpenAI-style SSE stream from src to dst, holding
 // back the trailing window so a system-prompt leak is redacted before emission,
 // and invoking onUsage with any final usage block. Content is re-emitted as
@@ -596,9 +630,19 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 	if loopErr == nil && !redacted {
 		_ = writeContent(pending.String())
 	}
-	if loopErr == nil && errors.Is(sc.Err(), bufio.ErrTooLong) {
-		loopErr = fmt.Errorf("upstream stream event exceeds %d MiB", maxSSELine>>20)
-		log.Printf("[model-gateway] %v; stream cut", loopErr)
+	// Any non-nil read error means the upstream stream was cut (connection
+	// reset, truncated body, oversized event): record it so the client sees an
+	// error instead of a clean EOF, and [DONE] is not emitted below — a cut
+	// stream must not be taken for a complete one.
+	if loopErr == nil {
+		if err := sc.Err(); err != nil {
+			if errors.Is(err, bufio.ErrTooLong) {
+				loopErr = fmt.Errorf("upstream stream event exceeds %d MiB", maxSSELine>>20)
+			} else {
+				loopErr = fmt.Errorf("upstream stream read: %w", err)
+			}
+			log.Printf("[model-gateway] %v; stream cut", loopErr)
+		}
 	}
 	if loopErr == nil && !doneSent {
 		_, _ = dst.Write([]byte("data: [DONE]\n\n"))
