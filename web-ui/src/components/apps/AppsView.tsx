@@ -75,7 +75,7 @@ export default function AppsView({ apps, isLoading, error, onStopApp, onStartApp
       {apps.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 py-16">
           <p className="text-sm text-[var(--text-secondary)]">No applications found</p>
-          <p className="text-xs text-[var(--text-muted)]">Make sure a running box exists for &lt;username&gt; first, then deploy using the CLI with CONTAINARIUM_TOKEN (from <code>containarium token generate</code>):</p>
+          <p className="text-xs text-[var(--text-muted)]">Make sure a running box exists for &lt;username&gt; first, then deploy using the CLI with CONTAINARIUM_TOKEN (from <code>containarium token generate --username &lt;username&gt; --secret-file /etc/containarium/jwt.secret --raw</code>):</p>
           <pre className="max-w-full whitespace-pre-wrap rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-4 py-2 text-xs text-[var(--text-secondary)]">
             containarium app deploy myapp --source . --port 3000 --http --server &lt;url&gt; --user &lt;username&gt;
           </pre>

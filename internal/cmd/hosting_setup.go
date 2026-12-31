@@ -315,7 +315,7 @@ func printSetupSummary(result *hosting.SetupResult) {
 	fmt.Println("  3. Create a box for the user (if one does not exist yet), then deploy an application")
 	fmt.Println("     using CONTAINARIUM_TOKEN (from 'containarium token generate --username <username> --secret-file /etc/containarium/jwt.secret --raw'):")
 	fmt.Println()
-	fmt.Println("     containarium create <username>")
+	fmt.Println("     containarium create <username> --ssh-key <path-to-public-key>")
 	fmt.Println("     containarium app deploy myapp --source . --port 3000 --http --server <url> --user <username>")
 	fmt.Println()
 	fmt.Println("  4. Access your app at:")

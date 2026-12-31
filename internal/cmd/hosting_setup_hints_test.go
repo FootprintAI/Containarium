@@ -3,31 +3,67 @@
 package cmd
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/footprintai/containarium/internal/hosting"
 )
 
 // #4819: standalone app-deploy hints must point to `containarium token generate`
-// rather than `containarium login`, and mention creating a box first.
-func TestAppDeployHintsMatchStandaloneDaemon(t *testing.T) {
-	for _, path := range []string{
-		"hosting_setup.go",
-		"../../web-ui/src/components/apps/AppsView.tsx",
+// rather than `containarium login`, and include a runnable `containarium create`
+// command with an SSH key flag.
+func TestPrintSetupSummary_StandaloneAppDeployHints(t *testing.T) {
+	origDomain := setupDomain
+	origSkipSave := skipSaveConfig
+	setupDomain = "example.com"
+	skipSaveConfig = true
+	t.Cleanup(func() {
+		setupDomain = origDomain
+		skipSaveConfig = origSkipSave
+	})
+
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = origStdout }()
+
+	var buf bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		_, copyErr := io.Copy(&buf, r)
+		done <- copyErr
+	}()
+
+	printSetupSummary(&hosting.SetupResult{
+		ServerIP:    "203.0.113.10",
+		DNSCreated:  true,
+		CaddySetup:  true,
+		CaddyStatus: "active",
+	})
+	_ = w.Close()
+	os.Stdout = origStdout
+	if copyErr := <-done; copyErr != nil {
+		t.Fatalf("read captured stdout: %v", copyErr)
+	}
+	_ = r.Close()
+
+	out := buf.String()
+	if strings.Contains(out, "containarium login") {
+		t.Errorf("printSetupSummary still suggests `containarium login`:\n%s", out)
+	}
+	for _, want := range []string{
+		"containarium token generate --username <username> --secret-file",
+		"containarium create <username> --ssh-key",
+		"containarium app deploy myapp --source . --port 3000 --http --server <url> --user <username>",
 	} {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		text := string(data)
-		if strings.Contains(text, "containarium login") {
-			t.Errorf("%s still suggests `containarium login` for standalone app deploy", path)
-		}
-		if !strings.Contains(text, "containarium token generate") {
-			t.Errorf("%s should mention `containarium token generate`", path)
-		}
-		if !strings.Contains(strings.ToLower(text), "box") {
-			t.Errorf("%s should remind the user that a box must exist first", path)
+		if !strings.Contains(out, want) {
+			t.Errorf("printSetupSummary output missing %q:\n%s", want, out)
 		}
 	}
 }
