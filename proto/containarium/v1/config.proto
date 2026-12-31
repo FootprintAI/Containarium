@@ -649,6 +649,11 @@ message TriggerUpgradeResponse {
 // GetUpgradeStatusRequest polls an upgrade started by TriggerUpgrade.
 message GetUpgradeStatusRequest {
   string upgrade_id = 1;
+
+  // Backend that runs the upgrade: the backend_id given to TriggerUpgrade.
+  // Empty = the local daemon; a peer id forwards the poll to that peer, which
+  // keeps the job in its own memory. #4824.
+  string backend_id = 2;
 }
 
 // GetUpgradeStatusResponse reports an upgrade's progress. Note: a local

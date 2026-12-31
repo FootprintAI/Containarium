@@ -204,8 +204,8 @@ containarium backends upgrade <backend-id> --server http://<host>:8080
 - **The upgrade is asynchronous.** The command returns a job id and the
   daemon restarts. If the version does not change, run
   `containarium backends upgrade-status <job-id>`: it shows whether the upgrade
-  failed, and why. It knows only jobs of the daemon it asks, and only until that
-  daemon restarts. A `--github-tag` download has no overall time limit; it fails
+  failed, and why. For a peer, add its id: `upgrade-status <job-id> <backend-id>`.
+  A job is known only until the daemon that runs it restarts. A `--github-tag` download has no overall time limit; it fails
   after one minute without data. A peer restarts `containarium-tunnel` first, then
   `containarium` (`checkAndUpdate` in [autoupdate.go](../internal/server/autoupdate.go)).
 - **Auto-update writes beside the running binary.** The updater stages

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -4214,7 +4215,8 @@ func (s *ContainerServer) TriggerUpgrade(ctx context.Context, req *pb.TriggerUpg
 // Returns status "unknown" for an unrecognized id — including the common case
 // where a successful local self-upgrade restarted the daemon and dropped the
 // in-memory job; callers should compare the backend version in ListBackends.
-// #354.
+// A peer backend_id forwards the poll to that peer, which holds its own jobs
+// (#4824). #354.
 func (s *ContainerServer) GetUpgradeStatus(ctx context.Context, req *pb.GetUpgradeStatusRequest) (*pb.GetUpgradeStatusResponse, error) {
 	if err := auth.RequireRole(ctx, auth.RoleAdmin); err != nil {
 		return nil, err
@@ -4228,6 +4230,32 @@ func (s *ContainerServer) GetUpgradeStatus(ctx context.Context, req *pb.GetUpgra
 	if req.UpgradeId == "" {
 		return nil, status.Error(codes.InvalidArgument, "upgrade_id is required")
 	}
+
+	// Remote backend → ask the owning peer. Done before upgradeMu is taken, so
+	// a slow peer cannot block local upgrades. backend_id is not passed on: the
+	// peer looks the job up in its own memory.
+	if req.BackendId != "" && req.BackendId != s.localBackendID() {
+		if s.peerPool == nil {
+			return nil, status.Errorf(codes.Unavailable, "backend %q: no peer pool configured on this daemon", req.BackendId)
+		}
+		peer := s.peerPool.Get(req.BackendId)
+		if peer == nil {
+			return nil, status.Errorf(codes.NotFound, "backend %q not found (see 'containarium backends list')", req.BackendId)
+		}
+		respBody, st, err := peer.ForwardRequest("GET", "/v1/upgrades/"+url.PathEscape(req.UpgradeId), extractAuthToken(ctx), nil)
+		if err != nil {
+			return nil, status.Errorf(codes.Unavailable, "forward upgrade status to %s: %v", req.BackendId, err)
+		}
+		if st >= 400 {
+			return nil, status.Errorf(codes.Internal, "peer %s returned status %d for upgrade status", req.BackendId, st)
+		}
+		var resp pb.GetUpgradeStatusResponse
+		if err := peerReplyJSON.Unmarshal(respBody, &resp); err != nil {
+			return nil, status.Errorf(codes.Internal, "parse peer %s upgrade status response: %v", req.BackendId, err)
+		}
+		return &resp, nil
+	}
+
 	// Read the job's fields under the same lock TriggerUpgrade's completion
 	// goroutine writes them under — job is a plain struct, not synchronized
 	// itself, so unlocking before reading its fields (as this used to do)
