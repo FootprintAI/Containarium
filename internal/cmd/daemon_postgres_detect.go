@@ -57,7 +57,10 @@ func resolvePostgresDSN(flagDSN string, host corePostgresHost, password func() (
 // runs setup again (#4255).
 func detectReadyCorePostgres(host corePostgresHost) (string, error) {
 	info, err := host.FindContainerByRole(incus.RolePostgres)
-	if err != nil || info.IPAddress == "" {
+	if err != nil {
+		return "", fmt.Errorf("%w: look up core-postgres container: %w", errNoReadyPostgres, err)
+	}
+	if info == nil || info.IPAddress == "" {
 		return "", fmt.Errorf("%w: no core-postgres container found or has no IP", errNoReadyPostgres)
 	}
 	pending, err := server.CoreSetupPending(host, info.Name)

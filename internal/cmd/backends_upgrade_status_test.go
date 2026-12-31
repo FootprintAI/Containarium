@@ -57,7 +57,53 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// The hint names a job this daemon can answer for, so not one on a peer.
+func TestRunBackendsUpgradeStatus_Peer(t *testing.T) {
+	body := `{"status":"failed","error":"download: no data"}`
+	var path, query string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, query = r.URL.EscapedPath(), r.URL.RawQuery
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	origServer, origToken := serverAddr, authToken
+	t.Cleanup(func() { serverAddr, authToken = origServer, origToken })
+	serverAddr, authToken = srv.URL, ""
+
+	run := func(args ...string) (string, error) {
+		if err := backendsUpgradeStatusCmd.Args(backendsUpgradeStatusCmd, args); err != nil {
+			t.Fatalf("args %v refused: %v", args, err)
+		}
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		err := runBackendsUpgradeStatus(cmd, args)
+		return out.String(), err
+	}
+
+	_, err := run("upg-1", "peer-1")
+	if got, want := errText(err), "upgrade failed: download: no data"; got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+	if path != "/v1/upgrades/upg-1" || query != "backend_id=peer-1" {
+		t.Errorf("request = %q ? %q", path, query)
+	}
+
+	_, _ = run("upg/1", "peer&1")
+	if path != "/v1/upgrades/upg%2F1" || query != "backend_id=peer%261" {
+		t.Errorf("ids are not escaped: %q ? %q", path, query)
+	}
+
+	body = `{"status":"unknown"}`
+	out, err := run("upg-1", "peer-1")
+	if err != nil || !strings.Contains(out, "Backend peer-1 does not know the job") {
+		t.Errorf("unknown on a peer: err = %v, output = %q", err, out)
+	}
+	if _, err := run("upg-1"); err != nil || query != "" {
+		t.Errorf("without a backend id: err = %v, query = %q", err, query)
+	}
+}
+
+// The hint for a peer upgrade names the peer, which is the one with the job.
 func TestRunBackendsUpgrade_StatusHint(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"upgradeId":"upg-1","status":"in_progress"}`))
@@ -67,15 +113,21 @@ func TestRunBackendsUpgrade_StatusHint(t *testing.T) {
 	t.Cleanup(func() { serverAddr, authToken = origServer, origToken })
 	serverAddr, authToken = srv.URL, ""
 
-	for _, args := range [][]string{nil, {"peer-1"}} {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "containarium backends upgrade-status upg-1\n"},
+		{[]string{"peer-1"}, "containarium backends upgrade-status upg-1 peer-1\n"},
+	} {
 		var out bytes.Buffer
 		cmd := &cobra.Command{}
 		cmd.SetOut(&out)
-		if err := runBackendsUpgrade(cmd, args); err != nil {
+		if err := runBackendsUpgrade(cmd, tc.args); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := strings.Contains(out.String(), "upgrade-status upg-1"), args == nil; got != want {
-			t.Errorf("args %v: hint shown = %v, want %v: %q", args, got, want, out.String())
+		if !strings.Contains(out.String(), tc.want) {
+			t.Errorf("args %v: want %q in %q", tc.args, tc.want, out.String())
 		}
 	}
 }
@@ -99,6 +151,7 @@ func TestBackendsUpgradeHintsKeepServerFlag(t *testing.T) {
 		hint string
 	}{
 		{"upgrade", func(c *cobra.Command) error { return runBackendsUpgrade(c, nil) }, "containarium backends upgrade-status upg-1"},
+		{"upgrade peer", func(c *cobra.Command) error { return runBackendsUpgrade(c, []string{"peer-1"}) }, "containarium backends upgrade-status upg-1 peer-1"},
 		{"upgrade-status", func(c *cobra.Command) error { return runBackendsUpgradeStatus(c, []string{"upg-1"}) }, "containarium backends versions"},
 	} {
 		for _, withFlag := range []bool{true, false} {
