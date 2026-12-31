@@ -1804,8 +1804,14 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 						if s.olderThanCreate(fwdRec, olderBoxes, proto.BackendId) {
 							// The listed box predates the create, which
 							// is still the last thing that happened (#4615).
-							if c, ok := s.forwardedCreationState(ctx, req.Username); ok {
+							c, unanswered := s.forwardedCreationState(ctx, req.Username)
+							if c != nil {
 								return &pb.GetContainerResponse{Container: c}, nil
+							}
+							// The older box is not a stand-in: its
+							// RUNNING reads as the create finished (#4791).
+							if unanswered != "" {
+								return nil, status.Errorf(codes.Unavailable, "cannot read the box of user %q: backend %q, which its create was sent to, cannot be reached; try again", req.Username, unanswered)
 							}
 						} else {
 							// The box listed on another backend is the current
@@ -1822,7 +1828,7 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		// No peer lists it. A create this daemon forwarded is read from the
 		// peer it went to, which alone still reports it once it has failed
 		// (#4250).
-		if c, ok := s.forwardedCreationState(ctx, req.Username); ok {
+		if c, _ := s.forwardedCreationState(ctx, req.Username); c != nil {
 			return &pb.GetContainerResponse{Container: c}, nil
 		}
 

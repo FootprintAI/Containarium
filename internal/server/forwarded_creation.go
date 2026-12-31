@@ -26,7 +26,8 @@ import (
 //
 // A box another peer listed before the create was sent is older than the
 // create, so it does not replace it: the create stays visible, in flight or
-// failed, while that box is listed (#4615). The other peers are listed before
+// failed, while that box is listed (#4615); while the create's peer cannot
+// answer, a read is an error, not that box (#4791). The other peers are listed before
 // the create is sent, so a box that appears afterwards is not counted as older,
 // and the record is stored as soon as the create is accepted (#4790).
 //
@@ -200,22 +201,26 @@ func (s *ContainerServer) olderThanCreate(rec *forwardedCreation, atLoad []strin
 }
 
 // forwardedCreationState asks the peer a create for username was forwarded
-// to for the box, and reports false when there is no record or the peer gives
-// no usable answer. GetContainer calls it when no peer lists the box, which is
+// to for the box. It returns a nil box when there is no record, when that peer
+// no longer has the box, or when it gives no usable answer; unanswered then
+// names the peer in the last case and is "" in the others. GetContainer calls it when no peer lists the box, which is
 // what a failed create looks like, or when the box listed is older than the
 // create (#4615). The record is dropped once the box has settled or the peer no
 // longer has it; a failed create keeps it, so every poll reads the cause.
-func (s *ContainerServer) forwardedCreationState(ctx context.Context, username string) (*pb.Container, bool) {
+func (s *ContainerServer) forwardedCreationState(ctx context.Context, username string) (c *pb.Container, unanswered string) {
 	rec := s.loadForwardedCreation(username)
 	if rec == nil || s.peerPool == nil {
-		return nil, false
+		return nil, ""
 	}
 	c, gone := s.askForwardedCreation(ctx, username, rec)
 	if gone {
 		s.forgetForwardedCreation(username, rec)
 	}
 	if c == nil {
-		return nil, false
+		if gone {
+			return nil, ""
+		}
+		return nil, rec.backendID
 	}
 	switch c.GetState() {
 	case pb.ContainerState_CONTAINER_STATE_ERROR,
@@ -224,7 +229,7 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 	default:
 		s.forgetForwardedCreation(username, rec)
 	}
-	return c, true
+	return c, ""
 }
 
 // askForwardedCreation reads username's box from the peer rec's create went to.
