@@ -77,7 +77,7 @@ func (d *backendDaemon) want(t *testing.T, calls ...string) {
 
 func TestDelete_BackendIDIsSent(t *testing.T) {
 	d := startBackendDaemon(t, true)
-	if err := deleteBoxOn("alice", "", false); err == nil || !strings.Contains(err.Error(), `("a", "b")`) {
+	if err := deleteBoxOn("alice", "", false); err == nil || !strings.Contains(err.Error(), `("a"; "b")`) {
 		t.Errorf("err = %v, want the daemon's refusal", err)
 	}
 	if err := deleteBoxOn("alice", "b", true); err != nil {
@@ -134,7 +134,7 @@ func TestRunCreate_ForceNamesTheBackendItIsAimedAt(t *testing.T) {
 			if (err != nil) != tc.refused {
 				t.Errorf("runCreate = %v, want an error: %v", err, tc.refused)
 			}
-			if tc.refused && err != nil && !strings.Contains(err.Error(), `("a", "b")`) {
+			if tc.refused && err != nil && !strings.Contains(err.Error(), `("a"; "b")`) {
 				t.Errorf("err = %v, want the daemon's refusal", err)
 			}
 			d.want(t, tc.want...)

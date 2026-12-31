@@ -160,8 +160,13 @@ func (s *ContainerServer) choosePeerDelete(ctx context.Context, req *pb.DeleteCo
 		}
 	}
 	if len(ch.candidates) > 1 {
+		hint := nameBackendHint
+		if !slices.ContainsFunc(ch.candidates, func(b incus.ContainerInfo) bool { return b.BehindBackendID == "" }) {
+			// Naming one of these would be refused: it has no box itself.
+			hint = "send the delete to a daemon that is connected to the backend that has the box"
+		}
 		return d, status.Errorf(codes.FailedPrecondition, "more than one backend lists a box of user %q (%s); they may be the same box or different ones, and it is not known which is meant; nothing was deleted: %s",
-			req.Username, listedBy(ch.candidates), nameBackendHint)
+			req.Username, listedBy(ch.candidates), hint)
 	}
 	if ch.createUnreachable != "" {
 		return d, status.Errorf(codes.Unavailable, "cannot confirm delete for %q: backend %q, which its last create was sent to, cannot be reached; the box on %q was not deleted: try again, or %s",

@@ -142,16 +142,20 @@ func TestDeleteContainer_EntriesThatMayBeOneBoxAreNotMerged(t *testing.T) {
 	entry := func(backend string) string {
 		return `{"containers":[{"name":"alice-container","username":"alice","backendId":"` + backend + `"}]}`
 	}
-	for name, lists := range map[string][2]string{
-		"two peers use the same id":               {entry("c"), entry("c")},
-		"one lists what the host calls the other": {entry("b"), entry("b-host")},
+	for name, lists := range map[string][3]string{
+		"two peers use the same id": {entry("c"), entry("c"), "send the delete to a daemon"},
+		"one lists what the host calls the other": {
+			entry("b"),
+			`{"containers":[{"name":"alice-container","username":"alice","backendId":"b-host","createdAt":"1767139200"}]}`,
+			"backend_id",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, a, b := boxPeersHost(t, "a", "b")
 			a.list, b.list = lists[0], lists[1]
 			err := deleteAlice(h.s)
-			if err == nil || !strings.Contains(err.Error(), "may be the same box") {
-				t.Errorf("err = %v, want a refusal that says it may be one box", err)
+			if err == nil || !strings.Contains(err.Error(), "may be the same box") || !strings.Contains(err.Error(), lists[2]) {
+				t.Errorf("err = %v, want a refusal that says it may be one box, and %q", err, lists[2])
 			}
 			wantSent(t, a, b, 0, 0)
 		})
