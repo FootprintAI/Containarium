@@ -170,10 +170,10 @@ func TestReserveDelete_TwoAtOnceDoNotGoToTwoBackends(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		s := &ContainerServer{}
 		start, errs := make(chan struct{}), make(chan error, 2)
-		for seq, id := range []string{"a", "b"} {
+		for id, seq := range map[string]uint64{"a": 1, "b": 2} {
 			go func() {
 				<-start
-				errs <- s.reserveDelete("alice", uint64(seq+1), id)
+				errs <- s.reserveDelete("alice", seq, id)
 			}()
 		}
 		close(start)
