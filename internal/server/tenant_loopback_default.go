@@ -26,13 +26,17 @@ func applyTenantLoopbackDefault() {
 		return
 	}
 	for _, d := range res.Details {
-		if d.Kind == hostharden.DetailWarning {
+		switch d.Kind {
+		case hostharden.DetailWarning:
 			log.Printf("[tenant-block] WARNING: %s", d.Text)
+		case hostharden.DetailNote:
+			// Includes what the rules do not cover, e.g. IPv6 off on lo.
+			log.Printf("[tenant-block] note: %s", d.Text)
 		}
 	}
 	if err != nil {
 		log.Printf("[tenant-block] WARNING: tenant accounts may still reach the host's loopback or metadata address: %v", err)
 		return
 	}
-	log.Printf("[tenant-block] tenant connections to the host's loopback and metadata address are rejected")
+	log.Printf("[tenant-block] applied: new tenant connections to the host's loopback and metadata address are rejected, except where a note above says otherwise")
 }

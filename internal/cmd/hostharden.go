@@ -102,13 +102,18 @@ rule is in place.`,
 		}
 		block := func() (hostharden.BlockResult, error) { return hostharden.BlockTenantLoopback(hostHardenXtablesWait) }
 		// --enable restores the default, which includes the boot unit.
-		return runBlockTenantLoopback(cmd.OutOrStdout(), hostHardenPersist || hostHardenEnable, block, func() error {
+		err = runBlockTenantLoopback(cmd.OutOrStdout(), hostHardenPersist || hostHardenEnable, block, func() error {
 			bin, err := os.Executable()
 			if err != nil {
 				return fmt.Errorf("resolve this binary's path for the boot unit: %w", err)
 			}
 			return hostharden.InstallTenantLoopbackUnit(bin)
 		})
+		undone, uerr := hostharden.UndoTenantLoopbackBlockIfOptedOut()
+		if undone {
+			fmt.Fprintln(cmd.OutOrStdout(), "note: the host was opted out while the block was being applied; removed it again.")
+		}
+		return errors.Join(err, uerr)
 	},
 }
 

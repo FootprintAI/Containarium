@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -66,6 +67,12 @@ func DisableTenantLoopbackBlock() error {
 	return hostTenantDefault(DefaultXtablesWait).disable()
 }
 
+// UndoTenantLoopbackBlockIfOptedOut removes the block again when the host was
+// opted out while it was being applied, and reports whether it did.
+func UndoTenantLoopbackBlockIfOptedOut() (bool, error) {
+	return hostTenantDefault(DefaultXtablesWait).undoIfOptedOut()
+}
+
 // EnableTenantLoopbackBlock removes the opt-out marker. It does not insert the
 // rules; the caller does.
 func EnableTenantLoopbackBlock() error {
@@ -94,7 +101,20 @@ func (d tenantDefault) apply(bin string) (DefaultBlockResult, error) {
 			err = errors.Join(err, ierr)
 		}
 	}
-	return DefaultBlockResult{BlockResult: res}, err
+	// --disable may have run meanwhile. It writes the marker before it removes
+	// anything, so looking again here is enough: no lock, which the unit this
+	// just started would deadlock on.
+	undone, uerr := d.undoIfOptedOut()
+	return DefaultBlockResult{BlockResult: res, OptedOut: undone}, errors.Join(err, uerr)
+}
+
+// undoIfOptedOut removes the block again when the host is opted out.
+func (d tenantDefault) undoIfOptedOut() (bool, error) {
+	out, err := d.optedOut()
+	if err != nil || !out {
+		return false, err
+	}
+	return true, d.disable()
 }
 
 // unitCurrent reports whether the installed unit is the one that would be
@@ -138,24 +158,51 @@ func (d tenantDefault) disable() error {
 	return errors.Join(errs...)
 }
 
-// deleteRule removes every copy of rule. A failing `-C` ends the loop: with
-// exit 1 the rule is gone; a missing tool means it was never there.
+// deleteRule removes every copy of rule. It succeeds only once the rule is
+// known to be gone: `-C` exit 1, a missing tool, or a deleted group with no
+// tenant rule left in the chain.
 func (d tenantDefault) deleteRule(tool string, rule []string) error {
 	const copies = 8
-	for i := 0; i < copies; i++ {
+	for deleted := 0; ; deleted++ {
 		out, err := d.run(tool, xtArgsFor(rule, DefaultXtablesWait, "-C")...)
 		if err != nil {
 			var exit interface{ ExitCode() int }
-			if errors.Is(err, exec.ErrNotFound) || !errors.As(err, &exit) || exit.ExitCode() == 1 || exit.ExitCode() == 2 {
+			hasExit := errors.As(err, &exit)
+			switch {
+			case errors.Is(err, exec.ErrNotFound), hasExit && exit.ExitCode() == 1:
 				return nil
+			case hasExit && exit.ExitCode() == 2 && groupAbsent(d.run, TenantGroup):
+				return d.deleteListed(tool)
 			}
 			return fmt.Errorf("%s -C: %w: %s", tool, err, strings.TrimSpace(string(out)))
+		}
+		if deleted == copies {
+			return fmt.Errorf("%s: more than %d copies of %s", tool, copies, strings.Join(rule, " "))
 		}
 		if out, err := d.run(tool, xtArgsFor(rule, DefaultXtablesWait, "-D")...); err != nil {
 			return fmt.Errorf("%s -D %s: %w: %s", tool, strings.Join(rule, " "), err, strings.TrimSpace(string(out)))
 		}
 	}
-	return fmt.Errorf("%s: more than %d copies of %s", tool, copies, strings.Join(rule, " "))
+}
+
+// deleteListed removes tenant rules by their listed form. Once the group is
+// deleted a rule can no longer be named by it, only by the number -S prints.
+func (d tenantDefault) deleteListed(tool string) error {
+	wait := strconv.Itoa(DefaultXtablesWait)
+	listing, err := d.run(tool, "-w", wait, "-S", "OUTPUT")
+	if err != nil {
+		return fmt.Errorf("%s -S OUTPUT: %w", tool, err)
+	}
+	for _, line := range strings.Split(string(listing), "\n") {
+		if !listsTenantRule(line) {
+			continue
+		}
+		args := append([]string{"-w", wait, "-D"}, strings.Fields(line)[1:]...)
+		if out, err := d.run(tool, args...); err != nil {
+			return fmt.Errorf("%s -D (listed rule): %w: %s", tool, err, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
 }
 
 func (d tenantDefault) enable() error {

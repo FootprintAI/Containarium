@@ -24,7 +24,7 @@ func testDefault(t *testing.T) (tenantDefault, *[]string, *int) {
 			if len(args) > 2 && (args[2] == "-C" || args[2] == "-D") {
 				key := name + " " + strings.Join(args[3:], " ")
 				if present[key] > 0 {
-					return nil, errors.New("no such rule")
+					return nil, exitErr(1)
 				}
 				if args[2] == "-D" {
 					present[key]++
@@ -114,5 +114,71 @@ func TestTenantDefault_DisableRemovesRulesAndUnitAndSticks(t *testing.T) {
 	}
 	if res, err = d.apply("/bin/x"); err != nil || res.OptedOut || *blocks != 2 {
 		t.Fatalf("enable did not undo the opt-out: res=%+v err=%v blocks=%d", res, err, *blocks)
+	}
+}
+
+func TestTenantDefault_DisableDuringApplyIsUndone(t *testing.T) {
+	d, cmds, _ := testDefault(t)
+	inner := d.block
+	d.block = func() (BlockResult, error) {
+		// --disable runs to completion while the block is being applied.
+		if err := d.disable(); err != nil {
+			t.Fatal(err)
+		}
+		return inner()
+	}
+	res, err := d.apply("/bin/x")
+	if err != nil || !res.OptedOut {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if _, err := os.Stat(d.unitPath); !os.IsNotExist(err) {
+		t.Fatalf("boot unit survived the opt-out: %v (cmds %v)", err, *cmds)
+	}
+}
+
+func TestTenantDefault_DeleteRule(t *testing.T) {
+	rule := tenantLoopbackRule()
+	listed := "-A OUTPUT -o lo -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -m owner --gid-owner 1014 --suppl-groups -j REJECT --reject-with tcp-reset\n"
+	for name, tc := range map[string]struct {
+		copies    int
+		checkErr  error
+		groupGone bool
+		listing   string
+		wantErr   bool
+		wantDel   int
+	}{
+		"eight copies":                      {copies: 8, wantDel: 8},
+		"nine copies":                       {copies: 9, wantErr: true, wantDel: 8},
+		"check cannot answer":               {checkErr: errors.New("permission denied"), wantErr: true},
+		"exit 2 with the group present":     {checkErr: exitErr(2), wantErr: true},
+		"group gone, no rule":               {checkErr: exitErr(2), groupGone: true},
+		"group gone, rule under its number": {checkErr: exitErr(2), groupGone: true, listing: listed, wantDel: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			left, deleted := tc.copies, 0
+			d := tenantDefault{run: func(cmd string, args ...string) ([]byte, error) {
+				switch {
+				case cmd == "getent":
+					if tc.groupGone {
+						return nil, exitErr(2)
+					}
+					return nil, nil
+				case args[2] == "-S":
+					return []byte(tc.listing), nil
+				case args[2] == "-D":
+					left, deleted = left-1, deleted+1
+					return nil, nil
+				case tc.checkErr != nil:
+					return nil, tc.checkErr
+				case left > 0:
+					return nil, nil
+				}
+				return nil, exitErr(1)
+			}}
+			err := d.deleteRule("iptables", rule)
+			if (err != nil) != tc.wantErr || deleted != tc.wantDel {
+				t.Fatalf("err=%v deleted=%d", err, deleted)
+			}
+		})
 	}
 }
