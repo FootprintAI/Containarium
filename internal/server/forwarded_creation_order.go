@@ -51,6 +51,9 @@ const (
 	boxOlder
 	// boxNewer: the box was created after the create was sent, and replaces it.
 	boxNewer
+	// boxOfCreate: the box is the create's own, or there is no create to
+	// compare it with.
+	boxOfCreate
 )
 
 // boxOrder places the box b, listed on another backend, against rec's create.
@@ -70,3 +73,48 @@ func (s *ContainerServer) boxOrder(rec *forwardedCreation, atLoad []string, b *i
 	}
 	return boxUnclear
 }
+
+// listedBox picks, from what all peers list, the box of username that a read or
+// a delete is about, and says how it stands to rec's create (rec may be nil).
+// Several can be listed, in any order, so the choice does not depend on it: an
+// unclear box goes first, as nothing may be decided beside one; then a newer
+// one, which replaces the create; then an older one, beside which the create is
+// asked for; then the create's own. ok is false when none is listed.
+//
+// A peer also lists the boxes of its own peers, without a creation time. Such
+// an entry counts only when the backend it came from does not list the box
+// itself, and as the create's own when it came from the create's backend.
+func (s *ContainerServer) listedBox(rec *forwardedCreation, atLoad []string, username string, listed []incus.ContainerInfo) (picked incus.ContainerInfo, order boxOrdering, ok bool) {
+	name := username + "-container"
+	owners := map[string]bool{}
+	for i := range listed {
+		if listed[i].Name == name && listed[i].RelayedFrom == "" {
+			owners[listed[i].BackendID] = true
+		}
+	}
+	for _, b := range listed {
+		if b.Name != name {
+			continue
+		}
+		if rec == nil {
+			return b, boxOfCreate, true
+		}
+		if b.RelayedFrom != "" && owners[b.RelayedFrom] {
+			continue
+		}
+		if b.RelayedFrom == rec.backendID && s.peerPool.Get(rec.backendID) != nil {
+			b.BackendID = rec.backendID
+		}
+		o := boxOfCreate
+		if b.BackendID != rec.backendID {
+			o = s.boxOrder(rec, atLoad, &b)
+		}
+		if !ok || boxPrecedence[o] < boxPrecedence[order] {
+			picked, order, ok = b, o, true
+		}
+	}
+	return picked, order, ok
+}
+
+// boxPrecedence is the order listedBox picks in, lowest first.
+var boxPrecedence = map[boxOrdering]int{boxUnclear: 0, boxNewer: 1, boxOlder: 2, boxOfCreate: 3}

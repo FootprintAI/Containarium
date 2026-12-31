@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -128,7 +130,7 @@ func unclearBoxes() map[string]peerScript {
 		"no clock to read it by":              {list: aliceCreated(time.Now()), noDate: true},
 		"created in the peer's future":        {list: aliceCreated(time.Now().Add(time.Hour))},
 		"created as the create was sent":      {list: aliceCreated(time.Now().Add(-time.Hour))},
-		"relayed, so without a creation time": {list: strings.Replace(aliceListed, `"username"`, `"createdAt":"-62135596800","backendId":"third","username"`, 1)},
+		"relayed, so without a creation time": {list: relayedAlice("third")},
 	}
 }
 
@@ -190,11 +192,110 @@ func TestForwardedCreate_UnclearOrderEndsWhenTheCreateLeftNothing(t *testing.T) 
 // A peer that has the create's backend as its own peer lists the create's box
 // too, without a creation time. That is not a second box.
 func TestDeleteContainer_CreatesBoxRelayedByAnotherPeerIsDeleted(t *testing.T) {
-	relayed := strings.Replace(aliceListed, `"username"`, `"createdAt":"-62135596800","backendId":"other","username"`, 1)
+	relayed := relayedAlice("other")
 	s, onRelay, onCreate := besideCreate(t, peerScript{get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_RUNNING, "")}, peerScript{list: relayed})
 	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_RUNNING, "other", "")
 
 	deleteAliceOK(t, s)
 
 	wantDeletes(t, onRelay, onCreate, 0, 1)
+}
+
+// relayedAlice is a list naming a box the peer got from backend from.
+func relayedAlice(from string) string {
+	return strings.Replace(aliceListed, `"username"`, `"createdAt":"-62135596800","backendId":"`+from+`","username"`, 1)
+}
+
+// The peers are listed at once and answer in any order, so these cases are run
+// often; TestListedBox_DoesNotDependOnTheOrder fixes the order instead.
+const orderRuns = 25
+
+// The create's own box is listed too: it is not what a delete falls back to.
+func TestForwardedCreate_UnclearBoxBesideTheCreatesListedBoxIsNotDecided(t *testing.T) {
+	for _, state := range []pb.ContainerState{pb.ContainerState_CONTAINER_STATE_RUNNING, pb.ContainerState_CONTAINER_STATE_ERROR} {
+		t.Run(state.String(), func(t *testing.T) {
+			for i := 0; i < orderRuns && !t.Failed(); i++ {
+				s, onBeside, onCreate := besideCreate(t,
+					peerScript{get: aliceAnswer(state, ""), list: aliceCreated(time.Now().Add(-time.Hour))},
+					peerScript{list: aliceListed})
+				for _, force := range []bool{false, true} {
+					if _, err := deleteAliceResp(s, force); status.Code(err) != codes.FailedPrecondition {
+						t.Errorf("delete with force=%v: err = %v, want FailedPrecondition", force, err)
+					}
+				}
+				wantDeletes(t, onBeside, onCreate, 0, 0)
+				wantAlice(t, s, state, "other", "")
+			}
+		})
+	}
+}
+
+// The peer that has the box says when it was made; one that relays it does not.
+func TestForwardedCreate_NewerBoxAlsoRelayedByAThirdPeerIsNewer(t *testing.T) {
+	for i := 0; i < orderRuns && !t.Failed(); i++ {
+		setup := func() (*ContainerServer, *atomic.Int32, *atomic.Int32) {
+			s, onBeside, onCreate := besideCreate(t, failedCreatePeer(), peerScript{list: aliceCreated(time.Now().Add(-time.Minute))})
+			joinPeer(t, s.peerPool, peerScript{id: "relay", list: relayedAlice("remote"), onDelete: func() {
+				t.Error("the relaying peer was sent the delete")
+			}})
+			return s, onBeside, onCreate
+		}
+		s, onBeside, onCreate := setup()
+		deleteAliceOK(t, s)
+		wantDeletes(t, onBeside, onCreate, 1, 0)
+
+		s, _, _ = setup()
+		got, err := s.GetContainer(asyncCreateCtx(context.Background()), &pb.GetContainerRequest{Username: "alice"})
+		if c := got.GetContainer(); err != nil || c.GetState() != pb.ContainerState_CONTAINER_STATE_RUNNING || c.GetBackendId() != "remote" {
+			t.Errorf("read = %v on %q (%v), want RUNNING on \"remote\"", c.GetState(), c.GetBackendId(), err)
+		}
+	}
+}
+
+func TestListedBox_DoesNotDependOnTheOrder(t *testing.T) {
+	sent := time.Now().Add(-time.Hour)
+	entry := func(backend string, created time.Time) incus.ContainerInfo {
+		b := incus.ContainerInfo{Name: aliceBox, BackendID: backend}
+		if !created.IsZero() {
+			b.CreatedEarliest, b.CreatedLatest = created.Add(-time.Second), created.Add(time.Second)
+		}
+		return b
+	}
+	relayed := func(backend, from string) incus.ContainerInfo {
+		b := entry(backend, time.Time{})
+		b.RelayedFrom = from
+		return b
+	}
+	own := entry("other", sent.Add(time.Second))
+	newer, older := entry("remote", sent.Add(time.Minute)), entry("remote", sent.Add(-time.Minute))
+	unclear := entry("third", time.Time{})
+	for _, tc := range []struct {
+		name    string
+		listed  []incus.ContainerInfo
+		backend string
+		order   boxOrdering
+	}{
+		{"unclear beside the create's own", []incus.ContainerInfo{own, unclear}, "third", boxUnclear},
+		{"unclear beside a newer one", []incus.ContainerInfo{newer, unclear}, "third", boxUnclear},
+		{"unclear beside an older one", []incus.ContainerInfo{older, unclear}, "third", boxUnclear},
+		{"newer beside the create's own", []incus.ContainerInfo{own, newer}, "remote", boxNewer},
+		{"older beside the create's own", []incus.ContainerInfo{own, older}, "remote", boxOlder},
+		{"newer, relayed too", []incus.ContainerInfo{newer, relayed("relay", "remote")}, "remote", boxNewer},
+		{"older, relayed too", []incus.ContainerInfo{older, relayed("relay", "remote")}, "remote", boxOlder},
+		{"relayed from a backend that does not list it", []incus.ContainerInfo{own, relayed("relay", "elsewhere")}, "relay", boxUnclear},
+		{"the create's own, only relayed", []incus.ContainerInfo{relayed("relay", "other")}, "other", boxOfCreate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &ContainerServer{}
+			s.peerPool, _ = fakePeerWith(t, peerScript{id: "other"})
+			rec := &forwardedCreation{backendID: "other", sentAt: sent}
+			for i := 0; i < 2; i++ {
+				b, order, ok := s.listedBox(rec, nil, "alice", tc.listed)
+				if !ok || b.BackendID != tc.backend || order != tc.order {
+					t.Errorf("order %d: picked %q (ordering %d, ok %v), want %q (%d)", i, b.BackendID, order, ok, tc.backend, tc.order)
+				}
+				slices.Reverse(tc.listed)
+			}
+		})
+	}
 }

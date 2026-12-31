@@ -1563,13 +1563,6 @@ func (pc *PeerClient) ForwardContainerTraffic(authToken string, path string) ([]
 // distinction report a container as gone when its backend is merely
 // unreachable right now).
 func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, []UnreachablePeer) {
-	peer, _, unreachable := pp.findContainerOnPeer(username, authToken)
-	return peer, unreachable
-}
-
-// findContainerOnPeer is FindContainerPeer that also returns the box as that
-// peer lists it; it is the zero value when no peer has it.
-func (pp *PeerPool) findContainerOnPeer(username, authToken string) (*PeerClient, incus.ContainerInfo, []UnreachablePeer) {
 	containerName := username + "-container"
 	var unreachable []UnreachablePeer
 	for _, peer := range pp.Peers() {
@@ -1592,11 +1585,11 @@ func (pp *PeerPool) findContainerOnPeer(username, authToken string) (*PeerClient
 		}
 		for _, c := range containers {
 			if c.Name == containerName {
-				return peer, c, unreachable
+				return peer, unreachable
 			}
 		}
 	}
-	return nil, incus.ContainerInfo{}, unreachable
+	return nil, unreachable
 }
 
 // extractHost extracts the hostname/IP from a URL like "http://10.128.0.5:8081"
