@@ -2164,13 +2164,15 @@ func (s *ContainerServer) cancellingCreation(username string) *PendingCreation {
 }
 
 // keepCancellation makes p's cancellation final: a delete that met it reported
-// success. A nil p is a no-op.
+// success. It sets the flag again, for the delete that set it may have failed
+// and reverted it meanwhile. A nil p is a no-op.
 func (s *ContainerServer) keepCancellation(p *PendingCreation) {
 	if p == nil {
 		return
 	}
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
+	p.Cancelled = true
 	p.cancelKept = true
 }
 

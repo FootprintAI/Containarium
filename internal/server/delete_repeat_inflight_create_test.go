@@ -113,3 +113,30 @@ func TestDeleteContainer_LateFailureOfTheFirstDeleteKeepsALaterOnesCancellation(
 		t.Error("the create is no longer cancelled, after a delete reported success")
 	}
 }
+
+// The same, with the first delete failing while the second is still running.
+func TestDeleteContainer_FirstDeleteFailingDuringALaterOneKeepsTheCancellation(t *testing.T) {
+	stubJumpAccounts(t)
+	h := newHeldCreate(t, nil)
+	h.start(t)
+	first := h.s.cancelPendingCreation("alice") // the first delete, still running
+	var failed atomic.Bool
+	h.mu.Lock()
+	h.onGet = func() {
+		if failed.CompareAndSwap(false, true) {
+			h.s.uncancelPendingCreation("alice", first)
+		}
+	}
+	h.mu.Unlock()
+
+	deleteAliceOK(t, h.s)
+	close(h.release)
+	waitCreateEnded(t, h.s)
+
+	if !failed.Load() {
+		t.Fatal("the first delete never failed during the second")
+	}
+	if !eventually(func() bool { return !h.hasInstance() }) {
+		t.Error("the create's box is still there, after a delete reported success")
+	}
+}
