@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,7 +57,7 @@ func supersededHeldCreate(t *testing.T, peers *PeerPool, backendID string) *held
 func TestDeleteContainer_NewerPeerCreateIsDeletedWhileAnOlderLocalOneRuns(t *testing.T) {
 	for name, peer := range map[string]peerScript{
 		"the peer lists the box":              {list: aliceListed},
-		"the peer does not list it yet":       {},
+		"the peer does not list it yet":       {get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_CREATING, "")},
 		"the create has settled, and is seen": {createState: pb.ContainerState_CONTAINER_STATE_RUNNING, list: aliceListed},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -129,4 +132,131 @@ func TestDeleteContainer_NewerPeerCreateBesideAnUnclearBoxIsRefused(t *testing.T
 		t.Errorf("err = %v, want FailedPrecondition", err)
 	}
 	wantDeletes(t, &onBeside, &onCreate, 0, 0)
+}
+
+// giveInstance makes the instance the held create has not finished with.
+func giveInstance(h *heldCreate) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.instances[aliceBox] = true
+}
+
+func wantOlderCancelled(t *testing.T, s *ContainerServer) {
+	t.Helper()
+	s.pendingMu.RLock()
+	defer s.pendingMu.RUnlock()
+	if p := s.pendingCreations["alice"]; p == nil || !p.Cancelled {
+		t.Error("the older create is not cancelled")
+	}
+}
+
+// The older create makes its instance long before it ends: the delete removes
+// that one and goes on to the newer create's peer.
+func TestDeleteContainer_NewerPeerCreateIsDeletedOnceTheOlderOneHasItsInstance(t *testing.T) {
+	for name, peer := range map[string]peerScript{
+		"the peer lists the box":  {get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_RUNNING, ""), list: aliceListed},
+		"the create has settled":  {createState: pb.ContainerState_CONTAINER_STATE_RUNNING, get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_RUNNING, "")},
+		"the peer is still at it": {get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_CREATING, "")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var onPeer atomic.Int32
+			peer.onDelete = func() { onPeer.Add(1) }
+			pool, _ := fakePeerWith(t, peer)
+			h := supersededHeldCreate(t, pool, "remote")
+			giveInstance(h)
+
+			resp, err := deleteAliceResp(h.s, true)
+			if err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+
+			if n := onPeer.Load(); n != 1 {
+				t.Errorf("the peer was sent %d deletes, want 1", n)
+			}
+			if !strings.Contains(resp.GetMessage(), "backend remote") {
+				t.Errorf("message = %q, want it to name the peer", resp.GetMessage())
+			}
+			if h.hasInstance() {
+				t.Error("the older create's instance is still there")
+			}
+			wantOlderCancelled(t, h.s)
+		})
+	}
+}
+
+// A newer box that could not be deleted is not reported as deleted. A repeat
+// goes to it again.
+func TestDeleteContainer_NewerPeerBoxThatCouldNotBeDeletedIsAnError(t *testing.T) {
+	var onPeer atomic.Int32
+	peer := peerScript{
+		get:  aliceAnswer(pb.ContainerState_CONTAINER_STATE_RUNNING, ""),
+		list: aliceListed, delStatus: http.StatusInternalServerError,
+		onDelete: func() { onPeer.Add(1) },
+	}
+	pool, _ := fakePeerWith(t, peer)
+	h := supersededHeldCreate(t, pool, "remote")
+	giveInstance(h)
+
+	err := deleteAlice(h.s)
+	if err == nil || !strings.Contains(err.Error(), `"remote"`) {
+		t.Errorf("err = %v, want one naming the peer", err)
+	}
+	// The older create's instance is gone, so it stays cancelled.
+	wantOlderCancelled(t, h.s)
+
+	giveInstance(h)
+	peer.id, peer.delStatus = "remote", 0
+	joinPeer(t, pool, peer)
+	deleteAliceOK(t, h.s)
+	if n := onPeer.Load(); n != 2 {
+		t.Errorf("the peer was sent %d deletes, want 2", n)
+	}
+}
+
+// A peer that has no box of the user is not asked to delete one: it answers
+// such a delete with an error.
+func TestDeleteContainer_NewerPeerBoxAlreadyGone(t *testing.T) {
+	for name, hasInstance := range map[string]bool{"no instance here": false, "an instance here": true} {
+		t.Run(name, func(t *testing.T) {
+			var onPeer atomic.Int32
+			pool, _ := fakePeerWith(t, peerScript{delStatus: http.StatusInternalServerError, onDelete: func() { onPeer.Add(1) }})
+			h := supersededHeldCreate(t, pool, "remote")
+			if hasInstance {
+				giveInstance(h)
+			}
+
+			deleteAliceOK(t, h.s)
+
+			if n := onPeer.Load(); n != 0 {
+				t.Errorf("the peer was sent %d deletes, want none", n)
+			}
+			wantOlderCancelled(t, h.s)
+		})
+	}
+}
+
+// A delete that succeeds while another is waiting on the peer keeps the older
+// create cancelled, whatever becomes of the other.
+func TestDeleteContainer_OverlappingDeletesKeepTheOlderCreateCancelled(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	peer := peerScript{
+		list: aliceListed, delStatus: http.StatusInternalServerError,
+		onDelete: func() { once.Do(func() { close(entered); <-release }) },
+	}
+	pool, _ := fakePeerWith(t, peer)
+	h := supersededHeldCreate(t, pool, "remote")
+
+	first := make(chan error, 1)
+	go func() { first <- deleteAlice(h.s) }()
+	<-entered
+	peer.id, peer.delStatus, peer.onDelete = "remote", 0, nil
+	joinPeer(t, pool, peer)
+	deleteAliceOK(t, h.s)
+	close(release)
+
+	if err := <-first; err == nil {
+		t.Error("the first delete reported success")
+	}
+	wantOlderCancelled(t, h.s)
 }
