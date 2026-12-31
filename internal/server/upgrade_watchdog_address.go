@@ -12,15 +12,15 @@ import (
 	"strings"
 )
 
-// daemonHealthURL is where a daemon with this config serves /health, "" if it
-// does not. The gateway listens on every address (GRPCAddress is only for
+// daemonHealthURL is where a daemon with these settings serves /health, "" if
+// it does not. The gateway listens on every address (--address is only for
 // gRPC) and answers plain HTTP also where the port serves TLS to peers, so
 // localhost always reaches it.
-func daemonHealthURL(c *DualServerConfig) string {
-	if !c.EnableREST || c.HTTPPort <= 0 {
+func daemonHealthURL(enableREST bool, httpPort int) string {
+	if !enableREST || httpPort <= 0 {
 		return ""
 	}
-	return localHealthURL(c.HTTPPort)
+	return localHealthURL(httpPort)
 }
 
 func localHealthURL(port int) string {

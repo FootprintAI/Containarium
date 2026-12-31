@@ -4294,7 +4294,7 @@ func (ds *DualServer) Start(ctx context.Context) (err error) {
 	// #1779: matches sentinel/binaryserver.go's defaultBinaryPath — the
 	// backend swaps its own binary at this path for either upgrade source.
 	const daemonBinaryPath = "/usr/local/bin/containariumd"
-	healthURL := daemonHealthURL(ds.config) // for the upgrade watchdog (#4768)
+	healthURL := daemonHealthURL(ds.config.EnableREST, ds.config.HTTPPort) // for the upgrade watchdog (#4768)
 
 	// Wire the binary path unconditionally (#1028): the GitHub-direct
 	// TriggerUpgrade path (github_tag) has no sentinel dependency, so it

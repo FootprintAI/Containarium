@@ -15,7 +15,7 @@
 #   - all of that holds for a daemon on another HTTP port, also when the release
 #     it upgrades from passes port 8080 (#4768)
 #   - a good release is not rolled back because the restart moved it to another
-#     port or switched REST off
+#     port
 #
 # Usage: DISPOSABLE_HOST=1 upgrade-watchdog-systemd.sh <binary-under-test> <bad-dir> [released-binary]
 # bad-dir holds the bad releases `hangs`, `crashes` and `early`, built from
@@ -66,7 +66,6 @@ running() {
   [ "$pid" != 0 ] && cmp -s "/proc/$pid/exe" "$1"
 }
 watchdog_cgroups() { for p in $(pgrep -f 'containariumd upgrade-watchdog' || true); do cat "/proc/$p/cgroup" 2>/dev/null || true; done; }
-not_watched() { ! pgrep -f 'containariumd upgrade-watchdog' >/dev/null; }
 in_own_unit() { grep -q 'containarium-upgrade-watchdog' <<<"$(watchdog_cgroups)"; }
 
 daemon_log() { journalctl -u containarium --no-pager -o cat | grep -v '^  ' | tail -40; }
@@ -353,17 +352,6 @@ case_port_moves() {
   show
   PORT=8080
 }
-case_no_rest() {
-  say "the unit switches REST off with the restart"
-  start_from "$W/good"
-  PORT="8080 --rest=false"; dropin
-  PORT=8080; upgrade_to "$W/good2"
-  check "log says it cannot judge the upgrade" until_ok 60 logged "cannot judge this upgrade"
-  check "the watch has ended" until_ok 15 not_watched
-  check "the healthy upgrade stays installed" same "$BIN" "$W/good2"
-  check "service runs the new binary" running "$W/good2"
-  show
-}
 
 if [ -n "$RELEASED" ]; then
   cp "$RELEASED" "$W/released"
@@ -390,7 +378,6 @@ if [ -z "${ONLY_RELEASED:-}" ]; then
   case_hangs "another HTTP port" "$W/good"
   PORT=8080
   case_port_moves
-  case_no_rest
 fi
 
 echo

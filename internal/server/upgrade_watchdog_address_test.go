@@ -1,11 +1,11 @@
 package server
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,16 +20,16 @@ import (
 
 func TestDaemonHealthURL(t *testing.T) {
 	for name, tc := range map[string]struct {
-		config DualServerConfig
-		want   string
+		rest bool
+		port int
+		want string
 	}{
-		"default":                  {DualServerConfig{EnableREST: true, HTTPPort: 8080}, "http://localhost:8080/health"},
-		"another port":             {DualServerConfig{EnableREST: true, HTTPPort: 8090}, "http://localhost:8090/health"},
-		"gRPC on one address only": {DualServerConfig{EnableREST: true, HTTPPort: 8090, GRPCAddress: "192.0.2.7"}, "http://localhost:8090/health"},
-		"REST off":                 {DualServerConfig{HTTPPort: 8080}, ""},
-		"port not known":           {DualServerConfig{EnableREST: true}, ""},
+		"default":        {true, 8080, "http://localhost:8080/health"},
+		"another port":   {true, 8090, "http://localhost:8090/health"},
+		"REST off":       {false, 8080, ""},
+		"port not known": {true, 0, ""},
 	} {
-		if got := daemonHealthURL(&tc.config); got != tc.want {
+		if got := daemonHealthURL(tc.rest, tc.port); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
@@ -83,12 +83,48 @@ func TestGitHubUpgradePassesHealthURL(t *testing.T) {
 	}
 }
 
-// answering serves body for /health in this process and returns its URL.
-func answering(t *testing.T, body string) string {
+const standInDaemonEnv = "WATCHDOG_TEST_DAEMON_ANSWERS"
+
+// A process of its own stands in for the daemon: the watchdog asks every port
+// the process listens on, and this one has servers of other tests.
+func init() {
+	body, ok := os.LookupEnv(standInDaemonEnv)
+	if !ok {
+		return
+	}
+	lis, err := net.Listen("tcp", ":0")
+	if err != nil {
+		panic(err)
+	}
+	go func() {
+		_ = http.Serve(lis, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })) // #nosec G114 -- test
+	}()
+	fmt.Println(lis.Addr().(*net.TCPAddr).Port)
+	_, _ = io.Copy(io.Discard, os.Stdin) // until the test closes it
+	os.Exit(0)
+}
+
+// standInDaemon runs a process that answers every request with body.
+func standInDaemon(t *testing.T, body string) (pid, port int) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
-	t.Cleanup(srv.Close)
-	return srv.URL + "/health"
+	daemon := exec.Command(os.Args[0]) // #nosec G204 -- this test binary
+	daemon.Env = append(os.Environ(), standInDaemonEnv+"="+body)
+	stdin, err := daemon.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := daemon.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := daemon.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = daemon.Wait() })
+	if _, err := fmt.Fscan(stdout, &port); err != nil {
+		t.Fatal(err)
+	}
+	return daemon.Process.Pid, port
 }
 
 func closedHealthURL(t *testing.T) string {
@@ -101,24 +137,24 @@ func closedHealthURL(t *testing.T) string {
 const daemonAnswer = `{"status":"healthy","version":"v0.0.0-test"}`
 
 // The new daemon can serve another port than the replaced one: a good release
-// must not be rolled back for it. This test process stands in for the daemon.
+// must not be rolled back for it.
 func TestWatchdogFindsNewDaemonOnAnotherPort(t *testing.T) {
 	for name, tc := range map[string]struct {
 		body string
-		look watchdogLook
+		main watchdogMain
 		want string
 	}{
-		"moved": {daemonAnswer, watchdogLook{main: mainInstalled, pid: os.Getpid()}, "new"},
+		"moved": {daemonAnswer, mainInstalled, "new"},
 		// Other listeners of the process are not its /health.
-		"answers something else": {"ok", watchdogLook{main: mainInstalled, pid: os.Getpid()}, "old"},
+		"answers something else": {"ok", mainInstalled, "old"},
 		// Only the new daemon may confirm the upgrade.
-		"nothing runs": {daemonAnswer, watchdogLook{main: mainNone, pid: os.Getpid()}, "old"},
+		"nothing runs": {daemonAnswer, mainNone, "old"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			answering(t, tc.body)
+			pid, _ := standInDaemon(t, tc.body)
 			orig := watchdogMainProcess
 			t.Cleanup(func() { watchdogMainProcess = orig })
-			watchdogMainProcess = func(string) (watchdogLook, error) { return tc.look, nil }
+			watchdogMainProcess = func(string) (watchdogLook, error) { return watchdogLook{main: tc.main, pid: pid}, nil }
 			bin := filepath.Join(t.TempDir(), "containariumd")
 			writeExecutable(t, bin, "new")
 			writeExecutable(t, bin+".old", "old")
@@ -170,19 +206,18 @@ func TestWatchdogDoesNotJudgeDaemonWithoutREST(t *testing.T) {
 // A daemon from before #4768 passes port 8080, whatever it serves. The new
 // binary's watchdog then finds the address itself.
 func TestHandOverFindsRunningDaemonOnAnotherPort(t *testing.T) {
-	served := answering(t, daemonAnswer)
+	pid, port := standInDaemon(t, daemonAnswer)
 	orig := watchdogMainProcess
 	t.Cleanup(func() { watchdogMainProcess = orig })
 	watchdogMainProcess = func(string) (watchdogLook, error) {
-		return watchdogLook{main: mainPrevious, pid: os.Getpid()}, nil
+		return watchdogLook{main: mainPrevious, pid: pid}, nil
 	}
 	argsFile := fakeSystemdRun(t, "exit 0")
 	if ok, err := HandOverUpgradeWatchdog(filepath.Join(t.TempDir(), "containariumd"), closedHealthURL(t)); !ok || err != nil {
 		t.Fatalf("handed over = %v, %v", ok, err)
 	}
-	u, _ := url.Parse(served)
 	args, _ := os.ReadFile(argsFile)
-	if want := "http://localhost:" + u.Port() + "/health"; !strings.Contains(string(args), want) {
+	if want := localHealthURL(port); !strings.Contains(string(args), want) {
 		t.Errorf("unit does not watch %s:\n%s", want, args)
 	}
 }
