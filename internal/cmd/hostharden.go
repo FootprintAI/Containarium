@@ -92,16 +92,7 @@ rule is in place.`,
 // also there after a reboot. The failure is still returned.
 func runBlockTenantLoopback(out io.Writer, persist bool, block func() (hostharden.BlockResult, error), install func() error) error {
 	res, err := block()
-	for _, d := range res.Details {
-		switch d.Kind {
-		case hostharden.DetailDone:
-			fmt.Fprintln(out, "✓", d.Text)
-		case hostharden.DetailWarning:
-			fmt.Fprintln(out, "WARNING:", d.Text)
-		default:
-			fmt.Fprintln(out, "note:", d.Text)
-		}
-	}
+	printHardenDetails(out, res.Details)
 	if persist && res.RuleInPlace {
 		if ierr := install(); ierr != nil {
 			return errors.Join(err, ierr)
@@ -111,7 +102,87 @@ func runBlockTenantLoopback(out io.Writer, persist bool, block func() (hostharde
 	return err
 }
 
+func printHardenDetails(out io.Writer, details []hostharden.Detail) {
+	for _, d := range details {
+		switch d.Kind {
+		case hostharden.DetailDone:
+			fmt.Fprintln(out, "✓", d.Text)
+		case hostharden.DetailWarning:
+			fmt.Fprintln(out, "WARNING:", d.Text)
+		default:
+			fmt.Fprintln(out, "note:", d.Text)
+		}
+	}
+}
+
+var hostHardenLimitBridgeCmd = &cobra.Command{
+	Use:   "limit-bridge <bridge>",
+	Short: "Let boxes on <bridge> reach only DHCP and the model gateway port on this host",
+	Long: `For a dedicated host whose boxes should reach the model gateway and nothing
+else on the host. Puts a firewall chain on <bridge> that accepts, from the
+bridge to any address of this host, DHCP, --gateway-port and replies to
+connections the host opened, and drops the rest. All IPv6 from the bridge to
+the host or through it is dropped.
+
+Boxes can no longer resolve names through the host, so set the box up first;
+a recipe that installs packages fails on a box created later. The limit covers
+everything on the bridge, including the daemon's own service containers, so do
+not use it on a host that serves public routes or other tenants. Two things are
+not touched: IPv4 to other hosts, which is the egress policy's job
+(containarium network-policy), and traffic between two boxes on the bridge.
+
+Needs iptables and ip6tables, and Incus's nftables firewall driver.
+Running it again replaces its own rules and moves them back to the top.
+--persist also installs a boot unit that applies the limit before Incus
+starts. --remove takes out the rules and the unit.`,
+	Example: `  sudo containarium hostharden limit-bridge --gateway-port 8080 --persist incusbr0
+  sudo containarium hostharden limit-bridge --remove incusbr0`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		out, bridge := cmd.OutOrStdout(), args[0]
+		wait := hostharden.DefaultXtablesWait
+		if hostHardenAtBoot {
+			wait = hostharden.BootXtablesWait
+		}
+		if hostHardenRemove {
+			// The unit goes first, so a failure cannot leave one that brings
+			// the rules back at the next boot.
+			if err := hostharden.RemoveBridgeLimitUnit(bridge); err != nil {
+				return err
+			}
+			res, err := hostharden.UnlimitBridge(bridge, wait)
+			printHardenDetails(out, res.Details)
+			return err
+		}
+		if hostHardenGatewayPort == 0 {
+			return errors.New("--gateway-port is required: the port in the gateway URL that boxes use")
+		}
+		if !hostHardenAtBoot {
+			if err := hostharden.CheckBridgeLimitHost(bridge); err != nil {
+				return err
+			}
+		}
+		res, err := hostharden.LimitBridge(bridge, hostHardenGatewayPort, wait)
+		printHardenDetails(out, res.Details)
+		if !hostHardenPersist || !res.RuleInPlace {
+			return err
+		}
+		bin, berr := os.Executable()
+		if berr != nil {
+			return errors.Join(err, fmt.Errorf("resolve this binary's path for the boot unit: %w", berr))
+		}
+		if ierr := hostharden.InstallBridgeLimitUnit(bin, bridge, hostHardenGatewayPort); ierr != nil {
+			return errors.Join(err, ierr)
+		}
+		fmt.Fprintf(out, "✓ boot unit %s installed and enabled\n", hostharden.BridgeLimitUnitPath(bridge))
+		return err
+	},
+}
+
 var (
+	hostHardenRemove      bool
+	hostHardenAtBoot      bool
+	hostHardenGatewayPort int
 	hostHardenPersist     bool
 	hostHardenXtablesWait int
 )
@@ -120,6 +191,19 @@ func init() {
 	rootCmd.AddCommand(hostHardenCmd)
 	hostHardenCmd.AddCommand(hostHardenBlockMetadataCmd)
 	hostHardenCmd.AddCommand(hostHardenBlockTenantLoopbackCmd)
+	hostHardenCmd.AddCommand(hostHardenLimitBridgeCmd)
+	hostHardenLimitBridgeCmd.Flags().IntVar(&hostHardenGatewayPort, "gateway-port", 0,
+		"the daemon port that serves the model gateway (required unless --remove)")
+	hostHardenLimitBridgeCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
+		"also install and enable the boot unit that re-applies the limit after a reboot")
+	hostHardenLimitBridgeCmd.Flags().BoolVar(&hostHardenRemove, "remove", false,
+		"remove the rules and the boot unit")
+	hostHardenLimitBridgeCmd.Flags().BoolVar(&hostHardenAtBoot, "at-boot", false,
+		"used by the boot unit: skip the checks that need Incus and wait longer for the xtables lock")
+	_ = hostHardenLimitBridgeCmd.Flags().MarkHidden("at-boot")
+	hostHardenLimitBridgeCmd.MarkFlagsMutuallyExclusive("remove", "persist")
+	hostHardenLimitBridgeCmd.MarkFlagsMutuallyExclusive("remove", "gateway-port")
+	hostHardenLimitBridgeCmd.MarkFlagsMutuallyExclusive("at-boot", "persist")
 	hostHardenBlockTenantLoopbackCmd.Flags().BoolVar(&hostHardenPersist, "persist", false,
 		"also install and enable the boot unit that re-applies the loopback and metadata rules after a reboot")
 	hostHardenBlockTenantLoopbackCmd.Flags().IntVar(&hostHardenXtablesWait, "xtables-wait", hostharden.DefaultXtablesWait,
