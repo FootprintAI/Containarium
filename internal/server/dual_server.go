@@ -2814,10 +2814,15 @@ skipAppHosting:
 			// the live adapter, which reads the store installed in-process
 			// on every call (#3365), so a revoked token is rejected from the
 			// install on with no restart.
+			//
+			// With fail-closed on, the live adapter reports the pending store
+			// as an error, so calls are refused until the install.
+			revocationFailClosed := os.Getenv(appconfig.EnvGatewayRevocationFailClosed) == "1"
 			var gwRevocations modelgateway.RevocationChecker
 			if revocationStoreLocal != nil {
 				gwRevocations = revocationStoreLocal
 			} else if revocationLateInstall {
+				gatewayRevocationsLive.jti.failClosed = revocationFailClosed
 				gwRevocations = gatewayRevocationsLive.jti
 				log.Printf("Warning: model-gateway revocation check is off until the JWT revocation list installs in-process (Postgres unavailable at startup); revoked gateway tokens are rejected from the install on, with no restart")
 			} else {
@@ -2884,6 +2889,7 @@ skipAppHosting:
 				// Hosted multi-tenant daemons refuse an owner with no key rather
 				// than bill the operator's global key. Default off.
 				DisableGlobalKeyFallback: os.Getenv(appconfig.EnvGatewayNoGlobalKeyFallback) == "1",
+				RevocationFailClosed:     revocationFailClosed,
 				Sink:                     gwSink,
 				Revocations:              gwRevocations,
 				OwnerRevocations:         gwOwnerRevocations,

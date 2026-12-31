@@ -102,8 +102,12 @@ with it.
   not feed the anomaly score. Nothing alerts on refusals.
 - To forward another call, add it to the provider's list in
   `internal/modelgateway/allow.go`.
-- A provider registered at runtime through `<NAME>_UPSTREAM_URL` has no list:
-  everything under its prefix is forwarded. That holds even when its upstream
+- A provider registered at runtime through `<NAME>_UPSTREAM_URL` has no list by
+  default: everything under its prefix is forwarded.
+  `CONTAINARIUM_GATEWAY_RESTRICT_REGISTERED=1` limits every such provider to
+  `GET /v1/models` and `/v1/models/<id>`, and `POST /v1/chat/completions`,
+  `/v1/completions`, `/v1/embeddings` and `/v1/responses`. Set it for a model
+  server you run yourself, whose other paths manage the server. The default holds even when its upstream
   is a built-in provider's host, so registering `https://api.openai.com` under
   another name forwards every call on that key.
 - The list applies to every token for a built-in provider, including a token

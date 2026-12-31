@@ -149,6 +149,21 @@ func newCall(claims *GatewayClaims, provider, model string, owner pb.GatewayKeyO
 	}
 }
 
+// transportErrorText says in words what kind of failure e is, for the box.
+func transportErrorText(e pb.GatewayTransportError) string {
+	switch e {
+	case pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_DIAL:
+		return "could not connect to the provider"
+	case pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_TIMEOUT:
+		return "the provider did not answer in time"
+	case pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_TLS:
+		return "no secure connection to the provider"
+	case pb.GatewayTransportError_GATEWAY_TRANSPORT_ERROR_CANCELED:
+		return "the request was canceled"
+	}
+	return "the call to the provider failed"
+}
+
 // classifyTransportError names why a proxied call produced no upstream
 // response. Only the class is kept; the error text can carry addresses.
 func classifyTransportError(err error) pb.GatewayTransportError {

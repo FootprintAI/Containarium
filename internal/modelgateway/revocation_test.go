@@ -210,7 +210,7 @@ func TestGateway_EmptyJTISkipsTheLookup(t *testing.T) {
 		Revocations:  revs,
 	})
 
-	if gw.isRevoked(context.Background(), "") {
+	if revoked, _ := gw.isRevoked(context.Background(), ""); revoked {
 		t.Error("empty jti reported as revoked")
 	}
 	if got := revs.lookups(); len(got) != 0 {
@@ -218,7 +218,7 @@ func TestGateway_EmptyJTISkipsTheLookup(t *testing.T) {
 	}
 
 	// A real id is looked up.
-	if gw.isRevoked(context.Background(), "abc123") {
+	if revoked, _ := gw.isRevoked(context.Background(), "abc123"); revoked {
 		t.Error("unrevoked jti reported as revoked")
 	}
 	if got := revs.lookups(); len(got) != 1 || got[0] != "abc123" {

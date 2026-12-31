@@ -225,41 +225,48 @@ const ownerRevocationLookupTimeout = 500 * time.Millisecond
 // isOwnerRevoked reports whether this token is dead because its key owner was
 // revoked.
 //
-// Fails OPEN on a lookup error, for the same reason and with the same
-// consequences as isRevoked: signature, issuer, expiry and provider binding
+// By default it fails OPEN on a lookup error, for the same reason and with the
+// same consequences as isRevoked (unknown means the same as there): signature, issuer, expiry and provider binding
 // have all been checked by the time this runs, so a store outage degrades to
 // the protection that existed before this check rather than taking every
 // tenant's model traffic down with the database.
 //
 // A token with no key_owner, or a gateway with no owner-revocation store, skips
 // the lookup entirely.
-func (g *Gateway) isOwnerRevoked(ctx context.Context, claims *GatewayClaims) bool {
-	if g.cfg.OwnerRevocations == nil || claims.KeyOwner == "" {
-		return false
+func (g *Gateway) isOwnerRevoked(ctx context.Context, claims *GatewayClaims) (revoked, unknown bool) {
+	if claims.KeyOwner == "" {
+		return false, false
+	}
+	if g.cfg.OwnerRevocations == nil {
+		return false, g.cfg.RevocationFailClosed
 	}
 	ctx, cancel := context.WithTimeout(ctx, ownerRevocationLookupTimeout)
 	defer cancel()
 
 	cutoff, err := g.cfg.OwnerRevocations.RevokedBefore(ctx, claims.KeyOwner)
 	if err != nil {
+		if g.cfg.RevocationFailClosed {
+			log.Printf("model-gateway: owner-revocation lookup failed for key_owner=%q: %v (refusing the call: fail-closed is on)", claims.KeyOwner, err)
+			return false, true
+		}
 		log.Printf("model-gateway: owner-revocation lookup failed for key_owner=%q: %v (allowing; the revocation list is a kill-switch, not the primary gate)", claims.KeyOwner, err)
-		return false
+		return false, false
 	}
 	if cutoff.IsZero() {
-		return false
+		return false, false
 	}
 	// A token with no iat cannot be placed relative to the cutoff. Treat it as
 	// revoked: MintTokenWithID has always stamped iat, so the only tokens
 	// reaching this branch are hand-made ones, and "I can't tell when this was
 	// issued" is not a reason to let a revoked owner's traffic through.
 	if claims.IssuedAt == nil {
-		return true
+		return true, false
 	}
 	// Not-After rather than Before: iat is truncated to the second when signed,
 	// so a token minted in the same second as the revocation reads as issued at
 	// or before the cutoff and is killed. Erring toward the kill-switch here is
 	// the right side to be wrong on for at most one second.
-	return !claims.IssuedAt.After(cutoff)
+	return !claims.IssuedAt.After(cutoff), false
 }
 
 // MemOwnerRevocations is an in-memory OwnerRevocationChecker: the standalone
