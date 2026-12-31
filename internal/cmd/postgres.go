@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -13,14 +14,83 @@ import (
 )
 
 // openCorePostgresHost opens the Incus client used to look up this host's core
-// Postgres. Calls time out so that an Incus that stops answering cannot hang a
-// command. A variable so tests can stand in for Incus.
+// Postgres. Each request times out, and getPostgresConnString bounds the whole
+// lookup, so that an Incus that stops answering cannot hang a command. A
+// variable so tests can stand in for Incus.
 var openCorePostgresHost = func() (corePostgresHost, error) {
 	c, err := incus.NewWithSocketAndTimeout(incus.DefaultSocketPath, 15*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// corePostgresLookupTimeout bounds the whole core Postgres lookup: opening
+// Incus and every request after it together. The client's own timeout only
+// bounds each request, and the lookup makes several (#4775). A variable so
+// tests can shorten it.
+var corePostgresLookupTimeout = 15 * time.Second
+
+// lookupBefore runs fn and returns its result, or a timeout error once deadline
+// passes. A call still running then is left to finish (each Incus request has
+// its own timeout); its result goes to a buffered channel nobody reads.
+func lookupBefore[T any](deadline time.Time, timeout time.Duration, fn func() (T, error)) (T, error) {
+	var zero T
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return zero, errCorePostgresLookupTimeout(timeout)
+	}
+	type result struct {
+		v   T
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		v, err := fn()
+		ch <- result{v, err}
+	}()
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.v, r.err
+	case <-timer.C:
+		return zero, errCorePostgresLookupTimeout(timeout)
+	}
+}
+
+// errCorePostgresLookupTimedOut marks the error lookupBefore returns when the
+// deadline passes.
+var errCorePostgresLookupTimedOut = errors.New("timed out")
+
+func errCorePostgresLookupTimeout(timeout time.Duration) error {
+	return fmt.Errorf("%w after %s looking up the core PostgreSQL container", errCorePostgresLookupTimedOut, timeout)
+}
+
+// deadlineHost answers each lookup call only while the overall deadline has
+// not passed.
+type deadlineHost struct {
+	host     corePostgresHost
+	deadline time.Time
+	timeout  time.Duration
+}
+
+func (d deadlineHost) FindContainerByRole(role incus.Role) (*incus.ContainerInfo, error) {
+	return lookupBefore(d.deadline, d.timeout, func() (*incus.ContainerInfo, error) {
+		return d.host.FindContainerByRole(role)
+	})
+}
+
+func (d deadlineHost) GetRawInstance(name string) (map[string]string, string, error) {
+	type raw struct {
+		config map[string]string
+		etag   string
+	}
+	r, err := lookupBefore(d.deadline, d.timeout, func() (raw, error) {
+		config, etag, err := d.host.GetRawInstance(name)
+		return raw{config, etag}, err
+	})
+	return r.config, r.etag, err
 }
 
 // postgresURLHint tells the operator how to name the database when it cannot
@@ -44,10 +114,16 @@ func getPostgresConnString() (string, error) {
 		log.Printf("[postgres] DSN source: %s", source)
 		return dsn, nil
 	}
-	host, err := openCorePostgresHost()
+	timeout := corePostgresLookupTimeout
+	deadline := time.Now().Add(timeout)
+	host, err := lookupBefore(deadline, timeout, openCorePostgresHost)
+	if errors.Is(err, errCorePostgresLookupTimedOut) {
+		return "", fmt.Errorf("%w; %s", err, postgresURLHint)
+	}
 	if err != nil {
 		return "", fmt.Errorf("look up the core PostgreSQL container: %w; %s", err, postgresURLHint)
 	}
+	host = deadlineHost{host: host, deadline: deadline, timeout: timeout}
 	return corePostgresDSN(host, server.ResolvePostgresPassword, log.Printf)
 }
 
