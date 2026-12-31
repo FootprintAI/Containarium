@@ -2015,7 +2015,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		// a peer lists is not the one meant (#4793). The same holds for a
 		// create still in flight here, which reads CREATING (#4806), and for
 		// one already cancelled that has not ended (#4838).
-		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && !createInFlight {
+		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && !createInFlight && (noInstance || fwdRec != nil) {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 			// Set when a forced delete removes the older box without an
@@ -2055,7 +2055,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 					unansweredCreate = fwdRec.backendID
 				}
 			}
-			if peer != nil {
+			if noInstance && peer != nil {
 				if fwdErr := forwardDelete(peer, req, authToken); fwdErr != nil {
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
 					return nil, fwdErr
@@ -2089,7 +2089,7 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 			// sitting on one of these unreachable backends — reporting
 			// "deleted"/"not found" here would be a false positive/negative
 			// on a real container.
-			if len(unreachablePeers) > 0 {
+			if noInstance && len(unreachablePeers) > 0 {
 				s.uncancelPendingCreation(req.Username, cancelledCreate)
 				return nil, fmt.Errorf("cannot confirm delete for %q: %d backend(s) unreachable (%q)",
 					req.Username, len(unreachablePeers), unreachablePeers[0].Reason)
