@@ -45,7 +45,7 @@ func TestNewDualServer_WiresPolicyStoreRecoveryAndHealth(t *testing.T) {
 			switch {
 			case strings.HasPrefix(s, "healthpb.RegisterHealthServer(grpcServer, policyStoreHealth)"):
 				registered = true
-			case strings.HasPrefix(s, "newPolicyStoreRecovery(guardrailPolicyServer, codeEgressServer, policyStoreHealth, postgresConnString)"):
+			case strings.HasPrefix(s, "newPolicyStoreRecovery(guardrailPolicyServer, codeEgressServer, policyStoreHealth, pgSource.resolve)"):
 				built = true
 			case s == "policyStoreRetry.syncHealth()":
 				synced = true
@@ -57,7 +57,7 @@ func TestNewDualServer_WiresPolicyStoreRecoveryAndHealth(t *testing.T) {
 		t.Error("grpc.health.v1 is not registered on grpcServer (healthpb.RegisterHealthServer(grpcServer, policyStoreHealth))")
 	}
 	if !built {
-		t.Error("newPolicyStoreRecovery(guardrailPolicyServer, codeEgressServer, policyStoreHealth, postgresConnString) missing")
+		t.Error("newPolicyStoreRecovery(guardrailPolicyServer, codeEgressServer, policyStoreHealth, pgSource.resolve) missing")
 	}
 	if !synced {
 		t.Error("policyStoreRetry.syncHealth() missing: readiness would be unknown until the first retry")

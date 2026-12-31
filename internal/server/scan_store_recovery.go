@@ -324,7 +324,7 @@ func (f *scanFamily[S]) family(open scanOpener[S]) storeFamily {
 
 // scanStoreSetup is what NewDualServer hands setupScanStores.
 type scanStoreSetup struct {
-	PostgresDSN string
+	PostgresWanted bool // a database is configured or being looked for
 	// Disable* mirror the daemon config's DisableSecurityScanner,
 	// DisablePentestScanner and DisableZapScanner.
 	DisableSecurity, DisablePentest, DisableZap bool
@@ -351,7 +351,7 @@ type scanStores struct {
 // with r for a late install when the connect or the open fails.
 func setupScanStores(r *storeRecovery, reg grpc.ServiceRegistrar, c scanStoreSetup) *scanStores {
 	s := &scanStores{closePool: (*pgxpool.Pool).Close}
-	if c.PostgresDSN == "" {
+	if !c.PostgresWanted {
 		return s
 	}
 	var families []storeFamily

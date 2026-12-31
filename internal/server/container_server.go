@@ -887,6 +887,10 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			}
 			// Forward to peer — extract auth token from context
 			authToken := extractAuthToken(ctx)
+			// Listed before the create is sent: a box that appears after
+			// that is not older than it (#4790). Every forwarded create
+			// lists, as a Box CR peer answers CREATING without async.
+			listedBefore := s.otherPeersListing(authToken, req.Username, peer.ID)
 			// Numbered before the call: a create of this user sent while
 			// this one is in flight is newer, whichever answers first.
 			seq := s.nextForwardedCreationSeq()
@@ -899,7 +903,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			// A settled answer clears the record an earlier create left.
 			switch respBody.GetContainer().GetState() {
 			case pb.ContainerState_CONTAINER_STATE_CREATING, pb.ContainerState_CONTAINER_STATE_PROVISIONING:
-				s.applyForwardedCreation(req.Username, seq, peer.ID, s.otherPeersListing(authToken, req.Username, peer.ID)...)
+				s.applyForwardedCreation(req.Username, seq, peer.ID, listedBefore...)
 			default:
 				s.applyForwardedCreation(req.Username, seq, "")
 			}

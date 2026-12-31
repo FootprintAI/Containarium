@@ -5,7 +5,9 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -197,5 +199,53 @@ func TestGetPostgresConnStringKeepsTheIncusError(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "no core-postgres container found") {
 		t.Errorf("error %q reads as a missing container", err)
+	}
+}
+
+// The server repeats this lookup until it finds a database (#4769).
+func TestDaemonPostgresLookup(t *testing.T) {
+	stubCorePostgresHost(t, nil, errors.New("must not open another client"))
+	var logs []string
+	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+
+	if newDaemonPostgresLookup(nil, logf) != nil {
+		t.Error("got a lookup on a runtime without Incus")
+	}
+
+	dsn, err := newDaemonPostgresLookup(fakePostgresHost{findErr: errors.New("not found")}, logf)()
+	if err == nil || dsn != "" || !strings.Contains(err.Error(), "CONTAINARIUM_POSTGRES_URL_FILE") {
+		t.Fatalf("got dsn set=%t err=%v, want an error naming the variable", dsn != "", err)
+	}
+
+	lookup := newDaemonPostgresLookup(fakePostgresHost{ip: "192.0.2.242"}, logf)
+	for range 3 {
+		dsn, err := lookup()
+		if err != nil {
+			t.Fatalf("lookup: %v", err)
+		}
+		if u, err := url.Parse(dsn); err != nil || u.Host != "192.0.2.242:5432" {
+			t.Fatalf("lookup did not return the container's address (%v)", err)
+		}
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "192.0.2.242") {
+		t.Errorf("logged %q, want the detected address once", logs)
+	}
+}
+
+// runDaemon needs Incus, so its wiring is checked in the source: without the
+// lookup the server's retries could never find a container (#4769).
+func TestDaemonPassesThePostgresLookupToTheServer(t *testing.T) {
+	src, err := os.ReadFile("daemon.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := strings.Join(strings.Fields(string(src)), " ")
+	for _, want := range []string{
+		"lookupHost := probePostgresHost(incusClient)",
+		"PostgresLookup: newDaemonPostgresLookup(lookupHost, log.Printf),",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("daemon.go does not have %q", want)
+		}
 	}
 }

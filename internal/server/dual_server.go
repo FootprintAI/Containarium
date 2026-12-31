@@ -202,6 +202,11 @@ type DualServerConfig struct {
 	// opt-in self-restart when this start did not read it (#4609); optional.
 	DaemonConfigProbe func(ctx context.Context) error
 
+	// PostgresLookup finds this host's Postgres when PostgresConnString is
+	// empty, and is repeated in-process until it does (#4769). Its error names
+	// the variable to set. Not used on the K8s runtime.
+	PostgresLookup func() (string, error)
+
 	// Standalone mode: skip all PostgreSQL/core container dependencies
 	Standalone bool
 
@@ -955,9 +960,10 @@ func NewDualServer(config *DualServerConfig) (*DualServer, error) {
 	// pool, one backoff loop, per-family readiness. A family whose startup
 	// install did not happen registers here as it is migrated (the secrets
 	// store, #3327; the tracker store after it, #3329); Run starts below,
-	// after every registration. The DSN is read at dial time, because it is
-	// finalized further down.
-	storeRecovery := newStoreRecovery(policyStoreHealth, func() string { return postgresConnString })
+	// after every registration. The DSN is resolved at dial time, because
+	// pgSource is settled further down and may still be looking (#4769).
+	var pgSource postgresSource
+	storeRecovery := newStoreRecovery(policyStoreHealth, func() (string, error) { return pgSource.resolve() })
 	// secretsLateInstall: the secrets store did not install at startup and
 	// is pending with storeRecovery, so its consumers are wired to the live
 	// accessor even though the store is nil right now.
@@ -1323,15 +1329,13 @@ skipAppHosting:
 	// postgresConnString was set by app hosting setup above, or from config
 	if postgresConnString == "" {
 		postgresConnString = os.Getenv("CONTAINARIUM_POSTGRES_URL")
-		// The 10.100.0.2 default is the LXC deployment's Incus-hosted Postgres;
-		// the K8s runtime has no such host. Defaulting to it there makes the
-		// daemon block on startup dialing an unreachable address (#1007), so
-		// skip the default on K8s — an unset URL just disables the
-		// (LXC-oriented) collaborator store instead.
-		if postgresConnString == "" && config.Runtime != RuntimeK8s {
-			postgresConnString = "postgres://containarium:containarium@10.100.0.2:5432/containarium?sslmode=disable" // #nosec G101 -- default dev credentials for local Incus container Postgres
-		}
 	}
+	// Still none: look for the core Postgres container, now and in-process
+	// (#4769). The K8s runtime has no such container; an unset URL there just
+	// disables the database-backed stores (#1007).
+	pgSource = newPostgresSource(postgresConnString, config.Runtime != RuntimeK8s, config.PostgresLookup)
+	postgresConnString = pgSource.dsn // "" while the lookup is still pending
+	postgresWanted := pgSource.wanted()
 
 	// Collaborator store, ssh_keys registry (#2517; LXC runtime only, it
 	// reads the host's /home jump accounts) and the self-host SSH decider:
@@ -1341,7 +1345,7 @@ skipAppHosting:
 	var collabStore *collaborator.Store
 	collabFamily := newCollaboratorFamily(containerServer, lxcCollaboratorConfig(config.Runtime != RuntimeK8s, containerServer.GetManager(), config.SSHAuthzMaxKeyAge))
 	collabFamily.onLateInstall = containerServer.syncBoxAccess
-	if postgresConnString != "" {
+	if postgresWanted {
 		if st, cerr := gatedStore(pgGate, postgresConnString, collaborator.NewStore); cerr != nil {
 			log.Printf("Warning: Failed to create collaborator store: %v", cerr)
 			collabFamily.registerPending(storeRecovery)
@@ -1359,7 +1363,7 @@ skipAppHosting:
 	// When app hosting is enabled, the route family is already registered above.
 	// When it's not, we still need it for the management route to work after VM recreation.
 	caddyAdminURL := config.CaddyAdminURL
-	if routeHostingFamily == nil && postgresConnString != "" && caddyAdminURL != "" && config.BaseDomain != "" {
+	if routeHostingFamily == nil && postgresWanted && caddyAdminURL != "" && config.BaseDomain != "" {
 		routeHostingFamily = newRouteHosting(routeHostingConfigFrom(config, caddyAdminURL))
 		routeHostingFamily.registerAtBoot(storeRecovery, nil, func() (*pgxpool.Pool, error) {
 			return pgGate.connect(postgresConnString, 5, 3*time.Second)
@@ -1485,7 +1489,7 @@ skipAppHosting:
 	// Setup passthrough route persistence and iptables sync: a late-install
 	// family (#3333), see passthrough_store_recovery.go.
 	var passthroughSyncLoop *passthroughSync
-	if postgresConnString != "" && networkServer != nil {
+	if postgresWanted && networkServer != nil {
 		syncInterval := config.RouteSyncInterval
 		if syncInterval == 0 {
 			syncInterval = 5 * time.Second
@@ -1509,12 +1513,12 @@ skipAppHosting:
 	// in-memory fallback is then empty and must not be read as "no policies"
 	// (#2359 — the tenant guard would strip persisted allow_from_tenants).
 	// While false, the operator mutation RPCs refuse with UNAVAILABLE (#3131).
-	npServer.SetDurable(postgresConnString == "")
+	npServer.SetDurable(!postgresWanted)
 	// The coding-tool egress policy store (#2378) gets the same guard: with
 	// Postgres configured it refuses every RPC until its Postgres store is
 	// installed below, instead of answering "unrestricted" from the empty
 	// in-memory stand-in.
-	codeEgressServer.SetDurable(postgresConnString == "")
+	codeEgressServer.SetDurable(!postgresWanted)
 
 	// The WAF policy store (#662) is a late-install family: with Postgres
 	// configured its RPCs answer UNAVAILABLE until the Postgres store is in.
@@ -1523,7 +1527,7 @@ skipAppHosting:
 	// The virtual patch store (#4105) follows the same rule.
 	var vpatchFamily storeFamily
 	vpatchInstalled := false
-	if postgresConnString != "" {
+	if postgresWanted {
 		wafServer.store.Store(nil)
 		wafFamily = wafPolicyStoreFamily(wafServer, openPostgresWafPolicyStore)
 		virtualPatchServer.store.Store(nil)
@@ -1544,7 +1548,7 @@ skipAppHosting:
 	// The startup pool, handed to the policy-store recovery retry (#2483)
 	// when a store's bootstrap failed over a pool that did connect.
 	var policyStorePool *pgxpool.Pool
-	if postgresConnString != "" {
+	if postgresWanted {
 		pool, poolErr := pgGate.connect(postgresConnString, 5, 3*time.Second)
 		if poolErr != nil {
 			log.Printf("Warning: Failed to connect to PostgreSQL for network policy store: %v", poolErr)
@@ -1658,17 +1662,17 @@ skipAppHosting:
 	switch {
 	case wafInstalled:
 		storeRecovery.RegisterInstalled(wafFamily)
-	case postgresConnString != "":
+	case postgresWanted:
 		storeRecovery.Register(wafFamily)
 	}
 	switch {
 	case vpatchInstalled:
 		storeRecovery.RegisterInstalled(vpatchFamily)
-	case postgresConnString != "":
+	case postgresWanted:
 		storeRecovery.Register(vpatchFamily)
 	}
-	guardrailPolicyServer.SetStore(guardrailPolicyStartupStore(postgresConnString != "", guardrailPGStore))
-	retentionStore := retentionStartupStore(postgresConnString != "", retentionPGStore)
+	guardrailPolicyServer.SetStore(guardrailPolicyStartupStore(postgresWanted, guardrailPGStore))
+	retentionStore := retentionStartupStore(postgresWanted, retentionPGStore)
 	retentionServer.SetStore(retentionStore)
 	// The dry-run sweeper (#2876): counts only, started in Start.
 	retentionReporter := newRetentionReporter(retentionStore, retentionSweepPool)
@@ -1676,7 +1680,7 @@ skipAppHosting:
 	// Either policy store still on its fail-closed stand-in is retried in the
 	// background (5 s doubling to 60 s) until Postgres answers; the install
 	// is an atomic swap, and Provider() below follows it (#2483).
-	policyStoreRetry := newPolicyStoreRecovery(guardrailPolicyServer, codeEgressServer, policyStoreHealth, postgresConnString)
+	policyStoreRetry := newPolicyStoreRecovery(guardrailPolicyServer, codeEgressServer, policyStoreHealth, pgSource.resolve)
 	policyStoreRetry.syncHealth()
 	if policyStoreRetry.pending() {
 		log.Printf("Policy stores: retrying the Postgres store install every %s, up to every %s, until it succeeds", policyStoreRetryInitial, policyStoreRetryMax)
@@ -1835,7 +1839,7 @@ skipAppHosting:
 	}
 	scanRoutes := scanRouteLister(routeHostingFamily)
 	scanFamilies := setupScanStores(storeRecovery, grpcServer, scanStoreSetup{
-		PostgresDSN:     postgresConnString,
+		PostgresWanted:  postgresWanted,
 		DisableSecurity: config.DisableSecurityScanner,
 		DisablePentest:  config.DisablePentestScanner,
 		DisableZap:      config.DisableZapScanner,
@@ -1906,7 +1910,7 @@ skipAppHosting:
 	var auditEventSubscriber *audit.EventSubscriber
 	var revocationStoreLocal *auth.PgRevocationStore
 	var ownerRevocationStoreLocal *auth.PgOwnerRevocationStore
-	if postgresConnString != "" {
+	if postgresWanted {
 		auditPool, poolErr := pgGate.connect(postgresConnString, 5, 3*time.Second)
 		if poolErr != nil {
 			log.Printf("Warning: Failed to connect to PostgreSQL for audit store: %v", poolErr)
@@ -2035,7 +2039,7 @@ skipAppHosting:
 	npServer.SetEnforcementArmed(netCfg.PolicyEnforce)
 	if bpfObj := netCfg.PolicyBPFObject; bpfObj != "" && networkIncusClient != nil {
 		var tenantRegistry TenantRegistry
-		if postgresConnString != "" {
+		if postgresWanted {
 			if regPool, perr := pgGate.connect(postgresConnString, 5, 3*time.Second); perr != nil {
 				log.Printf("Warning: tenant registry Postgres connect failed (%v); using in-memory IDs", perr)
 				tenantRegistry = NewMemTenantRegistry()
@@ -2718,7 +2722,7 @@ skipAppHosting:
 	// installed in-process later. Only when Postgres and VictoriaMetrics are
 	// both configured; otherwise the family does not exist.
 	alertBootPool := setupAlertFamily(storeRecovery, containerServer, alertFamilySetup{
-		PostgresDSN:        postgresConnString,
+		PostgresWanted:     postgresWanted,
 		VictoriaMetricsURL: config.VictoriaMetricsURL,
 		WebhookURL:         config.AlertWebhookURL,
 		WebhookSecret:      config.AlertWebhookSecret,
@@ -3209,13 +3213,13 @@ skipAppHosting:
 	}
 	// The same watcher restarts a daemon that did not read its saved config
 	// (#4609), also when the startup check itself passed.
-	configUnread := markDaemonConfigUnread(config, postgresConnString)
+	configUnread := markDaemonConfigUnread(config, postgresWanted)
 	var configProbe func(context.Context) error
 	if configUnread {
 		configProbe = config.DaemonConfigProbe
 	}
 	postgresRecovery := newPostgresRecoveryWatcher(pgGate.failedDSN(), configProbe, storeRecovery.holdsRestart)
-	reportDaemonConfigReadiness(policyStoreHealth, postgresConnString, configUnread, postgresRecovery != nil)
+	reportDaemonConfigReadiness(policyStoreHealth, postgresWanted, configUnread, postgresRecovery != nil)
 
 	ds := &DualServer{
 		notifyServer:           notifyServer,

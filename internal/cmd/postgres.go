@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/footprintai/containarium/internal/server"
@@ -123,9 +124,39 @@ func getPostgresConnString() (string, error) {
 		return "", fmt.Errorf("look up the core PostgreSQL container: %w; %s", err, postgresURLHint)
 	}
 	host = deadlineHost{host: host, deadline: deadline, timeout: timeout}
-	dsn, err = resolvePostgresDSN("", host, server.ResolvePostgresPassword, log.Printf)
+	return corePostgresDSN(host, server.ResolvePostgresPassword, log.Printf)
+}
+
+// corePostgresDSN is resolvePostgresDSN with an error that names the variables
+// to set.
+func corePostgresDSN(host corePostgresHost, password func() (string, string, error), logf func(string, ...any)) (string, error) {
+	dsn, err := resolvePostgresDSN("", host, password, logf)
 	if err != nil {
 		return "", fmt.Errorf("%w; %s", err, postgresURLHint)
 	}
 	return dsn, nil
+}
+
+// newDaemonPostgresLookup is the lookup the server repeats while it has no
+// connection string (#4769). It keeps one Incus client, and logs a line only
+// when it differs from the last one, because it runs on every retry. nil on a
+// runtime without Incus.
+func newDaemonPostgresLookup(host corePostgresHost, logf func(string, ...any)) func() (string, error) {
+	if host == nil {
+		return nil
+	}
+	var mu sync.Mutex
+	last := ""
+	onChange := func(format string, args ...any) {
+		line := fmt.Sprintf(format, args...)
+		mu.Lock()
+		defer mu.Unlock()
+		if line != last {
+			last = line
+			logf("%s", line)
+		}
+	}
+	return func() (string, error) {
+		return corePostgresDSN(host, server.ResolvePostgresPasswordQuiet, onChange)
+	}
 }

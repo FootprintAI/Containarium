@@ -251,6 +251,10 @@ Containarium reads Postgres credentials from (in order):
 auto-detect with password from `CONTAINARIUM_POSTGRES_PASSWORD_FILE` /
 `CONTAINARIUM_POSTGRES_PASSWORD` / compiled-in dev default.
 
+Auto-detect means the host's core PostgreSQL container. There is no fallback
+address: when the daemon finds no container to use, it starts without its
+database-backed features and repeats the lookup while it runs.
+
 ### Recommended deployment shape
 
 ```bash
@@ -1458,15 +1462,17 @@ containarium audit query \
     --username ops --from "$(date -u -d '1 hour ago' --iso-8601=seconds)" \
     --limit 100
 
-# All token revocations this month
+# Token revocations made over REST this month
 containarium audit query \
-    --action token_revoke \
+    --action api_post --raw \
     --from "$(date -u -d '1 month ago' --iso-8601=seconds)" \
-    --limit 200
+    --limit 1000 | grep '/v1/tokens/revoke'
 ```
 
-The detail column carries the `jti`, request payload summary, and any
-audit-relevant context. **Tenant secrets values are scrubbed** by the
+A REST call's row holds the method and path, the request id and the
+duration, not the request body, so it does not name the revoked `jti`;
+use `containarium token list-revoked` for that. **Tenant secrets values
+are scrubbed** by the
 `internal/audit/redact.go` redactor before write — operators reading
 the table never see plaintext credentials.
 
