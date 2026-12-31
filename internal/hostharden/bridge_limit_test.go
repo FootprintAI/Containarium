@@ -105,7 +105,7 @@ func TestLimitBridge_RerunReplacesTheJump(t *testing.T) {
 	}
 	got := f.restores["iptables-restore"]
 	del, ins := "-D INPUT -i incusbr0 -j CTNR-BOX-incusbr0\n", "-I INPUT 1 -i incusbr0 -j CTNR-BOX-incusbr0\n"
-	if strings.Count(got, "-D INPUT") != 1 || strings.Index(got, del) < 0 || strings.Index(got, del) > strings.Index(got, ins) {
+	if strings.Count(got, "-D INPUT") != 1 || !strings.Contains(got, del) || strings.Index(got, del) > strings.Index(got, ins) {
 		t.Errorf("want one delete of our own jump, before the insert:\n%s", got)
 	}
 }
@@ -193,7 +193,7 @@ func TestUnlimitBridge(t *testing.T) {
 func TestBridgeLimitUnit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "u.service")
 	f := &fakeTables{}
-	if err := installBridgeLimitUnit(f.run, path, "/usr/local/bin/containarium", "incusbr0", 8080); err != nil {
+	if err := installBridgeLimitUnit(f.run, path, "/usr/local/bin/containariumd", "incusbr0", 8080); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(path)
@@ -201,7 +201,7 @@ func TestBridgeLimitUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"ExecStart=/usr/local/bin/containarium hostharden limit-bridge --gateway-port 8080 --xtables-wait 30 incusbr0\n",
+		"ExecStart=/usr/local/bin/containariumd hostharden limit-bridge --gateway-port 8080 --xtables-wait 30 incusbr0\n",
 		"Before=incus.service", "After=netfilter-persistent.service firewalld.service ufw.service",
 	} {
 		if !strings.Contains(string(b), want) {
