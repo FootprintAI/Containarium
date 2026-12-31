@@ -1,0 +1,193 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/footprintai/containarium/pkg/core/incus"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+)
+
+// A Kubernetes daemon lists the box as "box" and names the owner in username.
+// A delete or a read with no backend has to find that box for its owner, and
+// must not treat another user's box as the caller's.
+func TestFindContainerPeer_KubernetesBoxNamedBox(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"containers": []map[string]interface{}{
+				{"name": "box", "username": "alice", "state": "Running"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	pool := NewPeerPool("local", "", nil, "")
+	pool.mu.Lock()
+	pool.peers["k8s-peer"] = &PeerClient{
+		ID:      "k8s-peer",
+		Addr:    srv.Listener.Addr().String(),
+		Healthy: true,
+		client:  srv.Client(),
+	}
+	pool.mu.Unlock()
+
+	peer, unreachable := pool.FindContainerPeer("alice", "")
+	if peer == nil || peer.ID != "k8s-peer" {
+		t.Fatalf("alice's box on the Kubernetes peer was not found: peer=%v unreachable=%v", peer, unreachable)
+	}
+
+	peer, unreachable = pool.FindContainerPeer("bob", "")
+	if peer != nil {
+		t.Fatalf("bob matched alice's box: peer=%v unreachable=%v", peer, unreachable)
+	}
+}
+
+func TestListedBox_KubernetesBoxNamedBox(t *testing.T) {
+	s := &ContainerServer{}
+	listed := []incus.ContainerInfo{
+		{Name: "box", Username: "alice", BackendID: "k8s-peer"},
+	}
+	got, _, ok := s.listedBox(nil, nil, "alice", listed)
+	if !ok || got.BackendID != "k8s-peer" {
+		t.Fatalf("read did not find alice's box listed as box: ok=%v got=%+v", ok, got)
+	}
+	if _, _, ok := s.listedBox(nil, nil, "bob", listed); ok {
+		t.Fatal("bob matched alice's box")
+	}
+}
+
+func TestListedBoxIsOf(t *testing.T) {
+	for _, tc := range []struct {
+		name, listedName, listedUser, caller string
+		want                                 bool
+	}{
+		{"the caller's Kubernetes box", "box", "alice", "alice", true},
+		{"another user's Kubernetes box", "box", "alice", "bob", false},
+		{"another user's box under the caller's name", "alice-container", "bob", "alice", false},
+		{"no owner, the caller's name", "alice-container", "", "alice", true},
+		{"no owner, another name", "bob-container", "", "alice", false},
+		{"no owner, named box", "box", "", "alice", false},
+		{"no owner, named box, caller named box", "box", "", "box", false},
+	} {
+		b := incus.ContainerInfo{Name: tc.listedName, Username: tc.listedUser}
+		if got := listedBoxIsOf(&b, tc.caller); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+const (
+	k8sAlice    = `{"name":"box","username":"alice","state":"CONTAINER_STATE_RUNNING"}`
+	k8sBob      = `{"name":"box","username":"bob","state":"CONTAINER_STATE_STOPPED"}`
+	noOwnerBox  = `{"name":"alice-container","state":"CONTAINER_STATE_RUNNING"}`
+	unownedName = `{"name":"box","state":"CONTAINER_STATE_RUNNING"}`
+)
+
+// peerListingCases are what a peer lists, and whether alice has a box there.
+var peerListingCases = []struct {
+	name, list string
+	found      bool
+}{
+	{"her Kubernetes box after another user's", `{"containers":[` + k8sBob + `,` + k8sAlice + `]}`, true},
+	{"only another user's Kubernetes box", `{"containers":[` + k8sBob + `]}`, false},
+	{"a peer that omits username", `{"containers":[` + noOwnerBox + `]}`, true},
+	{"a box named box with no username", `{"containers":[` + unownedName + `]}`, false},
+}
+
+// frontOf is a daemon with no box of its own and one peer listing list. The
+// counter is of the deletes of alice the peer was sent.
+func frontOf(t *testing.T, list string) (*ContainerServer, *atomic.Int32) {
+	t.Helper()
+	deletes := new(atomic.Int32)
+	s := newFailedCreateHost(t, false).s
+	s.peerPool, _ = fakePeerWith(t, peerScript{list: list, onDelete: func() { deletes.Add(1) }})
+	return s, deletes
+}
+
+func TestDeleteContainer_KubernetesPeerBox(t *testing.T) {
+	for _, tc := range peerListingCases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, deletes := frontOf(t, tc.list)
+			_, err := deleteAliceResp(s, false)
+			if tc.found && (err != nil || deletes.Load() != 1) {
+				t.Fatalf("err = %v, peer was sent %d deletes, want 1", err, deletes.Load())
+			}
+			if !tc.found && (err == nil || deletes.Load() != 0) {
+				t.Fatalf("err = %v, peer was sent %d deletes, want an error and none", err, deletes.Load())
+			}
+		})
+	}
+}
+
+func TestGetContainer_KubernetesPeerBox(t *testing.T) {
+	for _, tc := range peerListingCases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := frontOf(t, tc.list)
+			got, err := s.GetContainer(asyncCreateCtx(context.Background()), &pb.GetContainerRequest{Username: "alice"})
+			if !tc.found {
+				if status.Code(err) != codes.NotFound {
+					t.Fatalf("got %v, err = %v, want NotFound", got, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GetContainer: %v", err)
+			}
+			c := got.GetContainer()
+			if c.GetUsername() != "alice" || c.GetBackendId() != "remote" || c.GetState() != pb.ContainerState_CONTAINER_STATE_RUNNING {
+				t.Fatalf("read %q on %q in %v, want alice's running box on \"remote\"", c.GetUsername(), c.GetBackendId(), c.GetState())
+			}
+		})
+	}
+}
+
+// A box relayed by a third peer is dropped when its own backend lists the
+// user's box, and not because that backend lists another user's.
+func TestListedBox_KubernetesBoxAlsoRelayed(t *testing.T) {
+	sent := time.Now().Add(-time.Hour)
+	created := sent.Add(time.Minute)
+	direct := func(user string) incus.ContainerInfo {
+		return incus.ContainerInfo{Name: "box", Username: user, BackendID: "k8s-peer", CreatedEarliest: created, CreatedLatest: created}
+	}
+	relayed := incus.ContainerInfo{Name: "box", Username: "alice", BackendID: "relay", RelayedFrom: "k8s-peer"}
+	s := &ContainerServer{}
+	s.peerPool, _ = fakePeerWith(t, peerScript{id: "other"})
+	rec := &forwardedCreation{backendID: "other", sentAt: sent}
+	for _, tc := range []struct {
+		owner, backend string
+		order          boxOrdering
+	}{
+		{"alice", "k8s-peer", boxNewer},
+		{"bob", "relay", boxUnclear},
+	} {
+		listed := []incus.ContainerInfo{direct(tc.owner), relayed}
+		for i := 0; i < 2; i++ {
+			b, order, ok := s.listedBox(rec, nil, "alice", listed)
+			if !ok || b.BackendID != tc.backend || order != tc.order {
+				t.Errorf("%s's box listed directly: picked %q (ordering %d, ok %v), want %q (%d)", tc.owner, b.BackendID, order, ok, tc.backend, tc.order)
+			}
+			slices.Reverse(listed)
+		}
+	}
+}
+
+// What the peers listed before a create decides which box is older.
+func TestOtherPeersListing_KubernetesBox(t *testing.T) {
+	s, _ := frontOf(t, `{"containers":[`+k8sAlice+`]}`)
+	if got := s.otherPeersListing("", "alice", "other"); !slices.Equal(got, []string{"remote"}) {
+		t.Errorf("alice's box is listed by %q, want [remote]", got)
+	}
+	if got := s.otherPeersListing("", "bob", "other"); len(got) != 0 {
+		t.Errorf("bob's box is listed by %q, want none", got)
+	}
+}

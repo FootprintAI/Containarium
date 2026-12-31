@@ -1176,6 +1176,7 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 			RelayedFrom:     relayedFrom,
 
 			Name:          c.Name,
+			Username:      c.Username,
 			PodmanEnabled: podmanEnabled,
 			State:         state,
 			IPAddress:     c.Network.IPAddress,
@@ -1552,6 +1553,16 @@ func (pc *PeerClient) ForwardContainerTraffic(authToken string, path string) ([]
 	return body, nil
 }
 
+// listedBoxIsOf reports whether b, as a peer lists it, is username's box. The
+// owner the peer names decides: a Kubernetes daemon calls every user's box
+// "box" (#4879). Only a peer that names no owner is matched by the box's name.
+func listedBoxIsOf(b *incus.ContainerInfo, username string) bool {
+	if b.Username != "" {
+		return b.Username == username
+	}
+	return b.Name == username+"-container"
+}
+
 // FindContainerPeer searches all peers for a container by username.
 // Returns the peer that has it, or nil if not found on any *reachable*
 // peer — paired with the peers that were skipped during the search
@@ -1563,7 +1574,6 @@ func (pc *PeerClient) ForwardContainerTraffic(authToken string, path string) ([]
 // distinction report a container as gone when its backend is merely
 // unreachable right now).
 func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, []UnreachablePeer) {
-	containerName := username + "-container"
 	var unreachable []UnreachablePeer
 	for _, peer := range pp.Peers() {
 		if healthy, _ := pp.HealthOf(peer); !healthy {
@@ -1583,8 +1593,8 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 			})
 			continue
 		}
-		for _, c := range containers {
-			if c.Name == containerName {
+		for i := range containers {
+			if listedBoxIsOf(&containers[i], username) {
 				return peer, unreachable
 			}
 		}

@@ -85,15 +85,14 @@ func (s *ContainerServer) boxOrder(rec *forwardedCreation, atLoad []string, b *i
 // an entry counts only when the backend it came from does not list the box
 // itself, and as the create's own when it came from the create's backend.
 func (s *ContainerServer) listedBox(rec *forwardedCreation, atLoad []string, username string, listed []incus.ContainerInfo) (picked incus.ContainerInfo, order boxOrdering, ok bool) {
-	name := username + "-container"
 	owners := map[string]bool{}
 	for i := range listed {
-		if listed[i].Name == name && listed[i].RelayedFrom == "" {
+		if listedBoxIsOf(&listed[i], username) && listed[i].RelayedFrom == "" {
 			owners[listed[i].BackendID] = true
 		}
 	}
 	for _, b := range listed {
-		if b.Name != name {
+		if !listedBoxIsOf(&b, username) {
 			continue
 		}
 		if rec == nil {

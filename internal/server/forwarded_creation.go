@@ -89,9 +89,9 @@ func (s *ContainerServer) olderBoxBackends(rec *forwardedCreation) []string {
 func (s *ContainerServer) otherPeersListing(authToken, username, target string) []string {
 	containers, _ := s.peerPool.listContainersExcept(authToken, target)
 	var ids []string
-	for _, c := range containers {
-		if c.Name == username+"-container" {
-			ids = append(ids, c.BackendID)
+	for i := range containers {
+		if listedBoxIsOf(&containers[i], username) {
+			ids = append(ids, containers[i].BackendID)
 		}
 	}
 	return ids
