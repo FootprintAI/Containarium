@@ -1219,6 +1219,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			s.pendingMu.Lock()
 			pending, exists := s.pendingCreations[req.Username]
 			cancelled := exists && pending.Cancelled
+			replaced := cancelled && pending.superseded
 			switch {
 			case cancelled:
 				delete(s.pendingCreations, req.Username)
@@ -1238,9 +1239,11 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 				// otherwise the caller's delete silently leaves behind the
 				// container it asked to remove. Only a create that succeeded
 				// made the box of this name: after a failure it may be a
-				// replacement created since the delete, so it is left.
-				if err == nil && info != nil {
-					if delErr := s.manager.Delete(req.Username, true); delErr != nil {
+				// replacement created since the delete, so it is left. So is
+				// one a later create finished: on Kubernetes a create reuses
+				// what exists, so both can succeed on the same box (#4840).
+				if err == nil && info != nil && !replaced {
+					if delErr := s.boxes().Delete(bg, box.BoxRef{Tenant: req.Username}, true); delErr != nil {
 						log.Printf("Async container creation for %q completed after its delete; removing it failed: %v", req.Username, delErr)
 					} else {
 						log.Printf("Async container creation for %q completed after its delete; removed the late box", req.Username)
