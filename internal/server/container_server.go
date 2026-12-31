@@ -714,7 +714,7 @@ func (s *ContainerServer) validateStackOnPeer(ctx context.Context, req *pb.Creat
 		return nil
 	}
 	peer := s.peerPool.Get(req.BackendId)
-	if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
+	if !s.peerPool.peerCallable(peer) {
 		return nil
 	}
 	ids, err := peer.ForwardListStacks(ctx, extractAuthToken(ctx))
@@ -890,7 +890,7 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			if peer == nil {
 				return nil, fmt.Errorf("backend %q not found", req.BackendId)
 			}
-			if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
+			if !s.peerPool.peerCallable(peer) {
 				return nil, fmt.Errorf("backend %q is not healthy", req.BackendId)
 			}
 			if req.GetDryRun() {
@@ -3844,10 +3844,10 @@ func (s *ContainerServer) GetMetrics(ctx context.Context, req *pb.GetMetricsRequ
 		if s.peerPool != nil {
 			authToken := extractAuthToken(ctx)
 			for _, peer := range s.peerPool.Peers() {
-				if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
+				if !s.peerPool.peerCallable(peer) {
 					unreachableBackends = append(unreachableBackends, &pb.UnreachableBackend{
 						BackendId: peer.ID,
-						Reason:    "peer marked unhealthy by sentinel",
+						Reason:    skippedPeerReason(peer),
 					})
 					continue
 				}
@@ -4389,7 +4389,7 @@ func (s *ContainerServer) GetSystemInfo(ctx context.Context, req *pb.GetSystemIn
 	if s.peerPool != nil {
 		authToken := extractAuthToken(ctx)
 		for _, peer := range s.peerPool.Peers() {
-			if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
+			if !s.peerPool.peerCallable(peer) {
 				continue
 			}
 			body, err := peer.ForwardGetSystemInfo(authToken)

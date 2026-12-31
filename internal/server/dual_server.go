@@ -3550,7 +3550,7 @@ func (ds *DualServer) handleBackendSystemInfo(w http.ResponseWriter, r *http.Req
 		http.Error(w, fmt.Sprintf(`{"error":"backend %q not found"}`, backendID), http.StatusNotFound)
 		return
 	}
-	if healthy, _ := ds.peerPool.HealthOf(peer); !healthy {
+	if !ds.peerPool.peerCallable(peer) {
 		http.Error(w, fmt.Sprintf(`{"error":"backend %q is not healthy"}`, backendID), http.StatusServiceUnavailable)
 		return
 	}

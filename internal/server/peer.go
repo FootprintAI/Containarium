@@ -597,19 +597,38 @@ func (p *PeerPool) maybeRenewCert(ctx context.Context) error {
 	return nil
 }
 
-// StartDiscovery starts background auto-discovery of peers from the sentinel.
+// peerHealthProbeInterval is how often static --peers entries are probed,
+// matching the sentinel discovery cadence.
+const peerHealthProbeInterval = 30 * time.Second
+
+// peerHealthProbeTimeout bounds one static peer health probe.
+const peerHealthProbeTimeout = 5 * time.Second
+
+// StartDiscovery starts background discovery of sentinel peers and health
+// probing of static --peers entries. Either source alone is enough: a daemon
+// configured only with --peers still probes them, so their boxes can be
+// listed, read and deleted (#4869).
 func (p *PeerPool) StartDiscovery(ctx context.Context) {
-	if p.sentinelURL == "" {
+	sentinel := p.sentinelURL != ""
+	static := p.hasStaticPeers()
+	if !sentinel && !static {
 		return
 	}
 
 	p.discoveryStop = make(chan struct{})
+	if static {
+		// Probe once before returning: a daemon started with --peers only
+		// serves requests with its peers' health already established.
+		p.probeStaticPeers(ctx)
+	}
 	go func() {
-		ticker := time.NewTicker(30 * time.Second)
+		ticker := time.NewTicker(peerHealthProbeInterval)
 		defer ticker.Stop()
 
 		// Initial discovery
-		p.discover()
+		if sentinel {
+			p.discover()
+		}
 
 		for {
 			select {
@@ -618,11 +637,159 @@ func (p *PeerPool) StartDiscovery(ctx context.Context) {
 			case <-p.discoveryStop:
 				return
 			case <-ticker.C:
-				p.discover()
+				if sentinel {
+					p.discover()
+				}
+				if static {
+					p.probeStaticPeers(ctx)
+				}
 			}
 		}
 	}()
-	log.Printf("[peers] auto-discovery started (sentinel: %s)", p.sentinelURL)
+	if sentinel {
+		log.Printf("[peers] auto-discovery started (sentinel: %s)", p.sentinelURL)
+	}
+	if static {
+		log.Printf("[peers] static peer health probing started (%d peer(s), every %s)", len(p.staticPeers()), peerHealthProbeInterval)
+	}
+}
+
+// hasStaticPeers reports whether any peer came from --peers.
+func (p *PeerPool) hasStaticPeers() bool {
+	return len(p.staticPeers()) > 0
+}
+
+// staticPeers returns the peers added from --peers.
+func (p *PeerPool) staticPeers() []*PeerClient {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	var peers []*PeerClient
+	for _, pc := range p.peers {
+		if pc.static {
+			peers = append(peers, pc)
+		}
+	}
+	return peers
+}
+
+// probeStaticPeers checks every static --peers entry once and records the
+// verdict on it (Healthy and LastSeenAt, under the pool lock as discovery
+// does, #3837). Probes run in parallel and are bounded; this returns after
+// all of them finish. Sentinel discovery never touches a static peer, so
+// without this its Healthy would stay false forever (#4869).
+func (p *PeerPool) probeStaticPeers(ctx context.Context) {
+	peers := p.staticPeers()
+	if len(peers) == 0 {
+		return
+	}
+
+	type probeResult struct {
+		id  string
+		err error
+	}
+	results := make(chan probeResult, len(peers))
+	var wg sync.WaitGroup
+	for _, pc := range peers {
+		wg.Add(1)
+		go func(pc *PeerClient) {
+			defer wg.Done()
+			results <- probeResult{id: pc.ID, err: pc.probeHealth(ctx)}
+		}(pc)
+	}
+	wg.Wait()
+	close(results)
+
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for res := range results {
+		pc := p.peers[res.id]
+		if pc == nil || !pc.static {
+			continue // removed or replaced while the probe ran
+		}
+		wasHealthy := pc.Healthy
+		pc.Healthy = res.err == nil
+		if res.err == nil {
+			pc.LastSeenAt = now
+		}
+		if wasHealthy != pc.Healthy {
+			if pc.Healthy {
+				log.Printf("[peers] static peer %q is healthy", pc.ID)
+			} else {
+				log.Printf("[peers] static peer %q is unreachable: %v", pc.ID, res.err)
+			}
+		}
+	}
+}
+
+// probeHealth checks a static peer's liveness endpoint. /health is the
+// daemon's unauthenticated liveness endpoint; a peer too old (or a front that
+// only forwards the API) answers 404 there, so that case falls back to
+// /v1/containers, whose answer proves the daemon is serving whether it is a
+// success or an auth refusal (< 500). A 5xx or transport error is unhealthy.
+func (pc *PeerClient) probeHealth(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, peerHealthProbeTimeout)
+	defer cancel()
+
+	probe := func(path string) (int, error) {
+		url := fmt.Sprintf("%s://%s%s", pc.urlScheme(), pc.address(), path)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return 0, err
+		}
+		resp, err := pc.client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return resp.StatusCode, nil
+	}
+
+	status, err := probe("/health")
+	if err != nil {
+		return err
+	}
+	if status >= 200 && status < 300 {
+		return nil
+	}
+	if status == http.StatusNotFound {
+		status, err = probe("/v1/containers")
+		if err != nil {
+			return err
+		}
+		if status < 500 {
+			return nil
+		}
+	}
+	return fmt.Errorf("health probe answered HTTP %d", status)
+}
+
+// peerCallable reports whether a data-plane call should ask this peer. A peer
+// the sentinel tracks is asked only while discovery marks it healthy. A
+// static --peers entry is always asked: its own answer is the current health
+// verdict, so a peer that comes back is usable on the very next call instead
+// of waiting for the next probe, and a peer that is down fails the call and is
+// reported with that error (#4869).
+func (p *PeerPool) peerCallable(peer *PeerClient) bool {
+	if peer == nil {
+		return false
+	}
+	if peer.static {
+		return true
+	}
+	healthy, _ := p.HealthOf(peer)
+	return healthy
+}
+
+// skippedPeerReason is why a peer was reported unreachable without being
+// asked. A static --peers entry has no sentinel behind it, so its reason must
+// not name one.
+func skippedPeerReason(peer *PeerClient) string {
+	if peer != nil && peer.static {
+		return "static peer is unreachable"
+	}
+	return "peer marked unhealthy by sentinel"
 }
 
 // loadSentinelHMACSecret returns the sentinel-shared HMAC secret
@@ -1051,10 +1218,10 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 
 	var unreachable []UnreachablePeer
 	for _, peer := range peers {
-		if healthy, _ := p.HealthOf(peer); !healthy {
+		if !p.peerCallable(peer) {
 			unreachable = append(unreachable, UnreachablePeer{
 				BackendID: peer.ID,
-				Reason:    "peer marked unhealthy by sentinel",
+				Reason:    skippedPeerReason(peer),
 			})
 			continue
 		}
@@ -1551,11 +1718,11 @@ func (pp *PeerPool) FindContainerPeer(username, authToken string) (*PeerClient, 
 	containerName := username + "-container"
 	var unreachable []UnreachablePeer
 	for _, peer := range pp.Peers() {
-		if healthy, _ := pp.HealthOf(peer); !healthy {
+		if !pp.peerCallable(peer) {
 			log.Printf("[FindContainerPeer] skipping unhealthy peer %s", peer.ID)
 			unreachable = append(unreachable, UnreachablePeer{
 				BackendID: peer.ID,
-				Reason:    "peer marked unhealthy by sentinel",
+				Reason:    skippedPeerReason(peer),
 			})
 			continue
 		}
@@ -1710,7 +1877,7 @@ func (a *PeerMetricsFetcherAdapter) FetchPeerMetrics(authToken string) []peerMet
 		return results
 	}
 	for _, peer := range peers {
-		if healthy, _ := a.Pool.HealthOf(peer); !healthy {
+		if !a.Pool.peerCallable(peer) {
 			continue
 		}
 		body, err := peer.ForwardGetMetrics(token, "")
@@ -1767,7 +1934,7 @@ func (a *PeerMetricsFetcherAdapter) FetchPeerSystemMetrics(authToken string) []m
 		token = a.serviceToken()
 	}
 	for _, peer := range a.Pool.Peers() {
-		if healthy, _ := a.Pool.HealthOf(peer); !healthy {
+		if !a.Pool.peerCallable(peer) {
 			continue
 		}
 		body, err := peer.ForwardGetSystemInfo(token)

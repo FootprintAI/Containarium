@@ -87,14 +87,34 @@ An id is letters, digits, `.`, `_` or `-`, starting with a letter or digit, and 
 
 The daemon refuses to start on a malformed `id=` entry, two peers that share an id, one address listed under two ids, or an id equal to its own backend id. A blank entry (a trailing comma) is ignored, and an entry repeated exactly is collapsed. The port of an `id=` entry must be a number from 1 to 65535. Sentinel discovery never removes a static peer or rewrites its address, even if the sentinel lists the same id.
 
+### What works with a static peer
+
+A static peer is reached directly at the address given, not through the sentinel:
+it needs no `--sentinel-url`, its daemon calls do not use the sentinel `/peer/`
+proxy, and it is not subject to the limits described under
+[Peer Discovery](#peer-discovery). The daemon probes each static peer's
+`/health` at startup, before it starts serving, and again every 30 seconds.
+`backends list` therefore shows a reachable static peer as healthy with a
+`last_seen_at`, and one that stops answering as unhealthy (`no heartbeat`, or
+`never seen` if it never answered).
+
+A static peer works for every operation in
+[Supported Peer Operations](#supported-peer-operations): the daemon lists its
+containers (tagged with its backend ID), reads and deletes a box on it, and
+forwards start/stop/resize and the other container operations to it. A static
+peer that is down is reported in `unreachable_backends` with the failed call's
+error, and it is tried again on the next call, so it is used again as soon as
+it answers. A failed health probe changes what `backends list` reports; it
+does not hide the peer from requests.
+
 ## Backend Health
 
 `ListBackends` (`GET /v1/backends`, `containarium backends list`, the MCP `list_backends` tool) reports `healthy` for every backend and, when it is false, `unhealthy_reason` (#3722). Both come from the same inputs, so `healthy` is true exactly when the reason is `BACKEND_UNHEALTHY_REASON_UNSPECIFIED`.
 
 | Reason | Backend | Meaning | CLI `HEALTH` |
 |---|---|---|---|
-| `NO_RECENT_HEARTBEAT` | peer | The peer was healthy, and the sentinel's health checks no longer pass. `last_seen_at` is when it was last healthy. | `✗ no heartbeat` |
-| `NEVER_SEEN` | peer | The peer has not been healthy since this daemon started tracking it: the sentinel listed it as unhealthy from the start, or it is a static `--peers` entry, which discovery does not update. `last_seen_at` is empty. | `✗ never seen` |
+| `NO_RECENT_HEARTBEAT` | peer | The peer was healthy, and the sentinel's health checks (or, for a static `--peers` entry, its health probe) no longer pass. `last_seen_at` is when it was last healthy. | `✗ no heartbeat` |
+| `NEVER_SEEN` | peer | The peer has not been healthy since this daemon started tracking it: the sentinel listed it as unhealthy from the start, or a static `--peers` entry has not passed its health probe yet. `last_seen_at` is empty. | `✗ never seen` |
 | `DRIVER_ERROR` | local | The Incus liveness probe failed or did not answer within `CONTAINARIUM_LOCAL_HEALTH_TIMEOUT`, and no probe succeeded within the grace window. See [the local health probe](CPU-CAPACITY-ADMISSION.md#the-local-health-probe-on-a-busy-host-2317). | `✗ driver error` |
 
 An unhealthy backend with no reason (a bare `✗` in the CLI) comes from a daemon that predates the field: the reason is unknown.
