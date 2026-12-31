@@ -25,6 +25,7 @@ type watchdogHealth struct {
 	// daemon from before #4796 does not say so; its 200 counts as started.
 	starting bool
 	reason   string // why it is degraded, "" if healthy or not known
+	version  string // "" if the answer gives none
 }
 
 func getWatchdogHealth(client *http.Client, url string) watchdogHealth {
@@ -39,9 +40,10 @@ func getWatchdogHealth(client *http.Client, url string) watchdogHealth {
 	var body struct {
 		Starting bool   `json:"starting"`
 		Reason   string `json:"reason"`
+		Version  string `json:"version"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body); err != nil {
 		return watchdogHealth{ok: true}
 	}
-	return watchdogHealth{ok: true, starting: body.Starting, reason: body.Reason}
+	return watchdogHealth{ok: true, starting: body.Starting, reason: body.Reason, version: body.Version}
 }

@@ -227,7 +227,7 @@ func TestLaunchWatchdogWaitsForHandOver(t *testing.T) {
 			bin := filepath.Join(t.TempDir(), "containariumd")
 			writeExecutable(t, bin, tc.script)
 			out := captureLogs(t)
-			(&AutoUpdater{binaryPath: bin}).launchWatchdog()
+			(&AutoUpdater{binaryPath: bin, watchdogHealthURL: "http://localhost:8080/health"}).launchWatchdog()
 			if !strings.Contains(out.String(), tc.wantLog) {
 				t.Errorf("log = %q, want %q", out, tc.wantLog)
 			}

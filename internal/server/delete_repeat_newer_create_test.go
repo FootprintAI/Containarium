@@ -135,3 +135,32 @@ func TestDeleteContainer_RepeatedDeleteWhileANewerCreateIsBeingForwarded(t *test
 		})
 	}
 }
+
+// A synchronous create stops being counted before it supersedes the cancelled
+// one. A repeated delete that looked for the box before it was made, and
+// answers in between, must not report success.
+func TestDeleteContainer_RepeatedDeleteAsANewerLocalCreateEnds(t *testing.T) {
+	stubJumpAccounts(t)
+	h := newHeldCreate(t, nil)
+	h.start(t)
+	t.Cleanup(func() {
+		close(h.release)
+		waitCreateEnded(t, h.s)
+	})
+	deleteAliceOK(t, h.s)
+	var ended atomic.Bool
+	h.mu.Lock()
+	h.onGet = func() {
+		if ended.CompareAndSwap(false, true) {
+			end, err := h.s.beginLocalCreate("alice")
+			if err != nil {
+				t.Errorf("newer create: %v", err)
+				return
+			}
+			end(true)
+		}
+	}
+	h.mu.Unlock()
+
+	wantNewerCreateError(t, deleteAlice(h.s))
+}
