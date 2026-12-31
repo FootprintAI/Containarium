@@ -1029,12 +1029,12 @@ type UnreachablePeer struct {
 // containers" instead of the two looking identical (#1902).
 // Each container gets a backend_id field set to the peer's ID.
 func (p *PeerPool) ListContainers(authToken string) ([]incus.ContainerInfo, []UnreachablePeer) {
-	return p.listContainersExcept(authToken, "")
+	return p.listContainersExcept(context.Background(), authToken, "")
 }
 
 // listContainersExcept is ListContainers without the peer skipID: that peer is
 // neither asked nor reported unreachable.
-func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.ContainerInfo, []UnreachablePeer) {
+func (p *PeerPool) listContainersExcept(ctx context.Context, authToken, skipID string) ([]incus.ContainerInfo, []UnreachablePeer) {
 	peers := slices.DeleteFunc(p.Peers(), func(pc *PeerClient) bool { return pc.ID == skipID })
 	if len(peers) == 0 {
 		return nil, nil
@@ -1061,7 +1061,7 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 		wg.Add(1)
 		go func(pc *PeerClient) {
 			defer wg.Done()
-			containers, err := pc.fetchContainers(authToken)
+			containers, err := pc.fetchContainersContext(ctx, authToken)
 			if err != nil {
 				log.Printf("[peers] failed to list containers from %s: %v", pc.ID, err)
 				results <- result{peerID: pc.ID, err: err}
@@ -1090,13 +1090,17 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 
 // fetchContainers fetches containers from a single peer.
 func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, error) {
+	return pc.fetchContainersContext(context.Background(), authToken)
+}
+
+func (pc *PeerClient) fetchContainersContext(ctx context.Context, authToken string) ([]incus.ContainerInfo, error) {
 	// Addr includes proxy path, e.g. "10.130.0.13:8888/peer/tunnel-node-a-gpu"
 	url := fmt.Sprintf("%s://%s/v1/containers", pc.urlScheme(), pc.address())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -1,8 +1,13 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
@@ -66,5 +71,52 @@ func TestGetContainer_BoxAppearingAfterTheCreateWasSentIsNotOlder(t *testing.T) 
 	wantAlice(t, s, pb.ContainerState_CONTAINER_STATE_RUNNING, "remote", "")
 	if got := recordedBackend(s); got != "" {
 		t.Errorf("record names %q, want none", got)
+	}
+}
+
+func TestCreateContainer_ForwardedCreateStopsWhenCallerCancelsDuringPeerList(t *testing.T) {
+	ctx, cancel := context.WithCancel(asyncCreateCtx(context.Background()))
+	defer cancel()
+
+	var targetCreates atomic.Int32
+	listingStarted := make(chan struct{})
+	s := asyncTestServer(&slowBoxes{release: make(chan struct{})})
+	s.peerPool, _ = fakePeerWith(t, peerScript{
+		onCreate: func() { targetCreates.Add(1) },
+	})
+	joinPeer(t, s.peerPool, peerScript{
+		id: "other",
+		onList: func() {
+			close(listingStarted)
+			// Block until the caller cancels; context cancellation must abort this fetch.
+			<-ctx.Done()
+		},
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := s.CreateContainer(ctx, &pb.CreateContainerRequest{
+			Username:  "alice",
+			Async:     true,
+			BackendId: "remote",
+		})
+		errCh <- err
+	}()
+
+	<-listingStarted
+	cancel()
+
+	err := <-errCh
+	if err == nil {
+		t.Fatal("CreateContainer returned nil error after caller cancelled during peer list")
+	}
+	if status.Code(err) != codes.Canceled && !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want Canceled", err)
+	}
+	if got := targetCreates.Load(); got != 0 {
+		t.Errorf("target peer received %d create request(s) after caller cancelled, want 0", got)
+	}
+	if got := recordedBackend(s); got != "" {
+		t.Errorf("record names %q after cancelled create, want none", got)
 	}
 }
