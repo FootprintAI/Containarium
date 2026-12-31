@@ -38,19 +38,20 @@ func TestMarkDaemonConfigUnread(t *testing.T) {
 	tests := []struct {
 		name   string
 		config DualServerConfig
-		dsn    string
+		wanted bool
 		want   bool
 	}{
-		{"store opened and read", DualServerConfig{DaemonConfigStore: store}, "dsn", false},
-		{"store opened, read failed", DualServerConfig{DaemonConfigStore: store, DaemonConfigUnread: true}, "dsn", true},
-		{"Postgres did not answer", DualServerConfig{DaemonConfigUnread: true}, "dsn", true},
-		{"core Postgres skipped, found later", DualServerConfig{}, "dsn", true},
-		{"no Postgres at all", DualServerConfig{}, "", false},
+		{"store opened and read", DualServerConfig{DaemonConfigStore: store}, true, false},
+		{"store opened, read failed", DualServerConfig{DaemonConfigStore: store, DaemonConfigUnread: true}, true, true},
+		{"Postgres did not answer", DualServerConfig{DaemonConfigUnread: true}, true, true},
+		{"core Postgres skipped, found later", DualServerConfig{}, true, true},
+		{"no Postgres found yet", DualServerConfig{}, true, true},
+		{"no Postgres at all", DualServerConfig{}, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			captureDaemonConfigLog(t)
-			if got := markDaemonConfigUnread(&tt.config, tt.dsn); got != tt.want {
+			if got := markDaemonConfigUnread(&tt.config, tt.wanted); got != tt.want {
 				t.Errorf("unread = %v, want %v", got, tt.want)
 			}
 			late := &fakeDaemonConfigSink{}
@@ -66,23 +67,23 @@ func TestReportDaemonConfigReadiness(t *testing.T) {
 	const missing = "the daemon config store was not available at startup"
 	tests := []struct {
 		name                string
-		dsn                 string
+		wanted              bool
 		unread, willRestart bool
 		want                healthpb.HealthCheckResponse_ServingStatus
 		wantLogs            []string
 	}{
-		{"read", "dsn", false, false, healthpb.HealthCheckResponse_SERVING, nil},
-		{"unread without the opt-in", "dsn", true, false, healthpb.HealthCheckResponse_NOT_SERVING,
+		{"read", true, false, false, healthpb.HealthCheckResponse_SERVING, nil},
+		{"unread without the opt-in", true, true, false, healthpb.HealthCheckResponse_NOT_SERVING,
 			[]string{"DEGRADED", missing, "are not applied", "restart the daemon once Postgres is available"}},
-		{"unread with the opt-in", "dsn", true, true, healthpb.HealthCheckResponse_NOT_SERVING,
+		{"unread with the opt-in", true, true, true, healthpb.HealthCheckResponse_NOT_SERVING,
 			[]string{"DEGRADED", missing, "are not applied", "restarts itself once they can be read"}},
-		{"no Postgres: not reported", "", false, false, healthpb.HealthCheckResponse_SERVICE_UNKNOWN, nil},
+		{"no Postgres: not reported", false, false, false, healthpb.HealthCheckResponse_SERVICE_UNKNOWN, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			logs := captureDaemonConfigLog(t)
 			h := health.NewServer()
-			reportDaemonConfigReadiness(h, tt.dsn, tt.unread, tt.willRestart)
+			reportDaemonConfigReadiness(h, tt.wanted, tt.unread, tt.willRestart)
 			got, err := policyreadiness.ServerCheck(h)(context.Background(), policyreadiness.DaemonConfigService)
 			if err != nil || got != tt.want {
 				t.Errorf("readiness = %v, %v; want %v", got, err, tt.want)
@@ -208,12 +209,12 @@ func TestNewDualServerWiresDaemonConfigRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := strings.Join(strings.Fields(string(src)), " ")
-	last := strings.LastIndex(code, "postgresConnString = ")
+	last := strings.LastIndex(code, "postgresWanted := ")
 	for _, want := range []string{
-		"configUnread := markDaemonConfigUnread(config, postgresConnString)",
+		"configUnread := markDaemonConfigUnread(config, postgresWanted)",
 		"if configUnread { configProbe = config.DaemonConfigProbe }",
 		"newPostgresRecoveryWatcher(pgGate.failedDSN(), configProbe, storeRecovery.holdsRestart)",
-		"reportDaemonConfigReadiness(policyStoreHealth, postgresConnString, configUnread, postgresRecovery != nil)",
+		"reportDaemonConfigReadiness(policyStoreHealth, postgresWanted, configUnread, postgresRecovery != nil)",
 	} {
 		if at := strings.Index(code, want); at < last {
 			t.Errorf("dual_server.go does not have %q after the DSN is final", want)

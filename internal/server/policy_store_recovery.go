@@ -51,13 +51,17 @@ type policyStoreRecovery struct {
 	logf         func(format string, args ...any)
 }
 
-func newPolicyStoreRecovery(gp *GuardrailPolicyServer, ce *CodingToolEgressPolicyServer, h *health.Server, connString string) *policyStoreRecovery {
+func newPolicyStoreRecovery(gp *GuardrailPolicyServer, ce *CodingToolEgressPolicyServer, h *health.Server, connString func() (string, error)) *policyStoreRecovery {
 	return &policyStoreRecovery{
 		guardrail: gp,
 		egress:    ce,
 		health:    h,
 		connect: func(context.Context) (*pgxpool.Pool, error) {
-			return connectToPostgres(connString, 1, 0)
+			dsn, err := connString()
+			if err != nil {
+				return nil, err
+			}
+			return connectToPostgres(dsn, 1, 0)
 		},
 		openGuardrail: func(ctx context.Context, pool *pgxpool.Pool) (guardrailpolicy.Store, error) {
 			return guardrailpolicypg.New(ctx, pool)

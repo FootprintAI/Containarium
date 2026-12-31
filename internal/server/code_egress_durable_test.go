@@ -96,7 +96,7 @@ func TestCodeEgressPolicy_ServesOnceDurableStoreInstalled(t *testing.T) {
 // With no Postgres configured the in-memory store IS the store: unchanged.
 func TestCodeEgressPolicy_NoPostgresServesFromMemory(t *testing.T) {
 	s, _ := newTestCodeEgressServer()
-	s.SetDurable(true) // NewDualServer: postgresConnString == ""
+	s.SetDurable(true) // NewDualServer: !postgresWanted
 	resp, err := s.GetCodingToolEgressPolicy(ceAdminCtx(), &pb.GetCodingToolEgressPolicyRequest{Tenant: "alice"})
 	if err != nil || resp.GetEffective().GetRestricted() {
 		t.Fatalf("Get = %v, restricted=%v; want unrestricted from the in-memory store", err, resp.GetEffective().GetRestricted())
@@ -105,7 +105,7 @@ func TestCodeEgressPolicy_NoPostgresServesFromMemory(t *testing.T) {
 
 // NewDualServer needs a database and Incus, so the startup wiring is checked
 // over the parsed AST (as in dual_server_wiring_test.go):
-//   - codeEgressServer.SetDurable(postgresConnString == "") runs before the
+//   - codeEgressServer.SetDurable(!postgresWanted) runs before the
 //     store is installed;
 //   - the store goes in through InstallDurableStore (SetStore alone would
 //     leave it marked not durable, or bypass the guard);
@@ -149,8 +149,8 @@ func TestNewDualServer_CodeEgressStoreFailsClosedAndIsWiredIndependently(t *test
 	var npBranch *ast.IfStmt
 	ast.Inspect(fn, func(n ast.Node) bool {
 		if call, ok := isCodeEgressCall(n, "SetDurable"); ok && setDurablePos == 0 {
-			if len(call.Args) != 1 || src(call.Args[0]) != `postgresConnString == ""` {
-				t.Errorf("codeEgressServer.SetDurable(%s): want SetDurable(postgresConnString == \"\")", src(call.Args[0]))
+			if len(call.Args) != 1 || src(call.Args[0]) != `!postgresWanted` {
+				t.Errorf("codeEgressServer.SetDurable(%s): want SetDurable(!postgresWanted)", src(call.Args[0]))
 			}
 			setDurablePos = call.Pos()
 		}
@@ -167,7 +167,7 @@ func TestNewDualServer_CodeEgressStoreFailsClosedAndIsWiredIndependently(t *test
 	})
 
 	if setDurablePos == 0 {
-		t.Fatal(`codeEgressServer.SetDurable(postgresConnString == "") missing: with Postgres unreachable the empty in-memory store would answer "unrestricted"`)
+		t.Fatal(`codeEgressServer.SetDurable(!postgresWanted) missing: with Postgres unreachable the empty in-memory store would answer "unrestricted"`)
 	}
 	if installPos == 0 {
 		t.Fatal("codeEgressServer.InstallDurableStore missing: the Postgres store is never installed")

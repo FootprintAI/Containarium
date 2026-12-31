@@ -57,7 +57,7 @@ func TestPolicyStoreRecovery_PostgresDownThenUp(t *testing.T) {
 
 	var postgresUp atomic.Bool
 	down, up := downDSN(t), os.Getenv("CONTAINARIUM_TEST_DSN")
-	r := newPolicyStoreRecovery(gp, ce, h, up)
+	r := newPolicyStoreRecovery(gp, ce, h, func() (string, error) { return up, nil })
 	var connects atomic.Int32
 	r.connect = func(context.Context) (*pgxpool.Pool, error) {
 		connects.Add(1)

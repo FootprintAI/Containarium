@@ -94,6 +94,7 @@ type postgresStartupGate struct {
 	mu      sync.Mutex
 	results map[string]error
 	failed  string // first DSN whose check failed
+	missing bool   // a store asked with no DSN: none was found (#4769)
 }
 
 func newPostgresStartupGate(timeout time.Duration, ping func(context.Context, string) error, h *health.Server) *postgresStartupGate {
@@ -107,12 +108,19 @@ func newPostgresStartupGate(timeout time.Duration, ping func(context.Context, st
 }
 
 // check reports whether Postgres at dsn answered within the startup deadline.
-// Only the first call per DSN waits.
+// Only the first call per DSN waits. An empty dsn is never dialed: pgx would
+// fall back to its own default address.
 func (g *postgresStartupGate) check(dsn string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err, ok := g.results[dsn]; ok {
 		return err
+	}
+	if dsn == "" {
+		g.missing = true
+		g.results[dsn] = errNoPostgresFound
+		g.reportHealth()
+		return errNoPostgresFound
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), g.timeout)
 	defer cancel()
@@ -137,14 +145,20 @@ func (g *postgresStartupGate) check(dsn string) error {
 		}
 	}
 	g.results[dsn] = result
-	if g.health != nil {
-		status := healthpb.HealthCheckResponse_SERVING
-		if g.failed != "" {
-			status = healthpb.HealthCheckResponse_NOT_SERVING
-		}
-		g.health.SetServingStatus(policyreadiness.CorePostgresService, status)
-	}
+	g.reportHealth()
 	return result
+}
+
+// reportHealth publishes the core Postgres readiness entry; g.mu is held.
+func (g *postgresStartupGate) reportHealth() {
+	if g.health == nil {
+		return
+	}
+	status := healthpb.HealthCheckResponse_SERVING
+	if g.failed != "" || g.missing {
+		status = healthpb.HealthCheckResponse_NOT_SERVING
+	}
+	g.health.SetServingStatus(policyreadiness.CorePostgresService, status)
 }
 
 // connect is connectToPostgres behind the startup check.

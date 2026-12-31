@@ -118,14 +118,18 @@ type storeRecovery struct {
 	pool     *pgxpool.Pool            // the shared pool, once open
 }
 
-// newStoreRecovery builds the helper over h. connString is read at dial
-// time, because NewDualServer finalizes the DSN after the first families
-// would register.
-func newStoreRecovery(h *health.Server, connString func() string) *storeRecovery {
+// newStoreRecovery builds the helper over h. connString is called
+// on every dial, because NewDualServer settles the DSN after the first families
+// would register, and may still be looking for the database (#4769).
+func newStoreRecovery(h *health.Server, connString func() (string, error)) *storeRecovery {
 	return &storeRecovery{
 		health: h,
 		connect: func(context.Context) (*pgxpool.Pool, error) {
-			return connectToPostgres(connString(), 1, 0)
+			dsn, err := connString()
+			if err != nil {
+				return nil, err
+			}
+			return connectToPostgres(dsn, 1, 0)
 		},
 		publish: policyreadiness.Register,
 		initial: policyStoreRetryInitial,

@@ -251,6 +251,10 @@ Containarium reads Postgres credentials from (in order):
 auto-detect with password from `CONTAINARIUM_POSTGRES_PASSWORD_FILE` /
 `CONTAINARIUM_POSTGRES_PASSWORD` / compiled-in dev default.
 
+Auto-detect means the host's core PostgreSQL container. There is no fallback
+address: when the daemon finds no container to use, it starts without its
+database-backed features and repeats the lookup while it runs.
+
 ### Recommended deployment shape
 
 ```bash

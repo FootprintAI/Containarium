@@ -221,7 +221,7 @@ func failingConnect() (*pgxpool.Pool, error) {
 
 func alertSetup(open openAlertBackendsFunc, connect func() (*pgxpool.Pool, error)) alertFamilySetup {
 	return alertFamilySetup{
-		PostgresDSN:        "postgres://unused",
+		PostgresWanted:     true,
 		VictoriaMetricsURL: "http://vm.example.com:8428",
 		WebhookURL:         "https://hooks.example.com/alerts",
 		Connect:            connect,
@@ -359,9 +359,13 @@ func TestAlertRecovery_StartupInstall(t *testing.T) {
 // has no readiness entry, never dials, and the RPCs keep their old
 // not-configured answers.
 func TestAlertRecovery_NotConfiguredIsNotPending(t *testing.T) {
-	for _, tc := range []struct{ name, dsn, vm string }{
-		{"no VictoriaMetrics", "postgres://unused", ""},
-		{"no Postgres", "", "http://vm.example.com:8428"},
+	for _, tc := range []struct {
+		name     string
+		postgres bool
+		vm       string
+	}{
+		{"no VictoriaMetrics", true, ""},
+		{"no Postgres", false, "http://vm.example.com:8428"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newStoreRecoveryFixture(t, &fakePostgres{})
@@ -369,7 +373,7 @@ func TestAlertRecovery_NotConfiguredIsNotPending(t *testing.T) {
 			op := newFakeAlertOpen()
 			dialed := false
 			c := alertSetup(op.open, func() (*pgxpool.Pool, error) { dialed = true; return nil, errors.New("unexpected dial") })
-			c.PostgresDSN, c.VictoriaMetricsURL = tc.dsn, tc.vm
+			c.PostgresWanted, c.VictoriaMetricsURL = tc.postgres, tc.vm
 
 			if pool := setupAlertFamily(f.r, cs, c); pool != nil || dialed {
 				t.Fatalf("unconfigured family dialed=%v pool=%v", dialed, pool)
