@@ -1727,6 +1727,21 @@ func applyProvisioningOverlay(local []*pb.Container, pending map[string]pb.Conta
 	return out
 }
 
+// boxCRMayRemain reports whether, in Box CR mode, username has a Box CR or the
+// lookup could not tell. A create is accepted once the CR is written, so the
+// box can be missing only because the operator has not built it yet (#4791).
+func (s *ContainerServer) boxCRMayRemain(ctx context.Context, username string) bool {
+	if s.boxWriter == nil {
+		return false
+	}
+	exists, err := s.boxWriter.Exists(ctx, username)
+	if err != nil {
+		log.Printf("Looking up the Box CR of %q: %v", username, err)
+		return true
+	}
+	return exists
+}
+
 // GetContainer gets information about a specific container
 func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainerRequest) (*pb.GetContainerResponse, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeContainersRead); err != nil {
@@ -1804,8 +1819,14 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 						if s.olderThanCreate(fwdRec, olderBoxes, proto.BackendId) {
 							// The listed box predates the create, which
 							// is still the last thing that happened (#4615).
-							if c, ok := s.forwardedCreationState(ctx, req.Username); ok {
+							c, unanswered := s.forwardedCreationState(ctx, req.Username)
+							if c != nil {
 								return &pb.GetContainerResponse{Container: c}, nil
+							}
+							// The older box is not a stand-in: its
+							// RUNNING reads as the create finished (#4791).
+							if unanswered != "" {
+								return nil, status.Errorf(codes.Unavailable, "cannot read the box of user %q: backend %q, which its create was sent to, cannot be reached; try again", req.Username, unanswered)
 							}
 						} else {
 							// The box listed on another backend is the current
@@ -1822,7 +1843,8 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		// No peer lists it. A create this daemon forwarded is read from the
 		// peer it went to, which alone still reports it once it has failed
 		// (#4250).
-		if c, ok := s.forwardedCreationState(ctx, req.Username); ok {
+		c, unanswered := s.forwardedCreationState(ctx, req.Username)
+		if c != nil {
 			return &pb.GetContainerResponse{Container: c}, nil
 		}
 
@@ -1830,10 +1852,18 @@ func (s *ContainerServer) GetContainer(ctx context.Context, req *pb.GetContainer
 		if hasPending && snap.Done {
 			s.retirePendingCreation(req.Username, pending)
 		}
+		// A box this daemon can say it does not have is NotFound (404 over
+		// REST), which a daemon that forwarded its create reads as gone
+		// (#4791). Not while a create it forwarded may still have one.
+		missing := err == nil || incus.IsNotFound(err)
 		if err == nil {
 			err = fmt.Errorf("container not found")
 		}
-		return nil, fmt.Errorf("failed to get container: %w", err)
+		err = fmt.Errorf("failed to get container: %w", err)
+		if missing && unanswered == "" && !s.boxCRMayRemain(ctx, req.Username) {
+			return nil, status.Error(codes.NotFound, err.Error())
+		}
+		return nil, err
 	}
 
 	// Clean up a finished pending creation. A cancelled one that is still
