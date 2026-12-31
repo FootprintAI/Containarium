@@ -526,6 +526,10 @@ func (s *Server) registerTools() {
 						"type":        "boolean",
 						"description": "Force delete even if container is running (default: false)",
 					},
+					"backend_id": map[string]interface{}{
+						"type":        "string",
+						"description": "Delete the box on this backend only. Needed when the user has a box on more than one backend and the delete is refused; the error names them. Ask the user which one is meant rather than choosing",
+					},
 				},
 				"required": []string{"username"},
 			},
@@ -2863,6 +2867,7 @@ func handleDeleteContainer(client API, args map[string]interface{}) (string, err
 	}
 
 	force := getBoolArg(args, "force", false)
+	onBackend, _ := args["backend_id"].(string)
 
 	// Best-effort: capture WHERE the box ran before deleting, so the
 	// confirmation states which backend/pool it was removed from. The delete
@@ -2872,8 +2877,12 @@ func handleDeleteContainer(client API, args map[string]interface{}) (string, err
 	if info, gerr := client.GetContainer(username); gerr == nil && info != nil {
 		backend, pool = info.Container.BackendID, info.Container.Pool
 	}
+	if onBackend != "" && backend != onBackend {
+		// The read answered another box of the user than the one named.
+		backend, pool = onBackend, ""
+	}
 
-	resp, err := client.DeleteContainer(username, force)
+	resp, err := client.DeleteContainerOn(username, onBackend, force)
 	if err != nil {
 		return "", fmt.Errorf("failed to delete container: %w", err)
 	}

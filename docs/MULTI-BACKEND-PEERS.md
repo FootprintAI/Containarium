@@ -107,6 +107,31 @@ All container operations follow the same pattern:
 2. On failure (container not found), search all healthy peers
 3. Forward the request to the peer that owns the container
 
+### One user with boxes on two backends
+
+A read and a delete choose the box by the same rule:
+
+1. The box on the daemon that is asked, if it has one.
+2. Otherwise the box of the last create this daemon sent to a backend, when the box listed elsewhere is known to be older than that create.
+3. Otherwise the box the only listing backend has.
+
+If several backends list a box and none of these decides, a read answers the same one each time, and a delete is refused: nothing is removed, and the error names the backends. A delete is also refused when:
+
+- the backend the last create was sent to cannot be reached, and the box another backend lists is not known to be older;
+- it follows a delete that was sent to another backend in the last 10 minutes, with no create since. A repeated request must not remove the box that is left.
+
+To delete one of the boxes, name its backend:
+
+```bash
+containarium delete alice --backend-id backend-b --server <daemon>
+```
+
+The API field is `backend_id` (`DELETE /v1/containers/alice?backend_id=backend-b`). A named delete touches no other backend. A daemon that predates the field ignores it.
+
+While the backend of a newer create cannot be reached and an older box is listed elsewhere, a read is an error too, also once that create has finished.
+
+Any other backend being unreachable does not stop a delete; the reply names the backends that were not checked. What the daemon knows about earlier creates and deletes is in memory, so after a restart two boxes that could be told apart before are refused. Operations other than get and delete do not use this rule: with two boxes they act on the first one found.
+
 ### Supported Peer Operations
 
 | Operation | Method | Peer Path |

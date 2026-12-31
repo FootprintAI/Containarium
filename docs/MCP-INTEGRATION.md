@@ -158,6 +158,7 @@ Delete a container permanently.
 **Parameters:**
 - `username` (required): Username of the container to delete
 - `force`: Force delete even if running (default: false)
+- `backend_id`: Delete the box on this backend only. Needed when the user has a box on more than one backend and the delete is refused; the error names the backends
 
 **Example prompts:**
 - "Delete alice's container"

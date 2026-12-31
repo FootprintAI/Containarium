@@ -108,6 +108,10 @@ func (s *ContainerServer) nextForwardedCreationSeq() uint64 {
 func (s *ContainerServer) applyForwardedCreation(username string, seq uint64, backendID string, listedBefore ...string) *forwardedCreation {
 	s.forwardedMu.Lock()
 	defer s.forwardedMu.Unlock()
+	// A delete sent after this create means it, not a repeat (#4803).
+	if d, ok := s.sentDeletes[username]; ok && d.seq < seq {
+		delete(s.sentDeletes, username)
+	}
 	if backendID != "" && seq < s.forwardedDeletes[username][backendID] {
 		return nil
 	}
@@ -205,8 +209,9 @@ func (s *ContainerServer) olderThanCreate(rec *forwardedCreation, atLoad []strin
 // no longer has the box, or when it gives no usable answer; unanswered then
 // names the peer in the last case and is "" in the others. GetContainer calls it when no peer lists the box, which is
 // what a failed create looks like, or when the box listed is older than the
-// create (#4615). The record is dropped once the box has settled or the peer no
-// longer has it; a failed create keeps it, so every poll reads the cause.
+// create (#4615). The record is dropped once the peer no longer has the box, or
+// the box has settled and no older one is known; a failed create keeps it, so
+// every poll reads the cause.
 func (s *ContainerServer) forwardedCreationState(ctx context.Context, username string) (c *pb.Container, unanswered string) {
 	rec := s.loadForwardedCreation(username)
 	if rec == nil || s.peerPool == nil {
@@ -227,7 +232,11 @@ func (s *ContainerServer) forwardedCreationState(ctx context.Context, username s
 		pb.ContainerState_CONTAINER_STATE_CREATING,
 		pb.ContainerState_CONTAINER_STATE_PROVISIONING:
 	default:
-		s.forgetForwardedCreation(username, rec)
+		// Beside an older box the record still says which one is the newer,
+		// for later reads and for a delete (#4803).
+		if len(s.olderBoxBackends(rec)) == 0 {
+			s.forgetForwardedCreation(username, rec)
+		}
 	}
 	return c, ""
 }
@@ -274,13 +283,13 @@ func (s *ContainerServer) askForwardedCreation(ctx context.Context, username str
 	return c, false
 }
 
-// deleteForwardedCreation sends the delete of a box no peer lists to the peer
-// its create was forwarded to: that peer removes what a failed create left, or
-// clears its ERROR when it left nothing (#4535).
-func (s *ContainerServer) deleteForwardedCreation(rec *forwardedCreation, req *pb.DeleteContainerRequest, authToken string) error {
-	peer := s.peerPool.Get(rec.backendID)
+// forwardDeleteTo sends the delete to the peer backendID: one that lists the
+// box, or the one its create was forwarded to, which removes what a failed
+// create left, or clears its ERROR when it left nothing (#4535).
+func (s *ContainerServer) forwardDeleteTo(backendID string, req *pb.DeleteContainerRequest, authToken string) error {
+	peer := s.peerPool.Get(backendID)
 	if peer == nil {
-		return fmt.Errorf("cannot confirm delete for %q: backend %q, which its create was sent to, is not connected", req.Username, rec.backendID)
+		return fmt.Errorf("cannot confirm delete for %q: backend %q, which has its box or was sent its create, is not connected", req.Username, backendID)
 	}
 	return forwardDelete(peer, req, authToken)
 }

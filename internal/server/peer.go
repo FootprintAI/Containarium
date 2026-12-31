@@ -1160,16 +1160,17 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 		podmanEnabled := c.PodmanEnabled == nil || *c.PodmanEnabled
 
 		containers = append(containers, incus.ContainerInfo{
-			Name:          c.Name,
-			PodmanEnabled: podmanEnabled,
-			State:         state,
-			IPAddress:     c.Network.IPAddress,
-			CPU:           c.Resources.CPU,
-			Memory:        c.Resources.Memory,
-			Disk:          c.Resources.Disk,
-			GPU:           c.GpuDevice,
-			Labels:        c.Labels,
-			BackendID:     pc.ID, // Tag with peer's backend ID
+			Name:            c.Name,
+			PodmanEnabled:   podmanEnabled,
+			State:           state,
+			IPAddress:       c.Network.IPAddress,
+			CPU:             c.Resources.CPU,
+			Memory:          c.Resources.Memory,
+			Disk:            c.Resources.Disk,
+			GPU:             c.GpuDevice,
+			Labels:          c.Labels,
+			BackendID:       pc.ID, // Tag with peer's backend ID
+			ListedBackendID: c.BackendID,
 			// Bounded again: the peer is another daemon, not this one.
 			ProvisioningWarnings: incus.BoundProvisioningWarnings(c.ProvisioningWarnings),
 		})

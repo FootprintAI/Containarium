@@ -125,7 +125,7 @@ service ContainerService {
     };
     option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
       summary: "Delete a container";
-      description: "Permanently deletes a container. Use force=true query parameter to delete running containers.";
+      description: "Permanently deletes a container. Use force=true query parameter to delete running containers. When the user has a box on more than one backend and the daemon cannot tell which is meant, nothing is deleted and the error names the backends; set backend_id to choose one.";
       tags: "Containers";
     };
   }

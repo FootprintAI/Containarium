@@ -9,7 +9,8 @@ import (
 )
 
 var (
-	forceDelete bool
+	forceDelete     bool
+	deleteBackendID string
 )
 
 var deleteCmd = &cobra.Command{
@@ -29,7 +30,14 @@ Examples:
 
 Against a daemon with peers: if a create of this user was sent to a backend that
 gives no usable answer, and another backend lists an older box, the delete is
-refused. --force removes that older box only, and prints what was left alone.`,
+refused. --force removes that older box only, and prints what was left alone.
+
+If the user has a box on more than one backend and the daemon cannot tell which
+is meant, nothing is deleted, with or without --force, and the error names the
+backends. The same holds for a box that remains after another one of the user was
+deleted in the last 10 minutes, so that repeating a delete does not remove it.
+--backend-id deletes the box on that backend and no other:
+  containarium delete alice --backend-id backend-b`,
 	Args:    cobra.ExactArgs(1),
 	Aliases: []string{"rm", "remove"},
 	RunE:    runDelete,
@@ -39,15 +47,25 @@ func init() {
 	rootCmd.AddCommand(deleteCmd)
 
 	deleteCmd.Flags().BoolVarP(&forceDelete, "force", "f", false, "Force delete even if container is running")
+	deleteCmd.Flags().StringVar(&deleteBackendID, "backend-id", "", "Delete the box on this backend only (needs a daemon that supports it; an older one ignores it)")
 }
 
 func runDelete(cmd *cobra.Command, args []string) error {
-	return deleteBox(args[0], forceDelete)
+	return deleteBoxOn(args[0], deleteBackendID, forceDelete)
 }
 
 // deleteBox deletes the container for username, remote or local, and (local
 // mode only) the jump-server account. Shared by `delete` and `box delete`.
 func deleteBox(username string, force bool) error {
+	return deleteBoxOn(username, "", force)
+}
+
+// deleteBoxOn is deleteBox for the box on backendID only, "" for the one the
+// daemon takes to be meant (#4803).
+func deleteBoxOn(username, backendID string, force bool) error {
+	if backendID != "" && serverAddr == "" {
+		return fmt.Errorf("--backend-id requires --server: local mode has no other backend")
+	}
 	containerName := username + "-container"
 
 	if verbose {
@@ -61,10 +79,10 @@ func deleteBox(username string, force bool) error {
 	var err error
 	if httpMode && serverAddr != "" {
 		// Remote mode via HTTP
-		err = deleteRemoteHTTP(username, force)
+		err = deleteRemoteHTTP(username, backendID, force)
 	} else if serverAddr != "" {
 		// Remote mode via gRPC
-		err = deleteRemote(username, force)
+		err = deleteRemote(username, backendID, force)
 	} else {
 		// Local mode via Incus
 		err = deleteLocal(username, force)
@@ -94,27 +112,27 @@ func printLeftCreate(resp *pb.DeleteContainerResponse) {
 }
 
 // deleteRemote deletes a container using remote gRPC server
-func deleteRemote(username string, force bool) error {
+func deleteRemote(username, backendID string, force bool) error {
 	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = grpcClient.Close() }()
 
-	resp, err := grpcClient.DeleteContainerWithResponse(username, force)
+	resp, err := grpcClient.DeleteContainerOn(username, backendID, force)
 	printLeftCreate(resp)
 	return err
 }
 
 // deleteRemoteHTTP deletes a container using remote HTTP API
-func deleteRemoteHTTP(username string, force bool) error {
+func deleteRemoteHTTP(username, backendID string, force bool) error {
 	httpClient, err := client.NewHTTPClient(serverAddr, authToken)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = httpClient.Close() }()
 
-	resp, err := httpClient.DeleteContainerWithResponse(username, force)
+	resp, err := httpClient.DeleteContainerOn(username, backendID, force)
 	printLeftCreate(resp)
 	return err
 }

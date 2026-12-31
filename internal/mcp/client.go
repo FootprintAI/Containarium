@@ -1263,7 +1263,16 @@ func (c *Client) RefreshSecrets(username string) (*RefreshSecretsResponse, error
 
 // DeleteContainer deletes a container
 func (c *Client) DeleteContainer(username string, force bool) (*DeleteContainerResponse, error) {
+	return c.DeleteContainerOn(username, "", force)
+}
+
+// DeleteContainerOn deletes the user's box on backendID only (#4803); with ""
+// the daemon decides which box is meant.
+func (c *Client) DeleteContainerOn(username, backendID string, force bool) (*DeleteContainerResponse, error) {
 	path := fmt.Sprintf("/v1/containers/%s?force=%v", username, force)
+	if backendID != "" {
+		path += "&backend_id=" + url.QueryEscape(backendID)
+	}
 	respBody, err := c.doRequest("DELETE", path, nil)
 	if err != nil {
 		return nil, err
