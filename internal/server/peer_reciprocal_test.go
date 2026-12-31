@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -34,6 +35,7 @@ const maxReciprocalRequests = 20
 // gateway serves it. It records the requests its peer sends.
 type reciprocalDaemon struct {
 	s    *ContainerServer
+	mock *incustest.MockBackend
 	addr string
 
 	mu       sync.Mutex
@@ -50,7 +52,7 @@ func newReciprocalDaemon(t *testing.T, tenant string) *reciprocalDaemon {
 	mock.GetContainerMetricsFunc = func(string) (*incus.ContainerMetrics, error) {
 		return &incus.ContainerMetrics{Name: name}, nil
 	}
-	d := &reciprocalDaemon{s: &ContainerServer{manager: container.NewWithBackend(mock)}}
+	d := &reciprocalDaemon{s: &ContainerServer{manager: container.NewWithBackend(mock)}, mock: mock}
 	srv := httptest.NewServer(d)
 	t.Cleanup(srv.Close)
 	d.addr = srv.Listener.Addr().String()
@@ -87,11 +89,14 @@ func (d *reciprocalDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var resp proto.Message
 	var err error
-	switch r.URL.Path {
-	case "/v1/containers":
+	username, oneUser := strings.CutPrefix(r.URL.Path, "/v1/metrics/")
+	switch {
+	case r.URL.Path == "/v1/containers":
 		resp, err = d.s.ListContainers(ctx, &pb.ListContainersRequest{})
-	case "/v1/metrics":
+	case r.URL.Path == "/v1/metrics":
 		resp, err = d.s.GetMetrics(ctx, &pb.GetMetricsRequest{})
+	case oneUser:
+		resp, err = d.s.GetMetrics(ctx, &pb.GetMetricsRequest{Username: username})
 	default:
 		http.NotFound(w, r)
 		return
@@ -122,6 +127,14 @@ func (d *reciprocalDaemon) takeRequests() []string {
 func newReciprocalPair(t *testing.T) (a, b *reciprocalDaemon) {
 	t.Helper()
 	a, b = newReciprocalDaemon(t, "alice"), newReciprocalDaemon(t, "bob")
+	joinReciprocalPeers(t, a, b)
+	return a, b
+}
+
+// joinReciprocalPeers makes a (backend-a) and b (backend-b) each other's
+// healthy static peer.
+func joinReciprocalPeers(t *testing.T, a, b *reciprocalDaemon) {
+	t.Helper()
 	a.s.peerPool = NewPeerPool("backend-a", "", []string{"backend-b=" + b.addr}, "")
 	b.s.peerPool = NewPeerPool("backend-b", "", []string{"backend-a=" + a.addr}, "")
 	for _, p := range []*PeerPool{a.s.peerPool, b.s.peerPool} {
@@ -132,7 +145,14 @@ func newReciprocalPair(t *testing.T) (a, b *reciprocalDaemon) {
 			}
 		}
 	}
-	return a, b
+}
+
+// markedAsPeerFetch is ctx with the marker a peer sends.
+func markedAsPeerFetch(ctx context.Context) context.Context {
+	md, _ := metadata.FromIncomingContext(ctx)
+	md = md.Copy()
+	md.Set(peerFetchMDKey, "1")
+	return metadata.NewIncomingContext(ctx, md)
 }
 
 // withinDeadline fails the test when fn does not return soon.
@@ -242,12 +262,7 @@ func TestReciprocalPeers_FanOutOnce(t *testing.T) {
 // nothing: the caller is still checked first.
 func TestReciprocalPeers_MarkedRequestStaysLocal(t *testing.T) {
 	a, b := newReciprocalPair(t)
-	marked := func(ctx context.Context) context.Context {
-		md, _ := metadata.FromIncomingContext(ctx)
-		md = md.Copy()
-		md.Set(peerFetchMDKey, "1")
-		return metadata.NewIncomingContext(ctx, md)
-	}
+	marked := markedAsPeerFetch
 
 	list, err := a.s.ListContainers(marked(adminListCtx()), &pb.ListContainersRequest{})
 	if err != nil {
@@ -279,10 +294,64 @@ func TestReciprocalPeers_MarkedRequestStaysLocal(t *testing.T) {
 	wantStrings(t, "requests to the peer", b.takeRequests())
 }
 
-// One user's metrics are asked for without the marker.
-func TestReciprocalPeers_UserMetricsAreNotMarked(t *testing.T) {
+// One user's metrics are asked for with the marker, as all of them are.
+func TestReciprocalPeers_UserMetricsAreMarked(t *testing.T) {
 	a, b := newReciprocalPair(t)
-	// The peer here has no such route; only the request matters.
-	_, _ = a.s.peerPool.Get("backend-b").ForwardGetMetrics("", "bob")
-	wantStrings(t, "requests to the peer", b.takeRequests(), "/v1/metrics/bob")
+	if _, err := a.s.peerPool.Get("backend-b").ForwardGetMetrics("", "bob"); err != nil {
+		t.Errorf("forward: %v", err)
+	}
+	wantStrings(t, "requests to the peer", b.takeRequests(), "/v1/metrics/bob marked")
+}
+
+// #4869: both daemons list the same box. When the local read fails, the peer is
+// asked once and does not ask back, whether or not its own read works.
+func TestReciprocalPeers_UserMetricsOfASharedBox(t *testing.T) {
+	newPair := func(t *testing.T) (a, b *reciprocalDaemon) {
+		t.Helper()
+		a, b = newReciprocalDaemon(t, "alice"), newReciprocalDaemon(t, "alice")
+		joinReciprocalPeers(t, a, b)
+		return a, b
+	}
+	failMetrics := func(d *reciprocalDaemon, msg string) {
+		d.mock.GetContainerMetricsFunc = func(string) (*incus.ContainerMetrics, error) {
+			return nil, errors.New(msg)
+		}
+	}
+	req := func() *pb.GetMetricsRequest { return &pb.GetMetricsRequest{Username: "alice"} }
+
+	t.Run("both reads fail", func(t *testing.T) {
+		a, b := newPair(t)
+		failMetrics(a, "read failed on a")
+		failMetrics(b, "read failed on b")
+		withinDeadline(t, func() {
+			if _, err := a.s.GetMetrics(adminListCtx(), req()); err == nil || !strings.Contains(err.Error(), "read failed on a") {
+				t.Errorf("metrics: %v, want the local error", err)
+			}
+		})
+		wantStrings(t, "requests to the peer", b.takeRequests(), "/v1/containers marked", "/v1/metrics/alice marked")
+		wantStrings(t, "requests back", a.takeRequests())
+	})
+	t.Run("the peer's read works", func(t *testing.T) {
+		a, b := newPair(t)
+		failMetrics(a, "read failed on a")
+		withinDeadline(t, func() {
+			resp, err := a.s.GetMetrics(adminListCtx(), req())
+			if err != nil {
+				t.Errorf("metrics: %v", err)
+			}
+			wantStrings(t, "metrics", metricNames(resp), "alice-container")
+		})
+		wantStrings(t, "requests to the peer", b.takeRequests(), "/v1/containers marked", "/v1/metrics/alice marked")
+		wantStrings(t, "requests back", a.takeRequests())
+	})
+	t.Run("marked request", func(t *testing.T) {
+		a, b := newPair(t)
+		failMetrics(a, "read failed on a")
+		withinDeadline(t, func() {
+			if _, err := a.s.GetMetrics(markedAsPeerFetch(adminListCtx()), req()); err == nil || !strings.Contains(err.Error(), "read failed on a") {
+				t.Errorf("metrics: %v, want the local error", err)
+			}
+		})
+		wantStrings(t, "requests to the peer", b.takeRequests())
+	})
 }

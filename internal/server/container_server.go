@@ -3830,8 +3830,10 @@ func (s *ContainerServer) GetMetrics(ctx context.Context, req *pb.GetMetricsRequ
 		// Get metrics for a specific container — try local first, then peers
 		metrics, err := s.manager.GetMetrics(req.Username)
 		if err != nil {
-			// Not found locally — try peers
-			if s.peerPool != nil {
+			// Not found locally — try peers. Not when a peer is asking: two
+			// daemons that both list the box would ask each other without
+			// end (#4869).
+			if s.peerPool != nil && !isPeerFetch(ctx) {
 				authToken := extractAuthToken(ctx)
 				peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
 				if peer != nil {

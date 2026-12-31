@@ -1192,10 +1192,11 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 	return all, unreachable
 }
 
-// peerFetchMDKey marks a list or all-container metrics request that a daemon
-// sends to its peer. The peer answers with its own boxes only: peers that list
-// each other would otherwise ask each other without end (#4869). Any caller can
-// send it, so it may only narrow an answer and never grants access.
+// peerFetchMDKey marks a list or metrics request, for all containers or for one
+// user, that a daemon sends to its peer. The peer answers with its own boxes
+// only: peers that list each other would otherwise ask each other without end
+// (#4869). Any caller can send it, so it may only narrow an answer and never
+// grants access.
 const peerFetchMDKey = "x-containarium-peer-fetch"
 
 // peerFetchHeader is the HTTP header the peer's gateway turns into
@@ -1515,12 +1516,10 @@ func (pc *PeerClient) ForwardInstallClamav(ctx context.Context, authToken, conta
 // Returns raw JSON response body for the caller to merge.
 func (pc *PeerClient) ForwardGetMetrics(authToken string, username string) ([]byte, error) {
 	path := "/v1/metrics"
-	var header http.Header
 	if username != "" {
 		path = fmt.Sprintf("/v1/metrics/%s", username)
-	} else {
-		header = http.Header{peerFetchHeader: {"1"}}
 	}
+	header := http.Header{peerFetchHeader: {"1"}}
 	body, status, err := pc.forwardRequest("GET", path, authToken, nil, header)
 	if err != nil {
 		return nil, fmt.Errorf("forward metrics to %s: %w", pc.ID, err)
