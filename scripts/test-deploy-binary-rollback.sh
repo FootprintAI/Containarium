@@ -46,8 +46,46 @@ fi
 exit 0
 F
 # curl succeeds only while the installed binary's content says "good".
+# FAKE_HEALTH selects a /health body (#4812):
+#   starting-then-fail  first FAKE_STARTING_POLLS answers are 200 starting:true, then curl fails
+#   starting-then-ok    those answers, then 200 with starting:false
+#   starting-always     every answer is 200 starting:true
+#   old                 200 with no starting field
+# An empty body on success is the older tests' stand-in for a finished start.
 cat > "$work/fakebin/curl" <<'F'
 #!/usr/bin/env bash
+nfile="${FAKE_CURL_N:-}"
+n=0
+if [ -n "$nfile" ]; then
+  n=$(cat "$nfile" 2>/dev/null || echo 0)
+  n=$((n+1))
+  echo "$n" > "$nfile"
+fi
+case "${FAKE_HEALTH:-}" in
+  starting-then-fail)
+    if [ "$n" -le "${FAKE_STARTING_POLLS:-1}" ]; then
+      printf '%s\n' '{"status":"degraded","starting":true}'
+      exit 0
+    fi
+    exit 1
+    ;;
+  starting-then-ok)
+    if [ "$n" -le "${FAKE_STARTING_POLLS:-1}" ]; then
+      printf '%s\n' '{"status":"degraded","starting":true}'
+      exit 0
+    fi
+    printf '%s\n' '{"status":"ok","starting":false}'
+    exit 0
+    ;;
+  starting-always)
+    printf '%s\n' '{"status":"degraded","starting":true}'
+    exit 0
+    ;;
+  old)
+    printf '%s\n' '{"status":"ok"}'
+    exit 0
+    ;;
+esac
 grep -q good "$FAKE_BIN"
 F
 chmod +x "$work/fakebin/"*
@@ -205,7 +243,7 @@ for t in gcloud scp ssh make; do
 done
 chmod +x "$work/db/bin/"*
 : > "$work/db/cwd/bin/containariumd-linux-amd64"
-for kv in HEALTH_TRIES=0 HEALTH_TRIES=abc HEALTH_TRIES=10000 HEALTH_INTERVAL= HEALTH_INTERVAL=05 HEALTH_INTERVAL=10000; do
+for kv in HEALTH_TRIES=0 HEALTH_TRIES=abc HEALTH_TRIES=10000 HEALTH_INTERVAL= HEALTH_INTERVAL=05 HEALTH_INTERVAL=10000 STARTING_TRIES=0 STARTING_TRIES=abc; do
   : > "$work/db/log"
   (cd "$work/db/cwd" && env "$kv" PATH="$work/db/bin:$PATH" FAKE_REMOTE_LOG="$work/db/log" ALLOW_MISSING_SENTINEL_SECRET=1 \
     bash "$here/deploy-binary.sh" --build >"$work/db/out" 2>&1); rc=$?
@@ -259,6 +297,48 @@ start_at=$(grep -n 'systemctl start' "$CASE_DIR/log" | tail -1 | cut -d: -f1)
 [ -n "$restart_at" ] && [ "$restart_at" -lt "$start_at" ] && ok "rollback: WAF unit restarted before the daemon" || bad "rollback: WAF unit restarted before the daemon"
 run_case waf-healthy old-good new-good 0
 if grep -q 'containarium-waf' "$CASE_DIR/log"; then bad "healthy deploy: WAF unit left to the new daemon"; else ok "healthy deploy: WAF unit left to the new daemon"; fi
+
+# A daemon that answers 200 while it is still starting is not healthy (#4812).
+# HEALTH_TRIES is smaller than the starting wait, so a slow start that finishes
+# is kept, and a start that fails after those answers puts .old back.
+health_case() { # <name> <fake-health> <starting-polls> <want-rc> <starting-tries>
+  local name="$1" d="$work/$1"
+  mkdir -p "$d/bin" "$d/pins"; : > "$d/log"; : > "$d/pins/ingress-7"; echo 0 > "$d/curl-n"
+  printf '%s' old-good > "$d/bin/containariumd"
+  printf '%s' new-good > /tmp/containariumd.$$
+  local cmd
+  cmd="$(NETPOLICY_PIN_DIR="$d/pins" BIN_DIR="$d/bin" SRC="/tmp/containariumd.$$" \
+    HEALTH_TRIES=2 HEALTH_INTERVAL=0 STARTING_TRIES="$5" \
+    deploy_install_cmd containarium http://localhost:8080/health)"
+  PATH="$work/fakebin:$PATH" FAKE_LOG="$d/log" FAKE_BIN="$d/bin/containariumd" \
+    FAKE_HEALTH="$2" FAKE_STARTING_POLLS="$3" FAKE_CURL_N="$d/curl-n" \
+    bash -c "$cmd" >"$d/out" 2>&1
+  local rc=$?; rm -f /tmp/containariumd.$$
+  CASE_DIR="$d"
+  if { [ "$4" = 0 ] && [ $rc = 0 ]; } || { [ "$4" != 0 ] && [ $rc != 0 ]; }; then
+    ok "$name: exit status ($rc)"
+  else
+    bad "$name: exit status $rc, want $4"
+  fi
+}
+
+health_case starting-then-fail starting-then-fail 3 1 8
+[ "$(cat "$CASE_DIR/bin/containariumd")" = old-good ] && ok "starting then fail: previous binary restored" || bad "starting then fail: previous binary restored"
+grep -q 'rolled back' "$CASE_DIR/out" && ok "starting then fail: says it rolled back" || bad "starting then fail: says it rolled back"
+
+health_case starting-then-ok starting-then-ok 3 0 8
+[ "$(cat "$CASE_DIR/bin/containariumd")" = new-good ] && ok "slow start: new binary kept" || bad "slow start: new binary kept"
+
+health_case starting-always starting-always 0 1 3
+[ "$(cat "$CASE_DIR/bin/containariumd")" = old-good ] && ok "still starting at the limit: previous binary restored" || bad "still starting at the limit: previous binary restored"
+
+health_case old-release old 0 0 3
+[ "$(cat "$CASE_DIR/bin/containariumd")" = new-good ] && ok "older release without starting: new binary kept" || bad "older release without starting: new binary kept"
+
+# A bad STARTING_TRIES is refused before the host is touched.
+check_knob "starting-0" STARTING_TRIES 0 url
+check_knob "starting-abc" STARTING_TRIES abc url
+check_accepts STARTING_TRIES 300
 
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]
