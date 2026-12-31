@@ -185,3 +185,79 @@ func readBackend(s *ContainerServer) string {
 	got, _ := s.GetContainer(asyncCreateCtx(context.Background()), &pb.GetContainerRequest{Username: "alice"})
 	return got.GetContainer().GetBackendId()
 }
+
+// endsWhileAsked is boxHereAndOnPeer with an older create that makes its box and
+// ends while peer "remote", whose list is given, is asked for it.
+func endsWhileAsked(t *testing.T, list string) (h *heldCreate, b *boxPeer) {
+	t.Helper()
+	stubJumpAccounts(t)
+	h, b = newHeldCreate(t, nil), &boxPeer{}
+	h.s.peerPool, _ = fakePeerWith(t, peerScript{})
+	joinBoxPeer(t, h.s.peerPool, "b", b)
+	h.start(t)
+	createAlice(t, h.s, "b")
+	var once sync.Once
+	joinPeer(t, h.s.peerPool, peerScript{id: "remote", list: list, onList: func() {
+		once.Do(func() {
+			close(h.release)
+			if !eventually(func() bool {
+				h.s.pendingMu.RLock()
+				defer h.s.pendingMu.RUnlock()
+				p := h.s.pendingCreations["alice"]
+				return p == nil || p.Done
+			}) {
+				t.Error("the older create never ended")
+			}
+		})
+	}})
+	return h, b
+}
+
+// A delete that is refused has not cancelled the older create, so the box of one
+// that ends meanwhile is published, not removed.
+func TestDeleteContainer_ARefusalLeavesACreateThatEndsMeanwhile(t *testing.T) {
+	h, b := endsWhileAsked(t, aliceListed)
+	if err := deleteAlice(h.s); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("err = %v, want FailedPrecondition", err)
+	}
+	time.Sleep(50 * time.Millisecond) // a cancelled create removes its box after its entry
+	if !h.hasInstance() {
+		t.Error("the refused delete removed the box here")
+	}
+	if n := b.sent(); n != 0 {
+		t.Errorf("the peer was sent %d deletes, want none", n)
+	}
+}
+
+// The newer box is still the one meant when the older create ends meanwhile.
+func TestDeleteContainer_RemovesBothWhenTheOlderCreateEndsMeanwhile(t *testing.T) {
+	h, b := endsWhileAsked(t, `{"containers":[]}`)
+	deleteAliceOK(t, h.s)
+	if h.hasInstance() || b.sent() != 1 {
+		t.Errorf("box here left: %v; deletes sent to the peer: %d; want false and 1", h.hasInstance(), b.sent())
+	}
+}
+
+// The window in which a repeat is refused counts from the end of both removals.
+func TestDeleteContainer_StaysRecordedUntilThePeersBoxIsGone(t *testing.T) {
+	var ended []bool
+	var s *ContainerServer
+	pool, _ := fakePeerWith(t, peerScript{
+		get: aliceAnswer(pb.ContainerState_CONTAINER_STATE_RUNNING, ""), list: aliceListed,
+		onDelete: func() {
+			s.forwardedMu.Lock()
+			defer s.forwardedMu.Unlock()
+			for _, d := range s.sentDeletes["alice"] {
+				ended = append(ended, d.ended)
+			}
+		},
+	})
+	h := supersededHeldCreate(t, pool, "remote")
+	s = h.s
+	giveInstance(h)
+
+	deleteAliceOK(t, h.s)
+	if len(ended) != 1 || ended[0] {
+		t.Errorf("while the peer deletes its box, ended = %v, want one delete that has not", ended)
+	}
+}

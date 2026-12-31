@@ -178,7 +178,9 @@ type newerPeerDelete struct {
 	// box, so it is left here only for one made meanwhile.
 	backendID string
 	err       error
-	unchecked []UnreachablePeer
+	// createGone: that peer has nothing of the newer create.
+	createGone bool
+	unchecked  []UnreachablePeer
 	// withoutBoxHere is where the delete goes when this daemon has no box: as
 	// for any other delete, or to the newer create's peer when none is listed.
 	withoutBoxHere peerDelete
@@ -187,9 +189,8 @@ type newerPeerDelete struct {
 
 // chooseNewerPeerDelete settles, before anything is deleted, what a delete does
 // on the peers when newerPeer was sent a create newer than the one still running
-// here. cancelledCreate says that this delete cancelled that one. An error refuses
-// the delete.
-func (s *ContainerServer) chooseNewerPeerDelete(ctx context.Context, req *pb.DeleteContainerRequest, rec *forwardedCreation, atLoad []string, newerPeer string, cancelledCreate bool) (newerPeerDelete, error) {
+// here. An error refuses the delete.
+func (s *ContainerServer) chooseNewerPeerDelete(ctx context.Context, req *pb.DeleteContainerRequest, rec *forwardedCreation, atLoad []string, newerPeer string) (newerPeerDelete, error) {
 	d, err := s.choosePeerDelete(ctx, req, rec, atLoad)
 	if err != nil {
 		return newerPeerDelete{}, err
@@ -198,12 +199,7 @@ func (s *ContainerServer) chooseNewerPeerDelete(ctx context.Context, req *pb.Del
 	c, gone := s.askForwardedCreation(ctx, req.Username, &forwardedCreation{backendID: newerPeer})
 	switch {
 	case gone:
-		// Nothing of the newer create is left to delete; its peer would answer
-		// a delete with an error, so cancelling the older one is the delete.
-		if cancelledCreate && d.createOnly && d.backendID == newerPeer {
-			s.forgetForwardedCreation(req.Username, rec)
-			n.withoutBoxHere = peerDelete{unchecked: d.unchecked}
-		}
+		n.createGone = true
 		return n, nil
 	case c == nil:
 		n.err = status.Errorf(codes.Unavailable, "cannot confirm delete for %q: backend %q, which a newer create was sent to, gave no usable answer: try again, or %s", req.Username, newerPeer, nameBackendHint)
