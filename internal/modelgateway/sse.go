@@ -428,6 +428,7 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 	}
 
 	var loopErr error
+	var scannerOwnedByCleanup bool
 	// waitTrailingToolUsage reads ahead briefly after a tool turn's finish_reason
 	// chunk when usage has not yet arrived (OpenAI stream_options.include_usage
 	// sends usage in a chunk after finish_reason). Bounded by toolTurnUsageWait
@@ -491,8 +492,12 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 		select {
 		case res = <-resCh:
 		case <-timer.C:
-			_ = src.Close()
-			res = <-resCh
+			scannerOwnedByCleanup = true
+			go func() {
+				_ = src.Close()
+				<-resCh
+			}()
+			return ""
 		}
 		if res.gotUsage {
 			lastUsage = res.usage
@@ -677,7 +682,7 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 		}
 	}
 
-	if loopErr == nil && errors.Is(sc.Err(), context.Canceled) {
+	if !scannerOwnedByCleanup && loopErr == nil && errors.Is(sc.Err(), context.Canceled) {
 		// The caller went away. Ending the stream normally would count a call
 		// that was cut as completed.
 		loopErr = sc.Err()
@@ -686,7 +691,7 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 	if loopErr == nil && !redacted {
 		_ = writeContent(pending.String())
 	}
-	if loopErr == nil && errors.Is(sc.Err(), bufio.ErrTooLong) {
+	if !scannerOwnedByCleanup && loopErr == nil && errors.Is(sc.Err(), bufio.ErrTooLong) {
 		loopErr = fmt.Errorf("upstream stream event exceeds %d MiB", maxSSELine>>20)
 		log.Printf("[model-gateway] %v; stream cut", loopErr)
 	}
