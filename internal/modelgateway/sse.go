@@ -9,7 +9,13 @@ import (
 	"io"
 	"log"
 	"strings"
+	"time"
 )
+
+// toolTurnUsageWait bounds how long filterSSEStream waits after a tool-call
+// turn's finish_reason chunk for a trailing OpenAI include_usage chunk before
+// closing the upstream and emitting [DONE].
+var toolTurnUsageWait = 250 * time.Millisecond
 
 // SSE (server-sent events) interception for the OpenAI-compatible streaming
 // chat path. The reverse proxy's ModifyResponse only buffers non-streaming
@@ -422,6 +428,81 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 	}
 
 	var loopErr error
+	// waitTrailingToolUsage reads ahead briefly after a tool turn's finish_reason
+	// chunk when usage has not yet arrived (OpenAI stream_options.include_usage
+	// sends usage in a chunk after finish_reason). Bounded by toolTurnUsageWait
+	// so an upstream that never sends usage or never closes cannot stall the
+	// response; the caller coalesces the returned chunk with finish and [DONE]
+	// into one write so a non-draining client still cannot block the gateway.
+	waitTrailingToolUsage := func() string {
+		if haveUsage {
+			return ""
+		}
+		type scanRes struct {
+			usageLine string
+			usage     Usage
+			gotUsage  bool
+			canceled  bool
+		}
+		resCh := make(chan scanRes, 1)
+		go func() {
+			var res scanRes
+			for sc.Scan() {
+				line := sc.Text()
+				trimmed := strings.TrimSpace(line)
+				if !strings.HasPrefix(trimmed, "data:") {
+					continue
+				}
+				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+				if payload == "[DONE]" {
+					break
+				}
+				var ch sseChunk
+				if json.Unmarshal([]byte(payload), &ch) != nil {
+					continue
+				}
+				if u := ch.usage(); u != nil {
+					res.usage = parse(map[string]any{"usage": u})
+					res.gotUsage = true
+					if !filtering {
+						res.usageLine = line + "\n\n"
+					} else {
+						c := newChunk()
+						if ub, mErr := json.Marshal(u); mErr == nil {
+							c.Usage = ub
+						}
+						eb, _ := json.Marshal(c)
+						res.usageLine = "data: " + string(eb) + "\n\n"
+					}
+					break
+				}
+				// Non-usage data chunk after finish_reason: do not leak post-finish content.
+				break
+			}
+			if errors.Is(sc.Err(), context.Canceled) {
+				res.canceled = true
+			}
+			resCh <- res
+		}()
+
+		timer := time.NewTimer(toolTurnUsageWait)
+		defer timer.Stop()
+		var res scanRes
+		select {
+		case res = <-resCh:
+		case <-timer.C:
+			_ = src.Close()
+			res = <-resCh
+		}
+		if res.gotUsage {
+			lastUsage = res.usage
+			haveUsage = true
+		}
+		if res.canceled && !res.gotUsage {
+			loopErr = context.Canceled
+		}
+		return res.usageLine
+	}
 	for sc.Scan() {
 		line := sc.Text()
 		trimmed := strings.TrimSpace(line)
@@ -470,11 +551,14 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 				out = "data: " + normalizeToolFinish(payload)
 			}
 			if sawToolCall && len(ch.Choices) > 0 && ch.Choices[0].FinishReason != nil {
-				// Tool turn ending: coalesce [DONE] into the SAME write — the agent
-				// client stops draining right after the tool_call, so a separate
-				// [DONE] write would block (deadlock). Then close.
-				if _, err := dst.Write([]byte(out + "\n" + "data: [DONE]\n\n")); err != nil {
-					loopErr = err
+				// Tool turn ending: wait briefly for a trailing usage chunk if not yet
+				// seen, then coalesce finish + usage + [DONE] into ONE write so an agent
+				// client that stops draining after the tool_call never blocks the gateway.
+				usageOut := waitTrailingToolUsage()
+				if loopErr == nil {
+					if _, err := dst.Write([]byte(out + "\n\n" + usageOut + "data: [DONE]\n\n")); err != nil {
+						loopErr = err
+					}
 				}
 				doneSent = true
 				break
@@ -509,10 +593,14 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 			}
 			tcOut := "data: " + normalizeToolFinish(standardizeToolCalls(payload)) + "\n\n"
 			if len(ch.Choices) > 0 && ch.Choices[0].FinishReason != nil {
-				// tool_call + finish in one chunk: append [DONE] to the SAME write so
-				// the client receives both before it stops draining, then close.
-				if _, err := dst.Write([]byte(tcOut + "data: [DONE]\n\n")); err != nil {
-					loopErr = err
+				// tool_call + finish in one chunk: capture any trailing usage chunk,
+				// then coalesce into the SAME write so the client receives all before
+				// it stops draining.
+				usageOut := waitTrailingToolUsage()
+				if loopErr == nil {
+					if _, err := dst.Write([]byte(tcOut + usageOut + "data: [DONE]\n\n")); err != nil {
+						loopErr = err
+					}
 				}
 				doneSent = true
 				break
@@ -570,12 +658,14 @@ func filterSSEStream(dst *io.PipeWriter, src io.ReadCloser, sysPrompt string, pa
 			eb, _ := json.Marshal(c)
 			envOut := "data: " + string(eb) + "\n\n"
 			if finish != nil && sawToolCall {
-				// Separate finish chunk on a tool turn: coalesce [DONE] into the SAME
-				// write so the client receives it before it stops draining (a separate
-				// write would block on the non-draining client), then close. Content
-				// turns drain fully, so they fall through (preserving trailing usage).
-				if _, err := dst.Write([]byte(envOut + "data: [DONE]\n\n")); err != nil {
-					loopErr = err
+				// Separate finish chunk on a tool turn: capture any trailing usage
+				// chunk, then coalesce into the SAME write so a non-draining client
+				// never blocks the gateway.
+				usageOut := waitTrailingToolUsage()
+				if loopErr == nil {
+					if _, err := dst.Write([]byte(envOut + usageOut + "data: [DONE]\n\n")); err != nil {
+						loopErr = err
+					}
 				}
 				doneSent = true
 				break
