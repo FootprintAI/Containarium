@@ -2018,6 +2018,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		if s.peerPool != nil && reach == deleteOnAnyBackend && failedCreate == nil && !createInFlight {
 			authToken := extractAuthToken(ctx)
 			peer, unreachablePeers := s.peerPool.FindContainerPeer(req.Username, authToken)
+			// Set when a forced delete removes the older box without an
+			// answer from the newer create's peer (#4794).
+			unansweredCreate := ""
 			// A delete acts on what a read reports (#4615). Beside a box older
 			// than a forwarded create, that is the create: the listed box is
 			// left alone.
@@ -2038,9 +2041,13 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 					// The create left nothing, so the listed box is what a
 					// read reports.
 					s.forgetForwardedCreation(req.Username, fwdRec)
-				default:
+				case !req.Force:
 					s.uncancelPendingCreation(req.Username, cancelledCreate)
-					return nil, fmt.Errorf("cannot confirm delete for %q: backend %q, which its create was sent to, gave no usable answer; the box on %q was not deleted", req.Username, fwdRec.backendID, peer.ID)
+					return nil, fmt.Errorf("cannot confirm delete for %q: backend %q, which its create was sent to, gave no usable answer; the box on %q was not deleted (a delete with force removes that older box only)", req.Username, fwdRec.backendID, peer.ID)
+				default:
+					// Force removes the older box and nothing else: the
+					// create's record stays, as it may still have a box.
+					unansweredCreate = fwdRec.backendID
 				}
 			}
 			if peer != nil {
@@ -2049,8 +2056,12 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 					return nil, fwdErr
 				}
 				deletedOn = peer.ID
+				msg := fmt.Sprintf("Container for user %s deleted on backend %s", req.Username, peer.ID)
+				if unansweredCreate != "" {
+					msg += fmt.Sprintf(". Only that older box was removed: backend %q, which a newer create was sent to, gave no usable answer, so that create is not cancelled and may still have or build a box; check again once it answers", unansweredCreate)
+				}
 				return &pb.DeleteContainerResponse{
-					Message:       fmt.Sprintf("Container for user %s deleted on backend %s", req.Username, peer.ID),
+					Message:       msg,
 					ContainerName: containerName,
 				}, nil
 			}

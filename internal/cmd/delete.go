@@ -24,7 +24,11 @@ Examples:
   containarium delete alice
 
   # Force delete a running container
-  containarium delete bob --force`,
+  containarium delete bob --force
+
+Against a daemon with peers: if a create of this user was sent to a backend that
+gives no usable answer, and another backend lists an older box, the delete is
+refused. --force removes that older box only, and prints what was left alone.`,
 	Args:    cobra.ExactArgs(1),
 	Aliases: []string{"rm", "remove"},
 	RunE:    runDelete,
@@ -80,6 +84,14 @@ func deleteBox(username string, force bool) error {
 	return nil
 }
 
+// printForcedDelete shows the daemon's message for a forced delete, which can
+// remove less than was asked for and says so there (#4794).
+func printForcedDelete(force bool, message string) {
+	if force && message != "" {
+		fmt.Println(message)
+	}
+}
+
 // deleteRemote deletes a container using remote gRPC server
 func deleteRemote(username string, force bool) error {
 	grpcClient, err := client.NewGRPCClient(serverAddr, certsDir, insecure)
@@ -88,7 +100,9 @@ func deleteRemote(username string, force bool) error {
 	}
 	defer func() { _ = grpcClient.Close() }()
 
-	return grpcClient.DeleteContainer(username, force)
+	message, err := grpcClient.DeleteContainerWithMessage(username, force)
+	printForcedDelete(force, message)
+	return err
 }
 
 // deleteRemoteHTTP deletes a container using remote HTTP API
@@ -99,5 +113,7 @@ func deleteRemoteHTTP(username string, force bool) error {
 	}
 	defer func() { _ = httpClient.Close() }()
 
-	return httpClient.DeleteContainer(username, force)
+	message, err := httpClient.DeleteContainerWithMessage(username, force)
+	printForcedDelete(force, message)
+	return err
 }

@@ -179,7 +179,7 @@ func TestDeleteContainer_RefusesWhileTheNewerCreatesPeerCannotAnswer(t *testing.
 				tc.gone(s)
 			}
 
-			if err := deleteAlice(s); err == nil || !strings.Contains(err.Error(), `"other"`) {
+			if _, err := deleteAliceResp(s, false); err == nil || !strings.Contains(err.Error(), `"other"`) {
 				t.Fatalf("err = %v, want one naming the create's backend", err)
 			}
 
