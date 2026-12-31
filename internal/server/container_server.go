@@ -1957,7 +1957,11 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 
 	// A named backend is the whole reach of the delete (#4803).
 	if req.BackendId != "" && reach == deleteOnAnyBackend {
-		if req.BackendId != s.localBackendID() && req.BackendId != ownBackendOnly {
+		own, err := s.namesThisDaemon(req.BackendId)
+		if err != nil {
+			return nil, err
+		}
+		if !own {
 			if err := s.deleteOnNamedPeer(ctx, req); err != nil {
 				return nil, err
 			}
@@ -1968,18 +1972,6 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 			}, nil
 		}
 		reach = deleteLocalOnly
-	}
-
-	// Recorded before anything is deleted, so that a repeat sent meanwhile does
-	// not go on to another box. Only a caller's delete that names no backend is
-	// one that a later one can repeat (#4803).
-	repeatable := reach == deleteOnAnyBackend
-	removedNothing := false
-	if repeatable {
-		if err := s.reserveDelete(req.Username, deleteSeq, ""); err != nil {
-			return nil, err
-		}
-		defer func() { s.settleDelete(req.Username, deleteSeq, err != nil && removedNothing) }()
 	}
 
 	// Claim any in-flight async creation before touching the instance (#1035).
@@ -2017,6 +2009,13 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	s.deregisterGuacamoleConnection(req.Username)
 
 	if bb, isK8s := s.k8sBoxes(); isK8s {
+		// The backend's delete does not say that there was no box, which a
+		// caller that names a backend is told (#4803).
+		if req.BackendId != "" && failedCreate == nil && !createInFlight && !s.boxCRMayRemain(ctx, req.Username) {
+			if st, gerr := bb.Get(ctx, box.BoxRef{Tenant: req.Username}); gerr == nil && st == nil {
+				return nil, status.Errorf(codes.NotFound, "this backend has no box of user %q; nothing was deleted", req.Username)
+			}
+		}
 		// K8s runtime: deleting the Sandbox cascades to its pod + Service via
 		// owner refs; the backend keeps the namespace + data PVC (its
 		// delete-retains-data contract) and removes the gateway Pipe + Secrets.
@@ -2036,11 +2035,22 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		}, nil
 	}
 
+	// Recorded before the box is deleted, so that a repeat sent meanwhile does
+	// not go on to another one. Only a caller's delete that names no backend is
+	// one that a later one can repeat (#4803).
+	removedNothing := false
+	if reach == deleteOnAnyBackend {
+		if err := s.reserveDelete(req.Username, deleteSeq, ""); err != nil {
+			return nil, err
+		}
+		defer func() { s.settleDelete(req.Username, deleteSeq, err != nil && removedNothing) }()
+	}
+
 	err = s.manager.Delete(req.Username, req.Force)
 	if err != nil {
 		noInstance := incus.IsNotFound(err)
 		instanceMayRemain = !noInstance
-		removedNothing = noInstance || s.stillHasBox(ctx, req.Username)
+		removedNothing = noInstance
 		leftNothing := noInstance && failedCreate != nil
 		// Not found locally — try peers, unless the caller asked for this
 		// daemon's box only. A create that failed on this daemon is what a
@@ -2104,8 +2114,14 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 			}, nil
 		}
 		s.uncancelPendingCreation(req.Username, cancelledCreate)
+		if noInstance && req.BackendId != "" {
+			return nil, status.Errorf(codes.NotFound, "this backend has no box of user %q; nothing was deleted", req.Username)
+		}
 		return nil, fmt.Errorf("failed to delete container: %w", err)
 	}
+
+	// The box is gone; the cleanup below has no time limit.
+	s.settleDelete(req.Username, deleteSeq, false)
 
 	// Cascade-clean the routes + TLS subjects + host user that this
 	// container owned. The LXC is gone above; without these steps the
@@ -2136,12 +2152,6 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 		Message:       fmt.Sprintf("Container for user %s deleted successfully", req.Username),
 		ContainerName: containerName,
 	}, nil
-}
-
-// stillHasBox reports whether this daemon can say that it has username's box.
-func (s *ContainerServer) stillHasBox(ctx context.Context, username string) bool {
-	info, err := s.boxes().Get(ctx, box.BoxRef{Tenant: username})
-	return err == nil && info != nil
 }
 
 // supersedeEarlierCreates is called once a synchronous or Box CR create

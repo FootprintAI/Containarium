@@ -29,3 +29,15 @@ func TestDeleteContainer_NamedBackend(t *testing.T) {
 	assert.Contains(t, out, "Backend: b")
 	assert.NotContains(t, out, "pool-a")
 }
+
+// A value that cannot be a backend must not become a delete that names none.
+func TestDeleteContainer_BackendThatIsNotAString(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("sent %s %s", r.Method, r.URL)
+	}))
+	defer server.Close()
+	for _, v := range []interface{}{12.0, nil, []interface{}{"b"}} {
+		_, err := handleDeleteContainer(NewClient(server.URL, "t"), map[string]interface{}{"username": "cld-1", "backend_id": v})
+		assert.ErrorContains(t, err, "backend_id", "%v", v)
+	}
+}

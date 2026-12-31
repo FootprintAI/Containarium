@@ -17,9 +17,10 @@ type backendDaemon struct {
 	mu     sync.Mutex
 	refuse bool // a delete that names no backend is refused
 	calls  []string
+	reply  string // the message of a delete
 }
 
-const bothBackends = `more than one backend lists a box of user \"alice\" (\"a\"; \"b\")`
+const bothBackends = `more than one backend lists a box of user \"alice\" (\"a\", \"b\")`
 
 func (d *backendDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
@@ -36,7 +37,7 @@ func (d *backendDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"error":"` + bothBackends + `"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{}`))
+		_, _ = w.Write([]byte(`{"message":"` + d.reply + `"}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/containers":
 		_, _ = w.Write([]byte(`{"containers":[` + boxOn("a") + `,` + boxOn("b") + `]}`))
 	case r.Method == http.MethodGet:
@@ -77,7 +78,7 @@ func (d *backendDaemon) want(t *testing.T, calls ...string) {
 
 func TestDelete_BackendIDIsSent(t *testing.T) {
 	d := startBackendDaemon(t, true)
-	if err := deleteBoxOn("alice", "", false); err == nil || !strings.Contains(err.Error(), `("a"; "b")`) {
+	if err := deleteBoxOn("alice", "", false); err == nil || !strings.Contains(err.Error(), `("a", "b")`) {
 		t.Errorf("err = %v, want the daemon's refusal", err)
 	}
 	if err := deleteBoxOn("alice", "b", true); err != nil {
@@ -134,10 +135,29 @@ func TestRunCreate_ForceNamesTheBackendItIsAimedAt(t *testing.T) {
 			if (err != nil) != tc.refused {
 				t.Errorf("runCreate = %v, want an error: %v", err, tc.refused)
 			}
-			if tc.refused && err != nil && !strings.Contains(err.Error(), `("a"; "b")`) {
+			if tc.refused && err != nil && !strings.Contains(err.Error(), `("a", "b")`) {
 				t.Errorf("err = %v, want the daemon's refusal", err)
 			}
 			d.want(t, tc.want...)
 		})
+	}
+}
+
+// What the daemon adds to a plain reply is shown, as nothing else says it.
+func TestDelete_ShowsWhatWasNotChecked(t *testing.T) {
+	d := startBackendDaemon(t, false)
+	const plain, note = "Container for user alice deleted on backend a", "Not checked for another box of the user"
+	for _, reply := range []string{plain, plain + ". " + note} {
+		d.mu.Lock()
+		d.reply = reply
+		d.mu.Unlock()
+		var err error
+		out := captureStdout(t, func() { err = deleteBoxOn("alice", "", false) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, plain) != strings.Contains(reply, note) || strings.Contains(out, note) != strings.Contains(reply, note) {
+			t.Errorf("reply %q: output = %q", reply, out)
+		}
 	}
 }

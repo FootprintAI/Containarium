@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/footprintai/containarium/internal/client"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
@@ -101,10 +102,11 @@ func deleteBoxOn(username, backendID string, force bool) error {
 	return nil
 }
 
-// printLeftCreate shows the daemon's message when a forced delete removed an
-// older box and left a newer create in place (#4794).
-func printLeftCreate(resp *pb.DeleteContainerResponse) {
-	if resp.GetUnconfirmedCreateBackendId() != "" {
+// printDaemonNote shows the daemon's message when it says more than that the box
+// was deleted: a forced delete left a newer create in place (#4794), or some
+// backends were not checked (#4803). The plain reply is one sentence.
+func printDaemonNote(resp *pb.DeleteContainerResponse) {
+	if resp.GetUnconfirmedCreateBackendId() != "" || strings.Contains(resp.GetMessage(), ". ") {
 		fmt.Println(resp.GetMessage())
 	}
 }
@@ -118,7 +120,7 @@ func deleteRemote(username, backendID string, force bool) error {
 	defer func() { _ = grpcClient.Close() }()
 
 	resp, err := grpcClient.DeleteContainerOn(username, backendID, force)
-	printLeftCreate(resp)
+	printDaemonNote(resp)
 	return err
 }
 
@@ -131,6 +133,6 @@ func deleteRemoteHTTP(username, backendID string, force bool) error {
 	defer func() { _ = httpClient.Close() }()
 
 	resp, err := httpClient.DeleteContainerOn(username, backendID, force)
-	printLeftCreate(resp)
+	printDaemonNote(resp)
 	return err
 }

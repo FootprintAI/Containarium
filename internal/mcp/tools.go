@@ -2867,7 +2867,13 @@ func handleDeleteContainer(client API, args map[string]interface{}) (string, err
 	}
 
 	force := getBoolArg(args, "force", false)
-	onBackend, _ := args["backend_id"].(string)
+	onBackend := ""
+	if v, given := args["backend_id"]; given {
+		// Dropping it would let the daemon choose the box.
+		if onBackend, ok = v.(string); !ok {
+			return "", fmt.Errorf("backend_id must be a string; nothing was deleted")
+		}
+	}
 
 	// Best-effort: capture WHERE the box ran before deleting, so the
 	// confirmation states which backend/pool it was removed from. The delete

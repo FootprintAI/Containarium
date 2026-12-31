@@ -118,7 +118,7 @@ A read and a delete choose the box by the same rule:
 If several backends list a box and none of these decides, a read answers the same one each time, and a delete is refused: nothing is removed, and the error names the backends. This includes one box seen twice, because a peer lists the boxes of its own peers too: backend ids are each daemon's own names, so the daemon cannot prove that two entries are the same box. A delete is also refused when:
 
 - the backend the last create was sent to cannot be reached, and the box another backend lists is not known to be older;
-- another delete was sent to a different backend, and is still running or ended in the last 10 minutes, with no create since. A repeated request must not remove the box that is left. A delete that the backend answered with a client error (4xx, except a timeout) removed nothing and does not count; one that failed in any other way may have removed the box, and counts. Deletes that name a backend, and those the daemon makes itself, such as an expired TTL, do not count.
+- another delete was sent to a different backend, and is still running or ended in the last 10 minutes, with no create since. A repeated request must not remove the box that is left. A delete that found no box, or that the peer answered with a client error (4xx, except a timeout), does not count; one that failed in any other way may still have removed the box, and counts. Deletes that name a backend, and those the daemon makes itself, such as an expired TTL, do not count.
 
 If the daemon has a box of the user and cannot delete it, or cannot tell whether it has one, that error is the answer and no peer is asked.
 
@@ -128,21 +128,13 @@ To delete one of the boxes, name its backend:
 containarium delete alice --backend-id backend-b --server <daemon>
 ```
 
-The API field is `backend_id` (`DELETE /v1/containers/alice?backend_id=backend-b`). A named delete touches no other backend. The daemon first reads the box from the named peer. If the peer has no box of the user itself, only one on a peer of its own, nothing is deleted: send the delete to a daemon that is connected to that backend.
+The API field is `backend_id` (`DELETE /v1/containers/alice?backend_id=backend-b`). A named delete touches no other backend: the peer is told to stay with its own box, and "not found" is the answer if it has none itself. On a Kubernetes daemon, `k8s`, the backend its list shows, names that daemon.
 
-Daemons that predate the field:
-
-- The daemon that gets the request ignores `backend_id` and deletes whichever box it picks.
-- A named Kubernetes peer that is older gives its own boxes no creation time, so they look like boxes on a peer of its own: the delete is refused and nothing is deleted. Upgrade that peer, or send the delete to it directly.
-- A named peer that is older is only partly protected by the read above. It can still remove a box on one of its own peers:
-  - if it has no box of the user itself, but forwarded a create of that user to one of its peers: its answer can then look like a box of its own;
-  - if it has a box or create of the user itself, and that box goes away after the read, or cannot be deleted (for example, it is running and `force` is not set), or is a create still in flight or failed, on versions that do not keep that delete to themselves.
-
-  Upgrade the peers before you rely on `backend_id` with peers that have peers.
+**Upgrade the peers before you use `backend_id`.** A daemon that predates the field ignores it. Until then, naming a backend that itself has peers can delete a box on one of those.
 
 While the backend of a newer create cannot be reached and an older box is listed elsewhere, a read is an error too, also once that create has finished.
 
-Any other backend being unreachable does not stop a delete; the reply names the backends that were not checked. What the daemon knows about earlier creates and deletes is in memory, so after a restart two boxes that could be told apart before are refused. Operations other than get and delete do not use this rule: with two boxes they act on the first one found ([#4868](https://github.com/FootprintAI/Containarium/issues/4868)). The web UI cannot name a backend yet ([#4867](https://github.com/FootprintAI/Containarium/issues/4867)).
+Any other backend being unreachable does not stop a delete. When the delete goes to a peer, the reply names the backends that were not checked; a delete of the daemon's own box asks no peer. A peer that answers with an HTTP error counts as unreachable, so deleting a box that no backend lists then says "cannot confirm", not "not found". What the daemon knows about earlier creates and deletes is in memory, so after a restart two boxes that could be told apart before are refused. Operations other than get and delete do not use this rule: with two boxes they act on the first one found ([#4868](https://github.com/FootprintAI/Containarium/issues/4868)). The web UI cannot name a backend yet ([#4867](https://github.com/FootprintAI/Containarium/issues/4867)).
 
 ### Supported Peer Operations
 

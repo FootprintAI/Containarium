@@ -1091,17 +1091,6 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 	return all, unreachable
 }
 
-// ownedByListingPeer reports whether a box that a daemon answered with is its
-// own, and not one it got from a peer of its own. A daemon passes a peer's box
-// on with a backend id and without a creation time (fetchContainers drops it);
-// its own has a time, or, for a create that is in flight or failed, no backend
-// id. A daemon that predates backend_id can differ in one case: a box it read
-// through its record of a forwarded create keeps its time, and looks like its own.
-// An older Kubernetes daemon gives its own boxes no time, so they look passed on.
-func ownedByListingPeer(backendID string, createdAt int64) bool {
-	return backendID == "" || createdAt > 0
-}
-
 // fetchContainers fetches containers from a single peer.
 //
 // The status is not checked: a JSON error body reads as an empty list. Terminal
@@ -1156,7 +1145,6 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 			Labels    map[string]string `json:"labels"`
 			GpuDevice string            `json:"gpuDevice"`
 			BackendID string            `json:"backendId"`
-			CreatedAt json.Number       `json:"createdAt"`
 			// A pointer so a peer that predates the field (omits it) is
 			// distinguishable from an explicit false (#2858).
 			PodmanEnabled *bool `json:"podmanEnabled"`
@@ -1184,25 +1172,17 @@ func (pc *PeerClient) fetchContainersStatus(authToken string) ([]incus.Container
 		// flag was recorded.
 		podmanEnabled := c.PodmanEnabled == nil || *c.PodmanEnabled
 
-		// CreatedAt itself is not passed on: ownedByListingPeer relies on that.
-		createdAt, _ := c.CreatedAt.Int64()
-		behind := ""
-		if !ownedByListingPeer(c.BackendID, createdAt) {
-			behind = c.BackendID
-		}
-
 		containers = append(containers, incus.ContainerInfo{
-			Name:            c.Name,
-			PodmanEnabled:   podmanEnabled,
-			State:           state,
-			IPAddress:       c.Network.IPAddress,
-			CPU:             c.Resources.CPU,
-			Memory:          c.Resources.Memory,
-			Disk:            c.Resources.Disk,
-			GPU:             c.GpuDevice,
-			Labels:          c.Labels,
-			BackendID:       pc.ID, // Tag with peer's backend ID
-			BehindBackendID: behind,
+			Name:          c.Name,
+			PodmanEnabled: podmanEnabled,
+			State:         state,
+			IPAddress:     c.Network.IPAddress,
+			CPU:           c.Resources.CPU,
+			Memory:        c.Resources.Memory,
+			Disk:          c.Resources.Disk,
+			GPU:           c.GpuDevice,
+			Labels:        c.Labels,
+			BackendID:     pc.ID, // Tag with peer's backend ID
 			// Bounded again: the peer is another daemon, not this one.
 			ProvisioningWarnings: incus.BoundProvisioningWarnings(c.ProvisioningWarnings),
 		})

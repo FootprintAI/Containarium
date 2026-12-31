@@ -423,8 +423,6 @@ func (b *Backend) statusOf(tenant string, sb *sandboxv1beta1.Sandbox) *box.BoxSt
 		Resources: resourcesOf(sb),
 		Labels:    metaFromAnnotations(sb.Annotations),
 		BackendID: "k8s",
-		// Set by the API server; zero only on an object it has not stored.
-		CreatedAt: sb.CreationTimestamp.Time,
 		// No podman toggle on K8s; keep reporting the long-standing true.
 		PodmanEnabled: true,
 	}

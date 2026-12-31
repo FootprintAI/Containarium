@@ -578,10 +578,6 @@ type ContainerInfo struct {
 	Managed   bool
 	CreatedAt time.Time
 	BackendID string // Backend this container runs on (populated by PeerPool fan-out)
-	// BehindBackendID is set on a box that a peer listed for one of its own
-	// peers: the name that peer has for the backend. BackendID is then the
-	// peer that listed it.
-	BehindBackendID string
 	// Pid is the container's init process id in the HOST pid namespace, from
 	// the same InstanceState read that supplies IPAddress; 0 when the
 	// container is not running or the state read failed. The exec-telemetry

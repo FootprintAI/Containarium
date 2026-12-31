@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
@@ -198,4 +200,46 @@ func TestSettleDelete_LeavesOtherReservations(t *testing.T) {
 	if err := s.reserveDelete("alice", 4, "a"); err != nil {
 		t.Errorf("nothing was deleted, but the delete on a is refused: %v", err)
 	}
+}
+
+// Incus can finish a delete that this daemon stopped waiting for.
+func TestDeleteContainer_ARepeatAfterTheLocalDeleteTimedOut(t *testing.T) {
+	h, a, b := boxPeersHost(t, "a")
+	h.instances[aliceBox] = true
+	h.deleteErr = &incus.OperationTimeoutError{Operation: "delete"}
+	if err := deleteAlice(h.s); err == nil {
+		t.Fatal("first delete succeeded")
+	}
+	h.mu.Lock()
+	h.deleteErr = nil
+	delete(h.instances, aliceBox)
+	h.mu.Unlock()
+
+	wantRefused(t, deleteAlice(h.s), "a")
+	wantSent(t, a, b, 0, 0)
+}
+
+// The window counts from the end of a delete, not from its start.
+func TestDeleteContainer_ARepeatOfADeleteThatOutlastsTheWindow(t *testing.T) {
+	h, a, b := boxPeersHost(t, "a")
+	h.instances[aliceBox] = true
+	gone, release := make(chan struct{}), make(chan struct{})
+	h.afterDelete = func() { close(gone); <-release }
+	first := make(chan error, 1)
+	go func() { first <- deleteAlice(h.s) }()
+	<-gone
+	h.s.forwardedMu.Lock()
+	for i := range h.s.sentDeletes["alice"] {
+		h.s.sentDeletes["alice"][i].at = time.Now().Add(-2 * deleteRepeatWindow)
+	}
+	h.s.forwardedMu.Unlock()
+
+	err := deleteAlice(h.s)
+	close(release)
+	wantRefused(t, err, "a")
+	if err := <-first; err != nil {
+		t.Errorf("first delete: %v", err)
+	}
+	wantRefused(t, deleteAlice(h.s), "a")
+	wantSent(t, a, b, 0, 0)
 }
