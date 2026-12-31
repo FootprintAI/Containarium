@@ -194,3 +194,28 @@ func TestStaticPeer_NeverUpIsNotHealthy(t *testing.T) {
 		t.Errorf("healthy = %v, last seen %v, want a peer that was never healthy", healthy, lastSeen)
 	}
 }
+
+// Only a daemon's own health answer makes a peer healthy, not any JSON.
+func TestStaticPeer_HealthNeedsARecognizedStatus(t *testing.T) {
+	for health, want := range map[string]bool{
+		`{}`:                                    false,
+		`null`:                                  false,
+		`{"error":"not a daemon"}`:              false,
+		`{"starting":false}`:                    false,
+		`{"status":""}`:                         false,
+		`{"status":"ok"}`:                       false,
+		`{"status":"healthy"}`:                  true,
+		`{"status":"degraded"}`:                 true,
+		`{"status":"degraded","starting":true}`: false,
+	} {
+		t.Run(health, func(t *testing.T) {
+			remote := newStaticPeerDaemon(t)
+			remote.set(func(d *staticPeerDaemon) { d.health = health })
+			p := NewPeerPool("local", "", []string{"backend-b=" + remote.addr}, "")
+			p.probeStaticPeers(t.Context())
+			if healthy, _ := p.HealthOf(p.Get("backend-b")); healthy != want {
+				t.Errorf("healthy = %v, want %v", healthy, want)
+			}
+		})
+	}
+}

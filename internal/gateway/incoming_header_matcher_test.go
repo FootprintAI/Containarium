@@ -18,4 +18,10 @@ func TestIncomingHeaderMatcher_DropsReservedIdentityKeys(t *testing.T) {
 	if key, ok := incomingHeaderMatcher("Grpc-Metadata-X-Request-Id"); !ok || key != "X-Request-Id" {
 		t.Errorf("non-reserved metadata header dropped or renamed: %q ok=%v", key, ok)
 	}
+	// The marker on a daemon's list and metrics requests to its peers has to
+	// arrive, or peers that list each other ask each other without end (#4869).
+	// internal/server's peerFetchHeader; its tests pin the same name.
+	if key, ok := incomingHeaderMatcher("Grpc-Metadata-X-Containarium-Peer-Fetch"); !ok || key != "X-Containarium-Peer-Fetch" {
+		t.Errorf("peer-fetch marker dropped or renamed: %q ok=%v", key, ok)
+	}
 }

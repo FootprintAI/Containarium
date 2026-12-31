@@ -30,6 +30,7 @@ import (
 	"github.com/footprintai/containarium/internal/metrics/cloudexport"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -688,7 +689,8 @@ func (p *PeerPool) probeStaticPeers(ctx context.Context) {
 // finished starting. It goes through the client and scheme that forwarded
 // calls use, so a peer that passes is one they can reach. A degraded daemon
 // passes: it still serves its boxes. One that is still starting does not: it
-// answers every other route with 503.
+// answers every other route with 503. Nor does JSON without a status a daemon
+// sends (gateway's healthStatus): something else is answering there.
 func (pc *PeerClient) probeHealth(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, staticProbeTimeout)
 	defer cancel()
@@ -700,7 +702,8 @@ func (pc *PeerClient) probeHealth(ctx context.Context) error {
 		return fmt.Errorf("health check returned status %d", code)
 	}
 	var health struct {
-		Starting bool `json:"starting"`
+		Status   string `json:"status"`
+		Starting bool   `json:"starting"`
 	}
 	if err := json.Unmarshal(body, &health); err != nil {
 		return fmt.Errorf("parse health check: %w", err)
@@ -708,7 +711,12 @@ func (pc *PeerClient) probeHealth(ctx context.Context) error {
 	if health.Starting {
 		return errors.New("daemon is still starting")
 	}
-	return nil
+	switch health.Status {
+	case "healthy", "degraded":
+		return nil
+	default:
+		return fmt.Errorf("health check returned unrecognized status %q", health.Status)
+	}
 }
 
 // unhealthyReason is what callers report for a peer they skip because it is
@@ -1184,7 +1192,22 @@ func (p *PeerPool) listContainersExcept(authToken, skipID string) ([]incus.Conta
 	return all, unreachable
 }
 
-// fetchContainers fetches containers from a single peer.
+// peerFetchMDKey marks a list or all-container metrics request that a daemon
+// sends to its peer. The peer answers with its own boxes only: peers that list
+// each other would otherwise ask each other without end (#4869). Any caller can
+// send it, so it may only narrow an answer and never grants access.
+const peerFetchMDKey = "x-containarium-peer-fetch"
+
+// peerFetchHeader is the HTTP header the peer's gateway turns into
+// peerFetchMDKey.
+const peerFetchHeader = "Grpc-Metadata-X-Containarium-Peer-Fetch"
+
+// isPeerFetch reports whether the request carries the peer-fetch marker.
+func isPeerFetch(ctx context.Context) bool {
+	return len(metadata.ValueFromIncomingContext(ctx, peerFetchMDKey)) > 0
+}
+
+// fetchContainers fetches a single peer's own containers.
 func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, error) {
 	// Addr includes proxy path, e.g. "10.130.0.13:8888/peer/tunnel-node-a-gpu"
 	url := fmt.Sprintf("%s://%s/v1/containers", pc.urlScheme(), pc.address())
@@ -1199,6 +1222,7 @@ func (pc *PeerClient) fetchContainers(authToken string) ([]incus.ContainerInfo, 
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
+	req.Header.Set(peerFetchHeader, "1")
 
 	asked := time.Now()
 	resp, err := pc.client.Do(req)
@@ -1379,19 +1403,29 @@ func (pc *PeerClient) ForwardCreateContainer(authToken string, pbReq *pb.CreateC
 // ForwardRequest forwards an arbitrary HTTP request to the peer and returns the response body.
 // GET requests use a 5s timeout to avoid blocking the UI; POST/PUT use 30s for mutations.
 func (pc *PeerClient) ForwardRequest(method, path, authToken string, body []byte) ([]byte, int, error) {
+	return pc.forwardRequest(method, path, authToken, body, nil)
+}
+
+// forwardRequest is ForwardRequest with extra request headers.
+func (pc *PeerClient) forwardRequest(method, path, authToken string, body []byte, header http.Header) ([]byte, int, error) {
 	timeout := 5 * time.Second
 	if method != "GET" {
 		timeout = 30 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return pc.ForwardRequestCtx(ctx, method, path, authToken, body)
+	return pc.forwardRequestCtx(ctx, method, path, authToken, body, header)
 }
 
 // ForwardRequestCtx is ForwardRequest with a caller-supplied context, so a
 // caller with its own (shorter) budget can cancel the in-flight request
 // instead of leaving it running to the fixed default timeout.
 func (pc *PeerClient) ForwardRequestCtx(ctx context.Context, method, path, authToken string, body []byte) ([]byte, int, error) {
+	return pc.forwardRequestCtx(ctx, method, path, authToken, body, nil)
+}
+
+// forwardRequestCtx is ForwardRequestCtx with extra request headers.
+func (pc *PeerClient) forwardRequestCtx(ctx context.Context, method, path, authToken string, body []byte, header http.Header) ([]byte, int, error) {
 	url := fmt.Sprintf("%s://%s%s", pc.urlScheme(), pc.address(), path)
 
 	var bodyReader io.Reader
@@ -1402,6 +1436,9 @@ func (pc *PeerClient) ForwardRequestCtx(ctx context.Context, method, path, authT
 	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
 	if err != nil {
 		return nil, 0, err
+	}
+	for name, values := range header {
+		req.Header[name] = values
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -1473,14 +1510,18 @@ func (pc *PeerClient) ForwardInstallClamav(ctx context.Context, authToken, conta
 	return &resp, nil
 }
 
-// ForwardGetMetrics fetches container metrics from a peer.
+// ForwardGetMetrics fetches container metrics from a peer: one user's, or with
+// an empty username those of all the peer's own containers.
 // Returns raw JSON response body for the caller to merge.
 func (pc *PeerClient) ForwardGetMetrics(authToken string, username string) ([]byte, error) {
 	path := "/v1/metrics"
+	var header http.Header
 	if username != "" {
 		path = fmt.Sprintf("/v1/metrics/%s", username)
+	} else {
+		header = http.Header{peerFetchHeader: {"1"}}
 	}
-	body, status, err := pc.ForwardRequest("GET", path, authToken, nil)
+	body, status, err := pc.forwardRequest("GET", path, authToken, nil, header)
 	if err != nil {
 		return nil, fmt.Errorf("forward metrics to %s: %w", pc.ID, err)
 	}

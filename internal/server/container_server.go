@@ -1647,8 +1647,9 @@ func (s *ContainerServer) ListContainers(ctx context.Context, req *pb.ListContai
 	// unreachable_backends so callers can tell "unreachable" from "this
 	// backend genuinely has no containers" instead of both looking like a
 	// bare absence (#1902, sibling of #1901's GetMetrics fix).
+	// Not when a peer is asking: it wants this daemon's boxes only (#4869).
 	var unreachableBackends []*pb.UnreachableBackend
-	if s.peerPool != nil {
+	if s.peerPool != nil && !isPeerFetch(ctx) {
 		authToken := extractAuthToken(ctx)
 		peerContainers, unreachable := s.peerPool.ListContainers(authToken)
 		for i := range peerContainers {
@@ -3873,7 +3874,8 @@ func (s *ContainerServer) GetMetrics(ctx context.Context, req *pb.GetMetricsRequ
 		// contributes zero entries to `metrics` — that's reported separately
 		// in `unreachable_backends` so callers can tell "unreachable" from
 		// "genuinely idle/no usage" instead of rendering both as blank (#1901).
-		if s.peerPool != nil {
+		// Not when a peer is asking: it wants this daemon's metrics only (#4869).
+		if s.peerPool != nil && !isPeerFetch(ctx) {
 			authToken := extractAuthToken(ctx)
 			for _, peer := range s.peerPool.Peers() {
 				if healthy, _ := s.peerPool.HealthOf(peer); !healthy {
