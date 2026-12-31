@@ -139,7 +139,7 @@ func TestOlderBoxIsLeftAloneWhileABoxCRCreateIsNotBuilt(t *testing.T) {
 	if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), `"other"`) {
 		t.Errorf("GetContainer = %v, %v; want an Unavailable error naming backend \"other\"", got.GetContainer(), err)
 	}
-	if err := deleteAlice(s); err == nil || !strings.Contains(err.Error(), `"other"`) {
+	if _, err := deleteAliceResp(s, false); err == nil || !strings.Contains(err.Error(), `"other"`) {
 		t.Errorf("delete: err = %v, want one naming the create's backend", err)
 	}
 	if n := onOlder.Load(); n != 0 {

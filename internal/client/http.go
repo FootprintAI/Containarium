@@ -1428,6 +1428,14 @@ func (c *HTTPClient) ResizeContainer(username, cpu, memory, disk, memoryRequest,
 
 // DeleteContainer deletes a container via HTTP
 func (c *HTTPClient) DeleteContainer(username string, force bool) error {
+	_, err := c.DeleteContainerWithResponse(username, force)
+	return err
+}
+
+// DeleteContainerWithResponse is DeleteContainer that also returns the daemon's
+// reply, which says whether a forced delete left a newer create in place
+// (#4794).
+func (c *HTTPClient) DeleteContainerWithResponse(username string, force bool) (*pb.DeleteContainerResponse, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -1438,22 +1446,28 @@ func (c *HTTPClient) DeleteContainer(username string, force bool) error {
 
 	resp, err := c.doRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
-		return fmt.Errorf("failed to delete container: %w", err)
+		return nil, fmt.Errorf("failed to delete container: %w", err)
 	}
 	defer drainClose(resp)
 
+	bodyBytes, readErr := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 	if resp.StatusCode >= 400 {
-		bodyBytes, _ := limitio.ReadAll(resp.Body, limitio.MaxHTTPResponseBytes)
 		var errResp struct {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(bodyBytes, &errResp) == nil && errResp.Error != "" {
-			return fmt.Errorf("%s", errResp.Error)
+			return nil, fmt.Errorf("%s", errResp.Error)
 		}
-		return fmt.Errorf("failed to delete container: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("failed to delete container: status %d", resp.StatusCode)
 	}
 
-	return nil
+	// The box is deleted by now: a body that cannot be read only loses the
+	// reply's detail.
+	ok := &pb.DeleteContainerResponse{}
+	if readErr != nil || (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(bodyBytes, ok) != nil {
+		return &pb.DeleteContainerResponse{}, nil
+	}
+	return ok, nil
 }
 
 // StartEgressProxy asks the control plane (or daemon) to bridge a host-loopback

@@ -15,6 +15,7 @@ import (
 	"github.com/footprintai/containarium/internal/runner"
 	"github.com/footprintai/containarium/pkg/core/incus"
 	"github.com/footprintai/containarium/pkg/core/ostype"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 	"github.com/spf13/cobra"
 )
 
@@ -374,6 +375,17 @@ func (w *daemonAPIWrapper) DeleteContainer(u string, force bool) error {
 	return w.delete(u, force)
 }
 
+// runnerDelete adapts a client's delete to runner.DaemonAPI's.
+func runnerDelete(del func(string, bool) (*pb.DeleteContainerResponse, error)) func(string, bool) error {
+	return func(username string, force bool) error {
+		resp, err := del(username, force)
+		if err != nil {
+			return err
+		}
+		return runner.DeleteOutcome(resp.GetUnconfirmedCreateBackendId(), resp.GetMessage())
+	}
+}
+
 // buildDaemonAPI returns a runner.DaemonAPI + DaemonCreator
 // backed by either the HTTP or gRPC client, mirroring the
 // transport toggle elsewhere in the CLI. The creator closure
@@ -389,7 +401,7 @@ func buildDaemonAPI() (runner.DaemonAPI, runner.DaemonCreator, error) {
 		api := &daemonAPIWrapper{
 			list:   httpClient.ListContainers,
 			get:    httpClient.GetContainer,
-			delete: httpClient.DeleteContainer,
+			delete: runnerDelete(httpClient.DeleteContainerWithResponse),
 		}
 		creator := func(_ context.Context, name, sshKey string) (string, string, error) {
 			info, err := httpClient.CreateContainer(
@@ -434,7 +446,7 @@ func buildDaemonAPI() (runner.DaemonAPI, runner.DaemonCreator, error) {
 	api := &daemonAPIWrapper{
 		list:   grpcClient.ListContainers,
 		get:    grpcClient.GetContainer,
-		delete: grpcClient.DeleteContainer,
+		delete: runnerDelete(grpcClient.DeleteContainerWithResponse),
 	}
 	creator := func(_ context.Context, name, sshKey string) (string, string, error) {
 		info, err := grpcClient.CreateContainer(

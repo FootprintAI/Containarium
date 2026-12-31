@@ -876,6 +876,13 @@ message DeleteContainerResponse {
 
   // Name of the deleted container
   string container_name = 2;
+
+  // Set only when a forced delete removed an older box and left a newer
+  // create in place: the backend that create was sent to, which gave no
+  // usable answer. That create is not cancelled and may still have or build a
+  // box, so a caller that needs the box gone or replaced must not treat this
+  // delete as having done that (#4794).
+  string unconfirmed_create_backend_id = 3;
 }
 
 // StartContainerRequest is the request to start a container

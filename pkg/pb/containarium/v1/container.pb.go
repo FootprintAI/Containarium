@@ -2672,8 +2672,14 @@ type DeleteContainerResponse struct {
 	Message string `protobuf:"bytes,1,opt,name=message,proto3" json:"message,omitempty"`
 	// Name of the deleted container
 	ContainerName string `protobuf:"bytes,2,opt,name=container_name,json=containerName,proto3" json:"container_name,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Set only when a forced delete removed an older box and left a newer
+	// create in place: the backend that create was sent to, which gave no
+	// usable answer. That create is not cancelled and may still have or build a
+	// box, so a caller that needs the box gone or replaced must not treat this
+	// delete as having done that (#4794).
+	UnconfirmedCreateBackendId string `protobuf:"bytes,3,opt,name=unconfirmed_create_backend_id,json=unconfirmedCreateBackendId,proto3" json:"unconfirmed_create_backend_id,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *DeleteContainerResponse) Reset() {
@@ -2716,6 +2722,13 @@ func (x *DeleteContainerResponse) GetMessage() string {
 func (x *DeleteContainerResponse) GetContainerName() string {
 	if x != nil {
 		return x.ContainerName
+	}
+	return ""
+}
+
+func (x *DeleteContainerResponse) GetUnconfirmedCreateBackendId() string {
+	if x != nil {
+		return x.UnconfirmedCreateBackendId
 	}
 	return ""
 }
@@ -7383,10 +7396,11 @@ const file_containarium_v1_container_proto_rawDesc = "" +
 	"\x03log\x18\x01 \x01(\tR\x03log\"J\n" +
 	"\x16DeleteContainerRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x14\n" +
-	"\x05force\x18\x02 \x01(\bR\x05force\"Z\n" +
+	"\x05force\x18\x02 \x01(\bR\x05force\"\x9d\x01\n" +
 	"\x17DeleteContainerResponse\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12%\n" +
-	"\x0econtainer_name\x18\x02 \x01(\tR\rcontainerName\"\xb0\x01\n" +
+	"\x0econtainer_name\x18\x02 \x01(\tR\rcontainerName\x12A\n" +
+	"\x1dunconfirmed_create_backend_id\x18\x03 \x01(\tR\x1aunconfirmedCreateBackendId\"\xb0\x01\n" +
 	"\x15StartContainerRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12$\n" +
 	"\x0ewait_for_ready\x18\x02 \x01(\bR\fwaitForReady\x122\n" +

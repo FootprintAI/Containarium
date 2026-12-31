@@ -12,6 +12,7 @@ import (
 
 	"github.com/footprintai/containarium/internal/client"
 	"github.com/footprintai/containarium/pkg/core/incus"
+	pb "github.com/footprintai/containarium/pkg/pb/containarium/v1"
 )
 
 // existsForForce reads the daemon's GetContainer answer for `create --force`:
@@ -57,6 +58,19 @@ func forceDeleteErr(username string, failedCreate bool, err error) error {
 			"run 'containarium create %s' without --force to replace it", err, username, username)
 	}
 	return fmt.Errorf("failed to delete existing container: %w", err)
+}
+
+// forceDeleteOutcome is forceDeleteErr, and also stops `create --force` when
+// the delete left a newer create in place (#4794): a replacement would be a
+// second create beside it.
+func forceDeleteOutcome(username string, failedCreate bool, resp *pb.DeleteContainerResponse, err error) error {
+	if err := forceDeleteErr(username, failedCreate, err); err != nil {
+		return err
+	}
+	if resp.GetUnconfirmedCreateBackendId() != "" {
+		return fmt.Errorf("nothing was created for '%s': %s", username, resp.GetMessage())
+	}
+	return nil
 }
 
 // printProvisioningError shows, in get, why the box's async create failed
