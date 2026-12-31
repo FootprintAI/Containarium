@@ -86,6 +86,13 @@ type PendingCreation struct {
 	// superseded records that a newer create was accepted while this one was
 	// still in flight, so a failure of this one is not reported (#4556).
 	superseded bool
+
+	// The rest says whether the box this create finishes after a delete may
+	// be removed (#4840). Guarded by pendingMu.
+	localRunning int    // other creates of the user now running on this daemon
+	localMadeSeq uint64 // when the latest of them to succeed did
+	deletedSeq   uint64 // latest delete that succeeded on this daemon
+	removing     bool   // the late box is being removed
 }
 
 // active reports whether this creation is still legitimately in flight —
@@ -1222,7 +1229,16 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 			s.pendingMu.Lock()
 			pending, exists := s.pendingCreations[req.Username]
 			cancelled := exists && pending.Cancelled
+			// Only a create that succeeded made the box of this name, and
+			// not if another create on this daemon is making one, or has
+			// made one that no delete has followed (#4840).
+			reap := cancelled && err == nil && info != nil &&
+				pending.localRunning == 0 && pending.localMadeSeq <= pending.deletedSeq
 			switch {
+			case reap:
+				// The entry stays until the removal has returned, so that no
+				// new create of the user is accepted meanwhile.
+				pending.removing = true
 			case cancelled:
 				delete(s.pendingCreations, req.Username)
 			case exists && (err != nil || info == nil) && pending.superseded:
@@ -1239,15 +1255,16 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 				// instance exists, in which case it deleted nothing and
 				// this goroutine went on to finish the box. Reap it —
 				// otherwise the caller's delete silently leaves behind the
-				// container it asked to remove. Only a create that succeeded
-				// made the box of this name: after a failure it may be a
-				// replacement created since the delete, so it is left.
-				if err == nil && info != nil {
-					if delErr := s.manager.Delete(req.Username, true); delErr != nil {
+				// container it asked to remove. After a failure, or beside a
+				// newer create, the box of this name may be a replacement
+				// created since the delete, so it is left.
+				if reap {
+					if delErr := s.boxes().Delete(bg, box.BoxRef{Tenant: req.Username}, true); delErr != nil {
 						log.Printf("Async container creation for %q completed after its delete; removing it failed: %v", req.Username, delErr)
 					} else {
 						log.Printf("Async container creation for %q completed after its delete; removed the late box", req.Username)
 					}
+					s.retirePendingCreation(req.Username, pending)
 				}
 				return
 			}
@@ -1302,8 +1319,13 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	// Sync mode - wait for completion. The seq is taken before the create, so
 	// one started while it runs stays the newer of the two.
 	seq := s.nextForwardedCreationSeq()
+	createEnded, err := s.beginLocalCreate(req.Username)
+	if err != nil {
+		return nil, err
+	}
 	info, err := s.boxes().Create(ctx, spec)
 	if err != nil {
+		createEnded(false)
 		if errors.Is(err, container.ErrNICGuard) {
 			// Fail closed (tenant network guard): the box was removed
 			// rather than started reachable by co-tenants.
@@ -1313,8 +1335,10 @@ func (s *ContainerServer) createContainerAuthorized(ctx context.Context, req *pb
 	}
 
 	if err := s.settleCreatedBox(ctx, req, info, encRef, encPool); err != nil {
+		createEnded(false)
 		return nil, err
 	}
+	createEnded(true)
 	s.supersedeEarlierCreates(req.Username, seq)
 	return s.publishCreatedBox(ctx, req, info), nil
 }
@@ -1880,6 +1904,9 @@ func (s *ContainerServer) deleteContainerAuthorized(ctx context.Context, req *pb
 	defer func() {
 		if err == nil {
 			s.applyForwardedDelete(req.Username, deleteSeq, deletedOn)
+			if deletedOn == "" {
+				s.noteLocalDelete(req.Username, deleteSeq)
+			}
 		}
 	}()
 
@@ -2077,6 +2104,41 @@ func (s *ContainerServer) supersedePendingCreation(username string, seq uint64) 
 		return
 	}
 	p.superseded = true
+}
+
+// beginLocalCreate records, on the user's unfinished async create, that
+// another create is running on this daemon; call the result when it ends,
+// with whether it made the box. It refuses while that async create's late box
+// is being removed, which would take the new box with it (#4840).
+func (s *ContainerServer) beginLocalCreate(username string) (func(made bool), error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	p := s.pendingCreations[username]
+	if p == nil || p.Done {
+		return func(bool) {}, nil
+	}
+	if p.removing {
+		return nil, status.Errorf(codes.Unavailable, "the box of a cancelled create for user %q is still being removed; try again", username)
+	}
+	p.localRunning++
+	return func(made bool) {
+		s.pendingMu.Lock()
+		defer s.pendingMu.Unlock()
+		p.localRunning--
+		if made {
+			p.localMadeSeq = s.nextForwardedCreationSeq()
+		}
+	}, nil
+}
+
+// noteLocalDelete records that the delete numbered seq succeeded on this
+// daemon: a box made before it is gone.
+func (s *ContainerServer) noteLocalDelete(username string, seq uint64) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if p := s.pendingCreations[username]; p != nil && seq > p.deletedSeq {
+		p.deletedSeq = seq
+	}
 }
 
 // loadFailedCreation returns the user's pending entry if its create failed, or
